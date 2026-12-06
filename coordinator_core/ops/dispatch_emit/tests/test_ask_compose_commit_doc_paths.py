@@ -31,7 +31,7 @@ def _compose(monkeypatch, **over) -> str:
 
 def test_commit_stage_and_halt_commit_carry_doc_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _compose(monkeypatch, in_run_commit=True)
-    stage = script[script.index("_terminalCommitParamsBlock({ ..._nextAction.params") :].split("\n", 1)[0]
+    stage = script[script.index("_terminalCommitParamsLine({ ..._nextAction.params") :].split("\n", 1)[0]
     assert "doc_paths: _docPaths()" in stage
     halt = script[script.index(_FN) :].split("\n", 1)[0]
     assert "doc_paths: _docPaths()" in halt
@@ -42,9 +42,9 @@ def test_commit_stage_and_halt_commit_carry_doc_paths(monkeypatch: pytest.Monkey
 def test_script_without_an_in_run_commit_binds_no_doc_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _compose(monkeypatch)
     assert _FN not in script
-    assert "_terminalCommitParamsBlock({" not in script
+    assert "_terminalCommitParamsLine({" not in script
     for line in script.splitlines():
-        if "doc_paths: " in line and "_terminalCommitParamsBlock" in line:
+        if "doc_paths: " in line and "_terminalCommitParamsLine" in line:
             assert _GUARD in line or "doc_paths: _docPaths()" in line
 
 

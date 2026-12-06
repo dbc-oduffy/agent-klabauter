@@ -116,14 +116,15 @@ def test_withheld_code_takes_its_rows_test_with_it_and_other_row_lands(repo, mon
     assert (repo / "pkg/tests/test_code.py").read_bytes() == b"v2\n"
 
 
-def test_withheld_test_alone_leaves_the_code_landing(repo, monkeypatch):
+def test_withheld_test_alone_leaves_a_zero_row_checkpoint_landing_nothing(repo, monkeypatch):
     _withhold(monkeypatch, "pkg/tests/test_code.py")
 
     result = _checkpoint(repo, "R1", ["pkg/code.py", "pkg/tests/test_code.py"])
 
-    assert result["committed"] is True, result
-    assert _landed(repo) == {"pkg/code.py"}
-    assert result["checkpoint_withheld_paths"] == ["pkg/tests/test_code.py"]
+    assert result["committed"] is False, result
+    assert result["nothing_to_commit"] is True
+    assert _landed(repo) == set()
+    assert set(result["checkpoint_withheld_paths"]) == {"pkg/code.py", "pkg/tests/test_code.py"}
 
 
 def test_row_whose_code_is_own_lands_code_and_test(repo, monkeypatch):

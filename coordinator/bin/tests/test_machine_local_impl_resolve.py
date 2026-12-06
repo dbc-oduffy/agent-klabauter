@@ -56,18 +56,48 @@ def test_settings_home_env_override_wins(monkeypatch: pytest.MonkeyPatch, tmp_pa
 def test_settings_home_honors_claude_home_when_override_absent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    assert mlir.settings_home() == os.path.join(str(tmp_path), ".agent-coordinator-settings")
+
+
+def test_settings_home_legacy_only_resolves_legacy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    (tmp_path / ".coordinator-claude-settings").mkdir()
     assert mlir.settings_home() == os.path.join(str(tmp_path), ".coordinator-claude-settings")
 
 
-def test_settings_home_default_falls_back_to_home_not_claude_home(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_settings_home_both_present_resolves_new(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    (tmp_path / ".coordinator-claude-settings").mkdir()
+    (tmp_path / ".agent-coordinator-settings").mkdir()
+    assert mlir.settings_home() == os.path.join(str(tmp_path), ".agent-coordinator-settings")
+
+
+def test_settings_home_stale_legacy_override_resolves_new_only_when_new_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    legacy = os.path.join(str(tmp_path), ".coordinator-claude-settings")
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", legacy)
+    assert mlir.settings_home() == legacy
+    (tmp_path / ".agent-coordinator-settings").mkdir()
+    assert mlir.settings_home() == os.path.join(str(tmp_path), ".agent-coordinator-settings")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "elsewhere"))
+    assert mlir.settings_home() == str(tmp_path / "elsewhere")
+
+
+def test_settings_home_default_falls_back_to_home_not_claude_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Negative-spec pin: the fallback base is CLAUDE_HOME-or-HOME directly,
     NEVER claude_home() (which appends /.claude) — using claude_home() here
     would nest settings-home one level too deep."""
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
-    expected = os.path.join(os.path.expanduser("~"), ".coordinator-claude-settings")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    expected = os.path.join(str(tmp_path), ".agent-coordinator-settings")
     assert mlir.settings_home() == expected
-    assert ".claude" not in os.path.relpath(mlir.settings_home(), os.path.expanduser("~"))
+    assert ".claude" not in os.path.relpath(mlir.settings_home(), str(tmp_path))
 
 
 def _wire_homes(monkeypatch, tmp_path):

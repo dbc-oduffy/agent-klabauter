@@ -6,8 +6,8 @@ One JSON file per delivery commit that still owes a push, under
 Negative-spec:
     - A record is removed only by `remove_pending` (a landed push, or an
       upstream tree already holding the path); a failed or rejected push goes
-      through `bump_attempt`, which never deletes; `is_exhausted` records stop
-      being retried but stay on disk.
+      through `bump_attempt`, which never deletes; no attempt count retires a
+      record, `is_due` only holds it for its backoff.
     - `bump_attempt` never recreates a record that was removed meanwhile.
     - Unreadable or malformed files are skipped by `list_pending`, never raised.
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -23,9 +24,9 @@ from coordinator_core.ops.fleet._outbox_enum import outbox_dir
 
 PENDING_LEAF = "push-pending"
 
-#: A record at this many failed attempts is exhausted: the warm sweep stops
-#: pushing it and leaves the file in place for a human or doctor read.
-MAX_ATTEMPTS = 20
+BACKOFF_BASE_S = 60.0
+BACKOFF_CEILING_S = 3600.0
+HELD_NOTICE_PERIOD_S = 3600.0
 
 #: Keys every record carries; `attempts` and `last_error` default on write.
 REQUIRED_KEYS = (
@@ -104,12 +105,48 @@ def list_pending(worktree: object) -> list[dict]:
     return rows
 
 
-def is_exhausted(record: dict) -> bool:
-    """True when `record` has used `MAX_ATTEMPTS` failed pushes."""
+def backoff_s(attempts: int) -> float:
+    """The wait after `attempts` failed pushes: doubling, capped at `BACKOFF_CEILING_S`."""
+    if attempts <= 0:
+        return 0.0
+    return min(BACKOFF_BASE_S * (2 ** min(attempts - 1, 30)), BACKOFF_CEILING_S)
+
+
+def is_due(record: dict, now: float) -> bool:
+    """True when `record` may be pushed at wall-clock `now` (epoch seconds).
+
+    A record is never retired by its attempt count; it is only held until its
+    backoff since `last_attempt_at` has elapsed. A record without a readable
+    timestamp is due.
+    """
     try:
-        return int(record.get("attempts", 0)) >= MAX_ATTEMPTS
-    except (TypeError, ValueError):
+        attempts = int(record.get("attempts", 0))
+        last = float(record["last_attempt_at"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return now >= last + backoff_s(attempts)
+
+
+def claim_held_notice(record: dict, now: float) -> bool:
+    """True once per `HELD_NOTICE_PERIOD_S` for a record backing off; persists the stamp.
+
+    `record` must come from `list_pending`. Never raises on a vanished file.
+    """
+    location = record.get(RECORD_PATH_KEY)
+    if not location:
         return False
+    try:
+        if now < float(record["held_notice_at"]) + HELD_NOTICE_PERIOD_S:
+            return False
+    except (KeyError, TypeError, ValueError):
+        pass
+    target = Path(location)
+    if not target.exists():
+        return False
+    row = {k: v for k, v in record.items() if k != RECORD_PATH_KEY}
+    row["held_notice_at"] = now
+    _write_atomic(target, row)
+    return True
 
 
 def remove_pending(worktree: object, commit_sha: str) -> bool:
@@ -136,6 +173,7 @@ def bump_attempt(record: dict, error: str) -> Optional[dict]:
     row = {k: v for k, v in record.items() if k != RECORD_PATH_KEY}
     row["attempts"] = int(row.get("attempts", 0)) + 1
     row["last_error"] = str(error)
+    row["last_attempt_at"] = time.time()
     _write_atomic(target, row)
     row[RECORD_PATH_KEY] = str(target)
     return row

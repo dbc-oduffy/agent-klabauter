@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -93,7 +94,7 @@ def test_every_commit_params_block_carries_targeted_tests_verbatim() -> None:
 
 def test_halt_block_carries_targeted_tests_outside_the_terminal_commit_conditional() -> None:
     script = _compose(in_run_commit=True, script_path="scratch/warp/a.workflow.mjs", staged_out={})
-    halt = script.split("async function _commitHaltRecord()", 1)[1].split("_terminalCommitParamsBlock(", 1)[1]
+    halt = re.split(r"_terminalCommitParams(?:Line|Block)\(", script.split("async function _commitHaltRecord()", 1)[1], maxsplit=1)[1]
     assert halt.index("targeted_tests:") < halt.index("_nextAction.kind === 'terminal_commit'")
 
 
@@ -378,7 +379,7 @@ def _tests_not_run(reverify, manifest, code_owed=True, reused=False) -> dict:
     if node is None:
         pytest.skip("node not on PATH")
     source = (
-        f"let _halted = null; const _runId = 'r'; let _reviewReused = {json.dumps(reused)}; "
+        f"let _halted = null; let _testRelayFailure = null; const _runId = 'r'; let _reviewReused = {json.dumps(reused)}; "
         f"const _codeReviewOwed = {json.dumps(code_owed)}; const _manifest = {json.dumps(manifest)}; "
         f"let _reviewReverify = {json.dumps(reverify)};\n"
         + ask_compose._TESTS_NOT_RUN_JS
@@ -614,6 +615,38 @@ def test_verify_zero_run_run_owned_collection_failure_routes_to_its_own_halt():
 
     assert halted["halted"] == ask_compose.RUN_OWNED_COLLECTION_HALT
     assert "tests/test_new.py" in halted["detail"] and halted["next_action"].startswith("Fix tests/test_new.py")
+
+
+def test_composed_reverify_block_records_both_relay_catches_after_the_recorder_is_defined():
+    script = _compose()
+    assert script.index("function _testRelayRecord(") < script.index("_testRelayRecord('review.reverify.host_test_leg', error)")
+    assert "_testRelayRecord('review:coordinator:test-runner', e)" in script
+
+
+def test_base_measure_keeps_remeasuring_past_the_old_single_retry_while_the_error_changes(monkeypatch):
+    from coordinator_core.ops import review_reverify as rr
+    from coordinator_core.ops import reverify_base_measure as rbm
+
+    answers = [(set(), set(), "export timeout"), (set(), set(), "worktree busy"),
+               (set(), set(), "disk full"), ({"a"}, {"b"}, None)]
+    calls: list = []
+    monkeypatch.setattr(rr.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(rbm, "measure_ids", lambda *a, **k: calls.append(a) or answers[len(calls) - 1])
+
+    assert rr._measure_retrying("c" * 40, ["a", "b"], Path(".")) == ({"a"}, {"b"}, None)
+    assert len(calls) == 4
+
+
+def test_base_measure_holds_on_an_identical_repeated_error_instead_of_looping(monkeypatch):
+    from coordinator_core.ops import review_reverify as rr
+    from coordinator_core.ops import reverify_base_measure as rbm
+
+    calls: list = []
+    monkeypatch.setattr(rr.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(rbm, "measure_ids", lambda *a, **k: calls.append(a) or (set(), set(), "still down"))
+
+    assert rr._measure_retrying("c" * 40, ["a"], Path("."))[2] == "still down"
+    assert len(calls) == 2
 
 
 def test_tests_not_run_check_follows_the_reconcile_in_the_script():

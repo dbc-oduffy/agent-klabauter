@@ -93,3 +93,41 @@ def test_unresolvable_root_names_bootstrap_remedies_not_a_path(
     assert "<engine-clone>" not in err
     assert "COORDINATOR_ENGINE_ROOT" in err
     assert "repos.agent_klabauter" in err
+    assert "engine route: anything.py did not run because" in err
+    assert "The work did not run." in err
+
+
+def test_resolution_error_arm_states_what_did_not_run_then_the_resolver_text(
+    tmp_path, _registry, monkeypatch, capsys
+):
+    shim = _load_shim()
+
+    def _boom():
+        raise shim.AgentKlabauterResolutionError("ERROR: resolver-authored remediation\n")
+
+    monkeypatch.setattr(shim, "resolve_agent_klabauter_root_with_class", _boom)
+    with pytest.raises(SystemExit) as excinfo:
+        shim.exec_cli("anything.py", argv=[])
+
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert err.index("engine route: anything.py did not run") < err.index(
+        "ERROR: resolver-authored remediation"
+    )
+    assert "The work did not run." in err
+
+
+def test_unimportable_helper_falls_back_to_inline_sentences(
+    tmp_path, _registry, monkeypatch, capsys
+):
+    shim = _load_shim()
+    monkeypatch.setattr(shim, "_self_located_root", lambda: None)
+    monkeypatch.setitem(__import__("sys").modules, "engine_failure", None)
+    with pytest.raises(SystemExit) as excinfo:
+        shim.exec_cli("anything.py", argv=[])
+
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "engine route: anything.py did not run because" in err
+    assert "The work did not run." in err
+    assert "COORDINATOR_ENGINE_ROOT" in err

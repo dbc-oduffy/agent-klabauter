@@ -248,7 +248,7 @@ def test_an_import_failure_with_no_settings_home_traces_under_the_home_dir_defau
     monkeypatch.setattr(sidecar.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(sidecar, "load_sibling", lambda name: (_ for _ in ()).throw(ImportError(name)))
     assert sidecar.main({}) == 1
-    log = tmp_path / ".coordinator-claude-settings" / "unimatrix" / "agy-sidecars.log"
+    log = tmp_path / ".agent-coordinator-settings" / "unimatrix" / "agy-sidecars.log"
     assert json.loads(log.read_text())["exit_reason"] == "import-failed"
 
 
@@ -257,9 +257,9 @@ def test_main_without_a_settings_home_traces_missing_settings_home_and_exits_non
     monkeypatch.setattr(sidecar.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(launch.Path, "home", classmethod(lambda cls: tmp_path))
     assert sidecar.main({"ANTIGRAVITY_LS_ADDRESS": "h:1", "ANTIGRAVITY_CSRF_TOKEN": TOKEN}) == 1
-    rows = [json.loads(x) for x in (tmp_path / ".coordinator-claude-settings" / "unimatrix" / "agy-sidecars.log").read_text().splitlines()]
+    rows = [json.loads(x) for x in (tmp_path / ".agent-coordinator-settings" / "unimatrix" / "agy-sidecars.log").read_text().splitlines()]
     assert len(rows) == 1 and rows[0]["exit_reason"] == "missing-settings-home"
-    assert not (tmp_path / ".coordinator-claude-settings" / "unimatrix" / "agy-sidecars").exists()
+    assert not (tmp_path / ".agent-coordinator-settings" / "unimatrix" / "agy-sidecars").exists()
 
 
 def test_sessionstart_hands_off_to_a_live_sidecar_and_starts_pending_only_without_one(tmp_path, monkeypatch):

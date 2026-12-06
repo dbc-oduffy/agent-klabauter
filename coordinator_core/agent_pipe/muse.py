@@ -11,15 +11,23 @@ import uuid
 from typing import Optional
 
 from coordinator_core.agent_pipe.model_tiers import MUSE_EFFORTS
+from coordinator_core.agent_pipe.start_context import reduction
 
 MUSE_HEADLESS_FLAGS = ("--json", "--contributor-mode", "off")
 
 
-def muse_exec_argv(prompt: str, session: Optional[str] = None, *, effort: Optional[str] = None) -> list[str]:
-    """`muse exec --json --contributor-mode off [--session-id S] [--reasoning-effort E] <prompt>`; effort outside MUSE_EFFORTS raises ValueError."""
+def muse_exec_argv(
+    prompt: str, session: Optional[str] = None, *, effort: Optional[str] = None, profile: Optional[str] = None,
+) -> list[str]:
+    """`muse exec --json --contributor-mode off [<start_context flags for profile>] [--session-id S] [--reasoning-effort E] <prompt>`.
+
+    `profile` None adds no reduction (a resume). Effort outside MUSE_EFFORTS raises ValueError.
+    """
     if effort is not None and effort not in MUSE_EFFORTS:
         raise ValueError(f"muse effort must be one of {sorted(MUSE_EFFORTS)}, got {effort!r}")
     argv = ["muse", "exec", *MUSE_HEADLESS_FLAGS]
+    if profile:
+        argv += reduction("muse", profile)
     if session:
         argv += ["--session-id", session]
     if effort:
@@ -30,13 +38,15 @@ def muse_exec_argv(prompt: str, session: Optional[str] = None, *, effort: Option
 class MuseAdapter:
     """Adapter for `muse exec`. `parse_line` is stateless: the session id rides on every event."""
 
-    def spawn_argv(self, prompt: str, conversation: Optional[str] = None) -> list[str]:
-        """`muse exec --json --contributor-mode off --session-id <conversation or new uuid> <prompt>`; muse's own approval and sandbox stay on."""
-        return muse_exec_argv(prompt, conversation or str(uuid.uuid4()))
+    def spawn_argv(self, prompt: str, conversation: Optional[str] = None, *, profile: str = "code") -> list[str]:
+        """`muse exec --json --contributor-mode off <start_context flags> --session-id <new uuid> <prompt>`; a given `conversation` is a resume, unreduced. Muse's own approval and sandbox stay on."""
+        if conversation:
+            return self.resume_argv(conversation, prompt)
+        return muse_exec_argv(prompt, str(uuid.uuid4()), profile=profile)
 
     def resume_argv(self, conversation: str, text: str) -> list[str]:
-        """The same argv on the same `--session-id`."""
-        return self.spawn_argv(text, conversation)
+        """The unreduced argv on the same `--session-id`."""
+        return muse_exec_argv(text, conversation)
 
     def parse_line(self, line: str) -> Optional[tuple[str, str]]:
         """(session id, text) for a completed run's terminal event; None for every other line, malformed ones included."""

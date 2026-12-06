@@ -189,10 +189,13 @@ def _settings_home_root() -> Path:
     forwarders honor, falling back to the documented default. This module
     never fails for the settings home being absent -- see `render_table`,
     which only consults this path opportunistically."""
+    from coordinator_core._settings_home import stale_legacy_override, default_settings_home
+
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if env:
-        return Path(env)
-    return Path.home() / ".coordinator-claude-settings"
+        return stale_legacy_override(env) or Path(env)
+
+    return default_settings_home(Path.home())
 
 #: Client-side-computation markers for axis (a). Any of these dotted-call
 #: heads found ANYWHERE in the script's body (module scope or inside a

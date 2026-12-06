@@ -297,15 +297,40 @@ def _candidate_sessions(repo_root: Path, run_id: str, stage_session: Optional[st
     return sessions
 
 
+def native_handoff_attached(repo_root: Path, run_id: str) -> bool:
+    """True when a native-Workflow handoff notice for `run_id` is recorded delivered to a session that may drive it
+    (`native_route.handoff_notice` keys its ledger entry on the run id and the target). The run is then owned by
+    that EM's visible Workflow tool, so it is attached and never re-handed. File reads only; never raises."""
+    try:
+        from coordinator_core.agent_pipe import notice_ledger
+        from coordinator_core.ops.workflow_fire.notify import FROM_IDENTITY
+
+        stage = read_run_stage(Path(repo_root), run_id) or {}
+        stage_session = stage.get("session_id") if isinstance(stage.get("session_id"), str) else None
+        targets = dict.fromkeys(
+            t for t in [*_candidate_sessions(repo_root, run_id, stage_session), *_recorded_sessions(stage)] if t
+        )
+        for target in targets:
+            outcomes = notice_ledger._read(notice_ledger._path(run_id, FROM_IDENTITY, target))
+            if any(isinstance(o, dict) and o.get("state") == notice_ledger.DELIVERED for o in outcomes.values()):
+                return True
+    except Exception:  # noqa: BLE001 -- no readable ledger is no attachment
+        return False
+    return False
+
+
 def fire_in_flight(repo_root: Path, run_id: str, cutoff: float) -> bool:
     """True when a headless fire record naming `run_id` is attached (pending, or running with a live driver
-    pid) or its child stdout log was written at or after `cutoff`. A nested or Codex-hosted run executes
+    pid) or its child stdout log was written at or after `cutoff`, or a native handoff for it was delivered
+    (`native_handoff_attached`). A nested or Codex-hosted run executes
     inside such a fire and leaves no workflow journal under its own session. One registry listing and at
     most `halted_run._MAX_FIRE_RECORDS` record reads; an unreadable registry counts as in flight. The registry
     walk mirrors `halted_run.fire_live`; keep the two in step."""
     from coordinator_core.ops.workflow_fire.fire import _pid_alive
     from coordinator_core.session_hub_path import hub_for_common
 
+    if native_handoff_attached(repo_root, run_id):
+        return True
     try:
         registry = hub_for_common(Path(repo_root) / ".git") / "workflow-fires"
         with os.scandir(registry) as it:

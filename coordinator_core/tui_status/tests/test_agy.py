@@ -13,6 +13,9 @@ WF_ID = "abcdef01-2345-4678-89ab-cdef01234567"
 def peers(tmp_path, monkeypatch, rows) -> None:
     path = tmp_path / "peers.json"
     path.write_text(json.dumps({"peers": rows}), encoding="utf-8")
+    (tmp_path / "router").mkdir()
+    routes = {"agy": {row["target"]: row["name"] for row in rows}}
+    (tmp_path / "router" / "footer-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     monkeypatch.setattr(fields, "peers_path", lambda: path)
     monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
 
@@ -20,25 +23,44 @@ def peers(tmp_path, monkeypatch, rows) -> None:
 def test_name_by_session_or_conversation_id_cost_from_cost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "conv1", "name": "agy-one"}])
     out = agy.line({"session_id": "s1", "conversation_id": "conv1", "cost": 0.5})
-    assert out == "agy-one · unknown · unknown · ▱▱▱▱▱ – · ~$0.50"
+    assert out == "agy-one · unknown · ~$0.50 · wf idle"
 
 
-def test_window_figures_without_a_threshold_render_context_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_window_figures_render_context_gauge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
     out = agy.line({"context_window_size": 1000, "used_percentage": 10, "remaining_percentage": 90})
-    assert out == "unknown · unknown · unknown · ▱▱▱▱▱ – · unknown"
+    assert out == "▱▱▱▱▱ 10% win · unknown · wf idle"
+    assert agy.line({"context_window": {"used_percentage": 20, "auto_compact_threshold_percent": 80}}) == (
+        "▰▱▱▱▱ 25% ctx · unknown · wf idle"
+    )
+    assert agy.line({"context_window": {"used_percentage": 100, "auto_compact_threshold_percent": 80}}) == (
+        "▰▰▰▰▰ 125% ctx · unknown · wf idle"
+    )
 
 
-def test_a_reported_threshold_renders_the_rising_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_footer_keeps_route_and_telemetry_at_60_and_80_columns(tmp_path, monkeypatch):
+    name = "agy-a-complete-routable-name"
+    peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "c1", "name": name}])
+    payload = {"conversation_id": "c1", "cost": 0.50, "context_window": {
+        "used_percentage": 20, "auto_compact_threshold_percent": 80}}
+    for columns in (60, 80):
+        monkeypatch.setenv("COLUMNS", str(columns))
+        shown = agy.line(payload)
+        assert shown.split(" · ")[:3] == [name, "▰▱▱▱▱ 25% ctx", "~$0.50"]
+        assert len(shown) <= columns and len(shown.splitlines()) == 1
+
+
+def test_nonfinite_usage_keeps_before_compaction_context_unknown(tmp_path, monkeypatch):
     peers(tmp_path, monkeypatch, [])
-    out = agy.line({"context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80}})
-    assert out == "unknown · unknown · unknown · ▰▰▱▱▱ 50% · unknown"
+    for used in (float("nan"), float("inf"), -float("inf")):
+        payload = {"context_window": {"used_percentage": used, "auto_compact_threshold_percent": 80}}
+        assert agy.line(payload) == "unknown · unknown · wf idle"
 
 
 def test_missing_zero_or_bool_cost_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
     for cost in (None, 0, 0.0, True, "1.0", {}):
-        assert agy.line({"cost": cost}).endswith("unknown")
+        assert agy.line({"cost": cost}).endswith("unknown · wf idle")
 
 
 def test_leg_record_prints_roster_name_and_unknown_id_stays_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,7 +71,10 @@ def test_leg_record_prints_roster_name_and_unknown_id_stays_unknown(tmp_path: Pa
     (legs / f"{conv}.json").write_text(json.dumps({"conversation": conv, "pid": 1, "cwd": str(tmp_path)}),
                                        encoding="utf-8")
     out = agy.line({"session_id": "s1", "conversation_id": conv, "cost": 0.5})
-    assert out.startswith(f"agy-{tmp_path.name}-") and out.endswith("unknown · unknown · ▱▱▱▱▱ – · ~$0.50")
+    assert out == "unknown · ~$0.50 · wf idle"
+    (tmp_path / "router" / "footer-routes.json").write_text(
+        json.dumps({"agy": {conv: "agy-one"}}), encoding="utf-8")
+    assert agy.line({"conversation_id": conv, "cost": 0.5}) == "agy-one · unknown · ~$0.50 · wf idle"
     assert agy.line({"conversation_id": "22222222-2222-3333-4444-555555555555"}).startswith("unknown")
 
 
@@ -69,20 +94,40 @@ PROBE = {
 }
 
 
-def test_probe_payload_prices_lifetime_tokens_partial_and_renders_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_payload_prices_lifetime_tokens_partial_and_context_is_unknown_without_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "c1", "name": "agy-one"}])
-    assert agy.line(PROBE) == "agy-one · Gemini 3.8 Flash (Medium) · medium · ▱▱▱▱▱ – · ~$0.01+"
+    assert agy.line(PROBE) == (
+        "agy-one · ▱▱▱▱▱ 2% win · ~$0.01+ [coverage incomplete] · wf idle · Gemini 3.8 Flash (Medium) · medium")
 
 
-def test_unpriced_model_and_zero_tokens_leave_spend_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gauge_reads_live_tokens_against_the_threshold_not_cumulative_used_percentage() -> None:
+    window = {"context_window_size": 1000000, "total_input_tokens": 900000, "used_percentage": 90,
+              "remaining_percentage": 10, "auto_compact_threshold_percent": 40,
+              "current_usage": {"input_tokens": 1, "cache_creation_input_tokens": 1802,
+                                "cache_read_input_tokens": 122306, "output_tokens": 8}}
+    pct, basis = agy.context_pct({"context_window": window})
+    assert basis == "compaction" and pct == pytest.approx(124109 / 400000 * 100)
+    stale, _ = agy.context_pct({"context_window": {k: v for k, v in window.items() if k != "current_usage"}})
+    assert stale > 100
+
+
+def test_gauge_never_reads_over_100_before_compaction_on_a_400k_window() -> None:
+    window = {"context_window_size": 400000, "used_percentage": 31, "remaining_percentage": 69,
+              "auto_compact_threshold_percent": 100,
+              "current_usage": {"input_tokens": 1, "cache_read_input_tokens": 124116}}
+    pct, basis = agy.context_pct({"context_window": window})
+    assert basis == "compaction" and 30 <= pct <= 32
+
+
+def test_unpriced_model_shows_token_total_and_zero_tokens_stay_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
     other = {**PROBE, "model": {"id": "Gemini 4 Mystery"}}
     no_model = {k: v for k, v in PROBE.items() if k != "model"}
-    assert agy.line(other) == "unknown · Gemini 4 Mystery · unknown · ▱▱▱▱▱ – · unknown"
-    assert agy.line(no_model) == "unknown · unknown · unknown · ▱▱▱▱▱ – · unknown"
+    assert agy.line(other) == "▱▱▱▱▱ 2% win · unknown · wf idle · Gemini 4 Mystery · 19.5k tok"
+    assert agy.line(no_model) == "▱▱▱▱▱ 2% win · unknown · wf idle · 19.5k tok"
     zero = {**PROBE, "context_window": {"total_input_tokens": 0, "total_output_tokens": 0}}
     for payload in (zero, {**PROBE, "context_window": None}):
-        assert agy.line(payload).endswith(" · unknown") and "$" not in agy.line(payload)
+        assert "unknown · unknown · wf idle" in agy.line(payload) and "$" not in agy.line(payload)
 
 
 CONV = "11111111-2222-4333-8444-555555555555"
@@ -111,7 +156,7 @@ def test_workflow_token_follows_idle_start_progress_completion_failure_and_resta
     store = _store(tmp_path, monkeypatch, owners)
     payload = {"conversation_id": CONV, "session_id": "s1", "cost": 0.5}
     store.publish(owners[CONV])
-    assert agy.line(payload) == "unknown · unknown · unknown · ▱▱▱▱▱ – · ~$0.50"
+    assert agy.line(payload) == "unknown · ~$0.50 · wf idle"
     for run, expected in (
         (SessionRun(WF_ID, "staged"), f"wf {WF_ID} staged"),
         (SessionRun(WF_ID, "running"), f"wf {WF_ID} running"),
@@ -119,10 +164,10 @@ def test_workflow_token_follows_idle_start_progress_completion_failure_and_resta
         (SessionRun(WF_ID, "halted", "failed", "f1", 1), f"wf {WF_ID} failed exit 1"),
     ):
         store.publish(owners[CONV], run=run)
-        assert agy.line(payload) == f"unknown · unknown · unknown · ▱▱▱▱▱ – · ~$0.50 · {expected}"
+        assert agy.line(payload) == f"unknown · ~$0.50 · {expected}"
     owners[CONV] = _owner(CONV, "g2")
     store.publish(owners[CONV])
-    assert "wf " not in agy.line(payload) and WF_ID not in agy.line(payload)
+    assert "wf idle" in agy.line(payload) and WF_ID not in agy.line(payload)
 
 
 def test_workflow_token_is_only_the_exact_registered_native_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,14 +177,14 @@ def test_workflow_token_is_only_the_exact_registered_native_session(tmp_path: Pa
     owners = {CONV: _owner(CONV), OTHER: _owner(OTHER)}
     store = _store(tmp_path, monkeypatch, owners)
     store.publish(owners[OTHER], run=SessionRun(WF_ID, "running"))
-    assert "wf" not in agy.line({"conversation_id": CONV, "cost": 0.5})
+    assert agy.line({"conversation_id": CONV, "cost": 0.5}).endswith(" · wf idle")
     store.publish(owners[CONV])
-    assert f"wf {WF_ID}" not in agy.line({"conversation_id": CONV, "cost": 0.5})
-    assert agy.line({"conversation_id": OTHER, "cost": 0.5}) == f"unknown · unknown · unknown · ▱▱▱▱▱ – · ~$0.50 · wf {WF_ID} running"
+    assert "running" not in agy.line({"conversation_id": CONV, "cost": 0.5})
+    assert agy.line({"conversation_id": OTHER, "cost": 0.5}) == f"unknown · ~$0.50 · wf {WF_ID} running"
     for payload in ({"conversation_id": "c1", "session_id": CONV}, {"session_id": "s1"}, {}):
-        assert agy.workflow_token(payload) is None
+        assert agy.workflow_run(payload) is None
     unregistered = {"conversation_id": "99999999-aaaa-4bbb-8ccc-dddddddddddd"}
-    assert agy.workflow_token(unregistered) is None
+    assert agy.workflow_run(unregistered) is None
 
 
 def test_failed_status_read_leaves_the_line_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,9 +194,28 @@ def test_failed_status_read_leaves_the_line_unchanged(tmp_path: Path, monkeypatc
         raise OSError("store unreadable")
 
     monkeypatch.setattr(agy, "_status_store", boom)
-    assert agy.line({"conversation_id": CONV, "cost": 0.5}) == "unknown · unknown · unknown · ▱▱▱▱▱ – · ~$0.50"
+    assert agy.line({"conversation_id": CONV, "cost": 0.5}) == "unknown · ~$0.50 · wf idle"
+
+
+def test_cost_dict_total_usd_renders_and_total_cost_usd_still_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    assert " · ~$0.75 · wf idle" in agy.line({**PROBE, "cost": {"total_usd": 0.75}})
+    assert " · ~$0.50 · wf idle" in agy.line({**PROBE, "cost": {"total_cost_usd": 0.5}})
+    assert " · ~$0.75 · wf idle" in agy.line({**PROBE, "cost": {"total_usd": 0.75, "total_cost_usd": 0.5}})
+    assert agy.line({"cost": {"total_usd": 0}}).endswith("unknown · wf idle")
 
 
 def test_payload_cost_still_wins_unmarked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
-    assert agy.line({**PROBE, "cost": 0.5}).endswith("~$0.50")
+    assert " · ~$0.50 · wf idle" in agy.line({**PROBE, "cost": 0.5})
+
+
+def test_to_model_carries_native_facts_and_reference_round_trips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.tui_status.model import REFERENCE, StatusModel
+
+    peers(tmp_path, monkeypatch, [])
+    status = agy.to_model({"context_window": {"used_percentage": 20, "auto_compact_threshold_percent": 80},
+                           "cost": 0.5, "model": "gemini", "effort": "low"})
+    assert status == StatusModel(name=None, context_pct=25.0, context_basis="compaction", usd=0.5,
+                                 model="gemini", effort="low")
+    assert agy.reference_model() == REFERENCE

@@ -168,6 +168,9 @@ def _run_child(run_dir: Path, req: dict, adapter: Adapter, agent: str, reply_to:
     from coordinator_core.codex_runner.identity_env import independent_child_env
     child_env = independent_child_env(dict(os.environ), provider={"antigravity": "agy"}.get(agent, agent),
                                       role="worker", parent=req.get("caller_session_id"))
+    if agent == "mistral" and not req.get("conversation"):
+        from coordinator_core.agent_pipe.start_context import reduction_env
+        child_env = {**child_env, **dict(reduction_env("mistral", "code"))}
     if agent == "codex":
         from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
         from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused

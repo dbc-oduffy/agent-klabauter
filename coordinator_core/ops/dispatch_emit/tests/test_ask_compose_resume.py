@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import ARM_M_PLUS
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -48,8 +50,8 @@ def test_resume_rows_ride_the_gate_into_the_folded_stage_calls() -> None:
     assert "resume_rows: _scouted.resume_rows ?? null" in script
     spread = "...(_gate.resume_plan && _gate.resume_rows ? { only_rows: _gate.resume_rows } : {})"
     assert script.count(spread) >= 1
-    rest = script.replace(spread, "").replace("{ only_rows: _g.resume_rows }", "").replace("resume_rows", "").replace("' with only_rows added,", "").replace("' with only_rows set to the ids of exactly the rows you added'", "").replace("and add `only_rows` set to its  when present", "")
-    assert "only_rows" not in rest
+    keys = re.findall(r"only_rows: [^,} ]+", script.replace(spread, ""))
+    assert set(keys) <= {"only_rows: _g.resume_rows", "only_rows: _gate.resume_rows"}
 
 
 def test_gate_reply_schema_carries_resume_plan() -> None:

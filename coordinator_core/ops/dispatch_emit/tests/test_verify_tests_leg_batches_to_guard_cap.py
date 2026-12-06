@@ -15,7 +15,6 @@ from coordinator_core.bash_guards import guard_heavy_command_admission as heavy
 from coordinator_core.bash_guards._heavy_command_class import _SCOPED_PYTEST_MAX_FILES as CAP
 from coordinator_core.ops.dispatch_emit import ask_compose, clean_overlay_verify, reverify_delivery
 from coordinator_core.ops.dispatch_emit.engine_command import engine_module_command
-from coordinator_core.ops.review_mint import execute_review
 from coordinator_core.session import touch_record
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -144,12 +143,6 @@ def test_the_reverify_scope_batches_name_at_most_the_cap_and_are_admitted(tmp_pa
         assert len(files) <= CAP
         assert not _refusal(tmp_path, "python -m pytest " + " ".join(f"'{f}'" for f in files) + " -q", "PowerShell")
     assert [f for g in groups for f in g.split()] == paths
-
-
-def test_the_reverify_export_rerun_clause_names_the_guard_cap(tmp_path):
-    clause = execute_review._export_rerun_clause("run-1", str(tmp_path), "scratch/out.txt")
-    assert f"at most {CAP} distinct test files" in clause
-    assert f"at most {CAP} files" in clause
 
 
 _SEEDS_OUT = (

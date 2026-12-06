@@ -308,3 +308,26 @@ def test_concurrent_registration_and_missing_leg_send_preserve_owner_and_queue(m
     record = json.loads((state / f"{CONV}.json").read_text())
     assert record["mode"] == "live" and record["agy_pid"] == os.getpid()
     assert json.loads((state / f"{CONV}.queue.jsonl").read_text())["id"] == receipt["msg_id"]
+
+
+@pytest.mark.parametrize("marker,delivered", [(b"parent_cascade_id", False), (b"top-level", True)])
+def test_pre_invocation_never_delivers_to_a_proven_child(missing_leg, tmp_path, monkeypatch, marker, delivered):
+    import sqlite3
+    state, deliver = missing_leg
+    (state / f"{CONV}.log").write_text("x")
+    (state / f"{CONV}.json").write_text(json.dumps({"mode": "live"}))
+    assert deliver()["queued"]
+    store = tmp_path / "conversations"
+    store.mkdir()
+    with sqlite3.connect(store / f"{CONV}.db") as db:
+        db.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        db.execute("INSERT INTO gen_metadata VALUES (0, ?)", (marker,))
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(store))
+    hook = _load("agy_child_refusal", BIN / "unimatrix-agy-hook-pretool.py")
+    reply = hook.pre_invocation_reply({"conversationId": CONV})
+    if delivered:
+        assert len(reply["injectSteps"]) == 1
+        hook.release_claims()
+    else:
+        assert reply == {} and (state / f"{CONV}.queue.jsonl").is_file()
+        assert "child-refused" in (state / f"{CONV}.log").read_text()

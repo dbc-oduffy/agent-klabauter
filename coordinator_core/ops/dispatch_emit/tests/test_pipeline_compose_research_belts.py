@@ -143,8 +143,11 @@ def test_split_parts_run_pre_in_the_first_gate_in_the_rest_and_end_in_the_last(m
     monkeypatch.setattr(pc, "WORKFLOW_SCRIPT_CAP_BYTES", whole - 1)
     parts = compose_chain_parts(segments, next_action=CLOSE, belts=_belts(), **KW)
     assert len(parts) == 3
-    spawns = ["research: true, spawn: true" in p.script for p in parts]
-    assert ["research: true, spawn: false" in p.script for p in parts] == [False, True, True]
+    def _pre_flag(script: str) -> str:
+        return script.split("await _beltLeg('pre-planning'", 1)[1].split(" });", 1)[0].rsplit("spawn: ", 1)[1]
+
+    spawns = [_pre_flag(p.script) == "true" for p in parts]
+    assert [_pre_flag(p.script) == "false" for p in parts] == [False, True, True]
     assert spawns == [True, False, False]
     assert all(p.script.count("await _beltLeg('pre-planning'") == 1 for p in parts)
     assert [p.script.count("await _beltLeg('end-of-run'") for p in parts] == [0, 0, 1]

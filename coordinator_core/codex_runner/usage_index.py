@@ -137,6 +137,9 @@ class UsageIndex:
         os.fsync(self.stream.fileno())
         after = _fingerprint(self.stream)
         with self.db:
+            self.stream.seek(before[2])
+            if self.stream.read(len(data)) != data:
+                raise ValueError('usage ledger tail does not match the appended records')
             self._index_from(before[2])
             if _fingerprint(self.stream) != after or after[2] != before[2] + len(data):
                 raise ValueError('usage ledger changed during append')

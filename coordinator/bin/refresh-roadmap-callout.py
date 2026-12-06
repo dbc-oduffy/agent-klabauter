@@ -42,12 +42,12 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"refresh-roadmap-callout.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"refresh-roadmap-callout.sh: coordinator_core.ops.refresh_roadmap_callout not importable: {exc}",
+            engine_failure.message("refresh-roadmap-callout", exc, effect=engine_failure.EFFECT_NOT_RUN),
             file=sys.stderr,
         )
         return 1

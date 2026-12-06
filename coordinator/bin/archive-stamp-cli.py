@@ -674,10 +674,12 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"archive-stamp-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("archive-stamp-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
-        print(f"archive-stamp-cli: coordinator_core.archive_stamp not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("archive-stamp-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if subcmd == "stamp-shipped-in":
@@ -720,11 +722,8 @@ def main(argv: list[str]) -> int:
                     _SHIPPED_IN_KIND_ENUM,
                 )
             except ImportError as exc:
-                print(
-                    "archive-stamp-cli: coordinator_core.ops.handoff_stamp not "
-                    f"importable: {exc}",
-                    file=sys.stderr,
-                )
+                from engine_failure import EFFECT_NOT_RUN, message
+                print(message("archive-stamp-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
                 return _TRANSPORT_FAIL
             if kind not in _SHIPPED_IN_KIND_ENUM:
                 print(

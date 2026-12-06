@@ -52,7 +52,7 @@ def test_rerun_alone_vouches_only_the_ids_that_pass(tmp_path, monkeypatch: pytes
 
     def fake(targets, cwd, remaining):
         calls.append(list(targets))
-        return 1, ["FAILED tests/test_a.py::test_bad - boom"], "", ""
+        return 1, ["FAILED tests/test_a.py::test_bad - boom"]
 
     monkeypatch.setattr(test_leg_run, "_pytest", fake)
     ids = ["tests/test_a.py::test_ok", "tests/test_a.py::test_bad", "tests/missing.py::test_x"]

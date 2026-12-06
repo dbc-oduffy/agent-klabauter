@@ -171,7 +171,7 @@ def test_renewing_an_expired_submission_wait_keeps_its_resume_action(repo) -> No
     assert stage_wait.read(repo, "mine")["resume_action"] == "notify"
 
 
-def test_an_expired_submission_wait_on_a_cycle_surfaces_it_or_proceeds_per_policy(repo) -> None:
+def test_an_expired_submission_wait_on_a_cycle_surfaces_it_or_proceeds_per_policy(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit.ask_stage_blocks import AskStageError
 
     run_token.mint(repo, BLOCKER, SCRIPT, session_id=None)
@@ -179,8 +179,10 @@ def test_an_expired_submission_wait_on_a_cycle_surfaces_it_or_proceeds_per_polic
     run_token.mint(repo, "mine", SCRIPT, session_id=None)
     stage_wait.park(repo, BLOCKER, ["mine"], [])
     stage_wait.park(repo, "mine", [BLOCKER], [], now=1.0)
+    monkeypatch.setattr(stage_wait, "DEAD_POLICY", "surface")
     with pytest.raises(AskStageError, match="co_tenant_cycle") as err:
         _stage(repo)
+    monkeypatch.undo()
     assert not isinstance(err.value, StageWaiting)
     assert not run_token.is_live(repo, "mine")
     run_token.mint(repo, "mine", SCRIPT, session_id=None)

@@ -216,7 +216,7 @@ def test_bootstrap_import_falls_back_to_vendored_manifest_with_pointer_unreachab
         env.pop("CLAUDE_PLUGIN_ROOT", None)
         env["HOME"] = _empty_home
         env["CLAUDE_HOME"] = _empty_home
-        env["COORDINATOR_SETTINGS_HOME"] = os.path.join(_empty_home, ".coordinator-claude-settings")
+        env["COORDINATOR_SETTINGS_HOME"] = os.path.join(_empty_home, ".agent-coordinator-settings")
         env.pop("MACHINE_LOCAL_IMPL", None)
         result = _run_import_subprocess(env)
         assert result.returncode == 0, (
@@ -304,7 +304,7 @@ def test_bootstrap_import_succeeds_on_payload_shaped_tree_under_oss_environment(
             "HOME": _empty_home,
             "USERPROFILE": _empty_home,
             "CLAUDE_HOME": _claude_home_dir,
-            "COORDINATOR_SETTINGS_HOME": os.path.join(_empty_home, ".coordinator-claude-settings"),
+            "COORDINATOR_SETTINGS_HOME": os.path.join(_empty_home, ".agent-coordinator-settings"),
             "PATH": os.environ.get("PATH", ""),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
         }

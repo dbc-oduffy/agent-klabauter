@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from _unimatrix import paths, proc
+from _unimatrix.session_role import may_enroll
 from _unimatrix.adapters.vibe import SPOOL_MAX_BYTES, _spool_lock, identity_context, peer_row, registered_name
 from _unimatrix.protocol import canonical_session_uuid
 
@@ -485,7 +486,7 @@ def enroll_launched(pid, parent_of=None) -> "str | None":
     if type(pid) is not int or pid <= 0 or (parent_of or proc.parent_pid)(pid) != os.getpid():
         return None
     sid = _sid_for_pid(pid)
-    if not sid:
+    if not sid or not may_enroll("muse", {"session_id": sid}):
         return None
     try:
         birth = proc.proc_start(pid)
@@ -511,6 +512,8 @@ def handle_hook(payload, emit, identity=None) -> None:
     if (not canonical_session_uuid(sid) or (sid != hint and
             (sys.platform != "win32" or "MUSE_SESSION_ID" in os.environ or "MUSE_THREAD_ID" in os.environ))
             or event not in ("SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PreLLMCall")):
+        return
+    if not may_enroll("muse", payload):
         return
     record = _native_record(sid)
     pid = _registered_pid(record, sid)
@@ -586,7 +589,7 @@ def handle_hook(payload, emit, identity=None) -> None:
 def register_identity(payload, engine_root, engine_error=None) -> "str | None":
     """Register the root (provider muse) and return its address-and-send-command text; None for a worker or subagent."""
     sid = payload.get("session_id")
-    if payload.get("agent_id") or payload.get("parent_session_id"):
+    if not may_enroll("muse", payload):
         return None
     raw = f"muse-{sid}"
     error = engine_error

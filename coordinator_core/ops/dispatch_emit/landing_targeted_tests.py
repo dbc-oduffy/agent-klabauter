@@ -66,6 +66,7 @@ _ZERO_RUN_CAUSES = {
 RETEST_LAUNCHER = "emit-dispatch-workflow --retest-targeted"
 NO_NODE_RECORDED = "no node recorded"
 RETEST_ATTEMPTS_PARAM = "retest_attempts"
+RETEST_WITNESS_PARAM = "retest_witness"
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ def tests_failed_finding(path: str, detail: str) -> Finding:
     finding is the refusal only once that remedy is spent, so it is built as the halt of ``remedy_or_halt``."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
 
-    return remedy_or_halt(TARGETED_TESTS_FAILED, _in_leg_attempt, lambda _f: Finding(path, TARGETED_TESTS_FAILED, detail), attempts=1)
+    return remedy_or_halt(TARGETED_TESTS_FAILED, _in_leg_attempt, lambda _f: Finding(path, TARGETED_TESTS_FAILED, detail))
 
 
 def peer_hunk_owners(measured: Optional[Mapping]) -> dict[str, str]:
@@ -205,7 +206,7 @@ def reverify_failed_finding(path: str, detail: str) -> Finding:
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
 
     return remedy_or_halt(
-        REVIEW_REVERIFY_FAILED, _in_leg_attempt, lambda _f: Finding(path, REVIEW_REVERIFY_FAILED, detail), attempts=1,
+        REVIEW_REVERIFY_FAILED, _in_leg_attempt, lambda _f: Finding(path, REVIEW_REVERIFY_FAILED, detail),
     )
 
 
@@ -215,7 +216,7 @@ def reverify_indeterminate_finding(detail: str) -> Finding:
 
     return remedy_or_halt(
         REVIEW_REVERIFY_INDETERMINATE, _in_leg_attempt,
-        lambda _f: Finding("", REVIEW_REVERIFY_INDETERMINATE, detail), attempts=1,
+        lambda _f: Finding("", REVIEW_REVERIFY_INDETERMINATE, detail),
     )
 
 
@@ -259,7 +260,7 @@ def zero_fail_finding(detail: str, forced_cause: str = "") -> Finding:
 
     return remedy_or_halt(
         ZERO_FAIL_UNATTRIBUTED, _in_leg_attempt,
-        lambda _f: Finding("", ZERO_FAIL_UNATTRIBUTED, detail, forced_cause), attempts=1,
+        lambda _f: Finding("", ZERO_FAIL_UNATTRIBUTED, detail, forced_cause),
     )
 
 
@@ -401,10 +402,13 @@ def retests_done(params: Optional[Mapping]) -> int:
 
 
 def retests_spent(params: Optional[Mapping]) -> bool:
-    """True once the in-run retest budget is used: a still-owed invariant then failed its retest."""
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
+    """True once an in-run retest ran: a still-owed invariant then failed its retest."""
+    return retests_done(params) >= 1
 
-    return retests_done(params) >= MAX_IN_RUN_REMEDY_ATTEMPTS
+
+def retest_signature(nodes: Sequence[str]) -> str:
+    """The witness of one retest launch: the sorted node set it ran."""
+    return "\n".join(sorted({str(n) for n in nodes}))
 
 
 def _is_await(finding: Finding) -> bool:
@@ -444,13 +448,12 @@ def no_targeted_tests_halt(params: Optional[Mapping], searched: Sequence[str], d
     """The remedy step of a red with no node to retest and no derivable target: kind ``no_targeted_tests``,
     ``exhausted`` from attempt one (the run halts, it does not launch a retest of nothing) and no retry
     attempt consumed. ``searched_writes`` names the writes the derivation looked through."""
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
     from coordinator_core.ops.dispatch_emit.landing_refusal_kinds import NO_TARGETED_TESTS
 
     return {
         "kind": NO_TARGETED_TESTS, "remedy": "halt-no-targeted-tests", "nodes": [],
         "command": retest_remedy(params, []), "searched_writes": list(searched),
-        "attempt": min(max(done, 1), MAX_IN_RUN_REMEDY_ATTEMPTS), "max_attempts": MAX_IN_RUN_REMEDY_ATTEMPTS,
+        "attempt": max(done, 1), "witness": "",
         "exhausted": True,
         "detail": (
             "the run names no failing test node, no declared targeted set, and no test reaching its writes ("
@@ -462,29 +465,30 @@ def no_targeted_tests_halt(params: Optional[Mapping], searched: Sequence[str], d
 def retest_step(findings: Sequence[Finding], params: Optional[Mapping]) -> Optional[dict]:
     """The mechanical remedy step for a test-evidence refusal (``TEST_EVIDENCE_REASONS``: failed targeted
     tests, red or indeterminate re-verify, a verdict naming no failure), or None when no such
-    finding exists. ``{kind, remedy, nodes, command, attempt, max_attempts, exhausted}``, ``kind`` the
+    finding exists. ``{kind, remedy, nodes, command, attempt, witness, exhausted}``, ``kind`` the
     first such finding's reason: the run
     launches the detached retest (``command``) on ``nodes``, polls it, and re-invokes the landing
-    with ``retest_attempts`` raised by one; ``exhausted`` once ``params.retest_attempts`` reached
-    ``MAX_IN_RUN_REMEDY_ATTEMPTS``, when the refusal is the EM's. The landing spawns the detached retest
+    with ``retest_attempts`` raised by one and ``retest_witness`` set to ``witness``; ``exhausted`` once a
+    retest ran and ``nodes`` equal the set ``params.retest_witness`` records (a retest that would repeat
+    the last one measured no clearance), when the refusal is the EM's. The landing spawns the detached retest
     launcher for unrun owed nodes and never pytest in-process."""
     evidence = [f for f in findings if f.reason in TEST_EVIDENCE_REASONS]
     first = next((f for f in evidence if not _is_await(f)), None)
     if first is None:
         return None
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
-
     done = retests_done(params)
     nodes = remedy_nodes(findings, params)
     if not nodes and first.reason == TARGETED_TESTS_FAILED:
         nodes, searched = derived_nodes(params)
         if not nodes:
             return no_targeted_tests_halt(params, searched, done)
+    witness = retest_signature(nodes)
+    prior = params.get(RETEST_WITNESS_PARAM) if isinstance(params, Mapping) else None
     return {
         "kind": first.reason, "remedy": "landing-runs-targeted-retest",
         "nodes": nodes, "command": retest_remedy(params, list(dict.fromkeys(_node_file(n) for n in nodes))),
-        "attempt": min(done + 1, MAX_IN_RUN_REMEDY_ATTEMPTS), "max_attempts": MAX_IN_RUN_REMEDY_ATTEMPTS,
-        "exhausted": done >= MAX_IN_RUN_REMEDY_ATTEMPTS,
+        "attempt": done + 1, "witness": witness,
+        "exhausted": done >= 1 and isinstance(prior, str) and prior == witness,
     }
 
 

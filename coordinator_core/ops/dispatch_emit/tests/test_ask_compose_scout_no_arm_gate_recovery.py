@@ -56,11 +56,13 @@ def _run(
     if not shutil.which("node"):
         pytest.skip("node not installed")
     block = _recovery_block(script)
-    stubs = "".join(f"const {n} = '';\n" for n in sorted(set(re.findall(r"\b_PF\w+", block))))
+    stubs = "".join(f"const {n} = '';\n" for n in sorted(set(re.findall(r"\b_(?:PF|BB)\w+", block))))
     if "_briefPrecedenceTail" in block:
         stubs += "const _briefPrecedenceTail = '';\n"
     if "_refireCmd" in _gate_line(script):
         stubs += "const _refireCmd = () => 'refire';\n"
+    if "_gateHeldRetry" in block:
+        stubs += "const _gateHeldRetry = async (call) => call();\n"
     if "_chainParamsQ" in block:
         stubs += "const _chainParamsQ = () => '{}';\n"
     prog = (
@@ -163,7 +165,7 @@ def test_a_gate_agent_that_also_answers_nothing_halts_without_a_refire_into_the_
     assert halted["halted"] == "refusal"
     assert "the gate agent also returned no arm and no halt" in halted["reason"]
     assert sizing in halted["reason"]
-    assert "refire to re-run the gate" not in halted["reason"]
+    assert "resume to re-run the gate" not in halted["reason"]
 
 
 @pytest.mark.parametrize(
@@ -183,7 +185,7 @@ def test_the_gate_agent_does_not_run_when_the_scout_answered_or_failed(scouted, 
 
 def test_the_unrecovered_reason_still_refires_when_the_gate_was_never_recovered() -> None:
     line = _gate_line(_compose())
-    assert "refire to re-run the gate" in line and "_gate.recovered" in line
+    assert "resume to re-run the gate" in line and "_gate.recovered" in line
 
 
 def _gate_reply(tmp_path, route: str, tshirt: str, **params) -> dict:

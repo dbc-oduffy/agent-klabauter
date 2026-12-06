@@ -407,6 +407,34 @@ def test_sid_resolution_ignores_cwd(tmp_path: Path) -> None:
                 os.environ[var] = val
 
 
+@pytest.mark.parametrize(
+    ("cause", "engine_text"),
+    [("not_found", True), (None, False)],
+)
+def test_engine_root_failure_wording_follows_the_cause(
+    mod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cause, engine_text
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    err = RuntimeError("raw-engine-detail")
+    if cause:
+        err.cause = cause  # type: ignore[attr-defined]
+
+    def _boom(_cwd: str) -> str:
+        raise err
+
+    monkeypatch.setattr(mod, "_resolve_repo_root", lambda explicit=None: (str(tmp_path), None))
+    monkeypatch.setattr(mod, "_resolve_session_id", _boom)
+    assert mod.main(["coordinator-tasks-mirror.py", "init", "checklist", "an item"]) == 1
+    text = capsys.readouterr().err
+    if engine_text:
+        assert "engine route:" in text
+        assert "The task mirror was not written." in text
+        assert "raw-engine-detail" not in text
+    else:
+        assert "could not resolve the engine root: raw-engine-detail" in text
+        assert "engine route:" not in text
+
+
 def test_empty_sid_refuses_rather_than_guessing(tmp_path: Path) -> None:
     print("--- empty-sid: CLI refuses when the whole env ladder is empty")
     repo = tmp_path / "no-sid"

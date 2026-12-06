@@ -62,7 +62,10 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run = _import_reap()
     except (RuntimeError, ImportError) as exc:
-        print(f"bug-backlog-reap: engine unavailable: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("bug-backlog-reap", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     try:
         return run([repo] if budget is None else [repo, "--budget", budget])

@@ -123,6 +123,17 @@ def _resolve_result_to_dict(result, messaging_gate_mod) -> dict:
     }
 
 
+def _op_failed(subcmd: str, exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, is_engine_failure, message
+
+    if is_engine_failure(exc):
+        print(message("session-reachability-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    else:
+        print(f"session-reachability-cli: {subcmd}: {exc}", file=sys.stderr)
+    return _TRANSPORT_FAIL
+
+
 def _peer_row_to_dict(row) -> dict:
     return {
         "session_id": row.session_id,
@@ -156,11 +167,11 @@ def main(argv: list[str]) -> int:
             artifact_owner_mod,
             messaging_gate_mod,
         ) = _import_modules()
-    except RuntimeError as exc:
-        print(f"session-reachability-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(f"session-reachability-cli: coordinator_core.session reachability modules not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("session-reachability-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if subcmd == "resolve-address":
@@ -170,8 +181,7 @@ def main(argv: list[str]) -> int:
         try:
             result = reachability_mod.resolve_address(session_id)
         except Exception as exc:
-            print(f"session-reachability-cli: resolve-address: {exc}", file=sys.stderr)
-            return _TRANSPORT_FAIL
+            return _op_failed("resolve-address", exc)
         return _emit(_resolve_result_to_dict(result, messaging_gate_mod))
 
     if subcmd == "peer-roster":
@@ -186,8 +196,7 @@ def main(argv: list[str]) -> int:
         try:
             rows = peer_roster_mod.build_roster(repo_root, raise_on_failure=True, discovery=True)
         except Exception as exc:
-            print(f"session-reachability-cli: peer-roster: {exc}", file=sys.stderr)
-            return _TRANSPORT_FAIL
+            return _op_failed("peer-roster", exc)
         return _emit({"rows": [_peer_row_to_dict(r) for r in rows]})
 
     if subcmd == "artifact-owner":
@@ -197,8 +206,7 @@ def main(argv: list[str]) -> int:
         try:
             result = artifact_owner_mod.resolve_artifact_owner(artifact_path)
         except Exception as exc:
-            print(f"session-reachability-cli: artifact-owner: {exc}", file=sys.stderr)
-            return _TRANSPORT_FAIL
+            return _op_failed("artifact-owner", exc)
         # Imported by name, not via artifact_owner_mod: the serializer is the
         # one shared with the op veneer, so a module stand-in must not shadow it.
         from coordinator_core.session.artifact_owner import to_dict as owner_result_to_dict

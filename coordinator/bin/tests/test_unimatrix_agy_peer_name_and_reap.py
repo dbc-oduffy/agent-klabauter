@@ -131,6 +131,7 @@ def test_register_without_a_sidecar_module_starts_the_pending_leg(user, tmp_path
 
     monkeypatch.setattr(sess, "load_sibling", load)
     monkeypatch.setattr(launch, "start", lambda req, roster, state: started.append(req))
+    monkeypatch.setattr(sess, "_child_session", lambda payload, engine_root=None: False)
     sess.register({"conversationId": CONV, "cwd": str(user)}, 5)
     assert started and started[0]["conversationId"] == CONV
 

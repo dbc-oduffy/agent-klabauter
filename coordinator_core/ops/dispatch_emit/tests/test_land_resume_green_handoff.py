@@ -40,7 +40,7 @@ def _expire(root: Path, repo_root: str, leg: str = "land_byte_gate.admit") -> No
     params = {"root": repo_root, "mode": "product", "run_id": RUN}
     assert lr.enqueue(root, RUN, params, leg)
     entry = lr.load(root, RUN)
-    entry["enqueued_at"] = time.time() - lr.MAX_AGE_SECS - 10
+    entry["attempts"] = "unreadable"
     lr._write(lr._path(root, RUN, lr.PENDING_SUFFIX), entry)
 
 

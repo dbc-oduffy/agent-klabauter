@@ -236,6 +236,57 @@ def test_gipsy_c_worker_sample_holding_4320_mib_at_zero_util_is_not_idle() -> No
     assert alerts == [] and "a" not in dwell
 
 
+def test_long_lived_unattributed_process_counts_as_work_above_the_daemon_floor() -> None:
+    quiet = {"pid": 1, "pcpu": 0.4, "session": "?", "tree_age_s": 9900}
+    assert fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[quiet]), None, None, NOW)
+    young = {**quiet, "tree_age_s": 100}
+    assert not fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[young]), None, None, NOW)
+    attributed = {**quiet, "session": "abc"}
+    assert not fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[attributed]), None, None, NOW)
+    no_age = {"pid": 1, "pcpu": 0.0, "session": "?"}
+    assert not fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[no_age]), None, None, NOW)
+    assert not fb.has_work(_row("a", state="stale", cpu_pct=1.0, top_cpu=[quiet]), None, None, NOW)
+    daemon = {**quiet, "pcpu": 0.0}
+    assert not fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[daemon]), None, None, NOW)
+    assert fb.is_idle(_row("a", cpu_pct=1.0, gpu_util=0.0, top_cpu=[daemon]), NOW)
+
+
+def test_long_lived_system_daemon_is_not_work_and_a_python_batch_job_is() -> None:
+    daemon = {"pid": 1, "comm": "/System/Library/Frameworks/CoreServices.framework/Support/fseventsd",
+              "pcpu": 11.8, "session": "?", "tree_age_s": 9900}
+    quiet = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[daemon])
+    assert fb.is_idle(quiet, NOW) and not fb.has_work(quiet, None, None, NOW)
+    batch = {**daemon, "comm": "python3.13", "pcpu": 0.4}
+    both = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[daemon, batch])
+    assert fb.has_work(both, None, None, NOW) and not fb.is_idle(both, NOW)
+    assert not fb.is_system_daemon(None) and not fb.is_system_daemon("/usr/bin/python3")
+
+
+def test_dot_slash_system_path_is_a_daemon_and_a_long_lived_tree_without_comm_is_work() -> None:
+    assert fb.is_system_daemon("/System/./Library/CoreServices/fseventsd")
+    nameless = {"pid": 1, "pcpu": 0.4, "session": "?", "tree_age_s": 9900}
+    assert fb.has_work(_row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[nameless]), None, None, NOW)
+
+
+def test_long_lived_cold_row_is_in_busy_boxes_of_scan_measured() -> None:
+    cold = {"pid": 1, "pcpu": 0.4, "session": "?", "tree_age_s": 3220}
+    rows = [_row("a", cpu_pct=5.0, gpu_util=0.0), _row("b", cpu_pct=5.0, gpu_util=0.0, top_cpu=[cold])]
+    alerts, _, _, _ = fb.scan_measured(rows, {}, {}, {"a": NOW - 3100}, NOW, seen={"a": NOW - 60})
+    assert alerts == [{"idle_box": "a", "idle_s": 3100.0, "busy_boxes": ["b"]}]
+    resting = [rows[0], _row("b", cpu_pct=5.0, gpu_util=0.0, top_cpu=[{**cold, "pcpu": 0.0}])]
+    assert fb.scan_measured(resting, {}, {}, {"a": NOW - 3100}, NOW, seen={"a": NOW - 60})[0] == []
+
+
+def test_long_lived_cold_between_batches_sample_is_working_and_not_idle_but_a_young_tree_stays_idle() -> None:
+    cold = {"pid": 1, "pcpu": 0.4, "session": "?", "tree_age_s": 3220}
+    row = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[cold])
+    assert fb.has_work(row, None, None, NOW) and not fb.is_idle(row, NOW)
+    young = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[{**cold, "tree_age_s": 100}])
+    assert fb.is_idle(young, NOW) and not fb.has_work(young, None, None, NOW)
+    attributed = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[{**cold, "session": "abc"}])
+    assert fb.is_idle(attributed, NOW) and not fb.has_work(attributed, None, None, NOW)
+
+
 def test_gipsy_gap_worker_gap_sequence_resets_the_dwell_at_the_worker_sample() -> None:
     gap = _row("a", cpu_pct=5.0, gpu_util=0.0, gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 0}])
     worker = _row("a", cpu_pct=5.0, gpu_util=0.0, gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 4320}])
@@ -246,3 +297,24 @@ def test_gipsy_gap_worker_gap_sequence_resets_the_dwell_at_the_worker_sample() -
     assert alerts == [] and dwell == {}
     alerts, dwell, _, _ = fb.scan_measured([gap, peer], {}, {}, dwell, NOW + 60, seen=seen)
     assert alerts == [] and dwell == {"a": NOW + 60}
+
+
+def test_long_lived_pcpu_floor_boundary() -> None:
+    at = {"pid": 1, "pcpu": fb.LONG_LIVED_MIN_PCPU, "session": "?", "tree_age_s": 9900}
+    below = {**at, "pcpu": fb.LONG_LIVED_MIN_PCPU - 0.01}
+    assert fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[at]), None, None, NOW)
+    assert not fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[below]), None, None, NOW)
+
+
+def test_linux_basename_daemons_are_system_but_user_work_is_not() -> None:
+    assert fb.is_system_daemon("systemd") and fb.is_system_daemon("systemd-journald") and fb.is_system_daemon("sshd")
+    assert not fb.is_system_daemon("python3") and not fb.is_system_daemon("/home/u/systemd")
+    sysd = {"pid": 1, "pcpu": 0.5, "session": "?", "tree_age_s": 9900, "comm": "systemd-journald"}
+    user = {**sysd, "comm": "python3"}
+    assert not fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[sysd]), None, None, NOW)
+    assert fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[user]), None, None, NOW)
+
+
+def test_an_unlisted_long_lived_user_process_counts_as_work() -> None:
+    tmux = {"pid": 1, "comm": "tmux", "pcpu": 0.2, "session": "?", "tree_age_s": 9900}
+    assert fb.has_work(_row("a", cpu_pct=1.0, top_cpu=[tmux]), None, None, NOW)

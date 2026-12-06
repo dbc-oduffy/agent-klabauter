@@ -66,16 +66,18 @@ _no_console_kw = (
 def _settings_home() -> Path:
     """coordinator-settings-home root, by pure path arithmetic (never a file read).
 
-    Ported verbatim from coordinator_whoami/host_probes.py::_settings_home — same
+    Mirrors coordinator_whoami/host_probes.py::_settings_home — the same
     two-rung precedence every settings-home consumer in this repo carries
     (COORDINATOR_SETTINGS_HOME override, else CLAUDE_HOME-or-HOME joined with
-    ".coordinator-claude-settings").
+    ".agent-coordinator-settings", the legacy ".coordinator-claude-settings"
+    while only that exists).
     """
+    base = Path(os.environ.get("CLAUDE_HOME") or str(Path.home()))
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(override)
-    home = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(home) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _read_hardware_concern() -> dict[str, Any]:

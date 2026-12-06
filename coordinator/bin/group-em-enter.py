@@ -168,7 +168,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         handler = _resolve_op()
     except Exception as exc:  # noqa: BLE001
-        print(f"group-em-enter: engine unresolvable — {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("group-em-enter", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_ENGINE_FAILED
 
     from coordinator_core.argv_fidelity import ArgvFidelityError, refuse_newline_argv

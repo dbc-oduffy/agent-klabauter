@@ -144,7 +144,7 @@ class TestNegativeSurface:
         assert is_excluded("${COORDINATOR_SETTINGS_HOME}/bin/cross-repo-memo") is True
 
     def test_exclusion_tilde_prefixed(self):
-        assert is_excluded("~/.coordinator-claude-settings/bin/cross-repo-memo") is True
+        assert is_excluded("~/.agent-coordinator-settings/bin/cross-repo-memo") is True
 
     def test_ordinary_repo_relative_path_is_not_excluded(self):
         assert is_excluded("coordinator/scripts/install-maximalist.py") is False
@@ -170,7 +170,7 @@ class TestNegativeSurface:
         assert findings == []
 
     def test_exclusion_tilde_prefixed_end_to_end(self):
-        text = "```bash\n~/.coordinator-claude-settings/bin/cross-repo-memo\n```\n"
+        text = "```bash\n~/.agent-coordinator-settings/bin/cross-repo-memo\n```\n"
         findings = verify_doc("README.md", text, repo_exists=lambda token: False)
         assert findings == []
 

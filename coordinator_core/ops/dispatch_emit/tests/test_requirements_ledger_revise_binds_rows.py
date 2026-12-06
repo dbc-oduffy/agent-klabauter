@@ -123,6 +123,7 @@ def test_a_dropped_plan_row_is_not_a_binding_target(tmp_path: Path) -> None:
 
 
 def _live_token(monkeypatch, *, own: bool = False, sibling: bool = False) -> None:
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     monkeypatch.setattr(run_token, "is_live", lambda _r, run_id: own and run_id == RUN)
     records = [{"run_id": SIBLING, "sizing_rel": REL}] if sibling else []
     monkeypatch.setattr(run_token, "live_records", lambda _r: iter(records))

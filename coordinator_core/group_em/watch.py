@@ -1445,6 +1445,7 @@ def poll_once(
         prev_names = {k: v for k, v in prev_names.items() if not _is_transport_key(k, local_id, v)}
     held = _held_boxes(prev_parked, snapshot, local_id)
     ended = read_pass.ended_keys(snapshot)
+    ended_workers = read_pass.ended_worker_keys(snapshot)
 
     agents = _current_agents(
         repo_root,
@@ -1519,7 +1520,7 @@ def poll_once(
         if _is_transient_worker_peer(session_id, local_id):
             continue
         prior = (prev_names or {}).get(session_id) or {}
-        if _is_local_worker_key(session_id, local_id, prior):
+        if session_id in ended_workers or _is_local_worker_key(session_id, local_id, prior):
             continue
         if prior.get("gone_reported"):
             continue
@@ -2249,14 +2250,6 @@ def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], d
     return rows, ({local: waits} if waits else {}), grants, aliases
 
 
-_IDLE_BOX_LADDER_S = (15 * 60, 30 * 60, 60 * 60, 120 * 60, 240 * 60, 480 * 60)
-
-
-def _idle_box_rung(idle_s: float) -> int:
-    """Count of `_IDLE_BOX_LADDER_S` thresholds `idle_s` has crossed (0 below the first)."""
-    return sum(1 for t in _IDLE_BOX_LADDER_S if idle_s >= t)
-
-
 def _balance_record(value: Any) -> tuple[dict[str, float], dict[str, dict[str, Any]]]:
     """``(dwell, emitted)`` from a persisted balance record; a flat old-shape ``{box: since}`` is all dwell."""
     if not isinstance(value, dict):
@@ -2269,10 +2262,8 @@ def _balance_record(value: Any) -> tuple[dict[str, float], dict[str, dict[str, A
     emitted: dict[str, dict[str, Any]] = {}
     if isinstance(raw_emitted, dict):
         for box, mark in raw_emitted.items():
-            rung = mark.get("rung") if isinstance(mark, dict) else None
-            busy = mark.get("busy") if isinstance(mark, dict) else None
-            if isinstance(rung, int) and not isinstance(rung, bool) and isinstance(busy, list):
-                emitted[str(box)] = {"rung": rung, "busy": sorted(str(b) for b in busy)}
+            if isinstance(mark, dict):
+                emitted[str(box)] = {}
     return dwell, emitted
 
 
@@ -2293,9 +2284,9 @@ def _balance_tick(
 ) -> dict[str, Any]:
     """Emit `IDLE-BOX` once per idle episode; return the balance record ``{dwell, emitted}`` to persist.
 
-    A box idle 15+ minutes while another box has work is announced once, and again only when its idle
-    time crosses the next `_IDLE_BOX_LADDER_S` rung or its busy-box set changes. A box that stops idling
-    drops its marker, so its next episode announces afresh. Advisory, never a refusal path; spawns
+    A box idle 15+ minutes while another box has work is announced once; a changed idle minute count or
+    busy-box list never re-announces it. A box that stops idling drops its marker, so its next episode
+    announces afresh. Advisory, never a refusal path; spawns
     nothing. Any failure returns the prior record unchanged; never raises into the tick.
     """
     try:
@@ -2326,11 +2317,9 @@ def _balance_tick(
             names = [n for n in names if n.lower() != name.lower()]
             if not names:
                 continue
-            mark = {"rung": _idle_box_rung(alert["idle_s"]), "busy": sorted(str(b) for b in alert["busy_boxes"])}
-            prior_mark = emitted.get(box)
-            if prior_mark is not None and mark["rung"] <= prior_mark["rung"] and mark["busy"] == prior_mark["busy"]:
+            if box in emitted:
                 continue
-            emitted[box] = mark
+            emitted[box] = {}
             work = ",".join(names)
             emit(
                 f"IDLE-BOX {name} idle {int(alert['idle_s'] // 60)}m while work on {work}"

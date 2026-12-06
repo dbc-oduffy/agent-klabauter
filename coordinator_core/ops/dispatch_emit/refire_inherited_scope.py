@@ -121,11 +121,26 @@ def _predecessor_kept_and_evicted_of(root: Path, resume: dict) -> tuple:
     return frozenset(kept_work.kept_fingerprints(home)), frozenset(halt_tree_evict._load(home))
 
 
-def inherited_scope(root: Path, resume: object) -> dict:
+def _adopted_of(root: Path, resume: dict, run_id: object) -> frozenset:
+    """The adopted-draft paths recorded for the refire (``run_id``) or its predecessor; empty when none or unreadable."""
+    from coordinator_core.ops.dispatch_emit.adopted_draft import adopted_paths
+
+    out: set = set()
+    for rid in (run_id, resume.get("run_id")):
+        if isinstance(rid, str) and safe_id(rid):
+            try:
+                out |= adopted_paths(root, rid)
+            except Exception:  # noqa: BLE001 -- an unreadable adoption record adopts nothing
+                pass
+    return frozenset(out)
+
+
+def inherited_scope(root: Path, resume: object, run_id: object = None) -> dict:
     """``{path: origin}`` of the paths a refire of ``resume`` inherits as declared scope.
 
     Precedence on a shared path: ``predecessor-withheld``, ``predecessor-kept``, ``predecessor-evicted``,
-    ``reviewer-applied``, ``completed-row``. ``{}`` when ``resume`` names no halted predecessor.
+    ``reviewer-applied``, ``completed-row``. ``{}`` when ``resume`` names no halted predecessor. A path the ask
+    adopted as its own draft (``adopted_draft`` of ``run_id`` or of the predecessor) is run-owned, never inherited.
     """
     if not isinstance(resume, dict):
         return {}
@@ -142,4 +157,7 @@ def inherited_scope(root: Path, resume: object) -> dict:
         out.setdefault(path, ORIGIN_REVIEWER_APPLIED)
     for path in _completed_row_writes_of(root, resume):
         out.setdefault(path, ORIGIN_COMPLETED_ROW)
+    if out:
+        for path in _adopted_of(root, resume, run_id):
+            out.pop(path, None)
     return out

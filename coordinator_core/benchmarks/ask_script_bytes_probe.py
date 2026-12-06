@@ -24,6 +24,8 @@ from typing import Optional
 _DIR = "coordinator_core/ops/dispatch_emit"
 _COMPOSER_MODULES = ("ask_compose", "ask_stage_blocks", "prompt_fragments", "emit")
 _BUDGET_SET_SHA = "58090f0776"
+# Byte size of the engine-ask script of the halted run whose manifest `manifest_arm` replays; the twin must fit beside it.
+HALTED_SCRIPT_BYTES = 450_063
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _BARE_ASK = "Fix: a short engine-ask without context is refused as over the Workflow script cap."
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -831,8 +833,161 @@ def fresh_l_plan(writes: tuple[str, ...] = FRESH_L_WRITES, notes: int = 0, plugi
     return out
 
 
+def plan_size_arm(plan_bytes: int, rows: int) -> dict:
+    """Bytes of the engine-ask script and of the plan-route script composed over a synthetic `rows`-row plan of `plan_bytes`."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, emit
+    from coordinator_core.ops.dispatch_emit.tests._size_l_plan import SIZING_REL, build_size_l_plan
+    from coordinator_core.temp_layout import managed_temp_dir
+    from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+    from coordinator_core.warm.caller_context import resolve_caller_context
+
+    plugin_root = resolve_caller_context().plugin_root
+    out: dict = {"plan_bytes": plan_bytes, "rows": rows}
+    with managed_temp_dir("ask-script-plan-size-") as tmp:
+        root, plan_rel, run_id = build_size_l_plan(Path(tmp), rows=rows, plan_bytes=plan_bytes)
+        out["plan_file_bytes"] = (root / plan_rel).stat().st_size
+        try:
+            ask = ask_compose.compose_ask_script(
+                repo_root=str(root), prompt=None, sizing_rel=SIZING_REL, run_id=run_id, session_id=None, script_path="x.mjs",
+                plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(plugin_root),
+                roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(plugin_root),
+            )
+            out["ask_script"] = _size(ask)
+        except Exception as exc:
+            out["ask_script_error"] = str(exc)[:200]
+        out["plan_route_script"] = _size(emit.emit_script(root / plan_rel, repo_root=root, **REVIEW_KW))
+    return out
+
+
+def manifest_arm(manifest: Path) -> dict:
+    """Twin bytes (or the over-cap refusal) from staging `manifest` (a `.json` or `.json.gz` run manifest) beside a script of the halted run's size (`HALTED_SCRIPT_BYTES`)."""
+    import gzip
+    from coordinator_core.ops.dispatch_emit import nested_run_contract as nrc
+    from coordinator_core.ops.dispatch_emit import reply_sidecar
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    raw = manifest.read_bytes()
+    if manifest.suffix == ".gz":
+        raw = gzip.decompress(raw)
+    run_id = "warp-2026-12-01-probe-aaaaaa-20261201T000000-bbbbbb"
+    rel = f"state/warp/{run_id}/manifest.json"
+    out: dict = {"manifest_bytes": len(raw)}
+    with managed_temp_dir("ask-script-manifest-") as tmp:
+        root = Path(tmp)
+        script = root / "scratch" / "warp" / f"{run_id}.workflow.mjs"
+        script.parent.mkdir(parents=True)
+        filler = "".join(f"// {n:06d} " + "x" * 80 + "\n" for n in range(HALTED_SCRIPT_BYTES // 90))
+        script.write_text(f"export const meta = {{ name: 'x' }}\n{filler}{nrc.STAGED_INLINE_SLOT}\nreturn 1;\n", encoding="utf-8")
+        (root / rel).parent.mkdir(parents=True)
+        (root / rel).write_bytes(raw)
+        try:
+            twin_rel = reply_sidecar._ensure_twin(root, rel, raw)
+        except reply_sidecar.StagedTwinOverCapError as exc:
+            out["refused"] = str(exc)
+            return out
+        readers = sorted((root / reply_sidecar.READER_ROOT).glob("*.js")) if (root / reply_sidecar.READER_ROOT).is_dir() else []
+        out["twin"] = (root / twin_rel).stat().st_size if twin_rel else None
+        out["part_readers"] = [p.stat().st_size for p in readers]
+    return out
+
+
+OBJECTIVE_ARMS = ("xs", "s", "m_plus")
+ALL_SHAPE_NAMES = (
+    "bare", "raw_blitz", "split_production", "research_belt",
+    *(f"objective_{a}" for a in OBJECTIVE_ARMS), *(f"objective_{a}_hoisted" for a in OBJECTIVE_ARMS),
+)
+
+
+def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
+    """Byte size of every ask composition shape, runner cap lifted and hoisting on: {shapes, max_bytes, ceiling, margin}.
+
+    Shapes: the bare ask, raw plus a 279KB blitz, the in-run-commit split (production), the bare ask with two
+    research-belt providers, and objective legs for `OBJECTIVE_ARMS` via `_reacher_leg_probe.compose_cell`:
+    `objective_<arm>` unhoisted, the literal-text shape the composer tests compose, and `objective_<arm>_hoisted`.
+    Every shape except the split composes with no `staged_out` sink, the no-staging worst case; the split reuses
+    `compose_in_run_commit_split` and carries its sink. `margin` is the ceiling less `max_bytes`."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
+    from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+    from coordinator_core.ops.dispatch_emit.tests._reacher_leg_probe import compose_cell
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_objective_legs import _OBJ
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_script_byte_headroom import _padded_plan_blitz_text
+
+    if plugin_root is None:
+        from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
+
+        plugin_root = resolve_plugin_root()
+
+    def _bare(text: str = "") -> str:
+        kw: dict = {"plan_blitz_text": text} if text else {}
+        return ask_compose.compose_ask_script(
+            repo_root=str(_REPO_ROOT), prompt="probe ask", sizing_rel=None, run_id="ask-probe-000000",
+            session_id="probe", script_path="scratch/warp/x.mjs", **kw,
+        )
+
+    def _research_belt(p: _Patches) -> str:
+        providers = [
+            {"plugin": n, "agent_type": f"{n}:worker", "model": "sonnet", "min_sizing": "M",
+             "research_items_any_size": False, "any_size": False, "missing": False}
+            for n in ("alpha-plug", "beta-plug")
+        ]
+        p.setattr(ask_compose, "_resolve_belts", lambda *_a, **_k: (providers, providers, []))
+        return _bare()
+
+    def _objective(p: _Patches, arm: str, hoisted: bool) -> str:
+        p.setattr(prompt_fragments, "HOIST_ENABLED", hoisted)
+        return compose_cell(p, arm, objective=_OBJ)
+
+    builders = {
+        "bare": lambda p: _bare(),
+        "raw_blitz": lambda p: _bare(_padded_plan_blitz_text()),
+        "split_production": lambda p: compose_in_run_commit_split("production", plugin_root, p),
+        "research_belt": _research_belt,
+        **{f"objective_{a}": (lambda p, a=a: _objective(p, a, False)) for a in OBJECTIVE_ARMS},
+        **{f"objective_{a}_hoisted": (lambda p, a=a: _objective(p, a, True)) for a in OBJECTIVE_ARMS},
+    }
+    shapes: dict = {}
+    for name in ALL_SHAPE_NAMES:
+        p = _Patches()
+        try:
+            _fixture_stack(p, plugin_root)
+            shapes[name] = _size(builders[name](p))
+        finally:
+            p.undo()
+    top = max(shapes.values())
+    return {"shapes": shapes, "max_bytes": top, "ceiling": ceiling, "margin": ceiling - top}
+
+
+def _flag_value(argv: list[str], flag: str, default: Optional[int] = None) -> int:
+    """Integer value following `flag`; exits with a usage message when absent without a default, missing or non-numeric."""
+    if flag not in argv:
+        if default is None:
+            raise SystemExit(f"{flag} requires an integer value")
+        return default
+    i = argv.index(flag) + 1
+    try:
+        return int(argv[i])
+    except (IndexError, ValueError):
+        raise SystemExit(f"{flag} requires an integer value") from None
+
 
 def main(argv: list[str]) -> int:
+    if "--plan-bytes" in argv:
+        rows = _flag_value(argv, "--rows", 14)
+        print(json.dumps(plan_size_arm(_flag_value(argv, "--plan-bytes"), rows)))
+        return 0
+    if "--fresh-l" in argv:
+        print(json.dumps(fresh_l_plan(notes=_flag_value(argv, "--notes", 0))))
+        return 0
+    if "--manifest" in argv:
+        default = _REPO_ROOT / _DIR / "tests" / "fixtures" / "manifest_e9481e_0725e6.json.gz"
+        from coordinator_core.ops.dispatch_emit.compose_size_probe import flag_text
+
+        given = flag_text(argv, "--manifest")
+        print(json.dumps(manifest_arm(Path(given) if given else default)))
+        return 0
+    if "--all-shapes" in argv:
+        print(json.dumps(all_shape_bytes()))
+        return 0
     if "--at-sha" in argv:
         _install_sha_modules(argv[argv.index("--at-sha") + 1])
     if "--attribute" in argv:
@@ -849,12 +1004,12 @@ def main(argv: list[str]) -> int:
             from coordinator_core.warm.caller_context import resolve_caller_context
 
             _fixture_stack(p, resolve_caller_context().plugin_root)
-            n = int(argv[argv.index("--pad-notes") + 1])
+            n = _flag_value(argv, "--pad-notes")
             print(json.dumps(refire_table(_padded_plan_blitz_text(), (1, n))))
         finally:
             p.undo()
         return 0
-    pad = int(argv[argv.index("--pad-blitz") + 1]) if "--pad-blitz" in argv else 0
+    pad = _flag_value(argv, "--pad-blitz", 0)
     print(json.dumps(measure(literals="--no-literals" not in argv, pad_blitz=pad)))
     return 0
 

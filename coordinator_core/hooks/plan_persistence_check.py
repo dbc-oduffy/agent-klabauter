@@ -283,8 +283,9 @@ def _flatten(prose: str, *, alternative: Optional[str] = None, anchor: Optional[
 def _idempotent_text(commit_cmd: str) -> str:
     return _flatten(
         "PLAN ALREADY PERSISTED (byte-identical) -- commit if not "
-        "yet done, route the body through coordinator:sizing to close "
-        "it out, and write review artifacts to disk.",
+        "yet done, submit the ask through the engine ask "
+        '(Workflow({name: "coordinator:engine-ask", args: {ask: "<PM verbatim>"}})), '
+        "which sizes in-run, and write review artifacts to disk.",
         alternative=commit_cmd,
         anchor=_WIKI_ANCHOR,
     )

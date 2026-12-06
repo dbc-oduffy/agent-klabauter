@@ -118,4 +118,5 @@ def test_base_scout_schema_unchanged():
 def test_constants():
     assert OP_SIZING_ASSEMBLE_SCOUTED == "sizing.assemble_scouted"
     assert HALT_EXEC_REFUSED == "exec_refused"
+    assert ac.HALT_SCOUT_NO_SHELL_CALL == "scout_no_shell_call" != HALT_EXEC_REFUSED
     assert ac.HALT_EXEC_REFUSED is HALT_EXEC_REFUSED

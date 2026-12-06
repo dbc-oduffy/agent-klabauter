@@ -23,7 +23,7 @@ _VERDICTS_MAX = 512
 _VERDICTS: dict = {}
 
 UNDRIVEN_HALT_AGE_S: float = 1800.0
-_POSITIVE_DEAD_BASES = frozenset({"stable-pid", "harness-registry-superseded", "host-gone"})
+_POSITIVE_DEAD_BASES = frozenset({"stable-pid", "harness-registry-superseded", "host-gone", "terminal-receipt"})
 
 _REMOTE_CLEARED = frozenset({"ended", "landed", "cleared", "done"})
 _REMOTE_DEAD = frozenset({"halted", "failed", "dead"})

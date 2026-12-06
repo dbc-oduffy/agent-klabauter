@@ -127,23 +127,17 @@ def main(argv: "list[str] | None" = None) -> int:
 
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"probe-onboarding-currency: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
+            engine_failure.message(
+                "probe-onboarding-currency", exc, effect="The currency probe is inconclusive; the run continues."
+            ),
             file=sys.stderr,
         )
-        print(f"inconclusive(probe-infra: AGENT_KLABAUTER_ROOT resolution failed: {exc})")
-        return 0
-    except ImportError as exc:
-        print(
-            f"probe-onboarding-currency: coordinator_core.ops.probe_onboarding_currency "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            f"inconclusive(probe-infra: coordinator_core.ops.probe_onboarding_currency "
-            f"not importable: {exc})"
-        )
+        print(f"inconclusive(probe-infra: engine unreachable, cause {engine_failure.classify(exc)})")
         return 0
     return op_main((sys.argv[1:] if argv is None else argv))
 

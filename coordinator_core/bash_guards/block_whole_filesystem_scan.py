@@ -15,8 +15,10 @@ Denied when the search root is `/`, a drive root (`C:`, `C:/`, `C:` plus a backs
 A root that appears only inside a pattern or option value (`-path /x/y`,
 `-name`, the pattern operand) is not a search root and is allowed.
 
-A repo-root `grep -r`/`rg`/`find` is not a whole-drive scan: it allows here and is handled by
-`rewrite_repo_root_search` (git grep rewrite or advisory).
+A recursive `grep`/`rg` rooted at a repo root (holds `.git`) that walks an uncovered heavy tree
+(scratch, data, ...) denies, `--include` or not; it allows when an `--exclude-dir` (rg: `-g '!dir'`)
+covers every heavy child, when it names a source subdir, or when `rewrite_repo_root_search` rewrites
+it to a tracked-files `git grep`. A repo-root `find` is handled by that leg (advisory).
 """
 
 from __future__ import annotations
@@ -228,6 +230,68 @@ def _huge_scan_targets(head: str, args: List[str]) -> Optional[List[str]]:
     return None
 
 
+def _rg_exclude_globs(args: List[str]) -> List[str]:
+    """Directory names an rg `-g '!name'` / `--glob=!name` excludes."""
+    out: List[str] = []
+    for i, a in enumerate(args):
+        if a.startswith("--glob=") or a.startswith("--iglob="):
+            raw = a.split("=", 1)[1]
+        elif a in ("-g", "--glob", "--iglob") and i + 1 < len(args):
+            raw = args[i + 1]
+        elif a.startswith("-g") and len(a) > 2 and not a.startswith("--"):
+            raw = a[2:]
+        else:
+            continue
+        raw = raw.strip("\"'")
+        if raw.startswith("!"):
+            out.append(raw[1:].strip("/").removeprefix("**/").removesuffix("/**").strip("/"))
+    return out
+
+
+def _uncovered_heavy_children(toks: List[str], root: str) -> List[str]:
+    """Heavy-tree directories directly under `root` that the command does not exclude."""
+    try:
+        with os.scandir(root) as it:
+            heavy = sorted(e.name for e in it if e.name in HEAVY_TREE_NAMES and e.is_dir())
+    except OSError:
+        return []
+    args = toks[1:]
+    globs = _exclude_globs(args) + _rg_exclude_globs(args)
+    return [n for n in heavy if not _covered(n, globs)]
+
+
+def _git_grep_rewrites(toks: List[str], eff: Optional[str]) -> bool:
+    """True when rewrite_repo_root_search turns this command into a tracked-files-only `git grep`."""
+    try:
+        import shlex
+
+        from coordinator_core.bash_guards.rewrite_repo_root_search import _plan_segment
+
+        plan = _plan_segment(shlex.join(toks), eff)
+    except Exception:
+        return False
+    return bool(plan) and plan[0] == "rewrite"
+
+
+def _repo_root_walk_reason(toks: List[str], target: str, path: str, eff: Optional[str]) -> Any:
+    """Deny record for a recursive grep/rg rooted at a repo root that walks an uncovered heavy tree."""
+    if not (token_matches_binary(toks[0], "rg") or any(token_matches_binary(toks[0], g) for g in ("grep", "egrep", "fgrep"))):
+        return None
+    if not (os.path.isdir(path) and os.path.exists(os.path.join(path, ".git"))):
+        return None
+    uncovered = _uncovered_heavy_children(toks, path)
+    if not uncovered or _git_grep_rewrites(toks, eff):
+        return None
+    from coordinator_core.guard_messages.alternative_record import AdaptableOffer
+
+    names = ", ".join(uncovered)
+    return _record(
+        f"BLOCKED: `{toks[0]}` over repo root {target} walks {names}; --include narrows the files read, not the tree walked.",
+        " Use project_semantic_search or example-retrieval-repo, scan a source subdir, or add --exclude-dir for " + names + ".",
+        AdaptableOffer(template="scan a source subdir, or exclude the heavy trees", what_to_adapt="the subdir or exclude list"),
+    )
+
+
 def _huge_tree_reason(toks: List[str], cwd: Optional[str], cmd_text: str) -> Any:
     targets = _huge_scan_targets(toks[0], toks[1:])
     if targets is None:
@@ -242,6 +306,10 @@ def _huge_tree_reason(toks: List[str], cwd: Optional[str], cmd_text: str) -> Any
         if eff and not (target.startswith(("/", "\\", "~")) or re.match(r"^[A-Za-z]:", target)):
             path = resolve_relative(eff, target) or target
         kind = _huge_tree_kind(path)
+        if kind is None and (eff or os.path.isabs(path)):
+            walk = _repo_root_walk_reason(toks, target, path, eff)
+            if walk:
+                return walk
         if kind and os.path.isfile(path):
             continue
         if kind == "scratch" and token_matches_binary(toks[0], "du"):

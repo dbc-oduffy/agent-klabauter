@@ -5,10 +5,10 @@ import importlib.util
 import json
 import os
 import re
-import threading
 import socket
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,15 @@ pg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pg)
 
 SID = "01a1c000-0000-7000-8000-00000000c0c0"
+
+
+@pytest.fixture(autouse=True)
+def _live_grok_rows_are_roots(monkeypatch):
+    """grok's summary.json names each fixture session a root, which session_role requires before a row enrolls."""
+    import sys
+    sys.path.insert(0, str(BIN))
+    from _unimatrix.adapters import grok
+    monkeypatch.setattr(grok, "native_session_kind", lambda *a, **k: "headless")
 
 
 def load_script(filename):
@@ -126,6 +135,19 @@ def test_taken_name_and_target_are_skipped(tmp_path: Path) -> None:
     assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name})] == [name + "-2"]
     assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name, name + "-2"})] == [name + "-3"]
     assert pg.discover_peers(home, lambda p: True, taken_targets={SID}) == []
+
+
+def test_surviving_grok_keeps_its_allocated_name_when_a_new_sibling_arrives(tmp_path: Path) -> None:
+    repo = tmp_path / "myrepo"
+    repo.mkdir()
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 11, "cwd": str(repo)},
+                               {"session_id": other, "pid": 22, "cwd": str(repo)}])
+    held = {SID: "grok-myrepo-2"}
+    rows = pg.discover_peers(home, pid_alive=lambda pid: True, held_names=held)
+    assert {p["target"]: p["name"] for p in rows} == {SID: "grok-myrepo-2", other: "grok-myrepo"}
+    rows = pg.discover_peers(home, pid_alive=lambda pid: pid == 22, held_names=held)
+    assert {p["target"]: p["name"] for p in rows} == {other: "grok-myrepo"}
 
 
 def test_grok_home_honours_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,6 +321,32 @@ def test_post_agent_mail_has_no_unlink_on_any_failure_path(tmp_path: Path, monke
     assert len(list((root / "pending").glob("*.json"))) == 2
 
 
+def test_delivery_keeps_legacy_timeout_keyword_and_positional_slots(tmp_path: Path, monkeypatch) -> None:
+    cwd = str(tmp_path)
+    home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": cwd}])
+    peer = {"target": SID, "cwd": cwd, "grok_home": home}
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "default-home"))
+    posted = []
+
+    def post(home, session_id, text):
+        posted.append((home, session_id, text))
+        return "received"
+
+    def runner(*args, **kwargs):
+        pytest.fail("inbox delivery spawned a process")
+
+    monkeypatch.setattr(pg._grok(), "post_agent_mail", post)
+    assert asyncio.run(pg.deliver(SID, cwd, "module keyword", timeout=1, home=home)) == "received"
+    assert asyncio.run(pg.deliver(SID, cwd, "module positional", 1, "grok", runner, home)) == "received"
+    adapter = pg.GrokAdapter()
+    assert asyncio.run(adapter.deliver(peer, "adapter keyword", timeout=1)) == "received"
+    assert asyncio.run(adapter.deliver({**peer, "grok_home": None}, "adapter positional",
+                                       1, "grok", runner, home)) == "received"
+    assert posted == [(home, SID, text) for text in (
+        "module keyword", "module positional", "adapter keyword", "adapter positional",
+    )]
+
+
 def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Path) -> None:
     cwd = str(tmp_path)
     home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": cwd, "tty": "/dev/ttys004"}])
@@ -316,6 +364,30 @@ def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Pat
     assert result["written"] is True and result["channel"] == "agent-inbox"
     assert seen == ["UNIMATRIX-AGENT-MAIL [example-game-workbench-repo-fe] ping"]
     assert list((home / "unimatrix-inbox" / SID / "pending").glob("*.json")) == []
+
+
+def test_cli_returns_delivery_receipt_while_the_agent_turn_is_pending(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GROK_HOME", str(tmp_path))
+    turn_started = threading.Event()
+    release_turn = threading.Event()
+    turn_finished = threading.Event()
+
+    def handle(_):
+        turn_started.set()
+        release_turn.wait(2)
+        turn_finished.set()
+
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = handle
+    inbox.start()
+    try:
+        assert pg.main([SID, str(tmp_path), "peer request"]) == 0
+        assert json.loads(capsys.readouterr().out)["written"] is True
+        assert turn_started.wait(2)
+        assert not turn_finished.is_set()
+    finally:
+        release_turn.set()
+        inbox.stop()
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
@@ -444,6 +516,7 @@ def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> Non
     assert pg.record_launch(tmp_path, json.dumps({"sessionId": SID}), str(tmp_path)) == SID
     assert pg._resumable_path(tmp_path, SID).is_file()
     assert pg.record_launch(tmp_path, "{}", str(tmp_path)) is None
+
 
 
 def test_mail_is_acked_before_its_turn_runs_and_turns_run_one_at_a_time(tmp_path):

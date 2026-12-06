@@ -164,19 +164,93 @@ def _vibe_conversations(names: list[str]) -> list[str]:
     return ids
 
 
+def _agy_root(home: Path) -> Path:
+    env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    return Path(env) if env else home / ".gemini" / "antigravity-cli"
+
+
+def _settings_home(home: Path) -> Path:
+    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if env:
+        return Path(env)
+    new, legacy = home / ".agent-coordinator-settings", home / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
+
+
+def _lock_held(path: Path) -> bool:
+    """True while another process holds the presence lock `path` (Windows byte-range lock)."""
+    try:
+        import msvcrt
+        with path.open("r+b") as fh:
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    except (ImportError, OSError, AttributeError):
+        return False
+    return False
+
+
+def _leg_records(dirs: list[Path]) -> dict[str, dict[str, Any]]:
+    """{conversation: record} from `agy-legs/*.json` under each dir; unreadable files are skipped."""
+    out: dict[str, dict[str, Any]] = {}
+    for d in dirs:
+        try:
+            entries = sorted(d.glob("*.json"))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                rec = json.loads(entry.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict):
+                out.setdefault(str(rec.get("conversation") or entry.stem), rec)
+    return out
+
+
+def _find_live_windows(
+    pid: Optional[int], cwd: Optional[str], home: Path, held: Callable[[Path], bool]
+) -> dict[str, Any]:
+    """Agy sessions whose `<root>/presence/<conv>.lock` is held; pid and cwd come from the matching
+    `agy-legs/<conv>.json` record (None when none). No process is spawned."""
+    root = _agy_root(home)
+    presence = root / "presence"
+    try:
+        locks = sorted(e for e in presence.iterdir() if e.suffix == ".lock" and not e.name.startswith("."))
+    except OSError:
+        return {"sessions": []}
+    legs = _leg_records([root / "agy-legs", _settings_home(home) / "unimatrix" / "agy-legs"])
+    sessions: list[dict[str, Any]] = []
+    for lock in locks:
+        if not held(lock):
+            continue
+        rec = legs.get(lock.stem, {})
+        agy_pid = next((rec[k] for k in ("agy_pid", "pid")
+                        if type(rec.get(k)) is int and rec[k] > 0), None)
+        rec_cwd = rec.get("cwd") if isinstance(rec.get("cwd"), str) else None
+        if (pid is not None and agy_pid != pid) or (cwd is not None and rec_cwd != cwd):
+            continue
+        sessions.append({"agent": "antigravity", "pid": agy_pid, "cwd": rec_cwd, "conversation": lock.stem})
+    return {"sessions": sorted(sessions, key=lambda s: (s["pid"] or 0, s["conversation"]))}
+
+
 def find_live(
     pid: Optional[int] = None,
     cwd: Optional[str] = None,
     *,
     run: Callable[..., Any] = subprocess.run,
     home: Optional[Path] = None,
+    held: Callable[[Path], bool] = _lock_held,
 ) -> dict[str, Any]:
     """Live agy/codex TUIs matching `pid` and/or `cwd` (both None -> all), as
     `{"sessions": [{agent, pid, cwd, conversation}], "unsupported"?: reason}`.
-    Never raises on a missing/failed `ps` or `lsof`: returns `unsupported` instead."""
-    if sys.platform == "win32":
-        return _unsupported("no lsof on Windows")
+    Never raises on a missing/failed `ps` or `lsof`: returns `unsupported` instead.
+    On win32 only agy is listed, from presence locks and agy-legs records (`held` probes a lock)."""
     home = Path(home) if home is not None else Path.home()
+    if sys.platform == "win32":
+        return _find_live_windows(pid, cwd, home, held)
     try:
         ps = run(["ps", "-axo", "pid=,tty=,args="], capture_output=True, text=True, timeout=_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:

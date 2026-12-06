@@ -53,11 +53,13 @@ def test_indeterminate_status_before_is_a_finding_the_retest_remedies():
     assert ltt.retest_step(findings, {})["remedy"] == REMEDY
 
 
-def test_step_exhausts_after_the_bounded_attempts():
+def test_step_exhausts_only_when_a_retest_would_repeat_its_witness():
     findings = [ltt.zero_fail_finding("d")]
-    spent = {ltt.RETEST_ATTEMPTS_PARAM: hrc.MAX_IN_RUN_REMEDY_ATTEMPTS}
+    witness = ltt.retest_step(findings, {})["witness"]
+    spent = {ltt.RETEST_ATTEMPTS_PARAM: 1, ltt.RETEST_WITNESS_PARAM: witness}
     assert ltt.retest_step(findings, spent)["exhausted"] is True
     assert ltt.retest_step(findings, {ltt.RETEST_ATTEMPTS_PARAM: 1})["exhausted"] is False
+    assert ltt.retest_step(findings, {ltt.RETEST_ATTEMPTS_PARAM: 1, ltt.RETEST_WITNESS_PARAM: "other"})["exhausted"] is False
 
 
 def test_step_names_the_red_reverify_test_file_as_its_node():

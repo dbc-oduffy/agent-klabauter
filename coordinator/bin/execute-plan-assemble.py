@@ -60,14 +60,12 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"execute-plan-assemble: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("execute-plan-assemble", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
-        print(
-            f"execute-plan-assemble: coordinator_core.execute_plan_assemble.apply "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("execute-plan-assemble", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     return mod.main(argv)

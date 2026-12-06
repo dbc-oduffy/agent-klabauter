@@ -233,7 +233,7 @@ def _resolve_registry_dir() -> Path:
            (test isolation + the 4 production readers named in _machine_local.py).
         2. <settings-home>/machine-local — via coordinator_core._settings_home,
            itself COORDINATOR_SETTINGS_HOME when set, else
-           .coordinator-claude-settings under CLAUDE_HOME or the home directory.
+           .agent-coordinator-settings under CLAUDE_HOME or the home directory.
 
     Pre-migration this read .claude/machine-local under CLAUDE_HOME or the home
     directory (the bug this

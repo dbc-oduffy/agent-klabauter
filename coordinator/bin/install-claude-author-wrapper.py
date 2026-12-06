@@ -63,6 +63,14 @@ def _render_windows_launchers(argv: "list[str]") -> int:
     return mod.main(forwarded)
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if ran else engine_failure.EFFECT_NOT_RUN
+    return engine_failure.message("install-claude-author-wrapper.py", exc, effect=effect)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     argv = (sys.argv[1:] if argv is None else argv)
     if "-h" in argv or "--help" in argv:
@@ -71,14 +79,8 @@ def main(argv: "list[str] | None" = None) -> int:
 
     try:
         run_op_main = _resolve_run_op_main()
-    except RuntimeError as exc:
-        print(f"install-claude-author-wrapper.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(
-            f"install-claude-author-wrapper.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     if not any(a == "--wrapper-src" or a.startswith("--wrapper-src=") for a in argv):
@@ -87,11 +89,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         code = run_op_main("coordinator_core.ops.install_claude_author_wrapper", argv)
     except ImportError as exc:
-        print(
-            f"install-claude-author-wrapper.py: coordinator_core.ops.install_claude_author_wrapper "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc, ran=True), file=sys.stderr)
         return 1
 
     if code == 0 and os.name == "nt":

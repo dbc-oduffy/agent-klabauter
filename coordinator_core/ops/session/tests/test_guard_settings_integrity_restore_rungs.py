@@ -308,7 +308,7 @@ def test_ambient_settings_home_unrelated_to_config_dir_is_not_trusted(tmp_path, 
     is unset, and `settings_home()` is monkeypatched to a SEPARATE 'ambient
     machine home' that happens to carry a healthy backup -- mirroring the
     real coordinator-content-repo failure where only `CLAUDE_CONFIG_DIR` was set and the
-    host's real `~/.coordinator-claude-settings` leaked in. Must NOT restore
+    host's real `~/.agent-coordinator-settings` leaked in. Must NOT restore
     from it: rung 3 should report no candidate, same as an empty settings
     home. Fails against the pre-fix code (which restores)."""
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
@@ -317,7 +317,7 @@ def test_ambient_settings_home_unrelated_to_config_dir_is_not_trusted(tmp_path, 
     _write_json(config_dir / "settings.json", _UNHEALTHY)
 
     ambient_home = tmp_path / "unrelated-real-home"
-    ambient_settings_home = ambient_home / ".coordinator-claude-settings"
+    ambient_settings_home = ambient_home / ".agent-coordinator-settings"
     ambient_settings_home.mkdir(parents=True)
     backup = ambient_settings_home / "settings.json.known-good-20260728T211900"
     _write_json(backup, _HEALTHY)
@@ -335,7 +335,7 @@ def test_fresh_clone_gap_recovers_without_settings_home_override(tmp_path, monke
     explicit `COORDINATOR_SETTINGS_HOME` override -- the common case, since
     the override is opt-in. Here `config_dir` is genuinely shaped like
     `<home>/.claude`, so its sibling settings home
-    (`<home>/.coordinator-claude-settings`) is trusted and searched."""
+    (`<home>/.agent-coordinator-settings`) is trusted and searched."""
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     home = tmp_path / "home"
     home.mkdir()
@@ -343,7 +343,7 @@ def test_fresh_clone_gap_recovers_without_settings_home_override(tmp_path, monke
     config_dir.mkdir()
     _write_json(config_dir / "settings.json", _UNHEALTHY)
 
-    settings_home_dir = home / ".coordinator-claude-settings"
+    settings_home_dir = home / ".agent-coordinator-settings"
     settings_home_dir.mkdir()
     backup = settings_home_dir / "settings.json.known-good-20260728T211900"
     _write_json(backup, _HEALTHY)

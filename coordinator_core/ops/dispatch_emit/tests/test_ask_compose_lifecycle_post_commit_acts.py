@@ -37,7 +37,7 @@ def _script(monkeypatch) -> str:
 def test_the_verify_prompt_names_the_lifecycle_acts(monkeypatch):
     script = _script(monkeypatch).replace("\\'", "'")
     assert "baton_archive" in script and "plan_implemented" in script
-    assert "post_commit_acts from (commit, sha_reply, sha_memo, baton_archive, plan_implemented, bug_close)" in script
+    assert "post_commit_acts from (commit, sha_reply, sha_memo, baton_archive, plan_implemented, bug_close, published_check)" in script
 
 
 def test_the_plan_brief_keeps_post_commit_acts_out_of_the_spine(monkeypatch):

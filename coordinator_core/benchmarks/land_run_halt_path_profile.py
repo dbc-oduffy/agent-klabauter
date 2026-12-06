@@ -16,7 +16,7 @@ stall_ms, retry_safe, attribution}`.
 run's chunk (one row, at `WITHHELD_RUN_DIRS` run dirs unless `--run-dirs` is given). `--stall-ms M` blocks
 the first halt-path file read M ms (in-process monkeypatch of the read primitives, never in prod code);
 `reply_returned` is true when the call answered a dict before that stall ended. Exit 2 when any row is
-over `BAR_MS` (DR-344), else 0. The fixture lives under `<repo>/scratch/` and is removed on exit; the
+over `BAR_MS`, else 0. The fixture lives under `<repo>/scratch/` and is removed on exit; the
 settings home is pinned inside it.
 """
 
@@ -378,7 +378,7 @@ def main(argv: list) -> int:
     print(json.dumps([asdict(r) for r in rows], indent=1))
     over = [r for r in rows if r.process_time_ms > BAR_MS]
     if over:
-        print(f"KILL-GATE: {AXIS} over {BAR_MS:.0f}ms process time (DR-344) at N={[r.run_dirs for r in over]}", file=sys.stderr)
+        print(f"KILL-GATE: {AXIS} over {BAR_MS:.0f}ms process time at N={[r.run_dirs for r in over]}", file=sys.stderr)
         return 2
     return 0
 

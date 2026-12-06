@@ -154,6 +154,17 @@ def _slot_order_fn():
     return slot_order
 
 
+def _ue_run_block_refusal(repo_root: Path) -> str | None:
+    """The run-block refusal line for `repo_root`, or None."""
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import require_colocated_engine_on_path
+
+    require_colocated_engine_on_path(__file__)
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
+
+    return ue_mandatory_belt.run_block_refusal(repo_root)
+
+
 def _latest_wave_slot(trail_dir: Path, baton_id: str) -> Path | None:
     """The wave slot holding this baton's LATEST pointer records, or None if it has none.
 
@@ -1036,6 +1047,7 @@ def _emit_repair(args, repo_root: Path, trail_dir: Path, plugin_root: Path, engi
         # guess a repo-relative substitute, so spine validation simply never ran on a repair while
         # every wave fire got it.
         "pluginAgentsAvailable": plugin_agents,
+        "leanAgentsAvailable": pba.lean_agents_arg(plugin_root),
         "plan_review": plan_review,
     }
     spine_check_cli = args.spine_check_cli or pba._default_spine_check_cli(plugin_root)
@@ -1463,6 +1475,7 @@ def _emit_single_from_sizing(
         "mode": "single",
         "plan_review": plan_review,
         "pluginAgentsAvailable": plugin_agents,
+        "leanAgentsAvailable": pba.lean_agents_arg(plugin_root),
         "engineRef": engine_ref,
         "batons": [baton],
     }
@@ -1665,6 +1678,10 @@ def main(argv=None) -> int:
         return EXIT_REFUSED
 
     repo_root = Path(args.repo_root).resolve()
+    blocked = _ue_run_block_refusal(repo_root)
+    if blocked is not None:
+        print(blocked, file=sys.stderr)
+        return EXIT_REFUSED
     trail_dir = Path(args.trail_dir).resolve()
     plugin_root = Path(args.plugin_root).resolve() if args.plugin_root else _resolve_plugin_root()
     pba = _plan_blitz_args()
@@ -1997,6 +2014,7 @@ def main(argv=None) -> int:
             "trailDir": str(trail_dir),
             "gateReportPath": str(report_path),
             "pluginAgentsAvailable": plugin_agents,
+            "leanAgentsAvailable": pba.lean_agents_arg(plugin_root),
             "plan_review": plan_review,
             # The code this fire will actually run, stamped where it is knowable. A fire is a
             # FROZEN COPY of `plan-blitz.mjs` with its args bound in, so a wave fired an hour ago

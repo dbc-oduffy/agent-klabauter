@@ -727,3 +727,189 @@ class TestFinalReportPersistence:
             "\n".join([_text_line("earlier"), _text_line("later, the real one")]) + "\n"
         )
         assert _last_assistant_text(str(transcript)) == "later, the real one"
+
+
+# ---------------------------------------------------------------------------
+# Terse-reply shaping: advisory always, shaped reply only when the switch is on
+# ---------------------------------------------------------------------------
+
+_LONG_REPORT = (
+    "DONE: C1\n## Findings\n"
+    + "\n".join(f"finding line {i}" for i in range(40))
+    + "\nrevise_items: [{\"id\":\"R2\",\"status\":\"met\"}]\n"
+    + "<exit-status>DONE</exit-status>"
+)
+
+
+def _stop_payload(sid: str, agent_id: str, transcript: Path) -> dict:
+    return {
+        "session_id": sid,
+        "agent_id": agent_id,
+        "agent_type": "executor",
+        "agent_transcript_path": str(transcript),
+        "hook_event_name": "SubagentStop",
+    }
+
+
+def _friction_rows(tmp_path: Path) -> list:
+    log = tmp_path / ".coordinator-local" / "hook-friction.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def _stop(tmp_path: Path, sid: str, agent_id: str, text: str) -> dict:
+    from coordinator_core.hooks.subagent_zero_tool_use import _handler
+
+    ctx = _ctx(tmp_path)
+    sidecar = _provision_report_sidecar(tmp_path, sid, agent_id)
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(_text_line(text, extra_tool_use=1) + "\n")
+    result = _run(_handler(_stop_payload(sid, agent_id, transcript), repo_root=ctx.repo_root))
+    return {"result": result, "sidecar": sidecar}
+
+
+class TestTerseReplyShaping:
+    def test_switch_off_persists_logs_advisory_and_returns_no_decision(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", False)
+        out = _stop(tmp_path, "sess-shape-off", "agent-shape-off", _LONG_REPORT)
+
+        assert out["result"] == {}
+        assert "finding line 39" in out["sidecar"].read_text(encoding="utf-8")
+        rows = [r for r in _friction_rows(tmp_path) if r["kind"] == "terse_reply_advisory"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["shaping_enabled"] is False
+        assert row["sidecar_path"].endswith("report.md")
+        assert "We want your opinions and feedback" in row["advisory"]
+        assert "easy to share and act on" in row["advisory"]
+        assert row["would_be_reply"].splitlines()[1] == f"Sidecar: {row['sidecar_path']}"
+        assert "finding line 39" not in row["would_be_reply"]
+        assert '<exit-status>DONE</exit-status>' in row["would_be_reply"]
+        assert 'revise_items: [{"id":"R2","status":"met"}]' in row["would_be_reply"]
+
+    def test_switch_on_returns_shaped_reply_and_never_a_decision(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.hooks.subagent_zero_tool_use import SHAPED_REPLY_KEY
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        out = _stop(tmp_path, "sess-shape-on", "agent-shape-on", _LONG_REPORT)
+
+        result = out["result"]
+        assert "decision" not in result
+        assert set(result) == {SHAPED_REPLY_KEY}
+        reply = result[SHAPED_REPLY_KEY]
+        assert "Sidecar: .coordinator-local/subagent-share/sess-shape-on/report.md" in reply
+        assert "finding line 39" not in reply
+        assert "We want your opinions and feedback" in reply
+        assert "easy to share and act on" in reply
+        rows = [r for r in _friction_rows(tmp_path) if r["kind"] == "terse_reply_advisory"]
+        assert len(rows) == 1 and rows[0]["shaping_enabled"] is True
+
+    def test_failed_persist_drops_nothing_with_shaping_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.hooks import subagent_zero_tool_use as szt
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        monkeypatch.setattr(szt, "_persist_final_report_sync", lambda *_a, **_k: None)
+        out = _stop(tmp_path, "sess-nopersist", "agent-nopersist", _LONG_REPORT)
+
+        assert out["result"] == {}
+
+    def test_short_reply_is_untouched_either_way(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        out = _stop(tmp_path, "sess-short", "agent-short", "DONE: C1\nSidecar: a/b.md")
+
+        assert out["result"] == {}
+        assert _friction_rows(tmp_path) == []
+
+    def test_blank_verdict_sidecar_adds_the_flag(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        out = _stop(tmp_path, "sess-blank", "agent-blank", _LONG_REPORT)
+
+        assert "sidecar verdict: blank" in next(iter(out["result"].values()))
+
+    def test_no_provisioned_sidecar_drops_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.hooks.subagent_zero_tool_use import _handler
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        ctx = _ctx(tmp_path)
+        transcript = tmp_path / "transcript.jsonl"
+        transcript.write_text(_text_line(_LONG_REPORT) + "\n")
+        result = _run(_handler(
+            _stop_payload("sess-nosc", "agent-nosc", transcript), repo_root=ctx.repo_root
+        ))
+
+        assert result == {}
+        rows = _friction_rows(tmp_path)
+        assert len(rows) == 1 and rows[0]["would_be_reply"] is None
+
+    @pytest.mark.parametrize("marker", ["../../etc/passwd", "/etc/passwd"])
+    def test_agent_marker_escaping_the_root_is_never_followed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+    ) -> None:
+        from coordinator_core.hooks.subagent_zero_tool_use import _handler
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        ctx = _ctx(tmp_path)
+        transcript = tmp_path / "transcript.jsonl"
+        transcript.write_text(_text_line(_LONG_REPORT + f"\nSidecar: {marker}") + "\n")
+        result = _run(_handler(
+            _stop_payload("sess-esc", "agent-esc", transcript), repo_root=ctx.repo_root
+        ))
+
+        assert result == {}
+        rows = _friction_rows(tmp_path)
+        assert len(rows) == 1 and rows[0]["sidecar_path"] is None
+
+    @pytest.mark.parametrize("fence", ["```", "~~~"])
+    def test_fenced_report_is_shaped_and_never_echoed_as_status_or_field(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fence: str
+    ) -> None:
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        text = (
+            f"{fence}\nSECRET-BODY line\ngate-blocker: quoted-in-fence\n{fence}\n"
+            "DONE: C1\n<exit-status>DONE</exit-status>"
+        )
+        out = _stop(tmp_path, f"sess-fence{len(fence)}{fence[0] == '~'}", "agent-fence", text)
+
+        reply = next(iter(out["result"].values()))
+        assert reply.splitlines()[0] == "DONE: C1"
+        assert "SECRET-BODY" not in reply
+        assert "quoted-in-fence" not in reply
+        assert "<exit-status>DONE</exit-status>" in reply
+
+    def test_obsolete_leading_sidecar_pointer_is_not_the_status(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+
+        monkeypatch.setattr(tr, "SHAPING_ENABLED", True)
+        text = "Sidecar: old/obsolete.md\nDONE: C1\n## Findings\n" + "\n".join(f"l{i}" for i in range(40))
+        out = _stop(tmp_path, "sess-oldptr", "agent-oldptr", text)
+
+        reply = next(iter(out["result"].values()))
+        assert reply.splitlines()[0] == "DONE: C1"
+        assert reply.splitlines()[1] == "Sidecar: .coordinator-local/subagent-share/sess-oldptr/report.md"

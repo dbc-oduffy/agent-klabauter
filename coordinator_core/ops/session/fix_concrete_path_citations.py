@@ -168,6 +168,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, FrozenSet, List, Optional, Tuple
 
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops.ceremony.commit_admission import governed_write_refusal
 from coordinator_core.machine_resolver import load_flat_registry_file, registry_dir
@@ -256,7 +257,7 @@ _SIZE_CAP_BYTES = 2_000_000
 # of these folder-name substrings (case-sensitive: both are fixed, real
 # folder names, never a placeholder segment).
 _CLAUDE_DIR_SEGMENT = ".claude"
-_SETTINGS_HOME_SEGMENT = ".coordinator-claude-settings"
+_SETTINGS_HOME_SEGMENTS = (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
 
 
 def _is_test_file(rel: str) -> bool:
@@ -395,15 +396,16 @@ def discover_families(
             canonical="${CLAUDE_HOME:-$HOME}/.claude",
         )
     )
-    families.append(
-        Family(
-            id="settings_home",
-            category="config",
-            match_name=_SETTINGS_HOME_SEGMENT,
-            short_name="",
-            canonical="${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}",
+    for segment in _SETTINGS_HOME_SEGMENTS:
+        families.append(
+            Family(
+                id="settings_home" if segment == SETTINGS_DIR_NAME else "settings_home_legacy",
+                category="config",
+                match_name=segment,
+                short_name="",
+                canonical=f"${{COORDINATOR_SETTINGS_HOME:-$HOME/{SETTINGS_DIR_NAME}}}",
+            )
         )
-    )
     return families
 
 

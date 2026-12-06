@@ -947,10 +947,15 @@ def _foreign_dirty(root: Path, record: Path, dirty: frozenset) -> frozenset:
     prints = {idx._norm(k): v for k, v in idx._read_prints(record).items() if isinstance(v, str) and v}
     if not prints:
         return frozenset()
+    from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+
+    own_delta = {idx._norm(k): v for k, v in recorded_own_delta(root, record.name).items()}
     foreign = set()
     for path in dirty:
         want = prints.get(idx._norm(path))
         if want is None or literal_known_absent(root, path):
+            continue
+        if own_delta.get(idx._norm(path)) == want:  # the print is the run's own-hunk blob: a differing tree is a co-tenant's hunks
             continue
         current = fingerprint(root, path)
         if current is not None and current != want:

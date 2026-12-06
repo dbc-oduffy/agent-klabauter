@@ -369,10 +369,11 @@ def test_missing_engine_is_a_defect_and_does_not_spawn(tool, monkeypatch, tmp_pa
     def _absent():
         raise tool.EngineUnavailable("no engine")
 
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(tool, "available_memory_gb", _absent)
     line = tool.run("merge-to-main", tmp_path)
-    assert line.startswith("scip-rebuild: defect -- ")
-    assert "no engine" in line
+    assert line.startswith("scip-rebuild: defect -- engine route: scip-rebuild did not")
+    assert "no engine" not in line and "\n" not in line
     assert spawned == []
 
 
@@ -409,10 +410,13 @@ def test_main_exits_one_with_a_named_line_when_the_engine_does_not_resolve(tool,
     def _unresolved():
         raise tool.EngineUnresolved("no engine on any rung")
 
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(tool, "available_memory_gb", _unresolved)
     exit_code = tool.main(["--ceremony", "handoff", "--repo-root", str(tmp_path)])
     assert exit_code == 1
-    assert capsys.readouterr().out.strip() == "scip-rebuild: engine-unresolved -- no engine on any rung"
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("scip-rebuild: engine-unresolved -- engine route: scip-rebuild did not run because")
+    assert "no engine on any rung" not in out and "\n" not in out
     assert spawned == []
 
 

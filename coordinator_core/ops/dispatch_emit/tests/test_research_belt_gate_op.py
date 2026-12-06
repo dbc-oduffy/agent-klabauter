@@ -121,22 +121,6 @@ def test_no_providers_is_ok_and_writes_nothing(tmp_path):
     assert not _run_dir(tmp_path).exists()
 
 
-def test_a_missing_found_file_is_a_found_missing_skip_with_a_thin_row_and_no_halt_marker(tmp_path, monkeypatch):
-    marks = []
-    monkeypatch.setattr(gate, "mark_halted", lambda *a, **k: marks.append(a))
-    _put(tmp_path, "game-dev", basis=_basis())
-    out = _run(tmp_path, [_provider()])
-    assert out["verdict"] == "ok" and out["cause"] is None and not marks
-    assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("game-dev", "found_missing")]
-    assert "game-dev" in out["skipped"][0]["message"]
-    assert [(r["plugin"], r["owner"]) for r in out["thin"]] == [("game-dev", "game-dev")]
-    assert ac.BELT_SKIP_FOUND_MISSING == "found_missing" and ac.BELT_SKIP_FOUND_MISSING not in ac.BELT_CAUSES
-    assert ac.BELT_SKIP_COMMISSION_UNANSWERED == "commission_unanswered"
-    assert ac.BELT_SKIP_COMMISSION_UNANSWERED not in ac.BELT_CAUSES
-    provider_dir = _run_dir(tmp_path) / "pre-planning" / "game-dev"
-    assert not (provider_dir / "research-found-material.json").exists()
-
-
 def _journal_session(tmp_path, monkeypatch, labels):
     """A Claude session dir with one Workflow journal holding `started` events for `labels`; run-stage.json names the session."""
     projects = tmp_path / "claude-home" / "projects"
@@ -160,13 +144,14 @@ def test_gate_before_provider_dispatch_halts_naming_the_undispatched_provider(tm
 
 def test_dispatched_provider_with_no_output_degrades_to_found_missing(tmp_path, monkeypatch):
     _journal_session(tmp_path, monkeypatch, ["pre-planning:game-dev"])
-    assert _found_missing(_run(tmp_path, [_provider()]))
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and [x["cause"] for x in out["skipped"]] == [ac.BELT_SKIP_FOUND_MISSING]
 
 
 def test_an_unlocatable_journal_is_not_undispatched(tmp_path, monkeypatch):
     _journal_session(tmp_path, monkeypatch, ["pre-planning:other-plugin"])
     (_run_dir(tmp_path) / "run-stage.json").write_text(json.dumps({"session_id": "no-such-session"}))
-    assert _found_missing(_run(tmp_path, [_provider()]))
+    assert [x["cause"] for x in _run(tmp_path, [_provider()])["skipped"]] == [ac.BELT_SKIP_FOUND_MISSING]
 
 
 def test_a_missing_run_locate_helper_is_not_undispatched(tmp_path, monkeypatch):
@@ -174,7 +159,23 @@ def test_a_missing_run_locate_helper_is_not_undispatched(tmp_path, monkeypatch):
 
     _journal_session(tmp_path, monkeypatch, ["pre-planning:other-plugin"])
     monkeypatch.delattr(run_locate, "_run_floor")
-    assert _found_missing(_run(tmp_path, [_provider()]))
+    assert [x["cause"] for x in _run(tmp_path, [_provider()])["skipped"]] == [ac.BELT_SKIP_FOUND_MISSING]
+
+
+def test_a_missing_found_file_is_a_found_missing_skip_with_a_thin_row_and_no_halt_marker(tmp_path, monkeypatch):
+    marks = []
+    monkeypatch.setattr(gate, "mark_halted", lambda *a, **k: marks.append(a))
+    _put(tmp_path, "game-dev", basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["cause"] is None and not marks
+    assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("game-dev", "found_missing")]
+    assert "game-dev" in out["skipped"][0]["message"]
+    assert [(r["plugin"], r["owner"]) for r in out["thin"]] == [("game-dev", "game-dev")]
+    assert ac.BELT_SKIP_FOUND_MISSING == "found_missing" and ac.BELT_SKIP_FOUND_MISSING not in ac.BELT_CAUSES
+    assert ac.BELT_SKIP_COMMISSION_UNANSWERED == "commission_unanswered"
+    assert ac.BELT_SKIP_COMMISSION_UNANSWERED not in ac.BELT_CAUSES
+    provider_dir = _run_dir(tmp_path) / "pre-planning" / "game-dev"
+    assert not (provider_dir / "research-found-material.json").exists()
 
 
 def test_a_missing_provider_directory_is_the_same_skip_and_the_merged_found_file_validates(tmp_path):
@@ -1486,18 +1487,6 @@ def test_without_carry_only_a_same_sizing_run_file_still_feeds_the_full_gate(tmp
     assert _run(tmp_path, [_provider()])["verdict"] == "ok"
 
 
-def test_a_lineage_cycle_terminates_and_degrades_to_found_missing(tmp_path):
-    _link(tmp_path, resumed_from=PRIOR)
-    (tmp_path / "state" / "warp" / PRIOR).mkdir(parents=True, exist_ok=True)
-    (tmp_path / "state" / "warp" / PRIOR / "run.json").write_text(json.dumps({"resumed_from": RUN}))
-    assert _found_missing(_run(tmp_path, [_provider()]))
-
-
-def test_a_degraded_addon_with_missing_answers_and_no_band_proof_still_halts_ue_bands_unsearched(tmp_path, monkeypatch):
-    _ue_repo(monkeypatch)
-    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
-    out = _addon_run(tmp_path, {**_found(ADDON), "rag_degraded": "x"}, basis=gap, answers=True)
-    assert (out["verdict"], out["cause"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_UE_BANDS_UNSEARCHED)
 
 
 def _lane(monkeypatch, down):
@@ -1653,3 +1642,17 @@ def test_a_missing_health_record_is_still_not_a_waiver(tmp_path, monkeypatch):
     _thin_gap(tmp_path)
     out = _run(tmp_path, [_provider()])
     assert out["verdict"] == "research_leg" and "waived" not in out
+
+
+def test_a_lineage_cycle_terminates_and_degrades_to_found_missing(tmp_path):
+    _link(tmp_path, resumed_from=PRIOR)
+    (tmp_path / "state" / "warp" / PRIOR).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state" / "warp" / PRIOR / "run.json").write_text(json.dumps({"resumed_from": RUN}))
+    assert _found_missing(_run(tmp_path, [_provider()]))
+
+
+def test_a_degraded_addon_with_missing_answers_and_no_band_proof_still_halts_ue_bands_unsearched(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    out = _addon_run(tmp_path, {**_found(ADDON), "rag_degraded": "x"}, basis=gap, answers=True)
+    assert (out["verdict"], out["cause"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_UE_BANDS_UNSEARCHED)

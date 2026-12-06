@@ -83,55 +83,44 @@ def test_staged_prompt_is_absent_until_whole_and_never_partial(repo, monkeypatch
     assert not [p for p in _prompts_dir(result, repo).iterdir() if p.suffix != ".md"]
 
 
-def test_stalled_staged_write_returns_typed_reply_within_write_bar(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_staged_write_runs_inline_on_the_caller_thread_with_no_worker_hop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
-    import time
 
     from coordinator_core.ops.dispatch_emit import halt_resume_record, op
 
-    release = threading.Event()
+    idents: list = []
     real = halt_resume_record.atomic_write_bytes
-    stalls: list[float] = []
-
-    def stuck(path, data, *a, **k):
-        if Path(path).parent.name == PROMPTS_DIR:
-            stalls.append(time.monotonic())
-            release.wait(10)
-        return real(path, data, *a, **k)
-
-    monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", stuck)
-    try:
-        result = _emit(repo)
-        finished = time.monotonic()
-    finally:
-        release.set()
-    (started,) = stalls
-    elapsed_ms = (finished - started) * 1000.0
-    assert result["error"] == "staged-prompt-write-indeterminate", result
-    assert result["retry_safe"] is True
-    assert elapsed_ms < op.STAGED_WRITE_DEADLINE_MS + 400.0
-
-
-def test_stalled_write_prompt_helper_raises_within_caller_bar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import threading
-    import time
-
-    from coordinator_core.ops.dispatch_emit import halt_resume_record, op
-
-    assert op.STAGED_WRITE_DEADLINE_MS <= 250.0
-    release = threading.Event()
-    real = halt_resume_record.atomic_write_bytes
-    monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", lambda p, d, *a, **k: (release.wait(10), real(p, d, *a, **k))[1])
+    monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", lambda p, d, *a, **k: (idents.append(threading.get_ident()), real(p, d, *a, **k))[1])
+    monkeypatch.setattr(halt_resume_record, "_run_on_worker", lambda job: pytest.fail("a staged write must not hop to a worker"))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: pytest.fail("a staged write must not spawn a thread"))
     target = tmp_path / "p.md"
-    started = time.monotonic()
-    try:
-        with pytest.raises(op.StagedPromptWriteIndeterminate) as caught:
-            op._write_staged_prompt(target, b"x")
-    finally:
-        release.set()
-    assert (time.monotonic() - started) * 1000.0 < op.STAGED_WRITE_DEADLINE_MS + 50.0
-    assert caught.value.reply["error"] == "staged-prompt-write-indeterminate"
-    assert caught.value.reply["retry_safe"] is True
+    op._write_staged_prompt(target, b"x")
+    assert target.read_bytes() == b"x"
+    assert idents == [threading.get_ident()]
+
+
+def test_staged_write_error_propagates_to_the_caller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record, op
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", boom)
+    with pytest.raises(OSError):
+        op._write_staged_prompt(tmp_path / "p.md", b"x")
+
+
+def test_equal_prompt_on_disk_is_not_rewritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record, op
+
+    target = tmp_path / "p.md"
+    target.write_bytes(b"same")
+    monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", lambda *a, **k: pytest.fail("an equal prompt was rewritten"))
+    op._write_staged_prompt(target, b"same")
+    target.write_bytes(b"diff")
+    monkeypatch.undo()
+    op._write_staged_prompt(target, b"same")
+    assert target.read_bytes() == b"same"
 
 
 def test_unstalled_staged_write_still_lands(repo) -> None:
@@ -172,3 +161,106 @@ def test_staged_budget_is_per_file_not_cumulative(tmp_path: Path, monkeypatch: p
     for i in range(3):
         op._write_staged_prompt(tmp_path / f"p{i}.md", b"x")
     assert sorted(p.name for p in tmp_path.glob("*.md")) == ["p0.md", "p1.md", "p2.md"]
+
+
+def test_larger_prompt_on_disk_is_rewritten_unread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import op
+
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("a file of another size must not be read"))
+    target = tmp_path / "p.md"
+    target.write_bytes(b"longer than the new bytes")
+    op._write_staged_prompt(target, b"new")
+    monkeypatch.undo()
+    assert target.read_bytes() == b"new", "the larger on-disk prompt was not replaced"
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX mode bits")
+def test_staged_prompt_lands_owner_only_and_stays_readable_to_the_reader(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import op
+
+    target = tmp_path / "p.md"
+    target.write_bytes(b"old")
+    target.chmod(0o644)
+    op._write_staged_prompt(target, b"new!")
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert target.read_bytes() == b"new!"
+
+
+def _run_blocked(fn, started, release, box):
+    import threading
+    import time
+
+    def target():
+        t0 = time.monotonic()
+        try:
+            box["result"] = fn()
+        except BaseException as exc:
+            box["error"] = exc
+        box["elapsed_ms"] = (time.monotonic() - t0) * 1000.0
+
+    th = threading.Thread(target=target)
+    th.start()
+    assert started.wait(5), "the blocked syscall was never reached"
+    return th
+
+
+def test_blocked_replacement_in_dispatch_emit_does_not_stall_a_concurrent_request(repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from coordinator_core.ops.dispatch_emit import op
+
+    started, release, box = threading.Event(), threading.Event(), {}
+    real = atomic_replace._replace_with_retry
+
+    def held(src, dst):
+        if Path(dst).parent.name == PROMPTS_DIR and not started.is_set():
+            started.set()
+            release.wait(10)
+        return real(src, dst)
+
+    monkeypatch.setattr(atomic_replace, "_replace_with_retry", held)
+    th = _run_blocked(lambda: _emit(repo), started, release, box)
+    try:
+        other = tmp_path / "concurrent.md"
+        op._write_staged_prompt(other, b"warm")
+        assert other.read_bytes() == b"warm"
+        assert th.is_alive(), "the blocked emit returned before its syscall was released"
+    finally:
+        release.set()
+        th.join(10)
+    assert "error" not in box, box
+    assert sorted(_prompts_dir(box["result"], repo).glob("*.md"))
+    assert box["result"].get("error") != "staged-prompt-write-indeterminate"
+    assert _emit(repo).get("error") != "staged-prompt-write-indeterminate"
+
+
+def test_blocked_pre_read_does_not_stall_a_concurrent_request_and_refire_converges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from coordinator_core.ops.dispatch_emit import op
+
+    target = tmp_path / "p.md"
+    target.write_bytes(b"old!")
+    started, release, box = threading.Event(), threading.Event(), {}
+    real_open = Path.open
+
+    def held(self, *a, **k):
+        if self == target and not started.is_set():
+            started.set()
+            release.wait(10)
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", held)
+    th = _run_blocked(lambda: op._write_staged_prompt(target, b"new!"), started, release, box)
+    try:
+        other = tmp_path / "concurrent.md"
+        op._write_staged_prompt(other, b"warm")
+        assert other.read_bytes() == b"warm"
+        assert th.is_alive()
+    finally:
+        release.set()
+        th.join(10)
+    assert "error" not in box, box
+    assert target.read_bytes() == b"new!"
+    op._write_staged_prompt(target, b"new!")
+    assert target.read_bytes() == b"new!"

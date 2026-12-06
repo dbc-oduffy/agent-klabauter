@@ -91,14 +91,19 @@ def test_registry_shape_and_remedy_or_halt_bound() -> None:
             raise RuntimeError("not yet")
         return "done"
 
-    assert hrc.remedy_or_halt("targeted-tests-failed", flaky, lambda f: "halted") == "done"
+    assert hrc.remedy_or_halt("targeted-tests-failed", flaky, lambda f: "halted") == "halted"
+    assert calls == [1]
+    calls.clear()
+    assert hrc.remedy_or_halt("targeted-tests-failed", flaky, lambda f: "halted", cleared=lambda f: True) == "done"
     assert calls == [1, 2]
 
     def always(n: int):
         raise RuntimeError(f"no {n}")
 
     halted = hrc.remedy_or_halt("targeted-tests-failed", always, lambda f: list(f))
-    assert len(halted) == hrc.MAX_IN_RUN_REMEDY_ATTEMPTS and "attempt 2" in halted[1]
+    assert len(halted) == 1 and "attempt 1" in halted[0]
+    witnessed = hrc.remedy_or_halt("targeted-tests-failed", always, lambda f: list(f), cleared=lambda f: len(f) < 7)
+    assert len(witnessed) == 7 and "attempt 7" in witnessed[6]
     with pytest.raises(ValueError):
         hrc.remedy_or_halt("usage_limit", always, lambda f: f)
 
@@ -168,7 +173,6 @@ _REMEDY_CARRIED_IN_THE_RECORD = {
     ("halt-no-cause", "ops/dispatch_emit/halted_record_commit.py", "_commit_halted_record"),
     ("run-ended-unrecorded", "ops/dispatch_emit/halted_run.py", "_unrecorded_halt_kind"),
     ("run_failed", "ops/dispatch_emit/failed_fire_halt.py", "commit_written_halt"),
-    ("run_failed", "ops/dispatch_emit/requirements_ledger.py", "_failed_run_refusal"),
     ("premise_widened", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),
     ("premise_widened", "ops/dispatch_emit/halt_refire.py", "_replan_js"),
     ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),

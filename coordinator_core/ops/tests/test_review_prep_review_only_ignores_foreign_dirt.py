@@ -90,7 +90,18 @@ def own_session_claims(monkeypatch):
     stub_own_write_claims(monkeypatch, SESSION)
 
 
+def _record_own_touches(repo: Path, *paths: str) -> None:
+    from coordinator_core.session import core, touch_record
+
+    sink = touch_record.sink_path(Path(core.sessions_dir(str(repo))) / SESSION)
+    for rel in paths:
+        touch_record.append_event(
+            sink, session_id=SESSION, agent_id=None, verb=touch_record.VERB_TOUCH, path=rel, kind=touch_record.KIND_WRITE
+        )
+
+
 def test_own_declared_edit_still_adopts_an_undeclared_edit(repo, own_session_claims):
+    _record_own_touches(repo, FOREIGN)
     (repo / DECLARED).write_text("export const a = 2;\n", encoding="utf-8")
     (repo / FOREIGN).write_text("x = 2\n", encoding="utf-8")
     reply = _prep(repo)
@@ -107,6 +118,7 @@ def test_non_product_declared_path_is_not_proof_of_clean(repo):
 
 
 def test_untracked_declared_path_is_not_proof_of_clean(repo, own_session_claims):
+    _record_own_touches(repo, FOREIGN)
     (repo / "new").mkdir()
     (repo / "new" / "own.py").write_text("y = 1\n", encoding="utf-8")
     (repo / FOREIGN).write_text("x = 2\n", encoding="utf-8")

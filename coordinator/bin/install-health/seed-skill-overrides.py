@@ -72,14 +72,10 @@ def _import_main():
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"seed-skill-overrides.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(1)
-    except ImportError as exc:
-        print(
-            f"seed-skill-overrides.py: coordinator_core.ops.seed_skill_overrides not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import engine_failure
+
+        print(engine_failure.message("seed-skill-overrides.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(1)
 
     # plugin_root mirrors the original .sh's own resolution:

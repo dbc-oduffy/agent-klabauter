@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.guard_routes import keys
 from pathlib import Path
 
@@ -24,6 +25,10 @@ def test_route_line_has_no_backtick_and_names_key_and_folder() -> None:
     assert "`" not in line
     assert "gr:some-guard" in line
     assert keys.ROUTES_DIR_DISPLAY in line
+
+
+def test_routes_dir_display_names_the_settings_home_this_box_resolves() -> None:
+    assert keys.ROUTES_DIR_DISPLAY.startswith("~/" + settings_home_basename() + "/")
 
 
 def test_reachability_false_on_absent_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

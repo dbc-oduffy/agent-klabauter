@@ -193,6 +193,17 @@ def test_eligible_type_gets_sidecar_offer_and_blocks_in_order(git_repo: Path) ->
     assert (git_repo / rel_path).is_file()
 
 
+def test_sidecar_offer_invites_whatever_the_agent_wants_to_say() -> None:
+    text = _compose_sidecar_offer_text("some/rel/path.md")
+    assert "whatever you want to say" in text
+    assert "opinions and feedback" in text
+    assert "easy to share and act on" in text
+    assert "optional" not in text.lower()
+    assert "\nsidecar_path: some/rel/path.md" in text
+    assert text.endswith("sidecar_path: some/rel/path.md")
+    assert len(text) < 1000
+
+
 def test_eligible_type_with_missed_provisioning_emits_miss_marker(
     git_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

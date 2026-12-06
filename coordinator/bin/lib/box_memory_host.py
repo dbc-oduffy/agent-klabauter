@@ -430,8 +430,13 @@ def admission_file() -> Path:
     """Default admission channel: ``<settings-home>/state/group-em/box/admission.jsonl``."""
     import os
 
+    home = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+    new, legacy = home / ".agent-coordinator-settings", home / ".coordinator-claude-settings"
     root = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    base = Path(root) if root else Path(os.environ.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings"
+    if root and not (new.exists() and os.path.normcase(os.path.normpath(root)) == os.path.normcase(os.path.normpath(str(legacy)))):
+        base = Path(root)
+    else:
+        base = legacy if legacy.exists() and not new.exists() else new
     return base / "state" / "group-em" / "box" / "admission.jsonl"
 
 

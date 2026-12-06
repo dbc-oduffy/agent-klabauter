@@ -8,7 +8,7 @@ Every `subprocess.Popen` construction is counted and named by the op step that w
 One JSON row per axis: `{axis, process_time_ms, spawns, attribution}`; axes `fresh` and `rerun`
 are whole-op rows, `attribution.steps` carries per-step `{process_time_ms, spawns}` and
 `attribution.spawn_argv` the argv[0] basename plus first argument of each spawn by step.
-`BAR_MS` is the DR-344 brightline; a whole-op row over it exits 1.
+`BAR_MS` is the brightline; a whole-op row over it exits 1.
 
     python coordinator_core/benchmarks/repo_setup_budget_profile.py [--json]
 """
@@ -158,7 +158,7 @@ def profile(base: Path) -> List[Row]:
 
 
 def over_bar(rows: List[Row]) -> bool:
-    """True when any whole-op row is over `BAR_MS` process time (DR-344 kill gate)."""
+    """True when any whole-op row is over `BAR_MS` process time (kill gate)."""
     return any(r.process_time_ms > BAR_MS for r in rows)
 
 
@@ -184,7 +184,7 @@ def main(argv: List[str] | None = None) -> int:
             for step, cost in r.attribution["steps"].items():
                 print(f"    {step:14s} {cost['process_time_ms']:8.1f}ms spawns={cost['spawns']}")
     if over_bar(rows):
-        print(f"KILL-GATE: repo.setup over {BAR_MS:.0f}ms process time (DR-344)", file=sys.stderr)
+        print(f"KILL-GATE: repo.setup over {BAR_MS:.0f}ms process time", file=sys.stderr)
         return 1
     return 0
 

@@ -11,7 +11,7 @@ against was un-run install, not a mechanism gap — `test_refresh_repairs_a_stal
 and `test_second_consecutive_run_is_a_byte_level_noop` below are the direct
 evidence for that finding, exercised against `_install_bin_resolvers`
 (the same function `substrate.run` Step 3 calls) rather than a live
-`~/.coordinator-claude-settings`, per this chunk's "no live install" scope
+`~/.agent-coordinator-settings`, per this chunk's "no live install" scope
 line.
 
 Also covers the concurrency fix landed alongside this file: `_install_one`'s
@@ -23,7 +23,7 @@ the duration of the write loop (`_write_agent_helper_forwarders`'s own
 Step 3b lock was already covered by `test_forwarder_write_lock_and_venv_swap_sweep.py`
 — this file does not re-test that one).
 
-Negative-spec: this module never targets a real `~/.coordinator-claude-settings`
+Negative-spec: this module never targets a real `~/.agent-coordinator-settings`
 or `~/.claude` — every fixture writes under `tmp_path`; `COORDINATOR_LOCK_ROOT`
 isolates the lock sidecar directory the same way, per the documented test-only
 escape hatch (`locked_write.py`'s own docstring), never the operator's real one.

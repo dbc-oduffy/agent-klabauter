@@ -9,7 +9,7 @@ predicate and deny text live in ``write_guards._drive_root``. A single regex lif
 candidates ahead of tokenising and one ``lexists`` per candidate decides whether
 the command can create anything new at all; only then is it tokenised. The pre-pass never denies
 by itself. Spawns no process. Never fails closed. A shell-parsed target set cannot see writes made
-inside a script, an interpreter body or ``xargs`` (DR-258): a speedbump, the Stop-time leg stays
+inside a script, an interpreter body or ``xargs``: a speedbump, the Stop-time leg stays
 the backstop.
 """
 

@@ -93,3 +93,31 @@ def test_blank_tier_reason_is_refused(blank):
 def test_absent_or_present_tier_reason_is_accepted():
     lr.LegDecl("ask", "x", lr.LegClass.EARNS_ITS_COST, "why")
     lr.LegDecl("ask", "x", lr.LegClass.EARNS_ITS_COST, "why", tier_reason="rules on a judgment")
+
+
+def _leg(label, agent_type="coordinator:executor"):
+    return f"await agent(p, {{ label: {label}, phase: 'X', agentType: '{agent_type}', model: 'haiku' }});\n"
+
+
+def test_refuse_unfolded_legs_refuses_place_late_rows_and_undeclared_op_relay():
+    script = (
+        _leg("`place-${r.id}:executor`")
+        + _leg("'late-rows-read'", "coordinator:op-relay")
+        + _leg("'undeclared-relay'", "coordinator:op-relay")
+    )
+    out = lr.refuse_unfolded_legs("ask", script)
+    assert len(out) == 3
+    assert "'place-'" in out[0] and "'late-rows-read'" in out[1] and "'undeclared-relay'" in out[2]
+
+
+def test_refuse_unfolded_legs_admits_floor_op_relay_and_ordinary_legs():
+    script = _leg("'chain-emit'", "coordinator:op-relay") + _leg("`work:${r.id}`") + _leg("'size'")
+    assert lr.refuse_unfolded_legs("ask", script) == []
+
+
+def test_refuse_unfolded_legs_floor_is_per_workflow():
+    assert lr.refuse_unfolded_legs("emit", _leg("'chain-emit'", "coordinator:op-relay"))
+
+
+def test_late_rows_read_is_not_registered():
+    assert lr.lookup("ask", "late-rows-read") is None

@@ -90,6 +90,14 @@ def _last_arg(scrubbed: str, raw: str, open_paren: int) -> str:
     return raw[cut : close - 1].strip()
 
 
+def _call_prefix(arg: str) -> Optional[str]:
+    """Literal label prefix of a call's last arg; a leading `(cond ? 'a' : 'b') + x` yields the `?` branch's literal."""
+    arg = arg.lstrip("(").lstrip()
+    if lr._literal_prefix(arg) is None and "?" in arg:
+        arg = arg.split("?", 1)[1].lstrip()
+    return lr._literal_prefix(arg)
+
+
 def _relay_shaped(scrubbed_args: str, raw_args: str) -> bool:
     return bool(_INVOKE_IDENT.search(scrubbed_args) or "coordinator-invoke" in raw_args or lr.relay_markers(raw_args))
 
@@ -132,7 +140,7 @@ def analyse(script: str) -> Analysis:
             if callee == name:
                 continue
             for call in re.finditer(rf"\b{re.escape(callee)}\s*\(", scrubbed[a:b]):
-                prefix = lr._literal_prefix(_last_arg(scrubbed, script, a + call.end() - 1))
+                prefix = _call_prefix(_last_arg(scrubbed, script, a + call.end() - 1))
                 if prefix:
                     callers[callee].append(prefix)
     return Analysis(tuple(sites), reach, callers)
@@ -228,7 +236,7 @@ def test_the_refusal_fires_when_the_conditional_name_is_dropped(tmp_path):
 _PLANT = (
     "async function _runChild(child, emitted) {\n"
     "  await agent('Run `' + INVOKE + ' dispatch.emit` once and return its JSON reply verbatim', "
-    "{ label: 'emit:' + child.run_id, phase: 'emit', agentType: 'general-purpose', model: 'haiku' });\n"
+    "{ label: 'emit:' + child.run_id, phase: 'emit', agentType: 'coordinator:executor', model: 'haiku' });\n"
 )
 
 
@@ -295,7 +303,7 @@ def test_no_label_family_in_a_composed_script_runs_a_relay_prompt(tmp_path):
 def test_the_family_sweep_fires_on_a_planted_family_relay_leg():
     script = (
         "for (const r of rows) await agent('Run `' + INVOKE + ' dispatch.emit` and return its JSON reply verbatim', "
-        "{ label: 'work:' + r.id, phase: 'p', agentType: 'general-purpose', model: 'haiku' });"
+        "{ label: 'work:' + r.id, phase: 'p', agentType: 'coordinator:executor', model: 'haiku' });"
     )
     assert _family_relay_offenders({"stray": [script]}) == ["(stray, work:) runs a relay-shaped prompt per item"]
     assert _family_relay_offenders({"emit": [script]}) == [], "a declared EARNS_ITS_COST family also judges"

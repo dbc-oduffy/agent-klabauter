@@ -92,8 +92,9 @@ def test_settings_bin_cli_forms(tmp_path: Path) -> None:
     cmds = {
         f"{home}/bin/coordinator-doc-new --type x": True,
         f'"{home}/bin/tool.exe" a': True,
-        'FOO=1 "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/cli" a': True,
-        "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/cli": True,
+        'FOO=1 "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/cli" a': True,
+        "${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/cli": True,
+        '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/cli" x': True,
         '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/cli" x': True,
         "grep -r foo .": False,
         f"{home}/other/cli": False,
@@ -241,7 +242,7 @@ def test_gate_probe_ops_and_sibling_git_probes_count_toward_no_budget() -> None:
 
 def test_lifecycle_op_every_invocation_shape() -> None:
     verbatim = "it'\\''s a `thing`; ok & \"q\" $(x)"
-    for inv in ("coordinator-invoke", "/opt/x/.coordinator-claude-settings/bin/coordinator-invoke"):
+    for inv in ("coordinator-invoke", "/opt/x/.agent-coordinator-settings/bin/coordinator-invoke"):
         for arg in (
             "'{\"run_id\":\"r\",\"verbatim\":\"" + verbatim + "\"}'",
             "--params-file /tmp/p.json",
@@ -264,7 +265,7 @@ def test_lifecycle_op_every_invocation_shape() -> None:
 
 def test_workflow_revise_with_cd_cat_substitution_and_trim_is_exempt() -> None:
     line = (
-        'cd /opt/x/coordinator-content-repo && /opt/x/.coordinator-claude-settings/bin/coordinator-invoke '
+        'cd /opt/x/coordinator-content-repo && /opt/x/.agent-coordinator-settings/bin/coordinator-invoke '
         'workflow.revise "$(cat scratch/revise-338db0-r4.json)" --bare 2>&1 | tail -c 200'
     )
     assert epw.lifecycle_op(line) == "workflow.revise"
@@ -345,9 +346,9 @@ def test_relayed_workflow_revise_classifies_exempt_in_every_shape() -> None:
     inline = "coordinator-invoke workflow.revise '{\"run_id\":\"" + run_id + "\",\"verbatim\":\"it'\\''s `x`; a & b\"}'"
     forms = (
         inline,
-        "/opt/x/.coordinator-claude-settings/bin/" + inline,
+        "/opt/x/.agent-coordinator-settings/bin/" + inline,
         "coordinator-invoke workflow.revise --params-file /tmp/p.json",
-        "/opt/x/.coordinator-claude-settings/bin/coordinator-invoke workflow.revise --params-file /tmp/p.json",
+        "/opt/x/.agent-coordinator-settings/bin/coordinator-invoke workflow.revise --params-file /tmp/p.json",
     )
     for cmd in forms:
         assert epw.classify("Bash", {"command": cmd}, "", None) == (False, False), cmd
@@ -546,7 +547,7 @@ def test_self_written_cleared_on_new_user_turn_and_py_compile_not_for_named(tmp_
 def test_memo_tooling_is_exempt_whatever_the_tail(tmp_path: Path) -> None:
     cmds = [
         "cross-repo-memo send --to x --body y",
-        "$HOME/.coordinator-claude-settings/bin/cross-repo-memo list; echo done",
+        "$HOME/.agent-coordinator-settings/bin/cross-repo-memo list; echo done",
         "cd /r && cross-repo-memo send --body \"$(cat m.md)\" | head -5",
     ]
     st = run(tmp_path, [user()] + [tool_use(f"m{i}", "Bash", {"command": c}) for i, c in enumerate(cmds)])

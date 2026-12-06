@@ -19,16 +19,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"check-registry-codename-leak.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-registry-codename-leak.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(f"check-registry-codename-leak.sh: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-registry-codename-leak.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     try:
         code = run_op_main("coordinator_core.ops.check_registry_codename_leak", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(f"check-registry-codename-leak.sh: coordinator_core.ops.check_registry_codename_leak not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-registry-codename-leak.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     return code
 

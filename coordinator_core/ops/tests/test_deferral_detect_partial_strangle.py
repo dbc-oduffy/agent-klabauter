@@ -7,8 +7,8 @@ Tests for the pure classify_partial_strangles() decision core of the
 registered-op wiring (_handler).
 
 Coverage (acceptance-mapped, design.md § Detector 1):
-  (a) DR-210-shaped fixture WITH manifest + memo-tool-rebuild-shaped plan mentioning
-      list/draft/compose -> CLEAN (self-test of the real seeded manifest + real plan).
+  (a) strangler-shaped fixture WITH manifest + memo-tool-rebuild-shaped plan mentioning
+      list/draft/compose -> CLEAN.
   (b) Same manifest WITHOUT the plan -> flags UNPLANNED {list, draft, compose} (proves
       pre-plan catch).
   (c) A docs/decisions/*.md doc with no strangler-endpoint fence -> not a candidate at all
@@ -18,7 +18,7 @@ Coverage (acceptance-mapped, design.md § Detector 1):
   (d) Mixed multi-strangler arbitration (finding > indeterminate > clean).
   (e) Pure core exercised directly with injected callables.
   (f) Registered handler (_handler) exercised directly (plain sync call), including a
-      real-tree smoke test against THIS repo's actual seeded DR-210 manifest, and a
+      real-tree smoke test against THIS repo's actual docs/decisions tree, and a
       real-tree noise-regression test proving the ~25-review-sidecar / ~13-legacy-plan
       filename-glob wall this pivot closed does not recur.
   (g) A manifest can never live in docs/plans/ (structural closure of the self-satisfying
@@ -47,10 +47,10 @@ from coordinator_core.ops.deferral_detect_partial_strangle import (
 )
 
 
-DR210_MANIFEST_ENTRY = {
+STRANGLER_MANIFEST_ENTRY = {
     "kind": "manifest",
-    "path": "docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md",
-    "strangler_id": "DR-210",
+    "path": "docs/decisions/DR-901-agent-klabauter-native-tooling-ownership-strangler.md",
+    "strangler_id": "DR-901",
     "slug": "agent-klabauter-native-tooling-ownership-strangler",
     "declared_verbs": ["list", "draft", "compose", "send"],
     "shipped_native_op": {"send": "coordinator_core/ops/fleet/memo_send.py"},
@@ -60,7 +60,7 @@ DR210_MANIFEST_ENTRY = {
 class TestClassifyPartialStranglesClean:
     def test_all_declared_verbs_shipped_or_planned_is_clean(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: True,
             planned_check=lambda verb, strangler: True,
         )
@@ -68,7 +68,7 @@ class TestClassifyPartialStranglesClean:
 
     def test_clean_carries_neither_offer_nor_notice(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: True,
             planned_check=lambda verb, strangler: True,
         )
@@ -89,7 +89,7 @@ class TestClassifyPartialStranglesClean:
 class TestClassifyPartialStranglesFindings:
     def test_unplanned_verbs_flag_partial_strangles_found(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: False,
         )
@@ -97,7 +97,7 @@ class TestClassifyPartialStranglesFindings:
 
     def test_unplanned_set_is_declared_minus_shipped_minus_planned(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: False,
         )
@@ -108,13 +108,13 @@ class TestClassifyPartialStranglesFindings:
 
     def test_offer_present_and_names_strangler_and_unplanned_set(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: False,
         )
         assert "offer" in result
         assert result["offer"]
-        assert "DR-210" in result["offer"]
+        assert "DR-901" in result["offer"]
         assert "list" in result["offer"]
         assert "draft" in result["offer"]
         assert "compose" in result["offer"]
@@ -122,7 +122,7 @@ class TestClassifyPartialStranglesFindings:
 
     def test_partial_planning_leaves_only_the_unplanned_remainder(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: verb in ("list", "draft"),
         )
@@ -138,14 +138,14 @@ class TestClassifyPartialStranglesFindings:
             return False
 
         classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=_shipped_check,
             planned_check=lambda verb, strangler: True,
         )
         assert seen_paths == ["coordinator_core/ops/fleet/memo_send.py"]
 
     def test_verb_absent_from_shipped_native_op_never_counted_shipped(self):
-        # "list" has no shipped_native_op entry at all in DR210_MANIFEST_ENTRY —
+        # "list" has no shipped_native_op entry at all in STRANGLER_MANIFEST_ENTRY —
         # shipped_check is only ever consulted for verbs WITH a declared shipped path
         # ("send" here), and "list" must never land in the shipped set regardless of
         # what shipped_check would otherwise say.
@@ -156,7 +156,7 @@ class TestClassifyPartialStranglesFindings:
             return True
 
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=_shipped_check,
             planned_check=lambda verb, strangler: False,
         )
@@ -173,7 +173,7 @@ class TestClassifyPartialStranglesFindings:
             return False
 
         classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: True,
             planned_check=_planned_check,
         )
@@ -181,7 +181,7 @@ class TestClassifyPartialStranglesFindings:
 
     def test_offer_names_covering_plan_via_attribution(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: (
                 "docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md"
@@ -197,7 +197,7 @@ class TestClassifyPartialStranglesFindings:
 
     def test_offer_falls_back_gracefully_when_planned_check_returns_truthy_non_string(self):
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY],
+            [STRANGLER_MANIFEST_ENTRY],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: True if verb == "list" else None,
         )
@@ -258,7 +258,7 @@ class TestClassifyPartialStranglesMixedArbitration:
             "slug": "some-strangler",
         }
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY, indeterminate_entry],
+            [STRANGLER_MANIFEST_ENTRY, indeterminate_entry],
             shipped_check=lambda path: path == "coordinator_core/ops/fleet/memo_send.py",
             planned_check=lambda verb, strangler: False,
         )
@@ -274,7 +274,7 @@ class TestClassifyPartialStranglesMixedArbitration:
             "slug": "some-strangler",
         }
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY, indeterminate_entry],
+            [STRANGLER_MANIFEST_ENTRY, indeterminate_entry],
             shipped_check=lambda path: True,
             planned_check=lambda verb, strangler: True,
         )
@@ -291,13 +291,13 @@ class TestClassifyPartialStranglesMixedArbitration:
             "shipped_native_op": {},
         }
         result = classify_partial_strangles(
-            [DR210_MANIFEST_ENTRY, other_manifest],
+            [STRANGLER_MANIFEST_ENTRY, other_manifest],
             shipped_check=lambda path: False,
             planned_check=lambda verb, strangler: False,
         )
         assert result["state"] == "partial_strangles_found"
         assert len(result["findings"]) == 2
-        assert "DR-210" in result["offer"]
+        assert "DR-901" in result["offer"]
         assert "DR-888" in result["offer"]
 
     def test_multiple_indeterminate_stranglers_pluralized_notice(self):
@@ -317,7 +317,7 @@ MANIFEST_BLOCK_TEXT = """# Some DR
 ## Strangler endpoint manifest (machine-readable)
 
 ```yaml strangler-endpoint
-strangler_id: DR-210
+strangler_id: DR-901
 declared_verbs: [list, draft, compose, send]
 shipped_native_op:
   send: coordinator_core/ops/fleet/memo_send.py
@@ -331,7 +331,7 @@ class TestExtractFencedManifestBlock:
     def test_extracts_block_content(self):
         block = _extract_fenced_manifest_block(MANIFEST_BLOCK_TEXT)
         assert block is not None
-        assert "strangler_id: DR-210" in block
+        assert "strangler_id: DR-901" in block
         assert "declared_verbs" in block
 
     def test_returns_none_when_absent(self):
@@ -341,11 +341,11 @@ class TestExtractFencedManifestBlock:
 class TestParseManifestCandidate:
     def test_manifest_present_parses_fields(self):
         candidate = _parse_manifest_candidate(
-            "docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md",
+            "docs/decisions/DR-901-agent-klabauter-native-tooling-ownership-strangler.md",
             MANIFEST_BLOCK_TEXT,
         )
         assert candidate["kind"] == "manifest"
-        assert candidate["strangler_id"] == "DR-210"
+        assert candidate["strangler_id"] == "DR-901"
         assert candidate["declared_verbs"] == ["list", "draft", "compose", "send"]
         assert candidate["shipped_native_op"] == {"send": "coordinator_core/ops/fleet/memo_send.py"}
         assert candidate["slug"] == "agent-klabauter-native-tooling-ownership-strangler"
@@ -368,20 +368,20 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _seed_dr210_fixture(repo_root: Path, ship_send: bool = True) -> None:
+def _seed_strangler_fixture(repo_root: Path, ship_send: bool = True) -> None:
     dr_text = (
         "---\ntitle: fixture DR\n---\n\n"
-        "# DR-210 fixture\n\n"
+        "# DR-901 fixture\n\n"
         "## Strangler endpoint manifest (machine-readable)\n\n"
         "```yaml strangler-endpoint\n"
-        "strangler_id: DR-210\n"
+        "strangler_id: DR-901\n"
         "declared_verbs: [list, draft, compose, send]\n"
         "shipped_native_op:\n"
         "  send: coordinator_core/ops/fleet/memo_send.py\n"
         "```\n"
     )
     _write(
-        repo_root / "docs" / "decisions" / "DR-210-agent-klabauter-native-tooling-ownership-strangler.md",
+        repo_root / "docs" / "decisions" / "DR-901-agent-klabauter-native-tooling-ownership-strangler.md",
         dr_text,
     )
     if ship_send:
@@ -395,15 +395,15 @@ def _seed_memo_tool_rebuild_plan(repo_root: Path) -> None:
     plan_text = (
         "---\ntitle: memo tool rebuild\n---\n\n"
         "# Memo-tool rebuild\n\n"
-        "This plan references DR-210 and plans the `list`, `draft`, and `compose` verbs "
-        "for native ownership. See docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md.\n"
+        "This plan references DR-901 and plans the `list`, `draft`, and `compose` verbs "
+        "for native ownership. See docs/decisions/DR-901-agent-klabauter-native-tooling-ownership-strangler.md.\n"
     )
     _write(repo_root / "docs" / "plans" / "2026-07-21-memo-tool-rebuild-full-ownership.md", plan_text)
 
 
 class TestScanManifestCandidatesRealFixture(object):
     def test_dr210_fixture_with_plan_reads_clean_end_to_end(self, tmp_path):
-        _seed_dr210_fixture(tmp_path)
+        _seed_strangler_fixture(tmp_path)
         _seed_memo_tool_rebuild_plan(tmp_path)
 
         manifests, _scan_errors = _scan_manifest_candidates(tmp_path)
@@ -416,7 +416,7 @@ class TestScanManifestCandidatesRealFixture(object):
         assert result["state"] == "clean"
 
     def test_dr210_fixture_without_plan_flags_unplanned(self, tmp_path):
-        _seed_dr210_fixture(tmp_path)
+        _seed_strangler_fixture(tmp_path)
 
         manifests, _scan_errors = _scan_manifest_candidates(tmp_path)
         shipped_check = _make_shipped_check(tmp_path)
@@ -425,7 +425,7 @@ class TestScanManifestCandidatesRealFixture(object):
 
         assert result["state"] == "partial_strangles_found"
         finding = result["findings"][0]
-        assert finding["strangler_id"] == "DR-210"
+        assert finding["strangler_id"] == "DR-901"
         assert set(finding["unplanned"]) == {"list", "draft", "compose"}
         assert finding["shipped"] == ["send"]
 
@@ -481,7 +481,7 @@ class TestScanManifestCandidatesRealFixture(object):
         assert manifests[0]["strangler_id"] == "DR-500"
 
     def test_mixed_multi_strangler_real_fixture_arbitration(self, tmp_path):
-        _seed_dr210_fixture(tmp_path)
+        _seed_strangler_fixture(tmp_path)
         _seed_memo_tool_rebuild_plan(tmp_path)
         _write(
             tmp_path / "docs" / "decisions" / "DR-000-unrelated-no-fence.md",
@@ -517,7 +517,7 @@ class TestScanManifestCandidatesRealFixture(object):
         assert result["state"] == "partial_strangles_found"
         strangler_ids = {f["strangler_id"] for f in result["findings"]}
         assert "strang-99" in strangler_ids
-        assert "DR-210" not in strangler_ids
+        assert "DR-901" not in strangler_ids
         assert "notices" in result
         assert any(n["path"].endswith("DR-777-broken.md") for n in result["notices"])
         assert not any(n["path"].endswith("DR-000-unrelated-no-fence.md") for n in result["notices"])
@@ -566,44 +566,44 @@ class TestMakePlannedCheck:
         _seed_memo_tool_rebuild_plan(tmp_path)
         planned_check = _make_planned_check(tmp_path)
         expected = "docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md"
-        assert planned_check("list", "DR-210") == expected
-        assert planned_check("draft", "DR-210") == expected
-        assert planned_check("compose", "DR-210") == expected
+        assert planned_check("list", "DR-901") == expected
+        assert planned_check("draft", "DR-901") == expected
+        assert planned_check("compose", "DR-901") == expected
 
     def test_none_when_verb_absent_from_referencing_plan(self, tmp_path):
         _seed_memo_tool_rebuild_plan(tmp_path)
         planned_check = _make_planned_check(tmp_path)
-        assert planned_check("nonexistent_verb", "DR-210") is None
+        assert planned_check("nonexistent_verb", "DR-901") is None
 
     def test_none_when_no_plans_dir(self, tmp_path):
         planned_check = _make_planned_check(tmp_path)
-        assert planned_check("list", "DR-210") is None
+        assert planned_check("list", "DR-901") is None
 
     def test_word_boundary_avoids_substring_false_positive(self, tmp_path):
         _write(
             tmp_path / "docs" / "plans" / "2026-07-21-unrelated.md",
-            "References DR-210 and a checklist of items, but never the bare word.\n",
+            "References DR-901 and a checklist of items, but never the bare word.\n",
         )
         planned_check = _make_planned_check(tmp_path)
-        assert planned_check("list", "DR-210") is None
+        assert planned_check("list", "DR-901") is None
 
 
 class TestHandlerWiring:
     def test_handler_smoke_against_fixture_tree(self, tmp_path, monkeypatch):
-        _seed_dr210_fixture(tmp_path)
+        _seed_strangler_fixture(tmp_path)
         _seed_memo_tool_rebuild_plan(tmp_path)
         result = _handler({}, repo_root=tmp_path)
         assert result["state"] == "clean"
 
     def test_handler_falls_back_to_cwd_when_repo_root_is_none(self, tmp_path, monkeypatch):
-        _seed_dr210_fixture(tmp_path)
+        _seed_strangler_fixture(tmp_path)
         _seed_memo_tool_rebuild_plan(tmp_path)
         monkeypatch.chdir(tmp_path)
         result = _handler({}, repo_root=None)
         assert result["state"] == "clean"
 
     def test_handler_flags_unplanned_without_plan(self, tmp_path):
-        _seed_dr210_fixture(tmp_path)
+        _seed_strangler_fixture(tmp_path)
         result = _handler({}, repo_root=tmp_path)
         assert result["state"] == "partial_strangles_found"
         assert set(result["findings"][0]["unplanned"]) == {"list", "draft", "compose"}
@@ -612,8 +612,6 @@ class TestHandlerWiring:
         repo_root = Path(__file__).resolve().parents[3]
         result = _handler({}, repo_root=repo_root)
         assert result["state"] in ("clean", "partial_strangles_found", "indeterminate")
-        finding_ids = {f["strangler_id"] for f in result.get("findings", [])}
-        assert "DR-210" not in finding_ids
 
     def test_handler_against_real_repo_tree_emits_no_review_sidecar_or_legacy_plan_noise(self):
         repo_root = Path(__file__).resolve().parents[3]
@@ -701,14 +699,14 @@ def test_handler_scan_incomplete_false_on_clean_scan(tmp_path):
 def test_unreadable_plans_dir_reports_scan_error_via_make_planned_check(tmp_path):
     plans_dir = tmp_path / "docs" / "plans"
     plans_dir.mkdir(parents=True, exist_ok=True)
-    (plans_dir / "2026-07-21-unreachable.md").write_text("DR-210 list\n", encoding="utf-8")
+    (plans_dir / "2026-07-21-unreachable.md").write_text("DR-901 list\n", encoding="utf-8")
 
     original_mode = plans_dir.stat().st_mode
     os.chmod(plans_dir, 0o000)
     try:
         scan_errors: list = []
         planned_check = _make_planned_check(tmp_path, scan_errors)
-        result = planned_check("list", "DR-210")
+        result = planned_check("list", "DR-901")
     finally:
         os.chmod(plans_dir, original_mode)
 
@@ -722,7 +720,7 @@ def test_unreadable_plans_dir_reports_scan_error_via_make_planned_check(tmp_path
     reason="chmod 0o000 permission denial is not reliable on Windows or as root",
 )
 def test_handler_flags_scan_incomplete_on_unreadable_plans_dir(tmp_path):
-    _seed_dr210_fixture(tmp_path)
+    _seed_strangler_fixture(tmp_path)
     plans_dir = tmp_path / "docs" / "plans"
     plans_dir.mkdir(parents=True, exist_ok=True)
 

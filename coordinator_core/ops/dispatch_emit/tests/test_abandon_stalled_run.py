@@ -222,5 +222,65 @@ def test_abandoned_minted_close_keeps_a_marker_whose_retry_is_pending(tmp_path: 
 
     for entry in _spooled(tmp_path):
         os.unlink(record.entry_path(str(tmp_path), entry))
+    assert amc.close_abandoned(tmp_path, later) == []
+    child = tmp_path / "state" / "warp" / "warp-resume-child"
+    child.mkdir(parents=True)
+    (child / "run.json").write_text(json.dumps({"resumed_from": RUN}), encoding="utf-8")
     assert amc.close_abandoned(tmp_path, later) == [RUN]
     assert json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["status"] == "closed"
+
+
+def _hours_ago(hours: float) -> tuple:
+    import time
+    from datetime import datetime, timezone
+
+    epoch = time.time() - hours * 3600
+    return epoch, datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _restamp(rdir: Path, stamp: str) -> None:
+    stage = {"stage": "minted", "session_id": "s1", "started_at": stamp, "last_activity_at": stamp}
+    (rdir / "run-stage.json").write_text(json.dumps(stage), encoding="utf-8")
+
+
+def _age(rdir: Path, old: float) -> None:
+    import os
+
+    for entry in [*rdir.iterdir(), rdir]:
+        os.utime(entry, (old, old))
+
+
+def _live_tail(monkeypatch, root: Path) -> bool:
+    from coordinator_core.ops import warp_run_deliverable as w
+    from coordinator_core.session import touch_record
+
+    monkeypatch.setattr(touch_record, "session_live", lambda sid, cwd: True)
+    return w._live_peer_tail(root, RUN, "s1", None)
+
+
+def test_a_started_stale_minted_run_is_not_halted_abandoned_at_minted(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops import warp_run_deliverable as w
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase_at
+
+    old, stamp = _hours_ago(2)
+    rdir = _minted_run(tmp_path, RUN)
+    _restamp(rdir, stamp)
+    assert stamp_plan_phase_at(rdir, now=stamp)
+    _age(rdir, old)
+    assert w._stale_at_minted(tmp_path, RUN) is False
+    assert _live_tail(monkeypatch, tmp_path) is True
+    assert not (rdir / halted_run.HALTED_FILE).exists()
+    assert _spooled(tmp_path) == []
+
+
+def test_a_never_started_stale_minted_run_is_still_halted_abandoned_at_minted(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops import warp_run_deliverable as w
+
+    old, stamp = _hours_ago(2)
+    rdir = _minted_run(tmp_path, RUN)
+    _restamp(rdir, stamp)
+    _age(rdir, old)
+    assert w._stale_at_minted(tmp_path, RUN) is True
+    assert _live_tail(monkeypatch, tmp_path) is False
+    marker = json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["halted"] == w.ABANDONED_AT_MINTED

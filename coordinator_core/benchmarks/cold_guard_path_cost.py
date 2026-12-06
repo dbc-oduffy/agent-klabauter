@@ -41,6 +41,7 @@ from typing import Callable, Optional, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from coordinator_core._settings_home import settings_home_under
 from coordinator_core.benchmarks import declare_benchmark_origin
 from coordinator_core.benchmarks.door_hook_read_latency import (
     BENIGN_COMMAND,
@@ -52,7 +53,7 @@ from coordinator_core.benchmarks.door_hook_read_latency import (
 )
 from coordinator_core.win_portability import no_console_creationflags
 
-#: The brightline process-time bar, ms (DR-344); also the door's hook read deadline.
+#: The brightline process-time bar, ms; also the door's hook read deadline.
 BAR_MS = 500.0
 DEFAULT_K = 3
 DEFAULT_SAMPLES = 3
@@ -280,8 +281,7 @@ def installed_door_exe() -> Optional[Path]:
     posix = installed_door()
     if posix is not None:
         return posix
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"), ".coordinator-claude-settings")
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
     exe = Path(home) / "bin" / "coordinator-invoke.exe"
     return exe if exe.is_file() else None
 

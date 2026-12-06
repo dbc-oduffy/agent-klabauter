@@ -1,4 +1,4 @@
-"""compose_ask_script: below REPLAN_ATTEMPT_CAP a pull re-plans or patches; at the cap it dispatches research."""
+"""compose_ask_script: a pull re-plans or patches; a pull repeating an earlier pull's blocking set dispatches research."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.ask_compose import REPLAN_ATTEMPT_CAP
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_RESEARCH
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.conftest import compose_ask_script
@@ -23,6 +22,13 @@ def _m_plus_arm(m_plus_known_arm):
     """Only a known M+ arm embeds plan-blitz, so every test here composes as an M+ re-fire."""
 
 
+@pytest.fixture(autouse=True)
+def _no_runner_byte_cap(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    monkeypatch.setattr(ask_compose._emit, "runner_byte_cap", lambda: None)
+
+
 def _script() -> str:
     return compose_ask_script(
         repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1",
@@ -35,9 +41,10 @@ def _pulled_block() -> str:
     return script[script.index("_pulledEntry = ") : script.index("if (!_planRel) { _halted")]
 
 
-def test_cap_is_one_named_constant_defaulting_to_two():
-    assert REPLAN_ATTEMPT_CAP == 2
-    assert f"_replanCapped = _pullAttempts() >= {REPLAN_ATTEMPT_CAP};" in _pulled_block()
+def test_research_is_dispatched_on_a_repeated_blocking_set_not_on_a_count():
+    block = _pulled_block()
+    assert "_replanCapped = _pullRepeats() > 0;" in block
+    assert "_pullAttempts" not in block
 
 
 def test_below_the_cap_unsaveable_revises_and_other_pulls_patch():
@@ -64,26 +71,32 @@ def test_at_the_cap_no_further_reblitz_and_research_halt_carries_the_findings():
     assert "JSON.stringify(_pullFindings ?? [])" in fire
 
 
+_A = {"planPath": "p", "blocking": ["a", "b"]}
+
+
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
 @pytest.mark.parametrize(
-    "regate,pulled,legs,capped",
+    "regate,pulled,capped",
     [
-        ([], [{"planPath": "p"}], 0, False),
-        ([{"planPath": "p"}], [{"planPath": "p"}], 0, True),
-        ([], [{"planPath": "p"}], 1, True),
-        ([{"planPath": "other"}], [{"planPath": "p"}], 0, False),
+        ([], [dict(_A)], False),
+        ([dict(_A)], [dict(_A)], True),
+        ([{"planPath": "p", "blocking": ["b", "a"]}], [dict(_A)], True),
+        ([{"planPath": "p", "blocking": ["c"]}], [dict(_A)], False),
+        ([{"planPath": "other", "blocking": ["a", "b"]}], [dict(_A)], False),
+        ([{"planPath": "p", "blocking": []}], [{"planPath": "p", "blocking": []}], False),
+        ([dict(_A), dict(_A), dict(_A)], [dict(_A)], True),
     ],
 )
-def test_attempt_count_runs_over_the_runs_own_record(regate, pulled, legs, capped):
+def test_capped_only_when_an_earlier_pull_carried_the_same_blocking_set(regate, pulled, capped):
     block = _pulled_block()
-    start = block.index("const _pullAttempts")
-    decl = block[start : block.index(";\n", start) + 1] if ";\n" in block[start:] else block[start : block.index("_replanCapped =", start)]
+    start = block.index("const _blockKey")
+    decl = block[start : block.index("_pullFindings =", start)]
     js = (
         f"const _blitz = {json.dumps({'regate': {'pulled': regate}, 'pulled': pulled})};"
-        f"const _pulledEntry = {{ planPath: 'p' }}; let _replanLegs = {legs};"
-        f"{decl}\nconsole.log(JSON.stringify(_pullAttempts() >= {REPLAN_ATTEMPT_CAP}));"
+        "const _pulledEntry = _blitz.pulled[0];"
+        f"{decl}\nconsole.log(JSON.stringify(_pullRepeats() > 0));"
     )
     out = subprocess.run(
         ["node", "-"], input=js, capture_output=True, text=True, check=True,

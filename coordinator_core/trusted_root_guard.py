@@ -80,6 +80,11 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core._settings_home import (
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+    default_settings_home,
+)
 from coordinator_core.content_root import _LEGACY_POINTER, POINTER_NAME
 from coordinator_core.machine_resolver import _flatten, _load_toml
 
@@ -91,7 +96,8 @@ class UntrustedRootError(RuntimeError):
 def _settings_home_dir_from_env(env: dict) -> str:
     """Resolve the settings-home directory from an INJECTED ``env`` mapping —
     the single shared implementation of the ``COORDINATOR_SETTINGS_HOME``
-    override -> ``${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings``
+    override -> ``${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings`` (the
+    legacy ``.coordinator-claude-settings`` while only that directory exists)
     precedence used by ``_content_root``, ``_agent_klabauter_root``, and
     ``coordinator_core.resolution.facade.resolve_operator_config``.
 
@@ -104,12 +110,23 @@ def _settings_home_dir_from_env(env: dict) -> str:
     mutating process-global env.
     """
     override = env.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return override
     home = _home_from_env(env)
+    if override:
+        stale = _stale_legacy_override(override, home)
+        return stale or override
     if home:
-        return os.path.join(home, ".coordinator-claude-settings")
+        return str(default_settings_home(Path(home)))
     return ""
+
+
+def _stale_legacy_override(override: str, home: str) -> str:
+    if not home:
+        return ""
+    legacy = os.path.join(home, LEGACY_SETTINGS_DIR_NAME)
+    if os.path.normcase(os.path.normpath(override)) != os.path.normcase(os.path.normpath(legacy)):
+        return ""
+    new = os.path.join(home, SETTINGS_DIR_NAME)
+    return new if os.path.exists(new) else ""
 
 
 def _home_from_env(env: dict) -> str:
@@ -299,7 +316,7 @@ def _content_root(env: dict) -> str:
     ``content``).
 
     Computes the durable path FROM the injected ``env`` dict (mirroring the
-    ``COORDINATOR_SETTINGS_HOME`` -> ``${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings``
+    ``COORDINATOR_SETTINGS_HOME`` -> ``${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings``
     precedence in ``coordinator_core._settings_home.settings_home()``) rather
     than calling ``settings_home()`` directly — that helper reads
     ``os.environ``, which would ignore this function's injected ``env`` and

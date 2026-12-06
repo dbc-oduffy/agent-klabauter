@@ -862,19 +862,26 @@ def find_session_claim_cli() -> Path | None:
     """Self-resolve the sibling `session-claim-cli` entrypoint (same bin/
     directory, Path(__file__)-relative — no cwd dependence) first; fall back
     to the settings-home install shim (`${COORDINATOR_SETTINGS_HOME:-
-    ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin`) for callers
+    ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin`) for callers
     invoking an installed copy of this CLI from outside the agent-klabauter repo,
     mirroring the ported bash's resolution order."""
     sibling = Path(__file__).resolve().parent / "session-claim-cli.py"
     if sibling.is_file():
         return sibling
-    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
+    base = (
         os.environ.get("CLAUDE_HOME")
         or os.environ.get("HOME")
         or os.environ.get("USERPROFILE")
-        or "",
-        ".coordinator-claude-settings",
+        or ""
     )
+    new = os.path.join(base, ".agent-coordinator-settings")
+    legacy = os.path.join(base, ".coordinator-claude-settings")
+    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not settings_home or (
+        os.path.exists(new)
+        and os.path.normcase(os.path.normpath(settings_home)) == os.path.normcase(os.path.normpath(legacy))
+    ):
+        settings_home = legacy if os.path.exists(legacy) and not os.path.exists(new) else new
     candidate = Path(settings_home) / "bin" / "session-claim-cli"
     if candidate.is_file() and _is_executable(candidate):
         return candidate

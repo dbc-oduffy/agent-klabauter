@@ -286,6 +286,52 @@ def test_research_flags_js_appends_one_quoted_seed_flag_per_seed() -> None:
     assert js.index("--research-target") < js.index("--research-seed") < js.index("--research-question")
 
 
+def test_research_clause_names_the_accepted_repo_target_forms() -> None:
+    clause = c.RESEARCH_CLASSIFY_CLAUSE
+    assert "`repo=<ref>`" in clause
+    assert "filesystem path" in clause
+    assert "research key" in clause
+    assert "registered in the machine-local repos registry" in clause
+
+
+_TARGET_REFUSAL = (
+    "sizing-assemble: --research-target repo=example-game-workbench-repo: not a registered research target; "
+    "pass a path or one of: research_example_retrieval_repo"
+)
+
+
+def test_research_target_refusal_marker_matches_the_refusal_and_not_other_failures() -> None:
+    import re
+
+    pattern = c.RESEARCH_TARGET_REFUSAL_RE
+    assert pattern.startswith("/") and pattern.endswith("/i")
+    rx = re.compile(pattern[1:-2], re.IGNORECASE)
+    assert rx.search(_TARGET_REFUSAL)
+    assert not rx.search("sizing-assemble: --exit-criterion names a suite tier")
+
+
+def test_a_research_target_refusal_halts_with_the_refusal_and_a_remedy_naming_the_forms() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+    from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+
+    script = compose_ask_script(
+        repo_root="REPO", prompt="x", sizing_rel=None, run_id="run-1", session_id=None,
+        wrap_stage=lambda _t: ("  async function planBlitz(args) {\n    return { ready: [] };\n  }", ["Size"]),
+        plan_blitz_text="stub", **REVIEW_KW,
+    )
+    assert c.RESEARCH_TARGET_REFUSAL_RE in script
+    assert "sizing-assemble refused a research target" in script
+    assert "machine-local repos registry" in c.RESEARCH_TARGET_REFUSAL_REMEDY
+    assert "research_<name>" in c.RESEARCH_TARGET_REFUSAL_REMEDY
+    assert c.RESEARCH_TARGET_REFUSAL_REMEDY.split(";")[0] in script
+    assert script.index("sizing-assemble refused a research target") < script.index("sizing-assemble failed (exit ")
+    refusal = script[script.index("sizing-assemble refused a research target"):script.index("sizing-assemble failed (exit ")]
+    assert f"{c.SCOUT_VALUES_ARG}: Object.fromEntries(" in refusal
+    assert c.SCOUT_VALUES_RESUME_NOTE.strip().split(" ")[0] in refusal
+    assert f"_scoutHasValues(args.{c.SCOUT_VALUES_ARG})" in script
+    assert "_keptScout ?? await" in script
+
+
 def test_manifest_row_group_serialises_only_when_set_and_round_trips() -> None:
     solo = c.ManifestRow("C1", "executor", "sonnet", "b.md", (), 0)
     grouped = c.ManifestRow("C2", "executor", "sonnet", "b.md", (), 0, (), "g0-C2")
@@ -608,9 +654,80 @@ def test_the_satisfied_seed_reads_the_resumed_runs_returns_and_skips_owing_rows(
     assert emit._satisfied_seed(tmp_path / "absent", None, None) == {}
 
 
+def test_compose_script_seeds_the_satisfied_holder_from_the_resumed_runs_record(tmp_path) -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+    from coordinator_core.ops.dispatch_emit.emit import WaveRow
+    from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+
+    returns = {"C7": {"text": "PARTIAL: C7\nwrites already in the tree; no edits needed\n"}}
+    (tmp_path / "returns.json").write_text(json.dumps(returns), encoding="utf-8")
+    rows = [
+        [WaveRow(id="C7", title="t", surface="s", writes=["a.py"], reads=[], depends_on=[], body="")],
+        [WaveRow(id="C8", title="t", surface="s", writes=["b.py"], reads=[], depends_on=["C7"], body="")],
+    ]
+    script = emit.compose_script(
+        rows, name="n", description="d", plan_path="docs/plans/example.md",
+        widen_run_dir=tmp_path, **REVIEW_KW,
+    )
+    assert f"const _satisfiedSeed = {json.dumps({'C7': c.ALREADY_SATISFIED_REASON})};" in script
+    bare = emit.compose_script(
+        rows, name="n", description="d", plan_path="docs/plans/example.md", **REVIEW_KW,
+    )
+    assert "const _satisfiedSeed = {};" in bare
+
+
 def test_the_composed_helper_carries_the_contracts_satisfied_patterns() -> None:
     from coordinator_core.ops.dispatch_emit import emit
 
     claim, refusal = c.already_satisfied_js_regexes()
     helper = emit._run_row_helper_js()
     assert claim in helper and refusal in helper
+
+
+def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_the_scout(tmp_path) -> None:
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_scout_values_assemble as m
+
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+
+    def run(args_js: str, replies: list[dict]) -> dict:
+        prog = (
+            "let _halted = null, _writes = [], _gated = [], _sizingRel = null;\n"
+            "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
+            "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; "
+            "const _briefPrecedenceTail = '';\nconst phase = () => {};\n"
+            f"const args = {args_js};\nconst _refireCmd = () => 'REFIRE';\n"
+            + m._prelude(m._compose())
+            + "\nlet _ragBlock = '';\n"
+            f"const _replies = {json.dumps(replies)};\nconst _calls = [];\n"
+            "const agent = async (p, o) => { _calls.push(o.label); return _replies.shift(); };\n"
+            "(async () => {\n" + m._span(m._compose())
+            + "\nconsole.log(JSON.stringify({ halted: _halted, calls: _calls, gate: _gate }));\n"
+            "})().catch((e) => { console.log(JSON.stringify({ error: String(e && e.stack) })); });\n"
+        )
+        f = tmp_path / f"t{len(args_js)}.js"
+        f.write_text(prog, encoding="utf-8")
+        out = subprocess.run(
+            ["node", str(f)], capture_output=True, text=True, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+        result = json.loads(out.strip().splitlines()[-1])
+        assert "error" not in result, result.get("error")
+        return result
+
+    refused = {**m._FULL, "exit_code": 1, "exec_status": "ran", "stdout": "", "stderr": _TARGET_REFUSAL}
+    first = run("undefined", [refused])
+    halted = first["halted"]
+    assert halted["halted"] == "refusal" and "refused a research target" in halted["reason"]
+    kept = halted[c.SCOUT_VALUES_ARG]
+    assert kept["tshirt"] == "M"
+    assert not set(kept) & set(c.SCOUT_EXEC_RESULT_KEYS)
+
+    resumed = run(json.dumps({c.SCOUT_VALUES_ARG: kept}), [m._RETRY_OK])
+    assert resumed["calls"] == ["size-retry"]
+    assert resumed["halted"] is None

@@ -101,6 +101,11 @@ Wire params:
                                      nest; the stage op writes a staged
                                      twin the launcher starts with no args.
                                      Only the launcher's emit leg sets it.
+    headless_runner (bool, optional) — the script is fired headless (node on
+                                     ``workflow_fire/runtime.mjs``), not by
+                                     the Workflow tool: the Workflow runner's
+                                     byte cap is not enforced at emit.
+                                     ``engine_ask.submit`` sets it.
     resume_missing (bool, optional) — pipeline route: re-emit only what an
                                      interrupted run did not finish. Needs the
                                      interrupted run's ``scratch_dir``. Each
@@ -111,6 +116,14 @@ Wire params:
                                      ``resume_missing: {list: {expected,
                                      present, missing}}``. Refused when no stage
                                      fans over an input list or nothing is missing.
+    labels (list[str], optional)  — pipeline or research route: spawn only the fan-out agents
+                                     carrying these labels (``<stage>:<n>``, or
+                                     ``<subject>:<stage>:<n>``; in a research chain
+                                     ``<segment>/<label>``, a bare label the root
+                                     segment's), even when their output
+                                     exists; every other fan-out agent is not spawned.
+                                     Absent, the script is unchanged. Needs a
+                                     non-empty list of non-empty strings.
     cloud_spawn (dict, optional)  — the CLOUD-SPAWN route: ``{kind: probe|worker,
                                      source_repo, parent_session_id,
                                      channel_pr, question}``. Replies
@@ -302,6 +315,7 @@ from coordinator_core.ops.dispatch_emit.emit import (
     ScriptOverCapError,
     emit_script,
     resolve_agent_type_host,
+    resolve_script_agent_types,
 )
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     RUN_ID_PREFIX,
@@ -723,6 +737,9 @@ def _terminal_under_fresh(root: Path, run_id: Optional[str], params: dict) -> bo
     return False
 
 
+_RECEIPT_ENGINE_FIELD = "engine_sha"
+
+
 def _closed_for_fresh_refire(root: Path, run_id: Optional[str], successor: Optional[str] = None) -> bool:
     """True when `run_id` ran under a different engine stamp than the running one and was just closed as
     superseded-by-refire, so the emit mints fresh instead of rebinding onto it. An unstamped run, an unknown
@@ -885,6 +902,35 @@ def _resend_holder(
     return None if live == exclude else live
 
 
+def _emit_engine_extras() -> dict:
+    """The receipt field naming the engine sha this script is emitted under; empty when unresolvable."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    try:
+        sha = halt_resume_record.engine_sha()
+    except Exception:
+        return {}
+    return {_RECEIPT_ENGINE_FIELD: sha} if isinstance(sha, str) and sha else {}
+
+
+def _script_emitted_under_other_engine(held: dict, root: Path) -> bool:
+    """True when the minted run's script receipt stamps an engine sha that differs from the running one.
+    An unstamped receipt, an unreadable one or an unknown running engine answers False: the re-token stands."""
+    script = held.get("script_path")
+    if not isinstance(script, str) or not script:
+        return False
+    path = Path(script)
+    if not path.is_absolute():
+        path = root / path
+    try:
+        receipt = json.loads(emission_receipt_path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    prior = receipt.get(_RECEIPT_ENGINE_FIELD) if isinstance(receipt, dict) else None
+    current = _emit_engine_extras().get(_RECEIPT_ENGINE_FIELD)
+    return bool(isinstance(prior, str) and prior and current and prior != current)
+
+
 def _resent_live_emit(
     params: dict, root: Path, sizing_rel: Optional[str], ask: object, gated: Optional[dict] = None
 ) -> Optional[dict]:
@@ -913,6 +959,13 @@ def _resent_live_emit(
         sizing_rel and held.get("run_id") == holder and minted_run._never_staged(record_dir(root, holder))
         and warp_live._unfired(root, held, warp_live._launch_dirs(None))
         and requirements_ledger.register_drift(root, holder, sizing_rel)
+    ):
+        run_token.consume(root, holder)
+        return None
+    if (
+        held.get("run_id") == holder and minted_run._never_staged(record_dir(root, holder))
+        and warp_live._unfired(root, held, warp_live._launch_dirs(None))
+        and _script_emitted_under_other_engine(held, root)
     ):
         run_token.consume(root, holder)
         return None
@@ -1547,7 +1600,7 @@ _PARAM_FIELDS = (
 # Keys the handler and its in-process callers read beyond the typed `_PARAM_FIELDS`.
 _UNTYPED_PARAM_KEYS = frozenset({
     "ask", "appetite", "name", "description", "force", "research", "subjects", "topic_slug",
-    "scout_mode", "scout_questions", "lanes", "lane_count", "hot_files", "resume_missing",
+    "scout_mode", "scout_questions", "lanes", "lane_count", "hot_files", "resume_missing", "labels",
     "cloud_spawn", "cross_repo_approved", "reserved_run_id", "chatty", "max_rows", "skip_landed",
     "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "out_path", "session_id", "repo_root",
     "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover",
@@ -1738,14 +1791,11 @@ def _em_mailbox(root: Path, scratch_rel: str) -> dict:
     path = root / scratch_rel / "mail" / EM_MAILBOX
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=True)
-    # Self-bootstrap sys.path with the engine root so the command runs from any consumer repo cwd
-    # under door.python.txt's interpreter (and across POSIX + Windows shells without PYTHONPATH=).
     engine_root = Path(__file__).resolve().parents[3].as_posix()
-    py = shlex.quote(sys.executable)
+    script = f"{engine_root}/coordinator_core/run_engine_module.py"
     runner = (
-        f"{py} -c \"import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
-        "runpy.run_module('coordinator_core.workflow_watch.mailbox_line',run_name='__main__')\" "
-        f"{shlex.quote(engine_root)}"
+        f"{shlex.quote(sys.executable)} {shlex.quote(script)} {shlex.quote(engine_root)} "
+        "coordinator_core.workflow_watch.mailbox_line"
     )
     return {
         "em_mailbox": path.as_posix(),
@@ -1774,6 +1824,16 @@ def _sizing_scout_mode(research: dict, given_mode: Optional[str]) -> Optional[st
     return sized
 
 
+def _scout_target_entry(entry: dict) -> dict:
+    """One `question_targets` entry as a scout target dict, carrying its `need` when it names one."""
+    from coordinator_core.ops import _research_contract as rc
+
+    target = {"target": entry["source"], "ref": entry.get("ref", "")}
+    if rc.QUESTION_TARGET_NEED_KEY in entry:
+        target[rc.QUESTION_TARGET_NEED_KEY] = entry[rc.QUESTION_TARGET_NEED_KEY]
+    return target
+
+
 def _sizing_scout_questions(research: dict) -> list:
     """`research.questions` as scout questions: each gains the `question_targets` entries numbered for it (a question with none is web).
 
@@ -1797,7 +1857,7 @@ def _sizing_scout_questions(research: dict) -> list:
         raise PipelineEmitRefused(reasons)
     questions: list = []
     for n, text in enumerate(texts, 1):
-        mine = [{"target": e["source"], "ref": e.get("ref", "")} for e in entries if e["question"] == n]
+        mine = [_scout_target_entry(e) for e in entries if e["question"] == n]
         questions.append({"text": text, "targets": mine} if mine else text)
     return questions
 
@@ -1838,6 +1898,47 @@ def _append_code_rank_line(root: Path, scratch_rel: str, members_brief: str) -> 
     if _CODE_RANK_LINE.strip() not in text:
         target.write_text(text.rstrip("\n") + "\n\n" + _CODE_RANK_LINE, encoding="utf-8", newline="\n")
     return members_brief
+
+
+_RESEARCH_REPLAY_PARAMS = (
+    "from_sizing", "ask", "topic_slug", "lists", "flags", "context", "scout_mode", "scout_questions", "fanout_group",
+)
+
+
+def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[dict]:
+    """The pipeline-route params that re-spawn one segment's fan-out agents into its existing scratch dir.
+
+    A one-segment chain with no subjects re-emits as the pipeline route. A multi-segment chain re-emits as the
+    research route into the same scratch dir (its labels are `<segment>/<label>`); a local-only chain, a chain with
+    subjects or any other shape returns None and the close keeps its prose next_action.
+    """
+    if len(segments) != 1:
+        if any(inputs.subjects for _, inputs, _ in segments) or params.get("local_only"):
+            return None
+        scratch = Path(segments[0][1].scratch_dir)
+        replay = {
+            k: params[k] for k in _RESEARCH_REPLAY_PARAMS
+            if params.get(k) not in (None, "", [], {}) and not (k == "fanout_group" and params[k] == "auto")
+        }
+        return {
+            **replay,
+            **({} if replay.get("from_sizing") else {"research": True}),
+            "target_root": root.as_posix(),
+            "scratch_dir": (scratch if scratch.is_absolute() else root / scratch).as_posix(),
+        }
+    manifest, inputs, _ = segments[0]
+    if inputs.subjects:
+        return None
+    scratch = Path(inputs.scratch_dir)
+    return {
+        "pipeline": manifest.pipeline,
+        "brief": inputs.brief,
+        "target_root": root.as_posix(),
+        "scratch_dir": (scratch if scratch.is_absolute() else root / scratch).as_posix(),
+        **({"flags": dict(inputs.flags)} if inputs.flags else {}),
+        **({"lists": {k: list(v) for k, v in inputs.lists.items()}} if inputs.lists else {}),
+        **({"fanout_group": params["fanout_group"]} if params.get("fanout_group") not in (None, "auto") else {}),
+    }
 
 
 def _research_route_setup(
@@ -1901,6 +2002,7 @@ def _research_route_setup(
     sizing_rel = ""
     sizing_intent = ""
     stage_family_binding = None
+    loaded_sizing: dict = {}
     if from_sizing:
         root = _sizing_root(params, repo_root, str(from_sizing))
         brief_rel = sizing_rel = normalize_sizing_rel(root, str(from_sizing))
@@ -1937,7 +2039,9 @@ def _research_route_setup(
         if any(research_emit._has_local_target(q) for q in questions)
         else None
     )
-    questions = research_emit.normalize_scout_questions(root, questions, allowlist)
+    raw_scout_questions = questions
+    skipped_targets: list = []
+    questions = research_emit.normalize_scout_questions(root, questions, allowlist, skipped_targets)
     shape = _shape_or_refuse(research)
     digest_parts = {
         "brief": brief_rel or str(ask), "research": research, "lists": lists,
@@ -1977,7 +2081,8 @@ def _research_route_setup(
         if (raw_questions or from_sizing) and not ask_text.strip():
             ask_text = questions[0]["text"]
         brief_rel = research_emit.write_ask(
-            root, scratch_rel, ask_text, questions, mode, allowlist, research, intent=sizing_intent
+            root, scratch_rel, ask_text, questions, mode, allowlist, research, intent=sizing_intent,
+            not_researched=research_emit.not_researched_block(skipped_targets, raw_scout_questions),
         )
     members_brief = research_emit.bind_context(
         root, scratch_rel, brief_rel, [str(c) for c in params.get("context") or ()]
@@ -2040,6 +2145,7 @@ def _research_route_setup(
         compare_brief=compare_brief,
         seed_briefs=seed_briefs,
         gap_briefs=gap_briefs,
+        ue_route=research_emit.ue_route_state(root)[0],
     )
     given_flags = {str(k): str(v) for k, v in (params.get("flags") or {}).items()}
     segments = []
@@ -2154,6 +2260,9 @@ def _research_route_setup(
     if any(m.pipeline == rc.SCOUTS_PIPELINE for m, _, _ in segments):
         slugs = [rc.COMBINED_SCOUT_ITEM] * len(questions) if mode == "combine" else research_emit.scout_slugs(questions)
         scout_targets = [{"slug": s, "targets": q["targets"]} for s, q in zip(slugs, questions)]
+    rerun_emit = _cadence_rerun_emit(root, segments, {**params, "local_only": bool(params.get("local_only")) or local_root is not None})
+    if rerun_emit:
+        close_params["rerun_emit"] = rerun_emit
     depth = str(research.get("depth") or "standard")
     if depth != "standard" and any(m.pipeline == rc.SCOUTS_PIPELINE for m, _, _ in segments):
         from coordinator_core.ops.dispatch_emit.pipeline_compose import scouts_at_depth
@@ -2171,6 +2280,7 @@ def _research_route_setup(
             "pipelines": shape["pipelines"],
             "scout_mode": mode,
             "scout_targets": scout_targets,
+            **({"skipped_targets": skipped_targets} if skipped_targets else {}),
             "segments": [
                 {
                     "pipeline": m.pipeline, "segment": segment_name(m, i),
@@ -2217,6 +2327,16 @@ def _repo_relative(root: Path, value: str) -> str:
         return Path(value).resolve().relative_to(Path(root).resolve()).as_posix() if Path(value).is_absolute() else Path(value).as_posix()
     except (OSError, ValueError):
         return Path(value).as_posix()
+
+
+def _carry_halted_revisions_once(root: Path, sizing_rel: object, pipeline: str, run_id: str) -> None:
+    """Seed the new run's revisions file from the sizing's halted predecessor, once per emitted run.
+
+    Trap: call before the new script is written; once it is, the new run is itself the sizing's newest and nothing carries.
+    """
+    from coordinator_core.ops.dispatch_emit.pipeline_run import carry_halted_revisions, run_name
+
+    carry_halted_revisions(str(root), str(sizing_rel or ""), run_name(pipeline, run_id))
 
 
 def _research_belts_for(
@@ -2390,8 +2510,11 @@ def _run_checks_memoized(script: str) -> list:
 STAGED_WRITE_DEADLINE_MS = 250.0
 
 
+_STAGED_WRITE_POLL_S = 0.005
+
+
 class StagedPromptWriteIndeterminate(Exception):
-    """A staged-prompt read or write outlived its deadline; the write may still land, so a refire is safe."""
+    """A staged-prompt write was refused unstarted (one outstanding for the path, or the in-flight cap); a refire is safe."""
 
     def __init__(self, path: Path) -> None:
         super().__init__(f"staged-prompt-write-indeterminate: {path}")
@@ -2400,22 +2523,41 @@ class StagedPromptWriteIndeterminate(Exception):
             "error": "staged-prompt-write-indeterminate",
             "path": str(path),
             "retry_safe": True,
-            "detail": f"dispatch.emit: staged prompt write stalled past {STAGED_WRITE_DEADLINE_MS:.0f}ms; refire",
+            "detail": "dispatch.emit: staged prompt write refused unstarted (a write to this path is outstanding, or the in-flight write cap is reached); refire",
         }
 
 
 def _write_staged_prompt(path: Path, data: bytes, deadline_ms: float = STAGED_WRITE_DEADLINE_MS) -> None:
-    """Write one staged prompt atomically on one bounded worker; a write outliving `deadline_ms`
-    raises `StagedPromptWriteIndeterminate`."""
+    """Write one staged prompt atomically, inline on the calling thread; no timeout bounds a stalled filesystem.
+
+    `deadline_ms` bounds only the wait for an outstanding same-path write: when `bounded_write` refuses unstarted,
+    waits for `write_admitted`, re-checks equal-bytes convergence, writes once more, else raises
+    `StagedPromptWriteIndeterminate`. The file lands with `mkstemp`'s owner-only mode."""
     from coordinator_core.ops.dispatch_emit import halt_resume_record as _hrr
 
     # invariant: a prompt already on disk with these bytes counts as written, so a refire after a stall converges.
-    try:
-        if path.read_bytes() == data:
-            return
-    except OSError:
-        pass
-    if _hrr.bounded_write(path, data, max(deadline_ms, 1.0)) is _hrr.STALLED:
+    # trap: a file of another size is rewritten unread; only an equal-size file is read.
+    def _already_written() -> bool:
+        try:
+            if path.stat().st_size != len(data):
+                return False
+            with path.open("rb") as fh:
+                return fh.read(len(data) + 1) == data
+        except OSError:
+            return False
+
+    if _already_written():
+        return
+    if _hrr.bounded_write(path, data, deadline_ms, preserve_mode=False, sweep=False, inline=True) is not _hrr.STALLED:
+        return
+    wait_until = time.monotonic() + max(deadline_ms, 0.0) / 1000.0
+    while not _hrr.write_admitted(path):
+        if time.monotonic() >= wait_until:
+            raise StagedPromptWriteIndeterminate(path)
+        time.sleep(_STAGED_WRITE_POLL_S)
+    if _already_written():
+        return
+    if _hrr.bounded_write(path, data, deadline_ms, preserve_mode=False, sweep=False, inline=True) is _hrr.STALLED:
         raise StagedPromptWriteIndeterminate(path)
 
 
@@ -2440,10 +2582,18 @@ def _emit_script_file(
     marks a path the halted run being refired already owns: its bytes are overwritten whichever
     session emitted them, since a halted run has no live emission to protect. A path no halted
     run owns still refuses a differing emission."""
+    script, loaded = resolve_script_agent_types(
+        script,
+        session_id=session_id,
+        claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT") or _installed_plugin_root(),
+        agent_type_host=agent_type_host,
+    )
     check_agent_types_resolve(
         script,
         claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT"),
         agent_type_host=agent_type_host,
+        loaded=loaded,
+        session_id=session_id,
     )
     findings = [*_run_checks_memoized(script), *plan_findings]
     finding_dicts = [
@@ -2696,6 +2846,20 @@ def _emit_list(params: dict, repo_root: Optional[Path]) -> dict:
                 replies.append({"error": f"{type(exc).__name__}: {exc}"})
     return {"replies": replies}
 
+
+def _record_announced_refusal(root: Path, run_id: str, sizing_rel: Optional[str], refusal: str) -> bool:
+    """Land the compose refusal of an already-announced (preminted) id as a `run_failed` halt marker in its run dir.
+
+    True when the marker landed, so the id stays answerable to ``dispatch.minted_run`` (abandon replies ok) and its
+    token stays; False when the write failed, and the caller rolls the id back whole.
+    """
+    from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
+
+    try:
+        write_halt_marker(record_dir(root, run_id), halted="run_failed", sizing_rel=sizing_rel, reason=refusal)
+    except OSError:
+        return False
+    return True
 
 
 def _ensure_record_dir_bounded(directory: Path) -> None:
@@ -3109,6 +3273,17 @@ def _dispatch_emit_body(
 
     if params.get("resume_missing") and not pipeline_name:
         raise ValueError("dispatch.emit resume_missing is a pipeline-route option and needs pipeline")
+    rerun_labels = None
+    if params.get("labels") is not None:
+        raw_labels = params["labels"]
+        if not (pipeline_name or params.get("from_sizing") or params.get("research") is True):
+            raise ValueError("dispatch.emit labels is a pipeline-route option and needs pipeline (or the research route)")
+        if (
+            not isinstance(raw_labels, (list, tuple)) or not raw_labels
+            or not all(isinstance(x, str) and x for x in raw_labels)
+        ):
+            raise ValueError("dispatch.emit labels must be a non-empty list of non-empty strings")
+        rerun_labels = tuple(dict.fromkeys(raw_labels))
 
     from_sizing = params.get("from_sizing")
     research_flag = params.get("research", False)
@@ -3512,6 +3687,13 @@ def _dispatch_emit_body(
             )
             if intake_doc is not None:
                 ask_ctx["writes"] = ask_sizing["writes"]
+        receipt_extras = {
+            **(receipt_extras or {}),
+            **_served_ask_receipt_extras(
+                sizing_path, sizing_doc if sizing_path else None, pm_turn_recorded
+            ),
+            **_emit_engine_extras(),
+        }
         if not aliased_param(params, "output_path", "out_path"):
             default_out = ask_root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
             default_out.parent.mkdir(parents=True, exist_ok=True)
@@ -3814,15 +3996,24 @@ def _dispatch_emit_body(
             legs=research_ctx["legs"],
             rag_root=Path(research_ctx["root"]).as_posix(),
             belts=research_ctx.get("belts"),
+            rerun_labels=rerun_labels,
             **family_kwargs,
             **({**fanout_kwargs, "fanout_group": "split"} if research_ctx.get("scouts_per_question") else fanout_kwargs),
         )
         script = chain_parts[0].script
+        _carry_halted_revisions_once(
+            Path(research_ctx["root"]),
+            ((research_ctx["next_action"] or {}).get("params") or {}).get("sizing")
+            or (research_ctx["belts"].sizing_rel if research_ctx.get("belts") else ""),
+            research_ctx["segments"][0][0].pipeline,
+            research_ctx["run_id"],
+        )
         receipt_extras = {
             **(receipt_extras or {}),
             "run_id": research_ctx["run_id"],
             "brief": research_ctx["brief"],
             **research_ctx["shape"],
+            **({"labels": list(rerun_labels)} if rerun_labels is not None else {}),
             **({"stage_families": {f"{p}.{s}": f for (p, s), f in family_kwargs["stage_families"].items()}} if family_kwargs else {}),
         }
         receipt_plan_path = None
@@ -3863,7 +4054,14 @@ def _dispatch_emit_body(
                 ask_text=pipeline_ctx["inputs"].brief,
                 writes=[pipeline_ctx["inputs"].scratch_dir],
             ),
+            rerun_labels=rerun_labels,
             **fanout_kwargs,
+        )
+        _carry_halted_revisions_once(
+            Path(pipeline_ctx["root"]),
+            _repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].brief),
+            manifest.pipeline,
+            pipeline_ctx["run_id"],
         )
         receipt_extras = {
             **(receipt_extras or {}),
@@ -3874,6 +4072,7 @@ def _dispatch_emit_body(
             "subjects": [subject_key(s) for s in pipeline_ctx["inputs"].subjects],
             **({"validator": pipeline_ctx["inputs"].validator} if pipeline_ctx["inputs"].validator else {}),
             **({"resume_missing": pipeline_ctx["resume_report"]} if pipeline_ctx["resume_missing"] else {}),
+            **({"labels": list(rerun_labels)} if rerun_labels is not None else {}),
         }
         receipt_plan_path = None
     elif ask_ctx is not None:
@@ -3968,6 +4167,15 @@ def _dispatch_emit_body(
             bound = _start_requirements(ask_ctx, all_of_pm_ask=bool(params.get("all_of_pm_ask")))
             record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).mkdir(parents=True, exist_ok=True)
         except BaseException as exc:
+            from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused
+
+            if (
+                isinstance(exc, AskComposeRefused)
+                and dir_absent_at_entry
+                and ask_ctx["run_id"] == params.get("preminted_run_id")
+                and _record_announced_refusal(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["sizing_rel"], str(exc))
+            ):
+                raise
             if rollback_token:
                 _run_token.discard(Path(ask_ctx["root"]), ask_ctx["run_id"])
             if dir_absent_at_entry:
@@ -4237,6 +4445,13 @@ def _dispatch_emit_body(
         )
         if anchor_root is not None:
             reply["fire_args"] = {"repoRoot": Path(anchor_root).as_posix()}
+        if reply.get("path"):
+            from coordinator_core.ops.workflow_fire.receipt import verify_fire_receipt
+
+            emitted_script = Path(reply["path"])
+            if not emitted_script.is_absolute() and anchor_root is not None:
+                emitted_script = Path(anchor_root) / emitted_script
+            reply["receipt_verdict"] = verify_fire_receipt(emitted_script)
         if ask_ctx is not None and ask_ctx.get("run_token") and not ask_ctx.get("token_escrowed"):
             # The run's commit token rides the launch args only: never the script's bytes.
             # Trap: an escrowed launcher child's token stays out of the reply, so the launcher holds
@@ -4250,8 +4465,23 @@ def _dispatch_emit_body(
 
 
 _LANE_RUN_DIR = Path(home_dir(".", "mise-inventory")).as_posix()
-_MAX_HEADROOM_RETRIES = 3
 _HEADROOM_STEP = 0.05
+_HEADROOM_FLOOR = 0.1
+
+
+def _resplit_tightening(headroom: float, resplit: Callable[[float], Optional[str]]) -> tuple:
+    """`(first_new_part_id, attempts)` from tightening `headroom` by `_HEADROOM_STEP` per try until `resplit` yields a part.
+
+    The retry ends on the estimate reaching `_HEADROOM_FLOOR`, never on a try count; returns `(None, attempts)` when the floor is reached with no resplit."""
+    attempt = 0
+    while True:
+        attempt += 1
+        tightened = round(headroom - _HEADROOM_STEP * attempt, 4)
+        if tightened < _HEADROOM_FLOOR:
+            return None, attempt - 1
+        first_new = resplit(tightened)
+        if first_new is not None:
+            return first_new, attempt
 
 
 def _inventory_repo_root(inventory: Path) -> Path:
@@ -4688,25 +4918,26 @@ def _emit_lanes(params: dict, repo_root: Optional[Path]) -> dict:
             for stale in pending_files:
                 stale.unlink(missing_ok=True)
             headroom = lane_map["params"]["headroom"]
-            for attempt in range(1, _MAX_HEADROOM_RETRIES + 1):
-                first_new = _resplit_part(
+            first_new, tried = _resplit_tightening(
+                headroom,
+                lambda tightened: _resplit_part(
                     lane_map,
                     part_id,
                     chunk_by_id,
                     root=root,
                     preamble=params.get("preamble"),
-                    headroom=round(headroom - _HEADROOM_STEP * attempt, 4),
+                    headroom=tightened,
                     plan_cache=plan_cache,
-                )
-                if first_new is not None:
-                    resplits += 1
-                    if wanted == part_id:
-                        wanted = first_new
-                    break
+                ),
+            )
+            if first_new is not None:
+                resplits += 1
+                if wanted == part_id:
+                    wanted = first_new
             else:
                 raise lanes.RowOverBudgetError(
-                    f"part {part_id!r} composes over the byte cap after {_MAX_HEADROOM_RETRIES} "
-                    f"headroom reductions: {exc}"
+                    f"part {part_id!r} composes over the byte cap after {tried} "
+                    f"headroom reductions to the {_HEADROOM_FLOOR} floor: {exc}"
                 ) from exc
             continue
         break
@@ -4731,6 +4962,33 @@ def _emit_lanes(params: dict, repo_root: Optional[Path]) -> dict:
         "skipped_closed_parts": skipped,
         "not_ready": not_ready,
         "fire_args": {"repoRoot": Path(repo_root or root).as_posix()},
+    }
+
+
+def _served_ask_receipt_extras(
+    sizing_path: object, sizing_doc: Optional[dict], pm_turn_recorded: Optional[int]
+) -> dict:
+    """Receipt extras naming the sizing a run serves and the ask rows it owes.
+
+    With a sizing: ``sizing_path`` as given, ``serves.ask_rows`` the requirement_register row ids
+    whose status is not ``met`` and whose origin (``origin``, else ``anchor``) is ``ask`` or
+    ``relayed``, ``serves.pm_turn`` the first such row's ``pm_turn`` (null for a relayed row).
+    Without one (a raw ask): no ``sizing_path``, ``serves`` empty with the recorded PM turn.
+    """
+    if not sizing_path:
+        return {"serves": {"ask_rows": [], "pm_turn": pm_turn_recorded}}
+    register = (sizing_doc or {}).get("requirement_register")
+    rows = register.get("rows") if isinstance(register, dict) else None
+    served = [
+        r for r in (rows if isinstance(rows, list) else [])
+        if isinstance(r, dict) and r.get("id")
+        and str(r.get("status") or "") != "met"
+        and str(r.get("origin") or r.get("anchor") or "") in ("ask", "relayed")
+    ]
+    turn = served[0].get("pm_turn") if served else None
+    return {
+        "sizing_path": str(sizing_path),
+        "serves": {"ask_rows": [str(r["id"]) for r in served], "pm_turn": turn},
     }
 
 

@@ -1157,6 +1157,62 @@ def test_clean_exit_with_no_run_stage_is_not_landed(repo):
     assert "never staged" in refreshed["outcome_basis"]
 
 
+def _chained_child(repo, parent, child="warp-2026-12-04-child-20261204T003707-435a19", script=True):
+    from coordinator_core.ops.dispatch_emit import minted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+    from coordinator_core.session import record_homes
+
+    (Path(record_homes.home_dir(str(repo), "warp")) / child).mkdir(parents=True, exist_ok=True)
+    rd = Path(repo) / RECORD_DIR_ROOT / child
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run.json").write_text(json.dumps({"chain_parent": parent}), encoding="utf-8")
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "minted"}), encoding="utf-8")
+    if script:
+        rel = Path(repo) / f"{RUN_DIR_ROOT}/{child}{minted_run.RUN_SCRIPT_SUFFIX}"
+        rel.parent.mkdir(parents=True, exist_ok=True)
+        rel.write_text("// launcher child\n", encoding="utf-8")
+    return child
+
+
+def test_clean_exit_of_a_chained_sizing_is_chained_with_a_start_handoff(repo, monkeypatch):
+    def _no_start(*_a, **_k):
+        raise fire.ChildSpawnFailedError("launcher unavailable")
+
+    monkeypatch.setattr(fire, "fire_workflow", _no_start)
+    _stage_run(repo, "run-ch", "sizing")
+    child = _chained_child(repo, "run-ch")
+    record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id="run-ch", repo_root=str(repo))
+    refreshed = fire._refresh_record_state(record)
+    assert refreshed["outcome"] == "chained"
+    assert refreshed["chained"]["child_run_id"] == child
+    handoff = refreshed["chained"]["start_handoff"]
+    assert handoff["status"] == "start_handoff" and handoff["run_id"] == child
+    assert handoff["script_path"] and "fire_args" in handoff
+
+
+def test_unchained_parent_at_a_non_landed_stage_stays_not_landed(repo):
+    _stage_run(repo, "run-nc", "sizing")
+    _chained_child(repo, "some-other-parent")
+    refreshed = fire._refresh_record_state(
+        _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id="run-nc", repo_root=str(repo))
+    )
+    assert refreshed["outcome"] == "not_landed" and "chained" not in refreshed
+
+
+def test_a_settled_not_landed_record_is_reclassified_chained_once_by_the_version_bump(repo, monkeypatch):
+    monkeypatch.setattr(fire, "fire_workflow", lambda *_a, **_k: {"fire_id": "c" * 32})
+    _stage_run(repo, "run-old", "sizing")
+    child = _chained_child(repo, "run-old")
+    record = _exited_record(
+        repo, log_text=_CLEAN_ENVELOPE, run_id="run-old", repo_root=str(repo),
+        outcome="not_landed", outcome_basis="old", _annotation_version=fire._ANNOTATION_VERSION - 1,
+    )
+    once = fire._refresh_record_state(record)
+    assert once["outcome"] == "chained" and once["chained"]["child_run_id"] == child
+    monkeypatch.setattr(fire, "_classify_outcome", lambda r: pytest.fail("a settled chained record was re-classified"))
+    assert fire._refresh_record_state(once)["outcome"] == "chained"
+
+
 def test_clean_exit_after_land_stays_clean(repo):
     _stage_run(repo, "run-c", "landed")
     record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id="run-c", repo_root=str(repo))

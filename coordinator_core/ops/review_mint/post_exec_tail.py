@@ -1,4 +1,4 @@
-"""Pure interface for the plan-path post-execution tail: review groups, quiescence, verify budget.
+"""Pure interface for the plan-path post-execution tail: review groups, quiescence, slice prefix.
 
 Stdlib only; no coordinator_core imports. Callers: execute_review (group review mode) and
 dispatch_emit.emit (compose_script wiring).
@@ -6,18 +6,8 @@ dispatch_emit.emit (compose_script wiring).
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Mapping, Sequence
-
-# Wall-clock hang bound on one verify agent call the run cannot cancel (the scoped-tests prompt carries a
-# deadline at 80% of it); not an engine-op budget.
-# Derivation: under half the 632s XL r34 verify, above a scoped dispatch_emit test run. The closing
-# verify runs two bounded calls in series (test leg, then judge), so its worst case is
-# 2 x VERIFY_WALL_BUDGET_S. Coupling: must exceed hung_test_budget.INVOCATION_BUDGET_S (180) of the
-# sibling cause3 plan, else a legitimate invocation is cut short and scored as a failure. Enforced
-# only by test_budget_exceeds_invocation_budget_when_importable, which skips until that module lands.
-VERIFY_WALL_BUDGET_S: int = 300
 
 
 @dataclass(frozen=True)
@@ -72,18 +62,6 @@ def review_groups(
             )
         )
     return groups
-
-
-def bounded_js(call_expr: str, budget_s: int, label: str) -> str:
-    """JS expression racing `call_expr` against a timer; never rejects, never cancels the agent
-    (the runtime offers no cancel, so the caller bounds the agent in its own prompt).
-    The timer is cleared when the race settles; `call_expr` must be a side-effect-free identifier."""
-    reason = json.dumps(f"verify budget exceeded ({budget_s}s): {label}")
-    return (
-        f"((_t) => Promise.race([{call_expr}, new Promise((_res) => {{ _t = setTimeout(() => "
-        f"_res({{status: 'indeterminate', reason: {reason}}}), {budget_s * 1000}); }})])"
-        f".finally(() => clearTimeout(_t)))()"
-    )
 
 
 def group_slice_prefix(sidecar_key: str, index: int, base: str) -> str:

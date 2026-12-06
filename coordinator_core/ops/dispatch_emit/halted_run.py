@@ -16,12 +16,15 @@ either rewrites it.
 
 from __future__ import annotations
 
+import atexit
 import contextvars
 import hashlib
 import json
 import os
+import queue
 import re
 import sys
+import threading
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -36,7 +39,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     parked_waits_on_reason,
     HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_EXEC_REFUSED, HALT_MISALIGNED,
     HALT_NO_DISPATCHABLE_EXECUTOR, HALT_RESEARCH, HALT_RESEARCH_BELT, HALT_REVIEW_BLOCKED, HALT_REVIEWER_UNREADY,
-    HALT_SPLIT,
+    HALT_SPLIT, HALT_SCOUT_NO_SHELL_CALL,
 )
 from coordinator_core.ops.dispatch_emit.rag_use import RESTORE_MESSAGE
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
@@ -267,25 +270,176 @@ def _track_lookup(record_dir: Path, payload: dict) -> None:
     root = _root_of(record_dir)
     if not isinstance(sizing, str) or not sizing or root is None or not safe_id(record_dir.name):
         return
-    entry = root / LOOKUP_INDEX_DIR / _lookup_key(sizing) / record_dir.name
     _put_bound(root, record_dir.name, sizing, _halt_snapshot(payload))
+    _submit(_Op(
+        "entry", root / LOOKUP_INDEX_DIR / _lookup_key(sizing), record_dir.name,
+        present=payload.get("status") in (STATUS_HALTED, STATUS_RESUMED),
+    ))
+
+
+#: invariant: tracking-index writes run on one daemon writer thread, never the caller; index reads overlay the pending
+#: ops (`_overlay_names`, `_pending_halt`). Under pytest ops run inline unless `_force_async`; a full queue drops the op.
+_DEFER_QUEUE_MAX = 4096
+_DEFER_FLUSH_AT_EXIT_SECS = 0.5
+_force_async = False
+
+
+class _Op:
+    """One tracking-index write: `put` (bound-dir run entry, plus `halt` bytes when not None), `rm` (drop a bound-dir
+    marker `.halt` and/or run entry), or `entry` (create or remove a lookup-index entry)."""
+
+    __slots__ = ("kind", "d", "name", "halt", "present", "rm_halt", "rm_run", "seq")
+
+    def __init__(
+        self, kind: str, d: Path, name: str, *, halt: Optional[bytes] = None, present: bool = True,
+        rm_halt: bool = False, rm_run: bool = False,
+    ) -> None:
+        self.kind, self.d, self.name = kind, os.fspath(d), name
+        self.halt, self.present, self.rm_halt, self.rm_run = halt, present, rm_halt, rm_run
+        self.seq = 0
+
+
+_defer_lock = threading.Lock()
+_defer_seq = 0
+_defer_queue: "Optional[queue.Queue]" = None
+#: (dir, name) -> (seq, present) / (seq, halt dict or None for removed): the not-yet-landed state of each touched file.
+_pend_names: dict = {}
+_pend_halt: dict = {}
+_pend_dirs: dict = {}
+
+
+def _deferring() -> bool:
+    return _force_async or "pytest" not in sys.modules
+
+
+def _exec(op: _Op) -> None:
+    """Land one op on disk; best-effort."""
+    d = Path(op.d)
     try:
-        if payload.get("status") in (STATUS_HALTED, STATUS_RESUMED):
-            entry.parent.mkdir(parents=True, exist_ok=True)
-            entry.touch()
+        if op.kind == "put":
+            d.mkdir(parents=True, exist_ok=True)
+            (d / op.name).touch()
+            if op.halt is not None:
+                atomic_write_bytes(d / (op.name + BOUND_HALT_SUFFIX), op.halt, preserve_mode=False)
+        elif op.kind == "rm":
+            if op.rm_halt:
+                (d / (op.name + BOUND_HALT_SUFFIX)).unlink(missing_ok=True)
+            if op.rm_run:
+                (d / op.name).unlink(missing_ok=True)
+        elif op.present:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / op.name).touch()
         else:
-            entry.unlink(missing_ok=True)
+            (d / op.name).unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _settle(op: _Op) -> None:
+    """Drop `op`'s overlay entries unless a later op has replaced them."""
+    key = (op.d, op.name)
+    with _defer_lock:
+        if key in _pend_names and _pend_names[key][0] == op.seq:
+            del _pend_names[key]
+        if key in _pend_halt and _pend_halt[key][0] == op.seq:
+            del _pend_halt[key]
+        n = _pend_dirs.get(op.d, 0) - 1
+        if n > 0:
+            _pend_dirs[op.d] = n
+        else:
+            _pend_dirs.pop(op.d, None)
+
+
+def _defer_worker(q: "queue.Queue") -> None:
+    while True:
+        op = q.get()
+        try:
+            _exec(op)
+        except Exception:
+            pass
+        finally:
+            _settle(op)
+            q.task_done()
+
+
+def _submit(op: _Op) -> None:
+    """Hand `op` to the writer thread, recording its pending state first so reads see it; inline when not deferring."""
+    global _defer_seq, _defer_queue
+    if not _deferring():
+        _exec(op)
+        return
+    with _defer_lock:
+        _defer_seq += 1
+        op.seq = _defer_seq
+        key = (op.d, op.name)
+        if op.kind == "put":
+            _pend_names[key] = (op.seq, True)
+            if op.halt is not None:
+                _pend_halt[key] = (op.seq, json.loads(op.halt))
+        elif op.kind == "rm":
+            if op.rm_run:
+                _pend_names[key] = (op.seq, False)
+            if op.rm_halt:
+                _pend_halt[key] = (op.seq, None)
+        else:
+            _pend_names[key] = (op.seq, op.present)
+        _pend_dirs[op.d] = _pend_dirs.get(op.d, 0) + 1
+        if _defer_queue is None:
+            _defer_queue = queue.Queue(maxsize=_DEFER_QUEUE_MAX)
+            threading.Thread(
+                target=_defer_worker, args=(_defer_queue,), daemon=True, name="halted-run-tracking-writer"
+            ).start()
+            atexit.register(flush_deferred, _DEFER_FLUSH_AT_EXIT_SECS)
+        q = _defer_queue
+    try:
+        q.put_nowait(op)
+    except queue.Full:
+        _settle(op)
+
+
+def flush_deferred(timeout: float) -> None:
+    """Wait up to `timeout` seconds for queued tracking writes to land; never raises."""
+    q = _defer_queue
+    if q is None:
+        return
+    done = threading.Event()
+    threading.Thread(target=lambda: (q.join(), done.set()), daemon=True).start()
+    done.wait(timeout)
+
+
+def _overlay_names(d: Path, names: set) -> set:
+    """`names` (a listing of `d`) with the pending creates and removals applied."""
+    if not _pend_names:
+        return names
+    key = os.fspath(d)
+    with _defer_lock:
+        pending = [(n, present) for (pd, n), (_, present) in _pend_names.items() if pd == key]
+    for n, present in pending:
+        (names.add if present else names.discard)(n)
+    return names
+
+
+def _pending_halt(d: Path, name: str) -> "tuple[bool, Optional[dict]]":
+    """`(True, halt)` when a write of `name`'s `.halt` is pending (`halt` None when it is a removal)."""
+    with _defer_lock:
+        hit = _pend_halt.get((os.fspath(d), name))
+    return (False, None) if hit is None else (True, hit[1])
+
+
+def _dir_pending(d: Path) -> bool:
+    with _defer_lock:
+        return os.fspath(d) in _pend_dirs
 
 
 def _indexed_runs(repo_root: Path, sizing_rel: str) -> set:
     """Run ids the lookup index holds for the sizing: one listing of its per-sizing dir, never a scan of the record root.
     Trap: an `ask-*` halt written before the index existed is absent here and is not back-filled."""
+    d = Path(repo_root) / LOOKUP_INDEX_DIR / _lookup_key(sizing_rel)
     try:
-        return set(os.listdir(Path(repo_root) / LOOKUP_INDEX_DIR / _lookup_key(sizing_rel)))
+        names = set(os.listdir(d))
     except OSError:
-        return set()
+        names = set()
+    return _overlay_names(d, names)
 
 
 #: Bound-run index, beside the lookup dir: `<LOOKUP_INDEX_DIR>/<sha1(full normalized sizing_rel)[:16]>.runs/` holds an
@@ -313,14 +467,10 @@ def _halt_snapshot(payload: dict) -> dict:
 def _put_bound(root: Path, run_id: str, sizing_rel: str, halt: Optional[dict]) -> None:
     """Record `run_id` as bound to `sizing_rel`, and its halt fields when `halt` is not None; best-effort, the run
     record is the truth."""
-    d = _bound_dir(root, sizing_rel)
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-        (d / run_id).touch()
-        if halt is not None:
-            atomic_write_bytes(d / (run_id + BOUND_HALT_SUFFIX), json.dumps(halt, sort_keys=True).encode("utf-8"), preserve_mode=False)
-    except OSError:
-        pass
+    _submit(_Op(
+        "put", _bound_dir(root, sizing_rel), run_id,
+        halt=None if halt is None else json.dumps(halt, sort_keys=True).encode("utf-8"),
+    ))
 
 
 def track_run_binding(record_dir: Path, sizing_rel: object, *, was: object = None) -> None:
@@ -343,13 +493,8 @@ def _unbind(root: Path, record_dir: Path, old: str) -> None:
     d = _bound_dir(root, old)
     marker_binds = _norm(str((_read(record_dir) or {}).get("sizing_rel") or "")) == norm
     run_binds = _norm(str((rl.read_run(record_dir) or {}).get("sizing_rel") or "")) == norm
-    try:
-        if not marker_binds:
-            (d / (record_dir.name + BOUND_HALT_SUFFIX)).unlink(missing_ok=True)
-        if not (marker_binds or run_binds):
-            (d / record_dir.name).unlink(missing_ok=True)
-    except OSError:
-        pass
+    if not marker_binds:
+        _submit(_Op("rm", d, record_dir.name, rm_halt=True, rm_run=not run_binds))
 
 
 def _bound_candidate(name: str, floor: str, prefix: str) -> bool:
@@ -419,9 +564,10 @@ def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
     floor, prefix = "".join(dated.groups()), f"warp-{stem}-"
     d = _bound_dir(root, sizing)
     try:
-        names = os.listdir(d)
+        names = set(os.listdir(d))
     except OSError:
-        names = []
+        names = set()
+    names = _overlay_names(d, names)
     if BOUND_FILLED not in names:
         return dict(sorted(_backfill_bound(root, sizing, floor, prefix).items()))
     out: dict = {}
@@ -429,7 +575,10 @@ def bound_runs(repo_root: Path, sizing_rel: str) -> dict:
         if name == BOUND_FILLED or name.endswith(BOUND_HALT_SUFFIX) or not _bound_candidate(name, floor, prefix):
             continue
         halt: dict = {}
-        if (name + BOUND_HALT_SUFFIX) in names:
+        pending, pending_halt = _pending_halt(d, name)
+        if pending:
+            halt = pending_halt or {}
+        elif (name + BOUND_HALT_SUFFIX) in names:
             try:
                 got = json.loads((d / (name + BOUND_HALT_SUFFIX)).read_text(encoding="utf-8"))
                 halt = got if isinstance(got, dict) else {}
@@ -513,6 +662,7 @@ _KIND_REASONS = {
     HALT_RESEARCH_BELT: "a research-belt agent matched the run and could not do its job",
     HALT_DESIGN_REVIEW: "the design route needs the PM's recorded design approval",
     HALT_EXEC_REFUSED: "the harness refused the scout's sizing-assemble exec",
+    HALT_SCOUT_NO_SHELL_CALL: "the scout made no shell call on two asks, so sizing-assemble never ran",
     HALT_REVIEW_BLOCKED: "the review gate blocked the run",
     HALT_POST_LAND_TRIPWIRE_RED: "a tripwire went red after the run landed",
     "criterion_not_met": "the plan's exit criterion was not met",
@@ -525,6 +675,14 @@ _KIND_REASONS = {
 def halt_reason_for(halted: str) -> str:
     """One-line meaning of halt kind `halted`; an unknown kind names the stage. Never "no reason recorded"."""
     return _KIND_REASONS.get(halted) or f"run halted at stage {halted}; the halting stage gave no detail"
+
+
+def nested_refusal_fields(halt: dict) -> dict:
+    """Return the nested refusal evidence, including explicitly unknown values."""
+    if not isinstance(halt.get("leg"), str) or not halt["leg"]:
+        return {}
+    fields = ("leg", "exit_code", "committed", "reply")
+    return {key: halt[key] for key in fields if key in halt}
 
 
 def write_halt_marker(
@@ -542,6 +700,7 @@ def write_halt_marker(
     refused_paths: Optional[list] = None,
     marker_only: bool = False,
     waits_on: object = None,
+    nested_refusal: Optional[dict] = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
 
@@ -612,9 +771,13 @@ def write_halt_marker(
     splits = find_split_trees(root) if root is not None else []
     if splits:
         payload[HALT_LIVE_BREAKAGE_FIELD] = splits
-    prior = _prior_live_breakage(Path(record_dir))
+    prior = _read(Path(record_dir)) or {}
+    if nested_refusal is not None:
+        payload.update(nested_refusal_fields(nested_refusal))
+    elif prior.get("status") == STATUS_HALTED and prior.get("halted") == halted:
+        payload.update(nested_refusal_fields(prior))
     target = _write(Path(record_dir), payload)
-    if splits and splits != prior:
+    if splits and splits != prior.get(HALT_LIVE_BREAKAGE_FIELD) and (_alert_sender_set() or own_repo(root)):
         alert_live_gem(root, Path(record_dir).name, splits)
     if marker_only:
         return target
@@ -668,17 +831,15 @@ def _earliest_run_base(record_dir: Path, given: Optional[str]) -> Optional[str]:
     return base
 
 
-def _prior_live_breakage(record_dir: Path):
-    """The `live_breakage` already on this run's marker, or None; a re-halt over the same split does not re-alert."""
-    try:
-        data = json.loads((record_dir / HALTED_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data.get(HALT_LIVE_BREAKAGE_FIELD) if isinstance(data, dict) else None
-
-
 #: Test seam: a callable `(target_root, run_id)` replacing the detached spawn.
 _RESUME_SPAWNER = None
+
+
+def _alert_sender_set() -> bool:
+    """True when a test seam stands in for the live-GEM send (`halt_split_tree._ALERT_SENDER`)."""
+    from coordinator_core.ops.dispatch_emit import halt_split_tree
+
+    return halt_split_tree._ALERT_SENDER is not None
 
 
 def _target_root(record_dir: Path) -> Optional[Path]:
@@ -689,11 +850,120 @@ def _target_root(record_dir: Path) -> Optional[Path]:
         return None
 
 
+#: Most `halt_resume_build` children one repo runs at once; a halt past it spawns nothing.
+MAX_CONCURRENT_RESUME_BUILDS = 2
+_SLOTS_DIRNAME = "halt-resume-slots"
+_SLOT_LOCK = threading.Lock()
+_ENROLLED_REGISTRY_PREFIXES = ("repos.", "engine.working_repos.")
+
+
+def _canon(path: object) -> str:
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def _common_dir_key(root: object) -> Optional[str]:
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    try:
+        common = Path(resolve_git_common_dir(Path(root)))
+        return _canon(common) if common.is_dir() else None
+    except Exception:  # noqa: BLE001 -- an unresolvable root is not enrolled
+        return None
+
+
+def _enrolled_roots() -> list:
+    """The checkouts this engine acts for: its own and every `repos.*` / `engine.working_repos.*` registry path."""
+    roots = [Path(__file__).resolve().parents[3]]
+    try:
+        from coordinator_core.machine_resolver import merged_flat_registry
+
+        for key, value in merged_flat_registry().items():
+            if key.startswith(_ENROLLED_REGISTRY_PREFIXES) and isinstance(value, str) and value:
+                roots.append(Path(value))
+    except Exception:  # noqa: BLE001 -- an unreadable registry leaves only the engine's own checkout enrolled
+        pass
+    return roots
+
+
+def own_repo(root: object) -> bool:
+    """True when `root` shares a git common dir with an enrolled checkout (`_enrolled_roots`).
+
+    A scratch clone, a fixture or a copy has its own common dir, so a halt written under one is not the
+    engine's to resume or to alert about. Never raises."""
+    want = _common_dir_key(root)
+    if want is None:
+        return False
+    return any(_common_dir_key(r) == want for r in _enrolled_roots())
+
+
+def stamp_build_slot(slot: Path, pid: int) -> None:
+    """Record the owning child's `pid` in its slot file, so a claimant holds the slot past the TTL while it lives."""
+    try:
+        text = Path(slot).read_text(encoding="utf-8").split()[0]
+        Path(slot).write_text(f"{text} {pid}", encoding="utf-8", newline="\n")
+    except (OSError, IndexError):
+        pass
+
+
+def is_build_slot(path: object) -> bool:
+    """True when `path` is a slot file this module hands out (its parent is the slots dir)."""
+    return Path(path).parent.name == _SLOTS_DIRNAME
+
+
+def _slot_held(slot: Path, now: float, ttl_s: float) -> bool:
+    """A slot is held while its stamped child lives; an unstamped one (child not started) holds for `ttl_s`."""
+    from coordinator_core.run_scratch import pid_alive
+
+    try:
+        parts = slot.read_text(encoding="utf-8").split()
+        stamped = float(parts[0])
+    except (OSError, ValueError, IndexError):
+        return True
+    if len(parts) > 1:
+        return pid_alive(parts[1])
+    return now - stamped < ttl_s
+
+
+def _claim_build_slot(root: Path, now: float, ttl_s: float) -> Optional[Path]:
+    """Take one of `MAX_CONCURRENT_RESUME_BUILDS` slot files under `root`; None when all are held.
+
+    A slot is created exclusively (`open("x")`, atomic on every OS) and removed by its child when it ends. A
+    child stamps its pid into the slot, which stays held while that pid lives, however long the build runs; a
+    slot whose child died, or that no child stamped within `ttl_s`, is taken over. Trap: two claimants taking
+    over the same stale slot at the same instant can overshoot the cap by one."""
+    slots = root.joinpath(*PurePosixPath(RECORD_DIR_ROOT).parts[:-1], _SLOTS_DIRNAME)
+    try:
+        slots.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    with _SLOT_LOCK:
+        for i in range(MAX_CONCURRENT_RESUME_BUILDS):
+            slot = slots / f"slot-{i}"
+            try:
+                with slot.open("x", encoding="utf-8", newline="\n") as fh:
+                    fh.write(repr(now))
+                return slot
+            except FileExistsError:
+                pass
+            except OSError:
+                return None
+            if _slot_held(slot, now, ttl_s):
+                continue
+            try:
+                slot.write_text(repr(now), encoding="utf-8", newline="\n")
+                return slot
+            except OSError:
+                continue
+    return None
+
+
 def _schedule_resume_build(record_dir: Path) -> None:
     """Start `halt_resume_build` detached for the halted run at `record_dir`
     (`<root>/<RECORD_DIR_ROOT or scratch/warp>/<run>`); never raises and never waits.
 
-    Skipped under pytest unless `_RESUME_SPAWNER` is set, so a fixture halt never starts a real process."""
+    Spawns only for a root that is `own_repo`, once per run at a time (`resume.building`), and at most
+    `MAX_CONCURRENT_RESUME_BUILDS` at once. `_RESUME_SPAWNER`, when set, replaces all of that. Skipped
+    under pytest, so a fixture halt never starts a real process."""
     rd = Path(record_dir)
     root = _target_root(rd)
     if root is None:
@@ -702,14 +972,31 @@ def _schedule_resume_build(record_dir: Path) -> None:
         if _RESUME_SPAWNER is not None:
             _RESUME_SPAWNER(root, rd.name)
             return
+        if not own_repo(root):
+            return
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return
-        from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
+        import time
 
+        from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
+        from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+        now = time.time()
+        if not hrr.claim_recompose(rd, now, hrr.RECOMPOSE_TTL_S):
+            return
+        slot = _claim_build_slot(root, now, hrr.RECOMPOSE_TTL_S)
+        if slot is None:
+            hrr.release_recompose(rd)
+            return
         engine_root = Path(__file__).resolve().parents[3]
-        spawn_detached(
-            str(engine_root), str(Path(__file__).with_name("halt_resume_build.py")), [str(root), rd.name]
-        )
+        if not spawn_detached(
+            str(engine_root),
+            str(Path(__file__).with_name("halt_resume_build.py")),
+            [str(root), rd.name, str(slot)],
+            low_priority=True,
+        ):
+            hrr.release_recompose(rd)
+            slot.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001 -- scheduling is best-effort; the marker is the truth
         pass
 
@@ -1652,6 +1939,36 @@ VOIDED_SUPERSEDE_FIELD = "voided_supersede"
 _VOID_SCAN_CAP = 3
 
 
+def _staged(record_dir: Path) -> bool:
+    """True when the run's `run-stage.json` carries `staged_at`; unreadable or absent reads False."""
+    try:
+        stage = json.loads((record_dir / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(stage, dict) and "staged_at" in stage
+
+
+def _void_successorless_refire_supersede(
+    root: Path, name: str, rd: Path, marker: dict, evidence: dict, bound: dict,
+) -> bool:
+    """Restore staged run `name` whose `superseded-by-refire` close stamped no successor (the refire closed it
+    onto its own reserved id). Voided only when no run of the sizing newer than `name` is halted, resumed or
+    landed, or resumes `name`: such a run holds the work. There is no successor to retire."""
+    if not _staged(rd):
+        return False
+    stamp = _run_stamp(name)
+    for other, halt in bound.items():
+        if other == name or _run_stamp(other) <= stamp:
+            continue
+        if (halt or {}).get("status") in (STATUS_HALTED, STATUS_RESUMED, STATUS_LANDED) or _resumes(root / RECORD_DIR_ROOT, other, name):
+            return False
+    restored = {k: v for k, v in marker.items() if k != SUPERSEDED_EVIDENCE_FIELD}
+    restored.update({"status": STATUS_HALTED, VOIDED_SUPERSEDE_FIELD: evidence})
+    _write(rd, restored)
+    _index_call("add_run", rd, halted_withheld(rd), sizing_rel=marker["sizing_rel"])
+    return True
+
+
 def _void_refire_supersede(root: Path, name: str, bound: dict) -> bool:
     """Restore run `name` when its `superseded-by-refire` close names a successor whose script never launched.
 
@@ -1666,10 +1983,13 @@ def _void_refire_supersede(root: Path, name: str, bound: dict) -> bool:
     evidence = _refire_evidence(marker)
     successor = evidence.get("successor") if evidence else None
     if (
-        evidence is None or not isinstance(successor, str) or not safe_id(successor) or successor == name
-        or evidence.get("prior_status") not in (STATUS_HALTED, STATUS_RESUMED)
+        evidence is None or evidence.get("prior_status") not in (STATUS_HALTED, STATUS_RESUMED)
         or not isinstance(marker.get("sizing_rel"), str)
     ):
+        return False
+    if successor is None:
+        return _void_successorless_refire_supersede(root, name, rd, marker, evidence, bound)
+    if not isinstance(successor, str) or not safe_id(successor) or successor == name:
         return False
     stamp = _run_stamp(name)
     if any(
@@ -1712,7 +2032,8 @@ def void_unstarted_supersede(repo_root: Path, sizing_rel: str, run_id: object = 
     names = []
     if isinstance(run_id, str) and run_id.startswith(("warp-", "ask-")) and safe_id(run_id):
         names.append(run_id)
-    if not names and not _bound_dir(root, _norm(str(sizing_rel))).is_dir():
+    bound_dir = _bound_dir(root, _norm(str(sizing_rel)))
+    if not names and not (bound_dir.is_dir() or _dir_pending(bound_dir)):
         # Trap: bound_runs back-fills by scanning every record dir; a superseded close is always written through
         # _write, which fills the bound dir, so its absence means there is nothing to void and the scan is waste.
         return None

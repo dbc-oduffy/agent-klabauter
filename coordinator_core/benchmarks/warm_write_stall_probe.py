@@ -20,10 +20,16 @@ write, MsMpEng CPU):
 Phases 1 and 2 run twice: plain, and with `SlowFs` armed (`mkstemp`, `os.replace`, `os.makedirs` under the
 fixture block for `--stall-secs`). Per phase: process ms per op (process CPU over the phase / ops), spawn
 count (`subprocess.Popen` constructions), and the caller's wait per call (p50/p95/max). Wall clock alone
-carries no verdict (DR-344); the caller wait is the quantity a stalled write takes from an op's budget.
+carries no verdict; the caller wait is the quantity a stalled write takes from an op's budget.
 
     python -m coordinator_core.benchmarks.warm_write_stall_probe [--writers 8] [--rounds 3]
         [--stall-secs 10] [--entries auto|N] [--samples 40] [--root DIR] [--dumps DIR] [--day YYYYMMDD|all] [--json]
+        [--phase all|in_server_staged_write [--writes 30] [--contention-threads 1]]
+
+`--phase in_server_staged_write` runs an eighth, standalone measurement: `op._write_staged_prompt` x `--writes` (48 KB)
+beside `--contention-threads` GIL-holding CPU threads, with per-stage ms (pre_read, admit, thread_start, worker_write, wake)
+and per-syscall ms of the `atomic_write_bytes` call (`syscall_ms`: stat, sweep, mkstemp, write [fdopen+write+close], chmod, replace;
+n=0 for a call the write never made).
 
 TRAP: the shim patches Python-level calls, so it models a kernel-blocked create on every host but not a
 filter driver below them; a fixed tree must return to its caller inside `CALLER_WAIT_BAR_MS`; each phase's `within_bar` is p95 <= that bar.
@@ -610,6 +616,363 @@ def classify_dumps(dump_dir: Path, day: str = "") -> dict:
     }
 
 
+IN_SERVER_PHASE = "in_server_staged_write"
+DEFAULT_STAGED_WRITES = 30
+STAGED_WRITE_BYTES = 48 * 1024
+STAGED_STAGES = ("pre_read_ms", "admit_ms", "thread_start_ms", "worker_write_ms", "wake_ms")
+_STAGED_P95_BAR_MS = 50.0  # the run criterion: p95 caller_wait < 50 ms
+STAGED_SYSCALLS = ("stat", "sweep", "mkstemp", "write", "chmod", "replace")
+
+
+class _TimedFile:
+    """File proxy: `write` and the closing `__exit__` accumulate into the `write` syscall."""
+
+    def __init__(self, real: Any, note: Callable[[str, float], None]) -> None:
+        self._real = real
+        self._note = note
+
+    def write(self, data: bytes) -> Any:
+        t0 = time.perf_counter()
+        try:
+            return self._real.write(data)
+        finally:
+            self._note("write", t0)
+
+    def __enter__(self) -> "_TimedFile":
+        self._real.__enter__()
+        return self
+
+    def __exit__(self, *exc: Any) -> Any:
+        t0 = time.perf_counter()
+        try:
+            return self._real.__exit__(*exc)
+        finally:
+            self._note("write", t0)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+class _TimedModule:
+    """Module proxy for `atomic_replace.os` / `.tempfile`: the named calls are timed, every other attribute is the module's."""
+
+    def __init__(self, real: Any, note: Callable[[str, float], None], timed: dict[str, str]) -> None:
+        self._real = real
+        self._note = note
+        self._timed = timed
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._real, name)
+        label = self._timed.get(name)
+        if label is None:
+            return attr
+        note = self._note
+
+        def call(*a: Any, **kw: Any) -> Any:
+            t0 = time.perf_counter()
+            try:
+                result = attr(*a, **kw)
+            finally:
+                note(label, t0)
+            return _TimedFile(result, note) if name == "fdopen" else result
+
+        return call
+
+
+def _recompose_load(stop: threading.Event) -> None:
+    """Pure-Python loop that holds the GIL the way a CPU-bound recompose does, yielding through the shipped seam."""
+    from coordinator_core.ops.dispatch_emit import gil_yield
+
+    acc = 0
+    while not stop.is_set():
+        for i in range(2000):
+            acc += i * i % 7
+        gil_yield.maybe_yield()
+
+
+class _StageTimers:
+    """Patches (for the duration of the block, on the probe's own call path only) the staged-write seams that exist
+    so each `op._write_staged_prompt` call fills one record of perf_counter stamps. A seam the tree does not have
+    (`bounded_write`, `bounded_read`, `_run_on_worker`) is skipped, so the same phase measures a worker-hop shape
+    and an inline shape: with no hop, `admit`, `thread_start` and `wake` read None and `pre_read` is the span from
+    call start to the first write seam."""
+
+    def __init__(self, targets: set[str]) -> None:
+        self._targets = targets
+        self.current: dict = {}
+        self.recs_by_path: dict[str, dict] = {}
+        self._patches: list[tuple[Any, str, Any]] = []
+
+    def _patch(self, obj: Any, name: str, new: Any) -> None:
+        self._patches.append((obj, name, getattr(obj, name)))
+        setattr(obj, name, new)
+
+    def __enter__(self) -> "_StageTimers":
+        from coordinator_core import atomic_replace
+        from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+        from coordinator_core.ops.dispatch_emit import op
+
+        timers = self
+        orig_atomic = atomic_replace.atomic_write_bytes
+
+        def atomic(path: Any, data: bytes, **kw: Any) -> Any:
+            rec = timers.recs_by_path.get(os.fspath(path))
+            t0 = time.perf_counter()
+            if rec is not None:
+                rec.setdefault("t_write_start", t0)
+                rec["in_atomic"] = True
+            try:
+                return orig_atomic(path, data, **kw)
+            finally:
+                if rec is not None:
+                    rec["in_atomic"] = False
+                    rec["worker_write_ms"] = (time.perf_counter() - t0) * 1000.0
+
+        for mod in (atomic_replace, hrr, op):
+            if getattr(mod, "atomic_write_bytes", None) is orig_atomic:
+                self._patch(mod, "atomic_write_bytes", atomic)
+
+        def note(label: str, t0: float) -> None:
+            rec = timers.current
+            if rec.get("in_atomic"):
+                calls = rec.setdefault("syscalls", {})
+                calls[label] = calls.get(label, 0.0) + (time.perf_counter() - t0) * 1000.0
+
+        orig_sweep, orig_replace = atomic_replace._sweep_dead_temps, atomic_replace._replace_with_retry
+
+        def sweep(*a: Any, **kw: Any) -> Any:
+            t0 = time.perf_counter()
+            try:
+                return orig_sweep(*a, **kw)
+            finally:
+                note("sweep", t0)
+
+        def replace(*a: Any, **kw: Any) -> Any:
+            t0 = time.perf_counter()
+            try:
+                return orig_replace(*a, **kw)
+            finally:
+                note("replace", t0)
+
+        self._patch(atomic_replace, "_sweep_dead_temps", sweep)
+        self._patch(atomic_replace, "_replace_with_retry", replace)
+        self._patch(atomic_replace, "os", _TimedModule(atomic_replace.os, note, {"stat": "stat", "chmod": "chmod", "fdopen": "write"}))
+        self._patch(atomic_replace, "tempfile", _TimedModule(atomic_replace.tempfile, note, {"mkstemp": "mkstemp"}))
+
+        if hasattr(hrr, "bounded_read"):
+            orig_read = hrr.bounded_read
+
+            def bounded_read(path: Any, *a: Any, **kw: Any) -> Any:
+                if os.fspath(path) not in timers._targets:
+                    return orig_read(path, *a, **kw)
+                t0 = time.perf_counter()
+                try:
+                    return orig_read(path, *a, **kw)
+                finally:
+                    timers.current["pre_read_ms"] = (time.perf_counter() - t0) * 1000.0
+
+            self._patch(hrr, "bounded_read", bounded_read)
+
+        if hasattr(hrr, "bounded_write"):
+            orig_bounded = hrr.bounded_write
+
+            def bounded(path: Any, data: bytes, deadline_ms: float, **kw: Any) -> Any:
+                rec = timers.current
+                rec["t_enter"] = time.perf_counter()
+                rec["writing"] = True
+                try:
+                    result = orig_bounded(path, data, deadline_ms, **kw)
+                    rec["stalled"] = result is hrr.STALLED
+                    return result
+                finally:
+                    rec["writing"] = False
+                    rec["t_return"] = time.perf_counter()
+
+            self._patch(hrr, "bounded_write", bounded)
+
+        def timed_job(job: Any, rec: dict) -> Any:
+            def run() -> Any:
+                rec.setdefault("t_worker_start", time.perf_counter())
+                return job()
+
+            return run
+
+        if hasattr(hrr, "_run_on_worker"):
+            orig_run = hrr._run_on_worker
+
+            def run_on_worker(job: Any) -> None:
+                rec = timers.current
+                if rec.get("writing"):
+                    rec.setdefault("t_submit", time.perf_counter())
+                    job = timed_job(job, rec)
+                return orig_run(job)
+
+            self._patch(hrr, "_run_on_worker", run_on_worker)
+
+        real_threading = hrr.threading
+
+        class _TimedThread(real_threading.Thread):  # type: ignore[name-defined, misc]
+            def __init__(self, *, target: Any, **kw: Any) -> None:
+                rec = timers.current
+                if rec.get("writing") and "t_submit" not in rec:
+                    target = timed_job(target, rec)
+                super().__init__(target=target, **kw)
+
+            def start(self) -> None:
+                if timers.current.get("writing"):
+                    timers.current.setdefault("t_submit", time.perf_counter())
+                super().start()
+
+        class _ThreadingProxy:
+            Thread = _TimedThread
+
+            def Event(self) -> threading.Event:
+                event = real_threading.Event()
+                rec = timers.current
+                if rec.get("writing"):
+                    signal = event.set
+
+                    def set_done() -> None:
+                        rec["t_done_signal"] = time.perf_counter()
+                        signal()
+
+                    event.set = set_done
+                return event
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_threading, name)
+
+        self._patch(hrr, "threading", _ThreadingProxy())
+        return self
+
+    def register(self, path: Path, rec: dict) -> None:
+        self.current = rec
+        self.recs_by_path[os.fspath(path)] = rec
+
+    def __exit__(self, *exc: object) -> None:
+        for obj, name, orig in reversed(self._patches):
+            setattr(obj, name, orig)
+        self._patches.clear()
+
+
+def _stage_ms(rec: dict) -> dict:
+    """Per-stage ms of one call's record; a stage the call never reached is None."""
+
+    def span(a: str, b: str) -> Optional[float]:
+        return (rec[b] - rec[a]) * 1000.0 if a in rec and b in rec and rec[b] >= rec[a] else None
+
+    pre_read = rec.get("pre_read_ms")
+    if pre_read is None:
+        first = rec.get("t_enter", rec.get("t_write_start"))
+        if first is not None and "t_call" in rec:
+            pre_read = (first - rec["t_call"]) * 1000.0
+    return {
+        "pre_read_ms": pre_read,
+        "admit_ms": span("t_enter", "t_submit"),
+        "thread_start_ms": span("t_submit", "t_worker_start"),
+        "worker_write_ms": rec.get("worker_write_ms"),
+        "wake_ms": span("t_done_signal", "t_return"),
+    }
+
+
+def measure_in_server_staged_write(
+    root: Optional[Path] = None, writes: int = DEFAULT_STAGED_WRITES, contention_threads: int = 1,
+) -> dict:
+    """`op._write_staged_prompt` issued `writes` times (48 KB each, one fresh target per write holding old bytes) in a
+    process that also runs `contention_threads` GIL-holding CPU threads, with per-stage ms for pre-read, admit,
+    thread start, worker write and wake plus the caller's total wait; `indeterminate_count` counts
+    `StagedPromptWriteIndeterminate`, `refused_unstarted` counts calls `bounded_write` refused before starting a thread."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+    from coordinator_core.ops.dispatch_emit import op
+
+    base = root if root is not None else Path(__file__).resolve().parents[2] / "scratch"
+    base.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="warm-write-stall-probe-staged-", dir=str(base)))
+    try:
+        paths = [work / f"prompt-{i}.md" for i in range(writes)]
+        for p in paths:
+            p.write_bytes(b"old")
+        payload = (b"staged prompt line\n" * (STAGED_WRITE_BYTES // 19 + 1))[:STAGED_WRITE_BYTES]
+        timers = _StageTimers({os.fspath(p) for p in paths})
+        stop = threading.Event()
+        loads = [threading.Thread(target=_recompose_load, args=(stop,), daemon=True) for _ in range(contention_threads)]
+        recs: list[dict] = []
+        waits: list[float] = []
+        indeterminate = 0
+        errors: list[str] = []
+        with timers:
+            for t in loads:
+                t.start()
+            try:
+                for p in paths:
+                    rec = {}
+                    timers.register(p, rec)
+                    t0 = rec["t_call"] = time.perf_counter()
+                    try:
+                        op._write_staged_prompt(p, payload)
+                    except op.StagedPromptWriteIndeterminate:
+                        indeterminate += 1
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(repr(exc))
+                    waits.append((time.perf_counter() - t0) * 1000.0)
+                    recs.append(rec)
+            finally:
+                stop.set()
+                for t in loads:
+                    t.join(5.0)
+        drain_end = time.monotonic() + 5.0
+        while hrr._write_inflight and time.monotonic() < drain_end:
+            time.sleep(0.01)
+        rows = [_stage_ms(r) for r in recs]
+        out: dict = {
+            "phase": IN_SERVER_PHASE,
+            "writes": writes,
+            "bytes": STAGED_WRITE_BYTES,
+            "contention_threads": contention_threads,
+            "switch_interval_s": sys.getswitchinterval(),
+            "deadline_ms": op.STAGED_WRITE_DEADLINE_MS,
+            "indeterminate_count": indeterminate,
+            "refused_unstarted": sum(1 for r in recs if r.get("stalled") and "t_submit" not in r),
+            "caller_wait_ms": _step_stats(waits),
+            "errors": errors[:3],
+        }
+        for stage in STAGED_STAGES:
+            vals = [r[stage] for r in rows if r[stage] is not None]
+            out[stage] = {**_step_stats(vals), "n": len(vals)}
+        out["dominant_stage"] = max(STAGED_STAGES, key=lambda s: out[s]["p95"])
+        out["syscall_ms"] = {}
+        for name in STAGED_SYSCALLS:
+            vals = [r["syscalls"][name] for r in recs if name in r.get("syscalls", {})]
+            out["syscall_ms"][name] = {**_step_stats(vals), "n": len(vals)}
+        out["dominant_syscall"] = max(STAGED_SYSCALLS, key=lambda s: out["syscall_ms"][s]["p95"])
+        worst = max(range(len(rows)), key=lambda i: waits[i], default=None)
+        out["worst_call"] = None if worst is None else {
+            "caller_wait_ms": round(waits[worst], 3),
+            **{s: None if rows[worst][s] is None else round(rows[worst][s], 3) for s in STAGED_STAGES},
+        }
+        out["within_bar"] = out["caller_wait_ms"]["p95"] < _STAGED_P95_BAR_MS and indeterminate == 0
+        return out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def render_in_server(r: dict) -> str:
+    lines = [
+        f"== in_server_staged_write: writes={r['writes']} x {r['bytes']} B contention-threads={r['contention_threads']} "
+        f"switch-interval-s={r['switch_interval_s']} indeterminate={r['indeterminate_count']} "
+        f"refused-unstarted={r['refused_unstarted']} dominant={r['dominant_stage']} within-bar={r['within_bar']} =="
+    ]
+    w = r["caller_wait_ms"]
+    lines.append(f"  caller_wait_ms: p50={w['p50']} p95={w['p95']} max={w['max']}")
+    for stage in STAGED_STAGES:
+        s = r[stage]
+        lines.append(f"  {stage}: p50={s['p50']} p95={s['p95']} max={s['max']} n={s['n']}")
+    for name in STAGED_SYSCALLS:
+        s = r["syscall_ms"][name]
+        lines.append(f"  syscall {name}: p50={s['p50']} p95={s['p95']} max={s['max']} n={s['n']}")
+    return "\n".join(lines)
+
+
 def _live_entries(repo: Path) -> int:
     from coordinator_core.session import record_homes
 
@@ -730,8 +1093,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--root", type=Path, default=None, help="fixture parent dir (default <repo>/scratch)")
     ap.add_argument("--dumps", type=Path, default=None, help="stall-dumps dir (default the live engine's)")
     ap.add_argument("--day", default=None, help="UTC YYYYMMDD of dumps to classify, or 'all' (default today)")
+    ap.add_argument("--phase", choices=("all", IN_SERVER_PHASE), default="all", help="all = the seven measurements; in_server_staged_write = that phase alone")
+    ap.add_argument("--writes", type=int, default=DEFAULT_STAGED_WRITES, help="in_server_staged_write: staged writes issued")
+    ap.add_argument("--contention-threads", type=int, default=1, help="in_server_staged_write: in-process CPU threads")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.phase == IN_SERVER_PHASE:
+        staged = measure_in_server_staged_write(args.root, args.writes, args.contention_threads)
+        print(json.dumps(staged, indent=2) if args.json else render_in_server(staged))
+        return 0
     result = measure(
         args.writers, args.rounds, args.stall_secs, None if args.entries == "auto" else int(args.entries),
         args.samples, args.root, args.dumps, args.day,

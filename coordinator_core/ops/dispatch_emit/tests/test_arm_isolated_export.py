@@ -1,21 +1,12 @@
-"""Arm fix builds land HEAD plus the arm's own hunks while a peer's live hunks survive."""
+"""Arm fix builds happen in the live tree as the arm's own hunks, with no exported tree."""
 
 from __future__ import annotations
-
-import importlib
-import subprocess
-
-import pytest
 
 from coordinator_core.ops.dispatch_emit import emit
 
 
-_NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-HEAD = "".join(f"line{i}\n" for i in range(1, 21))
-
-
-def test_every_arm_brief_points_at_the_export_builder():
+def test_every_arm_brief_builds_in_the_live_tree_and_names_no_export():
     clause = emit._isolated_arm_build_clause()
-    module = importlib.import_module(emit._LANDING_EXPORT_MODULE)
-    assert emit._LANDING_EXPORT_MODULE in clause
-    assert callable(module.build_landing_export)
+    assert "Build in the live tree" in clause
+    assert "Clone, export or copy no tree." in clause
+    assert not hasattr(emit, "_LANDING_EXPORT_MODULE")

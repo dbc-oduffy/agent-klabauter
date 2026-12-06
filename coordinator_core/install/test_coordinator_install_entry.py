@@ -34,6 +34,12 @@ def _base_manifest(**overrides) -> dict:
 
 
 _PLATFORM_KEY = "windows" if os.name == "nt" else "posix"
+_REAL_DEFAULT_ENROL_HOSTS = frozenset(cie._DEFAULT_ENROL_HOSTS)
+
+
+@pytest.fixture(autouse=True)
+def _no_default_enrolment(monkeypatch):
+    monkeypatch.setattr(cie, "_DEFAULT_ENROL_HOSTS", frozenset())
 
 
 def _stub_agent_klabauter_root(monkeypatch, repo_root: Path) -> None:
@@ -772,7 +778,7 @@ def _two_gate_planner(tmp_path):
         return requested
 
     return SimpleNamespace(
-        _load_answers=lambda spec: json.loads(spec),
+        _load_answers=lambda spec: json.loads(spec) if spec else {},
         codex_runtime_requested=gate("codex_runtime"),
         agy_runtime_requested=gate("agy_runtime"),
         grok_runtime_requested=gate("grok_runtime"),
@@ -841,6 +847,82 @@ def test_grok_skip_or_absent_spawns_no_grok_enrolment(tmp_path, monkeypatch, ans
     assert main(["--answers", answers]) == 0
     assert len(calls) == 1
     assert all("--enroll-runtime" not in cmd for cmd, _ in calls)
+
+
+def _default_enrol_on(monkeypatch, present):
+    monkeypatch.setattr(cie, "_DEFAULT_ENROL_HOSTS", _REAL_DEFAULT_ENROL_HOSTS)
+    monkeypatch.setattr(cie, "_cli_present", present)
+
+
+def _enrolled_hosts(calls):
+    return [cmd[cmd.index("--host") + 1] for cmd, _ in calls if "--enroll-runtime" in cmd]
+
+
+def test_production_default_enrolment_set_is_grok_muse_mistral():
+    assert _REAL_DEFAULT_ENROL_HOSTS == {"grok", "muse", "mistral"}
+
+
+@pytest.mark.parametrize("argv", [[], ["--answers", "{}"]])
+def test_omitted_answers_enrol_each_cli_on_path_for_grok_muse_mistral(tmp_path, monkeypatch, argv):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: True)
+    assert main(argv) == 0
+    assert _enrolled_hosts(calls) == ["grok", "muse", "mistral"]
+    assert "--skip-hosts" not in calls[0][0]
+    assert all(kw["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin") for _, kw in calls[1:])
+
+
+def test_omitted_answers_never_default_enrol_codex_or_agy(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: True)
+    assert main([]) == 0
+    assert not {"codex", "agy"} & set(_enrolled_hosts(calls))
+
+
+def test_omitted_answer_with_cli_absent_enrols_nothing(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: host == "muse")
+    assert main([]) == 0
+    assert _enrolled_hosts(calls) == ["muse"]
+
+
+def test_explicit_skip_still_adds_skip_hosts_and_other_hosts_default_enrol(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: True)
+    assert main(["--answers", _answers(grok_runtime="skip")]) == 0
+    assert calls[0][0][calls[0][0].index("--skip-hosts") + 1] == "grok"
+    assert "grok" not in _enrolled_hosts(calls)
+
+
+def _failing_enrol_for(calls, failing):
+    def call(cmd, **kw):
+        calls.append((cmd, kw))
+        return 5 if "--enroll-runtime" in cmd and cmd[cmd.index("--host") + 1] == failing else 0
+    return call
+
+
+def test_defaulted_enrolment_failure_warns_and_continues(tmp_path, monkeypatch, capsys):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: True)
+    monkeypatch.setattr(cie.subprocess, "call", _failing_enrol_for(calls, "grok"))
+    assert main([]) == 0
+    assert _enrolled_hosts(calls) == ["grok", "muse", "mistral"]
+    assert "defaulted grok enrolment failed" in capsys.readouterr().err
+
+
+def test_requested_enrolment_failure_still_fails_the_install(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: True)
+    monkeypatch.setattr(cie.subprocess, "call", _failing_enrol_for(calls, "grok"))
+    assert main(["--answers", _answers(grok_runtime="enrol", consent_grok_runtime=True)]) == 5
+
+
+def test_check_only_never_default_enrols(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _default_enrol_on(monkeypatch, lambda host: True)
+    monkeypatch.setattr(cie, "_enrollment_roots", lambda *a: pytest.fail("--check reached _enrollment_roots"))
+    main(["--check-only"])
+    assert not _enrolled_hosts(calls)
 
 
 def test_codex_and_grok_enrol_codex_first_each_once(tmp_path, monkeypatch):

@@ -8,6 +8,9 @@ from __future__ import annotations
 import json
 import re
 
+from coordinator_core._settings_home import settings_home_basename
+from coordinator_core.ops.dispatch_emit import invoke_form
+
 SIDECAR_ROOT = ".coordinator-local/workflow-sidecars"
 SIDECAR_DIR_MARKER_PREFIX = "sidecar_dir: "
 
@@ -23,12 +26,15 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 #: invariant: no coordinator CLI is reliably on PATH; a bareword exits 127 and drops every agent to the heredoc.
-_INVOKE_CLI = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+def _invoke_cli() -> str:
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
 
-_CLAUSE_HEAD = (
+
+_INVOKE_SLOT = "\0invoke\0"
+_CLAUSE_HEAD_TEMPLATE = (
     "\n\n"
     "Sidecar dir (yours, always writable): keep run notes there. Write files in it with "
-    "`" + _INVOKE_CLI + " sidecar.write --params-file - <<'JSON'` followed by "
+    "`" + _INVOKE_SLOT + " sidecar.write --params-file - <<'JSON'` followed by "
     "`{\"dir\":\"<sidecar_dir>\",\"name\":\"<file>\",\"content\":\"...\"}` and a closing `JSON` line "
     "(JSON-escape newlines and quotes in content). "
     "If that op is unavailable, or the harness denies the Write tool on a file your task declares "
@@ -41,8 +47,42 @@ _CLAUSE_HEAD = (
     "Quote the delimiter; a frontmatter file written this way skips the write guard, "
     "so report it as unvalidated. "
     "No Bash tool: put the content in your reply. "
+    "A background-isolation refusal is not that denial: write nothing by Bash, reply `<STATUS>: <row id>`, "
+    "then `REPORT-INBAND:`, then the report. "
     "A provisioned `sidecar_path:` file, when you have one, is still where that report goes.\n"
 )
+
+
+_WINDOWS_CLAUSE_HEAD = (
+    "\n\n"
+    "Sidecar dir (yours, always writable): keep run notes there. Write each file in it with the Write tool, "
+    "which creates parent dirs; a file Write has written is edited with Write/Edit afterwards. "
+    "Never write a sidecar through the shell: PowerShell does not run POSIX shell syntax. "
+    "If the harness denies the Write tool on a file your task declares or on a file in this dir "
+    "(\"Subagents should return findings as text\"), or refuses it with the background-isolation message, "
+    "write nothing by shell: reply `<STATUS>: <row id>`, then `REPORT-INBAND:`, then the full content. "
+    "A coordinator guard's denial stays a stop. "
+    "A provisioned `sidecar_path:` file, when you have one, is still where that report goes.\n"
+)
+
+
+def _host_is_windows() -> bool:
+    """True when the agent's shell is PowerShell; compose runs on the firing box, so compose-time host is fire-time host."""
+    return invoke_form.host_shell() == invoke_form.POWERSHELL
+
+
+def _clause_head() -> str:
+    if _host_is_windows():
+        return _WINDOWS_CLAUSE_HEAD
+    return _CLAUSE_HEAD_TEMPLATE.replace(_INVOKE_SLOT, _invoke_cli())
+
+
+def __getattr__(name: str) -> str:
+    if name == "_INVOKE_CLI":
+        return _invoke_cli()
+    if name == "_CLAUSE_HEAD":
+        return _clause_head()
+    raise AttributeError(name)
 
 
 def slug(segment: str) -> str:
@@ -76,7 +116,7 @@ def sidecar_dir(workflow: str, run_key: str, label: str) -> str:
 
 def sidecar_clause(dir: str) -> str:  # noqa: A002 - name fixed by the plan contract
     """Literal prompt tail starting ``\\n\\n``; its last line is ``sidecar_dir: <dir>``."""
-    return f"{_CLAUSE_HEAD}{SIDECAR_DIR_MARKER_PREFIX}{dir}"
+    return f"{_clause_head()}{SIDECAR_DIR_MARKER_PREFIX}{dir}"
 
 
 def sidecar_clause_js(workflow: str, run_key: str, label_js: str) -> str:
@@ -85,5 +125,5 @@ def sidecar_clause_js(workflow: str, run_key: str, label_js: str) -> str:
     ``label_js`` is a JS expression; workflow and run_key are validated and slugged here.
     """
     prefix = sidecar_dir(workflow, run_key, "x")[: -len("x/")]
-    head = json.dumps(f"{_CLAUSE_HEAD}{SIDECAR_DIR_MARKER_PREFIX}{prefix}")
+    head = json.dumps(f"{_clause_head()}{SIDECAR_DIR_MARKER_PREFIX}{prefix}")
     return f"({head} + {_JS_SLUG_EXPR.format(x=label_js)} + '/')"

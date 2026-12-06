@@ -57,6 +57,13 @@ class AuditError(Exception):
     """The audit could not check; the run reports missing coverage."""
 
 
+def _engine_unavailable(exc: BaseException) -> AuditError:
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    return AuditError(message("deferral-prose-audit", exc, effect=EFFECT_NOT_RUN))
+
+
 def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
@@ -165,7 +172,13 @@ def resolve_launcher() -> Optional[str]:
     found = shutil.which("coordinator-queue-append")
     if found:
         return found
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".coordinator-claude-settings")
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not home or (
+        new.exists()
+        and os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(str(legacy)))
+    ):
+        home = str(legacy if legacy.exists() and not new.exists() else new)
     for name in ("coordinator-queue-append", "coordinator-queue-append.exe"):
         cand = Path(home) / "bin" / name
         if cand.is_file():
@@ -182,7 +195,7 @@ def _make_subprocess_runner() -> Runner:
         cc_invoke.ensure_engine_on_path(__file__)
         from coordinator_core.win_portability import no_console_passthrough_kwargs
     except ImportError as exc:
-        raise AuditError(f"engine unavailable: {exc}") from exc
+        raise _engine_unavailable(exc) from exc
     kwargs = no_console_passthrough_kwargs()
 
     def run(argv: List[str]) -> int:
@@ -219,7 +232,7 @@ def _git_toplevel() -> Path:
         from repo_identity import resolve_checked_repo_root
     except (ImportError, RuntimeError) as exc:
         # repo_identity raises RuntimeError at import when the engine is not locatable.
-        raise AuditError(f"engine unavailable: {exc}") from exc
+        raise _engine_unavailable(exc) from exc
     root, verdict = resolve_checked_repo_root(explicit_root=None)
     if verdict["verdict"] == "MISMATCH":
         print(verdict["message"], file=sys.stderr)

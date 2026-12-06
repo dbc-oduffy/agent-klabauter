@@ -26,10 +26,12 @@ def main(argv: "list[str] | None" = None) -> int:
         require_dispatch_engine_on_path()
         from coordinator_core.plugin_health.doe_bin_forwarders import main as op_main
     except RuntimeError as exc:
-        print(f"check-bin-forwarders: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-bin-forwarders", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(f"check-bin-forwarders: doe_bin_forwarders not importable: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-bin-forwarders", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
     return op_main([])
 

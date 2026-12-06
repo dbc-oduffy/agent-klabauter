@@ -2204,6 +2204,16 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/spawn_orphan_reap.py",
         ("reap",),
     ),
+    # Enrolled once the corpus walk admits `ops/test_leg_remote.py` (`op_module_test_files`): each
+    # measured an EMPTY function-granular reachable spawn set (`test_registry_divergence_and_residual_stay_accounted`).
+    "agent_leg.remote_poll": (
+        "coordinator_core/ops/test_leg_remote.py",
+        ("_agent_remote_poll",),
+    ),
+    "test_leg.remote_poll": (
+        "coordinator_core/ops/test_leg_remote.py",
+        ("remote_poll",),
+    ),
 }
 
 #: Live ops whose function-granular reachable-spawn measurement is a known RESOLVER GAP, not
@@ -2221,6 +2231,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
 #: real evidence like any other -- no longer a gap case, so it needs no entry here. Left as a
 #: `frozenset()` rather than deleted so a future gap of this same shape has a named place to go
 #: rather than reintroducing the mechanism from scratch.
+#: trap: the corpus walk drops a `test_`-prefixed basename, so an op module named that way is a
+#: gap unless `_amp_scan_incremental.op_module_test_files()` admits it. It admits every
+#: `OP_MODULE_MAP` module so named (today `coordinator_core/ops/test_leg_remote.py`: the four
+#: `agent_leg.*` / `test_leg.*` remote ops), which is why this set is empty again.
 _KNOWN_RESOLVER_GAP_OPS: frozenset[str] = frozenset()
 
 #: C4 (pln-reconcile-open-comes-back-under-the-bar, 2026-08-26) MEASUREMENT NOTE:
@@ -2621,6 +2635,20 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
         "run_recorded_falsifier under `test_l_plus_close_spawns_the_falsifier_exactly_once` "
         "(`assert len(spawns) == _L_PLUS_FALSIFIER_SPAWNS_PER_CLOSE`), and 0 at M under "
         "`test_below_l_close_spawns_no_falsifier`.",
+    ),
+    (
+        "execute_plan_assemble.l_plus_falsifier_gate",
+        "coordinator_core/ops/dispatch_emit/interpreter_pin.py",
+        "_probe_pytest",
+        "<dynamic>",
+        0,
+    ): _Legitimation(
+        counter=_GLOBAL_SUBPROCESS_RUN,
+        counted_by="coordinator_core/execute_plan_assemble/tests/"
+        "test_close_out_l_plus_runs_falsifier.py",
+        executed="Reached from run_recorded_falsifier via interpreter_pin (a1f699882b); the "
+        "`import pytest` probe runs only for a command that is not the running interpreter, "
+        "and the same test's global subprocess.run counter sees it.",
     ),
     # `memo.send` (2026-09-24, docs/plans/2026-09-12-memo-send-enrolled-in-the-composition-
     # gate.md, C2). The receiver index fallback: a hookless `update-index` when the receiver's
@@ -3272,7 +3300,6 @@ _CLUSTER_D3_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
         ("coordinator_core/git/run.py", "run_git", "git", 0),
     ),
     "distill.apply_disposal": (
-        ("coordinator_core/dag.py", "_git_path_ever_tracked", "git", 0),
         ("coordinator_core/git/run.py", "run_git", "git", 0),
     ),
     "engine.drift": (
@@ -3336,14 +3363,14 @@ _CLUSTER_D3_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
         ("coordinator_core/ops/ceremony/git_native.py", "_hash_object_stdin_bytes", "<dynamic>", 0),
     ),
     "handoff.close_origin_stub": (
-        ("coordinator_core/dag.py", "_git_path_ever_tracked", "git", 0),
+        ("coordinator_core/git/run.py", "run_git", "git", 0),
         ("coordinator_core/ops/ceremony/git_native.py", "_git._invoke", "<dynamic>", 0),
     ),
     "handoff.lineage_ancestry": (
-        ("coordinator_core/dag.py", "_git_path_ever_tracked", "git", 0),
+        ("coordinator_core/git/run.py", "run_git", "git", 0),
     ),
     "handoff.repoint_origin": (
-        ("coordinator_core/dag.py", "_git_path_ever_tracked", "git", 0),
+        ("coordinator_core/git/run.py", "run_git", "git", 0),
     ),
     "handoff.transition": (
         ("coordinator_core/git/run.py", "run_git", "git", 0),
@@ -3397,7 +3424,7 @@ _CLUSTER_D3_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
         ("coordinator_core/ops/ceremony/git_native.py", "_git._invoke", "<dynamic>", 0),
     ),
     "session_ledger.aggregate_chain_loe": (
-        ("coordinator_core/dag.py", "_git_path_ever_tracked", "git", 0),
+        ("coordinator_core/git/run.py", "run_git", "git", 0),
     ),
     "tracker.push_suggestion": (
         ("coordinator_core/git/run.py", "run_git", "git", 0),
@@ -3543,9 +3570,9 @@ def test_cluster_d3_open_disposition_matches_live_measurement():
     # 60 -> 58 (2026-10-31): `fleet.archive_terminal_sizings` rebuilt onto a batched plumbing
     # commit and no longer reaches `run_git` or `_git._invoke`: -2.
     # 58 -> 56 (2026-11-30): review.freeze_diff and review.partition_slices no longer reach `git_native.py::_git._invoke`: -2.
-    assert total_pairs == 56, (
+    assert total_pairs == 55, (
         f"_CLUSTER_D3_OPEN_DISPOSITION now totals {total_pairs} (op, site) pairs, not the "
-        "56 measured 2026-11-30 (review.freeze_diff and review.partition_slices no longer reach _git._invoke, -2); 58 measured 2026-10-31 (fleet.archive_terminal_sizings rebuilt, -2); 60 measured 2026-10-14 (completion.stamp_releases -> release.write_index: run_git); 60 measured 2026-10-13 (+1 completion.stamp_releases: run_git); 59 measured 2026-10-12 (-1 orientation.regenerate_cache: _spawn_rev_parse); 60 measured 2026-10-08 (+1 research.close: run_git); 59 measured 2026-10-08 (+1 review.reachability: run_git; 56 on 2026-10-03, +2 review.partition_slices: run_git and _git._invoke). 59: 869247ab3a (two-ratchet-gates C3) routed session/scope.py::_git_run onto "
+        "55 measured 2026-12-02 (7843373438 dag.py -> run_git, -1); 56 measured 2026-11-30 (review.freeze_diff and review.partition_slices no longer reach _git._invoke, -2); 58 measured 2026-10-31 (fleet.archive_terminal_sizings rebuilt, -2); 60 measured 2026-10-14 (completion.stamp_releases -> release.write_index: run_git); 60 measured 2026-10-13 (+1 completion.stamp_releases: run_git); 59 measured 2026-10-12 (-1 orientation.regenerate_cache: _spawn_rev_parse); 60 measured 2026-10-08 (+1 research.close: run_git); 59 measured 2026-10-08 (+1 review.reachability: run_git; 56 on 2026-10-03, +2 review.partition_slices: run_git and _git._invoke). 59: 869247ab3a (two-ratchet-gates C3) routed session/scope.py::_git_run onto "
         "git/run.py::run_git, which rewrote the scope.py row of all SIXTEEN ops that carried "
         "one. Twelve of the sixteen did not already reach run_git, so their row was renamed "
         "at constant count. The other FOUR -- fleet.archive_completed_handoffs, "
@@ -4701,10 +4728,36 @@ def _build_corpus_with_dispatch_tables(*, _with_tables: bool = True):
     return result if _with_tables else result[:5] + ({}, {})
 
 
+def _discover_corpus_files(
+    roots: tuple[pathlib.Path, ...],
+) -> list[tuple[str, pathlib.Path]]:
+    """`_discover_scope_files` plus the `test_`-named op modules `OP_MODULE_MAP` names, in the
+    same order `_amp_scan_incremental._collect` yields them. invariant: the per-item gate's own
+    discovery stays unchanged; only this corpus admits an op module whose basename is `test_*`."""
+    from coordinator_core.tests import test_no_unbatched_per_item_git_spawn as per_item
+    from coordinator_core.tests._amp_scan_incremental import op_module_test_files
+
+    admitted = op_module_test_files()
+    out: list[tuple[str, pathlib.Path]] = []
+    for root in roots:
+        found = _discover_scope_files((root,))
+        if root.exists():
+            have = {relpath for relpath, _path in found}
+            for relpath in sorted(admitted - have):
+                for path in (per_item._REPO_ROOT / relpath, root / relpath):
+                    if path.is_file() and path.resolve().is_relative_to(root.resolve()):
+                        if per_item._relpath(path, root) == relpath:
+                            found.append((relpath, path))
+                            break
+            found.sort(key=lambda pair: pair[1])
+        out.extend(found)
+    return out
+
+
 @_gc_paused
 def _build_corpus_uncached() -> tuple:
     _UNRESOLVED_THREAD_HOP_CALLEES.clear()
-    files = _discover_scope_files(_scope_roots())
+    files = _discover_corpus_files(_scope_roots())
     records = _load_file_records(files)
     index = _build_func_index(records)
     module_index = _module_index(records)
@@ -5066,6 +5119,36 @@ def test_registry_divergence_and_residual_stay_accounted():
         "reaches no spawn site needs zero legitimization and should be enrolled directly (EM "
         "adjudication step 2, this file's own dispatch brief), not left for the residual:\n"
         + "\n".join(f"  {name}" for name in should_have_been_enrolled)
+    )
+
+
+def test_known_resolver_gap_ops_are_exactly_the_test_prefixed_entry_files():
+    """The gap exemption covers exactly the live ops whose `test_`-prefixed entry file the corpus
+    walk leaves out of `func_defs`; the four remote ops on `ops/test_leg_remote.py` resolve."""
+    _hooks._eager_import_all()
+    live = spawn_bearing_ops.live_registry_op_names()
+    entrypoints = spawn_bearing_ops.resolve_op_entrypoints(live)
+    func_defs = _build_corpus()[0].func_defs
+    test_prefixed = {
+        name: (entrypoints[name].relpath, entrypoints[name].function_name)
+        for name in live
+        if entrypoints[name].relpath is not None
+        and pathlib.PurePosixPath(entrypoints[name].relpath.replace("\\", "/")).name.startswith(
+            "test_"
+        )
+    }
+    skipped = frozenset(name for name, key in test_prefixed.items() if key not in func_defs)
+    remote_ops = {
+        "agent_leg.remote_poll",
+        "agent_leg.remote_run",
+        "test_leg.remote_poll",
+        "test_leg.remote_run",
+    }
+    assert remote_ops <= set(test_prefixed), sorted(remote_ops - set(test_prefixed))
+    assert not {name for name in remote_ops if test_prefixed[name] not in func_defs}
+    assert skipped == _KNOWN_RESOLVER_GAP_OPS, (
+        f"only_exempt={sorted(_KNOWN_RESOLVER_GAP_OPS - skipped)} "
+        f"only_skipped={sorted(skipped - _KNOWN_RESOLVER_GAP_OPS)}"
     )
 
 
@@ -7755,6 +7838,14 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # landing.guard_selection: one reachable git site (run_git in the landing invariant node
     # selection); constant per call, never per path.
     "landing.guard_selection": 1,
+    # Added 2026-12-02 when the corpus walk began admitting `ops/test_leg_remote.py`: measured by
+    # `test_unenrolled_spawn_bearing_ops_are_declared_in_the_frozen_inventory` as 2 reachable
+    # sites for agent_leg.remote_run (`_git` git, `_spawn_detached`) and 3 for test_leg.remote_run
+    # (`_git` git, `_spawn_detached`, `remote_run` <dynamic>), all in that file.
+    "agent_leg.remote_run": 2,
+    "test_leg.remote_run": 3,
+    # apm.consult: one reachable site, the `spawn_detached` call in ops/apm_consult.py.
+    "apm.consult": 1,
     # update_docs.atlas_mechanical_report: one reachable git site, run_git, from
     # architecture_survey.structure._file_index_need (one `git ls-files -z` per report).
     "update_docs.atlas_mechanical_report": 1,
@@ -7782,7 +7873,11 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # Measured 2026-11-10: `spawn_detached` (no-op child) 2.3ms wall max over 7 calls, parent CPU
     # below the 15.6ms clock tick; one `run_git rev-parse HEAD` 123.9ms wall max, same CPU tick.
     # Both far under the 500ms bar.
-    "review.reverify": 2,
+    # 2 -> 9, measured 2026-12-02: `commenting/authorship.py::default_runner` (c05b1c7bf9, 2026-11-27);
+    # `reverify_base_measure.py::_resolve`/`_run` (ffded93331, 2026-11-25); `interpreter_pin.py::_probe_pytest`
+    # (a1f699882b) and `contained_run.py::spawn_in_capped_job` x3 via `clean_overlay_verify` (3a23968675,
+    # 2026-11-30, widened the review.reverify -> dispatch_emit reach); `detached_spawn.py::spawn_detached`.
+    "review.reverify": 9,
     # Pinned 2026-11-10 at their measured static reachable-site counts (`_measure_static_spawn_counts`).
     # Each git site is the single `run_git` Popen (the Windows/POSIX paths share one site).
     "fleet.klabauter_freshness": 2,
@@ -7798,7 +7893,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # Measured 2026-11-10: a detached spawn is 2.3ms wall max (parent never waits); a git read
     # 123.9ms wall max, parent CPU below the 15.6ms clock tick. The pin is a static ceiling; the
     # detached legs add no blocking time, so the op stays under the 500ms bar.
-    "engine_ask.submit": 5,
+    # 5 -> 17, measured 2026-12-02: `_engine_ask_submit` calls `workflow_fire.op._workflow_fire`, so it
+    # carries the same +12 sites as workflow.fire (4280462870 via failed_fire_halt -> terminal_commit).
+    "engine_ask.submit": 17,
     # Enrolled 2026-08-30 (second reconciliation pass): both entered the live
     # registry mid-close from concurrent peer work, measured at their live
     # reachable-site counts.
@@ -7955,10 +8052,14 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # Raised 11->12 2026-11-13 (f1d3c8): the post_run.finish tail adds ceremony.commit_v2's detached
     # halt-resume spawn; its run_git site was already reachable. The tail replaces the hand commit
     # done after every distill shard, so the box runs fewer processes per run, not more.
-    "distill.apply_disposal": 12,
+    # 12 -> 13, measured 2026-12-02: f495372a2a (2026-12-02) added `_cleanup_consumed_warp_runs`,
+    # which calls `warp_consumed_cleanup.cleanup_consumed_runs` and reaches the
+    # `cruft_sweep.py::_delete_paths_batch` rm site.
+    "distill.apply_disposal": 13,
     # distill.bookkeeping: in-process composition of apply_disposal, archive_plans and
     # scratch_hygiene, so the sites are theirs; measured 14 reachable static git sites.
-    "distill.bookkeeping": 14,
+    # 14 -> 15, measured 2026-12-02: same f495372a2a site as distill.apply_disposal above.
+    "distill.bookkeeping": 15,
     "memo.transition": 4,
     "merge_assemble.apply": 1,
     # 8 -> 9 -> 8, 2026-10-22: sweep_scratch asks `_unborn_scratch_repo.scratch_clone_failures`
@@ -7969,7 +8070,14 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # composition-gate.md, C2) -- the op is now enrolled in _BUDGETED_ENTRYPOINTS with an
     # execution-backed _LEGITIMIZED_SITES entry per reachable site; a COUNT-tier pin beside
     # an enrolment is dead weight (AC20c).
-    "workflow.fire": 5,
+    # 5 -> 17, measured 2026-12-02: 4280462870 (2026-11-30) made fire.py import
+    # `dispatch_emit.failed_fire_halt.submitter_of`, whose module (97c41a934f) imports
+    # `dispatch_emit.terminal_commit`; that adds `terminal_commit.py::_spawn_index_refresh`,
+    # `wired_check.py::rerun_wired_check`, `comment_only_verifier.py::verify_pairs`,
+    # `git_native.py::_git._invoke`/`push_streamed`, `commit_signing.py::write_signed_commit_object`,
+    # `auto_push.py::_run_git`/`_invoke_cockpit_publish`, `p4/runner.py::run`, `warm/skew.py::publish_lag` x2
+    # and `fire.py::_shim_plugin_dir`/`fire_workflow`/`codex_app_server.py` to the reachable set.
+    "workflow.fire": 17,
     "machine.hibernate": 4,
     # 4 -> 1, 2026-10-12: build_cache resolves its git facts once through `_git`; the
     # `find` argv, the `is_inside_work_tree` probe and the per-fact rev-parse spawns are gone.

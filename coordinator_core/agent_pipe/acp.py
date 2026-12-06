@@ -6,7 +6,8 @@ notifications to the active prompt's queue, and agent-to-client requests (`sessi
 to the approval callback. The default callback is reject_once: nothing is ever allowed by default.
 `fs` and `terminal` client capabilities are advertised false and answered method-not-found.
 TRAP: a `session/load` replay arrives as updates before the response; with no prompt active they are
-dropped. A silent agent is a named `handshake_timeout`, a silent prompt a named `turn_timeout`.
+dropped. A silent agent is a named `handshake_timeout`; a prompt carries no deadline and ends when the
+agent answers or its process closes stdout.
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ import os
 import queue
 import subprocess
 import threading
-import time
 from typing import Any, Iterator, Optional
 
 from coordinator_core.agent_pipe.contract import (
@@ -37,7 +37,6 @@ from coordinator_core.agent_pipe.session_driver import (
 PROTOCOL_VERSION = 1
 HANDSHAKE_TIMEOUT_S = 15.0
 REQUEST_TIMEOUT_S = 30.0
-PROMPT_TIMEOUT_S = 600.0
 METHOD_NOT_FOUND = -32601
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CLIENT_INFO = {"name": "coordinator-agent-pipe", "version": "1"}
@@ -110,7 +109,6 @@ class AcpDriver:
         approve: Optional[ApprovalCallback] = None,
         handshake_timeout_s: float = HANDSHAKE_TIMEOUT_S,
         request_timeout_s: float = REQUEST_TIMEOUT_S,
-        prompt_timeout_s: float = PROMPT_TIMEOUT_S,
         kind: str = KIND_GROK,
         model: Optional[str] = None,
         session: Optional[str] = None,
@@ -122,7 +120,6 @@ class AcpDriver:
         self._approve = approve or reject_once
         self._handshake_timeout_s = handshake_timeout_s
         self._request_timeout_s = request_timeout_s
-        self._prompt_timeout_s = prompt_timeout_s
         self._proc: Optional[subprocess.Popen] = None
         self._write_lock = threading.Lock()
         self._next_id = 0
@@ -286,13 +283,9 @@ class AcpDriver:
             "session/prompt", {"sessionId": handle.session_id, "prompt": [{"type": "text", "text": text}]}
         )
         threading.Thread(target=self._relay, args=(rid, answer, stream), daemon=True).start()
-        deadline = time.monotonic() + self._prompt_timeout_s
         try:
             while True:
-                try:
-                    kind, val = stream.get(timeout=max(0.0, deadline - time.monotonic()))
-                except queue.Empty:
-                    raise AcpError(-1, f"session/prompt timed out after {self._prompt_timeout_s:g}s", CAUSE_TURN_TIMEOUT) from None
+                kind, val = stream.get()
                 if kind == "error":
                     raise val
                 yield val

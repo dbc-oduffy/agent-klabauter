@@ -136,7 +136,7 @@ def test_an_always_awaiting_landing_is_awaited_at_most_twice_then_the_stage_ends
         "const calls = [];",
         "const agent = async (_p, opts) => { calls.push(opts.label); return opts.label === 'commit' ? { awaiting: true } : { status: 'pass' }; };",
         "const _haltOnUsageLimit = (e) => { throw e; };",
-        "const _terminalCommitParamsBlock = () => '';",
+        "const _terminalCommitParamsLine = () => '';",
         "const _halted = false; const _runId = 'r'; const _RUN_TOKEN = 't'; const _consumedReturns = {};",
         "const _nextAction = { params: { script_path: 's' } }; const _incompleteChunks = [];",
         "const _blockedChunks = []; const _testResult = null; const _docs = null;",

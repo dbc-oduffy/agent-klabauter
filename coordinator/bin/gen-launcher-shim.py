@@ -127,7 +127,7 @@ SPEC BACKLINKS (2026-08-03)
     registry file's own header for why the entrypoint docstrings are not the
     source (397 of 533 carry one; deriving from them would rewrite the fleet).
 
-SESSION-CLAIM RECORDING (2026-08-06, DR-276)
+SESSION-CLAIM RECORDING (2026-08-06)
     Every launcher `generate()` writes is handed to
     `coordinator_core.session.declared_writes.declare_write`, and `main()`
     opens a declare-write collection (`coordinator_core.cli_entry.
@@ -138,8 +138,7 @@ SESSION-CLAIM RECORDING (2026-08-06, DR-276)
     `run_op_main`-wrapped trampoline, so the launcher twin landed in
     `session.scope.compute_scope`'s `orphans` set and `ceremony.
     scoped_git_commit` refused an otherwise-ordinary pathspec containing it
-    ("orphan — dirty but claimed by no session"). See
-    docs/decisions/DR-276-operator-clis-record-session-writes-at-a.md.
+    ("orphan — dirty but claimed by no session").
 
 WHOAMI-BOOTSTRAP EXCEPTION (2026-07-21 macos-first-class-invocation C9)
     `coordinator-whoami`'s deps (jsonschema, rfc3339-validator, PyYAML) are
@@ -229,10 +228,8 @@ SPEC_BACKLINK_REGISTRY = Path(__file__).resolve().parent / "launcher-spec-backli
 # Originating incidents: docs/plans/2026-08-10-caret-fix-on-the-wrong-launcher.md (the fix
 # that validated only the PowerShell rung) and
 # state/bug-backlog/2026-08-08-cmd-exe-shim-eats-the-caret-in-a-git-rev-6679bf76eb8a.yaml
-# (coordinator-content-repo tree). docs/decisions/DR-303-windows-spawn-economics-is-a-fix-not-a-desig.md
-# § Residual uncertainty: "Caret recovery ... reasoned from code on macOS" — DR-303 treated
-# this as break-class, not as a deferred defect. (Review: coordinator:code-reviewer —
-# original phrasing double-"as"; fixed for clarity, meaning unchanged.)
+# (coordinator-content-repo tree). Caret recovery was reasoned from code on macOS and is treated
+# as break-class, not as a deferred defect.
 #
 # MIRRORED, NOT IMPORTED, against `coordinator_core/install/substrate.py`'s
 # `_RAW_CMDLINE_TARGETS` — same caret-eating defect, same keying convention
@@ -250,7 +247,7 @@ SPEC_BACKLINK_REGISTRY = Path(__file__).resolve().parent / "launcher-spec-backli
 # for the drift guard. Extend BOTH sets together, or that test goes red.
 #
 # 2026-08-28: `scoped-git-commit` dropped from BOTH sets. The CLI itself was
-# deleted at 47c78a3a5 ("drop the orphan launchers") under DR-344, but its
+# deleted at 47c78a3a5 ("drop the orphan launchers") as an orphan launcher, but its
 # two registrations and four tests were left behind — an entry naming a
 # non-existent target renders nothing, so the residue was inert at runtime
 # and visible only as a red suite. Retiring one side alone would have
@@ -485,14 +482,13 @@ def _cmd_raw_cmdline_block(preserve_raw_cmdline: bool) -> str:
 
 def _cmd_localappdata_rung() -> str:
     """The %LOCALAPPDATA% host-local resolution-cache rung shared by every
-    `render_cmd` launcher (DR-303 / windows-interpreter-bake-is-empty --
-    docs/decisions/DR-303-windows-spawn-economics-is-a-fix-not-a-desig.md).
+    `render_cmd` launcher (windows-interpreter-bake-is-empty).
 
     Sits between the baked-token check and the `where python.exe` fallback:
     on a host where the bake is empty (macOS-run install, `--setup-only`, or
     a synced `~/.claude` carrying the OTHER platform's baked path), every
-    invocation used to re-walk `where`/`findstr` from scratch -- DR-303
-    measures that at ~10 processes per op. This rung persists the resolved
+    invocation used to re-walk `where`/`findstr` from scratch -- measured
+    at ~10 processes per op. This rung persists the resolved
     interpreter under `%LOCALAPPDATA%\\coordinator\\python-bin-cache.txt`,
     which never roams/syncs between machines (unlike a bake), so it cannot
     be poisoned the way a synced bake can, and self-heals via the same
@@ -515,7 +511,7 @@ def _cmd_localappdata_rung() -> str:
     a new `:cache_and_run_baked` label the for-loop's hit now targets).
     """
     read_block = (
-        "REM Host-local resolution cache (DR-303 / windows-interpreter-bake-is-empty):\n"
+        "REM Host-local resolution cache (windows-interpreter-bake-is-empty):\n"
         "REM lives under %LOCALAPPDATA%, which never syncs between machines, so it\n"
         "REM cannot be poisoned by a Mac/Windows-synced settings-home the way a bake\n"
         "REM can. Guarded by `if exist`/non-empty exactly like the bake rung above --\n"
@@ -590,7 +586,7 @@ def _cmd_localappdata_rung() -> str:
 _DISPATCH_ROOT_CACHE_DIRNAME = "coordinator"
 _DISPATCH_ROOT_CACHE_FILENAME = "dispatch-root-cache.json"
 
-#: Repo-relative path of the engine build stamp DR-328 blessed as an
+#: Repo-relative path of the engine build stamp used as an
 #: invalidation key -- mirrors `coordinator_core.warm.skew.ENGINE_STAMP_FILENAME`
 #: (`coordinator_core/_engine_stamp`) by hand, not by import: that module is
 #: the warm-server's own concept of the stamp, this is a read-only consumer
@@ -674,7 +670,7 @@ def read_dispatch_root_cache(ml_dir: Path, engine_root: Path) -> tuple[str, str]
     rung of any generated launcher decides hit-vs-miss for this cache before
     starting Python -- only this function does.
 
-    Composite key: engine build stamp bytes (DR-328's invalidation key)
+    Composite key: engine build stamp bytes (the invalidation key)
     PLUS `_registry_mtime_pair`'s pair (HARD CONSTRAINT 2 -- a stamp alone
     misses a `machine-local set repos.*` redirect). Both must match the
     cached values for a hit; any mismatch, missing file, or corrupt content
@@ -772,8 +768,7 @@ REM fallback is what makes a `~/.claude` synced between a Mac and a Windows
 REM box self-healing instead of a permanent rc=3 path-not-found failure: each
 REM launcher carries the OTHER platform's interpreter path, and falling back
 REM on non-existence is the only repair that is correct on whichever platform
-REM is actually running. See DR-303 (docs/decisions/DR-303-windows-spawn-
-REM economics-is-a-fix-not-a-desig.md) for the cache rung's own rationale.
+REM is actually running.
 REM
 REM No `enabledelayedexpansion`: with it on, cmd.exe scans the WHOLE command
 REM line -- including whatever %* substitutes in -- for `!...!` tokens before
@@ -824,7 +819,7 @@ py -3 "%~dp0{entry}" %*
 
 
 def _ps1_localappdata_rung() -> tuple[str, str]:
-    """PowerShell analog of `_cmd_localappdata_rung` (DR-303 -- see that
+    """PowerShell analog of `_cmd_localappdata_rung` (see that
     function's docstring for the rung's rationale).
 
     A SEPARATE cache file from the `.cmd` rung's (`python-bin-cache-ps1.txt`,
@@ -848,7 +843,7 @@ def _ps1_localappdata_rung() -> tuple[str, str]:
     branch, before it invokes the resolved interpreter).
     """
     read_block = (
-        "# Host-local resolution cache (DR-303 / windows-interpreter-bake-is-empty):\n"
+        "# Host-local resolution cache (windows-interpreter-bake-is-empty):\n"
         "# %LOCALAPPDATA% never syncs between machines, unlike the settings-home a\n"
         "# bake is written into, so it cannot be poisoned by a Mac/Windows-synced\n"
         "# home the way a bake can. Mirrors the bake's own Test-Path self-heal: a\n"
@@ -930,8 +925,7 @@ def render_ps1(
 # none was resolvable). Falls back to `python.exe` on PATH, then `py -3` -- when
 # the baked value is empty, still the unsubstituted token, OR names a path that
 # is no longer on disk. That fallback also tries a host-local %LOCALAPPDATA%
-# resolution cache first (see DR-303, docs/decisions/DR-303-windows-spawn-
-# economics-is-a-fix-not-a-desig.md) -- what makes a `~/.claude` synced
+# resolution cache first -- what makes a `~/.claude` synced
 # between a Mac and a Windows box self-healing instead of a permanent hard
 # failure: each launcher carries the OTHER platform's interpreter path, and
 # falling back on non-existence is the only repair that is correct on whichever
@@ -1162,7 +1156,7 @@ def generate(
     § SPEC BACKLINKS). It applies to both dialects from one declaration.
 
     Every path actually written is also handed to
-    `coordinator_core.session.declared_writes.declare_write` (DR-276) so a
+    `coordinator_core.session.declared_writes.declare_write` so a
     caller invoking this module in-process inside an open declare-write
     collection (e.g. `coordinator_core.cli_entry.recording_declared_writes`,
     which `main()` below opens for the bare-CLI path) gets those paths
@@ -1342,7 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
     # This module is invoked directly as `python3 coordinator/bin/gen-launcher-
     # shim.py ...` -- it never passes through ipc.dispatch_message or a
     # `run_op_main`-wrapped trampoline, so nothing else opens a declare-write
-    # collection for it (DR-276). Opening one HERE, around the only branch
+    # collection for it. Opening one HERE, around the only branch
     # that actually writes files, is what turns generate()'s declare_write()
     # calls into a recorded session touch claim instead of a no-op -- deferred
     # import (cli_entry pulls in ipc, which the --stdout preview branch above

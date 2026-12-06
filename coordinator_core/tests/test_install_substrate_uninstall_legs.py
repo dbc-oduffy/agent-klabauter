@@ -131,9 +131,9 @@ def test_every_leg_refuses_to_mutate_with_home_unset(monkeypatch: pytest.MonkeyP
 # _settings_home_from — the derivation that feeds registry-clearing and rmtree
 #
 # Both uninstall_remove_substrate() and uninstall_set_plugin_endstate() used to
-# inline `${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings`. With no HOME (the
+# inline `${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings`. With no HOME (the
 # normal native-Windows state) that produced a drive-relative
-# `/.coordinator-claude-settings`, and the `machine-local` dir derived from it,
+# `/.agent-coordinator-settings`, and the `machine-local` dir derived from it,
 # pointing destructive operations at the wrong tree.
 # ---------------------------------------------------------------------------
 
@@ -160,7 +160,7 @@ def test_settings_home_derivation_is_absolute_without_home(monkeypatch: pytest.M
     resolved = uninstall_legs._settings_home_from(_shared.require_home("test-caller"))
 
     assert os.path.isabs(resolved) or pathlib.Path(resolved).root, resolved
-    assert resolved.endswith(".coordinator-claude-settings")
+    assert resolved.endswith(".agent-coordinator-settings")
     # The drive-root form the old inline derivation produced: a settings home
     # whose parent IS the root, with no home directory between them.
     parent = pathlib.Path(resolved).parent
@@ -300,7 +300,7 @@ def test_remove_substrate_full_remove_is_idempotent_on_absent_targets(tmp_path: 
     Isolates PATH so a real dev-machine `machine-local` install cannot leak
     into the sandbox (mirrors the bash test harness's PATH-sandboxing)."""
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
-    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / ".coordinator-claude-settings"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / ".agent-coordinator-settings"))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "does-not-exist"))
     monkeypatch.setenv("PATH", "/nonexistent-bin-dir")
     assert uninstall_legs.uninstall_remove_substrate("full-remove") is True
@@ -361,7 +361,7 @@ def test_remove_shim_strips_matching_legacy_block(tmp_path: Path, monkeypatch: p
 
 def test_register_hardware_concern_inline_array(tmp_path: Path) -> None:
     registry = tmp_path / "registry.toml"
-    registry.write_text('concerns = ["project_rag", "unreal"]\n', encoding="utf-8")
+    registry.write_text('concerns = ["example_retrieval_repo", "unreal"]\n', encoding="utf-8")
     substrate._register_hardware_concern(registry)
     import tomllib
 

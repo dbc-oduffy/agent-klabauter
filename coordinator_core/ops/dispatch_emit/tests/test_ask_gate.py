@@ -569,12 +569,12 @@ def test_orphan_pending_is_adopted_in_run_and_the_fire_goes_on(repo, monkeypatch
     assert adopted == ["ask-20261029T010101-aaaaaa"] and v.halt is None
 
 
-def test_orphan_pending_halts_only_when_both_adopt_tries_fail(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_orphan_pending_halts_without_a_blind_second_adopt_when_the_adopt_fails(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
     _orphan(monkeypatch, lambda params, root=None: calls.append(1) or {"ok": False, "reason": "no-session"})
     _put(repo, tshirt="S", route="spec-dispatch", accepted=ACCEPTED, acceptance_rows=CONCRETE_ROWS)
     v = gate(repo, REL)
-    assert len(calls) == 2 and v.halt["kind"] == "orphan_pending"
+    assert len(calls) == 1 and v.halt["kind"] == "orphan_pending"
     assert v.halt["orphan_run"] == "ask-20261029T010101-aaaaaa" and "no-session" in v.halt["reason"]
 
 

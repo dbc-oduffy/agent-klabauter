@@ -159,6 +159,21 @@ def _negated(words: list) -> bool:
     return any(w in _NEGATORS or (w.startswith("non-") and not _is_pair_member(w)) for w in words)
 
 
+_CLAUSE_SPLIT = re.compile(
+    r"[;,.:]|\s+(?:and|but|or|while|whereas|though|although|because|so|yet)\s+|\s+-{1,2}\s+", re.IGNORECASE
+)
+
+
+def _negated_over(sentence: str, shared: set) -> bool:
+    """True when a clause of `sentence` that carries a shared term holds a negator; a negator in a
+    clause with none of the shared terms is about something else and does not count."""
+    for clause in _CLAUSE_SPLIT.split(sentence):
+        words = _words(clause)
+        if _content(words) & shared and _negated(words):
+            return True
+    return False
+
+
 def _is_pair_member(word: str) -> bool:
     return any(word in pair for pair in _ANTONYMS)
 
@@ -172,6 +187,6 @@ def _polarity(source: str, candidate: str) -> Optional[str]:
     for i, side in s_sides:
         if (i, 1 - side) in c_sides and (i, side) not in c_sides:
             return f"antonym pair {_ANTONYMS[i][0]}/{_ANTONYMS[i][1]} opposes across the two sentences"
-    if _negated(s_words) != _negated(c_words):
+    if _negated_over(source, shared) != _negated_over(candidate, shared):
         return f"exactly one side is negated over shared terms {sorted(shared)[:4]}"
     return None

@@ -72,7 +72,7 @@ def test_revise_and_refire_rides_beside_next_action(monkeypatch):
 
 
 def test_refire_without_a_sizing_renders_at_run_time(monkeypatch):
-    script = _script(monkeypatch, sizing_rel=None, prompt="do it")
+    script = _script(monkeypatch, sizing_rel=None, prompt="do it", staged_out={})
     assert "(_sizingRel ? " in script and "JSON.stringify(_sizingRel)" in script
 
 
@@ -126,10 +126,12 @@ def test_commit_prompt_carries_a_path_command_and_an_uncopied_params_block(monke
     prompt = script[start : script.index("Return from its JSON reply", start)]
     assert "--params-file -" not in prompt and "<<'JSON'" not in prompt
     assert "_terminalCommitCli(" not in prompt
-    assert prompt.count("_terminalCommitParamsBlock({ ..._nextAction.params") == 1
-    assert script.count("function _terminalCommitParamsBlock(") == 1
-    assert "Do not copy, edit or pass it" in prompt
-    assert prompt.index(command) < prompt.index("_terminalCommitParamsBlock({")
+    assert prompt.count("_terminalCommitParamsLine({ ..._nextAction.params") == 1
+    assert script.count("function _terminalCommitParamsLine(") == 1
+    assert "function _terminalCommitParamsBlock(" not in script
+    assert "BEGIN TERMINAL-COMMIT PARAMS" not in prompt and "the block below is their source" not in prompt
+    assert "the command reads them. The trailing hook line is not for you." in prompt
+    assert prompt.index(command) < prompt.index("_terminalCommitParamsLine({")
 
 
 def test_token_less_composition_keeps_the_commit_hand_off(monkeypatch):

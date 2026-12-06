@@ -38,10 +38,8 @@ def _resolve(monkeypatch: pytest.MonkeyPatch, *, ue: bool, tshirt: str | None) -
     return resolve_research_belts("/repo", sizing_rel="s.yaml", tshirt=tshirt, writes=["a"], roots=[], defs=_NoDefs())
 
 
-def test_ue_repo_at_m_resolves_an_active_belt_with_no_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    belts = _resolve(monkeypatch, ue=True, tshirt="M")
-    assert belts is not None and belts.active and belts.mandatory
-    assert not belts.pre and not belts.end and belts.tshirt == "M"
+def test_ue_repo_at_m_with_no_provider_resolves_no_in_script_belt(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _resolve(monkeypatch, ue=True, tshirt="M") is None
 
 
 def test_non_ue_repo_with_no_provider_resolves_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,47 +50,16 @@ def test_ue_repo_below_m_resolves_none(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _resolve(monkeypatch, ue=True, tshirt="S") is None
 
 
-def test_an_unknown_size_in_a_ue_repo_is_mandatory(monkeypatch: pytest.MonkeyPatch) -> None:
-    belts = _resolve(monkeypatch, ue=True, tshirt=None)
-    assert belts is not None and belts.mandatory and belts.tshirt_js == "null"
+def test_an_unknown_size_in_a_ue_repo_with_no_provider_resolves_no_in_script_belt(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _resolve(monkeypatch, ue=True, tshirt=None) is None
 
 
-def test_the_chain_script_calls_the_gate_for_both_slots_once_with_the_tshirt(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_scripts_of_a_provider_less_mandatory_belt_carry_no_gate_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     belts = _resolve(monkeypatch, ue=True, tshirt="M")
-    script = compose_chain_script([_segment()], next_action=CLOSE, belts=belts, **KW)
-    assert script.count("_beltLeg('pre-planning', []") == 1 and script.count("_beltLeg('end-of-run', []") == 1
-    assert script.count("tshirt: 'M'") == 2 or script.count('tshirt: "M"') == 2
-    assert script.index("_beltLeg('pre-planning'") < script.index("const pre = {};") < script.index("_beltLeg('end-of-run'")
-    assert "if (_halted) return { ..._halted, results: [], research_belt: _beltReport };" in script
-
-
-def test_the_single_segment_script_carries_the_same_legs(monkeypatch: pytest.MonkeyPatch) -> None:
-    belts = _resolve(monkeypatch, ue=True, tshirt="L")
-    script = compose_pipeline_script(*_segment(), belts=belts, **KW)
-    assert "_beltLeg('pre-planning', []" in script and "_beltLeg('end-of-run', []" in script
-
-
-def test_research_caller_carries_mandatory_gate_through_each_chain_shape(tmp_path, monkeypatch):
-    monkeypatch.setattr(rb, "installed_plugin_roots", lambda: [])
-    rag_root = _repo(tmp_path, declared_ue=True)
-    belts = emit_op._research_belts_for(
-        rag_root, sizing_rel="s.yaml", tshirt="M", ask_text="Research the sizing", writes=["docs/notes.md"],
-    )
-    segments = [_segment("alpha"), _segment("beta"), _segment("gamma")]
-    kwargs = {**KW, "rag_root": rag_root.as_posix(), "belts": belts}
-    pre = "await _beltLeg('pre-planning', []"
-    end = "await _beltLeg('end-of-run', []"
-    script = compose_chain_script(segments, next_action=CLOSE, **kwargs)
-    assert script.count(pre) == script.count(end) == 1
-
-    monkeypatch.setattr(pc, "WORKFLOW_SCRIPT_CAP_BYTES", len(script.encode("utf-8")) - 1)
-    parts = compose_chain_parts(segments, next_action=CLOSE, **kwargs)
-    assert len(parts) == 3
-    assert all(part.script.count(pre) == 1 for part in parts)
-    assert ["research: true, spawn: true" in part.script for part in parts] == [True, False, False]
-    assert ["research: true, spawn: false" in part.script for part in parts] == [False, True, True]
-    assert [part.script.count(end) for part in parts] == [0, 0, 1]
-    assert parts[-1].script.index(end) < parts[-1].script.index("await closeInRun(")
+    chain = compose_chain_script([_segment()], next_action=CLOSE, belts=belts, **KW)
+    single = compose_pipeline_script(*_segment(), belts=belts, **KW)
+    for script in (chain, single):
+        assert "_beltLeg(" not in script and "research_belt: _beltReport" not in script and "tshirt:" not in script
 
 
 def test_mandatory_research_legs_use_each_plugin_declaration(tmp_path, monkeypatch):

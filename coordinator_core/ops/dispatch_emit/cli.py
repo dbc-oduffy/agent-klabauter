@@ -731,6 +731,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "under --scratch-dir (resume after a usage-limit stop)",
     )
     parser.add_argument(
+        "--labels",
+        nargs="+",
+        default=None,
+        metavar="LABEL",
+        help="pipeline route: spawn only the fan-out agents carrying these labels (e.g. readers:2), "
+        "even when their output exists; every other fan-out agent is not spawned",
+    )
+    parser.add_argument(
         "--validator",
         default=None,
         metavar="CMD",
@@ -1180,11 +1188,10 @@ def _emit_inventory_parts(
         if not all(r.get("ok") for r in results):
             return EXIT_DATA_ERROR
         from coordinator_core.ops.dispatch_emit.op import guard_against_fired_drift
-        from coordinator_core.ops.workflow_fire.fire import fire_workflow
 
         first = results[0]
         guard_against_fired_drift(Path(first["path"]), first["sha256"])
-        fire_record = fire_workflow(
+        fire_record = _fire_or_hand_off(
             first["path"], cwd=str(repo_root) if repo_root else None, run_id=first.get("run_id"),
         )
         print(json.dumps({"fire": fire_record, "fired_part": first["part"]}, indent=2, sort_keys=True))
@@ -1539,6 +1546,31 @@ def _review_only_refusal(args) -> "Optional[str]":
     return None
 
 
+def _fire_or_hand_off(path: str, *, cwd: "Optional[str]", run_id: "Optional[str]") -> dict:
+    """A native-route submitter gets the `Workflow(...)` call and a mailbox notice, no spawn; any other keeps `fire_workflow` and the record names `no_native_path`."""
+    from coordinator_core.ops.workflow_fire import native_route
+    from coordinator_core.ops.workflow_fire.fire import fire_workflow
+
+    submitter = ""
+    if run_id:
+        from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of
+
+        submitter = submitter_of(Path(cwd or os.getcwd()), run_id) or ""
+    route = native_route.resolve(submitter)
+    if route.kind == native_route.NATIVE and run_id:
+        delivery = native_route.handoff_notice(run_id, path, {}, submitter)
+        if delivery.status not in ("delivered", "already-delivered", "handed-off", "queued"):
+            print(f"emit-dispatch-workflow: native handoff to {submitter} undelivered ({delivery.status}); run the native_call yourself", file=sys.stderr)
+        return {
+            "native": True,
+            "native_call": native_route.native_call(path, {}, run_id),
+            "handoff": delivery.status,
+            "notify_to": submitter,
+        }
+    print(f"emit-dispatch-workflow: {route.reason}", file=sys.stderr)
+    return fire_workflow(path, cwd=cwd, run_id=run_id)
+
+
 def _report_close_route_emit(result: dict, args: argparse.Namespace) -> int:
     """Print a --rejudge/--reverify-delivery emission; under --fire, fire it and print the
     handle. Trap: a close route that drops --fire returns no handle, and a headless caller
@@ -1547,10 +1579,8 @@ def _report_close_route_emit(result: dict, args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
         print(f"\n  Workflow({{ scriptPath: {json.dumps(result['path'])} }})", file=sys.stderr)
         return EXIT_OK
-    from coordinator_core.ops.workflow_fire.fire import fire_workflow
-
     try:
-        fire_record = fire_workflow(
+        fire_record = _fire_or_hand_off(
             result["path"], cwd=args.repo_root or None, run_id=result.get("run_id")
         )
     except Exception:
@@ -1808,6 +1838,7 @@ def _main(argv: "list[str]") -> int:
             ("--subjects", args.subjects),
             ("--scratch-dir", args.scratch_dir if not is_research_route else None),
             ("--resume-missing", args.resume_missing),
+            ("--labels", args.labels),
             ("--flag", args.flag if not is_research_route else None),
             ("--list", args.list if not is_research_route else None),
             ("--validator", args.validator),
@@ -2204,6 +2235,8 @@ def _main(argv: "list[str]") -> int:
                 )
                 return EXIT_USAGE
             params["resume_missing"] = True
+        if args.labels:
+            params["labels"] = list(args.labels)
         if repo_root is None:
             repo_root = _default_repo_root_from_cwd()
     if args.plan:
@@ -2571,11 +2604,10 @@ def _main(argv: "list[str]") -> int:
 
     if args.fire:
         from coordinator_core.ops.dispatch_emit.op import guard_against_fired_drift
-        from coordinator_core.ops.workflow_fire.fire import fire_workflow
 
         try:
             guard_against_fired_drift(Path(result["path"]), result["sha256"])
-            fire_record = fire_workflow(
+            fire_record = _fire_or_hand_off(
                 result["path"],
                 cwd=str(repo_root) if repo_root else None,
                 run_id=result.get("run_id"),

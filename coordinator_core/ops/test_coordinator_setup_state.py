@@ -34,7 +34,7 @@ def _drop_settings_home_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralise ``COORDINATOR_SETTINGS_HOME`` for every test in this module.
 
     ``_ml_dir`` below (and the module's own ``_machine_local_dir``) resolve the
-    registry as ``<CLAUDE_HOME>/.coordinator-claude-settings/machine-local``,
+    registry as ``<CLAUDE_HOME>/.agent-coordinator-settings/machine-local``,
     which is only the resolved location while COORDINATOR_SETTINGS_HOME is
     unset -- it is the FIRST rung of that precedence. The suite-root home
     quarantine (``coordinator_core/conftest.py::_quarantine_real_home``) does
@@ -188,7 +188,7 @@ def test_record_fails_when_claude_home_missing(tmp_path: Path, monkeypatch: pyte
 
 def test_auto_record_is_a_noop_even_when_source_is_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     env, state_file = _env(tmp_path)
-    ml_dir = os.path.join(env["HOME"], ".coordinator-claude-settings", "machine-local")
+    ml_dir = os.path.join(env["HOME"], ".agent-coordinator-settings", "machine-local")
     os.makedirs(ml_dir, exist_ok=True)
     with open(os.path.join(ml_dir, "registry.local.toml"), "w", encoding="utf-8") as fh:
         fh.write('[plugin.mirrors.coordinator-claude]\npropagation_mode = "source_is_live"\n')

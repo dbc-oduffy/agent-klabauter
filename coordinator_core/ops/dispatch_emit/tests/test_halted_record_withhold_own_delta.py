@@ -8,7 +8,7 @@ import pytest
 
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import read_object
-from coordinator_core.ops.dispatch_emit import halt_refire, halted_record_commit
+from coordinator_core.ops.dispatch_emit import halt_refire, halted_record_commit, own_edit_journal
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
@@ -85,13 +85,56 @@ def _record_directly(root) -> list:
     return paths
 
 
-def test_a_withheld_path_the_run_staged_clean_records_its_post_image_in_lf(repo) -> None:
-    _halted_run(repo, pre=_text({}), tree=_text({8: "OWN"}).replace(b"\n", b"\r\n"))
+def _journal(root, *entries) -> None:
+    for old, new in entries:
+        own_edit_journal.append(root / RECORD, SHARED, "edit", old, new)
+
+
+def test_a_journaled_hunk_over_a_head_equal_baseline_records_only_that_hunk_not_the_peer_hunk(repo) -> None:
+    peer_and_own = _text({2: "PEER", 8: "OWN"}).replace(b"\n", b"\r\n")
+    _halted_run(repo, pre=_text({}), tree=peer_and_own)
+    _journal(repo, ("line8", "OWN"))
 
     paths = _record_directly(repo)
 
     assert paths == [f"{RECORD}/{halt_refire.WITHHELD_OWN_DELTA_FILE}"]
     assert _blob(repo, _recorded(repo)["paths"][SHARED]["blob"]) == _text({8: "OWN"})
+
+
+def test_a_two_thousand_five_hundred_line_path_records_a_blob_not_unlandable(repo) -> None:
+    head = "".join(f"line{i}\n" for i in range(2500)).encode("utf-8")
+    _put(repo, SHARED, head)
+    _git(["add", SHARED], repo)
+    _git(["commit", "-q", "-m", "big"], repo)
+    own = head.replace(b"line1200\n", b"OWN\n")
+    _put(repo, SHARED, own.replace(b"line5\n", b"PEER\n"))
+    _put(repo, f"{RECORD}/manifest.json", json.dumps({"rows": [], "write_baseline": {}}).encode("utf-8"))
+    _journal(repo, ("line1200\n", "OWN\n"))
+
+    _record_directly(repo)
+
+    doc = _recorded(repo)
+    assert "unlandable" not in doc
+    assert _blob(repo, doc["paths"][SHARED]["blob"]) == own
+
+
+def test_a_journaled_edit_whose_new_text_is_absent_from_the_worktree_is_not_replayed(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({8: "OWN"}))
+    _journal(repo, ("line8", "OWN"), ("line3", "REJECTED"))
+
+    _record_directly(repo)
+
+    assert _blob(repo, _recorded(repo)["paths"][SHARED]["blob"]) == _text({8: "OWN"})
+
+
+def test_a_no_journal_path_whose_baseline_equals_head_is_unlandable_never_the_worktree_image(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({2: "PEER", 8: "OWN"}))
+
+    _record_directly(repo)
+
+    doc = _recorded(repo)
+    assert doc["unlandable"] == [SHARED]
+    assert SHARED not in doc["paths"]
 
 
 def test_a_run_hunk_colliding_with_head_names_the_path_unlandable_and_records_no_blob(repo) -> None:
@@ -160,6 +203,7 @@ def test_a_withheld_head_file_off_the_run_baseline_is_named_unlandable(repo) -> 
     _git(["add", other], repo)
     _git(["commit", "-q", "-m", "other"], repo)
     _put(repo, other, b"a\nb\n")
+    _journal(repo, ("line8", "OWN"))
 
     doc = _record_withheld(repo, {SHARED: "halt-record-only", other: "run-dirt-uncommitted"})
 

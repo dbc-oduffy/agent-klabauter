@@ -887,13 +887,19 @@ def restart_warm_pair(
 
     root = Path(engine_root)
     old_stamp = skew.read_engine_stamp_bytes(root)
-    if old_stamp is None:
+    old_source_head = skew.read_engine_source_head_bytes(root)
+    if old_stamp is None or old_source_head is None:
         return RestartResult(RESTART_UNSUPPORTED)
     if _record_pid(breadcrumb.read_breadcrumb(root)) is None and not find_pair_processes(root):
         return RestartResult(RESTART_NO_ENGINE)
     if start_successor is None:
         from coordinator_core.warm.handover import start_successor_pair_in_hold as start_successor
     answered = start_successor(
-        root, err=err, old_stamp=old_stamp, new_stamp=_rotated_stamp(old_stamp)
+        root,
+        err=err,
+        old_stamp=old_stamp,
+        new_stamp=_rotated_stamp(old_stamp),
+        old_source_head=old_source_head,
+        new_source_head=_rotated_stamp(old_source_head),
     )
     return RestartResult(RESTART_RESTARTED if answered else RESTART_NOT_ANSWERING)

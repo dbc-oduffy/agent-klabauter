@@ -194,6 +194,40 @@ def _digest_decision(proof: dict | None) -> str | None:
     return json.loads(out.stdout)
 
 
+def _unbound_digest_decision(judge: dict | None) -> str | None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    js = wake_digest.completion_return_js(
+        chunks=["C1"], width=_WIDTH, plan_path=None, deliverable_id=None, run_base_sha=None,
+        test_var=None, test_absent_status="not_run", test_absent_note=None,
+        verification_var="_verifications", skipped_rows=[], falsifier_var="_f",
+        review_vars=_REVIEW_VARS, has_commit_request=True,
+    )
+    integration = {"fixes_applied": 0, "brief_conformance": {"items": [UNMET], "met": [], "unmet": [UNMET]}}
+    src = (
+        "const _incompleteChunks=[],_notStarted=[],_blockedChunks=[],_unansweredBriefs=[],_stoppedBy=[],"
+        "_halted=null,_gateOwed={},_planHeld={},_chunkReason={},_verifications=[],_integrationNotRun=false;"
+        f"const _p=null,_w=[],_d=null,_i={json.dumps(integration)},_f={json.dumps(judge)};"
+        f"const out=(function(){{ {js} }})(); console.log(JSON.stringify(out.decision_required));"
+    )
+    out = subprocess.run([node, "-e", src], capture_output=True, text=True, check=True, timeout=30,
+                         **no_console_creationflags())
+    return json.loads(out.stdout)
+
+
+def test_ac1_unbound_digest_does_not_raise_brief_items_unmet_when_the_final_tree_judge_names_r2_met() -> None:
+    assert _unbound_digest_decision({"status": "met", "register_rows": [{"id": UNMET, "status": "met"}]}) is None
+
+
+def test_ac1b_unbound_digest_keeps_brief_items_unmet_when_the_judge_does_not_name_r2() -> None:
+    assert _unbound_digest_decision({"status": "met", "register_rows": []}) == "brief items unmet"
+
+
+def test_ac2_unbound_digest_keeps_brief_items_unmet_with_no_final_tree_verdict() -> None:
+    assert _unbound_digest_decision(None) == "brief items unmet"
+
+
 @pytest.mark.parametrize("producer", ["delivery", "rejudge"])
 def test_post_verdict_regression_reinstates_landing_and_wake_holds(repo, producer) -> None:
     _set_tree(repo, EDITED)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 
+import re
+
 import pytest
 
 from coordinator_core.ops.dispatch_emit import agent_route, ask_compose, leg_register, ue_route_source
@@ -32,9 +34,11 @@ def _label_at(script, label):
 
 
 def _checker_prompt_span(script, label):
-    """The composed agent call of the `label` docs-checker leg, from its prompt to its label."""
+    """The composed agent call of the `label` docs-checker leg, from its prompt to its label, shared `_BBn` blocks spelled out."""
     end = _label_at(script, label)
-    return script[script.rindex("agent(", 0, end):end]
+    span = script[script.rindex("agent(", 0, end):end]
+    decls = dict(re.findall(r"^const (_BB\d+) = `((?:[^`\\]|\\.)*)`;$", script, re.M | re.S))
+    return re.sub(r"\b_BB\d+\b", lambda m: decls.get(m.group(0), m.group(0)), span)
 
 
 def _health_repo(tmp_path, monkeypatch, lanes, mapped=True):

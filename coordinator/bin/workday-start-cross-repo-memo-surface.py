@@ -82,32 +82,31 @@ def _resolve_run_op_main():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import message
+
+    print(
+        message(
+            "workday-start-cross-repo-memo-surface",
+            exc,
+            effect="The memo listing did not run, so no cross-repo memos are shown; the session start continues.",
+        ),
+        file=sys.stderr,
+    )
+    return 0
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
-    except RuntimeError as exc:
-        print(
-            f"workday-start-cross-repo-memo-surface.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 0
-    except ImportError as exc:
-        print(
-            "workday-start-cross-repo-memo-surface.py: "
-            f"coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 0
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main("coordinator_core.ops.workday_start_cross_repo_memo_surface", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            "workday-start-cross-repo-memo-surface.py: "
-            f"coordinator_core.ops.workday_start_cross_repo_memo_surface not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 0
+        return _engine_failed(exc)
 
     return code
 

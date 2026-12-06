@@ -65,7 +65,7 @@ from coordinator_data_root import content_root_or_private  # noqa: E402
 _AGENT_KLABAUTER_URL = "https://github.com/dbc-oduffy/agent-klabauter"
 
 
-def _engine_unavailable(cause: str, resolved_root: str | None) -> NoReturn:
+def _engine_unavailable(cause: BaseException, resolved_root: str | None) -> NoReturn:
     """Fail loud on a missing/unreachable engine: name the hard dependency, say
     access is manual, say how to ask — never a raw exception or traceback.
 
@@ -74,11 +74,9 @@ def _engine_unavailable(cause: str, resolved_root: str | None) -> NoReturn:
     agent-klabauter is a hard dependency. Anti-scope (PM-ruled): no fallback install
     path and no vendored coordinator_core — this changes the error only.
     """
-    first_line = (cause.strip().splitlines() or ["unknown cause"])[0]
-    print(
-        f"install-substrate: agent-klabauter engine unavailable: {first_line}",
-        file=sys.stderr,
-    )
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("install-substrate", cause, effect=EFFECT_NOT_RUN), file=sys.stderr)
     print(
         "  agent-klabauter (resolved through its published agent-klabauter mirror) "
         "is a HARD dependency of coordinator-claude; the installer cannot run without it.",
@@ -104,14 +102,14 @@ def _engine_root_or_exit() -> str:
     try:
         return require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        _engine_unavailable(f"engine root resolution failed: {exc}", None)
+        _engine_unavailable(exc, None)
 
 
-def _import_from_engine(root: str, module: str, attr: str):
+def _import_from_engine(root: str, module: str, attr: str) -> object:
     try:
         return getattr(importlib.import_module(module), attr)
     except ImportError as exc:
-        _engine_unavailable(f"{module} not importable: {exc}", root)
+        _engine_unavailable(exc, root)
 
 
 def _derive_plugin_root() -> str:

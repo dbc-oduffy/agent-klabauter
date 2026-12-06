@@ -28,8 +28,27 @@ from coordinator_core.roadmap.post_stamp_clause import (
 from coordinator_core.ops.dispatch_emit.tests.conftest import compose_ask_script
 
 
+@pytest.fixture(autouse=True)
+def _literal_text_scripts(monkeypatch):
+    """These tests assert on literal prompt text, so the unhoisted script is composed and its runner cap lifted."""
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+
+
 def _stub_wrap(text):
     return "  async function planBlitz(args) {\n    return { ready: [] };\n  }", ["Size", "Plan"]
+
+
+_BODY_BLOCK_DECL = re.compile(r"^const (_BB\d+) = (`(?:[^`\\]|\\.)*`);\n", re.M | re.S)
+
+
+def _spell_out_body_blocks(script: str) -> str:
+    """Each shared `_BBn` body-block const is inlined at its uses, so a test reads the prompt text a leg carries."""
+    for m in _BODY_BLOCK_DECL.finditer(script):
+        script = script.replace(m.group(0), "")
+        script = re.sub(rf"\b{m.group(1)}\b", lambda _m, t=m.group(2): t, script)
+    return script
 
 
 def _compose(compose=compose_ask_script, **over):
@@ -44,7 +63,7 @@ def _compose(compose=compose_ask_script, **over):
         **REVIEW_KW,
     )
     kw.update(over)
-    return compose(**kw)
+    return _spell_out_body_blocks(compose(**kw))
 
 
 def test_scout_agent_type_is_present():
@@ -93,9 +112,11 @@ def _scout_line(script):
 
 def test_new_sizing_path_spawns_no_assemble_and_no_gate_agent():
     script = _compose()
-    # The only gate agent is the no-arm-recovery fallback (REFUSED-verdict safety); the happy path has none.
+    # A gate agent is only the fallback of the host gate call (no engineOp); the happy path spawns none outside it.
     happy = re.sub(r"// no-arm-recovery:begin.*?// no-arm-recovery:end", "", script, flags=re.S)
-    assert "label: 'assemble'" not in script and "label: 'gate'" not in happy
+    assert "label: 'assemble'" not in script
+    for hit in re.finditer(re.escape("label: 'gate'"), happy):
+        assert re.search(r"_hostGate\(\{[^\n]*\}\) : agent\(\(_agentHead\(\)[^\n]*$", happy[: hit.start()].rsplit("\n", 1)[-1])
     assert "_assembleCmd" not in script and "_assembled" not in script
     assert "agent(" in _scout_line(script)
 
@@ -150,7 +171,7 @@ def test_existing_sizing_path_keeps_its_standalone_gate_agent(tmp_path):
         yaml.safe_dump({"estimate": {"tshirt": "S"}, "route": "plan", "intent": "x"}), encoding="utf-8"
     )
     script = _compose(repo_root=str(tmp_path), prompt=None, sizing_rel=rel)
-    assert "label: 'gate'" in script
+    assert "engineOp('gate.host_run'" in script and "label: 'gate'" not in script
     assert "const _scouted" not in script and "label: 'assemble'" not in script
 
 
@@ -172,13 +193,14 @@ def test_failed_assembler_halts_the_chain_naming_what_was_skipped():
 
 
 def test_failed_assembler_halt_detail_carries_the_scout_halt_reason_capped():
-    """Both sides: a scout halt.reason wins as detail; absent, the stderr/stdout join remains."""
+    """Captured stderr/stdout wins as detail; then a scout halt.reason; then the named blank exit."""
     block = _compose()
     start = block.index("sizing-assemble failed (exit '")
     end = block.index("run_id: _runId }; }", start)
     halt = block[start:end]
     assert "typeof _scouted.halt.reason === 'string'" in halt
-    assert halt.index("? _scouted.halt.reason") < halt.index("[_scouted.stderr, _scouted.stdout]")
+    assert halt.index("[_scouted.stderr, _scouted.stdout]") < halt.index("? _scouted.halt.reason")
+    assert halt.index("? _scouted.halt.reason") < halt.index("assembler wrote no stderr")
     assert ".slice(0, 600)" in halt
 
 
@@ -231,18 +253,18 @@ def test_stop_after_refuses_an_unknown_value():
 
 def test_stage_runs_inside_the_plan_agent_only_when_the_script_goes_on_to_stage():
     full = _compose()
-    assert "const _authored = await agent(" in full and "else { await _adoptStageReply(_pgReply); }" in full
+    assert "_authored = await agent(" in full and "else { await _adoptStageReply(_pgReply); }" in full
     assert "if (_stagedManifest) { _manifest = _stagedManifest; }" in full
     assert "if (!_stagedManifest) { _manifest = { error: 'no folded stage manifest" in full
-    assert full.index("const _authored") < full.index("if (_stagedManifest) { _manifest = _stagedManifest; }")
+    assert full.index("let _authored") < full.index("if (_stagedManifest) { _manifest = _stagedManifest; }")
     assert "label: 'stage'" not in full
     planned = _compose(stop_after=STOP_AFTER_PLAN)
-    stripped = (
-        planned.replace("let _stagedManifest = null;", "")
-        .replace(ask_compose._ADMIT_MANIFEST_JS, "")
-        .replace(ask_compose._ADOPT_STAGE_REPLY_JS, "")
-    )
-    assert "_stagedManifest" not in stripped
+    head = "const _adoptStageReply = async (r, soft) => {"
+    tail = "_stagedManifest = got.manifest;\n  };"
+    start = planned.index(head)
+    end = planned.index(tail, start) + len(tail)
+    outside = planned[:start].replace("let _stagedManifest = null;", "") + planned[end:]
+    assert "_stagedManifest" not in outside
     assert "ask.stage" not in planned
 
 
@@ -267,7 +289,7 @@ def test_pulled_plan_is_revised_once_and_regated_before_the_halt(m_plus_known_ar
 
 
 def _reword_branch(script):
-    start = script.index("if (_scouted.exit_code !== 0 && ")
+    start = script.index("if (_execRan(_scouted) && _scouted.exit_code !== 0 && _asmOut.includes(")
     return script[start : script.index("\n  }", start)]
 
 

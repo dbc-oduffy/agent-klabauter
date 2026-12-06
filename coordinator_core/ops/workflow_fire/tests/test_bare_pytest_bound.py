@@ -39,4 +39,9 @@ def test_python_m_pytest_is_not_double_bound(stamped):
 
 
 def test_wrapper_bootstrap_sets_engine_root():
-    assert "os.environ['COORDINATOR_ENGINE_ROOT']=root" in worker_preamble._BOOTSTRAP
+    from pathlib import Path
+
+    script = Path(worker_preamble.__file__).resolve().parents[3] / Path(*worker_preamble._RUNNER_REL)
+    assert script.is_file()
+    assert 'os.environ["COORDINATOR_ENGINE_ROOT"] = root' in script.read_text(encoding="utf-8")
+    assert not hasattr(worker_preamble, "_BOOTSTRAP")

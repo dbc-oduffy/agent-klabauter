@@ -222,7 +222,7 @@ if (landPaths.length > 0) {
   landed = await agent(
     'Repo root: ' + args.repoRoot + ' -- `cd` there first.\n'
     + 'Run this one command as its own Bash call, verbatim, and nothing else (the inline JSON is what the commit guard reads; no params file):\n'
-    + '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke" ceremony.commit_v2 \'' + landParams + '\' --repo ' + args.repoRoot + '\n'
+    + '"${COORDINATOR_SETTINGS_HOME:-$HOME/' + (args.settingsHomeBasename || '.agent-coordinator-settings') + '}/bin/coordinator-invoke" ceremony.commit_v2 \''+ landParams + '\' --repo ' + args.repoRoot + '\n'
     + 'Return `committed`, `sha`, `error` and `refused` from its JSON reply (null where absent). You stage and run nothing else.',
     {
       label: 'land-residue',

@@ -75,6 +75,22 @@ def _python_argv(script: str, *args: str) -> list:
     raise OSError("no console Python interpreter resolvable")
 
 
+def _default_settings_home(home: str) -> str:
+    new = os.path.join(home, ".agent-coordinator-settings")
+    legacy = os.path.join(home, ".coordinator-claude-settings")
+    return legacy if not os.path.exists(new) and os.path.exists(legacy) else new
+
+
+def _posix_settings_home(home: str) -> str:
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not override:
+        return _default_settings_home(home)
+    legacy = os.path.join(home, ".coordinator-claude-settings")
+    new = os.path.join(home, ".agent-coordinator-settings")
+    stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(legacy))
+    return new if stale and os.path.exists(new) else override
+
+
 def _claude_home_argv(*args: str) -> list:
     if os.name == "nt":
         # EM-verified disposition:
@@ -98,7 +114,7 @@ def _claude_home_argv(*args: str) -> list:
             or os.path.expanduser("~")
         )
         for cand in (
-            os.path.join(home, ".coordinator-claude-settings", "bin", "claude-home.cmd"),
+            os.path.join(_default_settings_home(home), "bin", "claude-home.cmd"),
             os.path.join(home, ".claude", "bin", "claude-home.cmd"),
         ):
             if os.path.isfile(cand):
@@ -116,8 +132,7 @@ def _claude_home_argv(*args: str) -> list:
 
     home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
     settings_home_cand = os.path.join(
-        os.environ.get("COORDINATOR_SETTINGS_HOME")
-        or os.path.join(home, ".coordinator-claude-settings"),
+        _posix_settings_home(home),
         "bin",
         "claude-home",
     )
@@ -190,14 +205,10 @@ def _resolve_coordinator_live() -> str:
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"register-coordinator-mirror.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(1)
-    except ImportError as exc:
-        print(
-            f"register-coordinator-mirror.py: coordinator_core.ops.register_coordinator_mirror not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("register-coordinator-mirror.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(1)
 
     coordinator_live = _resolve_coordinator_live()

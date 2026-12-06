@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL, SELF_CORRECTION_CAP
+from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL
 from coordinator_core.win_portability import no_console_creationflags
 
 from .test_ask_compose import _JUDGE_KW, _compose
@@ -31,7 +31,8 @@ def test_review_recovery_sits_between_the_review_wave_and_the_blocked_halt():
     assert script.index("phase('Review wave')") < recover_at < script.index(halt)
     assert script.index("await _reviewRecover();") < script.index(halt)
     assert f"label: '{HALT_FIX_LABEL}'" in script and f"label: '{HALT_REVERIFY_LABEL}'" in script
-    assert f"attempt <= {SELF_CORRECTION_CAP}" in script
+    assert "for (let attempt = 1; !_halted; attempt++)" in script
+    assert "attempt <= __CAP__" not in script
 
 
 def _recover(**kw) -> str:
@@ -53,20 +54,20 @@ def test_halt_reverify_runs_on_the_haiku_test_runner_and_halt_fix_stays_on_the_e
     assert "agentType: 'coordinator:executor'" in fix and "model: 'sonnet'" in fix
 
 
-def test_halt_reverify_carries_the_test_runner_clause_and_degrades_on_a_bare_host():
+def test_halt_reverify_carries_the_test_runner_clause_and_keeps_its_type_on_a_bare_host():
     from coordinator_core.ops.dispatch_emit import emit
 
     clause = emit._test_runner_clause("REPO")
     assert clause in _recover(repo_root="REPO")
-    assert "agentType: 'general-purpose'" in _opts(
-        _recover(agent_type_host=emit._AGENT_TYPE_HOST_DEGRADED), HALT_REVERIFY_LABEL
-    )
-    assert "model: 'haiku'" in _opts(_recover(agent_type_host=emit._AGENT_TYPE_HOST_DEGRADED), HALT_REVERIFY_LABEL)
+    bare = _opts(_recover(agent_type_host=emit._AGENT_TYPE_HOST_DEGRADED), HALT_REVERIFY_LABEL)
+    assert "agentType: 'coordinator:test-runner'" in bare and "general-purpose" not in bare
+    assert "model: 'haiku'" in bare
 
 
 def test_halt_reverify_names_the_one_engine_test_command_and_no_rerun_loop():
     js = _recover()
     prompt = js[js.index("Halt re-verify leg (review).") : js.index(f"label: '{HALT_REVERIFY_LABEL}'")]
+    prompt = prompt.split("Sidecar dir (yours", 1)[0]
     assert prompt.count("coordinator_core.ops.test_leg_remote") == 1
     assert "coordinator_core.ops.test_leg_run" not in prompt
     assert "halt-reverify-tests.json" in prompt
@@ -168,17 +169,17 @@ def test_owned_red_fixed_on_attempt_one_runs_no_halt():
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_a_fix_that_swaps_the_gap_each_leg_stops_at_the_cap_as_exhausted():
-    swap = [{"test": _red(f"{_OWN_TEST}::test_{n}"), "slices": []} for n in "bc"]
+def test_a_fix_that_swaps_the_gap_each_leg_continues_while_progressing_then_holds_on_no_progress():
+    swap = [{"test": _red(f"{_OWN_TEST}::test_{n}"), "slices": []} for n in "bcc"]
     out = _drive(
         reverify=_red(_OWNED),
-        replies={HALT_FIX_LABEL: [_done(_OWN), _done(_OWN)], HALT_REVERIFY_LABEL: swap},
+        replies={HALT_FIX_LABEL: [_done(_OWN)] * 3, HALT_REVERIFY_LABEL: swap},
     )
 
-    assert _labels(out).count(HALT_FIX_LABEL) == SELF_CORRECTION_CAP
+    assert _labels(out).count(HALT_FIX_LABEL) == 3
     assert out["halted"]["halted"] == "review_blocked"
-    assert out["halted"]["self_correction"]["status"] == "exhausted"
-    assert out["halted"]["self_correction"]["attempts"] == SELF_CORRECTION_CAP
+    assert out["halted"]["self_correction"]["status"] == "no-progress"
+    assert out["halted"]["self_correction"]["attempts"] == 3
 
 
 @pytest.mark.spawns_process
@@ -197,10 +198,11 @@ def test_unchanged_gaps_after_one_leg_stop_as_no_progress():
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_foreign_only_reds_run_no_leg_and_no_halt_and_are_recorded():
+def test_foreign_only_reds_run_one_foreign_fix_leg_and_no_halt_and_are_recorded():
     out = _drive(reverify=_red(_FOREIGN), replies={})
 
-    assert out["calls"] == []
+    assert [c["label"] for c in out["calls"]] == [HALT_FIX_LABEL]
+    assert "foreign red" in out["calls"][0]["prompt"]
     assert out["halted"] is None
     assert out["foreign"] == [_FOREIGN]
     assert out["reverify"]["foreign"] == [_FOREIGN]

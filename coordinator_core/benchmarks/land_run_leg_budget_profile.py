@@ -9,7 +9,7 @@ opens (`sys.addaudithook` `open` events) inside the measured span, counted only 
 land loop has armed the counter.
 
 Axes:
-  dispatch.land_run                          the whole op; over `BAR_MS` it is the DR-344 kill gate
+  dispatch.land_run                          the whole op; over `BAR_MS` it is the kill gate
   land_run.script_read-to-integrity          the `land_run.script_read` leg start to the
                                              `land_run.integrity` leg start (`land_deadline.check`)
   peer_hunk_gate.co_declared_peer_holds      every call of that function inside the op, summed
@@ -500,7 +500,7 @@ def profile_land(root: Path, base: str, *, attribute: bool, call=None, stop_befo
 
 
 def kill_gate(rows: list) -> bool:
-    """True when the whole-op row is over `BAR_MS`: DR-344 deletes it, nothing downstream starts."""
+    """True when the whole-op row is over `BAR_MS`: the kill gate deletes it, nothing downstream starts."""
     return any(r.axis == WHOLE_OP and r.process_time_ms > BAR_MS for r in rows)
 
 
@@ -945,7 +945,7 @@ def main(argv: list) -> int:
             rmtree_or_raise(workdir, label="land-run-leg-budget")
     print(json.dumps([asdict(r) for r in rows], indent=1) if args.json else render(rows))
     if kill_gate(rows):
-        print(f"KILL-GATE: {WHOLE_OP} over {BAR_MS:.0f}ms process time (DR-344)", file=sys.stderr)
+        print(f"KILL-GATE: {WHOLE_OP} over {BAR_MS:.0f}ms process time", file=sys.stderr)
         return 2
     return 0 if all(r.process_time_ms < LEG_BAR_MS for r in rows if r.axis != WHOLE_OP and not r.attribution.get("excepted")) else 1
 

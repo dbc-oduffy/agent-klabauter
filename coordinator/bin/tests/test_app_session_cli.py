@@ -4,6 +4,8 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -131,7 +133,20 @@ class TestNotConfiguredIsExitZero(unittest.TestCase):
         self.assertEqual(__import__("json").loads(stdout), not_configured)
 
 
+def _typed(cause):
+    err = RuntimeError("raw-engine-detail")
+    err.cause = cause
+    return err
+
+
 class TestTransportFailure(unittest.TestCase):
+    def setUp(self):
+        self._home = tempfile.TemporaryDirectory()
+        self.addCleanup(self._home.cleanup)
+        patcher = mock.patch.dict(os.environ, {"COORDINATOR_SETTINGS_HOME": self._home.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_route_runtime_error_returns_transport_fail(self):
         with mock.patch.object(
             _cli_mod.cc_invoke, "route", side_effect=RuntimeError("transport down")
@@ -140,6 +155,49 @@ class TestTransportFailure(unittest.TestCase):
 
         self.assertEqual(exit_code, 3)
         self.assertIn("transport down", stderr)
+        self.assertIn("transport error", stderr)
+        self.assertNotIn("engine route:", stderr)
+
+    def test_engine_failure_prints_plain_text_without_the_raw_exception(self):
+        with mock.patch.object(_cli_mod.cc_invoke, "route", side_effect=_typed("not_found")):
+            exit_code, _, stderr = _run(["census"])
+
+        self.assertEqual(exit_code, 3)
+        self.assertIn("engine route:", stderr)
+        self.assertIn("The work did not run.", stderr)
+        self.assertNotIn("raw-engine-detail", stderr)
+
+    def test_timed_out_write_says_it_may_have_completed(self):
+        with mock.patch.object(_cli_mod.cc_invoke, "route", side_effect=_typed("timed_out")):
+            exit_code, _, stderr = _run(["launch", "--key", "desktop"])
+
+        self.assertEqual(exit_code, 3)
+        self.assertIn("The work may have completed.", stderr)
+        self.assertNotIn("The work did not run.", stderr)
+
+    def test_timed_out_read_says_it_did_not_run(self):
+        with mock.patch.object(_cli_mod.cc_invoke, "route", side_effect=_typed("timed_out")):
+            exit_code, _, stderr = _run(["census"])
+
+        self.assertEqual(exit_code, 3)
+        self.assertIn("The work did not run.", stderr)
+
+    def test_validate_timeout_says_it_may_have_completed(self):
+        with mock.patch.object(_cli_mod.cc_invoke, "route", side_effect=_typed("timed_out")):
+            exit_code, _, stderr = _run(["validate", "--key", "desktop"])
+
+        self.assertEqual(exit_code, 3)
+        self.assertIn("The work may have completed.", stderr)
+
+    def test_validate_op_own_error_keeps_its_text(self):
+        with mock.patch.object(
+            _cli_mod.cc_invoke, "route", side_effect=RuntimeError("validate refused")
+        ):
+            exit_code, _, stderr = _run(["validate", "--key", "desktop"])
+
+        self.assertEqual(exit_code, 3)
+        self.assertIn("validate refused", stderr)
+        self.assertNotIn("engine route:", stderr)
 
 
 class _Clock:

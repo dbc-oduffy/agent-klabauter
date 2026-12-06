@@ -61,14 +61,11 @@ def main(argv: "list[str] | None" = None) -> int:
 
     try:
         normalize_snippet = _import_normalize_snippet()
-    except RuntimeError as exc:
-        print(f"normalize-snippet: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(
-            f"normalize-snippet: coordinator_core.text.normalize_snippet not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("normalize-snippet", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     result = normalize_snippet(text)

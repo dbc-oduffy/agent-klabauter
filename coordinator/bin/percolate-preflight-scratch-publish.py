@@ -123,9 +123,10 @@ def _resolve_coordinator_root() -> str:
     try:
         root = _resolve_agent_klabauter_root()
     except RuntimeError as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         print(
-            "percolate-preflight-scratch-publish.py: cannot resolve the engine "
-            f"checkout root ({exc}). Set repos.agent_klabauter in the machine-local registry, "
+            "percolate-preflight-scratch-publish.py: cannot resolve the engine checkout root. "
+            "Set repos.agent_klabauter in the machine-local registry, "
             "or set the AGENT_KLABAUTER_ROOT env var, or set CLAUDE_PLUGIN_ROOT directly.",
             file=sys.stderr,
         )
@@ -152,6 +153,14 @@ def _import_main():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if ran else engine_failure.EFFECT_NOT_RUN
+    return engine_failure.message("percolate-preflight-scratch-publish.py", exc, effect=effect)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     _prev_argv = sys.argv
     if argv is not None:
@@ -159,18 +168,8 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         try:
             run_op_main = _import_main()
-        except RuntimeError as exc:
-            print(
-                f"percolate-preflight-scratch-publish.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-                file=sys.stderr,
-            )
-            return 3
-        except ImportError as exc:
-            print(
-                "percolate-preflight-scratch-publish.py: "
-                f"coordinator_core.cli_entry not importable: {exc}",
-                file=sys.stderr,
-            )
+        except (RuntimeError, ImportError) as exc:
+            print(_engine_failure_text(exc), file=sys.stderr)
             return 3
     
         # COORDINATOR_ROOT is resolved via _resolve_coordinator_root() (CLAUDE_PLUGIN_ROOT
@@ -190,11 +189,7 @@ def main(argv: "list[str] | None" = None) -> int:
         try:
             return run_op_main("coordinator_core.ops.percolate_preflight_scratch_publish", argv)
         except ImportError as exc:
-            print(
-                "percolate-preflight-scratch-publish.py: "
-                f"coordinator_core.ops.percolate_preflight_scratch_publish not importable: {exc}",
-                file=sys.stderr,
-            )
+            print(_engine_failure_text(exc, ran=True), file=sys.stderr)
             return 3
     finally:
         sys.argv = _prev_argv

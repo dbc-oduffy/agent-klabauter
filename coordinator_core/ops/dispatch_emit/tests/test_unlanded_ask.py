@@ -918,7 +918,7 @@ def test_pending_no_sizing_notice_rechecks_the_dated_archive(repo, gem, live, ma
     monkeypatch.setattr(unlanded_ask, "_wake", lambda target, entry: None)
     unlanded_ask.tick(repo, now)
     entry = _state_entry(repo)
-    assert entry["cause"] == "no-sizing" and entry["call"] == "re-submit the ask" and entry["gem"] is None
+    assert entry["cause"] == "no-sizing" and entry["call"].startswith("re-submit the ask") and entry["gem"] is None
 
     archive = repo / "archive" / "sizings" / "2026-10" / Path(sizing).name
     archive.parent.mkdir(parents=True)
@@ -928,13 +928,13 @@ def test_pending_no_sizing_notice_rechecks_the_dated_archive(repo, gem, live, ma
     unlanded_ask.tick(repo, now + 120)
 
     if archived_status == "shipped":
-        assert mail == [] and _state(repo) == {}
+        assert [to for to, _ in mail] == ["repo-em"] and "its sizing shipped" in mail[0][1]
         ledger = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
         assert ledger["settled"][run] == "sizing-shipped"
+        assert _refires(repo) == []
     else:
-        assert [to for to, _ in mail] == ["repo-em"]
-        assert _state_entry(repo)["cause"] == "no-sizing"
-    assert _refires(repo) == []
+        assert _refires(repo) == []
+        assert _state_entry(repo)["cause"] == "pause"
 
 
 def test_known_missing_sizing_does_not_spend_a_candidate_slot(repo, live, mail, monkeypatch) -> None:
@@ -1799,6 +1799,34 @@ def test_resume_call_names_the_revise_answer_for_a_decision_pause_and_none_for_a
     assert "workflow.revise run_id=r1" in unlanded_ask._resume_call(sizing, "r1", "room")
     assert unlanded_ask._resume_call(sizing, "r1", "targeted-tests-failed").startswith("none needed")
     assert unlanded_ask._resume_call(sizing, "r1").startswith("none needed")
+
+
+def test_a_sizing_less_minted_never_launched_reminder_names_the_abandon_and_stops_after_it(repo, gem, live, mail, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["em-1"])
+
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    rd = _run(repo, run, now=now, stage="halted", sizing=None, session=None,
+              marker={"status": "halted", "halted": "minted_never_launched", "sizing_rel": None})
+    command = f"""coordinator-invoke dispatch.minted_run '{{"run_id":"{run}","action":"abandon"}}'"""
+
+    unlanded_ask.tick(repo, now)
+    unlanded_ask.tick(repo, now + REMIND + 120)
+    state = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    (entry,) = state["notified"].values()
+    assert command in entry["line"] and command in entry["call"] and minted_run.ACTION_ABANDON in command
+
+    assert any(command in text for _, text in mail)
+    halted_run.write_halt_marker(rd, halted="abandoned", sizing_rel=None, reason=minted_run.ABANDON_REASON)
+    before = list(mail)
+    unlanded_ask.tick(repo, now + 3 * REMIND)
+    unlanded_ask.tick(repo, now + 5 * REMIND)
+
+    assert mail == before
+    state = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
+    assert state["notified"] == {}
 
 
 @pytest.mark.parametrize("match", ["ask-key", "register", "ambiguous"])

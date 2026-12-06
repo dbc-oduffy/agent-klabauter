@@ -165,6 +165,33 @@ def test_module_entry_is_the_same_main() -> None:
 
 
 def test_session_brief_stays_under_the_context_flood_bound() -> None:
-    """REQ-C12: the live session brief serializes under 30000 bytes."""
+    """REQ-C12: the live session brief serializes under 30000 bytes, bar the one directive the PM
+    ruled never drops: the unfired reviewed batons."""
     env = brief("session")
+    env["directives"] = [d for d in env["directives"] if d["id"] != "d-unfired-reviewed-batons"]
     assert len(json.dumps(env, indent=2, sort_keys=True).encode("utf-8")) < 30000
+
+
+def _unfired_fixture(root: Path, count: int) -> None:
+    (root / ".git").mkdir(exist_ok=True)
+    plan = root / "docs" / "plans" / "2026-11" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("---\nstatus: reviewed\ndeliverable_id: dlv-1\n---\nb\n", encoding="utf-8")
+    folder = root / "state" / "handoffs" / "2026-11"
+    folder.mkdir(parents=True)
+    for i in range(count):
+        (folder / f"2026-11-{i % 28 + 1:02d}-b{i:03d}.md").write_text(
+            f"---\ntitle: baton {i}\nstatus: open\ndeployment_state: ready_to_fire\n"
+            f"created: 2026-11-{i % 28 + 1:02d}\ndeliverable_id: dlv-1\n---\nb\n",
+            encoding="utf-8",
+        )
+
+
+def test_unfired_directive_is_uncapped_and_the_rest_of_the_brief_stays_bounded(tmp_path: Path) -> None:
+    _unfired_fixture(tmp_path, 60)
+    env = brief("session", repo_root=tmp_path)
+    by_id = {d["id"]: d for d in env["directives"]}
+    assert len(by_id["d-unfired-reviewed-batons"]["detail"].splitlines()) == 60
+    assert "more" not in by_id["d-unfired-reviewed-batons"]["detail"]
+    rest = dict(env, directives=[d for d in env["directives"] if d["id"] != "d-unfired-reviewed-batons"])
+    assert len(json.dumps(rest, indent=2, sort_keys=True).encode("utf-8")) < 30000

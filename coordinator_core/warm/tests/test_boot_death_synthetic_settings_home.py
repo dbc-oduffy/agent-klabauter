@@ -3,7 +3,7 @@
 Drives `python -m coordinator_core.invoke ping` twice as real subprocesses against a stamped
 hard-linked engine copy, a tmp settings home whose registry lacks `repos.agent_klabauter`, and
 the suite's isolated runtime base, so no live svc dir or server is touched. A real detached
-warm-server child is spawned and dies at boot; the record, the ENGINE UNREACHABLE pointer and
+warm-server child is spawned and dies at boot; the record, the boot-death pointer and
 the respawn backoff are read back off disk and stderr.
 
 The registry gap alone does not kill the child: it derives its engine root from its own file
@@ -142,11 +142,14 @@ def test_boot_death_leaves_record_names_it_and_backs_off(tmp_path: Path) -> None
     assert row["exit_code"] == 2
     assert row["reason"]
 
-    unreachable = [ln for ln in first.stderr.splitlines() if "ENGINE UNREACHABLE" in ln]
+    unreachable = [ln for ln in first.stderr.splitlines() if "The warm server died at boot" in ln]
     assert unreachable, (first.returncode, first.stdout, first.stderr)
     assert str(record) in unreachable[0]
-    assert row["stage"] in unreachable[0]
-    assert "exit 2" in unreachable[0]
+    assert str(stderr_capture) in unreachable[0]
+    assert "ENGINE UNREACHABLE" not in first.stderr
+    assert row["stage"] not in unreachable[0]
+    detail_log = (home / "state" / "engine-unreachable.log").read_text(encoding="utf-8")
+    assert row["stage"] in detail_log and "exit 2" in detail_log
     assert stderr_capture.exists()
     assert "refusing to boot" in stderr_capture.read_text(encoding="utf-8")
 
@@ -155,7 +158,7 @@ def test_boot_death_leaves_record_names_it_and_backs_off(tmp_path: Path) -> None
 
     assert len(_death_rows(record)) == 1
     assert stderr_capture.stat().st_mtime_ns == before
-    unreachable_again = [ln for ln in second.stderr.splitlines() if "ENGINE UNREACHABLE" in ln]
+    unreachable_again = [ln for ln in second.stderr.splitlines() if "The warm server died at boot" in ln]
     assert unreachable_again, second.stderr
     assert "next respawn in" in unreachable_again[0]
     assert str(record) in unreachable_again[0]

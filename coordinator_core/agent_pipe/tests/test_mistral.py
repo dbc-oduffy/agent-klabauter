@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.agent_pipe import contract, live, peer
 from coordinator_core.agent_pipe.mistral import MistralAdapter
+from coordinator_core.agent_pipe.start_context import reduction
 
 SID = "47dbd426-ab35-aa8f-3bb0-68d541d53487"
 
@@ -37,9 +38,42 @@ def empty_vibe_catalog(tmp_path, monkeypatch):
 
 def test_spawn_argv_is_headless_streaming(empty_vibe_catalog) -> None:
     assert MistralAdapter().spawn_argv("hi") == [
+        "vibe", "-p", "hi", "--output", "streaming", "--auto-approve", *reduction("mistral", "code"),
+        "--model", "zai-glm-5-3", "--thinking", "high",
+    ]
+
+
+def test_fresh_spawn_profile_selects_the_table_entry_and_resume_stays_unreduced(empty_vibe_catalog, monkeypatch) -> None:
+    relay = MistralAdapter().spawn_argv("hi", profile="relay")
+    assert relay[6:6 + len(reduction("mistral", "relay"))] == list(reduction("mistral", "relay"))
+    assert relay.count("--enabled-tools") == len(reduction("mistral", "relay")) // 2 and "write_file" not in relay
+    assert "--enabled-tools" not in MistralAdapter().resume_argv(SID, "hi")
+    monkeypatch.setattr("coordinator_core.agent_pipe.mistral.reduction", lambda family, profile: ())
+    assert MistralAdapter().spawn_argv("hi") == [
         "vibe", "-p", "hi", "--output", "streaming", "--auto-approve",
         "--model", "zai-glm-5-3", "--thinking", "high",
     ]
+
+
+@pytest.mark.parametrize("extra, reduced", [({"prompt": "hi"}, True), ({"conversation": SID, "text": "t"}, False)])
+def test_relay_child_env_carries_the_code_env_reduction_on_a_fresh_spawn_only(
+    tmp_path, monkeypatch, extra, reduced
+) -> None:
+    from coordinator_core.agent_pipe import __main__ as relay
+    from coordinator_core.agent_pipe.start_context import reduction_env
+
+    captured: list[dict] = []
+    child = SimpleNamespace(stdout=[], wait=lambda: 0, poll=lambda: 0)
+    monkeypatch.setattr(relay.subprocess, "Popen", lambda *a, **kw: captured.append(kw) or child)
+    monkeypatch.chdir(tmp_path)
+    for key, _ in reduction_env("mistral", "code"):
+        monkeypatch.delenv(key, raising=False)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    relay._run_child(run_dir, {"agent": "mistral", "reply_to": "r", **extra}, MistralAdapter(), "mistral", "r")
+    env = captured[0]["env"]
+    for key, value in reduction_env("mistral", "code"):
+        assert (env.get(key) == value) is reduced
 
 
 def test_spawn_with_conversation_resumes() -> None:
@@ -56,7 +90,7 @@ def test_resume_argv_carries_session_id() -> None:
 @pytest.mark.parametrize("role,effort", [("scout", "low"), ("em", "high"), ("planner", "max"), ("reviewer", "max")])
 def test_spawn_pins_role_thinking(role, effort, empty_vibe_catalog) -> None:
     assert MistralAdapter(role=role).spawn_argv("hi") == [
-        "vibe", "-p", "hi", "--output", "streaming", "--auto-approve",
+        "vibe", "-p", "hi", "--output", "streaming", "--auto-approve", *reduction("mistral", "code"),
         "--model", "zai-glm-5-3", "--thinking", effort,
     ]
 

@@ -300,7 +300,7 @@ class TestPublishMirrorAddressesRouteToTheOwner:
     def _home_with_mirror(self, tmp_path, monkeypatch, owner_repo, mirror_repo, extra=None):
         repos = {"example_cockpit_repo": owner_repo, "agent_klabauter": mirror_repo, **(extra or {})}
         claude_home = _make_claude_home(tmp_path, repos)
-        machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+        machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
         mirror_path = str(mirror_repo).replace("\\", "\\\\").replace('"', '\\"')
         (machine_local / "registry.toml").write_text(
             "schema = 1\n\n[publish.mirrors.agent_klabauter]\n"

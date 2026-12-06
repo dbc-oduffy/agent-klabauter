@@ -70,6 +70,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -80,7 +81,7 @@ _NO_CONSOLE = no_console_creationflags()
 
 def _real_settings_home() -> Path:
     override = os.environ.get(_HOME_ENV)
-    return Path(override) if override else Path.home() / ".coordinator-claude-settings"
+    return Path(override) if override else default_settings_home(Path.home())
 
 
 def _coordinator_invoke_binary(real_home: Path) -> Path | None:

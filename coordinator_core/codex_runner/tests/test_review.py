@@ -83,6 +83,9 @@ def test_ok_run_returns_schema_valid_findings_and_spawn_form(env):
     assert argv[argv.index("--output-schema") + 1].endswith("review_findings.schema.json")
     assert argv[argv.index("-o") + 1] == str(run_dir / "last.json")
     assert "input/artifact.py" in argv[-1]
+    from coordinator_core.agent_pipe.start_context import reduction
+    keep = list(reduction("codex", "read"))
+    assert keep and argv[-1 - len(keep):-1] == keep
 
 
 def test_limit_fixture_yields_limit_exhausted_with_fallback(env):
@@ -94,6 +97,14 @@ def test_limit_fixture_yields_limit_exhausted_with_fallback(env):
     assert res.fallback == FALLBACK_REVIEWER == "claude-reviewer"
     assert "usage limit" in res.error
     assert res.findings == []
+
+
+def test_review_waits_for_child_exit_before_reading_final_findings(env):
+    tmp_path, run_dir, req, mp = env
+    mp.setenv("FAKE_CODEX_JSONL", _events(tmp_path, []))
+    mp.setenv("FAKE_CODEX_LAST_JSON", _last(tmp_path, GOOD))
+    result = review.run(req, run_dir, lambda pid: None)
+    assert result.status == "ok" and result.findings == GOOD["findings"]
 
 
 def test_nonlimit_failure_has_no_fallback(env):
@@ -341,3 +352,7 @@ def test_env_allowlist_flag_unset_drops_and_set_keeps_keys():
     assert {k:v for k,v in review._build_env(src, windows=False).items() if not k.startswith("COORDINATOR_")} == {"PATH": "/p"}
     on = dict(src, CODEX_RUNNER_ALLOW_API_KEY="true")
     assert {k:v for k,v in review._build_env(on, windows=False).items() if not k.startswith("COORDINATOR_")} == {"PATH": "/p", "OPENAI_API_KEY": "sk", "CODEX_API_KEY": "ck"}
+
+
+def test_review_carries_no_fixed_codex_wall_bound():
+    assert not hasattr(review, "CODEX_TIMEOUT_S")

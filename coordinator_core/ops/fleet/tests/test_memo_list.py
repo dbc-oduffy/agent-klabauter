@@ -45,7 +45,7 @@ def _drop_settings_home_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralise ``COORDINATOR_SETTINGS_HOME`` for every test in this module.
 
     ``_make_claude_home`` below writes its registry under
-    ``<CLAUDE_HOME>/.coordinator-claude-settings/machine-local`` and points
+    ``<CLAUDE_HOME>/.agent-coordinator-settings/machine-local`` and points
     CLAUDE_HOME at it, which only isolates the resolver while
     ``_settings_home.settings_home()`` derives the settings home from
     CLAUDE_HOME. That resolver consults ``COORDINATOR_SETTINGS_HOME`` first and
@@ -69,7 +69,7 @@ def _make_claude_home(
     mirror_tables: dict[str, dict] | None = None,
 ) -> Path:
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
 
     baseline_lines = ["schema = 1"]
@@ -116,7 +116,7 @@ def _write_doe_manifest(
     content_root = content_root or (tmp_path / "content-root")
     schemas_dir = content_root / "coordinator" / "schemas"
     schemas_dir.mkdir(parents=True, exist_ok=True)
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True, exist_ok=True)
     (machine_local / ".coordinator-content-root").write_text(str(content_root), encoding="utf-8")
     (schemas_dir / "coordinator-registry.manifest.json").write_text(

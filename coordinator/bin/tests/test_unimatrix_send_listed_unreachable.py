@@ -58,12 +58,53 @@ def _send(monkeypatch, router):
     return us.main(["--to", FAR, "hi"])
 
 
-def test_list_marks_an_unregistered_off_box_row_unreachable(monkeypatch, capsys):
-    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(FAR_ROW, LOCAL_ROW)))
+def _list_rows(monkeypatch, capsys, *agents):
+    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(*agents)))
     assert us.main(["--list"]) == 0
-    rows = {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
+    return {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
+
+
+def test_list_keeps_an_unprobed_unregistered_off_box_row_session(monkeypatch, capsys):
+    rows = _list_rows(monkeypatch, capsys, FAR_ROW, LOCAL_ROW)
+    assert rows[FAR][4] == "session"
+    assert rows["mac-claude"][4] != "unreachable"
+
+
+def test_list_marks_an_off_box_row_unreachable_after_its_own_send_missed(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    capsys.readouterr()
+    rows = _list_rows(monkeypatch, capsys, FAR_ROW, LOCAL_ROW)
     assert rows[FAR][4] == "unreachable"
     assert rows["mac-claude"][4] != "unreachable"
+
+
+def test_a_send_miss_marks_only_that_exact_name_unreachable(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    capsys.readouterr()
+    other = {**FAR_ROW, "name": "claude-other.gipsy"}
+    rows = _list_rows(monkeypatch, capsys, FAR_ROW, other)
+    assert rows[FAR][4] == "unreachable" and rows["claude-other.gipsy"][4] == "session"
+
+
+def test_a_send_miss_older_than_the_recency_window_no_longer_marks_unreachable(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    capsys.readouterr()
+    real = us.time.time
+    monkeypatch.setattr(us.time, "time", lambda: real() + 365 * 86400)
+    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR][4] == "session"
+
+
+def test_a_later_accepted_send_clears_the_miss_so_the_row_is_session_again(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR][4] == "unreachable"
+    ok = {"ok": True, "queued": True, "msg_id": "m1"}
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), ok)) == 0
+    capsys.readouterr()
+    assert _list_rows(monkeypatch, capsys, FAR_ROW)[FAR][4] == "session"
 
 
 def test_list_keeps_a_registered_off_box_peer_ready(monkeypatch, capsys):
@@ -129,3 +170,12 @@ def test_typed_off_box_miss_emits_no_parent_notice(monkeypatch, capsys):
     assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
     err = capsys.readouterr().err
     assert err.startswith(f"unreachable: {FAR}:") and "next: coordinator-invoke" not in err
+
+
+def test_failed_relay_lookup_falls_back_to_the_undelivered_text(monkeypatch, capsys):
+    def boom(rows, **kw):
+        raise RuntimeError("holder lookup failed")
+    monkeypatch.setattr(us._core_module("gem_holder"), "resolve", boom)
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"undelivered: {FAR}:") and "unreachable:" not in err

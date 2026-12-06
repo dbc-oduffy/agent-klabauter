@@ -1,4 +1,4 @@
-"""ask_compose: a scout whose sizing-assemble exec is unproven or refused is assembled by the engine op; a declined exec halts exec_refused."""
+"""ask_compose: a scout whose sizing-assemble exec is unproven or refused is assembled by the engine op; a refused exec halts exec_refused; a not_run with no shell call is re-asked once, then halts scout_no_shell_call."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
-from coordinator_core.ops.dispatch_emit.ask_contract import HALT_EXEC_REFUSED, OP_SIZING_ASSEMBLE_SCOUTED
+from coordinator_core.ops.dispatch_emit.ask_compose import EXIT_CRITERION_REFUSAL_HEAD, REMEDIATION_MARKER, compose_ask_script
+from coordinator_core.ops.dispatch_emit.ask_contract import HALT_EXEC_REFUSED, HALT_SCOUT_NO_SHELL_CALL, OP_SIZING_ASSEMBLE_SCOUTED
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -32,6 +32,17 @@ _REFUSED = {**_FULL, "exec_status": "refused", "exec_refusal": _DENY, "exit_code
 _OBSERVED = {
     "exit_code": 0, "stdout": '{"route": "plan"}', "stderr": "", "sizing_present": True,
     "decision": {"route": "plan"},
+}
+_CRITERION_REFUSAL = {
+    "exit_code": 2,
+    "stdout": "",
+    "stderr": f"{EXIT_CRITERION_REFUSAL_HEAD} names no test tier\n{REMEDIATION_MARKER}",
+    "sizing_present": False,
+    "decision": None,
+}
+_REWORD_REFUSED = {
+    "exit_criterion": "tests covering touched files pass on the fast tier",
+    "exec_status": "refused", "exec_refusal": "reword exec: " + _DENY,
 }
 
 
@@ -75,6 +86,7 @@ def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path,
         "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
         "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; const _briefPrecedenceTail = '';\n"
         "const phase = () => {};\n"
+        "const _RUN_TOKEN = 'tok';\n"
         "const _ops = [];\n"
         + _prelude(script)
         + "\nlet _ragBlock = '';\n"
@@ -145,6 +157,20 @@ def test_with_no_engine_path_a_declined_exec_halts_exec_refused_with_the_deny_te
     assert halted["detail"] == _DENY and "126" not in halted["reason"]
 
 
+def test_a_not_run_reply_with_a_full_sizing_and_no_shell_call_goes_to_the_engine_op_before_any_re_ask(tmp_path: Path) -> None:
+    out = _drive({**_FULL, "exec_status": "not_run"}, _OK_ENGINE, [], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size"]
+    assert len(out["ops"]) == 1 and out["halted"] is None
+
+
+def test_a_not_run_reply_with_no_shell_call_and_no_engine_path_halts_scout_no_shell_call_not_exec_refused(tmp_path: Path) -> None:
+    first = {**_FULL, "exec_status": "not_run"}
+    out = _drive(first, None, [first], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size", "size-retry"]
+    assert out["halted"]["halted"] == HALT_SCOUT_NO_SHELL_CALL
+    assert "return 1" in out["halted"]["detail"] and "return 2" in out["halted"]["detail"]
+
+
 def test_a_ran_scout_exit_still_halts_on_its_own_observed_exit_and_skips_the_engine(tmp_path: Path) -> None:
     out = _drive({**_FULL, "exec_status": "ran", "exit_code": 2, "stdout": "boom", "stderr": "bad"}, _OK_ENGINE, [], tmp_path)
     assert out["ops"] == []
@@ -179,3 +205,94 @@ def test_the_composed_op_params_are_accepted_by_the_real_op_handler(tmp_path: Pa
     params = out["ops"][0]["params"]
     assert set(params) <= {"fields", "write", "run_id", "deliverable_id", "relayed_ask_file"}
     assert callable(getattr(mod, "_handler", None))
+
+
+_REFUSE_THEN_OK = (
+    f"if (_ops.length === 1) return {json.dumps(_CRITERION_REFUSAL)}; return {json.dumps(_OBSERVED)};"
+)
+_REFUSE_THEN_FAIL = (
+    f"if (_ops.length === 1) return {json.dumps(_CRITERION_REFUSAL)}; throw new Error('op unavailable');"
+)
+
+
+def test_a_declined_reword_exec_is_reassembled_by_the_engine_op_over_the_reworded_criterion(tmp_path: Path) -> None:
+    out = _drive(_REFUSED, _REFUSE_THEN_OK, [_REWORD_REFUSED], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size", "size-reword"]
+    assert len(out["ops"]) == 2
+    assert out["ops"][1]["params"]["fields"]["exit_criterion"] == _REWORD_REFUSED["exit_criterion"]
+    assert out["ops"][1]["params"]["write"].startswith("state/sizings/")
+    assert out["halted"] is None
+    assert "exit undefined" not in json.dumps(out)
+
+
+def test_a_declined_reword_exec_with_a_failing_engine_op_halts_exec_refused_naming_refusal_and_op_error(tmp_path: Path) -> None:
+    out = _drive(_REFUSED, _REFUSE_THEN_FAIL, [_REWORD_REFUSED], tmp_path)
+    halted = out["halted"]
+    assert halted["halted"] == HALT_EXEC_REFUSED
+    assert _REWORD_REFUSED["exec_refusal"] in halted["detail"] and "op unavailable" in halted["detail"]
+    assert "exit undefined" not in json.dumps(halted)
+
+
+def test_a_declined_reword_exec_with_no_engine_path_halts_exec_refused_never_exit_undefined(tmp_path: Path) -> None:
+    first = {**_FULL, "exec_status": "ran", "exit_code": 2, "stdout": "", "stderr": _CRITERION_REFUSAL["stderr"]}
+    out = _drive(first, None, [_REWORD_REFUSED], tmp_path)
+    assert out["halted"]["halted"] == HALT_EXEC_REFUSED
+    assert _REWORD_REFUSED["exec_refusal"] in out["halted"]["detail"]
+    assert "exit undefined" not in json.dumps(out["halted"])
+
+
+def test_a_ran_reword_with_an_observed_exit_skips_the_engine_op(tmp_path: Path) -> None:
+    first = {**_FULL, "exec_status": "ran", "exit_code": 2, "stdout": "", "stderr": _CRITERION_REFUSAL["stderr"]}
+    reword = {"exit_criterion": "tests pass on the fast tier", "exec_status": "ran", "exit_code": 3, "stdout": "", "stderr": "still bad"}
+    out = _drive(first, _OK_ENGINE, [reword], tmp_path)
+    assert out["ops"] == []
+    assert "sizing-assemble failed (exit 3)" in out["halted"]["reason"]
+
+
+_NOT_RUN = {"exec_status": "not_run", "exec_refusal": _DENY}
+_NO_VALUES = {"exec_status": "ran"}
+
+
+def test_a_valueless_first_reply_then_a_refused_retry_carrying_values_is_assembled_by_the_engine_op(tmp_path: Path) -> None:
+    out = _drive(_NO_VALUES, _OK_ENGINE, [_REFUSED], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size", "size-retry"]
+    assert len(out["ops"]) == 1 and out["ops"][0]["params"]["fields"]["name"] == "my-thing"
+    assert out["halted"] is None
+    assert "exit undefined" not in json.dumps(out)
+
+
+def test_a_valueless_first_reply_then_a_refused_retry_with_a_failing_engine_op_halts_exec_refused(tmp_path: Path) -> None:
+    out = _drive(_NO_VALUES, "throw new Error('op unavailable');", [_REFUSED], tmp_path)
+    halted = out["halted"]
+    assert halted["halted"] == HALT_EXEC_REFUSED
+    assert _DENY in halted["detail"] and "op unavailable" in halted["detail"]
+    assert "exit undefined" not in json.dumps(halted)
+
+
+def test_a_not_run_then_refused_sequence_through_the_criterion_refusal_reword_never_halts_exit_undefined(tmp_path: Path) -> None:
+    first = {**_FULL, "exec_status": "not_run", "exec_refusal": _DENY}
+    out = _drive(first, _REFUSE_THEN_FAIL, [_REWORD_REFUSED], tmp_path)
+    assert [c["label"] for c in out["calls"]] == ["size", "size-reword"]
+    assert out["halted"]["halted"] == HALT_EXEC_REFUSED
+    assert "op unavailable" in out["halted"]["detail"] and "exit undefined" not in json.dumps(out["halted"])
+
+
+_REFUSING_SCOUT = {
+    **_FULL, "tshirt": "XL", "exec_status": "not_run", "sizing_path": None, "arm": None,
+    "halt": {"kind": "refusal", "refused": True, "reason": "structural RAG unverified"},
+}
+
+
+def test_a_scout_refusal_with_provisional_values_halts_with_its_refusal_and_never_reaches_the_engine_op(tmp_path: Path) -> None:
+    out = _drive(_REFUSING_SCOUT, _OK_ENGINE, [], tmp_path)
+    assert out["ops"] == []
+    assert [c["label"] for c in out["calls"]] == ["size"]
+    halted = out["halted"]
+    assert halted["halted"] != HALT_SCOUT_NO_SHELL_CALL and halted["halted"] != HALT_EXEC_REFUSED
+    assert "structural RAG unverified" in halted["detail"] and "refused the ask" in halted["reason"]
+
+
+def test_a_bare_not_run_reply_without_a_structured_refusal_still_reaches_the_engine_op(tmp_path: Path) -> None:
+    out = _drive({**_FULL, "exec_status": "not_run", "halt": {"kind": "note"}}, _OK_ENGINE, [], tmp_path)
+    assert len(out["ops"]) == 1 and out["halted"] is None
+

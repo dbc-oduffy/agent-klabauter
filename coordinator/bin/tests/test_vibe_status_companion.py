@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -151,10 +152,10 @@ def test_an_unpriced_mistral_large_session_shows_an_estimated_cost_and_a_config_
     _journal(tmp_path, sid, _call("a", model="mistral-large-4-0"))
     owner = lambda s: _owner(s)
     line = vsc.status_line(sid, tmp_path, resolve_owner=owner)
-    assert line.split(" · ")[-1] == f"~${(7983 * 0.5 + 20 * 1.5 + 3072 * 0.5) / 1e6:.2f}"
+    assert line.split(" · ")[2] == f"~${(7983 * 0.5 + 20 * 1.5 + 3072 * 0.5) / 1e6:.2f}"
     assert vsc.rates_from_config(tmp_path)("mistral-large-4-0").source.startswith("estimate:")
     _prices(tmp_path, '[[models]]\nname = "mistral-large-4-0"\ninput_price = 100\noutput_price = 100\n')
-    assert vsc.status_line(sid, tmp_path, resolve_owner=owner).split(" · ")[-1] == "~$1.11"
+    assert vsc.status_line(sid, tmp_path, resolve_owner=owner).split(" · ")[2] == "~$1.11"
 
 
 @pytest.mark.parametrize("model,inp,out", [
@@ -171,7 +172,7 @@ def test_other_mistral_families_show_an_estimated_cost(tmp_path: Path, model, in
     assert rates.source.startswith("estimate:")
     assert (rates.input_per_million, rates.output_per_million) == (inp, out)
     line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: _owner(s))
-    assert line.split(" · ")[-1].startswith("~$")
+    assert line.split(" · ")[2].startswith("~$")
 
 
 def test_a_model_family_with_no_price_and_no_estimate_stays_unknown(tmp_path: Path):
@@ -179,7 +180,7 @@ def test_a_model_family_with_no_price_and_no_estimate_stays_unknown(tmp_path: Pa
     _make_session(tmp_path, sid, model="deepseek-v4-1-flash-1017")
     _journal(tmp_path, sid, _call("a", model="deepseek-v4-1-flash-1017"))
     assert vsc.rates_from_config(tmp_path)("deepseek-v4-1-flash-1017") is None
-    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: _owner(s)).split(" · ")[-1] == "unknown"
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: _owner(s)).split(" · ")[2] == "unknown"
 
 
 def test_cached_price_defaults_to_the_input_price(tmp_path: Path):
@@ -203,7 +204,7 @@ def test_zero_usage_is_zero_dollars_and_no_journal_is_unknown(tmp_path: Path):
     calls = vsc.journal_calls(tmp_path, sid)
     assert calls == [] and vsc.usage_usd(vsc.model_usages(calls, "m1", vsc.rates_from_config(tmp_path))) == (0.0, False)
     assert vsc.journal_calls(tmp_path, "947d8f79-0000-0000-0000-000000000013") is None
-    assert vsc.status_line("947d8f79-0000-0000-0000-000000000013", tmp_path, resolve_owner=lambda s: None).endswith("unknown")
+    assert vsc.status_line("947d8f79-0000-0000-0000-000000000013", tmp_path, resolve_owner=lambda s: None).split(" · ")[:2] == ["unknown", "unknown"]
 
 
 def test_missing_counts_or_rates_are_unknown_never_zero(tmp_path: Path):
@@ -269,9 +270,26 @@ def test_status_line_follows_stage_changes_without_a_refresh(tmp_path: Path):
 
     vsc.follow(sid, seen.append, home=home, iterations=4, sleep=lambda _: store.publish(owner, run=next(later)),
                resolve_owner=lambda s: owner, store=store)
-    assert [line.split(" · ")[-1] for line in seen] == ["wf abcdef01 plan", "wf abcdef01 build", "wf abcdef01 landed"]
+    assert [line.split(" · ")[3] for line in seen] == ["wf abcdef0123456789 plan", "wf abcdef0123456789 build",
+                                                       "wf abcdef0123456789 landed"]
     first = seen[0].split(" · ")
-    assert first[:3] == ["proj-mistral-box-7", "m1", "unknown"] and first[4].startswith("~$0.00")
+    assert first[0] == "proj-mistral-box-7" and first[-1] == "m1" and first[2].startswith("~$0.00")
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_workflow_token_keeps_the_distinguishing_tail_of_a_shared_prefix_run_id(tmp_path: Path, monkeypatch, compact):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    monkeypatch.setattr(vsc, "_engine_ready", lambda: True)
+    first, second = "ask-20261203T212859-001d69", "ask-20261203T161019-08a3dc"
+    tokens = []
+    for index, run_id in enumerate((first, second)):
+        sid = f"947d8f79-0000-0000-0000-00000000010{index}"
+        owner = _owner(sid)
+        store = _store(tmp_path / str(index), owner)
+        store.publish(owner, run=SessionRun(run_id, "plan"))
+        tokens.append(vsc.workflow_token(sid, store, compact=compact))
+    assert tokens == ["wf ask-001d69 plan", "wf ask-08a3dc plan"]
 
 
 def test_a_replaced_registration_shows_neither_old_run_nor_old_address(tmp_path: Path):
@@ -282,7 +300,7 @@ def test_a_replaced_registration_shows_neither_old_run_nor_old_address(tmp_path:
     store = _store(tmp_path, new)
     store.publish(old, run=SessionRun("11111111aaaa", "plan"))
     line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: new, store=store)
-    assert "new-addr" in line and "old-addr" not in line and "wf " not in line
+    assert "new-addr" in line and "old-addr" not in line and "wf 11111111" not in line and "wf idle" in line
 
 
 def test_follow_ends_when_its_own_session_lock_goes_away_and_not_before(tmp_path: Path):
@@ -362,14 +380,21 @@ def _pct(home: Path, sid: str, default: str | None = "m1"):
     return vsc.context_pct(vsc.journal_calls(home, sid), default, home)
 
 
-def test_context_percent_is_the_newest_calls_input_plus_output_over_the_catalog_threshold(tmp_path: Path):
+def test_context_percent_is_the_share_of_the_threshold_used_by_the_newest_call(tmp_path: Path):
     sid = "947d8f79-0000-0000-0000-000000000020"
     _make_session(tmp_path, sid, model="m1")
-    _journal(tmp_path, sid, _call("a", inp=1, cached=0, out=1), _call("b", inp=90_000, cached=50_000, out=10_000))
+    _journal(tmp_path, sid, _call("a", inp=1, cached=0, out=1), _call("b", inp=290_000, cached=50_000, out=10_000))
     _catalog(tmp_path, _cat_model("m1-id", 400_000, aliases=("m1",)))
-    assert _pct(tmp_path, sid) == pytest.approx(25.0)
+    assert _pct(tmp_path, sid) == pytest.approx(75.0)
     line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None)
-    assert "▰▱▱▱▱ 25%" in line
+    assert "75% ctx" in line and "ctx left" not in line
+
+
+def test_context_percent_reads_over_100_past_the_threshold(tmp_path: Path):
+    sid = "947d8f79-0000-0000-0000-000000000026"
+    _journal(tmp_path, sid, _call("a", inp=450_000, cached=0, out=0))
+    _catalog(tmp_path, _cat_model("m1", 400_000))
+    assert _pct(tmp_path, sid) == pytest.approx(112.5)
 
 
 def test_a_config_threshold_beats_the_catalog(tmp_path: Path):
@@ -387,7 +412,7 @@ def test_an_unmatched_model_is_unknown_never_another_models_threshold(tmp_path: 
     _journal(tmp_path, sid, _call("a", model="other", inp=100, cached=0, out=1))
     _catalog(tmp_path, _cat_model("m1", 400_000))
     assert _pct(tmp_path, sid) is None
-    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[3] == "▱▱▱▱▱ –"
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[-2] == "unknown"
 
 
 def test_no_journal_or_a_non_positive_or_malformed_threshold_is_unknown(tmp_path: Path):
@@ -581,8 +606,8 @@ def test_without_an_explicit_root_the_run_time_resolver_root_is_used_when_stampe
 def test_a_registered_session_with_no_call_yet_shows_zero_dollars_while_an_unknown_session_stays_unknown(tmp_path: Path):
     sid = "947d8f79-0000-0000-0000-0000000000c1"
     _make_session(tmp_path, sid)
-    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).endswith("~$0.00")
-    assert vsc.status_line("947d8f79-0000-0000-0000-0000000000c2", tmp_path, resolve_owner=lambda s: None).endswith("unknown")
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[1] == "~$0.00"
+    assert vsc.status_line("947d8f79-0000-0000-0000-0000000000c2", tmp_path, resolve_owner=lambda s: None).split(" · ")[1] == "unknown"
 
 
 SID_MSG = "947d8f79-0000-0000-0000-0000000000d1"
@@ -666,3 +691,82 @@ def test_messages_on_a_missing_spool_and_journal_is_an_empty_listing(settings: P
     assert "no messages" in capsys.readouterr().out
     assert vsc.main(["--session", SID_MSG, "--messages", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"read": [], "unread": []}
+
+
+def _compact_line(tmp_path: Path, monkeypatch, sid: str, *, name="vibe-ab-1", columns=None) -> str:
+    from coordinator_core.tui_status import fields
+
+    monkeypatch.setattr(fields, "resolve_name", lambda vendor, ids: name)
+    monkeypatch.setattr(fields, "terminal_columns", lambda: columns)
+    return vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None, compact=True)
+
+
+def test_compact_line_carries_name_context_spend_and_partial_mark(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-0000000000e1"
+    _make_session(tmp_path, sid, model="m1")
+    _journal(tmp_path, sid, _call("a", inp=290_000, cached=0, out=10_000))
+    _prices(tmp_path, PRICED)
+    _catalog(tmp_path, _cat_model("m1", 400_000))
+    line = _compact_line(tmp_path, monkeypatch, sid)
+    assert line.startswith("vibe-ab-1 · ") and "75% ctx" in line and "ctx left" not in line and "~$" in line and "idle" in line
+    assert "[coverage incomplete]" not in line
+
+
+def test_compact_line_marks_partial_spend(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-0000000000e2"
+    _make_session(tmp_path, sid, model="m1")
+    _journal(tmp_path, sid, _call("a"), _call("b", model="other"))
+    _prices(tmp_path, PRICED)
+    assert "+ [coverage incomplete]" in _compact_line(tmp_path, monkeypatch, sid)
+
+
+def test_compact_line_with_no_context_budget_prints_unknown_not_zero(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-0000000000e3"
+    _make_session(tmp_path, sid, model="m1")
+    _journal(tmp_path, sid, _call("a"))
+    line = _compact_line(tmp_path, monkeypatch, sid)
+    assert "unknown" in line and not re.search(r"(?<!\d)0% ctx", line)
+
+
+def test_compact_line_without_a_published_name_omits_the_route_slot(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-0000000000e4"
+    _make_session(tmp_path, sid, model="m1")
+    line = _compact_line(tmp_path, monkeypatch, sid, name=None)
+    assert line.startswith("unknown · ~$")
+    assert "vibe-ab-1" not in line
+
+
+def test_status_line_renders_the_shared_model_for_the_vibe_family(tmp_path: Path, monkeypatch):
+    from coordinator_core.tui_status.model import StatusModel, render
+
+    sid = "947d8f79-0000-0000-0000-0000000000f1"
+    _make_session(tmp_path, sid, model="m1")
+    _journal(tmp_path, sid, _call("a", inp=290_000, cached=0, out=10_000))
+    _prices(tmp_path, PRICED)
+    _catalog(tmp_path, _cat_model("m1", 400_000))
+    line = _compact_line(tmp_path, monkeypatch, sid)
+    usd, partial = vsc.usage_usd(vsc.model_usages(vsc.journal_calls(tmp_path, sid), "m1", vsc.rates_from_config(tmp_path)))
+    expected = render(StatusModel(name="vibe-ab-1", context_pct=75.0, usd=usd, partial=partial, model="m1"),
+                      family="vibe", reserve=1)
+    assert line == expected and "wf idle" in line
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None) == line
+
+
+def test_the_unread_badge_reserves_its_columns_from_the_budget(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-0000000000f2"
+    _make_session(tmp_path, sid, model="m1")
+    _journal(tmp_path, sid, _call("a"))
+    _prices(tmp_path, PRICED)
+    wide = _compact_line(tmp_path, monkeypatch, sid)
+    monkeypatch.setattr(vsc, "unread_badge", lambda s: "✉3 ")
+    from coordinator_core.tui_status import fields
+
+    monkeypatch.setattr(fields, "terminal_columns", lambda: len(wide) + 4)
+    line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None)
+    assert line.startswith("✉3 ") and len(line) <= len(wide) + 4 - 1
+
+
+def test_reference_model_equals_the_conformance_reference():
+    from coordinator_core.tui_status.model import REFERENCE
+
+    assert vsc.reference_model() == REFERENCE

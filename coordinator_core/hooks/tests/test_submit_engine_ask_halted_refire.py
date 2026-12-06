@@ -8,6 +8,7 @@ The engine is a stamped copy under tmp_path, run cold (`COORDINATOR_WARM=0`), so
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ import psutil
 import pytest
 import yaml
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, halted_record_message
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
@@ -32,7 +34,7 @@ ENGINE_SOURCE = Path(__file__).resolve().parents[3]
 _PLUGIN_ROOT_VAR = "CLAUDE_PLUGIN_ROOT"
 # Captured at import, before conftest quarantines the home: the launcher binary is copied, never written.
 _AMBIENT_SETTINGS_HOME = Path(
-    os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings"
+    os.environ.get("COORDINATOR_SETTINGS_HOME") or default_settings_home(Path.home())
 )
 _PLUGIN_ROOT = os.environ.get(_PLUGIN_ROOT_VAR, "")
 _SESSION = "11111111-2222-3333-4444-555555555555"
@@ -372,16 +374,20 @@ def test_a_sizing_with_no_halt_among_many_halts_and_no_index_defers_never_refuse
 # Door-free cases: the dispatch-timeout detail and the asks fan-out launcher.
 
 
-def test_op_timeout_surfaces_op_and_timeout_in_the_dispatch_error(monkeypatch):
+def test_op_timeout_surfaces_op_and_timeout_in_the_dispatch_error(monkeypatch, caplog):
     """A hook op that overruns the dispatch budget raises HookDispatchError naming the op and the hang;
     hook-run renders that string into the unreachable pass body, so it is what the reader sees."""
     from coordinator_core import ipc
     from coordinator_core.hooks import submit_engine_ask as hook
 
     monkeypatch.setattr(ipc, "DISPATCH_TIMEOUT_SECS", 0.5)
+    monkeypatch.setattr(ipc, "_sync_handler_registered", lambda op_name, envelope: False)
     monkeypatch.setattr(hook, "evaluate", lambda payload: time.sleep(3) or {})
-    with pytest.raises(ipc.HookDispatchError) as info:
-        ipc.dispatch_from_hook("hooks.submit_engine_ask", {"tool_name": "Workflow", "tool_input": {}})
+    monkeypatch.setattr(ipc, "_log", lambda: logging.getLogger("test_op_timeout_expected_hang"))
+    with caplog.at_level(logging.ERROR, logger="test_op_timeout_expected_hang"):
+        with pytest.raises(ipc.HookDispatchError) as info:
+            ipc.dispatch_from_hook("hooks.submit_engine_ask", {"tool_name": "Workflow", "tool_input": {}})
+    assert any("hung past ceiling" in r.getMessage() for r in caplog.records)
     text = str(info.value)
     assert "hooks.submit_engine_ask" in text and "hung" in text and "ceiling" in text, text
 
@@ -499,7 +505,10 @@ def test_a_launcher_started_deferred_emit_never_nests_workflow_and_the_launcher_
     assert "workflow(" not in child
     assert f"{DEFERRED_EMIT_KEY}: {{ path: scriptPath" in child
     assert "launcher_child" in _params_file_text(tmp_path)
-    assert f"result.{DEFERRED_EMIT_KEY}" in launcher and launcher.count("await workflow(") == 1
+    assert f"result.{DEFERRED_EMIT_KEY}" in launcher
+    starts = launcher.count("await workflow({ scriptPath: scriptPath")
+    part_reads = launcher.count("await workflow({ scriptPath: REPO_ROOT + '/' + ph.path })")
+    assert starts == 2 and part_reads == 1 and launcher.count("await workflow(") == starts + part_reads
 
 
 def test_a_standalone_deferred_emit_still_starts_the_run_itself(tmp_path):
@@ -722,8 +731,28 @@ def test_the_recompose_spawn_takes_the_windows_creation_flags_and_an_absolute_sc
     argv, kw = calls[0]
     assert Path(argv[1]).is_absolute() and Path(argv[1]).name == "halt_resume_build.py"
     assert argv[2:] == [str(tmp_path), _RECOMPOSE_ID]
-    assert kw["creationflags"] == 0x200 | 0x08000000 and "start_new_session" not in kw
+    assert kw["creationflags"] == 0x200 | 0x08000000 | ds._BELOW_NORMAL_PRIORITY_CLASS and "start_new_session" not in kw
     assert kw["cwd"] == str(tmp_path)
+
+
+@pytest.mark.parametrize("renice_raises", [False, True])
+def test_the_recompose_spawn_renices_a_posix_child_and_survives_a_failed_renice(tmp_path, monkeypatch, renice_raises):
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.ops.ceremony import detached_spawn as ds
+
+    monkeypatch.setattr(os, "fork", lambda: None, raising=False)
+    monkeypatch.setattr(ds.subprocess, "Popen", lambda argv, **kw: type("P", (), {"pid": 4242})())
+    reniced: list = []
+
+    def fake_setpriority(which, pid, nice):
+        reniced.append((which, pid, nice))
+        if renice_raises:
+            raise PermissionError("no renice")
+
+    monkeypatch.setattr(os, "setpriority", fake_setpriority, raising=False)
+    monkeypatch.setattr(os, "PRIO_PROCESS", 0, raising=False)
+    assert hook._spawn_recompose(tmp_path, _RECOMPOSE_ID) is True
+    assert reniced == [(0, 4242, 10)]
 
 
 def test_a_spawn_that_cannot_start_returns_false(tmp_path, monkeypatch):

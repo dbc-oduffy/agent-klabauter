@@ -87,6 +87,12 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def test_test_extra_declares_bcrypt_for_openssh_key_encryption():
+    import tomllib
+    cfg = tomllib.loads((Path(__file__).resolve().parents[3] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "bcrypt>=3.1.5" in cfg["project"]["optional-dependencies"]["test"]
+
+
 def test_op_ref_uses_machine_local_vault(home):
     # The alias no longer selects the item: every link key on the box shares `unimatrix-<box>`.
     assert pp.op_ref("far", FakeOp(vault="Infra")) == "op://Infra/unimatrix-x/password"
@@ -314,7 +320,7 @@ def test_ensure_agent_posix_loads_via_ssh_add_askpass(home):
     assert pp.ensure_agent(priv, r) == "loaded"
     cmd, kw = r.adds[0]
     assert cmd == ["ssh-add", str(priv)] and SECRET not in " ".join(cmd)
-    assert kw["env"]["SSH_ASKPASS_REQUIRE"] == "force" and kw["env"][pp.REF_ENV].startswith("op://Vault/unimatrix-far")
+    assert kw["env"]["SSH_ASKPASS_REQUIRE"] == "force" and kw["env"][pp.REF_ENV] == "op://Vault/unimatrix-x/password"
     assert SECRET not in "".join(str(v) for v in kw["env"].values())
 
 

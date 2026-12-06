@@ -71,3 +71,29 @@ def test_a_write_resolving_in_neither_main_root_nor_checkout_is_refused(repo, tm
 
     assert REFUSAL in str(out), out
     assert "nowhere/new.py" in str(out), out
+
+
+def test_new_descendants_under_an_existing_in_repo_dir_resolve_without_creating_anything(tmp_path):
+    (tmp_path / "coordinator" / "skills").mkdir(parents=True)
+
+    assert ask_gate.unresolved_writes(
+        tmp_path, ["coordinator/skills/new/SKILL.md", "coordinator/skills/new/references/report.md"]
+    ) == []
+    assert not (tmp_path / "coordinator" / "skills" / "new").exists()
+
+
+def test_a_bare_root_level_new_dir_write_stays_unresolved(tmp_path):
+    assert ask_gate.unresolved_writes(tmp_path, ["tests/a.py/b.py", "tests/sub/a.py"]) == ["tests/a.py/b.py", "tests/sub/a.py"]
+
+
+def test_dotdot_and_symlink_escapes_stay_unresolved(tmp_path):
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    (root / "pkg").mkdir(parents=True)
+    outside.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+
+    assert ask_gate.unresolved_writes(root, ["pkg/../../outside/x/a.py", "link/x/a.py"]) == [
+        "pkg/../../outside/x/a.py",
+        "link/x/a.py",
+    ]

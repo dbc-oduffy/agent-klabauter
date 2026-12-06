@@ -101,7 +101,7 @@ def _trust_opt_out(monkeypatch, tmp_path):
     # docs/plans/2026-07-25-posix-bareword-path-provisioning.md) is ALSO a
     # real `_NATIVE_LEGS` entry that runs unconditionally in main() — every
     # test in this file gets a bare, genuinely unprovisioned quarantined HOME
-    # (no `.coordinator-claude-settings/bin`), so the leg correctly reports
+    # (no `.agent-coordinator-settings/bin`), so the leg correctly reports
     # FAIL and returns 1, breaking these tests' unrelated "silent + rc 0"
     # iteration-contract assertions. None of the cases in this file exercise
     # this leg's own behaviour — that coverage lives in the dedicated
@@ -669,7 +669,7 @@ def _provision_bin_dst(home: Path) -> Path:
     REAL writer (`write_path_entry_guard_blocks`) — not hand-rolled sentinel
     text, per this leg's own "no second, independently-buggy sentinel-
     matching implementation" design note."""
-    bin_dst = home / ".coordinator-claude-settings" / "bin"
+    bin_dst = home / ".agent-coordinator-settings" / "bin"
     bin_dst.mkdir(parents=True)
     (bin_dst / "machine-local").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
     write_path_entry_guard_blocks(
@@ -756,7 +756,7 @@ def test_check_bareword_path_provisioning_rc_block_present_bin_dst_missing_fails
     home = tmp_path / "home"
     home.mkdir()
     _pin_home(monkeypatch, home)
-    bin_dst = home / ".coordinator-claude-settings" / "bin"
+    bin_dst = home / ".agent-coordinator-settings" / "bin"
     _write_rc_block(home, bin_dst)
 
     rc = check_bareword_path_provisioning("", "")
@@ -776,7 +776,7 @@ def test_check_bareword_path_provisioning_bin_dst_present_missing_forwarder_fail
     home = tmp_path / "home"
     home.mkdir()
     _pin_home(monkeypatch, home)
-    bin_dst = home / ".coordinator-claude-settings" / "bin"
+    bin_dst = home / ".agent-coordinator-settings" / "bin"
     bin_dst.mkdir(parents=True)
     _write_rc_block(home, bin_dst)
 
@@ -800,7 +800,7 @@ def test_check_bareword_path_provisioning_rc_block_missing_bin_dst_provisioned_f
     home = tmp_path / "home"
     home.mkdir()
     _pin_home(monkeypatch, home)
-    bin_dst = home / ".coordinator-claude-settings" / "bin"
+    bin_dst = home / ".agent-coordinator-settings" / "bin"
     bin_dst.mkdir(parents=True)
     (bin_dst / _BIN_DST_KNOWN_FORWARDER).write_text("#!/usr/bin/env python3\n", encoding="utf-8")
 

@@ -49,6 +49,12 @@ def _make_clone(tmp_path: Path) -> tuple[Path, Path]:
     return root, ref
 
 
+def _publish(root: Path, identity: str) -> None:
+    """A publish round's two records: the stamp, and the source-head record the token reads."""
+    skew.write_engine_stamp(root, identity)
+    (root / "coordinator_core" / skew.ENGINE_SOURCE_HEAD_FILENAME).write_text(identity + "\n", encoding="utf-8")
+
+
 def _peer_commit(ref: Path, sha_char: str) -> None:
     """Someone else's commit on the shared branch. Touches no engine code."""
     time.sleep(0.02)  # ensure a distinct st_mtime_ns
@@ -58,7 +64,7 @@ def _peer_commit(ref: Path, sha_char: str) -> None:
 def test_published_tree_token_survives_an_unrelated_peer_commit(tmp_path):
     """THE defect. A stamped tree must not rotate because a peer committed."""
     root, ref = _make_clone(tmp_path)
-    skew.write_engine_stamp(root, "sha:" + "1" * 40)
+    _publish(root, "sha:" + "1" * 40)
 
     before = skew.compute_client_token(root)
     _peer_commit(ref, "b")
@@ -75,10 +81,10 @@ def test_published_tree_token_rotates_when_a_publish_ships_new_engine_code(tmp_p
     """The other half: stability must not cost eviction. A new build must
     still bind a new generation, or a successor could not take over."""
     root, _ref = _make_clone(tmp_path)
-    skew.write_engine_stamp(root, "sha:" + "1" * 40)
+    _publish(root, "sha:" + "1" * 40)
     before = skew.compute_client_token(root)
 
-    skew.write_engine_stamp(root, "sha:" + "2" * 40)
+    _publish(root, "sha:" + "2" * 40)
     after = skew.compute_client_token(root)
 
     assert before != after, "a publish shipping new engine code did not rotate the generation"

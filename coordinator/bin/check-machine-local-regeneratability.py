@@ -35,25 +35,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
     except RuntimeError as exc:
-        print(
-            f"check-machine-local-regeneratability: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-machine-local-regeneratability", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"check-machine-local-regeneratability: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-machine-local-regeneratability", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.check_machine_local_regeneratability", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"check-machine-local-regeneratability: coordinator_core.ops.check_machine_local_regeneratability not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-machine-local-regeneratability", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
 
     return code

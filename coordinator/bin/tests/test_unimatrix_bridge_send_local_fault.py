@@ -56,10 +56,10 @@ def unset_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     mux = bridge._box_mux()
     mux._FAR_PLATFORM.clear()
     monkeypatch.setattr(mux, "IS_WIN", False)
-    far = home / ".coordinator-claude-settings" / "unimatrix" / "control-far"
+    far = home / ".agent-coordinator-settings" / "unimatrix" / "control-far"
     far.mkdir(parents=True)
     (far / "lan.json").write_text(json.dumps({"platform": "linux"}))
-    yield bridge, home / ".coordinator-claude-settings" / "unimatrix" / "deliveries.jsonl"
+    yield bridge, home / ".agent-coordinator-settings" / "unimatrix" / "deliveries.jsonl"
     bridge.log.close()
     mux._FAR_PLATFORM.clear()
 

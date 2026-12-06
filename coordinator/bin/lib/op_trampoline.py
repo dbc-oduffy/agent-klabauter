@@ -41,7 +41,8 @@ def resolve_agent_klabauter_root_or_exit(cli_name: str) -> str | int:
     try:
         agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"{cli_name}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message(cli_name, exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     return agent_klabauter_root
 

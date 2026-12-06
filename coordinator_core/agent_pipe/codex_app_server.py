@@ -39,7 +39,6 @@ from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CLIENT_INFO = {"name": "coordinator-agent-pipe", "version": "1"}
-_DEFAULT_TIMEOUT_S = 600.0
 _HANDSHAKE_TIMEOUT_S = 15.0
 
 
@@ -164,15 +163,18 @@ class _Conn:
              f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode()
         )
 
-    def next_message(self, deadline: float, unreachable: bool = False) -> dict:
-        """The next JSON message; answers pings; raises on EOF or deadline."""
+    def next_message(self, deadline: Optional[float], unreachable: bool = False) -> dict:
+        """The next JSON message; answers pings; raises on EOF or deadline.
+
+        With no deadline, the reader's EOF is ordered after all buffered replies.
+        """
         exc_cls = AppServerUnreachable if unreachable else AppServerError
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            wait = None if deadline is None else deadline - time.monotonic()
+            if wait is not None and wait <= 0:
                 raise exc_cls(-1, "timed out waiting for the app-server")
             try:
-                kind, val = self.inbox.get(timeout=remaining)
+                kind, val = self.inbox.get(timeout=wait)
             except queue.Empty:
                 raise exc_cls(-1, "timed out waiting for the app-server") from None
             if kind == "ping":
@@ -182,7 +184,7 @@ class _Conn:
             else:
                 return val
 
-    def request(self, method: str, params: dict, deadline: float, unreachable: bool = False) -> Any:
+    def request(self, method: str, params: dict, deadline: Optional[float], unreachable: bool = False) -> Any:
         """Send a request, skip unrelated messages, return its `result`; a JSON-RPC error raises.
 
         TRAP: notifications arriving before the response are dropped, so `deliver` relies on the
@@ -374,7 +376,7 @@ def _failure(turn: dict) -> Optional[AppServerError]:
     return None
 
 
-def _in_progress_turn(conn: _Conn, thread_id: str, deadline: float) -> Optional[str]:
+def _in_progress_turn(conn: _Conn, thread_id: str, deadline: Optional[float]) -> Optional[str]:
     """Id of the thread's running turn, or None; a thread with no rollout lists nothing."""
     try:
         listed = conn.request("thread/turns/list", {"threadId": thread_id}, deadline) or {}
@@ -389,7 +391,7 @@ def _in_progress_turn(conn: _Conn, thread_id: str, deadline: float) -> Optional[
 
 
 def deliver(
-    argv: list[str], thread_id: str, text: str, timeout: float = _DEFAULT_TIMEOUT_S,
+    argv: list[str], thread_id: str, text: str, *,
     on_approval: Optional[Callable[[dict], str]] = None,
 ) -> Iterator[str]:
     """`turn/start` `text` on a loaded thread; yield that turn's agent-message texts in order.
@@ -399,32 +401,32 @@ def deliver(
     are ignored as before.
     Completion: `turn/completed` when this connection owns the thread's notifications, else the
     thread's `thread/status/changed` to idle followed by a `thread/turns/list` read-back.
+    Transport loss ends the turn after buffered replies have been consumed.
     """
     with _connect(argv) as conn:
-        deadline = time.monotonic() + timeout
         items = [{"type": "text", "text": text}]
         turn_id = None
-        busy = _in_progress_turn(conn, thread_id, deadline)
+        busy = _in_progress_turn(conn, thread_id, None)
         if busy:
             try:
                 steered = conn.request(
                     "turn/steer",
                     {"threadId": thread_id, "input": items, "expectedTurnId": busy},
-                    deadline,
+                    None,
                 )
                 turn_id = (steered or {}).get("turnId") or busy
             except AppServerError as exc:
                 if exc.code == -1:
                     raise
         if turn_id is None:
-            started = conn.request("turn/start", {"threadId": thread_id, "input": items}, deadline)
+            started = conn.request("turn/start", {"threadId": thread_id, "input": items}, None)
             turn_id = ((started or {}).get("turn") or {}).get("id")
         saw_active = owner = False
         if busy and turn_id == busy:
             saw_active = True
         streamed: list[str] = []
         while True:
-            msg = conn.next_message(deadline)
+            msg = conn.next_message(None)
             method = msg.get("method")
             params = msg.get("params") or {}
             if not method or params.get("threadId") != thread_id:
@@ -452,7 +454,7 @@ def deliver(
                     raise failure
                 yield from (_agent_texts(turn.get("items")) or streamed)
                 return
-        listed = conn.request("thread/turns/list", {"threadId": thread_id}, deadline) or {}
+        listed = conn.request("thread/turns/list", {"threadId": thread_id}, None) or {}
         for turn in listed.get("data", []):
             if turn.get("id") == turn_id:
                 failure = _failure(turn)
@@ -486,11 +488,10 @@ class CodexAppServerDriver:
     """
 
     def __init__(
-        self, argv: list[str], approve: Optional[ApprovalCallback] = None, timeout: float = _DEFAULT_TIMEOUT_S,
+        self, argv: list[str], approve: Optional[ApprovalCallback] = None,
     ) -> None:
         self._argv = list(argv)
         self._on_approval = _codex_decision(approve or (lambda request: Decision(REJECT_ONCE)))
-        self._timeout = timeout
         self._cwds: dict[str, str] = {}
         self.start_updates: list[Update] = []
 
@@ -519,7 +520,7 @@ class CodexAppServerDriver:
 
     def prompt(self, handle: SessionHandle, text: str) -> Iterator[Update]:
         """`deliver` `text`; yield one message Update per agent reply, then Update('done') with stopReason end_turn."""
-        for reply in deliver(self._argv, handle.session_id, text, self._timeout, on_approval=self._on_approval):
+        for reply in deliver(self._argv, handle.session_id, text, on_approval=self._on_approval):
             yield Update(kind="message", text=reply)
         yield Update(kind="done", raw={"stopReason": "end_turn"})
 

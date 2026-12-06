@@ -84,7 +84,7 @@ Negative spec:
       Anti-scope), a different measurement for a different question.
     - Does NOT run on Linux or any platform besides Windows/Darwin:
       `batched_process_time_ms` has primitives for Windows (job object) and
-      Darwin (kqueue) only (module docstring), and DR-344's brightline is
+      Darwin (kqueue) only (module docstring), and the 500ms brightline is
       itself scoped to this box.
 """
 

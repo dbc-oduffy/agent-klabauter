@@ -33,6 +33,7 @@ NESTING_REFUSAL = (
 
 @pytest.fixture(autouse=True)
 def _live_owner_and_stub_land(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: sid == SESSION)
     monkeypatch.setattr(land_run_halt, "land", lambda worktree_root, repo_root, params: {"committed": True, "sha": "abc"})
 

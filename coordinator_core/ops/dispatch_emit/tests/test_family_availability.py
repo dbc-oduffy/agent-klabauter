@@ -15,14 +15,14 @@ def _home(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "text",
-    ["HTTP 402", "error: 402 Payment Required", "payment required", "status=402", "Payment-Required"],
+    ["HTTP 402", "error: 402 Payment Required", "payment required", "status=402", "Payment-Required", '"code": 402', "HTTP/1.1 402"],
 )
 def test_payment_text_matches(text):
     assert fa.is_payment_failure(text)
 
 
 @pytest.mark.parametrize(
-    "text", ["connect to port 4020 failed", "", None, "rate limit 429", "pid 14027", "v1.402.3", "unauthorized 401"]
+    "text", ["connect to port 4020 failed", "", None, "rate limit 429", "pid 14027", "v1.402.3", "unauthorized 401", "line 402", "exit 402", "port 402"]
 )
 def test_non_payment_text_refused(text):
     assert not fa.is_payment_failure(text)

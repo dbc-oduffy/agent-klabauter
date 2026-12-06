@@ -102,17 +102,32 @@ def test_a_deadline_after_the_commit_phase_began_enqueues_nothing(repo, queue, m
     assert land_resume.load(None, RUN) is None
 
 
-def test_an_expired_entry_halts_as_before(repo, queue, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unreadable_entry_halts_as_before(repo, queue, monkeypatch: pytest.MonkeyPatch) -> None:
     _prepare(repo)
     assert land_resume.enqueue(None, RUN, {"run_id": RUN}, "land_run.commit")
     entry = land_resume.load(None, RUN)
-    monkeypatch.setattr(time, "time", lambda: entry["enqueued_at"] + land_resume.MAX_AGE_SECS + 1.0)
+    entry["attempts"] = "unreadable"
+    land_resume._write(land_resume._path(None, RUN, land_resume.PENDING_SUFFIX), entry)
+    monkeypatch.setattr(land_resume, "enqueue", lambda *a, **k: True)
     _stall_at(monkeypatch, "land_run.commit", 1)
 
     out = _land(repo)
 
     assert out["refused"] == land_deadline.REFUSED and out["leg"] == "land_run.commit"
     assert "queued_for_resume" not in out
+
+
+def test_an_old_many_attempt_entry_stays_queued(repo, queue, monkeypatch: pytest.MonkeyPatch) -> None:
+    _prepare(repo)
+    for _ in range(9):
+        assert land_resume.enqueue(None, RUN, {"run_id": RUN}, "land_run.commit")
+    entry = land_resume.load(None, RUN)
+    monkeypatch.setattr(time, "time", lambda: entry["enqueued_at"] + 10 * 86400.0)
+    _stall_at(monkeypatch, "land_run.commit", 1)
+
+    out = _land(repo)
+
+    assert out.get("queued_for_resume")
 
 
 def test_a_halted_mode_deadline_enqueues_nothing(repo, queue, monkeypatch: pytest.MonkeyPatch) -> None:

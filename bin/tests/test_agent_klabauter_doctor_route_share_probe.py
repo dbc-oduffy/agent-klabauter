@@ -14,7 +14,7 @@ test file's in sys.modules.
 RE-PIN (C2, docs/plans/2026-08-19-a-windowed-coverage-refusal.md): this
 fixture used to pin a SINGLE unwindowed `route_distribution` call over
 whatever `iter_sink_entries` yielded, so refusal fired purely off "today's
-~0.257% route coverage" (DR-328) — a function of log age, not of routing.
+~0.257% route coverage" — a function of log age, not of routing.
 It now pins the EXPANDING 1h -> 6h -> 24h window (D1) and the absolute
 row-count floor `_ROUTE_MIN_COMPLETE_ROWS` (D3): refusal fires only when the
 widest (24h) window still holds too few complete rows, or when a window

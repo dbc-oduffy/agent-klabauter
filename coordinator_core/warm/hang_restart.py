@@ -11,6 +11,7 @@ Every decision appends one line to `<svc>/hang-restarts.log`:
 (`suppressed reason=io-held`: the window's stall records are mostly import / filesystem waits, so a restart would re-import cold.)
 (`suppressed reason=io-saturated-by-peer`: a non-engine process tops the box's read sample, bounded by `IO_SATURATED_MAX_DEFER_SECS`;
 `suppressed reason=worker-replaced`: a held pool worker was retired alone while peers served, before any whole-engine restart.)
+(`suppressed reason=warming`: the server booted under `WARMUP_GRACE_SECS` ago; `suppressed reason=idle-tick`: the stalls landed while the server's own `_idle_tick` ran, bounded by `IDLE_TICK_EXCUSE_SECS`.)
 (`backoff_s` is the wait owed the previous restart at decision time, 0 for a first restart).
 """
 
@@ -40,6 +41,14 @@ RESTART_BACKOFF_CAP_SECS = 900.0
 # A previous restart older than this ends the chain: the next restart is a first one again. It
 # exceeds the cap so a capped wait is never mistaken for quiet.
 RESTART_QUIET_WINDOW_SECS = 1800.0
+RESTART_CAP_PER_WINDOW = 3
+RESTART_CAP_WINDOW_SECS = 600.0
+RESTART_CAP_REASON = "restart-cap"
+WARMUP_GRACE_SECS = 60.0
+WARMING_REASON = "warming"
+IDLE_TICK_EXCUSE_SECS = 120.0
+IDLE_TICK_REASON = "idle-tick"
+_IDLE_TICK_FUNC = "_idle_tick"
 HANG_RESTART_LOG_FILENAME = "hang-restarts.log"
 _LOG_TAIL_BYTES = 16384
 _DUMPS_NAMED = 5
@@ -223,6 +232,37 @@ def _hold_reason(svc: Path, now: float) -> Optional[str]:
     return None
 
 
+def _boot_epoch(svc: Path, pid: Optional[int]) -> Optional[float]:
+    """UTC epoch of `pid`'s boot from the breadcrumb `<svc>/warm.json`, None when absent, unreadable or another pid's."""
+    try:
+        record = json.loads((svc / breadcrumb.BREADCRUMB_FILENAME).read_text(encoding="utf-8"))
+        if pid is None or record.get("pid") != pid:
+            return None
+        return float(calendar.timegm(time.strptime(record["started_at"], _LINE_STAMP_FMT)))
+    except Exception:  # noqa: BLE001 -- no boot stamp reads as not warming
+        return None
+
+
+def _warming(svc: Path, pid: Optional[int], now: float) -> bool:
+    """True when `pid` booted less than `WARMUP_GRACE_SECS` before `now`."""
+    boot = _boot_epoch(svc, pid)
+    return boot is not None and 0.0 <= now - boot < WARMUP_GRACE_SECS
+
+
+def _idle_tick_running() -> bool:
+    """True when some thread is inside the server's `_idle_tick` right now (a live frame walk, no I/O)."""
+    try:
+        for frame in sys._current_frames().values():
+            while frame is not None:
+                code = frame.f_code
+                if code.co_name == _IDLE_TICK_FUNC and os.path.basename(code.co_filename) == "server.py":
+                    return True
+                frame = frame.f_back
+    except Exception:  # noqa: BLE001 -- an unreadable frame walk reads as no tick
+        return False
+    return False
+
+
 def _backoff_secs(lines: list, now: float, base: float) -> float:
     """The wait the next restart owes the previous one, from consecutive restart lines in `lines`.
 
@@ -363,9 +403,27 @@ def _line_pid(line: str) -> Optional[int]:
 
 
 def _never_progressed() -> bool:
-    """True when this process has not completed an op since boot."""
+    """True when this process has neither completed a pool op nor answered the health op since boot."""
     with _progress_lock:
-        return _progress_last is None
+        return _progress_last is None and _health_last is None
+
+
+def _stalled_successor(lines: list, pid: Optional[int], io_held: bool, successor_check: bool) -> bool:
+    """True when `pid` is this process, a successor of the last restart line's pid, and never answered a health op."""
+    if io_held or not successor_check or pid != os.getpid():
+        return False
+    last_restart, last_line = _last_line(lines, restart=True)
+    last_pid = _line_pid(last_line) if last_restart is not None else None
+    return last_pid is not None and pid != last_pid and _never_progressed()
+
+
+def _recent_restarts(lines: list, now: float) -> int:
+    """Restart lines in `lines` younger than `RESTART_CAP_WINDOW_SECS`."""
+    return sum(
+        1
+        for line in lines
+        if " action=restart " in line + " " and (e := _line_epoch(line)) is not None and 0 <= now - e < RESTART_CAP_WINDOW_SECS
+    )
 
 
 def _gate(
@@ -383,30 +441,22 @@ def _gate(
     `io_saturated` (a non-engine process is draining the disk) suppresses as `io-saturated-by-peer`
     until the chain of such suppressions is `IO_SATURATED_MAX_DEFER_SECS` old.
 
-    A backoff never shields a successor (pid differs from the last restart line's) that has not
-    completed an op since boot is stalled re-importing, and its restart is `stalled-successor`
-    (`pid` must be this process: the progress stamp is per process).
-    Not when `io_held`: the window's stalls are filesystem / import waits a restart re-creates,
-    nor when `successor_check` is False (the abandoned-thread recycle, which a backoff always shields).
-    Holds still apply."""
+    The backoff shields every server, an unprogressed successor included: it doubles per consecutive
+    restart, and `RESTART_CAP_PER_WINDOW` restarts inside `RESTART_CAP_WINDOW_SECS` suppress as
+    `restart-cap`. Holds apply. `pid`, `io_held` and `successor_check` no longer change the verdict;
+    `_stalled_successor` labels the restart a backoff expiry allows."""
     backoff = _backoff_secs(lines, now, base)
     reason = _hold_reason(svc, now)
+    if reason is None and _warming(svc, pid, now):
+        reason = WARMING_REASON
     if reason is None and io_saturated and not _saturation_defer_spent(lines, now):
         reason = IO_SATURATED_REASON
     if reason is None and backoff > 0.0:
-        last_restart, last_line = _last_line(lines, restart=True)
+        last_restart = _last_line(lines, restart=True)[0]
         if last_restart is not None and now - last_restart < backoff:
-            last_pid = _line_pid(last_line)
-            if (
-                not io_held
-                and successor_check
-                and pid == os.getpid()
-                and last_pid is not None
-                and pid != last_pid
-                and _never_progressed()
-            ):
-                return STALLED_SUCCESSOR_REASON, backoff
             reason = "backoff"
+    if reason is None and _recent_restarts(lines, now) >= RESTART_CAP_PER_WINDOW:
+        reason = RESTART_CAP_REASON
     return reason, backoff
 
 
@@ -449,6 +499,7 @@ def _record_decision(
     successor_check: bool = True,
     io_saturated: bool = False,
     replace_held: bool = False,
+    excuse: Optional[str] = None,
 ) -> str:
     """Apply the progress / hold / backoff gate to `lines` and append the one line it earns; caller holds the lock.
 
@@ -459,6 +510,8 @@ def _record_decision(
     reason, backoff = _gate(svc, lines, now, base, pid, io_held, successor_check, io_saturated)
     if progress:
         reason = "progress"
+    if excuse and reason is None:
+        reason = excuse
     if reason is None and io_held and not _saturation_defer_spent(
         lines, now, IO_HELD_REASON, IO_HELD_MAX_DEFER_SECS
     ):
@@ -466,15 +519,15 @@ def _record_decision(
     if reason is None and replace_held and progressed_within(window or HANG_WINDOW_SECS):
         if _try_replace_held_worker():
             reason = WORKER_REPLACED_REASON
-    if reason == STALLED_SUCCESSOR_REASON:
-        _append(log, now, pid, f"restart reason={reason}", count, window, dumps, backoff, source)
-        return "restart"
     if reason is not None:
         last_sup, line = _last_line(lines, restart=False)
         if last_sup is None or now - last_sup >= window or f"reason={reason}" not in line:
             _append(log, now, pid, f"suppressed reason={reason}", count, window, dumps, backoff, source)
         return "suppressed"
-    _append(log, now, pid, "restart", count, window, dumps, backoff, source)
+    action = "restart"
+    if _stalled_successor(lines, pid, io_held, successor_check):
+        action = f"restart reason={STALLED_SUCCESSOR_REASON}"
+    _append(log, now, pid, action, count, window, dumps, backoff, source)
     return "restart"
 
 
@@ -511,6 +564,19 @@ def note_progress() -> None:
         _progress_last = mono
 
 
+_health_last: Optional[float] = None
+
+
+def note_health_answered() -> None:
+    """Record that this server answered the cheap health op (`ping`). O(1), in memory.
+
+    Separate from `note_progress`: it marks a successor as alive without excusing a stall burst."""
+    global _health_last
+    mono = time.monotonic()
+    with _progress_lock:
+        _health_last = mono
+
+
 def progressed_within(window: float) -> bool:
     """True when an op completed in the last `window` seconds (monotonic)."""
     with _progress_lock:
@@ -526,16 +592,26 @@ PROGRESS_GRACE_SECS = 30.0
 _progress_excused_since: dict = {}
 
 
-def _progress_excuses(key: str, mono: float, window: float, grace: float) -> bool:
+_idle_excused_since: dict = {}
+
+
+def _progress_excuses(key: str, mono: float, window: float, grace: float, book: Optional[dict] = None) -> bool:
     """True while progress may still suppress this burst; caller holds `_stall_marks_lock`.
 
     A burst more than `window` after the previous excused one starts a fresh grace period: the
-    stall episode ended in between."""
-    since, last = _progress_excused_since.get(key, (None, None))
+    stall episode ended in between. `book` is the per-key ledger (default: the progress one)."""
+    book = _progress_excused_since if book is None else book
+    since, last = book.get(key, (None, None))
     if since is None or last is None or mono - last > window:
         since = mono
-    _progress_excused_since[key] = (since, mono)
+    book[key] = (since, mono)
     return mono - since < grace
+
+
+def _idle_tick_excuses(key: str, mono: float, window: float) -> bool:
+    """True while a stall seen during the server's idle tick is excused (its GIL starvation, not a hang),
+    for at most `IDLE_TICK_EXCUSE_SECS` of back-to-back excused stalls; caller holds `_stall_marks_lock`."""
+    return _idle_tick_running() and _progress_excuses(key, mono, window, IDLE_TICK_EXCUSE_SECS, _idle_excused_since)
 
 
 def _disk_decision(
@@ -580,6 +656,8 @@ def note_stall(
         mono = time.monotonic()
         pid = os.getpid() if server_pid is None else server_pid
         with _stall_marks_lock:
+            if _idle_tick_excuses(str(stall_dir), mono, window):
+                return "suppressed"
             marks = [m for m in _stall_marks.get(str(stall_dir), []) if mono - m < window]
             marks.append(mono)
             _stall_marks[str(stall_dir)] = marks
@@ -805,10 +883,12 @@ def maybe_restart(
             if progress:
                 with _stall_marks_lock:
                     progress = _progress_excuses(str(stall_dir), time.monotonic(), window, PROGRESS_GRACE_SECS)
+            with _stall_marks_lock:
+                excuse = IDLE_TICK_REASON if _idle_tick_excuses(str(stall_dir), time.monotonic(), window) else None
             io_saturated = _box_io_saturated(stall_dir, since, pid)
             verdict = _record_decision(
                 svc, pid, current, len(dumps), window, min_interval, dumps, None, lines, progress,
-                io_saturated=io_saturated, replace_held=True,
+                io_saturated=io_saturated, replace_held=True, excuse=excuse,
             )
         if verdict == "suppressed":
             return "suppressed"

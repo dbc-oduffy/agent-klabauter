@@ -21,6 +21,33 @@ def test_skip_permissions_is_not_duplicated():
     assert cc.coordinator_argv([SKIP, "--dry-run"]).count(SKIP) == 1
 
 
+def test_permission_mode_plan_replaces_the_skip_flag():
+    out = cc.coordinator_argv(["--permission-mode", "plan", "--dry-run"])
+    assert SKIP not in out
+    assert out == ["--permission-mode", "plan", "--dry-run"]
+
+
+def test_permission_mode_equals_form_replaces_the_skip_flag():
+    out = cc.coordinator_argv(["--permission-mode=plan"])
+    assert out == ["--permission-mode=plan"]
+
+
+def test_default_adds_skip_exactly_once():
+    assert cc.coordinator_argv(["--model", "x"]).count(SKIP) == 1
+
+
+def test_dry_run_with_permission_mode_has_no_skip_flag(tmp_path, monkeypatch, capsys):
+    plugin = _plugin_payload(tmp_path)
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "machine-local"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_AUTHOR_CONTENT_ROOT", str(plugin.parent))
+    rc = cc.main(["--dry-run", "--permission-mode", "plan"])
+    first = capsys.readouterr().out.splitlines()[0]
+    assert rc == 0
+    assert SKIP not in first
+    assert "--permission-mode plan" in first
+
+
 def test_strip_coordinator_is_not_forwarded():
     assert cc.coordinator_argv(["--coordinator", "--dry-run"]) == ["--dry-run", SKIP]
 
@@ -69,3 +96,12 @@ def test_publish_allowlist_lists_the_launcher():
     ]
     assert len(rows) == 1
     assert "claude-coordinator.py" in rows[0].split(",")
+
+
+@pytest.mark.parametrize("prompt", ["--permission-mode=plan", "--coordinator", "probe", SKIP])
+def test_prompt_after_terminator_is_literal_and_default_precedes_it(prompt):
+    assert cc.coordinator_argv(["--", prompt]) == [SKIP, "--", prompt]
+
+
+def test_permission_mode_before_terminator_still_suppresses_default():
+    assert cc.coordinator_argv(["--permission-mode", "plan", "--", "probe"]) == ["--permission-mode", "plan", "--", "probe"]

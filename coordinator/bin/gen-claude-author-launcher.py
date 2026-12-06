@@ -114,21 +114,19 @@ def main(argv: "list[str] | None" = None) -> int:
         return _main(staged_argv)
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if ran else engine_failure.EFFECT_NOT_RUN
+    return engine_failure.message("gen-claude-author-launcher.py", exc, effect=effect)
+
+
 def _main(argv: "list[str]") -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(
-            f"gen-claude-author-launcher.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    except ImportError as exc:
-        print(
-            "gen-claude-author-launcher.py: coordinator_core.cli_entry not importable: "
-            f"{exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     argv = (sys.argv[1:] if argv is None else argv)
@@ -146,11 +144,7 @@ def _main(argv: "list[str]") -> int:
     try:
         code = run_op_main("coordinator_core.ops.gen_claude_author_launcher", argv)
     except ImportError as exc:
-        print(
-            "gen-claude-author-launcher.py: "
-            f"coordinator_core.ops.gen_claude_author_launcher not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc, ran=True), file=sys.stderr)
         return 1
 
     return code

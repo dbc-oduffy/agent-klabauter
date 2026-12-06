@@ -128,6 +128,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops import _research_grounding
 from coordinator_core.ops import _research_layout as layout
+from coordinator_core.ops import _research_roots
 from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops._research_sizing import ResearchSizingRefused, drop_research_block
@@ -371,6 +372,90 @@ def _sizing_audience(sizing_path: Path) -> object:
     return block.get("audience") if isinstance(block, dict) else None
 
 
+_ASK_TARGET_RE = re.compile(r"^\s*(?:\d+\.\s+)?(?:Target:\s*(?P<target>\S+)|(?P<repo>repo target:))", re.IGNORECASE)
+
+
+def _block_names_only_web(block: object) -> bool:
+    """True when a sizing research block reaches no source but web: sources, targets, seeds, question_targets and primary."""
+    if not isinstance(block, dict) or block.get("primary"):
+        return False
+    sources = block.get("sources") or []
+    if not isinstance(sources, list) or any(s != "web" for s in sources):
+        return False
+    for key in ("targets", rc.QUESTION_TARGETS_KEY):
+        entries = block.get(key) or []
+        if not isinstance(entries, list) or any(
+            not isinstance(e, dict) or e.get("source") != "web" for e in entries
+        ):
+            return False
+    seeds = block.get("seeds") or []
+    return isinstance(seeds, list) and all(
+        isinstance(s, dict) and rc.SEED_KIND_SOURCE.get(s.get("kind")) == "web" for s in seeds
+    )
+
+
+def _web_only_research(scratch: Path, sizing_path: Optional[Path]) -> bool:
+    """True when the run's own records show research that reaches the web alone, never the repo or its corpus.
+
+    A given sizing must carry a research block naming only web; the run's ``ask.md`` must carry a
+    ``Target: web`` line, no other ``Target:`` line and no ``repo target:`` line. A run with neither record, an unreadable
+    record, or any other source is not web-only: unknown never exempts.
+    """
+    import yaml
+
+    seen = False
+    if sizing_path is not None:
+        try:
+            data = yaml.safe_load(sizing_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return False
+        if not (isinstance(data, dict) and _block_names_only_web(data.get("research"))):
+            return False
+        seen = True
+    ask = scratch / "ask.md"
+    if ask.is_file():
+        try:
+            lines = ask.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            return False
+        web_line = False
+        for line in lines:
+            m = _ASK_TARGET_RE.match(line)
+            if not m:
+                continue
+            if m.group("repo") or m.group("target").lower() != rc.DEFAULT_SCOUT_TARGET:
+                return False
+            web_line = True
+        seen = seen or web_line
+    return seen
+
+
+def _sizing_output_class(sizing_path: Path) -> object:
+    """The sizing's ``research.output_class`` as written (validated by ``_research_trail.record``),
+    None when the file is unreadable, not a mapping, or carries no such key. Must run before the
+    research block is dropped."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(sizing_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    block = data.get("research") if isinstance(data, dict) else None
+    return block.get("output_class") if isinstance(block, dict) else None
+
+
+def _landed_promote_requested(trail_path: Path) -> bool:
+    """Whether an already-landed trail carries ``promote_requested: true``. A re-close finds the
+    sizing's research block dropped and must keep the flag the first close wrote."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(trail_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and data.get("promote_requested") is True
+
+
 def _landed_audience(trail_path: Path) -> object:
     """The ``audience`` an already-landed trail carries, None when absent or unreadable. A re-close
     finds the sizing's research block dropped and must keep the stamp the first close wrote."""
@@ -575,6 +660,16 @@ def _close_archived(
     repo_run_dir = _RESEARCH_DIR / run_rel
     run_dir_rel = repo_run_dir.as_posix()
     dest_dir = archive_root / run_rel
+    if not local:
+        try:
+            permanent = _research_roots.resolve(worktree).permanent_root
+        except _research_roots.ResearchRootsError as exc:
+            return _err(f"research roots refused: {exc}")
+        if permanent and (run_dir_rel == permanent or run_dir_rel.startswith(permanent + "/")):
+            return _err(
+                f"run dir {run_dir_rel!r} sits under permanent_root {permanent!r}; research.close "
+                "lands working output only, use research.promote_out"
+            )
     if contained_path(dest_dir, [archive_root]) is None:
         return _err(f"destination escapes {str(archive_root)!r}: {str(dest_dir)!r}")
     peer_files: list[str] = []
@@ -613,6 +708,7 @@ def _close_archived(
         trail_rel = _research_trail.trail_rel(run_dir_rel)
         if meta.get("audience") is None and (worktree / trail_rel).is_file():
             meta = {**meta, "audience": _landed_audience(worktree / trail_rel)}
+        landed_promote = (worktree / trail_rel).is_file() and _landed_promote_requested(worktree / trail_rel)
         trail_text = _research_trail.render(
             _research_trail.record(
                 run_id=run_id,
@@ -623,6 +719,8 @@ def _close_archived(
                 paths=rel_paths,
                 output_count=len(sources),
                 audience=meta.get("audience"),
+                output_class=meta.get("output_class") or "working",
+                promote_requested=landed_promote,
             )
         )
         if split is not None and not local:
@@ -672,6 +770,7 @@ def _close_archived(
     subject = f"research({topic_slug}): close {run_id}"
 
     pre_drop: Optional[bytes] = None
+    pre_route: Optional[bytes] = None
     group_runs = meta.get("group_runs")
     block_note: Optional[str] = None
     open_rows: list = []
@@ -722,6 +821,15 @@ def _close_archived(
                     return _err(f"sizing research block not dropped: {exc}")
             else:
                 block_note = f"kept ({closed} of {len(group_runs)} groups closed)"
+        if meta.get("spike_verdict") == "not-viable" and split is None and meta.get("sizing_rel"):
+            try:
+                routed = _route_sizing_to_shape(worktree, meta["sizing_rel"])
+            except Exception as exc:
+                if pre_drop is not None:
+                    (worktree / meta["sizing_rel"]).write_bytes(pre_drop)
+                return _err(f"sizing route not set to shape: {exc}")
+            if pre_drop is None:
+                pre_route = routed
         commit_rel = [*rel_paths, trail_rel]
         if meta.get("sizing_rel") and meta["sizing_rel"] not in commit_rel:
             commit_rel.append(meta["sizing_rel"])
@@ -739,12 +847,16 @@ def _close_archived(
         except NothingToCommit:
             sha = head_sha(worktree)
         except (CommitRefused, FilterUnsupported, IndexWriteError) as exc:
-            if pre_drop is not None:
-                (worktree / meta["sizing_rel"]).write_bytes(pre_drop)
+            restore = pre_drop if pre_drop is not None else pre_route
+            if restore is not None:
+                (worktree / meta["sizing_rel"]).write_bytes(restore)
             return _err(f"commit refused: {exc}", paths=commit_rel)
     dropped = pre_drop is not None
     note = {"research_block": block_note} if block_note is not None else {}
-    if split is None and (dropped or (meta.get("sizing_rel") and not group_runs and not open_rows)):
+    spike_verdict = meta.get("spike_verdict")
+    if split is None and spike_verdict != "not-viable" and (
+        dropped or (meta.get("sizing_rel") and not group_runs and not open_rows)
+    ):
         released_runs = _release_build_sibling(worktree, run_id, trail_rel, meta.get("sizing_rel"))
         if released_runs is not None:
             note["released_runs"] = [r.run_id for r in released_runs]
@@ -762,6 +874,8 @@ def _close_archived(
     }
     if peer_files:
         shared["peer_files"] = peer_files
+    if spike_verdict:
+        shared["exit_route"] = {"verdict": spike_verdict, "next": _SPIKE_NEXT[spike_verdict]}
     if split is not None:
         try:
             shared.update(_credit_research(
@@ -1308,6 +1422,58 @@ def _missing_outputs(scratch: Path, require_outputs, name: str = "require_output
     return None
 
 
+_SPIKE_TOPIC = "spikes"
+_SPIKE_SCHEMA = (
+    Path(__file__).resolve().parents[1] / "frontmatter" / "schemas" / "spike-result.schema.json"
+)
+_SPIKE_NEXT = {"viable": "coordinator:plan", "not-viable": "coordinator:shape"}
+
+
+def _spike_verdict(scratch: Path) -> "tuple[Optional[str], Optional[str]]":
+    """``(verdict, None)`` for a scratch ``verdict.md`` whose frontmatter validates against spike-result, else ``(None, reason)``."""
+    from coordinator_core.frontmatter.primitives import split_frontmatter
+    from coordinator_core.frontmatter.schema_validate import validate_frontmatter_obj
+    import yaml
+
+    path = scratch / "verdict.md"
+    if not path.is_file():
+        return None, "run is not deliverable: verdict.md is absent from scratch_dir"
+    try:
+        split = split_frontmatter(path.read_text(encoding="utf-8"))
+        fm = yaml.safe_load(split.fm_text) if split is not None else None
+        schema = json.loads(_SPIKE_SCHEMA.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return None, f"run is not deliverable: verdict.md frontmatter unreadable: {exc}"
+    if not isinstance(fm, dict):
+        return None, "run is not deliverable: verdict.md has no frontmatter mapping"
+    result = validate_frontmatter_obj(fm, schema)
+    if not result.get("ok"):
+        found = "; ".join(f"{e.get('field')}: {e.get('error')}" for e in result.get("errors", ()))
+        return None, f"run is not deliverable: verdict.md fails spike-result: {found}"
+    return str(fm["verdict"]), None
+
+
+def _route_sizing_to_shape(worktree: Path, sizing_rel: str) -> Optional[bytes]:
+    """Set the sizing's ``route`` to ``shape`` under its lock; the pre-edit bytes when changed, else None."""
+    from coordinator_core.frontmatter.primitives import replace_fm_field
+    from coordinator_core.locked_write import locked_rmw
+    from coordinator_core.ops._research_sizing import _resolve
+
+    target = _resolve(worktree, sizing_rel)
+    out: dict[str, bytes] = {}
+
+    def mutate(old: str) -> str:
+        new = replace_fm_field(old, "route", "shape")
+        if new != old:
+            raw = target.read_bytes()
+            out["before"] = raw
+            return new.replace("\n", "\r\n") if b"\r\n" in raw else new
+        return old
+
+    locked_rmw(target, mutate, repo_root=worktree)
+    return out.get("before")
+
+
 def _close_sync(worktree: Path, params: dict) -> dict:
     tier = str(params.get("tier") or "")
     tier = rc.LEGACY_TIER_ALIASES.get(tier, tier)
@@ -1379,6 +1545,15 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         if halted_segments is not None:
             problem["halted_segments"] = halted_segments
         return problem
+    spike_verdict = None
+    if tier == rc.SPIKE_CLASS:
+        if outputs is not None and "verdict.md" not in outputs:
+            return _err("tier spike requires verdict.md among outputs", deliverable=False)
+        spike_verdict, problem = _spike_verdict(scratch)
+        if problem:
+            return _err(problem, deliverable=False)
+        if topic is None:
+            topic = _SPIKE_TOPIC
     open_claims = 0
     if tier == "scouts":
         report = _research_grounding.GROUNDING_REPORT
@@ -1435,6 +1610,8 @@ def _close_sync(worktree: Path, params: dict) -> dict:
             return _err(f"group_runs must include this run_id {run_id!r}: {group_runs!r}")
     sizing_rel = None
     audience = None
+    output_class = None
+    sized = None
     if sizing is not None:
         sized = contained_path(worktree / sizing, [worktree])
         if sized is None:
@@ -1443,22 +1620,24 @@ def _close_sync(worktree: Path, params: dict) -> dict:
             return _err(f"sizing is not on disk: {sizing!r}")
         sizing_rel = os.path.normpath(sizing).replace("\\", "/")
         audience = _sizing_audience(sized)
+        output_class = _sizing_output_class(sized)
     meta = {
         "tier": tier, "value_class": value_class, "sizing": sizing, "sizing_rel": sizing_rel,
-        "audience": audience,
-        "group_runs": group_runs, "topic": topic,
+        "audience": audience, "output_class": output_class,
+        "group_runs": group_runs, "topic": topic, "spike_verdict": spike_verdict,
         "required_outputs": [*(params.get("require_outputs") or ()), *(require_segment_outputs or ())],
         "session_id": str(params.get("session_id") or "") or resolve_current_session_id(worktree),
     }
     rag_verdict = _rag_gate(
-        worktree, run_id, meta["session_id"], halted_segments, gate_segment_dirs, scratch_raw)
+        worktree, run_id, meta["session_id"], halted_segments, gate_segment_dirs, scratch_raw,
+        web_only=_web_only_research(scratch, sized))
     halted_by = rag_verdict.get("halted_by") if rag_verdict else None
     if halted_by:
         _stamp_rag_use(worktree, run_id, rag_verdict)
         halt = {
             "exit_code": 0, "committed": False, "halted": halted_by.get("halted"),
             "halted_by": halted_by, "rag_use": rag_verdict,
-            "next_action": f"re-run stage {run_id} with example-retrieval-repo ({halted_by.get('halted')})",
+            "next_action": _halt_next_action(run_id, halted_by, params.get("rerun_emit")),
         }
         if halted_segments is not None:
             halt["halted_segments"] = halted_segments
@@ -1484,11 +1663,32 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     return result
 
 
+def _halt_next_action(run_id: str, halted_by: dict, rerun_emit: object = None) -> "str | dict":
+    """The halt's ``next_action``: a ``dispatch.emit`` call with ``labels`` for a cadence halt carrying ``rerun_emit`` (original pipeline-route params), else prose."""
+    halted = halted_by.get("halted")
+    if halted == "example_retrieval_repo_cadence" and isinstance(rerun_emit, dict) and (
+        rerun_emit.get("pipeline") or rerun_emit.get("research") is True or rerun_emit.get("from_sizing")
+    ):
+        chained = not rerun_emit.get("pipeline")
+        labels = []
+        for a in halted_by.get("agents") or ():
+            if not (isinstance(a, dict) and a.get("label")):
+                continue
+            segment = a.get("segment")
+            if chained and not isinstance(segment, str):
+                return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
+            labels.append(f"{segment}/{a['label']}" if chained and segment else a["label"])
+        if labels:
+            return {"op": "dispatch.emit", "params": {**rerun_emit, "labels": list(dict.fromkeys(labels))}}
+    return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
+
+
 def _rag_gate(
     worktree: Path, run_id: str, session_id: str,
     halted_segments: Optional[list] = None, segment_dirs: Optional[list] = None, scratch_dir: str = "",
+    web_only: bool = False,
 ) -> Optional[dict]:
-    """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none).
+    """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none, or ``web_only`` research).
 
     An unreadable transcript is ``transcript_unreadable`` without ``halted_by``: unknown never halts.
     """
@@ -1498,7 +1698,7 @@ def _rag_gate(
         verdict = stage_rag_gate_op._handler(
             {"repo_root": str(worktree), "run_id": run_id, "session_id": session_id, "stage": "research",
              "halted_segments": list(halted_segments or ()), "segment_dirs": list(segment_dirs or ()),
-             "scratch_dir": scratch_dir},
+             "scratch_dir": scratch_dir, "web_only": web_only},
             worktree,
         )
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero and never halts

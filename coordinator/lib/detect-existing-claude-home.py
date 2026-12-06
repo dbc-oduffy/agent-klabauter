@@ -56,18 +56,16 @@ def _import_main():
 def main() -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        # AGENT_KLABAUTER_ROOT resolution failed. This is a best-effort advisory
-        # classifier — never block the caller's install flow.
+    except (RuntimeError, ImportError) as exc:
+        # invariant: advisory classifier, never blocks the caller's install flow.
+        from engine_failure import message
+
         print(
-            f"detect-existing-claude-home.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 0
-    except ImportError as exc:
-        print(
-            "detect-existing-claude-home.py: "
-            f"coordinator_core.ops.detect_existing_claude_home not importable: {exc}",
+            message(
+                "detect-existing-claude-home.py",
+                exc,
+                effect="The check did not run; the install continues without it.",
+            ),
             file=sys.stderr,
         )
         return 0

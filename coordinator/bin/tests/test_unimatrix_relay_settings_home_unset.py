@@ -60,7 +60,7 @@ def test_file_relay_put_lands_under_the_default_home(tmp_path):
     done = subprocess.run([sys.executable, str(BIN / "unimatrix-file-relay.py"), "--peer", "box"], input=b"",
                           env=bare_env(tmp_path, "put thing"), capture_output=True, timeout=60)
     assert b"MissingSettingsError" not in done.stderr
-    assert (tmp_path / ".coordinator-claude-settings" / "unimatrix" / "drop" / "box").is_dir()
+    assert (tmp_path / ".agent-coordinator-settings" / "unimatrix" / "drop" / "box").is_dir()
 
 
 def test_relay_loaded_roster_resolves_the_default_home(tmp_path, monkeypatch):
@@ -69,8 +69,8 @@ def test_relay_loaded_roster_resolves_the_default_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     helpers = load("unimatrix-relay").load_roster()
-    assert helpers.settings_home() == tmp_path / ".coordinator-claude-settings"
-    assert helpers.default_key().startswith(str(tmp_path / ".coordinator-claude-settings"))
+    assert helpers.settings_home() == tmp_path / ".agent-coordinator-settings"
+    assert helpers.default_key().startswith(str(tmp_path / ".agent-coordinator-settings"))
 
 
 def test_an_ordinary_roster_caller_still_refuses(monkeypatch):
@@ -88,7 +88,7 @@ def unset_home(tmp_path, monkeypatch):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    return tmp_path / ".coordinator-claude-settings"
+    return tmp_path / ".agent-coordinator-settings"
 
 
 def test_delivery_helpers_resolve_the_default_home(tmp_path, monkeypatch):
@@ -254,12 +254,63 @@ def test_supervisor_paths_resolve_the_default_home_with_the_variable_unset(tmp_p
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     roster = load("unimatrix-roster")
-    base = tmp_path / ".coordinator-claude-settings" / "unimatrix"
+    base = tmp_path / ".agent-coordinator-settings" / "unimatrix"
     assert roster.stop_request_path(123) == base / "stop-123.json"
-    assert roster.delivery_settings_home() == tmp_path / ".coordinator-claude-settings"
+    assert roster.delivery_settings_home() == tmp_path / ".agent-coordinator-settings"
 
 
 def test_supervisor_paths_honor_the_variable_when_set(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "h"))
     roster = load("unimatrix-roster")
     assert roster.stop_request_path(7) == tmp_path / "h" / "unimatrix" / "stop-7.json"
+
+
+_RESOLVERS = [("unimatrix-roster", "delivery_settings_home"), ("unimatrix-relay", "settings_home"),
+              ("unimatrix-bridge", "settings_home"), ("unimatrix-inbox", "settings_home"),
+              ("unimatrix-passphrase", "settings_home"), ("unimatrix-install", "settings_home"),
+              ("unimatrix-agy-hook-pretool", "settings_home")]
+
+
+@pytest.mark.parametrize("source", ["SHIM_SOURCE", "VIBE_SHIM_SOURCE"])
+def test_the_generated_hook_shims_resolve_the_default_home_in_order(tmp_path, monkeypatch, source):
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    ns = {"__name__": "shim"}
+    exec(getattr(load("unimatrix-plugin-gen"), source), ns)
+    new, legacy = tmp_path / ".agent-coordinator-settings", tmp_path / ".coordinator-claude-settings"
+    assert ns["settings_home"]() == new
+    legacy.mkdir()
+    assert ns["settings_home"]() == legacy
+    new.mkdir()
+    assert ns["settings_home"]() == new
+
+
+@pytest.mark.parametrize("module,fn", _RESOLVERS)
+def test_default_home_follows_the_new_then_legacy_then_new_order(tmp_path, monkeypatch, module, fn):
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    resolve = getattr(load(module), fn)
+    new, legacy = tmp_path / ".agent-coordinator-settings", tmp_path / ".coordinator-claude-settings"
+    assert resolve() == new
+    legacy.mkdir()
+    assert resolve() == legacy
+    new.mkdir()
+    assert resolve() == new
+
+
+@pytest.mark.parametrize("module,fn", _RESOLVERS)
+def test_an_override_naming_the_legacy_default_is_stale_only_once_the_new_one_exists(tmp_path, monkeypatch, module, fn):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    new, legacy = tmp_path / ".agent-coordinator-settings", tmp_path / ".coordinator-claude-settings"
+    legacy.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(legacy))
+    resolve = getattr(load(module), fn)
+    assert resolve() == legacy
+    new.mkdir()
+    assert resolve() == new
+    other = tmp_path / "elsewhere"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(other))
+    assert resolve() == other

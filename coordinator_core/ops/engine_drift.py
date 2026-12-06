@@ -352,4 +352,10 @@ def _engine_drift(params: dict, repo_root=None) -> dict:
     Returns probe_engine_drift()'s result: state, running_sha (the engine identity
     checked), floor_sha, basis, source_head, engine_head, plus offer/notice/cause per state.
     """
-    return probe_engine_drift()
+    result = probe_engine_drift()
+    from coordinator_core import agy_grant_guard
+
+    marker = agy_grant_guard.read_marker()
+    if marker:
+        result = {**result, "agy_grant_tamper": marker}
+    return result

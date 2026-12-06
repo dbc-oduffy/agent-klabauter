@@ -46,7 +46,6 @@ _WAVE_OP_RELAY = "review:coordinator:op-relay"
 #: Op-wrapper legs with no preceding agent to fold into, haiku-bound. Shrink-only.
 _RUNTIME_FLOOR: frozenset[Key] = frozenset(
     {
-        ("ask", "gate"),
         ("ask", "commit"),
         ("ask", "halt-commit"),
         ("ask", "commit:wave-"),
@@ -116,7 +115,7 @@ def _ask(**over) -> str:
     kw = dict(
         repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1", session_id=None,
         wrap_stage=lambda text: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
-        roadmap_blitz_text=_ROADMAP_TEXT, **REVIEW_KW,
+        roadmap_blitz_text=_ROADMAP_TEXT, staged_out={}, **REVIEW_KW,
     )
     kw.update(over)
     return ask_compose.compose_ask_script(**kw)
@@ -331,7 +330,7 @@ def test_every_emitted_leg_is_declared(tmp_path):
 
 def test_a_deleted_register_entry_names_its_leg(tmp_path):
     emitted = _emitted(tmp_path)
-    for victim in (("ask", "gate"), ("grind", "verify-op"), ("emit", "work:")):
+    for victim in (("ask", "halt-commit"), ("grind", "verify-op"), ("emit", "work:")):
         register = [d for d in lr.REGISTER if (d.workflow, d.label) != victim]
         assert _undeclared(emitted, register) == [victim]
 
@@ -339,8 +338,9 @@ def test_a_deleted_register_entry_names_its_leg(tmp_path):
 def test_the_composed_set_reaches_every_workflow_and_the_hidden_legs(tmp_path):
     emitted = _emitted(tmp_path)
     assert {wf for wf, _ in emitted} == {"ask", "emit", "grind", "reverify", "review"}
-    for key in (("ask", "size-reword"), ("ask", "gate"), ("ask", "commit"), ("grind", "verify-op")):
+    for key in (("ask", "size-reword"), ("ask", "commit"), ("grind", "verify-op")):
         assert key in emitted, f"{key} is no longer composed: the ratchet fixtures lost it"
+    assert ("ask", "gate") not in emitted, "the gate verdict is computed in-process: no `gate` leg is composed"
 
 
 _RETIRED_MECHANICAL_LEGS = (
@@ -387,11 +387,12 @@ def test_the_relay_refusal_fires_on_a_stray_executor_leg():
     assert _relay_offenders({key: [leg]}) == {
         key: ("return its JSON reply verbatim", "Run exactly `", "rev-parse HEAD")
     }
-    assert _relay_offenders({("ask", "gate"): [leg]}) == {}
+    assert _relay_offenders({("ask", "commit"): [leg]}) == {}
 
 
-#: Plan-blitz and roadmap-blitz titles are DoE's, passed through as given.
-_PASSED_THROUGH_TITLES = frozenset({"Size", "Plan", "Synthesize", "roadmap-blitz"})
+#: Plan-blitz and roadmap-blitz titles are DoE's, passed through as given; the roadmap script's `gate` title
+#: marks its in-process verdict, which spawns no agent.
+_PASSED_THROUGH_TITLES = frozenset({"Size", "Plan", "Synthesize", "roadmap-blitz", "gate"})
 _RETIRED_ASK_LEGS = ("test:terminal", "docs", "ledger-check", "review:coordinator:review-prep")
 #: The push belongs to the DR-329 cadence, never to a leg.
 _RETIRED_EMIT_LEGS = ("checkpoint-push:", "check:")
@@ -475,7 +476,7 @@ def test_an_undeclared_leg_fails_by_name():
         assert "undeclared leg (ask, no-such-leg): add a LegDecl" in str(err)
     else:
         raise AssertionError("an undeclared leg was looked up without failing")
-    assert _declared("ask", "gate").label == "gate"
+    assert _declared("ask", "commit").label == "commit"
 
 
 _FOLDED_ASK_LEGS = ("plan-prep-gate", "sizing-probe", "xs-plan-stage")
@@ -540,7 +541,7 @@ def test_earns_its_cost_is_refused_on_a_mechanical_leg(tmp_path):
 
 def test_the_refusal_still_refuses_what_the_exemption_does_not_cover():
     mechanical = lr.EmittedLeg("x", "p", _MECHANICAL_TYPE, _MECHANICAL_MODEL)
-    assert _earns_its_cost_refusal(("ask", "gate"), mechanical)
+    assert _earns_its_cost_refusal(("ask", "commit"), mechanical)
     assert _earns_its_cost_refusal(("grind", "triage"), mechanical) is None
     assert _earns_its_cost_refusal(("grind", "verify-op"), lr.EmittedLeg("x", "p", OP_RUNNER_AGENT_TYPE, "haiku"))
     assert _earns_its_cost_refusal(("grind", "fix"), lr.EmittedLeg("x", "p", _MECHANICAL_TYPE, "sonnet")) is None
@@ -571,8 +572,8 @@ _ASK_AUTHORING_LEGS: frozenset[str] = frozenset(
     {
         "size", "size-retry", "size-reword", "accept", "apply-rulings", "footprint", "plan", "plan-review", "plan-revise", "plan-patch",
         "plan-prep-repair", "pull-split", "xl-exit", "work:", "halt-fix", "ledger-fix:", "ledger-late",
-        "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "ledger-recovery-record", "ledger-reverify", "remnant-complete",
-        "remnant-record", "remnant-rejudge", "remnant-reverify", "verify", "status-reask:", "review:coordinator:code-reviewer",
+        "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "owed-run", "ledger-reverify", "remnant-complete",
+        "remnant-rejudge", "remnant-reverify", "verify", "status-reask:", "review:coordinator:code-reviewer",
         "review:coordinator:integrator",
     }
 )

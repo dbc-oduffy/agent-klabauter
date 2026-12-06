@@ -212,8 +212,9 @@ def _basetemp_clause(repo_root: Optional[Path]) -> str:
 
 
 _ADMIT_PEAK_SEED_GIB = 4
-_ADMIT_RETRIES = 60
 _ADMIT_PAUSE_S = 30
+_ADMIT_PAUSE_MAX_S = 300
+_ADMIT_NOTICE_PERIOD_S = 900
 _ADMIT_KEY = "reverify-pytest"
 #: Slot wait bound for the `admit` CLI: under the 600 s ceiling of an agent's shell tool call.
 _ADMIT_SLOT_WAIT_S = 540.0
@@ -229,12 +230,13 @@ _ADMIT_GATE = (
     f"`python coordinator/bin/box-memory-snapshot.py --command-key {_ADMIT_KEY} "
     f"--admit-peak <largest peak GiB seen so far, {_ADMIT_PEAK_SEED_GIB} for the first batch> "
     "--register-pid <this shell's pid>`. Exit 0 (ADMIT): continue to the slot request. Exit 4 (HOLD): wait "
-    f"{_ADMIT_PAUSE_S} seconds and re-run the same admit, up to {_ADMIT_RETRIES} times; a HOLD "
-    "never skips, fails or stops the batch, the run or any other work. Any other exit: do not start "
+    f"{_ADMIT_PAUSE_S} seconds, doubling each time to at most {_ADMIT_PAUSE_MAX_S} seconds, and re-run the same admit "
+    "until it admits; a HOLD never skips, fails or stops the batch, the run or any other work, and no count of HOLDs "
+    f"ends the wait. Once every {_ADMIT_NOTICE_PERIOD_S} seconds of holding, state in `summary` that the batch is held "
+    "on box memory and still waiting. Any other exit: do not start "
     "the batch; report it in `summary`. A batch whose peak is over 2 GiB then needs the Group EM's slot: run "
     f"`{_SLOT_ADMIT_CMD}` with a 600000 ms tool timeout; exit 0 starts the batch, exit 3 leaves it unrun (return status `error` naming "
-    "the denial). If every retry holds, leave the batch unrun and return status "
-    "`error` naming the HOLD. After each batch run "
+    "the denial). After each batch run "
     f"`python coordinator/bin/box-memory-snapshot.py --command-key {_ADMIT_KEY} "
     "--release-pid <this shell's pid> --record-peak <that batch's peak GiB>`, so the next admit uses it. "
 )

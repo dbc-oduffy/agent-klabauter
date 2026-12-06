@@ -191,8 +191,8 @@ def test_clone_remedy_route_is_not_refused_by_its_own_guard(repo, tmp_path: Path
     nowhere = tmp_path / "norepo"
     nowhere.mkdir()
 
-    refused = _reason(_sub_check(f"git clone {repo} {repo}", nowhere))
-    assert "empty or absent" in refused
+    refused = _reason(_sub_check(f"git clone --template=/x {repo} {scratchpad / 'bad'}", nowhere))
+    assert "--template" in refused
 
     named_route = f"git clone {repo} {scratchpad / 'head-clone-73'}"
     assert _sub_check(named_route, nowhere) is None
@@ -200,7 +200,8 @@ def test_clone_remedy_route_is_not_refused_by_its_own_guard(repo, tmp_path: Path
 
 def test_clone_into_an_absent_dir_passes_and_into_a_populated_dir_denies(repo, tmp_path: Path) -> None:
     assert _sub_check(f"git clone {repo} {tmp_path / 'elsewhere' / 'c'}", repo) is None
-    assert "empty or absent" in _reason(_sub_check(f"git clone {repo} {repo}", repo))
+    assert _sub_check(f"git clone {repo} {repo}", repo) is None
+    assert "refused" in _reason(_sub_check(f"git clone -u /x {repo} {tmp_path / 'elsewhere' / 'd'}", repo))
 
 
 # --- bump_foreign_repo_write: a ff-only mirror catch-up passes, a non-ff write still routes -------

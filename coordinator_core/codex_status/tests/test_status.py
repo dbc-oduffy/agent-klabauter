@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -13,8 +12,6 @@ from coordinator_core.usage.price_table import estimate_usd, RATE_PROVENANCE
 
 ROOT = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
 CHILD = "01a1b63c-040a-76f2-a9b9-929d9a0d0099"
-
-GAUGE = re.compile(r"[▰▱]{5} \d+%")
 
 
 def metadata(sid, parent=None):
@@ -86,7 +83,7 @@ def test_workflow_canonical_usage_and_unpriced_models_remain_visible():
     ingest(state, record, {})
     value = summary(state)
     assert value["unpriced_events"] == 1
-    assert render(value).endswith("+")
+    assert "coverage incomplete" in render(value)
 
 
 def test_partial_json_lines_and_bounded_progress(tmp_path):
@@ -110,14 +107,18 @@ def test_unknown_route_and_prices_never_render_confident_zero(tmp_path, monkeypa
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     peers = tmp_path / "unimatrix" / "peers.json"
     peers.parent.mkdir()
-    peers.write_text(json.dumps({"peers": [{"name": "actual-route", "vendor": "codex", "target": ROOT}]}))
+    (peers.parent / "router").mkdir()
+    (peers.parent / "router" / "footer-routes.json").write_text(json.dumps({"codex": {ROOT: "actual-route"}}))
     assert registered_alias(ROOT) == "actual-route"
     assert registered_alias(CHILD) is None
     text = render(summary(empty(ROOT)))
-    assert text.split(" · ")[:3] == ["unknown", "unknown", "unknown"] and text.endswith("unknown") and "0.00" not in text
+    assert text.split(" · ")[:4] == ["unknown", "unknown", "wf idle", "model not yet observed"]
+    assert "0.00" not in text
     assert "route?" not in text and "context?" not in text and "~$?" not in text
-    assert "▱▱▱▱▱ –" in render({"remaining_percent": 80, "alias": "a"}) and "%" not in render({"remaining_percent": 80})
-    assert "▰▰▱▱▱ 40%" in render({"budget_used_percent": 40})
+    assert render({"remaining_percent": 80, "alias": "a"}).count("unknown") >= 2 and "ctx" not in render({"remaining_percent": 80})
+    assert "40% ctx" in render({"context_percent": 40, "context_percent_basis": "compaction"})
+    assert "40% win" in render({"context_percent": 40, "context_percent_basis": "window"})
+    assert "ctx left" not in render({"context_percent": 40})
 
 
 def test_discovery_joins_parent_identity_not_same_repository(tmp_path):
@@ -173,7 +174,9 @@ def test_unknown_model_only_never_renders_zero_priced_usage():
         ingest(state, event, source)
     value = summary(state)
     assert value["unpriced_events"] == 1 and value["priced_events"] == 0
-    assert render(value).endswith("unknown") and "~$?" not in render(value)
+    shown = render(value)
+    assert shown.split(" · ")[:2] == ["unknown", "unknown"]
+    assert "~$" not in shown
 
 
 def test_canonical_native_overlap_needs_an_actual_request_join():
@@ -226,8 +229,14 @@ def test_canonical_alias_preference_still_requires_actual_transport_projection(t
     peers.write_text(json.dumps({"peers": [{"name": name, "vendor": "codex", "target": ROOT}
                                            for name in ("legacy-route", "canonical-route")]}))
     monkeypatch.setattr(external_registry, "lookup", lambda sid: {"session_id": sid, "address_version": 1, "name": "canonical-route"})
+    assert registered_alias(ROOT) is None
+    (peers.parent / "router").mkdir()
+    route_file = peers.parent / "router" / "footer-routes.json"
+    route_file.write_text(json.dumps({"codex": {ROOT: "canonical-route"}}))
     assert registered_alias(ROOT) == "canonical-route"
     monkeypatch.setattr(external_registry, "lookup", lambda sid: {"session_id": sid, "address_version": 1, "name": "not-projected"})
+    assert registered_alias(ROOT) == "canonical-route"
+    route_file.write_text("{}")
     assert registered_alias(ROOT) is None
 
 
@@ -243,27 +252,41 @@ def _snapshot_with_config(tmp_path, monkeypatch, config):
     return snapshot({"session_id": ROOT, "rollouts": [str(path)]})
 
 
-def test_snapshot_derives_before_compact_from_configured_auto_compact_limit(tmp_path, monkeypatch):
+def test_snapshot_renders_used_toward_compaction_from_configured_auto_compact_limit(tmp_path, monkeypatch):
     value = _snapshot_with_config(tmp_path, monkeypatch, "model_auto_compact_token_limit = 380000\n")
-    assert value["before_compact_percent"] == pytest.approx(value["remaining_percent"] - 20)
+    assert value["context_percent_basis"] == "compaction"
+    assert value["context_percent"] == pytest.approx((100 - value["remaining_percent"]) / (100 * 380000 / value["context_window"]) * 100)
     assert "380000" in value["context_basis"]
-    assert GAUGE.search(value["text"]) and value["text"].startswith("unknown ·")  # no alias is registered here
-    assert value["budget_used_percent"] == pytest.approx((100 - value["remaining_percent"]) / 80 * 100)
+    assert " ctx · " in value["text"] and "ctx left" not in value["text"]
+
+
+def test_snapshot_at_three_quarters_of_the_limit_renders_75_ctx(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import snapshot
+    _snapshot_with_config(tmp_path, monkeypatch, "model_auto_compact_token_limit = 800\n")
+    path = tmp_path / "root.jsonl"
+    observed = usage(500, 0, 100)
+    observed["payload"]["info"]["model_context_window"] = 1000
+    write(path, [metadata(ROOT), context("turn"), observed])
+    value = snapshot({"session_id": ROOT, "rollouts": [str(path)]})
+    assert value["auto_compact_token_limit"] == 800
+    assert value["context_percent"] == pytest.approx(75)
+    assert "75% ctx" in value["text"]
 
 
 @pytest.mark.parametrize("config", [None, "model = 'x'\n", "model_auto_compact_token_limit = 0\n",
                                     "model_auto_compact_token_limit = 'big'\n", "= not toml ["])
-def test_snapshot_without_a_usable_limit_renders_context_unknown(tmp_path, monkeypatch, config):
+def test_snapshot_without_a_usable_limit_renders_window_percent(tmp_path, monkeypatch, config):
     value = _snapshot_with_config(tmp_path, monkeypatch, config)
-    assert "before_compact_percent" not in value and "configured" not in value["context_basis"]
-    assert "▱▱▱▱▱ –" in value["text"] and not GAUGE.search(value["text"]) and value["text"].startswith("unknown ·")
+    assert value["context_percent_basis"] == "window" and "configured" not in value["context_basis"]
+    assert value["context_percent"] == pytest.approx(100 - value["remaining_percent"])
+    assert " win · " in value["text"] and " ctx" not in value["text"]
 
 
 def test_snapshot_uses_selected_profile_limit(tmp_path, monkeypatch):
     value = _snapshot_with_config(tmp_path, monkeypatch,
         "profile = 'work'\nmodel_auto_compact_token_limit = 100000\n"
         "[profiles.work]\nmodel_auto_compact_token_limit = 380000\n")
-    assert value["before_compact_percent"] == pytest.approx(value["remaining_percent"] - 20)
+    assert value["auto_compact_token_limit"] == 380000
 
 
 @pytest.mark.parametrize("global_scope,profile_scope,observed_scope,known", [
@@ -290,8 +313,8 @@ def test_footer_uses_matching_compaction_scope(tmp_path, monkeypatch, global_sco
             for event in (turn, usage(1000, 500, 100)):
                 out.write(json.dumps(event) + "\n")
         value = snapshot({"session_id": ROOT, "rollouts": [str(path)]})
-    assert ("before_compact_percent" in value) is known
-    assert bool(GAUGE.search(value["text"])) is known and ("▱▱▱▱▱ –" in value["text"]) is not known
+    assert (value["context_percent_basis"] == "compaction") is known
+    assert (" ctx" if known else " win") in value["text"]
 
 
 def test_observed_session_limit_overrides_ambient_config(tmp_path, monkeypatch):
@@ -303,7 +326,8 @@ def test_observed_session_limit_overrides_ambient_config(tmp_path, monkeypatch):
     with path.open('a') as out:
         out.write(''.join(json.dumps(e) + '\n' for e in [current, usage(1000, 500, 100)]))
     value = snapshot({"session_id": ROOT, "rollouts": [str(path)]})
-    assert value["before_compact_percent"] == pytest.approx(value["remaining_percent"] - 20)
+    assert value["auto_compact_token_limit"] == 380000
+    assert value["context_percent_basis"] == "compaction"
     assert "observed" in value["context_basis"]
 
 
@@ -312,7 +336,7 @@ def test_configured_limit_without_usage_stays_unknown(tmp_path, monkeypatch):
     _snapshot_with_config(tmp_path, monkeypatch, "model_auto_compact_token_limit = 380000\n")
     other = "01a1b63c-040a-76f2-a9b9-929d9a0d0100"
     value = snapshot({"session_id": other})
-    assert "before_compact_percent" not in value
+    assert "context_percent" not in value and "ctx" not in value["text"] and "win" not in value["text"]
 
 
 @pytest.mark.parametrize('version,expected', [('0.171.0', True), ('other', False)])
@@ -327,7 +351,7 @@ def test_inherited_model_limit_requires_matching_runtime_version(tmp_path, monke
     meta['payload']['cli_version'] = '0.171.0'
     write(path, [meta, context('runtime'), usage(1000, 500, 100)])
     value = snapshot({'session_id': ROOT, 'rollouts': [str(path)]})
-    assert ('before_compact_percent' in value) == expected
+    assert (value['context_percent_basis'] == 'compaction') == expected
     if expected:
         assert 'runtime model default' in value['context_basis']
 
@@ -352,7 +376,7 @@ def test_runtime_raw_window_compaction_and_overrides(tmp_path, monkeypatch, conf
     write(path, [meta, turn, observed])
     result = snapshot({'session_id': ROOT, 'rollouts': [str(path)]})
     assert result['auto_compact_token_limit'] == expected
-    assert result['before_compact_percent'] == pytest.approx(100 * (expected - 1100) / (raw * .95))
+    assert result['context_percent'] == pytest.approx(100 * 1100 / expected)
     assert result['model'] == 'gpt-6.2-astra'
 
 
@@ -396,10 +420,11 @@ def test_observed_raw_window_resolves_without_catalog(tmp_path, monkeypatch, cat
     value = snapshot({'session_id': ROOT, 'rollouts': [str(path)]})
     assert value.get('auto_compact_token_limit') == expected
     if expected is not None:
-        assert value['before_compact_percent'] == pytest.approx(100 * (expected - 1100) / 258400)
+        assert value['context_percent'] == pytest.approx(100 * 1100 / expected)
+        assert value['context_percent_basis'] == 'compaction'
         assert 'observed raw context window' in value['context_basis']
     else:
-        assert 'before_compact_percent' not in value
+        assert value['context_percent_basis'] == 'window'
 
 
 @pytest.mark.parametrize("response,events,expected", [
@@ -430,11 +455,408 @@ def test_provider_response_overlap(response, events, expected, journal_first):
     assert any("overlap" in warning for warning in result["warnings"]) == (response == "broker:1")
 
 
-def test_render_is_the_canonical_line_with_the_workflow_last():
+def test_render_omits_only_the_fields_the_native_footer_shows_and_marks_the_workflow():
     base = {"alias": "a", "model": "m", "effort": "e", "usd": 1.0, "priced_events": 1, "backlog_complete": True,
             "coverage": {"subagents": True}}
-    assert render(base) == "a · m · e · ▱▱▱▱▱ – · ~$1.00"
+    assert render(base).split(" · ") == ["a", "unknown", "~$1.00", "wf idle", "m", "e"]
     run = {"run_id": "0123456789", "stage": "build", "terminal_outcome": None}
-    assert render({**base, "workflow": run}).split(" · ")[-1] == "wf 0123456789 build"
-    assert render({**base, "workflow": {**run, "terminal_outcome": "halted"}}).split(" · ")[-1] == "wf 0123456789 halted"
+    from coordinator_core.codex_status.hook import status_title
+
+    title = status_title({**base, "context_percent": 60, "workflow": run})
+    assert title.split(" · ")[:4] == ["a", "▰▰▰▱▱ 60% ctx", "~$1.00", "wf 0123456789 build"]
+    assert render(base).endswith(" · m · e")
+    assert len(title.splitlines()) == 1
+    assert "wf 0123456789 halted" in render({**base, "workflow": {**run, "terminal_outcome": "halted"}})
     assert "wf " not in render({**base, "workflow": {"stage": "build"}})
+
+
+RUN = {"run_id": "run-2026-12-03-abcdef", "stage": "review", "terminal_outcome": None,
+       "next_action": "coordinator-invoke workflow.fire_wait '{\"fire_id\":\"f1\"}'", "freshness": "live"}
+
+
+def test_footer_renders_next_action_stale_and_terminal_outcome():
+    from coordinator_core.tui_status.fields import footer
+
+    assert footer(RUN) == f"wf run-2026-12-03-abcdef review -> {RUN['next_action']}"
+    assert footer(RUN, compact=True) == "wf review"
+    assert footer({**RUN, "freshness": "stale"}) == "wf run-2026-12-03-abcdef review -> stale"
+    assert footer({**RUN, "next_action": None}) == "wf run-2026-12-03-abcdef review"
+    assert footer({"run_id": "r", "stage": "build"}) == "wf r build"
+    done = {**RUN, "stage": "landed", "terminal_outcome": "landed", "freshness": "terminal"}
+    assert footer(done) == "wf run-2026-12-03-abcdef landed"
+    failed = {**done, "terminal_outcome": "failed", "exit_code": 1}
+    assert footer(failed) == "wf run-2026-12-03-abcdef failed exit 1"
+    assert footer(RUN, tail=False) == "wf run-2026-12-03-abcdef review"
+
+
+def test_title_keeps_run_id_and_stage_when_the_tail_does_not_fit(monkeypatch):
+    from coordinator_core.codex_status.hook import status_title
+
+    value = {"alias": "a", "context_percent": 60, "usd": 1.0, "priced_events": 1,
+             "backlog_complete": True, "coverage": {"subagents": True}, "workflow": RUN}
+    base = "a · ▰▰▰▱▱ 60% ctx · ~$1.00"
+    for columns in ("300", "10"):
+        monkeypatch.setenv("COLUMNS", columns)
+        assert status_title(value).startswith(f"{base} · wf run-2026…abcdef review · ")
+        assert render(value).startswith(f"{base} · wf run-2026-12-03-abcdef review -> {RUN['next_action']}")
+
+
+REAL_IDS = ("ask-20261203T212859-001d69", "ask-20261203T161019-08a3dc")
+
+
+def test_run_label_keeps_the_distinguishing_tail_for_the_two_real_run_ids(monkeypatch):
+    from coordinator_core.codex_status.hook import status_title
+    from coordinator_core.tui_status.fields import footer, run_label
+
+    assert [run_label(r) for r in REAL_IDS] == ["ask-001d69", "ask-08a3dc"]
+    assert run_label("r1") == "r1"
+    shown = set()
+    for run_id in REAL_IDS:
+        run = {"run_id": run_id, "stage": "halted", "terminal_outcome": "failed", "freshness": "terminal"}
+        assert footer(run, compact=True, label=True) == f"wf {run_label(run_id)} failed"
+        assert footer(run, compact=True) == "wf failed"
+        value = {"alias": "a", "context_percent": 60, "usd": 1.0, "priced_events": 1,
+                 "backlog_complete": True, "coverage": {"subagents": True}, "workflow": run}
+        title = status_title({**value, "model": "gpt-6.1-sol", "effort": "high"})
+        assert title == f"a · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf {run_label(run_id)} failed · gpt-6.1-sol · high"
+        assert len(title.split(" · ")[3]) <= 80 - len("a · ▰▰▰▱▱ 60% ctx · ~$1.00 · ")
+        shown.add(title)
+    assert len(shown) == 2
+
+
+@pytest.mark.parametrize("columns", (80, 120))
+def test_title_replay_keeps_the_run_tail_and_outcome_under_the_native_crop(columns):
+    from coordinator_core.codex_status.hook import status_title
+
+    run = {"run_id": "ask-20261203T212859-001d69", "stage": "halted", "terminal_outcome": "failed",
+           "freshness": "terminal", "next_action": "workflow.fire_wait"}
+    value = {"alias": "unimatrix-one-codex-session", "context_percent": 42, "usd": 1.5, "priced_events": 1,
+             "backlog_complete": True, "coverage": {"subagents": True}, "workflow": run,
+             "model": "gpt-6.1-sol", "effort": "high"}
+    cropped = status_title(value)[:columns]
+    assert "ask-001d69" in cropped and "failed" in cropped
+    assert "ask-20261203T212859" not in cropped
+    assert "ask-20261203T212859-001d69" in render(value)
+
+
+@pytest.mark.parametrize("columns", (80, 120))
+def test_concurrent_asks_stay_distinct_with_the_model_on_the_line_at_80_and_120(columns):
+    from coordinator_core.codex_status.hook import status_title
+
+    runs = [{"run_id": f"ask-20261204T104052-3df0f{n}", "stage": "review", "terminal_outcome": None,
+             "freshness": "live", "next_action": "workflow.fire_wait"} for n in (2, 3)]
+    rows = [status_title({"alias": "coordinator-content-repo-codex-mac-mini-loc-32", "context_percent": 42, "usd": 1.5,
+                          "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": True},
+                          "workflow": run, "model": "gpt-6.2-sol", "effort": "medium",
+                          "native_footer_items": ["thread-name", "model-with-reasoning"]})[:columns]
+            for run in runs]
+    assert rows[0] != rows[1]
+    assert all("review" in row and f"ask-3df0f{n}" in row for row, n in zip(rows, (2, 3)))
+
+
+def test_reference_model_equals_the_shared_reference():
+    from coordinator_core.codex_status.render import reference_model
+    from coordinator_core.tui_status.model import REFERENCE
+
+    assert reference_model() == REFERENCE
+
+
+def test_session_status_carries_next_action_and_freshness_and_reads_old_rows(tmp_path):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status import session_status as status
+
+    owner = status.SessionOwner(ROOT, "gen-1")
+    store = status.SessionStatusStore(tmp_path, resolve_owner=lambda sid: owner)
+    run = SessionRun("r1", "review", next_action="do-it", freshness="stale")
+    store.publish(owner, run=run)
+    assert store.read(ROOT).run == run
+    path = store._path(owner)
+    row = json.loads(path.read_bytes())
+    for key in ("next_action", "freshness"):
+        del row["run"][key]
+    path.write_bytes(json.dumps(row).encode())
+    old = store.read(ROOT).run
+    assert (old.next_action, old.freshness, old.stage) == (None, None, "review")
+
+
+def test_native_title_places_the_workflow_token_ahead_of_model_and_effort_without_a_width_read(monkeypatch):
+    from coordinator_core.codex_status.hook import status_title
+
+    monkeypatch.setenv("COLUMNS", "20")
+    value = {"alias": "codex-short", "context_percent": 60, "remaining_percent": 68,
+             "auto_compact_token_limit": 800, "context_window": 1000, "usd": 1.0, "priced_events": 1,
+             "backlog_complete": True, "model": "gpt-long-model-name", "effort": "high",
+             "workflow": {"run_id": "r1", "stage": "build"}}
+    assert status_title(value) == "codex-short · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf r1 build · gpt-long-model-name · high"
+
+
+def test_snapshot_reads_back_the_owned_fire_through_current_workflow(tmp_path, monkeypatch):
+    from coordinator_core.codex_status import hook
+
+    run = {"run_id": "ask-20261204T004806-7acd3b", "stage": "review", "terminal_outcome": None,
+           "fire_id": "f-77", "exit_code": None, "next_action": "wait", "freshness": "live"}
+    seen = []
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: seen.append(sid) or run)
+    value = _snapshot_with_config(tmp_path, monkeypatch, None)
+    assert seen == [ROOT] and value["workflow"] == run
+    assert value["cache_path"].startswith(str(tmp_path / "settings"))
+    token = f"wf {run['run_id']} review -> wait"
+    parts = value["text"].split(" · ")
+    assert parts.index(token) == 2 and parts[3] == "gpt-6.1-sol"
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
+    (tmp_path / "second").mkdir()
+    bare = _snapshot_with_config(tmp_path / "second", monkeypatch, None)
+    assert bare["workflow"] is None and "wf idle" in bare["text"] and "wf ask" not in bare["text"]
+
+
+def test_snapshot_tail_is_stale_for_a_stale_run_and_absent_for_a_terminal_one(tmp_path, monkeypatch):
+    from coordinator_core.codex_status import hook
+
+    base = {"run_id": "ask-20261204T004806-7acd3b", "stage": "review", "terminal_outcome": None,
+            "fire_id": "f-77", "exit_code": None, "next_action": "wait", "freshness": "live"}
+    for index, (override, expected) in enumerate((
+            ({"freshness": "stale"}, "wf ask-20261204T004806-7acd3b review -> stale"),
+            ({"terminal_outcome": "failed", "freshness": "terminal", "exit_code": 1},
+             "wf ask-20261204T004806-7acd3b failed exit 1"))):
+        run = {**base, **override}
+        monkeypatch.setattr(hook, "current_workflow", lambda sid, run=run: run)
+        root = tmp_path / str(index)
+        root.mkdir()
+        assert expected in _snapshot_with_config(root, monkeypatch, None)["text"].split(" · ")
+
+
+def _fire_with_prior_stage(tmp_path, monkeypatch, prior_fire_id):
+    from coordinator_core.ops.workflow_fire import fire
+
+    registry = tmp_path / "fires"
+    registry.mkdir()
+    monkeypatch.setattr(fire, "_registry_dir", lambda *a: registry)
+    monkeypatch.setattr(fire, "_refresh_record_state", lambda record, *a: record)
+    record = {"fire_id": "f-new", "run_id": "r1", "state": "running", "backend": "codex"}
+    (registry / "f-new.json").write_text(json.dumps(record), encoding="utf-8")
+    stage_dir = tmp_path / "state" / "warp" / "r1"
+    stage_dir.mkdir(parents=True)
+    body = {"session_id": "s", "started_at": "2020-01-01T00:00:00Z", "stage": "halted",
+            "last_activity_at": "2020-01-01T00:00:00Z", "steps_planned": None}
+    if prior_fire_id:
+        body["fire_id"] = prior_fire_id
+    (stage_dir / "run-stage.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+@pytest.mark.parametrize("prior_fire_id", ("f-old", None))
+def test_snapshot_tail_for_a_newer_fire_renders_a_wait_tail_not_a_prior_terminal_outcome(tmp_path, monkeypatch, prior_fire_id):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status.fields import footer
+    from coordinator_core.tui_status.session_status import _with_run_view
+
+    _fire_with_prior_stage(tmp_path, monkeypatch, prior_fire_id)
+    run = _with_run_view(tmp_path, SessionRun("r1", "running", fire_id="f-new"))
+    rendered = footer({"run_id": run.run_id, "stage": run.stage, "terminal_outcome": None,
+                       "next_action": run.next_action, "freshness": run.freshness})
+    assert run.freshness == "live"
+    assert " -> " in rendered and "workflow.fire_wait" in rendered and "halted" not in rendered
+    assert "workflow.fire_status" not in rendered
+
+
+def _published_run_store(tmp_path, monkeypatch, run):
+    from coordinator_core.tui_status import session_status as ss
+
+    owner = ss.SessionOwner(ROOT, "gen-1", None, tmp_path)
+    store = ss.SessionStatusStore(tmp_path / "published", resolve_owner=lambda sid: owner if sid == ROOT else None)
+    store.publish(owner, run=run)
+    monkeypatch.setattr(ss, "SessionStatusStore", lambda: store)
+
+
+def test_current_workflow_fills_the_tail_from_the_runs_own_fire_record(tmp_path, monkeypatch):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    _fire_with_prior_stage(tmp_path, monkeypatch, "f-old")
+    _published_run_store(tmp_path, monkeypatch, SessionRun("r1", "running", fire_id="f-new"))
+    workflow = hook.current_workflow(ROOT)
+    assert workflow["run_id"] == "r1" and workflow["fire_id"] == "f-new"
+    assert workflow["freshness"] == "live" and workflow["next_action"] and "halted" not in workflow["next_action"]
+    (tmp_path / "snap").mkdir()
+    value = _snapshot_with_config(tmp_path / "snap", monkeypatch, None)
+    tokens = value["text"].split(" · ")
+    assert any(part.startswith("wf r1 ") and " -> " in part for part in tokens)
+
+
+def test_current_workflow_keeps_no_tail_for_a_run_without_a_fire_binding(tmp_path, monkeypatch):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    _fire_with_prior_stage(tmp_path, monkeypatch, "f-old")
+    _published_run_store(tmp_path, monkeypatch, SessionRun("r1", "running"))
+    workflow = hook.current_workflow(ROOT)
+    assert workflow["run_id"] == "r1" and workflow["next_action"] is None and workflow["freshness"] is None
+
+
+def test_same_date_asks_differ_within_eighty_columns():
+    ids = ("ask-20261204T004806-7acd3b", "ask-20261204T004806-7acd3c")
+    lines = [render({"alias": "peer", "context_percent": 60, "usd": 1.0, "priced_events": 1,
+                     "backlog_complete": True, "coverage": {"subagents": True},
+                     "model": "gpt-6.1-sol", "effort": "high",
+                     "workflow": {"run_id": rid, "stage": "review", "terminal_outcome": "clean"}}) for rid in ids]
+    assert lines[0] != lines[1]
+    assert all(len(line.split(" · ", 3)[3].split(" · ")[0]) < 40 for line in lines)
+    assert all(line.index(rid) < 80 for line, rid in zip(lines, ids))
+
+
+def test_refresh_on_change_returns_the_title_result_when_the_state_lock_times_out(monkeypatch, tmp_path):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.group_em.atomic_record import LockTimeout
+
+    def timed_out(*args, **kwargs):
+        raise LockTimeout("busy")
+
+    monkeypatch.setattr(hook, "settings_home", lambda: tmp_path)
+    monkeypatch.setattr(hook, "refresh_for_transition", lambda *a, **k: {"updated": True})
+    monkeypatch.setattr(hook, "holder_lock", timed_out)
+    event = {"run_id": "r1", "stage": "running"}
+    env = {"CODEX_SESSION_ID": "00000000-0000-0000-0000-000000000001"}
+    assert hook.refresh_on_change(event, str(tmp_path), env) == {"updated": True}
+
+
+def test_codex_render_styled_is_the_claude_design_bytes(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    from coordinator_core.codex_status.render import to_model
+    from coordinator_core.tui_status.model import render as shared
+    value = {"alias": "unimatrix-one", "context_percent": 95, "priced_events": 1, "usd": 1.5,
+             "backlog_complete": True, "coverage": {"s": True}, "workflow": None, "model": "m", "effort": "high"}
+    styled = render(value, styled=True, columns=120)
+    assert styled == shared(to_model(value), family="claude", columns=120, styled=True)
+    assert "\x1b[" in styled
+    assert "\x1b[" not in render(value)
+
+
+def test_codex_production_render_of_the_reference_snapshot_is_byte_identical_to_claude():
+    from coordinator_core.tui_status.model import REFERENCE, render as shared
+    value = {"alias": REFERENCE.name, "context_percent": REFERENCE.context_pct,
+             "context_percent_basis": REFERENCE.context_basis, "usd": REFERENCE.usd, "priced_events": 1,
+             "backlog_complete": True, "coverage": {"s": True}, "workflow": dict(REFERENCE.run),
+             "model": REFERENCE.model, "effort": REFERENCE.effort, "extras": REFERENCE.extras}
+    for columns in (None, 80, 120):
+        assert render(value, styled=True, columns=columns) == shared(
+            REFERENCE, family="claude", columns=columns, styled=True)
+    changed = render(dict(value, model="other"), styled=True)
+    assert changed != shared(REFERENCE, family="claude", styled=True)
+
+
+def test_cli_prints_the_styled_line_and_keeps_the_json_text_plain(monkeypatch, capsys):
+    import json as _json
+    from coordinator_core.codex_status import __main__ as status_main
+    from coordinator_core.codex_status.render import render as codex_render
+    value = {"text": "plain"}
+    monkeypatch.setattr(status_main, "snapshot", lambda params: dict(value))
+    assert status_main.main([]) == 0
+    assert capsys.readouterr().out.rstrip("\n") == codex_render(value, styled=True)
+    assert status_main.main(["--json"]) == 0
+    assert _json.loads(capsys.readouterr().out)["text"] == "plain"
+
+
+def _effort_snapshot(tmp_path, monkeypatch, *, config=None, catalog_default="medium", catalog_version="0.174.0",
+                     payload=None, extra=()):
+    from coordinator_core.codex_status.__main__ import snapshot
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    (tmp_path / "codex").mkdir(exist_ok=True)
+    if config is not None:
+        (tmp_path / "codex" / "config.toml").write_text(config, encoding="utf-8")
+    if catalog_default is not None:
+        (tmp_path / "codex" / "models_cache.json").write_text(json.dumps({"client_version": catalog_version, "models": [
+            {"slug": "gpt-6.1-sol", "default_reasoning_level": catalog_default}]}))
+    meta = metadata(ROOT)
+    meta["payload"]["cli_version"] = "0.174.0"
+    turn = {"type": "turn_context", "payload": {"turn_id": "t", "model": "gpt-6.1-sol", **(payload or {})}}
+    path = tmp_path / "root.jsonl"
+    write(path, [meta, turn, usage(1000, 500, 100), *extra])
+    return snapshot({"session_id": ROOT, "rollouts": [str(path)]})
+
+
+def test_rollout_omits_effort_and_config_sets_it(tmp_path, monkeypatch):
+    value = _effort_snapshot(tmp_path, monkeypatch, config='model_reasoning_effort = "high"\n')
+    assert value["effort"] == "high" and "high" in value["text"]
+
+
+def test_profile_effort_beats_top_level_config(tmp_path, monkeypatch):
+    value = _effort_snapshot(tmp_path, monkeypatch, config=(
+        'profile = "work"\nmodel_reasoning_effort = "low"\n[profiles.work]\nmodel_reasoning_effort = "xhigh"\n'))
+    assert value["effort"] == "xhigh"
+
+
+@pytest.mark.parametrize("legacy", ["", '[profiles.work]\nmodel_reasoning_effort = "medium"\n'])
+def test_profile_v2_file_effort_beats_base_and_legacy_profile(tmp_path, monkeypatch, legacy):
+    (tmp_path / "codex").mkdir()
+    (tmp_path / "codex" / "work.config.toml").write_text('model_reasoning_effort = "high"\n', encoding="utf-8")
+    value = _effort_snapshot(tmp_path, monkeypatch, config=f'profile = "work"\nmodel_reasoning_effort = "low"\n{legacy}')
+    assert value["effort"] == "high"
+
+
+def test_profile_v2_file_without_effort_falls_to_base_config(tmp_path, monkeypatch):
+    (tmp_path / "codex").mkdir()
+    (tmp_path / "codex" / "work.config.toml").write_text('model = "x"\n', encoding="utf-8")
+    value = _effort_snapshot(tmp_path, monkeypatch, config='profile = "work"\nmodel_reasoning_effort = "low"\n')
+    assert value["effort"] == "low"
+
+
+@pytest.mark.parametrize("profile", ["work", "../work"])
+def test_unresolvable_profile_leaves_effort_unknown(tmp_path, monkeypatch, profile):
+    value = _effort_snapshot(tmp_path, monkeypatch, config=f'profile = "{profile}"\nmodel_reasoning_effort = "low"\n')
+    assert value["effort"] is None
+
+
+def test_profile_v2_file_resolves_without_a_base_config(tmp_path, monkeypatch):
+    (tmp_path / "codex").mkdir()
+    (tmp_path / "codex" / "work.config.toml").write_text('model_reasoning_effort = "high"\n', encoding="utf-8")
+    from coordinator_core.codex_status.__main__ import _configured_effort
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    assert _configured_effort({"profile": "work", "cli_version": "0.174.0", "model": "gpt-6.1-sol"}) == "high"
+
+
+@pytest.mark.parametrize("bad", ["work.config.toml", "config.toml"])
+def test_malformed_config_leaves_effort_unknown(tmp_path, monkeypatch, bad):
+    (tmp_path / "codex").mkdir()
+    (tmp_path / "codex" / bad).write_text("model_reasoning_effort = \n", encoding="utf-8")
+    config = None if bad == "config.toml" else 'profile = "work"\n'
+    if config is None:
+        value = _effort_snapshot(tmp_path, monkeypatch)
+    else:
+        value = _effort_snapshot(tmp_path, monkeypatch, config=config)
+    assert value["effort"] is None
+
+
+def test_per_session_effort_beats_config_and_model_default(tmp_path, monkeypatch):
+    value = _effort_snapshot(tmp_path, monkeypatch, config='model_reasoning_effort = "high"\n',
+                             payload={"effort": "low"})
+    assert value["effort"] == "low"
+
+
+def test_collaboration_mode_effort_beats_config_and_model_default(tmp_path, monkeypatch):
+    mode = {"collaboration_mode": {"settings": {"reasoning_effort": "max"}}}
+    value = _effort_snapshot(tmp_path, monkeypatch, config='model_reasoning_effort = "high"\n', payload=mode)
+    assert value["effort"] == "max"
+
+
+def test_nothing_set_resolves_the_model_default(tmp_path, monkeypatch):
+    value = _effort_snapshot(tmp_path, monkeypatch, payload={"collaboration_mode": {"settings": {"reasoning_effort": None}}})
+    assert value["effort"] == "medium"
+
+
+@pytest.mark.parametrize("catalog_default,catalog_version", [(None, "0.174.0"), ("medium", "0.100.0")])
+def test_no_matching_catalog_leaves_effort_unknown(tmp_path, monkeypatch, catalog_default, catalog_version):
+    value = _effort_snapshot(tmp_path, monkeypatch, catalog_default=catalog_default, catalog_version=catalog_version)
+    assert value["effort"] is None and "unknown" in value["text"].lower()
+
+
+def test_subagent_activity_effort_never_sets_the_session_effort(tmp_path, monkeypatch):
+    child = {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+        "type": "SubAgentActivity", "reasoning_effort": "ultra"}}}
+    value = _effort_snapshot(tmp_path, monkeypatch, extra=[child])
+    assert value["effort"] == "medium"
+
+
+def test_oversized_config_is_ignored_and_falls_to_the_model_default(tmp_path, monkeypatch):
+    padding = "# " + "x" * (256 * 1024) + "\n"
+    value = _effort_snapshot(tmp_path, monkeypatch, config=padding + 'model_reasoning_effort = "high"\n')
+    assert value["effort"] == "medium"

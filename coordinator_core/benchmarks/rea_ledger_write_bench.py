@@ -25,17 +25,18 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from coordinator_core._settings_home import settings_home_under  # noqa: E402
 from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
 from coordinator_core.benchmarks.engine_op_overhead import WarmEngine, isolated_warm_engine  # noqa: E402
 from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone, rmtree_or_raise  # noqa: E402
 from coordinator_core.benchmarks.process_time import batched_process_time_ms  # noqa: E402
 from coordinator_core.rea_ledger.canonical import canonical_bytes, ledger_root, revision_digest  # noqa: E402
 
-#: Warm process-time bar per case. Question: "does the writer fit the brightline?" (DR-344).
+#: Warm process-time bar per case. Question: "does the writer fit the brightline?"
 WARM_BUDGET_MS = 500.0
 
 #: The production door; COORDINATOR_DOOR_ENGINE_ROOT (in the engine env) points it at the clone.
-_DOOR = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings") / "bin" / (
+_DOOR = settings_home_under(Path.home()) / "bin" / (
     "coordinator-invoke.exe" if os.name == "nt" else "coordinator-invoke"
 )
 

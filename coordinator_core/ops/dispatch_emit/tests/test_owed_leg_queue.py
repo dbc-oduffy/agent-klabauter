@@ -102,3 +102,15 @@ def test_render_one_line_per_row() -> None:
     rows = [{"run_id": "r1", "id": "E1", "reason": "em-performed", "plan": PLAN}]
     assert render_owed_legs(rows) == f"OWED r1 E1 (em-performed) {PLAN}"
     assert render_owed_legs([]) == ""
+
+
+def test_kind_and_recheck_persist_and_plain_rows_omit_them(tmp_path: Path) -> None:
+    rows = [
+        {"id": "P1", "reason": "post-land-proof", "detail": "d", "kind": "post_land_proof", "recheck": "cmd -q"},
+        {"id": "E1", "reason": "em-performed", "detail": "d"},
+    ]
+    paths = write_owed_legs(tmp_path, "run-1", PLAN, rows)
+    proof = yaml.safe_load(paths[0].read_text(encoding="utf-8"))
+    plain = yaml.safe_load(paths[1].read_text(encoding="utf-8"))
+    assert (proof["kind"], proof["recheck"]) == ("post_land_proof", "cmd -q")
+    assert "kind" not in plain and "recheck" not in plain

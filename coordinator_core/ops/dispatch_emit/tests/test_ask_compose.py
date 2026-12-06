@@ -536,9 +536,10 @@ def _scout_prompt(script):
 
 
 def _gate_prompt(script):
+    """The gate act's call text: the gate is an engine op call in the script, with no gate agent whose prompt could carry a stage or falsifier act."""
     script = _expand_body_blocks(script)
-    end = script.index("label: 'gate'")
-    return script[script.rindex("agent(", 0, end) : end]
+    assert "label: 'gate'" not in script
+    return next(ln for ln in script.splitlines() if "let _gate = _gateUnwrap(" in ln)
 
 
 def _presized(monkeypatch, arm="xs", **over):
@@ -558,7 +559,7 @@ def test_the_scout_runs_ask_stage_as_its_last_act_for_xs_only():
 
 def test_the_presized_gate_agent_stages_inside_the_one_gate_op(monkeypatch):
     gate = _gate_prompt(_presized(monkeypatch))
-    assert OP_ASK_GATE in gate and OP_ASK_STAGE not in gate
+    assert "engineOp('gate.host_run'" in gate and OP_ASK_STAGE not in gate
     assert "stage_act: true, gated: _gated" in gate
 
 
@@ -767,11 +768,7 @@ def test_a_scout_reply_without_exit_code_is_redispatched_once_then_halts_distinc
     assert script.count("label: 'size-retry'") == 1
     assert "you did not run sizing-assemble" in script
     assert script.index("label: 'size-retry'") < script.index("if (!_scoutAssembled) { _halted")
-    assert (
-        "_engineAsm ? _engineMerge(_engineAsm) : "
-        "(_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) "
-        "? _scoutedFirst : { ..._scoutedFirst, ...(await "
-    ) in script
+    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await " in script
     assert "_scoutHasValues(_scoutedFirst) ? (" in script
     assert script.index("const _assembleProven") < script.index("label: 'size-retry'")
     assert "if (!_scoutAssembled) { _halted" in script
@@ -794,19 +791,19 @@ def test_a_null_scout_result_is_unproven_not_a_throw():
     decls = [
         line.strip()
         for line in script.splitlines()
-        if line.strip().startswith(("const _execRan = ", "const _assembleProven = ", "const _scoutHasValues = ", "const _slugOf = "))
+        if line.strip().startswith(("const _execRan = ", "const _blankFailure = ", "const _assembleProven = ", "const _scoutHasValues = ", "const _slugOf = "))
     ]
-    assert len(decls) == 4
+    assert len(decls) == 5
     prog = (
         "const _parseDecision = () => null; " + " ".join(decls)
         + " console.log(JSON.stringify([_assembleProven(null), _scoutHasValues(null), _assembleProven({exit_code: 1}),"
-        " _slugOf(null), _slugOf(undefined)]));"
+        " _assembleProven({exit_code: 1, stderr: 'boom'}), _slugOf(null), _slugOf(undefined)]));"
     )
     out = subprocess.run(
         [node, "-e", prog], capture_output=True, text=True, check=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    assert json.loads(out.stdout) == [False, False, True, "ask", "ask"]
+    assert json.loads(out.stdout) == [False, False, False, True, "ask", "ask"]
 
 
 def test_a_paraphrased_scout_stdout_with_the_sizing_file_on_disk_does_not_halt():
@@ -870,7 +867,7 @@ def test_a_resumed_review_wave_sizes_and_briefs_itself_for_only_the_blocked_slic
     start = script.index("phase('Review wave');")
     count = script[script.index("const n = ", start) + len("const n = "):script.index("; return Array.from({ length: n }", start)]
     suffix_start = script.index("group_count: ' + n + ", start) + len("group_count: ' + n + ")
-    suffix = script[suffix_start:script.index(" + (\"\\n\\nSidecar dir", suffix_start)]
+    suffix = script[suffix_start:script.index(" + ((_SCH + ", suffix_start)]
     rows = list(range(12))
     resumed = {"review": {"wave": _RESUMED_WAVE}}
     assert _eval_emitted_review_wave(count, rows=rows, phase_verdicts=resumed) == 1
@@ -1013,6 +1010,8 @@ def test_chain_check_resolves_relative_and_differently_formed_emit_paths(root, p
         (_WIN_ROOT, "scratch/other/r1/s.mjs"),
         (_WIN_ROOT, "Y:/proj/scratch/warp/r1/s.mjs"),  # abs-path-ok: fake drive
         (_WIN_ROOT, "/tmp/scratch/warp/r1/s.mjs"),
+        (_WIN_ROOT, "Z:\\\\proj\\\\scratch\\\\other\\\\r1\\\\s.mjs"),  # abs-path-ok: fake root fixture
+        (_WIN_ROOT, "Z://proj//scratch//warp//..//x.mjs"),  # abs-path-ok: fake root fixture
         (_WIN_ROOT, ""),
         (_POSIX_ROOT, "/etc/scratch/warp/r1/s.mjs"),
         (_POSIX_ROOT, "/home/u/proj/scratch/warp/../x.mjs"),
@@ -1288,6 +1287,8 @@ def _rag_gate_run(stage, reply):
     harness = (
         "(async () => {\n  let _halted = null; const _runId = 'r1', _SESSION_ID = 's', _sizingRel = 'z.yaml'; const log = () => {};\n"
         f"  const engineOp = async (op, p) => {{ if (op !== 'dispatch.stage_rag_gate' || p.stage !== {json.dumps(stage)}) throw new Error(op); return {reply}; }};\n"
+        + ask_compose._STAGE_RAG_GATE_DECL_JS
+        + "\n"
         + ask_compose._stage_rag_gate_js(stage)
         + "\n  console.log(JSON.stringify(_halted));\n})();"
     )
@@ -1300,10 +1301,10 @@ def _rag_gate_run(stage, reply):
 
 def test_the_composed_script_gates_sizing_plan_build_and_review_in_order():
     script = _compose()
-    marks = [m.start() for m in re.finditer(r"dispatch\.stage_rag_gate", script)]
-    stages = re.findall(r"stage: '(\w+)' \}", script)
-    assert [s for s in stages if s in ("sizing", "plan", "build", "review")] == ["sizing", "plan", "build", "review"]
-    sizing, plan, build, review = marks
+    assert script.count("dispatch.stage_rag_gate") == 1
+    calls = [(m.group(1), m.start()) for m in re.finditer(r"await _ragGate\('(\w+)'\)", script)]
+    assert [s for s, _ in calls] == ["sizing", "plan", "build", "review"]
+    sizing, plan, build, review = [at for _, at in calls]
     assert sizing < script.index("phase('gate')") < script.index("label: 'plan'") < plan
     assert plan < script.index("let _stageHalt")
     assert build < script.index("const _reviewPaths") < review
@@ -1337,3 +1338,33 @@ def test_a_stage_gate_halts_on_the_replys_halted_by_and_carries_the_context(stag
 def test_a_stage_gate_without_halted_by_never_halts(verdict):
     assert _rag_gate_run("sizing", "{ verdict: '%s', rag_calls: 2, per_worker: [] }" % verdict) is None
     assert _rag_gate_run("plan", "null") is None
+
+
+def test_a_composed_script_declares_a_helper_only_when_a_call_site_survives(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS)
+    monkeypatch.setattr(ask_compose, "_intake_sizing", lambda *_: None)
+    called = _compose(prompt=None, sizing_rel="state/sizings/s.yaml")
+    assert "_adoptReadyError(_ready)" in called and ask_compose._ADOPT_READY_ERROR_JS in called
+    bare = _compose(prompt="do a thing", sizing_rel=None)
+    for name, decl in (("_adoptReadyError", ask_compose._ADOPT_READY_ERROR_JS), ("_commitLedgerDetail", ask_compose.COMMIT_LEDGER_DETAIL_JS)):
+        assert (decl in bare) == (bare.count(name) > 1), name
+
+
+def test_drop_uncalled_helpers_keeps_a_called_declaration_and_drops_an_uncalled_one():
+    decl = ask_compose._ADOPT_READY_ERROR_JS
+    assert ask_compose._drop_uncalled_helpers("A\n" + decl + "\nB") == "A\n\nB"
+    kept = "A\n" + decl + "\n_adoptReadyError(_ready);\nB"
+    assert ask_compose._drop_uncalled_helpers(kept) == kept
+
+
+def test_drop_unreferenced_decls_drops_an_unreferenced_one_and_keeps_a_referenced_one():
+    drop = ask_compose._drop_unreferenced_decls
+    block = "  function _gone(a) {\n    return _inner(a);\n  }"
+    assert drop("A\n  const _x = [];\n  const _inner = () => 1;\nB") == "A\nB"
+    assert drop("A\n" + block + "\n  const _inner = () => 1;\nB") == "A\nB"
+    kept = "A\n  const _x = [];\n  _x.push(1);\n" + block + "\n  _gone(2);\n  const _inner = 3;\nB"
+    assert drop(kept) == kept
+    multi = "A\n  const _a = 1, _b = 2;\nB"
+    assert drop(multi) == multi
+    ledger = "A\n  const _LEDGER_PREFIX = 'x';\nB"
+    assert drop(ledger) == ledger

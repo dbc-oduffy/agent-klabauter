@@ -82,7 +82,18 @@ def _prep(repo: Path) -> dict:
     )
 
 
+def _record_own_touches(repo: Path, *paths: str) -> None:
+    from coordinator_core.session import core, touch_record
+
+    sink = touch_record.sink_path(Path(core.sessions_dir(str(repo))) / SESSION)
+    for rel in paths:
+        touch_record.append_event(
+            sink, session_id=SESSION, agent_id=None, verb=touch_record.VERB_TOUCH, path=rel, kind=touch_record.KIND_WRITE
+        )
+
+
 def _dirty(repo: Path) -> None:
+    _record_own_touches(repo, "a/one.py", OWN_EXTRA)
     (repo / "a" / "one.py").write_text("x = 1\n", encoding="utf-8")
     (repo / OWN_EXTRA).write_text("own v2\n", encoding="utf-8")
     for rel in FOREIGN:

@@ -10,7 +10,6 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import invariant_measured_paths as imp
 from coordinator_core.ops.dispatch_emit import landing_retest
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_landing_remedies import (  # noqa: F401
     RUN,
     _author,
@@ -90,7 +89,7 @@ def test_a_node_green_at_base_and_red_with_the_runs_hunks_refuses_naming_it(owed
     )
     head = _git(["rev-parse", "HEAD"], owed).strip()
 
-    out = _land(owed, failing_at_base=[BASE_RED], retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, failing_at_base=[BASE_RED], retest_attempts=1)
 
     assert out["committed"] is False and out["refused"] == "targeted-tests-failed", out
     assert UNRUN in out["error"], out

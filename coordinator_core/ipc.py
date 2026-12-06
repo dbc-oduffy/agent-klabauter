@@ -1887,6 +1887,28 @@ def _foreign_claimed_paths(sid: str, root: str, rel_paths: list) -> set:
     return claimed
 
 
+def _declared_but_unchanged(sid: str, root: str, rels: Dict[str, str]) -> Dict[str, str]:
+    """`{rel: hash}` for each declared path whose bytes still equal the newest fingerprint `sid` itself recorded.
+
+    Such a declaration changed nothing the session had not already observed, so it is a read, never a
+    write claim a peer's commit must wait on. A path with no recorded fingerprint (new, released, or
+    hash-less newest event) is absent and stays a write. Never raises.
+    """
+    from pathlib import Path
+
+    from coordinator_core.session import touch_record as _touch_record
+
+    try:
+        seen = _touch_record.last_seen_hashes(sid, list(rels), root)
+        out: Dict[str, str] = {}
+        for rel, prior in seen.items():
+            if prior and _touch_record.compute_content_hash(Path(rels[rel])) == prior:
+                out[rel] = prior
+        return out
+    except Exception:  # noqa: BLE001 -- failure keeps the conservative write kind
+        return {}
+
+
 def _record_repo_batch(
     sid: str, root: str, abs_paths: list, own: bool, skipped_claimed: Dict[str, int]
 ) -> None:
@@ -1925,13 +1947,15 @@ def _record_repo_batch(
     if own:
         _session_core.ensure_session(sid, root, sessions_base=os.path.dirname(sdir))
     sink = Path(sdir) / _scope._TOUCH_RECORD_FILENAME
+    unchanged = _declared_but_unchanged(sid, root, rels)
     events = [
         {
             "session_id": sid,
             "agent_id": None,
             "verb": _touch_record.VERB_TOUCH,
             "path": rel,
-            "kind": _touch_record.KIND_WRITE,
+            "kind": _touch_record.KIND_READ if rel in unchanged else _touch_record.KIND_WRITE,
+            **({"content_hash": unchanged[rel]} if rel in unchanged else {}),
         }
         for rel in rels
     ]

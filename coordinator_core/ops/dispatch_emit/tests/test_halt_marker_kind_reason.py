@@ -19,7 +19,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("kind", ["ledger-check", "commit", "judge_missing", "rag_corpus_down", "exec_refused", "fire_ended", "some-unknown-kind"])
+@pytest.mark.parametrize("kind", ["ledger-check", "commit", "judge_missing", "rag_corpus_down", "exec_refused", "scout_no_shell_call", "fire_ended", "some-unknown-kind"])
 def test_no_reason_gets_a_kind_derived_reason(repo: Path, kind: str) -> None:
     rd = record_dir(repo, RUN)
     halted_run.write_halt_marker(rd, halted=kind, sizing_rel=None, marker_only=True)

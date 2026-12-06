@@ -610,8 +610,11 @@ def _abandoned_text(tmp_path, monkeypatch, marker):
     (run_dir / "agent-a1.jsonl").write_text("{}\n", encoding="utf-8")
     for p in (run_dir.parent / "journal.jsonl", run_dir / "agent-a1.jsonl"):
         os.utime(p, (old, old))
+    script = tmp_path / "scratch" / "warp" / f"{run_id}.workflow.mjs"
+    script.parent.mkdir(parents=True)
+    script.write_text("// run\n", encoding="utf-8")
     rec = {
-        "run_id": "wf_9", "scriptPath": str(tmp_path / "scratch" / "warp" / f"{run_id}.workflow.mjs"), "args": {},
+        "run_id": "wf_9", "scriptPath": str(script), "args": {},
         "fired_at": time.time() - 3600, "session_id": "sess-9", "task_id": "t9",
         "tool_use_id": "tu9", "transcript_dir": str(run_dir.parent),
     }

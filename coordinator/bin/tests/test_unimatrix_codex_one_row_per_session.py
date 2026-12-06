@@ -390,7 +390,7 @@ def test_recovered_binding_is_adopted_and_resolves_to_the_exact_codex_face(tmp_p
     assert rows[THREAD_B]["address"].startswith(f"{address} [")
     send = _load("unimatrix-send.py", "send_recovered_codex")
 
-    async def turn(peer, body, *, deliver_only, source_name):
+    async def turn(peer, body, *, deliver_only, source_name, on_reply=None):
         assert peer == address
         assert r.peers[peer]["target"] == THREAD_A
         assert "checkout-only" in body

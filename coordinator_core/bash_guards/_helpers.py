@@ -366,7 +366,7 @@ def _override_keys_doc_reachable() -> bool:
     is never rendered: ``OVERRIDE_KEYS_DOC_DISPLAY`` stays the literal,
     never-expanded string in the message itself (see that constant's own
     docstring -- expansion into the MESSAGE would reintroduce the
-    machine-specific leak DR-290 form 2 exists to avoid). Never raises: any
+    machine-specific leak the literal settings-root form exists to avoid). Never raises: any
     resolution error (unresolvable home dir, permissions) reads as
     unreachable, matching this module's existing fail-closed-to-silence
     pattern for the audience axis.

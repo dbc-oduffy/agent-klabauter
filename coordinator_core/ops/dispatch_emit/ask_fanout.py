@@ -34,6 +34,12 @@ Three arms:
             stamps each sizing's `em_analysis.ask_parent` and, where the sizing records no
             `interaction_mode`, the inherited top-level one (never overwriting a recorded mode;
             a sizing with none takes the fleet mode; none resolvable is refused by name).
+            The parent record is published before the stamps through a FanoutLedger, so a failure
+            restores every sizing. Sizings all stamped by one parent id are that campaign's own: a retry
+            replays its record (`replayed`), re-creates an absent one, or stamps the unmarked. A mix of
+            parent ids is refused. `reconcile: {parent_id, mode}` with mode `reconcile` does the re-create
+            and releases nothing (`fire: []`); mode `supersede` strips the markers and removes the record,
+            refused when a run of it has started. `dry_run` answers `would_write` and writes nothing.
 
 Negative spec:
   - Refuses before writing anything: shape and partition checks run first.
@@ -108,6 +114,11 @@ _SLUG_MAX = 40
 ASK_PARENT_KEY = "ask_parent"
 RELAYED_TEXT_KEY = "relayed_text"
 RELAYED_FROM_KEY = "relayed_sender"
+
+
+def already_carries_message(index: int, rel: str, held: object) -> str:
+    """The refusal text for a sizing that already holds an ask_parent marker; the roadmap close path parses its quoted marker."""
+    return f"sizings[{index}] {rel!r} already carries ask_parent {held!r}"
 
 
 class _Refused(ValueError):
@@ -728,6 +739,7 @@ class FanoutLedger:
         self._lock = threading.Lock()
         self._paths: list[Path] = []
         self._dirs: list[Path] = []
+        self._images: list[tuple[Path, Optional[bytes]]] = []
         self._closed = False
         self._committed = False
 
@@ -752,9 +764,33 @@ class FanoutLedger:
                 raise _Refused(FANOUT_ABORTED)
             self._dirs.append(directory)
 
+    def claim_preimage(self, path: Path) -> None:
+        """Claim a file the writer is about to replace or delete: its bytes (or absence) are restored on rollback."""
+        with self._lock:
+            if self._closed:
+                raise _Refused(FANOUT_ABORTED)
+            try:
+                image: Optional[bytes] = path.read_bytes()
+            except FileNotFoundError:
+                image = None
+            self._images.append((path, image))
+
+    def _restore(self, path: Path) -> None:
+        for held, image in reversed(self._images):
+            if held != path:
+                continue
+            if image is None:
+                path.unlink(missing_ok=True)
+                return
+            tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.restore")
+            tmp.write_bytes(image)
+            os.replace(tmp, path)
+            return
+        path.unlink(missing_ok=True)
+
     def verify(self, path: Path) -> None:
         if self._closed:
-            path.unlink(missing_ok=True)
+            self._restore(path)
             raise _Refused(FANOUT_ABORTED)
 
     def commit(self) -> None:
@@ -764,12 +800,18 @@ class FanoutLedger:
             self._committed = True
 
     def rollback(self) -> bool:
-        """Close and remove everything claimed; False when the fan-out had already committed."""
+        """Close and restore everything claimed; False when the fan-out had already committed."""
         with self._lock:
             if self._committed:
                 return False
             self._closed = True
             paths, dirs = list(self._paths), list(self._dirs)
+            images = list(self._images)
+        for path, _image in reversed(images):
+            try:
+                self._restore(path)
+            except OSError:
+                pass
         for path in paths:
             try:
                 path.unlink(missing_ok=True)
@@ -915,9 +957,89 @@ def _spool_held_slices(
     return minted, None
 
 
-def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
-    """The sizings arm: sibling runs over existing planned sizings, each stamped with its marker."""
+FIRE_RUN_ID_PARAM = "fire_run_id"
+
+
+def _link_fire_run(
+    worktree: Path, fire_run_id: str, record_json: Mapping, ledger: Optional[FanoutLedger] = None
+) -> None:
+    """Write the firing run's tracked parent copy so a run_id-keyed sibling read resolves the fan-out.
+
+    A copy the run already holds (it is itself a fan-out slice) is left untouched. A `ledger` claims the
+    copy so a rollback removes it.
+    """
+    copy = worktree / contract.run_parent_copy_rel(fire_run_id)
+    if copy.exists():
+        return
+    if ledger is not None:
+        ledger.claim(copy)
+        ledger.claim_dir(copy.parent)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    claimed_write.create_exclusive(copy, json.dumps(record_json, indent=2) + "\n")
+    if ledger is not None:
+        ledger.verify(copy)
+
+
+RECONCILE_PARAM = "reconcile"
+DRY_RUN_PARAM = "dry_run"
+MODE_RECONCILE = "reconcile"
+MODE_SUPERSEDE = "supersede"
+_STARTED_STATUSES = (contract.STATUS_RUNNING, contract.STATUS_LANDED, contract.STATUS_HALTED)
+
+
+def _read_reconcile(params: Mapping) -> Optional[tuple[str, str]]:
+    """The sizings arm's `reconcile` param as (parent id, mode); None when absent."""
+    raw = params.get(RECONCILE_PARAM)
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise _Refused(f"{RECONCILE_PARAM} must be an object {{parent_id, mode}}")
+    pid, mode = raw.get("parent_id"), raw.get("mode")
+    if not isinstance(pid, str) or not safe_id(pid):
+        raise _Refused(f"{RECONCILE_PARAM}.parent_id must be a safe parent id, got {pid!r}")
+    if mode not in (MODE_RECONCILE, MODE_SUPERSEDE):
+        raise _Refused(f"{RECONCILE_PARAM}.mode must be {MODE_RECONCILE!r} or {MODE_SUPERSEDE!r}, got {mode!r}")
+    return pid, mode
+
+
+def _read_parent_record(worktree: Path, parent_id: str) -> Optional[contract.ParentRecord]:
+    """The parent record of `parent_id`, None when absent; an unreadable one is refused."""
+    path = worktree / contract.parent_record_rel(parent_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return contract.ParentRecord.from_json(data)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _Refused(f"parent record {path.as_posix()} is unreadable: {exc}") from exc
+
+
+def _unstarted(worktree: Path, run_id: str) -> bool:
+    """True when the run's own status file records no start (absent, or still ready or waiting)."""
+    return contract.external_status(worktree, contract.ExternalInput(run_id)) not in _STARTED_STATUSES
+
+
+def _fanout_sizings(
+    params: Mapping,
+    worktree: Path,
+    confirm: bool,
+    abort: Optional[Callable[[], bool]] = None,
+    ledger: Optional[FanoutLedger] = None,
+) -> dict:
+    """The sizings arm: sibling runs over existing planned sizings, each stamped with its marker.
+
+    The parent record and every stamp are staged, then published through a `FanoutLedger` parent record
+    first, so a failure restores each sizing and removes the record. Sizings already stamped by one
+    parent id are recognised as that campaign's own (see `reconcile`); a held marker that is not is refused.
+    """
     items = _read_sizings(params)
+    reconcile = _read_reconcile(params)
+    dry_run = params.get(DRY_RUN_PARAM, False)
+    if not isinstance(dry_run, bool):
+        raise _Refused(f"{DRY_RUN_PARAM} must be a boolean")
+    fire_run_id = params.get(FIRE_RUN_ID_PARAM)
+    if fire_run_id is not None and (not isinstance(fire_run_id, str) or not safe_id(fire_run_id)):
+        raise _Refused(f"{FIRE_RUN_ID_PARAM} must be a safe run id, got {fire_run_id!r}")
     inherited = params.get(contract.INTERACTION_MODE_PARAM)
     if inherited is not None and (not isinstance(inherited, str) or not inherited.strip()):
         raise _Refused(f"{contract.INTERACTION_MODE_PARAM} must be a non-empty string")
@@ -928,9 +1050,6 @@ def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
         contract.AskSlice(label, rel, (), _writes_or_inferred(worktree, rel, writes), wave)
         for rel, label, writes, wave, _i, _b in items
     ]
-    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    parent_id = f"ask-parent-{stamp}-{uuid.uuid4().hex[:6]}"
-    run_ids = [f"ask-{stamp}-{uuid.uuid4().hex[:6]}" for _ in items]
     holds: dict[int, str] = {}
     if mode is None:
         edges = contract.after_edges(slices)
@@ -942,8 +1061,9 @@ def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
         except ValueError as exc:
             raise _Refused(str(exc)) from exc
 
-    stamped: list[tuple[Path, str]] = []
-    for i, (rel, label, *_rest) in enumerate(items):
+    docs: list[dict] = []
+    held_markers: list[Optional[tuple[str, str]]] = []
+    for i, (rel, _label, *_rest) in enumerate(items):
         doc = _load_parent(worktree, rel)
         edge = doc.get("plan")
         if not isinstance(edge, str) or not edge.strip():
@@ -954,9 +1074,31 @@ def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
         if not isinstance(analysis, dict):
             raise _Refused(f"sizings[{i}] {rel!r}: em_analysis is not a mapping")
         held = analysis.get(ASK_PARENT_KEY)
-        if held:
-            raise _Refused(f"sizings[{i}] {rel!r} already carries ask_parent {held!r}")
-        analysis[ASK_PARENT_KEY] = contract.ask_parent_marker(parent_id, run_ids[i])
+        parsed = contract.parse_ask_parent(held) if held else None
+        if held and parsed is None:
+            raise _Refused(already_carries_message(i, rel, held))
+        docs.append(doc)
+        held_markers.append(parsed)
+
+    def _held_message(i: int) -> str:
+        return already_carries_message(i, items[i][0], docs[i]["em_analysis"].get(ASK_PARENT_KEY))
+
+    marked = [i for i, m in enumerate(held_markers) if m is not None]
+    parent_ids = {held_markers[i][0] for i in marked}
+    if len(parent_ids) > 1:
+        first = held_markers[marked[0]][0]
+        raise _Refused(_held_message(next(i for i in marked if held_markers[i][0] != first)))
+    own_id = next(iter(parent_ids), None)
+    if reconcile is not None:
+        if own_id is not None and own_id != reconcile[0]:
+            raise _Refused(_held_message(marked[0]))
+        own_id = reconcile[0]
+
+    def _stamp_text(i: int, parent_id: str, run_id: str) -> str:
+        nonlocal inherited
+        rel = items[i][0]
+        doc = docs[i]
+        doc["em_analysis"][ASK_PARENT_KEY] = contract.ask_parent_marker(parent_id, run_id)
         if not doc.get("interaction_mode"):
             if inherited is None:
                 from coordinator_core.ops.dispatch_emit.sizing_fire import _fleet_interaction_mode
@@ -968,37 +1110,167 @@ def _fanout_sizings(params: Mapping, worktree: Path, confirm: bool) -> dict:
         errors = validate_frontmatter(doc, _SIZING_SCHEMA_PATH)
         if errors:
             raise _Refused(f"sizings[{i}] {rel!r} failed schema validation: {format_validation_errors(errors)}")
-        stamped.append((worktree / rel, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)))
+        return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
 
-    runs = tuple(
-        contract.SiblingRun(
-            run_id=run_ids[i],
-            label=label,
-            after=tuple(run_ids[j] for j in edges[i]),
-            slice_sizing=rel,
-            status=(
-                contract.STATUS_HELD if i in holds
-                else contract.STATUS_AFTER if edges[i] else contract.STATUS_READY
-            ),
-            hold_reason=holds.get(i, ""),
-            held_on=_held_on(i, holds, items, run_ids),
+    def _strip_text(i: int) -> str:
+        docs[i]["em_analysis"].pop(ASK_PARENT_KEY, None)
+        return yaml.safe_dump(docs[i], sort_keys=False, allow_unicode=True)
+
+    record: Optional[contract.ParentRecord] = None
+    if own_id is not None:
+        record = _read_parent_record(worktree, own_id)
+        if record is None and reconcile is not None and reconcile[1] == MODE_RECONCILE and not marked:
+            raise _Refused(f"{RECONCILE_PARAM}: no submitted sizing carries a marker of parent {own_id}")
+        if record is None and reconcile is None and len(marked) < len(items):
+            raise _Refused(_held_message(marked[0]))
+    if record is not None:
+        by_sizing = {r.slice_sizing: r for r in record.runs}
+        if set(by_sizing) != {rel for rel, *_r in items} or len(by_sizing) != len(items):
+            raise _Refused(_held_message(marked[0]) if marked else f"parent {own_id} lists other sizings than this submission")
+        for i in marked:
+            if held_markers[i][1] != by_sizing[items[i][0]].run_id:
+                raise _Refused(_held_message(i))
+
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    parent_id = own_id or f"ask-parent-{stamp}-{uuid.uuid4().hex[:6]}"
+    if record is not None:
+        by_sizing = {r.slice_sizing: r.run_id for r in record.runs}
+        run_ids = [by_sizing[rel] for rel, *_r in items]
+    else:
+        run_ids = [
+            held_markers[i][1] if held_markers[i] is not None else f"ask-{stamp}-{uuid.uuid4().hex[:6]}"
+            for i in range(len(items))
+        ]
+
+    if record is not None:
+        runs = record.runs
+        confirm = record.confirm_split
+    else:
+        runs = tuple(
+            contract.SiblingRun(
+                run_id=run_ids[i],
+                label=label,
+                after=tuple(run_ids[j] for j in edges[i]),
+                slice_sizing=rel,
+                status=(
+                    contract.STATUS_HELD if i in holds
+                    else contract.STATUS_AFTER if edges[i] else contract.STATUS_READY
+                ),
+                hold_reason=holds.get(i, ""),
+                held_on=_held_on(i, holds, items, run_ids),
+            )
+            for i, (rel, label, *_rest) in enumerate(items)
         )
-        for i, (rel, label, *_rest) in enumerate(items)
-    )
-    for path, text in stamped:
-        claimed_write.replace_text(path, text)
     parent_path = worktree / contract.parent_record_rel(parent_id)
-    parent_path.parent.mkdir(parents=True, exist_ok=True)
     record_json = contract.ParentRecord(parent_id, runs, confirm).to_json()
-    claimed_write.create_exclusive(parent_path, json.dumps(record_json, indent=2) + "\n")
-    ready = [r for r in runs if r.status == contract.STATUS_READY]
-    spooled, spool_error = _spool_held_slices(params, worktree, runs)
+    supersede = reconcile is not None and reconcile[1] == MODE_SUPERSEDE
+    plan: list[tuple[str, Path, Optional[str]]] = []
+    if supersede:
+        if record is not None:
+            statuses = {r.run_id: contract.external_status(worktree, contract.ExternalInput(r.run_id)) for r in runs}
+            started = [(rid, st) for rid, st in statuses.items() if st in _STARTED_STATUSES]
+            if started:
+                raise _Refused(
+                    f"{RECONCILE_PARAM}: parent {parent_id} has started runs "
+                    + ", ".join(f"{rid} ({st})" for rid, st in started)
+                    + "; supersede refuses"
+                )
+        plan += [("replace", worktree / items[i][0], _strip_text(i)) for i in marked]
+        if record is not None:
+            plan.append(("delete", parent_path, None))
+    else:
+        if record is None:
+            plan.append(("create", parent_path, json.dumps(record_json, indent=2) + "\n"))
+        plan += [
+            ("replace", worktree / items[i][0], _stamp_text(i, parent_id, run_ids[i]))
+            for i in range(len(items)) if held_markers[i] is None
+        ]
+    replayed = record is not None and not supersede
+    if reconcile is not None:
+        ready: list[contract.SiblingRun] = []
+    else:
+        ready = [r for r in runs if r.status == contract.STATUS_READY and _unstarted(worktree, r.run_id)]
+    if dry_run:
+        return {
+            "exit_code": 0,
+            "applied": False,
+            "dry_run": True,
+            "parent_id": parent_id,
+            "would_write": [p.relative_to(worktree).as_posix() for _k, p, _t in plan],
+            "ready": [],
+            "fire": [],
+        }
+
+    ledger = ledger or FanoutLedger()
+
+    def _check_abort() -> None:
+        if abort is not None and abort():
+            raise _Refused(FANOUT_ABORTED)
+
+    stage_dir = worktree / STAGING_REL / parent_id
+    try:
+        ledger.claim_dir(stage_dir)
+        ledger.claim_dir(stage_dir.parent)
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        staged: list[tuple[str, Path, Optional[Path]]] = []
+        for n, (kind, dest, text) in enumerate(plan):
+            if text is None:
+                staged.append((kind, dest, None))
+                continue
+            _check_abort()
+            src = stage_dir / f"{n}.stage"
+            ledger.claim(src)
+            _stage_text(src, text)
+            ledger.verify(src)
+            staged.append((kind, dest, src))
+        for kind, dest, src in staged:
+            _check_abort()
+            if kind == "create":
+                ledger.claim_dir(dest.parent)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.exists():
+                    raise _Refused(f"already exists: {dest.name}")
+                ledger.claim(dest)
+                os.replace(src, dest)
+            elif kind == "replace":
+                ledger.claim_preimage(dest)
+                os.replace(src, dest)
+            else:
+                ledger.claim_preimage(dest)
+                dest.unlink(missing_ok=True)
+            ledger.verify(dest)
+            declare_write(str(dest))
+        if fire_run_id is not None and not supersede:
+            _check_abort()
+            _link_fire_run(worktree, fire_run_id, record_json, ledger)
+        _check_abort()
+        ledger.commit()
+    except BaseException:
+        ledger.rollback()
+        raise
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    try:
+        stage_dir.parent.rmdir()
+    except OSError:
+        pass
+    if supersede:
+        return {
+            "exit_code": 0,
+            "applied": True,
+            "superseded": parent_id,
+            "stripped": [items[i][0] for i in marked],
+            "ready": [],
+            "fire": [],
+        }
+    spooled, spool_error = ([], None) if reconcile is not None or (replayed and not plan) else _spool_held_slices(params, worktree, runs)
     return {
         "exit_code": 0,
         "applied": True,
         **contract.FanoutReply(parent_id, runs).to_json(),
         "ready": [{"run_id": r.run_id, "sizing": r.slice_sizing} for r in ready],
         "fire": [fire_command(r.slice_sizing) for r in ready],
+        **({"replayed": True} if replayed and reconcile is None else {}),
+        **({"reconciled": True} if reconcile is not None else {}),
         **({"held_spool": spooled} if spooled else {}),
         **({"held_spool_error": spool_error, "held_spool_fire_by_hand": [r.slice_sizing for r in runs if r.status == contract.STATUS_HELD and r.run_id not in {m["run_id"] for m in spooled}]} if spool_error else {}),
         contract.HELD_KEY: [
@@ -1019,7 +1291,7 @@ def _fanout(
     if params.get("sizings") is not None:
         if params.get("asks") is not None or params.get("slices") is not None:
             raise _Refused("pass exactly one of asks, slices or sizings")
-        return _fanout_sizings(params, main_worktree_root(root), confirm)
+        return _fanout_sizings(params, main_worktree_root(root), confirm, abort, ledger)
     fan_out = params.get(contract.FAN_OUT_PARAM, False)
     if not isinstance(fan_out, bool):
         raise _Refused(f"{contract.FAN_OUT_PARAM} must be a boolean")

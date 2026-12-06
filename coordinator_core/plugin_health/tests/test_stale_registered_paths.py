@@ -22,7 +22,7 @@ def _snapshot(root: Path) -> dict:
 
 def _build(tmp_path: Path, *, stale: bool) -> tuple[Path, Path]:
     home = tmp_path / "home"
-    ml = home / ".coordinator-claude-settings" / "machine-local"
+    ml = home / ".agent-coordinator-settings" / "machine-local"
     ml.mkdir(parents=True)
     repo = home / "X" / "alive"
     repo.mkdir(parents=True)

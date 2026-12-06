@@ -134,3 +134,52 @@ def test_one_git_spawn_no_pytest_and_under_the_bar(tmp_path, monkeypatch):
     assert len(spawned) == 1 and spawned[0][0] == "git"
     assert not any("pytest" in part for argv in spawned for part in argv)
     assert elapsed < 0.5
+
+
+def _worker_leg(root: Path, **fields) -> Path:
+    run = root / "state" / "warp" / "run-1"
+    run.mkdir(parents=True)
+    (run / "manifest.json").write_text('{"plan_id": "%s"}' % PLAN_ID, encoding="utf-8")
+    import json as _json
+
+    (run / "test-leg.json").write_text(_json.dumps(fields), encoding="utf-8")
+    return run / "manifest.json"
+
+
+def _call_manifest(root: Path, manifest: Path, sha: str) -> dict:
+    return leg._test_leg({"plan_path": str(manifest), "run_base_sha": sha, "repo_root": str(root)})
+
+
+def test_worker_scoped_test_record_newer_than_base_is_approved(tmp_path):
+    root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    manifest = _worker_leg(root, status="pass", status_after="pass", tests_run=11, tests_failed=0, failing=[],
+                           measured_at="2026-12-04T02:41:04.744012+00:00")
+    out = _call_manifest(root, manifest, sha)
+    assert (out["verdict"], out["findings"]) == ("APPROVED", 0)
+    assert "test-leg.json" in (root / out["sidecar_path"]).read_text(encoding="utf-8")
+
+
+def test_worker_scoped_test_failure_requires_changes(tmp_path):
+    root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    manifest = _worker_leg(root, status="fail", tests_run=5, tests_failed=2, failing=["a", "b"],
+                           measured_at="2026-12-04T02:41:04+00:00")
+    out = _call_manifest(root, manifest, sha)
+    assert (out["verdict"], out["findings"]) == ("REQUIRES_CHANGES", 2)
+
+
+def test_worker_record_older_than_base_or_zero_run_is_not_a_verdict(tmp_path):
+    root, sha = _repo(tmp_path, date="2099-01-01T00:00:00Z")
+    manifest = _worker_leg(root, status="pass", tests_run=11, failing=[], measured_at="2026-12-04T02:41:04+00:00")
+    assert _call_manifest(root, manifest, sha)["verdict"] == "APPROVED_WITH_NOTES"
+    (tmp_path / "b").mkdir()
+    root2, sha2 = _repo(tmp_path / "b", date="2020-01-01T00:00:00Z")
+    manifest2 = _worker_leg(root2, status="pass", tests_run=0, failing=[], measured_at="2026-12-04T02:41:04+00:00")
+    assert _call_manifest(root2, manifest2, sha2)["verdict"] == "APPROVED_WITH_NOTES"
+
+
+def test_a_plan_path_that_is_not_a_run_manifest_ignores_a_sibling_leg_file(tmp_path):
+    root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    (root / "test-leg.json").write_text(
+        '{"status": "pass", "tests_run": 3, "failing": [], "measured_at": "2026-12-04T02:41:04+00:00"}',
+        encoding="utf-8")
+    assert _call(root, sha)["verdict"] == "APPROVED_WITH_NOTES"

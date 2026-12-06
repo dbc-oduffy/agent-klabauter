@@ -62,8 +62,38 @@ def test_locate_trail_is_none_without_a_research_dir_and_refuses_an_unsafe_id(tm
 
 def test_repo_record_field_set_and_count() -> None:
     rec = _repo()
-    assert list(rec) == ["run_id", "sizing", "value_class", "tier", "destination", "output_count", "paths"]
+    assert list(rec) == [
+        "run_id", "sizing", "value_class", "tier", "destination", "output_class", "output_count", "paths",
+    ]
     assert rec["output_count"] == 2
+
+
+def test_output_class_always_renders_working_after_audience():
+    lines = rt.render(_repo(audience="client")).splitlines()
+    assert lines.index('output_class: "working"') == lines.index('audience: "client"') + 1
+    assert not any(line.startswith("promote_requested") for line in lines)
+
+
+def test_a_permanent_request_stamps_working_and_promote_requested():
+    rec = _repo(output_class="permanent")
+    assert rec["output_class"] == "working" and rec["promote_requested"] is True
+    lines = rt.render(rec).splitlines()
+    assert lines.index("promote_requested: true") == lines.index('output_class: "working"') + 1
+
+
+def test_promote_requested_flag_alone_is_kept_for_a_reclose():
+    assert _repo(promote_requested=True)["promote_requested"] is True
+
+
+@pytest.mark.parametrize("bad", ["other", "", "Working", None, 1])
+def test_invalid_output_class_is_refused(bad):
+    with pytest.raises(ValueError):
+        _repo(output_class=bad)
+
+
+def test_non_bool_promote_requested_is_refused():
+    with pytest.raises(ValueError):
+        _repo(promote_requested="yes")
 
 
 @pytest.mark.parametrize("value", ["client", "internal"])

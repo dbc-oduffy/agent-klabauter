@@ -184,7 +184,11 @@ def test_a_peer_held_file_is_not_this_runs_undeclared_dirt(repo, monkeypatch):
         assert session_id == "me"
         verdict = {"peer.py": claim_index.OWNERSHIP_PEER}
         return SimpleNamespace(by_path={
-            p: SimpleNamespace(verdict=verdict.get(p, claim_index.OWNERSHIP_UNCLAIMED)) for p in paths
+            p: SimpleNamespace(
+                verdict=verdict.get(p, claim_index.OWNERSHIP_UNCLAIMED),
+                peers=("peer-sid",) if p in verdict else (),
+            )
+            for p in paths
         })
 
     monkeypatch.setattr(claim_index, "classify_paths", classify)

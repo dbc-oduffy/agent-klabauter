@@ -132,6 +132,22 @@ def test_missing_binary_is_reported_as_exit_127_not_raised(home) -> None:
     assert result.exit_codes["a1"] == 127
 
 
+def test_peer_muse_and_codex_fresh_spawns_carry_the_table_and_resumes_do_not(home, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.agent_pipe import codex as codex_mod
+    from coordinator_core.agent_pipe.start_context import reduction
+
+    monkeypatch.setattr(codex_mod, "resolve_codex", lambda: ["codex"])
+    muse = peer.muse_participant("mu", "hello")
+    cut = list(reduction("muse", "code"))
+    assert cut and all(tok in muse.adapter.spawn_argv("hello") for tok in cut)
+    assert not set(cut) & set(muse.adapter.resume_argv("sid-1", "again"))
+    assert not set(cut) & set(muse.adapter.spawn_argv("again", "sid-1"))
+    cx = list(reduction("codex", "code"))
+    codex = peer.codex_participant("cx", "hello")
+    assert cx and all(tok in codex.adapter.spawn_argv("hello") for tok in cx)
+    assert not set(cx) & set(codex.adapter.resume_argv("tid", "hi"))
+
+
 def test_real_adapters_build_native_argv_without_bypass_flags(home) -> None:
     agy = peer.agy_participant("agy1", conversation="cid")
     assert agy.mode == peer.STDIN

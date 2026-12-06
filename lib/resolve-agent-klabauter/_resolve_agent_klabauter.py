@@ -139,10 +139,10 @@ def _settings_home() -> Path:
     COORDINATOR_SETTINGS_HOME/CLAUDE_HOME/HOME all empty. The prior body then
     fell back to os.path.expanduser("~"), which returns a LITERAL "~" when no
     home var is resolvable — silently yielding the garbage relative path
-    "~/.coordinator-claude-settings"; the shell-equivalent
-    "$HOME/.coordinator-claude-settings" with empty $HOME collapses to
-    "/.coordinator-claude-settings", which Windows resolves to the current
-    DRIVE ROOT (a stray 0-byte ``<drive>:\\.coordinator-claude-settings`` was created that
+    "~/.agent-coordinator-settings"; the shell-equivalent
+    "$HOME/.agent-coordinator-settings" with empty $HOME collapses to
+    "/.agent-coordinator-settings", which Windows resolves to the current
+    DRIVE ROOT (a stray 0-byte ``<drive>:\\.agent-coordinator-settings`` was created that
     way, 2026-07-28). This resolver now (a) consults USERPROFILE so a bare
     cmd.exe session with no HOME still resolves on Windows, and (b) fails loud
     (AgentKlabauterResolutionError, caught by exec_cli into a clean stderr message)
@@ -151,8 +151,6 @@ def _settings_home() -> Path:
     that exports it empty must not start failing.
     """
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return Path(override)
     home = (
         os.environ.get("CLAUDE_HOME")
         or os.environ.get("HOME")
@@ -163,6 +161,8 @@ def _settings_home() -> Path:
         expanded = os.path.expanduser("~")
         if expanded and expanded != "~":
             home = expanded
+    if override and not home:
+        return Path(override)
     if not home:
         raise AgentKlabauterResolutionError(
             "ERROR: cannot resolve the coordinator settings home — none of "
@@ -170,7 +170,12 @@ def _settings_home() -> Path:
             "and '~' is unexpandable (a non-login shell env). Set CLAUDE_HOME or "
             "HOME to your home directory, or launch from a normal shell\n"
         )
-    return Path(home) / ".coordinator-claude-settings"
+    new = Path(home) / ".agent-coordinator-settings"
+    legacy = Path(home) / ".coordinator-claude-settings"
+    if override:
+        stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale and new.exists() else Path(override)
+    return legacy if not new.exists() and legacy.exists() else new
 
 
 def _ml_dir() -> Path:
@@ -1447,6 +1452,28 @@ def resolve_target_path(bin_dir: str, target: str) -> str:
         return original
 
 
+def _write_engine_not_run(target: str, remediation: str) -> None:
+    """invariant: installed standalone, so ``engine_failure`` is imported lazily and the inline text carries the same MARKER."""
+    head = None
+    try:
+        lib_dir = str(Path(__file__).resolve().parents[2] / "bin" / "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        import engine_failure
+
+        head = engine_failure.message(
+            target, None, effect=engine_failure.EFFECT_NOT_RUN, cause=engine_failure.NOT_FOUND
+        )
+    except Exception:
+        head = None
+    if head is None:
+        head = (
+            f"engine route: {target} did not run because the coordinator engine was not found.\n"
+            "The work did not run."
+        )
+    sys.stderr.write(head + "\n" + remediation.rstrip("\n") + "\n")
+
+
 def exec_cli(target: str, argv: Optional[List[str]] = None) -> None:
     """Resolve ``<agent-klabauter-live-root>/coordinator/bin/<target>`` and run it,
     forwarding *argv* (defaults to ``sys.argv[1:]``).
@@ -1548,11 +1575,11 @@ def exec_cli(target: str, argv: Optional[List[str]] = None) -> None:
         else:
             agent_klabauter_root, resolution_class = resolve_agent_klabauter_root_with_class()
             if agent_klabauter_root is None:
-                sys.stderr.write(unresolved_engine_message())
+                _write_engine_not_run(target, unresolved_engine_message())
                 sys.exit(1)
         bin_dir = _validate_bin_dir(agent_klabauter_root)
     except AgentKlabauterResolutionError as exc:
-        sys.stderr.write(str(exc))
+        _write_engine_not_run(target, str(exc))
         sys.exit(1)
 
     target_path = bin_dir + "/" + target

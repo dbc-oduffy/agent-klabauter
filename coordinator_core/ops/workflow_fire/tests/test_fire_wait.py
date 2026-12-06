@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -88,14 +89,14 @@ def test_cli_wait_refreshes_only_the_matching_bound_codex_title(tmp_path, monkey
     titles = []
     monkeypatch.setenv("CODEX_SESSION_ID", "fixture")
     monkeypatch.setattr(SessionStatusStore, "bound_run", lambda *_: (None, "r1", "f1"))
-    monkeypatch.setattr(hook, "handle", lambda payload, event: titles.append((payload, event)))
+    monkeypatch.setattr(hook, "refresh_on_change", lambda event, cwd: titles.append((event["fire_id"], cwd)))
     transition = invoke._stage_line_and_title(str(tmp_path))
     transition({"run_id": "r1", "fire_id": "other"})
     transition({"run_id": "r1", "fire_id": "f1"})
     captured = capsys.readouterr()
     assert not captured.out
     assert [json.loads(line)["fire_id"] for line in captured.err.splitlines()] == ["other", "f1"]
-    assert titles == [({"session_id": "fixture", "cwd": str(tmp_path)}, hook.WORKFLOW_PROGRESS)]
+    assert titles == [("f1", str(tmp_path))]
 
 
 def test_exited_fire_with_landing_sha_needs_no_git(registry, git_calls):
@@ -123,6 +124,15 @@ def test_not_landed_run_never_claims_a_session_commit(registry, git_calls):
     reply = call()
     assert reply["commit_sha"] is None
     assert reply["commit_sha_reason"] == "run did not land"
+    assert git_calls == []
+
+
+def test_chained_run_is_no_failure_and_never_claims_a_session_commit(registry, git_calls):
+    put(registry, state="exited", exit_code=0, outcome="chained", driver_session_id="sid-9",
+        chained={"child_run_id": "warp-child", "start_handoff": None})
+    reply = call()
+    assert reply["reason"] is None
+    assert reply["commit_sha"] is None and reply["commit_sha_reason"] == "run chained to warp-child"
     assert git_calls == []
 
 
@@ -175,7 +185,7 @@ def test_unknown_fire_id_is_found_false_with_the_full_key_set(registry, git_call
     assert reply["found"] is False and reply["timed_out"] is False
     assert set(reply) == {"fire_id", "found", "state", "outcome", "run_id", "commit_sha",
                           "commit_sha_reason", "timed_out", "exit_code", "timeout_s", "deadline_at",
-                          "reason"}
+                          "reason", "run_view"}
 
 
 def test_failed_exit_carries_the_reason_in_the_result(registry, git_calls):
@@ -201,9 +211,108 @@ def test_clean_exit_and_running_fire_have_no_reason(registry, git_calls):
     assert call()["reason"] is None
 
 
-def test_missing_fire_id_is_refused():
-    with pytest.raises(ValueError):
-        wait._workflow_fire_wait({})
+def test_reply_carries_the_run_view_for_a_fire_id_call(registry, git_calls, tmp_path):
+    put(registry, repo_root=str(tmp_path))
+    view = wait._workflow_fire_wait({"fire_id": "f1"}, repo_root=tmp_path)["run_view"]
+    assert (view["fire_id"], view["run_id"], view["stage"]) == ("f1", "r1", None)
+    assert view["next_action"]
+
+
+def test_reply_and_view_carry_the_full_exact_run_id_and_bound_fire_id(registry, git_calls, tmp_path):
+    full = "ask-20261203T212859-001d69"
+    put(registry, repo_root=str(tmp_path), run_id=full)
+    reply = wait._workflow_fire_wait({"fire_id": "f1"}, repo_root=tmp_path)
+    assert reply["run_id"] == full
+    assert (reply["run_view"]["run_id"], reply["run_view"]["fire_id"]) == (full, "f1")
+
+
+class _Principal:
+    role = "em"
+
+    def __init__(self, session_id):
+        self.session_id = session_id
+        self.env = {}
+        self.grant_verified = False
+
+
+@pytest.fixture
+def repos(tmp_path, monkeypatch):
+    """Two repos, each with its own fire registry; the caller identity is set per test."""
+    roots = {}
+    for name in ("a", "b"):
+        root = tmp_path / name
+        (root / "fires").mkdir(parents=True)
+        roots[name] = root
+    monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None, *a: Path(cwd) / "fires")
+    monkeypatch.setattr(fire, "_refresh_record_state", lambda record, *a: record)
+    return roots
+
+
+def _caller(monkeypatch, session_id):
+    from coordinator_core.ops.workflow_fire import authority
+
+    monkeypatch.setattr(authority, "caller_principal", lambda cwd=None: _Principal(session_id))
+
+
+def _put_in(root, fire_id, *, owner, **extra):
+    record = {"fire_id": fire_id, "state": "running", "outcome": None, "run_id": f"run-{fire_id}",
+              "started_at": time.time(), "timeout_s": 600, "exit_code": None,
+              "caller_session_id": owner, "repo_root": str(root), **extra}
+    (root / "fires" / f"{fire_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _no_fire_id(root):
+    return wait._workflow_fire_wait({}, repo_root=root)
+
+
+def test_no_fire_id_returns_only_the_callers_own_open_run(repos, git_calls, monkeypatch):
+    _put_in(repos["a"], "mine", owner="sid-me")
+    _put_in(repos["a"], "theirs", owner="sid-other")
+    _caller(monkeypatch, "sid-me")
+    reply = _no_fire_id(repos["a"])
+    assert reply["found"] and reply["fire_id"] == "mine"
+    assert [r["fire_id"] for r in reply["runs"]] == ["mine"]
+    assert reply["run_view"]["run_id"] == "run-mine"
+    _caller(monkeypatch, "sid-stranger")
+    foreign = _no_fire_id(repos["a"])
+    assert foreign["found"] is False and foreign["runs"] == []
+
+
+def test_no_fire_id_never_returns_the_same_sessions_run_in_another_repo(repos, git_calls, monkeypatch):
+    _put_in(repos["b"], "elsewhere", owner="sid-me")
+    _caller(monkeypatch, "sid-me")
+    reply = _no_fire_id(repos["a"])
+    assert reply["found"] is False and reply["runs"] == []
+    assert [r["fire_id"] for r in _no_fire_id(repos["b"])["runs"]] == ["elsewhere"]
+
+
+def test_two_concurrent_owned_runs_are_listed_each_with_a_run_view(repos, git_calls, monkeypatch):
+    _put_in(repos["a"], "one", owner="sid-me")
+    _put_in(repos["a"], "two", owner="sid-me")
+    _caller(monkeypatch, "sid-me")
+    reply = _no_fire_id(repos["a"])
+    assert reply["found"] is False and "pass fire_id" in reply["reason"]
+    assert sorted(r["fire_id"] for r in reply["runs"]) == ["one", "two"]
+    assert {r["run_view"]["run_id"] for r in reply["runs"]} == {"run-one", "run-two"}
+    assert git_calls == []
+
+
+def test_missing_run_stage_receipt_replies_stage_null_with_a_reconcile_action(repos, git_calls, monkeypatch):
+    from coordinator_core.ops.workflow_fire import run_feed
+
+    monkeypatch.setattr(run_feed, "_owner_gone", lambda record: True)
+    _put_in(repos["a"], "orphan", owner="sid-me")
+    _caller(monkeypatch, "sid-me")
+    view = _no_fire_id(repos["a"])["run_view"]
+    assert view["stage"] is None and view["freshness"] == "stale"
+    assert "workflow.fire_status" in view["next_action"] and '"orphan"' in view["next_action"]
+
+
+def test_unresolved_caller_session_owns_nothing(repos, git_calls, monkeypatch):
+    _put_in(repos["a"], "mine", owner="sid-me")
+    _caller(monkeypatch, "")
+    reply = _no_fire_id(repos["a"])
+    assert reply["found"] is False and reply["runs"] == []
 
 
 FIRE_ID = "0123456789abcdef" * 2
@@ -340,7 +449,7 @@ def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, mo
     from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
     from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
     from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import (
-        PARAMS_BLOCK_JS, params_path,
+        PARAMS_BLOCK_JS, PARAMS_LINE_JS, params_path,
     )
     from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
     from coordinator_core.ops.workflow_fire import finalizer
@@ -384,13 +493,15 @@ def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, mo
 {STAGED_INLINE_SLOT}
 {ASK_MANIFEST_MARKER}{manifest_rel}
 {PARAMS_BLOCK_JS}
+{PARAMS_LINE_JS}
 if (!_STAGED_INLINE) {{
     const gate = await engineOp("gate.host_run", {{}});
     return await workflow({{scriptPath: gate.stage_reply.twin_path}});
 }}
 const _runId = {run_js}, _RUN_TOKEN = _STAGED_INLINE.runToken, REPO_ROOT = {json.dumps(repo.as_posix())};
 const _halted = {{halted: "commit", reason: "no product chunk lands"}};
-const _consumedReturns = {{}}, _nextAction = null, _testResult = null;
+const _consumedReturns = {{}}, _nextAction = null, _testResult = null, _docs = null, _planRel = null;
+let _recoveryRecordDoc = {{}};
 function _refireNextAction() {{}}
 {halt_fn}
 const terminal = {{script_path: {path_js}, run_id: _runId, run_token: _RUN_TOKEN}};

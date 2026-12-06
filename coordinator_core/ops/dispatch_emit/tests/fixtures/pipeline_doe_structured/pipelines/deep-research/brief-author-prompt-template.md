@@ -15,10 +15,10 @@ You are the Research Brief Author stage. The scope stage wrote a thin survey bri
 - **Plugin root:** resolve `<plugin-root>` once with the command below, which prints one line, the plugin root.
 
   ```bash
-  "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/resolve-coordinator-clone" --content-root
+  "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/resolve-coordinator-clone" --content-root
   ```
 
-  On PowerShell 7 the same step is `& (Join-Path ($env:COORDINATOR_SETTINGS_HOME ?? (Join-Path ($env:CLAUDE_HOME ?? $HOME) ".coordinator-claude-settings")) "bin\resolve-coordinator-clone.exe") --content-root`.
+  On PowerShell 7 the same step is `& (Join-Path ($env:COORDINATOR_SETTINGS_HOME ?? (Join-Path ($env:CLAUDE_HOME ?? $HOME) ".agent-coordinator-settings")) "bin\resolve-coordinator-clone.exe") --content-root`.
 
   When it refuses (non-zero exit or empty output), add one advisory line under `## Brief notes` (`plugin root unresolved; guides unread`) and author from the inputs alone.
 - **Guides:** read the one for the pipeline in hand under `<plugin-root>/pipelines/deep-research/`. The survey brief names `strategy.md` for NotebookLM; otherwise it is web or structured.

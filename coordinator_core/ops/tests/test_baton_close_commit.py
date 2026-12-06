@@ -77,6 +77,9 @@ def _commit_all(repo: Path) -> None:
 
 def _fixture(repo: Path) -> dict[str, str]:
     _init_repo(repo)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(".coordinator-local/\n", encoding="utf-8")
     _write(repo, _PLAN, _plan_text())
     _write(repo, "docs/plans/live.md", "---\nstatus: reviewed\n---\n")
     h = "state/handoffs/"
@@ -266,6 +269,28 @@ def test_plan_without_a_coded_ref_is_refused_no_evidence_sha(tmp_path: Path) -> 
     res = _call(repo, [_row(paths["ok1.md"])])
     assert _reasons(res) == {paths["ok1.md"]: "no_evidence_sha"}
     assert res["pathspec"] == [] and _snapshot(repo, [paths["ok1.md"]]) == before
+
+
+def test_row_citing_no_evidence_is_refused_no_evidence_sha_and_baton_stays_open(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    paths = _fixture(repo)
+    rel = paths["ok1.md"]
+    before = _snapshot(repo, [rel])
+    res = _call(repo, [{"handoff_path": rel, "evidence": [], "conflict": None}])
+    assert _reasons(res) == {rel: "no_evidence_sha"}
+    assert "no delivery evidence" in res["refused"][0]["detail"]
+    assert res["applied"] == [] and res["pathspec"] == [] and res["commit_subject"] is None
+    assert _snapshot(repo, [rel]) == before
+    assert _fm(repo, rel, "deployment_state") == "ready_to_fire"
+
+
+def test_baton_citing_a_delivered_plan_is_accepted_where_the_empty_row_was_refused(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    paths = _fixture(repo)
+    rel = paths["ok1.md"]
+    res = _call(repo, [_row(rel)])
+    assert res["refused"] == [] and res["pathspec"] == [rel]
+    assert _fm(repo, rel, "deployment_state") == "shipped"
 
 
 def test_empty_or_missing_rows_is_a_named_error(tmp_path: Path) -> None:

@@ -64,7 +64,13 @@ def parse_reply(stdout):
 
 def _far_record(box):
     """Return the far invocation record for box, or None when absent, unreadable or malformed."""
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".coordinator-claude-settings")
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        home = new if stale else Path(env)
+    else:
+        home = legacy if legacy.exists() and not new.exists() else new
     try:
         rec = json.loads((Path(home) / "unimatrix" / "control-far" / f"{box}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

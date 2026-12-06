@@ -70,7 +70,7 @@ def test_stage_js_lands_verbatim() -> None:
 
 
 _ASK_CALL = 'Workflow({name: "coordinator:engine-ask", args: {"sizing": "state/sizings/s.yaml", "resume_run_id": "r1"}})'
-_NATIVE = 'coordinator-invoke engine_ask.submit \'{"sizing":"state/sizings/s.yaml","resume_run_id":"r1"}\''
+_NATIVE = 'coordinator-invoke engine_ask.submit \'{"sizing":"state/sizings/s.yaml","resume_run_id":"r1","caller":"codex-em"}\''
 
 
 def test_codex_host_refire_is_the_cli_submit_with_no_workflow_call() -> None:
@@ -466,3 +466,10 @@ def test_the_gate_reply_reports_an_unreadable_chain_record_as_off_head(tmp_path:
     (_rec(root, _CHAIN_RUN) / "kept.json").write_text("{not json", encoding="utf-8")
 
     assert _gate_reply(root, _CHAIN_RUN)[ask_gate.CHAIN_KEPT_DIFFERS_KEY] is True
+
+
+def test_the_review_rejected_halt_is_not_read_as_the_no_slices_halt() -> None:
+    from coordinator_core.ops.review_mint.execute_review import REVIEW_REJECTED_HALT
+
+    assert not REVIEW_REJECTED_HALT.startswith(hr.NO_SLICES_HALT_PREFIX)
+    assert hr.replan_halt_kind(f"{REVIEW_REJECTED_HALT} (1 distinct of 3 wave agents): boom") is None

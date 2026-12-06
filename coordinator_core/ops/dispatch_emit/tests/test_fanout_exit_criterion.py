@@ -92,7 +92,7 @@ inputs:
 stages:
   - id: work
     phase: Work
-    agent_type: general-purpose
+    agent_type: coordinator:executor
     model: sonnet
     template: work-template.md
     fan_out:

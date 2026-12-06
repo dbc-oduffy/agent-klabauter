@@ -110,8 +110,10 @@ def main(argv: "list[str] | None" = None) -> int:
     ap.add_argument("--percolate-root", default=None, help="override the resolved percolate root")
     args = ap.parse_args(argv)
 
-    if str(_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_REPO_ROOT))
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    import cc_invoke
+
+    cc_invoke.ensure_engine_on_path(__file__)
     pub = _load_publish()
     target, section, agent_klabauter_pct, store, percolate_root = _resolve_row(pub, args.row, args.percolate_root)
     ctx = pub.PercolateEngineContext(engine_agent_klabauter=agent_klabauter_pct, store=store,

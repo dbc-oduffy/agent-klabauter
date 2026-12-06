@@ -178,12 +178,17 @@ def test_prompt_error_carries_classified_cause(log):
     assert ei.value.cause == "quota_exhausted" and ei.value.code == 429
 
 
-def test_stalled_prompt_is_turn_timeout(log):
-    with AcpDriver(FAKE, prompt_timeout_s=0.5) as d:
+def test_prompt_has_no_deadline_and_ends_when_the_agent_dies(log):
+    assert not hasattr(acp, "PROMPT_TIMEOUT_S")
+    with AcpDriver(FAKE) as d:
         h = d.start("/w")
-        with pytest.raises(AcpError) as ei:
-            list(d.prompt(h, "slow one"))
-    assert ei.value.cause == "turn_timeout"
+        stream = d.prompt(h, "slow one")
+        assert next(stream).text == "working"
+        assert d._proc.poll() is None
+        d._proc.kill()
+        with pytest.raises(AcpError, match="agent process closed its stdout") as ei:
+            list(stream)
+    assert ei.value.cause != "turn_timeout"
 
 
 def test_close_shuts_down_the_agent_and_a_later_call_reconnects(log):

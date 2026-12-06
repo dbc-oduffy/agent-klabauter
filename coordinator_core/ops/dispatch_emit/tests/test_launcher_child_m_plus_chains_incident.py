@@ -15,6 +15,7 @@ pytestmark = pytest.mark.complete
 from coordinator_core.ops.dispatch_emit import fan_launcher as fl
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY, staged_twin_rel
+from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_twin_calls_no_workflow
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
 _SIZING = "state/sizings/s.yaml"
@@ -41,7 +42,8 @@ def _drive(script: str, workflow_results: list, chain_emit: dict, workflow_throw
         f"const THROW_AT = {json.dumps(workflow_throws_at)};\n"
         "const calls = []; const emits = [];\n"
         "const agent = async (p, o) => { emits.push({ label: o.label, prompt: p });\n"
-        f"  if (o.label.startsWith('chain-emit-')) {{ if (CHAIN_EMIT.__throw) throw new Error('boom'); return CHAIN_EMIT; }}\n"
+        f"  if (o.label.startsWith('chain-emit-')) {{ const ce = Array.isArray(CHAIN_EMIT) ? CHAIN_EMIT[emits.filter((e) => e.label.startsWith('chain-emit-')).length - 1] : CHAIN_EMIT;"
+        " if (ce.__throw) throw new Error('boom'); return ce; }\n"
         f"  return {{ path: {root} + '/scratch/warp/ask-r1/s.mjs', run_id: 'ask-r1', fire_args: {{}} }}; }};\n"
         "const workflow = async (o) => { calls.push(o); if (THROW_AT === calls.length - 1) throw new Error('start boom');"
         " return RESULTS[calls.length - 1]; };\n"
@@ -64,7 +66,7 @@ def test_child_m_plus_arm_returns_a_hand_off_and_holds_no_start():
         repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1", session_id=None,
         wrap_stage=lambda text: ("", []), plan_blitz_text="stub", launcher_child=True, **REVIEW_KW,
     )
-    assert "workflow(" not in script
+    assert_twin_calls_no_workflow(script)
     assert "does not embed the plan-blitz stage" not in script
     assert f"return {{ {CHAIN_HANDOFF_KEY}: {{ ask: true, sizing_path: _sizingRel" in script
 
@@ -89,12 +91,24 @@ def test_a_stage_pending_from_the_chained_run_resumes_the_chained_twin(tmp_path)
 
 
 @pytest.mark.spawns_process
-def test_a_second_hand_off_is_refused_by_name(tmp_path):
-    out = _drive(_script(tmp_path), [_CHILD_M_PLUS, _CHILD_M_PLUS], _good_chain(tmp_path))
+def test_a_third_hand_off_is_refused_by_name(tmp_path):
+    chains = [_good_chain(tmp_path), _good_chain(tmp_path, "ask-r3")]
+    out = _drive(_script(tmp_path), [_CHILD_M_PLUS, _CHILD_M_PLUS, _CHILD_M_PLUS], chains)
     assert out["r"]["status"] == "failed"
-    assert "the chained run returned a second hand-off" in out["r"]["error"]
+    assert "the chained run returned a third hand-off" in out["r"]["error"]
     assert _REFIRE in out["r"]["error"]
-    assert len(out["calls"]) == 2
+    assert len(out["calls"]) == 3
+
+
+@pytest.mark.spawns_process
+def test_a_second_hand_off_is_followed_to_its_own_run(tmp_path):
+    chains = [_good_chain(tmp_path), _good_chain(tmp_path, "ask-r3")]
+    done = {"route": "dispatch", "done": True}
+    out = _drive(_script(tmp_path), [_CHILD_M_PLUS, _CHILD_M_PLUS, done], chains)
+    assert out["r"] == {"run_id": "ask-r1", "status": "ok", "result": {**done, "chained_from": "ask-r1"}}
+    assert [Path(c["scriptPath"]).name for c in out["calls"]] == ["ask-r1.workflow.mjs", "ask-r2.workflow.mjs", "ask-r3.workflow.mjs"]
+    assert [e["label"] for e in out["emits"]] == ["chain-emit-ask-r1", "chain-emit-2-ask-r1"]
+    assert '"chain_parent":"ask-r2"' in out["emits"][1]["prompt"]
 
 
 @pytest.mark.spawns_process

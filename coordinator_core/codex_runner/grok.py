@@ -2,8 +2,8 @@
 
 `review_run` spawns one `grok -p <prompt> --output-format streaming-json --tools Read,Grep`
 child per run, never attaches to a human's session and never passes an auto-approve flag. The
-artifact text is inlined in the prompt. stdout is read under a monotonic total deadline and a
-no-output idle deadline, so silence becomes failed/turn_timeout and never a hang. Each error event
+artifact text is inlined in the prompt. stdout is read until the grok child closes it; no wall or
+silence deadline applies to the turn. Each error event
 (and the stderr tail of a run that ended without a result) goes through `classify_exit`: a login
 cause is STATUS_LOGIN_REQUIRED, a quota cause is STATUS_LIMIT_EXHAUSTED with cause quota_exhausted.
 No login probe runs outside this detached worker.
@@ -16,10 +16,8 @@ from coordinator_core.codex_runner.identity_env import provider_identity_env
 
 import json
 import os
-import queue
 import subprocess
 import sys
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -31,7 +29,6 @@ from coordinator_core import tenant_priority
 from coordinator_core.agent_pipe.contract import (
     CAUSE_LOGIN_REQUIRED,
     CAUSE_QUOTA,
-    CAUSE_TURN_TIMEOUT,
     classify_exit,
     provenance_envelope,
 )
@@ -54,10 +51,7 @@ from coordinator_core.codex_runner.review import (
     _ENV_ALLOW_WINDOWS as _REVIEW_ENV_ALLOW_WINDOWS,
 )
 
-GROK_TIMEOUT_S = 900
-GROK_IDLE_S = 180
 GROK_MAX_TURNS = 8
-CLOSE_GRACE_S = 10
 EVENTS_FILE = "grok-events.jsonl"
 STDERR_FILE = "grok-stderr.txt"
 
@@ -141,6 +135,17 @@ def _limited(run_id: str, text: str, **kw: Any) -> RunResult:
     )
 
 
+def _mark_if_payment(detail: Optional[str]) -> None:
+    """Record grok out of credit when the quota cause is an HTTP 402; a marker failure never changes the review outcome."""
+    from coordinator_core.ops.dispatch_emit import family_availability
+
+    try:
+        if family_availability.is_payment_failure(detail):
+            family_availability.mark_unavailable("grok", str(detail))
+    except Exception:  # noqa: BLE001 -- the marker is advisory
+        pass
+
+
 def _login(run_id: str, text: str, **kw: Any) -> RunResult:
     return RunResult(
         run_id=run_id, status=STATUS_LOGIN_REQUIRED, fallback=FALLBACK_REVIEWER,
@@ -163,7 +168,6 @@ class _Stream:
         self.error_cause: Optional[str] = None
         self.error_text: Optional[str] = None
         self.usage: Optional[dict] = None
-        self.timeout: Optional[str] = None
         self.rc: Optional[int] = None
 
     @property
@@ -203,43 +207,16 @@ def _text_of_error(ev: dict, line: str) -> str:
     return line[:600]
 
 
-def _read_stream(proc: subprocess.Popen, events_path: Path, timeout_s: float, idle_s: float) -> _Stream:
-    """Drain proc.stdout under total and idle deadlines; kill on either. Never blocks past the deadline."""
-    lines: "queue.Queue[Optional[bytes]]" = queue.Queue()
-
-    def pump() -> None:
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            lines.put(raw)
-        lines.put(None)
-
-    threading.Thread(target=pump, daemon=True).start()
+def _read_stream(proc: subprocess.Popen, events_path: Path) -> _Stream:
+    """Drain proc.stdout until the grok child closes it; the child's own exit is the only end of the turn."""
+    assert proc.stdout is not None
     st = _Stream()
-    start = last = time.monotonic()
     with open(events_path, "wb") as events:
-        while True:
-            now = time.monotonic()
-            wait = min(start + timeout_s - now, last + idle_s - now)
-            if wait <= 0:
-                st.timeout = f"{CAUSE_TURN_TIMEOUT}: grok produced no result within "
-                st.timeout += f"{timeout_s:g}s" if now - start >= timeout_s else f"{idle_s:g}s of silence"
-                proc.kill()
-                break
-            try:
-                raw = lines.get(timeout=wait)
-            except queue.Empty:
-                continue
-            if raw is None:
-                break
-            last = time.monotonic()
+        for raw in proc.stdout:
             events.write(raw)
             events.flush()
             st.feed(raw.decode("utf-8", errors="replace"))
-    try:
-        st.rc = proc.wait(timeout=CLOSE_GRACE_S)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        st.rc = proc.wait()
+    st.rc = proc.wait()
     return st
 
 
@@ -248,10 +225,8 @@ def review_run(
     run_dir: Path,
     on_spawn: OnSpawn,
     argv_prefix: Optional[list[str]] = None,
-    timeout_s: Optional[float] = None,
-    idle_s: Optional[float] = None,
 ) -> RunResult:
-    """One read-only grok review turn; on_spawn(grok_pid) fires once after Popen. Login, quota and silence are named outcomes."""
+    """One read-only grok review turn; on_spawn(grok_pid) fires once after Popen. Login, quota and an empty reply are named outcomes."""
     run_dir = Path(run_dir)
     run_id = run_dir.name
     try:
@@ -286,10 +261,7 @@ def review_run(
         raise
 
     started = time.perf_counter()
-    st = _read_stream(
-        proc, run_dir / EVENTS_FILE,
-        GROK_TIMEOUT_S if timeout_s is None else timeout_s, GROK_IDLE_S if idle_s is None else idle_s,
-    )
+    st = _read_stream(proc, run_dir / EVENTS_FILE)
     if proc.stdout is not None:
         proc.stdout.close()
     usage = _stamped(st.usage)
@@ -304,9 +276,8 @@ def review_run(
     if cause == CAUSE_LOGIN_REQUIRED:
         return _login(run_id, detail or "not logged in", **kw)
     if cause == CAUSE_QUOTA:
+        _mark_if_payment(detail)
         return _limited(run_id, detail or "quota exhausted", **kw)
-    if st.timeout:
-        return _failed(run_id, st.timeout, **kw)
     if cause is not None:
         return _failed(run_id, f"{cause}: {detail}", **kw)
     if not st.response.strip():

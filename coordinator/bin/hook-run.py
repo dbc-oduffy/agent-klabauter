@@ -140,7 +140,11 @@ def _engine_down_log(event_name: "str | None", cause: str, detail: str, session_
 
     try:
         override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-        home = Path(override) if override else Path.home() / ".coordinator-claude-settings"
+        new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+        if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
+            home = Path(override)
+        else:
+            home = legacy if legacy.exists() and not new.exists() else new
         path = home / "state" / "door-fail-open.log"
         sid = "".join(str(session_id).split()) if session_id else ""
         key = "class=%s session=%s " % (cause, sid or "-")
@@ -295,6 +299,8 @@ def main(argv: "list[str] | None" = None) -> int:
     args = sys.argv[1:] if argv is None else argv[1:]
     if args and args[0] == "--check-all":
         return _check_all(args[1:])
+    if args == [_ENGINE_ASK_FLAG]:
+        return _engine_ask_child()
     advisory = False
     while args and args[0] in ("--advisory", "--stdin-hook"):
         advisory = advisory or args[0] == "--advisory"
@@ -394,9 +400,78 @@ def _serve(op_name: str, advisory: bool) -> int:
     return 0
 
 
+_AS_PROCESS_ENTRY = False
+
+
+_ENGINE_ASK_FLAG = "--engine-ask"
+
+
+def _hand_the_ask_to_a_detached_process() -> None:
+    """external-constraint: where os.fork is absent the door waits for this process to exit, so the ask
+    runs in a detached child started after the verdict flush; a failed spawn is logged and passes."""
+    try:
+        import coordinator_core
+        from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(coordinator_core.__file__)))
+        spawn_detached(root, os.path.abspath(__file__), [_ENGINE_ASK_FLAG])
+    except Exception as exc:  # noqa: BLE001 -- a written verdict never fails on its follow-up
+        _engine_down_log(None, "engine_ask_spawn", "%s: %s" % (type(exc).__name__, exc), None)
+
+
+def _release_the_caller() -> bool:
+    """invariant: the verdict is already on stdout. True when the ask now runs elsewhere (a Windows
+    detached process); False when the caller runs it: an in-process caller, or the forked detached
+    child (the parent exits here, so the door reads stdout to EOF and reaps it inside the hook deadline)."""
+    if not _AS_PROCESS_ENTRY:
+        return False
+    if not hasattr(os, "fork"):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        _hand_the_ask_to_a_detached_process()
+        return True
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            forked = os.fork()
+        if forked:
+            os._exit(0)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        os.closerange(3, null)
+        os.closerange(null + 1, 4096)
+    except OSError:
+        pass
+    return False
+
+
 def _ask_for_the_engine_back() -> None:
     if os.environ.get("COORDINATOR_EXECUTION_ROUTE") == "warm_server":
         return
+    if _release_the_caller():
+        return
+    _ask_the_engine()
+
+
+def _engine_ask_child() -> int:
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import require_dispatch_engine_on_path
+
+        require_dispatch_engine_on_path()
+    except (RuntimeError, ImportError):
+        return 0
+    _ask_the_engine()
+    return 0
+
+
+def _ask_the_engine() -> None:
     try:
         from coordinator_core.warm.client import try_warm_dispatch
 
@@ -406,4 +481,5 @@ def _ask_for_the_engine_back() -> None:
 
 
 if __name__ == "__main__":
+    _AS_PROCESS_ENTRY = True
     sys.exit(main())

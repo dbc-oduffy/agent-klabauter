@@ -5193,6 +5193,24 @@ def _archived_baton_abs(edge: str, repo_root: str) -> str | None:
     return str(_hit) if _hit else None
 
 
+def _bound_run_has_landed_rows(sizing_rel: str, repo_root: str) -> bool:
+    """True when a run bound to `sizing_rel` landed or carries plan rows coded at a sha; any read failure is False."""
+    try:
+        from pathlib import Path  # noqa: PLC0415
+        from coordinator_core.ops.dispatch_emit import closure_recovery  # noqa: PLC0415
+        from coordinator_core.ops.dispatch_emit import halted_run  # noqa: PLC0415
+
+        root = Path(repo_root)
+        for run_id in halted_run.bound_runs(root, sizing_rel):
+            if closure_recovery.run_landed_sha(root, run_id):
+                return True
+            if closure_recovery.closure_evidence(root, run_id).landed_rows:
+                return True
+    except Exception:  # noqa: BLE001 -- no evidence is the refusal's own answer
+        return False
+    return False
+
+
 def mint_baton_from_sizing(
     sizing_rel: str, repo_root: str, *, baton: str | None = None, deliverable_id: str | None = None,
 ) -> dict:
@@ -5281,8 +5299,16 @@ def mint_baton_from_sizing(
         if not os.path.isfile(existing_abs):
             existing_abs = _archived_baton_abs(existing, repo_root)
             if existing_abs is None:
-                fields.append("baton")
-                reasons.append(f"baton edge {existing} resolves to no file")
+                if _bound_run_has_landed_rows(sizing_rel, repo_root):
+                    print(
+                        f"coordinator-doc-new: baton edge {existing} on {sizing_rel} resolves to no file; "
+                        "a bound run carries landed rows, so the edge is replaced",
+                        file=sys.stderr,
+                    )
+                    existing = None
+                else:
+                    fields.append("baton")
+                    reasons.append(f"baton edge {existing} resolves to no file")
     _sizing_dlv = meta.get("deliverable_id") or None
     if deliverable_id and _sizing_dlv and deliverable_id != _sizing_dlv:
         fields.append("deliverable_id")

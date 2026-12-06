@@ -61,34 +61,26 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("workday-complete-step2_5-dirty-tree", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 3
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(
-            f"workday-complete-step2_5-dirty-tree.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 3
-    except ImportError as exc:
-        print(
-            "workday-complete-step2_5-dirty-tree.py: "
-            f"coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 3
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main(
             "coordinator_core.ops.workday_complete_step2_5_dirty_tree", (sys.argv[1:] if argv is None else argv)
         )
     except ImportError as exc:
-        print(
-            "workday-complete-step2_5-dirty-tree.py: "
-            f"coordinator_core.ops.workday_complete_step2_5_dirty_tree not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 3
+        return _engine_failed(exc)
 
     return code
 

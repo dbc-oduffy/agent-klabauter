@@ -1139,6 +1139,10 @@ static void door_note_looked_in(const wchar_t *engine_root_w) {
     free(u8);
 }
 
+/* Set by a caller that is about to DENY an irreversible-shaped payload: the fail-open line is
+ * still classed irreversible, but the "allowed UNCHECKED" stderr warning would be false. */
+static int g_fail_open_denied;
+
 static void door_log_fail_open(const char *cause) {
     wchar_t path[MAX_PATH * 2 + 40];
     if (!settings_home_w(path, MAX_PATH * 2)) return;
@@ -1181,6 +1185,12 @@ static void door_log_fail_open(const char *cause) {
     else session[0] = '\0';
     int kind = door_hook_failure_kind(cause);
     g_fail_logged[kind]++;
+    /* class= is irreversible when the payload is an irreversible-shaped Bash/PowerShell call. */
+    char irr_command[240];
+    irr_command[0] = '\0';
+    int irreversible = g_hook_payload &&
+                       door_payload_irreversible_command(g_hook_payload, g_hook_payload_len,
+                                                         irr_command, sizeof irr_command);
     /* detail= carries the whole cause when cause= clips it at 160. */
     char whole[DOOR_SERVER_ERROR_DETAIL_CAP * 2 + 16];
     char detail_field[sizeof whole + 16] = "";
@@ -1188,19 +1198,26 @@ static void door_log_fail_open(const char *cause) {
     if (strlen(whole) > 160) snprintf(detail_field, sizeof detail_field, "detail=%s ", whole);
     char line[sizeof detail_field + 1200];
     int n = snprintf(line, sizeof line,
-                     "ts=%04u-%02u-%02uT%02u:%02u:%02uZ session=%s kind=%s deadline_ms=%d elapsed_ms=%llu op=%s door_pid=%lu leg=%s leg_ms=%llu %scause=%.160s stall_dir=%.380s\n",
+                     "ts=%04u-%02u-%02uT%02u:%02u:%02uZ session=%s kind=%s deadline_ms=%d elapsed_ms=%llu op=%s door_pid=%lu class=%s leg=%s leg_ms=%llu %scause=%.160s stall_dir=%.380s\n",
                      (unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay,
                      (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond,
                      session[0] ? session : "-", door_hook_failure_kind_name(kind),
                      door_read_deadline_ms_for_mode(),
                      elapsed, g_hook_op[0] ? g_hook_op : "-", (unsigned long)GetCurrentProcessId(),
-                     g_leg, leg_ms, detail_field, whole, stall_dir);
+                     irreversible ? "irreversible" : "recoverable", g_leg, leg_ms,
+                     detail_field, whole, stall_dir);
     if (n > 0) {
         if ((size_t)n >= sizeof line) { n = (int)sizeof line - 1; line[n - 1] = '\n'; }
         DWORD wrote = 0;
         WriteFile(h, line, (DWORD)n, &wrote, NULL);
     }
     CloseHandle(h);
+    if (irreversible && !g_fail_open_denied) {
+        char warning[640];
+        door_irreversible_unchecked_reason(warning, sizeof warning, whole,
+                                           irr_command[0] ? irr_command : NULL);
+        fprintf(stderr, "%s\n", warning);
+    }
 }
 
 static char g_clone_hash[17];
@@ -1785,6 +1802,7 @@ static int hook_fall_through(int argc, wchar_t **wargv, const wchar_t *engine_ro
         door_log_cold_leg_kill(irreversible);
         door_restart_engine_async(engine_root_w);
         if (irreversible) {
+            g_fail_open_denied = 1;
             door_log_fail_open("cold guard gave no verdict within the hook deadline");
             return emit_hook_irreversible_unchecked("cold guard gave no verdict within the hook deadline");
         }
@@ -2250,6 +2268,8 @@ static int emit_hook_post_delivery(const char *full_detail) {
  * (it may have mutated). */
 static int emit_post_delivery_failure(const char *detail, int argc, wchar_t **wargv,
                                       const wchar_t *engine_root_w) {
+    g_fail_open_denied = g_door_hook_mode && g_hook_payload &&
+                         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len);
     door_log_fail_open(detail);
     door_note_looked_in(engine_root_w);
     if (g_door_hook_mode && g_hook_payload &&
@@ -2339,6 +2359,17 @@ static int door_ensure_dir_recursive_w(wchar_t *path) {
 #define DOOR_DRAIN_WAIT_MS 500
 #define DOOR_DRAIN_POLL_MS 20
 
+/* RESTART GATE -- `<svc_dir>\restart.marker` (`warm/handover.py ::
+ * RESTART_MARKER_NAME`), a zero-byte file the handover holds across the pair
+ * swap. Fresh (mtime within `DOOR_RESTART_MARKER_MAX_AGE_SECS`) means a
+ * successor is about to listen: a missing-pipe caller queues for at most
+ * `DOOR_RESTART_WAIT_MS` (clamped by `door_hook_clamp_to_total`), spawns
+ * nothing meanwhile, and retries the pipe once on release. Twin of
+ * door_posix.c. */
+#define DOOR_RESTART_MARKER_W L"restart.marker"
+#define DOOR_RESTART_MARKER_MAX_AGE_SECS 10.0
+#define DOOR_RESTART_WAIT_MS 10000
+
 /* DEAD-ENGINE NON-HOOK COLD LEG. After RESPAWN ON MISS the cold child (which
  * inherits this process's environment: CreateProcessW lpEnvironment NULL) is
  * handed `DOOR_COLD_BOOT_WAIT_ENV_W=DOOR_COLD_BOOT_WAIT_SECS_W`: it answers
@@ -2390,9 +2421,9 @@ static int door_svc_dir_w(wchar_t *out, size_t cap, const char *clone_hash) {
     return swprintf(out, cap, L"%s\\coordinator\\warm\\%s", base, clone_hash_w) >= 0;
 }
 
-static int door_publish_marker_held_w(const wchar_t *svc_dir) {
+static int door_marker_fresh_w(const wchar_t *svc_dir, const wchar_t *name, double max_age) {
     wchar_t marker[MAX_PATH * 2 + 32];
-    if (swprintf(marker, MAX_PATH * 2 + 32, L"%s\\" DOOR_PUBLISH_MARKER_W, svc_dir) < 0) return 0;
+    if (swprintf(marker, MAX_PATH * 2 + 32, L"%s\\%s", svc_dir, name) < 0) return 0;
     WIN32_FILE_ATTRIBUTE_DATA info;
     if (!GetFileAttributesExW(marker, GetFileExInfoStandard, &info)) return 0;
     ULARGE_INTEGER ft;
@@ -2400,20 +2431,31 @@ static int door_publish_marker_held_w(const wchar_t *svc_dir) {
     ft.HighPart = info.ftLastWriteTime.dwHighDateTime;
     double mtime = (double)(ft.QuadPart - 116444736000000000ULL) / 10000000.0;
     double age = (double)time(NULL) - mtime;
-    return age > -DOOR_PUBLISH_MARKER_MAX_AGE_SECS && age < DOOR_PUBLISH_MARKER_MAX_AGE_SECS;
+    return age > -max_age && age < max_age;
 }
 
-/* 1 iff the marker was held on entry and released within the wait budget (the
- * caller retries the pipe once); 0 if it was not held or is still held at the
- * deadline. */
+static int door_publish_marker_held_w(const wchar_t *svc_dir) {
+    return door_marker_fresh_w(svc_dir, DOOR_PUBLISH_MARKER_W, DOOR_PUBLISH_MARKER_MAX_AGE_SECS);
+}
+
+static int door_restart_marker_held_w(const wchar_t *svc_dir) {
+    return door_marker_fresh_w(svc_dir, DOOR_RESTART_MARKER_W, DOOR_RESTART_MARKER_MAX_AGE_SECS);
+}
+
+/* 1 iff publish.marker or restart.marker was held on entry and both released
+ * within the wait budget (the caller retries the pipe once); 0 if neither was
+ * held or one is still held at the deadline. */
 static int door_drain_publish_hold(const char *clone_hash) {
     wchar_t svc_dir[MAX_PATH * 2];
     if (!door_svc_dir_w(svc_dir, MAX_PATH * 2, clone_hash)) return 0;
-    if (!door_publish_marker_held_w(svc_dir)) return 0;
-    ULONGLONG deadline = GetTickCount64() + door_hook_clamp_to_total(DOOR_DRAIN_WAIT_MS);
+    int publish = door_publish_marker_held_w(svc_dir);
+    int restart = door_restart_marker_held_w(svc_dir);
+    if (!publish && !restart) return 0;
+    ULONGLONG deadline = GetTickCount64() +
+        door_hook_clamp_to_total(restart ? DOOR_RESTART_WAIT_MS : DOOR_DRAIN_WAIT_MS);
     for (;;) {
         Sleep(DOOR_DRAIN_POLL_MS);
-        if (!door_publish_marker_held_w(svc_dir)) return 1;
+        if (!door_publish_marker_held_w(svc_dir) && !door_restart_marker_held_w(svc_dir)) return 1;
         if (GetTickCount64() >= deadline) return 0;
     }
 }
@@ -2439,7 +2481,7 @@ static void door_maybe_spawn_server(const wchar_t *engine_root_w, const char *cl
 static int door_claim_spawn_stamp(const char *clone_hash, int spawn_if_unstampable) {
     wchar_t svc_dir[MAX_PATH * 2];
     if (!door_svc_dir_w(svc_dir, MAX_PATH * 2, clone_hash)) return 0;
-    if (door_publish_marker_held_w(svc_dir)) return 0;
+    if (door_publish_marker_held_w(svc_dir) || door_restart_marker_held_w(svc_dir)) return 0;
     if (!door_ensure_dir_recursive_w(svc_dir)) return spawn_if_unstampable;
 
     wchar_t lock_path[MAX_PATH * 2 + 32];

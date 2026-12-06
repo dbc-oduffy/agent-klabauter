@@ -29,7 +29,7 @@ def test_owed_handback_names_rows_and_the_refire():
     expr = ask_compose._owed_handback_js("state/sizings/x.yaml")
     assert "_manifest.owed.map((o) => o.id + ': ' + (o.detail ?? ''))" in expr
     assert _REFIRE in expr
-    assert "refire" in expr
+    assert "Then resume" in expr
     assert "em-discharge" not in expr
     assert "o.detail" in expr
 

@@ -31,8 +31,23 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from coordinator_core.ipc import register_op
+from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.session import peer_roster
+
+_ACCEPTED_PARAMS = ("repo_root",)
+_SCHEMA = {
+    "type": "object",
+    "properties": {"repo_root": {"type": "string"}},
+    "additionalProperties": False,
+}
+SCOPE = "this box, local sessions only"
+_JOINED_FIELDS = (
+    ("repo", None),
+    ("provider", "claude"),
+    ("box", None),
+    ("unimatrix_address", None),
+    ("ready", False),
+)
 
 
 def _row_to_dict(row: "peer_roster.PeerRow") -> Dict[str, Any]:
@@ -50,15 +65,11 @@ def _row_to_dict(row: "peer_roster.PeerRow") -> Dict[str, Any]:
         "kind": row.kind,
         "pid": row.pid,
         "send_via": row.send_via,
-        "repo": row.repo,
-        "provider": row.provider,
-        "box": row.box,
-        "unimatrix_address": row.unimatrix_address,
-        "ready": row.ready,
+        **{name: getattr(row, name, default) for name, default in _JOINED_FIELDS},
     }
 
 
-@register_op("session.peer_roster")
+@register_op("session.peer_roster", params_schema=_SCHEMA)
 def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "session.peer_roster" handler.
 
@@ -68,8 +79,12 @@ def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict
             every vendor, no cwd filter -- pass a sibling repo's absolute path
             for the "who is in repo X" view (e.g. the cross-repo memo case).
 
+    Any other param (e.g. `box`) is refused with a CallerFacingValidationError
+    naming it; this op never lists another box's sessions.
+
     Returns:
-        {"rows": [{"session_id", "address", "name", "ref", "cwd", "status",
+        {"scope": "this box, local sessions only",
+         "rows": [{"session_id", "address", "name", "ref", "cwd", "status",
                     "running_seconds", "is_self", "self_determination",
                     "messaging_available", "kind", "pid", "send_via", "repo",
                     "provider", "box", "unimatrix_address", "ready"}, ...]}
@@ -96,9 +111,15 @@ def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict
     registration-shape consistency across the two ops, not vestigial
     copy-paste (Review: code-reviewer -- P3, confirmed against the sibling).
     """
+    unknown = sorted(set(params) - set(_ACCEPTED_PARAMS)) if isinstance(params, dict) else []
+    if unknown:
+        raise CallerFacingValidationError(
+            f"session.peer_roster: unsupported param(s) {unknown}; accepted: {list(_ACCEPTED_PARAMS)}. "
+            f"This op lists {SCOPE}; it cannot select another box."
+        )
     override = params.get("repo_root") if isinstance(params, dict) else None
     target_root = override if isinstance(override, str) and override else None
 
     rows = peer_roster.build_roster(target_root, discovery=True)
 
-    return {"rows": [_row_to_dict(row) for row in rows]}
+    return {"scope": SCOPE, "rows": [_row_to_dict(row) for row in rows]}

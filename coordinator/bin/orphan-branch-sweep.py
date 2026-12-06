@@ -75,12 +75,14 @@ def main(argv: "list[str] | None" = None) -> int:
     # caller-facing error code. See porter-brief addendum § 3b.
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"orphan-branch-sweep.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 0
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"orphan-branch-sweep.py: coordinator_core.ops.orphan_branch_sweep not importable: {exc}",
+            engine_failure.message(
+                "orphan-branch-sweep.py", exc, effect="The orphan-branch scan did not run; the run continues."
+            ),
             file=sys.stderr,
         )
         return 0

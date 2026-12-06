@@ -52,16 +52,15 @@ def _main(argv: list[str]) -> int:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"sprint-planning-assemble: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("sprint-planning-assemble", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     try:
         import coordinator_core.sprint_planning_assemble as mod
     except ImportError as exc:
-        print(
-            f"sprint-planning-assemble: coordinator_core.sprint_planning_assemble not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("sprint-planning-assemble", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     return mod.main(argv)

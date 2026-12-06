@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -62,6 +63,67 @@ def holder_pid(path) -> int | None:
     return None
 
 
+_SCRIPT_REF = re.compile(r"unimatrix-[A-Za-z0-9_-]+\.py")
+_INSTALLER = "unimatrix-install.py"
+
+
+def code_stamp(root, entry) -> str:
+    """Digest of `entry`, the `unimatrix-*.py` scripts it names (transitively, never the installer), `_unimatrix/` and `lib/` under `root`."""
+    root = Path(root)
+    files = {}
+    pending = [entry]
+    while pending:
+        name = pending.pop()
+        if name in files or name == _INSTALLER:
+            continue
+        try:
+            data = (root / name).read_bytes()
+        except OSError:
+            continue
+        files[name] = data
+        pending.extend(_SCRIPT_REF.findall(data.decode("utf-8", "replace")))
+    for sub in ("_unimatrix", "lib"):
+        for f in sorted((root / sub).rglob("*.py")):
+            try:
+                files[f.relative_to(root).as_posix()] = f.read_bytes()
+            except OSError:
+                pass
+    digest = hashlib.sha1()
+    for name in sorted(files):
+        digest.update(name.encode("utf-8") + b"\0" + files[name] + b"\0")
+    return digest.hexdigest()
+
+
+def _main_source() -> Path | None:
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not main_file:
+        return None
+    source = Path(main_file).resolve()
+    return source if source.name.startswith("unimatrix-") and source.suffix == ".py" else None
+
+
+def holder_record(path) -> dict | None:
+    """Holder record beside a lock file when its pid is a live process, else None."""
+    try:
+        rec = json.loads(_holder_path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict):
+        return None
+    pid = rec.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and _proc.pid_alive(pid):
+        return rec
+    return None
+
+
+def holder_mismatch(path, source, stamp) -> bool:
+    """True when a live holder runs another source or an older or unrecorded code stamp; no live holder is no mismatch."""
+    rec = holder_record(path)
+    if rec is None:
+        return False
+    return rec.get("source") != str(source) or rec.get("codeStamp") != stamp
+
+
 def hold(role, identity, *, path=None, windows=None) -> Handle:
     """Take the per-box lock for (role, identity) for process life.
 
@@ -84,6 +146,10 @@ def hold(role, identity, *, path=None, windows=None) -> Handle:
               file=sys.stderr, flush=True)
         sys.exit(HELD_RC)
     rec = {"pid": os.getpid(), "procStart": owner_start(os.getpid()), "role": role, "identity": str(identity)}
+    source = _main_source()
+    if source is not None:
+        rec["source"] = str(source)
+        rec["codeStamp"] = code_stamp(source.parent, source.name)
     try:
         _holder_path(lock).write_text(json.dumps(rec), encoding="utf-8")
     except OSError:

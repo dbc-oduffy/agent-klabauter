@@ -163,7 +163,12 @@ if not sys.path or sys.path[0] != _EXPECTED_REPO_ROOT:
         sys.path.remove(_EXPECTED_REPO_ROOT)
     sys.path.insert(0, _EXPECTED_REPO_ROOT)
 
-from coordinator_core._settings_home import native_path_form, settings_home
+from coordinator_core._settings_home import (
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+    native_path_form,
+    settings_home,
+)
 from coordinator_core.content_root import CONTENT_ROOT_KEY
 from coordinator_core.win_portability import leaf_spawn_creationflags, no_console_creationflags
 from coordinator_core.install.timeouts import PHASE_SUBPROCESS_SECS
@@ -677,6 +682,15 @@ def _run_compileall(interp: str, pkg_root: Path) -> subprocess.CompletedProcess:
     )
 
 
+def _default_settings_home_str(home: str) -> str:
+    """`default_settings_home` over `os.path`, so a patched `os.name` never builds a foreign Path."""
+    new = os.path.join(home, SETTINGS_DIR_NAME)
+    legacy = os.path.join(home, LEGACY_SETTINGS_DIR_NAME)
+    if not os.path.exists(new) and os.path.exists(legacy):
+        return legacy
+    return new
+
+
 def _claude_home_cli_argv(*args: str) -> List[str]:
     """Resolve an executable argv for the ``claude-home`` helper.
 
@@ -738,7 +752,7 @@ def _claude_home_cli_argv(*args: str) -> List[str]:
         )
         settings_home_cand = os.path.join(
             os.environ.get("COORDINATOR_SETTINGS_HOME")
-            or os.path.join(home, ".coordinator-claude-settings"),
+            or _default_settings_home_str(home),
             "bin",
             "claude-home.cmd",
         )
@@ -755,7 +769,7 @@ def _claude_home_cli_argv(*args: str) -> List[str]:
     home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
     settings_home_cand = os.path.join(
         os.environ.get("COORDINATOR_SETTINGS_HOME")
-        or os.path.join(home, ".coordinator-claude-settings"),
+        or _default_settings_home_str(home),
         "bin",
         "claude-home",
     )

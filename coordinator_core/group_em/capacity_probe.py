@@ -19,13 +19,17 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from coordinator_core.group_em import box_hold, box_load, capacity_admit, capacity_record, fleet_live, gpu_sample
+from coordinator_core.group_em import box_hold, box_load, capacity_admit, capacity_record, fleet_balance, fleet_live, gpu_sample
 from coordinator_core.telemetry import host_sampler
 
 _VERDICT_KEYS = ("saturated", "mem_critical", "paused")
 
 DEFAULT_DISK_FLOOR_GB = 50.0
 TOP_N = 5
+LONG_LIVED_EXTRA = 3
+LONG_LIVED_TREE_AGE_S = fleet_balance.IDLE_DWELL_S
+LONG_LIVED_MIN_PCPU = fleet_balance.LONG_LIVED_MIN_PCPU
+_LONG_LIVED_SCAN = 60
 _SPAWN_TIMEOUT_S = 2
 _MIB = 1024 * 1024
 _GIB = 1024 ** 3
@@ -334,23 +338,33 @@ def _tree_age_s(pid: Any, ages: dict, ppid_map: dict, sampler_pid: int, sessions
 
 def _attributed_top(rows: list, ppid_map: dict) -> list:
     """Top `TOP_N` rows by pcpu as `{pid, comm, pcpu, session, repo}` plus `age_s` and `tree_age_s`
-    when the row table carries process age; never raises."""
+    when the row table carries process age, then up to `LONG_LIVED_EXTRA` further unattributed rows
+    (session `?`, `pcpu` at least `LONG_LIVED_MIN_PCPU`) whose `tree_age_s` is at least `LONG_LIVED_TREE_AGE_S`; never raises."""
     try:
-        top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:TOP_N]
+        ranked = sorted(rows, key=lambda r: r["pcpu"], reverse=True)
+        top = ranked[:TOP_N]
         ages = {r["pid"]: (r["age_s"], r.get("comm")) for r in rows
                 if isinstance(r.get("age_s"), (int, float)) and not isinstance(r.get("age_s"), bool)}
         sampler = os.getpid()
         sessions = box_load.read_sessions()
-        slim = []
-        for r in top:
+
+        def _slim(r: dict) -> dict:
             entry = {"pid": r["pid"], "comm": r["comm"], "pcpu": r["pcpu"]}
             if r["pid"] in ages:
                 entry["age_s"] = ages[r["pid"]][0]
                 tree = _try(lambda p=r["pid"]: _tree_age_s(p, ages, ppid_map, sampler, sessions))
                 if tree is not None:
                     entry["tree_age_s"] = tree
-            slim.append(entry)
-        return box_load.attribute(slim, ppid_map, box_load.read_sessions())
+            return entry
+
+        slim = [_slim(r) for r in top]
+        candidates = [r for r in ranked[TOP_N:] if r["pcpu"] >= LONG_LIVED_MIN_PCPU and not fleet_balance.is_system_daemon(r.get("comm"))]
+        extras = [e for e in map(_slim, candidates[:_LONG_LIVED_SCAN])
+                  if e.get("tree_age_s", 0) >= LONG_LIVED_TREE_AGE_S]
+        found = box_load.read_sessions()
+        kept = box_load.attribute(slim, ppid_map, found)
+        kept.extend([e for e in box_load.attribute(extras, ppid_map, found) if e.get("session") == "?"][:LONG_LIVED_EXTRA])
+        return kept
     except Exception:
         return []
 

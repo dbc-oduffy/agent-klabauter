@@ -16,6 +16,7 @@ from coordinator_core import warp_fire
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.ops import baton_pm_turns as PT
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit import ask_contract
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit import halted_run, run_close
 from coordinator_core.ops.plan_status_transition import main as stamp_main
@@ -173,6 +174,7 @@ def test_a_superseded_held_slice_is_reported_not_released_and_its_fire_is_denied
     superseding = marker[c.SUPERSEDED_BY_KEY]
     assert superseding not in (first.run_id, second.run_id)
     assert f"Marked {second.run_id} superseded by {superseding}." in json.dumps(fresh)
+    assert ask_contract.stamp_plan_phase(repo, superseding)
 
     plan = _stamp_plan_for(repo, first.slice_sizing)
     capsys.readouterr()

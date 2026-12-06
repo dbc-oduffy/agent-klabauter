@@ -110,3 +110,14 @@ def test_a_delta_already_at_head_past_the_cap_returns_head() -> None:
     big = b"".join(b"line %d\n" % i for i in range(3000))
     head = big.replace(b"line 5\n", b"line five\n")
     assert apply_own_delta(big, head, head) == head
+
+
+def test_too_large_is_the_size_test_apply_and_conflict_hunks_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import own_delta_merge as odm
+
+    monkeypatch.setattr(odm, "MAX_MERGE_LINES", 3)
+    small, big = b"a\nb\n", b"a\nb\nc\nd\n"
+    assert odm.too_large(small, small, small) is False
+    assert all(odm.too_large(*(big if i == j else small for j in range(3))) is True for i in range(3))
+    assert odm.apply_own_delta(big, small, b"a\nb\nc\nZ\n") is None
+    assert odm.conflict_hunks(big, small, b"a\nb\nc\nZ\n") == []

@@ -6,7 +6,7 @@ from coordinator_core.ops import _research_contract as rc
 
 
 def test_tier_table_total_over_class_and_appetite():
-    assert set(rc.TIER_TABLE) == set(rc.VALUE_CLASSES) - {rc.SPIKE_CLASS}
+    assert set(rc.TIER_TABLE) == set(rc.VALUE_CLASSES)
     for vc in rc.TIER_TABLE:
         assert set(rc.TIER_TABLE[vc]) == set(rc.APPETITES)
         for tier in rc.TIER_TABLE[vc].values():
@@ -18,9 +18,10 @@ def test_medium_appetite_is_as_classed():
         assert rc.TIER_TABLE[vc]["medium"] == vc
 
 
-def test_spike_has_no_tier_row():
+def test_spike_has_a_spike_tier_row():
     assert rc.SPIKE_CLASS in rc.VALUE_CLASSES
-    assert rc.SPIKE_CLASS not in rc.TIER_TABLE
+    assert rc.TIER_TABLE[rc.SPIKE_CLASS] == dict.fromkeys(rc.APPETITES, "spike")
+    assert "spike" in rc.TIERS and rc.SPIKE_PIPELINE in rc.PIPELINE_JOBS
 
 
 def test_depth_ladder_and_unblock_class_vocabulary():

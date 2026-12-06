@@ -39,8 +39,39 @@ def test_mode_of_raises_on_ambiguous_mix(params):
 
 
 def test_every_non_product_mode_has_a_module_and_product_does_not():
-    assert set(c.MODE_MODULES) == {"halted", "grind", "fanout", "joint"}
+    assert set(c.MODE_MODULES) == {"halted", "grind", "fanout", "joint", "closure"}
     assert c.MODE_MODULES["joint"] == "coordinator_core.ops.dispatch_emit.land_run_joint"
+    assert c.MODE_MODULES["closure"] == "coordinator_core.ops.dispatch_emit.land_run_closure"
+
+
+@pytest.mark.parametrize(
+    "params,mode",
+    [
+        ({"closure_of": "ask-20261121T100000-aaaaaa"}, "closure"),
+        ({"closure_of": ""}, "product"),
+        ({"closure_of": "../x"}, "product"),
+        ({"closure_of": ".."}, "product"),
+        ({"closure_of": "a b"}, "product"),
+        ({"closure_of": ["a"]}, "product"),
+        ({"closure_of": None}, "product"),
+    ],
+)
+def test_mode_of_closure_shapes(params, mode):
+    assert c.mode_of(params) == mode
+
+
+@pytest.mark.parametrize("other", [_HALTED, _FANOUT, _GRIND, {"joint": ["a", "b"]}])
+def test_mode_of_raises_when_closure_combines_with_another_mode(other):
+    with pytest.raises(c.ModeAmbiguous) as exc:
+        c.mode_of({"closure_of": "run-a", **other})
+    assert exc.value.refused == "mode-ambiguous"
+
+
+def test_closure_mode_safe_id_agrees_with_path_guard():
+    from coordinator_core.ops._path_guard import safe_id
+
+    for value in ("run-a", "ask-1.2_x", "a/b", "a\\b", "", ".", "..", "é", "a b"):
+        assert (c.mode_of({"closure_of": value}) == "closure") == (safe_id(value) and value not in ("", ".", ".."))
 
 
 @pytest.mark.parametrize(

@@ -33,7 +33,7 @@ from coordinator_core.warm import breadcrumb
 SEGMENTS: tuple[str, ...] = ("dispatch", "job_object", "json", "extra_process", "residual")
 
 #: Engine per-op overhead bar, process time per call. Question: "does the warm engine charge a tax
-#: beyond the op's own cost?" Derived from DR-344's <50ms reach bar. Ratchets DOWN only.
+#: beyond the op's own cost?" Derived from the <50ms reach bar. Ratchets DOWN only.
 OVERHEAD_BUDGET_MS: float = 50.0
 
 #: Processes per call started in the engine job beyond the op's own. Question: "does any process

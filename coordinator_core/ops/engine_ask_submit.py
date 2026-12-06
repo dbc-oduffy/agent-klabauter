@@ -9,8 +9,8 @@ from that grant and `cwd` to the op's repo root; a native Codex thread may suppl
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
-`executor` (headless by default, or claude), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs
-grok); a caller naming no family with no backend is refused as `bad-request`, and a backend or the claude executor
+`executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs
+grok); a caller naming no family with no backend is refused as `bad-request`, as is an unregistered caller whose env carries both Claude and Codex host markers with no `caller` or `backend` (reason opens `mixed-host-markers`), and a backend or the claude executor
 off that family is refused as `bad-request`: the engine sets the family, never the caller).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
@@ -21,6 +21,9 @@ Non-empty params may name an explicit destination.
 `after_run` ({run_id, kind?, repo?} or a list; kinds run_end, run_landed, commit_landed with `ref`; a run id may be `spool:<id>`)
 holds a single `ask` or `sizing` until those blockers clear, as does a live run whose writes overlap the submission's. A held
 submission is stored with this call's backend, executor, notify_to, session and private engine, and the engine fires it with no caller session.
+
+The Workflow runner's script byte cap applies only to a script the Workflow tool runs: a submission that fires headless
+(`fire` true, `executor` headless, no native route taken) emits without it; a native, claude-executor, `fire: false` or held submission keeps it.
 
 Reply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
 `fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that
@@ -33,12 +36,15 @@ Spec backlink: docs/plans/2026-11/2026-11-07-7402bb-2-engine-ask-op-side-submit.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.dispatch_emit.em_family import em_family as _em_family
+from coordinator_core.ops.dispatch_emit.em_family import mixed_markers_unresolved as _mixed_markers_unresolved
 from coordinator_core.ops.workflow_fire.backends import BACKENDS
+from coordinator_core.ops.workflow_fire.native_route import NativeRoute
 
 CANONICAL_PARAMS_PATH = ".coordinator-local/em-submit.json"
 _SCAFFOLD = {"ask": "", "ask_source": "pm"}
@@ -247,6 +253,136 @@ def _canonical_params(repo_root: Path) -> dict:
     return {"params": loaded}
 
 
+def _start_route(backend: Optional[str]) -> Optional[NativeRoute]:
+    """trap: a non-Claude backend never takes the native route off the Claude launcher env; a Codex EM started from a Claude Code shell stays headless."""
+    if backend is None:
+        return None
+    from coordinator_core.ops.workflow_fire import native_route
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    route = native_route.resolve(effective_caller_env())
+    if backend == "claude":
+        return route
+    if route.kind == native_route.NATIVE:
+        return native_route.NativeRoute(native_route.HEADLESS, backend, f"{native_route.NO_NATIVE_PATH}: {backend}")
+    return route
+
+
+def _active_fire_for(reply: dict, cwd: object) -> Optional[str]:
+    """The fire_id of a non-exited registry fire carrying this minted run_id (else the same script_path and sha256); None when none or the registry is unreadable."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    try:
+        registry = fire._registry_dir(cwd if isinstance(cwd, str) else None)
+        records = fire._list_records(registry)
+    except Exception:
+        return None
+    run_id = reply.get("run_id")
+    for record in records:
+        if run_id:
+            same = record.get("run_id") == run_id
+        else:
+            same = record.get("script_path") == reply["script_path"] and record.get("sha256") == reply["sha256"]
+        if not same or not isinstance(record.get("fire_id"), str):
+            continue
+        try:
+            state = fire._refresh_record_state(record).get("state")
+        except Exception:
+            state = record.get("state")
+        if state != "exited":
+            return record["fire_id"]
+    return None
+
+
+_PATH_TOKEN = re.compile(r"[A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]+")
+_WRITES_INLINE = re.compile(r"^\s*(?:-\s*)?writes:\s*\[([^\]]*)\]", re.MULTILINE)
+_WRITES_BLOCK = re.compile(r"^[ \t]*writes:[ \t]*\n((?:[ \t]*-[ \t]*\S+[ \t]*\n?)+)", re.MULTILINE)
+_SPEC_ROOTS = ("docs/plans/", "state/sizings/")
+
+
+def _spec_writes(root: Path, rel: str) -> list:
+    """The `writes:` paths a plan or sizing file declares; empty for any other path or an unreadable file."""
+    if not rel.startswith(_SPEC_ROOTS) or not rel.endswith((".md", ".yaml", ".yml")):
+        return []
+    try:
+        text = (root / rel).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    found: list = []
+    for match in _WRITES_INLINE.finditer(text):
+        found += [part.strip().strip("'\"") for part in match.group(1).split(",")]
+    for match in _WRITES_BLOCK.finditer(text):
+        found += [line.strip().lstrip("-").strip().strip("'\"") for line in match.group(1).splitlines()]
+    return [p for p in found if p]
+
+
+def _named_draft_paths(root: Path, ask: object) -> list:
+    """Existing repo files the ask text names, plus the `writes:` of a plan or sizing it names."""
+    from coordinator_core.ops.dispatch_emit.kept_work import _norm
+
+    if not isinstance(ask, str):
+        return []
+    named: dict = {}
+    for token in _PATH_TOKEN.findall(ask):
+        rel = _norm(token)
+        if rel is not None and (root / rel).is_file():
+            named.setdefault(rel, None)
+            for declared in _spec_writes(root, rel):
+                declared = _norm(declared)
+                if declared is not None and (root / declared).is_file():
+                    named.setdefault(declared, None)
+    return list(named)
+
+
+def _dirty_among(root: Path, paths: list) -> set:
+    """The subset of `paths` the worktree shows modified or untracked; one scoped status, in process when the gate allows."""
+    from coordinator_core.git.scoped_worktree_status import scoped_worktree_status
+
+    snap = scoped_worktree_status(root, paths, [], [])
+    if snap is not None:
+        return set(snap[0]) & set(paths)
+    from coordinator_core.git.run import run_git
+
+    result = run_git(["--no-optional-locks", "--literal-pathspecs", "status", "--porcelain", "-z",
+                      "--untracked-files=all", "--", *paths], cwd=str(root))
+    if result.returncode != 0:
+        return set()
+    dirty: set = set()
+    entries = iter(result.stdout.split("\0"))
+    for entry in entries:
+        if len(entry) > 3:
+            dirty.add(entry[3:].replace("\\", "/"))
+            if entry[0] in "RC":
+                next(entries, None)
+    return dirty & set(paths)
+
+
+def _record_named_draft(reply: dict, params: dict) -> None:
+    """Record the dirty draft paths the ask names as the run's `adopted_draft`; a miss never fails the submit."""
+    run_id = reply.get("run_id")
+    cwd = params.get("cwd")
+    if not (isinstance(run_id, str) and run_id and isinstance(cwd, str) and cwd.strip()):
+        return
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_contract
+        from coordinator_core.ops.dispatch_emit.adopted_draft import record_adoption
+        from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
+
+        root = Path(cwd)
+        run_json = ask_contract.record_dir(root, run_id) / "run.json"
+        if not run_json.is_file():
+            return
+        named = _named_draft_paths(root, params.get("ask"))
+        dirty = sorted(_dirty_among(root, named)) if named else []
+        prints = {rel: blob for rel in dirty if (blob := fingerprint(root, rel))}
+        if prints:
+            record_adoption(root, run_json, prints)
+    except Exception as exc:
+        import sys
+
+        print(f"engine_ask.submit: adopted-draft record skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def _vibe_submit_worktree(session_id: str, launch_cwd: str, repo_root: Optional[Path]) -> Optional[Path]:
     from coordinator_core.bash_guards._write_bump_session_start import read_session_start_record
     from coordinator_core.git.repo_root import show_toplevel
@@ -404,6 +540,10 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         params = dict(params, session_id=vibe_sid, cwd=str(repo_root), repo=str(repo_root))
         if not _present(params.get("caller")):
             params["caller"] = "mistral-em"
+    if not _present(params.get("caller")) and "backend" not in params:
+        mixed = _mixed_markers_unresolved(repo_root)
+        if mixed:
+            return {"refused": "bad-request", "reason": mixed}
     params = _with_bound_identity(params, repo_root)
     # Session UUIDs resolve through the owned external-host binding. Display
     # aliases may not yet be exported by the installed transport on this box.
@@ -447,6 +587,9 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             private_spec = validate_private_engine_config(params["private_engine"], backend=backend)
         except ValueError as exc:
             return {"refused": "bad-request", "reason": str(exc)}
+    route = _start_route(backend)
+    native_taken = params.get("fire", True) and "executor" not in params and route is not None and route.kind == "native"
+    headless_runner = bool(params.get("fire", True) and executor == "headless" and not native_taken)
     from dataclasses import asdict
     from coordinator_core.ops.workflow_fire.issued_deadline import (
         DeadlineRefused, bind_issued_run, current_issued_deadline,
@@ -462,7 +605,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         "backend": backend, "executor": executor, "notify_to": target,
         "caller_session_id": params.get("session_id"), "private_engine": private_spec,
         "start": params.get("fire", True),
-        "headless_runner": params.get("fire", True) and executor == "headless",
+        "headless_runner": headless_runner,
     }
     if bound is not None:
         queue_fire["issued_deadline"] = asdict(bound)
@@ -491,6 +634,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         }
     if "refused" in reply:
         return reply
+    _record_named_draft(reply, params)
     if bound is not None and reply.get("run_id") and reply.get("script_path"):
         bind_issued_run(params["cwd"], reply["run_id"], reply["script_path"], bound)
     if backend == "codex":
@@ -500,6 +644,12 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         observation = registered_launch_observation(effective_caller_env(), params.get("session_id"), params.get("cwd"))
         if observation:
             reply["launch_observation"] = observation
+    active = _active_fire_for(reply, params.get("cwd")) if params.get("fire", True) else None
+    if active is not None:
+        reply["active_fire_id"] = active
+        reply["note"] = (f"Fire {active} is already active for run {reply.get('run_id')}; no fire_params returned. "
+                         "Reconcile that fire instead of firing again.")
+        return reply
     fire_params = {"script_path": reply["script_path"], "expected": reply["sha256"], "notify_to": target,
                    "executor": executor, "backend": backend, "caller_session_id": params.get("session_id")}
     if private_spec is not None:
@@ -509,6 +659,18 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     if reply.get("run_id"):
         fire_params["run_id"] = reply["run_id"]
     reply["fire_params"] = fire_params
+    if native_taken:
+        from coordinator_core.ops.workflow_fire import native_route
+
+        reply["native"] = True
+        reply["native_call"] = native_route.native_call(
+            reply["script_path"], fire_params.get("args"), reply.get("run_id") or reply["sha256"])
+        return reply
+    if route is not None and executor == "headless" and params.get("fire", True):
+        if route.kind == "native":
+            reply["headless_by_choice"] = {"host": route.host, "reason": route.reason}
+        else:
+            reply["no_native_path"] = route.reason
     if params.get("fire", True):
         from coordinator_core.ops.workflow_fire.op import _workflow_fire
         from coordinator_core.warm.sandboxed_spawn import SpawnIndeterminate

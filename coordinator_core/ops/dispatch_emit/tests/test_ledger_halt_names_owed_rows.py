@@ -74,9 +74,9 @@ def test_every_blocking_item_owed_names_the_rows_and_advises_no_refire(monkeypat
     assert text.startswith("Everything left is EM or operator work:")
     for fragment in ("C9 (operator): run the migration", "C10 (operator): rotate the key", "C11 (em-performed): send the memo"):
         assert fragment in text
-    assert "Re-fire the same sizing" not in text
-    assert "The re-fire resumes at the ledger check" not in text
-    assert "then refire to re-judge R1." in text
+    assert "Resume the same sizing" not in text
+    assert "The resume continues at the ledger check" not in text
+    assert "then resume to re-judge R1." in text
 
 
 @pytest.mark.skipif(_NODE is None, reason="node is not installed")
@@ -92,7 +92,7 @@ def test_every_blocking_item_owed_names_the_rows_and_advises_no_refire(monkeypat
 def test_any_other_shape_keeps_the_refire_advice(monkeypatch, items, kwargs):
     text = _next_action(monkeypatch, items, **kwargs)
     assert text.startswith("Ledger rows ")
-    assert "Re-fire the same sizing: it executes the remaining work of the rows it keeps" in text
+    assert "Resume the same sizing: it executes the remaining work of the rows it keeps" in text
     assert "Everything left is EM or operator work" not in text
 
 

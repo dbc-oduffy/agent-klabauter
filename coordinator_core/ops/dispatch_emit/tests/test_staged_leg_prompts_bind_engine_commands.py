@@ -123,3 +123,10 @@ def test_reverify_delivery_scripts_are_bound_where_they_are_written(tmp_path, mo
     written = out.read_text(encoding="utf-8")
     assert kind == "rejudge" or "reverify_delivery admit" in written, "the tests leg no longer briefs the admit command"
     assert not _bare(written)
+
+
+def test_a_staged_portable_command_binds_to_the_script_path_form_with_no_inline_code() -> None:
+    sink: dict[str, str] = {}
+    ask_staged_prompts.stage("leg", "Run `python -m coordinator_core.ops.test_leg_run --out x` now.", sink, record_dir="/r")
+    body = sink["leg"]
+    assert "run_engine_module.py" in body and " -c " not in body and "runpy" not in body

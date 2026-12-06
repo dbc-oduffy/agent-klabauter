@@ -679,7 +679,7 @@ def _bump_out_of_repo(r: Path, mp: pytest.MonkeyPatch, outside: bool) -> dict:
 
     _floor(mp, "bump-out-of-repo-tool-write")
     home = _fake_home(r, mp)
-    _put(home / ".coordinator-claude-settings" / "settings.json", "{}\n")
+    _put(home / ".agent-coordinator-settings" / "settings.json", "{}\n")
     sid = f"sess-{abs(hash(str(r))):x}"
     mp.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
     machine_profile.reset_cache()

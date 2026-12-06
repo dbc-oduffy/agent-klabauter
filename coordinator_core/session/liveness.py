@@ -117,10 +117,12 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import FrozenSet, NamedTuple, Optional
+from typing import FrozenSet, Iterator, NamedTuple, Optional
 
 from coordinator_core.session import core
 from coordinator_core.session import harness_registry
@@ -164,6 +166,27 @@ _registry_snapshot_cache_at: Optional[float] = None
 #: (see docstring above).
 _REGISTRY_SNAPSHOT_TTL_SEC = 2.0
 
+_registry_snapshot_ttl_override: Optional[float] = None
+_registry_ttl_lock = threading.Lock()
+_registry_ttl_holds: list = []
+
+
+@contextmanager
+def registry_snapshot_ttl(ttl_sec: float) -> Iterator[None]:
+    """Hold the registry-snapshot TTL (and with it the lock-holder enumeration the snapshot carries) at `ttl_sec`,
+    never below the default, for the block. A host-gone witness is read outside the snapshot, never from it."""
+    global _registry_snapshot_ttl_override
+    held = max(float(ttl_sec), _REGISTRY_SNAPSHOT_TTL_SEC)
+    with _registry_ttl_lock:
+        _registry_ttl_holds.append(held)
+        _registry_snapshot_ttl_override = max(_registry_ttl_holds)
+    try:
+        yield
+    finally:
+        with _registry_ttl_lock:
+            _registry_ttl_holds.remove(held)
+            _registry_snapshot_ttl_override = max(_registry_ttl_holds, default=None)
+
 
 def _cached_registry_lookup(sid: str):
     """``harness_registry.lookup(sid)`` via a 2 s-TTL-memoized ``snapshot()``
@@ -185,9 +208,10 @@ def _cached_registry_lookup(sid: str):
     window."""
     global _registry_snapshot_cache, _registry_snapshot_cache_at
     now = time.monotonic()
+    ttl = _registry_snapshot_ttl_override or _REGISTRY_SNAPSHOT_TTL_SEC
     expired = (
         _registry_snapshot_cache_at is None
-        or (now - _registry_snapshot_cache_at) >= _REGISTRY_SNAPSHOT_TTL_SEC
+        or (now - _registry_snapshot_cache_at) >= ttl
     )
     if _registry_snapshot_cache is None or expired:
         try:
@@ -198,7 +222,7 @@ def _cached_registry_lookup(sid: str):
         # not because snapshot() is currently believed to raise.
         except Exception:
             _registry_snapshot_cache = {}
-        _registry_snapshot_cache_at = now
+        _registry_snapshot_cache_at = time.monotonic()
     return _registry_snapshot_cache.get(sid)
 
 
@@ -775,6 +799,8 @@ def _decide_session_live(
 
     if external_registry.host_gone(sid):
         return (False, "host-gone", None)
+    if external_registry.terminal_receipt_dead(sid):
+        return (False, "terminal-receipt", None)
 
     # Layer 2: recency fallback (stable_pid absent, legacy meta, or Guard-1 miss).
     pid = core.read_meta_field(sdir, "pid")
@@ -1172,6 +1198,12 @@ def claim_held_by_me(
 #:                              not alive; it outranks the recency window.
 #:                              `live` is always False. Never derived from
 #:                              staleness, an absent row or a probe failure.
+#:   "terminal-receipt"      — the sid's codex-terminal receipt records an
+#:                              int exit for a pid+birth that is not alive
+#:                              and no un-ended host row for the sid is live;
+#:                              outranks the recency window. `live` is always
+#:                              False. Never derived from staleness, a missing
+#:                              receipt or birth, or a probe failure.
 #:   "stable-pid-shared"     — Layer 1 was consulted, but this `stable_pid` is
 #:                              carried by MORE THAN ONE session on this box,
 #:                              so it proves only that SOMETHING under that
@@ -1467,6 +1499,8 @@ def _verdict_for_sdir(
         # Layer-2 fallthrough (A-F1): CLAMPED elapsed.
         if external_registry.host_gone(sid):
             return (False, "host-gone", None)
+        if external_registry.terminal_receipt_dead(sid):
+            return (False, "terminal-receipt", None)
         pid = core.read_meta_field(sdir, "pid")
         last_iso = core.read_meta_field(sdir, "last_activity")
         last_epoch = core.iso_to_epoch(last_iso)
@@ -1485,6 +1519,8 @@ def _verdict_for_sdir(
     # stable_pid absent -- Layer-2 arm, CLAMPED elapsed like the arm above.
     if external_registry.host_gone(sid):
         return (False, "host-gone", None)
+    if external_registry.terminal_receipt_dead(sid):
+        return (False, "terminal-receipt", None)
     pid = core.read_meta_field(sdir, "pid")
     last_iso = core.read_meta_field(sdir, "last_activity")
     last_epoch = core.iso_to_epoch(last_iso)

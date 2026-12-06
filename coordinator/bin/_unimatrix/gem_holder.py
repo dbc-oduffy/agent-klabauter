@@ -11,7 +11,7 @@ from _unimatrix import protocol, sender_role
 
 STATES = ("live", "ambiguous", "vacant", "unknown")
 EVIDENCE = ("record", "attested", "roster-name")
-_GEM_NAME = re.compile(r"^group-em-[0-9a-z]+$", re.IGNORECASE)
+_GEM_NAME = re.compile(r"^group-em(?:-[0-9a-z]+)+$", re.IGNORECASE)
 _TEAMMATE = "group-em-assistant"
 _ENDED = frozenset({"ended", "dead", "exited", "stopped"})
 _RANK = {"record": 0, "attested": 1, "roster-name": 2}

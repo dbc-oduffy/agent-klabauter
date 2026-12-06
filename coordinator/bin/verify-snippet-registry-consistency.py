@@ -106,18 +106,11 @@ def main(argv: "list[str] | None" = None) -> int:
     # both correctly mint a previously-unused dedicated code for this case.
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(
-            f"verify-snippet-registry-consistency: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return _TRANSPORT_FAILURE_EXIT
-    except ImportError as exc:
-        print(
-            "verify-snippet-registry-consistency: "
-            f"coordinator_core.snippet_sync.verify_registry_consistency not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("verify-snippet-registry-consistency", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAILURE_EXIT
 
     plugin_root = _resolve_plugin_root()

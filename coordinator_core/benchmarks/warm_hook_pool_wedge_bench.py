@@ -8,7 +8,7 @@ workers that each pay `--boot-secs` of extra init (a model of the 4-8 s a loaded
 `ping` right after a recycle; it applies only to workers started after the wedge). Reported per
 phase: probe outcomes, accept-process ms, worker process ms, spawns (accept `Popen` plus worker),
 `_await_pool_result` wait ms and recycle count. Wall-clock reply ms is printed for context; the
-verdict reads outcomes, process time and pool-wait, never wall clock (DR-344).
+verdict reads outcomes, process time and pool-wait, never wall clock.
 
     python -m coordinator_core.benchmarks.warm_hook_pool_wedge_bench [--label base|end] [--probes 8]
         [--boot-secs 5.0] [--out PATH] [--json] [--strict]

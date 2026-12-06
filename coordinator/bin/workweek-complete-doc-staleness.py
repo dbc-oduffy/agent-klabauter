@@ -69,7 +69,9 @@ def main(argv: list[str]) -> int:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as exc:
-        print(f"{Path(__file__).name}: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("workweek-complete-doc-staleness", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
 
     from coordinator_core.ops.doc_staleness import build_doc_staleness_report_from_registry

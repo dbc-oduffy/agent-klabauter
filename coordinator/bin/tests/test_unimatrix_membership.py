@@ -182,6 +182,34 @@ def test_adopt_writes_logs_and_gates_epoch(tmp_path, keys):
     assert M.load_snapshot(tmp_path)[0]["epoch"] == 2
 
 
+def test_onboard_box_admits_a_box_absent_from_the_snapshot_in_one_call(tmp_path, keys):
+    M.write_pin(tmp_path, keys["signer"][1])
+    signer = M.FakeSigner(keys["signer"][0], environ={})
+    events = []
+    note = lambda home, ev: events.append(ev)
+    s1, _ = M.onboard_box(tmp_path, member(keys), signer, notifier=note)
+    assert s1["epoch"] == 1 and [m["box"] for m in M.verified_members(tmp_path)] == ["alpha"]
+    s2, members = M.onboard_box(tmp_path, member(keys, "beta", "beta.local"), signer, notifier=note)
+    assert s2["epoch"] == 2 and s2["prev_digest"] == M.digest(s1)
+    assert [m["box"] for m in members] == ["alpha", "beta"]
+    assert M.load_snapshot(tmp_path)[0] == s2
+    assert {"kind": "join", "box": "beta", "epoch": 2} in events
+
+
+def test_onboard_box_is_idempotent_updates_a_changed_record_and_refuses_a_bad_signer(tmp_path, keys):
+    M.write_pin(tmp_path, keys["signer"][1])
+    signer = M.FakeSigner(keys["signer"][0], environ={})
+    M.onboard_box(tmp_path, member(keys), signer, notifier=lambda h, e: None)
+    again, _ = M.onboard_box(tmp_path, member(keys), signer, notifier=lambda h, e: None)
+    assert again["epoch"] == 1
+    moved, members = M.onboard_box(tmp_path, member(keys, host="alpha2.local"), signer, notifier=lambda h, e: None)
+    assert moved["epoch"] == 2 and members[0]["host"] == "alpha2.local"
+    wrong = M.FakeSigner(keys["other"][0], environ={})
+    with pytest.raises(M.MembershipError):
+        M.onboard_box(tmp_path, member(keys, "gamma", "gamma.local"), wrong, notifier=lambda h, e: None)
+    assert M.load_snapshot(tmp_path)[0]["epoch"] == 2
+
+
 def test_adopt_refuses_forged_snapshot_without_changing_state(tmp_path, keys):
     M.write_pin(tmp_path, keys["signer"][1])
     s1, g1 = signed(keys, None, {"op": "join", "member": member(keys)})
@@ -391,3 +419,23 @@ def test_desktop_notify_skips_osascript_under_ssh_or_no_notify_env(monkeypatch):
     monkeypatch.setenv("COORDINATOR_NO_DESKTOP_NOTIFY", "1")
     assert M._desktop_notify("title", "msg", run=lambda *a, **k: calls.append(a)) is False
     assert calls == []
+
+
+def test_cli_onboard_runs_onboard_box_and_refuses_unpinned_or_bad_records(tmp_path, keys):
+    import io
+
+    rec = tmp_path / "rec.json"
+    rec.write_text(json.dumps(member(keys)))
+    signer = M.FakeSigner(keys["signer"][0], environ={})
+    err = io.StringIO()
+    assert M.main(["onboard", str(rec)], home=tmp_path, signer=signer, err=err, environ={}) == 1
+    assert "no signer pin" in err.getvalue() and M.load_snapshot(tmp_path)[0] is None
+    M.write_pin(tmp_path, keys["signer"][1])
+    out = io.StringIO()
+    assert M.main(["onboard", str(rec)], home=tmp_path, signer=signer, out=out, environ={}) == 0
+    assert "alpha onboarded; epoch 1" in out.getvalue()
+    assert [m["box"] for m in M.verified_members(tmp_path)] == ["alpha"]
+    err = io.StringIO()
+    bad = io.StringIO('{"box": "x"}')
+    assert M.main(["onboard", "-"], home=tmp_path, signer=signer, stdin=bad, err=err, environ={}) == 1
+    assert M.load_snapshot(tmp_path)[0]["epoch"] == 1

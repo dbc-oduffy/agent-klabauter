@@ -857,12 +857,13 @@
     },
     "plan-tasks": {
       "embedded_in": "plan",
-      "field_order": ["id", "title", "change_kind", "surface", "queue_scope", "execution_mode", "deferred", "deferred_until", "performer", "signoff", "pm_approved", "body", "disposition", "delivered_via", "disposition_ref", "authorization", "acceptance", "register_rows", "depends_on", "depends_on_plan", "disposition_detail", "case_against", "kind", "receipt", "needs_slot", "expect_partial", "box_requires", "test_criterion", "disjoint_parallel", "em_run", "blocked_on", "writes", "writes_under", "appends", "reads", "reads_at_head", "consumes", "external_reads_ungated", "external_gate", "agent_type", "traces_to_brief", "effort", "premise_close", "agent_model"],
+      "field_order": ["id", "title", "change_kind", "surface", "queue_scope", "execution_mode", "deferred", "deferred_until", "performer", "signoff", "pm_approved", "body", "disposition", "delivered_via", "disposition_ref", "authorization", "acceptance", "register_rows", "depends_on", "depends_on_plan", "disposition_detail", "case_against", "kind", "receipt", "needs_slot", "expect_partial", "box_requires", "test_criterion", "disjoint_parallel", "em_run", "blocked_on", "writes", "writes_under", "scratch_outputs", "artifact_outputs", "appends", "reads", "reads_at_head", "consumes", "external_reads_ungated", "external_gate", "agent_type", "traces_to_brief", "effort", "premise_close", "agent_model"],
       "fields": {
         "acceptance": {"type": "string"},
         "agent_model": {"type": "string"},
         "agent_type": {"type": "string"},
         "appends": {"items": "string", "type": "array"},
+        "artifact_outputs": {"items": "object", "type": "array"},
         "authorization": {"type": "union", "variants": ["object", "string"]},
         "blocked_on": {"type": "object"},
         "body": {"type": "string"},
@@ -896,6 +897,7 @@
         "reads_at_head": {"items": "string", "type": "array"},
         "receipt": {"type": "string"},
         "register_rows": {"items": "string", "type": "array"},
+        "scratch_outputs": {"items": "string", "type": "array"},
         "signoff": {"type": "union", "variants": ["object", "string"]},
         "surface": {"required": true, "type": "string"},
         "test_criterion": {"type": "object"},
@@ -908,7 +910,7 @@
       "path_globs": ["docs/plans/**/*.md"],
       "path_globs_source": "authored: a fenced block inside a plan, schema applies_to is null",
       "schema": "coordinator_core/frontmatter/schemas/plan-tasks.schema.json",
-      "schema_version": "3.26.0"
+      "schema_version": "3.27.0"
     },
     "prior-art-check": {
       "field_order": ["reviewer", "verdict", "plan", "author", "created", "status", "conflicts", "compatible", "silent", "title"],
@@ -1234,7 +1236,7 @@
       "path_globs": ["state/sizings/**/*.yaml"],
       "path_globs_source": "schema applies_to",
       "schema": "coordinator_core/frontmatter/schemas/sizing-object.schema.json",
-      "schema_version": "1.57.0"
+      "schema_version": "1.58.0"
     },
     "spike-result": {
       "field_order": ["title", "created", "author", "mechanism", "verdict", "gated_route", "discharged_by", "evidence_commit"],

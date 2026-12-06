@@ -160,4 +160,4 @@ def test_ruling_never_classes_an_id_outside_failing(world):
 def test_unsafe_run_key_is_refused(world):
     root, base = world
     out = _call(root, base, run_key="../escape")
-    assert out["error"] and out["error"].startswith("run_key refused")
+    assert out["error"] and out["error"].startswith("run_key must be a bare name")

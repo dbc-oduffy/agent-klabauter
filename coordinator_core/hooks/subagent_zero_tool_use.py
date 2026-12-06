@@ -197,6 +197,89 @@ def _persist_final_report_sync(
         _refresh_fingerprint(worktree_root, session_id, rel, sidecar_path)
 
 
+#: Envelope key carrying the shaped reply; present only when shaping is on. Never a `decision`.
+#: trap: no production consumer reads this key; the live return-shaping seam is `updatedToolOutput` in `agent_postuse_dispatch`.
+SHAPED_REPLY_KEY = "shaped_reply"
+
+_FRICTION_LOG_REL = ".coordinator-local/hook-friction.jsonl"
+_STATUS_LINE_MAX = 160
+
+
+def _status_line(text: str) -> str:
+    from coordinator_core.subagent_sandbox import terse_reply as tr
+
+    return tr.select_status_line(text, max_chars=_STATUS_LINE_MAX)
+
+
+def _report_is_persisted(worktree_root: str, sidecar: str) -> bool:
+    """True only when the sidecar on disk carries the persisted-report heading.
+
+    `_persist_final_report_sync` swallows every write failure, so a reply may be shortened
+    only after the full text is read back from the sidecar.
+    """
+    try:
+        return _PERSISTED_REPORT_HEADING in (Path(worktree_root) / sidecar).read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def _compose_shaped_reply(worktree_root: str, sidecar: str, text: str) -> str:
+    """The terse reply (status line, sidecar marker, structured fields, shortening guard) for `text`."""
+    from coordinator_core.subagent_sandbox import terse_reply as tr
+
+    blank = tr.sidecar_verdict_blank(Path(worktree_root) / sidecar)
+    reply = tr.compose_terse_reply(_status_line(text), sidecar, blank, tr.extract_structured_fields(text))
+    return reply + "\n" + tr.SHORTENING_GUARD_TEXT.format(sidecar_path=sidecar)
+
+
+def _shape_and_log_reply(
+    worktree_root: str, session_id: str, agent_id: str, agent_type: str, text: str
+) -> str | None:
+    """Advisory-always, shaping-on-switch: log the would-be terse reply for an oversized or
+    inline-body final message and return it only when `terse_reply.SHAPING_ENABLED`.
+
+    Returns None when the text is already terse, no sidecar path is known (nothing to point
+    at, so nothing may be dropped), or any step fails. Never raises, never blocks.
+    """
+    try:
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+        from coordinator_core.subagent_sandbox.provision_report import _read_sidecar_pointer
+
+        if not tr.needs_shaping(text):
+            return None
+        rel = None
+        try:
+            rel = _read_sidecar_pointer(worktree_root, agent_id, kind="report") if agent_id else None
+        except Exception:  # noqa: BLE001 -- pointer resolution reaches foreign code
+            rel = None
+        marked = tr.parse_sidecar_marker(text)
+        if marked and (Path(marked).is_absolute() or ".." in Path(marked).parts):
+            marked = None
+        sidecar = rel or marked
+        reply = _compose_shaped_reply(worktree_root, sidecar, text) if sidecar else None
+        row = {
+            "ts": datetime.datetime.now(tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "hook": "subagent_zero_tool_use",
+            "kind": "terse_reply_advisory",
+            "session_id": session_id,
+            "agent_id": agent_id,
+            "agent_type": agent_type,
+            "shaping_enabled": bool(tr.SHAPING_ENABLED),
+            "sidecar_path": sidecar,
+            "advisory": tr.ADVISORY_TEXT.format(sidecar_path=sidecar or "(none provisioned)"),
+            "would_be_reply": reply,
+        }
+        log_path = Path(worktree_root) / _FRICTION_LOG_REL
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+        if not (tr.SHAPING_ENABLED and reply and _report_is_persisted(worktree_root, sidecar)):
+            return None
+        return reply
+    except Exception:  # noqa: BLE001 -- Stop path must never brick
+        return None
+
+
 def _refresh_fingerprint(
     worktree_root: str, session_id: str, rel: str, sidecar_path: Path
 ) -> None:
@@ -377,6 +460,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
     except Exception:  # noqa: BLE001 -- init resolves it itself on this arm
         _worktree_root = ""
 
+    shaped_reply = None
     if _worktree_root:
         _final_text = await asyncio.to_thread(_last_assistant_text, transcript_path)
         if _final_text:
@@ -386,6 +470,14 @@ async def _handler(params: dict, repo_root=None) -> dict:
                 agent_id,
                 _final_text,
                 session_id,
+            )
+            shaped_reply = await asyncio.to_thread(
+                _shape_and_log_reply,
+                _worktree_root,
+                session_id,
+                agent_id,
+                agent_type,
+                _final_text,
             )
 
     recorded_at = (
@@ -413,4 +505,6 @@ async def _handler(params: dict, repo_root=None) -> dict:
         _worktree_root,
     )
 
+    if shaped_reply:
+        return {SHAPED_REPLY_KEY: shaped_reply}
     return no_advisory()

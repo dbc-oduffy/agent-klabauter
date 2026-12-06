@@ -114,3 +114,41 @@ def test_a_driver_whose_only_trace_predates_the_boot_is_taken_over_on_the_op_pat
     assert _drive(repo, "s1")["run_id"] == WARP
     (row,) = _rows(repo)
     assert row["automatic"] is True and row["evidence"]["boot_time"] > row["evidence"]["last_activity"]
+
+
+def _deferred(repo, args=None):
+    resume_gate.gate_resume(repo, WARP, "s1", args or {}, REL, defer_custody=True)
+
+
+@pytest.mark.parametrize("marker,code", [
+    ({"halted": "cancelled"}, resume_gate.REFUSE_CANCELLED),
+    ({"status": "closed"}, resume_gate.REFUSE_CLOSED),
+    ({"status": "superseded"}, resume_gate.REFUSE_SUPERSEDED),
+])
+def test_defer_custody_still_refuses_terminal_markers(repo, composed, marker, code):
+    _halt(repo, WARP, "a" * 40)
+    path = record_dir(repo, WARP) / "halted.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **marker}), encoding="utf-8")
+    with pytest.raises(resume_gate.ResumeRefused) as exc:
+        _deferred(repo)
+    assert exc.value.reason == code
+
+
+def test_defer_custody_skips_stage_read_log_and_token_for_a_live_foreign_driver(repo, composed, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    _halt(repo, WARP, "a" * 40)
+    _stage(repo, "other")
+    write_live_session(repo, "other")
+
+    def _boom(*a, **k):
+        raise AssertionError("stage read")
+
+    monkeypatch.setattr(resume_gate, "read_run_stage", _boom)
+    _deferred(repo, {"takeover": {"reason": "peer died"}})
+    assert _rows(repo) == []
+    assert run_token.escrowed(repo, WARP) is None
+    monkeypatch.undo()
+    with pytest.raises(resume_gate.ResumeRefused) as exc:
+        resume_gate.gate_resume(repo, WARP, "s1", {}, REL)
+    assert exc.value.reason == resume_gate.REFUSE_FOREIGN_DRIVER

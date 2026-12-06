@@ -63,21 +63,19 @@ def _resolve_run_op_main():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-schema-registry-sync", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 1
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
-    except RuntimeError as exc:
-        print(
-            f"verify-schema-registry-sync: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    except ImportError as exc:
-        print(
-            f"verify-schema-registry-sync: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         plugin_root = _resolve_plugin_root()
@@ -91,12 +89,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         code = run_op_main("coordinator_core.ops.verify_schema_registry_sync", [plugin_root] + (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"verify-schema-registry-sync: coordinator_core.ops.verify_schema_registry_sync "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+        return _engine_failed(exc)
 
     return code
 

@@ -129,13 +129,12 @@ def test_a_binary_untracked_file_counts_one_file_zero_lines(root) -> None:
     assert marker["measured"] == {"files": 3, "lines": 10}
 
 
-def test_an_unresolvable_base_lands_with_an_xs_over_budget_provenance_row(root) -> None:
+def test_an_unresolvable_base_is_refused_as_unmeasurable(root) -> None:
     names = _new_files(root, 1, 1)
     reply, _ = _call(root, names, base="0" * 40)
-    assert "refused" not in reply, reply
-    assert reply.get("committed") is True, reply
-    rows = [e for e in reply["provenance"] if e.get("reason") == "xs-over-budget"]
-    assert rows and "unmeasurable" in rows[0]["detail"], reply
+    assert reply.get("refused") == "xs-over-budget", reply
+    assert reply.get("committed") is False, reply
+    assert "unmeasurable" in reply["error"], reply
 
 
 def test_an_xs_run_with_a_review_shape_still_yields_the_marker(root) -> None:
@@ -210,6 +209,41 @@ def test_own_edit_on_top_of_a_peer_commit_is_priced_from_the_peer_commit(root) -
     (root / "tracked.txt").write_text("t\n" + "p\n" * 60 + "o\n" * 35, encoding="utf-8")
     marker = _marker(root, ["tracked.txt"], base=base)
     assert marker["measured"] == {"files": 1, "lines": 35}
+
+
+def test_published_run_commit_is_the_measure_base(root) -> None:
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 185, encoding="utf-8")
+    _git(root, "commit", "-q", "-am", f"warp: checkpoint\n\nRun-Id: {RUN_ID}")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 185 + "q\n" * 2, encoding="utf-8")
+    assert _marker(root, ["tracked.txt"], base=base) is None
+
+
+def test_checkpoint_run_id_trailer_counts_as_published(root) -> None:
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 185, encoding="utf-8")
+    _git(root, "commit", "-q", "-am", f"warp: checkpoint\n\nCheckpoint-Run-Id: {RUN_ID}")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 185 + "q\n" * 2, encoding="utf-8")
+    assert _marker(root, ["tracked.txt"], base=base) is None
+
+
+def test_unrelated_commit_does_not_refill_the_budget(root) -> None:
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 185, encoding="utf-8")
+    _git(root, "commit", "-q", "-am", "unrelated work\n\nRun-Id: some-other-run")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 185 + "q\n" * 2, encoding="utf-8")
+    marker = _marker(root, ["tracked.txt"], base=base)
+    assert marker["resize_arm"] == "S"
+    assert marker["measured"] == {"files": 1, "lines": 187}
+
+
+def test_published_base_still_resizes_when_post_publish_diff_is_over_budget(root) -> None:
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 5, encoding="utf-8")
+    _git(root, "commit", "-q", "-am", f"warp: checkpoint\n\nRun-Id: {RUN_ID}")
+    (root / "tracked.txt").write_text("t\n" + "o\n" * 5 + "q\n" * 40, encoding="utf-8")
+    marker = _marker(root, ["tracked.txt"], base=base)
+    assert marker["measured"] == {"files": 1, "lines": 40}
 
 
 def _over_marker(root):

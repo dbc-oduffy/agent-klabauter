@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, fan_launcher, reply_sidecar, run_token
+from coordinator_core.ops.dispatch_emit import nested_run_contract as nrc
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_twin_calls_no_workflow
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (
@@ -61,10 +63,10 @@ const childWorkflow = async (spec) => {
   throw new Error(cfg.nesting);
 };
 const topWorkflow = async (spec) => {
-  topCalls.push({ scriptPath: String(spec.scriptPath), argsUndefined: spec.args === undefined });
+  topCalls.push({ scriptPath: String(spec.scriptPath), argsUndefined: spec.args === undefined, argKeys: Object.keys(spec.args || {}) });
   const body = strip(fs.readFileSync(spec.scriptPath, 'utf8'));
   const child = new AsyncFunction('args', 'agent', 'parallel', 'pipeline', 'phase', 'workflow', body);
-  const result = await child(undefined, agent, parallel, noop, () => {}, childWorkflow);
+  const result = await child(spec.args, agent, parallel, noop, () => {}, childWorkflow);
   childResults.push(result);
   return result;
 };
@@ -84,7 +86,7 @@ def _child_script(monkeypatch) -> str:
     )
 
 
-def _stage(root: Path, monkeypatch) -> dict:
+def _stage(root: Path, monkeypatch, bulk: int = 0) -> dict:
     """Lay down the emitted child script, mint and escrow the run token, then the manifest sidecar whose twin inlines it."""
     script = _child_script(monkeypatch)
     script_path = root / f"scratch/warp/{_RUN_ID}.workflow.mjs"
@@ -94,6 +96,8 @@ def _stage(root: Path, monkeypatch) -> dict:
     token = run_token.mint(root, _RUN_ID, script_path.relative_to(root).as_posix())
     assert run_token.escrow(root, _RUN_ID, token)
     manifest = big_manifest(3)
+    if bulk:
+        manifest = {**manifest, "write_baseline": {f"pkg/bulk/file_{i:06d}.py": f"{i:064x}" for i in range(bulk)}}
     handle = reply_sidecar.write_reply(root, root / f"state/warp/{_RUN_ID}/manifest.json", manifest)
     twin = root / f"scratch/warp/{_RUN_ID}.staged-{handle['sha256']}.workflow.mjs"
     return {"script": script, "script_path": script_path, "manifest": manifest, "handle": handle, "twin": twin}
@@ -116,7 +120,7 @@ def _run(root: Path, staged: dict) -> dict:
     }
     reply = {"path": staged["script_path"].as_posix(), "run_id": _RUN_ID, "fire_args": {"repoRoot": root.as_posix()}}
     cfg = {
-        "run_id": _RUN_ID, "nesting": _NESTING, "verify": {"items": _MET["items"]}, "commit": _LANDED,
+        "run_id": _RUN_ID, "nesting": _NESTING, "verify": {"items": _MET["items"], "late_rows": []}, "commit": _LANDED,
         "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}},
     }
     proc = subprocess.run(
@@ -161,7 +165,7 @@ def test_a_twin_with_one_inlined_byte_changed_halts_on_the_sha_check(tmp_path: P
 def test_the_emitted_script_holds_the_slot_once_and_the_twin_is_that_script_with_the_slot_filled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     staged = _stage(tmp_path, monkeypatch)
     assert staged["script"].count(_SLOT) == 1
-    assert "workflow(" not in staged["script"]
+    assert_twin_calls_no_workflow(staged["script"])
     twin_text = staged["twin"].read_text(encoding="utf-8")
     head, tail = staged["script"].split(_SLOT)
     assert twin_text.startswith(head) and twin_text.endswith(tail)
@@ -175,3 +179,36 @@ def test_writing_the_sidecar_twice_for_the_same_content_yields_the_same_handle_a
     )
     assert again == staged["handle"]
     assert staged["twin"].read_bytes() == first
+
+
+def test_a_part_carrying_twin_adopts_its_parts_under_the_nested_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staged = _stage(tmp_path, monkeypatch, bulk=9000)
+    assert staged["twin"].stat().st_size < 524288
+    assert list((tmp_path / "scratch/stage-readers").glob("*.js"))
+    out = _run(tmp_path, staged)
+    run = out["result"]["runs"][0]
+    assert out["childWorkflowCalls"] == [], "the twin read its parts with workflow() inside a child workflow"
+    assert run["result"].get("halted_by") is None, run["result"]
+    assert run["status"] == "ok", run
+    assert run["result"]["rows"] == [r["id"] for r in staged["manifest"]["rows"]]
+    readers = [c for c in out["topCalls"] if "/scratch/stage-readers/" in c["scriptPath"] or c["scriptPath"].startswith("REPO/scratch/stage-readers/")]
+    twin_starts = [c for c in out["topCalls"] if c["scriptPath"] == staged["twin"].as_posix()]
+    assert readers and all(c["argsUndefined"] for c in readers)
+    assert [c["argKeys"] for c in twin_starts] == [[], [nrc.STAGED_PART_TEXTS_ARG]]
+    assert len(readers) == len(set(c["scriptPath"] for c in readers))
+
+
+def test_a_part_whose_reader_text_is_corrupted_halts_by_name_and_the_twin_never_calls_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staged = _stage(tmp_path, monkeypatch, bulk=9000)
+    reader = sorted((tmp_path / "scratch/stage-readers").glob("*.js"))[0]
+    text = reader.read_text(encoding="ascii")
+    reader.write_text(text.replace("0", "1", 1) if "0" in text else text + " ", encoding="ascii", newline="")
+    out = _run(tmp_path, staged)
+    run = out["result"]["runs"][0]
+    assert out["childWorkflowCalls"] == []
+    assert "staged twin part does not match its handle" in run["result"]["halted_by"]["reason"], run
+
+
+def test_a_part_carrying_twin_script_holds_no_workflow_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staged = _stage(tmp_path, monkeypatch, bulk=9000)
+    assert "workflow(" not in staged["twin"].read_text(encoding="utf-8")

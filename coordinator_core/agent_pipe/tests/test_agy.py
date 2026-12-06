@@ -61,6 +61,15 @@ def test_argv_shapes_and_no_bypass(monkeypatch: pytest.MonkeyPatch) -> None:
         assert settings == {"permissions": {"allow": [f"command({c} *)" for c in agy_mod.DEFAULT_ALLOW_COMMANDS]}}
 
 
+def test_fresh_spawn_appends_the_table_entry_and_resume_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("coordinator_core.agent_pipe.agy.shutil.which", lambda name: "/bin/agy")
+    base = AgyAdapter().spawn_argv("p")
+    monkeypatch.setattr(agy_mod, "reduction", lambda family, profile: ("--probe-flag", family, profile))
+    assert AgyAdapter().spawn_argv("p") == [*base, "--probe-flag", "agy", "code"]
+    assert AgyAdapter().spawn_argv("p", profile="read")[-1] == "read"
+    assert "--probe-flag" not in AgyAdapter().resume_argv("c", "t")
+
+
 def test_caller_allowlist_is_rendered_and_no_argv_carries_a_bare_wildcard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("coordinator_core.agent_pipe.agy.shutil.which", lambda name: "/bin/agy")
     for a in (AgyAdapter(), AgyAdapter(["pytest", "git status"])):

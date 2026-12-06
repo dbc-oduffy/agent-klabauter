@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -61,8 +62,27 @@ def foreign_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path,
     return repo, marker, halt, after
 
 
+def _proved(params: dict) -> dict:
+    """*params* with each bare-sha ``met_by`` value given the live-path proof the op re-runs."""
+    met_by = params.get("met_by")
+    if not isinstance(met_by, dict):
+        return params
+    proof = {"command": f"grep -c status state/warp/{RUN}/halted.json", "observed": "1"}
+    return {**params, "met_by": {
+        row: {"sha": sha, **proof} if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{4,40}", sha) else sha
+        for row, sha in met_by.items()
+    }}
+
+
+@pytest.fixture(autouse=True)
+def _rerun_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+
+
 def _call(repo, **params):
-    return op._handler({"run_id": RUN, **params}, repo)
+    return op._handler({"run_id": RUN, **_proved(params)}, repo)
 
 
 def test_met_by_after_the_halt_lands_a_run_in_another_repo(foreign_repo) -> None:

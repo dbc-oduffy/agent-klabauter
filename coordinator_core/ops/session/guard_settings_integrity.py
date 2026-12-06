@@ -1804,7 +1804,7 @@ def _settings_home_scoped_to(config_dir: Path, home: Path) -> bool:
     `COORDINATOR_SETTINGS_HOME` override: `config_dir` and `home` must be
     direct siblings under the same parent directory. This is exactly the
     shape `settings_home()`'s own default construction produces
-    (`home_dir()/".coordinator-claude-settings"` alongside the default
+    (`home_dir()/".agent-coordinator-settings"` alongside the default
     `config_dir` of `home_dir()/".claude"`), and it is also the shape
     every rung-3 test fixture in this suite uses when it sets
     `COORDINATOR_SETTINGS_HOME` explicitly (the settings home and

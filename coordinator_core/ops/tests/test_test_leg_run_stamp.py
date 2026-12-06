@@ -98,6 +98,17 @@ def test_a_red_or_empty_or_over_budget_leg_stamps_no_tests_ran_at(tmp_path, monk
         assert "tests_ran_at" not in _stamped(tmp_path / str(n), monkeypatch, result)
 
 
+def test_reverify_remeasure_stops_at_the_retry_cap_when_every_error_differs(monkeypatch):
+    from coordinator_core.ops import reverify_base_measure as rbm
+    from coordinator_core.ops import review_reverify as rr
+
+    calls: list = []
+    monkeypatch.setattr(rr.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(rbm, "measure_ids", lambda *a, **k: calls.append(a) or (set(), set(), f"down {len(calls)}"))
+    answer = rr._measure_retrying("c" * 40, ["a"], Path("."))
+    assert answer[2] is not None and len(calls) == rr._MEASURE_MAX_RETRIES + 1
+
+
 def test_reverify_remeasures_once_on_an_error_and_keeps_a_persistent_one(monkeypatch):
     from coordinator_core.ops import reverify_base_measure as rbm
     from coordinator_core.ops import review_reverify as rr

@@ -36,6 +36,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     registry = tmp_path / "fires"
     registry.mkdir()
     monkeypatch.setattr(fire, "_registry_dir", lambda _cwd=None: registry)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     monkeypatch.setattr(run_token, "is_live", lambda _r, run_id: run_id == RUN)
     monkeypatch.setattr(run_token, "live_records", lambda _r: iter(()))
     monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, run_id: run_id == RUN)
@@ -86,13 +87,12 @@ def _halt(repo: Path, kind: str) -> None:
     )
 
 
-def test_a_revision_into_a_failed_run_is_refused_naming_the_failed_state(repo: Path) -> None:
+def test_a_revision_into_a_failed_run_is_accepted_and_recorded(repo: Path) -> None:
     _halt(repo, "run_failed")
     before = len(rl.read_ledger(repo, repo / RECORD_DIR_ROOT / RUN).items)
     out = _revise(repo)
-    assert "error" in out and out.get("ok") is not True
-    assert "failed" in out["error"] and "run_failed" in out["error"] and REL in out["error"]
-    assert len(rl.read_ledger(repo, repo / RECORD_DIR_ROOT / RUN).items) == before
+    assert "error" not in out and out["ok"] is True
+    assert len(rl.read_ledger(repo, repo / RECORD_DIR_ROOT / RUN).items) == before + 1
 
 
 def test_a_revision_into_a_run_halted_for_another_cause_is_still_accepted(repo: Path) -> None:

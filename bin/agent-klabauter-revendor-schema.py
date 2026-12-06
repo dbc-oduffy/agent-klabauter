@@ -1151,7 +1151,14 @@ def _drifted_names() -> list[str]:
             scan_vendored_schema_drift,
         )
     except Exception as exc:
-        _die(f"--all-drifted needs coordinator_core.frontmatter.schema_drift_watch: {exc}")
+        raw = f"--all-drifted needs coordinator_core.frontmatter.schema_drift_watch: {exc}"
+        try:
+            from coordinator_core import engine_failure
+        except Exception:
+            _die(raw)
+        if not engine_failure.is_engine_failure(exc):
+            _die(raw)
+        _die(engine_failure.message("agent-klabauter-revendor-schema", exc, effect=engine_failure.EFFECT_NOT_RUN))
         raise AssertionError  # unreachable
     report = scan_vendored_schema_drift()
     status = str(report.get("status") or "")

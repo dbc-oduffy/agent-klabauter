@@ -7,7 +7,7 @@ process or any resident process.  Invoked directly as `python bin/agent-klabaute
 run by scripts/setup.py (guarantee-3 post-install verification) and by
 the test suite.
 
-DR-215: coordinator_core is a command-type, spawn-per-call engine — no resident process,
+coordinator_core is a command-type, spawn-per-call engine — no resident process,
 no UDS server, no MCP shim liveness to check.  All probes in this file are static checks.
 
 Checks — one ProbeResult per registered probe, run in dependency order (which is
@@ -74,8 +74,8 @@ Negative-spec:
     module import or any other probe.
   - Does NOT depend on a live coordinator_core process — designed to run when it is dead.
   - Does NOT hardcode the agent-klabauter root path — resolves via COORDINATOR_ENGINE_ROOT ladder.
-  - Does NOT probe a resident UDS service — retired under DR-215 (command-type engine).
-  - Does NOT handshake a coordinator-core shim — shim probes retired under DR-215.
+  - Does NOT probe a resident UDS service — retired (command-type engine).
+  - Does NOT handshake a coordinator-core shim — shim probes retired.
 
 Spec backlink: pln-rebuild-agent-klabauter-doctor-as-a-pro-f6bd22 § C1a
 """
@@ -235,6 +235,20 @@ class _ProbeResult:
     # coordinator_core.doctor_envelope.ProbeResult field-by-field, so this never
     # reaches the shared cross-repo dataclass.
     duration_ms: float | None = None
+
+
+def _skipped_probe_detail(exc: BaseException, what: str, effect: str | None = None) -> str:
+    """One-line `engine_failure.message` for a probe skipped on an engine import; plain words when the helper itself is unimportable."""
+    effect = effect or f"{what[:1].upper()}{what[1:]} was skipped; the rest of the probe ran."
+    try:
+        from coordinator_core import engine_failure
+
+        return " ".join(engine_failure.message("agent-klabauter-doctor-probe", exc, effect=effect).split())
+    except Exception:
+        return (
+            f"agent-klabauter-doctor-probe did not run {what} because the coordinator engine is broken or too old. "
+            f"{effect}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -759,7 +773,7 @@ def _run_probe_core_import(agent_klabauter_root: Path) -> _ProbeResult:
         return _ProbeResult(
             probe=_CORE_IMPORT_PROBE,
             status=_BROKEN,
-            detail=f"import coordinator_core failed: {exc}",
+            detail=_skipped_probe_detail(exc, "the coordinator_core import", "The import check failed; the engine cannot be used."),
             remediation=(
                 f"Verify {root_str!r} contains a valid coordinator_core/ package "
                 f"(coordinator_core/__init__.py must exist). "
@@ -846,7 +860,7 @@ def _run_probe_dialect_guard_armed(agent_klabauter_root: Path | None) -> _ProbeR
         return _ProbeResult(
             probe=_DIALECT_GUARD_ARMED_PROBE,
             status=_INFO,
-            detail=f"Probe skipped — coordinator_core.bash_guards._dialect not importable: {exc}",
+            detail=_skipped_probe_detail(exc, "the dialect-guard armed check"),
             remediation="Resolve coordinator_core importability first (see agent-klabauter.core.import).",
             required=False,
             skipped=True,
@@ -994,10 +1008,7 @@ def _run_probe_settings_home_complete(agent_klabauter_root: Path | None) -> _Pro
         return _ProbeResult(
             probe=_SETTINGS_HOME_COMPLETE_PROBE,
             status=_INFO,
-            detail=(
-                "Probe skipped — coordinator_core._settings_home / "
-                f"coordinator_core.install.settings_home_report not importable: {exc}"
-            ),
+            detail=_skipped_probe_detail(exc, "the settings-home completeness check"),
             remediation="Resolve coordinator_core importability first (see agent-klabauter.core.import).",
             required=False,
             skipped=True,
@@ -1139,7 +1150,7 @@ def _run_probe_entrypoints_path_resolved(agent_klabauter_root: Path | None) -> _
         return _ProbeResult(
             probe=_ENTRYPOINTS_PATH_RESOLVED_PROBE,
             status=_INFO,
-            detail=f"Probe skipped — coordinator_core.install.path_resolution_report not importable: {exc}",
+            detail=_skipped_probe_detail(exc, "the entrypoint path-resolution check"),
             remediation="Resolve coordinator_core importability first (see agent-klabauter.core.import).",
             required=False,
             skipped=True,
@@ -1499,7 +1510,7 @@ def _run_probe_version_sanity(agent_klabauter_root: Path | None) -> _ProbeResult
             return _ProbeResult(
                 probe=_VERSION_SANITY_PROBE,
                 status=_BROKEN,
-                detail=f"import coordinator_core failed: {exc}",
+                detail=_skipped_probe_detail(exc, "the coordinator_core import", "The version sanity check failed; the engine cannot be used."),
                 remediation=(
                     "Verify coordinator_core/ is present in COORDINATOR_ENGINE_ROOT and contains "
                     "__init__.py. See also agent-klabauter.core.import probe."
@@ -1517,9 +1528,8 @@ def _run_probe_version_sanity(agent_klabauter_root: Path | None) -> _ProbeResult
             return _ProbeResult(
                 probe=_VERSION_SANITY_PROBE,
                 status=_BROKEN,
-                detail=(
-                    f"coordinator_core.lifecycle._compute_core_version() failed: "
-                    f"{type(exc).__name__}: {exc}"
+                detail=_skipped_probe_detail(
+                    exc, "the core version check", "The version sanity check failed; coordinator_core.lifecycle is broken."
                 ),
                 remediation=(
                     "Verify coordinator_core/lifecycle.py is present and intact. "
@@ -1599,7 +1609,7 @@ _ENGINE_STAMP_RELATIVE_PARTS = ("coordinator_core", "_engine_stamp")
 #: a published mirror can serve the dispatch.
 _NO_DISPATCH_ROOT_DETAIL = (
     "no stamped engine root to dispatch from: {root} carries no build stamp "
-    "(DR-331 § Decision; DR-315 § 2, the ruled state of a source clone), and no "
+    "(DR-331 § Decision, the ruled state of a source clone), and no "
     "published mirror is registered and usable on this machine. Absence of a "
     "mirror clone is not evidence the engine is broken — cannot tell."
 )
@@ -1730,7 +1740,7 @@ def _spawn_cold_ping(dispatch_root: Path, box: dict[str, Any]) -> None:
                 single_invocation_tree_process_time,
             )
         except ImportError as exc:
-            box["import_error"] = str(exc)
+            box["import_error"] = exc
         else:
             with tempfile.TemporaryDirectory() as td:
                 out_path = os.path.join(td, "stdout")
@@ -2512,10 +2522,7 @@ def _run_probe_vendored_schema_drift(agent_klabauter_root: Path | None) -> _Prob
             return _ProbeResult(
                 probe=_VENDOR_DRIFT_PROBE,
                 status=_INFO,
-                detail=(
-                    "Cannot import coordinator_core.frontmatter.schema_drift_watch "
-                    f"from {root_str!r}: {type(exc).__name__}: {exc}"
-                ),
+                detail=_skipped_probe_detail(exc, "the vendored-schema drift check"),
                 remediation="See agent-klabauter.core.import probe — the engine tree is not importable.",
                 required=False,
                 skipped=True,
@@ -2805,10 +2812,7 @@ def _run_probe_generator_output_staleness(agent_klabauter_root: Path | None) -> 
             return _ProbeResult(
                 probe=_GENERATOR_STALENESS_PROBE,
                 status=_INFO,
-                detail=(
-                    "Cannot import coordinator_core.ops.check_generator_output_staleness "
-                    f"from {root_str!r}: {type(exc).__name__}: {exc}"
-                ),
+                detail=_skipped_probe_detail(exc, "the generator-output staleness check"),
                 remediation="See agent-klabauter.core.import probe — the engine tree is not importable.",
                 required=False,
                 skipped=True,
@@ -2973,10 +2977,7 @@ def _run_probe_commitments_recheck(agent_klabauter_root: Path | None) -> _ProbeR
             return _ProbeResult(
                 probe=_COMMITMENTS_RECHECK_PROBE,
                 status=_INFO,
-                detail=(
-                    "Cannot import coordinator_core.reconcile.commitments_recheck "
-                    f"from {root_str!r}: {type(exc).__name__}: {exc}"
-                ),
+                detail=_skipped_probe_detail(exc, "the commitments recheck"),
                 remediation="See agent-klabauter.core.import probe — the engine tree is not importable.",
                 required=False,
                 skipped=True,
@@ -3196,15 +3197,18 @@ def _resolve_settings_home() -> Path:
     above): COORDINATOR_SETTINGS_HOME, falling back to CLAUDE_HOME, falling back
     to HOME, falling back to the platform home directory (expanduser —
     USERPROFILE on Windows, the passwd entry on POSIX), with
-    `.coordinator-claude-settings` appended to the fall-back rungs. Reimplemented locally (rather than importing
+    `.agent-coordinator-settings` (the legacy `.coordinator-claude-settings` while only it exists) appended to the
+    fall-back rungs; an override equal to the legacy default while the new directory exists maps to the new one. Reimplemented locally (rather than importing
     coordinator_core) so this probe works even when COORDINATOR_ENGINE_ROOT/coordinator_core is unresolved —
     the pointer-presence check must be runnable independent of probe 1's outcome.
     """
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    base = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     if override:
-        return Path(override)
-    home = os.environ.get("CLAUDE_HOME") or Path.home()
-    return Path(home) / ".coordinator-claude-settings"
+        stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale and new.exists() else Path(override)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 _ENGINE_TARGET_ROLLOUT_PROBE = "agent-klabauter.registry.engine_target_rollout"
@@ -3968,10 +3972,6 @@ def _run_probe_publish_provenance(agent_klabauter_root: Path | None) -> _ProbeRe
         )
 
 
-# ---------------------------------------------------------------------------
-# Probe 10: per-invoke resolution/dispatch latency budget (Windows-portability)
-# ---------------------------------------------------------------------------
-
 _DOOR_PROVENANCE_PROBE = "agent-klabauter.door.provenance"
 _DOOR_REBUILD_REMEDIATION = "Run python3 scripts/setup.py from the engine root to rebuild the installed door"
 
@@ -4091,6 +4091,10 @@ def _run_probe_door_provenance(agent_klabauter_root: Path | None) -> _ProbeResul
         )
 
 
+# ---------------------------------------------------------------------------
+# Probe 10: per-invoke resolution/dispatch latency budget (Windows-portability)
+# ---------------------------------------------------------------------------
+
 
 # CLAUDE.md's brightline ("Process time and spawn count, never wall clock", "One
 # bar: 500ms") is the gate this probe grades against — process time (user+kernel CPU
@@ -4204,10 +4208,7 @@ def _run_probe_invoke_latency(agent_klabauter_root: Path | None) -> _ProbeResult
             return _ProbeResult(
                 probe=_INVOKE_LATENCY_PROBE,
                 status=_INFO,
-                detail=(
-                    "coordinator_core.benchmarks.process_time not importable: "
-                    f"{result_box['import_error']}; invoke latency probe skipped."
-                ),
+                detail=_skipped_probe_detail(result_box["import_error"], "the invoke-latency check"),
                 remediation="Verify coordinator_core/benchmarks/process_time.py is present.",
                 required=False,
                 skipped=True,
@@ -4876,9 +4877,8 @@ def _run_probe_warm_residency(agent_klabauter_root: Path | None) -> _ProbeResult
             return _ProbeResult(
                 probe=_WARM_RESIDENCY_PROBE,
                 status=_INFO,
-                detail=(
-                    "coordinator_core.warm / coordinator_core.session.core not "
-                    f"importable: {exc}"
+                detail=_skipped_probe_detail(
+                    exc, "the warm residency check", "The warm residency probe was skipped; it needs coordinator_core.warm."
                 ),
                 remediation="Verify coordinator_core/ is present in COORDINATOR_ENGINE_ROOT (see agent-klabauter.core.import probe).",
                 required=True,
@@ -5197,7 +5197,7 @@ def _run_probe_warm_generation(agent_klabauter_root: Path | None) -> _ProbeResul
             return _ProbeResult(
                 probe=_WARM_GENERATION_PROBE,
                 status=_INFO,
-                detail=f"coordinator_core.warm not importable: {exc}",
+                detail=_skipped_probe_detail(exc, "the warm-generation check"),
                 remediation="Verify coordinator_core/ is present in COORDINATOR_ENGINE_ROOT (see agent-klabauter.core.import probe).",
                 required=True,
                 skipped=True,
@@ -5512,7 +5512,7 @@ def _run_probe_warm_route_share(agent_klabauter_root: Path | None) -> _ProbeResu
             return _ProbeResult(
                 probe=_WARM_ROUTE_SHARE_PROBE,
                 status=_DEGRADED,
-                detail=f"coordinator_core.telemetry.engine_report not importable: {exc}",
+                detail=_skipped_probe_detail(exc, "the warm-route-share check"),
                 remediation="Verify coordinator_core/ is present in COORDINATOR_ENGINE_ROOT (see agent-klabauter.core.import probe).",
                 required=True,
                 skipped=True,
@@ -5698,7 +5698,7 @@ def _run_probe_warm_roundtrip(
         return _ProbeResult(
             probe=_WARM_ROUNDTRIP_PROBE,
             status=_DEGRADED,
-            detail=f"coordinator_core.warm.client not importable: {exc}",
+            detail=_skipped_probe_detail(exc, "the warm round-trip check"),
             remediation="Verify coordinator_core/ is present in COORDINATOR_ENGINE_ROOT (see agent-klabauter.core.import probe).",
             required=False,
             skipped=True,
@@ -6081,7 +6081,7 @@ def run_probes(
     round-trip by default (see `_run_probe_warm_roundtrip`'s own docstring for
     why this is a run-time gate, not a manifest-only one).
 
-    DR-215: all live-probe machinery (UDS ping, shim handshake, shim harness-env) was
+    All live-probe machinery (UDS ping, shim handshake, shim harness-env) was
     retired — coordinator_core is a command-type engine with no resident process to probe.
     Retired under docs/plans/2026-07-06-agent-klabauter-doctor-prose-based-command-type.md § C1a.
     """
@@ -6132,7 +6132,7 @@ def run_probes(
                 skipped=True,
             ))
 
-    # Command-type static checks (DR-215 rebuild § C1b). Each accepts agent_klabauter_root
+    # Command-type static checks. Each accepts agent_klabauter_root
     # (Path | None) and self-handles the unresolved case. Manifest triage flags govern
     # which ids reach `selected`; the id named here is the same symbol the probe's own
     # _ProbeResult carries, so the two cannot drift.

@@ -66,7 +66,7 @@ def _run(segment: str, manifest: dict, **state: str) -> dict:
     decls = {
         "_halted": "null", "_reviewReused": "false", "_codeReviewOwed": "true", "_testResult": "null",
         "_reviewReverify": "{ status_after: null, status_before: null }", "_gate": "{ arm: 'm' }",
-        "_xsTail": "false", "_reviewApplied": "0", "_runId": "'r1'", "_planRel": "'docs/plans/p.md'",
+        "_xsTail": "false", "_testRelayFailure": "null", "_reviewApplied": "0", "_runId": "'r1'", "_planRel": "'docs/plans/p.md'",
         "_refireCmd": "() => 'refire'", **state,
     }
     head = "".join(f"let {k} = {v};\n" for k, v in decls.items())
@@ -117,6 +117,16 @@ def test_arm_a_halts_again_once_the_owed_criterion_is_removed_from_the_manifest(
     assert _run(_line(script, "owed_to: 'em'"), staged)["testResult"] is None
 
 
+def test_a_recorded_test_relay_failure_suppresses_tests_not_run_and_its_absence_keeps_it(tmp_path, script):
+    staged = _staged(tmp_path, _plan(["Plugin/Source/Foo.cpp", "Plugin/Source/Foo.h"], _UE_ROW)).to_json()
+    staged["em_owed_test_criterion"] = None
+    staged["no_test_target"] = None
+    line = _line(script, 'halted: "tests_not_run"')
+    assert _run(line, staged)["halted"]["halted"] == "tests_not_run"
+    failure = "{ leg: 'verify-tests', cause: 'structured_reply_invalid', error: 'x' }"
+    assert _run(line, staged, _testRelayFailure=failure)["halted"] is None
+
+
 def test_the_verdict_empty_guard_never_exempts_a_run_with_a_runnable_pytest_target(tmp_path, script):
     staged = _staged(tmp_path, _plan(["Plugin/Source/Foo.cpp", "Plugin/Source/Foo.h"], _UE_ROW)).to_json()
     line = _line(script, 'halted: "test_verdict_empty"')
@@ -159,6 +169,16 @@ def test_arm_c_cpp_only_plan_without_the_declaration_is_not_owed_and_behaves_as_
     staged["no_test_target"] = None
     halted = _run(_line(script, 'halted: "tests_not_run"'), staged)["halted"]
     assert halted and halted["halted"] == "tests_not_run"
+
+
+def test_the_verify_judge_names_installed_build_proof_as_a_post_commit_act_beside_the_lifecycle_acts():
+    from coordinator_core.ops.dispatch_emit.ask_compose import _LEDGER_ITEMS_RULES
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import INSTALLED_BUILD_PROOF_ACT, POST_COMMIT_ACTS
+
+    clause = _LEDGER_ITEMS_RULES[_LEDGER_ITEMS_RULES.index("'post_commit' when") : _LEDGER_ITEMS_RULES.index("post_commit_acts from (")]
+    assert INSTALLED_BUILD_PROOF_ACT in POST_COMMIT_ACTS
+    assert INSTALLED_BUILD_PROOF_ACT in clause
+    assert "bug_close" in clause
 
 
 _EM_RUN_ROW = """- id: T1

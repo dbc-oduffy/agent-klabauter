@@ -92,11 +92,11 @@ def test_the_abort_route_lets_the_halt_land_single_parent(repo):
     assert len(_git(repo, "rev-list", "--parents", "-n1", out["sha"]).split()) == 2
 
 
-def test_a_foreign_merge_keeps_the_commit_refusal(repo):
+def test_a_foreign_merge_defers_without_a_merge_route(repo):
     mbw.merge_branch_into_workstream("theirs", "r", repo, stage=True)
     assert merge_owner.owner(repo) is None
 
     out = _call(repo)
 
-    assert out["refused"] == "commit-refused" and "partway through a merge" in out["error"]
+    assert out["deferred"] is True and out["refused"] is None and out["sha"] is None
     assert "merge_route" not in out

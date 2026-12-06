@@ -114,6 +114,17 @@ def test_cause_cleared_maps_only_registered_kinds_to_known_predicates() -> None:
     assert "review_blocked" not in hrc.CAUSE_CLEARED
 
 
+def test_test_relay_invalid_is_mechanical_refire_with_no_cause_predicate() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import HALT_TEST_RELAY_INVALID
+
+    assert HALT_TEST_RELAY_INVALID == "test_relay_invalid"
+    assert hrc.HALT_REMEDY[HALT_TEST_RELAY_INVALID] == (hrc.MECHANICAL, "refire-resumes-kept-work")
+    assert hrc.is_mechanical(HALT_TEST_RELAY_INVALID)
+    assert not hrc.is_irreversible(HALT_TEST_RELAY_INVALID)
+    # A refire, not a retest-green pause: no CAUSE_CLEARED entry, so it stays surfaced.
+    assert HALT_TEST_RELAY_INVALID not in hrc.CAUSE_CLEARED
+
+
 def test_live_leg_slot_wait_is_mechanical_and_routes_through_remedy_or_halt() -> None:
     assert hrc.HALT_REMEDY["live-leg-slot-wait"] == (hrc.MECHANICAL, "refire-after-slot-grant")
     assert hrc.is_mechanical("live-leg-slot-wait")

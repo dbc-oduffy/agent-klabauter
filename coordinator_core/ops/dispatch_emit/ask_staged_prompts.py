@@ -22,8 +22,8 @@ from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
 #: Directory under the record dir that holds staged prompt bodies.
 PROMPTS_DIR = "prompts"
-#: Smallest decoded run (UTF-8 bytes) worth a pointer; below this the pointer costs as much as it saves.
-MIN_STAGE_BYTES = 600
+#: Smallest decoded run (UTF-8 bytes) staged by path: every static body at or above it leaves the script.
+MIN_STAGE_BYTES = 200
 
 _ESCAPES = {"\\": "\\", "'": "'", '"': '"', "n": "\n", "t": "\t", "r": "\r"}
 _ESC = re.compile(r"\\(.)", re.S)
@@ -84,6 +84,10 @@ def _decode(content: str) -> str | None:
     return _ESC.sub(lambda m: _ESCAPES[m.group(1)], content)
 
 
+_SENTENCE_BOUNDARY = ". "
+_LONG_LINE = 240
+
+
 def _code_span_edges(js: str, run: list[tuple[int, int]], text: str) -> tuple[int, int]:
     """The ``[lead, tail)`` slice of ``text`` safe to stage without cutting a dynamic instruction's line or code
     span: an odd backtick count opens or closes a code span around a neighbouring JS operand, and a balanced run
@@ -94,15 +98,40 @@ def _code_span_edges(js: str, run: list[tuple[int, int]], text: str) -> tuple[in
     if js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN:
         first_line = text.split("\n", 1)[0]
         if odd_ticks or first_line.lstrip().startswith(("]", "--")):
-            eol = text.find("\n", text.index("`") if odd_ticks else 0)
+            first_tick = text.index("`") if odd_ticks else 0
+            eol = text.find("\n", first_tick)
             lead = len(text) if eol < 0 else eol + 1
+            line_end = len(text) if eol < 0 else eol
+            if odd_ticks and line_end - first_tick >= _LONG_LINE:
+                cut = text.find(_SENTENCE_BOUNDARY, first_tick, line_end)
+                while cut >= 0 and text[: cut + len(_SENTENCE_BOUNDARY)].count("`") % 2 == 0:
+                    cut = text.find(_SENTENCE_BOUNDARY, cut + 1, line_end)
+                if cut >= 0:
+                    lead = cut + len(_SENTENCE_BOUNDARY)
     if js[run[-1][1] : run[-1][1] + len(_JOIN)] == _JOIN:
-        last_line = text.rsplit("\n", 1)[-1]
-        if odd_ticks or "[" in last_line or "--" in last_line:
-            tail = text.rfind("\n", 0, text.rindex("`") if odd_ticks else len(text)) + 1
-        elif not text.endswith("\n") and "\n" in text:
-            tail = text.rfind("\n") + 1
+        if odd_ticks:
+            last_tick = text.rindex("`")
+            tail = text.rfind("\n", 0, last_tick) + 1
+            if last_tick - tail >= _LONG_LINE:
+                cut = text.rfind(_SENTENCE_BOUNDARY, tail, last_tick)
+                while cut >= 0 and text[: cut + len(_SENTENCE_BOUNDARY)].count("`") % 2:
+                    cut = text.rfind(_SENTENCE_BOUNDARY, tail, cut)
+                if cut >= 0:
+                    tail = cut + len(_SENTENCE_BOUNDARY)
+        else:
+            seg = _last_sentence_start(text)
+            if "[" in text[seg:] or "--" in text[seg:] or (not text.endswith("\n") and "\n" in text):
+                tail = seg
     return lead, max(lead, tail)
+
+
+def _last_sentence_start(text: str) -> int:
+    """Index where the last sentence of ``text``'s last line starts; the line start when it is short or holds no boundary."""
+    line_start = text.rfind("\n") + 1
+    if len(text) - line_start < _LONG_LINE:
+        return line_start
+    cut = text.rfind(_SENTENCE_BOUNDARY, line_start)
+    return line_start if cut < 0 else cut + len(_SENTENCE_BOUNDARY)
 
 
 def _literal_runs(js: str, literals: list[tuple[int, int]] | None = None) -> list[list[tuple[int, int]]]:
@@ -264,7 +293,7 @@ def _is_tagged(js: str, start: int) -> bool:
 
 
 def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_STAGE_BYTES) -> str:
-    """``js`` with each large static run replaced by its pointer literal.
+    """``js`` with each large static run of at least ``floor`` bytes replaced by its pointer literal.
 
     A run is single-quoted literals joined by ` + `, or the static text of a template literal between its
     `${}` expressions (spliced back as `${pointer}`); double-quoted literals (JSON schemas) are never

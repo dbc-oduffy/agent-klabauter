@@ -785,7 +785,7 @@ def _ensure_coordinator_venv_impl(
         raise EnsureVenvError(
             f"[ensure-coordinator-venv] FATAL: CLAUDE_HOME='{claude_home}' ends in '/.claude'.\n"
             "  CLAUDE_HOME is a $HOME substitute, NOT the .claude directory itself — the settings\n"
-            "  home resolves to $CLAUDE_HOME/.coordinator-claude-settings, so a .claude-suffixed\n"
+            "  home resolves to $CLAUDE_HOME/.agent-coordinator-settings, so a .claude-suffixed\n"
             "  value places the venv INSIDE ~/.claude (unexpected nesting). Remediation: set\n"
             "  CLAUDE_HOME to the PARENT of .claude (e.g. CLAUDE_HOME=$HOME) or unset it."
         )

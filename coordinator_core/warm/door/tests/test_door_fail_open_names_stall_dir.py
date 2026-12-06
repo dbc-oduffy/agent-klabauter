@@ -50,7 +50,18 @@ def test_the_built_windows_door_carries_the_stall_dir_field(exe):
     assert _POINTER.encode("utf-16-le") in data
 
 
-def _run_fail_open(posix_door, tmp_path, runtime_base, pointer: str | None) -> str:
+@pytest.mark.parametrize("source", [DOOR_WINDOWS_C, DOOR_POSIX_C], ids=lambda p: p.name)
+def test_both_doors_class_the_line_and_warn_on_an_allowed_irreversible_payload(source):
+    fn = _log_fn(source)
+    assert re.search(r"door_pid=%\w+ class=%s leg=%s leg_ms=%\w+ %scause=", fn)
+    assert '"irreversible"' in fn and '"recoverable"' in fn
+    assert "door_payload_irreversible_command(" in fn
+    assert "door_irreversible_unchecked_reason(" in fn
+    assert "g_fail_open_denied" in fn
+
+
+def _run_fail_open_all(posix_door, tmp_path, runtime_base, pointer: str | None, command: str = "echo hi"):
+    """All fail-open log lines and the door's process for one hook call with a failing cold guard."""
     from coordinator_core.warm.tests import test_door_read_deadline_posix as posix
 
     root = posix._make_stub_engine_root(tmp_path)
@@ -59,8 +70,13 @@ def _run_fail_open(posix_door, tmp_path, runtime_base, pointer: str | None) -> s
     if pointer is not None:
         (settings / "state").mkdir(parents=True)
         (settings / "state" / _POINTER).write_text(pointer, encoding="utf-8")
-    _posix_hook_run(posix_door, root, runtime_base, settings)
-    (line,) = (settings / "state" / "door-fail-open.log").read_text(encoding="utf-8").splitlines()
+    proc, _elapsed = _posix_hook_run(posix_door, root, runtime_base, settings, command)
+    lines = (settings / "state" / "door-fail-open.log").read_text(encoding="utf-8").splitlines()
+    return lines, proc
+
+
+def _run_fail_open(posix_door, tmp_path, runtime_base, pointer: str | None) -> str:
+    (line,) = _run_fail_open_all(posix_door, tmp_path, runtime_base, pointer)[0]
     return line
 
 
@@ -80,3 +96,35 @@ def test_an_absent_or_empty_pointer_logs_unknown_and_still_fails_open(posix_door
     line = _run_fail_open(posix_door, tmp_path, runtime_base, pointer)
     assert line.endswith(" stall_dir=unknown")
     assert " cause=" in line
+
+
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@_POSIX_ONLY
+def test_a_recoverable_payload_is_classed_recoverable(posix_door, tmp_path, runtime_base):
+    line = _run_fail_open(posix_door, tmp_path, runtime_base, None)
+    assert " class=recoverable " in line
+    assert line.endswith(" stall_dir=unknown")
+
+
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@_POSIX_ONLY
+def test_an_allowed_irreversible_payload_is_classed_irreversible_and_warns_on_stderr(
+    posix_door, tmp_path, runtime_base
+):
+    command = "git push --force origin main"
+    lines, proc = _run_fail_open_all(posix_door, tmp_path, runtime_base, None, command)
+    assert lines and all(" class=irreversible " in line for line in lines), lines
+    assert all(line.endswith(" stall_dir=unknown") for line in lines)
+    assert b"irreversible-shaped command allowed UNCHECKED" in proc.stderr
+    assert command.encode() in proc.stderr
+    assert b"DENIED" not in proc.stdout
+
+
+@pytest.mark.spawns_process
+@pytest.mark.warm_tier
+@_POSIX_ONLY
+def test_a_recoverable_payload_prints_no_irreversible_warning(posix_door, tmp_path, runtime_base):
+    _lines, proc = _run_fail_open_all(posix_door, tmp_path, runtime_base, None)
+    assert b"UNCHECKED" not in proc.stderr

@@ -1,16 +1,24 @@
-"""``dispatch.minted_run``: start or abandon a run left at stage ``minted``.
+"""``dispatch.minted_run``: start, refresh or abandon a run left at stage ``minted``.
 
-Params: ``{run_id: str, action: "start" | "recompose" | "abandon", dry_run?: bool}``; ``{sizing: str}`` stands for ``run_id``
+Params: ``{run_id: str, action: "start" | "refresh" | "recompose" | "abandon", dry_run?: bool}``; ``{sizing: str}`` stands for ``run_id``
 and names the halted run of that sizing (``halted_run.halted_run_to_resume``). A ``run_failed`` halt of a run that
 never staged is startable and abandonable.
 Reply: ``{ok, run_id, action, fire_args | null, landed_sha | null, refusal | null}``; a refusal
-carries ``ok: false`` and a one-line ``refusal`` naming the cause. ``start`` returns ``script_path``, a
+carries ``ok: false`` and a one-line ``refusal`` naming the cause. ``start`` returns ``script_path`` as an absolute path, a
 stage-loop start script under ``scratch/warp``: fire that path with no args (it carries
 ``repoRoot``/``runToken`` and follows ``stage_pending`` into the staged twin); ``fire_args`` is null and
 ``run_script`` names the run's own script, which is never fired directly. A run script that holds its own
 ``workflow()`` reader is the exception: ``script_path`` is that script and ``fire_args`` its args, fired
 top-level so the reader is the only nesting level. ``abandon`` writes the halt
 marker, discards the run token and lands the record through ``abandoned_runs`` (``run_ids=[run_id]``).
+``refresh`` is for a minted run whose script was re-emitted after its token was minted (or whose token was
+discarded to ``retired``): it drops the stale escrow, re-mints a token bound to the run script under the same
+run id (the replaced live record is retired; a stale retired receipt with no live record is superseded), escrows
+it and then answers as ``start`` does. A run whose token is claimed or spent refuses ``run-started`` and names
+the abandon. ``recompose`` re-runs the run's emit with its recorded params and ``ask_brief`` re-composed from the
+EM context recorded under its ``em_context_digest`` (``em_context_record``), re-mints the token bound to the rewritten
+script under the same run id and answers as ``start``; the same ``run-started`` refusal applies, and no recorded
+params, digest or body refuses ``params-unrecorded``, ``no-em-context`` or ``record-missing``.
 The reap holds a run younger than its quiet window, so a fresh abandon replies ``landed_sha: null`` and
 ``note`` names the reap's skip reason; the halt marker still blocks any start.
 
@@ -20,12 +28,11 @@ refuses ``never-created`` (reply ``cause: never_created``) naming the ``dispatch
 with no token, ``run-not-found``. While the run's emit holds its liveness record (``emit_scope``, a live pid),
 ``start`` instead answers ``emit-pending`` with ``status: emit_pending`` and ``retry_after``; a dead pid reads gone.
 
-``recompose`` rebuilds an unfired run using its recorded EM context and rebinds the token to
-the rewritten script. If emit fails, the prior token is restored when no replacement exists.
-Use the same recompose action to retry. ``dry_run`` leaves the emit and token untouched.
-
-A run is startable or abandonable only while it is minted-only (``halted_run._is_shell``: no halt
-marker, progress record absent or at ``minted``); a run past ``minted`` is refused. In-process file
+A run is startable only while it is minted-only (``halted_run._is_shell``: no halt marker, progress record
+absent or at ``minted``); a run past ``minted`` is refused. A staged run whose successorless refire close is voided
+by the start is not started: the reply carries ``next_action``, the engine-ask refire of its sizing, which resumes
+it in place. ``abandon`` also admits a ``halted`` run, or a voidable refire close, with no live owner; a landed,
+closed or live-owned run is refused. In-process file
 reads only on the refusal path; ``start`` waits up to ``SCRIPT_WAIT_SECS`` for a script an emit is still writing,
 mints and escrows a run token when none is escrowed, and also writes one ``scratch/warp/defer-*.workflow.mjs`` file
 (``dry_run`` does not apply to it) and appends the caller's session to run-stage ``driver_session_ids``
@@ -56,9 +63,9 @@ from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SU
 OP_NAME = "dispatch.minted_run"
 ACTION_START = "start"
 ACTION_ABANDON = "abandon"
+ACTION_REFRESH = "refresh"
 ACTION_RECOMPOSE = em_context_record.RECOMPOSE_ACTION
-ACTIONS = (ACTION_START, ACTION_ABANDON, ACTION_RECOMPOSE)
-
+ACTIONS = (ACTION_START, ACTION_ABANDON, ACTION_REFRESH, ACTION_RECOMPOSE)
 REFUSAL_RUN_STARTED = "run-started"
 REFUSAL_PARAMS_UNRECORDED = "params-unrecorded"
 REFUSAL_NO_EM_CONTEXT = "no-em-context"
@@ -73,6 +80,8 @@ CAUSE_NEVER_CREATED = "never_created"
 REFUSAL_PAST_MINTED = "run-past-minted"
 REFUSAL_NO_SCRIPT = "script-missing"
 REFUSAL_REAP_FAILED = "reap-failed"
+REFUSAL_NO_EXIT_CRITERION = "no-exit-criterion"
+ROADMAP_MARKER_KEYS = ("roadmap_id", "roadmap_row", "roadmap_stub")
 REFUSAL_CHILD_LIVE = "child-run-live"
 ABANDON_REASON = "minted-run-abandoned-by-em"
 
@@ -138,6 +147,7 @@ STATUS_EMIT_PENDING = "emit_pending"
 EMIT_RETRY_AFTER_SECS = 2
 _EMIT_LIVE_DIR = "emitting"
 _EMIT_RECORD_FRESH_SECS = 2.0
+_EMIT_RECORD_MAX_AGE_SECS = 1800.0
 
 
 def _emit_record_path(repo_root: Path, run_id: str) -> Optional[Path]:
@@ -148,11 +158,21 @@ def _emit_record_path(repo_root: Path, run_id: str) -> Optional[Path]:
     return None if base is None else base.parent / _EMIT_LIVE_DIR / base.name
 
 
+def _emit_record_aged(path: Path) -> bool:
+    """True when the record file exists and is older than ``_EMIT_RECORD_MAX_AGE_SECS``."""
+    try:
+        return time.time() - path.stat().st_mtime > _EMIT_RECORD_MAX_AGE_SECS
+    except OSError:
+        return False
+
+
 def _read_emit_record(path: Path) -> Optional[dict]:
-    """The record's content; ``{}`` for a record still being written (younger than ``_EMIT_RECORD_FRESH_SECS``), None for none or a stale unreadable one."""
+    """The record's content; ``{}`` for a record still being written (younger than ``_EMIT_RECORD_FRESH_SECS``), None for none, a stale unreadable one, or one older than ``_EMIT_RECORD_MAX_AGE_SECS`` (a recycled pid must not keep a dead emit live)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        return None if time.time() - path.stat().st_mtime > _EMIT_RECORD_MAX_AGE_SECS else data
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -219,7 +239,7 @@ def emit_live(repo_root: Path, run_id: str) -> bool:
     record = _read_emit_record(path)
     if _holder_live(record):
         return True
-    if record is not None:
+    if record is not None or _emit_record_aged(path):
         path.unlink(missing_ok=True)
     return False
 
@@ -308,6 +328,8 @@ def reader_script_rel(repo_root: Path, run_id: str, script_rel: str) -> Optional
     never the run script, which would end at ``stage_pending`` with nothing starting the twin."""
     if holds_workflow_reader(repo_root, script_rel):
         return script_rel
+    if not (repo_root / script_rel).is_file():
+        return None
     try:
         twins = sorted(repo_root.glob(staged_twin_rel(run_id, "*")), key=lambda t: t.stat().st_mtime, reverse=True)
     except OSError:
@@ -335,37 +357,95 @@ def _record_caller_as_driver(repo_root: Path, run_id: str) -> None:
         return
 
 
+def roadmap_child_without_criterion(repo_root: Path, run_id: str) -> Optional[str]:
+    """The sizing rel of a roadmap child (a ``roadmap_id``/``roadmap_row``/``roadmap_stub`` key at top level or in
+    ``em_analysis``) whose ``exit_criterion.statement`` is blank, else None. Unreadable or unbound sizings read as None."""
+    import yaml
+
+    rel = _run_sizing(repo_root, run_id)
+    if not rel:
+        return None
+    try:
+        doc = yaml.safe_load((repo_root / rel).read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    analysis = doc.get("em_analysis") if isinstance(doc.get("em_analysis"), dict) else {}
+    if not any(doc.get(k) or analysis.get(k) for k in ROADMAP_MARKER_KEYS):
+        return None
+    criterion = doc.get("exit_criterion")
+    statement = criterion.get("statement") if isinstance(criterion, dict) else None
+    return None if isinstance(statement, str) and statement.strip() else rel
+
+
+def _no_criterion_refusal(repo_root: Path, run_id: str, action: str) -> Optional[dict]:
+    rel = roadmap_child_without_criterion(repo_root, run_id)
+    if rel is None:
+        return None
+    return reply(run_id, action, refusal=(
+        f"{REFUSAL_NO_EXIT_CRITERION}: {rel} is a roadmap child with no exit_criterion.statement, so the run would halt "
+        f"at the wake digest after a full fire; carry the approved roadmap row's exit criterion first: "
+        f"coordinator-invoke sizing.accept_exit_criterion with a statement for {rel}"))
+
+
 def _start(repo_root: Path, run_id: str) -> dict:
     """The stage-loop start script for the run: ``script_path`` is that script, ``run_script`` the run's own.
     A run whose script (or staged twin) holds its own ``workflow()`` reader is the start script itself, fired with ``fire_args``.
     Trap: firing a launcher-child ``run_script`` directly ends at ``stage_pending`` with nothing starting the staged twin."""
     from coordinator_core.hooks.submit_engine_ask import write_direct_start_script
 
+    refused = _no_criterion_refusal(repo_root, run_id, ACTION_START)
+    if refused is not None:
+        return refused
     args = start_args(repo_root, run_id)
     if not args["ok"]:
         return args
     _record_caller_as_driver(repo_root, run_id)
     reader = reader_script_rel(repo_root, run_id, args["script_path"])
     if reader is not None:
-        out = reply(run_id, ACTION_START, fire_args=args["fire_args"], script_path=reader)
+        out = reply(run_id, ACTION_START, fire_args=args["fire_args"], script_path=str(Path(repo_root).resolve() / reader))
         out["run_script"] = args["script_path"]
         return out
     script = write_direct_start_script(repo_root, run_id, args["script_path"], args["fire_args"])
-    start_rel = Path(script).resolve().relative_to(Path(repo_root).resolve()).as_posix()
-    out = reply(run_id, ACTION_START, script_path=start_rel)
+    out = reply(run_id, ACTION_START, script_path=str(Path(script).resolve()))
     out["run_script"] = args["script_path"]
     return out
 
 
-def _run_sizing(repo_root: Path, run_id: str) -> Optional[str]:
-    """The sizing the run is bound to: its halt marker's, else its token record's; None when neither names one."""
-    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+def _refresh(repo_root: Path, run_id: str, dry_run: bool) -> dict:
+    """Re-mint the run's token bound to its current run script, keeping the run id, then answer as ``start``.
+    Refuses ``run-started`` for a claimed or spent record and ``script-missing`` with no script on disk."""
+    from coordinator_core.ops.dispatch_emit import run_token
 
-    bound = halted_run.bound_sizing_rel(repo_root, run_id)
-    if bound:
-        return bound
-    rel = (run_token._read_rec(repo_root, run_id) or {}).get("sizing_rel")
-    return rel if isinstance(rel, str) and rel else None
+    if any(run_token._present(repo_root, run_id, **kind) for kind in ({"claimed": True}, {"spent": True})):
+        return reply(run_id, ACTION_REFRESH, refusal=(
+            f"{REFUSAL_RUN_STARTED}: {run_id} was started (its token is claimed or spent), so its token is never "
+            f'rebound; discard it: {OP_NAME} {{"run_id":"{run_id}","action":"abandon"}}'))
+    if emit_live(repo_root, run_id):
+        return emit_pending_reply(run_id, ACTION_REFRESH)
+    refused = _no_criterion_refusal(repo_root, run_id, ACTION_REFRESH)
+    if refused is not None:
+        return refused
+    script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
+    if not (repo_root / script_rel).is_file():
+        return reply(run_id, ACTION_REFRESH, refusal=f"{REFUSAL_NO_SCRIPT}: no {script_rel} to bind a token to")
+    if dry_run:
+        return reply(run_id, ACTION_REFRESH, note="dry-run: token not rebound")
+    prior = run_token._read_rec(repo_root, run_id) or {}
+    try:
+        token = run_token.mint(
+            repo_root, run_id, script_rel, session_id=prior.get("session_id"),
+            sizing_rel=prior.get("sizing_rel") or _run_sizing(repo_root, run_id), carry_prior=False,
+        )
+    except (OSError, ValueError) as exc:
+        return reply(run_id, ACTION_REFRESH, refusal=f"{REFUSAL_BAD_PARAMS}: token re-mint failed: {exc}")
+    run_token.escrow(repo_root, run_id, token)
+    out = _start(repo_root, run_id)
+    if out.get("ok"):
+        out["action"] = ACTION_REFRESH
+        out["note"] = "token rebound to the current run script; run id kept"
+    return out
 
 
 def _mtime_or_zero(path: Path) -> float:
@@ -512,9 +592,9 @@ def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
             failure = f"emit answered {emitted.get('error') if isinstance(emitted, dict) and emitted.get('error') else emitted!r} for {run_id}"
     if failure is not None:
         restored = _restore_token(repo_root, run_id, held, held_token)
-        disposition = "prior token restored" if restored else "prior token restoration unconfirmed"
+        disposition = "the run's prior token is restored" if restored else "prior token restoration unconfirmed"
         return reply(run_id, ACTION_RECOMPOSE, refusal=(
-            f"{REFUSAL_RECOMPOSE_FAILED}: {failure}; {disposition}; retry: {OP_NAME} "
+            f"{REFUSAL_RECOMPOSE_FAILED}: {failure}; {disposition}; none is minted over the stale script; retry: {OP_NAME} "
             f'{{"run_id":"{run_id}","action":"{ACTION_RECOMPOSE}"}}'))
     prior = prior or run_token._read_rec(repo_root, run_id) or {}
     try:
@@ -532,12 +612,54 @@ def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
     return out
 
 
+def _run_sizing(repo_root: Path, run_id: str) -> Optional[str]:
+    """The sizing the run is bound to: its halt marker's, else its token record's; None when neither names one."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+
+    bound = halted_run.bound_sizing_rel(repo_root, run_id)
+    if bound:
+        return bound
+    rel = (run_token._read_rec(repo_root, run_id) or {}).get("sizing_rel")
+    return rel if isinstance(rel, str) and rel else None
+
+
 def _failed_before_staging(run_dir: Path) -> bool:
     """True for a `run_failed` halt of a run that never staged (the fire died before its script ran): nothing to resume."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
     marker = halted_run._read(run_dir) or {}
     return marker.get("halted") == "run_failed" and marker.get("status") == halted_run.STATUS_HALTED and _never_staged(run_dir)
+
+
+def _resume_in_place(repo_root: Path, run_id: str, action: str) -> dict:
+    """Reply for a staged run whose refire close was just voided back to ``halted``: it is never started as a fresh mint;
+    ``next_action`` names the engine-ask refire of its bound sizing, which resumes it in place."""
+    sizing = _run_sizing(repo_root, run_id)
+    out = reply(run_id, action, note=f"{run_id} is staged: its refire close was voided; refire its sizing to resume it in place")
+    out["next_action"] = {
+        "kind": "engine-ask-refire", "sizing": sizing,
+        "command": f'Workflow({{name: "coordinator:engine-ask", args: {{"sizing": "{sizing}"}}}})',
+    }
+    return out
+
+
+def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool) -> bool:
+    """True when ``run_dir`` holds a ``halted`` marker, or a successorless ``superseded-by-refire`` close that
+    ``revive_unstarted_supersede`` voids back to ``halted`` (not on a dry run), with no live owner.
+    A landed, closed or other-superseded marker, and a run an owning session holds, read False."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    marker = halted_run._read(run_dir) or {}
+    status = marker.get("status")
+    if run_owner_holds(repo_root, run_id):
+        return False
+    if status == halted_run.STATUS_HALTED:
+        return True
+    evidence = halted_run._refire_evidence(marker)
+    if status != halted_run.STATUS_SUPERSEDED or evidence is None:
+        return False
+    return dry_run or revive_unstarted_supersede(repo_root, run_id)
 
 
 def _halted_run_of_sizing(repo_root: Path, sizing: str) -> tuple:
@@ -553,12 +675,11 @@ def _halted_run_of_sizing(repo_root: Path, sizing: str) -> tuple:
     return found, None
 
 
-def live_chained_child(repo_root: Path, run_id: str) -> Optional[str]:
-    """Run id of a live run whose ``run.json`` ``chain_parent`` is ``run_id``, else None. Trap: only
+def chained_child(repo_root: Path, run_id: str, accept=None) -> Optional[str]:
+    """Run id of the first run whose ``run.json`` ``chain_parent`` is ``run_id`` (and that ``accept`` admits, when given), else None. Trap: only
     warp dirs dated on or after the ask are opened: a chained child's id need not embed the ask's hash
     (6 of 15 real children do not), but it is minted after the ask."""
     from coordinator_core.session import record_homes
-    from coordinator_core.warm.live_runs import run_owner_holds
 
     stamp = run_id.split("-")[1][:8] if run_id.count("-") >= 2 else ""
     since = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}" if stamp.isdigit() and len(stamp) == 8 else ""
@@ -571,9 +692,40 @@ def live_chained_child(repo_root: Path, run_id: str) -> Optional[str]:
             data = json.loads((repo_root / RECORD_DIR_ROOT / name / "run.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and data.get("chain_parent") == run_id and run_owner_holds(repo_root, name):
+        if isinstance(data, dict) and data.get("chain_parent") == run_id and (accept is None or accept(name)):
             return name
     return None
+
+
+def live_chained_child(repo_root: Path, run_id: str) -> Optional[str]:
+    """Run id of a live run whose ``run.json`` ``chain_parent`` is ``run_id``, else None; a minted, unfired child is not live."""
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    return chained_child(repo_root, run_id, lambda name: run_owner_holds(repo_root, name))
+
+
+def pending_chained_child(repo_root: Path, run_id: str) -> Optional[str]:
+    """Run id of a chained child that is live or still minted-only (unfired), else None; an abandoned or halted child is not pending."""
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    return chained_child(
+        repo_root, run_id,
+        lambda name: run_owner_holds(repo_root, name) or is_minted_only(repo_root / RECORD_DIR_ROOT / name),
+    )
+
+
+def chain_start_handoff(repo_root: Path, child_run_id: str) -> Optional[dict]:
+    """``{status: 'start_handoff', run_id, script_path, fire_args}`` for a chained child, else None when it has no emitted script.
+    Read only: no wait, no token mint, ``runToken`` rides only when already escrowed. Trap: ``script_path`` is the
+    child's reader-holding script when it has one, else its run script."""
+    args = start_args(repo_root, child_run_id, wait=False, mint=False)
+    if not args.get("ok"):
+        return None
+    reader = reader_script_rel(repo_root, child_run_id, args["script_path"])
+    return {
+        "status": "start_handoff", "run_id": child_run_id,
+        "script_path": reader or args["script_path"], "fire_args": args["fire_args"],
+    }
 
 
 def _abandon(repo_root: Path, run_id: str, dry_run: bool) -> dict:
@@ -648,7 +800,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if refusal:
             return reply("", action, refusal=refusal)
     if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
-        return reply(shown, None, refusal=f'{REFUSAL_BAD_PARAMS}: run_id must be a run id; pass {{"run_id": "<id>", "action": "start|recompose|abandon"}} or {{"sizing": "<sizing_rel>", "action": ...}}')
+        return reply(shown, None, refusal=f'{REFUSAL_BAD_PARAMS}: run_id must be a run id; pass {{"run_id": "<id>", "action": "start|refresh|recompose|abandon"}} or {{"sizing": "<sizing_rel>", "action": ...}}')
     if action not in ACTIONS:
         return reply(run_id, None, refusal=f"{REFUSAL_BAD_PARAMS}: action must be one of {', '.join(ACTIONS)}")
     # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`, not the worktree root.
@@ -665,10 +817,17 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             return _never_created(run_id)
         return reply(run_id, action, refusal=f"{REFUSAL_NOT_FOUND}: no {RECORD_DIR_ROOT}/{run_id}")
     # A refire close whose successor never launched is voided here, so the prior run is not stranded past minted.
-    revived = action == ACTION_START and _never_staged(run_dir) and revive_unstarted_supersede(root, run_id)
-    if not (revived or is_minted_only(run_dir) or (action in (ACTION_START, ACTION_RECOMPOSE) and is_unstarted_mint_halt(run_dir))
-            or _failed_before_staging(run_dir)):
+    starting = action in (ACTION_START, ACTION_REFRESH, ACTION_RECOMPOSE)
+    staged = not _never_staged(run_dir)
+    revived = starting and revive_unstarted_supersede(root, run_id)
+    if revived and staged:
+        return _resume_in_place(root, run_id, action)
+    if not (revived or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
+            or _failed_before_staging(run_dir)
+            or (action == ACTION_ABANDON and _abandonable_halt(root, run_dir, run_id, bool(p.get("dry_run"))))):
         return reply(run_id, action, refusal=f"{REFUSAL_PAST_MINTED}: {run_id} is past stage minted or halt-marked")
+    if action == ACTION_REFRESH:
+        return _refresh(root, run_id, bool(p.get("dry_run")))
     if action == ACTION_RECOMPOSE:
         return _recompose(root, run_id, bool(p.get("dry_run")))
     if action == ACTION_START:

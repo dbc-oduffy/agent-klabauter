@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -50,12 +51,12 @@ def test_ok_branch_adopts_on_ready_with_pull_class_none_or_mechanical():
     assert adopt < block.index("await planBlitz(")
 
 
-def test_patch_leg_does_not_use_the_opus_plan_author():
+def test_patch_leg_names_a_narrow_type_never_general_purpose():
     block = _pulled_block()
     patch = block[block.index("label: 'plan-patch'") :]
     patch = patch[: patch.index("}")]
-    assert "agentType: 'general-purpose'" in patch or 'agentType: "general-purpose"' in patch
-    assert "plan-author" not in patch
+    assert "general-purpose" not in patch
+    assert re.search(r"agentType: ['\"]coordinator:[a-z-]+['\"]", patch)
 
 
 @pytest.mark.spawns_process

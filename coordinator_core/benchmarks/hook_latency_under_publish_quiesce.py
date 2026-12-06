@@ -12,7 +12,7 @@ Each hook runs once per window through its real entry, with the spawn side effec
   emit_frame   `client.try_warm_dispatch` of a `dispatch.emit` ask frame with `hook_path=True` (the
                submit hook's mint, the one frame `client._await_stage_admission` queues)
 
-Both units are reported. Process time (`time.process_time`) is the DR-344 bar (500ms) and is blind to a
+Both units are reported. Process time (`time.process_time`) is the bar (500ms) and is blind to a
 sleep; wall is what a blocked hook costs the operator (1s floor). A call still running at `CAP_SECS` is
 reported as `cap` and fails the wall floor.
 

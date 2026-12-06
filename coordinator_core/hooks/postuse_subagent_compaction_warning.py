@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -63,28 +64,57 @@ def _number(value: object) -> float | None:
     return None
 
 
-def _env_blocks(payload: dict) -> tuple[dict, dict]:
-    """(payload env, settings.json env), each {} when absent or malformed."""
+def _env_blocks(payload: dict) -> tuple[dict, dict, dict]:
+    """(payload env, settings.json env, settings.json), each {} when absent or malformed."""
     penv = payload.get("env")
     if not isinstance(penv, dict):
         penv = {}
     home = penv.get("CLAUDE_HOME")
     claude_home = Path(home) / ".claude" if isinstance(home, str) and home else Path.home() / ".claude"
     try:
-        block = json.loads((claude_home / "settings.json").read_text(encoding="utf-8")).get("env")
-    except (OSError, ValueError, AttributeError):
-        block = None
-    return penv, block if isinstance(block, dict) else {}
+        settings = json.loads((claude_home / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        settings = None
+    settings = settings if isinstance(settings, dict) else {}
+    block = settings.get("env")
+    return penv, block if isinstance(block, dict) else {}, settings
 
 
-def _threshold_tokens(model_window: float, payload: dict) -> float:
-    penv, senv = _env_blocks(payload)
+def _canonical_model(model: object) -> str:
+    """The model id without a `[1m]`-style suffix or a trailing `-YYYYMMDD` / `@YYYYMMDD` date."""
+    text = re.sub(r"\[[^\]]*\]$", "", str(model or "").strip().lower())
+    return re.sub(r"[@-]\d{8}(-v\d+:\d+)?$", "", text)
+
+
+def _model_window_setting(settings: dict, model: str | None) -> object:
+    block = settings.get("modelSettings")
+    key = _canonical_model(model)
+    if not isinstance(block, dict) or not key:
+        return None
+    for name, entry in block.items():
+        if isinstance(entry, dict) and _canonical_model(name) == key and "autoCompactWindow" in entry:
+            return entry["autoCompactWindow"]
+    return None
+
+
+def _threshold_tokens(model_window: float, payload: dict, model: str | None = None) -> float:
+    penv, senv, settings = _env_blocks(payload)
 
     def configured(name: str) -> float | None:
         value = _number(penv.get(name))
         return value if value is not None else _number(senv.get(name))
 
-    window = min(configured(_WINDOW_ENV) or model_window, model_window)
+    window_setting = configured(_WINDOW_ENV)
+    per_model = None
+    if window_setting is None:
+        per_model = _model_window_setting(settings, model)
+        if isinstance(per_model, str) and per_model.strip().lower() == "auto":
+            window_setting = model_window
+        else:
+            window_setting = _number(per_model)
+    if window_setting is None and per_model is None:
+        window_setting = _number(settings.get("autoCompactWindow"))
+    window = min(window_setting or model_window, model_window)
     budget = window - _BUFFER_TOKENS
     pct = configured(_PCT_ENV)
     if pct is not None:
@@ -177,7 +207,7 @@ def _evaluate(payload: dict) -> str | None:
     ceiling = _ceiling_advisory(payload, agent_id, transcript, tokens)
     if ceiling:
         return ceiling
-    threshold = _threshold_tokens(_window(model, tokens), payload)
+    threshold = _threshold_tokens(_window(model, tokens), payload, model)
     if not threshold or threshold <= 0:
         return None
     ratio = tokens / threshold
@@ -186,7 +216,7 @@ def _evaluate(payload: dict) -> str | None:
         return None
     if not _write_marker(agent_id, str(band)):
         return None
-    return MESSAGE.format(pct=min(100, round(ratio * 100)), tokens=f"{tokens / 1000:.0f}k")
+    return MESSAGE.format(pct=round(ratio * 100), tokens=f"{tokens / 1000:.0f}k")
 
 
 @register_op("hooks.postuse_subagent_compaction_warning")

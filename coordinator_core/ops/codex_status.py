@@ -115,14 +115,16 @@ def refresh(params, repo_root=None) -> dict:
     payload = {key: p[key] for key in REFRESH_PAYLOAD_KEYS if isinstance(p.get(key), str)}
     progress = event == WORKFLOW_PROGRESS
     sid = payload.get("session_id")
-    if progress and not sid:
-        raise CallerFacingValidationError("codex_status.refresh: missing progress session_id")
+    if not sid:
+        raise CallerFacingValidationError("codex_status.refresh: session_id is required")
     key = _session_key(sid)
     with _refresh_lock:
         if key in _active_sessions:
             return _queue_refresh(key, payload, event)
         if not _refresh_slots.acquire(blocking=False):
-            return _queue_refresh(key, payload, event) if progress else {"accepted": True, "skipped": "busy"}
+            if progress or event == "SubagentStop":
+                return _queue_refresh(key, payload, event)
+            return {"accepted": True, "skipped": "busy"}
         _active_sessions.add(key)
     try:
         threading.Thread(target=_refresh_worker, args=(payload, event), name="codex-status-refresh", daemon=True).start()

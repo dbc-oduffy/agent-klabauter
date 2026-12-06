@@ -474,7 +474,7 @@ def _land_resume_outcome(response: Any) -> str:
     return "final"
 
 
-#: Wait before re-landing a resume the pool never dispatched; `land_resume.MAX_AGE_SECS` bounds the waits.
+#: Wait before re-landing a resume the pool never dispatched; the wait repeats until the pool takes it.
 LAND_RESUME_RETRY_DELAY_SECS = 15.0
 
 
@@ -698,6 +698,47 @@ _REQUEST_ROW = threading.local()
 
 #: Reader threads of the reserved guard lane (`_ServerContext._guard_lane_loop`); they never run a heavy op.
 _GUARD_LANE_THREADS = 4
+
+#: Daemon threads a fresh server may run beside its accept, worker and lane threads, by name.
+_BOOT_HOUSEKEEPING_THREADS = (
+    "idle-watchdog",
+    "warm-plugin-root-prime",
+    "warm-pool-boot-prewarm",
+    "warm-test-index",
+    "warm-intent-reconcile",
+    "warm-pool-size",
+    "stall-dump",
+    "pool-admission-stall",
+    "ack-stamp-writer",
+    "fs-offload",
+    "drive-probe",
+    "holder-drive-probe",
+    "ask-spool-drain",
+    "warm-stack-dump",
+)
+
+#: Each `ProcessPoolExecutor` runs a manager thread and a queue feeder thread; three can coexist
+#: (dispatch, guard, guard standby).
+_POOL_EXECUTOR_THREADS = 2 * 3
+
+#: Telemetry drain threads at once: the dispatch pool's and the guard pool's, which the standby shares.
+_TELEMETRY_DRAIN_THREADS = 2
+
+#: Share of one core a single warm thread may burn over a steady-state idle window.
+WARM_THREAD_CPU_BUDGET_RATIO = 0.25
+
+
+def fresh_server_thread_ceiling() -> int:
+    """Most threads a booted, idle warm server may hold, summed from its own sizing constants."""
+    return (
+        1
+        + WORKER_POOL_SIZE
+        + max(PENDING_LISTENER_POOL_SIZE, ACCEPTOR_POOL_SIZE)
+        + _GUARD_LANE_THREADS
+        + len(_BOOT_HOUSEKEEPING_THREADS)
+        + _POOL_EXECUTOR_THREADS
+        + _TELEMETRY_DRAIN_THREADS
+    )
 
 #: Seconds a hook-class op may hold a lane thread and a guard slot before its caller gets the
 #: not-started / indeterminate error the door fails open on. A wedge cut, not the latency bar: it sits
@@ -1317,6 +1358,10 @@ _STALL_RECYCLE_CHECKS = 2
 _SATURATION_MIN_HOLDERS = 2
 _SATURATION_QUEUE_SECS = 20.0
 
+#: Seconds a hook op waits for a guard slot before the DR-402 held verdict answers; 0.0 answers it at once
+#: whenever the gate is full, so a burst wider than the guard pool is allowed-not-evaluated, not queued.
+_GUARD_HOOK_SLOT_WAIT_SECS = 0.0
+
 #: After a recycle, heavy admission is paced for this long ...
 _POST_RECYCLE_BACKOFF_SECS = 30.0
 
@@ -1817,6 +1862,62 @@ def _journal_landed(msg: Any, claim_dir: Optional[str], dispatch_key: Optional[s
                 f"dispatch_key={dispatch_key} kind={kind}\n"
             )
     except Exception:  # noqa: BLE001 -- journaling never fails an op
+        pass
+
+
+def _record_pool_intent(
+    claim_dir: Optional[str],
+    dispatch_key: Optional[str],
+    method: Any,
+    repo_root: Any,
+    msg: Any = None,
+    caller: Optional[CallerContext] = None,
+) -> None:
+    """Journal a mutating keyed op's intent (op, params digest, request id, owner session id, repo `HEAD`
+    now) before it is submitted to the pool, so a successor engine can resolve what a dead engine left
+    and report it to the owner session. Bounded like `_journal_landed`; never raises."""
+    try:
+        journal = dispatch_ack.journal_dir_beside(claim_dir)
+        if not journal or dispatch_key is None:
+            return
+        from coordinator_core.bounded_io import run_bounded
+
+        digest = dispatch_ack.params_digest(msg.get("params")) if isinstance(msg, dict) else None
+        request_id = msg.get("id") if isinstance(msg, dict) else None
+        session_id = caller.session_id if caller is not None else None
+
+        def _write() -> bool:
+            head = dispatch_ack.git_head_sha(repo_root) if repo_root is not None else None
+            return dispatch_ack.record_pool_intent(
+                journal,
+                dispatch_key,
+                method,
+                repo_root=repo_root,
+                head=head,
+                digest=digest,
+                request_id=request_id,
+                session_id=session_id,
+            )
+
+        if run_bounded(f"journal-intent:{journal}", _write, default=_JOURNAL_DROPPED) is _JOURNAL_DROPPED:
+            sys.stderr.write(
+                f"warm: pool intent dropped (journal stalled): journal={journal} dispatch_key={dispatch_key}\n"
+            )
+    except Exception:  # noqa: BLE001 -- journaling never fails an op
+        pass
+
+
+def _reconcile_open_intents(engine_root: Any) -> None:
+    """Resolve every pool intent a dead engine left open to a typed verdict; run once at boot. Never raises."""
+    try:
+        journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(engine_root))
+        for key, resolution in dispatch_ack.reconcile_open_intents(journal, resolve_land=_resolve_land_record):
+            sys.stderr.write(
+                f"warm: reconciled intent key={key} op={resolution.get('method')} "
+                f"verdict={resolution.get('verdict')} session={resolution.get('session_id')} "
+                f"request={resolution.get('request_id')}\n"
+            )
+    except Exception:  # noqa: BLE001 -- an unreconciled intent is resolved by its next poll
         pass
 
 
@@ -2348,7 +2449,15 @@ def _await_pool_result(
     is known: after each slice the op's drive is checked and a full or stalled one raises
     `_DriveFault`, so a blocked disk write fails its one op long before the result deadline.
     `count_progress` False (a guard-lane op) keeps healthy hook traffic from masking a wedged
-    dispatch pool."""
+    dispatch pool. A `wait_left` that is None or not finite is clamped to `_POOL_RESULT_DEADLINE_SECS`,
+    and a longer one is cut to it: no pool await outlives that ceiling."""
+    try:
+        wait_left = float(wait_left)
+    except (TypeError, ValueError):
+        wait_left = float(_POOL_RESULT_DEADLINE_SECS)
+    if wait_left != wait_left or wait_left > float(_POOL_RESULT_DEADLINE_SECS):
+        wait_left = float(_POOL_RESULT_DEADLINE_SECS)
+    wait_left = max(0.0, wait_left)
     if not repo_root:
         try:
             result = future.result(timeout=wait_left)
@@ -2434,16 +2543,28 @@ def _stall_timing_lines(op_ident, elapsed, cpu_delta) -> str:
 
 
 def _render_all_thread_stacks() -> str:
-    """Every thread's stack in `faulthandler.dump_traceback` layout, rendered in Python.
+    """Every thread's stack in `faulthandler.dump_traceback` layout, rendered in Python. Each header
+    adds `native_id=<OS thread id>` and `name=`, so a CPU-hot OS TID maps to its stack.
 
     Trap: `faulthandler.dump_traceback(file=...)` writes to a real file descriptor with the
     GIL held, so a stalled volume under that file freezes every thread in the process.
     """
     me = threading.get_ident()
     out = []
+    named = {}
+    try:
+        named = {t.ident: t for t in threading.enumerate()}
+    except Exception:  # noqa: BLE001 -- a header without ids still beats no dump
+        pass
     for ident, frame in sys._current_frames().items():
         label = "Current thread" if ident == me else "Thread"
-        out.append(f"{label} 0x{ident:016x} (most recent call first):\n")
+        thread = named.get(ident)
+        native = getattr(thread, "native_id", None)
+        tname = getattr(thread, "name", None) or "unknown"
+        out.append(
+            f"{label} 0x{ident:016x} native_id={native if native is not None else 'unknown'} "
+            f"name={tname} (most recent call first):\n"
+        )
         depth = 0
         while frame is not None and depth < 100:
             code = frame.f_code
@@ -2569,7 +2690,7 @@ def _write_stall_record(
         final = stall_dir / f"{stamp}-{os.getpid()}-{key}.txt"
         tmp = final.with_name(final.name + ".tmp")
         tmp.write_text(
-            f"{_stall_class_line(stall_class)}{_ENGINE_STAMP_LINES}{_open_path_line()}sinks: {sinks}\nleg: {leg}\nfs-probe-ms: {probe}\nrepo-drive-probe-ms: {repo_probe}\n"
+            f"{_stall_class_line(stall_class)}{_read_engine_stamp_lines()}{_open_path_line()}sinks: {sinks}\nleg: {leg}\nfs-probe-ms: {probe}\nrepo-drive-probe-ms: {repo_probe}\n"
             f"repo-drive-probe-root: {repo_root_source} {repo_root}\n{box_lines}"
             f"{_stall_timing_lines(op_ident, elapsed, cpu_delta)}--- threads ---\n{threads}",
             encoding="utf-8",
@@ -2608,20 +2729,19 @@ def _restart_check(stall_dir) -> None:
 
 
 def _read_engine_stamp_lines() -> str:
-    """`engine-stamp:` and `source-sha:` header lines for this engine's published build stamp.
-    `unstamped` / `unknown` when the tree carries none. Never raises."""
+    """`engine-stamp:` and `source-sha:` header lines from the tree's `_engine_source_head` record (the
+    token's source), never the stamp. `unstamped` / `unknown` when the tree has no stamp or no record.
+    Never raises."""
     try:
         root = _engine_clone_root()
-        raw = skew.read_engine_stamp_bytes(root)
+        raw = skew.read_engine_source_head_bytes(root) if skew.read_engine_stamp_bytes(root) else None
         stamp = " ".join(raw.decode("utf-8", "replace").split()) if raw else "unstamped"
-        sha = skew.read_engine_stamp_sha(root) or "unknown"
+        sha = skew.read_engine_source_head(root) or "unknown"
     except Exception:  # noqa: BLE001
-        stamp, sha = "unstamped", "unknown"
-    return f"engine-stamp: {stamp}\nsource-sha: {sha}\n"
-
-
-#: Read once at import: the stamp the running engine booted under, and no disk read at stall time.
-_ENGINE_STAMP_LINES = _read_engine_stamp_lines()
+        root, stamp, sha = None, "unstamped", "unknown"
+    if root is None:
+        return f"engine-stamp: {stamp}\nsource-sha: {sha}\n"
+    return stall_writer.engine_stamp_lines(root, stamp, sha)
 
 
 def _stall_class_line(stall_class: Optional[str]) -> str:
@@ -2664,7 +2784,7 @@ def _write_stall_stub(
     final = stall_dir / f"{stamp}-{os.getpid()}-{key}.txt"
     tmp = final.with_name(final.name + ".tmp")
     tmp.write_text(
-        f"{_stall_class_line(stall_class)}stub: full dump written by the episode's first stall\n{_ENGINE_STAMP_LINES}"
+        f"{_stall_class_line(stall_class)}stub: full dump written by the episode's first stall\n{_read_engine_stamp_lines()}"
         f"{_open_path_line()}episode-full-dump: {episode or 'pending'}\nleg: {leg or ''}\n",
         encoding="utf-8",
         newline="\n",
@@ -4047,7 +4167,7 @@ def _worker_stack_event_loop(fh, handle) -> None:
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
     while kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
-        _append_rendered_stacks(fh, f"worker-pid: {os.getpid()}\n")
+        _append_rendered_stacks(fh)
 
 
 def _arm_worker_stack_dump(stall_dir) -> None:
@@ -4843,21 +4963,45 @@ def _start_emit_prewarm() -> threading.Thread:
 def _import_hook_chain() -> None:
     """Import the hook modules and every guard body in this worker, before it is marked resident.
 
+    Bounded by `_WORKER_IMPORT_BUDGET_SECS`: modules past it stay lazy, imported by the first op that needs one.
+
     TRAP: a failed import is swallowed; the hook that needs the module re-imports and reports it."""
+    deadline = time.monotonic() + _WORKER_IMPORT_BUDGET_SECS
     try:
         from coordinator_core.hooks import _eager_import_all as _hooks_eager_import_all
 
-        _hooks_eager_import_all()
+        _hooks_eager_import_all(deadline=deadline)
     except Exception:  # noqa: BLE001 -- as above
         pass
-    _prewarm_guard_bodies()
+    if time.monotonic() < deadline:
+        _prewarm_guard_bodies()
 
 
-def _worker_process_init(stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False) -> None:
+_WORKER_IMPORT_BUDGET_SECS = STALL_DUMP_SECS / 2
+
+
+def _drop_worker_priority(hook_lane: bool) -> None:
+    """Drop a pool worker to background priority, except a POSIX hook-lane worker.
+
+    TRAP: the POSIX nice drop is irreversible for an unprivileged process (`_raise_worker_priority`
+    gets EPERM), so a hook-lane worker dropped to nice 19 stays there and its guard verdicts wait on
+    whatever else the box runs (wall far above its CPU time)."""
+    if _prime_posix_worker():
+        return
+    if hook_lane and sys.platform != "win32":
+        return
+    from coordinator_core.warm import polite_io
+
+    polite_io.lower_own_priority()
+
+
+def _worker_process_init(
+    stderr_dir=None, stall_dir=None, forward_queue=None, prewarm_emit=False, hook_lane=False
+) -> None:
     global _worker_pristine_environ, _WORKER_STALL_DIR
     _WORKER_STALL_DIR = Path(stall_dir) if stall_dir else None
 
-    from coordinator_core.warm import pool_hold, polite_io
+    from coordinator_core.warm import pool_hold
 
     pool_hold.set_ceiling(STALL_DUMP_SECS - _POOL_HOLD_MARGIN_SECS)
 
@@ -4868,8 +5012,7 @@ def _worker_process_init(stderr_dir=None, stall_dir=None, forward_queue=None, pr
         forward_queue.cancel_join_thread()
         atomic_append.set_forwarder(lambda sink, encoded, retain: forward_queue.put_nowait((sink, encoded, retain)))
 
-    if not _prime_posix_worker():
-        polite_io.lower_own_priority()
+    _drop_worker_priority(hook_lane)
     boosted = _raise_worker_priority()  # after the POSIX nice-19 drop, which it supersedes
     _bind_null_std_streams()
     # Without this a worker's git/console children can open a visible console or raise a busy cursor.
@@ -5373,6 +5516,17 @@ def _serve_line(
             client_token=client_token,
         )
         return
+    elif engine_root is not None and _engine_landing.tree_moved_since_import(engine_root):
+        record_exit(telemetry.EXIT_REASON_SKEW, "engine_moved")
+        skew.evict_on_skew(
+            respond=_write_and_release,
+            close_listener=close_listener,
+            drain=drain,
+            request_id=request_id,
+            server_sha=server_sha,
+            client_token=client_token,
+        )
+        return
 
     claimed_home = settings_home_claim.request_claim(msg)
     msg.pop(settings_home_claim.SETTINGS_HOME_FIELD, None)
@@ -5528,8 +5682,27 @@ def _serve_line(
     ):
         # An evaluation that failed over a partly copied tree is refused so the caller goes cold.
         response = skew.build_skew_response(request_id, server_sha, client_token)
+    elif (
+        engine_root is not None
+        and isinstance(response, dict)
+        and (response.get("error") or {}).get("code") == INTERNAL_ERROR
+        and _engine_landing.tree_moved_since_import(engine_root)
+    ):
+        # trap: the broad except above turns a raised EngineMoved into INTERNAL_ERROR; detect by the stat, not the type.
+        record_exit(telemetry.EXIT_REASON_SKEW, "engine_moved")
+        skew.evict_on_skew(
+            respond=_write_and_release,
+            close_listener=close_listener,
+            drain=drain,
+            request_id=request_id,
+            server_sha=server_sha,
+            client_token=client_token,
+        )
+        return
     record_invocation(True)
     _write_and_release(response)
+    if method == "ping" and isinstance(response, dict) and "error" not in response:
+        hang_restart.note_health_answered()
     if origin_repo is not None:
         try:
             rearm_spool_drain(origin_repo)
@@ -6225,19 +6398,25 @@ class _ServerContext:
         self._ensure_dispatch_pool()
         stderr_dir = self._worker_stderr_dir
         mp_context = multiprocessing.get_context()
-        forward_queue = mp_context.Queue(maxsize=_FORWARD_QUEUE_MAX)
-        if standby:
-            self._standby_drain_stop = _start_telemetry_drain(forward_queue)
+        live_stop = self.__dict__.get("_guard_telemetry_drain_stop")
+        live_queue = self.__dict__.get("_guard_forward_queue")
+        if standby and live_queue is not None and live_stop is not None and not live_stop.is_set():
+            forward_queue = live_queue
         else:
-            old_stop = self.__dict__.get("_guard_telemetry_drain_stop")
-            if old_stop is not None:
-                old_stop.set()
-            self._guard_telemetry_drain_stop = _start_telemetry_drain(forward_queue)
+            forward_queue = mp_context.Queue(maxsize=_FORWARD_QUEUE_MAX)
+            if standby:
+                self._standby_drain_stop = _start_telemetry_drain(forward_queue)
+                self._guard_standby_queue = forward_queue
+            else:
+                if live_stop is not None:
+                    live_stop.set()
+                self._guard_telemetry_drain_stop = _start_telemetry_drain(forward_queue)
+                self._guard_forward_queue = forward_queue
         pool = concurrent.futures.ProcessPoolExecutor(
             max_workers=_guard_pool_workers(),
             mp_context=mp_context,
             initializer=_worker_process_init,
-            initargs=(str(stderr_dir), str(self._stall_dir), forward_queue),
+            initargs=(str(stderr_dir), str(self._stall_dir), forward_queue, False, True),
         )
         _register_stack_pool(pool)
         return pool
@@ -6328,6 +6507,10 @@ class _ServerContext:
         thread = threading.Thread(target=self._boot_prewarm_run, name="warm-pool-boot-prewarm", daemon=True)
         thread.start()
         threading.Thread(target=self._boot_warm_test_index, name="warm-test-index", daemon=True).start()
+        if self.__dict__.get("engine_root") is not None:
+            threading.Thread(
+                target=_reconcile_open_intents, args=(self.engine_root,), name="warm-intent-reconcile", daemon=True
+            ).start()
         return thread
 
     def _boot_warm_test_index(self) -> None:
@@ -6396,6 +6579,17 @@ class _ServerContext:
                 rows.append((entry[0], max(0.0, now - entry[1])))
         return rows
 
+    def _guard_current_holders(self) -> list:
+        """`(op, age_secs)` of every unresolved guard future (running or queued, overdue or not)."""
+        now = time.monotonic()
+        tasks = self.__dict__.get("_pool_tasks", {})
+        rows = []
+        for fut in list(self.__dict__.get("_guard_futs") or ()):
+            entry = tasks.get(fut)
+            if entry is not None and not fut.done():
+                rows.append((entry[0], max(0.0, now - entry[1])))
+        return rows
+
     def _recycle_wedged_guard_pool(self, pool: Any) -> bool:
         """Swap out and terminate `pool` once every guard worker holds an overdue op, so a wedged hook
         lane is replaced instead of timing out every later hook. Not a recycle while the retired
@@ -6417,10 +6611,13 @@ class _ServerContext:
             if ready is not None:
                 self._guard_pool = self._guard_standby
                 self._guard_standby = None
-                old_stop = self.__dict__.get("_guard_telemetry_drain_stop")
-                if old_stop is not None:
-                    old_stop.set()
-                self._guard_telemetry_drain_stop = self.__dict__.pop("_standby_drain_stop", None)
+                standby_stop = self.__dict__.pop("_standby_drain_stop", None)
+                if standby_stop is not None:
+                    old_stop = self.__dict__.get("_guard_telemetry_drain_stop")
+                    if old_stop is not None:
+                        old_stop.set()
+                    self._guard_telemetry_drain_stop = standby_stop
+                    self._guard_forward_queue = self._guard_standby_queue
                 self._guard_standby_ready = None
             else:
                 self._guard_pool = None
@@ -7053,6 +7250,14 @@ class _ServerContext:
                 return _pool_not_started_envelope(
                     msg, {"pool_size": _dispatch_pool_size(), "outstanding": self._pool_outstanding()}
                 )
+            if _guard_class and _is_hook_prefixed(_eff):
+                # trap: a free gate slot does not prove an idle worker; the lease frees it at the op
+                # deadline while the worker may still run the overdue op.
+                _current = self._guard_current_holders()
+                if len(_current) >= _guard_pool_workers():
+                    if dispatch_key is not None:
+                        _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
+                    return _guard_held_verdict(msg, _current, over_cap=False)
             _arm_secs = _stall_arm_secs(_deadline)
             _disarm_accept = _arm_accept_stall(
                 getattr(self, "_stall_dir", None),
@@ -7085,6 +7290,8 @@ class _ServerContext:
             if dispatch_key is not None:
                 _ack_store.mark_queued(dispatch_key)
             _gate_timeout = _deadline if _saturation_queue is None else min(_deadline, _SATURATION_QUEUE_SECS)
+            if _guard_class and _is_hook_prefixed(_eff):
+                _gate_timeout = min(_gate_timeout, _GUARD_HOOK_SLOT_WAIT_SECS)
             _gate_wait = gate.acquire(_op_may_mutate(_resolved), _gate_timeout, _hook, _light)
             if _gate_wait is not None:
                 # A thread parked past its own deadline (a blocked journal write) never reaches a
@@ -7096,7 +7303,9 @@ class _ServerContext:
                 if dispatch_key is not None:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                 if _guard_class and _is_hook_prefixed(_eff):
-                    return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False)
+                    return _guard_held_verdict(
+                        msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False
+                    )
                 if _saturation_queue is not None:
                     _q_holders, _q_hung, _q_io = _saturation_queue
                     return _pool_saturated_envelope(
@@ -7108,6 +7317,10 @@ class _ServerContext:
                         "pool_size": _dispatch_pool_size(),
                         "outstanding": self._pool_outstanding(),
                     },
+                )
+            if claim is not None and _op_may_mutate(_eff):
+                _record_pool_intent(
+                    getattr(self, "_claim_dir", None), dispatch_key, _eff, _op_repo_root(msg), msg, caller
                 )
             _phase[0] = "submit"
             _t_submit = time.time()
@@ -7206,7 +7419,9 @@ class _ServerContext:
                     if _guard_class and _is_hook_prefixed(_eff):
                         # A hook op that never started has no guard verdict to lose: the DR-402 allow
                         # names the held pool, where a -32603 refusal reads to the door as an engine failure.
-                        return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False)
+                        return _guard_held_verdict(
+                            msg, self._guard_current_holders() or self._guard_overdue_holders(), over_cap=False
+                        )
                     return _pool_not_started_envelope(
                         msg,
                         {
@@ -7696,7 +7911,7 @@ class _ServerContext:
         """Land one claimed entry and close it: committed (a repeat of an already-landed call
         answers `already_landed`, which is HEAD reconciliation) finishes `landed`; a reply that
         `land_run` already re-enqueued finishes `requeued`; a transient failure re-enqueues
-        (attempts bumped, bounded by `land_resume.expired`) and finishes `requeued`; any other
+        (attempts bumped, backed off by `land_resume.enqueue`) and finishes `requeued`; any other
         answer is final. Never raises."""
         run_id = entry.get("run_id")
         params = entry.get("params")

@@ -92,19 +92,14 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"normalize-env.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        print(
-            "  This is a known Family I (fresh-install) gap: on a cold machine "
-            "COORDINATOR_ENGINE_ROOT may not yet be resolvable. Run coordinator:install first, "
-            "or set COORDINATOR_ENGINE_ROOT explicitly.",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("normalize-env.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(_EXIT_TRANSPORT_FAILURE)
     except ImportError as exc:
-        print(
-            f"normalize-env.py: coordinator_core.ops.normalize_env not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("normalize-env.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(_EXIT_TRANSPORT_FAILURE)
 
     sys.exit(op_main(sys.argv[1:]))

@@ -71,7 +71,6 @@ def is_path_shaped(item: str) -> bool:
     return "/" in text or "\\" in text or "." in text
 
 
-_SETTINGS_TOKEN = "~/.coordinator-claude-settings"
 SCRATCHPAD_TOKEN = "<scratchpad>"
 # `<tempdir>/claude/<project-slug>/<session-id>/scratchpad/<rest>`; `ask_brief._context_path` resolves the token back.
 _SCRATCHPAD = re.compile(r"(?:^|/)claude/[^/]+/[^/]+/scratchpad/(.+)$")
@@ -87,9 +86,9 @@ def _normalization_roots(repo_root: Optional[Path | str]) -> list[tuple[str, str
     if repo_root is not None:
         roots.append((_norm(str(repo_root)), ""))
     try:
-        from coordinator_core._settings_home import settings_home
+        from coordinator_core._settings_home import settings_home, settings_home_basename
 
-        roots.append((_norm(str(settings_home())), _SETTINGS_TOKEN))
+        roots.append((_norm(str(settings_home())), f"~/{settings_home_basename()}"))
     except Exception:
         pass
     try:
@@ -109,7 +108,7 @@ def normalize_machine_path(
 ) -> str:
     """`path` with its machine root replaced by a portable token; a path under no known root is returned as-is.
 
-    Under `repo_root` -> repo-relative; under the settings home -> `~/.coordinator-claude-settings/...`;
+    Under `repo_root` -> repo-relative; under the settings home -> `~/<settings-home name>/...`;
     under a registry fleet checkout -> `<repo:NAME>/...`. The longest matching root wins. `roots` is a
     precomputed `_normalization_roots` result: a caller normalizing many paths passes it so the fleet
     registry is read once.

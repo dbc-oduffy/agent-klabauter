@@ -120,3 +120,132 @@ def test_em_family_without_codex_vars_never_asks_caller_principal(monkeypatch: p
     calls: list = []
     _codex_env(monkeypatch, {}, Principal("t1", "em", {"CODEX_THREAD_ID": "t1"}), calls)
     assert ef.em_family(tmp_path) is None and calls == []
+
+
+def _synth_env(monkeypatch: pytest.MonkeyPatch, env: dict, principal: Principal) -> None:
+    _codex_env(monkeypatch, env, principal, [])
+    monkeypatch.setattr("coordinator_core.ops.workflow_fire.headless_em_grant.headless_em_grant_matches", lambda *a, **k: False)
+
+
+def test_em_family_codex_for_a_native_em_under_a_synthesized_session_id(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    env = {"COORDINATOR_SESSION_ID": "t1", "CODEX_THREAD_ID": "t1"}
+    _synth_env(monkeypatch, env, Principal("t1", "em", dict(env)))
+    assert ef.em_family(tmp_path) == "codex"
+
+
+@pytest.mark.parametrize("env,principal_args", [
+    ({"COORDINATOR_SESSION_ID": "synth", "CODEX_THREAD_ID": "t1"}, ("t1", "em", {"CODEX_THREAD_ID": "t1"})),
+    ({"COORDINATOR_SESSION_ID": "t1", "CODEX_THREAD_ID": "t1"}, ("t1", "worker", {"CODEX_THREAD_ID": "t1"})),
+    ({"COORDINATOR_SESSION_ID": "t1", "CODEX_THREAD_ID": "t1"}, ("t2", "em", {"CODEX_THREAD_ID": "t1"})),
+    ({"COORDINATOR_SESSION_ID": "t1", "CODEX_THREAD_ID": "t1"}, ("t1", "unknown", {"CODEX_THREAD_ID": "t1"})),
+    ({"COORDINATOR_SESSION_ID": "t1"}, ("t1", "em", {})),
+])
+def test_em_family_none_when_the_native_equality_fails_under_a_session_id(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env, principal_args) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    _synth_env(monkeypatch, env, Principal(*principal_args))
+    assert ef.em_family(tmp_path) is None
+
+
+def test_em_family_headless_claim_without_a_matching_grant_stays_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_TOKEN_ENV
+    env = {"COORDINATOR_SESSION_ID": "t1", "CODEX_THREAD_ID": "t1", HEADLESS_EM_TOKEN_ENV: "tok"}
+    _synth_env(monkeypatch, env, Principal("t1", "em", dict(env)))
+    assert ef.em_family(tmp_path) is None
+
+
+def test_em_family_a_matching_headless_grant_keeps_its_family(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    env = {"COORDINATOR_SESSION_ID": "t1", "CODEX_THREAD_ID": "t1"}
+    _synth_env(monkeypatch, env, Principal("t1", "em", dict(env)))
+    monkeypatch.setattr("coordinator_core.ops.workflow_fire.headless_em_grant.headless_em_grant_matches",
+                        lambda e, sid, family=None: family == "claude")
+    assert ef.em_family(tmp_path) == "claude"
+
+
+def test_em_family_headless_caller_without_grant_or_native_thread_is_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    _synth_env(monkeypatch, {"COORDINATOR_SESSION_ID": "synth"}, Principal("synth", "em", {}))
+    assert ef.em_family(tmp_path) is None
+
+
+@pytest.mark.parametrize(("extra", "native_role", "family"), [
+    ({}, "em", "codex"),
+    ({}, "worker", None),
+    ({"COORDINATOR_SESSION_ID": "different"}, "em", None),
+    ({"COORDINATOR_ALLOW_HEADLESS_EM_TOKEN": "invalid"}, "em", None),
+])
+def test_warm_native_codex_family_with_carried_identity(tmp_path, monkeypatch, extra, native_role, family):
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.warm.entry_seam import per_request_state
+
+    thread = "00000000-0000-4000-8000-000000000001"
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(
+        thread, native_role, {"CODEX_THREAD_ID": thread},
+    ))
+    with per_request_state(env={"CODEX_THREAD_ID": thread, **extra}, session_id=thread,
+                           warm_served=True, isolated=False):
+        assert ef.em_family(tmp_path) == family
+
+
+def _mixed(monkeypatch: pytest.MonkeyPatch, env: dict, principal, row) -> None:
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: dict(env))
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: principal)
+    monkeypatch.setattr(external_registry, "lookup", lambda sid, directory=None: row)
+    monkeypatch.setattr("coordinator_core.ops.workflow_fire.headless_em_grant.headless_em_grant_matches", lambda *a, **k: False)
+
+
+_BOTH = {"CLAUDECODE": "1", "CODEX_THREAD_ID": "t1"}
+
+
+def test_registered_codex_em_with_claudecode_stays_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    _mixed(monkeypatch, _BOTH, Principal("t1", "em", dict(_BOTH)), {"provider": "codex", "session_id": "t1"})
+    assert ef.interactive_em_family(tmp_path) == ("t1", "codex")
+    assert ef.em_family(tmp_path) == "codex"
+    assert ef.mixed_markers_unresolved(tmp_path) is None
+
+
+def test_claude_em_without_a_registry_row_stays_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    env = {"CLAUDECODE": "1"}
+    _mixed(monkeypatch, env, Principal("c1", "em", dict(env)), None)
+    assert ef.interactive_em_family(tmp_path) == ("c1", "claude")
+    assert ef.em_family(tmp_path) == "claude"
+    assert ef.mixed_markers_unresolved(tmp_path) is None
+
+
+@pytest.mark.parametrize("role", ["worker", "unknown"])
+def test_non_em_caller_with_claudecode_stays_unresolved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, role) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    env = {"CLAUDECODE": "1"}
+    _mixed(monkeypatch, env, Principal("c1", role, dict(env)), None)
+    assert ef.interactive_em_family(tmp_path) is None
+    assert ef.em_family(tmp_path) is None
+
+
+def test_unregistered_mixed_markers_resolve_nothing_and_name_the_refusal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    _mixed(monkeypatch, _BOTH, Principal("c1", "em", dict(_BOTH)), None)
+    assert ef.interactive_em_family(tmp_path) is None
+    assert ef.em_family(tmp_path) is None
+    assert ef.mixed_markers_unresolved(tmp_path) == ef.MIXED_MARKERS_REFUSAL
+    assert ef.MIXED_MARKERS_REFUSAL.startswith("mixed-host-markers")
+
+
+def test_engine_ask_submit_refuses_unregistered_mixed_markers_and_binds_registered_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops import engine_ask_submit as eas
+    from coordinator_core.ops.workflow_fire.authority import Principal
+
+    _mixed(monkeypatch, _BOTH, Principal("c1", "em", dict(_BOTH)), None)
+    refused = eas._engine_ask_submit({"ask": "x"}, tmp_path)
+    assert refused["refused"] == "bad-request" and refused["reason"] == ef.MIXED_MARKERS_REFUSAL
+
+    _mixed(monkeypatch, _BOTH, Principal("t1", "em", dict(_BOTH)), {"provider": "codex", "session_id": "t1"})
+    bound = eas._with_bound_identity({"ask": "x", "session_id": "t1"}, tmp_path)
+    assert bound["caller"] == "codex-em"
+    assert eas._engine_ask_submit({"ask": "x"}, tmp_path).get("reason") != ef.MIXED_MARKERS_REFUSAL

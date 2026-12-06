@@ -1,4 +1,4 @@
-"""Census of `dispatch.land_run` process-time rows over the DR-344 500ms bar, attributed per leg.
+"""Census of `dispatch.land_run` process-time rows over the 500ms bar, attributed per leg.
 
 Reads `kind == "process_time"` rows for op `dispatch.land_run` from the op-latency sink (the sink and
 its rotated generations, resolved through `op_latency.sink_generations`, never a literal path) and joins

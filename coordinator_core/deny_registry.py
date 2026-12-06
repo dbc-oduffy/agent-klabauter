@@ -67,6 +67,7 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: degradation. general-work and Group EM cwds are exempt in `_drive_root`.
     "block-drive-root-new-dir-write": BOX_DEGRADING,
     "block-drive-root-new-dir-bash-write": BOX_DEGRADING,
+    "block-symlink-escape-bash-write": BOX_DEGRADING,
     #: PM-ruled exception (DR-502), R1: "ignoring the guard's warning is a sign that the guard
     #: needs to be reinstated for CLAUDE.md and for rules." An EM write to CLAUDE.md-class and
     #: rules files is denied unless a fresh doctrine-edit sentinel is in the git dir.
@@ -75,6 +76,9 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: R2 (ref-only merge): the guard denies an EM or subagent update-ref of the checked-out branch to
     #: a merge commit with no `read-tree -m -u`; every other verdict it issues is subagent-only.
     "block-subagent-destructive-action": BOX_DEGRADING,
+    "deploy-dirty-tree": IRREVERSIBLE_EXTERNAL,
+    "validate-commit": DISRUPTIVE,
+    "stale-write": BOX_DEGRADING,
 }
 
 
@@ -195,7 +199,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "bump-outside-repo-write": "out-of-repo write bump; recoverable",
     "cat-heredoc-write-advise": "nudge; no side effect",
     "check-raw-pid-liveness": "shell hygiene or routing rule; recoverable",
-    "deploy-dirty-tree": "dirty-tree deploy check; a deploy is redoable",
     "destructive-git-revert-advisory": "advisory twin of the registered destructive-git-revert",
     "find-exec-rewrite": "command rewrite or offer; the command still runs",
     "git-commit-safe-commit-advise": "nudge; no side effect",
@@ -245,14 +248,17 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "powershell-via-bash-guard": "shell hygiene or routing rule; recoverable",
     "reap-stale-git-lock": "lock reaper; removing a stale lock is recoverable",
     "sed-range-read-advise": "nudge; no side effect",
-    "stale-write": "shell hygiene or routing rule; recoverable",
     "stash-apply-verification-advisory": "nudge; no side effect",
     "trailing-background-ampersand": "shell hygiene or routing rule; recoverable",
-    "validate-commit": "commit-shape check; a commit is recoverable",
     "validate-frontmatter-schema-advisory": "nudge; no side effect",
     "validate-frontmatter-schema-deny": "frontmatter shape check; recoverable by rewrite",
     "wiki-changelog-prose-advisory": "nudge; no side effect",
     "xs-lane-shell-write": "shell hygiene or routing rule; recoverable",
+    "block-workflow-unmodeled-agent": "never denies; pins agent tiers by a silent input rewrite",
+    "flag-em-poll-in-flight": "poll nudge; never denies",
+    "rewrite-sendmessage-peer-name": "peer-name rewrite; never denies",
+    "nudge-executor-added-comment": "comment nudge; no side effect",
+    "record-run-own-edit": "edit journal recorder; never a verdict",
 }
 
 PendingFix = Dict[str, str]
@@ -331,7 +337,7 @@ LANDING_REFUSAL_CLASS: Dict[str, str] = {
         "blob-drift", "branch-mismatch", "branch-unreadable", "chain-kept-off-head", "commit-set-not-recorded-hunks", "destructive-git", "detached-head",
         "halt-on-run-owned-merge", "head-moved", "import-closure", "kept-blob-stale",
         "land-ref-behind-upstream", "landing-tree-differs-from-measured", "lost-definition", "new-red", "own-hunk-head-moved",
-        "post-commit-path-unlanded", "run-token", "run-token-adopted", "run-token-claim-denied", "run-token-in-flight",
+        "post-commit-path-unlanded", "registry-incomplete", "run-token", "run-token-adopted", "run-token-claim-denied", "run-token-in-flight",
         "shared-path-sibling-held", "stamp-merge-conflict", "verify-overlay-red", "verify-overlay-unverified",
     )},
     **{reason: MALFORMED_REQUEST for reason in (

@@ -10,7 +10,7 @@ C1 (AC1, AC2, AC6, AC9, AC10, AC11).
 WHY THIS FILE AND NOT A REUSED ONE. `benchmarks/gate.py`/`budget.py` gate a
 DIFFERENT contract (`{target_ms, tolerance}` wall-clock SLA per REGISTERED
 OP, qsub-01) -- this plan's Anti-scope forbids lifting a Finding-4 wall-clock
-figure into an AC at all, and DR-344's brightline is itself a PROCESS-TIME
+figure into an AC at all, and the 500ms brightline is itself a PROCESS-TIME
 bound, never wall clock (CLAUDE.md § "The brightline"). `harness.py` is that
 same wall-clock convention's runner. Only `process_time.py`'s
 `batched_process_time_ms` (the Windows job-object primitive that already
@@ -38,7 +38,7 @@ PLATFORM (C9, docs/plans/2026-08-22-the-brightlines-instrument-exists-on-
 the-fleet-floor.md, AC20/AC24): `measure_derived_floor` and every
 `batched_process_time_ms`/`_dispatch_cmd` call site here ride
 `process_time.py`'s own Windows/Darwin dispatch unconditionally -- neither
-raises nor skips on Darwin, and Windows behaviour is untouched. DR-344's
+raises nor skips on Darwin, and Windows behaviour is untouched. The
 500ms brightline itself carries no platform scoping (checked against the
 ruling text directly, `process_time.py` module docstring), so
 `DISPATCH_PROCESS_TIME_CEILING_MS` in the paired test file is the SAME

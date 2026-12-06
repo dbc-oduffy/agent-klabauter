@@ -1004,13 +1004,37 @@ def _ledger_met_rows(ctx: JobContext) -> list:
         return []
     judged = {str(i) for i in inputs.get("ledger_judged") or ()}
     ids = [i.strip() for i in text.split(":", 1)[1].split(",") if i.strip()]
-    return [
-        {
-            "id": i, "claim": "this-plan", "status": "met", "wired": True, "observed_ref": "requirements ledger",
-            "command": "requirements ledger", "observed": f"{i} judged met by the requirements ledger",
-        }
-        for i in ids if i in judged
-    ]
+    wired = _landed_wired_proof(ctx)
+    rows = []
+    for i in ids:
+        if i not in judged:
+            continue
+        proof = wired.get(i)
+        command = str(proof["command"]) if isinstance(proof, dict) and proof.get("command") else None
+        if command:
+            observed = str(proof.get("output") or proof.get("observed") or "").strip()
+            rows.append({
+                "id": i, "claim": "this-plan", "status": "met", "wired": True, "observed_ref": command,
+                "command": command, "observed": observed or f"{i} re-ran green: {command}",
+            })
+        else:
+            rows.append({
+                "id": i, "claim": "this-plan", "status": "met", "wired": True, "observed_ref": "requirements ledger",
+                "command": "requirements ledger", "observed": f"{i} judged met by the requirements ledger",
+            })
+    return rows
+
+
+def _landed_wired_proof(ctx: JobContext) -> dict:
+    """``{row id: {command, output}}`` from the run's landed marker ``met_by_wired``; ``{}`` when none reads."""
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+        marker = halted_run._read(ask_contract.record_dir(ctx.root, ctx.run_id))
+    except (OSError, ValueError):
+        return {}
+    proof = marker.get("met_by_wired") if isinstance(marker, dict) else None
+    return proof if isinstance(proof, dict) else {}
 
 
 def _sizing_ship(ctx: JobContext) -> LegResult:

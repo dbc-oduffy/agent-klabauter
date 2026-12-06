@@ -610,6 +610,8 @@ WARP_RUN_FLAG = "--warp-run"
 OP_SIZING_ASSEMBLE_SCOUTED = "sizing.assemble_scouted"
 #: Halt kind of a scout whose sizing-assemble exec the harness refused.
 HALT_EXEC_REFUSED = "exec_refused"
+#: Halt kind of a scout that returned `not_run` twice, making no shell call either time.
+HALT_SCOUT_NO_SHELL_CALL = "scout_no_shell_call"
 #: JS regex literal matching sizing-assemble's refusal of a `--research-target` ref it cannot resolve.
 RESEARCH_TARGET_REFUSAL_RE = r"/--research-target [^\n]*not a registered research target/i"
 #: Next-action text of a halt whose sizing-assemble refused a research target.
@@ -2510,8 +2512,9 @@ class StageManifest:
     #: another run left, which no kept blob of this run may credit as its own. Serialised only when
     #: non-empty; an absent key reads as ``{}``.
     foreign_at_baseline: dict[str, str] = field(default_factory=dict)
-    #: Declared write paths dirty at baseline that belong to the submitting session (uncontested by live peers)
-    #: and were adopted out of `write_baseline` and `foreign_at_baseline`. Serialised only when non-empty.
+    #: Dirty-at-baseline paths the submitting session owns (own newest touch hash, no live peer claim),
+    #: dropped from `write_baseline` and `foreign_at_baseline` at the first stage. Serialised only when
+    #: non-empty; an absent key reads as ``()``.
     session_adopted: tuple[str, ...] = ()
     #: Plan chunk ids a ledger resume holds unrun; serialised only when non-empty, an absent
     #: key (a pre-change manifest) reads as ``()``.
@@ -2617,5 +2620,5 @@ class StageManifest:
             foreign_at_baseline={
                 str(k): str(v) for k, v in (data.get("foreign_at_baseline") or {}).items() if isinstance(v, str)
             },
-            session_adopted=tuple(str(i) for i in data.get("session_adopted") or ()),
+            session_adopted=tuple(str(p) for p in data.get("session_adopted") or ()),
         )

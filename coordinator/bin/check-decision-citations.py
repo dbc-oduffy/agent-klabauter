@@ -58,11 +58,12 @@ def _no_console() -> int:
 
 
 def _settings_home() -> Path:
+    base = Path(os.environ.get("CLAUDE_HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~"))
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     explicit = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if explicit:
+    if explicit and not (new.exists() and os.path.normcase(os.path.normpath(explicit)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(explicit)
-    home = os.environ.get("CLAUDE_HOME") or os.environ.get("USERPROFILE") or os.path.expanduser("~")
-    return Path(home) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _run(argv: list[str], cwd: Path | None = None) -> str | None:

@@ -27,10 +27,25 @@ from coordinator_core.resolve_validation_cmd import read_local_md_key
 
 PORTABLE_CLAUSE = "Run Python as `python3`, falling back to `python` when `python3` is absent."
 DEFECT_PREFIX = "interpreter-resolution-defect:"
-LITERAL_PATHS_CLAUSE = (
-    "Name every test path literally in the command (`pytest tests/a.py tests/b.py`), "
-    "never through a shell variable such as `FILES=...; pytest $FILES`: the suite guard denies it."
-)
+
+
+def literal_paths_clause() -> str:
+    """The literal-path and file-cap rule for a test command; the cap is the suite guard's own, read at call time."""
+    from coordinator_core.ops.review_mint.execute_review import guard_file_cap
+
+    cap = guard_file_cap()
+    return (
+        "Name every test path literally in the command (`pytest tests/a.py tests/b.py`), "
+        "never through a shell variable such as `FILES=...; pytest $FILES`: the suite guard denies it. "
+        f"A command names at most {cap} test files; more files run as successive commands of at most {cap} "
+        "each, and the result sums tests_run and tests_failed over every command."
+    )
+
+
+def __getattr__(name: str) -> str:
+    if name == "LITERAL_PATHS_CLAUSE":
+        return literal_paths_clause()
+    raise AttributeError(name)
 
 _VERSIONED_NAME = re.compile(r"^python\d+\.\d+(\.exe)?$", re.IGNORECASE)
 _ABS_INTERPRETER = re.compile(r"^python[\d.]*(\.exe)?$", re.IGNORECASE)
@@ -197,18 +212,19 @@ def interpreter_clause(repo_root: Union[str, Path, None]) -> str:
     """The prompt sentence naming the interpreter; the portable python3/python text when nothing is pinned.
 
     A clause that lets tests run also carries `LITERAL_PATHS_CLAUSE`; a resolution defect runs none."""
+    literal = literal_paths_clause()
     if repo_root is None:
-        return f"{PORTABLE_CLAUSE} {LITERAL_PATHS_CLAUSE}"
+        return f"{PORTABLE_CLAUSE} {literal}"
     launcher = _launcher_clause(repo_root)
     if launcher is not None:
-        return launcher if DEFECT_PREFIX in launcher else f"{launcher} {LITERAL_PATHS_CLAUSE}"
+        return launcher if DEFECT_PREFIX in launcher else f"{launcher} {literal}"
     pinned = resolve_targeted_test_python(repo_root)
     if pinned.command is None:
-        return f"{PORTABLE_CLAUSE} {LITERAL_PATHS_CLAUSE}"
+        return f"{PORTABLE_CLAUSE} {literal}"
     if pinned.defect is None:
         return (
             f"Run Python as `{pinned.command}` (this repo's pinned interpreter, from {pinned.source}), "
-            f"never bare `python3` or `python`. {LITERAL_PATHS_CLAUSE}"
+            f"never bare `python3` or `python`. {literal}"
         )
     return (
         f"This repo pins `{pinned.command}` (from {pinned.source}) but it does not resolve: {pinned.defect}. "

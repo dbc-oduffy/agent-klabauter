@@ -1450,6 +1450,36 @@ def _own_hunk_views(
     return views
 
 
+def _lineage_named(repo_root: Path, run_id: str, paths: Sequence[str]) -> set:
+    """The ``paths`` an earlier run of ``run_id``'s resume lineage (``run_lineage`` minus ``run_id``) names:
+    declared in its manifest or recorded as kept, touched, blobbed or printed. Dirt on such a path at stage
+    time is the lineage's own prior work, not a peer's. Spawns nothing."""
+    from coordinator_core.ops.dispatch_emit import kept_work, own_hunk_candidate, run_write_prints, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
+
+    named: set = set()
+    try:
+        ancestors = sorted(run_lineage(repo_root, run_id) - {run_id})
+    except Exception:  # noqa: BLE001 -- no lineage evidence: the path stays pre-stage dirt
+        return named
+    for prior in ancestors:
+        try:
+            rdir = record_dir(repo_root, prior)
+            declared = stranded_sibling._declared_paths(_manifest_doc(rdir))
+            recorded = {
+                *(p for p, shas in kept_work.kept_fingerprints(rdir).items() if shas),
+                *stranded_sibling.read(rdir),
+                *own_hunk_candidate.printed_blobs(rdir),
+                *(e["path"] for e in run_write_prints.print_log(repo_root, prior) if not e["dropped"]),
+            }
+        except Exception:  # noqa: BLE001 -- an unreadable record names nothing
+            continue
+        recorded = {str(p).replace("\\", "/") for p in recorded}
+        named.update(p for p in paths if p.replace("\\", "/") in declared or p.replace("\\", "/") in recorded)
+    return named
+
+
 def _pre_stage_view(head: bytes, pre: bytes, tree: bytes) -> Optional[bytes]:
     """HEAD plus only the hunks of ``tree`` that are not hunks of ``pre`` (the bytes dirty before the
     stage began), or None when no hunk is pre-stage or the spans are too coarse to attribute. A tree equal
@@ -1484,8 +1514,9 @@ def _pre_stage_views(repo_root: Path, run_id: str, paths: Sequence[str], skip: S
     """``{path: own-hunk view}`` for each of ``paths`` the run's stage snapshot recorded as already dirty
     (``stage_dirt_snapshot.pre_stage_blobs``): HEAD plus only the hunks written since the stage. A path
     whose worktree equals its pre-stage bytes maps to its HEAD bytes (no delta). A path with no snapshot
-    entry, one in ``skip``, or one that cannot be read or attributed is absent and stays as it is.
-    Spawns nothing."""
+    entry, one in ``skip``, one an earlier run of the resume lineage names (its dirt is the run's own
+    prior work, so the whole file reads against HEAD), or one that cannot be read or attributed is absent
+    and stays as it is. Spawns nothing."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
@@ -1496,6 +1527,9 @@ def _pre_stage_views(repo_root: Path, run_id: str, paths: Sequence[str], skip: S
         record = record_dir(repo_root, run_id)
         pre = stage_dirt_snapshot.pre_stage_blobs(record)
         wanted = [p for p in paths if p in pre and p not in skip]
+        if wanted:
+            own_prior = _lineage_named(repo_root, run_id, wanted)
+            wanted = [p for p in wanted if p not in own_prior]
         if not wanted:
             return {}
         common = resolve_git_common_dir(repo_root)

@@ -111,6 +111,61 @@ def test_phase_unknown_on_exception(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert session_route_phase(tmp_path, "s") == "unknown"
 
 
+def _native(monkeypatch, tmp_path, live=None, records=(), driver_live=True):
+    from coordinator_core import warp_live
+    from coordinator_core.ops.workflow_fire import fire
+
+    monkeypatch.setattr(poll, "session_workflow_run_ids", lambda s: [])
+    monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: live)
+    monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: tmp_path / "fires")
+    monkeypatch.setattr(fire, "_list_records", lambda d: list(records))
+    monkeypatch.setattr(fire, "_driver_live", lambda record: driver_live)
+    monkeypatch.setattr(fire, "_log_size_bytes", lambda p: 0)
+
+
+def _fire_record(state="running", started=True):
+    return {"fire_id": "92dae153", "run_id": "7be471", "execution_started": started,
+            "state": state, "pid": 1, "log_path": "", "log_size_bytes": 0}
+
+
+def test_native_token_record_is_in_flight_without_harness_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _native(monkeypatch, tmp_path, live="7be471")
+    phase = session_route_phase(tmp_path, "codex-sid")
+    assert phase == "in_flight" and phase.run_id == "7be471"
+
+
+def test_native_prior_run_with_a_live_started_fire_is_in_flight(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _native(monkeypatch, tmp_path, records=[_fire_record()])
+    phase = session_route_phase(tmp_path, "codex-sid", "7be471")
+    assert phase == "in_flight" and phase.run_id == "7be471"
+
+
+@pytest.mark.parametrize("record,driver_live", [
+    (_fire_record("exited"), True),
+    (_fire_record("running"), False),
+    (_fire_record(started=False), True),
+    ({**_fire_record(), "run_id": "other"}, True),
+])
+def test_native_prior_run_not_live_is_still_unfired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, record, driver_live) -> None:
+    _native(monkeypatch, tmp_path, records=[record], driver_live=driver_live)
+    assert session_route_phase(tmp_path, "codex-sid", "7be471") == "unfired"
+
+
+def test_native_prior_run_with_halted_marker_is_halted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _native(monkeypatch, tmp_path)
+    _marker(tmp_path, "7be471", "halted")
+    phase = session_route_phase(tmp_path, "codex-sid", "7be471")
+    assert phase == "halted" and phase.run_id == "7be471"
+
+
+def test_native_no_token_no_prior_is_unfired_and_never_reads_the_registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire import fire
+
+    _native(monkeypatch, tmp_path, records=[_fire_record()])
+    monkeypatch.setattr(fire, "_list_records", lambda d: pytest.fail("registry read without a prior id"))
+    assert session_route_phase(tmp_path, "codex-sid") == "unfired"
+
+
 @pytest.mark.parametrize("legacy_binding", [False, True])
 @pytest.mark.parametrize("state,exit_code,driver_live,reservation_age,expected", [
     ("running", None, True, 0, "in_flight"),

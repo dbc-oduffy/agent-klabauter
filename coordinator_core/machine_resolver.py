@@ -808,12 +808,26 @@ def research_targets() -> list:
 
 
 def resolve_research_target(name: str) -> Optional[str]:
-    """The ``path`` of the research target keyed ``name``, else keyed ``"research_" + name``, else ``None``."""
+    """The ``path`` of the research target keyed ``name``, else keyed ``"research_" + name``,
+    else the path of the ``repos.<name>`` registry entry, else ``None``. Zero spawns."""
     try:
         by_key = {row["key"]: row["path"] for row in research_targets()}
         if name in by_key:
             return by_key[name]
-        return by_key.get("research_" + name)
+        if "research_" + name in by_key:
+            return by_key["research_" + name]
+        return registered_repo_path(name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def registered_repo_path(name: str) -> Optional[str]:
+    """The non-empty ``repos.<name>`` path in the merged machine-local registry, else ``None``."""
+    try:
+        if not name or "." in name:
+            return None
+        value = registry_value("repos." + name, merged_flat_registry())
+        return value.strip() if value and value.strip() else None
     except Exception:  # noqa: BLE001
         return None
 

@@ -124,15 +124,20 @@ def cmd_layout(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def _default_settings_home() -> str:
-    explicit = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.environ.get("CLAUDE_HOME")
-    if explicit:
-        return explicit
     home = (
         os.environ.get("HOME")
         or os.environ.get("USERPROFILE")
         or os.path.expanduser("~")
     )
-    return os.path.join(home, ".coordinator-claude-settings")
+    new = os.path.join(home, ".agent-coordinator-settings")
+    legacy = os.path.join(home, ".coordinator-claude-settings")
+    explicit = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.environ.get("CLAUDE_HOME")
+    if explicit and not (
+        os.path.exists(new)
+        and os.path.normcase(os.path.normpath(explicit)) == os.path.normcase(os.path.normpath(legacy))
+    ):
+        return explicit
+    return legacy if os.path.exists(legacy) and not os.path.exists(new) else new
 
 
 def cmd_visited_init(args: argparse.Namespace) -> int:
@@ -808,7 +813,16 @@ def cmd_check_project_type(args: argparse.Namespace) -> int:
     try:
         res = _project_type_engine().check_root(root)
     except ImportError as exc:
-        print(f"FAIL: project_type: cannot import coordinator_core: {exc}", file=sys.stderr)
+        bin_lib = str(Path(__file__).resolve().parent / "lib")
+        if bin_lib not in sys.path:
+            sys.path.insert(0, bin_lib)
+        import engine_failure
+
+        print(
+            "FAIL: project_type: "
+            + engine_failure.message("setup-verify check-project-type", exc, effect=engine_failure.EFFECT_NOT_RUN),
+            file=sys.stderr,
+        )
         return 1
     verdict = res["verdict"]
     print(f"project_type: {verdict}  {res['root']}: {res['reason']}")

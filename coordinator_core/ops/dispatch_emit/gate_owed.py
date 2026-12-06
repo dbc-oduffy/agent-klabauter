@@ -3,6 +3,10 @@
 ``needs-dependent`` names a later row (``gate-blocker: needs-dependent: <row id> <why>``)
 whose run the PARTIAL row's live test waits on; only that row is released.
 
+A red test node that a later row of the same plan owns (its writes or body name the node) is
+booked ``outside-footprint`` with ``owed to later row <id>`` leading the detail: the row's
+dependents release and the node stays in ``_gateOwed`` for the end-of-run test leg.
+
 An executor whose build gate was its only miss ends its reply with
 ``gate-blocker: <kind>: <detail>`` beneath the status line. The emitted row runner
 (``GATE_OWED_JS_RE``, against the JSON-stringified reply) and terminal_commit's regrade
@@ -55,3 +59,55 @@ def match(text: str, kind: Optional[str] = None) -> Optional[tuple]:
         if kind is None or found == kind:
             return found, m.group("rest")
     return None
+
+
+LATER_ROW_OWNED_DETAIL = "owed to later row"
+
+
+def owner_seed(rows, row_plans) -> dict:
+    """``{row id: {"i": spine position, "p": plan path, "t": lowercased writes + body}}`` for the
+    emitted row gate's later-row ownership lookup. ``rows`` are spine-ordered; ``row_plans`` maps
+    a row id to its source plan, absent for a single-plan run."""
+    seed: dict = {}
+    for i, row in enumerate(rows):
+        writes = getattr(row, "writes", None)
+        parts = [str(w) for w in writes] if isinstance(writes, (list, tuple)) else []
+        parts.extend(str(w) for w in (getattr(row, "writes_under", None) or ()))
+        parts.append(str(getattr(row, "body", "") or ""))
+        seed[row.id] = {"i": i, "p": (row_plans or {}).get(row.id) or "", "t": "\n".join(parts).lower()}
+    return seed
+
+
+# JS twin of the ownership rule. A node is later-owned only when every `test_*` token on the
+# red line is named by some row, and every row naming it sits after `id` in the same plan.
+LATER_OWNER_JS = (
+    "  function _laterOwnerOf(line, id) {\n"
+    "    const me = _rowOwn[id];\n"
+    "    if (!me) return null;\n"
+    "    const toks = [...new Set((String(line).match(/test_[a-z0-9_]+/gi) || []).map((x) => x.toLowerCase()))];\n"
+    "    if (!toks.length) return null;\n"
+    "    let owner = null;\n"
+    "    for (const tk of toks) {\n"
+    "      const re = new RegExp('(?<![a-z0-9_])' + tk + '(?![a-z0-9_])');\n"
+    "      const named = Object.keys(_rowOwn).filter((r) => re.test(_rowOwn[r].t));\n"
+    "      if (!named.length || named.some((r) => r === id || _rowOwn[r].i < me.i || _rowOwn[r].p !== me.p)) return null;\n"
+    "      const first = named.sort((a, b) => _rowOwn[a].i - _rowOwn[b].i)[0];\n"
+    "      if (!owner || _rowOwn[first].i > _rowOwn[owner].i) owner = first;\n"
+    "    }\n"
+    "    return owner;\n"
+    "  }\n"
+    "  function _laterOwned(owed, id) {\n"
+    "    const m = owed ? /^gate-blocker: outside-footprint:\\s*([\\s\\S]*)$/.exec(owed) : null;\n"
+    "    if (!m || !id) return owed;\n"
+    "    const o = _laterOwnerOf(m[1], id);\n"
+    f"    return o ? 'gate-blocker: outside-footprint: {LATER_ROW_OWNED_DETAIL} ' + o + ': ' + m[1] : owed;\n"
+    "  }\n"
+    "  function _laterOwnedRedOf(t, id) {\n"
+    "    if (!id || !_DEP_PARTIAL_RE.test(t) || _INSCOPE_RED_RE.test(t)) return null;\n"
+    "    const l = String(t).split(/\\\\n|\\n/).map((x) => x.replace(/^[\\s\\\"]+/, '')).find((x) => /\\b(?:fail\\w*|red|errors?)\\b/i.test(x) && /test_[a-z0-9_]+/i.test(x));\n"
+    "    if (!l) return null;\n"
+    "    const d = l.replace(/[\\s\\\"}\\]\\\\]+$/, '').slice(0, 300);\n"
+    "    const o = _laterOwnerOf(d, id);\n"
+    f"    return o ? 'gate-blocker: outside-footprint: {LATER_ROW_OWNED_DETAIL} ' + o + ': ' + d : null;\n"
+    "  }\n"
+)

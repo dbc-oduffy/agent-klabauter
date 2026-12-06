@@ -30,7 +30,7 @@ PLUGIN_FILE = str(Path(__file__).with_name("leg_reporter.py"))
 
 
 class LegTimeout(subprocess.TimeoutExpired):
-    """A deadline expiry carrying `credit`: `done` (every finished test event), `unrun` (targets with no
+    """A deadline expiry carrying `credit`: `collected` (pytest collected a test in any leg), `done` (every finished test event), `unrun` (targets with no
     result), `slow` ([{file, seconds}]: over-cap files, plus the file in flight at the deadline)."""
 
     credit: dict
@@ -158,6 +158,7 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
     outs: list[tuple[int, list[str]]] = []
     all_done: list[dict] = []
     spent: dict[str, float] = {}
+    any_collected = False
     prior = os.environ.get(RESULTS_ENV)
     try:
         for n, leg in enumerate(legs):
@@ -176,9 +177,11 @@ def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: C
                 unrun += [x for later in legs[n + 1:] for x in later]
                 flying = [{"file": t["in_flight"], "seconds": round(spent[t["in_flight"]], 1)}] if t["in_flight"] else []
                 err = LegTimeout(exc.cmd, exc.timeout)
-                err.credit = {"done": all_done, "unrun": unrun, "slow": [*slow, *flying]}
+                err.credit = {"done": all_done, "unrun": unrun, "slow": [*slow, *flying],
+                              "collected": any_collected or t["collected"]}
                 raise err from exc
             t = _tally_events(read_events(path), time.time())
+            any_collected = any_collected or t["collected"]
             all_done.extend(t["done"])
             spent.update(t["spent"])
             outs.append((rc, lines))

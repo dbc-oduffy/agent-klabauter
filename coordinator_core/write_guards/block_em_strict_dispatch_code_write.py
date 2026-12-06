@@ -12,7 +12,7 @@ key: a fleet record would cost a file read on every write in every session.
 
 Deny conditions, once flagged and the caller is the main EM session:
   1. No sizing object (`state/sizings/*.yaml|yml`) touched this session ->
-     run `coordinator:sizing` first.
+     submit the engine ask first (it sizes in-run).
   2. The newest touched sizing object (by mtime; the touch record keeps
      first-touch order, so its tail is not the newest) has `estimate.tshirt`
      S..XXL, or none parseable -> dispatch executors instead.

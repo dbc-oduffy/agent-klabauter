@@ -23,6 +23,8 @@ import time
 from enum import Enum
 from pathlib import Path
 
+from coordinator_core._settings_home import settings_home
+
 # The single kill ceiling. Not a budget: the budget is the 500ms brightline (DR-344). No
 # caller passes a larger value; run_bounded clamps one that does.
 ML_SPAWN_TIMEOUT_S = 2.0
@@ -402,11 +404,7 @@ def _registry_dir() -> str:
 
 
 def _settings_root() -> str:
-    root = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if not root:
-        home = os.environ.get("CLAUDE_HOME") or str(Path.home())
-        root = os.path.join(home, ".coordinator-claude-settings")
-    return root
+    return str(settings_home())
 
 
 def kernel_path() -> str:

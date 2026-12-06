@@ -50,6 +50,7 @@ _EXPECTED_CALL_SITES = {
     "unimatrix-install.py": {
         "unimatrix-membership.py",
         "unimatrix-peer-contract.py",
+        "unimatrix-relay.py",
         "unimatrix-roster.py",
     },
     "unimatrix-peer-codex.py": {

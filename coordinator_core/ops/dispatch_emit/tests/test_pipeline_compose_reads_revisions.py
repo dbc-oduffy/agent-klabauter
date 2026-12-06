@@ -38,6 +38,85 @@ def test_research_run_id_keeps_its_name_so_writer_and_stages_share_one_file(tmp_
     assert "pipeline-structured-pipeline-research" not in script
 
 
+_SIZING = "state/sizings/2026-12/x.yaml"
+_PRIOR = "pipeline-research-20261201T100000-aaaaaa"
+_NEW = "pipeline-research-20261201T110000-bbbbbb"
+_CLOSE = {"op": "research.close", "params": {"sizing": _SIZING}}
+
+
+def _prior_run(root: Path, *, halted: bool, revisions: str | None) -> None:
+    from coordinator_core.ops.dispatch_emit.pipeline_run import halted_rel
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+
+    base = root / RUN_DIR_ROOT
+    base.mkdir(parents=True, exist_ok=True)
+    (base / f"{_PRIOR}.workflow.mjs").write_text(f'x {{"sizing": "{_SIZING}"}}', encoding="utf-8")
+    (base / f"{_PRIOR}.workflow.mjs.emitted.json").write_text("{}", encoding="utf-8")
+    if halted:
+        (root / halted_rel(_PRIOR)).parent.mkdir(parents=True, exist_ok=True)
+        (root / halted_rel(_PRIOR)).write_text("research_belt\n", encoding="utf-8")
+    if revisions is not None:
+        (root / revisions_rel(_PRIOR)).parent.mkdir(parents=True, exist_ok=True)
+        (root / revisions_rel(_PRIOR)).write_text(revisions, encoding="utf-8")
+
+
+_NOTE = "## 2026-12-01T10:00:00Z from em (verbatim)\n\nhalt diagnosis: belt cap\n\n"
+
+
+def _refire(root: Path, run_id: str = _NEW) -> str:
+    from coordinator_core.ops.dispatch_emit.op import _carry_halted_revisions_once
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import compose_chain_script
+    from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose import _structured
+
+    manifest, inputs, schedule = _structured()
+    script = compose_chain_script(
+        [(manifest, inputs, schedule)], run_id=run_id, agent_type_host=None, next_action=_CLOSE, repo_root=str(root)
+    )
+    _carry_halted_revisions_once(root, _SIZING, manifest.pipeline, run_id)
+    return script
+
+
+def test_compose_itself_never_writes_a_revisions_file(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import compose_chain_script
+    from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose import _structured
+
+    _prior_run(tmp_path, halted=True, revisions=_NOTE)
+    manifest, inputs, schedule = _structured()
+    compose_chain_script(
+        [(manifest, inputs, schedule)], run_id=_NEW, agent_type_host=None, next_action=_CLOSE, repo_root=str(tmp_path)
+    )
+    assert not (tmp_path / revisions_rel(_NEW)).exists()
+
+
+def test_refire_of_a_halted_run_carries_its_revisions(tmp_path: Path) -> None:
+    _prior_run(tmp_path, halted=True, revisions=_NOTE)
+    _refire(tmp_path)
+    carried = (tmp_path / revisions_rel(_NEW)).read_text(encoding="utf-8")
+    assert f"## carried from {_PRIOR}: 2026-12-01T10:00:00Z from em (verbatim)" in carried
+    assert "halt diagnosis: belt cap" in carried
+
+
+def test_refire_does_not_carry_from_a_live_run_or_one_without_revisions(tmp_path: Path) -> None:
+    _prior_run(tmp_path, halted=False, revisions=_NOTE)
+    _refire(tmp_path)
+    assert not (tmp_path / revisions_rel(_NEW)).exists()
+    (tmp_path / revisions_rel(_PRIOR)).unlink()
+    from coordinator_core.ops.dispatch_emit.pipeline_run import halted_rel
+
+    (tmp_path / halted_rel(_PRIOR)).write_text("research_belt\n", encoding="utf-8")
+    _refire(tmp_path)
+    assert not (tmp_path / revisions_rel(_NEW)).exists()
+
+
+def test_recompose_keeps_the_existing_revisions_file(tmp_path: Path) -> None:
+    _prior_run(tmp_path, halted=True, revisions=_NOTE)
+    target = tmp_path / revisions_rel(_NEW)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("later revision\n", encoding="utf-8")
+    _refire(tmp_path)
+    assert target.read_text(encoding="utf-8") == "later revision\n"
+
+
 def test_finished_instruction_rides_the_last_stage_only() -> None:
     from coordinator_core.ops.dispatch_emit.pipeline_run import finished_rel
 

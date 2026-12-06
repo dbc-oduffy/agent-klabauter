@@ -12,7 +12,6 @@ from coordinator_core.ops.dispatch_emit import ask_compose, ask_stage, requireme
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import REGISTER_ROWS_UNCLAIMED_REFUSAL
 from coordinator_core.ops.dispatch_emit.ask_stage_blocks import AskStageError
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL
@@ -43,7 +42,7 @@ def test_the_replan_leg_runs_on_unclaimed_rows_on_every_arm_and_is_bounded(monke
     # The unclaimed clause sits outside the M+-only conjunction.
     assert owes_expr.index(unclaimed) > owes_expr.index("'m_plus'") and "'m_plus'" in owes_expr
     assert "claim_register_rows: true" in script
-    assert f"_try < {MAX_IN_RUN_REMEDY_ATTEMPTS}" in script
+    assert "_try <" not in script
     assert REGISTER_ROWS_UNCLAIMED_REFUSAL in script
 
 
@@ -66,7 +65,7 @@ def test_stage_claims_the_omitted_rows_in_run_instead_of_refusing(tmp_path: Path
     assert rr.plan_claims(split_frontmatter(plan.read_text(encoding="utf-8")).fm_text)[1] == {"R1", "R2", "R3"}
 
 
-def test_stage_halts_register_rows_unclaimed_only_once_the_attempts_are_spent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stage_halts_register_rows_unclaimed_when_the_claim_leaves_a_row_omitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _stage_repo(tmp_path)
     calls = []
     monkeypatch.setattr(ask_stage, "_claim_register_rows", lambda *_a: calls.append(1))
@@ -74,7 +73,7 @@ def test_stage_halts_register_rows_unclaimed_only_once_the_attempts_are_spent(tm
         ask_stage._settle_unclaimed_register_rows(
             root, root / PLAN_REL, _fm_with_sizing_object(root), PLAN_REL, REL, _run_sizing()
         )
-    assert len(calls) == MAX_IN_RUN_REMEDY_ATTEMPTS
+    assert len(calls) == 1
 
 
 def _gate(register_class):

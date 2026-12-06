@@ -429,7 +429,7 @@ def test_a_live_write_or_unknown_claimant_still_blocks(tmp_path, monkeypatch, ki
     assert rd.live_foreign_claims(Path(root), ["pkg/mod.py peer"], "HEAD") == ["pkg/mod.py peer"]
 
 
-def test_degraded_host_reverify_script_emits_no_coordinator_type_and_keeps_judge_and_tests():
+def test_degraded_host_reverify_script_names_no_all_tools_type_and_merges_tests_and_judge():
     import re
 
     fragment = _v5_fragment()
@@ -445,13 +445,8 @@ def test_degraded_host_reverify_script_emits_no_coordinator_type_and_keeps_judge
     )
     normal = rd.compose_reverify_script(**kw)
     degraded = rd.compose_reverify_script(host_degraded=True, **kw)
-    pattern = r"agentType:\s*['\"]coordinator:"
-    assert re.search(pattern, normal)
-    assert not re.search(pattern, degraded)
+    assert degraded == normal
+    assert "general-purpose" not in degraded
     assert normal.count("agent(") == 2  # delivery verifier + the merged verify leg
-    assert degraded.count("agent(") == 3  # the judge keeps its own leg where it holds Write
     assert "criterion: _judge" in degraded
-    tests_opts = re.search(r"phase: 'Tests re-run', agentType: '([^']*)'([^{]*?), schema:", degraded)
-    assert tests_opts and tests_opts.group(1) == "general-purpose"
-    assert "effort: 'low'" in tests_opts.group(2)
-    assert "model:" not in tests_opts.group(2)
+    assert re.search(r"agentType:\s*'coordinator:code-reviewer'", degraded)

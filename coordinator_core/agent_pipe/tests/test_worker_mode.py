@@ -85,9 +85,7 @@ def test_muse_worker_argv_is_unattended_with_the_executor_model_and_effort() -> 
 
 def test_agy_worker_argv_carries_the_executor_model() -> None:
     argv = wm.WORKER_ARGV["agy"]
-    # agy executor slot re-verified 2026-11-23 on agy 1.5.15 (model_tiers.MODEL_SOURCES):
-    # base id gemini-4-neon, effort passed separately via --effort.
-    assert argv[argv.index("--model") + 1] == "gemini-4-neon"
+    assert argv[argv.index("--model") + 1] == "gemini-4-hydrogen"
     assert "--add-dir" not in argv
 
 

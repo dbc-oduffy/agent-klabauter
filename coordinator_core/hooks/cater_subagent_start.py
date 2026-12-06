@@ -192,6 +192,7 @@ from coordinator_core.subagent_sandbox.engine import (
     resolve_effective_types,
     resolve_git_root,
 )
+from coordinator_core.subagent_sandbox.terse_reply import SIDECAR_INVITE_TEXT
 
 #: Permissive canonical-shape match for THIS predicate only -- deliberately
 #: NOT `engine._TEAMMATE_CANONICAL_RE` (bug-backlog `2026-08-25-separator-
@@ -303,12 +304,10 @@ def _compose_sidecar_offer_text(sidecar_path: str) -> str:
     offer" framing, same trailing machine-readable marker line, own line,
     newline-preceded. Trimmed of the DoE-local `_message_envelope.compose`/
     `render` prose-capping wrapper (a plugin-resident mechanism this repo
-    does not own or import) -- the prose itself is carried verbatim.
+    does not own or import). The body is `SIDECAR_INVITE_TEXT`.
     """
     return (
-        "\n\nYou have a run-report sidecar for this dispatch -- capture run "
-        "notes and any divergence there; filling it in is expected, not "
-        "optional.\n" + SIDECAR_PATH_MARKER_PREFIX + sidecar_path
+        "\n\n" + SIDECAR_INVITE_TEXT + "\n" + SIDECAR_PATH_MARKER_PREFIX + sidecar_path
     )
 
 

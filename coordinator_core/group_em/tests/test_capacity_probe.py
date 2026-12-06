@@ -246,6 +246,57 @@ def test_tree_age_stops_at_a_session_process_and_the_sampler_and_a_missing_age_r
     assert capacity_probe._posix_top_cpu(gap)[0]["tree_age_s"] == 10
 
 
+def test_a_cold_old_unattributed_parent_outside_the_top_n_is_appended(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions",
+                        lambda: {200: {"sessionId": "abcdef123456", "cwd": ""}})
+    hot = [_ps(500 + i, 1, "busy", 90.0 - i, 5) for i in range(capacity_probe.TOP_N)]
+    cold = _ps(300, 1, "python", 0.4, 3220)
+    young = _ps(301, 1, "python", 0.3, 100)
+    idle = _ps(302, 1, "python", 0.0, 9000)
+    session_owned = [_ps(200, 1, "claude", 0.2, 99999), _ps(201, 200, "node", 0.2, 5000)]
+    top = capacity_probe._posix_top_cpu(hot + [cold, young, idle] + session_owned)
+    pids = [e["pid"] for e in top]
+    assert pids[:capacity_probe.TOP_N] == [r["pid"] for r in hot]
+    assert pids[capacity_probe.TOP_N:] == [300]
+    assert top[-1]["session"] == "?" and top[-1]["tree_age_s"] == 3220
+
+
+def test_a_zero_pcpu_daemon_outside_the_top_n_is_not_appended(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    hot = [_ps(500 + i, 1, "busy", 90.0 - i, 5) for i in range(capacity_probe.TOP_N)]
+    daemon = _ps(77, 1, "mdworker", 0.0, 400000)
+    top = capacity_probe._posix_top_cpu(hot + [daemon])
+    assert [e["pid"] for e in top] == [r["pid"] for r in hot]
+
+
+def test_long_lived_system_daemon_outside_the_top_n_is_not_appended(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    hot = [_ps(500 + i, 1, "busy", 90.0 - i, 5) for i in range(capacity_probe.TOP_N)]
+    daemon = _ps(77, 1, "/usr/libexec/syslogd", 0.6, 400000)
+    top = capacity_probe._posix_top_cpu(hot + [daemon])
+    assert [e["pid"] for e in top] == [r["pid"] for r in hot]
+
+
+def test_long_lived_extras_are_capped(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    hot = [_ps(500 + i, 1, "busy", 90.0, 5) for i in range(capacity_probe.TOP_N)]
+    cold = [_ps(300 + i, 1, "python", 0.5, 3000) for i in range(6)]
+    top = capacity_probe._posix_top_cpu(hot + cold)
+    assert len(top) == capacity_probe.TOP_N + capacity_probe.LONG_LIVED_EXTRA
+
+
+def test_long_lived_scan_stops_at_the_scan_cap(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    hot = [_ps(500 + i, 1, "busy", 90.0, 5) for i in range(capacity_probe.TOP_N)]
+    young = [_ps(1000 + i, 1, "python", 5.0 - i * 0.001, 10) for i in range(capacity_probe._LONG_LIVED_SCAN)]
+    beyond = _ps(300, 1, "python", 0.2, 9000)
+    top = capacity_probe._posix_top_cpu(hot + young + [beyond])
+    assert 300 not in [e["pid"] for e in top]
+    within = _ps(301, 1, "python", 6.0, 9000)
+    top = capacity_probe._posix_top_cpu(hot + young + [within])
+    assert 301 in [e["pid"] for e in top]
+
+
 def test_rows_without_age_leave_tree_age_absent(monkeypatch):
     monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
     top = capacity_probe._posix_top_cpu([{"pid": 5, "ppid": 1, "comm": "x", "pcpu": 9.0, "rss_mb": 1}])
@@ -298,3 +349,16 @@ def test_top_cpu_never_raises(monkeypatch):
     monkeypatch.setattr(capacity_probe.gpu_sample, "host_system", lambda: "Linux")
     monkeypatch.setattr(capacity_probe, "_posix_ps", lambda: 1 / 0)
     assert capacity_probe._top_cpu() == []
+
+
+def test_extras_are_attributed_apart_so_a_reordering_attribute_cannot_leak_them(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    real = capacity_probe.box_load.attribute
+    monkeypatch.setattr(capacity_probe.box_load, "attribute", lambda p, m, s: list(reversed(real(p, m, s))))
+    hot = [_ps(500 + i, 1, "busy", 90.0 - i, 5) for i in range(capacity_probe.TOP_N)]
+    top = capacity_probe._posix_top_cpu(hot + [_ps(300, 1, "python", 0.4, 3220)])
+    assert sorted(e["pid"] for e in top) == sorted([300] + [r["pid"] for r in hot])
+
+
+def test_long_lived_tree_age_matches_idle_dwell():
+    assert capacity_probe.LONG_LIVED_TREE_AGE_S == capacity_probe.fleet_balance.IDLE_DWELL_S

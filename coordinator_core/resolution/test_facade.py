@@ -373,7 +373,10 @@ def test_probe_engine_reachability_reachable_via_registry_reports_its_rung(tmp_p
     assert verdict.remediation is None
 
 
-def test_probe_engine_reachability_unreachable_names_runnable_remediation_script(tmp_path: Path) -> None:
+def test_probe_engine_reachability_unreachable_names_runnable_remediation_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "log-home"))
     env = {
         "COORDINATOR_SETTINGS_HOME": str(tmp_path / "no-such-settings-home"),
         "HOME": str(tmp_path / "home"),
@@ -388,9 +391,17 @@ def test_probe_engine_reachability_unreachable_names_runnable_remediation_script
     assert "scripts/setup.py" in verdict.remediation
     assert not verdict.remediation.lstrip().startswith("/")
     assert "/coordinator:" not in verdict.remediation
+    assert "engine route:" in verdict.remediation
+    assert "did not run" in verdict.remediation
+    assert "repos.agent_klabauter" in verdict.remediation
+    assert "<settings-home>/state/engine-unreachable.log" in verdict.remediation
+    assert "engine unreachable" not in verdict.remediation
 
 
-def test_probe_engine_reachability_stale_registry_value_to_missing_dir_is_unreachable(tmp_path: Path) -> None:
+def test_probe_engine_reachability_stale_registry_value_to_missing_dir_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "log-home"))
     settings_home = tmp_path / "settings-home"
     (settings_home / "machine-local").mkdir(parents=True)
     stale_root = tmp_path / "no-longer-on-disk"

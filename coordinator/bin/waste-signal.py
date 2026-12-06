@@ -660,7 +660,7 @@ def _import_test_target_mapper() -> Callable[..., Optional[str]]:
             f"coordinator_core.ops.dispatch_emit.pathspec unimportable ({exc}) -- "
             "naming-convention test resolution needs this private engine binding and there is no "
             "local fallback"
-        )
+        ) from exc
     return engine_pathspec._map_written_path_to_test_target  # noqa: SLF001 - engine seam
 
 
@@ -1453,7 +1453,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             rendered = run_attribute_diff(args.attribute_diff)
         except AttributionError as exc:
-            print(f"waste-signal --attribute-diff: {exc}", file=sys.stderr)
+            from engine_failure import EFFECT_NOT_RUN, message
+
+            print(message("waste-signal --attribute-diff", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
             return 1
         _emit(json.dumps(rendered, indent=2), args.out)
         return 0

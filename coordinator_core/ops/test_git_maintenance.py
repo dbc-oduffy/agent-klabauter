@@ -460,6 +460,32 @@ def test_stamp_fires_on_a_clean_weekly_run(tmp_path: Path, monkeypatch: pytest.M
     assert stamped == [repo]
 
 
+def _liveness_file(repo: Path) -> Path:
+    from coordinator_core.ops.ceremony.housekeeping_liveness import liveness_path
+
+    return liveness_path(str(repo))
+
+
+def test_a_tier_on_a_plain_repo_writes_the_liveness_file(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+
+    result = gm.run_tier(repo, "weekly")
+
+    assert not result.errors
+    assert _liveness_file(repo).is_file()
+
+
+def test_a_tier_on_a_publish_mirror_writes_no_liveness_file(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    stamp = "0123456789abcdef0123456789abcdef01234567"
+    _git(repo, "commit", "-q", "--allow-empty", "-m", f"publish [source-head {stamp}]")
+
+    result = gm.run_tier(repo, "weekly")
+
+    assert not result.errors
+    assert not _liveness_file(repo).exists()
+
+
 def _loose_shas(repo: Path) -> set:
     objects = repo / ".git" / "objects"
     return {

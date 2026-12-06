@@ -33,11 +33,10 @@ def _family_fn(script: str) -> str:
 
 def test_opted_in_script_carries_the_family_arm_in_the_row_loop_and_the_late_loop(monkeypatch):
     script = _script(monkeypatch, _OPTED)
-    assert script.count("r.family ? _familyRun(r) : ") == 2
-    late = script[script.index("for (const r of _lateRows) {"):]
-    assert "async () => r.family ? _familyRun(r) : r.group ? _groupRun(r)" in late[:400]
-    row_loop = script[script.index("for (const r of _manifest.rows.filter((x) => x.wave === w))"):]
-    assert "r.kept_from ? _keptRun(r) : r.family ? _familyRun(r) : r.group ? _groupRun(r)" in row_loop
+    assert script.count("r.family ? _familyRun(r) : ") == 1
+    assert "r.kept_from ? _keptRun(r) : r.family ? _familyRun(r) : r.group ? _groupRun(r)" in script
+    assert "for (const r of _manifest.rows.filter((x) => x.wave === w)) _launchRow(r);" in script
+    assert "for (const r of _lateRows.filter((x) => x.wave === w)) _launchRow(r);" in script
 
 
 def test_non_opted_in_script_carries_no_family_bytes(monkeypatch):
@@ -101,7 +100,7 @@ def test_fallback_failure_is_blocked_and_still_keeps_both_attempts(monkeypatch):
 def test_bare_prompt_run_carries_the_leg_because_its_sizing_is_minted_at_run_time(monkeypatch, bad):
     script = _script(monkeypatch, _OPTED, sizing_rel=bad)
     assert "async function _familyRun(r)" in script
-    assert script.count("r.family ? _familyRun(r) : ") == 2
+    assert script.count("r.family ? _familyRun(r) : ") == 1
 
 
 def test_sizing_family_without_binding_carries_the_leg(monkeypatch):
@@ -117,7 +116,7 @@ def test_sizing_with_neither_opt_in_omits_the_leg(monkeypatch):
 
 def test_row_without_a_fallback_brief_keeps_the_family_attempt_and_never_reruns_on_an_empty_brief(monkeypatch):
     fn = _family_fn(_script(monkeypatch, {"family": "codex"}))
-    guard = fn.index("if (r.stage_role === 'write' || !r.fallback_brief_path) {")
+    guard = fn.index("if ((r.stage_role === 'write' && !_paid) || !r.fallback_brief_path) {")
     assert guard < fn.index("brief_path: r.fallback_brief_path")
     assert "return 'BLOCKED: ' + r.id + ' via ' + _fam.family" in fn[guard : fn.index("brief_path: r.fallback_brief_path")]
     assert fn.count("await agent(") == 2
@@ -141,7 +140,7 @@ def _run_family(monkeypatch, tmp_path, fallback_reply: dict, *, row: dict = _ROW
     script = _script(monkeypatch, _OPTED)
     body = script[script.index("  const _FAMILY_RESULT_SCHEMA = ") : script.index("\n  }\n", script.index("  async function _familyRun(r) {")) + 4]
     prog = (
-        "const _rowPrompt = () => 'P'; const log = () => {}; const _famOk = {};\n"
+        "const _rowPrompt = () => 'P'; const log = () => {}; const _famOk = {}; let _halted = null; const _runId = 'r';\n"
         f"const _replies = [{json.dumps({'v': family_reply})}, {json.dumps(fallback_reply)}]; let _n = 0;\n"
         "async function agent() { const x = _replies[_n++]; if (x.throw) throw new Error(x.throw); return x.v; }\n"
         f"{body}\n_familyRun({json.dumps(row)}).then((r) => console.log(r + ' ' + JSON.stringify({{ calls: _n }})));\n"
@@ -248,6 +247,35 @@ def test_write_row_family_failure_never_calls_the_fallback_whatever_the_verdict(
     assert rec["calls"] == 1 and rec["reported_family"] == "codex"
 
 
+_PAYMENT = {**_FAILED_FAMILY, "stage": "write", "blocked_reason": "family_authored:false: HTTP 402", "cli_failure": {"kind": "payment", "stderr_line": "HTTP 402"}}
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not installed")
+def test_write_row_payment_failure_with_a_brief_falls_back_to_claude(monkeypatch, tmp_path):
+    head, rec = _run_family(monkeypatch, tmp_path, {"v": "DONE: C1\nStatus: DONE"}, row=_WRITE_ROW, family_reply=_PAYMENT)
+    assert head.startswith("DONE: C1 via claude fallback after codex FAILED")
+    assert rec["calls"] == 2 and rec["reported_family"] == "claude" and len(rec["attempts"]) == 2
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not installed")
+@pytest.mark.parametrize("kind", ["auth", "launch", "exit"])
+def test_write_row_non_payment_cli_failure_still_halts_without_fallback(monkeypatch, tmp_path, kind):
+    reply = {**_PAYMENT, "cli_failure": {"kind": kind, "stderr_line": "x"}}
+    head, rec = _run_family(monkeypatch, tmp_path, {"v": "unused"}, row=_WRITE_ROW, family_reply=reply)
+    assert "no claude fallback" in head and rec["calls"] == 1
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not installed")
+def test_write_row_payment_failure_without_a_brief_still_blocks(monkeypatch, tmp_path):
+    row = {**_WRITE_ROW, "fallback_brief_path": ""}
+    head, rec = _run_family(monkeypatch, tmp_path, {"v": "unused"}, row=row, family_reply=_PAYMENT)
+    assert head.startswith("BLOCKED: C1") and rec["calls"] == 0
+
+
+def test_result_schema_names_payment_as_a_cli_failure_kind(monkeypatch):
+    assert '"enum": ["auth", "launch", "exit", "payment"]' in _script(monkeypatch, _OPTED)
+
+
 @pytest.mark.skipif(_NODE is None, reason="node not installed")
 def test_write_row_authored_ok_is_done_with_its_model(monkeypatch, tmp_path):
     head, rec = _run_family(monkeypatch, tmp_path, {"v": "unused"}, row=_WRITE_ROW, family_reply=_AUTHORED_OK)
@@ -274,12 +302,10 @@ def _family_resolver(monkeypatch):
     return seen
 
 
-
-def test_gate_leg_model_is_the_resolver_answer_not_the_raw_table(monkeypatch):
+def test_gate_wait_leg_model_is_the_resolver_answer_not_the_raw_table(monkeypatch):
     seen = _family_resolver(monkeypatch)
     agent_type, model = ask_compose.gate_agent_for_session(None)
     assert model == "haiku" and seen == [(agent_type, None)]
-
 
 
 def test_declared_effort_reads_the_resolver_answer_not_the_raw_table(monkeypatch):
@@ -288,13 +314,11 @@ def test_declared_effort_reads_the_resolver_answer_not_the_raw_table(monkeypatch
     assert effort == ask_compose._MECHANICAL_EFFORT and seen == [("coordinator:code-reviewer", None)]
 
 
-
 def test_declared_effort_keeps_a_refused_override_for_the_model_opt_to_refuse():
     effort = ask_compose._declared_effort("some-label", "coordinator:executor", "haiku")
     assert effort == ask_compose._MECHANICAL_EFFORT
     with pytest.raises(ask_compose._emit.MalformedAgentOverrideError):
         ask_compose._agent("p", label="l", phase="p", agent_type="coordinator:executor", schema={}, agent_model="haiku")
-
 
 
 def test_route_model_of_asks_the_resolver_for_a_table_type_an_override_and_a_definition_pin(monkeypatch):
@@ -309,7 +333,6 @@ def test_route_model_of_asks_the_resolver_for_a_table_type_an_override_and_a_def
     assert seen == [("coordinator:code-reviewer", None), ("acme:custom", "zai-glm-5-3"), ("acme:custom", "mistral-large-4")]
 
 
-
 @pytest.mark.parametrize("pin", ["zai-glm-5-3", "mistral-large-4"])
 def test_route_model_of_keeps_a_claude_em_on_claude_for_an_off_family_definition_pin(monkeypatch, pin):
     from coordinator_core.ops.dispatch_emit import agent_route
@@ -320,10 +343,8 @@ def test_route_model_of_keeps_a_claude_em_on_claude_for_an_off_family_definition
     assert agent_route._model_of("acme:custom", {}, pin) in ("haiku", "sonnet", "opus")
 
 
-
 def test_route_model_of_keeps_a_table_type_pinned_to_its_family_pin_for_a_claude_em(monkeypatch):
     from coordinator_core.ops.dispatch_emit import agent_route
 
     monkeypatch.setattr(ask_compose._emit._em_family, "em_family", lambda _root: "claude")
     assert agent_route._model_of("coordinator:code-reviewer", {}) == ask_compose._emit._AGENT_MODELS["coordinator:code-reviewer"]
-

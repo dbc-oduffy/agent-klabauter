@@ -7,8 +7,8 @@ Purpose: an EM whose run's terminal commit landed outside the workflow script ne
 
 Params: ``{parent_id}`` or ``{run_id}`` (a sibling's id; its parent is resolved from its status
 file or tracked parent copy). Reply: ``{exit_code, applied: false, parent_id, siblings:
-[{run_id, label, status}], released: [fire call], blocked, superseded?}``, siblings and released in
-fanout order.
+[{run_id, label, status}], ready: [fire call of each never-started sibling], released: [fire call],
+blocked, superseded?}``, siblings, ready and released in fanout order.
 
 Negative-spec:
   - Writes no file: no ``reconcile_running``, no ``claimed_write``; a ``running`` sibling whose
@@ -22,9 +22,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
+from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
 from coordinator_core.ops.dispatch_emit import run_close
+from coordinator_core.warp_fire import fire_command
 
 SIBLING_STATUS_OP = "dispatch.sibling_status"
 
@@ -71,6 +73,9 @@ def sibling_status(params: dict, root: Path) -> dict:
     except (ValueError, KeyError, TypeError):
         return _err(f"dispatch.sibling_status: unreadable parent record for {parent_id}")
     statuses, view = run_close.release_view(base, parent)
+    freed = set(view["released"])
+    fires = [(r, fire_command(r.slice_sizing)) for r in parent.runs]
+    ready = [fire for r, fire in fires if statuses[r.run_id] == contract.STATUS_READY or fire in freed]
     reply: dict[str, Any] = {
         "exit_code": 0,
         "applied": False,
@@ -78,6 +83,7 @@ def sibling_status(params: dict, root: Path) -> dict:
         "siblings": [
             {"run_id": r.run_id, "label": r.label, "status": statuses[r.run_id]} for r in parent.runs
         ],
+        "ready": ready,
         "released": view["released"],
         "blocked": view["blocked"],
     }
@@ -106,4 +112,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.sibling_status" handler: `sibling_status` over the repo root."""
     if repo_root is None:
         return _err("dispatch.sibling_status: repo_root is required")
-    return sibling_status(params, repo_root)
+    # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`, not the worktree
+    # root that holds scratch/warp.
+    try:
+        root = main_worktree_root(Path(repo_root))
+    except ValueError as exc:
+        return _err(f"dispatch.sibling_status: {exc}")
+    return sibling_status(params, root)

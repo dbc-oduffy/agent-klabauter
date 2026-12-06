@@ -1051,3 +1051,63 @@ def test_the_windowless_twin_with_a_record_lands_that_record(tmp_path: Path) -> 
 
     landed = bin_dst / (door_install.WINDOWLESS_IMAGE_NAME + ".provenance.json")
     assert json.loads(landed.read_text(encoding="utf-8")) == {"image_sha256": "abc"}
+
+
+def _stamp_drift_fixture(tmp_path, source_stamp, installed):
+    engine_root = tmp_path / "engine"
+    (engine_root / "coordinator_core").mkdir(parents=True)
+    if source_stamp is not None:
+        (engine_root / "coordinator_core" / "_engine_stamp").write_text(source_stamp, encoding="utf-8")
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    if installed is not None:
+        door_install.installed_provenance_path(bin_dst).write_text(installed, encoding="utf-8")
+    return bin_dst, engine_root
+
+
+_STAMP_DRIFT_CASES = {
+    "drift": ("sha:5dbe176f0000\n", json.dumps({"engine_stamp": "sha:7cb084f00000"})),
+    "equal": ("sha:5dbe176f0000\n", json.dumps({"engine_stamp": "sha:5dbe176f0000"})),
+    "no_sidecar": ("sha:5dbe176f0000\n", None),
+    "bad_json": ("sha:5dbe176f0000\n", "{not json"),
+    "sidecar_not_object": ("sha:5dbe176f0000\n", "[1]"),
+    "sidecar_no_stamp": ("sha:5dbe176f0000\n", json.dumps({"other": 1})),
+    "no_source_stamp": (None, json.dumps({"engine_stamp": "sha:7cb084f00000"})),
+    "empty_source_stamp": ("\n", json.dumps({"engine_stamp": "sha:7cb084f00000"})),
+}
+
+
+def test_stamp_drift_names_both_stamps(tmp_path) -> None:
+    bin_dst, engine_root = _stamp_drift_fixture(tmp_path, *_STAMP_DRIFT_CASES["drift"])
+    reason = door_install.launcher_engine_stamp_drift(bin_dst, engine_root)
+    assert reason == "launcher built from engine stamp sha:7cb084f0, source ships sha:5dbe176f"
+
+
+@pytest.mark.parametrize(
+    "case", ["equal", "no_sidecar", "bad_json", "sidecar_not_object", "sidecar_no_stamp", "no_source_stamp", "empty_source_stamp"]
+)
+def test_stamp_drift_none_when_equal_or_unreadable(tmp_path, case) -> None:
+    bin_dst, engine_root = _stamp_drift_fixture(tmp_path, *_STAMP_DRIFT_CASES[case])
+    assert door_install.launcher_engine_stamp_drift(bin_dst, engine_root) is None
+
+
+def test_stamp_drift_reference_is_source_not_sidecar(tmp_path) -> None:
+    bin_dst, engine_root = _stamp_drift_fixture(tmp_path, *_STAMP_DRIFT_CASES["equal"])
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"engine_stamp": "sha:5dbe176f0000", "source_engine_stamp": "sha:zzzz"}), encoding="utf-8"
+    )
+    assert door_install.launcher_engine_stamp_drift(bin_dst, engine_root) is None
+
+
+@pytest.mark.parametrize("case", sorted(_STAMP_DRIFT_CASES))
+def test_stamp_drift_parity_with_unimatrix_install(tmp_path, monkeypatch, case) -> None:
+    import importlib.util
+
+    src = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "unimatrix-install.py"
+    spec = importlib.util.spec_from_file_location("unimatrix_install_stamp_parity", src)
+    ui = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ui)
+
+    bin_dst, engine_root = _stamp_drift_fixture(tmp_path, *_STAMP_DRIFT_CASES[case])
+    monkeypatch.setattr(ui, "invoke_launcher_path", lambda: str(bin_dst / door_install.DOOR_INSTALLED_NAME))
+    assert door_install.launcher_engine_stamp_drift(bin_dst, engine_root) == ui._launcher_stamp_stale(engine_root)

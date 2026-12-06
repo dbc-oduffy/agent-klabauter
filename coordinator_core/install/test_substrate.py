@@ -1200,3 +1200,28 @@ def test_duplicate_cli_pair_warning_goes_to_stderr_not_stdout(tmp_path, capsys):
     assert target_map.get("some-cli") == "some-cli.py"
     assert captured.out == ""
     assert "duplicate CLI pair" in captured.err
+
+
+def test_ipc_import_stamps_the_engine_site_without_loading_the_provisioning_half(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    site = tmp_path / "engine-site"
+    site.mkdir()
+    (site / ".engine-site-stamp").write_text("%d.%d\n" % sys.version_info[:2], encoding="utf-8")
+    probe = (
+        "import json, sys; import coordinator_core.ipc as ipc; "
+        "from coordinator_core.install import engine_interpreter as ei; "
+        "print(json.dumps({'site_first': sys.path[0], 'loaded': sorted(m for m in ("
+        "'coordinator_core.install.write_surface', 'coordinator_core.install.timeouts') if m in sys.modules), "
+        "'surface': ei.WRITE_SURFACE.writer_id}))"
+    )
+    import os
+
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env, timeout=120, check=True)
+    seen = json.loads(out.stdout.strip().splitlines()[-1])
+    assert seen["site_first"] == str(site)
+    assert seen["loaded"] == []
+    assert seen["surface"] == "engine-site-provider"

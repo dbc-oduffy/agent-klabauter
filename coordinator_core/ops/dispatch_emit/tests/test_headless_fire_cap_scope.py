@@ -122,12 +122,12 @@ def _submit(tmp_path: Path, **extra) -> dict:
     ("env_vars", "extra", "headless_runner"),
     [
         ({}, {"caller": "codex-em"}, True),
-        ({"CLAUDECODE": "1"}, {"caller": "claude-em"}, True),
+        ({"CLAUDECODE": "1"}, {"caller": "claude-em"}, False),
         ({"CLAUDECODE": "1"}, {"caller": "claude-em", "executor": "headless"}, True),
         ({"CLAUDECODE": "1"}, {"caller": "claude-em", "executor": "claude"}, False),
         ({}, {"caller": "codex-em", "fire": False}, False),
     ],
-    ids=["codex-default", "claude-rpc-default", "claude-explicit-headless", "claude-executor", "no-fire"],
+    ids=["codex-default", "claude-native-default", "claude-explicit-headless", "claude-executor", "no-fire"],
 )
 def test_engine_ask_submit_names_the_runner_to_the_emit(tmp_path, monkeypatch, seen, env_vars, extra, headless_runner) -> None:
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: dict(env_vars))

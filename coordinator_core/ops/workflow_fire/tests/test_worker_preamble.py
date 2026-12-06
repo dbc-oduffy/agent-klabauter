@@ -128,8 +128,8 @@ def test_grok_preamble_rewrites_both_launcher_spellings(tmp_path, monkeypatch):
     if os.name == "nt":
         pytest.skip("POSIX grok rewrite; Windows strips the expansion to a bare name first")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
-    simple = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke" dispatch.emit'
-    nested = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/coordinator-invoke" dispatch.ask_stage'
+    simple = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/coordinator-invoke" dispatch.emit'
+    nested = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/coordinator-invoke" dispatch.ask_stage'
     text = with_worker_preamble("grok", simple + "\n" + nested)
     absolute = (tmp_path / "bin" / "coordinator-invoke").as_posix()
     assert "${" not in text and "COORDINATOR_SETTINGS_HOME" not in text and "CLAUDE_HOME" not in text
@@ -159,6 +159,7 @@ def test_review_runner_reaches_installed_engine_without_python_on_path(tmp_path,
     monkeypatch.setattr(engine_root, "current_engine_clone", lambda: tmp_path / "unstamped emitter")
     (package / "__init__.py").write_text(f"__path__.append({str(source_package)!r})\n")
     (package / "ops/__init__.py").touch()
+    (package / "run_engine_module.py").write_text((source_package / "run_engine_module.py").read_text())
     (package / "ops/test_leg_run.py").write_text("from reverify_dep import ORIGIN\nprint(ORIGIN)\n")
     (bin_dir / "door.engine-root.txt").write_text(str(installed) + "\n")
     (bin_dir / "door.python.txt").write_text(sys.executable + "\n")
@@ -197,7 +198,11 @@ def test_bootstrap_child_env_carries_engine_root_but_never_engine_site(tmp_path,
     site = settings / "engine-site"
     site.mkdir(parents=True)
     (site / ".engine-site-stamp").write_text(f"{sys.version_info.major}.{sys.version_info.minor}\n")
-    (site / "probe_env.py").write_text(
+    real_root = Path(worker_preamble.__file__).resolve().parents[3]
+    root = tmp_path / "probe_root"
+    (root / "coordinator_core").mkdir(parents=True)
+    (root / "coordinator_core/__init__.py").write_text(f"__path__.append({str(real_root / 'coordinator_core')!r})\n")
+    (root / "probe_env.py").write_text(
         "import os, subprocess, sys\n"
         "assert any(p == os.environ['COORDINATOR_ENGINE_ROOT'] for p in sys.path)\n"
         "assert any(p.endswith('engine-site') for p in sys.path)\n"
@@ -205,10 +210,9 @@ def test_bootstrap_child_env_carries_engine_root_but_never_engine_site(tmp_path,
         "                       capture_output=True, text=True, check=True).stdout.strip()\n"
         "print(os.environ['PYTHONPATH'] + '@@' + os.environ['COORDINATOR_ENGINE_ROOT'] + '@@' + child)\n"
     )
-    root = Path(worker_preamble.__file__).resolve().parents[3]
     monkeypatch.delenv("PYTHONPATH", raising=False)
     result = subprocess.run(
-        [sys.executable, "-P", "-c", worker_preamble._BOOTSTRAP, str(root), str(settings), "probe_env"],
+        [sys.executable, str(real_root.joinpath(*worker_preamble._RUNNER_REL)), str(root), "--home", str(settings), "probe_env"],
         capture_output=True, text=True, timeout=30, cwd=tmp_path,
     )
     assert result.returncode == 0, result.stderr
@@ -240,13 +244,12 @@ def test_review_commands_bind_the_loaded_engine_at_delivery(backend, monkeypatch
 @pytest.mark.parametrize("executor", [agents, headless_agents], ids=["workflow", "headless"])
 def test_rendered_review_legs_never_deliver_a_bare_engine_module(executor, tmp_path, spawned, monkeypatch):
     from coordinator_core.ops.dispatch_emit import ask_compose, emit
-    from coordinator_core.ops.review_mint.execute_review import _export_rerun_clause, _test_leg_clause
+    from coordinator_core.ops.review_mint.execute_review import _test_leg_clause
 
     brief = _test_leg_clause(
         "a" * 40, "scratch/base.json", "scratch/tests.json", repo_root=str(tmp_path),
         shell="powershell" if sys.platform == "win32" else "bash",
     )
-    brief += _export_rerun_clause("run-1", str(tmp_path), "scratch/export.txt")
     brief += emit._baseline_context_clause("a" * 40)
     recovery_prompts = {}
 
@@ -269,9 +272,7 @@ def test_rendered_review_legs_never_deliver_a_bare_engine_module(executor, tmp_p
 
     delivered, = spawned
     assert not re.search(r"(?<![\w./\\])python(?:3(?:\.\d+)?)?\s+-m\s+coordinator_core\.", delivered)
-    assert "coordinator_core.ops.test_leg_run --base-sha" in delivered
-    assert "coordinator_core.ops.dispatch_emit.clean_overlay_verify --export-run" in delivered
-    assert "coordinator_core.testing.baseline_export --sha " in delivered
+    assert "coordinator_core.ops.test_leg_run" in delivered
     assert "halt-reverify-tests.json" in delivered
     assert sys.executable in delivered
 

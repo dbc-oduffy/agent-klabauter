@@ -36,32 +36,25 @@ def _import_run_op_main():
     return run_op_main
 
 
+def _could_not_check(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import message
+
+    return message("verify-skill-anchor-links", exc, effect="COULD NOT CHECK: no citation was read.")
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(
-            f"verify-skill-anchor-links: COULD NOT CHECK — engine root did not resolve, "
-            f"so the op backing this gate was never located and no citation was read: {exc}",
-            file=sys.stderr,
-        )
-        return 2
-    except ImportError as exc:
-        print(
-            f"verify-skill-anchor-links: COULD NOT CHECK — engine root resolved but "
-            f"coordinator_core.cli_entry was not importable from it, "
-            f"so no citation was read: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_could_not_check(exc), file=sys.stderr)
         return 2
 
     try:
         code = run_op_main("coordinator_core.ops.verify_skill_anchor_links", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
         print(
-            f"verify-skill-anchor-links: COULD NOT CHECK — engine root resolved but "
-            f"coordinator_core.ops.verify_skill_anchor_links was not importable from it, "
-            f"so no citation was read: {exc}",
+            _could_not_check(exc),
             file=sys.stderr,
         )
         return 2

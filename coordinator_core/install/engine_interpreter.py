@@ -17,23 +17,19 @@ Public surface:
 """
 from __future__ import annotations
 
-import hashlib
 import os
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
 from coordinator_core import _settings_home
-from coordinator_core.install.timeouts import PACKAGE_INSTALL_SECS
-from coordinator_core.win_portability import no_console_creationflags
-from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
+# invariant: ipc._prepend_engine_site loads this module on every engine and hook start and calls only
+# stamp() and engine_site_dir(); the provisioning half (subprocess, shutil, hashlib, timeouts,
+# win_portability, write_surface) is imported inside its users and WRITE_SURFACE is built on first read.
 _DIR_NAME = "engine-site"
 _STAMP_NAME = ".engine-site-stamp"
-_PIP_TIMEOUT_S = PACKAGE_INSTALL_SECS
 _PROBE_TIMEOUT_S = 30
 
 
@@ -96,6 +92,8 @@ def health(interpreter_path: str, home: Optional[Path] = None) -> EngineSiteHeal
 
 
 def _specs_digest(dep_specs: Sequence[str]) -> str:
+    import hashlib
+
     return hashlib.sha256("\n".join(sorted(dep_specs)).encode("utf-8")).hexdigest()[:16]
 
 
@@ -106,6 +104,10 @@ def _minor_of(base_python: str) -> tuple[int, int]:
             return (sys.version_info[0], sys.version_info[1])
     except OSError:
         pass
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
     try:
         proc = subprocess.run(
             [base_python, "-c", "import sys;print('%d.%d' % sys.version_info[:2])"],
@@ -132,6 +134,12 @@ def ensure(base_python: str, dep_specs: Sequence[str], home: Optional[Path] = No
     (a broken build env, no network) must leave the prior engine-site in place;
     deleting it first strands every engine import on the box.
     """
+    import shutil
+    import subprocess
+
+    from coordinator_core.install.timeouts import PACKAGE_INSTALL_SECS
+    from coordinator_core.win_portability import no_console_creationflags
+
     want = _minor_of(base_python)
     digest = _specs_digest(dep_specs)
     if _read_stamp(home) == (want, digest):
@@ -145,7 +153,7 @@ def ensure(base_python: str, dep_specs: Sequence[str], home: Optional[Path] = No
             [base_python, "-m", "pip", "install", "--target", str(staging), *dep_specs],
             capture_output=True,
             text=True,
-            timeout=_PIP_TIMEOUT_S,
+            timeout=PACKAGE_INSTALL_SECS,
             **no_console_creationflags(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -167,25 +175,40 @@ def ensure(base_python: str, dep_specs: Sequence[str], home: Optional[Path] = No
     return site
 
 
-WRITE_SURFACE = WriteSurfaceDeclaration(
-    writer_id="engine-site-provider",
-    source_module="coordinator_core.install.engine_interpreter",
-    clauses=(
-        StaticClause(
-            entries=(
-                WriteSurfaceEntry(
-                    kind="file-path",
-                    path="<settings-home>/engine-site/",
-                    reason=(
-                        "ensure(): pip-installs the declared third-party deps into a "
-                        "staging sibling (`engine-site.staging-<pid>`) with "
-                        "`--target`, stamps it, then os.replace-swaps it in; the "
-                        "prior site is retired to `engine-site.retired-<pid>` and "
-                        "rmtree'd. All targets are the engine-site dir and its "
-                        "transient siblings under the settings home."
+def _write_surface() -> "WriteSurfaceDeclaration":
+    from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
+
+    return WriteSurfaceDeclaration(
+        writer_id="engine-site-provider",
+        source_module="coordinator_core.install.engine_interpreter",
+        clauses=(
+            StaticClause(
+                entries=(
+                    WriteSurfaceEntry(
+                        kind="file-path",
+                        path="<settings-home>/engine-site/",
+                        reason=(
+                            "ensure(): pip-installs the declared third-party deps into a "
+                            "staging sibling (`engine-site.staging-<pid>`) with "
+                            "`--target`, stamps it, then os.replace-swaps it in; the "
+                            "prior site is retired to `engine-site.retired-<pid>` and "
+                            "rmtree'd. All targets are the engine-site dir and its "
+                            "transient siblings under the settings home."
+                        ),
                     ),
                 ),
             ),
         ),
-    ),
-)
+    )
+
+
+# trap: write_surface_discovery and test_write_reaching_modules_declare find writers by a top-level
+# `WRITE_SURFACE` binding; this bare annotation binds no value, so `__getattr__` builds it on first read.
+WRITE_SURFACE: "WriteSurfaceDeclaration"
+
+
+def __getattr__(name: str) -> object:
+    if name == "WRITE_SURFACE":
+        value = globals()["WRITE_SURFACE"] = _write_surface()
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

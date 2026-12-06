@@ -287,7 +287,20 @@ def test_settings_home_resolves_with_only_userprofile_set() -> None:
     returned "" and silently disabled every downstream resolution rung."""
     env = {"USERPROFILE": "C:\\Users\\tester"}
     result = _settings_home_dir_from_env(env)
-    assert result == os.path.join("C:\\Users\\tester", ".coordinator-claude-settings")
+    assert result == os.path.join("C:\\Users\\tester", ".agent-coordinator-settings")
+
+
+def test_settings_home_dir_follows_the_pinned_rule_for_both_directory_names(tmp_path: Path) -> None:
+    env = {"CLAUDE_HOME": str(tmp_path)}
+    legacy = tmp_path / ".coordinator-claude-settings"
+    legacy.mkdir()
+    assert _settings_home_dir_from_env(env) == str(legacy)
+    new = tmp_path / ".agent-coordinator-settings"
+    new.mkdir()
+    assert _settings_home_dir_from_env(env) == str(new)
+    assert _settings_home_dir_from_env({**env, "COORDINATOR_SETTINGS_HOME": str(legacy)}) == str(new)
+    other = str(tmp_path / "elsewhere")
+    assert _settings_home_dir_from_env({**env, "COORDINATOR_SETTINGS_HOME": other}) == other
 
 
 def test_content_root_durable_rung_resolves_with_only_userprofile_set(tmp_path: Path) -> None:

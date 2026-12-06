@@ -25,7 +25,7 @@ def seeded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder.mkdir(parents=True)
     (folder / keys.ROUTES_INDEX).write_text("# guard routes\n", encoding="utf-8")
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
-    monkeypatch.setattr(keys, "ROUTES_DIR_DISPLAY", str(folder))
+    monkeypatch.setattr(keys, "routes_dir_display", lambda: str(folder))
     monkeypatch.setattr(
         engine,
         "_discover_guards",

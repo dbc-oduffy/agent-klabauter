@@ -159,7 +159,9 @@ def main(argv: list[str]) -> int:
         agent_klabauter_root = require_dispatch_engine_on_path()
         from coordinator_core.daily_day import local_day
     except RuntimeError as exc:
-        _err(f"[step3] ERROR: lib not found — engine-root resolution failed: {exc}")
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        _err(message("workday-complete-step3-consolidate", exc, effect=EFFECT_NOT_RUN))
         return 5
 
     from coordinator_core.win_portability import no_console_creationflags, run_forwarding

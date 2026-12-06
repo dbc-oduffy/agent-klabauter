@@ -87,7 +87,7 @@ set -euo pipefail
 if command -v coordinator-settings-home >/dev/null 2>&1; then
   RENDEZVOUS="$(coordinator-settings-home)/state/handoffs"
 else
-  RENDEZVOUS="${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings/state/handoffs"
+  RENDEZVOUS="${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings/state/handoffs"
 fi
 mkdir -p "$RENDEZVOUS"
 cat > "$RENDEZVOUS/install-synthleaf.md" <<'BATON'
@@ -181,7 +181,7 @@ def test_driven_leaf_seed_sweep_pickup(tmp_path: Path, monkeypatch: pytest.Monke
     # the same seam (`settings_home()`) the production seed/sweep code
     # honors, while HOME/CLAUDE_HOME/COORDINATOR_SETTINGS_HOME still carry the
     # developer's real values (the `real_home` opt-out). A hardcoded
-    # `Path.home()/.coordinator-claude-settings` passes vacuously on any
+    # `Path.home()/.agent-coordinator-settings` passes vacuously on any
     # machine with COORDINATOR_SETTINGS_HOME or CLAUDE_HOME set, proving
     # nothing about hermeticity there.
     real_rendezvous = _real_settings_home() / "state" / "handoffs"

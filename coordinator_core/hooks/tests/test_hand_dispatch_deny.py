@@ -41,7 +41,8 @@ def strict(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_top_level_planner_is_denied_naming_sizing_before_plan(strict, stype) -> None:
     out = mod.hand_dispatch_deny(_payload(stype), stype)
     reason = _advises(out)
-    assert reason.index("Skill(coordinator:sizing)") < reason.index("Skill(coordinator:plan)")
+    assert "Skill(coordinator:sizing)" not in reason
+    assert reason.index("coordinator:engine-ask") < reason.index("Skill(coordinator:plan)")
     assert "mise-prep" not in reason
 
 

@@ -1,4 +1,4 @@
-"""Process-time and spawn-count budget for the terminal-sizing drain (DR-344 bar: 500 ms).
+"""Process-time and spawn-count budget for the terminal-sizing drain (bar: 500 ms).
 
 Seeds a throwaway corpus (default 701 movable terminal sizings, 194 forward-plan-not-terminal
 terminal sizings, 2016 warp run records) and measures each leg as this process's CPU

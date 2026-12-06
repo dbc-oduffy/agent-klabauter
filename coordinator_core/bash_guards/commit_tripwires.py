@@ -1176,7 +1176,7 @@ def check_undeclared_staged_deletion(
     second ``--name-status`` probe that are now one call. That is not
     incidental tidiness -- this runs on the commit hot path, where the
     brightline budget is 500ms end-to-end and process creation, not the
-    query, is the cost (DR-344).
+    query, is the cost.
 
     Fails open (``None``) when the message is not on the command line -- see
     ``_commit_message_from_tokens``.

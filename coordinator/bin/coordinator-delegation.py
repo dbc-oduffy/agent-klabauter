@@ -231,13 +231,12 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"coordinator-delegation: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-delegation", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
-        print(
-            f"coordinator-delegation: coordinator_core.session.fleet_delegation not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-delegation", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if subcmd == "grant":

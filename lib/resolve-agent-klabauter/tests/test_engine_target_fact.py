@@ -3,7 +3,7 @@ coordinator/lib/resolve-agent-klabauter/tests/test_engine_target_fact.py
 
 Chunk C3 (docs/plans/2026-08-16-one-engine-for-the-whole-box.md): the
 box-wide ``engine.target`` fact — one declared value, resolvable through
-``~/.coordinator-claude-settings``, exactly two values (``main``,
+``~/.agent-coordinator-settings``, exactly two values (``main``,
 ``candidate``). No per-repo axis exists to set this.
 
 Covers, against the shim's own ``resolve_engine_target``:

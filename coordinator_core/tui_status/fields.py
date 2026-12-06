@@ -4,165 +4,170 @@ An unobserved field prints `unknown`, never 0 and never a full gauge.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
+import os
 import re
-from collections.abc import Iterable
-from pathlib import Path
-from typing import Any
+import unicodedata
+from collections.abc import Iterable, Mapping
 
 from coordinator_core.agent_pipe.contract import peers_path
-from coordinator_core.bin_lib_binding import exec_module_bin_bound
 
 UNKNOWN = "unknown"
+PARTIAL_MARK = "+ [coverage incomplete]"  # appended to the cost with no separator: "~$1.00+ [coverage incomplete]"
 
 
 def resolve_name(vendor: str, ids: Iterable[str]) -> str | None:
-    """Unimatrix name of the single `vendor` peer row whose target is in `ids`; None on zero or several matches.
-
-    A registered session (address_version 1) whose name is among the matches wins.
-    """
+    """Read the router's published name for an exact session ID, or None without a unique match."""
     wanted = {i for i in ids if isinstance(i, str) and i}
     if not wanted:
         return None
     try:
-        value = json.loads(peers_path().read_text(encoding="utf-8"))
-        rows = value.get("peers", []) if isinstance(value, dict) else value
-        matches = sorted({row["name"] for row in rows if isinstance(row, dict)
-                          and row.get("vendor") == vendor and row.get("target") in wanted
-                          and isinstance(row.get("name"), str)})
-    except (OSError, ValueError, TypeError, KeyError):
-        matches = []
-    if len(matches) > 1:
-        try:
-            from coordinator_core.session import external_registry
-            for sid in sorted(wanted):
-                owned = external_registry.lookup(sid)
-                if owned and owned.get("address_version") == 1 and owned.get("name") in matches:
-                    return owned["name"]
-        except (OSError, ValueError, TypeError, KeyError):
-            pass
-        return None
-    if matches:
-        return matches[0]
-    return _session_source_name(vendor, wanted)
-
-
-_BIN_SCRIPTS: dict[str, object | None] = {}
-
-
-def _bin_script(filename: str, modname: str):
-    """Load a `coordinator/bin` script by path, once per process; None when absent or failing to import.
-
-    Cold load measured 25ms (grok) and 4ms (router). A failed import is cached as None.
-    """
-    if filename in _BIN_SCRIPTS:
-        return _BIN_SCRIPTS[filename]
-    _BIN_SCRIPTS[filename] = _load_bin_script(filename, modname)
-    return _BIN_SCRIPTS[filename]
-
-
-def _load_bin_script(filename: str, modname: str):
-    path = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / filename
-    try:
-        spec = importlib.util.spec_from_file_location(modname, path)
-        module = importlib.util.module_from_spec(spec)
-        exec_module_bin_bound(spec.loader, module, str(path.parent))
-        return module
-    except Exception:
-        return None
-
-
-def _session_source_name(vendor: str, wanted: set[str]) -> str | None:
-    """Roster name for a grok or agy session absent from peers.json, derived as the peer router derives it.
-
-    Grok: the `active_sessions.json` row for the session id. Agy: the `agy-legs/<conversation>.json`
-    record beside peers.json. Reads only; no liveness probe.
-    """
-    try:
-        if vendor == "grok":
-            grok = _bin_script("unimatrix-peer-grok.py", "unimatrix_peer_grok")
-            if grok is None:
-                return None
-            rows = json.loads((grok.grok_home() / "active_sessions.json").read_text(encoding="utf-8"))
-            found = sorted({grok.peer_name(r["session_id"], r["cwd"]) for r in rows if isinstance(r, dict)
-                            and r.get("session_id") in wanted and isinstance(r.get("cwd"), str) and r["cwd"]})
-        elif vendor == "agy":
-            router = _bin_script("unimatrix-peer-router.py", "unimatrix_peer_router")
-            if router is None:
-                return None
-            found = []
-            for conv in sorted(wanted):
-                if not re.fullmatch(r"[A-Za-z0-9_-]+", conv):
-                    continue
-                try:
-                    rec = json.loads((peers_path().parent / "agy-legs" / f"{conv}.json").read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if isinstance(rec, dict) and rec.get("conversation") == conv:
-                    found.append(router.readable_peer_name("agy", conv, rec.get("cwd")))
-            found = sorted(set(found))
-        else:
+        with (peers_path().parent / "router" / "footer-routes.json").open("rb") as stream:
+            data = stream.read((1 << 20) + 1)
+        if len(data) > 1 << 20:
             return None
-        return found[0] if len(found) == 1 else None
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        value = json.loads(data)
+    except (OSError, ValueError, RuntimeError):
         return None
+    routes = value.get(vendor) if isinstance(value, dict) else None
+    if not isinstance(routes, dict):
+        return None
+    matches = {name for sid in wanted if isinstance(name := routes.get(sid), str) and name}
+    return matches.pop() if len(matches) == 1 else None
 
 
-def _statusline() -> Any:
-    """`coordinator/bin/statusline.py`, the one status-line formatter; raises ImportError when it cannot load."""
-    module = _bin_script("statusline.py", "coordinator_statusline")
-    if module is None:
-        raise ImportError("coordinator/bin/statusline.py did not load")
-    return module
-
-
-def payload_model(payload: dict) -> str | None:
-    """The model a host's status payload names: `model.display_name`, `model.id`, or a bare `model` string."""
-    model = payload.get("model")
-    if isinstance(model, dict):
-        model = model.get("display_name") or model.get("id")
-    return model if isinstance(model, str) and model else None
-
-
-def payload_effort(payload: dict) -> str | None:
-    """The reasoning effort a host's status payload names, under any of the keys hosts use; None when absent."""
-    model = payload.get("model")
-    for source in (payload, model if isinstance(model, dict) else {}):
-        for key in ("effort", "reasoning_effort", "effort_level"):
-            value = source.get(key)
-            if isinstance(value, dict):
-                value = value.get("level")
-            if isinstance(value, str) and value:
-                return value
+def terminal_columns() -> int | None:
+    """Read the footer's column budget without starting a process."""
+    try:
+        columns = int(os.environ.get("COLUMNS", ""))
+    except ValueError:
+        columns = 0
+    if columns > 0:
+        return columns
+    for fd in (1, 2, 0):
+        try:
+            columns = os.get_terminal_size(fd).columns
+        except OSError:
+            continue
+        if columns > 0:
+            return columns
+    if hasattr(os, "ctermid"):
+        try:
+            with open(os.ctermid(), "rb") as tty:
+                return os.get_terminal_size(tty.fileno()).columns or None
+        except OSError:
+            pass
     return None
 
 
-def spend_text(usd: object, partial: bool = False) -> str | None:
-    """`~$N.NN[+]`, or None when unobserved; see `statusline.spend_text`."""
-    return _statusline().spend_text(usd, partial)
+def _gauge(pct: float, ascii_context: bool, label: str) -> str:
+    filled = max(0, min(5, round(pct / 20)))
+    if ascii_context:
+        cells = "#" * filled
+    else:
+        cells = "▰" * filled + "▱" * (5 - filled)
+    return f"{cells} {label}" if cells else label
 
 
-def canonical_line(name: str | None = None, model: str | None = None, effort: str | None = None,
-                   context_pct: float | None = None, spend: str | None = None, workflow: str | None = None) -> str:
-    """The one status line: `name · model · effort · gauge · spend[ · workflow]`; see `statusline.canonical_line`."""
-    return _statusline().canonical_line(name, model, effort, context_pct, spend, workflow)
+CONTEXT_BASES = {"compaction": "ctx", "window": "win"}
 
 
-def footer(run: object | None, *, idle: bool = False) -> str | None:
-    """The one workflow footer token: `wf <run-id> <outcome or stage>[ exit N]`, `wf idle`, or None.
+def format_line(name: str | None, context_pct: float | None, usd: float | None,
+                partial: bool = False, middle: tuple[str, ...] = (), *,
+                ascii_context: bool = False, basis: str = "compaction",
+                run: object | None = None, columns: int | None = None, run_slot: bool = False) -> str:
+    """Render the visible footer, with the whole name and telemetry ahead of optional fields.
 
-    `run` is a session-status run record (run_id, terminal_outcome, stage, exit_code). None yields `wf idle`
-    when `idle` is set, else None. The run id is whole so it stays selectable and copyable.
+    `context_pct` is the percent used, filling the gauge toward 100. `basis` names what 100 means:
+    `compaction` renders `N% ctx` (100 is the compaction threshold) and `window` renders `N% win`
+    (100 is the whole context window, for a family with no compaction threshold).
+
+    `run_slot` renders the run as `wf <run_id> <state> -> <tail>`, shedding the tail before the slot.
+
+    Omit the route slot until a name is available. A width budget drops optional fields
+    and gauge cells before dropping telemetry.
+    """
+    identity = (name,) if name else ()
+    estimate = UNKNOWN if usd is None else f"~${usd:.2f}"
+    partial = usd is not None and partial
+    cost = estimate + (PARTIAL_MARK if partial else "")
+    if basis not in CONTEXT_BASES:
+        raise ValueError(f"basis must be one of {sorted(CONTEXT_BASES)}, not {basis!r}")
+    plain_context = UNKNOWN if context_pct is None else f"{context_pct:.0f}% {CONTEXT_BASES[basis]}"
+    context = UNKNOWN if context_pct is None else _gauge(context_pct, ascii_context, plain_context)
+    workflow = footer(run, compact=not run_slot)
+    sep = " · "
+    if columns is None:
+        return sep.join((*identity, context, cost, *((workflow,) if workflow else ()), *middle))
+
+    line = sep.join((*identity, context, cost))
+    if _columns(line) <= columns:
+        forms = (workflow, footer(run, compact=not run_slot, tail=False),
+                 footer(run, compact=True, label=True)) if workflow and run_slot else (
+            (workflow, footer(run, compact=not run_slot, tail=False)) if workflow else ())
+        for slot in (forms, *((m,) for m in middle)):
+            for extra in dict.fromkeys(slot):
+                candidate = line + sep + extra
+                if _columns(candidate) <= columns:
+                    line = candidate
+                    break
+        return line
+    short_cost = estimate + ("+" if partial else "")
+    for tail in ((plain_context, cost), (plain_context, short_cost), (plain_context,), (short_cost,)):
+        line = sep.join((*identity, *tail))
+        if _columns(line) <= columns:
+            return line
+    return name or ""
+
+
+def _columns(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+               for ch in text if not unicodedata.combining(ch))
+
+
+_LABEL_FULL_ID = re.compile(r"^(?P<kind>[A-Za-z][A-Za-z0-9]*)-\d{8}T\d{6}-(?P<tail>[0-9a-f]{6})$")
+_LABEL_MAX = 16
+
+
+def run_label(run_id: str) -> str:
+    """Short displayed run id that always keeps the id's distinguishing tail.
+
+    `ask-20261203T212859-001d69` shows as `ask-001d69`; any other id over 16 characters keeps its first 8 and
+    last 6 around an ellipsis. The label names a run on screen only; every action uses the full `run_id`.
+    """
+    if match := _LABEL_FULL_ID.match(run_id):
+        return f"{match['kind']}-{match['tail']}"
+    if len(run_id) <= _LABEL_MAX:
+        return run_id
+    return f"{run_id[:8]}…{run_id[-6:]}"
+
+
+def footer(run: object | None, *, idle: bool = False, compact: bool = False, tail: bool = True,
+           label: bool = False) -> str | None:
+    """Project a run record as `wf <run_id> <state>` plus an optional tail; `compact` drops the run id and the tail.
+
+    `state` is the terminal outcome when there is one, else the stage. The tail is ` -> stale` for a stale run,
+    ` -> <next_action>` for a live one, and absent for a terminal run, a run without a next action, or `tail=False`.
+    `compact` with `label` keeps the run's `run_label` in place of the whole id.
     """
     if run is None:
         return "wf idle" if idle else None
-    field = run.get if isinstance(run, dict) else lambda key: getattr(run, key, None)
-    run_id = field("run_id")
+    get = run.get if isinstance(run, Mapping) else lambda key: getattr(run, key, None)
+    run_id = get("run_id")
     if not isinstance(run_id, str) or not run_id:
         return None
-    token = f"wf {run_id} {field('terminal_outcome') or field('stage') or UNKNOWN}"
-    code = field("exit_code")
+    outcome = get("terminal_outcome")
+    state = outcome or get("stage") or UNKNOWN
+    if compact:
+        token = f"wf {run_label(run_id)} {state}" if label else f"wf {state}"
+    else:
+        token = f"wf {run_id} {state}"
+    code = get("exit_code")
     if isinstance(code, int) and not isinstance(code, bool) and code != 0:
         token += f" exit {code}"
+    if tail and not compact and not outcome and get("freshness") != "terminal":
+        if get("freshness") == "stale":
+            token += " -> stale"
+        elif isinstance(action := get("next_action"), str) and action:
+            token += f" -> {action}"
     return token

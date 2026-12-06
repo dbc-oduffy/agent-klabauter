@@ -70,6 +70,7 @@ PARSE_COUNT_ENV = "AMP_CORPUS_SETUP_PARSE_COUNT_FILE"
 PROFILE_ENV = "AMP_CORPUS_SETUP_PROFILE_FILE"
 CPROFILE_ENV = "AMP_CORPUS_SETUP_CPROFILE_FILE"
 BEFORE_ENV = "AMP_CORPUS_SETUP_BEFORE_MANIFEST"
+# The commit that landed the persisted-index gate; `--before-ref` serves files changed between REF and it.
 LANDED_REF = "56c91a1610"
 TESTS_PKG = "coordinator_core/tests/"
 SPAWN_EVENTS = frozenset({"subprocess.Popen", "os.system", "os.spawn", "os.posix_spawn", "os.startfile"})
@@ -103,7 +104,8 @@ class _ParseCounter:
         def counting(*args, **kwargs) -> ast.AST:
             self.count += 1
             if self._on_call is not None:
-                self._on_call(sys._getframe(1))
+                name = kwargs.get("filename", args[1] if len(args) > 1 else "")
+                self._on_call(sys._getframe(1), os.fspath(name) if isinstance(name, (str, os.PathLike)) else "")
             return self._real(*args, **kwargs)
 
         setattr(ast, "parse", counting)
@@ -117,6 +119,52 @@ def _rel(path: str) -> str:
         return Path(path).resolve().relative_to(_REPO).as_posix()
     except (ValueError, OSError):
         return path
+
+
+_SPAWN_WRAPPER_FILES = frozenset(
+    {"subprocess.py", "os.py", "amp_corpus_setup.py", "contextlib.py", "spawn_counter.py"}
+)
+HARNESS_FLOOR = "harness_floor"
+FIXTURE_PARSE = "fixture_outside_repo"
+SOURCE_STRING_PARSE = "source_string"
+SCOPE_FILE_PARSE = "scope_file_parsed"
+
+
+def classify_parse(caller: str, parsed: str, scope_roots: tuple[str, ...]) -> str:
+    """Where one `ast.parse` call belongs: pytest and `inspect` themselves (`harness_floor`), a file
+    outside the repo such as a tmp_path fixture (`fixture_outside_repo`), a source string
+    (`source_string`), or a repo file under `scope_roots`, which the persisted index serves
+    (`scope_file_parsed`, the class that must stay empty). `caller` and `parsed` are `_rel` forms."""
+    if os.path.isabs(caller):
+        return HARNESS_FLOOR
+    if not parsed or parsed == "<source string>":
+        return SOURCE_STRING_PARSE
+    if os.path.isabs(parsed):
+        return FIXTURE_PARSE
+    if any(parsed == root or parsed.startswith(root + "/") for root in scope_roots):
+        return SCOPE_FILE_PARSE
+    return FIXTURE_PARSE
+
+
+def _parse_classes() -> dict[str, dict[str, int]]:
+    mod = sys.modules.get(GATE_MODULES["per-item"])
+    roots = tuple(getattr(mod, "_GATE_SCOPE_ROOTS", ()))
+    classes: dict[str, dict[str, int]] = collections.defaultdict(dict)
+    for entry, count in _PROFILE.parse_files.items():
+        caller, _, parsed = entry.partition(" -> ")
+        bucket = classes[classify_parse(caller, parsed, roots)]
+        bucket[caller] = bucket.get(caller, 0) + count
+    return dict(classes)
+
+
+def _spawn_caller() -> str:
+    """The audit event's immediate caller: the nearest stack frame outside `subprocess`/`os` and this plugin."""
+    frame = sys._getframe(2)
+    while frame is not None and os.path.basename(frame.f_code.co_filename) in _SPAWN_WRAPPER_FILES:
+        frame = frame.f_back
+    if frame is None:
+        return "<unknown>"
+    return f"{_rel(frame.f_code.co_filename)}::{frame.f_code.co_name}:{frame.f_lineno}"
 
 
 class _Profile:
@@ -134,6 +182,8 @@ class _Profile:
         self.spawn_events: collections.Counter = collections.Counter()
         self.spawn_by_phase: collections.Counter = collections.Counter()
         self.spawn_labels: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+        self.spawn_callers: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+        self.parse_files: collections.Counter = collections.Counter()
         self.collectors: dict[str, float] = {}
         self.collect_errors = 0
         self.outcomes: collections.Counter = collections.Counter()
@@ -148,10 +198,12 @@ class _Profile:
         kind, nodeid = self.phase
         return f"{kind}:{nodeid}" if nodeid else kind
 
-    def on_parse(self, frame) -> None:
+    def on_parse(self, frame, filename: str = "") -> None:
         if not self.active:
             return
-        self.parse_callers[f"{_rel(frame.f_code.co_filename)}::{frame.f_code.co_name}"] += 1
+        caller = f"{_rel(frame.f_code.co_filename)}::{frame.f_code.co_name}"
+        self.parse_callers[caller] += 1
+        self.parse_files[f"{caller} -> {_rel(filename) if filename else '<source string>'}"] += 1
         self.parse_by_phase[self.key()] += 1
 
     def on_audit(self, event: str, args: tuple) -> None:
@@ -161,6 +213,7 @@ class _Profile:
         self.spawn_by_phase[self.key()] += 1
         label = " ".join(str(a) for a in (args[1] if event == "subprocess.Popen" and len(args) > 1 else args[:1]))
         self.spawn_labels[self.key()][label[:90]] += 1
+        self.spawn_callers[self.key()][_spawn_caller()] += 1
 
 
 _session_parses = _ParseCounter()
@@ -362,10 +415,16 @@ def _profile_payload(exitstatus) -> dict:
         mod = sys.modules.get(name)
         loader = getattr(getattr(mod, "__spec__", None), "loader", None)
         loaders[name] = type(loader).__name__ if loader is not None else None
-    served = {n: {**info, **{"read_shim_hits": sum(_PROFILE.read_shim_hits.values())}} for n, info in _PROFILE.served.items()}
+    shim_hits = sum(_PROFILE.read_shim_hits.values())
+    served = {n: {**info, "read_shim_hits_all_modules": shim_hits} for n, info in _PROFILE.served.items()}
     spawning = sorted(
         (
-            {"phase": key, "spawns": count, "labels": dict(_PROFILE.spawn_labels[key].most_common(3))}
+            {
+                "phase": key,
+                "spawns": count,
+                "labels": dict(_PROFILE.spawn_labels[key].most_common(3)),
+                "callers": dict(_PROFILE.spawn_callers[key].most_common(5)),
+            }
             for key, count in _PROFILE.spawn_by_phase.items()
         ),
         key=lambda r: -r["spawns"],
@@ -385,6 +444,8 @@ def _profile_payload(exitstatus) -> dict:
         "ast_parse_calls": _profile_parses.count,
         "ast_parse_by_phase": dict(_PROFILE.parse_by_phase.most_common()),
         "ast_parse_by_caller": dict(_PROFILE.parse_callers.most_common(30)),
+        "ast_parse_by_caller_file": dict(_PROFILE.parse_files.most_common(80)),
+        "ast_parse_by_class": _parse_classes(),
         "spawn_events": dict(_PROFILE.spawn_events),
         "spawns_by_phase": spawning,
         "collect_errors": _PROFILE.collect_errors,
@@ -594,7 +655,7 @@ def _served_manifest(ref: str, work: Path) -> dict:
     src_dir = work / "before-src"
     src_dir.mkdir()
     manifest = {}
-    for rel in listed.stdout.decode().split():
+    for rel in listed.stdout.decode().splitlines():
         leaf = rel[len(TESTS_PKG):]
         if not (rel.startswith(TESTS_PKG) and rel.endswith(".py") and "/" not in leaf):
             continue
@@ -759,10 +820,12 @@ def _print_profile(rec: dict) -> None:
         print(f"  collector {ms:8.1f}ms {name}")
     for nodeid, t in list(prof["tests"].items())[:10]:
         print(f"  test {t['total_ms']:8.1f}ms parses={sum(t[k] for k in t if k.endswith('_parses'))} {nodeid}")
+    for cls, callers in prof.get("ast_parse_by_class", {}).items():
+        print(f"  parse class {cls}: {sum(callers.values())} {callers}")
     for caller, n in list(prof["ast_parse_by_caller"].items())[:10]:
         print(f"  parse {n:>6} {caller}")
     for row in prof["spawns_by_phase"][:10]:
-        print(f"  spawn {row['spawns']:>4} {row['phase']} {row['labels']}")
+        print(f"  spawn {row['spawns']:>4} {row['phase']} callers={row['callers']} {row['labels']}")
 
 
 def main(argv=None) -> int:
@@ -775,6 +838,8 @@ def main(argv=None) -> int:
     ap.add_argument("--before-ref", metavar="REF", help="with --pytest-process: also measure the gates served from REF")
     ap.add_argument("--worker", nargs=4, metavar=("GATE", "IMPL", "AXIS", "STATE"), help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if (args.profile or args.before_ref) and args.pytest_process is None:
+        ap.error("--profile and --before-ref need --pytest-process")
     if args.worker:
         gate, impl, axis, state = args.worker
         return _worker(gate, impl, axis, Path(state))

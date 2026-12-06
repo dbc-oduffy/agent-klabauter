@@ -162,7 +162,7 @@ _COMMAND_LINE_RE = re.compile(r"^[ \t]*" + re.escape(COMMAND_LINE_LABEL) + r"[ \
 #: from that module. `_alternative_liveness` executes
 #: `discover_write_guard_names()` at import time, which pulls in
 #: `write_guards.engine` and through it the entire `coordinator_core.ops`
-#: registry -- 480-710ms of process time, charged to DR-344's 500ms budget on
+#: registry -- 480-710ms of process time, charged to the 500ms budget on
 #: every repeat firing of the fleet's most-fired advisory. The lazy import that
 #: used to sit inside `terse_alternative_text` avoided the CIRCULAR-import
 #: problem noted above but not the COST one: deferring an import does not make

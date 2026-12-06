@@ -47,8 +47,12 @@ class OnePasswordLocked(RuntimeError):
 
 
 def settings_home():
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _no_window():

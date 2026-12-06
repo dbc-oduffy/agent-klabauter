@@ -66,6 +66,7 @@ def test_an_unbound_call_writes_nothing(repo):  # noqa: F811
     _git(repo)
     _registry(repo)
     _put(repo)
+    (repo / "src" / "app" / "settings").mkdir(parents=True)
     before = (repo / REL).read_text(encoding="utf-8")
     reply = _handler({"sizing_path": REL, "writes": SCOPE}, repo_root=repo)
     assert dc.DESIGN_BRIEF_KEY in reply

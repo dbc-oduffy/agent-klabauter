@@ -59,7 +59,7 @@ def test_halt_next_action_names_clear_gate_then_refire() -> None:
     assert "_manifest.gated_rows" in gated
     assert 'plan.tasks.mutate {"verb":"clear-gate"' in gated
     assert "g.owner_repo" in gated and "g.id" in gated and "_manifest.owed_plan" in gated
-    assert gated.index("clear-gate") < gated.index("Then refire")
+    assert gated.index("clear-gate") < gated.index("Then resume")
     assert ask_compose._refire_js(_SIZING) in gated
     assert ask_compose._no_manifest_next_action_js(_SIZING) in gated
 

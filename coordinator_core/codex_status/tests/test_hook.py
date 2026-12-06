@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import time
 from pathlib import Path
 
 from coordinator_core.codex_status import hook
+from coordinator_core.tui_status.fields import PARTIAL_MARK
 import pytest
 
 SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
@@ -39,7 +41,7 @@ def test_metadata_title_write_requires_loaded_namespace_and_preserved_task(tmp_p
         return {"session_id": sid, "original_task_title": title}
     monkeypatch.setattr(hook.external_registry, "preserve_task_title", preserve, raising=False)
     result = hook.apply_title(value(), str(tmp_path))
-    title = "actual-route · unknown · unknown · ▱▱▱▱▱ – · ~$1.23"
+    title = "actual-route · unknown · ~$1.23 · wf idle · model not yet observed · unknown"
     assert result == {"updated": True, "title": title}
     assert [call[0] for call in calls] == ["thread/loaded/list", "thread/read", "preserve", "thread/name/set"]
     assert calls[-1][1] == {"threadId": SID, "name": title}
@@ -169,16 +171,16 @@ def test_unregistered_alias_still_attempts_the_title_write_with_the_label(tmp_pa
     monkeypatch.setattr(hook, "apply_title", attempt)
     result = hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
     assert result["reason"] != "no exact registered route alias"
-    assert len(seen) == 1 and seen[0].startswith("unknown · unknown · ")
+    assert len(seen) == 1 and seen[0].startswith("unknown · ") and "model not yet observed" in seen[0]
 
 
 def test_unobserved_alias_and_model_slots_read_unknown_like_every_host() -> None:
     from coordinator_core.codex_status.render import render
     bare = {"coverage": {}, "backlog_complete": True}
     slots = render(bare).split(" · ")
-    assert slots[:3] == ["unknown", "unknown", "unknown"]
+    assert slots[0] == "unknown" and "model not yet observed" in slots
     known = render({**bare, "alias": "actual-route", "model": "gpt-6.2-sol", "effort": "low"}).split(" · ")
-    assert known[:3] == ["actual-route", "gpt-6.2-sol", "low"]
+    assert known[0] == "actual-route" and known[-2:] == ["gpt-6.2-sol", "low"]
 
 
 def test_status_event_is_fail_open_and_never_ends_a_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,19 +251,19 @@ def test_gpt_62_sol_cached_input_prices_through_the_hook_with_plus_while_coverag
     value = hook.handle({"session_id": SID, "cwd": str(tmp_path), "transcript_path": str(rollout)}, "Stop")["snapshot"]
     assert value["priced_events"] == 1 and value["unpriced_events"] == 0
     assert value["usd"] == pytest.approx(0.00205)  # 500 uncached @2 + 500 cached @0.10 + 100 out @10, per 1M
-    assert hook.status_title({**value, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · ~$0.00+"
+    assert hook.status_title({**value, "alias": "actual-route"}) == f"actual-route · ▱▱▱▱▱ 0% win · ~$0.00{PARTIAL_MARK} · wf idle · gpt-6.2-sol · low"
     assert "$" in value["text"] and value["text"] == render(value)
     assert value["coverage"] == {"subagents": False, "workflows": False}
 
 
 def test_status_title_is_the_render_line_with_model_effort_and_gauge_slots() -> None:
-    value = {"alias": "actual-route", "model": "gpt-6.2-sol", "effort": "high", "budget_used_percent": 42.0,
+    value = {"alias": "actual-route", "model": "gpt-6.2-sol", "effort": "high", "context_percent": 42.0,
              "usd": 1.5, "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": True, "workflows": True}}
     title = hook.status_title(value)
     assert title == hook.render(value)
-    assert title.startswith("actual-route · gpt-6.2-sol · high · ") and "42" in title and title.endswith("~$1.50")
-    assert "▱▱▱▱▱ –" in hook.status_title({k: v for k, v in value.items() if k != "budget_used_percent"})
-    assert hook.status_title({**value, "alias": None}).startswith("unknown · gpt-6.2-sol · high · ")
+    assert title.startswith("actual-route · ") and "42" in title and "~$1.50" in title and title.endswith("gpt-6.2-sol · high")
+    assert hook.status_title({k: v for k, v in value.items() if k != "context_percent"}).count("unknown") == 1
+    assert hook.status_title({**value, "alias": None}).startswith("▰▰▱▱▱ 42% ctx · ")
 
 
 def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
@@ -275,12 +277,12 @@ def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
     monkeypatch.setattr(status_model, "estimate_usd", lambda *a, **kw: None)  # the table before the rate existed
     before = hook.handle(payload, "Stop")["snapshot"]
     assert before["priced_events"] == 0 and before["unpriced_events"] == 1
-    assert hook.status_title({**before, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · unknown"
+    assert hook.status_title({**before, "alias": "actual-route"}) == "actual-route · ▱▱▱▱▱ 0% win · unknown · wf idle · gpt-6.2-sol · low"
     monkeypatch.setattr(status_model, "estimate_usd", priced)
     after = hook.handle(payload, "Stop")["snapshot"]
     assert after["priced_events"] == 1 and after["unpriced_events"] == 0
     assert after["usd"] == pytest.approx(0.00205)
-    assert hook.status_title({**after, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · ~$0.00+"
+    assert hook.status_title({**after, "alias": "actual-route"}) == f"actual-route · ▱▱▱▱▱ 0% win · ~$0.00{PARTIAL_MARK} · wf idle · gpt-6.2-sol · low"
     assert "~$" in after["text"] and not after["text"].endswith("unknown")
 
 
@@ -379,12 +381,12 @@ def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path
     run = {"run_id": "ask-20261203T232242-f5e729", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
     monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
     title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
-    assert title.startswith("actual-route · gpt-6.2-sol · high · ")
-    assert title.endswith(" · ~$1.23+ · wf ask-20261203T232242-f5e729 review")
+    assert title.startswith("actual-route · ") and f"~$1.23{PARTIAL_MARK}" in title
+    assert " · wf ask-f5e729 review · " in title and title.endswith(" · gpt-6.2-sol · high")
     monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
-    assert _handled_title(tmp_path, monkeypatch).endswith(" · wf ask-20261203T232242-f5e729 failed exit 1")
+    assert " · wf ask-f5e729 failed exit 1 · " in _handled_title(tmp_path, monkeypatch)
     monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
-    assert "wf " not in _handled_title(tmp_path, monkeypatch)
+    assert "wf 97e4" not in _handled_title(tmp_path, monkeypatch)
 
 
 def test_failed_workflow_read_leaves_the_title_without_a_workflow_slot(tmp_path, monkeypatch) -> None:
@@ -409,7 +411,7 @@ def test_alias_rebinds_on_the_first_event_after_registration_following_new(tmp_p
     hook.handle(payload, "SessionStart")
     rows.append("coordinator-content-repo-codex-machine-a-3043")
     hook.handle(payload, "Stop")
-    assert seen[0].startswith("unknown · ") and seen[1].startswith("coordinator-content-repo-codex-machine-a-3043 · ")
+    assert seen[0].startswith("▱▱▱▱▱ 0% win · ") and seen[1].startswith("coordinator-content-repo-codex-machine-a-3043 · ")
 
 
 def test_failed_title_refresh_is_silent_on_stderr_and_recorded(tmp_path, monkeypatch, capsys) -> None:
@@ -518,6 +520,153 @@ def test_no_record_or_a_dead_host_keeps_the_default_proxy_argv(tmp_path, monkeyp
     monkeypatch.setattr(hook.session_server, "host_alive", lambda pid, start: False)
     hook.apply_title(value(), str(tmp_path))
     assert seen == [["native", "app-server", "proxy"]] * 2
+
+
+def _stage_event(**over):
+    return {"event": "stage", "lookup": "ok", "run_id": "97e4fae3aabbccdd", "fire_id": "f1", "stage": "review",
+            "terminal_outcome": None, "exit_code": None, "freshness": "live", "next_action": "wait", **over}
+
+
+def _transition(tmp_path, monkeypatch, thread_cwd, calls, **env):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(hook, "snapshot", lambda p: {**value(), "cache_path": str(tmp_path / "c.json")})
+    monkeypatch.setattr(hook, "is_box_holder", lambda sid: False)
+    _patch_app_server(monkeypatch, _connection(calls, [SID], thread_cwd))
+    return hook.refresh_for_transition(_stage_event(), str(tmp_path), {"CODEX_SESSION_ID": SID, **env})
+
+
+def test_run_transition_titles_the_calling_thread_with_the_event_run(tmp_path, monkeypatch) -> None:
+    calls = []
+    result = _transition(tmp_path, monkeypatch, tmp_path, calls)
+    assert result["updated"] is True and " · wf 97e4fae3aabbccdd review · " in result["title"] and "->" not in result["title"]
+    assert calls[-1] == ("thread/name/set", {"threadId": SID, "name": result["title"]})
+    assert (tmp_path / "settings" / "state" / "codex-status" / f"{SID}.last-refresh.json").is_file()
+
+
+def test_run_transition_refuses_a_thread_whose_cwd_differs(tmp_path, monkeypatch) -> None:
+    calls = []
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    result = _transition(tmp_path, monkeypatch, other, calls)
+    assert result["updated"] is False and "did not match" in result["reason"]
+    assert "thread/name/set" not in [c[0] for c in calls]
+
+
+def test_run_transition_without_a_codex_thread_or_run_refreshes_nothing(tmp_path, monkeypatch) -> None:
+    assert hook.refresh_for_transition(_stage_event(), str(tmp_path), {})["updated"] is False
+    assert hook.refresh_for_transition(_stage_event(run_id=None), str(tmp_path), {"CODEX_SESSION_ID": SID})["updated"] is False
+    assert hook.refresh_for_transition(_stage_event(), str(tmp_path), {"CODEX_SESSION_ID": "nope"})["updated"] is False
+
+
+def test_failed_title_write_leaves_the_wait_output_intact(tmp_path, monkeypatch, capsys) -> None:
+    from coordinator_core.invoke import __main__ as invoke_main
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    monkeypatch.setenv("CODEX_SESSION_ID", SID)
+    event = _stage_event()
+    monkeypatch.setattr(SessionStatusStore, "bound_run",
+                        lambda _self, _sid, _cwd: (None, event["run_id"], event["fire_id"]), raising=False)
+    attempts = []
+
+    def boom(event, cwd):
+        attempts.append(1)
+        raise RuntimeError("app-server down")
+    monkeypatch.setattr(hook, "refresh_on_change", boom)
+    invoke_main._stage_line_and_title(str(tmp_path))(_stage_event())
+    captured = capsys.readouterr()
+    out = captured.err.strip().splitlines()
+    assert attempts == [1]
+    assert captured.out == "" and len(out) == 1 and json.loads(out[0])["event"] == "stage"
+
+
+def test_outside_codex_the_stage_line_is_written_with_no_title_refresh(tmp_path, monkeypatch, capsys) -> None:
+    from coordinator_core.invoke import __main__ as invoke_main
+
+    monkeypatch.delenv("CODEX_SESSION_ID", raising=False)
+    monkeypatch.setattr(hook, "refresh_on_change", lambda *a: pytest.fail("refreshed outside Codex"))
+    invoke_main._stage_line_and_title(str(tmp_path))(_stage_event())
+    captured = capsys.readouterr()
+    assert captured.out == "" and json.loads(captured.err.strip())["event"] == "stage"
+
+
+def _status_harness(tmp_path, monkeypatch, stages):
+    import subprocess
+
+    from coordinator_core.ops.workflow_fire import fire, notify, run_feed
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CODEX_SESSION_ID", SID)
+    monkeypatch.setattr(hook, "snapshot", lambda p: {**value(), "cache_path": str(tmp_path / "c.json")})
+    monkeypatch.setattr(hook, "is_box_holder", lambda sid: False)
+    calls = []
+    _patch_app_server(monkeypatch, _connection(calls, [SID], tmp_path))
+    record = {"fire_id": "f1", "run_id": "97e4fae3aabbccdd", "repo_root": str(tmp_path), "state": "running"}
+    monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: tmp_path / "registry")
+    monkeypatch.setattr(fire, "_read_record", lambda path: dict(record))
+    monkeypatch.setattr(notify, "refresh_record", lambda path, rec, **kw: rec)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("title refresh spawned a process"))
+    views = iter(stages)
+    monkeypatch.setattr(run_feed, "run_view", lambda root, rec: {**_stage_event(stage=next(views)), "event": None})
+    return fire, calls
+
+
+def test_fire_status_refreshes_the_title_once_per_stage_transition_with_no_lifecycle_hook(tmp_path, monkeypatch) -> None:
+    fire, calls = _status_harness(tmp_path, monkeypatch, ["review", "review", "landed"])
+    fire.fire_status("f1", str(tmp_path))
+    fire.fire_status("f1", str(tmp_path))
+    fire.fire_status("f1", str(tmp_path))
+    writes = [c for c in calls if c[0] == "thread/name/set"]
+    assert len(writes) == 2
+    assert "wf 97e4fae3aabbccdd review" in writes[0][1]["name"] and "landed" in writes[1][1]["name"]
+
+
+def test_fire_status_outside_codex_or_on_a_failing_title_still_returns_the_record(tmp_path, monkeypatch) -> None:
+    fire, calls = _status_harness(tmp_path, monkeypatch, ["review", "landed"])
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    assert fire.fire_status("f1", str(tmp_path))["fire_id"] == "f1" and calls == []
+    monkeypatch.setenv("CODEX_SESSION_ID", SID)
+    monkeypatch.setattr(hook, "refresh_for_transition", lambda *a: (_ for _ in ()).throw(RuntimeError("down")))
+    assert fire.fire_status("f1", str(tmp_path))["fire_id"] == "f1"
+
+
+def test_a_failing_title_refresh_is_not_retried_on_every_poll(tmp_path, monkeypatch) -> None:
+    fire, calls = _status_harness(tmp_path, monkeypatch, ["review"] * 4)
+    attempts = []
+
+    def failing(*args):
+        attempts.append(1)
+        return {"updated": False, "reason": "ConnectionError: down"}
+
+    monkeypatch.setattr(hook, "refresh_for_transition", failing)
+    for _ in range(3):
+        fire.fire_status("f1", str(tmp_path))
+    assert len(attempts) == 1
+    real = time.time()
+    monkeypatch.setattr(hook.time, "time", lambda: real + hook._RETRY_BACKOFF_SECONDS + 1)
+    fire.fire_status("f1", str(tmp_path))
+    assert len(attempts) == 2
+
+
+def test_a_second_runs_transition_keeps_the_first_runs_last_seen_key(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CODEX_SESSION_ID", SID)
+    attempts = []
+    monkeypatch.setattr(hook, "refresh_for_transition", lambda *a: attempts.append(1) or {"updated": True})
+    for run in ("aaaa", "bbbb", "aaaa", "bbbb"):
+        hook.refresh_on_change({"run_id": run, "stage": "review"}, str(tmp_path))
+    assert len(attempts) == 2
+
+
+def test_fire_status_reports_the_journal_phase_when_the_stored_stage_is_absent(tmp_path, monkeypatch) -> None:
+    fire, calls = _status_harness(tmp_path, monkeypatch, [None, None])
+    journal = tmp_path / "registry" / "headless" / "f1" / "journal.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(json.dumps({"type": "agent", "label": "review:r1"}) + "\n", encoding="utf-8")
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    assert fire.fire_status("f1", str(tmp_path))["stage"] == "review" and calls == []
+    monkeypatch.setenv("CODEX_SESSION_ID", SID)
+    journal.write_text("", encoding="utf-8")
+    assert fire.fire_status("f1", str(tmp_path))["stage"] is None
 
 
 @pytest.mark.parametrize("loaded", [[SID], ["other-thread"]])

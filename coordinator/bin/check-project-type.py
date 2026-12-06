@@ -18,7 +18,6 @@ import tomllib
 from pathlib import Path
 from types import ModuleType
 
-_FLEET_WALK = Path(__file__).resolve().with_name("check-projectragignore-fleet-drift.py")
 _CLEAN = ("ok", "norepo")
 
 
@@ -36,9 +35,10 @@ def _engine() -> ModuleType:
 
 
 def _fleet_roots() -> dict[str, Path]:
-    spec = importlib.util.spec_from_file_location("_fleet_drift_walk", _FLEET_WALK)
+    walk = Path(__file__).resolve().with_name("check-projectragignore-fleet-drift.py")
+    spec = importlib.util.spec_from_file_location("_fleet_drift_walk", walk)
     if spec is None or spec.loader is None:
-        raise OSError(f"cannot load {_FLEET_WALK}")
+        raise OSError(f"cannot load {walk}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module._load_repo_roots()
@@ -82,7 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         ptc = _engine()
     except ImportError as exc:
-        print(f"check-project-type: cannot import coordinator_core: {exc}", file=sys.stderr)
+        bin_lib = str(Path(__file__).resolve().parent / "lib")
+        if bin_lib not in sys.path:
+            sys.path.insert(0, bin_lib)
+        import engine_failure
+
+        print(engine_failure.message("check-project-type", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     if not args.fleet:

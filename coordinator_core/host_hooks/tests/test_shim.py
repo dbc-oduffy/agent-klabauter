@@ -367,7 +367,11 @@ def test_warm_and_cold_rows_for_one_command_list_identical_guard_names(
     shim.decide("codex", payload)
     warm = shim.take_evaluation()
     assert (cold["route"], warm["route"]) == ("cold", "warm")
-    assert cold["guards_evaluated"] == warm["guards_evaluated"]
+    if any(v["verdict"] == "deny" for v in cold["verdicts"]):
+        assert warm["guards_evaluated"][:len(cold["guards_evaluated"])] == cold["guards_evaluated"]
+        assert cold["verdicts"][-1]["verdict"] == "deny"
+    else:
+        assert cold["guards_evaluated"] == warm["guards_evaluated"]
     assert [v["guard"] for v in warm["verdicts"]] == warm["guards_evaluated"]
 
 
@@ -388,8 +392,11 @@ def test_evaluation_cold_chain_candidates_are_named(monkeypatch: pytest.MonkeyPa
     shim.take_evaluation()
     shim.decide("codex", {**CODEX_LS, "tool_input": {"command": "git stash list"}})
     assert shim.take_evaluation() == {
-        "route": "cold", "guards_evaluated": ["backstop", "block-stash-destruction"],
-        "verdicts": [{"guard": "backstop", "verdict": "allow"}, {"guard": "block-stash-destruction", "verdict": "unrecorded"}],
+        "route": "cold",
+        "guards_evaluated": ["backstop", "block-stash-destruction", "block-external-workspace-vcs-write", "destructive-git-revert"],
+        "verdicts": [{"guard": "backstop", "verdict": "allow"}, {"guard": "block-stash-destruction", "verdict": "unrecorded"},
+                     {"guard": "block-external-workspace-vcs-write", "verdict": "unrecorded"},
+                     {"guard": "destructive-git-revert", "verdict": "unrecorded"}],
         "chain": "full", "backstop_class": False}
 
 
@@ -401,7 +408,9 @@ def test_evaluation_cold_chain_records_ordered_per_guard_verdicts(monkeypatch: p
     evaluation = shim.take_evaluation()
     assert evaluation["chain"] == "full"
     assert [v["guard"] for v in evaluation["verdicts"]] == evaluation["guards_evaluated"]
-    assert evaluation["guards_evaluated"] == ["backstop", "block-stash-destruction", "guard-disk-fill"]
+    assert evaluation["guards_evaluated"] == ["backstop", "block-stash-destruction", "guard-disk-fill",
+                                              "block-external-workspace-vcs-write", "destructive-git-revert",
+                                              "block-symlink-escape-bash-write"]
     assert {v["verdict"] for v in evaluation["verdicts"]} <= {"allow", "deny", "raised"}
 
 
@@ -479,12 +488,14 @@ def test_matched_warm_and_cold_traces_for_identical_payloads(
     _engine(monkeypatch, {"result": {}})
     shim.decide("codex", payload)
     warm = shim.take_evaluation()
-    assert cold["guards_evaluated"] == warm["guards_evaluated"] and cold["chain"] == warm["chain"]
+    assert cold["chain"] == warm["chain"]
     if command == "ls":
+        assert cold["guards_evaluated"] == warm["guards_evaluated"]
         assert cold["chain"] == "backstop-only" and cold["verdicts"] == [{"guard": "backstop", "verdict": "allow"}]
     else:
         assert cold["chain"] == "full" and cold["guards_evaluated"][0] == "backstop"
-        assert "destructive-git-clean" in cold["guards_evaluated"]
+        assert warm["guards_evaluated"][:len(cold["guards_evaluated"])] == cold["guards_evaluated"]
+        assert cold["guards_evaluated"][-1] == "destructive-git-clean" and cold["verdicts"][-1]["verdict"] == "deny"
 
 
 def test_warm_deny_from_a_class_guard_reach_is_backstop_class_and_allow_is_not(

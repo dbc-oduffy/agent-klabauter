@@ -209,6 +209,22 @@ def _refuse_foreign(run_id: str, verdict: dict) -> ResumeRefused:
     )
 
 
+def check_terminal_markers(root: Path, run_id: str) -> None:
+    """Raise `ResumeRefused` when `run_id`'s marker records it cancelled, closed or superseded; marker reads
+    only, no stage read."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    rd = record_dir(Path(root), run_id)
+    marker = halted_run._read(rd) or {}
+    fresh = "Fire the sizing fresh (`args.fresh: true`)."
+    if marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == "cancelled":
+        raise ResumeRefused(REFUSE_CANCELLED, f"Run {run_id} was cancelled. {fresh}")
+    if marker.get("status") == halted_run.STATUS_CLOSED:
+        raise ResumeRefused(REFUSE_CLOSED, f"Run {run_id} is closed. {fresh}")
+    if marker.get("status") == halted_run.STATUS_SUPERSEDED or supersession_reason(Path(root), run_id):
+        raise ResumeRefused(REFUSE_SUPERSEDED, f"Run {run_id} is superseded. {fresh}")
+
+
 def check_resume(root: Path, run_id: str, caller_session: Optional[str], takeover: Optional[str]) -> Optional[str]:
     """Refuse a resume of `run_id` or return the prior driver session when the caller takes the run over.
 
@@ -223,17 +239,7 @@ def resolve_resume(
 ) -> "tuple[Optional[str], Optional[dict]]":
     """`check_resume`'s verdict plus, for an automatic takeover (no `takeover` reason, every current driver
     proven dead by `driver_verdict`), `{reason, liveness_basis, evidence, other_dead_drivers}`; else None."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
-    rd = record_dir(Path(root), run_id)
-    marker = halted_run._read(rd) or {}
-    fresh = "Fire the sizing fresh (`args.fresh: true`)."
-    if marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == "cancelled":
-        raise ResumeRefused(REFUSE_CANCELLED, f"Run {run_id} was cancelled. {fresh}")
-    if marker.get("status") == halted_run.STATUS_CLOSED:
-        raise ResumeRefused(REFUSE_CLOSED, f"Run {run_id} is closed. {fresh}")
-    if marker.get("status") == halted_run.STATUS_SUPERSEDED or supersession_reason(Path(root), run_id):
-        raise ResumeRefused(REFUSE_SUPERSEDED, f"Run {run_id} is superseded. {fresh}")
+    check_terminal_markers(root, run_id)
     stage = read_run_stage(Path(root), run_id) or {}
     driver = stage.get("session_id")
     if not isinstance(driver, str) or not driver or not caller_session or caller_session in _owners(stage, Path(root), run_id):
@@ -343,10 +349,18 @@ def _rebind_baton(root: Path, run_id: str) -> None:
             ) from exc
 
 
-def gate_resume(root: Path, run_id: str, caller_session: Optional[str], args: object, sizing_rel: Optional[str]) -> None:
+def gate_resume(
+    root: Path, run_id: str, caller_session: Optional[str], args: object, sizing_rel: Optional[str],
+    *, defer_custody: bool = False,
+) -> None:
     """The one gate every resume of `run_id` under its existing id passes: `check_resume`, then, on a takeover,
     the log row and a live escrowed run token for the caller. `args` is the refire's `args` or the op's params
-    (`takeover.reason` read from either). Raises `ResumeRefused`; a log or token write failure never blocks."""
+    (`takeover.reason` read from either). Raises `ResumeRefused`; a log or token write failure never blocks.
+    With `defer_custody` only the terminal-marker checks run: no stage read, no takeover log, no token; the
+    launcher's own gate checks the owner."""
+    if defer_custody:
+        check_terminal_markers(root, run_id)
+        return
     reason = takeover_reason(args)
     prior, auto = resolve_resume(root, run_id, caller_session, reason)
     reason = reason or (auto or {}).get("reason")

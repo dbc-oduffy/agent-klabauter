@@ -204,7 +204,7 @@ remediation = "Install tree_sitter and tree_sitter_pwsh under the named interpre
 
 
 # agent-klabauter.settings_home.complete -- "is <settings-home>
-# (~/.coordinator-claude-settings) actually populated?" Population was
+# (~/.agent-coordinator-settings) actually populated?" Population was
 # emergent before C5 (docs/plans/2026-08-17-machine-first-install-surface.md):
 # bin/ forwarders, .percolate-identity, the machine-local registry, and the
 # .agent-klabauter-live-root pointer each landed via their own step with no single
@@ -223,12 +223,12 @@ cluster = "install"
 weight = "cheap"
 interactivity = "assert"
 fix = "none (re-run scripts/setup.py from agent-klabauter -- its settings-home completeness step re-lands missing members)"
-symptom_keywords = ["settings-home incomplete", "coordinator-claude-settings missing", "bin forwarder missing", "percolate-identity missing", "agent-klabauter-live-root pointer missing", "settings home not populated"]
+symptom_keywords = ["settings-home incomplete", "coordinator-claude-settings missing", "bin forwarder missing", "percolate-identity missing", "agent-klabauter-live-root pointer missing", "settings home not populated", "settings home not moved", "legacy settings directory"]
 triage = true
 body = "bin/agent-klabauter-doctor-probe.py:_run_probe_settings_home_complete"
 required = false
 severity_if_fail = "degraded"
-remediation = "Re-run scripts/setup.py from agent-klabauter -- its 'Install: settings-home completeness' step re-lands the missing members. See this probe's data.fixed_missing / data.forwarder_missing_count for what is absent."
+remediation = "Re-run scripts/setup.py from agent-klabauter -- its 'Install: settings-home completeness' step re-lands the missing members. See this probe's data.fixed_missing / data.forwarder_missing_count for what is absent. A legacy settings directory not yet moved is reported only (data.legacy_home carries the check and apply commands); nothing moves it but the cutover tool."
 
 
 [[probe]]
@@ -575,7 +575,7 @@ cluster = "warm"
 weight = "standard"
 interactivity = "assert"
 fix = "none (read-only diagnostic -- see the reader's verdict_reason for the specific coverage/share figure)"
-symptom_keywords = ["warm route share unknown", "route coverage below floor", "warm share cannot be verdicted", "DR-328", "route distribution reader", "op-latency sink route coverage"]
+symptom_keywords = ["warm route share unknown", "route coverage below floor", "warm share cannot be verdicted", "route distribution reader", "op-latency sink route coverage"]
 triage = false
 body = "bin/agent-klabauter-doctor-probe.py:_run_probe_warm_route_share"
 required = false

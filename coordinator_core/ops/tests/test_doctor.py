@@ -863,6 +863,21 @@ def test_run_doctor_appends_the_boot_banner_layers_after_the_eight_existing(monk
     assert report.layers[-1].name == "Kept blobs are in the object store"
 
 
+def test_run_doctor_lists_a_seeded_codex_hook_failure_receipt(tmp_path: Path, monkeypatch):
+    from coordinator_core.ops import doctor
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    receipts = tmp_path / "hook-receipts" / "codex"
+    receipts.mkdir(parents=True)
+    (receipts / "20261203T221000Z-PreCompact-9.json").write_text(
+        json.dumps({"event": "PreCompact", "exit_code": 42, "ts": "2026-12-03T22:10:00Z"}), encoding="utf-8")
+    report, _ = doctor.run_doctor()
+    layer = next(l for l in report.layers if l.name == "Codex hook failure receipts")
+    assert layer.status == "ok"
+    assert "event=PreCompact" in layer.findings[0].message and "exit=42" in layer.findings[0].message
+    assert "Codex hook failure receipts" in doctor.render_report(report, [])
+
+
 def test_armed_kill_switch_stays_ok_and_reports_the_boot_banners_full_detail(tmp_path: Path, monkeypatch):
     from coordinator_core.ops import doctor
     from coordinator_core.ops.session.guard_settings_integrity import (
@@ -946,3 +961,81 @@ def test_run_doctor_fix_mints_identity_and_next_run_reports_ok(tmp_path: Path, m
     second = next(l for l in report2.layers if l.name == "Box identity (box.json)")
     assert second.status == "ok"
     assert local_box_id(tmp_path).startswith("box-")
+
+
+_LEGACY_NAME = ".coordinator-claude-settings"
+_NEW_NAME = ".agent-coordinator-settings"
+_SETTINGS_NAME_LAYER = "Settings home name"
+
+
+def _box_home(tmp_path: Path, monkeypatch, *, legacy: bool, new: bool) -> Path:
+    home = tmp_path / "boxhome"
+    home.mkdir()
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    for flag, name in ((legacy, _LEGACY_NAME), (new, _NEW_NAME)):
+        if flag:
+            (home / name).mkdir()
+            (home / name / "marker").write_text("x")
+    return home
+
+
+def _snapshot(root: Path) -> list:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+def test_settings_home_layer_reports_an_unmoved_legacy_directory_and_the_command(tmp_path: Path, monkeypatch):
+    from coordinator_core.ops import doctor
+
+    home = _box_home(tmp_path, monkeypatch, legacy=True, new=False)
+    before = _snapshot(home)
+
+    layer = doctor._check_settings_home_unmoved()
+
+    assert layer.status == "ok"
+    [finding] = layer.findings
+    assert finding.severity == "info"
+    assert str(home / _LEGACY_NAME) in finding.message
+    assert "-m coordinator_core.install.settings_home_cutover check" in finding.message
+    assert "-m coordinator_core.install.settings_home_cutover apply" in finding.message
+    assert _snapshot(home) == before
+
+
+def test_settings_home_layer_reports_content_beside_the_new_directory_without_a_move_command(
+    tmp_path: Path, monkeypatch
+):
+    from coordinator_core.ops import doctor
+
+    _box_home(tmp_path, monkeypatch, legacy=True, new=True)
+
+    [finding] = doctor._check_settings_home_unmoved().findings
+
+    assert "beside" in finding.message
+    assert "settings_home_cutover apply" not in finding.message
+
+
+@pytest.mark.parametrize("legacy,new", [(False, True), (False, False)])
+def test_settings_home_layer_is_silent_when_nothing_is_unmoved(tmp_path: Path, monkeypatch, legacy, new):
+    from coordinator_core.ops import doctor
+
+    _box_home(tmp_path, monkeypatch, legacy=legacy, new=new)
+
+    layer = doctor._check_settings_home_unmoved()
+
+    assert layer.status == "ok" and layer.findings == []
+
+
+def test_run_doctor_fix_moves_nothing_and_still_reports_the_unmoved_directory(tmp_path: Path, monkeypatch):
+    from coordinator_core.ops import doctor
+
+    home = _box_home(tmp_path, monkeypatch, legacy=True, new=False)
+    _point_settings_home(monkeypatch, tmp_path / "other-settings")
+    monkeypatch.setattr(doctor, "_fix_bare_hook_commands", lambda fix_report: None)
+    monkeypatch.setattr(doctor, "_fix_stale_hook_generations", lambda fix_report: None)
+    before = _snapshot(home)
+
+    report, _ = doctor.run_doctor(fix=True)
+
+    layer = next(l for l in report.layers if l.name == _SETTINGS_NAME_LAYER)
+    assert layer.findings and str(home / _LEGACY_NAME) in layer.findings[0].message
+    assert _snapshot(home) == before
+    assert not (home / _NEW_NAME).exists()

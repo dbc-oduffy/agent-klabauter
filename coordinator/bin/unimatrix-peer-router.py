@@ -25,6 +25,7 @@ from __future__ import annotations  # `--restart` runs under the box's PATH pyth
 
 import argparse
 import asyncio
+import contextvars
 import errno
 import hashlib
 import importlib.util
@@ -337,6 +338,126 @@ def default_legs_dir():
 MAX_TRANSPORT_ORIGINS = 512
 MAX_TRANSPORT_LISTENERS = 64
 SENDER_REFUSAL_NAME_CAP = 10
+NOFILE_TARGET = 65536
+NOFILE_OPEN_MAX = 10240
+FD_ALARM_INTERVAL_SECONDS = 60
+FD_EXHAUSTED_ERRNOS = (errno.EMFILE, errno.ENFILE)
+
+
+def _raise_nofile_limit(log=None) -> int | None:
+    """Raise the soft RLIMIT_NOFILE toward min(hard, 65536) and return the resulting soft limit.
+
+    macOS rejects a soft limit above kern.maxfilesperproc (and RLIM_INFINITY), so a failed raise
+    retries once at min(hard, 10240). Returns None where `resource` is unavailable.
+    """
+    try:
+        import resource
+    except ImportError:
+        return None
+    emit = log or (lambda *a: None)
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (ValueError, OSError):
+        return None
+    ceiling = NOFILE_TARGET if hard == resource.RLIM_INFINITY else min(hard, NOFILE_TARGET)
+    for target in (ceiling, min(ceiling, NOFILE_OPEN_MAX)):
+        if soft >= target:
+            break
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+            soft = target
+            break
+        except (ValueError, OSError) as exc:
+            emit("nofile-raise-failed", target, exc)
+    try:
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    except (ValueError, OSError):
+        pass
+    emit("nofile-soft-limit", soft)
+    return soft
+
+
+def _current_nofile_soft() -> int:
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        if soft != resource.RLIM_INFINITY:
+            return int(soft)
+    except (ImportError, ValueError, OSError):
+        pass
+    return NOFILE_TARGET
+
+
+class _FdBudget:
+    """Bounded count of long-lived listener fds (kinds: face, mirror, transport) under the soft NOFILE limit.
+
+    capacity = soft - max(64, soft // 4); the reserve covers transient connects, log files and the ctl socket.
+    admit() answers whether one more listener fits; the caller evicts lru_idle() and retries, or sheds.
+    """
+
+    def __init__(self, soft_limit: int | None = None, log=None, clock=time.monotonic) -> None:
+        self.soft_limit = int(soft_limit) if soft_limit else _current_nofile_soft()
+        self.reserve = max(64, self.soft_limit // 4)
+        self.capacity = max(1, self.soft_limit - self.reserve)
+        self._log = log or (lambda *a: None)
+        self._clock = clock
+        self._held = {}
+        self._last_alarm = None
+        self._shed_logged = set()
+
+    @property
+    def open_count(self) -> int:
+        return len(self._held)
+
+    def holds(self, name) -> bool:
+        return name in self._held
+
+    def kind_of(self, name) -> str | None:
+        entry = self._held.get(name)
+        return entry[0] if entry else None
+
+    def admit(self, kind: str, name: str) -> bool:
+        """Register `name` as holding one listener fd; False when the budget is full (caller evicts or sheds)."""
+        if name in self._held:
+            self._held[name][1] = self._clock()
+            return True
+        if len(self._held) >= self.capacity:
+            return False
+        self._held[name] = [kind, self._clock()]
+        self._shed_logged.discard(name)
+        return True
+
+    def release(self, name: str) -> None:
+        self._held.pop(name, None)
+
+    def touch(self, name: str) -> None:
+        entry = self._held.get(name)
+        if entry is not None:
+            entry[1] = self._clock()
+
+    def lru_idle(self, kind_order=("mirror", "face", "transport"), busy=None) -> str | None:
+        """Name of the least-recently-touched holder, scanning kinds in `kind_order`; `busy(name)` true skips it."""
+        for kind in kind_order:
+            candidates = [(entry[1], name) for name, entry in self._held.items()
+                          if entry[0] == kind and not (busy and busy(name))]
+            if candidates:
+                return min(candidates)[1]
+        return None
+
+    def shed(self, kind: str, name: str) -> None:
+        """Record that one bind was refused; the budget keeps no holder for it. Logged once per name until it is admitted."""
+        if name not in self._shed_logged:
+            self._shed_logged.add(name)
+            self._log("FD-SHED", kind, name)
+
+    def alarm(self, exc) -> bool:
+        """Log FD-EMFILE-ALARM at most once per FD_ALARM_INTERVAL_SECONDS; True when a line was written."""
+        now = self._clock()
+        if self._last_alarm is not None and now - self._last_alarm < FD_ALARM_INTERVAL_SECONDS:
+            return False
+        self._last_alarm = now
+        self._log("FD-EMFILE-ALARM", "open", self.open_count, "capacity", self.capacity, "error", exc)
+        return True
 
 
 def leg_record_live(rec) -> bool:
@@ -460,6 +581,14 @@ def sweep_dead_leg_records(legs_dir) -> list:
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             continue
     return removed
+
+
+def reap_child_leg_records(legs_dir) -> list:
+    """Unlink each leg record whose conversation agy's store proves a subagent child; returns the conversation ids removed. Never raises."""
+    try:
+        return _core_module("adapters.agy").reap_child_legs(legs_dir)
+    except Exception:
+        return []
 
 
 def _stamp_leg_identity(path, rec, name, conv) -> None:
@@ -1585,6 +1714,8 @@ def _resolved(field):
 class Router:
     """Owns native peer faces, shared transport routes, the control endpoint and turn locks."""
 
+    _send_rows = contextvars.ContextVar("router_send_rows", default=None)
+
     last_refusal = _resolved("refusal")
     last_resolved_far = _resolved("far")
     last_resolved_row = _resolved("row")
@@ -1629,6 +1760,12 @@ class Router:
         self.legs_dir = str(legs_dir) if legs_dir else None
         self.codex_locks_dir = str(codex_locks_dir) if codex_locks_dir else None
         self.presence_dir = str(presence_dir) if presence_dir else None
+        self.fd_budget = _FdBudget(log=self.log)
+        self.log("fd-budget capacity", self.fd_budget.capacity, "soft", self.fd_budget.soft_limit)
+        self.fd_budget.admit("ctl", "ctl:control")
+        self.fd_unbound = set()
+        self.fd_active = {}
+        self.fd_rebind_lock = asyncio.Lock()
         self.grok_home = str(grok_home) if grok_home else None
         self.discovered = set()  # names found by a scan, not given at construction; only these retire
         self.pending_legs = {}  # name -> agy peer whose leg runs pending (spool only); never in self.peers
@@ -1643,6 +1780,8 @@ class Router:
         self.transport_targets = {}  # each infrastructure face is one source/destination conversation
         self.transport_origins = {}  # face name -> the sender name it carried, registered or not
         self.transport_sending = {}
+        self.transport_released = set()
+        self.pruned = set()
         self.direct_replies = {}
         self.transport_used = {}
         self.transport_tick = 0
@@ -1941,6 +2080,8 @@ class Router:
             if self.legs_dir:
                 for f in await asyncio.to_thread(sweep_dead_leg_records, self.legs_dir):
                     self.log("leg-record-swept", f)
+                for conv in await asyncio.to_thread(reap_child_leg_records, self.legs_dir):
+                    self.log("leg-record-child-reaped", conv)
             await self._drop_dead_holders()
             for name in list(self.peers):
                 if name not in self.dead_holders:
@@ -2087,7 +2228,10 @@ class Router:
         await self._start_legs_for_discovered(live, retiring)
         for name in retiring:
             await self._retire(name)
+        self.pruned.intersection_update(live)
         for name, peer in live.items():
+            if name in self.pruned:
+                continue
             if name in self.peers:
                 await self._refresh_native_aliases(name, peer)
                 continue
@@ -2132,7 +2276,7 @@ class Router:
     def _footer_route_projection(self) -> dict:
         """Project exact local session IDs from one roster snapshot."""
         ready = self.peer_readiness()
-        _, agents = self.roster_rows("", ready, include_session_ids=True)
+        _, agents = self.roster_rows("", ready, include_session_ids=True, local_only=True)
         peer_addresses = {address for peer in self.peers.values()
                           for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
         candidates = {}
@@ -2140,7 +2284,7 @@ class Router:
             if not row.get("this_box") or row.get("stale") or row.get("leg_mode") == "pending":
                 continue
             name = row["name"]
-            if name in self.peers and name in self.faces and ready.get(name):
+            if name in self.peers and (name in self.faces or name in self.fd_unbound) and ready.get(name):
                 candidates.setdefault((row["vendor"], self.peers[name]["target"]), []).append(name)
             elif name not in peer_addresses:
                 for sid in row.get("session_ids", ()):
@@ -2267,7 +2411,41 @@ class Router:
         self.locks.pop(name, None)
         self.outbox.pop(name, None)
         self.discovered.discard(name)
+        self.fd_unbound.discard(name)
         self.log("retired", name)
+
+    def _gone_peer_names(self, faces, transports, bindings) -> tuple:
+        """(discovered face names, transport face names) whose peer has a positive death witness."""
+        verdict = _core_module("registry_liveness").peer_gone
+        live = {os.getpid()}
+        rows = self._session_rows() if transports else None
+        gone_faces = [n for n, rec in faces if verdict(rec, live_router_pids=live) is True]
+        gone_transports = [n for n, rec in transports
+                           if verdict(rec, live_router_pids=live, transport_bindings=bindings, session_rows=rows) is True]
+        return gone_faces, gone_transports
+
+    async def _prune_gone_peers(self) -> None:
+        """Retire each discovered face and release each transport face whose peer is positively gone, unlinking its record."""
+        if self.draining or self.lease is None:
+            return
+        faces = [(n, dict(f.reg.data)) for n, f in self.faces.items() if n in self.discovered]
+        transports = [(n, dict(reg.data)) for n, (_, reg) in self.transport_servers.items()
+                      if not self.transport_sending.get(n)]
+        if not faces and not transports:
+            return
+        bindings = {n: b for n, b in self.transport_origins.items() if isinstance(b, dict)}
+        gone_faces, gone_transports = await asyncio.to_thread(self._gone_peer_names, faces, transports, bindings)
+        for name in gone_faces:
+            if name in self.faces and name in self.discovered and not self.draining:
+                self.pruned.add(name)
+                await self._retire(name)
+                self.log("REGISTRY-PRUNED", name, "face")
+        if gone_transports:
+            async with self.transport_lock:
+                for name in gone_transports:
+                    if name in self.transport_servers and not self.transport_sending.get(name) and not self.draining:
+                        self._release_transport(name, forget=True)
+                        self.log("REGISTRY-PRUNED", name, "transport")
 
     def _remove_faceless_registration(self, name) -> None:
         """Remove this generation's registry row and key for a retired peer whose face is already gone."""
@@ -2301,8 +2479,13 @@ class Router:
                 with _PhaseMeter(phases, "check_control_socket"):
                     await self.check_control_socket()
                 if floor_due or not unchanged:
+                    if self.legs_dir:
+                        for conv in await asyncio.to_thread(reap_child_leg_records, self.legs_dir):
+                            self.log("leg-record-child-reaped", conv)
                     with _PhaseMeter(phases, "refresh_discovered"):
                         await self.refresh_discovered()
+                    with _PhaseMeter(phases, "prune_gone_peers"):
+                        await self._prune_gone_peers()
                     with _PhaseMeter(phases, "repair_faces"):
                         await self._repair_faces()
                 async with self.mirror_lock:
@@ -2348,13 +2531,15 @@ class Router:
             self.log("DISCOVER-CYCLE", f"cpu_ms={cycle['cpu_ms']}", f"files={cycle['files']}",
                      f"bytes={cycle['bytes']}", " ".join(f"{n}={p['cpu_ms']}" for n, p in phases.items()))
 
-    async def _repair_faces(self):
+    async def _repair_faces(self) -> None:
         """Restore missing listeners and replace listeners that lost their endpoint."""
         for name in list(self.peers):
             if name in self.dead_holders:
                 continue
             proc = self.faces.get(name)
             if proc is not None and proc.poll() is None:
+                continue
+            if name in self.fd_unbound and self.fd_budget.open_count >= self.fd_budget.capacity:
                 continue
             try:
                 if proc is None:
@@ -2364,7 +2549,7 @@ class Router:
             except Exception as exc:
                 self.log("FACE-REPAIR-FAILED", name, type(exc).__name__, exc)
 
-    def _reconcile_orphan_faces(self):
+    def _reconcile_orphan_faces(self) -> None:
         """Reap only locally stamped faces with matching process birth and a departed owner."""
         roster = _roster()
         try:
@@ -2383,7 +2568,8 @@ class Router:
                 if (type(pid) is not int or type(owner) is not int or pid <= 0 or owner <= 0
                         or (pid == os.getpid() and pid != owner) or not isinstance(name, str)
                         or entry.get("sessionId") != f"peer-{name}-{pid}"
-                        or entry.get("messagingSocketPath") != self.endpoint_of(name)
+                        or not isinstance(entry.get("messagingSocketPath"), str)
+                        or (pid != owner and entry["messagingSocketPath"] != self.endpoint_of(name))
                         or entry.get("pidDomain") != roster.pid_domain()
                         or not entry.get("unimatrixRouterStart") or not entry.get("procStart")):
                     continue
@@ -2395,21 +2581,22 @@ class Router:
                 if pid == owner:
                     if entry["procStart"] != entry["unimatrixRouterStart"] or path.name != f"{pid}.{tag}.json":
                         continue
-                    if not _transport().is_pipe(self.endpoint_of(name)):
+                    if not _transport().is_pipe(entry["messagingSocketPath"]):
                         try:
-                            _transport()._remove_stale_socket(self.endpoint_of(name))
+                            _transport()._remove_stale_socket(entry["messagingSocketPath"])
                         except FileExistsError:
                             pass
                 elif roster.pid_alive(pid):
                     if roster.proc_start(pid) != entry["procStart"]:
                         continue
                     roster.tree_kill(pid)
-                endpoint = self.endpoint_of(name)
+                endpoint = entry["messagingSocketPath"]
                 _unlink(path)
                 _unlink(os.path.join(self.sessions_dir, roster.key_name(pid, endpoint)))
                 if pid != owner:
                     _unlink(endpoint)
                 self.log("ORPHAN-FACE-REAPED", name, pid)
+                self.log("REGISTRY-PRUNED", name, "owner-router-gone", pid)
             except (OSError, ValueError, TypeError):
                 continue
 
@@ -2446,7 +2633,7 @@ class Router:
         _unlink(path)
         _unlink(key)
 
-    async def _spawn_face(self, name) -> None:
+    async def _spawn_face(self, name, *, on_demand=False) -> None:
         if name in self.transport_sources:
             await self._bind_transport_face(name)
             return
@@ -2455,24 +2642,49 @@ class Router:
         peer = self.pending_legs[name] if pending else self.peers.get(name, {})
         if self.lease is None or not self.owner_start or self.draining:
             raise RuntimeError("router generation cannot open a native face")
-        reg = Registration(name, ep, self.sessions_dir, cwd=peer.get("cwd"), vendor=peer["vendor"],
-                           peer=peer, owner_start=self.owner_start, leg_mode="pending" if pending else None)
-        reg.data.update(unimatrixRouterPid=reg.pid, unimatrixRouterStart=self.owner_start)
-        face = HostedFace(reg)
-        handler = face_handler(reg, self._dispatch, lambda: self.faces.get(name) is face and not self.draining)
+        evict = ("face",) if on_demand else ()
+        if not await self._fd_admit("face", name, evict):
+            self.fd_unbound.add(name)
+            return
+        try:
+            reg = Registration(name, ep, self.sessions_dir, cwd=peer.get("cwd"), vendor=peer["vendor"],
+                               peer=peer, owner_start=self.owner_start, leg_mode="pending" if pending else None)
+            reg.data.update(unimatrixRouterPid=reg.pid, unimatrixRouterStart=self.owner_start)
+            face = HostedFace(reg)
+            handler = face_handler(reg, self._dispatch, lambda: self.faces.get(name) is face and not self.draining)
+        except BaseException:
+            self.fd_budget.release(name)
+            raise
 
         async def receive(reader, writer) -> None:
             self.inflight += 1
             self.activity += 1
+            self.fd_budget.touch(name)
+            self.fd_active[name] = self.fd_active.get(name, 0) + 1
             try:
                 await handler(reader, writer)
             finally:
+                self.fd_active[name] -= 1
+                if not self.fd_active[name]:
+                    del self.fd_active[name]
                 self.inflight -= 1
 
         try:
             face.server = await asyncio.wait_for(start_private_server(receive, ep), self.ready_seconds)
         except asyncio.TimeoutError as exc:
+            self.fd_budget.release(name)
             raise RuntimeError(f"face {name} not ready within {self.ready_seconds}s") from exc
+        except OSError as exc:
+            self.fd_budget.release(name)
+            if exc.errno not in FD_EXHAUSTED_ERRNOS:
+                raise
+            self.fd_budget.alarm(exc)
+            self.fd_budget.shed("face", name)
+            self.fd_unbound.add(name)
+            return
+        except BaseException:
+            self.fd_budget.release(name)
+            raise
         try:
             if not _transport().is_pipe(ep):
                 info = os.lstat(ep)
@@ -2483,11 +2695,99 @@ class Router:
         except BaseException:
             face.close()
             reg.remove()
+            self.fd_budget.release(name)
             raise
         self.faces[name] = face
+        self.fd_unbound.discard(name)
         if pending:
             self.pending_faces.add(name)
         self.log("registered", name, "pid", reg.pid, ep)
+
+    def _fd_busy(self, key) -> bool:
+        """True when the listener under budget `key` is mid-bind or serving, so it is never evicted."""
+        if self.fd_active.get(key):
+            return True
+        kind = self.fd_budget.kind_of(key)
+        if kind == "face":
+            return key not in self.faces
+        if kind == "mirror":
+            return self._mirror_for_key(key) is None
+        if kind == "transport":
+            return bool(self.transport_sending.get(key)) or key not in self.transport_servers
+        return True
+
+    def _mirror_for_key(self, key) -> SimpleNamespace | None:
+        endpoint = key[len("mirror:"):]
+        return next((r for r in self.mirror_routes.values() if r.endpoint == endpoint), None)
+
+    async def _fd_evict(self, key) -> None:
+        """Close the idle listener under budget `key`; a face goes through `_stop_face`, so no registry row advertises it."""
+        kind = self.fd_budget.kind_of(key)
+        try:
+            if kind == "mirror":
+                route = self._mirror_for_key(key)
+                if route is not None:
+                    for locator, held in list(self.mirror_routes.items()):
+                        if held is route:
+                            del self.mirror_routes[locator]
+                    self._close_mirror_route(route)
+            elif kind == "face":
+                if key in self.faces:
+                    self.fd_unbound.add(key)
+                    await self._stop_face(key)
+            elif kind == "transport":
+                if key in self.transport_sources:
+                    self._release_transport(key, forget=self.transport_sources[key] is None)
+            self.log("FD-EVICT", kind, key)
+        finally:
+            self.fd_budget.release(key)
+
+    async def _fd_admit(self, kind, key, evict_kinds, label=None) -> bool:
+        """Take one listener slot for `key`, evicting the least-recently-used idle holder of `evict_kinds` while full.
+
+        False (logged FD-SHED once per name) when nothing idle can go: that one bind is refused and the peer
+        stays reachable through the router's own delivery.
+        """
+        budget = self.fd_budget
+        for _ in range(budget.capacity + 1):
+            if budget.admit(kind, key):
+                return True
+            victim = budget.lru_idle(evict_kinds, busy=self._fd_busy) if evict_kinds else None
+            if victim is None:
+                break
+            await self._fd_evict(victim)
+        budget.shed(kind, label or key)
+        return False
+
+    async def _fd_rebind(self, address) -> None:
+        """Bind the face of a shed or evicted peer the router is about to deliver to, evicting an idle listener; never raises."""
+        if not isinstance(address, str) or not self.fd_unbound or self.draining:
+            return
+        try:
+            name = address if address in self.peers else self.pick_peer(address)
+        except ValueError:
+            return
+        if name is None or name in self.faces or name in self.dead_holders:
+            if name in self.faces:
+                self.fd_budget.touch(name)
+            return
+        if name not in self.fd_unbound or name not in self.peers:
+            return
+        async with self.fd_rebind_lock:
+            if name in self.faces:
+                return
+            try:
+                await self._spawn_face(name, on_demand=True)
+            except Exception as exc:  # noqa: BLE001 - a failed rebind never fails the send
+                self.log("FD-REBIND-FAILED", name, type(exc).__name__, exc)
+
+    def loop_exception_handler(self, loop, context) -> None:
+        """asyncio logs an accept-side EMFILE and pauses the listener; route it to the alarm instead of the default log."""
+        exc = context.get("exception")
+        if isinstance(exc, OSError) and exc.errno in FD_EXHAUSTED_ERRNOS:
+            self.fd_budget.alarm(exc)
+            return
+        loop.default_exception_handler(context)
 
     async def restart_face(self, name):
         """Replace this name's listener and credentials at its stable endpoint."""
@@ -2506,6 +2806,7 @@ class Router:
                 raise
         finally:
             old.close()
+            self.fd_budget.release(name)
 
     async def _bind_control(self):
         return await start_private_server(self._on_ctl, self.ctl)
@@ -2617,7 +2918,12 @@ class Router:
     async def _dispatch(self, req) -> dict:
         """`_dispatch_once`, then for a send that found no row at all: retry once under the one live name
         that equals the address ignoring case, refuse several, or answer the live names sharing its stem."""
-        resp = await self._dispatch_once(req)
+        try:
+            resp = await self._dispatch_once(req)
+        except OSError as exc:
+            if exc.errno in FD_EXHAUSTED_ERRNOS:
+                self.fd_budget.alarm(exc)
+            raise
         if (not isinstance(req, dict) or req.get("op") != "send" or not isinstance(resp, dict)
                 or resp.get("ok") or resp.get("miss") is not True):
             return resp
@@ -2703,7 +3009,7 @@ class Router:
             ready = await self._daemon_list_ready()
             return {"ok": True, "pid": os.getpid(), "peers": [
                 {"name": name, "target": self.peers[name]["target"], "vendor": "codex", "box": _contract().local_box()}
-                for name in sorted(ready) if name not in self.faces]}
+                for name in sorted(ready) if name not in self.faces and name not in self.fd_unbound]}
         if op == "daemon-inbound":
             name, frame = req.get("name"), req.get("frame")
             peer = self.peers.get(name) if isinstance(name, str) else None
@@ -2753,7 +3059,7 @@ class Router:
             t = asyncio.create_task(handler(peer, req["frame"]))
             if handler == self.handle_transport_inbound:
                 self._transport_started(peer)
-                t.add_done_callback(lambda _: self._transport_done(peer))
+                t.add_done_callback(lambda _: self._transport_done(peer, release=False))
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
             return {"ok": True}
@@ -2802,6 +3108,7 @@ class Router:
             if picked is None and refusal:
                 return {"ok": False, "error": refusal}
             peer = picked or peer
+            await self._fd_rebind(peer)
             return_binding = None
             via_face = False
             if isinstance(peer, str) and (peer in self.transport_sources or peer in self.transport_origins):
@@ -2944,6 +3251,7 @@ class Router:
             except (OSError, ValueError) as exc:
                 return {"ok": False, "error": f"face unreachable: {exc}"}
         if op == "resolve":
+            await self._fd_rebind(req.get("name"))
             return await asyncio.to_thread(self.resolve_relay_target, req.get("name"))
         if op == "sync-mirrors":
             async with self.mirror_lock:
@@ -3027,7 +3335,7 @@ class Router:
         return details, ready, reachable, agents
 
     def roster_rows(self, sender="cli", ready=None, *, snapshot=None, daemon_ready=(),
-                    include_session_ids=False) -> tuple:
+                    include_session_ids=False, local_only=False) -> tuple:
         """(reachable names, one {name, box, vendor} row per reachable name).
 
         A name backed only by relay-pushed mirror rows carries `mirror_only: True` unless one such row
@@ -3037,6 +3345,7 @@ class Router:
         Reachable: a peer that is ready, or an external roster session whose registered endpoint
         exists; never `sender` itself. This is the set a send from `sender` can resolve now.
         The local footer projection can also request the selected external entry's session IDs.
+        `local_only` drops mirror entries (far-socket or remote-stamped) from the result.
         """
         ready = self.peer_readiness() if ready is None else ready
         entries, backed = {}, set()
@@ -3044,6 +3353,8 @@ class Router:
         loaded, eligible = self._external_session_snapshot() if snapshot is None else snapshot
         for entry in eligible:
             name = entry["name"]
+            if local_only and (entry.get(roster.FAR_SOCKET_FIELD) or entry.get("unimatrixRemote")):
+                continue
             # resolve_send_target refuses a mirror the listing predicate hides; listing it would print a name --to cannot reach.
             if (entry.get(roster.FAR_SOCKET_FIELD) or entry.get("unimatrixRemote")) and not roster.listed_row(entry, loaded):
                 continue
@@ -3562,7 +3873,7 @@ class Router:
                 live.add(tuple(identity))
         return live
 
-    def _release_transport(self, name, *, forget):
+    def _release_transport(self, name, *, forget) -> None:
         listener = self.transport_servers.pop(name, None)
         if listener:
             server, reg = listener
@@ -3572,7 +3883,9 @@ class Router:
             reg.remove()
         self.transport_sources.pop(name, None)
         self.transport_targets.pop(name, None)
+        self.fd_budget.release(name)
         if forget:
+            self.transport_released.discard(name)
             if isinstance(self.transport_origins.get(name), dict):
                 _unlink(str(Path(self.state_dir) / "transport-origins" / (name + ".json")))
             self.transport_origins.pop(name, None)
@@ -3609,7 +3922,7 @@ class Router:
         return bool(absent and absent[1] - absent[0] >= _roster().FAR_SEEN_MAX_AGE_SECONDS
                     and time.monotonic() - absent[1] <= 2 * _roster().POLL_SECONDS)
 
-    async def _reconcile_transports(self):
+    async def _reconcile_transports(self) -> None:
         async with self.transport_lock:
             if self.draining:
                 return
@@ -3635,7 +3948,8 @@ class Router:
                 if missing:
                     self._release_transport(name, forget=any(self._transport_identity_expired(identity, local)
                                                              for identity in missing))
-                elif name not in self.transport_sources and len(self.transport_sources) < MAX_TRANSPORT_LISTENERS:
+                elif (name not in self.transport_sources and name not in self.transport_released
+                        and len(self.transport_sources) < MAX_TRANSPORT_LISTENERS):
                     self.transport_sources[name] = binding["source"]
                     self.transport_targets[name] = binding["destination"]
                     try:
@@ -3652,10 +3966,13 @@ class Router:
         self._transport_touch(name)
         self.transport_sending[name] = self.transport_sending.get(name, 0) + 1
 
-    def _transport_done(self, name):
+    def _transport_done(self, name, *, release=True) -> None:
         self.transport_sending[name] -= 1
         if not self.transport_sending[name]:
             del self.transport_sending[name]
+            if release and name in self.transport_servers and not self.draining:
+                self._release_transport(name, forget=False)
+                self.transport_released.add(name)
 
     def _reclaim_transport_listener(self):
         idle = [(source is not None, self.transport_used.get(name, 0), name)
@@ -3689,16 +4006,40 @@ class Router:
             return name
         return None
 
+    def _released_reverse(self, binding) -> tuple | None:
+        """(name, binding) of the delivered-and-released face that carried the opposite direction of `binding`, else None."""
+        if not (binding["source_id"] and binding["destination_id"]):
+            return None
+        reverse = {"source": binding["destination"], "destination": binding["source"],
+                   "source_id": binding["destination_id"], "destination_id": binding["source_id"]}
+        name = self._transport_name(reverse)
+        if name in self.transport_released and self.transport_origins.get(name) == reverse:
+            return name, reverse
+        return None
+
     async def _transport_face(self, source, destination) -> str:
         """Lazily register a genuine transport sender for one source/destination conversation."""
         async with self.transport_lock:
             if self.draining:
                 raise RuntimeError("router generation cannot open a transport route")
-            binding = self._transport_binding(source, destination, self._session_rows())
+            binding = self._transport_binding(source, destination, self._send_rows.get() or self._session_rows())
             existing = self._existing_transport(binding)
             if existing is not None:
                 self._transport_touch(existing)
                 return existing
+            released = self._released_reverse(binding)
+            if released is not None:
+                name, reverse = released
+                self.transport_sources[name], self.transport_targets[name] = reverse["source"], reverse["destination"]
+                self.transport_released.discard(name)
+                try:
+                    await self._bind_transport_face(name)
+                except BaseException:
+                    self.transport_sources.pop(name, None)
+                    self.transport_targets.pop(name, None)
+                    self.transport_released.add(name)
+                    raise
+                return name
             name = self._transport_name(binding)
             new = name not in self.transport_origins
             if len(self.transport_sources) >= MAX_TRANSPORT_LISTENERS:
@@ -3712,6 +4053,7 @@ class Router:
                                    "or send directly to the registered peer")
             self.transport_sources[name] = source if binding["source_id"] else None
             self.transport_targets[name] = destination
+            self.transport_released.discard(name)
             self._transport_touch(name)
             try:
                 if new and binding["source_id"]:
@@ -3732,6 +4074,8 @@ class Router:
     async def _bind_transport_face(self, name) -> None:
         if self.lease is None or not self.owner_start:
             raise RuntimeError("router generation cannot open a transport route")
+        if not await self._fd_admit("transport", name, ("face", "transport")):
+            raise RuntimeError(f"transport route {name} shed: listener fd budget {self.fd_budget.capacity} is full")
         endpoint = self.endpoint_of(name)
         reg = Registration(name, endpoint, self.sessions_dir, vendor="transport", owner_start=self.owner_start)
         reg.data.update(unimatrixRouterPid=reg.pid, unimatrixRouterStart=self.owner_start, unimatrixTransport=True)
@@ -3744,10 +4088,21 @@ class Router:
             try:
                 await handler(reader, writer)
             finally:
-                self._transport_done(name)
+                self._transport_done(name, release=False)
                 self.inflight -= 1
 
-        server = await start_private_server(receive, endpoint)
+        try:
+            server = await start_private_server(receive, endpoint)
+        except OSError as exc:
+            self.fd_budget.release(name)
+            if exc.errno in FD_EXHAUSTED_ERRNOS:
+                self.fd_budget.alarm(exc)
+                self.fd_budget.shed("transport", name)
+                raise RuntimeError(f"transport route {name} shed: out of file descriptors") from exc
+            raise
+        except BaseException:
+            self.fd_budget.release(name)
+            raise
         try:
             if self.draining:
                 raise RuntimeError("router generation is draining")
@@ -3756,6 +4111,7 @@ class Router:
             server.close()
             _unlink(endpoint)
             reg.remove()
+            self.fd_budget.release(name)
             raise
         self.transport_servers[name] = server, reg
 
@@ -3803,7 +4159,9 @@ class Router:
                     continue
                 if current and not roster.mirror_orphaned(current.entry):
                     raise ValueError("mirror route belongs to another live roster generation")
-                added[locator] = await self._bind_mirror_route(locator, generation, entry, key, tunnel)
+                bound = await self._bind_mirror_route(locator, generation, entry, key, tunnel)
+                if bound is not None:
+                    added[locator] = bound
             if self.draining:
                 raise RuntimeError("router generation is draining")
             for route in added.values():
@@ -3820,28 +4178,45 @@ class Router:
         self.mirror_routes.update(added)
         for sock, entry in target.items():
             locator = remote, sock
-            if locator not in added:
-                self._refresh_mirror_route(self.mirror_routes[locator], entry, key, tunnel)
+            held = self.mirror_routes.get(locator)
+            if locator not in added and held is not None:
+                self._refresh_mirror_route(held, entry, key, tunnel)
         self._observe_far_inventory(remote, generation, req.get("far_inventory"))
-        return {"ok": True, "pid": os.getpid(), "procStart": self.owner_start, "routes": list(target)}
+        return {"ok": True, "pid": os.getpid(), "procStart": self.owner_start,
+                "routes": [sock for sock in target if (remote, sock) in self.mirror_routes]}
 
     def _shared_mirror_endpoint(self, locator, owner):
         return endpoint_path(f"shared-mirror:{locator!r}:{owner[1:]!r}", self.endpoint_dir)
 
-    async def _bind_mirror_route(self, locator, owner, entry, key, tunnel):
+    async def _bind_mirror_route(self, locator, owner, entry, key, tunnel) -> SimpleNamespace | None:
+        """Bind one far-box mirror listener, or return None when the fd budget sheds it (a mirror may evict an idle face, which rebinds on demand)."""
         # A separate endpoint allows a candidate to bind while the legacy bridge is still serving.
         endpoint = self._shared_mirror_endpoint(locator, owner)
+        fd_key = "mirror:" + endpoint
+        if not await self._fd_admit("mirror", fd_key, ("face",), label=entry.get("name") or locator[1]):
+            return None
         reg = Registration(entry.get("name") or locator[1], endpoint, self.sessions_dir,
                            owner_start=self.owner_start)
         tag = hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:16]
         reg.entry = os.path.join(self.sessions_dir, f"{reg.pid}.{tag}.json")
-        route = SimpleNamespace(owner=owner, endpoint=endpoint, remote=locator[0], reg=reg,
+        route = SimpleNamespace(owner=owner, endpoint=endpoint, remote=locator[0], reg=reg, fd_key=fd_key,
                                 restarted={}, misrouted=threading.Event(),
                                 log=SimpleNamespace(write=lambda message: self.log("MIRROR", message.rstrip())),
                                 deliver=lambda endpoint, data: deliver(endpoint, data, self.sessions_dir))
         self._refresh_mirror_route(route, entry, key, tunnel, publish=False)
-        route.server = await start_private_server(lambda reader, writer: self._serve_mirror(route, reader, writer),
-                                                 endpoint)
+        try:
+            route.server = await start_private_server(lambda reader, writer: self._serve_mirror(route, reader, writer),
+                                                     endpoint)
+        except OSError as exc:
+            self.fd_budget.release(fd_key)
+            if exc.errno not in FD_EXHAUSTED_ERRNOS:
+                raise
+            self.fd_budget.alarm(exc)
+            self.fd_budget.shed("mirror", entry.get("name") or locator[1])
+            return None
+        except BaseException:
+            self.fd_budget.release(fd_key)
+            raise
         if not _transport().is_pipe(endpoint):
             try:
                 bound = os.lstat(endpoint)
@@ -3862,6 +4237,7 @@ class Router:
         return [bound.st_dev, bound.st_ino]
 
     async def _ensure_mirror_listener(self, route):
+        self.fd_budget.touch(route.fd_key)
         if _transport().is_pipe(route.endpoint):
             return
         try:
@@ -3875,7 +4251,13 @@ class Router:
             raise
 
         # invariant: a concurrent replacement wins the name; bind never unlinks an occupant.
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        except OSError as exc:
+            if exc.errno not in FD_EXHAUSTED_ERRNOS:
+                raise
+            self.fd_budget.alarm(exc)
+            return
         server = None
         try:
             old = os.umask(0o177)
@@ -3936,6 +4318,9 @@ class Router:
     async def _serve_mirror(self, route, reader, writer) -> None:
         self.inflight += 1
         self.activity += 1
+        fd_key = getattr(route, "fd_key", None)
+        self.fd_budget.touch(fd_key)
+        self.fd_active[fd_key] = self.fd_active.get(fd_key, 0) + 1
         try:
             try:
                 raw = await reader.readexactly(FRAME_LIMIT + 1)
@@ -3977,6 +4362,9 @@ class Router:
             pass
         finally:
             writer.close()
+            self.fd_active[fd_key] -= 1
+            if not self.fd_active[fd_key]:
+                del self.fd_active[fd_key]
             self.inflight -= 1
 
     def _close_mirror_route(self, route, unregister=True):
@@ -3992,6 +4380,7 @@ class Router:
             if owned:
                 _unlink(route.endpoint)
             route.server = None
+        self.fd_budget.release(getattr(route, "fd_key", None))
         if unregister:
             route.reg.remove()
 
@@ -4209,7 +4598,11 @@ class Router:
                 binding = self._transport_binding(source, to, rows)
                 transport = self._existing_transport(binding)
             if transport is None:
-                transport = await self._transport_face(source, to)
+                token = self._send_rows.set(rows)
+                try:
+                    transport = await self._transport_face(source, to)
+                finally:
+                    self._send_rows.reset(token)
             self._transport_started(transport)
             content = f"[{source} via Unimatrix transport] {text}"
             if self._daemon_addressed_identity(source):
@@ -4337,6 +4730,7 @@ class Router:
     async def _deliver_as_peer(self, peer, endpoint, frame) -> None:
         """Send through the registered face so the OS client PID matches frame.from."""
         face = self.endpoint_of(peer)
+        await self._fd_rebind(peer)
         if peer in self.transport_servers or isinstance(self.faces.get(peer), HostedFace):
             if frame.get("from") != f"uds:{face}":
                 raise ValueError("outbound frame must originate from this face")
@@ -4827,13 +5221,19 @@ def _unlink(path):
         pass
 
 
-async def serve(router):
+async def serve(router, box_lock=None) -> None:
+    """invariant: `box_lock` closes before the router lease frees, so a restart that waits on the lease finds the singleton free."""
+    handler = getattr(router, "loop_exception_handler", None)
+    if handler is not None:
+        asyncio.get_running_loop().set_exception_handler(handler)
     await router.start()
     _transport().install_stop_handlers(router.stop_requested)
     try:
         await router.stop_requested.wait()
         await router.drain()
     finally:
+        if box_lock is not None:
+            box_lock.close()
         await router.stop()
 
 
@@ -4947,7 +5347,7 @@ def cmd_restart(argv):
     return 0
 
 
-def cmd_serve(argv):
+def cmd_serve(argv) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-peer-router.py")
     p.add_argument("--peers", default=None, help="peers.json (default: <settings home>/unimatrix/peers.json)")
     p.add_argument("--sessions-dir", default=None)
@@ -4965,14 +5365,17 @@ def cmd_serve(argv):
     except (OSError, ValueError, _contract().PeerConfigError) as e:
         print(f"cannot read peers from {peers_file}: {e}", file=sys.stderr)
         return 2
+    box_lock = _core_module("singleton").hold("peer-router", _contract().local_box())
     asyncio.run(serve(Router(peers, a.sessions_dir, a.state_dir, a.endpoint_dir,
                              legs_dir=default_legs_dir(), codex_locks_dir=default_codex_locks_dir(),
                              presence_dir=default_presence_dir(), peers_file=peers_file,
-                             grok_home=_sibling("unimatrix-peer-grok.py", "unimatrix_peer_grok").grok_home())))
+                             grok_home=_sibling("unimatrix-peer-grok.py", "unimatrix_peer_grok").grok_home()),
+                    box_lock))
     return 0
 
 
 def main(argv=None) -> int:
+    _raise_nofile_limit()
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "face":
         return cmd_face(argv[1:])

@@ -248,7 +248,7 @@ space and quote-stripped only when a SINGLE token happened to be wrapped
 start-to-end in matching quotes -- an already-quoted argv0-head path with
 an embedded space (``'/opt/coordinator tools/coordinator-safe-commit' -m
 "x"``, or the ordinary unquoted Windows form
-``C:\\Users\\John Doe\\.coordinator-claude-settings\\bin\\coordinator-safe-
+``C:\\Users\\John Doe\\.agent-coordinator-settings\\bin\\coordinator-safe-
 commit.cmd -m "x"``, "John Doe" being an ordinary Windows username on this
 project's primary platform) mis-split at the internal space regardless of
 quoting, so the extracted "first token" was a path FRAGMENT that matched
@@ -572,7 +572,7 @@ confirmed live this session (a ``cross-repo-memo send`` moving a draft into
 ``sent/`` via Bash, then a two-path commit refused with "orphan -- dirty
 but claimed by no session" for BOTH paths): ``hooks/track_touched_files.
 _handler`` records a ``touched.txt`` claim only for the ``Write``/``Edit``/
-``MultiEdit``/``NotebookEdit`` tool matcher (DR-258, ratified permanent) --
+``MultiEdit``/``NotebookEdit`` tool matcher (a permanent limit) --
 a path written through Bash (a CLI, a generator, an engine op writing a
 state file) records NO claim, so ``compute_offer`` classifies it a dirty
 orphan and withholds it from ``safe_paths``, and the strict scope check
@@ -678,7 +678,7 @@ regardless of whether it needed to -- but the underlying liveness-
 enumeration residual is unchanged by that narrowing and still applies
 whenever the flag IS carried.
 
-DR-246 (F4, staff-eng review): ``docs/plans/2026-07-31-unclaimed-dirty-
+Staff-eng review F4: ``docs/plans/2026-07-31-unclaimed-dirty-
 file-adoption.md`` chunk C1a deliberately STOPPED always-on unclaimed-
 dirty-file adoption -- the sanctioned re-entry was a per-invocation,
 explicit opt-in, not a standing default. This C3 exemption's orphan
@@ -773,7 +773,7 @@ or part of their pathspec because every dirty path with no session
 touch-claim was refused as an orphan, including paths INSIDE the wave's own
 declared, EM-emitted pathspec: a Bash-authored write (legitimate and
 common, PM 2026-09-27 -- "Claudes love bash") or an engine-op-authored
-state file records no ``touched.txt`` claim (DR-258's exclusion is about
+state file records no ``touched.txt`` claim (that exclusion is about
 the EM's own unscoped scope computation, not a committer handed an
 explicit pathspec) and so classified as an unclaimed orphan every time.
 Part 12 treated that orphan classification as evidence of missing
@@ -6336,7 +6336,7 @@ def _git_commit_agent_pathspec_permitted(
         # pathspec (`_pathspec_shape_permitted` ran first and would have
         # denied otherwise) -- that pathspec IS the provenance for an
         # unclaimed dirty path inside it (a Bash-authored write records no
-        # touch-claim per DR-258, but the emitted wave's declared `writes:`
+        # touch-claim, but the emitted wave's declared `writes:`
         # already vouches for the path). `allow_orphans=True` never relaxes
         # the peer-claimed case -- a path a DIFFERENT live session claims
         # still denies regardless of this flag; see `assert_paths_in_

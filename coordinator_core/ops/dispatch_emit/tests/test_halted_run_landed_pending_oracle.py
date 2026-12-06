@@ -7,6 +7,7 @@ leaves the run halted and refirable, and only a passing closing check credits th
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -81,8 +82,27 @@ def halted(tmp_path):
     return tmp_path, marker, after1, after2
 
 
+def _proved(params: dict) -> dict:
+    """*params* with each bare-sha ``met_by`` value given the live-path proof the op re-runs."""
+    met_by = params.get("met_by")
+    if not isinstance(met_by, dict):
+        return params
+    proof = {"command": f"grep -c status state/warp/{SOLO}/halted.json", "observed": "1"}
+    return {**params, "met_by": {
+        row: {"sha": sha, **proof} if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{4,40}", sha) else sha
+        for row, sha in met_by.items()
+    }}
+
+
+@pytest.fixture(autouse=True)
+def _rerun_budget(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+
+
 def _call(root, **params):
-    return op._handler({"run_id": SOLO, **params}, root)
+    return op._handler({"run_id": SOLO, **_proved(params)}, root)
 
 
 def _record(marker: Path) -> dict:
@@ -281,13 +301,27 @@ def _with_sizing(marker: Path) -> None:
     marker.write_text(json.dumps({**data, "sizing_rel": "state/sizings/s.yaml"}), encoding="utf-8")
 
 
-def test_a_pending_refusal_reports_the_blocker_before_spooling(halted):
+def test_a_pending_refusal_leaves_the_oracle_owned_without_spooling(halted):
     root, marker, _, after2 = halted
     _with_sizing(marker)
     out = _call(root, sha=after2, pending_oracle={"R1": _entry()})
     assert not out["ok"] and out["refire"] == {"resume_run_id": SOLO}, out
     assert out["pending_oracle_rows"] == ["R1"]
     assert _spooled(root) == []
+    assert _flags(root)
+
+
+def test_repeated_open_oracle_is_inert_even_with_legacy_refire_history(halted):
+    root, marker, _, after2 = halted
+    _with_sizing(marker)
+    marker.write_text(json.dumps({**_record(marker), "oracle_refires": 4}), encoding="utf-8")
+    _call(root, sha=after2, pending_oracle={"R1": _entry()})
+    for _ in range(6):
+        out = _call(root, sha=after2)
+        assert not out["ok"] and out["pending_oracle_rows"] == ["R1"]
+    assert _spooled(root) == []
+    assert _record(marker)["status"] == "halted"
+    assert out["refire"] == {"resume_run_id": SOLO}
 
 
 def test_repeated_checks_of_an_unchanged_oracle_leave_the_run_waiting(halted):
@@ -316,6 +350,86 @@ def test_a_passing_check_spools_no_refire(halted):
     out = _call(root, sha=after2, met_by={"R2": _credit(after1, "after1")}, pending_oracle={"R1": _entry()})
     assert out["ok"], out
     assert _spooled(root) == []
+
+
+def test_a_closed_oracle_queues_once_for_remaining_ledger_work(halted, monkeypatch):
+    from coordinator_core.ask_spool import record as spool
+
+    root, marker, _, after2 = halted
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(root / "isolated-settings"))
+    _with_sizing(marker)
+    sizing = root / _record(marker)["sizing_rel"]
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("deliverable_id: dlv-oracle-fixture\n", encoding="utf-8")
+    assert not _call(root, sha=after2, pending_oracle={"R1": _entry()})["ok"]
+    assert _spooled(root) == []
+
+    (root / SENTINEL).touch()
+    assert not _call(root, sha=after2)["ok"]
+    assert not _call(root, sha=after2)["ok"]
+    pending_oracle.refire_closed(root)
+    assert pending_oracle.refire_closed(root) == []
+
+    (entry,) = spool.list_pending(str(root))
+    header, _ = spool.read_entry(spool.entry_path(str(root), entry))
+    assert header["recovery_event"]["clearing_witness"] == {"kind": "oracle_closed", "ref": SOLO, "rows": ["R1"]}
+
+
+@pytest.mark.parametrize("first", ["oracle", "waiter", "overlap"])
+def test_oracle_close_and_waiter_share_admission(halted, monkeypatch, first):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit import stage_wait, stranded_wait
+
+    root, marker, _, after2 = halted
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(root / "isolated-settings"))
+    _with_sizing(marker)
+    sizing_rel = _record(marker)["sizing_rel"]
+    sizing = root / sizing_rel
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("deliverable_id: dlv-oracle-fixture\n", encoding="utf-8")
+    stage_wait.park(root, SOLO, [{"kind": "file_state", "ref": "producer.ready"}], [], sizing_rel=sizing_rel)
+
+    assert not _call(root, sha=after2, pending_oracle={"R1": _entry()})["ok"]
+    (root / SENTINEL).touch()
+    assert not _call(root, sha=after2)["ok"]
+    assert _spooled(root) == []
+
+    (root / "producer.ready").touch()
+    if first == "oracle":
+        assert not _call(root, sha=after2)["ok"]
+        stranded_wait.sweep(root)
+    elif first == "waiter":
+        stranded_wait.sweep(root)
+        assert not _call(root, sha=after2)["ok"]
+    else:
+        barrier = Barrier(2, timeout=2)
+
+        def watch():
+            barrier.wait()
+            stranded_wait.sweep(root)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            waiter = executor.submit(watch)
+            barrier.wait()
+            assert not _call(root, sha=after2)["ok"]
+            waiter.result()
+    (entry,) = _spooled(root)
+
+    stranded_wait._RECORDS.clear()
+    stranded_wait.sweep(root)
+    assert not _call(root, sha=after2)["ok"]
+    assert _spooled(root) == [entry]
+    assert entry["tool_input"]["args"]["resume_run_id"] == SOLO
+    (spool_id,) = spool.list_pending(str(root))
+    header, _ = spool.read_entry(spool.entry_path(str(root), spool_id))
+    event = header["recovery_event"]
+    assert pending_oracle.recovery_identity(root, SOLO, sizing_rel, event) is not None
+
+    marker.write_text(json.dumps({**_record(marker), "met_by_oracle": {}}), encoding="utf-8")
+    assert pending_oracle.recovery_identity(root, SOLO, sizing_rel, event) is None
 
 
 def test_a_landed_under_credit_spawns_one_closing_check_per_pending_row(halted, monkeypatch):

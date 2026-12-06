@@ -7,15 +7,23 @@ blocking loop lives in the cold ``coordinator-invoke`` client, so no warm handle
 is held past ``ipc._timeout_for``.
 
 Wire params:
-    fire_id (str, required)           -- the ``fire_id`` from a ``workflow.fire`` reply.
+    fire_id (str, optional)           -- the ``fire_id`` from a ``workflow.fire`` reply. Omitted:
+                                          the caller session's own open runs in this repo only.
     poll_interval_s (number, optional) -- read by the client loop only (default 5,
                                           clamped 1..60); accepted and ignored here.
 
 Reply (always these keys): ``fire_id``, ``found``, ``state``, ``outcome``, ``run_id``,
 ``commit_sha``, ``commit_sha_reason``, ``timed_out``, ``exit_code``, ``timeout_s``,
-``deadline_at``, ``reason`` (why an exited fire failed, else None).
+``deadline_at``, ``reason`` (why an exited fire failed, else None), ``run_view``
+(``run_feed.run_view``; None when no repo is known). A no-fire_id reply adds ``runs``:
+one such reply per open run; exactly one open run also fills the top-level keys, none or
+several leave ``found: False`` with the reason.
 
-A known headless fire also carries a run_view for CLI stage transitions.
+Lookup failure vs observed failed fire: ``found: False`` (with ``reason``) means the lookup
+failed; ``found: True`` with ``state: exited`` and a nonzero ``exit_code`` / failed ``outcome``
+means the lookup succeeded and the fire failed. ``fire_status`` exit semantics are not touched here.
+
+A headless fire's run_view takes its stage from the fire state and its phase from the journal when the run-stage row carries none.
 
 Negative-spec:
   - Never waits: a running fire replies ``state: running`` with no git spawn.
@@ -51,6 +59,9 @@ def _deadline(record: dict) -> tuple[Optional[float], Optional[float]]:
 def _commit_sha(record: dict, cwd: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     if record.get("outcome") == "not_landed":
         return None, "run did not land"
+    if record.get("outcome") == "chained":
+        child = (record.get("chained") or {}).get("child_run_id")
+        return None, f"run chained to {child}"
     landing = record.get("landing")
     if isinstance(landing, dict) and landing.get("sha") and landing.get("committed") is not False:
         return str(landing["sha"]), None
@@ -98,7 +109,7 @@ def _failure_reason(record: dict) -> Optional[str]:
     return "; ".join(parts) if parts else "workflow failed; the fire record carries no reason"
 
 
-def _run_view(record: dict) -> dict | None:
+def _headless_view(record: dict) -> dict | None:
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.ops.workflow_fire.session_runs import _project_fire
@@ -123,33 +134,52 @@ def _run_view(record: dict) -> dict | None:
 
 @register_op("workflow.fire_wait")
 def _workflow_fire_wait(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "workflow.fire_wait" handler -- see module docstring for the wire contract.
-
-    Raises:
-        ValueError -- if ``fire_id`` is missing.
-    """
+    """JSON-RPC "workflow.fire_wait" handler -- see module docstring for the wire contract."""
     fire_id = params.get("fire_id")
-    if not fire_id:
-        raise ValueError("workflow.fire_wait requires param: fire_id")
-
     cwd = str(repo_root) if repo_root is not None else None
+    if not fire_id:
+        return _own_open_runs(cwd, repo_root)
     record = fire.fire_status(fire_id, cwd=cwd)
     if record is None:
-        return {
-            "fire_id": fire_id, "found": False, "state": None, "outcome": None, "run_id": None,
-            "commit_sha": None, "commit_sha_reason": "no record for fire_id", "timed_out": False,
-            "exit_code": None, "timeout_s": None, "deadline_at": None,
-            "reason": "no record for fire_id",
-        }
+        return _not_found(fire_id, "no record for fire_id")
+    return _reply(fire_id, record, repo_root)
 
+
+def _not_found(fire_id: Optional[str], reason: str) -> dict:
+    return {
+        "fire_id": fire_id, "found": False, "state": None, "outcome": None, "run_id": None,
+        "commit_sha": None, "commit_sha_reason": reason, "timed_out": False,
+        "exit_code": None, "timeout_s": None, "deadline_at": None,
+        "reason": reason, "run_view": None,
+    }
+
+
+def _run_view(record: dict, repo_root: Optional[Path]) -> Optional[dict]:
+    root = repo_root if repo_root is not None else record.get("repo_root")
+    if not root:
+        return None
+    from coordinator_core.ops.workflow_fire.run_feed import run_view
+
+    view = run_view(Path(root), record)
+    headless = _headless_view(record)
+    if headless is None:
+        return view
+    return {
+        **view,
+        "stage": headless["stage"],
+        "phase": view["phase"] or headless["phase"],
+        "terminal_outcome": view["terminal_outcome"] or headless["terminal_outcome"],
+        "observed_at": view["observed_at"] or headless["observed_at"],
+    }
+
+
+def _reply(fire_id: str, record: dict, repo_root: Optional[Path]) -> dict:
     state = record.get("state")
     timeout_s, deadline_at = _deadline(record)
     sha, reason = (None, "run not exited")
     if state == "exited":
         sha, reason = _commit_sha(record, str(repo_root) if repo_root is not None else record.get("repo_root"))
-    view = _run_view(record)
     return {
-        **({"run_view": view} if view is not None else {}),
         "reason": _failure_reason(record),
         "fire_id": fire_id,
         "found": True,
@@ -162,7 +192,33 @@ def _workflow_fire_wait(params: dict, repo_root: Optional[Path] = None) -> dict:
         "exit_code": record.get("exit_code"),
         "timeout_s": timeout_s,
         "deadline_at": deadline_at,
+        "run_view": _run_view(record, repo_root),
     }
+
+
+def _own_open_runs(cwd: Optional[str], repo_root: Optional[Path]) -> dict:
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.ops.workflow_fire.session_runs import open_runs_for_session
+
+    if repo_root is None:
+        return {**_not_found(None, "no repo_root: cannot resolve the caller's runs"), "runs": []}
+    try:
+        session_id = authority.fire_record_caller_session_id(authority.caller_principal(cwd))
+    except Exception:  # noqa: BLE001 -- an unresolvable caller owns no run
+        session_id = None
+    if not session_id:
+        return {**_not_found(None, "caller session unresolved: pass fire_id"), "runs": []}
+    runs = []
+    for open_run in open_runs_for_session(repo_root, session_id):
+        fid = open_run.get("fire_id")
+        record = fire.fire_status(fid, cwd=cwd) if fid else None
+        if record is not None:
+            runs.append(_reply(fid, record, repo_root))
+    if len(runs) == 1:
+        return {**runs[0], "runs": runs}
+    reason = "no open run owned by this session in this repo" if not runs else (
+        f"{len(runs)} open runs owned by this session; pass fire_id to pick one")
+    return {**_not_found(None, reason), "runs": runs}
 
 
 @register_op("headless.execute", params_schema={

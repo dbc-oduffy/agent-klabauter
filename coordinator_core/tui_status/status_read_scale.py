@@ -25,7 +25,8 @@ from unittest import mock
 from uuid import uuid4
 
 SCRATCH_ROOT_KEY = "paths.scratch_root"
-SCENARIOS = ("bound_active", "bound_terminal", "unbound_quiet", "two_active")
+SCENARIOS = ("bound_active", "bound_terminal", "unbound_quiet", "two_active", "same_name_replace")
+REPLACE_TRIALS = 32
 _GENERATION = "scale-generation"
 _SPAWN_NAMES = ("posix_spawn", "posix_spawnp", "spawnl", "spawnle", "spawnlp", "spawnlpe",
                 "spawnv", "spawnve", "spawnvp", "spawnvpe", "system")
@@ -72,13 +73,15 @@ class _Counter:
 def _measure_read(sid: str) -> dict:
     """Warm second read of `current_workflow(sid)`: records read, cpu ms, spawns and the run id."""
     from coordinator_core.codex_status.hook import current_workflow
+    from coordinator_core.session.core import warm_served_request
 
-    current_workflow(sid)
-    counter = _Counter()
-    with counter.watching():
-        start = time.process_time()
-        run = current_workflow(sid)
-        cpu_ms = (time.process_time() - start) * 1000
+    with warm_served_request():
+        current_workflow(sid)
+        counter = _Counter()
+        with counter.watching():
+            start = time.process_time()
+            run = current_workflow(sid)
+            cpu_ms = (time.process_time() - start) * 1000
     return {"records_read": counter.reads, "cpu_ms": round(cpu_ms, 3), "spawns": counter.spawns,
             "run_id": run.get("run_id") if isinstance(run, dict) else None}
 
@@ -117,6 +120,30 @@ def _fixture_world(base: Path, sid: str, unrelated: int) -> Iterator[tuple[Path,
         yield repo, registry
 
 
+def _replace_trials(sid: str, repo: Path, registry: Path) -> dict:
+    """Swap the owner receipt by `os.replace` onto its own name (no index write), reading after each swap.
+
+    invariant: `records_read` and `spawns` are totals over all trials; `cpu_ms` is the per-read median."""
+    staging = repo / "staging"
+    staging.mkdir()
+    cpu: list[float] = []
+    records = spawns = correct = 0
+    expected = run_id = None
+    for trial in range(REPLACE_TRIALS):
+        expected = f"run-replace-{trial:02d}"
+        _put_fire(staging, sid, "f-own", expected, 5e8 + trial, "exited")
+        os.replace(staging / "f-own.json", registry / "f-own.json")
+        row = _measure_read(sid)
+        cpu.append(row["cpu_ms"])
+        records += row["records_read"]
+        spawns += row["spawns"]
+        run_id = row["run_id"]
+        correct += run_id == expected
+    cpu.sort()
+    return {"records_read": records, "cpu_ms": cpu[len(cpu) // 2], "cpu_ms_max": cpu[-1], "spawns": spawns,
+            "run_id": run_id, "expected_run_id": expected, "correct_trials": correct, "trials": REPLACE_TRIALS}
+
+
 def _scenario(name: str, base: Path, unrelated: int) -> dict:
     from coordinator_core.tui_status.session_status import SessionOwner, SessionStatusStore
 
@@ -125,7 +152,7 @@ def _scenario(name: str, base: Path, unrelated: int) -> dict:
         expected = "run-own"
         if name == "bound_active":
             _put_fire(registry, sid, "f-own", "run-own", 5e8, "running")
-        elif name in ("bound_terminal", "unbound_quiet"):
+        elif name in ("bound_terminal", "unbound_quiet", "same_name_replace"):
             _put_fire(registry, sid, "f-own", "run-own", 5e8, "exited")
         else:
             _put_fire(registry, sid, "f-old", "run-old", 5e8, "running")
@@ -136,8 +163,11 @@ def _scenario(name: str, base: Path, unrelated: int) -> dict:
             store = SessionStatusStore(base / "settings" / "session-status", resolve_owner=lambda s: owner)
             extra = {"fire_id": "f-own"} if "fire_id" in inspect.signature(store.bind_run).parameters else {}
             store.bind_run(owner, repo, "run-own", **extra)
-        result = _measure_read(sid)
-    return {"scenario": name, "unrelated": unrelated, "expected_run_id": expected, **result}
+        if name == "same_name_replace":
+            result = _replace_trials(sid, repo, registry)
+        else:
+            result = {"expected_run_id": expected, **_measure_read(sid)}
+    return {"scenario": name, "unrelated": unrelated, **result}
 
 
 def measure(unrelated: int, scratch_base: Path | None = None) -> list[dict]:

@@ -76,14 +76,12 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"close-out-and-stamp: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("close-out-and-stamp", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
-        print(
-            f"close-out-and-stamp: coordinator_core.execute_plan_assemble.close_out_and_stamp "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("close-out-and-stamp", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     return mod.main(argv)

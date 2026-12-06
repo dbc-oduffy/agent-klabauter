@@ -3,7 +3,7 @@
   "replay": "coordinator_core/benchmarks/validate_commit_machine_a_replay.py",
   "bar_ms": 500,
   "baseline_ref": "64c538dd60",
-  "baseline_note": "Measured with the checkout at 8fd1f13557; git diff 64c538dd60 8fd1f13557 is empty for coordinator_core/bash_guards, coordinator_core/git and hooks/preuse_bash_dispatch.py, so the guard code is the base's. Unit: leg thread CPU of the validate-commit leg (leg_attribution), warm second call; spawns are git Popen constructions inside that leg. Never wall clock (DR-344).",
+  "baseline_note": "Measured with the checkout at 8fd1f13557; git diff 64c538dd60 8fd1f13557 is empty for coordinator_core/bash_guards, coordinator_core/git and hooks/preuse_bash_dispatch.py, so the guard code is the base's. Unit: leg thread CPU of the validate-commit leg (leg_attribution), warm second call; spawns are git Popen constructions inside that leg. Never wall clock.",
   "harvest": {
     "stall_dumps_dir": "<svc_dir>/stall-dumps (this box: ~/.cache/coordinator/warm/6b3d2ca9081f2342/stall-dumps)",
     "records_read": 13,

@@ -135,7 +135,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = cc_invoke.route("tracker.advance_status", params, repo_root, _no_fallback)
     except RuntimeError as exc:
-        print(f"{prog}: tracker.advance_status failed (transport error): {exc}", file=sys.stderr)
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+            effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if timed_out else engine_failure.EFFECT_NOT_RUN
+            print(engine_failure.message(prog, exc, effect=effect), file=sys.stderr)
+        else:
+            print(f"{prog}: tracker.advance_status failed (transport error): {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
 
     import json

@@ -180,7 +180,7 @@ def test_ninth_read_advises_with_fire_step_and_is_allowed(env) -> None:
     res = g.evaluate(env.payload())
     assert res is not None and "permissionDecision" not in res["hookSpecificOutput"]
     assert reason(res).startswith("[em-prefire-survey] 9 exploratory calls")
-    assert warp_fire.fire_step() in reason(res)
+    assert warp_fire.fire_command() in reason(res)
     assert "cd-prefixed retry" not in reason(res) and "em_context" in reason(res)
 
 
@@ -188,7 +188,7 @@ def test_twelve_overbudget_calls_advise_exactly_once_and_a_subagent_never(env) -
     env.write(user())
     env.survey(8)
     results = [g.evaluate(env.payload(tid=f"p{i}")) for i in range(12)]
-    assert results[0] is not None and warp_fire.fire_step() in reason(results[0])
+    assert results[0] is not None and warp_fire.fire_command() in reason(results[0])
     assert all(r is None for r in results[1:])
     assert g.evaluate(env.payload(tid="sub", agent_id="sub-1")) is None
 
@@ -768,7 +768,7 @@ def test_advisory_names_the_count_the_budget_and_the_em_context_hand_off() -> No
 def test_prefire_advisory_is_a_nudge_not_a_mandate() -> None:
     text = g.prefire_advisory_text(9, g.PREFIRE_EXPLORATORY_CALLS_MAX)
     assert "denied" not in text and "fire the engine-ask now" not in text
-    assert warp_fire.fire_step() in text
+    assert warp_fire.fire_command() in text
 
 
 def test_self_written_scratch_read_is_not_charged_through_evaluate(env) -> None:

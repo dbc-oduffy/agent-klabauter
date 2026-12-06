@@ -49,5 +49,5 @@ def test_the_halt_params_block_names_the_key_even_with_no_deps(monkeypatch: pyte
     script = _script(monkeypatch)
     fn = script[script.index("async function _commitHaltRecord()") :]
     fn = fn[: fn.index("\n  }") if "\n  }" in fn else len(fn)]
-    assert "_terminalCommitParamsBlock({" in fn
+    assert "_terminalCommitParamsLine({" in fn
     assert f"{row_returns.CONSUMED_RETURNS_PARAM}: _consumedReturns" in fn

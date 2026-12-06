@@ -44,6 +44,7 @@ _RM_WORDS = frozenset({"rm", "remove-item", "ri", "rd", "del", "erase"})
 _FILL_WORDS = frozenset({
     "cp", "rsync", "dd", "truncate", "tar", "zip", "copy-item", "copy", "cpi", "robocopy", "xcopy", "fsutil",
 })
+_SYMLINK_WRITE_WORDS = frozenset({"cp", "install", "ditto", "tee", "ln", "rsync"})
 _SCAN_WORDS = frozenset({"find", "rg", "grep", "egrep", "fgrep", "fd", "fdfind", "du"})
 _PYTEST_WORDS = frozenset({"pytest", "py.test"})
 _REVERT_VERBS = frozenset({"checkout", "restore", "reset", "stash", "switch"})
@@ -201,6 +202,7 @@ SHELL_GUARDS: Tuple[ShellGuard, ...] = (
     ShellGuard("deny-kill-by-port-or-tree", lambda w, t, sub: _any_in(t, _KILL_MARKS), _check_in("deny-kill-by-port-or-tree")),
     ShellGuard("refuse-unrecordable-detached-spawn", lambda w, t, sub: _any_in(t, _DETACH_MARKS) or bool(_LONE_AMP.search(t)),_check_in("refuse-unrecordable-detached-spawn")),
     ShellGuard("block-drive-root-new-dir-bash-write", lambda w, t, sub: sub and ("/" in t or "\\" in t), _check_in("block-drive-root-new-dir-bash-write")),
+    ShellGuard("block-symlink-escape-bash-write", lambda w, t, sub: bool(w & _SYMLINK_WRITE_WORDS) or ">" in t, _check_in("block-symlink-escape-bash-write")),
 )
 _BY_NAME = {guard.name: guard for guard in SHELL_GUARDS}
 #: The deny-class shell guard ids the cold chain evaluates (the advisory branch guard is not one).

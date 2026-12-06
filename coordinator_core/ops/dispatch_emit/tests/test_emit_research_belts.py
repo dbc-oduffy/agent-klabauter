@@ -67,7 +67,7 @@ def _emit(monkeypatch: pytest.MonkeyPatch, repo: Path, roots: list[Path], *, dec
 
 
 def _pre_spawn(script: str) -> str:
-    return re.search(r"await _beltLeg\('pre-planning'.*?research: false, spawn: (true|false)", script, re.S).group(1)
+    return re.search(r"await _beltLeg\('pre-planning'.*?phase: '[^']*', spawn: (true|false)", script, re.S).group(1)
 
 
 def test_both_providers_run_before_the_first_row_and_the_end_leg_runs_before_the_marker(monkeypatch, tmp_path):
@@ -81,7 +81,7 @@ def test_both_providers_run_before_the_first_row_and_the_end_leg_runs_before_the
     assert "const _runId = 'run-9';" in script
     assert f"const _sizingRel = '{_SIZING_REL}';" in script
     assert 'const _changedPaths = ["Source/Hook.cpp", "Source/More.cpp"];' in script
-    assert "research: false, spawn: true" in script
+    assert ", spawn: true }" in script
     assert "'pre-planning-research'" in script and "'end-of-run-research'" in script
 
 
@@ -138,6 +138,118 @@ def test_found_material_already_in_the_run_dir_gates_without_spawning(monkeypatc
     assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "true"
 
 
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"status": "halted", "halted": "research_belt", "cause": "ue_bands_unsearched"},
+        {"status": "resumed", "halted": "research_belt", "cause": "ue_bands_unsearched"},
+        {"status": "halted", "halted": "research_belt", "cause": "output_malformed"},
+        {"status": "halted", "halted": "research_belt", "cause": "output_missing"},
+        {"status": "halted", "halted": "research_belt", "cause": "agent_failed"},
+        {"status": "halted", "halted": "research_belt", "cause": "agent_missing"},
+        {"status": "halted", "halted": "research_belt", "cause": "knowledge_gap"},
+        {"status": "halted", "halted": "research_belt", "cause": "declaration_missing"},
+        {
+            "status": "halted",
+            "halted": "refusal",
+            "reason": "stage refused: example-retrieval-repo-ue-addon: thin_corpus lacks band proof (cause ue_bands_unsearched)",
+        },
+        {
+            "status": "resumed",
+            "halted": "refusal",
+            "reason": "stage refused: pre-planning failed (research_belt cause output_malformed)",
+        },
+        {
+            "status": "halted",
+            "halted": "refusal",
+            "reason": "stage refused: research belt commissions still need answers",
+        },
+    ],
+)
+def test_belt_refusal_halt_refire_ignores_stale_found_material_and_forces_pre_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: dict
+) -> None:
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import PRE_RUN
+
+    repo = _repo(tmp_path)
+    roots = [_plugin(tmp_path, "alpha-plug")]
+    run_dir = repo / "state" / "warp" / "run-9"
+    run_dir.mkdir(parents=True)
+    (run_dir / "research-found-material.json").write_text(
+        json.dumps({"findings": [], "thin_corpus": [{"topic": "x", "owner": "p", "note": "n"}]}),
+        encoding="utf-8",
+    )
+    (run_dir / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    assert emit._found_material_present(repo, "run-9") is False
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: list(roots))
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    belts = emit.resolve_plan_belts(
+        (repo / _PLAN_REL).read_text(encoding="utf-8"),
+        repo,
+        plan_path=_PLAN_REL,
+        script_path="state/warp/run-9.workflow.mjs",
+    )
+    assert belts is not None and belts.pre_mode == PRE_RUN
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "true"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"status": "halted", "halted": "ledger-check", "reason": "row R1 open"},
+        {"status": "resumed", "halted": "ledger-check", "reason": "row R1 open"},
+        {"status": "halted", "halted": "review_blocked", "reason": "reviewer blocked"},
+        {"status": "halted", "halted": "criterion_not_met", "reason": "falsifier red"},
+        {"status": "halted", "halted": "usage_limit", "reason": "quota reached"},
+        {"status": "halted", "halted": "refusal", "reason": "stage refused: boom"},
+        {"status": "halted", "halted": "research_belt", "slot": "end-of-run", "cause": "alignment_finding"},
+        {"status": "halted", "halted": "research_belt", "slot": "end-of-run", "cause": "output_missing"},
+        {"status": "halted", "halted": "research_belt", "cause": "alignment_finding"},
+        {"status": "landed", "halted": "research_belt", "cause": "ue_bands_unsearched"},
+        {"status": "closed", "halted": "research_belt", "cause": "ue_bands_unsearched"},
+    ],
+)
+def test_unrelated_later_halt_refire_keeps_valid_found_material_cached_as_pre_gate_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: dict
+) -> None:
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import PRE_GATE_ONLY
+
+    repo = _repo(tmp_path)
+    roots = [_plugin(tmp_path, "alpha-plug")]
+    run_dir = repo / "state" / "warp" / "run-9"
+    run_dir.mkdir(parents=True)
+    (run_dir / "research-found-material.json").write_text(
+        json.dumps({"findings": [{"cite": "x"}]}),
+        encoding="utf-8",
+    )
+    (run_dir / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    assert emit._found_material_present(repo, "run-9") is True
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: list(roots))
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    belts = emit.resolve_plan_belts(
+        (repo / _PLAN_REL).read_text(encoding="utf-8"),
+        repo,
+        plan_path=_PLAN_REL,
+        script_path="state/warp/run-9.workflow.mjs",
+    )
+    assert belts is not None and belts.pre_mode == PRE_GATE_ONLY
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "false"
+
+
+def test_pipeline_halted_md_belt_cause_invalidates_found_material_unless_finished(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo = _repo(tmp_path)
+    roots = [_plugin(tmp_path, "alpha-plug")]
+    run_dir = repo / "state" / "warp" / "run-9"
+    run_dir.mkdir(parents=True)
+    (run_dir / "research-found-material.json").write_text(json.dumps({"findings": [{"cite": "x"}]}), encoding="utf-8")
+    (run_dir / "halted.md").write_text("ue_bands_unsearched\n", encoding="utf-8")
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "true"
+    (run_dir / "finished.md").write_text("done\n", encoding="utf-8")
+    assert _pre_spawn(_emit(monkeypatch, repo, roots)) == "false"
+
+
 def test_the_composed_script_parses(monkeypatch, tmp_path):
     node = shutil.which("node")
     if node is None:
@@ -170,7 +282,7 @@ def test_a_ue_repo_at_m_runs_the_declared_belts_for_a_plan_with_no_ue_write(monk
     _docs_only(m_repo)
     script = _emit(monkeypatch, m_repo, roots, declared=True)
     assert "alpha-plug:scout" in script and "await _beltLeg('pre-planning'" in script
-    assert "research: false, spawn: true" in script
+    assert ", spawn: true }" in script
     belts = emit.resolve_plan_belts(
         (m_repo / _PLAN_REL).read_text(encoding="utf-8"), str(m_repo), plan_path=str(m_repo / _PLAN_REL), roots=roots)
     assert [p["plugin"] for p in belts.pre] and belts.mandatory is True

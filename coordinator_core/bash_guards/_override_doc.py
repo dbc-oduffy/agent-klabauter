@@ -19,6 +19,16 @@ every existing importer of ``_helpers.OVERRIDE_KEYS_DOC``/
 
 from __future__ import annotations
 
+from coordinator_core._settings_home import SETTINGS_DIR_NAME, settings_home_basename
+
+
+def _settings_home_leaf() -> str:
+    try:
+        return settings_home_basename()
+    except ValueError:
+        return SETTINGS_DIR_NAME
+
+
 #: Reference doc carrying the full bypass-options content this function used
 #: to inline on every firing (the two relayable routes, the CONFINEMENT_DENY
 #: caveat, the pre-launch-only env-var constraint, and the generated
@@ -29,7 +39,7 @@ from __future__ import annotations
 #: repo root to find the file on disk (the retention suite does exactly that).
 OVERRIDE_KEYS_DOC = "docs/reference/guard-override-keys.md"
 
-#: The DISPLAY form -- DR-290 form 2, the literal, never-expanded
+#: The DISPLAY form -- the literal, never-expanded
 #: settings-root pointer. THIS constant is the canonical carrier of that
 #: shape (2026-09-03): the comment here used to defer to
 #: ``session/guard_unlock_sentinel.py :: _SETTINGS_ROOT_WIKI_POINTER`` as
@@ -44,7 +54,7 @@ OVERRIDE_KEYS_DOC = "docs/reference/guard-override-keys.md"
 #: engine and runs the guard logic in-process for EVERY repo on the machine,
 #: so the reader of this pointer is usually sitting in some other repo's
 #: tree, where a bare `docs/reference/...` resolves to nothing, and where a
-#: repo-qualified relative form (DR-290 form 1, this constant's prior value)
+#: repo-qualified relative form (this constant's prior value)
 #: names a repo the reader may have neither checked out nor heard of --
 #: exactly the foreign-repo-identity leak
 #: `docs/plans/2026-08-30-the-engine-stops-naming-its-own-repo.md` exists to
@@ -79,14 +89,14 @@ OVERRIDE_KEYS_DOC = "docs/reference/guard-override-keys.md"
 #: this repo ships as an OSS mirror -- every downstream reader would have
 #: hit that.
 #:
-#: 2026-08-30 (DR-290 form 1 -> form 2, `the engine stops naming its own
+#: 2026-08-30 (repo-qualified form -> settings-root form, `the engine stops naming its own
 #: repo` plan, C2): the repo-qualified relative form above was itself still
 #: a foreign-repo-identity leak for a session working in neither
 #: agent-klabauter nor its publish mirror -- it named `agent-klabauter`
-#: unconditionally. Moved to DR-290 form 2 (the literal settings-root
+#: unconditionally. Moved to the settings-root form (the literal settings-root
 #: pointer) instead, with the install leg (`_install_seed_wikis`'s
 #: agent-klabauter-sourced sibling) landing in the same commit so the pointer
 #: resolves rather than trading one broken pointer for another.
 OVERRIDE_KEYS_DOC_DISPLAY = (
-    "~/.coordinator-claude-settings/coordinator-claude/docs/wiki/guard-override-keys.md"
+    "~/" + _settings_home_leaf() + "/coordinator-claude/docs/wiki/guard-override-keys.md"
 )

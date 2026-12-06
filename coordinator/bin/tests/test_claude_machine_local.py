@@ -20,7 +20,8 @@ Coverage (per plan AC7):
      with "declared but has no value".
   7. Settings-home resolution ladder (DR-072): COORDINATOR_SETTINGS_HOME override
      wins; CLAUDE_HOME is honored when unset; default falls back to
-     ~/.coordinator-claude-settings. Also asserts _reader_invocation composes
+     ~/.agent-coordinator-settings (the legacy directory while only it exists).
+     Also asserts _reader_invocation composes
      <settings-home>/bin/_machine_local.py under sys.executable — never the
      bare-name `machine-local` wrapper.
 
@@ -30,6 +31,7 @@ is absent — operator config is not guaranteed in CI or on fresh setups.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -53,7 +55,7 @@ pytestmark = [
 # sys.path bootstrap — ensure <settings-home>/bin is importable without
 # installation. Settings-home is resolved by the same two-rung ladder the
 # module under test uses (DR-072): COORDINATOR_SETTINGS_HOME override, else
-# ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings.
+# ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings (legacy while only it exists).
 # ---------------------------------------------------------------------------
 def _default_settings_home() -> str:
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
@@ -65,7 +67,11 @@ def _default_settings_home() -> str:
         or os.environ.get("USERPROFILE")
         or os.path.expanduser("~")
     )
-    return os.path.join(home, ".coordinator-claude-settings")
+    new = os.path.join(home, ".agent-coordinator-settings")
+    legacy = os.path.join(home, ".coordinator-claude-settings")
+    if not os.path.isdir(new) and os.path.isdir(legacy):
+        return legacy
+    return new
 
 
 _SETTINGS_HOME_BIN_DIR = os.path.join(_default_settings_home(), "bin")
@@ -85,6 +91,16 @@ def _fresh_module():
     if mod_name in sys.modules:
         del sys.modules[mod_name]
     return importlib.import_module(mod_name)
+
+
+def _fresh_template_module():
+    spec = importlib.util.spec_from_file_location(
+        "claude_machine_local_template",
+        os.path.join(_TEMPLATES_BIN_DIR, "claude_machine_local.py"),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _cli_get(key: str) -> str | None:
@@ -220,19 +236,23 @@ def test_settings_home_honors_claude_home(monkeypatch):
     """CLAUDE_HOME is honored when COORDINATOR_SETTINGS_HOME is unset."""
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("CLAUDE_HOME", "/tmp/custom-claude-home")
-    mod = _fresh_module()
+    mod = _fresh_template_module()
     assert mod._settings_home() == os.path.join(
-        "/tmp/custom-claude-home", ".coordinator-claude-settings"
+        "/tmp/custom-claude-home", ".agent-coordinator-settings"
     )
 
 
-def test_settings_home_default_falls_back_to_home(monkeypatch):
+def test_settings_home_default_falls_back_to_home(monkeypatch, tmp_path):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
-    mod = _fresh_module()
-    assert mod._settings_home() == os.path.join(
-        os.path.expanduser("~"), ".coordinator-claude-settings"
-    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    mod = _fresh_template_module()
+    assert mod._settings_home() == os.path.join(str(tmp_path), ".agent-coordinator-settings")
+    (tmp_path / ".coordinator-claude-settings").mkdir()
+    assert mod._settings_home() == os.path.join(str(tmp_path), ".coordinator-claude-settings")
+    (tmp_path / ".agent-coordinator-settings").mkdir()
+    assert mod._settings_home() == os.path.join(str(tmp_path), ".agent-coordinator-settings")
 
 
 def test_reader_invocation_composes_settings_home_impl_path(monkeypatch):

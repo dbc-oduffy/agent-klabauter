@@ -19,12 +19,13 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _FLOOR_OPEN = "  const _reviewVerdicts = "
 _FLOOR_CLOSE = "\n  }\n"
+_SETTLE_OPEN = "  if (_fhDeferred) {\n"
 _CODE = ["pkg/declared.py"]
 _PREP = {"verdict": "single-reviewer-ok", "slices": [], "product_files": 0}
 _VERDICT = {"slice_id": "s1", "verdict": "PASS", "sidecar_path": "x.md"}
 
 
-def _floor_block() -> str:
+def _floor_block() -> tuple[str, str]:
     mp = pytest.MonkeyPatch()
     try:
         mp.setattr(ask_compose, "_known_arm", lambda *_: "xs")
@@ -36,20 +37,27 @@ def _floor_block() -> str:
     finally:
         mp.undo()
     start = script.index(_FLOOR_OPEN)
-    return script[start : script.index(_FLOOR_CLOSE, script.index("_halted = { halted:", start)) + len(_FLOOR_CLOSE)]
+    floor = script[start : script.index(_FLOOR_CLOSE, script.index("_halted = { halted:", start)) + len(_FLOOR_CLOSE)]
+    settle_at = script.index(_SETTLE_OPEN, start)
+    return floor, script[settle_at : script.index("\n  }\n", script.index("_halted = { halted:", settle_at)) + len("\n  }")]
 
 
-def _floor(*, prep, wave=None, ledger=False, changed=None) -> dict | None:
+def _floor(*, prep, wave=None, ledger=False, changed=None, landed=None, delivered=False) -> dict | None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
+    floor, settle = _floor_block()
+    deferred = {"since": "a" * 40, "paths": _CODE} if ledger else None
     harness = (
-        "let _halted = null; const _alreadyDelivered = null; const _metBySkipped = null; const _runId = 'run-1';\n"
+        "let _halted = null; let _alreadyDelivered = null; const _metBySkipped = null; const _runId = 'run-1';\n"
+        "let _integrationNotRun = false;\n"
         f"const _codeReviewOwed = true; const _manifest = {{ review_code_paths: {json.dumps(_CODE)} }};\n"
-        f"const _resumeLedger = {json.dumps(ledger)}; const _firstHaltChanged = {json.dumps(changed)}; const _reviewPrep = {json.dumps(prep)}; "
-        f"const _reviewWave = {json.dumps(wave or [])}; const _waveList = () => _reviewWave;\n"
-        f"{_floor_block()}\n"
-        "process.stdout.write(JSON.stringify(_halted));\n"
+        f"const _resumeLedger = {json.dumps(ledger)}; const _fhDeferred = {json.dumps(deferred)}; "
+        f"const _firstHaltChanged = {json.dumps(changed)}; const _firstHaltLanded = {json.dumps(landed)}; "
+        f"const _reviewPrep = {json.dumps(prep)}; "
+        f"let _reviewWave = {json.dumps(wave or [])}; const _waveList = () => _reviewWave;\n"
+        f"{floor}\n{settle}\n"
+        "process.stdout.write(JSON.stringify(_halted ?? (_alreadyDelivered ? { delivered: true } : null)));\n"
     )
     out = subprocess.run(
         [node, "-"], input=harness, capture_output=True, text=True, timeout=20, check=True, **no_console_creationflags()
@@ -91,6 +99,21 @@ def test_a_ledger_resume_whose_code_paths_all_lack_a_delta_since_the_first_halt_
 @pytest.mark.parametrize("changed", [["pkg/declared.py"], ["pkg/declared.py", "x.md"], None, "pkg/declared.py"])
 def test_a_ledger_resume_with_a_delta_or_an_unknown_one_still_halts(changed) -> None:
     assert _floor(prep=_PREP, ledger=True, changed=changed)["halted"] == HALT_REVIEW_FLOOR
+
+
+def test_a_ledger_resume_whose_code_landed_since_the_first_halt_with_no_product_delta_closes_already_delivered() -> None:
+    assert _floor(prep=_PREP, ledger=True, changed=["pkg/declared.py"], landed=["pkg/declared.py"]) == {"delivered": True}
+
+
+@pytest.mark.parametrize("landed", [[], ["docs/other.md"], None, "pkg/declared.py"])
+def test_a_ledger_resume_whose_code_did_not_land_still_halts(landed) -> None:
+    halted = _floor(prep=_PREP, ledger=True, changed=["pkg/declared.py"], landed=landed)
+    assert halted["halted"] == HALT_REVIEW_FLOOR
+
+
+def test_a_ledger_resume_with_a_real_product_diff_still_halts_though_the_code_landed() -> None:
+    halted = _floor(prep={**_PREP, "product_files": 2}, ledger=True, changed=["pkg/declared.py"], landed=["pkg/declared.py"])
+    assert halted["halted"] == HALT_REVIEW_FLOOR
 
 
 def test_a_fresh_run_ignores_the_first_halt_changed_set() -> None:

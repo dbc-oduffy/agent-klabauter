@@ -141,14 +141,15 @@ def claude_home() -> str:
 def settings_home() -> str:
     """Return the coordinator settings-home root, honouring
     ``COORDINATOR_SETTINGS_HOME`` first and falling back to
-    ``${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings``.
+    ``${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings`` (the legacy
+    ``.coordinator-claude-settings`` while only that exists).
 
     NOTE: the fallback base is ``CLAUDE_HOME or HOME or USERPROFILE or
     expanduser("~")`` directly — NOT
     ``claude_home()`` (which itself appends ``/.claude``). Using
     ``claude_home()`` here would nest settings-home one level too deep
-    (``~/.claude/.coordinator-claude-settings`` instead of the canonical
-    ``~/.coordinator-claude-settings``) — mirrors every existing correct
+    (``~/.claude/.agent-coordinator-settings`` instead of the canonical
+    ``~/.agent-coordinator-settings``) — mirrors every existing correct
     inline copy of this ladder (`cc_invoke.py::_resolve_agent_klabauter_root`'s inline
     settings-home block).
 
@@ -160,16 +161,21 @@ def settings_home() -> str:
     and must stay importable by scripts that never establish `coordinator_core`
     on `sys.path`.
     """
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return override
     home = (
         os.environ.get("CLAUDE_HOME")
         or os.environ.get("HOME")
         or os.environ.get("USERPROFILE")
         or os.path.expanduser("~")
     )
-    return os.path.join(home, ".coordinator-claude-settings")
+    new = os.path.join(home, ".agent-coordinator-settings")
+    legacy = os.path.join(home, ".coordinator-claude-settings")
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override and not (
+        os.path.exists(new)
+        and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(legacy))
+    ):
+        return override
+    return legacy if os.path.exists(legacy) and not os.path.exists(new) else new
 
 
 def machine_local_impl_path(env_override: "str | None" = "MACHINE_LOCAL_IMPL") -> str:

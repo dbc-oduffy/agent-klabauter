@@ -472,6 +472,9 @@ OP_MODULE_MAP: Dict[str, str] = {
     "close.background":                        "coordinator_core.ops.ceremony.close_background",
     "close.review":                            "coordinator_core.ops.ceremony.close_review",
     "dispatch.ask_gate":                       "coordinator_core.ops.dispatch_emit.ask_gate",
+    "dispatch.backfill_run_records":           "coordinator_core.ops.dispatch_emit.backfill_run_records",
+    "dispatch.claim_cli_write":                "coordinator_core.ops.dispatch_emit.cli_write_claim",
+    "research.promote_out":                    "coordinator_core.ops.research_promote_out",
     "dispatch.ask_stage":                      "coordinator_core.ops.dispatch_emit.ask_stage",
     "dispatch.measured_rev":                   "coordinator_core.ops.dispatch_emit.measured_rev",
     "dispatch.ask_fanout":                     "coordinator_core.ops.dispatch_emit.ask_fanout",
@@ -522,6 +525,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "workflow.fire":                          "coordinator_core.ops.workflow_fire.op",
     "workflow.fire_status":                   "coordinator_core.ops.workflow_fire.op",
     "workflow.fire_wait":                     "coordinator_core.ops.workflow_fire.wait",
+    "workflow.session_runs":                  "coordinator_core.ops.workflow_fire.session_runs_op",
     "headless.execute":                       "coordinator_core.ops.workflow_fire.wait",  # Halt report for an existing fire.
     "review_stamp.mint":                      "coordinator_core.ops.review_stamp",
     "review_stamp.rejudge":                   "coordinator_core.ops.review_stamp",

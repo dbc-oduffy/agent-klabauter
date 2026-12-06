@@ -462,7 +462,9 @@ def main(argv: list[str]) -> int:
     try:
         _ensure_agent_klabauter_on_path()
     except RuntimeError as exc:
-        _err(f"ERROR: daily-branch native module unreachable — engine-root resolution failed: {exc}")
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        _err(message("workday-start-step0", exc, effect=EFFECT_NOT_RUN))
         return 1
     from coordinator_core.daily_branch import parse_branch_span, rename_target, should_prompt_rename
     from coordinator_core.daily_day import local_day

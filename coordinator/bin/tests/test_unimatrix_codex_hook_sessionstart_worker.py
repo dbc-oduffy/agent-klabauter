@@ -27,6 +27,8 @@ def _isolated_settings_home(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     for key in ("COORDINATOR_CODEX_EXPECTED_MODEL", "COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_ROLE", wm.WORKER_ENV):
         monkeypatch.delenv(key, raising=False)
+    real = hook._not_em
+    monkeypatch.setattr(hook, "_not_em", lambda payload, launched=False: real({"source": "cli", **payload}, launched))
 
 
 def test_hook_records_absolute_codex_path_and_never_rewrites_it(tmp_path, monkeypatch):

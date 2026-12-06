@@ -159,3 +159,66 @@ def test_a_minted_peer_with_no_parseable_stamp_still_withholds(repo):
     stage_file.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="no reviewable paths"):
         _paths(repo)
+
+
+def _stale_minted_peer(repo: Path) -> Path:
+    return _peer(repo, stage="minted", age=warp_run_deliverable.MINTED_STALE_SECONDS + 600)
+
+
+def test_a_plan_started_minted_peer_is_not_stale_at_minted(repo):
+    peer = _stale_minted_peer(repo)
+    assert warp_run_deliverable._stale_at_minted(repo, "run-peer")
+    stage_file = peer / "run-stage.json"
+    data = json.loads(stage_file.read_text(encoding="utf-8"))
+    data["plan_started_at"] = _stamp(0)
+    stage_file.write_text(json.dumps(data), encoding="utf-8")
+    _age_files(peer, warp_run_deliverable.MINTED_STALE_SECONDS + 600)
+    assert not warp_run_deliverable._stale_at_minted(repo, "run-peer")
+
+
+def _log_refire(peer: Path, script: Path) -> None:
+    line = {"script_path": str(script), "launched_at": time.time(), "kind": "refire"}
+    (peer / "refire-launches.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+    _age_files(peer, warp_run_deliverable.MINTED_STALE_SECONDS + 600)
+
+
+def test_a_refire_launched_minted_peer_with_its_script_is_not_stale_at_minted(repo):
+    peer = _stale_minted_peer(repo)
+    script = repo / "launch.mjs"
+    script.write_text("", encoding="utf-8")
+    _log_refire(peer, script)
+    assert not warp_run_deliverable._stale_at_minted(repo, "run-peer")
+
+
+def test_a_refire_launch_whose_script_is_gone_is_still_stale_at_minted(repo):
+    peer = _stale_minted_peer(repo)
+    _log_refire(peer, repo / "gone.mjs")
+    assert warp_run_deliverable._stale_at_minted(repo, "run-peer")
+
+
+def test_a_same_reason_rehalt_abandonment_exits_to_revise_not_refire(repo, monkeypatch):
+    peer = _stale_minted_peer(repo)
+    (peer / "run.json").write_text(json.dumps({"sizing_rel": "plans/x.md"}), encoding="utf-8")
+    from coordinator_core.ops.dispatch_emit import refire_noop
+
+    monkeypatch.setattr(refire_noop, "same_reason_rehalt", lambda root, run_id, resume_ledger=None: "run-earlier")
+    spooled = []
+    monkeypatch.setattr(warp_run_deliverable, "_spool_retry", lambda *a, **k: spooled.append(a))
+    warp_run_deliverable._halt_abandoned(repo, "run-peer")
+    marker = json.loads((peer / "halted.json").read_text(encoding="utf-8"))
+    assert marker["halted"] == warp_run_deliverable.ABANDONED_AT_MINTED
+    assert "same_reason_rehalt" in json.dumps(marker["next_action"])
+    assert "workflow.revise" in json.dumps(marker["next_action"])
+    assert spooled == []
+
+
+def test_a_first_abandonment_with_no_same_reason_lineage_still_spools_the_retry(repo, monkeypatch):
+    peer = _stale_minted_peer(repo)
+    (peer / "run.json").write_text(json.dumps({"sizing_rel": "plans/x.md"}), encoding="utf-8")
+    from coordinator_core.ops.dispatch_emit import refire_noop
+
+    monkeypatch.setattr(refire_noop, "same_reason_rehalt", lambda root, run_id, resume_ledger=None: None)
+    spooled = []
+    monkeypatch.setattr(warp_run_deliverable, "_spool_retry", lambda *a, **k: spooled.append(a))
+    warp_run_deliverable._halt_abandoned(repo, "run-peer")
+    assert len(spooled) == 1

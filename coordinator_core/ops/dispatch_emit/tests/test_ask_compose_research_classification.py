@@ -8,6 +8,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESEARCH_CLASSIFY_CLAUSE,
     SCOUT_SCHEMA,
+    scout_assemble_argv,
 )
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
@@ -42,6 +43,31 @@ def test_reassemble_research_flags_sit_under_the_research_conditional():
 
 def test_grind_scout_schema_has_no_research_key():
     assert "research" not in SCOUT_SCHEMA["properties"]
+
+
+def test_scout_body_instructs_local_only_fleet_research_and_forwards_question_target():
+    script = _compose()
+    clause_line = _line(script, "live private fleet or box state")
+    assert "local evidence or an SSH probe" in clause_line
+    assert "fleet roster, box probes, Unimatrix" in clause_line
+    assert "question_targets" in clause_line and "<n>=local:<probe>" in clause_line
+    assert "never use web" in clause_line
+    assemble = _line(script, "const _reassembleCmdOf")
+    assert "research.question_targets" in assemble and "--research-question-target" in assemble
+    assert "research.targets" in assemble and "--research-target " in assemble
+
+    argv = scout_assemble_argv(
+        {"research": {
+            "class": "scouts",
+            "questions": ["Which boxes are up?"],
+            "question_targets": ["1=local:claude-json-keys"],
+        }},
+        write_path="sizing.yaml",
+        run_id="run-1",
+    )
+    target_index = argv.index("--research-question-target")
+    assert argv[target_index + 1] == "1=local:claude-json-keys"
+    assert "--research-target" not in argv and "--research-source" not in argv
 
 
 def test_classification_adds_no_agent_call(monkeypatch):

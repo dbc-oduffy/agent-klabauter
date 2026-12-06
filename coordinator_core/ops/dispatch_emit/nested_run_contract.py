@@ -1,8 +1,8 @@
 """The launcher <-> run-script seam for a multi-ask fan-out.
 
-A launcher script starts each emitted run as a nested workflow child. A nested child receives no
-args (typeof args is 'undefined', run wf_35910dfa-28a) and nesting is one level deep, so a child
-never calls ``workflow()`` and cannot be handed a manifest. The seam is the child's
+A launcher script starts each emitted run as a nested workflow child. Nesting is one level deep, so
+a child never calls ``workflow()``; the launcher reads for it and passes the texts as start args
+(``STAGED_PART_TEXTS_ARG``). The seam is the child's
 ``stage_pending`` return plus a staged twin: a copy of the run script with ``STAGED_INLINE_SLOT``
 replaced by the sha-verified manifest text, at ``staged_twin_rel(run_id, sha256)``. Pure
 constants and one pure string function: no I/O, no imports.
@@ -25,21 +25,22 @@ STAGED_RESUME_KEY = "resume"
 STAGED_RESUME_FIELDS = ("arm", "sizing_rel", "plan_rel", "tshirt")
 
 
-# Key the slim inline manifest carries naming the on-disk spill (rel path) holding the per-row bulk data.
+# Key the split inline manifest carries naming the on-disk spill (rel path) holding the full manifest.
 STAGED_SPILL_KEY = "spill"
+
+# Key a part-carrying twin's inline payload holds: `{manifest key: [{path, sha256, bytes}, ...]}`, the keys that left the
+# inline text, each as ordered parts. A part's text is a JSON string literal (a slice of that key's canonical JSON);
+# the twin calls no `workflow()`: it takes each part's text from its start args (`STAGED_PART_TEXTS_ARG`), verifies it
+# against its handle, concatenates the parsed strings in order and `JSON.parse`s the result into the key. A twin
+# started without every part text returns `stage_pending` with `read_deferred` and `reads` (the missing part handles);
+# the launcher reads each reader, verifies it, and restarts the twin with the texts.
+STAGED_PARTS_KEY = "parts"
 
 # Start-args key holding `{part sha256: verified reader text}` for a part-carrying twin.
 STAGED_PART_TEXTS_ARG = "_stage_part_texts"
 
-# Row keys the launcher-child script schedules on; they stay inline. `writes_count` replaces the
-# `writes` array. Trap: `writes` / `writes_under` are NOT here, and a slim row's absent list must
-# never reach a script consumer as an empty declared set (it scopes a commit to nothing).
-SLIM_ROW_KEYS = (
-    "id", "brief_path", "agent_type", "model", "wave", "deps", "group", "kept_from", "route", "writes_count",
-)
-
-# Per-row list keys that move to the spill; in-script readers of these (commit leg, footprint, halt write-set) resolve the full list from it.
-SPILLED_ROW_KEYS = ("writes", "writes_under")
+# Directory of part readers; each is `<sha256 of its part text>.js` (the same content-addressed form as a stage reader). Trap: must equal `reply_sidecar.READER_ROOT`; the launcher rejects a part handle whose path is not under that root.
+STAGED_PART_ROOT = "scratch/stage-readers"
 
 # A packed twin carries the manifest text with its repeated JSON strings replaced by `<mark><base36 index><mark>`
 # beside `{m: mark, t: [string literals]}` under this key; `STAGED_UNPACK_JS` rebuilds the byte-identical text, so
@@ -85,6 +86,11 @@ def twin_run_id(script_rel: str) -> str | None:
 def staged_twin_rel(run_id: str, sha256: str) -> str:
     """Repo-relative path of the staged twin; callers validate run_id and sha256 (64 lowercase hex)."""
     return f"scratch/warp/{run_id}.staged-{sha256}.workflow.mjs"
+
+
+def staged_part_rel(sha256: str) -> str:
+    """Repo-relative path of the part reader whose part text has ``sha256``; same validation duty as `staged_twin_rel`."""
+    return f"{STAGED_PART_ROOT}/{sha256}.js"
 
 
 def staged_spill_rel(run_id: str, sha256: str) -> str:

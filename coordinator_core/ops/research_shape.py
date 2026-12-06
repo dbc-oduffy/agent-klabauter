@@ -39,12 +39,22 @@ def shape(research: Mapping) -> dict[str, Any]:
     default and the documented failure on large repos. Depth is independent of value_class:
     only class `unblock` runs the unblock team.
 
-    Raises ValueError on spike (own procedure, no tier) or an unknown value_class, appetite, source, seed kind or depth.
+    Class `spike` is tier spike with the one pipeline `spike` at every appetite; sources, seeds and
+    depth add no segments to it.
+
+    Raises ValueError on an unknown value_class, appetite, source, seed kind or depth.
     """
     value_class = _choice(research, "value_class", rc.VALUE_CLASSES, None)
-    if value_class == rc.SPIKE_CLASS:
-        raise ValueError("research.value_class=spike has no engine pipeline; run /coordinator:spike with the sizing")
     appetite = _choice(research, "appetite", rc.APPETITES, _DEFAULT_APPETITE)
+    if value_class == rc.SPIKE_CLASS:
+        tier = rc.TIER_TABLE[value_class][appetite]
+        job = rc.PIPELINE_JOBS[rc.SPIKE_PIPELINE]
+        return {
+            "tier": tier,
+            "reason": f"{value_class} at {appetite} appetite -> {tier}; runs {rc.SPIKE_PIPELINE}: {job}",
+            "pipelines": [rc.SPIKE_PIPELINE],
+            "flags": {},
+        }
     seeds = research.get("seeds") or []
     seeded = rc.seed_sources(seeds)
     raw_sources = research.get("sources") or ([] if seeds else list(_DEFAULT_SOURCES))

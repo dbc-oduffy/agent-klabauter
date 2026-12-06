@@ -21,9 +21,10 @@ import time
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import halt_resume_build, halted_run, halted_withheld_index
+from coordinator_core.ops.dispatch_emit import halt_resume_build, halt_resume_record, halted_run, halted_withheld_index
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 
@@ -83,6 +84,9 @@ def quota_wait(root: Path, run_id: str, fire_id: object, *, marked: bool = False
     refusal = row.get("quota_limit") if bound else None
     refusal_id = refusal.get("id") if isinstance(refusal, dict) else None
     if not fire._quota_id(refusal_id) or refusal.get("status") != "rejected":
+        if not bound and _native_handoff_attached(root, run_id):
+            evidence = (record_dir(root, run_id) / halted_run.HALTED_FILE).as_posix()
+            return QuotaWait("native workflow handoff", "run handed to the EM's Workflow tool", evidence, None)
         if not marked:
             return None
         evidence = (record_dir(root, run_id) / halted_run.HALTED_FILE).as_posix()
@@ -109,6 +113,12 @@ def quota_wait(root: Path, run_id: str, fire_id: object, *, marked: bool = False
         return blocked
     witness = {"kind": "quota_clear", "ref": fire_id, "id": clear_id, "refusal_id": refusal_id, "scope": scope}
     return QuotaWait("workflow-fire launcher", "quota cleared", evidence, witness)
+
+
+def _native_handoff_attached(root: Path, run_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    return staged_stall.native_handoff_attached(root, run_id)
 
 
 def _quota_recovery_blocker(root: Path, run_id: str) -> Optional[QuotaWait]:
@@ -147,7 +157,7 @@ def halt_clearance(root: Path, run_id: str, kind: Optional[str]) -> Optional[dic
         session = stage.get("session_id")
         if stage.get("stage") not in (None, "complete", "landed") and not stage.get("fire_id") and isinstance(session, str):
             live, basis = liveness.session_live_with_basis(session, cwd=str(root))
-            if live is False and basis in ("stable-pid", "harness-registry-superseded", "host-gone"):
+            if live is False and basis in ("stable-pid", "harness-registry-superseded", "host-gone", "terminal-receipt"):
                 return {"kind": "host_gone", "ref": run_id, "session_id": session, "basis": basis}
         return None
     if kind != "review_blocked" and (kind not in CAUSE_CLEARED or kind == "usage_limit"):
@@ -374,9 +384,13 @@ def resume_paused(params: dict, root) -> dict:
         return _err(f"{RESUME_PAUSED_OP}: run {run_id}'s halted marker names no sizing")
     if halted_run.halted_run_named(base, run_id, sizing) != run_id:
         return _err(f"{RESUME_PAUSED_OP}: run {run_id} is not halted")
+    journaled = _journaled_provider_hash(base, run_id)
     text, reason = halt_resume_build.recompose_script(base, run_id)
     if text is None:
-        return _err(f"{RESUME_PAUSED_OP}: cannot compose the resume script for {run_id}: {reason}")
+        return _err(
+            f"{RESUME_PAUSED_OP}: cannot compose the resume script for {run_id}: {reason}. Clear that cause, "
+            f"then rerun `{resume_command_for(run_id)}` to recompose it."
+        )
     script = record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE
     if not script.is_file():
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
@@ -384,7 +398,62 @@ def resume_paused(params: dict, root) -> dict:
     token = _carried_token(base, run_id, sizing)
     if token:
         fire_args["runToken"] = token
-    return {"exit_code": 0, "applied": False, "run_id": run_id, "script_path": str(script), "fire_args": fire_args}
+    reply = {"exit_code": 0, "applied": False, "run_id": run_id, "script_path": str(script), "fire_args": fire_args}
+    route = _native_resume_fields(str(script), fire_args, run_id)
+    if route.get("native") and journaled != halt_resume_record.provider_prompt_sha256():
+        return _err(
+            f"{RESUME_PAUSED_OP}: run {run_id}'s journaled provider calls were composed under an older or unrecorded provider "
+            f"prompt, and the native resume route replays that journal. Recompose on a fresh fire instead: "
+            f"launch the script at {script} through the headless runner (the fresh-fire route), not the native "
+            f"`Workflow(...)` call."
+        )
+    return {**reply, **route}
+
+
+JOURNAL_PROVIDER_PIN_FILE = "journal-provider-pin.json"
+
+
+def _journaled_provider_hash(base: Path, run_id: str) -> Optional[str]:
+    """`provider_prompt_sha256` the run's journal was composed under: the first value a `resume_paused` call observed
+    in the resume record, pinned to `JOURNAL_PROVIDER_PIN_FILE` and returned on every later call; None when the
+    record was absent, unreadable or predates the key.
+
+    Trap: `recompose_script` rewrites the resume record with the current hash, so a later call reading the record
+    alone would see the current hash and take the native route over a stale journal."""
+    rd = record_dir(base, run_id)
+    pin = rd / JOURNAL_PROVIDER_PIN_FILE
+    try:
+        pinned = json.loads(pin.read_text(encoding="utf-8"))
+        if isinstance(pinned, dict) and "hash" in pinned:
+            value = pinned["hash"]
+            return value if isinstance(value, str) and value else None
+    except (OSError, ValueError):
+        pass
+    try:
+        record = halt_resume_record.read(rd, halt_resume_record.JSON_READ_DEADLINE_MS)
+    except (OSError, ValueError):  # an unreadable record reads as unrecorded, which the native route refuses
+        record = None
+    fingerprint = record.get("fingerprint") if isinstance(record, dict) else None
+    stored = fingerprint.get("provider_prompt_sha256") if isinstance(fingerprint, dict) else None
+    value = stored if isinstance(stored, str) and stored else None
+    try:
+        rd.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(pin, json.dumps({"hash": value}).encode("utf-8"))
+    except OSError:
+        pass  # unpinned, the next call re-reads the record
+    return value
+
+
+def _native_resume_fields(script_path: str, fire_args: dict, run_id: str) -> dict:
+    """The resume route for the caller's host: `native: true` with the `Workflow(...)` call a Claude EM runs in its
+    visible Workflow tool, else `no_native_path: <host>` naming why the resume stays on the headless runner."""
+    from coordinator_core.ops.workflow_fire import native_route
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    route = native_route.resolve(effective_caller_env())
+    if route.kind == native_route.NATIVE:
+        return {"native": True, "native_call": native_route.native_call(script_path, fire_args, run_id)}
+    return {"native": False, native_route.NO_NATIVE_PATH: route.host or native_route.UNRESOLVED_HOST}
 
 
 def _carried_token(base: Path, run_id: str, sizing_rel: str) -> Optional[str]:

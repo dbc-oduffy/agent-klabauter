@@ -1,4 +1,4 @@
-"""In-run halt self-correction: shared cap, fix-leg contract, red-ownership split, progress rule.
+"""In-run halt self-correction: fix-leg contract, red-ownership split, progress rule.
 
 Pure and stdlib-only. The `*_JS` strings mirror the Python reference and are spliced into the
 composed ask script; the parity test pins both to one table of cases.
@@ -10,10 +10,6 @@ import re
 from typing import Any, Iterable, Mapping, NamedTuple
 
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_GAP_RULE
-from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_ATTEMPT_CAP
-
-#: One cap for the review loop and the ledger loop.
-SELF_CORRECTION_CAP = RECOVERY_ATTEMPT_CAP
 
 HALT_FIX_LABEL = "halt-fix"
 HALT_REVERIFY_LABEL = "halt-reverify"
@@ -34,6 +30,16 @@ HALT_FIX_SCHEMA = {
         "paths": {"type": "array", "items": {"type": "string"}},
         "reason": {"type": "string"},
         "needs_paths": {"type": "array", "items": {"type": "string"}},
+        "attribution": {
+            "type": "object",
+            "properties": {
+                "node_id": {"type": "string"},
+                "sha": {"type": "string"},
+                "session": {"type": "string"},
+            },
+            "required": ["node_id", "sha", "session"],
+            "additionalProperties": False,
+        },
     },
     "required": ["status", "paths", "reason", "needs_paths"],
     "additionalProperties": False,
@@ -101,10 +107,11 @@ def notes_sentence(notes_path: str) -> str:
     )
 
 
-def halt_fix_prompt(gaps_var: str, slices_var: str, footprint_var: str, notes_path: str) -> str:
+def halt_fix_prompt(gaps_var: str, slices_var: str, footprint_var: str, notes_path: str, routing_clause: str = "") -> str:
     """Instruction tail for the halt-fix leg.
 
     The three `_var` args are JS expressions spliced into a template literal; `notes_path` is literal text.
+    `routing_clause` (the UE research routing line, empty outside a UE repo) is appended verbatim when set.
     """
     return (
         "The run is about to halt on gaps it can close itself. Close each one (each is still true; "
@@ -122,6 +129,7 @@ def halt_fix_prompt(gaps_var: str, slices_var: str, footprint_var: str, notes_pa
         "test to delete its assertion. "
         + notes_sentence(notes_path) + " "
         "Commit nothing. Save captures under `scratch/halt-fix/<run-id>/`."
+        + (f" {routing_clause}" if routing_clause else "")
     )
 
 

@@ -141,6 +141,7 @@ def _build(root: Path) -> str:
 def repo(tmp_path, monkeypatch):
     launches: list = []
     monkeypatch.setattr(op, "_launch", lambda root, run_id: launches.append(run_id) or True)
+    monkeypatch.setattr(rl, "WIRED_RERUN_BUDGET_S", 30.0)
     root = tmp_path
     sha = _build(root)
     return root, sha, launches
@@ -182,7 +183,8 @@ def _drive(root: Path, sha: str) -> dict:
     refused = terminal_commit._handler({"task_output_path": str(digest)}, repo_root=root)
     assert refused["refused"] == "halted-run" and ROUTE in refused["error"]
 
-    return op._handler({"run_id": RUN, "sha": sha, "met_by": {"R1": sha}}, root)
+    proof = {"sha": sha, "command": f"grep -c status state/warp/{RUN}/halted.json", "observed": "1"}
+    return op._handler({"run_id": RUN, "sha": sha, "met_by": {"R1": proof}}, root)
 
 
 def _stage_review(root: Path, sha: str) -> None:

@@ -36,6 +36,9 @@ from pathlib import Path
 repo, root = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, repo)
 from coordinator_core.warm import breadcrumb, server, skew
+from coordinator_core import _engine_landing
+
+_engine_landing._import_identity = None
 
 token = skew.compute_client_token(root)
 
@@ -78,6 +81,7 @@ def _stamped_root(base: Path, name: str) -> Path:
     (root / "coordinator_core" / "warm").mkdir(parents=True)
     (root / ".git").mkdir()
     (root / "coordinator_core" / "_engine_stamp").write_text("sha:child-warm-reach\n", encoding="utf-8")
+    (root / "coordinator_core" / "_engine_source_head").write_text("child-warm-reach\n", encoding="utf-8")
     return root
 
 

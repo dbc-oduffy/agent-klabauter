@@ -180,9 +180,32 @@ def _fire_headless(script: str, root: str, run_id: Optional[str]) -> dict:
     return headless.start(script, cwd=root, run_id=run_id)
 
 
-def run_chain(root: PathLike, run_id: str, request: dict, *, emit=_emit_next, fire=_fire_headless) -> dict:
+def _fire_routed(script: str, root: str, run_id: Optional[str], *, landed_run_id: str) -> dict:
+    """Hand the tranche to its submitter's visible Workflow tool when that is a native-route host; otherwise the headless fire, named `no_native_path`."""
+    from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of
+    from coordinator_core.ops.workflow_fire import native_route
+
+    submitter = ""
+    for candidate in (run_id, landed_run_id):
+        if candidate:
+            submitter = submitter_of(Path(root), candidate) or ""
+        if submitter:
+            break
+    route = native_route.resolve(submitter)
+    if route.kind == native_route.NATIVE and run_id:
+        delivery = native_route.handoff_notice(run_id, script, {}, submitter)
+        if delivery.status not in ("delivered", "already-delivered", "handed-off", "queued"):
+            raise RuntimeError(f"native handoff to {submitter} undelivered ({delivery.status}); run the native_call yourself")
+        return {"native": True, "native_call": native_route.native_call(script, {}, run_id), "handoff": delivery.status}
+    return {**_fire_headless(script, root, run_id), native_route.NO_NATIVE_PATH: route.host or native_route.UNRESOLVED_HOST}
+
+
+def run_chain(root: PathLike, run_id: str, request: dict, *, emit=_emit_next, fire=None) -> dict:
     """Emit the next tranche from `request`, fire its script, and record the outcome beside
     the landed run `run_id`. Never raises: a failure lands in `chain_error`."""
+    if fire is None:
+        def fire(script: str, root_: str, chained_id: Optional[str]) -> dict:
+            return _fire_routed(script, root_, chained_id, landed_run_id=run_id)
     chained: Optional[str] = None
     error: Optional[str] = None
     try:

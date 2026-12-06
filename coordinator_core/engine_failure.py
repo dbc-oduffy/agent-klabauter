@@ -91,7 +91,7 @@ _ACTION = {
     BROKEN_OR_OLD: "Update the coordinator plugin and restart the session.",
     TIMED_OUT: "Retry once; check state first if the call writes.",
     BLOCKED: "Run it outside the sandbox or allow the engine connection.",
-    RAN_SLOWER: "No action needed; if it repeats, restart the warm engine.",
+    RAN_SLOWER: "If it repeats, restart the warm engine.",
     INDETERMINATE: "Check the result before re-running; the call may have completed.",
     REPORTED_ERROR: "Read the log row and retry; report it if it repeats.",
 }
@@ -218,10 +218,15 @@ def message(tool: str, exc, *, effect: str, cause: str | None = None) -> str:
     if resolved == INDETERMINATE or _may_have_completed(exc):
         effect = EFFECT_MAY_HAVE_COMPLETED
     effect_text = _EFFECT_TEXT.get(effect, effect)
+    what = _WHAT[resolved].format(tool=tool)
+    action = _ACTION[resolved]
+    if effect == EFFECT_MAY_HAVE_COMPLETED and resolved != INDETERMINATE:
+        what = _WHAT[REPORTED_ERROR].format(tool=tool)
+        action = "Check the result before re-running. " + action
     lines = [
-        "%s %s because %s." % (MARKER, _WHAT[resolved].format(tool=tool), _WHY[resolved].format(searched=_searched(exc))),
+        "%s %s because %s." % (MARKER, what, _WHY[resolved].format(searched=_searched(exc))),
         effect_text,
-        _ACTION[resolved],
+        action,
     ]
     if write_log(tool, resolved, exc):
         lines.append("Detail: %s" % LOG_NAME)
@@ -254,7 +259,8 @@ def install_excepthook() -> None:
         try:
             if exc is not None and _is_engine_miss(exc):
                 tool = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "command"
-                text = message(tool, exc, effect=EFFECT_NOT_RUN)
+                never_ran = type(exc).__name__ in ("_EngineRootError", "_RegistryReadTimeout")
+                text = message(tool, exc, effect=EFFECT_NOT_RUN if never_ran else EFFECT_MAY_HAVE_COMPLETED)
                 sys.stderr.write(text + "\n")
                 return
         except Exception:

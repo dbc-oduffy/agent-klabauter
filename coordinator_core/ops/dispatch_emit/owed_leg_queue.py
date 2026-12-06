@@ -32,7 +32,9 @@ def _slug(value: str) -> str:
 
 
 def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -> list[Path]:
-    """Persist each owed row `{id, reason, detail}` as `state/owed-legs/<run_id>--<id>.yaml`.
+    """Persist each owed row `{id, reason, detail[, kind, recheck]}` as `state/owed-legs/<run_id>--<id>.yaml`.
+
+    `kind` and `recheck` are optional non-empty strings, stored only when present.
 
     Idempotent: a rewrite keeps the file's original `created`. Rows without a string `id` are
     skipped. Returns the written paths.
@@ -53,6 +55,10 @@ def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -
             "detail": str(row.get("detail") or ""),
             "created": created,
         }
+        for optional in ("kind", "recheck"):
+            value = row.get(optional)
+            if isinstance(value, str) and value:
+                record[optional] = value
         directory.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             yaml.safe_dump(record, handle, sort_keys=False, allow_unicode=True)
@@ -126,7 +132,12 @@ def open_owed_legs(root: Path) -> list[dict]:
 
 
 def render_owed_legs(rows: list[dict]) -> str:
-    """One line per row: `OWED <run_id> <id> (<reason>) <plan>`."""
-    return "\n".join(
-        f"OWED {row.get('run_id')} {row.get('id')} ({row.get('reason')}) {row.get('plan')}" for row in rows
-    )
+    """One line per row: `OWED <run_id> <id> (<reason>) <plan>`; a row with a `recheck` adds a
+    following `  re-check: <cmd>` line."""
+    lines: list[str] = []
+    for row in rows:
+        lines.append(f"OWED {row.get('run_id')} {row.get('id')} ({row.get('reason')}) {row.get('plan')}")
+        recheck = row.get("recheck")
+        if isinstance(recheck, str) and recheck:
+            lines.append(f"  re-check: {recheck}")
+    return "\n".join(lines)

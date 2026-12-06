@@ -149,3 +149,21 @@ def test_mutate_skips_load_while_write_outstanding(tmp_path: Path, monkeypatch: 
         assert len(loads) == 1
     finally:
         gate.set()
+
+
+def test_inline_write_runs_on_the_caller_thread_and_clears_its_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    idents: list = []
+    monkeypatch.setattr(hrr, "atomic_write_bytes", lambda path, data, **kw: idents.append(threading.get_ident()))
+    monkeypatch.setattr(hrr, "_run_on_worker", lambda job: pytest.fail("inline must not hop to a worker"))
+    assert hrr.bounded_write(tmp_path / "a.bin", b"x", 1000, inline=True) is None
+    assert idents == [threading.get_ident()]
+    assert not hrr.write_outstanding(tmp_path / "a.bin")
+
+
+def test_inline_write_is_still_refused_while_one_is_outstanding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate, _calls = _blocker(monkeypatch)
+    try:
+        assert hrr.bounded_write(tmp_path / "a.bin", b"x", 20) is hrr.STALLED
+        assert hrr.bounded_write(tmp_path / "a.bin", b"y", 1000, inline=True) is hrr.STALLED
+    finally:
+        gate.set()

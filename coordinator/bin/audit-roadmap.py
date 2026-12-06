@@ -70,13 +70,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"audit-roadmap.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("audit-roadmap.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
     except ImportError as exc:
-        print(
-            f"audit-roadmap.sh: coordinator_core.roadmap.audit not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("audit-roadmap.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
 
     return op_main((sys.argv[1:] if argv is None else argv))

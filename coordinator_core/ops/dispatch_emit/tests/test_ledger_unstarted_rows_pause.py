@@ -29,6 +29,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
     monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda r, run_id: None)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     rl.start(tmp_path, RUN)
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
     return tmp_path
@@ -86,11 +87,28 @@ def test_read_without_verify_read_writes_no_pause(root: Path) -> None:
 def test_verify_read_with_a_late_leg_in_the_script_writes_no_pause(root: Path) -> None:
     rl._handler({"run_id": RUN, "verbatim": "first"}, repo_root=root)
     _stage(root, [])
-    from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
-
-    (record_dir(root, RUN) / COMPOSED_SCRIPT_FILE).write_text(rl._LATE_LEG_MARKER, encoding="utf-8")
+    rl.write_late_leg_witness(record_dir(root, RUN), True)
     assert _late_op(root, verify_read=True)[rl.LATE_ROWS_FIELD]
     assert halted_run.read_strict(record_dir(root, RUN)) is None
+
+
+def test_verify_read_with_a_false_witness_writes_the_pause(root: Path) -> None:
+    first = rl._handler({"run_id": RUN, "verbatim": "first"}, repo_root=root)["item"]
+    _stage(root, [])
+    rl.write_late_leg_witness(record_dir(root, RUN), False)
+    assert first in _late_op(root, verify_read=True)[rl.LATE_ROWS_FIELD]
+    assert halted_run.read_strict(record_dir(root, RUN))["halted"] == rl.HALT_LEDGER_ROWS_UNSTARTED
+
+
+def test_the_witness_outranks_a_script_that_carries_the_late_leg_text(root: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
+
+    rd = record_dir(root, RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / COMPOSED_SCRIPT_FILE).write_text(rl._LATE_LEG_MARKER, encoding="utf-8")
+    assert rl._script_has_late_leg(rd) is True
+    rl.write_late_leg_witness(rd, False)
+    assert rl._script_has_late_leg(rd) is False
 
 
 def test_verify_read_with_every_row_served_writes_no_pause(root: Path) -> None:

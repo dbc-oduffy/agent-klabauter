@@ -26,6 +26,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
+
+BAR_OWNED_ENV = "COORDINATOR_STATUS_BAR_OWNED"
 
 
 def vibe_binary() -> str:
@@ -84,6 +87,52 @@ def _plan_model_flags() -> list[str]:
     return ["--model", override] if override else []
 
 
+def _engine_cc_invoke() -> ModuleType:
+    """The `cc_invoke` module with the engine on sys.path; raises when either cannot load."""
+    _lib = str(Path(__file__).resolve().parent / "lib")
+    if _lib not in sys.path:
+        sys.path.insert(0, _lib)
+    import cc_invoke
+
+    cc_invoke.ensure_engine_on_path(__file__)
+    return cc_invoke
+
+
+def _mint_session(session_id: str) -> None:
+    """Register `session_id` in the engine's session registry; never raises."""
+    try:
+        cc_invoke = _engine_cc_invoke()
+        cc_invoke.cc_invoke(
+            "session_baton.mint",
+            {"session_id": session_id, "initialize": True, "cwd": os.getcwd()},
+            os.getcwd(),
+        )
+    except Exception as exc:
+        print(f"vibe-coordinator: session mint skipped: {exc}", file=sys.stderr)
+
+
+def _stamp_identity() -> None:
+    """Export COORDINATOR_AGENT_SESSION/VENDOR for the interactive launch, then mint the session.
+
+    invariant: an existing COORDINATOR_AGENT_SESSION is kept; the minted key is the canonical id the resolver returns.
+    """
+    import uuid
+
+    raw = os.environ.get("COORDINATOR_AGENT_SESSION", "").strip() or str(uuid.uuid4())
+    os.environ["COORDINATOR_AGENT_SESSION"] = raw
+    os.environ.setdefault("COORDINATOR_AGENT_VENDOR", "vibe")
+    canonical = raw
+    try:
+        _engine_cc_invoke()
+        from coordinator_core.session.core import canonical_session_env_value
+
+        canonical = canonical_session_env_value("COORDINATOR_AGENT_SESSION", raw)
+    except Exception as exc:
+        print(f"vibe-coordinator: session mint skipped: {exc}", file=sys.stderr)
+        return
+    _mint_session(canonical)
+
+
 def _plan_flags(extra: list[str]) -> list[str]:
     """Plan-role model and thinking level, unless the caller already set them.
 
@@ -91,12 +140,7 @@ def _plan_flags(extra: list[str]) -> list[str]:
     repo keeps the CLI default rather than inventing an id.
     """
     try:
-        _lib = str(Path(__file__).resolve().parent / "lib")
-        if _lib not in sys.path:
-            sys.path.insert(0, _lib)
-        import cc_invoke
-
-        cc_invoke.ensure_engine_on_path(__file__)
+        _engine_cc_invoke()
         from coordinator_core.agent_pipe import model_tiers  # noqa: F401
     except Exception:
         return []
@@ -200,11 +244,12 @@ def start_status_follower() -> bool:
 
 
 def run_under_bar(argv: list[str]) -> int | None:
-    """Run vibe on the shared pty one row shorter than the terminal, the relay painting the companion's status line.
+    """Run Vibe under the shared terminal bar with the companion's status line.
 
-    None (nothing started) on Windows, without a terminal, or when the helpers cannot load: the caller keeps today's path.
+    Return None when preflight prevents launch.
     """
-    if os.name == "nt":
+    os.environ.pop(BAR_OWNED_ENV, None)
+    if os.name == "nt" and os.path.splitext(argv[0])[1].lower() in (".cmd", ".bat"):
         return None
     try:
         here = os.path.dirname(os.path.realpath(__file__))
@@ -213,6 +258,11 @@ def run_under_bar(argv: list[str]) -> int | None:
         from _unimatrix import pty_bar, status_bar_line
         import importlib.util
 
+        host = pty_bar
+        if os.name == "nt":
+            from _unimatrix import conpty_bar
+
+            host = conpty_bar
         spec = importlib.util.spec_from_file_location("vibe_status_companion", os.path.join(here, "vibe-status-companion.py"))
         companion = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(companion)
@@ -222,21 +272,26 @@ def run_under_bar(argv: list[str]) -> int | None:
     def line_for(pid: int) -> str:
         return status_bar_line.line_for_pid("mistral", pid, render=companion.status_line)
 
-    pty_bar.drop_owned()
-    return pty_bar.run_with_bar(argv, line_for)
+    return host.run_with_bar(argv, line_for)
 
 
 def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
-    """Run vibe under the shared status bar when interactive on POSIX; otherwise replace this process with it
-    on POSIX, or run it synchronously on Windows."""
+    """Use the shared bar on interactive launches and preserve the direct launch fallback."""
+    follower_started = False
     if interactive:
         proxied = run_under_bar(argv)
         if proxied is not None:
             return proxied
-        start_status_follower()
-    if os.name != "nt":
-        os.execvp(argv[0], argv)
-    return subprocess.run(argv, **_redirected_streams()).returncode
+        follower_started = start_status_follower()
+    if follower_started:
+        os.environ[BAR_OWNED_ENV] = "1"
+    try:
+        if os.name != "nt":
+            os.execvp(argv[0], argv)
+        return subprocess.run(argv, **_redirected_streams()).returncode
+    finally:
+        if follower_started:
+            os.environ.pop(BAR_OWNED_ENV, None)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -252,7 +307,11 @@ def main(argv: list[str] | None = None) -> int:
             prompt = arg[len("--prompt=") :]
             rest = args[:i] + args[i + 1 :]
             return exec_vibe(headless_argv(vibe_binary(), prompt, rest))
-    return exec_vibe(interactive_argv(vibe_binary(), args), interactive=True)
+        if arg == "--prompt-file" or arg.startswith("--prompt-file="):
+            return exec_vibe(interactive_argv(vibe_binary(), args))
+    binary = vibe_binary()
+    _stamp_identity()
+    return exec_vibe(interactive_argv(binary, args), interactive=True)
 
 
 if __name__ == "__main__":

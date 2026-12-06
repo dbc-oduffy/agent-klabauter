@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ _spec.loader.exec_module(pr)
 
 pytestmark = [pytest.mark.complete]
 
-IDLE_CPU_BOUND = 0.05
+IDLE_CPU_BOUND = 0.02
 SESSION_ROWS = 500
 IDLE_WINDOW_S = 6.0
 
@@ -65,7 +66,49 @@ def test_idle_router_with_a_populated_session_registry_burns_near_zero_cpu(box):
         f"(bound {IDLE_CPU_BOUND})")
 
 
-@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="libproc is the darwin start-stamp path")
+def _bare_router(box: Path):
+    async def adapter(peer, text):
+        return text
+
+    return pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                     adapters={"codex": adapter, "agy": adapter}, legs_dir=box / "legs")
+
+
+def test_footer_projection_never_runs_the_mirror_listing_predicate(box, monkeypatch):
+    _populate_sessions(box / "sessions", 50)
+    router = _bare_router(box)
+    roster = pr._roster()
+    calls = []
+    real = roster.listed_row
+    monkeypatch.setattr(roster, "listed_row", lambda *a, **k: calls.append(1) or real(*a, **k))
+    router._footer_route_projection()
+    assert calls == []
+
+
+def test_roster_rows_without_local_only_still_runs_the_mirror_listing_predicate(box, monkeypatch):
+    _populate_sessions(box / "sessions", 5)
+    router = _bare_router(box)
+    roster = pr._roster()
+    calls = []
+    real = roster.listed_row
+    monkeypatch.setattr(roster, "listed_row", lambda *a, **k: calls.append(1) or real(*a, **k))
+    router.roster_rows("cli", {})
+    assert calls, "a listing still filters mirror entries through listed_row"
+
+
+def test_local_only_roster_rows_drop_mirror_names_and_keep_local_ones(box):
+    _populate_sessions(box / "sessions", 3)
+    roster = pr._roster()
+    local = {"name": "local-one", "pid": os.getpid(), "procStart": roster.proc_start(os.getpid()),
+             "sessionId": "local-sid", "pidDomain": roster.pid_domain(), "vendor": "codex"}
+    (box / "sessions" / f"{os.getpid()}.local.json").write_text(json.dumps(local))
+    router = _bare_router(box)
+    snapshot = router._external_session_snapshot()
+    names_local = {r["name"] for r in router.roster_rows("cli", {}, snapshot=snapshot, local_only=True)[1]}
+    assert not any(n.startswith("mirror-") for n in names_local)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is the darwin start-stamp path")
 def test_repeated_darwin_proc_start_loads_libproc_once(monkeypatch):
     import ctypes
 

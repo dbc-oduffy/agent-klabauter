@@ -146,7 +146,6 @@ def test_host_degraded_agent_type_is_substituted_not_the_model():
     manifest = Manifest(**{**manifest.__dict__, "stages": stages})
     degraded = _compose((manifest, inputs, schedule), host=emit._AGENT_TYPE_HOST_DEGRADED)
     plain = _compose((manifest, inputs, schedule))
-    assert agent_graph(degraded)[0]["agentType"] == "general-purpose"
     assert agent_graph(plain)[0]["agentType"] == emit._EXECUTOR_AGENT_TYPE
     assert agent_graph(degraded)[0]["model"] == "haiku"
     assert agent_graph(degraded)[1]["agentType"] == "coordinator:research-specialist"
@@ -305,3 +304,73 @@ def test_relay_clause_is_declared_once_and_prefixed_at_every_agent_call():
     assert script.count("Do the whole task and quote that text") == 1
     assert script.count("const RELAY = ") == 1
     assert script.count("(RELAY + REVISIONS + '\\n\\n' + ") == len(agent_graph(script))
+
+
+def _typed(agent_type, model="haiku", pipeline="structured"):
+    manifest, inputs, schedule = _structured()
+    stages = (
+        Stage(**{**manifest.stages[0].__dict__, "agent_type": agent_type, "model": model}),
+        *manifest.stages[1:],
+    )
+    manifest = Manifest(**{**manifest.__dict__, "stages": stages, "pipeline": pipeline})
+    return manifest, inputs, schedule
+
+
+def _compose_as(parts, agent_types):
+    manifest, inputs, schedule = parts
+    return compose_pipeline_script(
+        manifest, inputs, schedule, run_id="pipeline-structured-r1", agent_type_host=None, agent_types=agent_types
+    )
+
+
+_LEAN = "coordinator:lean-reader"
+_DISK = frozenset({"coordinator:executor", "coordinator:spike-worker", _LEAN})
+
+
+def test_a_lean_stage_is_left_as_named_when_no_session_proof_is_passed():
+    assert agent_graph(_compose_as(_typed(_LEAN), None))[0]["agentType"] == _LEAN
+
+
+@pytest.mark.parametrize("pipeline,expected", [
+    ("structured", "coordinator:spike-worker"),
+    ("notebooklm", "coordinator:research-worker"),
+    ("nlm-preflight", "coordinator:research-worker"),
+])
+def test_a_general_purpose_stage_emits_a_narrow_worker_and_keeps_its_model(pipeline, expected):
+    script = _compose_as(_typed("general-purpose", pipeline=pipeline), None)
+    first = agent_graph(script)[0]
+    assert (first["agentType"], first["model"]) == (expected, "haiku")
+    assert all(g["agentType"] != "general-purpose" for g in agent_graph(script))
+
+
+def test_a_general_purpose_stage_without_a_model_keeps_the_executor_pin():
+    from coordinator_core.ops.dispatch_emit import emit
+
+    script = _compose_as(_typed("general-purpose", model=None), None)
+    assert agent_graph(script)[0]["model"] == emit.resolve_agent_model(emit._EXECUTOR_AGENT_TYPE)
+
+
+def test_a_lean_stage_the_session_has_not_loaded_becomes_a_loaded_non_enricher_type():
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import AgentTypes
+
+    unloaded = AgentTypes(loaded=frozenset({"coordinator:executor"}), on_disk=_DISK)
+    first = agent_graph(_compose_as(_typed(_LEAN), unloaded))[0]
+    assert first["agentType"] == "coordinator:executor" and first["model"] == "haiku"
+    unproven = AgentTypes(loaded=None, on_disk=_DISK)
+    assert agent_graph(_compose_as(_typed(_LEAN), unproven))[0]["agentType"] == "coordinator:executor"
+    for types in (unloaded, unproven):
+        assert all(g["agentType"] != "coordinator:enricher" for g in agent_graph(_compose_as(_typed(_LEAN), types)))
+
+
+def test_a_lean_stage_the_session_has_loaded_keeps_its_type():
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import AgentTypes
+
+    loaded = AgentTypes(loaded=_DISK, on_disk=_DISK)
+    assert agent_graph(_compose_as(_typed(_LEAN), loaded))[0]["agentType"] == _LEAN
+
+
+def test_a_lean_stage_with_no_usable_substitute_keeps_its_type_for_the_emission_check():
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import AgentTypes
+
+    nothing = AgentTypes(loaded=frozenset(), on_disk=frozenset())
+    assert agent_graph(_compose_as(_typed(_LEAN), nothing))[0]["agentType"] == _LEAN

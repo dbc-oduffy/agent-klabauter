@@ -68,14 +68,20 @@ def _resolve(registry, vendor: str, pid: int, now: float) -> dict | None:
     return row
 
 
-def _workflow_token(session_id: str) -> str | None:
+def _session_run(session_id: str) -> object | None:
+    """The run published to this session's registration; None when idle or unreadable."""
     try:
         from coordinator_core.tui_status.session_status import SessionStatusStore
         status = SessionStatusStore().read(session_id)
-        from coordinator_core.tui_status.fields import footer
-        return footer(status.run if status is not None else None)
+        return status.run if status is not None else None
     except Exception:
         return None
+
+
+def _family(provider: object, families: tuple[str, ...]) -> str:
+    """The status family for a registry provider; an unlisted provider renders with the default glyph set."""
+    family = {"mistral": "vibe"}.get(provider, provider)
+    return family if family in families else "claude"
 
 
 def _named(shown: str, name: object) -> str:
@@ -101,8 +107,11 @@ def _text(row: dict, label: str, render: Callable[[str], str] | None) -> str:
             pass
     if not (isinstance(name, str) and name):
         return f"{label} · unnamed"
-    token = _workflow_token(sid)
-    return f"{name} · {token}" if token else name
+    try:
+        from coordinator_core.tui_status.model import FAMILIES, StatusModel, render
+        return render(StatusModel(name=name, run=_session_run(sid)), family=_family(row.get("provider"), FAMILIES))
+    except Exception:
+        return name
 
 
 def _local_box() -> str | None:

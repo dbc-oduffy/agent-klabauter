@@ -25,6 +25,7 @@ from pathlib import Path
 
 from _unimatrix import paths as _paths
 from _unimatrix import proc as _proc
+from _unimatrix.session_role import may_enroll
 
 
 
@@ -141,6 +142,35 @@ def native_subagent(home, cwd, session_id):
         return False
 
 
+def native_session_kind(home, cwd, session_id) -> str | None:
+    """The `session_kind` grok's own summary.json records for the session, "" when it records none, None when there is
+    no readable summary for this id yet."""
+    if _resumable_path(home, session_id) is None or not cwd:
+        return None
+    path = session_updates_path(home, cwd, session_id).with_name("summary.json")
+    try:
+        if len(path.parent.parent.name) > 255:
+            sessions = Path(home) / "sessions"
+            group = _long_cwd_group(sessions, str(cwd), sessions.stat().st_mtime_ns)
+            if group is None:
+                return None
+            path = group / session_id / "summary.json"
+        row = json.loads(path.read_bytes())
+        if row["info"]["id"] != session_id:
+            return None
+        kind = row.get("session_kind")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return kind if isinstance(kind, str) else ""
+
+
+def _root_em(home, cwd, session_id, pid) -> bool:
+    """True when session_role proves the live grok session an EM: a readable summary with no subagent `session_kind` and no worker mark on its process."""
+    kind = native_session_kind(home, cwd, session_id)
+    return may_enroll("grok", {"session_id": session_id, "session_kind": kind or "", "summary_readable": kind is not None},
+                      {}, agent_worker=bool(_worker_pid(pid)))
+
+
 def _birth_key(pid) -> tuple[int, int]:
     """Sort key by process birth; a pid whose start cannot be read sorts after every readable one."""
     try:
@@ -170,7 +200,7 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
         sid, cwd, pid = row.get("session_id"), row.get("cwd"), row.get("pid")
         if (not isinstance(sid, str) or not sid or not isinstance(cwd, str) or not cwd
                 or type(pid) is not int or sid in taken_targets or sid in seen or not alive(pid)
-                or native_subagent(home or grok_home(), cwd, sid) or _worker_pid(pid)):
+                or native_subagent(home or grok_home(), cwd, sid) or not _root_em(home or grok_home(), cwd, sid, pid)):
             continue
         seen.add(sid)
         eligible.append((sid, cwd, pid))

@@ -60,3 +60,11 @@ def test_match_only_against_failing():
 
 def test_bare_glob_star_alone_rules_nothing():
     assert parse_revise_ruling(["sibling_owned: *"], FAILING) == {}
+
+
+def test_prose_word_equal_to_a_test_name_rules_nothing():
+    failing = ["pkg/tests/test_a.py::widgets", "pkg/tests/test_a.py::test_real"]
+    note = "sibling_owned: the widgets are not this run's"
+    assert parse_revise_ruling([note], failing) == {}
+    note = "sibling_owned: test_real is not this run's"
+    assert set(parse_revise_ruling([note], failing)) == {failing[1]}

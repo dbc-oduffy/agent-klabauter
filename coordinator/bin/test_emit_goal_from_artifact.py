@@ -451,6 +451,41 @@ def test_artifact_flag_emits_only_named_file(tmp_path: Path) -> None:
     assert "goal-b" in events[0]["text"], events
 
 
+@pytest.mark.parametrize(
+    ("cause", "engine_text"),
+    [("not_found", True), (None, False)],
+)
+def test_engine_root_failure_wording_follows_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cause, engine_text
+) -> None:
+    import importlib.util
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    helper = tmp_path / "append-goal-event.py"
+    helper.write_text("", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_APPEND_GOAL_HELPER", str(helper))
+    spec = importlib.util.spec_from_file_location("emit_goal_under_test", SUBJECT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    err = RuntimeError("raw-engine-detail")
+    if cause:
+        err.cause = cause  # type: ignore[attr-defined]
+
+    def _boom():
+        raise err
+
+    monkeypatch.setattr(module, "_resolve_read_frontmatter_field", _boom)
+    assert module.main(["emit-goal-from-artifact.py"]) == 1
+    text = capsys.readouterr().err
+    if engine_text:
+        assert "engine route:" in text
+        assert "No goal event was emitted." in text
+        assert "raw-engine-detail" not in text
+    else:
+        assert "could not resolve the engine root: raw-engine-detail" in text
+        assert "engine route:" not in text
+
+
 def test_bare_positional_path_is_artifact_shorthand(tmp_path: Path) -> None:
     """F2: a bare positional path argument is accepted as --artifact shorthand."""
     repo = os.path.join(tmp_path, "repo-positional")

@@ -265,8 +265,10 @@ def require_git_root(root: PurePath | str) -> None:
 
 
 def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
-    """Build `root` as a real clone of `toplevel` checked out detached at `sha40`; two git spawns.
+    """Build `root` as a real clone of `toplevel` checked out detached at `sha40`.
 
+    Spawns clone then checkout; a further fetch and a retried checkout run
+    only when the first checkout cannot read `sha40`; a failed fetch raises ExportError naming the sha.
     `root` must be an existing empty directory. Objects stay in `toplevel` (alternates). DATA_DIRS
     are excluded from the checkout by non-cone sparse patterns, leaving them skip-worktree. Trap:
     sparseCheckout is switched back off after the checkout, because git clears skip-worktree for
@@ -296,7 +298,16 @@ def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
             cfg.write("[core]\n\tsparseCheckout = true\n\tautocrlf = false\n")
     except OSError as exc:
         raise ExportError(f"cannot write sparse-checkout for {root}: {exc}") from exc
-    _git_checked(["checkout", "-q", "--detach", sha40], root, f"checkout of {sha40}")
+    try:
+        _git_checked(["checkout", "-q", "--detach", sha40], root, f"checkout of {sha40}")
+    except ExportError as first:
+        try:
+            _git_checked(
+                ["fetch", "-q", "--depth=1", "--no-tags", toplevel, sha40], root, f"fetch of {sha40} from {toplevel}",
+            )
+        except ExportError as fetch_failure:
+            raise ExportError(f"{first}; {fetch_failure}") from fetch_failure
+        _git_checked(["checkout", "-q", "--detach", sha40], root, f"checkout of {sha40}")
     try:
         with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as cfg:
             cfg.write("[core]\n\tsparseCheckout = false\n")

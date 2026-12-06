@@ -175,7 +175,7 @@ def _is_claimable_target(raw: str, head_base: str, resolved: str) -> bool:
 
     The `resolved` stat is existence-and-directory-ness only -- never mtime,
     size, or content. It reads no attribution signal and so cannot
-    reintroduce the race DR-258 refused; it is `os.path.isdir`/
+    reintroduce the attribution race; it is `os.path.isdir`/
     `os.path.exists`, both on `resolved` alone, never a second probe of the
     filesystem beyond what this function already did.
 

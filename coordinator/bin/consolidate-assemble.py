@@ -10,11 +10,12 @@
 # Spec backlink: coordinator-content-repo:pln-b4-baton-branch-lifecycle-comp-780d48, chunk C8
 #
 # Subcommands:
-#   brief [--json] [--full-evidence] [--superseded <branch>=<sha>]...
+#   brief [--json | --summary] [--full-evidence] [--superseded <branch>=<sha>]...
 #     Computes the consolidate decision object (branch/worktree inventory +
 #     ownership category, unique-commit evidence, absorb/delete directives[],
 #     judgment_points[]) and prints a readable report with a recommendation
-#     per judgment point; --json prints the decision object as one JSON line.
+#     per judgment point; --json prints the decision object as one JSON line;
+#     --summary prints a compact one-line JSON object without per-branch evidence.
 #     READ-ONLY.
 #   apply [--session-id <id>] [--decisions <json>]
 #     Recomputes the brief and dispatches its directives[] through the

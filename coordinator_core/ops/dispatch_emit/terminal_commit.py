@@ -396,6 +396,8 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import (  # noqa:
     _verdicts_section,
     _write_note_verdicts,
     _awaiting_operator,
+    owed_after_publish_items,
+    post_publish_register_rows,
     _ledger_departures,
     _requirement_trailers,
     _ledger_gate,
@@ -644,7 +646,6 @@ def _pack_read_stall_reply(stall: PackReadStalled) -> dict:
             refused=PACK_READ_STALL_HALT_KIND,
             halt={"kind": PACK_READ_STALL_HALT_KIND, "next_action": "refire dispatch.terminal_commit"},
         ),
-        attempts=1,
     )
 
 
@@ -1924,11 +1925,17 @@ def _record_commit_on_refusal(params: dict, repo_root: Optional[Path], reply: di
 _HALT_CRITERION_NOT_MET = "criterion_not_met"
 
 
-def _open_register_halt(worktree_root: Path, sizing_rel: Optional[str], acknowledged: Sequence[dict]) -> Optional[dict]:
+def _open_register_halt(
+    worktree_root: Path, sizing_rel: Optional[str], acknowledged: Sequence[dict],
+    plan_rel: Optional[str] = None, landed_ids: Sequence[str] = (),
+) -> Optional[dict]:
     """The non-green reply fields when the cited sizing's register still owes rows after the commit's
     write-backs: `{ok: False, halted: "criterion_not_met", open_rows, error}`; None when none are owed.
     A row the ledger gate already passed as open (`acknowledged`) is recorded by its commit trailers
-    and is not owed here. An unreadable sizing owes nothing: `_ship_cited_sizing` already reports it."""
+    and is not owed here. A row whose only remaining claimer is a post-publish verification row of
+    `plan_rel` (every other claimer in `landed_ids`) is not owed either: it stays open and the reply
+    names it under `owed_after_publish`, alone when nothing else is owed. An unreadable sizing owes
+    nothing: `_ship_cited_sizing` already reports it."""
     if not sizing_rel:
         return None
     from coordinator_core.ops.requirement_register import open_register_rows
@@ -1939,8 +1946,15 @@ def _open_register_halt(worktree_root: Path, sizing_rel: Optional[str], acknowle
         return None
     held = {str(r.get("id")) for r in acknowledged if isinstance(r, dict)}
     owed = [r for r in owed if str(r.get("id")) not in held]
+    post_publish = post_publish_register_rows(
+        worktree_root, plan_rel, _read_rel(worktree_root, plan_rel) if plan_rel else None, landed_ids,
+        [str(r.get("id")) for r in owed],
+    )
+    if post_publish:
+        excused = {p["id"] for p in post_publish}
+        owed = [r for r in owed if str(r.get("id")) not in excused]
     if not owed:
-        return None
+        return {"owed_after_publish": post_publish} if post_publish else None
     ids = ", ".join(str(r.get("id")) for r in owed[:10])
     return {
         "ok": False,
@@ -1950,6 +1964,7 @@ def _open_register_halt(worktree_root: Path, sizing_rel: Optional[str], acknowle
             f"criterion_not_met: {len(owed)} register row(s) of {sizing_rel} still owed ({ids}). "
             "The commit stands; the run is not finished. Refire the remaining stages or close the rows"
         ),
+        **({"owed_after_publish": post_publish} if post_publish else {}),
     }
 
 
@@ -2474,10 +2489,11 @@ def _terminal_commit_inner(
     if ask_run_dir is not None:
         recovery_withheld = _recovery_withheld_param(params)
         mended: set = set()
-        if recovery_withheld:
+        if params.get(RECOVERY_RECORD_PARAM) or recovery_withheld:
             from coordinator_core.ops.dispatch_emit.ledger_recovery import persist_engine_record
 
             persist_engine_record(ask_run_dir, recovery_withheld, params.get(RECOVERY_RECORD_PARAM))
+        if recovery_withheld:
             from coordinator_core.ops.dispatch_emit.land_run import _recovery_chunks, _remnant_record
 
             mended = set(credit_gate.recovery_blocks_superseded(
@@ -3119,7 +3135,7 @@ def _terminal_commit_inner(
     if ask_run_dir is not None:
         inherited_paths = {
             p: origin
-            for p, origin in inherited_scope(worktree_root, params.get(TERMINAL_RESUME_LEDGER_PARAM)).items()
+            for p, origin in inherited_scope(worktree_root, params.get(TERMINAL_RESUME_LEDGER_PARAM), ask_run_dir.name).items()
             if (worktree_root / p).is_file()
         }
         from coordinator_core.ops.dispatch_emit.plan_residue import own_plan_residue
@@ -3613,6 +3629,7 @@ def _terminal_commit_inner(
             branch=observed_branch,
             now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             local=product_only,
+            owed_after_publish=tuple(owed_after_publish_items(open_rows)),
         )
         receipt_paths = write_run_receipts(worktree_root, receipts_built) if receipts_built else []
     except Exception as exc:  # noqa: BLE001 -- write_run_receipts already removed its partial writes
@@ -3785,6 +3802,11 @@ def _terminal_commit_inner(
         chunk_declared, own_declared, own_seniority,
         ledger_conflicts=_ledger_conflict_strings(params.get("ledger_verdict")),
     )
+    if foreign_held and sibling_run_id:
+        from coordinator_core.ops.dispatch_emit.adopted_draft import adopted_paths as _adopted_paths
+
+        adopted = _adopted_paths(worktree_root, str(sibling_run_id))
+        foreign_held = {p: h for p, h in foreign_held.items() if p not in adopted}
     if foreign_held:
         all_paths = [p for p in all_paths if p not in foreign_held]
         deleted_paths = [p for p in deleted_paths if p not in foreign_held]
@@ -4721,9 +4743,13 @@ def _terminal_commit_inner(
         if not (shipped_sizing or anchor_only or foreign_repo or incomplete_chunks or request.review_only):
             reply.update(
                 _open_register_halt(
-                    worktree_root, cited_sizing or (ledger.sizing_rel if ledger is not None else None), open_rows
+                    worktree_root, cited_sizing or (ledger.sizing_rel if ledger is not None else None), open_rows,
+                    request.plan_path, [c.id for c in done_chunks],
                 ) or {}
             )
+        owed_publish = owed_after_publish_items(open_rows)
+        if owed_publish and "owed_after_publish" not in reply:
+            reply["owed_after_publish"] = owed_publish
         outcome_closed = None
         if ask_run_dir is not None and not anchor_only and not foreign_repo:
             closure, outcome_closed = _land_closure(

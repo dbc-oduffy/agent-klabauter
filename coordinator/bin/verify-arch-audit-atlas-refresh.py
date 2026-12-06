@@ -70,42 +70,28 @@ def _import_run_op_main():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-arch-audit-atlas-refresh.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    print(
+        "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
+        "(engine unreachable) — treat as gate-not-satisfied and retry."
+    )
+    return 0
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(
-            f"verify-arch-audit-atlas-refresh.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
-            "(agent-klabauter-link resolution failed) — treat as gate-not-satisfied and retry."
-        )
-        return 0
-    except ImportError as exc:
-        print(
-            f"verify-arch-audit-atlas-refresh.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
-            "(agent-klabauter-link import failed) — treat as gate-not-satisfied and retry."
-        )
-        return 0
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main("coordinator_core.ops.verify_arch_audit_atlas_refresh", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"verify-arch-audit-atlas-refresh.py: coordinator_core.ops.verify_arch_audit_atlas_refresh not importable: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            "FAIL: /architecture-audit Step 6.5 atlas-refresh gate could not run "
-            "(agent-klabauter-link import failed) — treat as gate-not-satisfied and retry."
-        )
-        return 0
+        return _engine_failed(exc)
 
     return code
 

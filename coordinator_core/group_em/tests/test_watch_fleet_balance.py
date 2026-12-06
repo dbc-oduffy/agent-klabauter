@@ -300,14 +300,13 @@ def test_repeated_ticks_inside_one_threshold_emit_one_line_total() -> None:
     assert len(out) == 1 and "IDLE-BOX machine-a idle 16m" in out[0]
 
 
-def test_crossing_the_next_threshold_emits_one_new_line() -> None:
+def test_crossing_the_next_threshold_does_not_re_announce_an_idle_episode() -> None:
     _gipsy_busy()
     out, _ = _run_ticks([0, 5, 10, 13, 14, 15, 20], _rec({"local": NOW - 16 * 60}))
-    assert len(out) == 2
-    assert "idle 16m" in out[0] and "idle 30m" in out[1]
+    assert len(out) == 1 and "idle 16m" in out[0]
 
 
-def test_a_changed_busy_set_emits_one_new_line() -> None:
+def test_a_changed_busy_set_does_not_re_announce_an_idle_episode() -> None:
     _gipsy_busy()
     out: list = []
     rec = watch._balance_tick("repo", out.append, _rec({"local": NOW - 16 * 60}), now=NOW)
@@ -316,7 +315,26 @@ def test_a_changed_busy_set_emits_one_new_line() -> None:
     _seed([_row("local", "machine-a", 5.0), _row("far-1", "gipsy", 95.0), _row("far-2", "other", 95.0)])
     rec = watch._balance_tick("repo", out.append, rec, now=NOW + 120)
     rec = watch._balance_tick("repo", out.append, rec, now=NOW + 180)
-    assert len(out) == 2 and "work on gipsy,other" in out[1]
+    assert len(out) == 1
+
+
+def test_one_idle_episode_wakes_once_across_a_changed_busy_list_and_minute_count() -> None:
+    _seed([_row("local", "machine-a", 5.0), _row("far-1", "gipsy", 95.0), _row("far-2", "other", 95.0)])
+    _stamp_local(5.0)
+    out: list = []
+    rec = watch._balance_tick("repo", out.append, _rec({"local": NOW - 15 * 60}), now=NOW)
+    assert len(out) == 1 and "idle 15m while work on gipsy,other" in out[0]
+    rec = json.loads(json.dumps(rec))
+    at = NOW + 60 - 5
+    fleet_live.write_live_snapshot(
+        [_row("local", "machine-a", 5.0, sampled_at=at), _row("far-2", "other", 95.0, sampled_at=at)], at
+    )
+    capacity_record.stamp({"cores_logical": 8, "load_pct": 5.0, "ram_avail_mb": 9000}, now=NOW + 60)
+    rec = watch._balance_tick("repo", out.append, rec, now=NOW + 60)
+    assert len(out) == 1
+    assert rec["emitted"] == {"local": {}}
+    rec = watch._balance_record(json.loads(json.dumps(rec)))
+    assert rec[1] == {"local": {}}
 
 
 def test_a_box_that_stops_idling_announces_afresh_next_episode() -> None:

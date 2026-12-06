@@ -159,6 +159,7 @@ __all__ = [
     "ScratchEngineRootRefused",
     "is_door_installed",
     "installed_provenance_path",
+    "launcher_engine_stamp_drift",
     "verify_installed_provenance",
     "ProvenanceVerdict",
     "ImageCurrencyAudit",
@@ -601,6 +602,24 @@ def installed_provenance_path(bin_dst: Path) -> Path:
     path independently; it now delegates here instead of carrying a second,
     driftable copy of the same one-line derivation."""
     return Path(bin_dst) / (DOOR_INSTALLED_NAME + ".provenance.json")
+
+
+def launcher_engine_stamp_drift(bin_dst: Path, engine_root: Path) -> Optional[str]:
+    """Why the door installed under `bin_dst` was built from other than
+    `engine_root`'s stamp; None when the stamps match or either is unreadable.
+
+    The reference is `engine_root/coordinator_core/_engine_stamp`, never the
+    installed sidecar. Mirrors `unimatrix-install.py :: _launcher_stamp_stale`,
+    a vendored standalone copy that cannot import this module."""
+    try:
+        want = (Path(engine_root) / "coordinator_core" / "_engine_stamp").read_text(encoding="utf-8").strip()
+        record = json.loads(installed_provenance_path(bin_dst).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    have = record.get("engine_stamp") if isinstance(record, dict) else None
+    if not want or not have or have == want:
+        return None
+    return f"launcher built from engine stamp {str(have)[:12]}, source ships {want[:12]}"
 
 
 class ProvenanceVerdict(NamedTuple):

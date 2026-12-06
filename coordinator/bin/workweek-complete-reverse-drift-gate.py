@@ -34,27 +34,26 @@ def _prepare_agent_klabauter_root() -> None:
     agent_klabauter_root = require_dispatch_engine_on_path()
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("workweek-complete-reverse-drift-gate", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 1
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(
-            f"workweek-complete-reverse-drift-gate: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+        return _engine_failed(exc)
 
     from coordinator_core.cli_entry import run_op_main
 
     try:
         code = run_op_main("coordinator_core.ops.workweek_reverse_drift_gate", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            "workweek-complete-reverse-drift-gate: "
-            f"coordinator_core.ops.workweek_reverse_drift_gate not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+        return _engine_failed(exc)
 
     return code
 

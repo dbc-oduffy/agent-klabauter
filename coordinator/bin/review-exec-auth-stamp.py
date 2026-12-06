@@ -82,14 +82,11 @@ def _import_module():
 def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
-    except RuntimeError as exc:
-        print(f"review-exec-auth-stamp: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(
-            f"review-exec-auth-stamp: coordinator_core.review_assemble.exec_auth_stamp not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("review-exec-auth-stamp", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     return mod.main(argv)

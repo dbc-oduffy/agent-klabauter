@@ -63,3 +63,38 @@ def test_subagent_parent_id_never_becomes_em(tmp_path, plugin_root):
     assert payload['session_id'] == SID
 
 
+@pytest.fixture
+def stub_root(tmp_path):
+    adapter = tmp_path / 'hooks' / 'scripts' / 'codex-session-context.py'
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text('def is_unreal(p):\n    return False\ndef render_context(p, role, route):\n    return "audience: " + role\n', encoding='utf-8')
+    return tmp_path
+
+
+def _row(monkeypatch, role, sid=SID):
+    from coordinator_core.session import external_registry
+    monkeypatch.setattr(external_registry, 'lookup', lambda s, *a: {'session_id': sid, 'role': role})
+
+
+@pytest.mark.parametrize('role', ['worker', 'reviewer', 'workflow-agent'])
+def test_retained_worker_row_is_a_worker_at_session_start(tmp_path, stub_root, monkeypatch, role):
+    _row(monkeypatch, role)
+    result = session_context.context({**BASE, 'cwd': str(tmp_path)}, {}, plugin_root=stub_root,
+                                     observed={'native_main': False, 'exec_worker': False})
+    assert result['hookSpecificOutput']['additionalContext'] == 'audience: ' + role
+
+
+def test_row_never_yields_em_and_explicit_marker_wins(tmp_path, stub_root, monkeypatch):
+    payload = {**BASE, 'cwd': str(tmp_path)}
+    observed = {'native_main': False, 'exec_worker': False}
+    _row(monkeypatch, 'em')
+    assert session_context.retained_role(payload, {}, 'unknown') == 'unknown'
+    _row(monkeypatch, 'worker')
+    assert session_context.retained_role(payload, {'COORDINATOR_AGENT_ROLE': 'unknown'}, 'unknown') == 'unknown'
+    assert session_context.retained_role(payload, {}, 'em') == 'em'
+    _row(monkeypatch, 'worker', sid='someone-else')
+    assert session_context.retained_role(payload, {}, 'unknown') == 'unknown'
+    text = session_context.context(payload, {}, plugin_root=stub_root, observed=observed)['hookSpecificOutput']['additionalContext']
+    assert text == 'audience: unknown'
+
+

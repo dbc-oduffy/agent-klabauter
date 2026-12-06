@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 from typing import Optional, Sequence
 
+from coordinator_core._settings_home import settings_home_under
 from coordinator_core.benchmarks import declare_benchmark_origin
 from coordinator_core.benchmarks.engine_op_overhead import (
     CALLS_FLAG,
@@ -76,7 +77,7 @@ def _source_root() -> Path:
 
 
 def _door_dir() -> Path:
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings"
+    home = settings_home_under(Path.home())
     return Path(home) / "bin"
 
 

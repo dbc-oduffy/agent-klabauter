@@ -87,3 +87,12 @@ def test_bad_target_is_refused_naming_the_question(repo):
     bad = [{"text": "q", "target": "repo", "ref": "no/such/path"}]
     with pytest.raises(PipelineEmitRefused, match="scout question 1"):
         _setup(repo, scout_questions=bad)
+
+
+def test_unroutable_ue_question_is_skipped_and_reported_in_the_shape(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import research_emit
+
+    monkeypatch.setattr(research_emit._ue_route, "route_for", lambda root, **k: "UE repo research cannot route: x declares no pre-planning provider")
+    ctx = _setup(repo, scout_questions=[*_QS, {"text": "ue?", "target": "unreal", "need": "optional"}])
+    assert [s["question"] for s in ctx["shape"]["skipped_targets"]] == [1, 4]
+    assert len(ctx["shape"]["scout_targets"]) == 2

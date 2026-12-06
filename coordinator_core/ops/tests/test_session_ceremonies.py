@@ -504,6 +504,62 @@ def test_result_refuses_a_result_file_naming_another_run(tmp_path, monkeypatch):
         ipc._REGISTRY["ceremony.result"]({"run_id": asked})
 
 
+@pytest.mark.parametrize("result,verdict,pending", [
+    ({"state": "phase-done", "ceremony_completed": False, "pending_actions": {"judgment_points": [{"id": "j1"}], "directives": []}}, "pending-judgement", 1),
+    ({"state": "phase-done", "ceremony_completed": True, "pending_actions": {"judgment_points": [], "directives": []}}, "completed", 0),
+    ({"state": "phase-done", "ceremony_completed": False, "pending_actions": {"judgment_points": [], "directives": [{"id": "d", "already_satisfied": True}]}}, "incomplete", 0),
+    ({"state": "phase-done", "ceremony_completed": False, "pending_actions": {"judgment_points": [], "directives": [{"id": "d"}]}}, "pending-judgement", 1),
+    ({"state": "awaiting-workflow", "ceremony_completed": False}, "awaiting-workflow", 0),
+    ({"state": "workflow-dispatched", "ceremony_completed": False, "workflow_fires": [{}]}, "awaiting-workflow", 0),
+    ({"state": "phase-done", "ceremony_completed": False, "workflow_fires": [{}]}, "awaiting-workflow", 0),
+    ({"state": "phase-failed", "ceremony_completed": False}, "failed", 0),
+    ({"state": "running", "ceremony_completed": False}, "running", 0),
+    ({"state": "phase-done", "ceremony_completed": False, "pending_actions": {"judgment_points": [], "directives": ["bad", {"id": "d"}]}}, "pending-judgement", 1),
+    ({"state": "phase-done", "ceremony_completed": False, "pending_actions": "bad"}, "incomplete", 0),
+])
+def test_ceremony_verdict_classes(result, verdict, pending):
+    assert ops.ceremony_verdict(result) == (verdict, pending)
+
+
+def _notice_text_for(tmp_path, monkeypatch, result):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg) or bridge.Delivery("queued", None, msg))
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    marker = tmp_path / "marker"
+    marker.write_text("{}", encoding="utf-8")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    return str(sent[0]), persisted
+
+
+def test_pending_judgement_notice_leads_with_verdict_and_persists_it(tmp_path, monkeypatch):
+    text, persisted = _notice_text_for(tmp_path, monkeypatch, {
+        "state": "phase-done", "ceremony_completed": False,
+        "pending_actions": {"judgment_points": [{"id": "j1"}], "directives": []}})
+    assert "ceremony PENDING JUDGEMENT (1 open)" in text and "COMPLETED" not in text
+    assert "phase finished" not in text
+    assert persisted["verdict"] == "pending-judgement"
+
+
+def test_completed_notice_leads_with_completed(tmp_path, monkeypatch):
+    text, persisted = _notice_text_for(tmp_path, monkeypatch, {"state": "phase-done", "ceremony_completed": True})
+    assert "ceremony COMPLETED" in text and "PENDING" not in text
+    assert persisted["verdict"] == "completed"
+
+
+@pytest.mark.parametrize("result", [
+    {"state": "awaiting-workflow", "ceremony_completed": False},
+    {"state": "phase-done", "ceremony_completed": False},
+])
+def test_unfinished_non_pending_results_never_read_pending_or_completed(result):
+    text = ops.verdict_notice_text("r" * 32, result)
+    assert "PENDING JUDGEMENT" not in text and "COMPLETED" not in text
+    assert ops.ceremony_verdict(result)[0] not in ("pending-judgement", "completed")
+
+
 def test_handoff_brief_result_carries_template_and_apply_line_as_fields(ceremony_request, tmp_path, monkeypatch):
     home = tmp_path / "settings-home"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))

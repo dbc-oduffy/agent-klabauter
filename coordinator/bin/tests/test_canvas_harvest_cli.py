@@ -166,15 +166,19 @@ def test_harvest_reader_with_mismatched_meta_is_refused(cli, capsys, tmp_path, m
     assert out == "" and err.startswith("canvas-harvest: reader-not-named:")
 
 
-def test_engine_unresolvable_exits_3(cli, capsys, monkeypatch):
+def test_engine_unresolvable_exits_3(cli, capsys, monkeypatch, tmp_path):
     def boom():
-        raise RuntimeError("no engine\nhere")
+        exc = RuntimeError("secret-rung-detail\nhere")
+        exc.cause = "not_found"
+        raise exc
 
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     monkeypatch.setattr(cli, "_load_handler", boom)
     assert cli.main(ARGS) == 3
     out, err = capsys.readouterr()
     assert out == ""
-    assert err == "canvas-harvest: engine unavailable: no engine here\n"
+    assert err.count("\n") == 1 and "canvas-harvest did not run" in err
+    assert "secret-rung-detail" not in err
 
 
 def test_module_body_is_inert():

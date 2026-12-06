@@ -46,7 +46,7 @@ def _make_claude_home(
     receiver_repos = receiver_repos or {}
     mirror_tables = mirror_tables or {}
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
 
     baseline_lines = ["schema = 1"]

@@ -14,7 +14,9 @@ def _bootstrap_engine() -> None:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as _exc:
-        print(f"{Path(__file__).name}: engine-root resolution failed: {_exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message(Path(__file__).name, _exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(1)
 
 

@@ -59,21 +59,19 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if ran else engine_failure.EFFECT_NOT_RUN
+    return engine_failure.message("install-meta-repo-precommit-hook", exc, effect=effect)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(
-            f"install-meta-repo-precommit-hook: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    except ImportError as exc:
-        print(
-            "install-meta-repo-precommit-hook: "
-            f"coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     try:
@@ -83,11 +81,7 @@ def main(argv: "list[str] | None" = None) -> int:
             entrypoint="main_install_all",
         )
     except ImportError as exc:
-        print(
-            "install-meta-repo-precommit-hook: "
-            f"coordinator_core.ops.install_meta_repo_precommit_hook not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc, ran=True), file=sys.stderr)
         return 1
     return code
 

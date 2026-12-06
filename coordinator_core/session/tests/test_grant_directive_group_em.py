@@ -64,6 +64,17 @@ def test_grant_default_ttl_is_not_passed(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "ttl_minutes" not in seen
 
 
+def test_self_issued_has_its_own_remedy_and_the_fleet_route_detail_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert gd._refusal(suite_grant.SELF_ISSUED) == "SELF_ISSUED: the grantee cannot be the issuing session"
+    route = "run on box machine-a from the Group EM session as group-em-grant <this box_id>:<grantee sid>"
+    for key in (suite_grant.NOT_GROUP_EM, suite_grant.ISSUER_UNRESOLVED):
+        text = gd._refusal(f"{key}:{route}")
+        assert text.startswith(f"{key}: ") and f"({route})" in text
+    monkeypatch.setattr(suite_grant, "issue_suite_grant", lambda *a, **k: _result(False, suite_grant.SELF_ISSUED))
+    code, msg = gd.run_grant_directive(["group-em-grant", "box:sid", "n"])
+    assert code == gd.EXIT_FALSE and msg.startswith("SELF_ISSUED: the grantee")
+
+
 @pytest.mark.parametrize("reason", [suite_grant.NOT_GROUP_EM, suite_grant.TTL_OUT_OF_RANGE, suite_grant.GRANTEE_NOT_LIVE])
 def test_refusal_is_exit_false_with_reason(reason, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(suite_grant, "issue_suite_grant", lambda *a, **k: _result(False, reason))

@@ -233,7 +233,12 @@ def atomic_write_bytes(
     MECHANICS only — it carries no destination-provenance knowledge, so a
     caller choosing WHEN to invoke it (e.g. a foreign-tracked-overwrite
     classification) stays entirely the caller's decision, never this
-    function's."""
+    function's.
+
+    ``preserve_mode=False`` skips the target ``os.stat`` and the tempfile ``chmod``
+    (the file lands with ``mkstemp``'s 0600 mode); ``sweep=False`` skips the
+    dead-temp directory scan.
+    A ``sweep=False`` write killed mid-flight leaves its temp until a defaulted writer sweeps that directory."""
     target = Path(target)
     out_dir = target.parent if str(target.parent) else Path(".")
     prior_mode = None

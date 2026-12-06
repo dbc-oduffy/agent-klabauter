@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
@@ -40,7 +41,7 @@ def test_start_returns_fire_args_and_escrowed_token(tmp_path):
     run_rel = f"scratch/warp/{RUN}.workflow.mjs"
     assert out["fire_args"] is None
     assert out["run_script"] == run_rel
-    assert out["script_path"] != run_rel and out["script_path"].startswith("scratch/warp/")
+    assert out["script_path"] != run_rel and os.path.isabs(out["script_path"]) and "/scratch/warp/" in out["script_path"].replace("\\", "/")
     text = (tmp_path / out["script_path"]).read_text(encoding="utf-8")
     assert "Starts a minted run through the stage loop" in text and run_rel in text and token in text
 
@@ -135,7 +136,7 @@ def test_start_fires_a_reader_holding_staged_twin_behind_a_reader_free_run_scrip
     (tmp_path / twin_rel).write_text("await workflow(args)\n", encoding="utf-8")
     out = _call(tmp_path, "start")
     assert out["ok"] is True
-    assert out["script_path"] == twin_rel
+    assert os.path.isabs(out["script_path"]) and out["script_path"].replace("\\", "/").endswith(twin_rel)
     assert out["run_script"] == f"scratch/warp/{RUN}.workflow.mjs"
 
 
@@ -189,11 +190,15 @@ def test_both_actions_refuse_a_run_past_minted(tmp_path):
     assert not (rdir / halted_run.HALTED_FILE).exists()
 
 
-def test_both_actions_refuse_a_halt_marked_run(tmp_path):
+def test_start_refuses_a_halt_marked_run_and_abandon_admits_it(tmp_path, monkeypatch):
     rdir = _repo(tmp_path)
     (rdir / halted_run.HALTED_FILE).write_text(json.dumps({"status": "halted"}), encoding="utf-8")
-    for action in ("start", "abandon"):
-        assert _call(tmp_path, action)["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    assert _call(tmp_path, "start")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    marker = json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["reason"] == minted_run.ABANDON_REASON
 
 
 def _halt(rdir, halted, stage_extra=None):
@@ -206,14 +211,17 @@ def test_start_admits_a_run_halted_as_minted_not_started(tmp_path):
     rdir = _repo(tmp_path)
     _halt(rdir, "minted, not started: dispatch.minted_run start " + RUN + " (no receipt)")
     out = _call(tmp_path, "start")
-    assert out["ok"] is True and out["script_path"].startswith("scratch/warp/")
+    assert out["ok"] is True and "/scratch/warp/" in out["script_path"].replace("\\", "/")
     assert (rdir / halted_run.HALTED_FILE).exists()
 
 
-def test_abandon_still_refuses_a_run_halted_as_minted_not_started(tmp_path):
+def test_abandon_admits_a_run_halted_as_minted_not_started(tmp_path, monkeypatch):
     rdir = _repo(tmp_path)
     _halt(rdir, "minted, not started: x")
-    assert _call(tmp_path, "abandon")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    assert _call(tmp_path, "abandon")["ok"] is True
+    marker = json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["halted"] == "abandoned"
 
 
 def test_start_refuses_minted_not_started_that_was_staged(tmp_path):
@@ -515,6 +523,100 @@ def test_an_ambiguous_sizing_refuses_naming_the_candidate_runs(tmp_path, monkeyp
     assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_BAD_PARAMS)
     assert WARP_RUN in out["refusal"] and other in out["refusal"]
     assert json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["halted"] == "run_failed"
+
+
+def test_emit_live_refuses_a_live_pid_record_older_than_max_age_and_keeps_a_young_one(tmp_path):
+    import os
+
+    run_id = RUN
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    with minted_run.emit_scope(tmp_path, run_id):
+        assert minted_run.emit_live(tmp_path, run_id) is True
+        record = minted_run._emit_record_path(tmp_path, run_id)
+        old = time.time() - minted_run._EMIT_RECORD_MAX_AGE_SECS - 60
+        os.utime(record, (old, old))
+        assert minted_run.emit_live(tmp_path, run_id) is False
+        assert not record.exists()
+
+
+REFIRE_SIZING = "state/sizings/2026-11/2026-11-02-refire-thing.yaml"
+
+
+def _refire_closed_run(tmp_path, staged=True, status=None):
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    rdir = _repo(tmp_path, stage=None)
+    halted_run.write_halt_marker(rdir, halted="x", sizing_rel=REFIRE_SIZING)
+    if status == "landed":
+        marker = json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+        halted_run._write(rdir, {**marker, "status": halted_run.STATUS_LANDED})
+    else:
+        assert halted_run.mark_superseded_by_refire(rdir, prior_engine=None, engine="b" * 40, at="t", successor=None) is True
+    if staged:
+        write_run_stage_at(rdir, "staged")
+    else:
+        (rdir / "run-stage.json").write_text(json.dumps({"stage": "halted"}), encoding="utf-8")
+    return rdir
+
+
+def test_start_revives_a_staged_successorless_refire_close_and_names_the_refire(tmp_path):
+    rdir = _refire_closed_run(tmp_path)
+    out = _call(tmp_path, "start")
+    assert out["ok"] is True and out["refusal"] is None
+    assert out["fire_args"] is None and "script_path" not in out
+    assert out["next_action"]["kind"] == "engine-ask-refire" and out["next_action"]["sizing"] == REFIRE_SIZING
+    assert REFIRE_SIZING in out["next_action"]["command"] and "coordinator:engine-ask" in out["next_action"]["command"]
+    assert halted_run._read(rdir)["status"] == halted_run.STATUS_HALTED
+    assert not run_token.is_live(tmp_path, RUN)
+
+
+def test_start_still_refuses_a_never_staged_successorless_close(tmp_path):
+    rdir = _refire_closed_run(tmp_path, staged=False)
+    assert _call(tmp_path, "start")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir)["status"] == halted_run.STATUS_SUPERSEDED
+
+
+def test_abandon_admits_a_staged_successorless_refire_close(tmp_path, monkeypatch):
+    rdir = _refire_closed_run(tmp_path)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    marker = halted_run._read(rdir)
+    assert marker["halted"] == "abandoned" and marker["sizing_rel"] == REFIRE_SIZING
+
+
+def test_abandon_dry_run_of_a_refire_close_writes_nothing(tmp_path):
+    rdir = _refire_closed_run(tmp_path)
+    before = (rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8")
+    assert _call(tmp_path, "abandon", dry_run=True)["ok"] is True
+    assert (rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8") == before
+
+
+def test_abandon_refuses_a_landed_run(tmp_path):
+    rdir = _refire_closed_run(tmp_path, status="landed")
+    assert _call(tmp_path, "abandon")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir)["status"] == halted_run.STATUS_LANDED
+
+
+def test_abandon_refuses_a_closed_run(tmp_path):
+    rdir = _repo(tmp_path, stage="staged")
+    halted_run.write_halt_marker(rdir, halted="x", sizing_rel=REFIRE_SIZING)
+    halted_run._write(rdir, {**halted_run._read(rdir), "status": halted_run.STATUS_CLOSED})
+    assert _call(tmp_path, "abandon")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir)["status"] == halted_run.STATUS_CLOSED
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_abandon_refuses_a_live_owned_run(tmp_path, monkeypatch, closed):
+    rdir = _refire_closed_run(tmp_path) if closed else _repo(tmp_path, stage="staged")
+    if not closed:
+        halted_run.write_halt_marker(rdir, halted="x", sizing_rel=REFIRE_SIZING)
+    from coordinator_core.warm import live_runs
+
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: True)
+    out = _call(tmp_path, "abandon")
+    assert out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir).get("halted") != "abandoned"
 
 
 @pytest.mark.parametrize("name,source", [("ask.md", "pm"), ("relayed-ask.md", "relayed")])

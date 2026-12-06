@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,21 @@ def vibe_home(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBE_HOME", str(home))
     monkeypatch.delenv("VIBE_COORDINATOR_MODEL", raising=False)
     return home
+
+
+_REAL_MINT_SESSION = vc._mint_session
+
+
+@pytest.fixture(autouse=True)
+def identity_env(monkeypatch):
+    """Isolate the identity env and keep every launch test off the real session registry."""
+    monkeypatch.delenv("COORDINATOR_AGENT_SESSION", raising=False)
+    monkeypatch.delenv("COORDINATOR_AGENT_VENDOR", raising=False)
+    minted = []
+    monkeypatch.setattr(vc, "_mint_session", lambda sid: minted.append(sid))
+    yield minted
+    os.environ.pop("COORDINATOR_AGENT_SESSION", None)
+    os.environ.pop("COORDINATOR_AGENT_VENDOR", None)
 
 
 def _write_catalog(home, models, stamp=1):
@@ -259,6 +275,7 @@ def _main(argv):
 
 def _follower_spy(monkeypatch, *, tty=True):
     events = []
+    monkeypatch.setattr(vc, "os", SimpleNamespace(**vars(os)))
     monkeypatch.setattr(vc, "_on_terminal", lambda: tty)
     monkeypatch.setattr(vc, "run_under_bar", lambda argv: None)
     monkeypatch.setattr(vc.subprocess, "Popen", lambda argv, **kw: events.append(("popen", argv, kw)))
@@ -292,14 +309,16 @@ def test_follower_command_carries_no_engine_path(monkeypatch):
     assert events[1][1][0] == "/usr/local/bin/vibe"
 
 
-def _proxy_spy(monkeypatch, result):
-    """Interactive POSIX launch with the shared helper's run_with_bar replaced; returns the events list."""
+def _proxy_spy(monkeypatch, result, platform="posix"):
+    """Record the shared bar call on the selected platform."""
     monkeypatch.syspath_prepend(str(BIN.parent))
-    from _unimatrix import pty_bar
+    from _unimatrix import conpty_bar, pty_bar
 
     events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc.os, "name", platform)
     monkeypatch.setattr(vc, "run_under_bar", _REAL_RUN_UNDER_BAR)
-    monkeypatch.setattr(pty_bar, "run_with_bar",
+    host = conpty_bar if platform == "nt" else pty_bar
+    monkeypatch.setattr(host, "run_with_bar",
                         lambda command, line_for, **kw: events.append(("bar", command, line_for)) or result)
     return events
 
@@ -320,6 +339,20 @@ def test_a_none_bar_result_keeps_the_follower_and_exec_path(monkeypatch):
     assert [e[0] for e in events] == ["bar", "popen", "exec"]
 
 
+def test_a_relay_setup_error_does_not_start_vibe_again(monkeypatch):
+    from _unimatrix import pty_bar
+
+    events = _proxy_spy(monkeypatch, 0)
+
+    def fail(*args, **kwargs):
+        raise OSError("relay setup")
+
+    monkeypatch.setattr(pty_bar, "run_with_bar", fail)
+    with pytest.raises(OSError, match="relay setup"):
+        _main([])
+    assert events == []
+
+
 def test_the_bar_line_is_the_companion_status_line_for_the_mistral_session_under_the_shim(monkeypatch):
     from _unimatrix import status_bar_line
 
@@ -335,19 +368,55 @@ def test_the_bar_line_is_the_companion_status_line_for_the_mistral_session_under
     assert render.__name__ == "status_line" and render.__module__ == "vibe_status_companion"
 
 
-@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"], ["--prompt-file", "prompt.txt"],
+                                  ["--prompt-file=prompt.txt"]])
 def test_headless_never_runs_under_the_bar(monkeypatch, argv):
     events = _proxy_spy(monkeypatch, 0)
     _main(argv)
     assert [e[0] for e in events] == ["exec"]
 
 
-def test_windows_never_runs_under_the_bar(monkeypatch):
-    events = _proxy_spy(monkeypatch, 0)
-    monkeypatch.setattr(vc.os, "name", "nt")
-    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: events.append(("run", argv)) or type("R", (), {"returncode": 0})())
-    _main([])
-    assert [e[0] for e in events] == ["popen", "run"]
+@pytest.mark.parametrize(("result", "tty"), [(None, True), (None, False), (0, True), (7, True),
+                                               (OSError("relay setup"), True)])
+def test_windows_relay_lifecycle(monkeypatch, result, tty):
+    from _unimatrix import conpty_bar, pty_bar
+
+    events = _proxy_spy(monkeypatch, result, "nt")
+    monkeypatch.setattr(vc, "_on_terminal", lambda: tty)
+
+    def relay(command, line_for):
+        events.append(("bar", command, line_for))
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    def direct(argv, **kwargs):
+        events.append(("run", argv, vc.os.environ.get(pty_bar.OWNED_ENV)))
+        return type("R", (), {"returncode": 4})()
+
+    monkeypatch.delenv(pty_bar.OWNED_ENV, raising=False)
+    monkeypatch.setattr(conpty_bar, "run_with_bar", relay)
+    monkeypatch.setattr(vc.subprocess, "run", direct)
+    if isinstance(result, OSError):
+        with pytest.raises(OSError, match="relay setup"):
+            vc.main([])
+    else:
+        assert vc.main([]) == (4 if result is None else result)
+    expected = ["bar"]
+    if result is None:
+        expected += ["popen", "run"] if tty else ["run"]
+        assert events[-1][2] == ("1" if tty else None)
+    assert [event[0] for event in events] == expected
+    assert pty_bar.OWNED_ENV not in vc.os.environ
+
+
+def test_windows_batch_shim_uses_the_companion_without_conpty(monkeypatch):
+    events = _proxy_spy(monkeypatch, 0, "nt")
+    monkeypatch.setattr(vc, "vibe_binary", lambda: "vibe.cmd")
+    monkeypatch.setattr(vc.subprocess, "run",
+                        lambda argv, **kw: events.append(("run", argv)) or SimpleNamespace(returncode=0))
+    assert vc.main([]) == 0
+    assert [event[0] for event in events] == ["popen", "run"]
 
 
 def test_registration_and_active_lock_resolve_when_vibe_is_a_grandchild_of_the_shim(tmp_path, monkeypatch):
@@ -386,7 +455,7 @@ def test_registration_and_active_lock_resolve_when_vibe_is_a_grandchild_of_the_s
         assert sbl.line_for_pid("mistral", shim_pid, render=lambda sid: f"shown-{sid}") == "shown-sid-1"
         sbl._lines.clear()
         sbl._matched.clear()
-        assert sbl.line_for_pid("mistral", 2**30, render=lambda sid: "x") == "vibe · starting"
+        assert sbl.line_for_pid("mistral", 2**30, render=lambda sid: "x") == "unknown · unknown · unknown"
     finally:
         for pid in (grandchild, child.pid):
             try:
@@ -429,6 +498,119 @@ def test_windows_follower_shares_the_console_and_vibe_is_still_a_child(monkeypat
     kw = events[0][2]
     assert "process_group" not in kw and kw["creationflags"] == getattr(vc.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     assert not kw["creationflags"] & 0x08000000
+
+
+class _FakeCcInvoke:
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def cc_invoke(self, op, params, repo_root):
+        self.calls.append((op, params, repo_root))
+        if self.fail:
+            raise RuntimeError("engine down")
+        return {"exit_code": 0}
+
+
+def _fake_engine(monkeypatch, fail=False):
+    fake = _FakeCcInvoke(fail=fail)
+    monkeypatch.setattr(vc, "_engine_cc_invoke", lambda: fake)
+    monkeypatch.setattr(vc, "_mint_session", _REAL_MINT_SESSION)
+    return fake
+
+
+def test_fresh_interactive_launch_stamps_both_vars_and_mints_with_initialize(monkeypatch):
+    import uuid
+
+    fake = _fake_engine(monkeypatch)
+    events = _follower_spy(monkeypatch)
+    _main([])
+    sid = os.environ["COORDINATOR_AGENT_SESSION"]
+    assert str(uuid.UUID(sid)) == sid
+    assert os.environ["COORDINATOR_AGENT_VENDOR"] == "vibe"
+    assert fake.calls == [("session_baton.mint", {"session_id": sid, "initialize": True, "cwd": os.getcwd()}, os.getcwd())]
+    assert [e[0] for e in events] == ["popen", "exec"]
+
+
+def test_a_preset_session_is_kept_and_minted_under_its_canonical_id(monkeypatch):
+    from coordinator_core.session.core import canonical_session_env_value
+
+    fake = _fake_engine(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", "opaque-vibe-id")
+    monkeypatch.setenv("COORDINATOR_AGENT_VENDOR", "other")
+    _follower_spy(monkeypatch)
+    _main([])
+    assert os.environ["COORDINATOR_AGENT_SESSION"] == "opaque-vibe-id"
+    assert os.environ["COORDINATOR_AGENT_VENDOR"] == "other"
+    canonical = canonical_session_env_value("COORDINATOR_AGENT_SESSION", "opaque-vibe-id")
+    assert canonical != "opaque-vibe-id"
+    assert fake.calls[0][1]["session_id"] == canonical
+
+
+def test_a_preset_uuid_session_is_minted_unchanged(monkeypatch):
+    fake = _fake_engine(monkeypatch)
+    sid = "8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", sid)
+    _follower_spy(monkeypatch)
+    _main([])
+    assert fake.calls[0][1]["session_id"] == sid
+
+
+def test_a_mint_failure_still_execs_vibe(monkeypatch, capsys):
+    fake = _fake_engine(monkeypatch, fail=True)
+    events = _follower_spy(monkeypatch)
+    _main([])
+    assert len(fake.calls) == 1
+    assert [e[0] for e in events] == ["popen", "exec"]
+    assert "session mint skipped" in capsys.readouterr().err
+    assert os.environ["COORDINATOR_AGENT_SESSION"]
+
+
+def test_an_unreachable_engine_still_execs_vibe_with_the_vars_stamped(monkeypatch, capsys):
+    def no_engine():
+        raise RuntimeError("no engine")
+
+    monkeypatch.setattr(vc, "_engine_cc_invoke", no_engine)
+    monkeypatch.setattr(vc, "_mint_session", _REAL_MINT_SESSION)
+    events = _follower_spy(monkeypatch)
+    _main([])
+    assert [e[0] for e in events] == ["popen", "exec"]
+    assert os.environ["COORDINATOR_AGENT_VENDOR"] == "vibe" and os.environ["COORDINATOR_AGENT_SESSION"]
+    assert "session mint skipped" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])
+def test_headless_stamps_and_mints_nothing(monkeypatch, identity_env, argv):
+    _follower_spy(monkeypatch)
+    _main(argv)
+    assert "COORDINATOR_AGENT_SESSION" not in os.environ and "COORDINATOR_AGENT_VENDOR" not in os.environ
+    assert identity_env == []
+
+
+def test_the_stamp_precedes_the_bar_proxy_arm(monkeypatch):
+    seen = []
+    events = _proxy_spy(monkeypatch, 0)
+    monkeypatch.setattr(vc, "_stamp_identity", lambda: seen.append(("stamp", len(events))))
+    vc.main([])
+    assert seen == [("stamp", 0)] and [e[0] for e in events] == ["bar"]
+
+
+def test_the_stamp_precedes_the_windows_run_arm(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: events.append(("run", argv)) or type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(vc, "_stamp_identity", lambda: events.append(("stamp",)))
+    _main([])
+    assert [e[0] for e in events] == ["stamp", "popen", "run"]
+
+
+def test_interactive_stamp_reaches_the_execvp_arm_environment(monkeypatch):
+    seen = {}
+    events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc.os, "execvp",
+                        lambda f, argv: seen.update(vc.os.environ) or events.append(("exec", argv)) or (_ for _ in ()).throw(_Exec()))
+    _main([])
+    assert seen["COORDINATOR_AGENT_VENDOR"] == "vibe" and seen["COORDINATOR_AGENT_SESSION"]
 
 
 def test_coordinator_vibe_alias_delegates():

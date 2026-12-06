@@ -6,7 +6,6 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.landing_refusal_kinds import NO_TARGETED_TESTS, is_refusal
 
 NO_NODE = ltt.tests_failed_finding("", f"2 tests fail, no baseline to attribute them; {ltt.NO_NODE_RECORDED}")
@@ -21,12 +20,12 @@ def test_no_node_no_target_halts_typed_on_attempt_one_naming_the_searched_writes
     assert "pkg/mod.py" in step["detail"] and not is_refusal(step["kind"])
 
 
-@pytest.mark.parametrize("done", range(0, MAX_IN_RUN_REMEDY_ATTEMPTS + 3))
+@pytest.mark.parametrize("done", range(0, 8))
 def test_the_halt_consumes_no_retry_attempt_for_any_spent_count(done):
     step = ltt.retest_step([NO_NODE], {ltt.RETEST_ATTEMPTS_PARAM: done})
 
     assert step["kind"] == NO_TARGETED_TESTS and step["exhausted"] is True
-    assert 1 <= step["attempt"] <= MAX_IN_RUN_REMEDY_ATTEMPTS and step["searched_writes"] == []
+    assert step["attempt"] == max(done, 1) and step["searched_writes"] == []
 
 
 def test_no_step_is_ever_targeted_tests_failed_with_no_nodes():

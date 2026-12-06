@@ -83,7 +83,7 @@ def test_closed_committed_follows_the_wrapped_close_reply() -> None:
         "note: done\n" + json.dumps(inner) + "\n",
     ):
         assert _run_close_in_run(text)["committed"] is True, text
-    assert _run_close_in_run("garbled " + '"committed": true' + " no braces")["committed"] is True
+    assert _run_close_in_run("garbled " + '"committed": true' + " no braces")["committed"] is False
 
 
 def test_closed_committed_stays_false_when_the_close_did_not_commit() -> None:

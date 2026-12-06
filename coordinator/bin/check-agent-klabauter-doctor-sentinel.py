@@ -114,23 +114,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"check-agent-klabauter-doctor-sentinel.sh: engine root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-agent-klabauter-doctor-sentinel.sh", exc, effect="The sentinel check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"check-agent-klabauter-doctor-sentinel.sh: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-agent-klabauter-doctor-sentinel.sh", exc, effect="The sentinel check did not run; the run continues."), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.check_agent_klabauter_doctor_sentinel", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"check-agent-klabauter-doctor-sentinel.sh: coordinator_core.ops.check_agent_klabauter_doctor_sentinel "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-agent-klabauter-doctor-sentinel.sh", exc, effect="The sentinel check did not run; the run continues."), file=sys.stderr)
         return 0
     return code
 

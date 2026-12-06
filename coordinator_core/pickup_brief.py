@@ -141,7 +141,13 @@ from coordinator_core import dag
 from coordinator_core import lifecycle as lifecycle_mod
 from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.artifact_basename import md_fallback_candidates
-from coordinator_core.claim_state import handoff_claim_dir, resolve_claim_state
+from coordinator_core.claim_state import (
+    AUTHOR_CLAIM_REFUSAL_REASON,
+    authoring_session_cannot_claim,
+    foreign_claim_insist,
+    handoff_claim_dir,
+    resolve_claim_state,
+)
 from coordinator_core.machine_resolver import registry_get
 from coordinator_core.ops.parse_completeness_item import (
     _Malformed as _CompletenessMalformed,
@@ -1189,7 +1195,9 @@ def compute_claim_grant(
     Age is never read (R4's PM amendment: "age is not a factor, only
     resolveable aliveness"). Venue check (`_venue_blocks_cloud_claim`) is a
     fifth, prior rule: a cloud session facing `venue: workstation` is denied
-    regardless of claim state."""
+    regardless of claim state. A sixth, prior rule: the session named by
+    `authoring_session` is denied — that session wrote the baton to hand it
+    off, and `j1=proceed` does not lift the denial."""
     cwd_str = cwd if cwd is not None else str(repo_root)
     drop_invocation = f"pickup-assemble drop {artifact_path}"
     claims_dir = _claim_ledger_dir(repo_root, class_, basename)
@@ -1211,8 +1219,20 @@ def compute_claim_grant(
             "recovery_banner": None,
         }
 
+    author_blocked = class_ == CLAIM_CLASS_HANDOFF and authoring_session_cannot_claim(
+        (fm or {}).get("authoring_session"), _explicitly_scoped_session_id()
+    )
+
+    def _author_denial(holder: Optional[str]) -> dict[str, Any]:
+        return {
+            "verdict": "denied", "reason": AUTHOR_CLAIM_REFUSAL_REASON, "holder": holder,
+            "holder_live": False, "held_by_self": False, "claim_age_minutes": None,
+            "claim_stage": None, "drop_invocation": drop_invocation, "unclean_prior_holder": False,
+            "recovery_banner": None,
+        }
+
     if not claims_dir.is_dir():
-        return _no_claimant()
+        return _author_denial(None) if author_blocked else _no_claimant()
 
     holder_sid = None
     sid_file = claims_dir / "session_id"
@@ -1222,7 +1242,10 @@ def compute_claim_grant(
         except OSError:
             holder_sid = None
     if not holder_sid:
-        return _no_claimant()
+        return _author_denial(None) if author_blocked else _no_claimant()
+
+    if author_blocked:
+        return _author_denial(holder_sid)
 
     fm = fm or {}
     stage = _claims.claim_stage(claims_dir)
@@ -4092,6 +4115,14 @@ def _build_directives(
         stamp_evidence = False
         if root is not None and abs_artifact_path is not None:
             stamp_evidence = _handoff_stamp_evidence(root, abs_artifact_path)
+            # A foreign mirror stamp is the previous holder's id. held_by_self
+            # only means this session holds the lock; it must not satisfy d2
+            # while claimed_by still names someone else (a dead session).
+            if stamp_evidence and claim_grant.get("held_by_self"):
+                mirror_holder = resolve_claim_state(abs_artifact_path, repo_root=root).mirror_holder
+                self_holder = claim_grant.get("holder")
+                if mirror_holder and self_holder and mirror_holder != self_holder:
+                    stamp_evidence = False
         self_claimed_in_frontmatter = bool(claim_grant.get("held_by_self")) and stamp_evidence
         directives = build_handoff_directives(display_path, claim.get("holder"), basename, self_claimed_in_frontmatter)
         reopen_note = _shipped_reopen_note(fm, decisions)
@@ -4724,6 +4755,32 @@ def brief(artifact_path: str, decisions: Optional[dict[str, Any]] = None, claim_
     class_token = CLAIM_CLASS_MEMO if classification == "memo" else CLAIM_CLASS_HANDOFF
     basename = Path(display_path).name
 
+    if classification in ("handoff", "spinoff") and authoring_session_cannot_claim(
+        fm.get("authoring_session"), _explicitly_scoped_session_id()
+    ):
+        # Before acquire_brief_claim: the author must not take the lock they
+        # are forbidden to hold.
+        author_grant = compute_claim_grant(
+            root, class_token, basename, display_path, cwd=str(root), fm=fm
+        )
+        author_tree = compute_tree_quiescence(root, [])
+        return _emit({
+            "artifact": artifact_out,
+            "gates": {
+                "claim_grant": author_grant,
+                "liveness_signal": False,
+                "coast": compute_coast([], claim_grant=author_grant, tree_quiescence=author_tree),
+            },
+            "directives": [],
+            "judgment_points": [],
+            "narration": (
+                f"{display_path} was authored by this session. "
+                "The author does not claim the baton."
+            ),
+            "next_move": "Leave it for another session.",
+            "preflight": {"tree_quiescence": author_tree},
+        }, EXIT_BUSINESS_FAIL)
+
     reclaimed: Optional[dict[str, Any]] = None
     if claim_at_brief and classification != "archived":
         reclaimed = acquire_brief_claim(root, class_token, basename, cwd=str(root))
@@ -4736,10 +4793,13 @@ def brief(artifact_path: str, decisions: Optional[dict[str, Any]] = None, claim_
     scope = fm.get("scope") if isinstance(fm.get("scope"), list) else []
     tree_quiescence = compute_tree_quiescence(root, [str(s) for s in scope])
 
-    if (
+    foreign_live_denied = (
         claim["holder"] is not None
-        and claim_grant.get("verdict") != "granted"
+        and claim_grant.get("verdict") == "denied"
         and not claim_grant.get("held_by_self")
+    )
+    if foreign_live_denied and not (
+        classification in ("handoff", "spinoff") and foreign_claim_insist(claim_grant, decisions)
     ):
         # Live-claim-holder stand-down (HEAD parity, both the handoff/
         # spinoff branch and the memo/handoff parity fix, cross-repo/inbox/
@@ -4753,15 +4813,42 @@ def brief(artifact_path: str, decisions: Optional[dict[str, Any]] = None, claim_
         # split) — that case falls through to the normal directive-building
         # path below, where `compute_coast` surfaces the warning as a
         # non-blocking note instead of a hard lockout.
-        live_claim_jp = build_liveness_judgment_point(liveness_fired, "gates.liveness_signal", [])
-        live_claim_judgment_points = [jp for jp in (live_claim_jp,) if jp]
-        if live_claim_judgment_points:
-            claim_next_move = "Resolve the open judgment point(s) below before proceeding."
-        else:
-            claim_next_move = (
-                f"{claim['holder']} holds the claim but no live signal fired for it — "
-                "confirm by hand whether that session is still active before proceeding."
+        if classification in ("handoff", "spinoff"):
+            # Always offer j1, including a brief-stage lock with no frontmatter
+            # stamp. The next pickup passes j1=proceed; that is the PM insist.
+            live_claim_jp = build_judgment_point(
+                "j1",
+                "Any peer live on this handoff/plan? Stand down?",
+                "gates.claim_grant",
+                [
+                    {
+                        "value": "proceed",
+                        "resolves": [],
+                        "guidance": (
+                            "Re-run this pickup with j1 disposition proceed. "
+                            "That takes the baton. No separate CLI flag."
+                        ),
+                    },
+                    {"value": "stand-down-and-surface", "resolves": []},
+                ],
+                None,
+                reason="insufficient-evidence",
             )
+            live_claim_judgment_points = [live_claim_jp]
+            claim_next_move = (
+                "Resolve the open judgment point(s) below before proceeding. "
+                "A later pickup with j1 disposition proceed takes the baton."
+            )
+        else:
+            live_claim_jp = build_liveness_judgment_point(liveness_fired, "gates.liveness_signal", [])
+            live_claim_judgment_points = [jp for jp in (live_claim_jp,) if jp]
+            if live_claim_judgment_points:
+                claim_next_move = "Resolve the open judgment point(s) below before proceeding."
+            else:
+                claim_next_move = (
+                    f"{claim['holder']} holds the claim but no live signal fired for it — "
+                    "confirm by hand whether that session is still active before proceeding."
+                )
         stand_down_gates: dict[str, Any] = {
             "claim": claim,
             "claim_grant": claim_grant,
@@ -5053,7 +5140,11 @@ def brief(artifact_path: str, decisions: Optional[dict[str, Any]] = None, claim_
         )
     exit_code = (
         EXIT_BUSINESS_FAIL
-        if claim_grant.get("verdict") == "denied" or addressee_business_fail
+        if (
+            claim_grant.get("verdict") == "denied"
+            and not foreign_claim_insist(claim_grant, decisions)
+        )
+        or addressee_business_fail
         else EXIT_OK
     )
     return _emit(decision_object, exit_code)

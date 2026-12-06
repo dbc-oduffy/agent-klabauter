@@ -10,7 +10,6 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -27,7 +26,7 @@ let _testResult = null, _docs = null, _ledger = null;
 const _replies = %(replies)s;
 const _labels = [];
 const _prompts = [];
-const _terminalCommitParamsBlock = (p) => JSON.stringify(p);
+const _terminalCommitParamsLine = (p) => JSON.stringify(p);
 const _commitLedgerDetail = (c) => (c && c.refused === 'ledger-unmet') ? 'R1 \\"req\\": acceptance exit 1' : '';
 const _haltOnUsageLimit = (e) => { throw e; };
 const _recoverStructuredReply = async () => null;
@@ -95,10 +94,10 @@ def test_an_exhausted_targeted_red_gets_a_fix_leg_then_a_retry_that_commits() ->
 
 
 @_node
-def test_a_red_that_stays_red_stops_after_the_bound_and_never_loops_on() -> None:
+def test_a_red_that_stays_red_identically_is_held_after_one_fix_leg_and_never_loops_on() -> None:
     got = _drive({"commit": [_RED], HALT_FIX_LABEL: [{"status": "DONE", "paths": []}]})
 
-    assert got["labels"].count(HALT_FIX_LABEL) == MAX_IN_RUN_REMEDY_ATTEMPTS
+    assert got["labels"].count(HALT_FIX_LABEL) == 1
     assert got["commit"]["refused"] == "targeted-tests-failed"
 
 
@@ -157,9 +156,9 @@ def test_a_foreign_red_outside_the_declared_writes_gets_a_fix_leg_and_the_run_co
 
 
 @_node
-def test_a_foreign_red_a_peer_is_still_editing_stops_after_the_bound_with_no_loop() -> None:
+def test_a_foreign_red_a_peer_is_still_editing_is_held_after_one_fix_leg_with_no_loop() -> None:
     peer = {"status": "BLOCKED", "paths": [], "reason": "peer-editing: other/test_peer.py", "needs_paths": []}
     got = _drive({"commit": [_RED], HALT_FIX_LABEL: [peer]})
 
-    assert got["labels"].count(HALT_FIX_LABEL) == MAX_IN_RUN_REMEDY_ATTEMPTS
+    assert got["labels"].count(HALT_FIX_LABEL) == 1
     assert got["commit"]["refused"] == "targeted-tests-failed" and got["commit"]["committed"] is False

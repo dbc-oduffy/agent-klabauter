@@ -108,8 +108,13 @@ Reply fields -- workflow.fire:
       a non-zero value is NOT proof any phase succeeded.
 
 Wire params -- workflow.fire_status:
-    fire_id (str, required)       -- the ``fire_id`` from a prior
+    fire_id (str, required unless run_id)
+                                  -- the ``fire_id`` from a prior
                                       ``workflow.fire`` reply.
+    run_id (str, optional)        -- used when ``fire_id`` is absent: the
+                                      newest registry record carrying this
+                                      ``run_id`` is read; none gives
+                                      ``{"run_id": ..., "found": False}``.
 
 Reply fields -- workflow.fire_status:
     the refreshed registry record, or ``{"fire_id": ..., "found": False}``
@@ -315,7 +320,14 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             refire=refire,
         )
 
-    record = _spawn(params.get("refire") is True)
+    ask_run = isinstance(run_id, str) and run_id.startswith("ask-")
+    session = getattr(principal, "session_id", None)
+    try:
+        record = _spawn(params.get("refire") is True)
+    except (ValueError, PermissionError) as exc:
+        if ask_run:
+            _halt_without_launcher(repo_root, run_id, session, f"the fire refused before any launcher started: {exc}")
+        raise
     if (issued_bound is None and record.get("already_fired") and params.get("refire") is not True
             and Path(script_path).match("scratch/warp/ask-*.workflow.mjs")
             and record.get("state") == "exited" and record.get("exit_code") not in (0, None)):
@@ -336,7 +348,36 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             record["notify_error"] = f"Notification target not persisted: {exc}"
         if already_fired:
             record = {**record, "already_fired": True}
+    if ask_run and _no_live_launcher(record):
+        cause = (
+            f"the fire returned no live launcher (state {record.get('state')!r}, "
+            f"execution_started {record.get('execution_started')!r}, exit_code {record.get('exit_code')!r}"
+            + (", already_fired: an earlier fire of this script is the one returned" if record.get("already_fired") else "")
+            + f"; fire_id {record.get('fire_id')}). Instead: submit the ask again as a new run; this halt marker is not cleared by a refire."
+        )
+        record = {**record, "halted": _halt_without_launcher(repo_root, run_id, session, cause), "halt_cause": cause}
     return record
+
+
+def _no_live_launcher(record: dict) -> bool:
+    """True when `record` is an exited fire that never confirmed it began executing (and did not exit 0)."""
+    return (
+        record.get("state") == "exited"
+        and record.get("execution_started") is not True
+        and record.get("exit_code") != 0
+    )
+
+
+def _halt_without_launcher(repo_root: Optional[Path], run_id: str, session: object, cause: str) -> bool:
+    """Halt ask run `run_id` at once with `cause` under `FIRE_SEAM_NO_LAUNCHER`; False when the run's stage record has left `minted` (live work is never halted) or the marker could not be written."""
+    from coordinator_core.ask_spool import drain
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    root = Path(repo_root) if repo_root is not None else Path.cwd()
+    stage = read_run_stage(root, run_id)
+    if stage and stage.get("stage") != "minted":
+        return False
+    return drain.halt_minted_without_dispatch(root, run_id, session, 0, cause=cause, halted=drain.FIRE_SEAM_NO_LAUNCHER)
 
 
 def _store_notification_record(record: dict, repo_root: Optional[Path]) -> dict:
@@ -359,13 +400,31 @@ def _workflow_fire_status(params: dict, repo_root: Optional[Path] = None) -> dic
     the wire contract.
 
     Raises:
-        ValueError -- if ``fire_id`` is missing.
+        ValueError -- if both ``fire_id`` and ``run_id`` are missing.
     """
     fire_id = params.get("fire_id")
+    run_id = params.get("run_id")
+    cwd = str(repo_root) if repo_root is not None else None
     if not fire_id:
-        raise ValueError("workflow.fire_status requires param: fire_id")
+        if not run_id:
+            raise ValueError("workflow.fire_status requires param: fire_id (or run_id)")
+        fire_id = _fire_id_for_run(str(run_id), cwd)
+        if fire_id is None:
+            return {"run_id": run_id, "found": False}
 
-    record = fire.fire_status(fire_id, cwd=str(repo_root) if repo_root is not None else None)
+    record = fire.fire_status(fire_id, cwd=cwd)
     if record is None:
         return {"fire_id": fire_id, "found": False}
     return record
+
+
+def _fire_id_for_run(run_id: str, cwd: Optional[str]) -> Optional[str]:
+    """The ``fire_id`` of the newest registry record carrying ``run_id``, or ``None`` when no fire recorded it."""
+    try:
+        records = fire._list_records(fire._registry_dir(cwd))
+    except RuntimeError:
+        return None
+    matches = [r for r in records if r.get("run_id") == run_id and r.get("fire_id")]
+    if not matches:
+        return None
+    return str(max(matches, key=lambda r: str(r.get("started_at") or ""))["fire_id"])

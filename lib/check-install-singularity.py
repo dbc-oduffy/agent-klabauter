@@ -72,15 +72,10 @@ def _import_main() -> object:
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"check-install-singularity: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(3)
-    except ImportError as exc:
-        print(
-            f"check-install-singularity: coordinator_core.install.check_install_singularity "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("check-install-singularity", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(3)
 
     sys.exit(op_main(sys.argv[1:]))

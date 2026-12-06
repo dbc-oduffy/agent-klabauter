@@ -602,7 +602,7 @@ class TestHeredocRepoWriteAdviseMessageAccuracy:
             )
         )
         # The "use the Write tool" nudge this assertion used to require is
-        # RETIRED, not lost: DR-258 section "Amendment 2026-08-30" is why.
+        # RETIRED, not lost: writes are now recorded and claimed.
         # This guard only ever fires on a path the command LITERALLY names,
         # and `bash_guards.write_claim_record.record_write_claims` now
         # records exactly those from the same PreToolUse call -- so the

@@ -240,6 +240,25 @@ def test_ten_agent_run_is_judged_under_200ms_process_time(env):
     assert out["verdict"] == "ok" and len(out["per_worker"]) == 10
 
 
+@pytest.mark.parametrize("repo_tier", ["rag", "ue"])
+def test_web_only_research_is_not_applicable_whatever_the_repo_tier(env, repo_tier):
+    env.state["tier"] = repo_tier
+    env.add("a1", "scout-A", 0)
+    out = env(stage="research", web_only=True)
+    assert out["verdict"] == "not_applicable" and out["tier"] == rag_use.TIER_NONE
+    assert "halted_by" not in out
+
+
+@pytest.mark.parametrize("over", [{"stage": "research"}, {"stage": "research", "web_only": False},
+                                  {"stage": "plan", "web_only": True}, {"web_only": True}])
+def test_web_only_arms_nothing_but_a_research_stage_flagged_true(env, over):
+    env.state["tier"] = "ue"
+    env.add("a1", "scout-A", 0)
+    out = env(**over)
+    assert out["tier"] == "ue" and out["verdict"] == rag_use.RAG_NOT_USED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+
+
 def test_op_is_registered_compute_only_common_dir():
     from coordinator_core.authz.classification import OpClass, OP_CLASSIFICATION
     from coordinator_core.op_scopes import OP_KEY_SCOPE

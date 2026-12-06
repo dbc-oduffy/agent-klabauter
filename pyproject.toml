@@ -13,8 +13,8 @@ requires-python = ">=3.11"
 # Licence: Apache-2.0 with a Commons Clause rider (bars resale of the software
 # itself; does not restrict internal use, modification, or redistribution of
 # derivative works). No LICENSE file exists in-tree today -- the publish-time
-# mirror carries the authoritative LICENSE text (see the plan's C10 chunk and
-# DR-248) -- so this is deliberately the free-text form, not `license-files`,
+# mirror carries the authoritative LICENSE text) -- so this is deliberately the
+# free-text form, not `license-files`,
 # and deliberately NOT a bare SPDX `"Apache-2.0"` string: that would misstate
 # the licence by omitting the rider. Treat the published LICENSE as
 # authoritative over this summary if the two ever appear to disagree.

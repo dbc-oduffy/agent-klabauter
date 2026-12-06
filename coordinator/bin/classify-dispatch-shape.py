@@ -64,17 +64,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(
-            f"classify-dispatch-shape.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("classify-dispatch-shape.py", exc, effect="The classification did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"classify-dispatch-shape.sh: coordinator_core.ops.dispatch_shape_classify "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("classify-dispatch-shape.py", exc, effect="The classification did not run; the run continues."), file=sys.stderr)
         return 0
 
     from coordinator_core.cli_entry import recording_declared_writes

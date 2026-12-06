@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sys
 import threading
 import time
 
@@ -13,6 +14,14 @@ from pathlib import Path
 
 import coordinator_core
 from coordinator_core import _engine_landing
+
+
+@pytest.fixture(autouse=True)
+def _restore_import_hook_state(monkeypatch):
+    monkeypatch.setattr(_engine_landing, "_import_identity", _engine_landing._import_identity)
+    before = list(sys.meta_path)
+    yield
+    sys.meta_path[:] = before
 
 
 def _run_init_at(root: Path) -> None:
@@ -80,3 +89,38 @@ def test_gate_exception_is_swallowed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_engine_landing, "wait_until_clear", boom)
     _run_init_at(root)
+
+
+def _installed_finder(root: Path):
+    (root / "coordinator_core").mkdir(exist_ok=True)
+    _run_init_at(root)
+    return sys.meta_path[0]
+
+
+def test_finder_refuses_package_submodule_after_the_tree_moves(tmp_path):
+    root = _engine_root(tmp_path)
+    finder = _installed_finder(root)
+    assert finder.find_spec("coordinator_core.anything") is None
+    os.rename(root / "coordinator_core", root / "old")
+    (root / "coordinator_core").mkdir()
+    with pytest.raises(_engine_landing.EngineMoved, match="engine landed mid-process"):
+        finder.find_spec("coordinator_core.anything")
+
+
+def test_finder_ignores_other_names_even_when_moved(tmp_path):
+    root = _engine_root(tmp_path)
+    finder = _installed_finder(root)
+    os.rename(root / "coordinator_core", root / "old")
+    assert finder.find_spec("json_other") is None
+    assert finder.find_spec("coordinator_core") is None
+
+
+def test_finder_never_raises_for_other_reasons(tmp_path, monkeypatch):
+    root = _engine_root(tmp_path)
+    finder = _installed_finder(root)
+
+    def boom(*a, **kw):
+        raise RuntimeError("stat failure")
+
+    monkeypatch.setattr(_engine_landing, "tree_moved_since_import", boom)
+    assert finder.find_spec("coordinator_core.anything") is None

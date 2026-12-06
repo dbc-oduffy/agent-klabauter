@@ -136,7 +136,9 @@ def cmd_generate(args: argparse.Namespace) -> int:
         pc.ensure_engine_on_path()
         from coordinator_core.session.machinery_paths import plan_sidecars_dir
     except pc.EngineUnreachableError as exc:
-        print(f"plan-completeness: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("plan-completeness", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_UNREADABLE
 
     plan_stem = Path(document["plan"]).name
@@ -160,7 +162,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     try:
         result = pc.build_ledger(str(root), str(plan))
     except pc.EngineUnreachableError as exc:
-        print(f"plan-completeness: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("plan-completeness", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_UNREADABLE
 
     if result.status != "located":

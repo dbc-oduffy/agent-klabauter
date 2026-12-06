@@ -5,7 +5,7 @@ bin/agent-klabauter-commit-anchors.
 Ported from bin/agent-klabauter-commit-anchors.test.sh (bash) per
 docs/plans/2026-07-21-agent-klabauter-pure-python-shop-retire-all-bash.md § C8. Preserves the
 original's OBSERVABLE fail-open contract (print nothing, exit 0, on every error path) but
-re-targets the exercised failure paths at the current DR-215 command-entrypoint transport:
+re-targets the exercised failure paths at the current command-entrypoint transport:
 the bash oracle's socket-bind/ECONNREFUSED cases and its `_candidate_sockets` probe tested
 the retired UDS daemon transport, which no longer exists in the shim on disk (verified: the
 shim has no `_candidate_sockets` symbol and does not touch `COORDINATOR_SVC_ROOT` or any

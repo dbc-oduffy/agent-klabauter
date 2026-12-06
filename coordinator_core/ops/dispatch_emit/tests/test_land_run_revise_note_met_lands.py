@@ -56,14 +56,14 @@ def test_a_revise_note_judged_met_as_n1_lands(repo):  # noqa: F811
     assert out.get("committed") is True and out.get("refused") is None, out
 
 
-def test_a_revise_note_judged_not_met_still_refuses(repo):  # noqa: F811
+def test_a_revise_note_judged_not_met_lands_with_an_advisory(repo):  # noqa: F811
     token = _stage(repo, CODE)
     _note(repo)
 
     out = _land(repo, token, [R1_MET, {"id": "N1", "status": "not_met"}])
 
-    assert out.get("committed") is False and out.get("refused") == "ledger-unmet", out
-    assert "N1: " + rl.NOTE_NOT_MET_REASON in out["error"]
+    assert out.get("committed") is True and out.get("refused") is None, out
+    assert out["ledger_advisory"] == ["revise notes not judged met (advisory only): N1"]
 
 
 def test_a_foreign_id_lands_with_an_advisory(repo):  # noqa: F811
@@ -76,10 +76,10 @@ def test_a_foreign_id_lands_with_an_advisory(repo):  # noqa: F811
     assert out["ledger_advisory"] == ["verdict ids that are not register rows were ignored: N2"]
 
 
-def test_a_note_id_with_no_note_stored_refuses(repo):  # noqa: F811
+def test_a_note_id_with_no_note_stored_lands_with_an_advisory(repo):  # noqa: F811
     token = _stage(repo, CODE)
 
     out = _land(repo, token, [R1_MET, {"id": "N1", "status": "met", "evidence": "verified"}])
 
-    assert out.get("refused") == "ledger-unmet", out
-    assert "N1: " + rl.NOT_A_ROW_REASON in out["error"]
+    assert out.get("committed") is True and out.get("refused") is None, out
+    assert out["ledger_advisory"] == ["revise notes not judged met (advisory only): N1"]

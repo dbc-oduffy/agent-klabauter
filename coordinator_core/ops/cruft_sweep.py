@@ -2201,7 +2201,6 @@ def sweep_warp_runs(
 
 _EXPORT_TREE_KEEP_NAMES = frozenset({"unit4", "warp"})
 _EXPORT_TREE_PID_RE = re.compile(r"(?:^|[-_.])(\d+)$")
-_SHA40_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def _export_tree_mtime(tree: Path) -> Optional[int]:
@@ -2221,32 +2220,28 @@ def _export_tree_mtime(tree: Path) -> Optional[int]:
 
 def _export_tree_owner_alive(name: str) -> bool:
     """True when a pid is encoded at the end of `name` and may be alive (unknown counts as alive)."""
-    from coordinator_core.testing import baseline_cache
+    from coordinator_core.testing import suite_mutex
 
     m = _EXPORT_TREE_PID_RE.search(name)
-    return m is not None and baseline_cache._pid_alive(int(m.group(1))) is not False
+    return m is not None and suite_mutex._pid_alive(int(m.group(1))) is not False
 
 
 def _stale_export_trees(
     scratch_root: Path, now: int, threshold_sec: int
-) -> Tuple[List[Tuple[Path, int]], List[Tuple[Path, int, str]], set]:
+) -> Tuple[List[Tuple[Path, int]], set]:
     """Shape-keyed scan of the direct children of `scratch_root`.
 
-    Returns (stale trees, stale baseline-cache entries, paths the scratch walk must not
-    enter). A tree qualifies when it holds its own `coordinator_core/` and `pyproject.toml`,
-    has no `.git` (clones keep their own recoverability proof), is past the age bound, and
-    has no live owner (pid at the end of its name; for a cache entry, a live lease).
-    `unit4` and `warp` are never touched; links are never followed.
+    Returns (stale trees, paths the scratch walk must not enter). A tree qualifies when it
+    holds its own `coordinator_core/` and `pyproject.toml`, has no `.git` (clones keep their
+    own recoverability proof), is past the age bound, and has no live owner (pid at the end
+    of its name). `unit4` and `warp` are never touched; links are never followed.
     """
-    from coordinator_core.testing import baseline_cache
-
     trees: List[Tuple[Path, int]] = []
-    entries: List[Tuple[Path, int, str]] = []
     walk_skip: set = set()
     try:
         names = sorted(os.listdir(scratch_root))
     except OSError:
-        return trees, entries, walk_skip
+        return trees, walk_skip
     bound = max(threshold_sec, _MTIME_FLOOR_SECS)
     is_junction = getattr(os.path, "isjunction", lambda _p: False)
 
@@ -2259,20 +2254,6 @@ def _stale_export_trees(
         child = scratch_root / name
         if _linked(child):
             continue
-        if name == baseline_cache.CACHE_DIRNAME:
-            for sha in sorted(baseline_cache._listdir(child)):
-                entry = child / sha
-                if not _SHA40_RE.fullmatch(sha) or _linked(entry):
-                    continue
-                walk_skip.add(str(entry))
-                mtime = _export_tree_mtime(entry)
-                if mtime is None:
-                    continue
-                mtime = max(mtime, baseline_cache._used_ns(child, sha) // 1_000_000_000)
-                if now - mtime <= bound or baseline_cache._live_leases(child, sha):
-                    continue
-                entries.append((entry, mtime, sha))
-            continue
         if (child / ".git").exists():
             continue
         mtime = _export_tree_mtime(child)
@@ -2280,7 +2261,7 @@ def _stale_export_trees(
             continue
         trees.append((child, mtime))
         walk_skip.add(str(child))
-    return trees, entries, walk_skip
+    return trees, walk_skip
 
 
 def sweep_scratch(
@@ -2320,7 +2301,7 @@ def sweep_scratch(
         walk_errors.append(f"{getattr(exc, 'filename', repo_root)}: {exc}")
 
     scratch_root = repo_root / "scratch"
-    stale_trees, stale_cache_entries, walk_skip = _stale_export_trees(scratch_root, now, threshold_sec)
+    stale_trees, walk_skip =_stale_export_trees(scratch_root, now, threshold_sec)
 
     for root, dirs, _files in os.walk(repo_root, onerror=_onerror):
         for d in dirs:
@@ -2356,17 +2337,11 @@ def sweep_scratch(
     )
     clone_candidates: set = set()
     export_candidates: set = set()
-    cache_entry_shas: dict = {}
 
     for tree, tree_mtime in stale_trees:
         scratch_candidates.append((tree, tree.name, tree_mtime, now - tree_mtime, 0, max(threshold_sec, _MTIME_FLOOR_SECS)))
         pruned_parents.append(str(tree))
         export_candidates.add(str(tree))
-    for entry, entry_mtime, sha in stale_cache_entries:
-        scratch_candidates.append((entry, entry.name, entry_mtime, now - entry_mtime, 0, max(threshold_sec, _MTIME_FLOOR_SECS)))
-        pruned_parents.append(str(entry))
-        export_candidates.add(str(entry))
-        cache_entry_shas[str(entry)] = sha
 
     for dir_path in all_dirs:
         if not wd.check():
@@ -2491,15 +2466,7 @@ def sweep_scratch(
 
     scratch_delete_results: dict = {}
     if apply:
-        from coordinator_core.testing import baseline_cache
-
-        scratch_delete_results = _delete_paths_batch(
-            [c[0] for c in scratch_candidates if str(c[0]) not in cache_entry_shas], watchdog=wd
-        )
-        # Sealed cache entries need unsealing and a lease re-check; baseline_cache owns that.
-        for cache_path, sha in cache_entry_shas.items():
-            baseline_cache._evict_one(Path(cache_path).parent, sha)
-            scratch_delete_results[cache_path] = not Path(cache_path).exists()
+        scratch_delete_results = _delete_paths_batch([c[0] for c in scratch_candidates], watchdog=wd)
 
     for cand_path, cand_name, cand_mtime, cand_age_sec, cand_size_bytes, cand_threshold in scratch_candidates:
         cand_str = str(cand_path)

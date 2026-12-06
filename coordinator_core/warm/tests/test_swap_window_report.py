@@ -97,3 +97,44 @@ def test_report_never_raises_on_a_broken_stream(tmp_path: Path) -> None:
 
     _write_log(tmp_path, _line(T0 + 1))
     assert swr.report(T0, T0 + 5, _Broken(), settings_home=tmp_path) is None
+
+
+def _classed(epoch: float, klass: str, cause: str = "cold guard gave no verdict") -> str:
+    """A door log line carrying `class=`."""
+    stamp = datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (
+        f"ts={stamp} session=abc kind=timeout deadline_ms=8000 elapsed_ms=8001 op=- door_pid=1 "
+        f"leg=read leg_ms=8000 class={klass} cause={cause} stall_dir=unknown\n"
+    )
+
+
+def test_parse_line_reads_class_cause_session_and_op_and_defaults_an_old_line_to_recoverable() -> None:
+    new = swr.parse_line(_classed(T0, "irreversible").rstrip("\n"))
+    assert (new.fail_class, new.cause, new.session, new.op) == ("irreversible", "cold guard gave no verdict", "abc", None)
+    old = swr.parse_line(_line(T0).rstrip("\n"))
+    assert old.fail_class == "recoverable" and old.epoch == int(T0)
+
+
+def test_the_window_count_names_how_many_lines_were_irreversible_class(tmp_path: Path) -> None:
+    _write_log(tmp_path, _classed(T0 + 1, "irreversible"), _classed(T0 + 2, "recoverable"))
+    result = swr.count_fail_opens(tmp_path, T0, T0 + 5)
+    assert (result.count, result.irreversible) == (2, 1)
+    line = swr.format_report(result, T0, T0 + 5)
+    assert line is not None and "1 irreversible-class" in line
+    assert swr.format_report(swr.count_fail_opens(tmp_path, T0 + 2, T0 + 5), T0 + 2, T0 + 5) == (
+        "[handover] 1 guard fail-open(s) logged by the door during the swap window "
+        "07:06:52Z..07:06:55Z (3.0s); those guards were allowed unevaluated; first cause: "
+        "cold guard gave no verdict"
+    )
+
+
+def test_read_new_lines_returns_only_complete_lines_past_the_cursor(tmp_path: Path) -> None:
+    first = _classed(T0, "recoverable")
+    _write_log(tmp_path, first, _classed(T0 + 1, "irreversible")[:-5])
+    log = swr.log_path(tmp_path)
+    lines, cursor = swr.read_new_lines(log, 0)
+    assert len(lines) == 1 and cursor == len(first.encode())
+    again, same = swr.read_new_lines(log, cursor)
+    assert again == [] and same == cursor
+    past, restarted = swr.read_new_lines(log, 10**9)
+    assert len(past) == 1 and restarted == cursor

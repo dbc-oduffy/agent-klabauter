@@ -560,8 +560,32 @@ def run_activity_epoch(
 
 
 def _stale_at_minted(root: Path, run_id: str, now: Optional[float] = None) -> bool:
-    """`_stale_at` for stage `minted` and `MINTED_STALE_SECONDS`."""
+    """`_stale_at` for stage `minted` and `MINTED_STALE_SECONDS`; False for a run carrying `plan_started_at`
+    or a refire launch whose script still exists (invariant: such a run's stage stays `minted` across an
+    engine restart, and only `RUN_WALL_TIMEOUT_SECONDS` bounds it)."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import PLAN_STARTED_FIELD, read_run_stage
+
+    stage = read_run_stage(root, run_id)
+    if stage and stage.get(PLAN_STARTED_FIELD):
+        return False
+    if _refire_launched(root, run_id):
+        return False
     return _stale_at(root, run_id, "minted", MINTED_STALE_SECONDS, now)
+
+
+def _refire_launched(root: Path, run_id: str) -> bool:
+    """True when the run's `refire-launches.jsonl` newest line names a script file that still exists.
+    Never raises."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    try:
+        launcher = halt_resume_record.latest_launcher(record_dir(root, run_id))
+        if launcher is None:
+            return False
+        script = Path(launcher["script_path"])
+        return (script if script.is_absolute() else Path(root) / script).is_file()
+    except (OSError, ValueError):
+        return False
 
 
 def _stale_at_staged(root: Path, run_id: str, now: Optional[float] = None) -> bool:
@@ -669,6 +693,10 @@ def _halt_abandoned(root: Path, run_id: str, stage_name: str = "minted") -> None
         return
     sizing = record_sizing_rel(root, run_id)
     next_action = None
+    earlier = _same_reason_earlier(root, run_id) if sizing else None
+    if earlier:
+        _halt_run(root, run_id, ABANDONED_AT_MINTED, reason, next_action=_same_reason_exit(run_id, earlier))
+        return
     if sizing:
         from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
 
@@ -678,6 +706,35 @@ def _halt_abandoned(root: Path, run_id: str, stage_name: str = "minted") -> None
         )
     if _halt_run(root, run_id, ABANDONED_AT_MINTED, reason, next_action=next_action) and sizing:
         _spool_retry(root, run_id, sizing)
+
+
+def _same_reason_earlier(root: Path, run_id: str) -> Optional[str]:
+    """The earlier run id when `run_id`'s lineage already halted twice on the same unmet rows
+    (`refire_noop.same_reason_rehalt`), else None. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit.refire_noop import same_reason_rehalt
+
+        return same_reason_rehalt(root, run_id)
+    except Exception:  # noqa: BLE001 -- an unreadable lineage leaves the single-retry bound in force
+        return None
+
+
+def _same_reason_exit(run_id: str, earlier: str) -> dict:
+    """The exit `next_action` of an abandonment whose lineage re-halted on the same reason: a fixer leg or
+    the owner of the blocking rows, never a refire."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    return halt_refire.exit_next_action(
+        reason=(
+            f"same_reason_rehalt: runs {earlier} and its resume halted on the same blocking rows with no change; "
+            "a refire re-halts identically"
+        ),
+        route=halt_refire.ROUTE_REVISE,
+        call=(
+            f"workflow.revise run_id={run_id} "
+            f"note=\"same_reason_rehalt of {earlier}: route the blocking rows to a fixer leg or their owner_route\""
+        ),
+    )
 
 
 def _retry_spent(root: Path, run_id: str) -> bool:

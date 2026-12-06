@@ -210,6 +210,93 @@ def test_resume_paused_carries_the_compose_refusal_reason(repo: Path, monkeypatc
     assert reply["exit_code"] == 1 and "the sizing gate refused" in reply["error"]
 
 
+@pytest.fixture(autouse=True)
+def _headless_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": False, "no_native_path": "headless"})
+
+
+def test_native_resume_refuses_when_journaled_providers_were_composed_under_another_hash(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = _halt(repo)
+    _stub_compose(monkeypatch)
+    monkeypatch.setattr(hrr, "read", lambda d, ms: {"fingerprint": {"provider_prompt_sha256": "stale"}})
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": True, "native_call": "x"})
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 1 and "native" not in reply
+    assert "fresh-fire route" in reply["error"] and "headless runner" in reply["error"]
+    (rd / halt_pauses.JOURNAL_PROVIDER_PIN_FILE).unlink()
+    monkeypatch.setattr(hrr, "read", lambda d, ms: {"fingerprint": {"provider_prompt_sha256": hrr.provider_prompt_sha256()}})
+    assert halt_pauses.resume_paused({"run_id": RUN}, repo)["native"] is True
+    (rd / halt_pauses.JOURNAL_PROVIDER_PIN_FILE).unlink()
+    monkeypatch.setattr(hrr, "read", lambda d, ms: {"fingerprint": {"provider_prompt_sha256": "stale"}})
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": False, "no_native_path": "grok"})
+    assert halt_pauses.resume_paused({"run_id": RUN}, repo)["exit_code"] == 0
+    assert rd.is_dir()
+
+
+def test_native_resume_refuses_when_no_provider_hash_was_journaled(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = _halt(repo)
+    _stub_compose(monkeypatch)
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": True, "native_call": "x"})
+    for record in (None, {}, {"fingerprint": {}}):
+        (rd / halt_pauses.JOURNAL_PROVIDER_PIN_FILE).unlink(missing_ok=True)
+        monkeypatch.setattr(hrr, "read", lambda d, ms, record=record: record)
+        reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+        assert reply["exit_code"] == 1 and "fresh-fire route" in reply["error"]
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": False, "no_native_path": "grok"})
+    assert halt_pauses.resume_paused({"run_id": RUN}, repo)["exit_code"] == 0
+
+
+def test_second_resume_after_a_recompose_still_refuses_the_native_route(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    _halt(repo)
+    current = hrr.provider_prompt_sha256()
+    state = {"hash": "stale"}
+    monkeypatch.setattr(hrr, "read", lambda d, ms: {"fingerprint": {"provider_prompt_sha256": state["hash"]}})
+
+    def compose(root, run_id):
+        state["hash"] = current  # the build overwrites the resume record with the current hash
+        (record_dir(root, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).write_text("// script\n", encoding="utf-8")
+        return "// script\n", ""
+
+    monkeypatch.setattr(halt_resume_build, "recompose_script", compose)
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": True, "native_call": "x"})
+    for _ in range(2):
+        reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+        assert reply["exit_code"] == 1 and "native" not in reply and "fresh-fire route" in reply["error"]
+
+
+def test_second_resume_refuses_when_the_first_found_no_provider_hash(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    _halt(repo)
+    current = hrr.provider_prompt_sha256()
+    state = {"record": None}
+    monkeypatch.setattr(hrr, "read", lambda d, ms: state["record"])
+
+    def compose(root, run_id):
+        state["record"] = {"fingerprint": {"provider_prompt_sha256": current}}
+        (record_dir(root, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).write_text("// script\n", encoding="utf-8")
+        return "// script\n", ""
+
+    monkeypatch.setattr(halt_resume_build, "recompose_script", compose)
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": True, "native_call": "x"})
+    assert all(halt_pauses.resume_paused({"run_id": RUN}, repo)["exit_code"] == 1 for _ in range(2))
+
+
+def test_compose_refusal_names_the_recompose_route(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo)
+    monkeypatch.setattr(halt_resume_build, "recompose_script", lambda root, run_id: (None, "boom"))
+    error = halt_pauses.resume_paused({"run_id": RUN}, repo)["error"]
+    assert "boom" in error and f"rerun `{halt_pauses.resume_command_for(RUN)}` to recompose" in error
+
+
 def test_both_ops_are_registered_classified_and_scoped() -> None:
     from coordinator_core.authz.classification import OpClass, classify
     from coordinator_core.op_scopes import _OP_KEY_SCOPE
@@ -245,7 +332,8 @@ def test_verify_read_with_no_late_leg_leaves_a_listed_pause(repo: Path) -> None:
 def test_verify_read_with_a_late_leg_leaves_no_pause(repo: Path) -> None:
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 
-    _unstarted_run(repo, "  _lateLeg = async (_ids) => {}\n")
+    _unstarted_run(repo, "// no late leg text\n")
+    rl.write_late_leg_witness(record_dir(repo, RUN), True)
     assert rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=repo)["late_rows"]
     assert _listed(repo) == {}
 
@@ -271,3 +359,102 @@ def test_bound_quota_clear_still_requires_driver_release(repo, monkeypatch):
     assert halt_pauses.quota_wait(repo, RUN, fire_id).witness["id"] == "clear"
     assert stamp_run_fire(repo, RUN, "b" * 32)
     assert halt_pauses.quota_wait(repo, RUN, fire_id) is None
+
+
+def _head(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
+    from coordinator_core.git import git_state
+
+    monkeypatch.setattr(git_state, "head_sha", lambda root: sha)
+
+
+def _test_leg(repo: Path, **fields) -> None:
+    leg = {"status": "pass", "tests_failed": 0, "tests_run": 3, "head_sha": "b" * 40, **fields}
+    (record_dir(repo, RUN) / "test-leg.json").write_text(json.dumps(leg), encoding="utf-8")
+
+
+def test_retest_green_clears_only_on_a_green_leg_at_current_head(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo, kind="targeted-tests-failed")
+    _head(monkeypatch, "b" * 40)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+    _test_leg(repo, tests_failed=1)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+    _test_leg(repo, head_sha="c" * 40)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+    _test_leg(repo, tests_run=0)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+    _test_leg(repo)
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") == {
+        "kind": "retest_green", "ref": RUN, "sha": "b" * 40}
+
+
+def test_head_moved_clears_only_when_head_differs_from_the_run_base(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo, kind="stale-retest-freshness")
+    _head(monkeypatch, BASE)
+    assert halt_pauses.halt_clearance(repo, RUN, "stale-retest-freshness") is None
+    _head(monkeypatch, "b" * 40)
+    assert halt_pauses.halt_clearance(repo, RUN, "stale-retest-freshness")["kind"] == "head_moved"
+    _head(monkeypatch, "")
+    assert halt_pauses.halt_clearance(repo, RUN, "stale-retest-freshness") is None
+
+
+def test_co_tenant_gone_needs_a_moved_head_and_released_paths(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    _halt(repo, kind="co_tenant_wait")
+    released = {"value": False}
+    monkeypatch.setattr(pause_resume, "wait_released", lambda root, run_id, paths: released["value"])
+    _head(monkeypatch, BASE)
+    released["value"] = True
+    assert halt_pauses.halt_clearance(repo, RUN, "co_tenant_wait") is None
+    _head(monkeypatch, "b" * 40)
+    released["value"] = False
+    assert halt_pauses.halt_clearance(repo, RUN, "co_tenant_wait") is None
+    released["value"] = True
+    assert halt_pauses.halt_clearance(repo, RUN, "co_tenant_wait")["kind"] == "co_tenant_gone"
+
+
+def test_a_human_answer_halt_clears_only_on_an_unconsumed_revision(repo: Path) -> None:
+    rd = _halt(repo, kind="touchpoint")
+    assert halt_pauses.halt_clearance(repo, RUN, "touchpoint") is None
+    assert halted_run.mark_revised(rd, "2026-12-04T00:00:00Z")
+    assert halt_pauses.halt_clearance(repo, RUN, "touchpoint") == {
+        "kind": "halt_revised", "ref": RUN, "revision": "2026-12-04T00:00:00Z"}
+
+
+def test_halt_clearance_refuses_an_unmapped_quota_or_foreign_kind(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo, kind="touchpoint")
+    _head(monkeypatch, "b" * 40)
+    assert halt_pauses.halt_clearance(repo, RUN, "usage_limit") is None
+    assert halt_pauses.halt_clearance(repo, RUN, "not-a-kind") is None
+    assert halt_pauses.halt_clearance(repo, RUN, "targeted-tests-failed") is None
+    assert halt_pauses.halt_clearance(repo, "warp-2026-10-16-absent-20260101T000000-cccccc", "touchpoint") is None
+
+
+def test_quota_wait_with_no_fire_receipt_is_none_unless_the_run_is_marked(repo: Path) -> None:
+    assert halt_pauses.quota_wait(repo, RUN, "a" * 32) is None
+    wait = halt_pauses.quota_wait(repo, RUN, "a" * 32, marked=True)
+    assert (wait.owner, wait.cause, wait.witness) == ("workflow-fire launcher", "quota clearance unverified", None)
+
+
+def test_quota_wait_on_a_native_handoff_names_the_em_workflow_tool(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(halt_pauses, "_native_handoff_attached", lambda root, run_id: True)
+    wait = halt_pauses.quota_wait(repo, RUN, None)
+    assert (wait.owner, wait.witness) == ("native workflow handoff", None)
+
+
+@pytest.mark.parametrize("basis, cleared", [
+    ("terminal-receipt", True), ("host-gone", True), ("recency-window", False), ("unknown", False),
+])
+def test_halt_clearance_none_kind_reads_terminal_receipt_as_a_positive_dead_witness(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, basis: str, cleared: bool,
+) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_stage
+    from coordinator_core.session import liveness
+
+    stamp_run_stage(repo, RUN, "minted", session_id="sess-1")
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (False, basis))
+    got = halt_pauses.halt_clearance(repo, RUN, None)
+    if cleared:
+        assert got == {"kind": "host_gone", "ref": RUN, "session_id": "sess-1", "basis": basis}
+    else:
+        assert got is None

@@ -14,7 +14,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 PARENT = "ask-parent-20261018T022939-250228"
 A = "ask-20261018T022939-ca3355"
-B = "ask-20261203T223630-0443f9"
+B = "ask-20261018T022939-a68bdf"
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -67,7 +67,7 @@ def test_reachable_landed_marker_admits(repo) -> None:
     from coordinator_core.ops.dispatch_emit import sibling_hold
 
     assert sea._slice_deny(repo, (PARENT, B)) is None
-    assert sibling_hold.landed_marker_head(repo, A) == sha
+    assert sibling_hold.landed_without_close(repo, A) == sha
 
 
 def test_uncommitted_marker_holds(repo) -> None:
@@ -164,3 +164,18 @@ def test_unmarked_sizing_of_admitted_child_emits_once_unreserved(repo) -> None:
     calls = _fire(repo, rel)
     assert len(calls) == 1
     assert "reserved_run_id" not in calls[0][0]
+
+
+@pytest.mark.parametrize("halt", ["review_blocked", "halted"])
+def test_reaped_scratch_reports_recorded_halt_not_unstarted(repo, halt) -> None:
+    sha = _git(repo, "rev-parse", "HEAD")
+    _marker(repo, rel_status=halt, sha=sha)
+    why = sea._slice_deny(repo, (PARENT, B))
+    assert why is not None and "halted" in why and "not started" not in why
+
+
+def test_worktree_only_halt_marker_stays_not_started(repo) -> None:
+    sha = _git(repo, "rev-parse", "HEAD")
+    _marker(repo, rel_status="review_blocked", sha=sha, commit=False)
+    why = sea._slice_deny(repo, (PARENT, B))
+    assert why is not None and "not started" in why

@@ -61,11 +61,11 @@ def test_configured_reviewer_runs_through_the_engine_when_the_runner_has_engine_
     assert js.index("engineOp('codex_runner.start'") < js.index("await agent(")
 
 
-def test_degraded_host_relay_leg_stays_general_purpose(monkeypatch):
+def test_degraded_host_relay_leg_stays_the_typed_relay(monkeypatch):
     monkeypatch.setenv(PROVIDER_ENV, "coordinator:falsifier-integrity-reviewer=codex")
     js = emit._spec_thunk_js(_spec(), emit._AGENT_TYPE_HOST_DEGRADED, None, None)
-    assert "agentType: 'general-purpose'" in js
-    assert "queue-grind-op-runner" not in js
+    assert "general-purpose" not in js
+    assert "agentType: 'coordinator:queue-grind-op-runner'" in js
 
 
 def test_wildcard_never_routes_a_non_reviewer_type(monkeypatch):

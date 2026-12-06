@@ -69,8 +69,8 @@ def _marker(root: Path, solo: bool, withheld: tuple) -> tuple:
         st.parent.mkdir(parents=True, exist_ok=True)
         st.write_text(json.dumps({"parent_id": PARENT, "status": "halted"}), encoding="utf-8")
         body = {
-            "status": "halted", "halted": "x", "plan": PLAN, "blocking": ["R1"], "met_by": {"R1": "d" * 40},
-            "run_base_sha": "c" * 40, "sizing_rel": None,
+            "status": "halted", "halted": "x", "plan": PLAN, "blocking": ["R1"], "met_by": {"R1": _git(root, "rev-parse", "HEAD")},
+            "met_by_wired": {"R1": {"command": "grep -c . a", "output": "1", "recorded_at": "2999-01-01T00:00:00Z"}}, "run_base_sha": "c" * 40, "sizing_rel": None,
         }
     d.mkdir(parents=True, exist_ok=True)
     marker = d / "halted.json"

@@ -34,7 +34,10 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except (RuntimeError, ImportError) as exc:
-        print(f"platform-localize.py: engine resolution failed: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("platform-localize.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         print("platform_localize: error (see stderr)")
         return 3
     return op_main(args)

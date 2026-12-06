@@ -19,15 +19,11 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"run-platform-localize.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        print("platform_localize: error (see stderr)")
-        return 3
-    except ImportError as exc:
-        print(
-            f"run-platform-localize.py: coordinator_core.install.run_platform_localize not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("run-platform-localize.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         print("platform_localize: error (see stderr)")
         return 3
     return op_main((sys.argv[1:] if argv is None else argv))

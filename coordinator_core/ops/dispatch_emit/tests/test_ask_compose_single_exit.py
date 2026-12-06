@@ -9,7 +9,7 @@ import pytest
 from coordinator_core.ops._workflow_contract import Severity, run_checks
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import _REVIEW_SLICES_GUARD, compose_ask_script
-from coordinator_core.ops.review_mint.execute_review import NO_SLICES_HALT, PREP_BUSY_HALT, PREP_MALFORMED_HALT, REVIEW_MISSING_HALT
+from coordinator_core.ops.review_mint.execute_review import NO_SLICES_HALT, PREP_BUSY_HALT, PREP_MALFORMED_HALT, REVIEW_MISSING_HALT, REVIEW_REJECTED_HALT
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.session.record_homes import record_path
 
@@ -156,6 +156,11 @@ def test_the_live_review_prep_block_is_rewritten_and_a_block_missing_a_halt_exit
     drifted = live.replace(f"return {{ halted: '{PREP_BUSY_HALT}'", "// gone")
     with pytest.raises(ask_compose.AskComposeRefused):
         real([drifted])
+    rejected = f"return {{ halted: '{REVIEW_REJECTED_HALT}'"
+    assert live.count(rejected) == 1
+    with pytest.raises(ask_compose.AskComposeRefused):
+        real([live.replace(rejected, "// gone")])
+    assert f"_halted = {{ halted: '{REVIEW_REJECTED_HALT}'" in real([live])
 
 
 def test_m_plus_script_validates_with_zero_errors(monkeypatch: pytest.MonkeyPatch) -> None:

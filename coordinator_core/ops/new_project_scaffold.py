@@ -608,7 +608,9 @@ def main(argv: List[str]) -> int:
             print("ERROR: render-template-tree.sh not found or not executable", file=sys.stderr)
             return 1
 
-        with managed_temp_dir("scaffold-staging-") as staging_path:
+        with managed_temp_dir("scaffold-staging-") as staging_root:
+            # trap: the managed dir holds .owner.json, and the renderer refuses a non-empty dst.
+            staging_path = staging_root / "tree"
             staging = str(staging_path)
             try:
                 proc = subprocess.run(

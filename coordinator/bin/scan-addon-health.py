@@ -42,12 +42,12 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"scan-addon-health.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 0
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import message
+
         print(
-            f"scan-addon-health.sh: coordinator_core.plugin_health.scan not importable: {exc}",
+            message("scan-addon-health", exc, effect="The scan did not run; the calling step continues."),
             file=sys.stderr,
         )
         return 0

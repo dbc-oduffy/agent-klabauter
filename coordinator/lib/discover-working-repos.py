@@ -52,13 +52,15 @@ def _import_main():
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"discover-working-repos.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(0)
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import message
+
         print(
-            f"discover-working-repos.py: coordinator_core.ops.discover_working_repos "
-            f"not importable: {exc}",
+            message(
+                "discover-working-repos.py",
+                exc,
+                effect="The repo scan did not run; the caller continues with no repos discovered.",
+            ),
             file=sys.stderr,
         )
         sys.exit(0)

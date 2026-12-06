@@ -20,6 +20,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setenv(breadcrumb.RUNTIME_BASE_ENV, str(tmp_path / "rt"))
     monkeypatch.setenv("COORDINATOR_WARM_BOOT_WAIT_SECS", "0.5")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     monkeypatch.setattr(wc, "last_cold_reason", lambda: "")
     monkeypatch.setattr("coordinator_core.invoke.warm_miss._BOOT_POLL_MIN_SECS", 0.01)
     monkeypatch.setattr("coordinator_core.ipc.is_unstamped_dispatch_allowed", lambda: False)
@@ -44,7 +45,7 @@ def test_reply_is_warm_served_once_marker_released(client, capsys: pytest.Captur
         assert wc.try_warm_dispatch(MSG) is None
     response = settle_warm_miss(MSG)
     assert response is not None and response["result"] == "warm"
-    assert "ENGINE UNREACHABLE" not in capsys.readouterr().err
+    assert "engine route:" not in capsys.readouterr().err
 
 
 def test_reply_is_cold_while_marker_still_held(client, capsys: pytest.CaptureFixture[str]) -> None:
@@ -53,4 +54,6 @@ def test_reply_is_cold_while_marker_still_held(client, capsys: pytest.CaptureFix
     _wc, dest = client
     with breadcrumb.hold_publish_marker(dest, holder="test"):
         assert settle_warm_miss(MSG) is None
-    assert "ENGINE UNREACHABLE" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.count("engine route:") == 1
+    assert "ENGINE UNREACHABLE" not in err

@@ -841,6 +841,23 @@ def _external_state(
     return contract.external_status(base, ref)
 
 
+def _tracked_marker(base: Path, run_id: str) -> Optional[dict[str, Any]]:
+    """The run's tracked `halted.json` marker, or None when absent, unreadable or the id is unsafe."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+    try:
+        return halted_run._read(ask_contract.record_dir(base, run_id))
+    except ValueError:
+        return None
+
+
+def _landed_marker_head(base: Path, run_id: str) -> Optional[str]:
+    """The landed sha of *run_id*'s HEAD-tree `halted.json` marker when reachable from HEAD, else None (`sibling_hold.landed_marker_head`)."""
+    from coordinator_core.ops.dispatch_emit import sibling_hold
+
+    return sibling_hold.landed_marker_head(base, run_id)
+
+
 def release_view(
     base: Path,
     parent: Any,
@@ -871,9 +888,20 @@ def release_view(
                     status = contract.STATUS_LANDED
             elif safe_id(run.run_id) and sibling_hold._terminal_landing_head(base, run.run_id):
                 status = contract.STATUS_LANDED
+        record = data
+        if data is None:
+            # invariant: scratch status files are reapable; only an absent one yields to the tracked halted.json, an explicit status never does.
+            marker = _tracked_marker(base, run.run_id)
+            marker_status = marker.get("status") if marker else None
+            if marker_status == contract.STATUS_HALTED or (
+                marker_status == contract.STATUS_LANDED
+                and safe_id(run.run_id)
+                and _landed_marker_head(base, run.run_id)
+            ):
+                status, record = marker_status, marker
         statuses[run.run_id] = status if status in contract.RUN_STATUSES else run.status
-        if status == contract.STATUS_HALTED and (
-            data.get(ROWS_COMMITTED_KEY) is True or data.get(contract.CLOSED_BY_KEY)
+        if status == contract.STATUS_HALTED and record and (
+            record.get(ROWS_COMMITTED_KEY) is True or record.get(contract.CLOSED_BY_KEY)
         ):
             complete.add(run.run_id)
     ext_dead: set[str] = set()
@@ -889,6 +917,16 @@ def release_view(
             if ext == contract.STATUS_HALTED:
                 ext_dead.add(key)
     as_landed = {rid: (contract.STATUS_LANDED if rid in complete else st) for rid, st in statuses.items()}
+    waiting_ids = {r.run_id for r in parent.runs if statuses.get(r.run_id, r.status) in (contract.STATUS_AFTER, contract.STATUS_QUEUED)}
+    # invariant: a credit stands only on the HEAD-tree landing that `_slice_deny` reads; a worktree-only marker or an explicit running status earns none.
+    for pred in sorted({p for r in parent.runs if r.run_id in waiting_ids for p in r.after}):
+        if (
+            statuses.get(pred) not in (None, contract.STATUS_LANDED, contract.STATUS_RUNNING)
+            and safe_id(pred)
+            and _landed_marker_head(base, pred)
+        ):
+            as_landed[pred] = contract.STATUS_LANDED
+    complete |= {rid for rid, st in as_landed.items() if st == contract.STATUS_LANDED and statuses.get(rid) == contract.STATUS_HALTED}
     waiting = (contract.STATUS_AFTER, contract.STATUS_QUEUED)
     superseded: list[dict[str, str]] = []
     for run in parent.runs:

@@ -27,9 +27,13 @@ def _cmd_archive_session(args: argparse.Namespace) -> int:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as exc:
+        from engine_failure import message
         print(
-            f"archive-session-scope.py archive-session: engine-root resolution failed: {exc} "
-            "(non-fatal — skipping, per module docstring)",
+            message(
+                "archive-session-scope.py archive-session",
+                exc,
+                effect="The session was not archived; the run continues.",
+            ),
             file=sys.stderr,
         )
         return 0
@@ -37,9 +41,13 @@ def _cmd_archive_session(args: argparse.Namespace) -> int:
     try:
         from coordinator_core.session.scope import archive
     except ImportError as exc:
+        from engine_failure import message
         print(
-            f"archive-session-scope.py archive-session: coordinator_core.session.scope not "
-            f"importable: {exc} (non-fatal — skipping, per module docstring)",
+            message(
+                "archive-session-scope.py archive-session",
+                exc,
+                effect="The session was not archived; the run continues.",
+            ),
             file=sys.stderr,
         )
         return 0

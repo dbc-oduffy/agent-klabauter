@@ -222,14 +222,87 @@ def _model_window_tokens(context_window_block: Any) -> Optional[int]:
     return int(size)
 
 
+def _canonical_model(model: object) -> str:
+    """The model id without a `[1m]`-style suffix or a trailing `-YYYYMMDD` / `@YYYYMMDD` date."""
+    text = re.sub(r"\[[^\]]*\]$", "", str(model or "").strip().lower())
+    return re.sub(r"[@-]\d{8}(-v\d+:\d+)?$", "", text)
+
+
+def _settings_window_override(
+    model: str, model_window_tokens: Optional[int], source: Mapping[str, str]
+) -> Optional[int]:
+    """The user settings' compaction window for `model`: `modelSettings[model].autoCompactWindow`
+    (`"auto"` is the model window), else the top-level `autoCompactWindow`; None when unset or
+    unreadable. The settings file is `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude`."""
+    config_dir = source.get("CLAUDE_CONFIG_DIR")
+    path = (Path(config_dir) if config_dir else Path.home() / ".claude") / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+    block = settings.get("modelSettings")
+    key = _canonical_model(model)
+    value: object = None
+    if isinstance(block, dict) and key:
+        for name, entry in block.items():
+            if isinstance(entry, dict) and _canonical_model(name) == key and "autoCompactWindow" in entry:
+                value = entry["autoCompactWindow"]
+                break
+    if value is None:
+        value = settings.get("autoCompactWindow")
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return model_window_tokens
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return int(value)
+
+
+_MIN_OBSERVED_PCT = 10.0
+_OBSERVED_WINDOW_SLACK = 0.9
+
+
+def _observed_window(context_window_block: Any, model_window_tokens: Optional[int]) -> Optional[float]:
+    """The window the harness's `used_percentage` is measured against, recovered as
+    live `current_usage` tokens / percentage; None unless the percentage is at least 10,
+    the tokens are present and the implied window sits clearly below the model window.
+    Mirrors `compaction_defaults.observed_window`."""
+    if not isinstance(context_window_block, dict) or not model_window_tokens:
+        return None
+    pct = context_window_block.get("used_percentage")
+    usage = context_window_block.get("current_usage")
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct):
+        return None
+    if pct < _MIN_OBSERVED_PCT or not isinstance(usage, dict):
+        return None
+    tokens = sum(
+        p
+        for p in (
+            usage.get(k)
+            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        )
+        if not isinstance(p, bool) and isinstance(p, (int, float)) and math.isfinite(p) and p > 0
+    )
+    if tokens <= 0:
+        return None
+    implied = tokens * 100.0 / pct
+    return implied if implied < model_window_tokens * _OBSERVED_WINDOW_SLACK else None
+
+
 def _effective_auto_compact_window(
-    model_window_tokens: Optional[int], env: Optional[Mapping[str, str]]
+    model_window_tokens: Optional[int],
+    env: Optional[Mapping[str, str]],
+    model: Optional[str] = None,
+    observed: Optional[float] = None,
 ) -> Optional[int]:
     """Resolve the window auto-compaction actually cuts against, or None when
     neither the reading nor the environment names one.
 
     `CLAUDE_CODE_AUTO_COMPACT_WINDOW` where set (outranks the harness's other
-    override surfaces, confirmed empirically), else `model_window_tokens`.
+    override surfaces, confirmed empirically), else -- when the reading names a
+    `model` -- the user settings' per-model or top-level `autoCompactWindow`,
+    else `model_window_tokens`.
     An override larger than the model's own window is clamped down to it --
     the harness cannot compact against more context than the model has -- but
     an override with no model window to clamp against still resolves: it is
@@ -245,6 +318,12 @@ def _effective_auto_compact_window(
             parsed = 0
         if parsed > 0:
             override = parsed
+    if override is None and model:
+        override = _settings_window_override(model, model_window_tokens, source)
+    if observed is not None and model_window_tokens and observed < model_window_tokens and (
+        override is None or override >= model_window_tokens
+    ):
+        return int(observed)
     if override is None:
         return model_window_tokens
     if model_window_tokens is None:
@@ -253,7 +332,10 @@ def _effective_auto_compact_window(
 
 
 def _auto_compact_threshold_tokens(
-    model_window_tokens: Optional[int], env: Optional[Mapping[str, str]]
+    model_window_tokens: Optional[int],
+    env: Optional[Mapping[str, str]],
+    model: Optional[str] = None,
+    observed: Optional[float] = None,
 ) -> Optional[int]:
     """The session's own resolved auto-compact cut in tokens, or None when no
     window resolves.
@@ -262,7 +344,7 @@ def _auto_compact_threshold_tokens(
     the reading: the caller needs the same figure to denominate `used_tokens`
     against, and two derivations of one number are two things to disagree.
     """
-    effective_window = _effective_auto_compact_window(model_window_tokens, env)
+    effective_window = _effective_auto_compact_window(model_window_tokens, env, model, observed)
     if effective_window is None:
         return None
     return effective_window - _AUTO_COMPACT_RESERVE_TOKENS
@@ -274,11 +356,12 @@ def _used_tokens_and_display_pct(
     """Return (used_tokens, display_pct), or (None, None) on no usable
     reading.
 
-    Prefers the harness's own `used_percentage` (sidecar path), converted to
-    a token count against `denominator_tokens` so it compares apples-to-apples
-    with the token-denominated threshold. Falls back to `total_input_tokens`
-    (transcript-fallback path), deriving a display percentage from the same
-    denominator for message-text parity.
+    Prefers the live token count from `current_usage` (input + cache creation
+    + cache read). Else the harness's own `used_percentage` (sidecar path),
+    converted against `denominator_tokens`, which is the auto-compact window
+    the harness measures that percentage against -- never `context_window_size`.
+    Falls back to `total_input_tokens` (transcript-fallback path), deriving a
+    display percentage from the same denominator for message-text parity.
 
     `denominator_tokens` is the window the threshold itself was computed
     against. None means no window resolved at all, which is no reading -- the
@@ -288,6 +371,24 @@ def _used_tokens_and_display_pct(
         return None, None
     if not isinstance(context_window_block, dict):
         return None, None
+
+    usage = context_window_block.get("current_usage")
+    if isinstance(usage, dict):
+        parts = [
+            usage.get(key)
+            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        ]
+        parts = [
+            p
+            for p in parts
+            if not isinstance(p, bool)
+            and isinstance(p, (int, float))
+            and math.isfinite(p)
+            and p > 0
+        ]
+        if parts:
+            live_tokens = float(sum(parts))
+            return live_tokens, round(live_tokens / denominator_tokens * 100)
 
     used_percentage = context_window_block.get("used_percentage")
     if (
@@ -741,7 +842,11 @@ def _check_context_pressure_sync(
     # same number. None means no window resolved -- a transcript-fallback
     # reading on a box with no CLAUDE_CODE_AUTO_COMPACT_WINDOW set -- and an
     # unresolved window is no reading, handled by the silence branch below.
-    effective_window_tokens = _effective_auto_compact_window(model_window_tokens, env)
+    reading_model = reading.model if reading is not None else None
+    observed_tokens = _observed_window(context_window_block, model_window_tokens)
+    effective_window_tokens = _effective_auto_compact_window(
+        model_window_tokens, env, reading_model, observed_tokens
+    )
 
     # --- Unmeasured is SILENT. Not a ladder, not a streak, not a one-time
     # heads-up. A session with no usable reading gets nothing from this check,
@@ -784,7 +889,9 @@ def _check_context_pressure_sync(
     # comment above `throttled`).
     cp_state["throttle_last_check"] = time.time()
 
-    threshold_tokens = _auto_compact_threshold_tokens(model_window_tokens, env)
+    threshold_tokens = _auto_compact_threshold_tokens(
+        model_window_tokens, env, reading_model, observed_tokens
+    )
     orange_bound_tokens = threshold_tokens - _ORANGE_RUNWAY_TOKENS
     red_bound_tokens = threshold_tokens - _RED_RUNWAY_TOKENS
     threshold_display_pct = round(threshold_tokens / effective_window_tokens * 100)
@@ -1499,45 +1606,25 @@ def _capture_workflow_run_record_sync(session_id: str, transcript_path: str, too
 def _task_gone_in_tail(transcript_path: str, task_id: str) -> bool:
     """True when the tail holds the harness's `No task found with ID: <task_id>` (a TaskStop on
     a reaped task), never prose quoting the phrase. Reads the tail only; never raises."""
-    try:
-        from coordinator_core.workflow_watch.tail import TailReader
+    from coordinator_core.ops.workflow_fire import session_runs
 
-        text = TailReader(transcript_path, seek_to_tail=True).poll()
-    except Exception:
-        return False
-    return f"No task found with ID: {task_id}" in (text or "")
+    return session_runs._task_gone_in_tail(transcript_path, task_id)
 
 
 def _task_finished_in_tail(transcript_path: str, task_id: str, text: "str | None" = None) -> bool:
     """True when the tail holds a `<task-notification>` for `<task_id>` with a terminal status
     (completed, failed, killed). Reads the tail only (or matches the passed `text`); never raises."""
-    if text is None:
-        try:
-            from coordinator_core.workflow_watch.tail import TailReader
+    from coordinator_core.ops.workflow_fire import session_runs
 
-            text = TailReader(transcript_path, seek_to_tail=True).poll()
-        except Exception:
-            return False
-    pattern = (
-        r"<task-id>" + re.escape(task_id)
-        + r"</task-id>.{0,300}?<status>(?:completed|failed|killed)</status>"
-    )
-    return re.search(pattern, text or "", re.DOTALL) is not None
+    return session_runs._task_finished_in_tail(transcript_path, task_id, text)
 
 
 def _task_paused_in_tail(transcript_path: str, task_id: str) -> bool:
     """True when one tail line holds `<task_id>` and the harness's `not running, status: paused`
     (a TaskStop refused on a paused task). Reads the tail only; never raises."""
-    try:
-        from coordinator_core.workflow_watch.tail import TailReader
+    from coordinator_core.ops.workflow_fire import session_runs
 
-        text = TailReader(transcript_path, seek_to_tail=True).poll()
-    except Exception:
-        return False
-    return any(
-        task_id in line and "not running, status: paused" in line
-        for line in (text or "").splitlines()
-    )
+    return session_runs._task_paused_in_tail(transcript_path, task_id)
 
 
 def _superseded_by_live_run(record: dict, records: list, now: float) -> bool:
@@ -1545,30 +1632,57 @@ def _superseded_by_live_run(record: dict, records: list, now: float) -> bool:
     already collapsed to the newest by the caller) has a journal that is not stalled: settled
     (landed) or progressing. Same args alone match when they name a `sizing` (a warp re-fire
     mints a new scriptPath); otherwise scriptPath must match too. Reads journal stats only."""
-    from coordinator_core.workflow_watch import stall
+    from coordinator_core.ops.workflow_fire import session_runs
 
-    fired_at = record.get("fired_at")
-    for other in records:
-        other_fired = other.get("fired_at")
-        if (other is record or other.get("pending")
-                or not isinstance(other_fired, (int, float)) or other_fired <= fired_at
-                or other.get("task_id") == record.get("task_id")):
-            continue
-        args = record.get("args")
-        same_sizing = isinstance(args, dict) and isinstance(args.get("sizing"), str) and bool(args["sizing"])
-        same_run = other.get("args") == args and (
-            same_sizing or other.get("scriptPath") == record.get("scriptPath"))
-        other_dir = other.get("transcript_dir")
-        if not same_run or not isinstance(other_dir, str):
-            continue
-        journal = os.path.join(other_dir, "journal.jsonl")
-        if os.path.isfile(journal) and stall.scan_for_stall(journal, now) is None:
-            return True
-    return False
+    return session_runs._superseded_by_live_run(record, records, now)
+
+
+def _ownership_clause(ownership: dict) -> str:
+    """The ownership-proof sentence a stalled or abandoned notice ends with. Never raises."""
+    record_sid = ownership.get("record_session_id")
+    emitter = ownership.get("emitting_session_id")
+    owner = (f"{record_sid}; script emitted by {emitter}"
+             if emitter and emitter != record_sid else f"{record_sid}")
+    rows = ownership.get("ask_rows") or []
+    turn = ownership.get("pm_turn")
+    serves = " ".join(part for part in (rows[0] if rows else "", f"turn {turn}" if turn is not None else "") if part)
+    return (f"Owned by this session ({owner}); sizing: {ownership.get('sizing_path') or 'unknown'}; "
+            f"serves PM ask: {serves or 'unknown'}; "
+            "a missing harness task id is not evidence of foreign ownership; resume it.")
 
 
 #: A stalled run's resume line repeats at most once per this window per session and task.
 _STALL_ADVISORY_WINDOW_SECONDS = 15 * 60
+
+
+def _run_script_gone_or_landed(record: Mapping[str, Any]) -> bool:
+    """True when the record's script file no longer exists, or its warp run-stage
+    (one `read_run_stage` of `<root>/state/warp/<run>`, root and run read off a
+    `<root>/scratch/warp/<run>.workflow.mjs` path) is halted, complete or landed.
+    A relative script path resolves against `args.repoRoot`; unresolvable reads False. Never raises."""
+    try:
+        script = record.get("scriptPath")
+        if not isinstance(script, str) or not script:
+            return False
+        norm = script.replace("\\", "/")
+        if not os.path.isabs(script):
+            args = record.get("args")
+            root = args.get("repoRoot") if isinstance(args, dict) else None
+            if not isinstance(root, str) or not root:
+                return False
+            script = os.path.join(root, script)
+        if not os.path.exists(script):
+            return True
+        from coordinator_core.ops.dispatch_emit import ask_contract
+
+        head, sep, name = norm.rpartition("/" + ask_contract.RUN_DIR_ROOT + "/")
+        run_id = name[: -len(".workflow.mjs")] if name.endswith(".workflow.mjs") else ""
+        if not sep or not run_id or "/" in run_id:
+            return False
+        stage = ask_contract.read_run_stage(Path(head), run_id)
+        return bool(stage) and stage.get("stage") in ask_contract._HEARTBEAT_TERMINAL
+    except Exception:
+        return False
 
 
 def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float) -> str:
@@ -1591,6 +1705,7 @@ def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float
         return ""
     try:
         from coordinator_core import launch_records
+        from coordinator_core.ops.workflow_fire import session_runs
         from coordinator_core.workflow_watch import stall
 
         tmpdir = _managed_tmpdir()
@@ -1645,22 +1760,30 @@ def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float
                     _workflow_run_record_path(tmpdir, session_id, task_id)
                 )
                 continue
-            stalled = stall.scan_for_stall(os.path.join(transcript_dir, "journal.jsonl"), now)
-            if stalled is None:
+            status = session_runs.classify_workflow_run(
+                record, records, tail_text, transcript_path, now,
+                marker_present=False, horizon=True,
+            )
+            if status not in ("stalled", "abandoned"):
                 continue
-            if transcript_path and _task_paused_in_tail(transcript_path, task_id):
+            if _run_script_gone_or_landed(record):
+                _remove_workflow_run_record(
+                    _workflow_run_record_path(tmpdir, session_id, task_id)
+                )
                 continue
-            if _superseded_by_live_run(record, records, now):
-                continue
-            if transcript_path and _task_gone_in_tail(transcript_path, task_id):
+            ownership = session_runs.read_run_ownership(record.get("scriptPath"), session_id)
+            if status == "abandoned":
                 with open(marker, "a", encoding="utf-8"):
                     pass
                 refire = stall.halted_refire_call(record.get("scriptPath"))
                 step = f"Refire: {refire}" if refire else f"Resume: Workflow resumeFromRunId={run_id}"
                 return (
                     f"Workflow run {run_id} abandoned: task {task_id} no longer exists "
-                    f"(TaskStop: No task found). {step}, or ignore."
+                    f"(TaskStop: No task found). {step}. {_ownership_clause(ownership)}"
                 )
+            stalled = stall.scan_for_stall(os.path.join(transcript_dir, "journal.jsonl"), now)
+            if stalled is None:
+                continue
             call = stall.render_resume_call(
                 run_id, record.get("scriptPath"), record.get("args"), task_id
             )
@@ -1678,6 +1801,7 @@ def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float
             return (
                 f"Workflow run {run_id} stalled: agent {stalled.agent_label} idle "
                 f"{int(stalled.idle_seconds // 60)}m. Next action: {call}. "
+                f"{_ownership_clause(ownership)} "
                 f'To abandon it instead: TaskStop({{"task_id": "{task_id}"}}).'
             )
     except Exception:

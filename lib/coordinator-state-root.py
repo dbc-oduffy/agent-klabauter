@@ -192,14 +192,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         native_fn, native_print_map, _StateRootError, _CrossCuttingStateRoot = _import_state_root()
-    except RuntimeError as exc:
-        print(f"coordinator_state_root: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(
-            f"coordinator_state_root: coordinator_core.state_root not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("coordinator_state_root", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     if want_print_map:

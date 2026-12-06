@@ -61,11 +61,10 @@ def main(argv: list[str]) -> int:
     try:
         require_dispatch_engine_on_path()
         from coordinator_core.ops.completion_record_sweep import sweep_repos, summarize_by_check
-    except RuntimeError as exc:
-        print(f"hollow-completion-record-sweep.py: engine-root resolution failed: {exc}", file=sys.stderr)
-        return 2
-    except ImportError as exc:
-        print(f"hollow-completion-record-sweep.py: coordinator_core.ops.completion_record_sweep not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import engine_failure
+
+        print(engine_failure.message("hollow-completion-record-sweep.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     args = argv[1:]

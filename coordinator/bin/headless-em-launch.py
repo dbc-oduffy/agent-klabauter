@@ -111,7 +111,13 @@ GROK_WORKER_EXES = ("sizing-assemble", "coordinator-doc-new")
 
 
 def _settings_bin_dir(environ) -> str:
-    home = environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".coordinator-claude-settings")
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    home = environ.get("COORDINATOR_SETTINGS_HOME")
+    if not home or (
+        new.exists()
+        and os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(str(legacy)))
+    ):
+        home = str(legacy if legacy.exists() and not new.exists() else new)
     return str(Path(home) / "bin")
 
 
@@ -222,6 +228,19 @@ def _engine_root_for_catalogue() -> Optional[Path]:
     return None
 
 
+def _ensure_catalogue_on_path() -> None:
+    import sys as _sys
+
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    import cc_invoke
+
+    if cc_invoke.ensure_engine_on_path(__file__):
+        return
+    root = _engine_root_for_catalogue()
+    if root is not None and str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+
+
 def _mistral_launch_args(extra: list[str], child_env: dict[str, str]) -> list[str]:
     """`--model <em model> --thinking <em effort>` unless the caller already set them.
 
@@ -232,19 +251,18 @@ def _mistral_launch_args(extra: list[str], child_env: dict[str, str]) -> list[st
     interactive shim alone auto-upgrades through the vibe catalog. Mistral's headless
     binary is `vibe`. Apply the resolved EM tier's depth settings to its child environment.
     """
-    import sys as _sys
 
-    root = _engine_root_for_catalogue()
-    if root is not None and str(root) not in _sys.path:
-        _sys.path.insert(0, str(root))
+    _ensure_catalogue_on_path()
     try:
         from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, effort_for_role, resolve
     except Exception:
         return []
-    from coordinator_core.agent_pipe.start_context import depth_reduction_env, profile_for
+    from coordinator_core.agent_pipe.start_context import depth_reduction_env, profile_for, reduction_env
 
     tier, model = resolve("mistral", LAUNCH_TIERS["em"])
-    child_env.update(depth_reduction_env("mistral", profile_for(None), tier))
+    profile = profile_for(None)
+    child_env.update(reduction_env("mistral", profile))
+    child_env.update(depth_reduction_env("mistral", profile, tier))
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
         flags += ["--model", model]
@@ -255,11 +273,8 @@ def _mistral_launch_args(extra: list[str], child_env: dict[str, str]) -> list[st
 
 def _muse_launch_args(extra: list[str], environ) -> list[str]:
     """`exec --contributor-mode off --model <em model> --reasoning-effort <em effort>`; caller flags win."""
-    import sys as _sys
 
-    root = _engine_root_for_catalogue()
-    if root is not None and str(root) not in _sys.path:
-        _sys.path.insert(0, str(root))
+    _ensure_catalogue_on_path()
     try:
         from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, resolve
     except Exception:
@@ -289,9 +304,11 @@ def _grok_workdir_flag(extra: list[str], cwd: str | None) -> list[str]:
 def _agy_launch_args(extra, cwd, environ=None) -> list[str]:
     """`extra` led by one `--add-dir` per workspace root, then `--dangerously-skip-permissions` once unless the caller passed `--mode`/`--sandbox`.
 
+    Then the EM `--model` and `--effort` defaults, each only when the caller passed neither form of it.
+
     agy's workspace is its add-dirs, not `--cwd`, and a `read_file` outside it is auto-denied headless.
     Roots: the launch cwd, `~/.coordinator`, `<machine lock root>`, and `agy_grant_guard.grant_dirs`
-    (the generated plugin skills). Never the settings home or engine root whole.
+    (the settings home's `bin/` and `unimatrix/`, each only when it exists). Never the settings home or engine root whole.
     A caller's own `--mode`/`--sandbox` is kept and no bypass flag is stacked on it; any dir it already granted are kept, never doubled.
 
     Trap: agy has no read-only grant, so each add-dir is writable; `launch` hashes the granted dirs around
@@ -316,6 +333,12 @@ def _agy_launch_args(extra, cwd, environ=None) -> list[str]:
             granted.add(d)
     if not any(a in ("--mode", "--sandbox") or a.startswith("--mode=") for a in rest):
         head.append("--dangerously-skip-permissions")
+    from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
+
+    if not any(a in ("--model", "-m") or a.startswith("--model=") for a in rest):
+        head += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
+    if not any(a == "--effort" or a.startswith("--effort=") for a in rest):
+        head += ["--effort", AGY_EM_EFFORT]
     return [*head, *rest]
 
 
@@ -323,7 +346,7 @@ def _with_settings_bin(environ) -> str:
     """The caller's PATH with `<settings home>/bin` appended once, so agy's sandbox resolves coordinator-invoke.
 
     Reads the injected `environ`, not `os.environ`, so it mirrors `_settings_home.settings_home()`'s
-    COORDINATOR_SETTINGS_HOME / `~/.coordinator-claude-settings` precedence rather than calling it.
+    COORDINATOR_SETTINGS_HOME / `~/.agent-coordinator-settings` precedence rather than calling it.
     """
     bin_dir = _settings_bin_dir(environ)
     path_key = next((k for k in environ if k.upper() == "PATH"), None)
@@ -706,7 +729,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
                     child[key] = os.path.realpath(root, strict=True)
                 except OSError:
                     pass  # Preserve the configured override for normal discovery diagnostics.
-    if family == "codex" and platform == "win32":
+    if family in ("codex", "agy") and platform == "win32":
         from coordinator_core.codex_runner.codex_spawn_env import place_installed_pwsh
         path_key = next((k for k in environ if k.upper() == "PATH"), None)
         if path_key is not None:
@@ -715,7 +738,12 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             if shaped != inherited:
                 child["PATH"] = shaped
     if family == "agy":
-        child["PATH"] = _with_settings_bin(environ)
+        base = {k: v for k, v in environ.items() if k.upper() != "PATH"}
+        if "PATH" in child:
+            base["PATH"] = child["PATH"]
+        else:
+            base.update({k: v for k, v in environ.items() if k.upper() == "PATH"})
+        child["PATH"] = _with_settings_bin(base)
     if prepare_only:
         check = [sys.executable, str(Path(__file__).resolve()), "--exit-check", "--session-id", sid]
         print(json.dumps({"argv": cmd, "session_id": sid, "environment": child, "exit_check": check}))

@@ -108,21 +108,32 @@ def _reject_unported_flags(argv: list[str]) -> None:
             sys.exit(2)
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.message("query-records", exc, effect=engine_failure.EFFECT_NOT_RUN)
+
+
+def _is_engine_failure(exc: BaseException) -> bool:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.is_engine_failure(exc)
+
+
 def _list_schemas() -> int:
     from cc_invoke import require_dispatch_engine_on_path
 
     try:
         agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"query-records: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 3
     try:
         from coordinator_core.ops.records_query import _TYPE_TO_GLOB
     except ImportError as exc:
-        print(
-            f"query-records: coordinator_core.ops.records_query not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 3
     for type_name in sorted(_TYPE_TO_GLOB):
         print(type_name)
@@ -193,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"query-records: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 3
     # LOAD-BEARING, NOT DEAD. Do not delete on an unused-import sweep: this line is
     # what BINDS coordinator_core, and binding it HERE is the whole fix.
@@ -246,6 +257,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = route_mutation("records.query", params, repo_root, _no_legacy)
     except Exception as exc:  # noqa: BLE001 - CLI boundary: any failure -> diagnostic + exit 2
+        if _is_engine_failure(exc):
+            print(_engine_failure_text(exc), file=sys.stderr)
+            return 2
         print(f"query-records: records.query invocation failed: {exc}", file=sys.stderr)
         print(
             f"  op=records.query type={args.type_} where={where!r} format={args.format_}",

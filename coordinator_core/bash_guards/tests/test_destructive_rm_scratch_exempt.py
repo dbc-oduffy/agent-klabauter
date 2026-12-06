@@ -176,3 +176,83 @@ def test_system_path_stays_denied_for_ps_and_bash():
 
     for p in ("/usr", "/usr/lib", "/"):
         assert _resolves_under_temp_or_scratch_dir(p) is False
+
+
+def _subagent_check(cmd: str, cwd: str):
+    """Run `cmd` through the subagent guard's hook entry as a dispatched executor."""
+    from coordinator_core.bash_guards import block_subagent_destructive_action as guard
+
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": cmd},
+        "session_id": "sess-scratch-var",
+        "agent_id": "deadbeef0123",
+        "agent_type": "coordinator:executor",
+        "cwd": cwd,
+    }
+    return envelope_of(guard.check(payload))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'T=$(mktemp -d); touch "$T/a"; rm -rf "$T"',
+        "T=$(mktemp -d) && rm -rf $T",
+        'T=`mktemp -d`; rm -rf "${T}"',
+        'T="$(mktemp -d)"; rm -rf "$T/sub"',
+        'T=$(mktemp -d -p {tmp}); touch "$T/a"; rm -rf "$T"',
+        'S={tmp}/work; rm -rf "$S/x"',
+        'S={tmp}; T=$(mktemp -d -p "$S"); rm -rf "$T"',
+        "rm -rf {tmp}/x",
+    ],
+)
+def test_subagent_rm_rf_of_own_scratch_variable_is_admitted(repo, cmd):
+    import tempfile
+
+    cmd = cmd.replace("{tmp}", tempfile.gettempdir())
+    assert _subagent_check(cmd, str(repo)) is None
+
+
+def test_subagent_rm_rf_of_machine_scratch_root_is_admitted(repo, monkeypatch):
+    from coordinator_core import machine_resolver
+
+    root = repo.parent / "machine-scratch-root"
+    root.mkdir()
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **k: str(root) if key == "paths.scratch_root" else None)
+    assert _subagent_check(f"rm -rf {root}/x", str(repo)) is None
+    assert _subagent_check(f'R={root}; rm -rf "$R/x"', str(repo)) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'rm -rf "$HOME/x"',
+        'rm -rf "$U"',
+        "rm -rf ./src",
+        'T=/etc; rm -rf "$T"',
+        'T=$(mktemp -d); T=/etc; rm -rf "$T"',
+        'rm -rf "$T"; T=$(mktemp -d)',
+        'T=/etc || T=$(mktemp -d); rm -rf "$T"',
+        'T=$(mktemp -d); read T; rm -rf "$T"',
+        'T=$(mktemp -d); export T=/etc; rm -rf "$T"',
+        'T=$(mktemp -d); T+=/../../etc; rm -rf "$T"',
+        'T=$(mktemp -d -p /etc); rm -rf "$T"',
+        'T=$(mktemp -d foo.XXXX); rm -rf "$T"',
+        'T=$(mktemp -d); rm -rf "$T/../.."',
+        'T=$(mktemp -d); rm -rf "$T" "$U"',
+        'T=$(mktemp -d); cd /; rm -rf "$T"',
+        'T=$(mktemp -d); rm -rf "$TMPDIR_OTHER"',
+        'T=$(mktemp -d); for T in /etc; do rm -rf "$T"; done',
+    ],
+)
+def test_subagent_rm_rf_of_non_scratch_variable_stays_denied(repo, cmd):
+    out = _subagent_check(cmd, str(repo))
+    assert out is not None
+    assert "rm -r/-f" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_subagent_deny_text_names_the_admitted_scratch_locations(repo):
+    out = _subagent_check('rm -rf "$U"', str(repo))
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "paths.scratch_root" in reason
+    assert "any other exception" not in reason

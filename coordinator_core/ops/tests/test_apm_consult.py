@@ -241,3 +241,32 @@ def test_warm_dispatch_resolves_the_caller_worktree_for_the_ruling(env, monkeypa
     answer = call({"verb": "result", "consult_id": consult_id})
     assert (repo / answer["ruling_ref"]).is_file()
     assert not (engine_cwd / answer["ruling_ref"]).exists()
+
+
+def test_a_failed_worker_spawn_leaves_no_request_file(env, monkeypatch):
+    monkeypatch.setattr(detached_spawn, "spawn_detached", lambda *a, **k: False)
+    with pytest.raises(RuntimeError, match="worker spawn failed"):
+        _submit(env)
+    assert list((env["scratch"] / "apm-consult").glob("*.request.json")) == []
+
+
+def test_real_dispatch_scopes_the_op_to_the_caller_checkout_not_the_engine_cwd(env, monkeypatch, tmp_path):
+    import asyncio
+
+    from coordinator_core import ipc
+    from coordinator_core.op_scopes import _OP_KEY_SCOPE
+
+    assert _OP_KEY_SCOPE["apm.consult"] == "show_top"
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=caller, check=True)
+    engine_cwd = tmp_path / "engine"
+    engine_cwd.mkdir()
+    monkeypatch.chdir(engine_cwd)
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "apm.consult",
+           "params": {"verb": "submit", "question": "ship it?"}, "_origin_worktree": str(caller)}
+    response = asyncio.run(ipc.dispatch_message(msg))
+    assert "error" not in response, response
+    spawned_root = Path(env["spawned"][0][0]).resolve()
+    assert spawned_root == caller.resolve()
+    assert spawned_root != engine_cwd.resolve()

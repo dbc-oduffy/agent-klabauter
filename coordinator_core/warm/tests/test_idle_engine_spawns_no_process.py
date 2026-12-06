@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.benchmarks.engine_op_overhead import WarmEngine, isolated_warm_engine
 from coordinator_core.benchmarks.process_time import IS_WINDOWS, LiveTreeAccountant, _JobImageNamer
 
@@ -43,7 +44,7 @@ _BOOT_SETTLE_MAX_SECS = 45.0
 
 _SETTINGS_HOME = Path(
     os.environ.get("COORDINATOR_SETTINGS_HOME")
-    or Path(os.path.expanduser("~")) / ".coordinator-claude-settings"
+    or default_settings_home(Path(os.path.expanduser("~")))
 )
 _PING_DOOR = _SETTINGS_HOME / "bin" / "coordinator-invoke.exe"
 

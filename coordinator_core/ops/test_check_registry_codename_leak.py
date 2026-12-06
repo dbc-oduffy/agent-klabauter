@@ -130,7 +130,7 @@ def test_settings_home_rung_wins_over_legacy_home(tmp_path: Path, monkeypatch: p
     """``merged_flat_registry()`` resolves the registry directory via
     ``coordinator_core._settings_home.machine_local_dir()`` — the
     settings-home ladder only (``COORDINATOR_SETTINGS_HOME`` override, else
-    ``CLAUDE_HOME``/home-derived ``.coordinator-claude-settings``). A legacy
+    ``CLAUDE_HOME``/home-derived ``.agent-coordinator-settings``). A legacy
     ``~/.claude/machine-local/registry.toml`` sitting alongside it is never
     consulted -- see ``check_machine_local_regeneratability.py``'s
     ``_resolve_registry_dir`` docstring: reading that legacy path caused every

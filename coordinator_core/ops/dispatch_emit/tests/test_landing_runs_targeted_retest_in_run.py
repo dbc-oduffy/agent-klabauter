@@ -6,7 +6,6 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.landing_refusal_kinds import NO_TARGETED_TESTS
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_targeted_tests import (  # noqa: F401
     _fire,
@@ -23,7 +22,7 @@ CAUSED = {
 }
 
 
-@pytest.mark.parametrize("attempts", [0, MAX_IN_RUN_REMEDY_ATTEMPTS])
+@pytest.mark.parametrize("attempts", [0, 1])
 def test_a_caused_targeted_red_lands_with_an_advisory_naming_the_node(repo, monkeypatch, attempts):
     # Claim model (88252271a8): only LANDING_REFUSAL_KINDS refuse; test evidence is recorded, never refuses.
     import subprocess
@@ -105,12 +104,20 @@ def test_a_failure_count_with_a_nodes_argument_still_refuses():
     assert check == "failed" and [f.reason for f in findings] == [ltt.TARGETED_TESTS_FAILED]
 
 
-@pytest.mark.parametrize("done", [0, 1, MAX_IN_RUN_REMEDY_ATTEMPTS, MAX_IN_RUN_REMEDY_ATTEMPTS + 1, 7])
-def test_retest_step_attempt_never_exceeds_max_attempts(done):
-    step = ltt.retest_step([ltt.zero_fail_finding("d")], {ltt.RETEST_ATTEMPTS_PARAM: done})
+@pytest.mark.parametrize("done", [0, 1, 2, 3, 7])
+def test_retest_step_is_exhausted_only_when_a_retest_repeats_its_witness(done):
+    finding = ltt.zero_fail_finding("d")
+    fresh = ltt.retest_step([finding], {ltt.RETEST_ATTEMPTS_PARAM: done})
+    repeat = ltt.retest_step(
+        [finding], {ltt.RETEST_ATTEMPTS_PARAM: done, ltt.RETEST_WITNESS_PARAM: fresh["witness"]},
+    )
+    changed = ltt.retest_step(
+        [finding], {ltt.RETEST_ATTEMPTS_PARAM: done, ltt.RETEST_WITNESS_PARAM: "some/other_test.py::t"},
+    )
 
-    assert step["attempt"] <= step["max_attempts"]
-    assert step["exhausted"] is (done >= MAX_IN_RUN_REMEDY_ATTEMPTS)
+    assert "max_attempts" not in fresh and fresh["attempt"] == done + 1
+    assert fresh["exhausted"] is False and changed["exhausted"] is False
+    assert repeat["exhausted"] is (done >= 1)
 
 
 def test_nodes_argument_names_the_failures_of_an_unattributed_verdict():
@@ -141,7 +148,7 @@ _INV = "pkg/tests/test_inv.py::test_invariant"
 
 
 def _spent():
-    return {ltt.RETEST_ATTEMPTS_PARAM: MAX_IN_RUN_REMEDY_ATTEMPTS}
+    return {ltt.RETEST_ATTEMPTS_PARAM: 1}
 
 
 def _spent_detail(tmp_path, monkeypatch, fresh):

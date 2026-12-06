@@ -84,6 +84,11 @@ def _sweep(sender: Path) -> None:
     push_cadence._sweep_memo_push_pending([sender], deadline=1e9, clock=lambda: 0.0)
 
 
+def _elapse_backoff(sender: Path) -> None:
+    for row in pp.list_pending(sender):
+        pp.write_pending(sender, {**row, "last_attempt_at": 1.0})
+
+
 def _move_remote_tip(world, name: str) -> str:
     other = world["tmp"] / "other"
     _git(world["tmp"], "clone", "-q", str(world["bare"]), str(other))
@@ -112,6 +117,7 @@ def test_unreachable_remote_keeps_record_and_counts_attempt(world) -> None:
     assert rows[0]["attempts"] == 1
     assert rows[0]["last_error"]
     _git(world["recv"], "remote", "set-url", "origin", str(world["bare"]))
+    _elapse_backoff(world["sender"])
     _sweep(world["sender"])
     assert pp.list_pending(world["sender"]) == []
     assert _git(world["bare"], "rev-parse", f"refs/heads/{BRANCH}") == world["out"].commit_sha
@@ -213,6 +219,7 @@ def test_definitive_reject_never_deletes_record(world) -> None:
     hook.write_text("#!/bin/sh\necho no >&2\nexit 1\n", encoding="utf-8", newline="\n")
     hook.chmod(0o755)
     _sweep(world["sender"])
+    _elapse_backoff(world["sender"])
     _sweep(world["sender"])
     rows = pp.list_pending(world["sender"])
     assert [r["commit_sha"] for r in rows] == [world["out"].commit_sha]
@@ -246,16 +253,19 @@ def test_sweep_repos_runs_the_arm_over_served(world) -> None:
     assert pp.list_pending(world["sender"]) == []
 
 
-def test_exhausted_record_is_left_unpushed_on_disk(world) -> None:
+def test_record_backing_off_is_held_on_disk_not_retired(world) -> None:
+    import time
+
     row = pp.list_pending(world["sender"])[0]
-    pp.write_pending(world["sender"], {**row, "attempts": pp.MAX_ATTEMPTS})
+    pp.write_pending(world["sender"], {**row, "attempts": 25, "last_attempt_at": time.time()})
     _sweep(world["sender"])
     assert _git(world["bare"], "rev-parse", f"refs/heads/{BRANCH}") != world["out"].commit_sha
     assert [r["commit_sha"] for r in pp.list_pending(world["sender"])] == [world["out"].commit_sha]
 
 
-def test_below_cap_record_is_still_pushed(world) -> None:
+def test_record_past_the_old_twenty_attempts_is_pushed_once_its_backoff_elapsed(world) -> None:
     row = pp.list_pending(world["sender"])[0]
-    pp.write_pending(world["sender"], {**row, "attempts": pp.MAX_ATTEMPTS - 1})
+    pp.write_pending(world["sender"], {**row, "attempts": 25, "last_attempt_at": 1.0})
     _sweep(world["sender"])
+    assert _git(world["bare"], "rev-parse", f"refs/heads/{BRANCH}") == world["out"].commit_sha
     assert pp.list_pending(world["sender"]) == []

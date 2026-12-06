@@ -55,6 +55,20 @@ class RemovalSourceLiveError(RuntimeError):
     """A removal names a path whose source still exists. Raised before any write."""
 
 
+class ManifestTreeMismatchError(RuntimeError):
+    """A committed path's worktree bytes differ from the expected tree. The worktree was restored."""
+
+
+def _worktree_blob_sha(path: Path) -> Optional[str]:
+    """Blob sha of the worktree entry at `path` (symlink via readlink); None when absent."""
+    try:
+        if path.is_symlink():
+            return _blob_sha(os.fsencode(os.readlink(path)))
+        return _blob_sha(path.read_bytes())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
 def refuse_removals_with_live_source(source_root: Path, removals: Sequence[str], row: str) -> None:
     """Refuse a row's removals when any one's source path still exists.
 
@@ -295,6 +309,7 @@ def land_diff(
     commit: bool,
     derived: frozenset = frozenset(),
     hold: Optional[Callable[[], ContextManager]] = None,
+    expected_tree: Optional[Mapping[str, str]] = None,
     validate_tree: Optional[Callable[[str], None]] = None,
 ) -> LandOutcome:
     """Write `writes`, remove `deletions`, and (if `commit`) commit exactly those paths.
@@ -307,6 +322,10 @@ def land_diff(
     is a context-manager factory entered after the tree is staged and exited right after the swap,
     before the commit, so a caller's quiesce spans the swap only. A lost CAS race or any failure after the first write restores the worktree
     and re-raises. Returns `commit_sha=None` when nothing differs from HEAD or `commit` is False.
+
+    `expected_tree` maps rel -> blob sha; when `commit` is set, each committed path it names is
+    hashed from the worktree after the hold exits and before the commit. Any difference restores
+    the worktree and raises `ManifestTreeMismatchError` with no commit. Ignored when not committing.
     """
     root = Path(dest_repo_root)
     common = resolve_git_common_dir(root)
@@ -357,6 +376,20 @@ def land_diff(
                     _landing.end_swap(root)
         if commit:
             _exclude_machine_local(common)
+            if expected_tree:
+                bad = []
+                for rel in sorted(todo):
+                    want = expected_tree.get(rel)
+                    if want is None:
+                        continue
+                    got = _worktree_blob_sha(root / rel)
+                    if got != want:
+                        bad.append(f"{rel}: expected {want}, worktree {got or 'absent'}")
+                if bad:
+                    raise ManifestTreeMismatchError(
+                        "diff_commit: worktree differs from the expected tree; nothing committed:\n"
+                        + "".join(f"    ! {line}\n" for line in bad)
+                    )
             sha = _gcommit.commit_paths(
                 root,
                 list(todo),

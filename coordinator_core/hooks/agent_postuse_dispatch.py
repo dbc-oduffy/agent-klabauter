@@ -97,6 +97,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 
 from coordinator_core._hook_envelope import payload_of
 from coordinator_core.ipc import CallerFacingValidationError, register_op
@@ -162,6 +163,100 @@ def _advisory_text(result) -> str:
     return str(hso.get("additionalContext") or "")
 
 
+def _response_text(tool_response) -> str:
+    """The reply text of an Agent `tool_response`: its text content blocks, or a bare string field."""
+    if not isinstance(tool_response, dict):
+        return ""
+    content = tool_response.get("content")
+    if isinstance(content, list):
+        return "\n".join(
+            str(b.get("text") or "")
+            for b in content
+            if isinstance(b, dict) and b.get("type", "text") == "text" and b.get("text")
+        )
+    for key in ("content", "result", "text"):
+        if isinstance(tool_response.get(key), str):
+            return tool_response[key]
+    return ""
+
+
+def _response_with_text(tool_response: dict, text: str) -> dict | None:
+    """A copy of `tool_response` in its own shape with only the reply text replaced; None when it has no text field."""
+    shaped = dict(tool_response)
+    content = tool_response.get("content")
+    if isinstance(content, list):
+        blocks, placed = [], False
+        for block in content:
+            is_text = isinstance(block, dict) and block.get("type", "text") == "text"
+            if not is_text:
+                blocks.append(block)
+            elif not placed:
+                blocks.append({**block, "text": text})
+                placed = True
+        if not placed:
+            blocks.append({"type": "text", "text": text})
+        shaped["content"] = blocks
+        return shaped
+    for key in ("content", "result", "text"):
+        if isinstance(tool_response.get(key), str):
+            shaped[key] = text
+            return shaped
+    return None
+
+
+def _shape_agent_reply(flat_params: dict, repo_root) -> tuple[str, dict | None] | None:
+    """Advisory text and, when `terse_reply.SHAPING_ENABLED`, the shaped `tool_response`.
+
+    None when the reply is already terse or any step fails; never raises, never blocks. The
+    full text is persisted to the provisioned sidecar before anything is shortened.
+    """
+    try:
+        from coordinator_core.hooks.subagent_zero_tool_use import (
+            _compose_shaped_reply,
+            _persist_final_report_sync,
+            _report_is_persisted,
+        )
+        from coordinator_core.lifecycle import git_common_dir, main_worktree_root
+        from coordinator_core.subagent_sandbox import terse_reply as tr
+        from coordinator_core.subagent_sandbox.provision_report import _read_sidecar_pointer
+
+        tool_response = flat_params.get("tool_response")
+        text = _response_text(tool_response)
+        if not text or not tr.needs_shaping(text):
+            return None
+        sidecar = None
+        persisted = False
+        worktree_root = ""
+        if repo_root:
+            try:
+                common = git_common_dir(repo_root)
+            except RuntimeError:
+                common = Path(str(repo_root))
+            worktree_root = str(main_worktree_root(common))
+        agent_id = flat_params.get("dispatched_agent_id") or ""
+        if worktree_root and agent_id:
+            try:
+                sidecar = _read_sidecar_pointer(worktree_root, agent_id, kind="report")
+            except Exception:  # noqa: BLE001 -- pointer resolution reaches foreign code
+                sidecar = None
+            if sidecar:
+                _persist_final_report_sync(
+                    worktree_root, agent_id, text, str(flat_params.get("session_id") or "")
+                )
+                persisted = _report_is_persisted(worktree_root, sidecar)
+        if not sidecar:
+            marked = tr.parse_sidecar_marker(text)
+            if marked and not (Path(marked).is_absolute() or ".." in Path(marked).parts):
+                sidecar = marked
+        advisory = tr.ADVISORY_TEXT.format(sidecar_path=sidecar or "(none provisioned)")
+        if not (tr.SHAPING_ENABLED and sidecar and persisted):
+            return advisory, None
+        reply = _compose_shaped_reply(worktree_root, sidecar, text)
+        return advisory, _response_with_text(tool_response, reply)
+    except Exception:  # noqa: BLE001 -- a PostToolUse op never bricks the dispatch
+        return None
+
+
 @register_op("hooks.agent_postuse_dispatch")
 async def _handler(params: dict, repo_root=None) -> dict:
     payload = payload_of(params)
@@ -185,9 +280,18 @@ async def _handler(params: dict, repo_root=None) -> dict:
         if text:
             texts.append(text)
 
+    shaped = None
+    if isinstance(flat_params, dict) and "tool_response" in flat_params:
+        shaped = await asyncio.to_thread(_shape_agent_reply, flat_params, repo_root)
+    if shaped:
+        texts.append(shaped[0])
+
     if not texts:
         return no_advisory()
-    return post_advisory("\n\n".join(texts))
+    envelope = post_advisory("\n\n".join(texts))
+    if shaped and shaped[1] is not None:
+        envelope["hookSpecificOutput"]["updatedToolOutput"] = shaped[1]
+    return envelope
 
 
 # DoE hooks.json (2e63a74d9) names this op by the script-basename convention

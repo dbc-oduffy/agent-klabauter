@@ -531,6 +531,20 @@ def _splice_receipt_block(
     return doc_text[:idx] + _receipt_block(key, session_id, agent_id, agent_type, stamped_at) + doc_text[idx:]
 
 
+def _splice_freshness_token(doc_text: str) -> str:
+    """Stamp an engine-issued freshness token before the frontmatter's closing
+    fence; a doc without the fence is returned unspliced (fail-open)."""
+    from coordinator_core.subagent_sandbox import sidecar_freshness
+
+    if not doc_text.startswith("---\n"):
+        return doc_text
+    close = doc_text.find("\n---\n", 3)
+    if close == -1:
+        return doc_text
+    idx = close + 1
+    return doc_text[:idx] + sidecar_freshness.token_line(sidecar_freshness.issue_token()) + doc_text[idx:]
+
+
 def _splice_review_receipt(doc_text: str, session_id: str, agent_id: str, agent_type: str, stamped_at: str) -> str:
     """Reviewer-keyed wrapper over ``_splice_receipt_block`` -- kept so
     ``_provision``'s reviewer branch reads as "splice the review receipt",
@@ -1766,6 +1780,8 @@ def _provision(payload: Dict[str, Any], policy_path: Optional[str], cwd: Optiona
             agent_type or "", subagent_type or "", {_INTEGRATOR_AGENT_TYPE}
         )
         doc_text = _splice_integrator_receipt(doc_text, str(session_id), agent_id or "", stamped_type, spawned_at)
+
+    doc_text = _splice_freshness_token(doc_text)
 
     if sanitized_provision_key is not None:
         # SUBSUME: deterministic + idempotent path mode (provision_key present).

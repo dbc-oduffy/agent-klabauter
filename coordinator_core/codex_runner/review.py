@@ -7,6 +7,7 @@ command events and the result carries `confinement: {breached, paths, basis}`.
 """
 from __future__ import annotations
 
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.identity_env import provider_identity_env
 
 import json
@@ -44,7 +45,6 @@ from coordinator_core.codex_runner.resolve import (
     resolve_codex,
 )
 
-CODEX_TIMEOUT_S = 900
 INPUT_DIRNAME = "input"
 EVENTS_FILE = "events.jsonl"
 STDERR_FILE = "stderr.txt"
@@ -291,7 +291,7 @@ def run(req: RunRequest, run_dir: Path, on_spawn: OnSpawn) -> RunResult:
     argv = argv_prefix + [
         "exec", "--json", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
         "--output-schema", str(findings_schema_path()),
-        "-o", str(last_path),
+        "-o", str(last_path), *reduction("codex", "read"),
         _prompt(staged, run_dir),
     ]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform.startswith("win") else 0
@@ -310,16 +310,11 @@ def run(req: RunRequest, run_dir: Path, on_spawn: OnSpawn) -> RunResult:
             return _failed(run_id, f"codex spawn failed: {exc}")
         try:
             on_spawn(proc.pid)
+            rc = proc.wait()
         except BaseException:
             proc.kill()
             proc.wait()
             raise
-        try:
-            rc = proc.wait(timeout=CODEX_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            return _failed(run_id, f"codex timed out after {CODEX_TIMEOUT_S}s", codex_pid=proc.pid)
 
     events = _events(events_path)
     usage = _usage(events)

@@ -72,7 +72,9 @@ def test_root_entry_is_refused_even_when_listed_in_halted(repo, scratch):
 
 def test_nested_entry_of_halted_segment_is_excused(repo, scratch):
     (scratch / "repo" / "synthesis.md").unlink()
-    out = _close(repo, scratch, halted_segments=["repo"])
+    (scratch / "web").mkdir()
+    (scratch / "web" / "sweep.md").write_text("web sweep\n")
+    out = _close(repo, scratch, halted_segments=["repo"], segment_dirs=["repo", "web"])
     assert out["exit_code"] == 0 and out["committed"] is True, out
 
 

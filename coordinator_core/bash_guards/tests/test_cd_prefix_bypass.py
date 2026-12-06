@@ -123,6 +123,7 @@ from typing import Callable, Dict, Optional
 
 import pytest
 
+from coordinator_core.git import repo_root
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards import dispatch_checks as dc
 from coordinator_core.bash_guards import block_subagent_commit as commit_guard
@@ -708,6 +709,7 @@ class TestBlanketGitAdd:
     def test_bypass_matrix(self, monkeypatch, tmp_path: Path):
         fake_meta_root = tmp_path / "home" / ".claude"
         fake_meta_root.mkdir(parents=True)
+        (fake_meta_root / ".git").mkdir()
 
         def fake_run_git(args, cwd=None, timeout=2.0, extra_env=None):
             if args[:2] == ["rev-parse", "--show-toplevel"]:
@@ -715,6 +717,7 @@ class TestBlanketGitAdd:
             return 1, ""
 
         monkeypatch.setattr(dc._dc_git_probe, "_run_git", fake_run_git)
+        monkeypatch.setattr(repo_root, "show_toplevel", lambda cwd=None: str(fake_meta_root))
         monkeypatch.setattr(
             dc.os.path, "expanduser", lambda p: str(tmp_path / "home") if p == "~" else p
         )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from coordinator_core.ipc import resolve_op_repo_key
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit import run_close, sibling_status
 from coordinator_core.warp_fire import fire_command
@@ -136,6 +137,29 @@ def test_no_join_inputs_key_without_after_external(tmp_path):
 
 def test_registered_handler(tmp_path):
     _fan(tmp_path)
-    out = sibling_status._handler({"parent_id": PARENT}, tmp_path)
+    (tmp_path / ".git").mkdir()
+    key = resolve_op_repo_key(sibling_status.SIBLING_STATUS_OP, tmp_path)
+    assert key == tmp_path
+    out = sibling_status._handler({"parent_id": PARENT}, key)
     assert out["exit_code"] == 0
+    assert sibling_status._handler({"parent_id": PARENT}, tmp_path)["exit_code"] == 0
     assert sibling_status._handler({"parent_id": PARENT}, None)["exit_code"] == 1
+
+
+def test_linked_checkouts_each_resolve_to_their_own_root(tmp_path):
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git, seed_repo
+
+    main = seed_repo(tmp_path / "main")
+    linked = tmp_path / "linked"
+    _git(["worktree", "add", "-q", "-b", "side", str(linked)], main)
+    _fan(main)
+    _fan(linked)
+    (linked / c.status_rel("A")).write_text(
+        json.dumps({"status": c.STATUS_HALTED, "parent_id": PARENT}), encoding="utf-8"
+    )
+    for root in (main, linked):
+        key = resolve_op_repo_key(sibling_status.SIBLING_STATUS_OP, root)
+        assert key is not None and Path(key).resolve() == root.resolve()
+        out = sibling_status._handler({"parent_id": PARENT}, key)
+        assert out["exit_code"] == 0
+        assert out["siblings"][0]["status"] == ("halted" if root == linked else "landed")

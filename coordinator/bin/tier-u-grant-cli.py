@@ -52,6 +52,8 @@
 #                                                  session's broad test run (scoped, expiring,
 #                                                  issuer = the calling session, never argv).
 #                                                  A refusal exits 1 with its reason.
+#                                                  A G-EM-less box is granted from the fleet
+#                                                  G-EM's box as <box_id>:<session>.
 #   group-em-revoke <grantee>                  -> suite_grant.revoke_suite_grant(): withdraws
 #                                                  the caller's own grant to <grantee>;
 #                                                  idempotent.
@@ -88,7 +90,8 @@ def _import_module():
 
 _SUBCOMMANDS = (
     "subcommands: grant | read | check | revoke [--only-ceremony <name>] | "
-    "group-em-grant <grantee | box_id:session> <note> [--ttl-minutes N] [--repo <root>] | "
+    "group-em-grant <grantee | box_id:session> <note> [--ttl-minutes N] [--repo <root>] "
+    "(a G-EM-less box is granted from the fleet G-EM's box as <box_id>:<session>) | "
     "group-em-revoke <grantee>"
 )
 
@@ -201,22 +204,21 @@ def main(argv: list[str]) -> int:
 
     try:
         mod = _import_module()
-    except RuntimeError as exc:
-        print(f"tier-u-grant-cli: engine-root resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(f"tier-u-grant-cli: coordinator_core.session.grant not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message as engine_message
+
+        print(engine_message("tier-u-grant-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if subcmd in ("grant", "revoke", "group-em-grant", "group-em-revoke"):
         try:
             directive = _grant_directive_module()
         except (RuntimeError, ImportError) as exc:
-            print(
-                f"tier-u-grant-cli: coordinator_core.session.grant_directive not "
-                f"importable: {exc}",
-                file=sys.stderr,
-            )
+            import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+            from engine_failure import EFFECT_NOT_RUN, message as engine_message
+
+            print(engine_message("tier-u-grant-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
             return _TRANSPORT_FAIL
         if subcmd == "group-em-grant" and rest and ":" in rest[0]:
             _name_relay_issuer()
@@ -241,11 +243,10 @@ def main(argv: list[str]) -> int:
         try:
             directive = _grant_directive_module()
         except (RuntimeError, ImportError) as exc:
-            print(
-                f"tier-u-grant-cli: coordinator_core.session.grant_directive not "
-                f"importable: {exc}",
-                file=sys.stderr,
-            )
+            import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+            from engine_failure import EFFECT_NOT_RUN, message as engine_message
+
+            print(engine_message("tier-u-grant-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
             return _TRANSPORT_FAIL
         code, message = directive.run_grant_directive(["check"])
         if code == 0:

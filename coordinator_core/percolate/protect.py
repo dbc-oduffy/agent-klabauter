@@ -3,6 +3,8 @@ from __future__ import annotations
 import fnmatch
 import re
 
+from coordinator_core.percolate.wire_literals import embedded_list_member_spans
+
 # Terminated, so no token is a prefix of another: restoring PROTECTED-LITERAL-1 must not
 # rewrite the head of PROTECTED-LITERAL-14 (that left '<literal-1>4' in published bytes).
 _TOKEN_TEMPLATE = 'PROTECTED-LITERAL-{index}-END'
@@ -49,13 +51,32 @@ def mask_protected_literals(
         return text, {}
     ordered = sorted(dict.fromkeys(literals), key=len, reverse=True)
     restore_map: dict[str, str] = {}
+    segments = _unprotected_split(text, set(ordered), rel_path)
     for index, literal in enumerate(ordered):
-        if not literal or literal not in text:
+        if not literal or not any(literal in seg for seg, free in segments if not free):
             continue
         token = _TOKEN_TEMPLATE.format(index=index)
-        text = text.replace(literal, token)
+        segments = [(seg if free else seg.replace(literal, token), free) for seg, free in segments]
         restore_map[token] = literal
-    return text, restore_map
+    return ''.join(seg for seg, _ in segments), restore_map
+
+
+def _unprotected_split(text: str, literals: set[str], rel_path: str | None) -> list[tuple[str, bool]]:
+    """`(segment, free)` pieces of `text`; a `free` piece is a quoted protected literal that is
+    a member of a bracketed list inside a larger string, so it takes the transform like prose."""
+    if rel_path is None or not any(lit[:1] in ('"', "'") for lit in literals) or not any(
+        lit in text for lit in literals
+    ):
+        return [(text, False)]
+    pieces: list[tuple[str, bool]] = []
+    cursor = 0
+    for start, end in embedded_list_member_spans(rel_path, text):
+        if text[start:end] in literals:
+            pieces.append((text[cursor:start], False))
+            pieces.append((text[start:end], True))
+            cursor = end
+    pieces.append((text[cursor:], False))
+    return pieces
 
 
 #: invariant: span token indexes never collide with `mask_protected_literals` indexes (from 0); both restore by plain replace.

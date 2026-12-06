@@ -15,7 +15,7 @@ and `pair_stop.stop_warm_pair` for the length of the swap.
 
 Units. `max_gap_ms` is wall between consecutive answers. `p50_ms` is the median wall round trip of
 answered requests. `max_process_ms` is the largest per-request CPU time of the calling thread
-(`time.thread_time`): the DR-344 bar is process time, never wall. It is the caller's own cost;
+(`time.thread_time`): the bar is process time, never wall. It is the caller's own cost;
 server-side CPU is not in it. For a door caller it is the spawned door's own user plus kernel CPU
 (`GetProcessTimes`); the parent-side `CreateProcess` cost is not in it. `no_response` counts requests that got no evaluated answer.
 
@@ -65,7 +65,7 @@ PROCESS_BUDGET_MS = 200.0
 HOOK_METHOD = "warm_guard.evaluate"
 DOOR_HOOK_ENTRYPOINT = "hooks.preuse_bash_dispatch"
 #: The door's one-line fail-open advisory (`door_engine_failure_allow_envelope`): the guard did not run.
-DOOR_FAIL_OPEN_MARKER = "guard not evaluated"
+DOOR_FAIL_OPEN_MARKER = "guard did not run"
 #: A door that has not exited by now is a no response; the door's own live bound is 8000ms.
 DOOR_CALL_TIMEOUT_SECS = 15.0
 _DOOR_DIR = Path(__file__).resolve().parents[1] / "warm" / "door"
@@ -219,6 +219,13 @@ class PhaseClock:
         orig_spawn = client.spawn_detached
         orig_wait = breadcrumb.wait_for_successor_answer
         orig_stamp = skew.replace_engine_stamp_bytes
+        orig_head = skew.replace_engine_source_head_bytes
+        old_head: Optional[bytes] = None
+        if root is not None:
+            try:
+                old_head = skew.read_engine_source_head_bytes(root)
+            except Exception:  # noqa: BLE001 -- no readable record: every write counts
+                old_head = None
         orig_stop = pair_stop.stop_warm_pair
 
         @contextlib.contextmanager
@@ -245,6 +252,13 @@ class PhaseClock:
                 self.mark("token_flip", last=True)
             return result
 
+        def head(*args, **kwargs) -> None:
+            result = orig_head(*args, **kwargs)
+            written = args[1] if len(args) > 1 else kwargs.get("head_bytes")
+            if old_head is None or written != old_head:
+                self.mark("token_flip", last=True)
+            return result
+
         def stop(*args, **kwargs):
             self.mark("old_pair_stop")
             try:
@@ -258,6 +272,7 @@ class PhaseClock:
                 (client, "spawn_detached", spawn),
                 (breadcrumb, "wait_for_successor_answer", wait),
                 (skew, "replace_engine_stamp_bytes", stamp),
+                (skew, "replace_engine_source_head_bytes", head),
                 (pair_stop, "stop_warm_pair", stop),
             ):
                 stack.enter_context(mock.patch.object(module, attr, fn))
@@ -437,7 +452,7 @@ def door_binary(root: Path) -> Optional[Path]:
 
 
 def _child_cpu_ms(proc: "subprocess.Popen") -> float:
-    """User plus kernel CPU of an exited child, in ms (process time, the DR-344 axis); 0.0 where
+    """User plus kernel CPU of an exited child, in ms (process time); 0.0 where
     the platform gives none."""
     if sys.platform != "win32":
         return 0.0

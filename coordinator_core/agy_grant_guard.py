@@ -1,8 +1,8 @@
 """Agy headless read grants and the tamper guard over them.
 
-Agy has no read-only workspace grant: an `--add-dir` is writable under `--mode accept-edits`. The one
-subtree its stage reads outside the repo is the generated plugin skills, so that is the only dir granted;
-this module hashes it before and after the stage so a write into it is detected, not prevented.
+Agy has no read-only workspace grant: an `--add-dir` is writable under `--mode accept-edits`. A stage reads
+the installed settings-home `bin/` and `unimatrix/` outside the repo, so those are granted; this module hashes
+their code surfaces before and after the stage so a write into them is detected, not prevented.
 """
 
 from __future__ import annotations
@@ -18,8 +18,9 @@ from coordinator_core._settings_home import settings_home
 
 REFUSAL_KIND = "agy_grant_tamper"
 MARKER_NAME = "agy-grant-tamper.json"
-# Measured read set of a headless Agy EM stage (transcript of the 1a run): <plugin tree>/skills/*/SKILL.md.
-_SKILLS_RELPATH = Path("unimatrix") / "agy-plugin" / "skills"
+_UNIMATRIX_ROOT = "unimatrix"
+_RUNTIME_SUFFIXES = (".log", ".lock", ".pid", ".tmp")
+_UNIMATRIX_CODE_SUBTREES = frozenset({"_unimatrix", "lib", "agy-plugin"})
 
 
 def grant_dirs(environ: Mapping[str, str] | None = None) -> list[Path]:
@@ -27,22 +28,46 @@ def grant_dirs(environ: Mapping[str, str] | None = None) -> list[Path]:
     environ = os.environ if environ is None else environ
     override = environ.get("COORDINATOR_SETTINGS_HOME")
     home = Path(override) if override else settings_home()
-    skills = home / _SKILLS_RELPATH
-    return [skills] if skills.is_dir() else []
+    return [d for d in (home / "bin", home / "unimatrix") if d.is_dir()]
+
+
+def _hash_file(path: str, out: dict[str, str]) -> None:
+    try:
+        with open(path, "rb") as fh:
+            out[path] = hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        out[path] = "unreadable"
+
+
+def _walk_tree(root: str, out: dict[str, str]) -> None:
+    for dirpath, names, files in os.walk(root):
+        names[:] = [n for n in names if n != "__pycache__"]
+        for name in files:
+            if not name.endswith(_RUNTIME_SUFFIXES):
+                _hash_file(os.path.join(dirpath, name), out)
 
 
 def snapshot(dirs) -> dict[str, str]:
-    """{path: sha256} for every file under `dirs`; content-hashed, so a restored mtime hides nothing."""
+    """{path: sha256} for the code surfaces under `dirs`; content-hashed, so a restored mtime hides nothing.
+
+    A root named `unimatrix` hashes only its top-level *.py and the _unimatrix/, lib/ and agy-plugin/ subtrees
+    (an allowlist: its runtime files must never read as tamper); any other root hashes whole. `__pycache__` and `*.log`/`*.lock`/`*.pid`/`*.tmp` files are skipped.
+    """
     out: dict[str, str] = {}
     for root in dirs:
-        for dirpath, _names, files in os.walk(root):
-            for name in files:
-                path = os.path.join(dirpath, name)
-                try:
-                    with open(path, "rb") as fh:
-                        out[path] = hashlib.sha256(fh.read()).hexdigest()
-                except OSError:
-                    out[path] = "unreadable"
+        if os.path.basename(os.path.normpath(root)) != _UNIMATRIX_ROOT:
+            _walk_tree(os.fspath(root), out)
+            continue
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in entries:
+            path = os.path.join(root, name)
+            if name in _UNIMATRIX_CODE_SUBTREES and os.path.isdir(path):
+                _walk_tree(path, out)
+            elif name.endswith(".py") and os.path.isfile(path):
+                _hash_file(path, out)
     return out
 
 

@@ -27,8 +27,7 @@ REM fallback is what makes a `~/.claude` synced between a Mac and a Windows
 REM box self-healing instead of a permanent rc=3 path-not-found failure: each
 REM launcher carries the OTHER platform's interpreter path, and falling back
 REM on non-existence is the only repair that is correct on whichever platform
-REM is actually running. See DR-303 (docs/decisions/DR-303-windows-spawn-
-REM economics-is-a-fix-not-a-desig.md) for the cache rung's own rationale.
+REM is actually running.
 REM
 REM No `enabledelayedexpansion`: with it on, cmd.exe scans the WHOLE command
 REM line -- including whatever %* substitutes in -- for `!...!` tokens before
@@ -51,7 +50,7 @@ if not "%_pytest%"=="%_py%" set "_py="
 if not "%_py%"=="" if exist "%_py%" goto :run_baked
 set "_py="
 
-REM Host-local resolution cache (DR-303 / windows-interpreter-bake-is-empty):
+REM Host-local resolution cache (windows-interpreter-bake-is-empty):
 REM lives under %LOCALAPPDATA%, which never syncs between machines, so it
 REM cannot be poisoned by a Mac/Windows-synced settings-home the way a bake
 REM can. Guarded by `if exist`/non-empty exactly like the bake rung above --

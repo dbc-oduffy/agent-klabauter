@@ -781,3 +781,67 @@ def test_compose_only_reads_frontmatter_for_requested_plugin_keys(plugin_home, c
 def test_is_harness_builtin_type():
     assert mod.is_harness_builtin_type("general-purpose")
     assert not mod.is_harness_builtin_type("likeness")
+
+
+def _stale_cache_and_source(home: Path, *, source_version: str, directory: bool) -> "tuple[Path, Path]":
+    plugins = home / ".claude" / "plugins"
+    cache = plugins / "cache" / "mkt" / "rag-ue" / "0.1.0" / "agents" / "belt.md"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("---\nmodel: sonnet\n---\nSTALE CACHE TEXT\n", encoding="utf-8")
+    if directory:
+        source_root = home / "checkout" / "rag-ue"
+    else:
+        source_root = plugins / "marketplaces" / "mkt" / "plugins" / "rag-ue"
+    source = source_root / "agents" / "belt.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("---\nmodel: opus\n---\nCURRENT SOURCE TEXT\n", encoding="utf-8")
+    (source_root / ".claude-plugin").mkdir()
+    (source_root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "rag-ue", "version": source_version}), encoding="utf-8"
+    )
+    installed = {"rag-ue@mkt": [{"installPath": str(cache.parent.parent), "version": "0.1.0"}]}
+    (plugins / "installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": installed}), encoding="utf-8")
+    if directory:
+        known = {"mkt": {"source": {"source": "directory", "path": str(source_root)}, "installLocation": str(source_root)}}
+        (plugins / "known_marketplaces.json").write_text(json.dumps(known), encoding="utf-8")
+    return cache, source
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_a_stale_cache_never_beats_a_newer_source_checkout(tmp_path: Path, directory: bool) -> None:
+    cache, source = _stale_cache_and_source(tmp_path, source_version="0.2.0", directory=directory)
+    assert mod.plugin_agent_model("rag-ue:belt", home=tmp_path) == ("opus", source)
+    resolved = mod.resolve_plugin_agent("rag-ue:belt", home=tmp_path)
+    assert resolved.path == source
+    assert resolved.version == "0.2.0"
+    assert resolved.superseded_path == cache
+    assert resolved.superseded_version == "0.1.0"
+    assert "claude plugin update rag-ue" in (resolved.refresh_remedy or "")
+
+
+def test_a_cache_not_older_than_its_source_is_still_chosen(tmp_path: Path) -> None:
+    cache, _ = _stale_cache_and_source(tmp_path, source_version="0.1.0", directory=False)
+    resolved = mod.resolve_plugin_agent("rag-ue:belt", home=tmp_path)
+    assert resolved.path == cache
+    assert resolved.version == "0.1.0"
+    assert resolved.superseded_path is None
+    assert resolved.refresh_remedy is None
+
+
+def test_an_unparseable_source_version_does_not_displace_the_cache(tmp_path: Path) -> None:
+    cache, _ = _stale_cache_and_source(tmp_path, source_version="e599fbcef8b3", directory=False)
+    assert mod.resolve_plugin_agent("rag-ue:belt", home=tmp_path).path == cache
+
+
+def test_a_hash_versioned_cache_is_not_displaced_by_a_newer_source(tmp_path: Path) -> None:
+    cache, _ = _stale_cache_and_source(tmp_path, source_version="0.2.0", directory=False)
+    hashed = cache.parent.parent.parent / "e599fbcef8b3"
+    cache.parent.parent.rename(hashed)
+    installed = {"rag-ue@mkt": [{"installPath": str(hashed), "version": "e599fbcef8b3"}]}
+    (tmp_path / ".claude" / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": installed}), encoding="utf-8"
+    )
+    resolved = mod.resolve_plugin_agent("rag-ue:belt", home=tmp_path)
+    assert resolved.path == hashed / "agents" / "belt.md"
+    assert resolved.superseded_path is None
+    assert resolved.refresh_remedy is None

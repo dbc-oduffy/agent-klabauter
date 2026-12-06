@@ -819,12 +819,23 @@ _PREP_GUARDS_JS = (
     # A null prep passes only as `_verifyOnly`; the guard line below stays the one single-exit composition rewrites.
     "  if (_reviewPrep || !_verifyOnly)\n"
     "  if (!_reviewPrep || (!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && !_verifyOnly)) { "
+    "const _prepCause = []; "
+    "if (_reviewPrep?.verdict) _prepCause.push('prep verdict: ' + _reviewPrep.verdict); "
+    "if (_reviewPrep?.error) _prepCause.push('prep error: ' + "
+    "(typeof _reviewPrep.error === 'string' ? _reviewPrep.error : JSON.stringify(_reviewPrep.error))); "
+    "if (!_prepCause.length) _prepCause.push(_reviewPrep ? 'prep reply incomplete: no verdict or error' "
+    ": typeof _prepAgentRejection !== 'undefined' && _prepAgentRejection "
+    "? 'prep agent rejected: ' + _prepAgentRejection : 'prep reply absent'); "
+    "const _prepWithheld = new Set(typeof _notStarted === 'undefined' ? [] : _notStarted); "
+    "if (typeof _manifest !== 'undefined') { "
+    "for (const r of [...(_manifest?.owed ?? []), ...(_manifest?.gated ?? []), ...(_manifest?.slot_withheld ?? [])]) "
+    "if (r?.id) _prepWithheld.add(r.id); } "
     "if (!(typeof _metBySinceHaltSkip === 'function' && _metBySinceHaltSkip()) && "
     "!(typeof _alreadyDeliveredClose === 'function' && await _alreadyDeliveredClose())) "
-    f"return {{ halted: {_js_string_literal(NO_SLICES_HALT)} + ' (prep verdict: ' + "
-    f"String(_reviewPrep?.verdict ?? 'none') + ')' + "
+    f"return {{ halted: {_js_string_literal(NO_SLICES_HALT)} + ' (' + _prepCause.join('; ') + ')' + "
     "(Array.isArray(_reviewPrep?.excluded) && _reviewPrep.excluded.length "
-    "? '; excluded: ' + _reviewPrep.excluded.map(e => e.path + ': ' + e.reason).join(', ') : ''), "
+    "? '; excluded: ' + _reviewPrep.excluded.map(e => e.path + ': ' + e.reason).join(', ') : '') + "
+    "(_prepWithheld.size ? '; withheld rows still owed: ' + [..._prepWithheld].join(', ') : ''), "
     f"reason: {_js_string_literal(_NO_SLICES_REFUSAL)} + "
     "((typeof _alreadyDeliveredRefusal === 'string' && _alreadyDeliveredRefusal) "
     "? ' Already-delivered claim refused: ' + _alreadyDeliveredRefusal : ''), "
@@ -838,10 +849,8 @@ _GROUP_PREP_REFUSAL = (
     "Re-run the review."
 )
 
-_PREP_BUSY_RETRIES = 5
-#: A -32004 on the prep call is indeterminate: the op may have stored its reply. The agent re-runs
-#: the same call (it reads the stored record) this many times before returning the error as `prep`.
-_PREP_INDETERMINATE_RETRIES = 2
+_PREP_RERUN_WAIT_FIRST_S = 10
+_PREP_RERUN_WAIT_CEILING_S = 120
 PREP_BUSY_HALT = "review.prep stayed busy after retries"
 REVIEW_REJECTED_HALT = "review agents rejected"
 _REVIEW_REJECTED_REFUSAL = (
@@ -863,9 +872,8 @@ _REVIEW_REJECTED_JS = (
 )
 PREP_MALFORMED_HALT = "review.prep reply carried a non-array slices"
 
-#: Total prep asks (first plus re-asks) for a reply with a null error, an empty slices array and
-#: product files: a transient empty freeze, not a refusal. Exhausting it halts with EMPTY_PREP_HALT.
-_PREP_EMPTY_ATTEMPTS = 4
+_PREP_EMPTY_BACKOFF_BASE_MS = 100
+_PREP_EMPTY_BACKOFF_CEILING_MS = 30000
 EMPTY_PREP_HALT = "review prep returned empty slices with a null error"
 _EMPTY_PREP_REFUSAL = (
     "review prep kept returning an empty slices list with no error over a diff with product files; "
@@ -877,12 +885,14 @@ _PREP_EMPTY_RETRY_JS = (
     "  const _prepEmptyNullError = (p) => !!(p && p.error == null && Array.isArray(p.slices) && !p.slices.length && "
     "p.verdict !== 'single-reviewer-ok' && (p.product_files ?? 0) > 0);\n"
     "  let _prepEmptyAttempts = 1;\n"
-    f"  while (_prepEmptyNullError(_reviewPrep) && _prepEmptyAttempts < {_PREP_EMPTY_ATTEMPTS}) {{ "
+    "  while (_prepEmptyNullError(_reviewPrep)) { "
+    f"await new Promise((res) => setTimeout(res, Math.min({_PREP_EMPTY_BACKOFF_BASE_MS} * 2 ** Math.min(_prepEmptyAttempts - 1, 20), "
+    f"{_PREP_EMPTY_BACKOFF_CEILING_MS}))); "
     "_prepEmptyAttempts++; const _prepAgain = await _prepAsk(); if (!_prepAgain) break; "
     "for (const k of Object.keys(_reviewPrep)) delete _reviewPrep[k]; Object.assign(_reviewPrep, _prepAgain); }\n"
     "  if (_prepEmptyNullError(_reviewPrep)) "
     f"return {{ halted: {_js_string_literal(EMPTY_PREP_HALT)} + ' (' + _prepEmptyAttempts + ' attempts; product_files: ' + "
-    "_reviewPrep.product_files + ')', "
+    "_reviewPrep.product_files + ')' + (_prepAgentRejection ? '; prep agent rejected: ' + _prepAgentRejection : ''), "
     f"reason: {_js_string_literal(_EMPTY_PREP_REFUSAL)}, "
     "prep: _reviewPrep, wave: null, integration: null };\n"
 )
@@ -927,8 +937,9 @@ _WAVE_RETRY_EMPTY_JS = (
 )
 
 #: With `prep_in_wave` the review-wave block binds these after the wave, from the replies the
-#: agents returned beside their reviews. `_reviewPrep` is the first reply without an error with
-#: every reply's slices merged by id (when the relayed slices are all empty, the slice ids the wave reviews name stand in -- the stored reply, not the relay, is authoritative); when every reply errored it is the first reply, else null.
+#: agents returned beside their reviews. Successful slices are merged by id, with review ids
+#: standing in for omitted slices when a successful prep reply exists. With no usable slices,
+#: retain a whole-diff success or the terminal error and available diagnostics. No replies yield null.
 _PREP_FROM_WAVE_JS = (
     "  const _prepReplies = _waveRaw.map(r => (r && r.prep) ? r.prep : null).filter(p => p);\n"
     f"  const _busyPrefix = {_js_string_literal(REVIEW_PREP_BUSY_PREFIX)};\n"
@@ -1018,19 +1029,27 @@ _PREP_FROM_WAVE_JS = (
     "    else if (_own.length) r.review.slice_id = _own.map(_sid).join('+');\n"
     "  }\n"
     "  const _reviewPrep = (() => {\n"
+    "    if (!_prepReplies.length) return null;\n"
     "    const ok = _prepReplies.find(p => !p.error);\n"
-    "    if (!ok) return _prepReplies[0] ?? null;\n"
     "    const seen = new Set();\n"
     "    const merged = [];\n"
-    "    for (const p of _prepReplies) for (const s of (Array.isArray(p.slices) ? p.slices : [])) {\n"
+    "    for (const p of _prepReplies) for (const s of (!p.error && Array.isArray(p.slices) ? p.slices : [])) {\n"
     "      if (!seen.has(s.id)) { seen.add(s.id); merged.push(s); }\n"
     "    }\n"
-    "    if (!merged.length) for (const r of _waveRaw) {\n"
-    "      const id = r && r.review && typeof r.review.slice_id === 'string' ? r.review.slice_id : '';\n"
+    "    if (ok && !merged.length) for (const r of _waveRaw) {\n"
+    "      const id = r && !r.prep?.error && typeof r.review?.slice_id === 'string' ? r.review.slice_id : '';\n"
     "      for (const sid of id.split('+').filter(Boolean)) if (!seen.has(sid)) {\n"
     "        seen.add(sid);\n"
     "        merged.push({ id: sid, files: [], diff_path: null, sidecar_path: r.review.sidecar_path ?? null, contract_blocks: 0 });\n"
     "      }\n"
+    "    }\n"
+    "    if (!merged.length) {\n"
+    "      const whole = _prepReplies.find(p => !p.error && p.verdict === 'single-reviewer-ok' && (p.product_files ?? 0) > 0);\n"
+    "      if (whole) return { ...whole, slices: merged };\n"
+    "      const failed = _prepReplies.find(p => p.error);\n"
+    "      const verdict = failed?.verdict || _prepReplies.find(p => p.verdict)?.verdict;\n"
+    "      const excluded = _prepReplies.find(p => Array.isArray(p.excluded) && p.excluded.length)?.excluded;\n"
+    "      return { ...ok, ...failed, slices: merged, ...(verdict ? { verdict } : {}), ...(excluded ? { excluded } : {}) };\n"
     "    }\n"
     "    return { ...ok, slices: merged, ...(_foreignAdvisories.length ? { advisories: _foreignAdvisories } : {}) };\n"
     "  })();\n"
@@ -1134,11 +1153,14 @@ def _wave_prep_instruction(
         f"given, add it as `\"session_id\"`.{leg_note}{group_note} The op computes once per run: concurrent "
         f"callers read one stored reply. Return the reply verbatim as `prep`, beside your review as "
         f"`review`. An error beginning `{REVIEW_PREP_BUSY_PREFIX}` is not a refusal: re-run the same "
-        f"call, up to {_PREP_BUSY_RETRIES} times, and if it is still busy return `prep` alone. Any other "
+        f"call, waiting {_PREP_RERUN_WAIT_FIRST_S} seconds before the first re-run and doubling the wait up to "
+        f"{_PREP_RERUN_WAIT_CEILING_S} seconds, for as long as it stays busy (state one line naming the busy "
+        f"error before each wait), and return `prep` alone once it answers anything else. Any other "
         f"non-null error in the reply is a refusal: return `prep` alone. A JSON-RPC error code -32004 "
         f"from the call is indeterminate, never a refusal: the op may have stored its reply, so re-run "
-        f"the same call (it reads the stored record), up to {_PREP_INDETERMINATE_RETRIES} times; if it "
-        f"still errors, return `prep` as `{{\"error\": \"<the verbatim error message>\", \"slices\": []}}`. "
+        f"the same call (it reads the stored record) with the same doubling wait for as long as it answers "
+        f"-32004; when it answers any other error, return `prep` as "
+        f"`{{\"error\": \"<the verbatim error message>\", \"slices\": []}}`. "
         f"The reply is large: when the shell cut its output short, re-run the same call with its output "
         f"redirected to `{reply_file}` in your scratchpad and Read exactly that file whole, never "
         f"another reply file. Never complete, abbreviate "
@@ -1167,6 +1189,15 @@ _REVERIFY_AGENT_TYPE = "coordinator:test-runner"
 _REVERIFY_EFFORT = "low"
 _SIGNAL_PERSONA_EFFORT = "medium"
 
+#: invariant: `_testRelayRecord` exists only in the composed ask script; the typeof guard keeps a bare review phase valid.
+def _reverify_worker_on_error_js(agent_type: str) -> str:
+    """Catch statement recording a re-verify worker rejection under the worker call's own label."""
+    return f"if (typeof _testRelayRecord === 'function') _testRelayRecord({_js_string_literal('review:' + agent_type)}, e);"
+
+_REVERIFY_HOST_ON_ERROR_JS = (
+    "if (typeof _testRelayRecord === 'function') _testRelayRecord('review.reverify.host_test_leg', error);"
+)
+_REVERIFY_STATUSES = ("not_run", REVERIFY_INDETERMINATE, "pass", "fail")
 _REVERIFY_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1211,8 +1242,8 @@ _REVERIFY_SCHEMA = {
                 },
             },
         },
-        "status_before": {"type": "string"},
-        "status_after": {"type": ["string", "null"]},
+        "status_before": {"type": "string", "enum": list(_REVERIFY_STATUSES)},
+        "status_after": {"type": ["string", "null"], "enum": [*_REVERIFY_STATUSES, None]},
         "reverify_error": {"type": ["string", "null"]},
         "record": {"type": ["string", "null"]},
         "sidecar_path": {"type": "string"},
@@ -1663,12 +1694,14 @@ def _reverify_phase(
     run_js = (
         "(await (async () => {"
         " const _hostReverify = typeof engineOp === 'function'"
-        f" ? await engineOp('review.reverify.host_test_leg', {host_params}).catch(error => ({{"
+        f" ? await engineOp('review.reverify.host_test_leg', {host_params}).catch(error => {{"
+        f" {_REVERIFY_HOST_ON_ERROR_JS}"
+        " return {"
         " edited: [], failing: [], failing_detail: [], reverted: [], tests_run: 0,"
-        " status_before: 'indeterminate', reverify_error: String(error) })) : null;"
+        " status_before: 'indeterminate', reverify_error: String(error) }; }) : null;"
         f" const _reviewPrompt = {prompt_js};"
         " const worker = _hostReverify && _hostReverify.status_before !== 'fail' ? null :"
-        f" await {_degrading(call)};"
+        f" await {_degrading(call, _reverify_worker_on_error_js(agent_type))};"
         " const r = _hostReverify ? { ...worker, ..._hostReverify,"
         " reverted: worker?.reverted ?? _hostReverify.reverted,"
         " status_after: worker?.status_after ?? null,"
@@ -2245,7 +2278,8 @@ def compose_execute_review(
                 prep_phase,
                 f"  phase({_js_string_literal(prep_phase)});\n"
                 + group_await
-                + f"  const _prepAsk = () => {_degrading(prep_call)};\n"
+                + "  let _prepAgentRejection = null;\n"
+                + f"  const _prepAsk = () => {_degrading(prep_call, '_prepAgentRejection = String(e?.message ?? e);')};\n"
                 + "  const _reviewPrep = await _prepAsk();\n"
                 + _PREP_EMPTY_RETRY_JS
                 + (

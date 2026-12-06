@@ -50,7 +50,7 @@ def _run(result):
 
 def _make_claude_home(tmp_path: Path, receiver_repos: dict) -> Path:
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     lines = []
@@ -90,7 +90,7 @@ def _registered_content_root(machine_local: Path) -> Path | None:
 def _write_doe_manifest(
     claude_home: Path, tmp_path: Path, manifest: dict, content_root: Path | None = None
 ) -> None:
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     content_root = (
         content_root or _registered_content_root(machine_local) or (tmp_path / "content-root")
     )
@@ -265,7 +265,7 @@ class TestResolverExceptionMapping:
     def test_corrupt_registry_returns_setup_error(self, tmp_path, monkeypatch):
         (tmp_path / ".git").mkdir()
         claude_home = tmp_path / "claude-home"
-        machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+        machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text(
             'schema = 1\n"repos.broken" = "unterminated\n', encoding="utf-8"

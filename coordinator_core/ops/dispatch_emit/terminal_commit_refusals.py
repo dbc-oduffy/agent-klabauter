@@ -384,12 +384,29 @@ def _peer_adjusted_rows(
     return out
 
 
+def _latest_published_run_commit(worktree_root: Path, base: str, run_id: str) -> Optional[str]:
+    """The newest commit in ``base..HEAD`` whose message carries this run's ``Run-Id:`` or
+    ``Checkpoint-Run-Id:`` trailer (published run-owned work), else None. One `git log` spawn. A
+    commit without the run's trailer never qualifies, so an unrelated commit cannot move the base."""
+    if not run_id:
+        return None
+    pattern = f"^(Checkpoint-)?Run-Id:[[:space:]]*{re.escape(run_id)}[[:space:]]*$"
+    proc = run_git(
+        ["-C", str(worktree_root), "log", "-1", "--format=%H", "-E", f"--grep={pattern}", f"{base}..HEAD"]
+    )
+    sha = proc.stdout.strip() if proc.ok else ""
+    return sha or None
+
+
 def _xs_over_budget_refusal(
     worktree_root: Path, params: dict, run_id: str, request: CommitRequest
 ) -> Optional[dict]:
-    """The S-arm resize marker (``resize_arm``) when an XS-arm run's own diff against its run base
-    exceeds the XS budget, the ``xs-over-budget`` refusal when it cannot be measured, else None.
+    """The S-arm resize marker (``resize_arm``) when an XS-arm run's own diff against its measure
+    base exceeds the XS budget, the ``xs-over-budget`` refusal when it cannot be measured, else None.
     Any other arm pays nothing.
+
+    The measure base is the newest commit carrying this run's ``Run-Id:`` trailer (published
+    run-owned work) between the run base and HEAD, else the run base.
 
     The measure is the chunks' declared paths and prefixes only (the pathspec on both git
     spawns), less bookkeeping paths, the plan and cited sizing, paths a live peer holds, and
@@ -409,6 +426,8 @@ def _xs_over_budget_refusal(
     exempt = [p for p in (request.plan_path, sizing) if p]
     bookkept = xs_diff_budget.BOOKKEEPING_PREFIXES
     base = _li.run_base_for(worktree_root, run_id, params)
+    if base is not None:
+        base = _latest_published_run_commit(worktree_root, base, run_id) or base
     owned = sorted({p.rstrip("/") for c in request.chunks for p in (*c.paths, *c.prefixes) if p})
     rows = None
     if base is not None and not owned:

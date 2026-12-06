@@ -139,27 +139,53 @@ def _model_segment(model: object) -> str | None:
     return model.strip().removeprefix("claude-") or None
 
 
-_SETTINGS_ENV: dict | None = None
+_SETTINGS: dict | None = None
 
 
-def _settings_env_once() -> dict:
-    """Parse the user settings `env` block once per process (one process per refresh tick)."""
-    global _SETTINGS_ENV
-    if _SETTINGS_ENV is None:
-        _SETTINGS_ENV = _compaction_defaults()._settings_env()
-    return _SETTINGS_ENV
+def _settings_once() -> dict:
+    """Parse the user settings once per process (one process per refresh tick)."""
+    global _SETTINGS
+    if _SETTINGS is None:
+        _SETTINGS = _compaction_defaults()._settings()
+    return _SETTINGS
 
 
-def _percentage(token_count: object, context_window_size: object) -> str:
+def _settings_root() -> Path:
+    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    if home and not (new.exists() and os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(str(legacy)))):
+        return Path(home)
+    return legacy if legacy.exists() and not new.exists() else new
+
+
+def _session_observed_window(session_id: object, context_window_size: object) -> float | None:
+    """The compaction window the parent session's harness measures `used_percentage` against
+    (`compaction_defaults.observed_window` over the parent's context-window sidecar), or None.
+    A subagent row carries only `tokenCount`, so the window comes from the session; it applies
+    only to a row whose `contextWindowSize` equals the session's own."""
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    stem = "".join(c for c in session_id if c.isalnum() or c in "-_")
+    try:
+        record = json.loads((_settings_root() / "state" / "context-window" / f"{stem}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    context = record.get("context_window") if isinstance(record, dict) else None
+    if not isinstance(context, dict) or context.get("context_window_size") != context_window_size:
+        return None
+    return _compaction_defaults().observed_window(context, context_window_size)
+
+
+def _percentage(
+    token_count: object, context_window_size: object, model: object = None, observed: float | None = None
+) -> str:
     """The row's distance-to-compaction segment: tokens as a percent of the auto-compact
     threshold (100% = compaction fires), matching the main status line. Always renders SOMETHING -- never omitted -- so the
     segment is either a real percentage or the dash placeholder, never absent outright.
 
-    Mirrors `statusline.py::_percentage`'s asymmetric-clamp reasoning: a reading over 100%
-    clamps down (overstating nothing), but there is no clamp-up for a bad low reading --
-    an absent or zero `contextWindowSize`, or an absent `tokenCount`, returns the dash
-    placeholder instead of `0%`, never a confident wrong number. Division by zero is guarded
-    structurally, not caught.
+    A reading past the threshold reads above 100%. An absent or zero `contextWindowSize`, or an
+    absent `tokenCount`, returns the dash placeholder instead of `0%`, never a confident wrong
+    number. Division by zero is guarded structurally, not caught.
     """
     if not isinstance(context_window_size, (int, float)) or isinstance(context_window_size, bool):
         return _UNKNOWN_PCT
@@ -167,11 +193,13 @@ def _percentage(token_count: object, context_window_size: object) -> str:
         return _UNKNOWN_PCT
     if not isinstance(token_count, (int, float)) or isinstance(token_count, bool):
         return _UNKNOWN_PCT
-    threshold, _why = _compaction_defaults().threshold_tokens(context_window_size, _settings_env_once())
+    threshold, _why = _compaction_defaults().threshold_tokens(
+        context_window_size, _settings_once(), model=model if isinstance(model, str) else None, observed=observed
+    )
     if not threshold:
         return _UNKNOWN_PCT
     pct = round((token_count / threshold) * 100)
-    return f"{min(100, max(0, pct))}%"
+    return f"{max(0, pct)}%"
 
 
 def _effort_segment(effort: object) -> str | None:
@@ -192,10 +220,8 @@ def _session_effort(session_id: object) -> str | None:
     if not isinstance(session_id, str) or not session_id:
         return None
     stem = "".join(c for c in session_id if c.isalnum() or c in "-_")
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    root = Path(home) if home else Path.home() / ".coordinator-claude-settings"
     try:
-        text = (root / "state" / "session-effort" / stem).read_text(encoding="utf-8").strip()
+        text = (_settings_root() / "state" / "session-effort" / stem).read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return text or None
@@ -216,7 +242,12 @@ def _render_row(task: dict, columns: int | None, session_id: object = None) -> s
     if elapsed:
         fixed.append(elapsed)
     tokens = _tokens_segment(task.get("tokenCount"))
-    pct = _percentage(task.get("tokenCount"), task.get("contextWindowSize"))
+    pct = _percentage(
+        task.get("tokenCount"),
+        task.get("contextWindowSize"),
+        task.get("model"),
+        _session_observed_window(session_id, task.get("contextWindowSize")),
+    )
     # Spend and pressure read together: the percentage alone hides how much a worker is
     # actually burning once models with different window sizes share one panel.
     fixed.append(f"{tokens} ({pct})" if tokens else pct)

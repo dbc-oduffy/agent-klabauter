@@ -341,11 +341,39 @@ def _start_cleared(root: Path, path: Path, record: dict) -> Optional[dict]:
         return None
     if not _claim_start(path):
         return None
-    _notify_started(root, record)
+    if not record.get("notified"):
+        _notify_started(root, record)
+        record["notified"] = True
     record["started"] = True
     record["started_at"] = time.time()
     _write_quiet(path, record)
     return record if recovery is None else None
+
+
+def reopen_start(root: Path, run_id: str) -> bool:
+    """Undo a start claim whose refire could not be spooled: drop the `.started` marker and write
+    `started: false`, so `sweep_terminal` retries it. The start notice already sent is not repeated
+    (`notified`). True when a started record was reopened."""
+    path = _path(root, run_id)
+    if path is None:
+        return False
+    with _lock, _record_lock(path):
+        record = read(root, run_id)
+        if record is None or not record.get("started"):
+            return False
+        marker = path.with_suffix(_STARTED_SUFFIX)
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            return False
+        record["started"] = False
+        record.pop("started_at", None)
+        try:
+            _write(path, record)
+        except OSError:
+            _claim_start(path)
+            return False
+    return True
 
 
 def _admit_halted_waiter(root: Path, record: dict) -> Optional[bool]:
@@ -362,14 +390,14 @@ def _admit_halted_waiter(root: Path, record: dict) -> Optional[bool]:
         return False
     if marker.get("status") != halted_run.STATUS_HALTED:
         return None
+    witness = _holder_witness(root, run_id, marker.get("halted"))
+    if witness is None:
+        return False
     sizing = marker.get("sizing_rel") or record.get("sizing_rel")
     if not isinstance(sizing, str) or not sizing:
         return None
     if run_token.escrowed(root, run_id) is not None:
         return None
-    witness = _holder_witness(root, run_id, marker.get("halted"))
-    if witness is None:
-        return False
     return _spool_holder_recovery(
         root, run_id, sizing, 1, source=HOLDER_SOURCE, reason="stage-wait: waiter dependencies cleared",
         witness=witness,
@@ -406,11 +434,13 @@ def sweep_terminal(root: Path) -> list[dict]:
             cleared = []
             for blocker in typed:
                 try:
-                    if blocker_check.evaluate(Path(root), blocker).cleared:
+                    if blocker_check.evaluate(Path(root), blocker).cleared or (
+                        blocker["kind"] == "run_end" and _landed_cleared(root, blocker["ref"])
+                    ):
                         cleared.append(blocker)
                 except Exception:  # noqa: BLE001 -- an unreadable blocker stays parked
                     continue
-            if not cleared:
+            if typed and not cleared:
                 continue
             started = _drop_cleared(root, path, record, typed, cleared)
         if started is not None:
@@ -516,7 +546,9 @@ def _spool_holder_recovery(
 
 
 def resume_halted_holders(root: Path, now: Optional[float] = None) -> list[dict]:
-    """Resume halted holders whose typed wait records prove clearance, or release an uncontended waiter."""
+    """Resume halted holders whose typed wait records prove clearance, or release an uncontended waiter.
+
+    `now` is accepted for caller compatibility and unused."""
     from coordinator_core.ops.dispatch_emit import (
         blocker_check, halt_pauses, pause_resume,
     )

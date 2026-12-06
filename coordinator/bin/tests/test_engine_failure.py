@@ -113,6 +113,21 @@ def test_indeterminate_says_it_may_have_completed_whatever_the_effect(ef) -> Non
     assert "did not run" not in text.split("\n")[1]
 
 
+def test_may_have_completed_effect_headline_and_action_for_every_cause(ef) -> None:
+    for cause in ef.CAUSES:
+        text = ef.message("t", _exc_for(ef, cause), effect=ef.EFFECT_MAY_HAVE_COMPLETED, cause=cause)
+        lines = text.split("\n")
+        assert "did not run" not in lines[0]
+        assert lines[1] == "The work may have completed."
+        assert "check the result before re-running" in lines[2].lower()
+
+
+def test_ran_slower_action_has_no_no_action_needed(ef) -> None:
+    text = ef.message("t", None, effect=ef.EFFECT_RAN_SLOWER, cause=ef.RAN_SLOWER)
+    assert "No action needed" not in text
+    assert "If it repeats, restart the warm engine." in text
+
+
 def test_ran_slower_does_not_say_the_work_failed(ef) -> None:
     text = ef.message("t", None, effect=ef.EFFECT_RAN_SLOWER, cause=ef.RAN_SLOWER)
     assert "did not run" not in text
@@ -233,6 +248,14 @@ def test_uncaught_engine_miss_prints_four_parts_without_traceback_and_exits_1(tm
     assert "Traceback" not in proc.stderr and "secret" not in proc.stderr
     assert "engine route: tool-x.py did not run" in proc.stderr
     assert "The work did not run." in proc.stderr and "Detail:" in proc.stderr
+
+
+def test_uncaught_non_root_engine_class_says_it_may_have_completed(tmp_path) -> None:
+    body = "class StaleEngineImportError(RuntimeError):\n    pass\nraise StaleEngineImportError('raw')"
+    proc = _run_script(tmp_path, "tool-m.py", body, tmp_path / "h")
+    assert proc.returncode == 1 and "Traceback" not in proc.stderr
+    assert "The work may have completed." in proc.stderr and "The work did not run." not in proc.stderr
+    assert "did not complete" in proc.stderr
 
 
 def test_uncaught_unrelated_exception_keeps_its_traceback(tmp_path) -> None:

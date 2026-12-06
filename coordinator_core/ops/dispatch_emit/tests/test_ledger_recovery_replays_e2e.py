@@ -81,13 +81,12 @@ def _agent_labels_outside(out: dict, allowed: set[str]) -> list[str]:
 
 
 def _commit_params(out: dict) -> dict:
-    return json.loads(_PARAMS_RE.search(loop._commit_prompt(out)).group(1))
+    return loop._params(loop._commit_prompt(out))
 
 
 def _write_record(repo: Path, out: dict) -> None:
-    """What the recovery-record agent does: write its prompted JSON into the run dir."""
-    if "ledger-recovery-record" in loop._labels(out):
-        base._write(repo, f"{RUN_DIR_ROOT}/{base.RUN}/{lr.RECOVERY_RECORD_FILE}", json.dumps(loop._record(out)))
+    """What the terminal commit does with the run's `recovery_record` param: persist it into the run dir."""
+    lr.persist_engine_record(repo / RUN_DIR_ROOT / base.RUN, [], loop._record(out))
 
 
 def _request(repo: Path, rows: dict) -> None:
@@ -171,7 +170,7 @@ def test_r43_fixed_in_one_attempt_lands_all_three_chunks(monkeypatch: pytest.Mon
 def test_r43_exhausted_at_the_cap_withholds_the_chunk_and_lands_the_rest(monkeypatch: pytest.MonkeyPatch, repo) -> None:  # noqa: F811
     out = _drive(monkeypatch, {"ledger-fix:C1": _FIXED, lr.LEDGER_REVERIFY_LABEL: {"items": [_R5_PARTIAL]}})
 
-    assert _fix_calls(out) == ["ledger-fix:C1"] * lr.RECOVERY_ATTEMPT_CAP
+    assert _fix_calls(out) == ["ledger-fix:C1"] * 2
     assert not _agent_labels_outside(out, {"C1"})
     assert out["result"]["halted_by"] is None
     assert loop._record(out)["chunks"]["C1"]["status"] == "exhausted"
@@ -184,7 +183,7 @@ def test_r43_exhausted_at_the_cap_withholds_the_chunk_and_lands_the_rest(monkeyp
 
     assert landed["committed"] is True, landed
     assert _lands(repo) == {"C2", "C3"}
-    assert "Requirement-Open: R5 recovery-cap-exhausted" in _message(repo)
+    assert "Requirement-Open: R5 recovery-no-progress-held" in _message(repo)
     names = base._names(repo, landed["sha"])
     assert {"pkg/live.py", "a.py"} <= names and not names & {"pkg/producer.py", _TEST_FILE}
     assert landed["recovery"]["open_rows"] == ["R5"]

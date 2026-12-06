@@ -8,7 +8,7 @@ so the stub must exist; this hook then emits the warp run through `dispatch.emit
 `emit-dispatch-workflow --ask/--sizing` takes: run token, receipt, `ask.md` with the verbatim words
 written by the engine) and answers allow + `updatedInput` = `{scriptPath: <emitted>, args:
 <fire args>}`. `updatedInput` replaces the whole tool input, so the call the EM made launches
-the emitted run, in the background, under `claude -p` as interactively; its completion
+the emitted run as the native, visible Workflow run; its completion
 notification is the EM's one wake. The stub only ever runs when this hook did not: it returns a
 halt that names the gap, never a run.
 
@@ -50,11 +50,9 @@ through a one-child launcher; the hook never composes. The overlap check reads t
 (`live_run_index`), never the warp dirs. Every such read is deadline-bound (`_bounded_call`): a
 stalled disk degrades to the background path and never blocks the run start.
 
-Negative spec: never launches a process except the detached recompose and, for an emitted script
-carrying the research-belt gate, its one headless `workflow.fire` run (`_belt_headless_route`; the call
-is rewritten onto an inert script, never left to run natively beside it) — the harness runs the
-rewritten call. Never edits the emitted script. Never denies a Workflow call that does not name
-the stub.
+Negative spec: never launches a process except the detached recompose; no engine ask runs headless
+on any backend, the harness runs the rewritten call natively. Never edits the emitted script.
+Never denies a Workflow call that does not name the stub.
 """
 
 from __future__ import annotations
@@ -69,7 +67,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY
+from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY, SUCCESSOR_RUN_KEY
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, rewrite_input
 from coordinator_core.hooks.sizing_scout_deny import (
     ARGS_SHAPE,
@@ -1293,6 +1291,13 @@ def _allow_rewrite(new_input: dict, context: str, reason: str) -> dict:
     return envelope
 
 
+def _names_run(envelope: dict, run_ids: Sequence[str]) -> dict:
+    """`envelope` with `SUCCESSOR_RUN_KEY` set when `run_ids` is exactly one run; several runs name no single successor."""
+    if len(run_ids) == 1 and isinstance(envelope.get("hookSpecificOutput"), dict):
+        envelope["hookSpecificOutput"][SUCCESSOR_RUN_KEY] = str(run_ids[0])
+    return envelope
+
+
 def _minted_remedy(run_ids: Sequence[str]) -> str:
     which = ", ".join(run_ids) if run_ids else "the run under state/warp left at stage minted"
     return f"Start or abandon {which} with {_MINTED_OP} {{run_id, action: start|abandon}}."
@@ -1320,13 +1325,13 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     new_input = _quick(start, deadline)
     if new_input is None:
         return None
-    return _allow_rewrite(
+    return _names_run(_allow_rewrite(
         new_input,
         f"Submitted to the engine as run {run_id}: its emit outran the hook budget after minting it, so the run starts "
         f"from the script already on disk. It runs to its commit in the background; its completion notification is your "
         f"one wake. Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds. {_revise_hint(run_id)}",
         f"Engine submission: run {run_id} started after an emit overrun.",
-    )
+    ), [run_id])
 
 
 def _release_start(root: Path, ids: Sequence[str]) -> Optional[dict]:
@@ -1342,9 +1347,9 @@ def _release_start(root: Path, ids: Sequence[str]) -> Optional[dict]:
     new_input: dict = {"scriptPath": str(reply["script_path"])}
     if reply.get("fire_args"):
         new_input["args"] = reply["fire_args"]
-    return _allow_rewrite(
+    return _names_run(_allow_rewrite(
         new_input, f"Submitted to the engine as run {ids[0]}.", f"Engine submission: run {ids[0]} minted for a released ask."
-    )
+    ), ids)
 
 
 def _note_entries(call: Optional[dict], asks: Sequence[Mapping[str, Any]], ready: Sequence[Any]) -> None:
@@ -1437,7 +1442,7 @@ def _minted_start_envelope(
     script = _quick(lambda: _write_minted_start_script(root, ids), max(deadline, time.monotonic() + 0.05))
     if script is None:
         return _refuse(f"The submission outran the hook budget after minting run {', '.join(ids)}. {_minted_remedy(ids)}{tail}")
-    return _append_reason(_allow_rewrite(
+    return _append_reason(_names_run(_allow_rewrite(
         {"scriptPath": str(script)},
         f"Submitted to the engine as run {', '.join(ids)}: its emit outran the hook budget after minting it, so a script "
         f"starts it in the background through {_MINTED_OP}. Its completion notification is your one wake. "
@@ -1446,7 +1451,7 @@ def _minted_start_envelope(
         "with script_path and fire_args, and the one call that starts it is Workflow({scriptPath: script_path, "
         "args: fire_args}), fire_args passed whole.",
         f"Engine submission: minted run {', '.join(ids)}, deferred start {script.name}.",
-    ), tail)
+    ), ids), tail)
 
 
 def _sizing_cause(rel: str, by_run_id: Optional[str]) -> dict:
@@ -1501,9 +1506,7 @@ def _minted_halt_sizing_changed(root: Path, rd: Path, run_id: str, sizing_rel: s
         return False
 
 
-def _retire_changed_sizing_run(
-    root: Path, sizing_rel: str, run_id: str, by_run_id: Optional[str] = None
-) -> str:
+def _retire_changed_sizing_run(root: Path, sizing_rel: str, run_id: str, by_run_id: Optional[str] = None) -> str:
     """The advisory naming `run_id` when its sizing's register no longer carries the rows the run was built
     from, after releasing its token so the emit mints a run from the current sizing; "" when unchanged or
     unreadable. Only a run still at stage minted is asked: a halted or executing run is never retired here."""
@@ -1852,7 +1855,6 @@ def _write_deferred_script(root: Path, params: dict) -> Path:
 _MINTED_START_JS = r"""export const meta = { name: 'engine-ask-minted-start', description: 'Starts runs a submission minted before its hook answered' }
 const REPO_ROOT = __REPO_ROOT__;
 const RUN_IDS = __RUN_IDS__;
-const INVOKE = __INVOKE__;
 const OP = __OP__;
 const START_SCHEMA = {
   type: 'object',
@@ -1867,7 +1869,10 @@ const START_SCHEMA = {
 const EMIT_WAIT_BUDGET_S = 120;
 const EMIT_WAIT_CAP_S = 30;
 const EMIT_WAIT_FALLBACK_S = 2;
-""" + _STAGE_LOOP_JS + r"""const results = [];
+""" + _EMIT_RELAY_JS + _STAGE_LOOP_JS + r"""// A started run answering a chain hand-off is followed here (its chained run, its staged twin), never returned to the EM.
+async function _followChain(first, ASK_RUN_ID, ASK_SCRIPT_PATH) {
+""" + _CHAIN_FOLLOW_JS + r"""}
+const results = [];
 for (const rid of RUN_IDS) {
   const params = JSON.stringify({ run_id: rid, action: 'start' });
   let reply;
@@ -1910,7 +1915,7 @@ for (const rid of RUN_IDS) {
   }
   const started = await _startLoop(path);
   if (!started.ok) return { status: 'failed', run_id: rid, error: started.error };
-  results.push(started.result);
+  results.push(await _followChain(started, rid, path));
 }
 return results.length === 1 ? results[0] : { started: results };
 """
@@ -1950,6 +1955,7 @@ def _write_minted_start_script(root: Path, run_ids: Sequence[str]) -> Path:
         "__OP__": json.dumps(_MINTED_OP),
         "__AUTHORITY__": json.dumps(EMIT_RELAY_AUTHORITY),
         **_stage_loop_values(),
+        **_chain_follow_values(),
     }
     script = root / "scratch" / "warp" / f"defer-{uuid.uuid4().hex[:12]}.workflow.mjs"
     return _write_receipted_script(script, re.sub("|".join(values), lambda m: values[m.group(0)], _MINTED_START_JS))
@@ -2152,7 +2158,7 @@ def _premint_deferred_envelope(root: Path, params: dict, run_id: str) -> dict:
     hso = envelope["hookSpecificOutput"]
     hso["permissionDecision"] = "allow"
     hso["permissionDecisionReason"] = f"Engine submission: run {run_id}, deferred emit {script.name}."
-    return envelope
+    return _names_run(envelope, [run_id])
 
 
 def _deferred_envelope(root: Path, params: dict, over: _EmitOverran) -> dict:
@@ -2582,7 +2588,9 @@ def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
     )
 
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import read_superseded_by
-    from coordinator_core.ops.dispatch_emit.sibling_hold import landed_marker_head, landed_without_close, predecessor_closed
+    from coordinator_core.ops.dispatch_emit.sibling_hold import (
+        landed_marker_head, landed_without_close, predecessor_closed, tracked_halt_status,
+    )
 
     parent_id, run_id = marker
     by = read_superseded_by(root, run_id)
@@ -2602,6 +2610,8 @@ def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
         state = _status_of(root, pred)
         if state is None and landed_marker_head(root, pred):
             continue
+        if state is None and tracked_halt_status(root, pred):
+            state = STATUS_HALTED
         if state == STATUS_LANDED:
             continue
         if state == STATUS_HALTED:
@@ -3564,7 +3574,7 @@ def _launch_envelope(
     hso = envelope["hookSpecificOutput"]
     hso["permissionDecision"] = "allow"
     hso["permissionDecisionReason"] = f"Engine submission: wrote {Path(script).name} this call."
-    return envelope
+    return _names_run(envelope, started)
 
 
 _MULTI_ROOT_JS = r"""export const meta = { name: 'engine-ask-multi-repo', description: 'Starts one launcher per repo of a multi-repo asks submission' }
@@ -3769,7 +3779,7 @@ def _multi_root_asks(
     hso = envelope["hookSpecificOutput"]
     hso["permissionDecision"] = "allow"
     hso["permissionDecisionReason"] = f"Engine submission: wrote {entry.name} this call."
-    return envelope
+    return _names_run(envelope, started)
 
 
 def _reusable_envelope(
@@ -4405,7 +4415,7 @@ def _resume_route(
     hso = envelope["hookSpecificOutput"]
     hso["permissionDecision"] = "allow"
     hso["permissionDecisionReason"] = f"Engine submission: wrote {Path(script).name} this call."
-    return envelope, None
+    return _names_run(envelope, [halted_id]), None
 
 
 REFUSAL_LOG_REL = ".coordinator-local/engine-ask-refusals.jsonl"
@@ -4889,7 +4899,9 @@ def _evaluate(
             )
             stale = warp_live.unlaunched_run_for_sizing(root, sizing_rel, session_id)
             if stale:
-                _write_or_detach("run_token.consume", lambda: run_token.consume(root, stale, retired_cause=sizing_cause))
+                _write_or_detach(
+                    "run_token.consume", lambda: run_token.consume(root, stale, retired_cause=sizing_cause)
+                )
             for continued in _continued_roots(root, sizing_rel, session_id):
                 _write_or_detach(
                     "run_token.consume",
@@ -5124,17 +5136,6 @@ def _evaluate(
     new_input: dict = {"scriptPath": str(script)}
     if result.get("fire_args"):
         new_input["args"] = result["fire_args"]
-    belt_note = ""
-    from coordinator_core.hooks import _belt_headless_route
-
-    # invariant: a Claude caller keeps the native Workflow run; only a codex caller, which has no native Workflow, takes the headless route.
-    belt_routed = (
-        _belt_headless_route.route(root, str(script), str(run_id), result.get("fire_args"), payload, backend="codex")
-        if _caller_is_codex()
-        else None
-    )
-    if belt_routed is not None:
-        new_input, belt_note = belt_routed[0], belt_routed[1] + " "
     inherited = result.get("revisions_inherited")
     carries = (
         " Carries revisions: "
@@ -5194,7 +5195,7 @@ def _evaluate(
     envelope = rewrite_input(
         "PreToolUse",
         new_input,
-        f"{lead}{belt_note}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
+        f"{lead}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
     )
     hso = envelope["hookSpecificOutput"]
     if detached_steps:
@@ -5202,7 +5203,7 @@ def _evaluate(
         hso["detachedSteps"] = detached_steps
     hso["permissionDecision"] = "allow"
     hso["permissionDecisionReason"] = f"Engine submission: emitted {Path(script).name} this call."
-    return envelope
+    return _names_run(envelope, [str(run_id)])
 
 
 def sizing_scout_deny(payload: Mapping[str, Any]) -> Optional[dict]:

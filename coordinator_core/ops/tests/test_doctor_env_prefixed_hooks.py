@@ -10,7 +10,7 @@ from coordinator_core.ops import doctor
 
 _ENV_CMD = (
     'COORDINATOR_DOOR_STDIN_MODE=hook '
-    '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run" '
+    '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run" '
     "hooks.preuse_bash_dispatch"
 )
 

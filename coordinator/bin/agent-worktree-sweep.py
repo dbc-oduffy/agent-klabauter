@@ -22,22 +22,19 @@ def main(argv: "list[str] | None" = None) -> int:
         # encodes real business outcomes 0/2/3), so a transport failure gets
         # its own dedicated exit (4) -- see the exit-code table above for why
         # it must not collide with 2 or 3.
-        print(f"agent-worktree-sweep.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("agent-worktree-sweep.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 4
     except ImportError as exc:
-        print(
-            f"agent-worktree-sweep.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("agent-worktree-sweep.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 4
 
     try:
         code = run_op_main("coordinator_core.ops.agent_worktree_sweep", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"agent-worktree-sweep.py: coordinator_core.ops.agent_worktree_sweep not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_MAY_HAVE_COMPLETED, message
+        print(message("agent-worktree-sweep.py", exc, effect=EFFECT_MAY_HAVE_COMPLETED), file=sys.stderr)
         return 4
     return code
 

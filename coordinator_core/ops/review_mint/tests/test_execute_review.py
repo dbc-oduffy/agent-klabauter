@@ -4,8 +4,8 @@ import json
 import pytest
 
 from coordinator_core.ops.review_mint.execute_review import (
-    _PREP_BUSY_RETRIES,
-    _PREP_EMPTY_ATTEMPTS,
+    _PREP_RERUN_WAIT_CEILING_S,
+    _PREP_RERUN_WAIT_FIRST_S,
     EMPTY_PREP_HALT,
     NO_SLICES_HALT,
     _wave_schema_literal,
@@ -692,7 +692,8 @@ def test_judge_schema_keeps_doe_s_own_completion_fields_when_present():
 
 def test_every_review_phase_call_degrades_to_null_not_a_throw():
     blocks = dict(_compose()[1])
-    for title in ("Review prep", "Review wave", "Review integration"):
+    assert "catch (e) { _prepAgentRejection = String(e?.message ?? e); return null; }" in blocks["Review prep"]
+    for title in ("Review wave", "Review integration"):
         assert "catch (e)" in blocks[title], title
         assert "catch (e) { return null; }" in blocks[title], title
 
@@ -802,7 +803,7 @@ def test_empty_slices_without_single_reviewer_ok_over_product_files_still_refuse
     assert "error" not in result and result["wave"] is None
 
 
-def _run_prep_block_with_replies(replies: list) -> dict:
+def _run_prep_block_with_replies(replies: list, *, reject_at=()) -> dict:
     """Execute the emitted prep block under node with the prep agent stubbed to answer each call
     from ``replies`` in order (the last repeats); returns the block's outcome plus ``calls``."""
     import shutil
@@ -815,7 +816,11 @@ def _run_prep_block_with_replies(replies: list) -> dict:
     body = [ln for ln in phases[0][1].splitlines() if not ln.lstrip().startswith("phase(")]
     script = (
         "(async () => { try { let _calls = 0; const _replies = " + json.dumps(replies) + ";\n"
-        "const agent = async () => JSON.parse(JSON.stringify(_replies[Math.min(_calls++, _replies.length - 1)]));\n"
+        f"const _rejectAt = {json.dumps(reject_at)};\n"
+        "const agent = async () => { const i = _calls++; "
+        "const reply = _replies[Math.min(i, _replies.length - 1)]; "
+        "if (_rejectAt.includes(i)) throw new Error(reply); "
+        "return JSON.parse(JSON.stringify(reply)); };\n"
         "const _out = await (async () => {\n" + "\n".join(body) + "\n"
         " return {slices: _reviewPrep?.slices ?? null, verifyOnly: _verifyOnly}; })();\n"
         " console.log(JSON.stringify({..._out, calls: _calls}));\n"
@@ -838,12 +843,30 @@ def test_empty_null_error_prep_over_product_files_recovers_on_a_later_ask():
     assert result["slices"] == _PARTITIONED_PREP["slices"] and result["calls"] == 3
 
 
-def test_empty_null_error_prep_halts_typed_after_the_bound():
-    result = _run_prep_block_with_replies([_EMPTY_NULL_ERROR_PREP])
-    assert result["calls"] == _PREP_EMPTY_ATTEMPTS
+def test_standalone_prep_halt_names_an_agent_rejection():
+    result = _run_prep_block_with_replies(["prep agent unavailable"], reject_at=(0,))
+    assert result["halted"] == NO_SLICES_HALT + " (prep agent rejected: prep agent unavailable)"
+    assert result["prep"] is None
+
+
+def test_standalone_empty_prep_retry_rejection_keeps_the_existing_halt():
+    result = _run_prep_block_with_replies([_EMPTY_NULL_ERROR_PREP, "unavailable"], reject_at=(1,))
+    assert result["halted"].startswith(EMPTY_PREP_HALT)
+    assert result["halted"].endswith("; prep agent rejected: unavailable")
+
+
+def test_empty_null_error_prep_keeps_asking_past_the_old_four_attempts_until_it_clears():
+    result = _run_prep_block_with_replies([_EMPTY_NULL_ERROR_PREP] * 6 + [_PARTITIONED_PREP])
+    assert "halted" not in result and "error" not in result
+    assert result["slices"] == _PARTITIONED_PREP["slices"] and result["calls"] == 7
+
+
+def test_empty_null_error_prep_is_held_typed_only_when_the_agent_stops_answering():
+    result = _run_prep_block_with_replies([_EMPTY_NULL_ERROR_PREP] * 5 + ["unavailable"], reject_at=(5,))
+    assert result["calls"] == 6
     assert result["halted"].startswith(EMPTY_PREP_HALT)
     assert not result["halted"].startswith(NO_SLICES_HALT)
-    assert f"{_PREP_EMPTY_ATTEMPTS} attempts" in result["halted"] and result["wave"] is None
+    assert "6 attempts" in result["halted"] and result["wave"] is None
 
 
 def test_empty_prep_reasks_never_cover_errored_refused_or_whole_diff_preps():
@@ -1019,15 +1042,15 @@ def test_host_degraded_review_wave_is_byte_identical_and_names_no_all_tools_type
 
 def test_halt_names_the_prep_verdict():
     result = _run_prep_block({**_PREP, "verdict": "PARTITION-MANDATORY", "error": "refused"})
-    assert result["halted"] == "review prep returned no slices (prep verdict: PARTITION-MANDATORY)"
+    assert result["halted"] == NO_SLICES_HALT + " (prep verdict: PARTITION-MANDATORY; prep error: refused)"
     assert result["prep"]["verdict"] == "PARTITION-MANDATORY"
 
 
 def test_halt_names_the_excluded_paths_and_keeps_the_prefix():
     excluded = [{"path": "a.py", "reason": "binary"}, {"path": "b.py", "reason": "peer-held"}]
-    result = _run_prep_block({**_PREP, "verdict": "none", "excluded": excluded, "error": "refused"})
+    result = _run_prep_block({**_PREP, "verdict": None, "excluded": excluded, "error": "refused"})
     assert result["halted"] == (
-        "review prep returned no slices (prep verdict: none); excluded: a.py: binary, b.py: peer-held"
+        "review prep returned no slices (prep error: refused); excluded: a.py: binary, b.py: peer-held"
     )
 
 
@@ -1417,7 +1440,9 @@ def test_prep_in_wave_every_wave_agent_runs_review_prep_first_and_returns_prep_b
         assert "\"required\": [\"prep\"]" in call
         assert "\"review\": {" in call
         assert REVIEW_PREP_BUSY_PREFIX in call
-        assert f"up to {_PREP_BUSY_RETRIES} times" in call
+        assert f"waiting {_PREP_RERUN_WAIT_FIRST_S} seconds" in call
+        assert f"up to {_PREP_RERUN_WAIT_CEILING_S} seconds, for as long as it stays busy" in call
+        assert "times, and if it is still busy" not in call
     slice_call, *whole_calls = calls
     assert "\"group_index\":<group_index>" in slice_call and "group_index: " in slice_call
     for call in whole_calls:
@@ -1814,9 +1839,10 @@ def test_prep_in_wave_landed_rows_with_no_product_file_proceed_verify_only():
         {**_PREP, "slices": [], "verdict": None, "error": "freeze failed"},
     ],
 )
-def test_prep_in_wave_an_empty_or_refused_prep_halts_with_todays_text(prep):
+def test_prep_in_wave_an_empty_or_refused_prep_halts_with_its_diagnostic(prep):
     result = _run_in_wave(prep, 4, landed=_LANDED)
-    assert result["halted"].startswith("review prep returned no slices (prep verdict: ")
+    cause = "prep error: freeze failed" if prep["error"] else f"prep verdict: {prep['verdict']}"
+    assert result["halted"] == f"{NO_SLICES_HALT} ({cause})"
     assert result["wave"] is None and result["integration"] is None
     assert result["prep"]["error"] == prep["error"]
 
@@ -1847,7 +1873,38 @@ def test_prep_in_wave_one_rejecting_slice_reviewer_names_its_message_in_its_not_
 
 def test_prep_in_wave_halt_with_no_rejection_recorded_is_still_the_no_slices_halt():
     result = _run_in_wave({**_PREP, "slices": [], "error": None, "product_files": 3}, 4, patch="(r, n) => null", landed=_LANDED)
-    assert result["halted"].startswith("review prep returned no slices")
+    assert result["halted"] == NO_SLICES_HALT + " (prep reply absent)"
+    assert result["prep"] is None
+
+
+@pytest.mark.parametrize("error_at", [0, 1])
+def test_a_verdictless_empty_wave_reply_cannot_mask_another_reviewers_prep_error(error_at):
+    patch = f"(r, n) => ({{ prep: {{ slices: [], error: n === {error_at} ? 'freeze failed' : null }} }})"
+    result = _run_in_wave(_FULL, 4, landed=_LANDED, patch=patch)
+    assert result["halted"] == NO_SLICES_HALT + " (prep error: freeze failed)"
+    assert result["prep"]["error"] == "freeze failed"
+
+
+def test_wave_prep_halt_preserves_a_verdict_and_exclusions_beside_a_terminal_error():
+    prep = {"verdict": "PARTITION-MANDATORY", "slices": [], "excluded": [{"path": "a.py", "reason": "binary"}]}
+    patch = f"(r, n) => ({{ prep: n === 0 ? {json.dumps(prep)} : {{ slices: [], error: 'freeze failed' }} }})"
+    result = _run_in_wave(_FULL, 4, landed=_LANDED, patch=patch)
+    assert result["halted"] == (
+        NO_SLICES_HALT + " (prep verdict: PARTITION-MANDATORY; prep error: freeze failed); excluded: a.py: binary"
+    )
+
+
+def test_wave_prep_halt_distinguishes_an_incomplete_reply_from_absence():
+    result = _run_in_wave(_FULL, 4, landed=_LANDED, patch="() => ({ prep: { slices: [], error: null } })")
+    assert result["halted"] == NO_SLICES_HALT + " (prep reply incomplete: no verdict or error)"
+    assert result["prep"]["slices"] == []
+
+
+def test_wave_keeps_usable_slices_when_another_reviewer_reports_a_prep_error():
+    patch = "(r, n) => n === 0 ? { prep: { slices: [], error: 'freeze failed' } } : r"
+    result = _run_in_wave(_FULL, 4, patch=patch)
+    assert "halted" not in result and result["prep"]["slices"] == _SLICES
+    assert result["prep"]["error"] is None
 
 
 def test_wave_schema_declares_prep_slices_array_of_objects_and_error_string_or_null():

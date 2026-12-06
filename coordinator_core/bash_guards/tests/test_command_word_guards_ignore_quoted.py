@@ -78,6 +78,8 @@ EXEMPT = {
     "block_drive_root_new_dir_bash_write": "tokenized and already strips heredocs; fires on a machine drive root",
     "guard_grep_via_bash": "tokenized via segments_from_tokens; fires only on Windows hosts",
     "guard_multiprobe_banner": "tokenized via the shape classifier; fires only on Windows hosts",
+    "block_clone_shaped_cruft": "tokenized via resolve_command_positions; fires on a repo-root clone shape with live path state",
+    "refuse_unrecordable_detached_spawn": "classifies the detach shape through the spawn ledger's detach_shape, not a bare command word",
     "roster": "guard registry; matches nothing",
     "p4_verb_fence": "already strips heredocs; fires only with a p4 fence configured",
     "commit_tripwires": "seven tripwires over staged state; the one command-reading check calls _awk_quote_aware_split",

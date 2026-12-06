@@ -159,9 +159,24 @@ def _dispatch_read(op: str, params: dict, repo_root: str) -> tuple[Any, int]:
     try:
         result = route(op, params, repo_root, _legacy_fn(op))
     except RuntimeError as exc:
-        print(f"queue-triage: {op} transport error: {exc}", file=sys.stderr)
+        print(_transport_failure_text(op, exc, writes=False), file=sys.stderr)
         return None, 2
     return result, 0
+
+
+def _transport_failure_text(op: str, exc: BaseException, *, writes: bool) -> str:
+    """Plain engine-failure text for an engine cause; any other error keeps the op's own text."""
+    import engine_failure
+
+    if not engine_failure.is_engine_failure(exc):
+        return f"queue-triage: {op} transport error: {exc}"
+    timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+    effect = (
+        engine_failure.EFFECT_MAY_HAVE_COMPLETED
+        if writes and timed_out
+        else engine_failure.EFFECT_NOT_RUN
+    )
+    return engine_failure.message("queue-triage", exc, effect=effect)
 
 
 def _dispatch_mutation(op: str, params: dict, repo_root: str) -> tuple[Any, int]:
@@ -172,7 +187,7 @@ def _dispatch_mutation(op: str, params: dict, repo_root: str) -> tuple[Any, int]
         print(f"queue-triage: {op} refused: {exc}", file=sys.stderr)
         return exc.result, 1
     except RuntimeError as exc:
-        print(f"queue-triage: {op} transport error: {exc}", file=sys.stderr)
+        print(_transport_failure_text(op, exc, writes=True), file=sys.stderr)
         return None, 2
     return result, 0
 

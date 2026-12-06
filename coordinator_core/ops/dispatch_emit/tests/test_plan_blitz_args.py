@@ -51,7 +51,7 @@ def test_no_plugin_root_is_false(isolated):
 def test_unresolvable_clis_are_omitted_not_null(isolated, tmp_path):
     root = _plugin(tmp_path)
     out = pba.resolve(plugin_root=root, engine_root=None, sizing_abs="s")
-    assert set(out) == {"pluginAgentsAvailable", "gateReportPath", "pluginRoot"}
+    assert set(out) == {"pluginAgentsAvailable", "leanAgentsAvailable", "gateReportPath", "pluginRoot"}
     assert out["pluginRoot"] == str(root)
 
 

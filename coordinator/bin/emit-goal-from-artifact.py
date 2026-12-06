@@ -312,7 +312,18 @@ def main(argv: list[str]) -> int:
     try:
         read_frontmatter_field = _resolve_read_frontmatter_field()
     except RuntimeError as exc:
-        print(f"ERROR: could not resolve the engine root: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            print(
+                engine_failure.message(
+                    "emit-goal-from-artifact", exc, effect="No goal event was emitted."
+                ),
+                file=sys.stderr,
+            )
+        else:
+            print(f"ERROR: could not resolve the engine root: {exc}", file=sys.stderr)
         return 1
 
     git_root = _resolve_repo_root(root_override)
@@ -453,7 +464,18 @@ def main(argv: list[str]) -> int:
                 capture_output=True, text=True, timeout=60,
             )
         except (OSError, RuntimeError, ImportError, subprocess.TimeoutExpired) as exc:
-            print(f"[emit-goal] FAIL: append-goal-event.py batch invocation error: {exc}", file=sys.stderr)
+            import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+            import engine_failure
+
+            if engine_failure.is_engine_failure(exc):
+                print(
+                    engine_failure.message(
+                        "emit-goal-from-artifact", exc, effect="No goal event was emitted."
+                    ),
+                    file=sys.stderr,
+                )
+            else:
+                print(f"[emit-goal] FAIL: append-goal-event.py batch invocation error: {exc}", file=sys.stderr)
             for basename, _event in batch:
                 print(f"[emit-goal] FAIL {basename}: batch invocation did not complete", file=sys.stderr)
             return 2

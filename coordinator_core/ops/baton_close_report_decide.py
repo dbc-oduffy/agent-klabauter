@@ -139,6 +139,21 @@ def evidence_ship_ref(evidence: Iterable[Evidence]) -> str | None:
     return done[0]["ship_ref"] if done else None
 
 
+def has_delivery_evidence(evidence: Iterable[Evidence]) -> bool:
+    """True when `evidence` carries a done item resolving to a landed commit.
+
+    A delivered plan (delivery doc), an all-ticked AC list or a committed run (passing exit
+    check) each carry their commit as `ship_ref`; a done item without one proves nothing landed.
+    """
+    return evidence_ship_ref(evidence) is not None
+
+
+def no_evidence_detail(reason: object) -> str:
+    """Refusal text for a close that carries no delivery evidence; `reason` is a NoEvidenceReason value or None."""
+    suffix = f" ({reason})" if isinstance(reason, str) and reason else ""
+    return f"no delivery evidence: no landed commit, delivery doc or passing exit check is cited{suffix}"
+
+
 def decide(
     header: BatonHeader,
     evidence: list[Evidence],

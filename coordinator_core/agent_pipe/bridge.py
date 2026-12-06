@@ -308,6 +308,24 @@ def _deliver_grok(binding: dict, msg: BridgeMessage) -> Delivery:
 _LEGS = {KIND_CLAUDE: _deliver_claude, KIND_CODEX: _deliver_codex, KIND_AGY: _deliver_agy, KIND_GROK: _deliver_grok}
 
 
+def _live_session_binding(name: str) -> Optional[dict]:
+    """A claude mailbox binding for `name` when it is a live harness session id the roster never bound, else None.
+
+    Never raises; a record whose process is gone or whose birth instant no longer matches is not live.
+    """
+    try:
+        from coordinator_core.session import core, harness_registry
+
+        record = harness_registry.lookup(name)
+        if record is None or getattr(record, "provider", None) is not None:
+            return None
+        if not core.stable_pid_alive(record.pid, "", str(record.start_epoch)):
+            return None
+        return {"kind": KIND_CLAUDE, "id": name}
+    except Exception:  # noqa: BLE001 - an unreadable registry leaves the message unroutable
+        return None
+
+
 def route(msg: BridgeMessage) -> Delivery:
     """Resolve msg.to_identity now, apply routing control, label, and dispatch to the target's leg.
 
@@ -317,7 +335,7 @@ def route(msg: BridgeMessage) -> Delivery:
     if why:
         _log("refused", msg, why)
         return Delivery("refused", why, msg)
-    binding = roster.resolve(msg.to_identity)
+    binding = roster.resolve(msg.to_identity) or _live_session_binding(msg.to_identity)
     if binding is None or binding.get("kind") not in _LEGS:
         _log("unroutable", msg, "no binding")
         return Delivery("unroutable", "no binding", msg)

@@ -912,10 +912,12 @@ def scan_repo(name: str, root: Path) -> Tuple[List[Finding], int]:
 
 # ---- fleet roster --------------------------------------------------------
 def _settings_home() -> Path:
+    base = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if env:
+    if env and not (new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(env)
-    return Path(os.environ.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 class _MachineLocalTimeout(RuntimeError):

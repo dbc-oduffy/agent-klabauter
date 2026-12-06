@@ -36,8 +36,8 @@ INBAND_CLAUSE = (
 )
 
 NEXT_ACTION = (
-    "Re-fire the same sizing from a foreground session: the harness background-session isolation guard "
-    "refused a write to the shared checkout, and a refire from this session reproduces it. "
+    "The engine resumes this run itself from a foreground session: the harness background-session isolation guard "
+    "refused a write to the shared checkout, and a resume from this session reproduces it. "
     "Whether to change the harness isolation setting is the user's decision."
 )
 

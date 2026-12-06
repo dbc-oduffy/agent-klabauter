@@ -2441,6 +2441,33 @@ class TestSizingObjectDeliverableSpineFields:
         assert any(e['field'] == 'name' for e in errors), errors
 
 
+class TestSizingObjectResearchOutputClass:
+    """`research.output_class` is declared on the request surface: working and permanent
+    validate, anything else and any sibling typo are refused."""
+
+    @staticmethod
+    def _errors(research):
+        fm = TestSizingObjectDeliverableSpineFields._minimal_sizing_object(research=research)
+        return validate_frontmatter(fm, _SIZING_OBJECT_SCHEMA)
+
+    @pytest.mark.parametrize('output_class', ['working', 'permanent'])
+    def test_declared_classes_accepted(self, output_class) -> None:
+        errors = self._errors({'value_class': 'corpus', 'output_class': output_class})
+        assert not any('output_class' in str(e) for e in errors), errors
+
+    def test_absent_accepted(self) -> None:
+        assert self._errors({'value_class': 'corpus'}) == []
+
+    @pytest.mark.parametrize('bad', ['public', 'Permanent', '', None, True])
+    def test_other_values_refused(self, bad) -> None:
+        errors = self._errors({'value_class': 'corpus', 'output_class': bad})
+        assert any('output_class' in str(e) for e in errors), errors
+
+    def test_unknown_sibling_still_refused(self) -> None:
+        errors = self._errors({'value_class': 'corpus', 'output_clas': 'permanent'})
+        assert errors
+
+
 class TestPlanCorpusValidatesAgainstBumpedSchema:
     """No-regression differential over the ENTIRE docs/plans/*.md corpus
     (plans and review sidecars alike -- sidecar-detection heuristics are
@@ -4564,7 +4591,21 @@ _QUEUE_SCHEMA_PINS = {
 # sizing-object occupied this until DoE adopted 1.55.0 (`family`) at 3abb06109a;
 # the entry is gone and sizing-object is an ordinary HEAD byte-pin again, which
 # stays red until bin/agent-klabauter-revendor-schema.py re-vendors DoE's 1.55.0 bytes.
-_QUEUE_SCHEMA_AHEAD_PINS: dict = {}
+_QUEUE_SCHEMA_AHEAD_PINS: dict = {
+    'sizing-object': {
+        'doe_ref': '665f47ff5d26900211e3871c8f93ddda73580fa2',
+        'reason': (
+            '1.58.0 `research.output_class` enum [working, permanent] is agent-klabauter-first '
+            '(a sizing declaring permanent was refused by the closed research block), '
+            'awaiting DoE canonical-first landing; every other leaf equals DoE HEAD'
+        ),
+        'provenance': (
+            'docs/plans research-destination-working-vs-permanent C4; '
+            'memo to coordinator-content-repo-em (topic sizing-object-output-class)'
+        ),
+        'local_shape_hash': 'e7ad0358ff66b3429fc770bed2348e01b6fb5a3697ca4defd2258edb283bd64e',
+    },
+}
 
 # A agent-klabauter-first widening held under a version DoE has RESERVED and not yet
 # landed. The schema is byte-pinned to DoE HEAD while that holds; a worktree
@@ -5556,6 +5597,29 @@ class TestAheadPinRegistryRouting:
             pytest.skip('ahead-pin registry is empty — the healthy resting state')
         for name in names:
             _check_vendored_against_doe(name, _SCHEMAS_DIR / f'{name}.schema.json')
+
+    @pytest.mark.parametrize('with_hash', [False, True])
+    def test_sizing_object_pin_refuses_a_divergence_beyond_output_class(
+        self, tmp_path: Path, with_hash: bool
+    ) -> None:
+        entry = _QUEUE_SCHEMA_AHEAD_PINS.get('sizing-object')
+        if entry is None:
+            pytest.skip('sizing-object ahead pin retired')
+        if _DOE_REPO is None or not _DOE_REPO.exists():
+            pytest.skip(f'DoE repo not found at {_DOE_REPO}')
+        real = json.loads((_SCHEMAS_DIR / 'sizing-object.schema.json').read_text(encoding='utf-8'))
+        real['x-schema-name'] = 'sizing-object-tampered'
+        tampered = tmp_path / 'sizing-object.schema.json'
+        tampered.write_text(json.dumps(real, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        with pytest.raises(SchemaDriftError):
+            check_schema_ahead_of_doe(
+                tampered,
+                _DOE_REPO,
+                doe_ref=entry['doe_ref'],
+                reason=entry['reason'],
+                provenance=entry['provenance'],
+                local_shape_hash=entry['local_shape_hash'] if with_hash else None,
+            )
 
 
 def _ahead_git(repo: Path, *args: str, env: dict | None = None) -> None:

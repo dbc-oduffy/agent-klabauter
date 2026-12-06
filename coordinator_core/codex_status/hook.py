@@ -19,10 +19,13 @@ from .collect import load, save, bind_subagent_stop
 from .model import warn
 from . import WORKFLOW_PROGRESS, session_server
 from .render import render
-from coordinator_core.group_em.atomic_record import holder_lock, write_json_atomic
+from coordinator_core.tui_status.fields import terminal_columns
+from coordinator_core.group_em.atomic_record import LockTimeout, holder_lock, write_json_atomic
 from coordinator_core._settings_home import settings_home
 
 EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
+TRANSITION_EVENT = "RunTransition"
+_RUN_SLOT_KEYS = ("run_id", "stage", "terminal_outcome", "fire_id", "exit_code", "next_action", "freshness")
 # TRAP: a cold proxy spawn plus upgrade/initialize measures ~0.6s on Windows; a 0.2s handshake
 # never completes ("no upgrade reply") and the title silently never lands. This runs off the
 # hook's wait (warm op thread or detached child), so the bound can cover a cold spawn; the
@@ -35,7 +38,7 @@ COMPASS = "\U0001F9ED"
 
 
 def status_title(value: dict) -> str:
-    line = render(value)
+    line = render(value, label=True)
     return f"{COMPASS} {line}" if value.get("group_em_holder") is True else line
 
 
@@ -106,11 +109,11 @@ def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) ->
             seen_cursors.add(cursor)
             params = {"limit": 256, "cursor": cursor}
         if thread is None:
-            return {"updated": False, "reason": "thread is not in this loaded app-server namespace"}
+            return {"updated": False, "reason": "thread is not in this loaded app-server namespace", "definitive": True}
         response = connection.request("thread/read", {"threadId": thread, "includeTurns": False}, deadline) or {}
         actual = response.get("thread") or {}
         if actual.get("id") != thread or not isinstance(actual.get("cwd"), str) or os.path.normcase(os.path.realpath(actual["cwd"])) != os.path.normcase(os.path.realpath(cwd)):
-            return {"updated": False, "reason": "thread identity/repository did not match the status event"}
+            return {"updated": False, "reason": "thread identity/repository did not match the status event", "definitive": True}
         # The identity owner performs the atomic metadata update. A status title
         # never becomes the source of truth for the task that was assigned. The registry is keyed
         # by the hook session id, never the thread id.
@@ -121,17 +124,22 @@ def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) ->
         if not isinstance(record, dict) or record.get("session_id") != sid or "original_task_title" not in record:
             return {"updated": False, "reason": "original task title was not durably preserved"}
         if actual.get("name") == title:
-            return {"updated": False, "reason": "unchanged", "title": title}
+            return {"updated": False, "reason": "unchanged", "title": title, "definitive": True}
         connection.request("thread/name/set", {"threadId": thread, "name": title}, deadline)
     return {"updated": True, "title": title}
 
 
 def current_workflow(sid: str) -> dict | None:
-    """This exact session's current-registration run, or None; a failed read never reaches the title."""
+    """This exact session's current-registration run with `next_action`/`freshness` from its own fire's run view, or None; a failed read never reaches the title."""
     try:
-        from coordinator_core.tui_status.session_status import SessionStatusStore
+        from coordinator_core.tui_status.session_status import SessionStatusStore, _with_run_view
         status = SessionStatusStore().read(sid)
-        return asdict(status.run) if status is not None and status.run is not None else None
+        if status is None or status.run is None:
+            return None
+        run = status.run
+        if run.fire_id and (run.next_action is None or run.freshness is None) and status.owner.repo_root is not None:
+            run = _with_run_view(status.owner.repo_root, run)
+        return asdict(run)
     except Exception:  # noqa: BLE001 -- the workflow slot degrades to absent
         return None
 
@@ -180,8 +188,76 @@ def handle(payload: dict, event: str) -> dict:
     return result
 
 
+def _transition_thread(stage_event: object, environ=None) -> str | None:
+    """The `CODEX_SESSION_ID` thread uuid when the stage event names a run, else None."""
+    raw = (os.environ if environ is None else environ).get("CODEX_SESSION_ID")
+    if not raw or not isinstance(stage_event, dict) or not stage_event.get("run_id"):
+        return None
+    return str(uuid.UUID(raw))
+
+
+def refresh_for_transition(stage_event: dict, repo_cwd: str, environ=None) -> dict:
+    """Refresh the `CODEX_SESSION_ID` thread's title from a fire_wait stage event; never raises, failures are recorded."""
+    try:
+        sid = _transition_thread(stage_event, environ)
+        if sid is None:
+            return {"updated": False, "reason": "no calling Codex thread or no run in the stage event"}
+        run = {key: stage_event.get(key) for key in _RUN_SLOT_KEYS}
+        return handle({"session_id": sid, "cwd": repo_cwd, "run": run}, TRANSITION_EVENT)
+    except Exception as exc:  # noqa: BLE001 -- a title failure never fails the wait
+        return {"updated": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+_RETRY_BACKOFF_SECONDS = 30.0
+
+
+def refresh_on_change(stage_event: dict, repo_cwd: str, environ=None) -> dict:
+    """`refresh_for_transition` once per change of the run's (stage, terminal_outcome, freshness) for the `CODEX_SESSION_ID` thread; never raises."""
+    try:
+        sid = _transition_thread(stage_event, environ)
+        if sid is None:
+            return {"updated": False, "reason": "no calling Codex thread or no run in the stage event"}
+        key = [stage_event.get(name) for name in ("stage", "terminal_outcome", "freshness")]
+        seen = settings_home() / "state" / "codex-status" / f"{sid}.last-transition.json"
+        try:
+            last = json.loads(seen.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            last = {}
+        if not isinstance(last, dict):
+            last = {}
+        run_id = str(stage_event["run_id"])
+        runs = last.get("runs") if isinstance(last.get("runs"), dict) else {}
+        if runs.get(run_id) == key:
+            return {"updated": False, "reason": "run state unchanged since the last title refresh"}
+        retry = last.get("retry")
+        if isinstance(retry, dict) and retry.get("key") == [run_id, *key] and retry.get("after", 0) > time.time():
+            return {"updated": False, "reason": "title refresh failed recently; backing off"}
+        result = refresh_for_transition(stage_event, repo_cwd, environ)
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with holder_lock(seen, timeout=1.0, poll_interval=0.005):
+                try:
+                    current = json.loads(seen.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    current = {}
+                current = current if isinstance(current, dict) else {}
+                entry = {"runs": dict(current["runs"]) if isinstance(current.get("runs"), dict) else {}}
+                if result.get("updated") or result.get("definitive") is True:
+                    entry["runs"][run_id] = key
+                else:
+                    entry["retry"] = {"key": [run_id, *key], "after": time.time() + _RETRY_BACKOFF_SECONDS}
+                scratch = seen.with_name(f"{seen.name}.{os.getpid()}.tmp")
+                scratch.write_text(json.dumps(entry), encoding="utf-8")
+                os.replace(scratch, seen)
+        except LockTimeout:
+            pass  # the title already changed; the next poll re-records the key
+        return result
+    except Exception as exc:  # noqa: BLE001 -- a title failure never fails the caller
+        return {"updated": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
 def _handle(payload: dict, event: str) -> dict:
-    if event not in EVENTS:
+    if event not in EVENTS and event != TRANSITION_EVENT:
         return {"updated": False, "reason": "not a status refresh event"}
     try:
         sid, cwd = payload.get("session_id"), payload.get("cwd")
@@ -208,8 +284,14 @@ def _handle(payload: dict, event: str) -> dict:
         value = cached_snapshot(sid) if progress else snapshot({"session_id": sid, "rollouts": paths})
         if ownership is not None:
             value["subagent_stop_ownership"] = ownership
-        value["workflow"] = current_workflow(sid)
-        value["text"] = render(value)
+        if event == TRANSITION_EVENT:
+            run = payload.get("run")
+            if not isinstance(run, dict) or not run.get("run_id"):
+                return {"updated": False, "reason": "transition event names no run"}
+            value["workflow"] = {key: run.get(key) for key in _RUN_SLOT_KEYS}
+        else:
+            value["workflow"] = current_workflow(sid)
+        value["text"] = render(value, columns=terminal_columns(), styled=True)
         if not progress:
             value["group_em_holder"] = is_box_holder(sid)
         thread_id = rollout_thread_id(payload.get("transcript_path"))

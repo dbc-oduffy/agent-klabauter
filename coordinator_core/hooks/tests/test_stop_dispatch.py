@@ -360,6 +360,15 @@ def test_stalled_workflow_blocks_with_the_resume_call(monkeypatch, tmp_path) -> 
     assert "RESUME-CALL" in result["reason"]
 
 
+def test_stalled_workflow_deny_text_carries_ownership_proof(monkeypatch, tmp_path) -> None:
+    text = (_RESUME_TEXT + " Owned by this session (sess-ws); sizing: unknown; serves PM ask: unknown; "
+            "a missing harness task id is not evidence of foreign ownership; resume it.")
+    result = _stall_aggregate(monkeypatch, tmp_path, text)
+    assert result["decision"] == "block"
+    assert "Owned by this session (sess-ws)" in result["reason"]
+    assert "not evidence of foreign ownership" in result["reason"]
+
+
 def test_stop_hook_active_downgrades_stalled_workflow_to_advisory(monkeypatch, tmp_path) -> None:
     result = _stall_aggregate(monkeypatch, tmp_path, _RESUME_TEXT, stop_hook_active=True)
     assert "hookSpecificOutput" not in result

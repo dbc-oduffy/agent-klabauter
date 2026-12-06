@@ -23,6 +23,17 @@ def test_reply_names_no_monitor_and_no_tail(tmp_path):
         assert "workflow_watch.mailbox_line" in text
 
 
+def test_emitted_watch_is_the_runner_script_with_no_inline_code(tmp_path):
+    import shlex
+
+    reply = _em_mailbox(tmp_path, "scratch")
+    for key in ("em_watch", "em_rewatch"):
+        argv = shlex.split(reply[key])
+        assert "-c" not in argv and "run_name" not in reply[key]
+        assert argv[1].endswith("coordinator_core/run_engine_module.py")
+        assert argv[3] == "coordinator_core.workflow_watch.mailbox_line"
+
+
 def test_default_start_is_the_end_and_from_start_replays(tmp_path):
     box = tmp_path / "_em.jsonl"
     box.write_text("old\n", encoding="utf-8")

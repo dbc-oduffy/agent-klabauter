@@ -41,6 +41,7 @@ def _run(
     The wait's own behaviour is covered by the tests at the bottom of this
     file, which set this explicitly."""
     monkeypatch.setenv("COORDINATOR_WARM_BOOT_WAIT_SECS", boot_wait_secs)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     monkeypatch.setattr(ipc, "_unstamped_dispatch_allowed", allow_unstamped)
     # `_dispatch_argv_body` re-arms the allowance for any in-process dispatch
     # under pytest when this env is set (ipc.allow_unstamped_dispatch_under_pytest),
@@ -80,9 +81,12 @@ def test_warm_miss_runs_cold_loudly_when_not_opted_in(monkeypatch: pytest.Monkey
 
     assert code == 0
     assert '"pong":true' in stdout.lower().replace(" ", "")
-    assert "ENGINE UNREACHABLE" in stderr
-    assert "COLD" in stderr
-    assert "defect" in stderr, "a slow path must still name itself a defect, not a queue"
+    assert stderr.count("engine route:") == 1, "a cold success still warns, once"
+    assert "test.warm_fail_hard_ping" in stderr
+    assert "slower" in stderr and "still runs" in stderr
+    assert "<settings-home>/state/engine-unreachable.log" in stderr
+    for banned in ("ENGINE UNREACHABLE", "COLD", "defect"):
+        assert banned not in stderr
 
 
 def test_a_permanent_reason_runs_cold_at_once_and_names_itself(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -100,8 +104,11 @@ def test_a_permanent_reason_runs_cold_at_once_and_names_itself(monkeypatch: pyte
 
     assert code == 0
     assert '"pong":true' in stdout.lower().replace(" ", "")
-    assert reason in stderr
-    assert "ENGINE UNREACHABLE" in stderr
+    assert reason not in stderr
+    assert stderr.count("engine route:") == 1
+    assert "ENGINE UNREACHABLE" not in stderr
+    log = (tmp_path / "settings-home" / "state" / "engine-unreachable.log").read_text(encoding="utf-8")
+    assert reason in log
 
 
 def test_a_bounded_wait_that_expires_runs_cold_and_reports_what_it_waited(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -119,7 +126,9 @@ def test_a_bounded_wait_that_expires_runs_cold_and_reports_what_it_waited(monkey
 
     assert code == 0
     assert '"pong":true' in stdout.lower().replace(" ", "")
-    assert "no warm server answered within" in stderr
+    assert "waiting up to 0.3s" in stderr
+    log = (tmp_path / "settings-home" / "state" / "engine-unreachable.log").read_text(encoding="utf-8")
+    assert "no warm server answered within" in log
 
 
 def test_a_delivered_but_unanswered_mutation_is_never_re_run_cold(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

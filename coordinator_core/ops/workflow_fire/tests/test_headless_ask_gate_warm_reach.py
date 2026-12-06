@@ -151,7 +151,11 @@ from pathlib import Path
 
 repo, root = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, repo)
+from coordinator_core import _engine_landing
 from coordinator_core.warm import breadcrumb, server, skew
+
+# The child imports the real tree but serves a temp root: the landing identity check watches the wrong tree.
+_engine_landing.tree_moved_since_import = lambda engine_root: False
 
 token = skew.compute_client_token(root)
 
@@ -195,6 +199,7 @@ def _stamped_root(base: Path, name: str) -> Path:
     (root / 'coordinator_core' / 'warm').mkdir(parents=True)
     (root / '.git').mkdir()
     (root / 'coordinator_core' / '_engine_stamp').write_text('sha:headless-reach\n', encoding='utf-8')
+    (root / 'coordinator_core' / '_engine_source_head').write_text('sha:headless-reach\n', encoding='utf-8')
     return root
 
 

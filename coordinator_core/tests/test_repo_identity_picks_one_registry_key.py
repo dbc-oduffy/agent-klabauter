@@ -22,7 +22,7 @@ _ALIAS_KEY = "repos.example_orchestration_hub_repo"
 
 def _registry(tmp_path: Path, declared: tuple[str, ...], live: dict[str, Path]) -> Path:
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True, exist_ok=True)
     roster = "schema = 1\n" + "".join(f'"{key}" = ""\n' for key in declared)
     (machine_local / "registry.toml").write_text(roster, encoding="utf-8")
@@ -43,7 +43,7 @@ def collided_registry(tmp_path, monkeypatch):
         declared=(_CANONICAL_KEY,),
         live={_ALIAS_KEY: repo, _CANONICAL_KEY: repo},
     )
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(machine_local))
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
@@ -96,7 +96,7 @@ def test_undeclared_collision_is_stable_rather_than_arbitrary(
     claude_home = _registry(
         tmp_path, declared=(), live={key: repo for key in keys}
     )
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(machine_local))
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)

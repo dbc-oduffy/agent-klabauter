@@ -15,20 +15,24 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.message("render-template", exc, effect=engine_failure.EFFECT_NOT_RUN)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(f"render-template: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(f"render-template: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     try:
         code = run_op_main("coordinator_core.ops.render_template", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(f"render-template: coordinator_core.ops.render_template not importable: {exc}", file=sys.stderr)
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     return code

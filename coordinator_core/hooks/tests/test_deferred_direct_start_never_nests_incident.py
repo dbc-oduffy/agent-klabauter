@@ -115,7 +115,9 @@ def test_the_minted_run_op_hands_back_a_reader_holding_run_script_with_its_fire_
     _minted_with_reader(repo)
     out = minted_run._handler({"run_id": RUN_ID, "action": "start"}, repo)
     assert out["ok"] is True, out
-    assert out["script_path"] == RUN_REL == out["run_script"]
+    assert out["run_script"] == RUN_REL
+    assert (repo / RUN_REL).resolve() == __import__("pathlib").Path(out["script_path"]).resolve()
+    assert __import__("os").path.isabs(out["script_path"])
     assert out["fire_args"]["repoRoot"] == repo.as_posix()
 
 

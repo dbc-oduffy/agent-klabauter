@@ -21,6 +21,8 @@ PARKED = "co-tenant-wait"
 CAUSE_TYPED = "co_tenant_dependency"
 CAUSE_CYCLE = co_tenant_cycle.CAUSE_CYCLE
 CAUSE_OWN_DELTA = "own_delta"
+CAUSE_COLLECT_AT_HEAD = "collect_at_head"
+CAUSE_EXCLUDE_IMPORTER = "exclude_importer"
 _INDEX_DEADLINE_MS = 150.0
 
 
@@ -282,7 +284,8 @@ def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool)
 
 
 def _park_behind(root: Path, run_id: str, owner: str, exc) -> bool:
-    if _launcherless_halted(root, owner):
+    """Park `run_id` behind a live `owner`; a halted owner (marker written, launcher or not) holds nothing, so no park."""
+    if _halted_marker(root, owner) is not None:
         return False
     record = run_token._read_rec(root, run_id) or {}
     parked = stage_wait.park(
@@ -383,8 +386,53 @@ def _own_run_of(root: Path, run_id: str, peer: str) -> Optional[str]:
     return held[0] if held and _own_bytes_hold(root, _norm(peer), held[1]) else None
 
 
+def _is_test_helper(path: str) -> bool:
+    """True for a path under a `tests`/`test` directory, a `test_*.py` or `*_test.py` file, or a `conftest.py`."""
+    parts = PurePosixPath(_norm(path)).parts
+    name = parts[-1] if parts else ""
+    return (
+        any(p in ("tests", "test") for p in parts[:-1])
+        or name == "conftest.py" or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+    )
+
+
+def _in_head(root: Path, path: str) -> Optional[bool]:
+    """True when HEAD's tree holds `path`, False when it does not, None when HEAD is unreadable."""
+    from coordinator_core.git import git_state
+
+    try:
+        return _norm(path) in git_state.head_blobs(root, [_norm(path)])
+    except Exception:  # noqa: BLE001 -- unreadable HEAD proves nothing: the wait path stays the answer
+        return None
+
+
+def _test_helper_collect(root: Path, run_id: str, exc) -> Optional[dict]:
+    """A needed `exc.peer` that is a test helper uncommitted in a live foreign run never parks the needer (a park
+    on a test leg is what closes the wait cycle). It exists at HEAD -> `{cause: "collect_at_head", owner, ...}`:
+    the clean overlay's HEAD blob is what collects. Absent at HEAD and `exc.importer` is itself held by a live
+    foreign run -> `{cause: "exclude_importer", exclude: [importer], owner, ...}`. Else None."""
+    if not _is_test_helper(exc.peer):
+        return None
+    found = owner_of(root, exc.peer, exclude_run_id=run_id, include_waiting=True)
+    if not found["run_id"]:
+        return None
+    named = {"module": getattr(exc, "module", "") or "", "symbol": exc.symbol, "importer": exc.importer}
+    present = _in_head(root, exc.peer)
+    if present:
+        return {"cause": CAUSE_COLLECT_AT_HEAD, "owner": found["run_id"], "collect": _norm(exc.peer), **named}
+    if present is False and _is_test_helper(exc.importer) and owner_of(root, exc.importer, exclude_run_id=run_id, include_waiting=True)["run_id"]:
+        return {"cause": CAUSE_EXCLUDE_IMPORTER, "owner": found["run_id"], "exclude": [_norm(exc.importer)], **named}
+    return None
+
+
+def closure_remedy(run_id: str) -> str:
+    """The `coordinator-invoke dispatch.land_run` call that lands `run_id` with the halted runs its own delta needs."""
+    return "coordinator-invoke dispatch.land_run '" + json.dumps({"closure_of": run_id}) + "'"
+
+
 def resolve(root: Path, run_id: str, exc) -> dict:
-    """An `exc.peer` in the own chain's kept or evicted set (`own_chain_paths`) whose live bytes are absent, a
+    """A foreign live run's uncommitted test helper (`_test_helper_collect`) -> `{cause: "collect_at_head" |
+    "exclude_importer", ...}` and no park. An `exc.peer` in the own chain's kept or evicted set (`own_chain_paths`) whose live bytes are absent, a
     recorded blob or HEAD's blob -> `{cause: "own_delta", owner: None, own_run, ...}` and no park. Otherwise
     park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
     symbol, importer}`; no live owner (a halted run's record only, or none) -> `{cause:
@@ -399,6 +447,9 @@ def resolve(root: Path, run_id: str, exc) -> dict:
     own_run = _own_run_of(root, run_id, exc.peer)
     if own_run:
         return {"cause": CAUSE_OWN_DELTA, "owner": None, "own_run": own_run, **named}
+    helper = _test_helper_collect(root, run_id, exc)
+    if helper:
+        return helper
     for _ in range(2):
         found = owner_of(root, exc.peer, exclude_run_id=run_id, include_waiting=True)
         cycle = co_tenant_cycle.cycle_through(root, run_id, found["run_id"]) if found["run_id"] else None
@@ -409,9 +460,10 @@ def resolve(root: Path, run_id: str, exc) -> dict:
             }
         if found["state"] == "live" and _park_behind(root, run_id, found["run_id"], exc):
             return {"parked": PARKED, "owner": found["run_id"], **named}
-        if found["state"] is None or _launcherless_halted(root, found["run_id"]):
+        if found["state"] is None or _halted_marker(root, found["run_id"]) is not None:
             break
-    return {
-        "cause": CAUSE_TYPED, "owner": None,
-        "peer_runs": list(peer_hunk_runs(root, exc.peer, exclude_run_id=run_id)), **named,
-    }
+    peers = list(peer_hunk_runs(root, exc.peer, exclude_run_id=run_id))
+    typed = {"cause": CAUSE_TYPED, "owner": None, "peer_runs": peers, **named}
+    if any(_halted_marker(root, rid) is not None for rid in peers):
+        typed["remedy"] = closure_remedy(run_id)
+    return typed

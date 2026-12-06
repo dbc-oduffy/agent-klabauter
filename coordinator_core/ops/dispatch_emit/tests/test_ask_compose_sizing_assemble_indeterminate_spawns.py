@@ -75,7 +75,7 @@ def test_an_unconfirmed_indeterminate_assemble_halts_resumably_with_an_ask_refir
     halted = out["halted"]
     assert halted["halted"] == REVERIFY_INDETERMINATE != "refusal"
     assert halted["run_id"] == "run-1" and "-32004" in halted["detail"]
-    assert halted["next_action"] == "Refire: " + fire_command(None)
+    assert halted["next_action"] == "Resume: " + fire_command(None)
     assert out["sizing_rel"] is None
 
 
@@ -86,7 +86,7 @@ def test_an_indeterminate_assemble_with_the_sizing_on_disk_refires_with_the_sizi
     out = _run_halt(scouted, tmp_path)
     assert out["halted"]["halted"] == REVERIFY_INDETERMINATE
     assert out["sizing_rel"] == _SIZING
-    assert out["halted"]["next_action"] == "Refire: " + fire_command(_SIZING)
+    assert out["halted"]["next_action"] == "Resume: " + fire_command(_SIZING)
 
 
 @pytest.mark.spawns_process

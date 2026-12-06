@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from _unimatrix.session_role import may_enroll
+
 
 def own_session(env=None) -> str | None:
     """Native Codex thread id from CODEX_THREAD_ID, else None."""
@@ -18,6 +20,10 @@ class CodexAdapter:
 
     def discover_peers(self, **kwargs) -> list[dict]:
         return []
+
+    def may_enroll(self, payload, env=None) -> bool:
+        """True only when session_role proves the Codex hook payload a root EM thread; a spawned child thread never enrolls."""
+        return may_enroll("codex", payload, env)
 
     async def deliver(self, peer: dict, text: str, **kwargs) -> str:
         raise NotImplementedError("Use unimatrix-peer-codex.codex_turn for Codex delivery")

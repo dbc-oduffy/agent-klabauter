@@ -15,7 +15,7 @@ else (empty stdout, a bare advisory, the door's fail-open text) or a door wall t
 harness hook timeout, which the harness would have killed. The hook timeout is
 `submit_engine_ask._CALLER_BUDGET_S` unless `COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S` overrides it; an
 unreadable one is a refusal naming the key. `max_process_ms` is the largest spawned-door CPU time
-(process time, the DR-344 axis); wall is a drop verdict only against the hook timeout.
+(process time); wall is a drop verdict only against the hook timeout.
 
 Run: `python -m coordinator_core.benchmarks.swap_submit_caller [--duration-s N] [--assert-budget]
 [--work-dir <absolute dir>] [--door <image>]`.

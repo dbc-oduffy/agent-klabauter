@@ -9,6 +9,7 @@ import copy
 
 import pytest
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.frontmatter import schema_validate
 from coordinator_core.ops import sizing_intake_contract as c
 from pathlib import Path
@@ -113,7 +114,7 @@ def test_context_paths_normalize_to_portable_tokens(roots) -> None:
     value = c.em_context_paths_value(
         [str(repo / "docs" / "a.md"), str(home / "bin" / "x.py"), str(sib / "n" / "b.md")], repo_root=repo
     )
-    assert value == "docs/a.md\n~/.coordinator-claude-settings/bin/x.py\n<repo:other>/n/b.md"
+    assert value == f"docs/a.md\n~/{settings_home_basename()}/bin/x.py\n<repo:other>/n/b.md"
 
 
 def test_session_scratchpad_path_is_written_as_the_scratchpad_token(roots, tmp_path: Path) -> None:
@@ -136,7 +137,7 @@ def test_context_path_normalization_needs_a_root_boundary(roots, tmp_path: Path)
 
 def test_context_path_without_repo_root_still_tokenizes_settings_home(roots) -> None:
     _, home, _ = roots
-    assert c.em_context_paths_value([str(home / "k.md")]) == "~/.coordinator-claude-settings/k.md"
+    assert c.em_context_paths_value([str(home / "k.md")]) == f"~/{settings_home_basename()}/k.md"
 
 
 def test_context_paths_round_trip_survives_normalization(roots) -> None:

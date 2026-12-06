@@ -74,8 +74,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_SETTINGS_HOME_ENV = "COORDINATOR_SETTINGS_HOME"
-_DEFAULT_SETTINGS_HOME = ".coordinator-claude-settings"
+from coordinator_core._settings_home import settings_home
+
 _SIDECAR_SUBDIR = ("state", "context-window")
 
 # In-process memo of the last serialised block this process wrote, keyed by
@@ -101,7 +101,7 @@ def sidecar_path(session_id: str) -> Path:
     live producer, registered as this machine's `statusLine`. It publishes to
     the settings home's ``state/context-window/`` directory, one
         ``<session_id>.json`` per session
-    (default settings home ``~/.coordinator-claude-settings``), and that path
+    (default settings home ``~/.agent-coordinator-settings``), and that path
     plus the record shape below is a cross-plane contract: DoE's withdrawal-memo
     exchange settled it as theirs to hold stable and ours to read.
 
@@ -112,9 +112,7 @@ def sidecar_path(session_id: str) -> Path:
     every interactive session on the machine. Do not "restore" the tempdir
     convention; there is no producer at the other end of it.
     """
-    home = os.environ.get(_SETTINGS_HOME_ENV)
-    root = Path(home) if home else Path.home() / _DEFAULT_SETTINGS_HOME
-    return root.joinpath(*_SIDECAR_SUBDIR) / f"{_safe_stem(session_id)}.json"
+    return settings_home().joinpath(*_SIDECAR_SUBDIR) / f"{_safe_stem(session_id)}.json"
 
 
 @dataclass(frozen=True)
@@ -125,6 +123,7 @@ class UsageReading:
 
     context_window: dict[str, Any]
     age_seconds: float
+    model: str | None = None
 
 
 def write_usage(session_id: str, context_window_block: dict[str, Any], *, now: float) -> None:
@@ -217,7 +216,12 @@ def _read_sidecar_usage(session_id: str, *, now: float) -> UsageReading | None:
     if isinstance(captured_at, bool) or not isinstance(captured_at, (int, float)):
         return None
 
-    return UsageReading(context_window=context_window, age_seconds=now - captured_at)
+    model = payload.get("model")
+    return UsageReading(
+        context_window=context_window,
+        age_seconds=now - captured_at,
+        model=model if isinstance(model, str) and model else None,
+    )
 
 
 def _read_usage_from_transcript(transcript_path: str, *, now: float) -> UsageReading | None:

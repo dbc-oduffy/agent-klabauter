@@ -24,6 +24,8 @@ def stage_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(agents.admission_post, "record_undelivered", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "preflight_auth", lambda **_kw: None)
     monkeypatch.setattr(agents, "_STALL_POLL_S", 0.05)
+    monkeypatch.setattr(agents, "_STALL_BACKOFF_BASE_S", 0.01)
+    monkeypatch.setattr(agents, "_STALL_BACKOFF_CEILING_S", 0.02)
 
     def install(silent_attempts: int) -> Path:
         marker = tmp_path / "attempts"
@@ -53,12 +55,25 @@ def test_silent_stage_is_killed_and_retried(stage_env) -> None:
     assert marker.read_text() == "2"
 
 
-def test_stage_silent_on_every_attempt_fails_stalled(stage_env) -> None:
+def test_stage_silent_past_the_old_retry_count_still_runs_to_success(stage_env) -> None:
+    tmp_path, install = stage_env
+    marker = install(silent_attempts=3)
+    value = agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    assert value == '{"ok":true}'
+    assert marker.read_text() == "4"
+
+
+def test_stage_silent_on_every_attempt_is_held_at_the_wall_deadline_not_a_count(stage_env) -> None:
+    import json
+
     tmp_path, install = stage_env
     marker = install(silent_attempts=99)
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", {"stallWindowS": 0.5}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
-    assert marker.read_text() == str(agents.STALL_RETRIES + 1)
+        agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
+                         timeout_s=3.0)
+    assert int(marker.read_text()) > 2
+    notice = json.loads((tmp_path / "agent" / "stage-idle-timeout.json").read_text())
+    assert notice["held"] is True and notice["attempts"] == int(marker.read_text())
 
 
 def test_stall_kills_descendants(tmp_path: Path) -> None:
@@ -112,8 +127,9 @@ def test_silent_agy_stage_is_killed_retried_and_fails_stalled(stage_env, monkeyp
     tmp_path, _install = stage_env
     marker = _silent_agy(monkeypatch, tmp_path)
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", {"stallWindowS": 0.5}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="agy")
-    assert marker.read_text() == str(agents.STALL_RETRIES + 1)
+        agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
+                         backend="agy", timeout_s=3.0)
+    assert int(marker.read_text()) > 2
     assert (tmp_path / "agent" / "stage-idle-timeout.json").is_file()
 
 
@@ -167,5 +183,6 @@ def test_agy_popen_runs_under_the_startup_lock_and_other_backends_do_not(stage_e
 
     monkeypatch.setattr(agents.subprocess, "Popen", probing_popen)
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="agy")
+        agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
+                         backend="agy", timeout_s=1.5)
     assert held and all(held)

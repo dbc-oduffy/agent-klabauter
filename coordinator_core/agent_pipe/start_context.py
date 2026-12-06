@@ -2,16 +2,18 @@
 
 Pure lookups, no spawn, no file read at call time: `profile_for` (which tools a stage uses),
 `reduction` / `reduction_env` (the CLI flags and child-environment words that switch off what that
-profile does not use), and the per-tier depth `depth_reduction` / `depth_reduction_env` (the extra
-cuts a small tier adds on top of its profile). Every launcher reads these tables; none spells a flag
-itself.
+profile does not use), `depth_reduction` / `depth_reduction_env` (the extra cuts a small tier adds
+on top of its profile), and `AGY_LEAN_HOME_OMISSIONS` / `agy_omits_mcp` (Agy's per-worker scratch
+HOME omissions, applied in `agy_spawn_env.shape_agy_child`). Every launcher reads these tables;
+none spells a flag itself.
 
 Traps:
   - Imports nothing from codex_runner (workflow imports agent_pipe, a cycle); the relay set is spelled
     here and a test pins it equal to workflow._INVOKE_ONLY_AGENT_TYPES.
   - Flag provenance: codex, muse and mistral entries are measured (docs/research/family-worker-start-context
-    .../outputs/flags.json, positive delta). agy and grok are out of quota; BASIS marks them calculated and
-    their entries carry no live number.
+    .../outputs/flags.json, positive delta). agy and grok CLI flags are out of quota; BASIS marks them
+    calculated, while agy's per-worker lean scratch HOME reduction (20024 -> 9971 Turn-1 input tokens
+    on Machine-b Hydrogen) is recorded in UNREDUCIBLE["agy"] and shaped dynamically per worker.
   - No entry carries an auth, approval, sandbox, hook or permission flag, a flag a launcher already sets
     (grok --tools/--no-plan/--no-subagents, muse --contributor-mode), or agy --settings.
 """
@@ -42,11 +44,15 @@ BASIS: dict[str, str] = {
 
 UNREDUCIBLE: dict[str, str] = {
     "agy": (
-        "calculated, not measured (agy out of quota): 8117 relay, 12009 read, 13846 code tokens = 7552 recorded "
+        "calculated, not measured for CLI flags (agy out of quota): 8117 relay, 12009 read, 13846 code tokens = 7552 recorded "
         "envelope floor (60-tool init) plus prompt chars over 4; no flag has a sized surface, --disable-slash-commands "
-        "and --agent default failed with RESOURCE_EXHAUSTED 429 before any delta, and --settings is out of the stage argv"
+        "and --agent default failed with RESOURCE_EXHAUSTED 429 before any delta, and --settings is out of the stage argv; "
+        "per-worker lean scratch HOME shaping (Machine-b Hydrogen probe: 20024 -> 9971 Turn-1 input tokens) omits "
+        "GEMINI.md, skills/, agents/, rules/ and omits mcp_config.json on relay or without .project-rag"
     ),
 }
+
+AGY_LEAN_HOME_OMISSIONS: tuple[str, ...] = ("GEMINI.md", "skills", "agents", "rules")
 
 _CODEX_BASE = (
     "--disable", "apps", "--disable", "plugins",
@@ -61,8 +67,10 @@ _GROK_NO_RULES = ("--rules", "none")
 
 _MUSE_BASE = ("--disable-web-tools",)
 
-_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace")
+_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", "re:^example_retrieval_repo.*")
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))
+_VIBE_READ_TOOLS = ("read_file", "re:^example_retrieval_repo.*")
+_VIBE_READ = tuple(tok for tool in _VIBE_READ_TOOLS for tok in ("--enabled-tools", tool))
 #: A relay child (op-relay, git-commit-agent) runs one `coordinator-invoke` and reads its
 #: staged prompt pointer (ask_staged_prompts): without read_file the pointer is denied by
 #: the approval policy and the leg stops (lo-10 probe 021b24c8, agent 18, commit leg).
@@ -82,7 +90,7 @@ _ARGV: dict[tuple[str, str], tuple[str, ...]] = {
     ("muse", "read"): _MUSE_BASE,
     ("muse", "code"): _MUSE_BASE,
     ("mistral", "relay"): _VIBE_RELAY,
-    ("mistral", "read"): _VIBE_CODE,
+    ("mistral", "read"): _VIBE_READ,
     ("mistral", "code"): _VIBE_CODE,
 }
 
@@ -169,3 +177,12 @@ def depth_reduction_env(family: str, profile: str, tier: int) -> tuple[tuple[str
     profile's own env keys.
     """
     return _DEPTH_ENV.get(_depth_key(family, profile, tier), ())
+
+
+def agy_omits_mcp(profile: str, *, has_example_retrieval_repo: bool) -> bool:
+    """Whether an Agy worker's lean scratch HOME omits `mcp_config.json` for `profile` and repo `.project-rag` presence.
+
+    Pure lookup, zero IO/spawn; validates `profile` via `_key("agy", profile)` and raises `ValueError` on unknown profile.
+    """
+    _, canonical_profile = _key("agy", profile)
+    return canonical_profile == "relay" or not has_example_retrieval_repo

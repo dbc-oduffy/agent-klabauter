@@ -227,6 +227,24 @@ def test_all_resolution_rungs_absent_returns_unknown(monkeypatch, tmp_path):
     assert mr.compute_machine_live() == "unknown"
 
 
+def test_resolve_research_target_falls_back_to_repos_registry(monkeypatch, tmp_path):
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
+    research = tmp_path / "research"
+    research.mkdir()
+    (tmp_path / "registry.toml").write_text(
+        '[repos]\nmy-repo = "/x/my-repo"\nempty = ""\n'
+        f'[external_workspaces.research_my-repo]\npath = "{research.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    assert mr.registered_repo_path("my-repo") == "/x/my-repo"
+    assert mr.registered_repo_path("empty") is None
+    assert mr.registered_repo_path("absent") is None
+    assert mr.resolve_research_target("absent") is None
+    assert mr.resolve_research_target("my-repo") == research.resolve().as_posix()
+    (tmp_path / "registry.toml").write_text('[repos]\nmy-repo = "/x/my-repo"\n', encoding="utf-8")
+    assert mr.resolve_research_target("my-repo") == "/x/my-repo"
+
+
 # --- require_key: typed refusal on a missing settings-home key ---------------
 
 
@@ -234,7 +252,7 @@ def test_registry_get_reads_concern_local_file_above_registry(monkeypatch, tmp_p
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path))
     monkeypatch.delenv("MACHINE_LOCAL_EXAMPLE_RETRIEVAL_REPO_PYTHON", raising=False)
     (tmp_path / "registry.toml").write_text(
-        'concerns = ["project_rag"]\n[example_retrieval_repo]\npython = "shadowed"\n', encoding="utf-8"
+        'concerns = ["example_retrieval_repo"]\n[example_retrieval_repo]\npython = "shadowed"\n', encoding="utf-8"
     )
     (tmp_path / "example_retrieval_repo.local.toml").write_text(
         "[example_retrieval_repo]\npython = '/usr/bin/py'\n", encoding="utf-8"

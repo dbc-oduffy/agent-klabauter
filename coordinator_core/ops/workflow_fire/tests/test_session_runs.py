@@ -4,7 +4,7 @@ import json
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at, record_dir, write_run_stage, write_run_stage_at
-from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.ops.workflow_fire import fire, fire_owner_index
 from coordinator_core.ops.workflow_fire.session_runs import SessionRun, open_runs_for_session, session_run_status
 
 SESSION = "sess-mine"
@@ -21,6 +21,7 @@ def registry(tmp_path, monkeypatch):
 def put(registry, fire_id, **extra):
     record = {"fire_id": fire_id, "state": "running", "caller_session_id": SESSION, **extra}
     (registry / f"{fire_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    fire_owner_index.record_owner_entry(registry, record)
 
 
 def open_ids(tmp_path, session=SESSION):
@@ -123,6 +124,30 @@ def test_scoped_status_prefers_current_fire_and_retains_failed_exit(tmp_path, re
     assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
         "run-a", exited["state"], exited["outcome"], exited["fire_id"], exited["exit_code"]
     )
+
+
+def test_scoped_status_reads_only_the_owners_fires_among_unrelated_records(tmp_path, registry, monkeypatch):
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    write_run_stage_at(record_dir(tmp_path, "run-a"), "landed", session_id=SESSION)
+    scope = {"executor": "headless", "registration_generation": "current"}
+    for n in range(200):
+        put(registry, f"noise-{n}", **scope, run_id=f"run-noise-{n}", caller_session_id=f"other-{n}", state="exited")
+    put(registry, "mine", **scope, run_id="run-a", started_at=1, state="exited", outcome="clean", exit_code=0)
+
+    reads = []
+    real = fire._read_record
+    monkeypatch.setattr(fire, "_read_record", lambda path: reads.append(path.stem) or real(path))
+
+    assert fire_owner_index.ensure_bootstrapped(registry) or not fire_owner_index.supports_coverage()
+    reads.clear()
+    bound = scoped_session_run_status(tmp_path, SESSION, "current", None, bound_run_id="run-a", bound_fire_id="mine")
+    assert (bound.run_id, bound.fire_id) == ("run-a", "mine")
+    assert set(reads) == {"mine"}
+
+    reads.clear()
+    assert scoped_session_run_status(tmp_path, "quiet-session", "current", None) is None
+    assert reads == [] or not fire_owner_index.supports_coverage()
 
 
 def test_legacy_recovery_requires_original_ownership_after_registration(tmp_path, registry):
@@ -425,6 +450,173 @@ def test_session_run_status_reads_exact_owner_and_keeps_terminals(tmp_path, monk
     assert session_run_status(tmp_path, "replacement-driver", "run-a") is None
     assert session_run_status(tmp_path, SESSION, "missing") is None
     assert session_run_status(tmp_path, "", "run-a") is None
+
+
+def _script(tmp_path, receipt=None):
+    script = tmp_path / "wf.js"
+    script.write_text("//", encoding="utf-8")
+    if receipt is not None:
+        (tmp_path / "wf.js.emitted.json").write_text(
+            receipt if isinstance(receipt, str) else json.dumps(receipt), encoding="utf-8")
+    return str(script)
+
+
+def test_ownership_reads_receipt_keys(tmp_path):
+    from coordinator_core.ops.workflow_fire.session_runs import read_run_ownership
+
+    script = _script(tmp_path, {"session_id": "emitter", "sizing_path": "state/sizings/x.yaml",
+                                "serves": {"ask_rows": ["R1", "R2"], "pm_turn": 4}})
+    assert read_run_ownership(script, "firer") == {
+        "emitting_session_id": "emitter", "record_session_id": "firer",
+        "sizing_path": "state/sizings/x.yaml", "pm_turn": 4, "ask_rows": ["R1", "R2"],
+        "sidecar_found": True}
+
+
+def test_ownership_receipt_without_session_id_falls_back_to_record(tmp_path):
+    from coordinator_core.ops.workflow_fire.session_runs import read_run_ownership
+
+    got = read_run_ownership(_script(tmp_path, {"plans": []}), "firer")
+    assert got["emitting_session_id"] == "firer" and got["sidecar_found"] is True
+    assert got["sizing_path"] == "unknown" and got["pm_turn"] is None and got["ask_rows"] == []
+
+
+@pytest.mark.parametrize("receipt", [None, "{not json", "[1]"])
+def test_ownership_absent_or_bad_receipt_never_raises(tmp_path, receipt):
+    from coordinator_core.ops.workflow_fire.session_runs import read_run_ownership
+
+    got = read_run_ownership(_script(tmp_path, receipt), "firer")
+    assert got["sizing_path"] == "unknown" and got["emitting_session_id"] == "firer"
+    assert got["sidecar_found"] is False
+    assert read_run_ownership(None, "firer")["sidecar_found"] is False
+    assert read_run_ownership(str(tmp_path / "missing.js"), "firer")["sidecar_found"] is False
+
+
+NOW = 1_000_000.0
+TAIL = "tail"
+
+
+def _wf_record(tmp_path, name="t1", *, fired_at=NOW - 3600, journal_age=None, run_id=None, **extra):
+    import os
+
+    run_dir = tmp_path / f"run-{name}"
+    run_dir.mkdir()
+    journal = run_dir / "journal.jsonl"
+    journal.write_text(json.dumps({"type": "started", "agentId": "a1", "key": "k1", "label": "exec:x"}) + "\n",
+                       encoding="utf-8")
+    age = 3600 if journal_age is None else journal_age
+    os.utime(journal, (NOW - age, NOW - age))
+    return {"run_id": run_id or f"run-{name}", "task_id": name, "transcript_dir": str(run_dir),
+            "fired_at": fired_at, "session_id": SESSION, "scriptPath": "s.js", "args": {}, **extra}
+
+
+def _classify(record, tail=TAIL, records=None, marker=False, horizon=True, now=NOW):
+    from coordinator_core.ops.workflow_fire.session_runs import classify_workflow_run
+
+    return classify_workflow_run(record, records if records is not None else [record], tail, "tp", now,
+                                 marker_present=marker, horizon=horizon)
+
+
+def test_classify_stalled_in_flight_and_gone(tmp_path, monkeypatch):
+    stalled = _wf_record(tmp_path, "t1")
+    live = _wf_record(tmp_path, "t2", journal_age=0)
+    assert _classify(stalled) == "stalled"
+    assert _classify(live) == "in_flight"
+    assert _classify(stalled, tail="No task found with ID: t1") == "abandoned"
+
+
+def test_classify_finished_paused_and_superseded_are_none(tmp_path):
+    rec = _wf_record(tmp_path, "t1")
+    done = "<task-id>t1</task-id><status>completed</status>"
+    assert _classify(rec, tail=done) is None
+    assert _classify(rec, tail="t1 not running, status: paused") is None
+    newer = _wf_record(tmp_path, "t2", fired_at=NOW - 60, journal_age=0)
+    assert _classify(rec, records=[rec, newer]) is None
+
+
+def test_classify_marker_keeps_abandoned_only_when_task_gone(tmp_path):
+    rec = _wf_record(tmp_path, "t1")
+    assert _classify(rec, tail="No task found with ID: t1", marker=True) == "abandoned"
+    assert _classify(rec, marker=True) is None
+
+
+def test_classify_horizon_cuts_off_old_runs_only_when_asked(tmp_path):
+    rec = _wf_record(tmp_path, "t1", fired_at=NOW - 48 * 3600, journal_age=48 * 3600)
+    assert _classify(rec) is None
+    assert _classify(rec, horizon=False) == "stalled"
+
+
+def test_classify_unusable_records_are_none(tmp_path):
+    rec = _wf_record(tmp_path, "t1")
+    assert _classify({**rec, "pending": True}) is None
+    assert _classify({**rec, "task_id": None}) is None
+    assert _classify({}) is None
+
+
+def test_session_run_new_fields_default_to_none():
+    run = SessionRun("r1", "staged")
+    assert run.next_action is None and run.freshness is None
+    assert SessionRun("r1", "staged", None, "f1", None, "act", "live").freshness == "live"
+
+
+@pytest.mark.parametrize("record, expected", [
+    ({"state": "running"}, None),
+    ({"state": "pending"}, None),
+    ({"state": "exited", "exit_code": 1}, "failed"),
+    ({"state": "exited", "outcome": "failed"}, "failed"),
+    ({"state": "exited", "exit_code": 0, "outcome": "clean"}, "clean"),
+    ({"state": "exited", "exit_code": None}, "unknown"),
+    ({"state": "exited", "exit_code": 0, "outcome": "weird"}, "unknown"),
+])
+def test_fire_outcome_reads_the_exited_record_only(record, expected):
+    from coordinator_core.ops.workflow_fire.session_runs import fire_outcome
+
+    assert fire_outcome(record) == expected
+
+
+def test_fire_records_by_run_picks_the_newest_fire_and_follows_registry_changes(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import fire_records_by_run
+
+    put(registry, "old", run_id="r1", started_at="2026-01-01T00:00:00+00:00", state="exited", exit_code=1)
+    put(registry, "new", run_id="r1", started_at="2026-02-01T00:00:00+00:00")
+    put(registry, "other", run_id="r2")
+    put(registry, "no-run")
+    index = fire_records_by_run(tmp_path)
+    assert index["r1"]["fire_id"] == "new" and set(index) == {"r1", "r2"}
+    put(registry, "newer", run_id="r3")
+    assert "r3" in fire_records_by_run(tmp_path)
+
+
+def test_fire_records_by_run_is_empty_outside_a_repo(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire.session_runs import fire_records_by_run
+
+    def no_repo(*a):
+        raise RuntimeError("not inside a git repository")
+
+    monkeypatch.setattr(fire, "_registry_dir", no_repo)
+    assert fire_records_by_run(tmp_path) == {}
+
+
+def test_fire_records_by_run_sees_a_replace_that_leaves_the_directory_mtime_unchanged(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import fire_records_by_run
+
+    put(registry, "f1", run_id="r1")
+    assert fire_records_by_run(tmp_path)["r1"].get("state") != "exited"
+    before = registry.stat()
+    put(registry, "f1", run_id="r1", state="exited", exit_code=1)
+    __import__("os").utime(registry, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert fire_records_by_run(tmp_path)["r1"]["state"] == "exited"
+
+
+def test_fire_records_by_run_hands_out_copies_not_the_cached_index(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import fire_records_by_run
+
+    put(registry, "f1", run_id="r1")
+    for _ in range(2):
+        index = fire_records_by_run(tmp_path)
+        index["r1"]["state"] = "poisoned"
+        index["junk"] = {}
+        assert fire_records_by_run(tmp_path)["r1"]["state"] == "running"
+        assert "junk" not in fire_records_by_run(tmp_path)
 
 
 def test_scoped_retry_history_reads_each_run_stage_once(tmp_path, registry, monkeypatch):

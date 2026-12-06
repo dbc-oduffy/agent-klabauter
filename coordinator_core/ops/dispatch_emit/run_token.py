@@ -1442,7 +1442,18 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
     elif action == "notify":
         done = _resume_notify(repo_root, waiter)
     else:
-        action, done = "refire", _refire_stage_waiter(repo_root, waiter)
+        action = "refire"
+        outcome = _refire_stage_waiter(repo_root, waiter)
+        if outcome == REFIRE_OBSTRUCTED:
+            from coordinator_core.ops.dispatch_emit import stage_wait
+
+            stage_wait.reopen_start(repo_root, waiter["run_id"])
+        elif outcome == REFIRE_NO_SIZING:
+            _stamp_resume(repo_root, waiter["run_id"], {
+                "status": "attention",
+                "attention": {"kind": "no_sizing", "ref": waiter["run_id"], "flagged_at": time.time()},
+            })
+        done = True if outcome in (REFIRE_SPOOLED, REFIRE_ESCROW) else None
     if done is not None:
         _stamp_resume(repo_root, waiter["run_id"], {
             "resumed_by": "pm" if waiter.get("pm_resolved") else "engine",
@@ -1454,8 +1465,18 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
     return bool(done)
 
 
-def _refire_stage_waiter(repo_root: Path, waiter: dict) -> bool:
-    """Retire the waiter's token and spool its refire; True when a refire entry was spooled.
+REFIRE_SPOOLED = "spooled"
+REFIRE_ESCROW = "escrow"
+REFIRE_LANDED = "landed"
+REFIRE_NO_SIZING = "no_sizing"
+REFIRE_OBSTRUCTED = "obstructed"
+
+
+def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
+    """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes.
+
+    `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed` and `no_sizing`
+    are terminal with no entry; `obstructed` (the spool write failed) is retryable.
 
     A launcher child (a live escrow) is left untouched and spools nothing: its parked script holds in
     place and re-stages itself once woken, and the staged twin that script writes reads the token back
@@ -1468,15 +1489,15 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> bool:
 
     run_id = waiter["run_id"]
     if escrowed(repo_root, run_id) is not None:
-        return False
+        return REFIRE_ESCROW
     sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel")
     discard(repo_root, run_id, wake=False)
     if not (isinstance(sizing_rel, str) and sizing_rel):
         logging.getLogger(__name__).warning("stage-wait %s has no sizing to refire; its token is retired", run_id)
-        return False
+        return REFIRE_NO_SIZING
     if _run_landed(repo_root, run_id):
         logging.getLogger(__name__).warning("stage-wait %s already landed; no refire spooled", run_id)
-        return False
+        return REFIRE_LANDED
     # An absolute `repo` pins the drain to the run's own root; without it the drain launches
     # against the waiting session's anchor repo.
     payload = {
@@ -1489,14 +1510,18 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> bool:
     session = waiter.get("session_id") or "stage-wait"
     tool_use_id = f"stage-wait-{run_id}-{int(waiter.get('started_at') or 0)}"
     payload.update(session_id=session, tool_use_id=tool_use_id)
-    spool.spool_ask(
-        str(repo_root),
-        json.dumps(payload, sort_keys=True).encode("utf-8"),
-        session_id=session,
-        tool_use_id=tool_use_id,
-        reason="stage-wait: blocker ended",
-    )
-    return True
+    try:
+        spool.spool_ask(
+            str(repo_root),
+            json.dumps(payload, sort_keys=True).encode("utf-8"),
+            session_id=session,
+            tool_use_id=tool_use_id,
+            reason="stage-wait: blocker ended",
+        )
+    except OSError:
+        logging.getLogger(__name__).warning("stage-wait %s refire spool write failed; start claim reopens", run_id, exc_info=True)
+        return REFIRE_OBSTRUCTED
+    return REFIRE_SPOOLED
 
 
 def _run_landed(repo_root: Path, run_id: str) -> bool:

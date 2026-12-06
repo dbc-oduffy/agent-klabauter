@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""statusline [claude|grok|agy] — render `<peer-name> · <model> · <effort> · <gauge> · <spend>` and publish the context reading.
+"""statusline [claude|grok|agy] — render the one shared status line and publish the context reading.
 
-ONE ENTRYPOINT, ONE LINE. Every host's status-line command is `<settings-home>/bin/statusline <host>`;
-`canonical_line` is the only formatter, and the engine's renderers (Codex bar, Vibe title) call it too.
+ONE ENTRYPOINT. Every host's status-line command is `<settings-home>/bin/statusline <host>`; each host's
+line renders through `coordinator_core.tui_status.model.render`.
 
 THE LABEL IS AN ADDRESS, NOT A DECORATION. The leading segment is the name this
 session answers to over SendMessage, so an operator can read one terminal's
@@ -66,6 +66,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -458,7 +459,8 @@ def _selftest() -> int:
     print(f"sidecar: {sidecar}")
     print(f"inner: {command or 'none'}")
     threshold, why = _compaction_defaults().threshold_tokens(
-        (payload.get("context_window") or {}).get("context_window_size")
+        (payload.get("context_window") or {}).get("context_window_size"),
+        model=_model_block(payload).get("id"),
     )
     print(f"compaction threshold: {int(threshold) if threshold else 'unknown'} ({why})")
     return 0 if sidecar.exists() else 1
@@ -601,16 +603,19 @@ def _current_context_tokens(context: dict, defaults) -> float | None:
     if any(p is not None and p < 0 for p in parts):
         return None
     parts = [p for p in parts if p is not None]
-    return sum(parts) if parts else None
+    total = sum(parts)
+    return total if total > 0 else None
 
 
-def _gauge_value(context: object) -> int | None:
+def _gauge_value(context: object, model: object = None) -> int | None:
     """The one context figure shown. Default: percent of the pre-compaction budget, so the
-    auto-compact threshold reads 100. With `COORDINATOR_STATUSLINE_GAUGE=total` it is instead the
-    percent of the whole window, and only that figure is shown.
+    auto-compact threshold reads 100 and an overshoot reads above it. With
+    `COORDINATOR_STATUSLINE_GAUGE=total` it is instead the percent of the whole window
+    (labelled `win`).
 
-    The threshold is derived in `compaction_defaults.threshold_tokens` (the payload carries none).
-    When it cannot be derived the gauge is unknown (`_UNKNOWN_PCT`), never a guessed number.
+    The threshold is derived in `compaction_defaults.threshold_tokens` for the payload `model`
+    id (the payload carries none). When it cannot be derived the gauge is unknown
+    (`_UNKNOWN_PCT`), never a guessed number.
     """
     if not isinstance(context, dict):
         return None
@@ -618,73 +623,33 @@ def _gauge_value(context: object) -> int | None:
         return _percentage(context)
     defaults = _compaction_defaults()
     window = defaults._number(context.get("context_window_size"))
-    threshold, _why = defaults.threshold_tokens(window)
+    threshold, _why = defaults.threshold_tokens(
+        window,
+        model=model if isinstance(model, str) else None,
+        observed=defaults.observed_window(context, window),
+    )
     if not threshold:
         return None
     used_tokens = _current_context_tokens(context, defaults)
     if used_tokens is None:
-        # trap: a percentage of the whole window only stands in for tokens when the compaction budget spans that window.
+        # external-constraint: harness 2.1.336 reports `used_percentage` against the auto-compact window (threshold plus buffer), not `context_window_size`; observed 124117 tokens = 31% of a 400000 window (test_the_gauge_after_compaction_reads_against_the_autocompact_window).
         raw = _percentage(context)
-        if raw is None or window is None or threshold < window - defaults.BUFFER_TOKENS:
+        if raw is None or defaults.pct_override_set():
             return None
-        used_tokens = raw / 100.0 * window
-    return min(100, round(used_tokens / threshold * 100))
+        used_tokens = raw / 100.0 * (threshold + defaults.BUFFER_TOKENS)
+    return round(used_tokens / threshold * 100)
 
 
 def _gauge_text(value: int | None) -> str:
-    """A five-cell bar that fills toward compaction,
-    then the figure -- `▰▰▱▱▱ 40%`. 100% means the harness compacts."""
+    """A five-cell bar that fills toward compaction (cells cap at five),
+    then the figure -- `▰▰▱▱▱ 40%`. 100% means the harness compacts; above it is overshoot.
+    In total mode the figure is the window percent and reads `N% win`."""
     if value is None:
         return f"{_BAR_EMPTY * _BAR_CELLS} {_UNKNOWN_PCT}"
     if os.environ.get(_GAUGE_ENV, "").strip().lower() == "total":
-        return f"{value}%"
+        return f"{value}% win"
     filled = min(_BAR_CELLS, round(value / 100 * _BAR_CELLS))
     return f"{_BAR_FULL * filled}{_BAR_EMPTY * (_BAR_CELLS - filled)} {value}%"
-
-
-UNKNOWN = "unknown"
-#: Hosts with a status-line command surface; each runs `<settings-home>/bin/statusline <host>`.
-HOSTS = ("claude", "grok", "agy")
-
-
-def spend_text(usd: object, partial: bool = False) -> str | None:
-    """`~$N.NN`, `+` appended when coverage is partial; None for an unobserved or non-finite figure."""
-    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
-        return None
-    return f"~${max(0.0, usd):.2f}" + ("+" if partial else "")
-
-
-def canonical_line(name: str | None, model: str | None, effort: str | None, pct: object,
-                   spend: str | None, workflow: str | None = None, *, glyphs: tuple = (),
-                   styled: bool = False) -> str:
-    """The one status line every host renders: `name · model · effort · gauge · spend[ · workflow]`.
-
-    invariant: every slot is always present and an unobserved one reads `unknown` (the gauge `▱▱▱▱▱ –`),
-    never zero; Claude, Grok, agy, Codex's bar and Vibe's title all format through here.
-    `pct` is percent of the pre-compaction budget used. `styled` adds the Claude tones.
-    """
-    value = None if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct) else round(pct)
-    gauge = _gauge_text(value)
-    spend = spend or UNKNOWN
-    sep = " · "
-    if styled:
-        gauge, spend, sep = _colorize(value, gauge), _colorize(None, spend), _colorize(None, sep)
-    segments = [*(g for g in glyphs if g), name or UNKNOWN, model or UNKNOWN, effort or UNKNOWN, gauge, spend]
-    if workflow:
-        segments.append(workflow)
-    return sep.join(segments)
-
-
-def _peer_host_line(host: str, payload: dict | None) -> str:
-    """One peer host's payload through the engine's `coordinator_core.tui_status.<host>.status_fields`."""
-    found: dict = {}
-    if payload is not None:
-        try:
-            found = _engine_module(f"coordinator_core.tui_status.{host}").status_fields(payload) or {}
-        except Exception:  # noqa: BLE001 -- an unresolvable engine renders every slot unknown, never a blank line
-            found = {}
-    return canonical_line(found.get("name"), found.get("model"), found.get("effort"), found.get("context_pct"),
-                          found.get("spend"), found.get("workflow"))
 
 
 def _workspace_root(payload: dict) -> str | None:
@@ -876,6 +841,89 @@ def _stdout_utf8() -> None:
                 pass
 
 
+def _fields_module():
+    """The status-line field contract, or None. An engine whose `fields` predates the width
+    budget (no `terminal_columns`) yields to the tree's own copy, so a stale engine cannot
+    crash the render; with neither, the caller renders the legacy line."""
+    try:
+        fields = _engine_module("coordinator_core.tui_status.fields")
+        if hasattr(fields, "terminal_columns"):
+            return fields
+    except Exception:  # noqa: BLE001 -- the status line must never crash
+        return None
+    try:
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[2] / "coordinator_core" / "tui_status" / "fields.py"
+        spec = importlib.util.spec_from_file_location("_statusline_tree_fields", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module if hasattr(module, "terminal_columns") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _model_module() -> object | None:
+    """The shared status model module, or None when the engine predates it."""
+    try:
+        module = sys.modules.get("coordinator_core.tui_status.model") or _engine_module(
+            "coordinator_core.tui_status.model")
+        return module if hasattr(module, "StatusModel") else None
+    except Exception:  # noqa: BLE001 -- the status line must never crash
+        return None
+
+
+def _session_run(session_id: str) -> object | None:
+    """The workflow run published for this session, or None."""
+    if not session_id:
+        return None
+    try:
+        store = _engine_module("coordinator_core.tui_status.session_status").SessionStatusStore()
+        status = store.read(session_id)
+    except Exception:  # noqa: BLE001
+        return None
+    return status.run if status is not None else None
+
+
+def render_line(status: object, columns: int | None = None, reserve: int = 0) -> str:
+    """The production render step for `status`: the shared renderer, styled, as this family's line is emitted."""
+    return _model_module().render(status, family="claude", columns=columns, reserve=reserve, styled=True)
+
+
+def reference_model() -> object:
+    """This host's StatusModel for the shared reference fact set (conformance check entry)."""
+    status_model = _model_module()
+    if status_model is None:
+        raise ImportError("coordinator_core.tui_status.model is unavailable")
+    ref = status_model.REFERENCE
+    return status_model.StatusModel(
+        name=ref.name, context_pct=ref.context_pct, context_basis=ref.context_basis, usd=ref.usd,
+        partial=ref.partial, run=ref.run, model=ref.model, effort=ref.effort, extras=tuple(ref.extras))
+
+
+HOSTS = ("claude", "grok", "agy")
+UNLOADED_LINE = "status unavailable"
+
+
+def _blank_line() -> str:
+    """The shared line with every field unobserved; invariant: a host shows a line, never a traceback."""
+    try:
+        status_model = _model_module()
+        return status_model.render(status_model.StatusModel(), family="claude")
+    except Exception:
+        return UNLOADED_LINE
+
+
+def _peer_host_line(host: str, payload: dict | None) -> str:
+    """One peer host's payload through the engine's `coordinator_core.tui_status.<host>.line`."""
+    if payload is not None:
+        try:
+            return _engine_module(f"coordinator_core.tui_status.{host}").line(payload)
+        except Exception:
+            pass
+    return _blank_line()
+
+
 def main(argv: list[str] | None = None) -> int:
     """`argv` defaults to `sys.argv[1:]`; the warm door calls `main(argv)` uniformly across
     every `coordinator/bin/` entrypoint (`coordinator_core.warm.serve_classifier`)."""
@@ -884,7 +932,7 @@ def main(argv: list[str] | None = None) -> int:
     if args[:1] == ["--selftest"]:
         return _selftest()
     if args[:1] and args[0] not in HOSTS:
-        sys.stdout.write(canonical_line(None, None, None, None, None) + "\n")
+        sys.stdout.write(_blank_line() + "\n")
         return 0
     host = args[0] if args[:1] else "claude"
 
@@ -915,13 +963,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     model = _model_block(payload).get("display_name")
-    pct = _gauge_value(payload.get("context_window"))
+    pct = _gauge_value(payload.get("context_window"), _model_block(payload).get("id"))
     effort = _record_effort(payload, session_id)
 
     if not model and pct is None:
         return 0
 
-    label = _peer_name(session_id) or _folder(payload)
+    fields = _fields_module()
+    label = (fields.resolve_name("claude", [session_id]) if fields is not None else None) or _peer_name(session_id)
+    folder = _folder(payload) if not label else None
     standing = _group_em(payload, session_id)
     # Uhura outranks the Group EM ON THE LABEL ONLY, and the Group EM glyph
     # is unaffected: a session can hold both, and scarlet answers "will a PM
@@ -932,10 +982,46 @@ def main(argv: list[str] | None = None) -> int:
     # its own colour so neither reads as the other.
     receiver = _colorize_scarlet(_UHURA_GLYPH) if holds_uhura else None
     label_color = _colorize_scarlet if holds_uhura else _colorize_gold if standing else None
+    if fields is not None:
+        total = os.environ.get(_GAUGE_ENV, "").strip().lower() == "total"
+        cost = _session_cost_segment(payload, session_id, styled=False)
+        amount = re.match(r"~\$(\d+(?:\.\d+)?)", cost) if cost else None
+        usd = float(amount.group(1)) if amount else None
+        extras = tuple(s for s in (model, effort, folder) if s)
+        sep = " · "
+        badges = [badge for badge in (receiver, standing) if badge]
+        columns = fields.terminal_columns()
+        status_model = _model_module()
+        if status_model is not None:
+            status = status_model.StatusModel(
+                name=label, context_pct=pct, context_basis="window" if total else "compaction", usd=usd,
+                partial=bool(cost and cost.endswith("+")), run=_session_run(session_id),
+                model=model, effort=effort, extras=(folder,) if folder else (),
+                holds_uhura=holds_uhura, group_em=standing is not None)
+            sys.stdout.write(render_line(status, columns) + "\n")
+            return 0
+        if columns is not None:
+            columns -= len(badges) * 5
+        line = fields.format_line(label, pct, usd, partial=bool(cost and cost.endswith("+")),
+                                  middle=extras, basis="window" if total else "compaction", columns=columns)
+        parts = line.split(sep)
+        if label and label_color:
+            parts[0] = label_color(parts[0])
+        gauge = int(bool(label))
+        if gauge < len(parts) and parts[gauge] and not parts[gauge].startswith("~$"):
+            parts[gauge] = _colorize(pct, parts[gauge])
+        sys.stdout.write(sep.join((*badges, *parts)) + "\n")
+        return 0
+
+    label = label or folder
     if label and label_color:
         label = label_color(label)
-    cost = _session_cost_segment(payload, session_id, styled=False)
-    sys.stdout.write(canonical_line(label, model, effort, pct, cost, glyphs=(receiver, standing), styled=True) + "\n")
+    segments = [s for s in (receiver, standing, label, model, effort) if s]
+    segments.append(_colorize(pct, _gauge_text(pct)))
+    cost = _session_cost_segment(payload, session_id)
+    if cost:
+        segments.append(cost)
+    sys.stdout.write(_colorize(None, " · ").join(segments) + "\n")
     return 0
 
 

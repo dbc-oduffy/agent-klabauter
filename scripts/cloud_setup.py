@@ -11,8 +11,8 @@ cloud PROVISIONING entrypoint, not a portable installer, and must never become t
 path for a developer workstation — that stays scripts/setup.py. See
 docs/plans/2026-09-06-a-deterministic-cloud-install-for-the-engine.md
 § "The PEP-668 gate, and how it closed" and
-docs/decisions/DR-411-the-pep-668-refusal-does-not-reach-an-ephemeral-container.md for why
-this file is the only caller permitted to assert the DR-411 container opt-in.
+docs/install/cloud-environment.md for why
+this file is the only caller permitted to assert the container opt-in.
 
 Four facts (docs/research/spike-verdicts/2026-09-06-cloud-environment-setup-script-installs-the-engine.md)
 shape every decision below:
@@ -38,14 +38,14 @@ Negative-spec:
   - Never lets a failed step raise past `run_step` / `main`. `main` always calls
     ``sys.exit(0)`` at the end, unconditionally, whatever the recorded verdicts say.
   - Never writes ``PIP_BREAK_SYSTEM_PACKAGES`` (or any pip env var) into the child
-    environment for the setup.py subprocess. The DR-411 opt-in is a single argv flag
+    environment for the setup.py subprocess. The container opt-in is a single argv flag
     (``--i-assert-no-other-consumer``) passed explicitly; nothing rides in via env,
     which `_run_pip` would inherit invisibly.
   - Never declares its own dependency list. scripts/setup.py derives deps from
     pyproject.toml at run time specifically so the set cannot drift — re-declaring
     them here would reintroduce that drift. This module runs no `pip install` itself.
   - The host precondition below is a NEGATIVE check (refuse unless proven safe), never a
-    positive "is this a container" detection — DR-411 rejects the latter because a
+    positive "is this a container" detection — the latter is rejected because a
     misdetect there would wrongly ADMIT a workstation. A negative check can only
     wrongly REFUSE a real container, which is loud and recoverable.
   - Never fetches the engine corpus. It is the lazy tier — see `Report.corpus`
@@ -483,7 +483,7 @@ class Report:
 def host_precondition_met() -> tuple[bool, str]:
     """Refuse unless the host is Linux AND running as euid 0.
 
-    NEGATIVE check by design (DR-411): this can only wrongly REFUSE a real
+    NEGATIVE check by design: this can only wrongly REFUSE a real
     container, never wrongly ADMIT a workstation. `os.geteuid` does not exist
     on Windows — the attribute access is guarded rather than assumed.
     """
@@ -695,7 +695,7 @@ ENGINE_CURRENT_LINK = Path("/root/engine-current")  # abs-path-ok: single-host c
 #: inherit `settings.json`'s `env` block — workflow-dispatched agents among them —
 #: land here, so it must reach the same registry the exported var names; unlinked,
 #: their `repos.*` lookups read an empty registry and fail as "not set".
-DEFAULT_SETTINGS_HOME_LINK = Path("/root/.coordinator-claude-settings")  # abs-path-ok: single-host cloud VM entrypoint (module docstring)
+DEFAULT_SETTINGS_HOME_LINK = Path("/root/.agent-coordinator-settings")  # abs-path-ok: single-host cloud VM entrypoint (module docstring)
 
 
 def _create_engine_current_symlink() -> None:
@@ -790,7 +790,7 @@ def _engine_env() -> dict[str, str]:
     return {
         "COORDINATOR_ENGINE_ROOT": str(ENGINE_CURRENT_LINK),
         "COORDINATOR_SETTINGS_HOME": str(
-            Path(CLONES["coordinator-claude"]["dest"]) / ".coordinator-claude-settings"
+            Path(CLONES["coordinator-claude"]["dest"]) / ".agent-coordinator-settings"
         ),
     }
 
@@ -1563,10 +1563,10 @@ def drop_double_fired_settings_hooks(report: Report) -> None:
 
 
 def run_agent_klabauter_setup(report: Report) -> None:
-    """Run scripts/setup.py, passing the DR-411 container opt-in.
+    """Run scripts/setup.py, passing the container opt-in.
 
     Argv: --i-am-agent (suppress prompts), --coordinator-root <CLONES coordinator-claude
-    dest>, --i-assert-no-other-consumer (the DR-411 opt-in; cloud_setup.py is the only
+    dest>, --i-assert-no-other-consumer (the container opt-in; cloud_setup.py is the only
     caller permitted to pass it). The test extra is NOT installed at boot: a cloud boot
     stays light, and setup.py's always-on test-tooling check prints the missing plugins
     and the one install command, so the first agent to run tests is told what to add.
@@ -1589,7 +1589,7 @@ def run_agent_klabauter_setup(report: Report) -> None:
     # but does NOT know whether setup.py's own host-precondition gate actually
     # honoured the opt-in. `setup_exit_code` is captured on every path (not
     # just failure) so a later reader can see exit 96 (PEP-668 refusal —
-    # DR-411's precise "was the carve-out honoured?" case) versus exit 0. Even
+    # the precise "was the carve-out honoured?" case) versus exit 0. Even
     # so, exit 0 alone cannot distinguish "opt-in honoured, guarded candidate
     # found" from "ordinary install, opt-in never exercised" -- setup.py
     # surfaces no distinct channel for that without scanning stdout for a
@@ -1627,7 +1627,7 @@ def run_agent_klabauter_setup(report: Report) -> None:
     # run_coordinator_install_trampoline: this is a one-shot snapshotted VM
     # with the JSON report as the only other durable artifact, so a
     # successful run's setup.py progress output (interpreter chosen, dep path
-    # taken, DR-411 opt-in honoured or not) would otherwise be visible only
+    # taken, container opt-in honoured or not) would otherwise be visible only
     # when the run fails.
     print(result.stdout, end="")
     report.setup_exit_code = result.returncode
@@ -1810,7 +1810,7 @@ def register_plugin_settings() -> None:
     env_block = settings.setdefault("env", {})
     env_block["COORDINATOR_PROBE_CANARY"] = "1"
     # The install lands in a non-default settings home, and this process' own
-    # env dies with it. Unpinned, a session resolves ~/.coordinator-claude-settings,
+    # env dies with it. Unpinned, a session resolves ~/.agent-coordinator-settings,
     # finds no launchers, and every fail-open hook (mise/pickup autofire) silently
     # no-ops (claude-klabauter#15).
     env_block.update(_engine_env())

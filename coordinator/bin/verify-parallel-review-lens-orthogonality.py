@@ -20,14 +20,11 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"{_PROG}: engine-root resolution failed: {exc}", file=sys.stderr)
-        return _EXIT_TRANSPORT_FAILURE
-    except ImportError as exc:
-        print(
-            f"{_PROG}: coordinator_core.ops.verify_parallel_review_lens_orthogonality not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message(_PROG, exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _EXIT_TRANSPORT_FAILURE
 
     return op_main((sys.argv[1:] if argv is None else argv))

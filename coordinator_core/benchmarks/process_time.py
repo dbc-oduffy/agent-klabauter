@@ -1,8 +1,8 @@
 """
 coordinator_core.benchmarks.process_time -- process-time primitive, one per
-platform DR-344's brightline actually runs on.
+platform the brightline actually runs on.
 
-Purpose: DR-344's brightline gates on PROCESS TIME (user+kernel CPU time
+Purpose: the brightline gates on PROCESS TIME (user+kernel CPU time
 across a spawned process tree), never wall clock -- CLAUDE.md's own § "The
 brightline" is explicit that wall clock on this box measures peer load
 (50-70 concurrent sessions is the design condition), not cost, and a gate
@@ -104,7 +104,7 @@ caller measuring an arbitrary external binary's full process tree still
 needs the Darwin path (or an equivalent not built here) rather than this
 one. Windows/Darwin/Linux is a genuine three-way platform split, not a
 two-way one with Linux glossed over. This split is THIS MODULE's own
-implementation boundary, not DR-344's -- DR-344's brightline itself
+implementation boundary, not the brightline's -- the brightline itself
 contains no Windows or POSIX scoping (checked against the ruling text
 directly); the module previously glossed this split as if the ruling were
 scoped to this box, which made the platform gap below look intentional
@@ -480,7 +480,7 @@ class LiveTreeAccountant:
     A WARM-SERVER op is not shaped that way. The client the caller runs is a
     JSON-RPC framer over a pipe; the op's real work -- and every `git` child
     it spawns, and every `conhost.exe` Windows allocates alongside one
-    (DR-373) -- is charged to the long-lived SERVER process, which is not in
+    -- is charged to the long-lived SERVER process, which is not in
     the client's tree at all. Measuring the client and calling it the op's
     process time reports the framer and presents it as the op.
 

@@ -33,6 +33,7 @@ def _repo(tmp_path):
 
 def _revise(root, monkeypatch):
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     return rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
 
 
@@ -77,6 +78,7 @@ def test_script_without_the_late_leg_refuses_the_note_at_send(tmp_path, monkeypa
     root = _repo(tmp_path)
     _script(root, "export default async () => {};\n")
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "note": "cover Windows"}, repo_root=root)
     assert out["ok"] is False and out["will_not_read"] is True
     assert {"input": "note", "reason": "run_will_not_read"} in out["refused"]
@@ -85,8 +87,9 @@ def test_script_without_the_late_leg_refuses_the_note_at_send(tmp_path, monkeypa
 
 def test_script_with_the_late_leg_keeps_the_promise(tmp_path, monkeypatch):
     root = _repo(tmp_path)
-    _script(root, "  _lateLeg = async (_ids) => {};\n")
+    rl.write_late_leg_witness(record_dir(root, RUN), True)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "note": "cover Windows"}, repo_root=root)
     assert out["ok"] is True and out["refused"] == [] and "will_not_read" not in out
     assert "pre-verify late-row leg" in out["note"]

@@ -483,9 +483,15 @@ def test_a_default_launch_two_entry_pm_submission_writes_a_launcher_without_a_mi
 
 
 def _in_run_m_plus_block() -> str:
+    from coordinator_core.ops.dispatch_emit import prompt_fragments
     from coordinator_core.ops.dispatch_emit.tests.test_chain_stage_resume_twin_run_id import _in_run_m_plus_block as block
 
-    return block()
+    prior = prompt_fragments.HOIST_ENABLED
+    prompt_fragments.HOIST_ENABLED = False
+    try:
+        return block()
+    finally:
+        prompt_fragments.HOIST_ENABLED = prior
 
 
 def _run_m_plus_block(tmp_path: Path, reply: dict) -> dict:

@@ -16,7 +16,7 @@ Detection is entirely delegated to `_shape_classifier.classify_command`
 (tokenizer-based, never regex-over-raw-command-text -- this module
 contains no command-shape regex of its own). Rendering is delegated to
 `_platform_verdict.platform_verdict_for_shape`, called with a fixed
-``host_is_windows=False`` (DR-280, 2026-08-07: this guard's own Windows
+``host_is_windows=False`` (this guard's own Windows
 deny leg retired as structurally unreachable -- see `check()`'s own
 docstring) -- this guard now only ever advises, never denies.
 
@@ -267,9 +267,9 @@ def _classify_for_dialect(cmd: str, dialect: Optional[Dialect]) -> ShapeClassifi
 #: either -- `block_worktree_creation` reuses `41`).
 CLASS = "hard-deny"
 #: WIDENED (C6, pln-the-shape-classifier-reaches-a-e743e5 § D6, PM ruling
-#: 2026-08-18). The prior hold here named two conditions: DR-280's rewrite
-#: landing, and `state/bash-guards/known-red.json`'s two
-#: `TestSubagentOutlet` `pending_fix` cells clearing. DR-280 landed
+#: 2026-08-18). The prior hold here named two conditions: the
+#: platform-verdict rewrite landing, and `state/bash-guards/known-red.json`'s two
+#: `TestSubagentOutlet` `pending_fix` cells clearing. The rewrite landed
 #: (`b1e2bc932` / `62f66c01a`); the red cells have NOT cleared -- the PM
 #: ruled to widen ahead of that second precondition anyway, accepting the
 #: five-cell debt (across this file and `guard_plumbing_and_loops.py`)
@@ -507,7 +507,7 @@ def check(
     legacy_summary = (
         "%s. %s" % (summary, bypass_note) if is_subagent else "rewrite. %s" % bypass_note
     )
-    # DR-280: advisory only, never a deny, on every host. The EM's outlet is
+    # Advisory only, never a deny, on every host. The EM's outlet is
     # the seam's own rewrite (a ReadyCommand); a subagent's is a script it
     # writes first, so that one is an AdaptableOffer.
     return shape_advisory_record(

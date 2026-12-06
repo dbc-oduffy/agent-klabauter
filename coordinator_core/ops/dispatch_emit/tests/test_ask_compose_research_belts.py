@@ -52,6 +52,7 @@ def _compose(
     monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: list(roots))
     monkeypatch.setattr(research_belts, "declared_ue", lambda _root: declared)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
     kw = dict(
         repo_root="REPO", prompt="wire the grapple hook", sizing_rel=None, run_id="run-1", session_id=None,
         script_path="x.mjs", writes=list(writes), launcher_child=launcher_child, staged_out={},
@@ -73,15 +74,12 @@ def _compose_default(monkeypatch: pytest.MonkeyPatch, roots: list[Path]) -> str:
     )
 
 
-def test_default_compose_carries_the_research_leg_regate_and_basis_into_the_plan_author(
+def test_default_compose_carries_the_basis_pointer_into_the_plan_author_with_no_in_script_gate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     script = _compose_default(monkeypatch, [_plugin(tmp_path, "alpha-plug", end=False)])
-    assert "async function _beltResearch(" in script
-    assert "coordinator:research-specialist" in script
-    assert "label: 'research-leg:' + c.id" in script
-    assert "{ ...params, answers: true }" in script
-    assert "gate.verdict === 'research_leg') gate = await _beltResearch(" in script
+    for token in ("_beltGate", "_beltResearch", "dispatch.research_belt_gate", "research-belt-gate", "research-leg:"):
+        assert token not in script, token
     assert re.search(r"const agent = \(p, o\) => _outerAgent\([^\n]*" + re.escape(ask_compose._BELT_PREFIX_JS) + r" \+ p, o\)", script), (
         "the plan-blitz agent scope does not prefix the belt basis onto its prompts"
     )
@@ -135,26 +133,80 @@ def test_size_floor_is_run_time_and_a_declared_ue_repo_ignores_it(monkeypatch: p
     assert '"alpha-plug": {"any_size": true, "min_sizing": "M"}' in declared
 
 
-def test_staged_twin_rebuilds_the_block_from_the_gate_without_spawning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_staged_twin_is_the_same_leg_with_spawning_switched_off_by_the_staged_resume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     script = _compose(monkeypatch, [_plugin(tmp_path, "alpha-plug", end=False)], launcher_child=True)
     legs_at = [m.start() for m in re.finditer(r"'pre-planning',\s*\w+\(\[", script)]
-    assert len(legs_at) == 2
-    twin, run = (script[legs_at[0] : legs_at[0] + 3000], script[legs_at[1] : legs_at[1] + 3000])
-    assert re.search(r"spawn:\s*false", twin) and not re.search(r"spawn:\s*false", run)
-    assert re.search(r"spawn:\s*true", run)
-    assert "_STAGED_RESUME" in script[legs_at[0] - 260 : legs_at[0]]
+    assert len(legs_at) == 1
+    leg = script[legs_at[0] : legs_at[0] + 3000]
+    assert re.search(r"spawn:\s*!\(\(_STAGED_RESUME\)", leg)
 
 
 @pytest.mark.parametrize("launcher_child", [False, True])
-def test_a_gate_resume_plan_selects_the_non_spawning_twin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher_child: bool) -> None:
+def test_a_gate_resume_plan_switches_spawning_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher_child: bool) -> None:
     script = _compose(monkeypatch, [_plugin(tmp_path, "alpha-plug", end=False)], launcher_child=launcher_child)
     legs_at = [m.start() for m in re.finditer(r"'pre-planning',\s*\w+\(\[", script)]
-    assert len(legs_at) == 2
-    twin, run = (script[legs_at[0] : legs_at[0] + 3000], script[legs_at[1] : legs_at[1] + 3000])
-    assert re.search(r"spawn:\s*false", twin) and re.search(r"spawn:\s*true", run) and not re.search(r"spawn:\s*false", run)
-    cond = re.sub(r"\s+", "", script[legs_at[0] - 400 : legs_at[0]])
-    assert "(_gate.resume_plan&&_gate.resume_plan!==null)){" in cond
-    assert ("if((_STAGED_RESUME)||(_gate.resume_plan" in cond) is launcher_child
+    assert len(legs_at) == 1
+    cond = re.sub(r"\s+", "", script[legs_at[0] : legs_at[0] + 3000])
+    assert "spawn:!(" in cond and "(_gate.resume_plan&&_gate.resume_plan!==null)" in cond
+    assert ("spawn:!((_STAGED_RESUME)||(_gate.resume_plan" in cond) is launcher_child
+
+
+@pytest.mark.parametrize("launcher_child", [False, True])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"status": "halted", "halted": "research_belt", "cause": "ue_bands_unsearched"},
+        {"status": "resumed", "halted": "refusal", "reason": "stage refused: x (cause ue_bands_unsearched)"},
+    ],
+)
+def test_prior_belt_refusal_halt_forces_pre_planning_spawn_even_on_staged_or_resume_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher_child: bool, marker: dict
+) -> None:
+    repo = tmp_path / "repo"
+    run_dir = repo / "state" / "warp" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug", end=False)])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    script = ask_compose.compose_ask_script(
+        repo_root=str(repo), prompt="wire the grapple hook", sizing_rel=None, run_id="run-1", session_id=None,
+        script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=launcher_child, staged_out={}, **_STUB_KW,
+    )
+    legs_at = [m.start() for m in re.finditer(r"'pre-planning',\s*\w+\(\[", script)]
+    assert len(legs_at) == 1
+    leg = script[legs_at[0] : legs_at[0] + 3000]
+    assert re.search(r"spawn:\s*true\b", leg)
+    assert "spawn: !(" not in leg
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"status": "halted", "halted": "ledger-check", "reason": "row R1 open"},
+        {"status": "halted", "halted": "research_belt", "slot": "end-of-run", "cause": "alignment_finding"},
+    ],
+)
+def test_unrelated_later_halt_keeps_pre_planning_spawn_gated_on_resume_plan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: dict
+) -> None:
+    repo = tmp_path / "repo"
+    run_dir = repo / "state" / "warp" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug", end=False)])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    script = ask_compose.compose_ask_script(
+        repo_root=str(repo), prompt="wire the grapple hook", sizing_rel=None, run_id="run-1", session_id=None,
+        script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=True, staged_out={}, **_STUB_KW,
+    )
+    legs_at = [m.start() for m in re.finditer(r"'pre-planning',\s*\w+\(\[", script)]
+    assert len(legs_at) == 1
+    cond = re.sub(r"\s+", "", script[legs_at[0] : legs_at[0] + 3000])
+    assert "spawn:!((_STAGED_RESUME)||(_gate.resume_plan" in cond
 
 
 def test_belt_leg_lines_wraps_the_provider_array_and_refuses_a_leg_without_it() -> None:
@@ -164,3 +216,170 @@ def test_belt_leg_lines_wraps_the_provider_array_and_refuses_a_leg_without_it() 
     assert "_beltPick(" in wrapped
     with pytest.raises(ValueError):
         ask_compose._belt_leg_lines(["const x = 1;"], provs)
+
+
+def _sizing_doc(rows: list[dict], intent: str = "") -> dict:
+    return {"intent": intent, "requirement_register": {"rows": rows}}
+
+
+def test_sizing_belt_ask_prefers_pm_verbatims_then_intent_then_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    pm = {"id": "R1", "source_text": " the PM words ", "anchor": "pm_verbatims"}
+    for doc, want in (
+        (_sizing_doc([pm], intent="authored intent"), "the PM words"),
+        (_sizing_doc([], intent="authored intent"), "authored intent"),
+        (_sizing_doc([]), ""),
+    ):
+        monkeypatch.setattr(ask_compose, "load_sizing_effective", lambda *_a, _d=doc: _d)
+        assert ask_compose._sizing_belt_ask("REPO", "s.yaml") == want
+    assert ask_compose._sizing_belt_ask("REPO", None) == ""
+
+
+def test_sizing_only_compose_hands_the_sizing_words_to_the_pre_planning_leg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug")])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "_sizing_belt_ask", lambda *_: "sizing-borne PM words")
+    seen: list[str] = []
+    real = legs.pre_planning_leg_js
+
+    def _record(*a, **k):
+        seen.append(k["ask_text"])
+        return real(*a, **k)
+
+    monkeypatch.setattr(legs, "pre_planning_leg_js", _record)
+    kw = dict(repo_root="REPO", prompt="", sizing_rel="state/sizings/s.yaml", run_id="run-1", session_id=None,
+              script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=False)
+    ask_compose.compose_ask_script(**kw, **_STUB_KW)
+    assert seen and set(seen) == {"sizing-borne PM words"}
+
+
+_TERSE_INTENT = "then WORK ON IT NOW"
+_WORK_ROW = {"id": "R9", "source_text": "grade the pico fixed store blind against the recorded evidence", "anchor": "registered"}
+
+
+def _routed_sizing(intent: str = _TERSE_INTENT, rows: list[dict] | None = None) -> dict:
+    return {
+        "intent": intent,
+        "exit_criterion": {"statement": "blind grading verdict recorded for the fixed store"},
+        "requirement_register": {"rows": [_WORK_ROW] if rows is None else rows},
+    }
+
+
+def _compose_sizing_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sizing: dict) -> tuple[list[str], list[str]]:
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug")])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "load_sizing_effective", lambda *_a, **_k: sizing)
+    pre: list[str] = []
+    end: list[str] = []
+    real_pre, real_end = legs.pre_planning_leg_js, legs.end_of_run_leg_js
+
+    def _pre(*a, **k):
+        pre.append(k["ask_text"])
+        return real_pre(*a, **k)
+
+    def _end(*a, **k):
+        end.append(k["ask_text"])
+        return real_end(*a, **k)
+
+    monkeypatch.setattr(legs, "pre_planning_leg_js", _pre)
+    monkeypatch.setattr(legs, "end_of_run_leg_js", _end)
+    kw = dict(repo_root="REPO", prompt="", sizing_rel="state/sizings/s.yaml", run_id="run-1", session_id=None,
+              script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=False)
+    ask_compose.compose_ask_script(**kw, **_STUB_KW)
+    return pre, end
+
+
+def test_routed_sizing_provider_ask_carries_the_original_steering_text_and_the_bounded_work_context_in_both_builders(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pre, end = _compose_sizing_only(monkeypatch, tmp_path, _routed_sizing())
+    assert pre and end
+    for ask in pre + end:
+        assert ask.startswith(_TERSE_INTENT), ask
+        assert "sizing work context:" in ask
+        assert _WORK_ROW["source_text"] in ask
+        assert "blind grading verdict recorded for the fixed store" in ask
+        assert legs.BLANK_ASK_NOTE not in ask
+    assert len(set(pre + end)) == 1
+
+
+def test_routed_sizing_provider_prompt_text_reaches_the_composed_script_not_the_blank_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug")])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "load_sizing_effective", lambda *_a, **_k: _routed_sizing())
+    script = ask_compose.compose_ask_script(
+        repo_root="REPO", prompt="", sizing_rel="state/sizings/s.yaml", run_id="run-1", session_id=None,
+        script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=False, **_STUB_KW,
+    )
+    assert script.count(_WORK_ROW["source_text"]) >= 2
+    assert legs.BLANK_ASK_NOTE not in script
+
+
+def test_a_given_prompt_with_no_sizing_is_the_whole_ask() -> None:
+    ask = ask_compose._belt_provider_ask("REPO", "the fresh ask", None, None)
+    assert ask == "the fresh ask"
+
+
+def test_over_cap_sizing_keeps_the_work_context_inside_the_provider_ask_cap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rows = [{"id": f"R{i}", "source_text": f"work item {i} " + "w" * 600, "anchor": "registered"} for i in range(8)]
+    pre, end = _compose_sizing_only(monkeypatch, tmp_path, _routed_sizing(intent="long steering " + "s" * 5000, rows=rows))
+    for ask in pre + end:
+        assert ask.startswith("long steering ")
+        assert "sizing work context:" in ask and "blind grading verdict recorded for the fixed store" in ask
+        assert len(ask) <= legs.ASK_PROMPT_CHAR_CAP
+        assert legs._bounded_ask(ask) == ask
+
+
+_NAMED_WORK = "grade the pico fixed store blind against the recorded evidence"
+
+
+@pytest.mark.parametrize(
+    "size, intent, extra_rows",
+    [
+        ("short", _TERSE_INTENT, 0),
+        ("full", _TERSE_INTENT, 3),
+        ("over-cap", "long steering " + "s" * 6000, 8),
+    ],
+)
+def test_terse_or_long_intent_sizing_provider_prompts_carry_the_steering_head_and_the_named_work_sentence_at_every_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, size: str, intent: str, extra_rows: int
+) -> None:
+    rows = [{"id": "R9", "source_text": _NAMED_WORK + " " + "x" * 200, "anchor": "registered"}] + [
+        {"id": f"R{i}", "source_text": f"extra work item {i} " + "w" * 600, "anchor": "registered"} for i in range(extra_rows)
+    ]
+    pre, end = _compose_sizing_only(monkeypatch, tmp_path, _routed_sizing(intent=intent, rows=rows))
+    assert pre and end, size
+    for ask in pre + end:
+        assert ask.startswith(intent[:200]), (size, ask[:80])
+        assert "sizing work context:" in ask
+        assert _NAMED_WORK in ask, size
+        assert "blind grading verdict recorded for the fixed store" in ask, size
+        assert legs.BLANK_ASK_NOTE not in ask
+        assert len(ask) <= legs.ASK_PROMPT_CHAR_CAP
+        assert legs._bounded_ask(ask) == ask
+
+
+def test_sizing_without_recorded_work_beyond_its_steering_adds_no_context_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizing = {"intent": "only steering", "requirement_register": {"rows": []}}
+    monkeypatch.setattr(ask_compose, "load_sizing_effective", lambda *_a, **_k: sizing)
+    assert ask_compose._belt_provider_ask("REPO", "", None, "s.yaml") == "only steering"
+    assert ask_compose._belt_provider_ask("REPO", "", None, None) == ""
+
+
+@pytest.mark.parametrize("ue", [True, False])
+def test_blank_ask_pre_planning_prompt_demands_ue_store_query_only_for_a_declared_ue_repo(
+    monkeypatch: pytest.MonkeyPatch, ue: bool
+) -> None:
+    monkeypatch.setattr("coordinator_core.ue_project_detection.declared_ue", lambda _root: ue)
+    prompt = legs._pre_prompt_js("REPO", "", "RUNDIR")
+    assert ("ue-store-queries.json" in prompt) is ue
+    assert ("a miss is a result, never a reason to ABSTAIN" in prompt) is ue
+    assert "ask: " in prompt
+    kept = legs._pre_prompt_js("REPO", "the task text", "RUNDIR")
+    assert "the task text" in kept

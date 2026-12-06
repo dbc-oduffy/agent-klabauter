@@ -59,6 +59,13 @@ def _one_line(text) -> str:
     return " ".join(str(text or "").split())
 
 
+def _engine_failure_line(exc) -> str:
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    return _one_line(message("canvas-harvest", exc, effect=EFFECT_NOT_RUN))
+
+
 def main(argv: list[str], op=None) -> int:
     ap = argparse.ArgumentParser(prog="canvas-harvest")
     ap.add_argument("mode", choices=("harvest", "probe", "reader-dispatch"))
@@ -78,7 +85,7 @@ def main(argv: list[str], op=None) -> int:
         try:
             op = _load_handler()
         except (RuntimeError, ImportError) as exc:
-            print(f"canvas-harvest: engine unavailable: {_one_line(exc)}", file=sys.stderr)
+            print(_engine_failure_line(exc), file=sys.stderr)
             return EXIT_TRANSPORT
 
     params: dict = {"mode": args.mode, "url": args.url}
@@ -96,7 +103,7 @@ def main(argv: list[str], op=None) -> int:
         from coordinator_core.canvas_harvest import model
         from coordinator_core.cli_entry import recording_declared_writes
     except ImportError as exc:
-        print(f"canvas-harvest: engine unavailable: {_one_line(exc)}", file=sys.stderr)
+        print(_engine_failure_line(exc), file=sys.stderr)
         return EXIT_TRANSPORT
 
     with recording_declared_writes(cwd=str(cwd), max_paths=model.MAX_RECORD_FILES):

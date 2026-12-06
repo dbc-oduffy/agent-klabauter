@@ -43,6 +43,13 @@ CRASH_TRIGGERS: Dict[str, Tuple[str, ...]] = {
     "guard-repo-setup-claude-home-refusal": ("repo-setup-args-and-register", "scaffold_structure"),
 }
 
+#: invariant: advisory guards only, never a `CRASH_TRIGGERS` key: the fail-closed-guard ratchet tests read that map as
+#: the crash-deny scope.
+ADVISORY_TRIGGERS: Dict[str, Tuple[str, ...]] = {
+    "offer-invoke-params-stdin": ("coordinator_core",),
+    "background-publish": ("percolate-round", "percolate-push", "coordinator-publish", "publish.py"),
+}
+
 
 class GuardRow(NamedTuple):
     """One guard: its `bash_guards` module, the tool names its own MATCHERS declares, and its triggers (None = ALWAYS)."""
@@ -59,12 +66,16 @@ _CMD = ("Bash", "PowerShell")
 ROWS: Dict[str, GuardRow] = {
     "block-subagent-plan-body-bash-write": GuardRow("block_subagent_plan_body_bash_write", _CMD, ALWAYS),
     "block-reviewer-bash-outside-allowlist": GuardRow("block_reviewer_bash_outside_allowlist", _CMD, ALWAYS),
+    "guard-host-subagent-bash-ban": GuardRow("guard_host_subagent_bash_ban", ("Bash",), ALWAYS),
+    "guard-host-subagent-bash-spawn-shapes": GuardRow("guard_host_subagent_bash_spawn_shapes", _CMD, ALWAYS),
+    "guard-subagent-heavy-ue-launch": GuardRow("guard_subagent_heavy_ue_launch", _CMD, ALWAYS),
     "block-subagent-destructive-action": GuardRow("block_subagent_destructive_action", _CMD, ALWAYS),
     "block-illegal-filename": GuardRow("block_illegal_filename", _CMD, ALWAYS),
     "check-test-suite-invocation": GuardRow("check_test_suite_invocation", _CMD, ALWAYS),
     "block-subagent-commit": GuardRow("block_subagent_commit", _CMD, ALWAYS),
     "check-raw-pid-liveness": GuardRow("check_raw_pid_liveness", _CMD, ALWAYS),
     "block-worktree-creation": GuardRow("block_worktree_creation", _CMD, CRASH_TRIGGERS["block-worktree-creation"]),
+    "p4-verb-fence": GuardRow("p4_verb_fence", _CMD, CRASH_TRIGGERS["p4-verb-fence"]),
     "block-approval-sentinel-creation": GuardRow("block_approval_sentinel_creation", _CMD, CRASH_TRIGGERS["block-approval-sentinel-creation"]),
     "block-worktree-sentinel-creation": GuardRow("block_worktree_sentinel_creation", _CMD, CRASH_TRIGGERS["block-worktree-sentinel-creation"]),
     "block-topic-branch": GuardRow("block_topic_branch", _CMD, ALWAYS),
@@ -81,6 +92,8 @@ ROWS: Dict[str, GuardRow] = {
     "block-stash-destruction": GuardRow("block_stash_destruction", _CMD, CRASH_TRIGGERS["block-stash-destruction"]),
     "block-noncanonical-branch-creation": GuardRow("block_noncanonical_branch_creation", _CMD, ALWAYS),
     "inprocess-search": GuardRow("guard_inprocess_search", _CMD, ALWAYS),
+    "offer-invoke-params-stdin": GuardRow("guard_offer_invoke_params_stdin", ("Bash",), ADVISORY_TRIGGERS["offer-invoke-params-stdin"]),
+    "background-publish": GuardRow("guard_background_publish", _CMD, ADVISORY_TRIGGERS["background-publish"]),
     "grep-via-bash-guard": GuardRow("guard_grep_via_bash", _CMD, ALWAYS),
     "multiprobe-banner": GuardRow("guard_multiprobe_banner", _CMD, ALWAYS),
     "plumbing-and-loops": GuardRow("guard_plumbing_and_loops", _CMD, ALWAYS),

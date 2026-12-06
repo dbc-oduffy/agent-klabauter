@@ -147,6 +147,7 @@ import json
 import os
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 
@@ -1051,6 +1052,30 @@ def declared_model_pin(frontmatter: dict) -> Optional[str]:
     return _declared_model_value(frontmatter, _MODEL_ORDER)
 
 
+def _directory_marketplace_candidates(plugins_root: Path, plugin: str, stem: str) -> "list[Path]":
+    """Definition paths under a `source: directory` marketplace checkout that
+    `known_marketplaces.json` registers for an installed `<plugin>@<marketplace>`; never raises."""
+    found: "list[Path]" = []
+    try:
+        installed = json.loads((plugins_root / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins")
+        known = json.loads((plugins_root / "known_marketplaces.json").read_text(encoding="utf-8"))
+        if not (isinstance(installed, dict) and isinstance(known, dict)):
+            return found
+        for key in installed:
+            name, _, marketplace = str(key).partition("@")
+            entry = known.get(marketplace)
+            source = entry.get("source") if isinstance(entry, dict) else None
+            location = entry.get("installLocation") if isinstance(entry, dict) else None
+            if name != plugin or not isinstance(source, dict) or source.get("source") != "directory":
+                continue
+            if isinstance(location, str) and location:
+                for root in _install_roots(str(key), location):
+                    found += [root / "agents" / f"{stem}.md", root / "plugin" / "agents" / f"{stem}.md"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return found
+
+
 def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) -> "list[Path]":
     """Existing-or-not definition paths for one `<plugin>:<stem>`, in probe order:
     manifest `installPath` (+ `plugin/` nesting), cache, marketplaces, repo-style.
@@ -1071,6 +1096,7 @@ def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) ->
                 if isinstance(install, str) and install:
                     for root in _install_roots(key, install):
                         found += [root / "agents" / f"{stem}.md", root / "plugin" / "agents" / f"{stem}.md"]
+    found += _directory_marketplace_candidates(plugins_root, plugin, stem)
     try:
         found += sorted((plugins_root / "cache").glob(f"*/{plugin}/*/agents/{stem}.md"), reverse=True)
         found += sorted((plugins_root / "marketplaces").glob(f"*/plugins/{plugin}/agents/{stem}.md"))
@@ -1085,30 +1111,137 @@ def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) ->
     return found
 
 
+_VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
+
+
+def _version_key(version: Optional[str]) -> "Optional[Tuple[int, ...]]":
+    """Numeric dotted release key of `version` (`0.2.0` -> `(0, 2, 0)`); `None` for a hash or unparseable value."""
+    match = _VERSION_RE.match(version.strip()) if isinstance(version, str) else None
+    if not match:
+        return None
+    parts = [int(n) for n in match.group(1).split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _definition_version(definition: Path, plugins_root: Path) -> Optional[str]:
+    """Version of the plugin holding `definition`: its `.claude-plugin/plugin.json` `version`, else a
+    `cache/<marketplace>/<plugin>/<version>/` directory name; `None` when neither names one."""
+    root = definition.parent.parent
+    for base in (root, root.parent):
+        try:
+            data = json.loads((base / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        version = data.get("version") if isinstance(data, dict) else None
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    if _is_cache_definition(definition, plugins_root):
+        return root.name
+    return None
+
+
+def _is_cache_definition(definition: Path, plugins_root: Path) -> bool:
+    try:
+        definition.relative_to(plugins_root / "cache")
+    except ValueError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class PluginAgentResolution:
+    """One resolved `<plugin>:<stem>` definition.
+
+    `path`/`model` as `plugin_agent_model`; `version` is the chosen plugin's version (or `None`);
+    `superseded_path`/`superseded_version` name the older cache definition passed over for a newer
+    source checkout (else `None`); `refresh_remedy` is the named refresh for that stale cache."""
+
+    model: Optional[str]
+    path: Optional[Path]
+    version: Optional[str] = None
+    superseded_path: Optional[Path] = None
+    superseded_version: Optional[str] = None
+    refresh_remedy: Optional[str] = None
+
+
+def resolve_plugin_agent(agent_type: str, *, home: Any = _UNSET) -> PluginAgentResolution:
+    """Resolve one `<plugin>:<stem>` agent type to its definition file, never a cache copy older than
+    a readable source checkout (`installPath`, directory or git marketplace) of the same plugin.
+
+    Versions come from each definition's `.claude-plugin/plugin.json` (a cache copy also from its
+    version directory); only numeric dotted versions are compared. Reads definition files only,
+    spawns nothing, never raises. A malformed type or an unresolved home gives an empty resolution."""
+    if home is _UNSET:
+        home = _home_dir()
+    plugin, sep, stem = agent_type.partition(":")
+    if not (home and sep and plugin and stem) or "/" in agent_type or "\\" in agent_type:
+        return PluginAgentResolution(None, None)
+    plugins_root = Path(home) / ".claude" / "plugins"
+    readable: "list[Tuple[Path, str]]" = []
+    for candidate in _plugin_definition_candidates(plugins_root, plugin, stem):
+        try:
+            readable.append((candidate, candidate.read_text(encoding="utf-8")))
+        except OSError:
+            continue
+    if not readable:
+        return PluginAgentResolution(None, plugins_root / plugin / "agents" / f"{stem}.md")
+    chosen, text = readable[0]
+    chosen_version = _definition_version(chosen, plugins_root)
+    superseded: "Optional[Tuple[Path, Optional[str]]]" = None
+    chosen_key = _version_key(chosen_version)
+    if chosen_key is not None and _is_cache_definition(chosen, plugins_root):
+        best_key = chosen_key
+        for candidate, candidate_text in readable[1:]:
+            if _is_cache_definition(candidate, plugins_root):
+                continue
+            version = _definition_version(candidate, plugins_root)
+            key = _version_key(version)
+            if key is not None and key > best_key:
+                best_key = key
+                superseded = superseded or (chosen, chosen_version)
+                chosen, text, chosen_version = candidate, candidate_text, version
+                chosen_key = key
+    fm = _extract_frontmatter(text)
+    model = declared_model_pin(fm) if fm else None
+    if superseded is None:
+        return PluginAgentResolution(model, chosen, chosen_version)
+    remedy = (
+        f"plugin cache {superseded[0]} (version {superseded[1]}) is older than source {chosen} "
+        f"(version {chosen_version}); refresh the cache with `claude plugin update {plugin}`"
+    )
+    return PluginAgentResolution(model, chosen, chosen_version, superseded[0], superseded[1], remedy)
+
+
+def persona_source_label(agent_type: Optional[str]) -> str:
+    """`source <path>, version <v>` for an installed plugin persona, plus the stale-cache remedy when one
+    was passed over; empty for a `coordinator:` content-root, malformed or unresolved type."""
+    if not isinstance(agent_type, str) or ":" not in agent_type or agent_type.startswith("coordinator:"):
+        return ""
+    resolution = resolve_plugin_agent(agent_type)
+    if resolution.path is None or not Path(resolution.path).is_file():
+        return ""
+    label = f"source {Path(resolution.path).as_posix()}, version {resolution.version or 'unknown'}"
+    if resolution.refresh_remedy:
+        label += f"; superseded stale cache: {resolution.refresh_remedy}"
+    return label
+
+
 def plugin_agent_model(
     agent_type: str, *, home: Any = _UNSET
 ) -> Tuple[Optional[str], Optional[Path]]:
     """`(model, path)` for one `<plugin>:<stem>` agent type: `path` is the one
     definition file read (or, when none exists, the canonical location looked
     for), `model` its genuine `model:` pin per `declared_model_pin` or `None`.
+    A cache copy older than a readable source checkout is never the one chosen;
+    `resolve_plugin_agent` also carries the version and the refresh remedy.
 
-    Reads at most one definition file, spawns nothing, never raises. A type
-    without a `<plugin>:<stem>` shape or an unresolved home gives `(None, None)`.
+    Spawns nothing, never raises. A type without a `<plugin>:<stem>` shape or
+    an unresolved home gives `(None, None)`.
     """
-    if home is _UNSET:
-        home = _home_dir()
-    plugin, sep, stem = agent_type.partition(":")
-    if not (home and sep and plugin and stem) or "/" in agent_type or "\\" in agent_type:
-        return None, None
-    plugins_root = Path(home) / ".claude" / "plugins"
-    for candidate in _plugin_definition_candidates(plugins_root, plugin, stem):
-        try:
-            text = candidate.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        fm = _extract_frontmatter(text)
-        return (declared_model_pin(fm) if fm else None), candidate
-    return None, plugins_root / plugin / "agents" / f"{stem}.md"
+    resolution = resolve_plugin_agent(agent_type, home=home)
+    return resolution.model, resolution.path
 
 
 def plugin_qualified_candidates(stem: str, *, home: Any = _UNSET) -> "list[str]":

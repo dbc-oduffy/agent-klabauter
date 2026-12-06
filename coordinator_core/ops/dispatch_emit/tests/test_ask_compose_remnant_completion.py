@@ -14,7 +14,6 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ledger_recovery import (
-    REMNANT_ATTEMPT_CAP,
     REMNANT_LABEL,
     REMNANT_REJUDGE_LABEL,
     REMNANT_REVERIFY_LABEL,
@@ -33,6 +32,8 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_ledger_recovery_l
     _NAMED,
     _fix_labels,
     _labels,
+    _params,
+    _record as _carried_record,
     _script,
     _unmet,
 )
@@ -72,9 +73,7 @@ def _run(script: str, *, items, replies=None, manifest=None, test=None) -> dict:
 
 
 def _record(out: dict) -> dict:
-    prompt = next(c for c in out["calls"] if c["label"] == "remnant-record")["prompt"]
-    text = prompt.split("exactly this JSON text: ", 1)[1].split(". Edit nothing else", 1)[0]
-    return json.loads(text)
+    return _carried_record(out)["remnant"]
 
 
 def test_the_leg_composes_once_between_the_recovery_loop_and_the_close(monkeypatch):
@@ -83,7 +82,7 @@ def test_the_leg_composes_once_between_the_recovery_loop_and_the_close(monkeypat
     assert script.count("await _remnantComplete()") == 1
     assert script.count(f"label: '{REMNANT_LABEL}'") == 1
     assert script.count(f"label: '{REMNANT_REVERIFY_LABEL}'") == 1
-    assert f"cap: {REMNANT_ATTEMPT_CAP}," in script
+    assert "loop_owner: 'engine', cap:" not in script
     assert script.index("await _ledgerRecover()") < script.index("await _remnantComplete()") < script.index("const _rulable = ")
     assert script.index("await _remnantComplete()") < script.index("const _closeable")
 
@@ -103,7 +102,8 @@ def test_an_xs_arm_composes_no_remnant_leg(monkeypatch):
 
 def test_every_new_leg_is_registered():
     labels = {leg.label for leg in REGISTER if leg.workflow == "ask"}
-    assert {REMNANT_LABEL, REMNANT_REVERIFY_LABEL, REMNANT_REJUDGE_LABEL, "remnant-record"} <= labels
+    assert {REMNANT_LABEL, REMNANT_REVERIFY_LABEL, REMNANT_REJUDGE_LABEL} <= labels
+    assert not {"remnant-record", "ledger-recovery-record"} & labels
 
 
 def test_an_unattributed_row_runs_one_remnant_leg_then_one_reverify_before_the_close(monkeypatch):
@@ -113,7 +113,7 @@ def test_an_unattributed_row_runs_one_remnant_leg_then_one_reverify_before_the_c
     )
     labels = _labels(out)
     assert _fix_labels(out) == []
-    assert labels.count(REMNANT_LABEL) == REMNANT_ATTEMPT_CAP == 1
+    assert labels.count(REMNANT_LABEL) == 1
     assert labels.count(REMNANT_REVERIFY_LABEL) == 1
     assert labels.index(REMNANT_LABEL) < labels.index(REMNANT_REVERIFY_LABEL) < labels.index("commit")
     assert out["result"]["halted_by"] is None
@@ -302,9 +302,7 @@ _REJUDGED_MET = {"id": "R1", "status": "met", "evidence": "pytest tests/test_a.p
 
 
 def _carried_verdict(out: dict) -> dict:
-    prompt = _commit_prompt(out)
-    key = '"ledger_verdict":'
-    return json.JSONDecoder().raw_decode(prompt[prompt.index(key) + len(key):])[0]
+    return _params(_commit_prompt(out))["ledger_verdict"]
 
 
 def test_a_capped_row_the_reverify_leaves_not_met_is_rejudged_and_lands_met(monkeypatch):

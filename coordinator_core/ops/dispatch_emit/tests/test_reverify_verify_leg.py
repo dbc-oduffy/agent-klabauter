@@ -103,7 +103,8 @@ def test_without_a_tests_rerun_the_judge_composes_as_before():
     assert "Criterion judge" in script and "Verify" not in script and "_tests" not in script
 
 
-def test_a_degraded_host_keeps_the_two_legs():
+def test_a_degraded_host_merges_the_two_legs_like_any_other():
     script = _compose(host_degraded=True)
 
-    assert "Tests re-run" in script and "Criterion judge" in script and "Verify" not in script
+    assert script == _compose()
+    assert "Verify" in script and "Tests re-run" not in script

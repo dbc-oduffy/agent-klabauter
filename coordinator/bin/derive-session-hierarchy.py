@@ -18,13 +18,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"derive-session-hierarchy: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("derive-session-hierarchy", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     except ImportError as exc:
-        print(
-            f"derive-session-hierarchy: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("derive-session-hierarchy", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     try:
@@ -32,11 +31,8 @@ def main(argv: "list[str] | None" = None) -> int:
             "coordinator_core.ops.session_hierarchy_derive", (sys.argv[1:] if argv is None else argv)
         )
     except ImportError as exc:
-        print(
-            f"derive-session-hierarchy: coordinator_core.ops.session_hierarchy_derive "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("derive-session-hierarchy", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     return code

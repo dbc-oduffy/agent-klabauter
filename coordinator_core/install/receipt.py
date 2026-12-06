@@ -303,8 +303,7 @@ def _receipt_path(settings_home_override: str | Path | None = None) -> Path:
 
     Resolution mirrors `uninstall_legs._settings_home_from` EXACTLY (per
     this chunk's brief: "do not invent a second resolution ladder") —
-    `COORDINATOR_SETTINGS_HOME` first, else `<resolved-home>/
-    .coordinator-claude-settings`. This calls that function directly via a
+    `COORDINATOR_SETTINGS_HOME` first, else `default_settings_home(<resolved-home>)`. This calls that function directly via a
     DEFERRED import rather than re-deriving its logic: `uninstall_legs.py`
     already imports `InstallReceipt` from this module at module load time
     (see its own top-of-file imports), so a module-level import of

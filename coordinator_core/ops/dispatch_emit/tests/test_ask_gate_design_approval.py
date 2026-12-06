@@ -50,6 +50,7 @@ def repo(_bare_repo):
 def _planned(repo, block=BLOCK, harvested: bool = True) -> None:  # noqa: F811
     _put(repo, tshirt="S", route="spec-dispatch", name="canvas-fixture", design_route=block, plan=PLAN_REL)
     (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
+    (repo / "pkg").mkdir(exist_ok=True)
     (repo / PLAN_REL).write_text(PLAN, encoding="utf-8", newline="\n")
     if harvested:
         (repo / HARVEST).parent.mkdir(parents=True, exist_ok=True)
@@ -152,6 +153,7 @@ def test_a_non_canvas_route_is_refused(repo, route) -> None:  # noqa: F811
 
 def test_an_absent_block_is_refused(repo) -> None:  # noqa: F811
     _put(repo, tshirt="S", route="spec-dispatch", name="canvas-fixture")
+    (repo / "pkg").mkdir(exist_ok=True)
     assert "design_route" in _refused(repo)
 
 

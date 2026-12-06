@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -118,17 +121,187 @@ def test_a_truncated_stage_reply_is_recovered_from_disk_before_the_no_gate_repor
     assert "read_staged: { roadmap_id: _rb.roadmapId, trail_dir: 'scratch/warp/r1/roadmap-blitz' }" in script
     # the rebuild needs BOTH disk facts; either missing leaves _rb alone and the halt stands
     assert "if (_disk?.gate_report_path && _disk?.approval_record)" in script
-    assert "if (!_rb || !_rb.gate_report_path)" in script
-    assert "label: 'frozen-waves'" in script and script.index("if (!_rb || !_rb.gate_report_path)") < script.index("label: 'frozen-waves'")
+    halt_guard = "if (!_rb || (!_rb.gate_report_path && !_rb.sidecar_advisory))"
+    assert halt_guard in script
+    assert "label: 'frozen-waves'" in script and script.index(halt_guard) < script.index("label: 'frozen-waves'")
 
 
-def test_roadmap_gate_leg_is_haiku_on_the_gate_type(repo):
+_SIDECAR_CLI = "/h/bin/coordinator-doc-new-provision"
+
+
+def _roadmap_call(script: str) -> str:
+    start = script.index("_rb = await roadmapBlitz(")
+    return script[start : script.index("});", start)]
+
+
+def test_the_roadmap_blitz_call_carries_the_provisioned_sidecar_cli(repo):
+    _put(repo)
+    script = _compose(repo, plan_blitz_args={"provisionSidecarCli": _SIDECAR_CLI, "leanAgentsAvailable": True})
+    assert f"provisionSidecarCli: '{_SIDECAR_CLI}'" in _roadmap_call(script)
+
+
+def test_no_resolved_sidecar_cli_adds_no_key_to_the_roadmap_blitz_call(repo):
+    _put(repo)
+    assert "provisionSidecarCli" not in _compose(repo, plan_blitz_args={"x": 1})
+
+
+def _run_roadmap_blitz_reply(reply: dict, records: list[str], disk: dict | None = None) -> dict:
+    """Runs the composed roadmap-blitz stage lines in node against a scripted reply; returns the stage
+    call count, the halt, the advisory and whether the waves block would run."""
+    import shutil
+
+    from coordinator_core.ops.dispatch_emit.ask_roadmap import roadmap_stage_lines
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    lines = roadmap_stage_lines(repo_root="/r", run_id="r1", interaction_mode="pm", plan_blitz_args={"x": 1})
+    halt_at = next(i for i, ln in enumerate(lines) if "'roadmap-blitz returned no gate_report_path'" in ln)
+    guard = lines[halt_at + 2].strip()
+    assert guard.startswith("if (") and guard.endswith(") {")
+    body = "\n".join(lines[: halt_at + 2])
+    program = (
+        "const REPO_ROOT = '/r', _sizingRel = 's', _runId = 'r1'; let _halted = null, _rb = null, _calls = 0;\n"
+        "const phase = () => {}; const log = () => {};\n"
+        f"const _reply = {json.dumps(reply)}, _records = {json.dumps(records)}, _diskReply = {json.dumps(disk or {})};\n"
+        "const roadmapBlitz = async () => { _calls++; return _reply; };\n"
+        "const agent = async (p) => (String(p).includes('review-*.md') ? { records: _records } : _diskReply);\n"
+        "(async () => {\n" + body + "\n"
+        f"process.stdout.write(JSON.stringify({{ calls: _calls, halted: _halted, advisory: _rb?.sidecar_advisory ?? null, "
+        f"wavesRun: !!({guard[4:-3]}) }}));\n"
+        "})();\n"
+    )
+    done = subprocess.run(
+        [node, "-"], input=program, capture_output=True, text=True, timeout=30, **no_console_creationflags(),
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+_BLOCKED = {"gate_report_path": None, "incidents": [{"role": "review:x", "kind": "review-blocked"}]}
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+def test_a_sidecar_only_review_block_with_records_proceeds_with_an_advisory_and_never_reruns():
+    got = _run_roadmap_blitz_reply(_BLOCKED, ["scratch/warp/r1/roadmap-blitz/review-a.md"])
+    assert got["halted"] is None and got["calls"] == 1
+    assert got["advisory"]["records"] == ["scratch/warp/r1/roadmap-blitz/review-a.md"]
+    assert got["wavesRun"] is False
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+def test_a_review_block_with_no_review_records_still_halts():
+    got = _run_roadmap_blitz_reply(_BLOCKED, [])
+    assert got["halted"]["reason"] == "roadmap-blitz returned no gate_report_path"
+    assert got["calls"] == 1 and got["advisory"] is None
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+def test_a_reply_without_a_review_blocked_incident_still_halts_even_with_records_on_disk():
+    got = _run_roadmap_blitz_reply({"gate_report_path": None, "incidents": []}, ["scratch/x/review-a.md"])
+    assert got["halted"] is not None and got["advisory"] is None
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+def test_a_gate_report_recovered_from_disk_runs_the_waves_and_records_no_advisory():
+    disk = {"gate_report_path": "g.json", "approval_record": {"path": "a"}, "waves": []}
+    got = _run_roadmap_blitz_reply({**_BLOCKED, "roadmapId": "rm"}, ["scratch/x/review-a.md"], disk)
+    assert got["halted"] is None and got["advisory"] is None and got["wavesRun"] is True
+
+
+def test_the_composed_script_has_no_retry_and_the_halt_and_waves_guard_read_the_advisory(repo):
+    _put(repo)
+    script = _compose(repo, plan_blitz_args={"provisionSidecarCli": _SIDECAR_CLI})
+    assert script.count("_rb = await roadmapBlitz(") == 1
+    assert "if (!_rb || (!_rb.gate_report_path && !_rb.sidecar_advisory))" in script
+    assert "scratch/warp/r1/roadmap-blitz/review-*.md" in script
+    listing = script.split("review-*.md", 1)[1].split("Commit nothing", 1)[0]
+    assert "names roadmap id " in listing and "_rb.roadmapId" in listing
+    assert not any(f.severity is Severity.ERROR for f in run_checks(script))
+
+
+def _engine_roadmap_blitz_text(load, refused) -> str:
+    """roadmap-blitz.mjs text from the first resolving plugin root; none resolving skips the test naming every candidate."""
+    repo = Path(__file__).resolve().parents[4]
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    candidates: list[str | None] = [
+        None,
+        str(repo.parent / "DoE-claude" / "coordinator"),
+        str(repo.parent / "agent-coordinator"),
+    ]
+    for entry in dict.fromkeys([*os.environ.get("PYTHONPATH", "").split(os.pathsep), *sys.path]):
+        if entry:
+            base = Path(entry).resolve()
+            candidates += [str(base / "coordinator"), str(base.parent / "DoE-claude" / "coordinator")]
+    try:
+        registry = json.loads((config / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        registry = {}
+    for key, installs in (registry.get("plugins", {}) if isinstance(registry, dict) else {}).items():
+        if key.startswith("coordinator@") and isinstance(installs, list):
+            for install in installs:
+                path = install.get("installPath") if isinstance(install, dict) else None
+                if path:
+                    candidates += [str(Path(path) / "coordinator"), path]
+    tried = []
+    for root in candidates:
+        try:
+            return load(root)
+        except refused as exc:
+            tried.append(f"{root or 'ambient plugin root'}: {exc}")
+    pytest.skip("roadmap-blitz.mjs not resolvable on this machine; tried: " + "; ".join(tried))
+
+
+def test_the_retry_guard_matches_the_engine_workflow_incident_kind_and_sidecar_arg():
+    from coordinator_core.ops.dispatch_emit.ask_roadmap import (
+        ROADMAP_STAGE_FN,
+        AskPlanBlitzRefused,
+        load_roadmap_blitz_text,
+        wrap_roadmap_stage,
+    )
+
+    text = _engine_roadmap_blitz_text(load_roadmap_blitz_text, AskPlanBlitzRefused)
+    assert "kind: 'review-blocked'" in text
+    assert "str(parsedArgs.provisionSidecarCli)" in text
+    assert "${PROVISION_SIDECAR_CLI} --type review-findings" in text
+    marker = "coordinator-doc-new --type review-findings"
+    assert marker in text, marker
+    fallback = text.split(marker, 1)[1].split("never invent a path", 1)[0]
+    assert "--slice" in fallback and "--scope" in fallback
+    fn, _ = wrap_roadmap_stage(text)
+    assert fn.startswith(f"async function {ROADMAP_STAGE_FN}(args)")
+
+
+def test_roadmap_gate_verdict_is_an_engine_literal_with_no_gate_agent(repo):
+    (repo / ".git").mkdir(exist_ok=True)
     _put(repo)
     script = _compose(repo)
-    gate_call = script[script.index("const _gate = await agent("):].split("\n", 1)[0]
-    assert ask_compose._lit(ask_compose._GATE_AGENT_TYPE) in gate_call
-    assert ask_compose._lit("coordinator:test-runner") not in gate_call
-    assert ask_compose._lit(ask_compose._MECHANICAL_MODEL) in gate_call
+    gate_line = script[script.index("  const _gate = "):].split("\n", 1)[0]
+    assert "agent(" not in gate_line and "await" not in gate_line
+    assert json.loads(gate_line.split("= ", 1)[1].rstrip(";"))["arm"] == ARM_ROADMAP
+    assert "label: 'gate'" not in script and "dispatch.ask_gate" not in script
+
+
+def test_roadmap_gate_refusal_halts_in_the_literal_and_a_handler_failure_is_a_refusal(repo, monkeypatch):
+    _put(repo)
+    refused = {"arm": None, "halt": {"kind": "refusal", "reason": "x"}}
+    script = _compose(repo, gate_reply=refused)
+    assert json.loads(script[script.index("  const _gate = "):].split("\n", 1)[0].split("= ", 1)[1].rstrip(";")) == refused
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    def boom(params, repo_root=None):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ask_gate, "_handler", boom)
+    reply = ask_compose.compose_time_gate_reply(repo.as_posix(), {"sizing_path": REL, "writes": []}, sizing_rel=REL)
+    assert reply["arm"] is None and reply["halt"]["kind"] == "refusal" and "boom" in reply["halt"]["reason"]
+    monkeypatch.setattr(ask_gate, "_handler", lambda p, repo_root=None: {"held": "peer-merge-open", "held_by": "r9"})
+    held = ask_compose.compose_time_gate_reply(repo.as_posix(), {"sizing_path": REL, "writes": []}, sizing_rel=REL)
+    assert held["halt"]["kind"] == "refusal" and "peer-merge-open" in held["halt"]["reason"] and "r9" in held["halt"]["reason"]
 
 
 _BRIEF = EmBrief(text="the EM's framing", source="inline", context=())
@@ -235,7 +408,10 @@ def test_over_cap_refusal_names_largest_component_and_bytes(repo, monkeypatch):
     assert "(" in msg.split("component ", 1)[1] and "bytes)" in msg
 
 
-def test_unfired_is_in_the_run_embedded_roadmap_return(repo):
+def test_unfired_is_in_the_run_embedded_roadmap_return(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
     _put(repo, route="pm-decision", mode="ceo")
     script = _compose(repo, in_run_commit=True)
     assert "const _unfired = [];" in script

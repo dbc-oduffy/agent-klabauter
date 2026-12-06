@@ -617,6 +617,43 @@ def test_sync_stamps_a_mirror_whose_far_row_is_present_and_stops_when_the_row_va
     assert roster._liveness().stamp_fresh(stamped, roster.FAR_SEEN_FIELD, roster.POLL_SECONDS)
 
 
+def test_an_address_alias_names_the_mirror_by_the_far_rows_box_id_and_folds_into_the_name_alias() -> None:
+    roster = load("roster")
+    roster._ADDRESS_BOXES.clear()
+    try:
+        stamp = roster._contract().BOX_FIELD
+        entry = {"pid": 9, "name": "sess", "messagingSocketPath": FAR_SOCK, stamp: "gipsy"}
+        scan = []
+        assert roster.mirror_entry_name(entry, "192.168.0.144", FAR_SOCK, scan) == "sess.gipsy"
+        bare = {k: v for k, v in entry.items() if k != stamp}
+        assert roster.mirror_entry_name(bare, "192.168.0.144", FAR_SOCK, scan) == "sess.192.168.0.144"
+        assert roster.mirror_entry_name(entry, "Gipsy", FAR_SOCK, scan) == "sess.Gipsy"
+
+        ip_key = roster.mirror_scan_key("192.168.0.144", FAR_SOCK)
+        assert not roster.alias_duplicate("Gipsy", FAR_SOCK, [("sess", ip_key)])
+        roster.learn_address_box("192.168.0.144", [entry])
+        assert roster.box_key("192.168.0.144") == roster.box_key("Gipsy") == "gipsy"
+        assert roster.alias_duplicate("Gipsy", FAR_SOCK, [("sess", ip_key)])
+        assert not roster.alias_duplicate("192.168.0.144", FAR_SOCK, [("sess", ip_key)])
+    finally:
+        roster._ADDRESS_BOXES.clear()
+
+
+def test_an_address_alias_learns_no_box_from_disagreeing_or_unstamped_far_rows() -> None:
+    roster = load("roster")
+    roster._ADDRESS_BOXES.clear()
+    stamp = roster._contract().BOX_FIELD
+    roster.learn_address_box("10.0.0.7", [{stamp: "a"}, {stamp: "b"}])
+    roster.learn_address_box("10.0.0.8", [{"name": "x"}, {stamp: "10.0.0.8"}])
+    assert roster.box_key("10.0.0.7") == "10.0.0.7" and roster.box_key("10.0.0.8") == "10.0.0.8"
+    roster.learn_address_box("farbox", [{stamp: "a"}])
+    assert roster._ADDRESS_BOXES == {}
+    roster.learn_address_box("10.0.0.9", [{stamp: "a"}])
+    roster.learn_address_box("10.0.0.9", [{stamp: "a"}, {stamp: "b"}])
+    assert roster.box_key("10.0.0.9") == "10.0.0.9"
+    roster._ADDRESS_BOXES.clear()
+
+
 def test_bridge_cmd_names_its_supervisor_only_when_given() -> None:
     roster = load("roster")
     cmd = roster.bridge_cmd("ep", "b.log", "farbox", "k", supervisor=4321)
@@ -1803,3 +1840,96 @@ def test_pid_domain_on_this_linux_host_is_the_harness_form(monkeypatch) -> None:
     monkeypatch.setattr(roster.sys, "platform", "linux")
     monkeypatch.setattr(roster, "linux_pid_domain", lambda read=None: "linux:mid:pid:[1]")
     assert roster.pid_domain() == "linux:mid:pid:[1]"
+
+
+class _Cfg:
+    remote = "farbox"
+    key = "k"
+    tunnel_remote = None
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.log = str(tmp_path / "mirror.log")
+
+
+def _pipe_mirror_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caps, rows, far_name="aaa-far"):
+    """A fresh mirror-all whose far relay answers `caps` and whose far roster is `rows`; this box is a non-owner Mac."""
+    mirror_all = load("mirror-all")
+    monkeypatch.setattr(socket, "gethostname", lambda: "zzz-mac")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(mirror_all, "_far_capabilities_probe", lambda cfg: caps)
+    monkeypatch.setattr(mirror_all, "_far_roster_rows", lambda cfg: rows)
+    monkeypatch.setattr(mirror_all._box_mux_module(), "box_of", lambda name: far_name if name == "farbox" else "zzz-mac")
+    return mirror_all
+
+
+WIN_ROW = [{"entry": {"pidDomain": "win32:box"}}]
+MAC_ROW = [{"entry": {"pidDomain": "linux:abc"}}]
+
+
+def test_a_far_windows_owner_advertising_inbox_pipe_does_not_make_this_side_defer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, ["capabilities", "inbox-pipe"], WIN_ROW)
+    said: list = []
+    assert mirror_all.far_owns_mirror(_Cfg(tmp_path), said.append) is False
+    assert any("inbox-pipe" in m for m in said)
+
+
+def test_a_far_windows_owner_lacking_inbox_pipe_still_owns_the_mirror(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, ["capabilities"], WIN_ROW)
+    assert mirror_all.far_owns_mirror(_Cfg(tmp_path), lambda m: None) is True
+
+
+def test_a_far_non_windows_owner_still_owns_the_mirror_whatever_it_advertises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, ["capabilities", "inbox-pipe"], MAC_ROW)
+    assert mirror_all.far_owns_mirror(_Cfg(tmp_path), lambda m: None) is True
+
+
+def _mux_exits(mirror_all, cfg, tmp_path: Path, rc: int):
+    class Dead:
+        pid = 5
+
+        def poll(self):
+            return rc
+
+    m = {"proc": Dead(), "fails": 0, "retry_at": None, "up_since": 0, "names": {}}
+    said: list = []
+    fell_back = mirror_all._mux_reap(m, {}, {"n": {"pid": 1}}, cfg, str(tmp_path), said.append)
+    return fell_back, said, m
+
+
+def test_a_far_box_answering_inbox_pipe_gets_its_mux_client_retried_not_latched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, ["capabilities", "inbox-pipe"], WIN_ROW)
+    _, said, m = _mux_exits(mirror_all, _Cfg(tmp_path), tmp_path, mirror_all.UNSUPPORTED_HOST_RC)
+    assert mirror_all._STATE["unsupported"] is False
+    assert m["retry_at"] is not None and m["fails"] == 1
+    assert any("advertises inbox-pipe" in x for x in said)
+
+
+def test_a_far_box_without_inbox_pipe_latches_unsupported_and_says_the_skew(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, ["capabilities"], WIN_ROW)
+    _, said, _m = _mux_exits(mirror_all, _Cfg(tmp_path), tmp_path, mirror_all.UNSUPPORTED_HOST_RC)
+    assert mirror_all._STATE["unsupported"] is True
+    assert any("far relay lacks inbox-pipe" in x for x in said)
+
+
+def test_an_unreadable_capabilities_answer_keeps_todays_latch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, None, WIN_ROW)
+    _mux_exits(mirror_all, _Cfg(tmp_path), tmp_path, mirror_all.UNSUPPORTED_HOST_RC)
+    assert mirror_all._STATE["unsupported"] is True
+
+
+def test_the_far_capabilities_are_probed_once_per_supervisor_life(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = _pipe_mirror_all(monkeypatch, tmp_path, None, WIN_ROW)
+    calls: list = []
+    monkeypatch.setattr(mirror_all, "_far_capabilities_probe", lambda cfg: calls.append(1) or ["inbox-pipe"])
+    cfg = _Cfg(tmp_path)
+    assert mirror_all.far_skew(cfg) == "" and mirror_all.far_skew(cfg) == ""
+    assert len(calls) == 1
+
+
+def test_the_far_capabilities_probe_reads_the_relay_reply(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    mirror_all = load("mirror-all")
+    reply = json.dumps({"ok": True, "capabilities": ["inbox-pipe"]}).encode()
+    monkeypatch.setattr(mirror_all, "_send_stale_mark", lambda cfg, command: subprocess.CompletedProcess([command], 0, reply, b""))
+    assert mirror_all._far_capabilities_probe(_Cfg(tmp_path)) == ["inbox-pipe"]
+    monkeypatch.setattr(mirror_all, "_send_stale_mark", lambda cfg, command: subprocess.CompletedProcess([command], 2, b"usage: roster", b""))
+    assert mirror_all._far_capabilities_probe(_Cfg(tmp_path)) is None

@@ -17,7 +17,7 @@ from coordinator_core._hook_envelope import context_only, deny, no_advisory, pay
 from coordinator_core.hooks._payload import field
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
-from coordinator_core.warp_fire import fire_step, nag_text
+from coordinator_core.warp_fire import fire_command, fire_step, nag_text
 
 GENERATES: list = []
 
@@ -32,17 +32,19 @@ _ADVISORY_MARK = "\x00advisory\x00"  # _decide's text carries it when the leg wa
 
 def prefire_advisory_text(n: int, budget: int, session_id: str = "", host: Optional[str] = None) -> str:
     """Full text on the session's first nag, "" once another caller has spent it. No session id: full."""
-    if not session_id:
-        return (
-            f"{DENY_PREFIX} {n} exploratory calls since the last turn, budget {budget} (all). "
-            + fire_step(host=host) + " Add em_context."
-        )
-    nag = nag_text(session_id, host=host)
-    if not nag:
-        return ""
+    head = f"{DENY_PREFIX} {n} exploratory calls since the last turn, budget {budget} (all). "
+    plain = fire_step(host=host)
+    nag = plain
+    if session_id:
+        nag = nag_text(session_id, host=host)
+        if not nag:
+            return ""
+    if nag != plain:
+        return head + nag + " Add em_context."
     return (
-        f"{DENY_PREFIX} {n} exploratory calls since the last turn, budget {budget} (all). "
-        + nag + " Add em_context."
+        head
+        + f"The engine-ask is the cheaper path to this survey: `{fire_command(host=host)}`, with em_context added. "
+        "Ops-job reads and cross-repo reads are not counted."
     )
 
 

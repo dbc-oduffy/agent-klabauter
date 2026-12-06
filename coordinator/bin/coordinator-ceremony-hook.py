@@ -140,6 +140,17 @@ _KNOWN_CEREMONIES = (
 )
 
 
+def _engine_text(exc: BaseException, effect: str) -> str:
+    """One-line `engine_failure.message` for a hook step the engine could not serve; plain words when the helper is unimportable."""
+    try:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import message
+
+        return " ".join(message("coordinator-ceremony-hook", exc, effect=effect).split())
+    except ImportError:
+        return f"[coordinator-ceremony-hook] WARN: the coordinator engine is unavailable. {effect}"
+
+
 def _warn_w1(ceremony: str, key: str, detail: str) -> None:
     print(
         f"[coordinator-ceremony-hook] WARN: {ceremony} post-command "
@@ -215,11 +226,13 @@ def main(argv: list[str]) -> int:
 
         cc_invoke.ensure_engine_on_path(__file__)
     except ImportError as exc:
-        print(
-            f"[coordinator-ceremony-hook] WARN: bin/lib module unavailable "
-            f"({exc}) — skipping hook",
-            file=sys.stderr,
-        )
+        try:
+            from engine_failure import message
+
+            text = message("coordinator-ceremony-hook", exc, effect="The hook was skipped; the ceremony continues.")
+        except ImportError:
+            text = "[coordinator-ceremony-hook] WARN: bin/lib module unavailable — skipping hook"
+        print(text, file=sys.stderr)
         return fail
 
     try:
@@ -282,11 +295,7 @@ def main(argv: list[str]) -> int:
     try:
         from coordinator_core.ceremony_config.argv_only import check_argv_only
     except ImportError as exc:
-        print(
-            f"[coordinator-ceremony-hook] WARN: argv_only module unavailable "
-            f"({exc}) — skipping W1 pre-exec diagnostic",
-            file=sys.stderr,
-        )
+        print(_engine_text(exc, "The W1 pre-exec diagnostic was skipped."), file=sys.stderr)
     else:
         verdict = check_argv_only(cmd)
         if not verdict.conformant and verdict.rule == "W1-assignment-prefix":
@@ -307,11 +316,7 @@ def main(argv: list[str]) -> int:
         try:
             from coordinator_core.ceremony_config import launchability
         except ImportError as exc:
-            print(
-                f"[coordinator-ceremony-hook] WARN: launchability module unavailable "
-                f"({exc}) — cannot check {ceremony} post-command: {redacted}",
-                file=sys.stderr,
-            )
+            print(_engine_text(exc, f"The {ceremony} post-command was not checked: {redacted}"), file=sys.stderr)
             return fail
         reason = launchability.check(post_argv)
         if reason is None:
@@ -346,11 +351,7 @@ def main(argv: list[str]) -> int:
         # an unimportable coordinator_core (partial live-install mirror) is
         # the identical failure mode; it must degrade to WARN+0, not escape
         # main()'s ALWAYS-0 contract.
-        print(
-            f"[coordinator-ceremony-hook] WARN: coordinator_core module unavailable "
-            f"({exc}) — skipping {ceremony} post-command: {redacted}",
-            file=sys.stderr,
-        )
+        print(_engine_text(exc, f"The {ceremony} post-command was skipped: {redacted}"), file=sys.stderr)
         return 0
     except OSError as exc:
         _warn_launch_failure(
@@ -379,9 +380,19 @@ if __name__ == "__main__":
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as exc:  # noqa: BLE001 — structural floor, see comment above
-        print(
-            f"[coordinator-ceremony-hook] WARN: unhandled {type(exc).__name__}: {exc} "
-            "— skipping hook",
-            file=sys.stderr,
-        )
+        try:
+            import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+            import engine_failure
+
+            _engine_cause = engine_failure.is_engine_failure(exc)
+        except ImportError:
+            _engine_cause = False
+        if _engine_cause:
+            print(_engine_text(exc, "The hook was skipped; the ceremony continues."), file=sys.stderr)
+        else:
+            print(
+                f"[coordinator-ceremony-hook] WARN: unhandled {type(exc).__name__}: {exc} "
+                "— skipping hook",
+                file=sys.stderr,
+            )
         sys.exit(0)

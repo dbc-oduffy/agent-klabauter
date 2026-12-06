@@ -33,6 +33,7 @@ def _repo(tmp_path):
 
 def _revise(root, monkeypatch):
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     return rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
 
 

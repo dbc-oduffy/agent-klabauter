@@ -1,0 +1,324 @@
+"""`dispatch.backfill_run_records`: commit ended runs' untracked run dirs and record writes in scoped batches.
+
+Params: `repo_root` (the target tree; falls back to the caller's worktree), `max_batches` (default 1, capped at `MAX_BATCHES`).
+Reply: `{ok, committed: [{sha, runs, paths}], remaining, complete, unattributed}`; `remaining` counts owing ended runs in the
+examined window only, `complete` is true once a whole pass since the last commit examined every run dir and found none owing.
+A run is ended on a terminal record, or when no live index entry holds it, its run-dir listing is whole and its newest file
+predates the oldest live run's start. Discovery is one `git ls-files` per window of run dirs; a cursor (last run id examined)
+lives in the engine record dir and is only a hint. Each batch is one `ceremony.commit_v2` call over named paths from
+`run_record_set`, at most `BATCH_FILES` of them; a dirty tracked record member lands only the run's own hunks.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Optional
+
+from coordinator_core.ipc import register_op
+
+OP_NAME = "dispatch.backfill_run_records"
+BATCH_RUNS = 10
+BATCH_FILES = 500
+WINDOW_RUNS = 50
+MAX_WINDOWS = 20
+MAX_BATCHES = 10
+DEFAULT_MAX_BATCHES = 1
+UNATTRIBUTED_CAP = 100
+CURSOR_FILE = "coordinator-backfill-run-records-cursor.json"
+CURSOR_DEADLINE_MS = 2000.0
+LS_FILES_TIMEOUT_S = 60.0
+_ON_MAIN_REASON = "backfill of ended runs' untracked records"
+
+
+def _error(message: str) -> dict:
+    return {"ok": False, "error": message}
+
+
+def _record_root() -> str:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    return RECORD_DIR_ROOT
+
+
+def _run_names(root: Path) -> list:
+    """Sorted safe run-dir names under the record root (one directory listing)."""
+    from coordinator_core.ops._path_guard import safe_id
+
+    try:
+        with os.scandir(root / _record_root()) as it:
+            return sorted(e.name for e in it if e.is_dir(follow_symlinks=False) and safe_id(e.name))
+    except OSError:
+        return []
+
+
+def _cursor_path(root: Path) -> Optional[Path]:
+    from coordinator_core.ops.dispatch_emit.engine_record_home import engine_record_dir
+
+    home = engine_record_dir(root)
+    return None if home is None else home / CURSOR_FILE
+
+
+def _read_state(root: Path) -> dict:
+    """`{cursor, clean}`; a missing, stalled or malformed file restarts from the top."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import MISSING, OVERSIZE, STALLED, bounded_read
+
+    path = _cursor_path(root)
+    blank = {"cursor": "", "clean": 0}
+    if path is None:
+        return blank
+    raw = bounded_read(path, CURSOR_DEADLINE_MS)
+    if raw is MISSING or raw is STALLED or raw is OVERSIZE:
+        return blank
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return blank
+    if not isinstance(data, dict):
+        return blank
+    cursor, clean = data.get("cursor"), data.get("clean")
+    return {
+        "cursor": cursor if isinstance(cursor, str) else "",
+        "clean": clean if isinstance(clean, int) and not isinstance(clean, bool) and clean > 0 else 0,
+    }
+
+
+def _write_state(root: Path, cursor: str, clean: int) -> None:
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import bounded_write
+
+    path = _cursor_path(root)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        bounded_write(path, (json.dumps({"cursor": cursor, "clean": clean}) + "\n").encode("utf-8"), CURSOR_DEADLINE_MS)
+    except OSError:
+        return
+
+
+def _live_starts(root: Path) -> dict:
+    """run_id -> minted_at (None when unknown) for every indexed run."""
+    from coordinator_core.ops.dispatch_emit import live_run_index
+
+    path = live_run_index.index_path(root)
+    runs = live_run_index._load(root, path) if path is not None else {}
+    return {rid: (e.get("minted_at") if isinstance(e, dict) else None) for rid, e in runs.items()}
+
+
+def _terminal(root: Path, run_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit import run_terminality
+
+    rel = f"{_record_root()}/{run_id}"
+    return bool(run_terminality._handler({"run_dir": rel}, repo_root=root).get("terminal"))
+
+
+def _floor(root: Path, starts: dict) -> float:
+    """The oldest live run's start; `inf` when no non-terminal indexed run has a known start."""
+    stamps = [s for rid, s in starts.items() if isinstance(s, (int, float)) and not isinstance(s, bool) and not _terminal(root, rid)]
+    return min(stamps) if stamps else float("inf")
+
+
+def _newest_mtime(root: Path, run_id: str) -> tuple:
+    """`(newest mtime, listing_was_cut)` over the run dir's files; a cut listing cannot prove the dir inactive."""
+    from coordinator_core.ops.dispatch_emit.run_record_set import _run_dir_listing
+
+    files, cut = _run_dir_listing(root, run_id)
+    newest = 0.0
+    for rel in files:
+        try:
+            newest = max(newest, os.stat(root / rel).st_mtime)
+        except OSError:
+            continue
+    return newest, cut
+
+
+def _ended(root: Path, run_id: str, starts: dict, floor: float) -> bool:
+    if _terminal(root, run_id):
+        return True
+    if run_id in starts:
+        return False
+    newest, cut = _newest_mtime(root, run_id)
+    return not cut and newest < floor
+
+
+def _window_hits(root: Path, names: list) -> set:
+    """Run ids among `names` with an untracked or modified file under their run dir: one `git ls-files`."""
+    from coordinator_core.git.run import run_git
+
+    prefix = _record_root()
+    specs = [f"{prefix}/{n}" for n in names]
+    proc = run_git(
+        ["-C", str(root), "--no-optional-locks", "ls-files", "-m", "-o", "--exclude-standard", "-z", "--", *specs],
+        binary=True,
+        timeout=LS_FILES_TIMEOUT_S,
+    )
+    if proc.returncode != 0:
+        return set(names)
+    hits: set = set()
+    wanted = set(names)
+    for raw in proc.stdout_bytes.split(b"\0"):
+        parts = raw.decode("utf-8", "surrogateescape").split("/")
+        depth = prefix.count("/") + 1
+        if len(parts) > depth and parts[depth] in wanted:
+            hits.add(parts[depth])
+    return hits
+
+
+def _batches(sets: list) -> list:
+    """Group `[(run_id, paths)]` into batches bounded by `BATCH_RUNS` runs and `BATCH_FILES` files."""
+    out: list = []
+    cur: list = []
+    files = 0
+    for run_id, paths in sets:
+        if cur and (len(cur) >= BATCH_RUNS or files + len(paths) > BATCH_FILES):
+            out.append(cur)
+            cur, files = [], 0
+        cur.append((run_id, paths))
+        files += len(paths)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _units(run_id: str, paths: list) -> list:
+    """One run's paths cut into units of at most `BATCH_FILES`, so an oversized run spans several commits."""
+    return [(run_id, paths[i : i + BATCH_FILES]) for i in range(0, len(paths), BATCH_FILES)]
+
+
+def _commit(root: Path, batch: list, dirty: dict) -> dict:
+    """One commit over the batch; `{committed, sha, paths, held}` or `{error}`. Dirty tracked paths carry only the run's own hunks."""
+    from coordinator_core.git.checkpoint_hunks import checkpoint_own_blobs
+    from coordinator_core.lifecycle import git_common_dir
+    from coordinator_core.ops.ceremony import commit_v2
+
+    runs = [rid for rid, _ps in batch]
+    message = f"backfill: untracked records of {len(runs)} ended run(s)\n\n" + "\n".join(f"- {r}" for r in runs) + "\n"
+    blobs: dict = {}
+    held: list = []
+    paths: list = []
+    for rid, ps in batch:
+        mine = [p for p in ps if p in dirty.get(rid, ())]
+        got, withheld = checkpoint_own_blobs(root, rid, mine, message) if mine else ({}, [])
+        blobs.update(got)
+        held.extend(withheld)
+        paths.extend(p for p in ps if p not in set(withheld))
+    if not paths:
+        return {"committed": False, "error": "every owed record path holds a peer hunk", "held": held}
+    params = {"paths": paths, "message": message, "one_commit": True, "on_main_reason": _ON_MAIN_REASON}
+    if blobs:
+        params["supplied_blobs"] = blobs
+    out = commit_v2._handler(params, repo_root=git_common_dir(root))
+    out = dict(out) if isinstance(out, dict) else {"error": repr(out)}
+    out["paths"], out["held"] = paths, held
+    return out
+
+
+def backfill(root: Path, max_batches: int) -> dict:
+    """Commit up to `max_batches` batches of ended runs' owed record paths; see the module docstring for the reply."""
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+
+    max_batches = min(max_batches, MAX_BATCHES)
+    names = _run_names(root)
+    state = _read_state(root)
+    start = 0
+    if state["cursor"] in names:
+        start = names.index(state["cursor"]) + 1
+    ring = names[start:] + names[:start]
+    starts = _live_starts(root)
+    floor = _floor(root, starts) if starts else float("inf")
+
+    pending: list = []
+    dirty: dict = {}
+    unattributed: list = []
+    incomplete: list = []
+    owing_order: list = []
+    examined = 0
+    for w in range(MAX_WINDOWS):
+        window = ring[w * WINDOW_RUNS : (w + 1) * WINDOW_RUNS]
+        if not window:
+            break
+        hits = _window_hits(root, window)
+        for run_id in window:
+            if run_id not in hits or not _ended(root, run_id, starts, floor):
+                continue
+            got = run_record_set(root, run_id)
+            unattributed.extend(got.withheld)
+            if got.incomplete:
+                incomplete.append(run_id)
+            owed = [*got.dirty_tracked, *got.untracked]
+            if owed:
+                dirty[run_id] = frozenset(got.dirty_tracked)
+                pending.extend(_units(run_id, owed))
+                owing_order.append(run_id)
+        examined += len(window)
+        if len(_batches(pending)) > max_batches:
+            break
+
+    batches = _batches(pending)
+    committed: list = []
+    held_all: list = []
+    failure: Optional[str] = None
+    done_units = 0
+    for batch in batches[:max_batches]:
+        live_now = _live_starts(root)
+        floor_now = _floor(root, live_now) if live_now else float("inf")
+        keep = [(r, ps) for r, ps in batch if _ended(root, r, live_now, floor_now)]
+        if not keep:
+            done_units += len(batch)
+            continue
+        out = _commit(root, keep, dirty)
+        held_all.extend(out.get("held") or ())
+        if out.get("committed") is not True:
+            failure = str(out.get("error") or out)
+            break
+        done_units += len(batch)
+        committed.append({"sha": out.get("sha"), "runs": [r for r, _ in keep], "paths": out["paths"]})
+
+    left = [u for b in batches for u in b][done_units:]
+    left_runs = list(dict.fromkeys(r for r, _ in left))
+    if left_runs:
+        first = ring.index(left_runs[0])
+        cursor = ring[first - 1] if first > 0 else state["cursor"]
+    else:
+        cursor = ring[min(examined, len(ring)) - 1] if examined else state["cursor"]
+    owing_found = bool(owing_order)
+    clean = 0 if (owing_found or committed) else state["clean"] + examined
+    _write_state(root, cursor, clean)
+    reply = {
+        "ok": failure is None,
+        "committed": committed,
+        "remaining": len(left_runs),
+        "complete": failure is None and not owing_found and clean >= len(names),
+        "unattributed": sorted(set([*unattributed, *held_all]))[:UNATTRIBUTED_CAP],
+    }
+    if failure is not None:
+        reply["error"] = failure
+    if incomplete:
+        reply["incomplete_runs"] = sorted(set(incomplete))
+    return reply
+
+
+@register_op(OP_NAME)
+def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """JSON-RPC "dispatch.backfill_run_records" handler -- mutating, sync.
+
+    Params: ``repo_root`` (target tree; else the caller's worktree), ``max_batches`` (positive int, default 1, capped).
+    Reply: ``{ok, committed: [{sha, runs, paths}], remaining, complete, unattributed}`` or ``{ok: false, error}``.
+    """
+    params = params if isinstance(params, dict) else {}
+    given = params.get("repo_root")
+    if isinstance(given, str) and given.strip():
+        root = Path(given)
+    elif repo_root is not None:
+        from coordinator_core.lifecycle import main_worktree_root
+
+        root = main_worktree_root(Path(repo_root))
+    else:
+        return _error(f"{OP_NAME} requires params.repo_root")
+    if not (root / ".git").exists():
+        return _error(f"repo_root {str(root)!r} is not a git worktree root")
+    max_batches = params.get("max_batches", DEFAULT_MAX_BATCHES)
+    if isinstance(max_batches, bool) or not isinstance(max_batches, int) or max_batches < 1:
+        return _error("params.max_batches must be a positive integer")
+    return backfill(root, max_batches)

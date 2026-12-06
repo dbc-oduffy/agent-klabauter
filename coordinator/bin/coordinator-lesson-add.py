@@ -206,10 +206,16 @@ def _lessons_dir():
             agent_klabauter_root = _agent_klabauter_root()
             if agent_klabauter_root is not None:
                 return os.path.join(agent_klabauter_root, "state", "lessons")
+            import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+            from engine_failure import NOT_FOUND, message
+
             print(
-                "coordinator-lesson-add: warning: agent-klabauter root unresolvable; "
-                "dedup pre-check will miss all existing entries in agent-klabauter; "
-                "lesson will still be written correctly by coordinator-queue-append",
+                message(
+                    "coordinator-lesson-add",
+                    None,
+                    effect="The duplicate check skipped existing agent-klabauter entries; the lesson is still written.",
+                    cause=NOT_FOUND,
+                ),
                 file=sys.stderr,
             )
         return os.path.join(root, "state", "lessons")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -55,8 +56,33 @@ def halted(tmp_path):
     return tmp_path, marker, before, after1, after2
 
 
+PROOF = {"command": f"grep -c status state/warp/{SOLO}/halted.json", "observed": "1"}
+
+
+def _proved(params: dict) -> dict:
+    """*params* with each bare-sha ``met_by`` value given the live-path proof the op re-runs."""
+    met_by = params.get("met_by")
+    if not isinstance(met_by, dict):
+        return params
+    return {**params, "met_by": {
+        row: {"sha": sha, **PROOF} if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{4,40}", sha) else sha
+        for row, sha in met_by.items()
+    }}
+
+
+@pytest.fixture(autouse=True)
+def _rerun_budget(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+
+
 def _call(root, **params):
-    return op._handler({"run_id": SOLO, KEEP_OPEN: True, **params}, root)
+    return op._handler({"run_id": SOLO, KEEP_OPEN: True, **_proved(params)}, root)
+
+
+def _land(root, **params):
+    return op._handler({"run_id": SOLO, **_proved(params)}, root)
 
 
 def _record(marker: Path) -> dict:
@@ -66,9 +92,13 @@ def _record(marker: Path) -> dict:
 def test_keep_open_credits_one_row_and_leaves_the_run_halted(halted):
     root, marker, _, after1, _ = halted
     out = _call(root, met_by={"R2": after1})
-    assert out == {"ok": True, "run_id": SOLO, "written": False, "kept_open": True, "met_by": {"R2": after1}}
+    wired = out["met_by_wired"]
+    assert wired == {"R2": {"command": PROOF["command"], "output": "1", "recorded_at": wired["R2"]["recorded_at"]}}
+    assert out == {
+        "ok": True, "run_id": SOLO, "written": False, "kept_open": True, "met_by": {"R2": after1}, "met_by_wired": wired,
+    }
     record = _record(marker)
-    assert record["status"] == "halted" and record["met_by"] == {"R2": after1}
+    assert record["status"] == "halted" and record["met_by"] == {"R2": after1} and record["met_by_wired"] == wired
 
 
 def test_two_keep_open_calls_keep_both_credits(halted):
@@ -82,15 +112,16 @@ def test_two_keep_open_calls_keep_both_credits(halted):
 def test_later_landing_without_keep_open_sees_the_credited_row(halted):
     root, marker, _, after1, after2 = halted
     assert _call(root, met_by={"R2": after1})["ok"]
-    out = op._handler({"run_id": SOLO, "sha": after2, "met_by": {"R1": after1, "R3": after1}}, root)
+    out = _land(root, sha=after2, met_by={"R1": after1, "R3": after1})
     assert out["ok"], out
     assert _record(marker)["status"] == "landed"
-    assert _record(marker)["met_by"] == {"R1": after1, "R3": after1}
+    assert _record(marker)["met_by"] == {"R1": after1, "R2": after1, "R3": after1}
+    assert set(_record(marker)["met_by_wired"]) == {"R1", "R2", "R3"}
 
 
 def test_without_keep_open_the_landing_path_is_unchanged(halted):
     root, marker, _, after1, after2 = halted
-    out = op._handler({"run_id": SOLO, "sha": after2, "met_by": {"R1": after1}}, root)
+    out = _land(root, sha=after2, met_by={"R1": after1})
     assert not out["ok"] and "halt reason stands" in out["error"]
     assert _record(marker)["status"] == "halted"
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -56,8 +57,27 @@ def halted(tmp_path):
     return tmp_path, marker, before, halt, after1, after2
 
 
+def _proved(params: dict, run_id: str) -> dict:
+    """*params* with each bare-sha ``met_by`` value given the live-path proof the op re-runs."""
+    met_by = params.get("met_by")
+    if not isinstance(met_by, dict):
+        return params
+    proof = {"command": f"grep -c status state/warp/{run_id}/halted.json", "observed": "1"}
+    return {**params, "met_by": {
+        row: {"sha": sha, **proof} if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{4,40}", sha) else sha
+        for row, sha in met_by.items()
+    }}
+
+
+@pytest.fixture(autouse=True)
+def _rerun_budget(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+
+
 def _call(root, **params):
-    return op._handler({"run_id": SOLO, **params}, root)
+    return op._handler({"run_id": SOLO, **_proved(params, SOLO)}, root)
 
 
 def test_met_by_at_and_after_the_halt_is_recorded_and_echoed(halted):
@@ -169,11 +189,15 @@ def test_blocking_rows_without_met_by_refuse_and_leave_the_marker_halted(halted)
     assert json.loads(marker.read_text(encoding="utf-8"))["status"] == "halted"
 
 
-def test_refusal_names_the_met_by_param_and_its_row_to_sha_shape(halted):
+def test_refusal_prints_a_pasteable_met_by_with_the_sha_filled_in(halted):
     root, _, _, _, after1, after2 = halted
-    refused = _call(root, sha=after2, met_by={"R1": after1})
-    assert not refused["ok"] and 'met_by={"R2": "<sha>"}' in refused["error"]
-    # The named shape is accepted: crediting the remaining row lands the run.
+    refused = op._handler({"run_id": SOLO, "sha": after2, "met_by": {"R1": after1, "R2": after1}}, root)
+    assert not refused["ok"] and set(refused["met_by_unwired"]) == {"R1", "R2"}
+    shape = refused["error"].split("pass met_by=", 1)[1].split(" (sha an ancestor", 1)[0]
+    entries = json.loads(shape)
+    assert set(entries) == {"R1", "R2"} and entries["R2"]["sha"] == after1
+    assert entries["R2"]["command"].startswith("<") and entries["R2"]["observed"].startswith("<")
+    assert "python -m coordinator_core.invoke <read op>" in refused["error"] and f"resume_run_id: {SOLO}" in refused["error"]
     out = _call(root, sha=after2, met_by={"R1": after1, "R2": after2})
     assert out["ok"], out
 
@@ -269,7 +293,7 @@ def uncommitted(tmp_path):
 
 
 def _call_base(root, **params):
-    return op._handler({"run_id": RUNBASE, **params}, root)
+    return op._handler({"run_id": RUNBASE, **_proved(params, RUNBASE)}, root)
 
 
 def test_met_by_after_the_run_base_closes_a_run_whose_halt_never_committed(uncommitted):

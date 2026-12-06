@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_deferred_em_context_arrival i
     _deferred_params,
     _emit_script,
     repo,
+    with_staged_prompts,
 )
 
 pytestmark = pytest.mark.complete
@@ -188,7 +189,7 @@ def test_recompose_rebuilds_the_existing_run_with_the_recorded_body_and_no_new_r
     out = minted_run._handler({"run_id": run_id, "action": rec.RECOMPOSE_ACTION}, repo)
     assert out["ok"] is True and out["run_id"] == run_id, out
     assert _run_dirs(repo) == before
-    assert SENTINEL in (repo / script_rel).read_text(encoding="utf-8")
+    assert SENTINEL in with_staged_prompts(repo, (repo / script_rel).read_text(encoding="utf-8"))
 
 
 def test_recorded_refuses_a_file_whose_content_does_not_hash_to_its_name_and_record_repairs_it(tmp_path):

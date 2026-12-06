@@ -282,6 +282,70 @@ def test_recompose_script_rebuilds_a_kept_script_composed_by_another_engine(repo
     assert hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["engine_sha"] == "f" * 40
 
 
+def test_build_stores_the_workflow_text_hash_taken_before_compose(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {"hash": "a" * 64}
+    monkeypatch.setattr(hrr, "workflow_text_sha256", lambda: state["hash"])
+    real = ask_compose.compose_ask_script
+
+    def compose(**kwargs):
+        state["hash"] = "b" * 64
+        return real(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    _halt(repo, monkeypatch)
+    record = hrb.build(repo, RUN)
+    assert record["fingerprint"]["workflow_text_sha256"] == "a" * 64
+    assert not hrr.matches(record, hrr.fingerprint_for_run(repo, record_dir(repo, RUN), REL, record["resume_plan_rel"]))
+
+
+def test_recompose_script_rebuilds_when_an_installed_provider_agent_file_was_edited(repo, tmp_path_factory, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = tmp_path_factory.mktemp("plug")
+    (plugin / "agents").mkdir()
+    (plugin / "pre-planning-stage.json").write_text(json.dumps({"selects": "plug:belt"}), encoding="utf-8")
+    (plugin / "agents" / "belt.md").write_text("old role", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_PLUGIN_ROOTS", str(plugin))
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    stored = hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["provider_prompt_sha256"]
+    assert stored == hrr.provider_prompt_sha256(roots=[plugin])
+    kept.write_text("// kept", encoding="utf-8")
+    real_build = hrb.build
+    monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt an unchanged provider prompt"))
+    assert hrb.recompose_script(repo, RUN) == ("// kept", "")
+    (plugin / "agents" / "belt.md").write_text("new role with format clause", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(hrb, "build", lambda *a: (calls.append(a), real_build(*a))[1])
+    text, why = hrb.recompose_script(repo, RUN)
+    assert calls and why == "" and text != "// kept"
+    now = hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["provider_prompt_sha256"]
+    assert now == hrr.provider_prompt_sha256(roots=[plugin]) and now != stored
+
+
+def test_build_stores_the_provider_hash_taken_before_compose(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {"hash": "a" * 64}
+    monkeypatch.setattr(hrr, "provider_prompt_sha256", lambda *a, **k: state["hash"])
+    real = ask_compose.compose_ask_script
+
+    def compose(**kwargs):
+        state["hash"] = "b" * 64
+        return real(**kwargs)
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    _halt(repo, monkeypatch)
+    record = hrb.build(repo, RUN)
+    assert record["fingerprint"]["provider_prompt_sha256"] == "a" * 64
+
+
+def test_recompose_script_rebuilds_a_kept_script_whose_record_lacks_the_provider_hash(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    kept.write_text("// legacy", encoding="utf-8")
+    path = record_dir(repo, RUN) / hrr.RESUME_FILE
+    record = json.loads(path.read_text(encoding="utf-8"))
+    del record["fingerprint"]["provider_prompt_sha256"]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    text, why = hrb.recompose_script(repo, RUN)
+    assert why == "" and text != "// legacy"
+
+
 def test_recompose_script_rebuilds_a_kept_script_with_no_record(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
     kept.write_text("// orphan", encoding="utf-8")

@@ -110,6 +110,27 @@ def test_window_prints_json_turns_newest_first(repo):
     assert window[0]["text"] == "second"
 
 
+def test_engine_unavailable_exits_3_with_plain_message_and_no_raw_exception(monkeypatch, capsys, tmp_path):
+    import importlib.util
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.syspath_prepend(str(CLI.parent))
+    spec = importlib.util.spec_from_file_location("pm_turns_cli", CLI)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom():
+        exc = RuntimeError("secret-rung-detail")
+        exc.cause = "not_found"
+        raise exc
+
+    monkeypatch.setattr(mod, "_load_op", boom)
+    assert mod.main(["quote", "1"]) == 3
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "pm-turns did not run" in err and "secret-rung-detail" not in err
+
+
 def test_window_with_no_log_prints_empty_list(repo):
     proc = _run(repo, "window", "--session-id", "no-such-session")
     assert proc.returncode == 0, proc.stderr

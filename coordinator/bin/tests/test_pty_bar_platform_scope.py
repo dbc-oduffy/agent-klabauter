@@ -1,13 +1,14 @@
-"""On Windows each host keeps today's launch and never reaches the shared pty bar; on POSIX it does.
-
-The gates differ: Muse reads sys.platform (its `platform` parameter), Vibe, Grok, Codex and Agy read os.name.
-"""
+"""Count fallback and installed native status surfaces across launcher platforms."""
 
 import importlib.util
+import io
+import json
 import os
+import subprocess
 import sys
-import types
+import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,191 +16,205 @@ BIN_DIR = Path(__file__).resolve().parents[1]
 if str(BIN_DIR) not in sys.path:
     sys.path.insert(0, str(BIN_DIR))
 
-from _unimatrix import pty_bar  # noqa: E402
+from _unimatrix import conpty_bar, pty_bar  # noqa: E402
 
 
-def _load(name: str, filename: str):
-    spec = importlib.util.spec_from_file_location(name, BIN_DIR / filename)
+def load(filename):
+    spec = importlib.util.spec_from_file_location(filename.replace("-", "_"), BIN_DIR / filename)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-muse = _load("muse_coordinator_scope", "muse-coordinator.py")
-vibe = _load("vibe_coordinator_scope", "vibe-coordinator.py")
-grok = _load("grok_coordinator_scope", "grok-coordinator.py")
-codex = _load("codex_coordinator_scope", "codex-coordinator.py")
-agy = _load("agy_coordinator_scope", "agy-coordinator.py")
+class PlatformOS:
+    """Override the launcher's os.name without turning pytest's Path into a WindowsPath."""
 
-posix_only = pytest.mark.skipif(os.name == "nt", reason="the POSIX side needs a real POSIX os.name")
+    def __init__(self, name):
+        self.name = name
 
-
-class BarSpy:
-    """Stands in for pty_bar.run_with_bar and records each command it is handed."""
-
-    def __init__(self, result=7):
-        self.calls: list[list[str]] = []
-        self.result = result
-
-    def __call__(self, command, line_for, **kwargs):
-        self.calls.append(list(command))
-        return self.result
+    def __getattr__(self, key):
+        return getattr(os, key)
 
 
-@pytest.fixture
-def spy(monkeypatch):
-    bar = BarSpy()
-    monkeypatch.setattr(pty_bar, "run_with_bar", bar)
-    monkeypatch.delenv(pty_bar.OWNED_ENV, raising=False)
-    return bar
+class ExecReplacedProcess(Exception):
+    pass
 
 
-@pytest.fixture
-def as_windows(monkeypatch):
-    monkeypatch.setattr(os, "name", "nt")
+FOOTER = ["thread-name", "context-remaining", "estimated-thread-cost"]
 
 
-def test_run_with_bar_itself_returns_none_on_windows(as_windows):
-    assert pty_bar.run_with_bar(["x"], lambda pid: "") is None
+def installed_config(host, home, platform, monkeypatch):
+    installer = load("unimatrix-install.py")
+    monkeypatch.setattr(installer, "os", PlatformOS(platform))
+    monkeypatch.setattr(installer, "_console_python", lambda: sys.executable)
+    config = home / ("settings.json" if host == "agy" else "config.toml")
+    if host == "codex":
+        installer.seed_codex_status_line(config)
+    else:
+        installer.seed_host_status_line(config, host, engine_root=BIN_DIR.parents[1], dest_dir=BIN_DIR)
+    return config
 
 
-def _muse_run(spy, monkeypatch, platform):
-    found = types.SimpleNamespace(binary="/opt/muse", rung="test", tried=[])
-    monkeypatch.setattr(muse, "resolve_muse_binary", lambda env, plat: found)
-    monkeypatch.setattr(muse, "untrusted_workspace_line", lambda *a, **k: "")
-    monkeypatch.setattr(muse, "pty_bar", pty_bar)
-    called = []
-    monkeypatch.setattr(muse.subprocess, "call", lambda cmd: called.append(list(cmd)) or 5)
-    monkeypatch.setattr(muse.os, "execv", lambda path, argv: called.append(("execv", list(argv))) or None)
-    return muse.main([], environ={}, platform=platform), called
+def has_native_status(host, config):
+    if config is None or not config.exists():
+        return False
+    if host == "agy":
+        line = json.loads(config.read_text(encoding="utf-8")).get("statusLine", {})
+        return line.get("command", "").endswith(" agy")
+    parsed = tomllib.loads(config.read_text(encoding="utf-8"))
+    if host == "codex":
+        return parsed.get("tui", {}).get("status_line") == FOOTER
+    line = parsed.get("ui", {}).get("status_line", {})
+    if line.get("type") != "command":
+        return False
+    command = line.get("command", "")
+    if command.endswith(".cmd"):
+        return "unimatrix-tui-status-launch.py" in Path(command).read_text(encoding="utf-8")
+    return command.endswith(" grok")
 
 
-def test_muse_win32_keeps_subprocess_call_and_skips_the_bar(spy, monkeypatch):
-    code, called = _muse_run(spy, monkeypatch, "win32")
-    assert code == 5
-    assert spy.calls == []
-    assert called and called[0][0] == "/opt/muse"
-
-
-def test_muse_posix_runs_under_the_bar(spy, monkeypatch):
-    code, called = _muse_run(spy, monkeypatch, "linux")
-    assert code == 7
-    assert [c[0] for c in spy.calls] == ["/opt/muse"]
-    assert called == []
-
-
-def test_vibe_windows_keeps_synchronous_run_and_skips_the_bar(spy, monkeypatch, as_windows):
-    ran = []
-    monkeypatch.setattr(vibe, "start_status_follower", lambda: False)
-    monkeypatch.setattr(vibe, "_redirected_streams", lambda: {})
-    monkeypatch.setattr(vibe.subprocess, "run", lambda argv, **kw: ran.append(list(argv)) or types.SimpleNamespace(returncode=4))
-    assert vibe.exec_vibe(["vibe"], interactive=True) == 4
-    assert spy.calls == []
-    assert ran == [["vibe"]]
-
-
-@posix_only
-def test_vibe_posix_runs_under_the_bar(spy):
-    assert vibe.exec_vibe(["vibe", "--x"], interactive=True) == 7
-    assert spy.calls == [["vibe", "--x"]]
-
-
-def test_grok_windows_keeps_popen_and_skips_the_bar(spy, monkeypatch, as_windows):
-    launched = []
-
-    class FakeProc:
-        pid = 1
-
-        def __init__(self, argv, **kw):
-            launched.append(list(argv))
-
-        def wait(self):
-            return 6
-
-    monkeypatch.setattr(grok, "_inherit_redirected_stdio", lambda: {})
-    monkeypatch.setattr(grok, "bind_kill_on_close", lambda pid: object())
-    monkeypatch.setattr(grok.subprocess, "Popen", FakeProc)
-    assert grok._run_interactive(None, ["grok", "--y"], False) == 6
-    assert spy.calls == []
-    assert launched == [["grok", "--y"]]
-
-
-@posix_only
-def test_grok_posix_runs_under_the_bar(spy):
-    assert grok._run_with_status_bar(None, ["grok", "--y"], False) == 7
-    assert spy.calls == [["grok", "--y"]]
-
-
-def test_agy_windows_keeps_synchronous_run_and_skips_the_bar(spy, monkeypatch, as_windows):
-    ran = []
-    monkeypatch.setattr(agy.subprocess, "run", lambda argv, **kw: ran.append(list(argv)) or types.SimpleNamespace(returncode=3))
-    monkeypatch.setattr(agy.os, "execvp", lambda *a: pytest.fail("execvp is the POSIX path"), raising=False)
-    assert agy.run_interactive(["agy", "--z"]) == 3
-    assert spy.calls == []
-    assert ran == [["agy", "--z"]]
-
-
-@posix_only
-def test_agy_posix_runs_under_the_bar(spy):
-    assert agy.run_interactive(["agy", "--z"]) == 7
-    assert spy.calls == [["agy", "--z"]]
-
-
-def test_codex_windows_returns_none_so_the_private_launch_runs_unchanged(spy, as_windows):
-    launcher = types.SimpleNamespace(_ALWAYS_EMBEDDED=(), _NON_INTERACTIVE=(), first_positional=lambda args: None)
-    assert codex.run_under_bar(launcher, []) is None
-    assert spy.calls == []
-
-
-def test_codex_windows_main_hands_args_to_the_launcher_main(spy, monkeypatch, as_windows):
+def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False, args=None, batch=False):
+    mod = load(f"{host}-coordinator.py")
+    platform_os = PlatformOS(platform)
+    code_boundaries = mod
+    if host == "codex":
+        code_boundaries = mod.load_launcher()
+        monkeypatch.setattr(mod, "load_launcher", lambda: code_boundaries)
+    monkeypatch.setattr(code_boundaries, "os", platform_os)
+    config = installed_config(host, tmp_path, platform, monkeypatch) if seed and host in ("agy", "grok", "codex") else None
     seen = []
-    launcher = types.SimpleNamespace(
-        _ALWAYS_EMBEDDED=(), _NON_INTERACTIVE=(), first_positional=lambda args: None,
-        main=lambda args: seen.append(list(args)) or 9)
-    monkeypatch.setattr(codex, "load_launcher", lambda: launcher)
-    assert codex.main(["--cd", "w"]) == 9
-    assert spy.calls == []
-    assert seen and seen[0][-2:] == ["--cd", "w"]
+    binary_path = tmp_path / "Programs" / "muse" / "muse.cmd" if batch else (
+        tmp_path / (f"{host}.exe" if platform == "nt" else host)
+    )
+    binary_path.parent.mkdir(parents=True, exist_ok=True)
+    binary_path.touch()
+    binary = str(binary_path)
+
+    muse_hook_args = []
+    if host == "muse" and not args:
+        from coordinator_core.install import host_install_muse
+
+        installed = host_install_muse.apply(home=tmp_path, env={}, catalog_root=None, dest=BIN_DIR,
+                                            platform="win32" if platform == "nt" else "linux")
+        hooks = json.loads(installed.config_path.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+        command = next(hook["command"] for group in hooks for hook in group["hooks"]
+                       if hook["command"].endswith(mod.ROW_START_FLAG))
+        assert mod.__file__ in command and command.endswith(mod.ROW_START_FLAG)
+        muse_hook_args = [command.rsplit(maxsplit=1)[-1]]
+        monkeypatch.setattr(mod, "_has_console", lambda: True)
+        monkeypatch.setattr(mod, "_host_pid", lambda: 42)
+        monkeypatch.setattr(mod, "_row_pidfile", lambda sid, directory: tmp_path / f"{sid}.pid")
+        monkeypatch.setattr(mod, "_under_relay", lambda *a: False)
+
+        def spawn_follower(argv, **kwargs):
+            assert argv[2:] == [mod.ROW_FOLLOW_FLAG, "muse-session", "42"]
+            seen.append("follower")
+
+        monkeypatch.setattr(subprocess, "Popen", spawn_follower)
+
+    def child(argv):
+        assert argv[0] == binary
+        if has_native_status(host, config):
+            seen.append("native")
+        if muse_hook_args:
+            with monkeypatch.context() as hook:
+                hook.setattr(sys, "platform", "win32" if platform == "nt" else "linux")
+                hook.setattr(sys, "stdin", io.StringIO('{"session_id":"muse-session"}'))
+                assert mod.main(muse_hook_args) == 0
+        return 0
+
+    def record(kind):
+        def run(command, line_for, **kwargs):
+            seen.append(kind)
+            with monkeypatch.context() as relay:
+                relay.setenv(pty_bar.OWNED_ENV, "1")
+                return child(command)
+        return run
+
+    def exec_host(path, argv):
+        child(argv)
+        raise ExecReplacedProcess
+
+    monkeypatch.setattr(pty_bar, "run_with_bar", record("pty"))
+    monkeypatch.setattr(conpty_bar, "run_with_bar", record("conpty"))
+    monkeypatch.setattr(platform_os, "execv", exec_host)
+    monkeypatch.setattr(platform_os, "execvp", exec_host)
+    monkeypatch.setattr(code_boundaries.subprocess, "call", lambda argv, **kw: child(argv))
+    if host in ("agy", "vibe"):
+        def run(argv, **kwargs):
+            assert platform == "nt", "exec should have replaced the launcher on POSIX"
+            return SimpleNamespace(returncode=child(argv))
+
+        monkeypatch.setattr(code_boundaries.subprocess, "run", run)
+    if host == "codex":
+        monkeypatch.setattr(code_boundaries.shutil, "which", lambda name: binary)
+        monkeypatch.setattr(code_boundaries, "ensure_engine_on_path", lambda filename: None)
+        monkeypatch.setattr(code_boundaries, "interactive_terminal", lambda: False)
+        monkeypatch.setattr(code_boundaries, "select_model", lambda args: (args, "test-model"))
+    elif host == "agy":
+        monkeypatch.setattr(mod, "agy_binary", lambda: binary)
+        if extra_bar:
+            def with_extra_bar(argv):
+                return pty_bar.run_with_bar(argv, lambda pid: "")
+
+            monkeypatch.setattr(mod, "exec_agy", with_extra_bar)
+    elif host == "grok":
+        monkeypatch.setenv("GROK_HOME", str(tmp_path))
+        monkeypatch.setattr(mod, "grok_binary", lambda: binary)
+        monkeypatch.setattr(mod, "_hold_inbox", lambda *a: None)
+        monkeypatch.setattr(mod, "bind_kill_on_close", lambda pid: 1)
+        monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kw: SimpleNamespace(pid=42, wait=lambda: child(argv)))
+    elif host == "muse":
+        import functools
+        env = {"LOCALAPPDATA": str(tmp_path), "PATH": ""} if batch else {"MUSE_BIN": binary}
+        main = functools.partial(mod.main, environ=env,
+                                 platform="win32" if platform == "nt" else "linux")
+    else:
+        monkeypatch.setattr(mod, "vibe_binary", lambda: binary)
+        monkeypatch.setattr(mod, "_stamp_identity", lambda: None)
+        monkeypatch.setattr(mod, "start_status_follower", lambda: pytest.fail("unexpected second surface"))
+
+    if host != "muse":
+        main = mod.main
+    try:
+        assert main(args or []) == 0
+    except ExecReplacedProcess:
+        pass
+    return seen
 
 
-@posix_only
-def test_codex_posix_wraps_the_private_launch_command_in_the_bar(spy):
-    launcher = codex.load_launcher()
-    assert codex.run_under_bar(launcher, []) == 7
-    command = spy.calls[0]
-    assert command[0] == sys.executable
-    assert Path(command[1]).name == "unimatrix-codex-launch.py"
+def assert_surface(seen, expected):
+    assert seen == [expected], f"expected exactly one {expected} status surface, observed {seen!r}"
 
 
-@posix_only
-def test_codex_posix_bar_command_is_the_private_remote_launch_and_registers_the_root_thread(spy, monkeypatch):
-    from coordinator_core.codex_status import session_server
+@pytest.mark.parametrize(("host", "platform", "expected"), [
+    ("codex", "posix", "native"), ("codex", "nt", "native"),
+    ("agy", "posix", "native"), ("agy", "nt", "native"),
+    ("grok", "posix", "native"), ("grok", "nt", "native"),
+    ("muse", "posix", "pty"), ("muse", "nt", "conpty"),
+    ("vibe", "posix", "pty"), ("vibe", "nt", "conpty"),
+])
+def test_default_launch_has_one_status_surface(host, platform, expected, monkeypatch, tmp_path):
+    assert_surface(launch(host, platform, monkeypatch, tmp_path), expected)
 
-    launcher = codex.load_launcher()
-    starts, execed, bound = [], [], []
-    sock = "/tmp/codex-sess-x/s"  # abs-path-ok: synthetic socket path fixture, never opened
-    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/bin/codex")
-    monkeypatch.setattr(launcher, "interactive_terminal", lambda: True)
-    monkeypatch.setattr(launcher, "ensure_daemon", lambda *a, **k: pytest.fail("the shared daemon is not the private launch"))
-    monkeypatch.setattr(session_server, "start", lambda *a: starts.append(a) or sock)
-    monkeypatch.setattr(launcher.os, "execv", lambda path, argv: execed.append(list(argv)))
-    monkeypatch.setattr(launcher, "select_model", lambda args: (["--model", "sol", *args], "sol"))
 
-    def run_the_wrapped_command(command, line_for, **kwargs):
-        spy.calls.append(list(command))
-        return launcher.main(command[2:])
+@pytest.mark.parametrize("inherited_owner", [False, True])
+def test_windows_muse_batch_launch_has_one_follower(monkeypatch, tmp_path, inherited_owner):
+    monkeypatch.delenv(pty_bar.OWNED_ENV, raising=False)
+    if inherited_owner:
+        monkeypatch.setenv(pty_bar.OWNED_ENV, "1")
+    assert_surface(launch("muse", "nt", monkeypatch, tmp_path, batch=True), "follower")
 
-    monkeypatch.setattr(pty_bar, "run_with_bar", run_the_wrapped_command)
-    assert codex.run_under_bar(launcher, []) == 0
-    assert Path(spy.calls[0][1]).name == "unimatrix-codex-launch.py"
-    assert len(starts) == 1 and starts[0][1] == os.getpid()
-    assert execed[0][:3] == ["/bin/codex", "--remote", f"unix://{sock}"]
 
-    class Publisher:
-        def bind_thread(self, payload, proc):
-            bound.append((payload, proc))
+@pytest.mark.parametrize(("seed", "extra_bar"), [(False, False), (True, True)])
+def test_counter_rejects_zero_or_two_surfaces(seed, extra_bar, monkeypatch, tmp_path):
+    seen = launch("agy", "posix", monkeypatch, tmp_path, seed=seed, extra_bar=extra_bar)
+    assert len(seen) == (2 if extra_bar else 0)
+    with pytest.raises(AssertionError, match="exactly one native"):
+        assert_surface(seen, "native")
 
-    thread = {"id": "t-root", "sessionId": "s-root", "cwd": "/w", "path": "/w/t.jsonl", "parentThreadId": None}
-    monkeypatch.setattr(session_server, "write_record", lambda *a: None)
-    session_server.register_root(thread, sock, starts[0][1], "start-1", Publisher())
-    assert bound[0][0]["session_id"] == "s-root" and bound[0][1]["codexPid"] == os.getpid()
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize(("host", "args"), [("muse", ["exec", "prompt"]), ("vibe", ["-p", "prompt"])])
+def test_headless_launch_has_no_fallback(host, args, platform, monkeypatch, tmp_path):
+    assert launch(host, platform, monkeypatch, tmp_path, args=args) == []

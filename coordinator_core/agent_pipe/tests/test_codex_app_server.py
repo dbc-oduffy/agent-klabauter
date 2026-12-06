@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,19 @@ def _capture_text(scenario: str, thread_key: str) -> str:
 def test_owner_turn_yields_agent_message_and_stops_at_turn_completed():
     got = list(cas.deliver(_argv("owner"), OWNER_THREAD, "Reply with exactly: PONG."))
     assert got == [_capture_text("owner", "completed")] == ["PONG"]
+
+
+def test_completed_reply_is_read_before_transport_eof():
+    # Run the reader after the proxy's exit is already observable.
+    stream = io.BytesIO(b"HTTP/1.1 101 Switching Protocols\r\n\r\n" + cas._frame(b'{"method":"turn/completed"}'))
+    proc = _Proc(rc=0)
+    proc.stdout = stream
+    conn = _bare_conn(proc)
+    conn.upgraded = threading.Event()
+    conn._pump()
+    assert conn.next_message(None) == {"method": "turn/completed"}
+    with pytest.raises(cas.AppServerError, match="connection closed"):
+        conn.next_message(None)
 
 
 def test_non_owner_reads_reply_back_after_idle():
@@ -345,6 +359,52 @@ def test_approval_callback_that_raises_declines(monkeypatch):
 
 def test_plain_deliver_without_on_approval_answers_nothing(monkeypatch):
     assert _approval_run(monkeypatch, None, drive=False) == []
+
+
+def _bare_conn(proc):
+    import queue
+
+    conn = object.__new__(cas._Conn)
+    conn.proc = proc
+    conn.reader = getattr(proc, "stdout", None)
+    conn.send_bytes = lambda _data: None
+    conn.inbox = queue.Queue()
+    return conn
+
+
+class _Proc:
+    def __init__(self, rc=None):
+        self.rc = rc
+
+    def poll(self):
+        return self.rc
+
+
+def test_deliver_and_driver_expose_no_turn_deadline():
+    import inspect
+
+    assert "timeout" not in inspect.signature(cas.deliver).parameters
+    assert "timeout" not in inspect.signature(cas.CodexAppServerDriver.__init__).parameters
+
+
+def test_unbounded_wait_returns_the_late_message():
+    conn = _bare_conn(_Proc())
+    threading.Timer(0.15, lambda: conn.inbox.put(("msg", {"method": "turn/completed"}))).start()
+    assert conn.next_message(None) == {"method": "turn/completed"}
+
+
+def test_unbounded_wait_ends_when_the_proxy_stream_closes():
+    conn = _bare_conn(_Proc(rc=1))
+    conn.inbox.put(("eof", "proxy closed"))
+    with pytest.raises(cas.AppServerError, match="proxy closed"):
+        conn.next_message(None)
+
+
+def test_a_given_deadline_still_expires():
+    import time
+
+    with pytest.raises(cas.AppServerError, match="timed out"):
+        _bare_conn(_Proc()).next_message(time.monotonic() + 0.05)
 
 
 def test_loopback_initializes_the_existing_server_without_proxy(monkeypatch):

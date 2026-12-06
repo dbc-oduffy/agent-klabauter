@@ -823,7 +823,7 @@ _LOG_SCAN_WINDOW_BYTES = 64 * 1024
 #: and re-stamped -- which is how a record settled by an earlier version
 #: picks up a field that version never wrote, without a migration pass and
 #: without re-reading its log on every subsequent sweep.
-_ANNOTATION_VERSION = 6
+_ANNOTATION_VERSION = 7
 
 _STALENESS_NOTE = (
     "`state`, `exit_code` and `outcome` are only valid as of `status_checked_at` -- "
@@ -1037,8 +1037,65 @@ def _not_landed_basis(record: dict) -> Optional[str]:
     return None
 
 
+def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -> dict:
+    """Start a minted-unfired chained child once through ``fire_workflow``: ``{started: True}`` (plus ``already_live`` when a
+    live owner holds it, never fired twice), else ``{started: False, start_error: <class>}`` with the handoff left as the fallback.
+    Never raises. The child's fire args ride a params file beside its script, never the argv or the fire record."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    try:
+        if run_owner_holds(repo_root, child):
+            return {"started": True, "already_live": True}
+        if not handoff or not handoff.get("script_path"):
+            return {"started": False, "start_error": "NoStartHandoff"}
+        script = Path(handoff["script_path"])
+        script = script if script.is_absolute() else repo_root / script
+        args_path = script.with_name(script.name + ".start-args.json")
+        args_path.write_text(json.dumps(handoff.get("fire_args") or {}), encoding="utf-8")
+        script_posix = str(script).replace("\\", "/")
+        prompt = (
+            f"First, Read tool: read {script_posix!r} once (the Workflow tool rejects a script this session has not read). "
+            f"Then Read tool: read {str(args_path).replace(chr(92), '/')!r} once; its content is a JSON object. "
+            f"Then call the Workflow tool exactly once, with scriptPath set to {script_posix!r} and args set to that "
+            "JSON object verbatim. Call no other tool. Never call Workflow more than once. "
+            "Your final answer is the Workflow tool's return value."
+        )
+        result = fire_workflow(str(script), cwd=str(repo_root), prompt=prompt, run_id=child)
+        out = {"started": True}
+        if isinstance(result, dict) and result.get("fire_id"):
+            out["fire_id"] = result["fire_id"]
+        return out
+    except Exception as exc:
+        return {"started": False, "start_error": type(exc).__name__}
+
+
+def _chained_stamp(record: dict) -> Optional[dict]:
+    """``{child_run_id, started, start_handoff}`` when the record's run chained to a pending child run (live or minted-unfired), else None.
+    A minted-unfired child is started here; ``start_handoff`` stays on the stamp as the fallback when the start failed.
+    Never raises: a lookup failure reads as "no child", its exception class is stamped on the record as ``chained_lookup_error``."""
+    run_id = record.get("run_id")
+    repo_root = record.get("repo_root")
+    if not run_id or not repo_root:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit import minted_run
+
+        child = minted_run.pending_chained_child(Path(repo_root), run_id)
+        if not child:
+            return None
+        handoff = minted_run.chain_start_handoff(Path(repo_root), child)
+        stamp = {"child_run_id": child, **_start_chained_child(Path(repo_root), child, handoff)}
+        if not stamp["started"]:
+            stamp["start_handoff"] = handoff
+        return stamp
+    except Exception as exc:
+        record["chained_lookup_error"] = type(exc).__name__
+        return None
+
+
 def _classify_outcome(record: dict) -> tuple:
-    """Classify a fire as ``clean`` / ``not_landed`` / ``failed`` / ``denied`` /
+    """Classify a fire as ``clean`` / ``chained`` / ``not_landed`` / ``failed`` / ``denied`` /
     ``truncated`` / ``unknown`` from the child's own log, returning ``(outcome, basis, driver_session_id,
     failure_subtype)``.
 
@@ -1092,6 +1149,13 @@ def _classify_outcome(record: dict) -> tuple:
             return "failed", basis, session_id, subtype
         landed_basis = _not_landed_basis(record)
         if landed_basis:
+            chained = _chained_stamp(record)
+            if chained:
+                record["chained"] = chained
+                return "chained", f"{landed_basis}; the sizing chained to child run {chained['child_run_id']}", session_id, None
+            lookup_error = record.pop("chained_lookup_error", None)
+            if lookup_error:
+                landed_basis += f"; the chained-child lookup raised {lookup_error}"
             return "not_landed", landed_basis, session_id, None
         return "clean", "the driver wrote its own terminal result envelope", session_id, None
     return (
@@ -1138,13 +1202,14 @@ def _annotate_record(record: dict) -> dict:
     outcome_now = annotated.get("outcome")
     # An ``unknown`` computed while the run was live is NOT settled once the record reads
     # ``exited``: the transition must classify from the log, else it stays unknown forever.
-    settled = outcome_now in ("clean", "not_landed", "failed", "truncated", "denied") or (
+    settled = outcome_now in ("clean", "chained", "not_landed", "failed", "truncated", "denied") or (
         outcome_now == "unknown"
         and annotated.get("state") == "exited"
         and annotated.get("outcome_basis") != _NOT_ENDED_BASIS
     )
     current = annotated.get("_annotation_version") == _ANNOTATION_VERSION
     if not (settled and current):
+        annotated.pop("chained", None)
         outcome, basis, driver_session_id, failure_subtype = _classify_outcome(annotated)
         annotated["outcome"] = outcome
         annotated["outcome_basis"] = basis
@@ -1593,4 +1658,38 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
         return None
     from coordinator_core.ops.workflow_fire.notify import refresh_record
 
-    return _pair_iso_twin(dict(refresh_record(path, record, observe_live=True)))
+    refreshed = dict(refresh_record(path, record, observe_live=True))
+    view = _observe_run(refreshed, cwd, registry_dir)
+    if view is not None and "stage" not in refreshed:
+        refreshed["stage"] = view["stage"]
+    _refresh_codex_title(view, refreshed, cwd)
+    return _pair_iso_twin(refreshed)
+
+
+def _observe_run(record: dict, cwd: Optional[str], registry_dir: Path) -> Optional[dict]:
+    """The run's `run_view`, its null stage replaced by the fire's journal phase while the fire runs; None without a run, never raises."""
+    try:
+        root = record.get("repo_root") or cwd
+        if not root or not record.get("run_id"):
+            return None
+        from coordinator_core.ops.workflow_fire.run_feed import run_view
+        from coordinator_core.ops.workflow_fire.session_runs import _journal_phase
+
+        view = dict(run_view(Path(root), record))
+        if view.get("stage") is None and record.get("state") == "running" and record.get("fire_id"):
+            view["stage"] = _journal_phase(registry_dir, str(record["fire_id"]))
+        return view
+    except Exception:  # noqa: BLE001 -- a readback failure never fails fire_status
+        return None
+
+
+def _refresh_codex_title(view: Optional[dict], record: dict, cwd: Optional[str]) -> None:
+    """Refresh the calling Codex thread's title when the run's stage changed; inert outside Codex, never raises."""
+    try:
+        if view is None or not os.environ.get("CODEX_SESSION_ID"):
+            return
+        from coordinator_core.codex_status import hook
+
+        hook.refresh_on_change({"event": "stage", **view}, str(record.get("repo_root") or cwd))
+    except Exception:  # noqa: BLE001 -- a title failure never fails fire_status
+        pass

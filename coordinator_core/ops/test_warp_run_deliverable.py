@@ -631,3 +631,118 @@ def test_minted_ask_whose_research_child_names_another_sizing_is_stale(repo) -> 
     receipt = repo / "scratch/warp" / f"{RESEARCH}.workflow.mjs.emitted.json"
     receipt.write_text(json.dumps({"sizing": "state/sizings/other.yaml"}), encoding="utf-8")
     assert wrd._stale_at_minted(repo, ASK, now) is True
+
+
+RESTART_RUN = "warp-2026-12-01-b17ac2-20261201T140923-d5315c"
+
+
+def _d5315c_records(repo: Path, now: float, script: bool = True, launch: bool = True) -> Path:
+    import os
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
+
+    old = now - 3 * wrd.MINTED_STALE_SECONDS
+    rdir = record_dir(repo, RESTART_RUN)
+    rdir.mkdir(parents=True)
+    (rdir / "run.json").write_text(json.dumps({"sizing_rel": CHAIN_SIZING}), encoding="utf-8")
+    write_run_stage_at(rdir, "minted", now=datetime.fromtimestamp(old, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    script_rel = f"state/warp/{RESTART_RUN}/resume-script.workflow.mjs"
+    if script:
+        (rdir / "resume-script.workflow.mjs").write_text("// stored\n", encoding="utf-8")
+    if launch:
+        (rdir / "refire-launches.jsonl").write_text(
+            json.dumps({"script_path": script_rel, "script_sha256": "0" * 64, "kind": "stored", "launched_at": old}) + "\n",
+            encoding="utf-8",
+        )
+    for entry in [*rdir.iterdir(), rdir]:
+        os.utime(entry, (old, old))
+    return rdir
+
+
+def test_restart_minted_refire_with_a_stored_launch_is_kept(repo) -> None:
+    now = time.time()
+    rdir = _d5315c_records(repo, now)
+    assert wrd._stale_at_minted(repo, RESTART_RUN, now) is False
+    assert not (rdir / "halted.json").exists()
+
+
+def test_restart_minted_run_with_no_launch_record_is_still_abandoned(repo) -> None:
+    now = time.time()
+    _d5315c_records(repo, now, launch=False)
+    assert wrd._stale_at_minted(repo, RESTART_RUN, now) is True
+
+
+def test_restart_minted_launch_whose_script_is_gone_is_still_abandoned(repo) -> None:
+    now = time.time()
+    _d5315c_records(repo, now, script=False)
+    assert wrd._stale_at_minted(repo, RESTART_RUN, now) is True
+
+
+def test_restart_minted_refire_is_still_bounded_by_the_wall_timeout(repo) -> None:
+    now = time.time()
+    _d5315c_records(repo, now)
+    assert wrd._stale_at_minted(repo, RESTART_RUN, now) is False
+    assert wrd._past_wall_timeout(repo, RESTART_RUN, now + wrd.RUN_WALL_TIMEOUT_SECONDS) is not None
+
+
+def _ledger_halted_run(repo: Path, run_id: str, parent: str = "", remaining: str = "R1 still open") -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
+
+    rdir = record_dir(repo, run_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+    run = {"sizing_rel": SIZING}
+    if parent:
+        run["resumed_from"] = parent
+    (rdir / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    (rdir / "halted.json").write_text(
+        json.dumps({
+            "halted": "ledger-check", "sizing_rel": SIZING, "blocking": ["R1"],
+            "blocking_items": [{"id": "R1", "remaining": [remaining], "evidence": ""}],
+        }),
+        encoding="utf-8",
+    )
+    (rdir / "manifest.json").write_text(json.dumps({"rows": [], "owed": [], "gated": []}), encoding="utf-8")
+    write_run_stage_at(rdir, "minted", now="2026-01-01T00:00:00Z", session_id="s1")
+    return rdir
+
+
+def _abandoned_child(repo: Path, remaining_child: str) -> tuple:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    (repo / ".git").mkdir(exist_ok=True)
+    _ledger_halted_run(repo, "run-a")
+    _ledger_halted_run(repo, "run-b", parent="run-a", remaining=remaining_child)
+    rdir = record_dir(repo, "run-c")
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "run.json").write_text(json.dumps({"sizing_rel": SIZING, "resumed_from": "run-b"}), encoding="utf-8")
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    write_run_stage_at(rdir, "minted", now="2026-01-01T00:00:00Z", session_id="s1")
+    return rdir, "run-c"
+
+
+def _spooled_count(repo: Path) -> int:
+    from coordinator_core.ask_spool import record
+
+    return len(record.list_pending(str(repo)))
+
+
+def test_abandon_after_a_same_reason_lineage_spools_nothing_and_names_the_exit(repo) -> None:
+    rdir, run_id = _abandoned_child(repo, "R1 still open")
+    wrd._halt_abandoned(repo, run_id)
+    marker = json.loads((rdir / "halted.json").read_text(encoding="utf-8"))
+    assert marker["halted"] == wrd.ABANDONED_AT_MINTED
+    assert marker["next_action"]["kind"] == "exit"
+    assert marker["next_action"]["route"] == "revise"
+    assert "run-a" in marker["next_action"]["reason"]
+    assert _spooled_count(repo) == 0
+    assert not (rdir / wrd.ABANDON_RETRY_FILE).exists()
+
+
+def test_abandon_after_differing_halts_still_refires_once(repo) -> None:
+    rdir, run_id = _abandoned_child(repo, "R1 changed line")
+    wrd._halt_abandoned(repo, run_id)
+    marker = json.loads((rdir / "halted.json").read_text(encoding="utf-8"))
+    assert marker["next_action"]["kind"] == "refire"
+    assert _spooled_count(repo) == 1

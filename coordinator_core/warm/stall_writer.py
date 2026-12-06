@@ -19,6 +19,26 @@ _pending = 0
 _idle = threading.Condition()
 
 
+def engine_stamp_lines(engine_root: Path, stamp: str, sha: str) -> str:
+    """`engine-stamp:` and `source-sha:` header lines, read at dump time.
+
+    The running engine's breadcrumb `engine_sha` outranks the published `stamp`/`sha` fallbacks when the
+    breadcrumb is this process's own (pid match). Never raises.
+    """
+    try:
+        from coordinator_core.warm import breadcrumb
+
+        crumb = breadcrumb.read_breadcrumb(engine_root)
+        crumb_sha = crumb.get("engine_sha") if crumb else None
+        if isinstance(crumb_sha, str) and crumb_sha.strip() and crumb.get("pid") == os.getpid():
+            sha = crumb_sha.strip().split("+", 1)[0]
+            if stamp == "unstamped":
+                stamp = "sha:" + crumb_sha.strip()
+    except Exception:  # noqa: BLE001 -- a header lookup never stops a dump
+        pass
+    return f"engine-stamp: {stamp}\nsource-sha: {sha}\n"
+
+
 def _mkdir(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
 

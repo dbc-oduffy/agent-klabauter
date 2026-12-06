@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import (
+    UNMET_ROWS_DETAIL_JS,
     VERIFY_EMPTY_RETRY_JS,
     VERIFY_ITEM_MISSING,
     VERIFY_ITEMS_SCHEMA_JS,
@@ -66,6 +67,8 @@ def _drive(
         "let _vMissing = ''; const _asks = [];\n"
         "const _runVerify = async () => { _calls += 1; _asks.push(_vMissing); _verify = _verdicts[Math.min(_calls - 1, _verdicts.length - 1)]; return _verify; };\n"
         + VERIFY_OWED_IDS_JS
+        + "\nconst _reqText = {};\n"
+        + UNMET_ROWS_DETAIL_JS
         + "\n(async () => {\n"
         "_verify = await _runVerify();\n"
         + VERIFY_EMPTY_RETRY_JS
@@ -283,9 +286,101 @@ def test_example_game_repo_c3f911_empty_verdict_on_r1_to_r14_is_retried_once_wit
     assert out["ledger"]["items"] == []
 
 
+_PROOF = {"command": "python ok.py", "output": "R1 reached: 3 consumers"}
+
+
+def _proofed(**rows: dict) -> dict:
+    return {"resume_ledger": {"landed_met_by": {r: "44cbe456d8" for r in rows}, "landed_met_by_wired": rows}}
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_row_credited_from_its_landed_commit_carries_the_hand_credits_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = _drive(monkeypatch, [{"items": []}], ["R1", "R2"], gate=_proofed(R1=_PROOF))
+    assert out["halted"] is None or out["halted"]["missing_item_ids"] == ["R2"]
+    item = out["ledger"]["items"][0]
+    assert (item["id"], item["status"], item["wired"], item["command"], item["observed"]) == (
+        "R1", "met", True, _PROOF["command"], _PROOF["output"],
+    )
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_row_credited_with_no_proof_carries_no_wired_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = {"resume_ledger": {"landed_met_by": {"R1": "44cbe456d8"}, "landed_met_by_wired": {"R1": {"command": "x"}}}}
+    for g in (_landed(R1="44cbe456d8"), gate):
+        item = _drive(monkeypatch, [{"items": []}], ["R1"], gate=g)["ledger"]["items"][0]
+        assert item["status"] == "met" and not {"wired", "command", "observed"} & set(item)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize(
+    ("item", "expect"),
+    [
+        ({"id": "R1", "status": "met"}, (True, _PROOF["command"], _PROOF["output"])),
+        ({"id": "R1", "status": "met", "wired": False}, (False, None, None)),
+        ({"id": "R1", "status": "met", "command": "python mine.py"}, (None, "python mine.py", None)),
+        ({"id": "R1", "status": "not_met", "remaining": ["x"]}, (None, None, None)),
+    ],
+    ids=["filled", "explicit-unwired-left-alone", "own-command-left-alone", "not-met-left-alone"],
+)
+def test_a_judged_met_item_with_no_wired_and_no_command_is_filled_from_the_proof(monkeypatch: pytest.MonkeyPatch, item, expect) -> None:
+    out = _drive(monkeypatch, [{"items": [item]}], ["R1"], gate=_proofed(R1=_PROOF))
+    got = out["ledger"]["items"][0]
+    assert (got.get("wired"), got.get("command"), got.get("observed")) == expect
+
+
+@pytest.fixture
+def _rerunnable(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl, wired_check
+
+    (tmp_path / "ok.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    monkeypatch.setattr(
+        wired_check.census, "tracked_targets", lambda root, cands: frozenset(c for c in cands if c.endswith(".py"))
+    )
+    monkeypatch.setattr(rl, "WIRED_RERUN_BUDGET_S", 30.0)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize(("gate", "status", "wired"), [(_proofed(R1=_PROOF), "met", True), (_landed(R1="44cbe456d8"), "partial", False)])
+def test_the_retry_item_lands_the_register_row_met_and_wired_only_with_proof(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, _rerunnable, gate, status, wired
+) -> None:
+    import yaml
+
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    item = _drive(monkeypatch, [{"items": []}], ["R1"], gate=gate)["ledger"]["items"][0]
+    rel = "state/sizings/2026-11-04-proof.yaml"
+    (tmp_path / "state" / "sizings").mkdir(parents=True)
+    (tmp_path / ".git").mkdir()
+    row = {"id": "R1", "source_text": "wire it", "anchor": "wire it", "surface": "cli", "status": "open",
+           "claimed_by": ["docs/plans/2026-11/p.md"], "wired": False, "met_by": []}
+    doc = {
+        "schema": "sizing-object", "intent": "build the op", "estimate": {"tshirt": "S", "provisional": True},
+        "route": "dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"}, "requirement_register": {"rows": [row]},
+    }
+    (tmp_path / rel).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    rl.apply_verdict(tmp_path, rel, {"items": [item]}, run_id="run-1", sha="44cbe456d8")
+    landed = rr.read_register((tmp_path / rel).read_text(encoding="utf-8")).rows[0]
+    assert (landed["status"], landed["wired"]) == (status, wired)
+    if wired:
+        assert landed["wired_evidence"] == _PROOF
+
+
+def test_the_ledger_items_schema_declares_command_and_observed_beside_wired() -> None:
+    props = ask_compose._LEDGER_CHECK_SCHEMA["properties"]["items"]["items"]["properties"]
+    assert props["wired"] == {"type": "boolean"}
+    assert props["command"] == {"type": "string"} and props["observed"] == {"type": "string"}
+
+
 def test_the_remnant_reverify_schema_requires_an_item_per_owed_row_with_the_helpers_in_its_own_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    start = script.index("const _remnantComplete = async () => {")
+    start = script.index("const _remnantPass = async () => {")
     end = script.index("const _rulable = ", start)
     remnant = script[start:end]
     assert VERIFY_OWED_IDS_JS in remnant and VERIFY_ITEMS_SCHEMA_JS in remnant

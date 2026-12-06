@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core import warp_fire
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.session import record_homes
 from coordinator_core.session.em_turn_count import READ_CAP, save_state
 
@@ -117,9 +118,10 @@ _PUBLISH_CLONE_RE = re.compile(r"(^|/)scratch/[^/\s]*-pub(/|$)")
 _OUTPUT_TAIL_RE = re.compile(
     r"\s+2>&1(?=\s*(?:\||&&|;|\n|$))|\s*\|\s*(?:tail|head)(?:\s+-n)?\s+-?\d+\s*(?=&&|;|\n|$)"
 )
-_LITERAL_BINS = (
-    "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/",
-    "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/",
+_LITERAL_BINS = tuple(
+    f"${{COORDINATOR_SETTINGS_HOME:-{base}/{name}}}/bin/"
+    for name in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
+    for base in ("${CLAUDE_HOME:-$HOME}", "$HOME")
 )
 
 

@@ -142,6 +142,14 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-subagent-sandbox-preamble-sync.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 3
+
+
 def main(argv: "list[str] | None" = None) -> int:
     _prev_argv = sys.argv
     if argv is not None:
@@ -149,19 +157,8 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         try:
             run_op_main = _import_runner()
-        except RuntimeError as exc:
-            print(
-                f"verify-subagent-sandbox-preamble-sync.py: engine-root resolution failed: {exc}",
-                file=sys.stderr,
-            )
-            return 3
-        except ImportError as exc:
-            print(
-                "verify-subagent-sandbox-preamble-sync.py: "
-                f"coordinator_core.cli_entry not importable: {exc}",
-                file=sys.stderr,
-            )
-            return 3
+        except (RuntimeError, ImportError) as exc:
+            return _engine_failed(exc)
     
         plugin_root = _resolve_plugin_root()
         script_dir = _resolve_script_dir()
@@ -173,12 +170,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 [plugin_root, script_dir, mode],
             )
         except ImportError as exc:
-            print(
-                "verify-subagent-sandbox-preamble-sync.py: "
-                f"coordinator_core.ops.verify_subagent_sandbox_preamble_sync not importable: {exc}",
-                file=sys.stderr,
-            )
-            return 3
+            return _engine_failed(exc)
     
         return code
     finally:

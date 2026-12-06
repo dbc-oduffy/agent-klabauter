@@ -178,10 +178,10 @@ def main(argv: list) -> int:
 
     agent_klabauter_root = fod._resolve_agent_klabauter_root_silent()
     if not agent_klabauter_root or not os.path.isdir(agent_klabauter_root):
-        _err(
-            "provision-sidecar.py: ERROR — could not resolve the agent-klabauter root "
-            "(coordinator_core is unresolvable from this environment)."
-        )
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, NOT_FOUND, message
+
+        _err(message("provision-sidecar.py", None, effect=EFFECT_NOT_RUN, cause=NOT_FOUND))
         return 2
     if agent_klabauter_root not in sys.path:
         sys.path.insert(0, agent_klabauter_root)

@@ -27,6 +27,7 @@ from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe.acp import AcpDriver
 from coordinator_core.agent_pipe.contract import KIND_AGY, _pipe_root, classify_exit
 from coordinator_core.agent_pipe.session_driver import ApprovalCallback
+from coordinator_core.agent_pipe.start_context import reduction
 
 SPOOL_MAX_BYTES = 1 << 20
 SPOOL_LOCK_TIMEOUT_S = 15.0
@@ -313,11 +314,11 @@ class AgyAdapter:
         self.cause: Optional[str] = None
         self._settings = _settings_flags(_validated(DEFAULT_ALLOW_COMMANDS if allow_commands is None else allow_commands))
 
-    def spawn_argv(self, prompt: str, conversation: Optional[str] = None) -> list[str]:
-        """argv for a fresh headless run; a given `conversation` resumes it instead."""
+    def spawn_argv(self, prompt: str, conversation: Optional[str] = None, *, profile: str = "code") -> list[str]:
+        """argv for a fresh headless run, plus the start_context flags for `profile`; a given `conversation` resumes it instead, unreduced."""
         if conversation:
             return self.resume_argv(conversation, prompt)
-        return [_agy(), "-p", prompt, *_OUTPUT_FLAGS, *self._settings]
+        return [_agy(), "-p", prompt, *_OUTPUT_FLAGS, *self._settings, *reduction("agy", profile)]
 
     def resume_argv(self, conversation: str, text: str) -> list[str]:
         """argv delivering `text` into an existing agy conversation."""

@@ -35,12 +35,32 @@ def _place_engine_on_path() -> str:
         # but the mirror's seam keeps the unrewritten name; the split literal is rewrite-stable.
         root = getattr(engine_root, "resolve_" + "mak" + "ima" + "_root")()
         if not root:
-            raise RuntimeError("engine root unresolved")
+            unresolved = RuntimeError("engine root unresolved")
+            unresolved.cause = "not_found"
+            raise unresolved
         return engine_root.place_engine_root_on_path(root)
     import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_colocated_engine_on_path
 
     return require_colocated_engine_on_path(os.path.abspath(__file__))
+
+
+def _engine_failure_text(exc: BaseException) -> str:
+    """Plain-words engine failure: the engine copy of the renderer, else bin/lib's, else a fixed sentence."""
+    try:
+        from coordinator_core import engine_failure
+    except ImportError:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "engine_failure.py")
+        try:
+            spec = importlib.util.spec_from_file_location("engine_failure", path)
+            engine_failure = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(engine_failure)
+        except (ImportError, OSError, AttributeError):
+            return (
+                "engine route: gem-triage-turn-intent did not run because the coordinator engine was not found. "
+                "The work did not run.\nSet COORDINATOR_ENGINE_ROOT to the engine folder."
+            )
+    return engine_failure.message("gem-triage-turn-intent", exc, effect=engine_failure.EFFECT_NOT_RUN)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         from coordinator_core.hooks.support import git_common_dir as _git_common_dir
         from coordinator_core.hooks.support import turn_intent as _turn_intent
     except Exception as exc:
-        print(f"gem-triage-turn-intent: engine turn_intent helper unresolvable: {exc}", file=sys.stderr)
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 2
 
     p = argparse.ArgumentParser(prog="gem-triage-turn-intent", description=__doc__)

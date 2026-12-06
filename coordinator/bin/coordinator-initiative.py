@@ -79,26 +79,16 @@ def _resolve_initiatives_dir() -> str | None:
     try:
         from coordinator_core.state_root import CrossCuttingStateRoot, StateRootError, coordinator_state_root
     except ImportError as exc:
-        print(
-            f"coordinator-initiative: coordinator_core.state_root not importable: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            "  Ensure AGENT_KLABAUTER_ROOT is configured (machine-local registry) and the lib is reachable.",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-initiative", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return None
 
     try:
         state_root = coordinator_state_root(central=False)
-    except (CrossCuttingStateRoot, StateRootError):
+    except (CrossCuttingStateRoot, StateRootError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, NOT_GIT_PROJECT, message
         print(
-            "coordinator-initiative: failed to resolve the invoking repo's state root via "
-            "coordinator_core.state_root.",
-            file=sys.stderr,
-        )
-        print(
-            "  Ensure AGENT_KLABAUTER_ROOT is configured (machine-local registry) and the lib is reachable.",
+            message("coordinator-initiative", exc, effect=EFFECT_NOT_RUN, cause=NOT_GIT_PROJECT),
             file=sys.stderr,
         )
         return None
@@ -603,27 +593,21 @@ def _cmd_list_unattached(args: list[str]) -> int:
     try:
         from records_query import query_records
     except ImportError as exc:
-        print(
-            f"coordinator-initiative list-unattached: records_query.py not importable "
-            f"from {_BIN_LIB_DIR}",
-            file=sys.stderr,
-        )
-        print(f"  {exc}", file=sys.stderr)
-        print("  Ensure the coordinator plugin is fully installed.", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-initiative list-unattached", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     try:
         out = query_records("", "", format_=format_, limit=limit, unattached=True)
     except Exception as exc:  # noqa: BLE001 - CLI boundary: any failure -> diagnostic + exit 1
-        print(
-            f"coordinator-initiative list-unattached: query_records failed: {exc}",
-            file=sys.stderr,
-        )
-        print(
-            "  Native engine broken or unreachable. No legacy query-records.js fallback "
-            "exists (de-node cutover, native-primary integrity).",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, is_engine_failure, message
+        if is_engine_failure(exc):
+            print(message("coordinator-initiative list-unattached", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+        else:
+            print(
+                f"coordinator-initiative list-unattached: query_records failed: {exc}",
+                file=sys.stderr,
+            )
         return 1
 
     sys.stdout.write(out)

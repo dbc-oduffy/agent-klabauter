@@ -161,16 +161,17 @@ def test_dispatch_emit_round_trip_writes_and_returns_verdict(tmp_path):
 
 def test_dispatch_emit_degrades_every_coordinator_agent_type_for_a_bare_host_caller(tmp_path, monkeypatch):
     """A host with no env override, no plugin env and no plugin install cannot
-    run `coordinator:*` types, so every one is emitted host-native and the
-    emit lands rather than refusing."""
+    run `coordinator:*` types: the emit refuses naming them and writes nothing."""
+    from coordinator_core.ops.dispatch_emit.emit import UnresolvedAgentTypeError
+
     _bare_host(tmp_path, monkeypatch)
     plan_path = _write_fixture_plan(tmp_path)
     output_path = tmp_path / "out" / "emitted.mjs"
     output_path.parent.mkdir()
 
-    _dispatch_emit({"plan_path": str(plan_path), "output_path": str(output_path)})
-    script = output_path.read_text(encoding="utf-8")
-    assert not re.search(r"""agentType:\s*["']coordinator:""", script)
+    with pytest.raises(UnresolvedAgentTypeError, match=r"host cannot resolve .*coordinator:executor"):
+        _dispatch_emit({"plan_path": str(plan_path), "output_path": str(output_path)})
+    assert not output_path.exists()
 
 
 def _bare_host(tmp_path, monkeypatch):
@@ -362,7 +363,7 @@ def test_dispatch_emit_propagates_a_pathspec_refusal(tmp_path):
             ```yaml plan-tasks
             - id: F1
               title: No-writes chunk
-              change_kind: code-edit
+              change_kind: doc-edit
               surface: dispatch_emit
               reads: []
               queue_scope: project

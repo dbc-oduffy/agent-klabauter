@@ -19,8 +19,10 @@ CLAUDE_EMITTABLE = ("haiku", "sonnet", "opus")
 def interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
     """(session id, backend family) of the invoking interactive Muse, Grok or Claude EM, else None.
 
-    A Claude EM qualifies when its principal role is `em`, its env carries `CLAUDECODE` and neither a
-    parent-session nor a worker marker. Muse and Grok qualify only through `_adopt_interactive_muse` / `_adopt_interactive_grok`, keyed on the
+    A registered session's family comes first from its live, birth-verified registry row, whatever markers the env
+    carries. Failing that, a Claude EM qualifies when its principal role is `em`, its env carries `CLAUDECODE` and no
+    Codex marker, parent-session marker or worker marker; Claude and Codex markers together with no registration
+    resolve None (see `mixed_markers_unresolved`). Muse and Grok qualify only through `_adopt_interactive_muse` / `_adopt_interactive_grok`, keyed on the
     session's own `MUSE_SESSION_ID` / `GROK_SESSION_ID`. The family comes from the session's registry
     row provider, else `COORDINATOR_AGENT_PROVIDER`, and must be a member of BACKENDS; a Grok EM with
     neither names `grok`, a Muse EM stays unresolved. A `claimed_sid` must equal the invoking session."""
@@ -52,20 +54,56 @@ def interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] 
         for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER"), default):
             if isinstance(candidate, str) and candidate in BACKENDS:
                 return principal.session_id, candidate
-    if carried.get("CLAUDECODE") or carried.get("CLAUDE_CODE_SESSION_ID"):
+    if _has_claude_marker(carried):
         principal = authority.caller_principal(str(repo_root) if repo_root else None)
         env = principal.env
-        if (principal.role == "em" and principal.session_id and env.get("CLAUDECODE")
-                and not env.get("COORDINATOR_PARENT_SESSION_ID") and not authority._explicit_worker_marker(env)
+        if (principal.role == "em" and principal.session_id
                 and (claimed_sid is None or claimed_sid == principal.session_id)):
-            if env.get("CODEX_THREAD_ID") == principal.session_id:
-                from coordinator_core.session import external_registry
-
-                row = external_registry.lookup(principal.session_id)
-                if row and row.get("provider") == "codex" and row.get("role") == "em":
-                    return None
-            return principal.session_id, "claude"
+            registered = _registered_family(principal.session_id)
+            if registered is not None:
+                return principal.session_id, registered
+            if (env.get("CLAUDECODE") and not _has_codex_marker(carried)
+                    and not env.get("COORDINATOR_PARENT_SESSION_ID") and not authority._explicit_worker_marker(env)):
+                return principal.session_id, "claude"
     return None
+
+
+def _has_claude_marker(env: dict) -> bool:
+    return bool(env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID"))
+
+
+def _has_codex_marker(env: dict) -> bool:
+    return bool(env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"))
+
+
+def _registered_family(session_id: str) -> Optional[str]:
+    """The backend family of the session's live, birth-verified registry row, else None."""
+    try:
+        from coordinator_core.session import external_registry
+
+        row = external_registry.lookup(session_id)
+    except (ImportError, OSError, ValueError, TypeError):
+        return None
+    provider = row.get("provider") if isinstance(row, dict) else None
+    return provider if isinstance(provider, str) and provider in BACKENDS else None
+
+
+MIXED_MARKERS_REFUSAL = (
+    "mixed-host-markers: the environment carries both Claude (CLAUDECODE / CLAUDE_CODE_SESSION_ID) and Codex "
+    "(CODEX_THREAD_ID / CODEX_SESSION_ID) markers and no birth-verified registration names the caller's family; "
+    "register the session natively or pass caller and backend explicitly from an unmixed environment."
+)
+
+
+def mixed_markers_unresolved(repo_root: Optional[Path]) -> Optional[str]:
+    """MIXED_MARKERS_REFUSAL when the env carries Claude and Codex markers together and `em_family` resolves no
+    registered family; None otherwise. A verified registration always wins over the markers, so it never refuses."""
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    carried = effective_caller_env()
+    if not (_has_claude_marker(carried) and _has_codex_marker(carried)):
+        return None
+    return MIXED_MARKERS_REFUSAL if em_family(repo_root) is None else None
 
 
 def em_family(repo_root: Optional[Path]) -> Optional[str]:
@@ -85,18 +123,33 @@ def em_family(repo_root: Optional[Path]) -> Optional[str]:
 
     env = effective_caller_env()
     sid = env.get("COORDINATOR_SESSION_ID")
-    # trap: warm dispatch mirrors a native caller's thread into the generic session slot.
-    if isinstance(sid, str) and sid.strip() and (
-        HEADLESS_EM_TOKEN_ENV in env or sid != env.get("CODEX_THREAD_ID")
-    ):
-        return next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, sid, f) and f in BACKENDS), None)
+    has_sid = isinstance(sid, str) and bool(sid.strip())
+    if has_sid:
+        granted = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, sid, f) and f in BACKENDS), None)
+        if granted is not None or env.get(HEADLESS_EM_TOKEN_ENV):
+            return granted
     if env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"):
         from coordinator_core.ops.workflow_fire.authority import caller_principal
 
         principal = caller_principal(str(repo_root) if repo_root else None)
         thread = principal.env.get("CODEX_THREAD_ID")
-        if thread and principal.session_id == thread and principal.role == "em":
+        if (thread and principal.session_id == thread and principal.role == "em"
+                and (not has_sid or sid == thread)):
             return "codex"
+    return None
+
+
+def host_family() -> Optional[str]:
+    """`claude` when the session env carries a Claude Code host marker and no Codex marker, else None.
+
+    The fallback family for an emit with no resolved EM family; it reads the same markers as `interactive_em_family`."""
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    carried = effective_caller_env()
+    has_claude = bool(carried.get("CLAUDECODE") or carried.get("CLAUDE_CODE_SESSION_ID"))
+    has_codex = bool(carried.get("CODEX_THREAD_ID") or carried.get("CODEX_SESSION_ID"))
+    if has_claude and not has_codex:
+        return "claude"
     return None
 
 
@@ -106,6 +159,12 @@ def _family_models(family: str) -> frozenset[str]:
     return frozenset(
         cell for n in model_tiers.TIER_NUMBERS if (cell := model_tiers._TABLE["tiers"][str(n)].get(family)) is not None
     )
+
+
+def is_known_model(model: Optional[str]) -> bool:
+    """True when `model` is a model of some backend family per model-tiers.json or a CLAUDE_EMITTABLE name."""
+    name = model.strip().lower() if isinstance(model, str) else ""
+    return bool(name) and (name in CLAUDE_EMITTABLE or any(name in _family_models(f) for f in BACKENDS))
 
 
 def family_model(family: str, agent_type: str, pin: Optional[str] = None) -> str:

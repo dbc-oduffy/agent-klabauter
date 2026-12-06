@@ -236,14 +236,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         agent_klabauter_root, op_module = _import_module()
     except RuntimeError as exc:
-        print(f"check-forwarder-drift.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-forwarder-drift.py", exc, effect="The drift check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"check-forwarder-drift.py: coordinator_core.plugin_health.forwarder_drift "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-forwarder-drift.py", exc, effect="The drift check did not run; the run continues."), file=sys.stderr)
         return 0
 
     rc = op_module.main((sys.argv[1:] if argv is None else argv))

@@ -113,8 +113,11 @@ PM_SOURCED_ORIGINS = (ORIGIN_PM_VERBATIMS, ORIGIN_RELAYED, ORIGIN_ASK, ORIGIN_RE
 #: Acts the terminal commit's landing performs itself: the run's consumed baton archived and the
 #: plan stamped implemented, and each bug row the spine says to close closed with the landing sha.
 LIFECYCLE_ACTS: tuple[str, ...] = ("baton_archive", "plan_implemented", bug_close.ACT)
+#: invariant: absent from CLOSE_DISCHARGED_ACTS, so the landing never discharges it.
+PUBLISHED_CHECK_ACT = "published_check"
 #: Acts that can only exist after the terminal commit; a `post_commit` item names which remain.
-POST_COMMIT_ACTS = ("commit", "sha_reply", "sha_memo", *LIFECYCLE_ACTS)
+INSTALLED_BUILD_PROOF_ACT = "installed_build_proof"
+POST_COMMIT_ACTS = ("commit", "sha_reply", "sha_memo", *LIFECYCLE_ACTS, PUBLISHED_CHECK_ACT, INSTALLED_BUILD_PROOF_ACT)
 #: The post-commit acts the landing performs with no further sender.
 CLOSE_DISCHARGED_ACTS: tuple[str, ...] = ("commit", *LIFECYCLE_ACTS)
 VERBATIM_BYTE_CAP = 16 * 1024
@@ -150,6 +153,7 @@ _PARAMS = (
     Field("retract_note", "dict"),
     Field("retract_row", "dict"),
     Field("build_only", "bool"),
+    Field("bind_plan", "str"),
     Field("stop_after", "str"),
     Field("base_ref", "str"),
     Field("from", "str"),
@@ -250,13 +254,11 @@ def _run_is_minted(root: Path, run_id: str) -> bool:
     parent record listing it. Cheapest witness first; the parent-record glob last."""
     if run_token.minted_at(root, run_id) is not None:
         return True
-    for path in (root / "scratch" / "warp").glob("defer-params-*.json"):
-        try:
-            params = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(params, dict) and run_id in (params.get("preminted_run_id"), params.get("reserved_run_id")):
+    try:
+        if _recorded_emit_params(root, run_id) is not None:
             return True
+    except LedgerRefused:
+        pass
     return _parent_lists_run(root, run_id)
 
 
@@ -3865,7 +3867,8 @@ def close_dischargeable(item: Mapping) -> bool:
 def post_commit_owed(verdict: Mapping, sha: str, discharged: Collection[str] = ()) -> list[dict]:
     """What the run still owes once `sha` exists: `{id, acts, sha}` per `post_commit` item that
     names `sha_memo`, which the engine never sends, and `{id, acts, sha}` (the undischarged
-    lifecycle acts) per `post_commit` item naming a `LIFECYCLE_ACTS` member absent from `discharged`."""
+    lifecycle acts) per `post_commit` item naming a `LIFECYCLE_ACTS` member absent from `discharged`;
+    an item naming `PUBLISHED_CHECK_ACT` owes `{id, acts: [published_check], sha}`."""
     verdict = normalize_verdict(verdict)
     owed = []
     for r in verdict.get("items") or []:
@@ -3876,6 +3879,8 @@ def post_commit_owed(verdict: Mapping, sha: str, discharged: Collection[str] = (
             owed.append({"id": str(r.get("id")), "acts": acts, "sha": sha})
             continue
         undone = [a for a in acts if a in LIFECYCLE_ACTS and a not in discharged]
+        if PUBLISHED_CHECK_ACT in acts:
+            undone.append(PUBLISHED_CHECK_ACT)
         if undone:
             owed.append({"id": str(r.get("id")), "acts": undone, "sha": sha})
     return owed
@@ -4004,6 +4009,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `claim` (bool, needs `verbatim` and a run bound to a sizing whose plan claims it: the minted row is
     claimed on the plan with its pin and added to `ruled` on the plan's ledger-halt pointer in the
     same call; replied as `claimed: [id]`),
+    `bind_plan` (str, a repo-relative path to an approved plan under `docs/plans`, takes only `run_id`
+    and `from`: records the plan's sizing on a minted-only run's token so its launch resumes that plan
+    instead of re-entering sizing; refuses a run past minted, a plan not approved, one with no readable
+    `sizing_object`, and a token already bound to another sizing),
     `note_file` / `verbatim_file` (str, a path, repo-relative or absolute, to a UTF-8 text file: its
     bytes, one trailing newline stripped, become `note` / `verbatim` and are never JSON-decoded;
     refused beside the inline field it stands for).
@@ -4057,6 +4066,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if reason is not None:
             return {"error": f"workflow.revise {field}: {reason}"}
     root = main_worktree_root(Path(repo_root))
+    if params.get("bind_plan") is not None:
+        return _bind_plan(root, params)
     outcome: dict = {}
     try:
         ledger, dir_, added = revise(
@@ -4400,7 +4411,61 @@ def late_rows(repo_root: Path, run_id: str, served: Optional[Sequence[str]] = No
     if ledger is None:
         return []
     held = {str(i) for i in staged or ()} | {w["id"] for w in ledger.withheld}
+    held |= _proof_register_ids(repo_root, dir_)
     return [i.id for i in ledger.items if i.id not in held]
+
+
+_INSTALLED_BUILD_RE = re.compile(
+    r"(?<!no )(?<!not )(?<!without )(?<!never )\b(?:installed build|reinstall)\b(?! (?:is |are )?(?:not )?(?:needed|required|unnecessary))",
+    re.IGNORECASE,
+)
+_RECHECK_LINE_RE = re.compile(r"^\s*(?:coordinator-invoke|python)\b")
+
+
+def is_installed_build_proof(row: Mapping) -> bool:
+    """True for a plan row whose typed `em_run` is true and whose acceptance names the installed build
+    or a reinstall: a proof that can only run after the landing plus a publish. `needs_slot` is not read."""
+    if not isinstance(row, Mapping) or row.get("em_run") is not True:
+        return False
+    acceptance = row.get("acceptance")
+    return isinstance(acceptance, str) and _INSTALLED_BUILD_RE.search(acceptance) is not None
+
+
+def proof_rows(plan_text: str) -> list[dict]:
+    """`[{id, register_rows, recheck}]` for each installed-build proof row of the plan's spine; `recheck`
+    is the row's first acceptance line starting `coordinator-invoke` or `python`, else the acceptance text."""
+    out: list[dict] = []
+    for row in _spine_rows(plan_text) or ():
+        if not (isinstance(row, Mapping) and row.get("id") and is_installed_build_proof(row)):
+            continue
+        acceptance = str(row["acceptance"])
+        recheck = next(
+            (ln.strip() for ln in acceptance.splitlines() if _RECHECK_LINE_RE.match(ln)),
+            next((ln.strip() for ln in acceptance.splitlines() if ln.strip()), ""),
+        )
+        regs = row.get("register_rows")
+        out.append({
+            "id": str(row["id"]),
+            "register_rows": [str(r) for r in regs] if isinstance(regs, list) else [],
+            "recheck": recheck,
+        })
+    return out
+
+
+def _proof_register_ids(root: Path, dir_: Path) -> set[str]:
+    """Register ids served by an installed-build proof row of the run's plan; empty when no plan resolves."""
+    run = read_run(dir_) or {}
+    sizing_rel = run.get("sizing_rel")
+    if not (isinstance(sizing_rel, str) and sizing_rel):
+        return set()
+    try:
+        plan = _sizing_plan(Path(root), sizing_rel)[1]
+        if plan is None:
+            return set()
+        text = plan.read_text(encoding="utf-8", errors="replace")
+    except (LedgerRefused, OSError):
+        return set()
+    return {r for row in proof_rows(text) for r in row["register_rows"]}
 
 
 #: `halted.json` kind of a run that ended with live ledger rows no work was dispatched for.
@@ -4495,13 +4560,30 @@ def _late_rows_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 _LATE_LEG_MARKER = "_lateLeg = async (_ids) =>"
+LATE_LEG_WITNESS_FILE = "late-leg-witness"
+
+
+def write_late_leg_witness(dir_: Path, carries: bool) -> None:
+    """Record in the run dir `dir_` whether the emitted script carries the late-row leg; the witness
+    outranks the script text in `_script_has_late_leg`. Overwrites any earlier witness."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    dir_.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(dir_ / LATE_LEG_WITNESS_FILE, b"1\n" if carries else b"0\n", preserve_mode=False)
 
 
 def _script_has_late_leg(dir_: Path) -> Optional[bool]:
-    """True/False whether the run's emitted script carries the late-row leg; None with no readable
-    script (a run not yet emitted), which keeps the promise."""
+    """True/False whether the run's emitted script carries the late-row leg; a written witness wins
+    over the script text; None with no witness and no readable script (a run not yet emitted), which
+    keeps the promise."""
     from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
 
+    try:
+        witness = (dir_ / LATE_LEG_WITNESS_FILE).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        witness = ""
+    if witness in ("0", "1"):
+        return witness == "1"
     try:
         return _LATE_LEG_MARKER in (dir_ / COMPOSED_SCRIPT_FILE).read_text(encoding="utf-8")
     except OSError:
@@ -4515,6 +4597,131 @@ def _rows_briefed(dir_: Path) -> bool:
     except (OSError, ValueError, AttributeError):
         return False
     return any(isinstance(r, dict) and r.get("brief_path") for r in rows or ())
+
+
+#: Plan statuses `bind_plan` accepts: approved, or past it with work still to run.
+BIND_PLAN_STATUSES = ("approved", "executing", "landed")
+_RAW_ASK_EMIT_PARAMS = ("ask", "ask_source", "route_preference", "em_rationale", "em_size", "_bind_chain_carry", "preminted_run_id", "reserved_run_id")
+
+
+def _bind_plan(root: Path, params: dict) -> dict:
+    """`workflow.revise {run_id, bind_plan}`: record the approved plan's sizing on a minted-only run's token and
+    emit that sizing's own run (a sizing-bound run is a `warp-` id: an `ask-` id never re-emits as one), whose
+    script resumes the plan. Refuses (nothing written) a run that is not minted-only, a plan outside
+    `docs/plans`, not approved or without `sizing_object`, and any other revise key.
+    Replies `{ok, run_id, plan_bound: {plan, sizing}, bound_run_id, bound_script, next}`."""
+    from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
+    from coordinator_core.ops.dispatch_emit import minted_run, run_token
+
+    run_id = params["run_id"]
+    others = sorted(k for k in params if k not in ("run_id", "bind_plan", "from"))
+    if others:
+        return {"error": f"workflow.revise bind_plan takes only run_id (and from); drop {', '.join(others)}"}
+    try:
+        record = run_dir(root, run_id)
+    except LedgerRefused as exc:
+        return {"error": f"workflow.revise bind_plan: {exc}"}
+    if not minted_run.is_minted_only(record):
+        return {"error": f"workflow.revise bind_plan: run {run_id} is not minted-only (no run record, or it has moved past minted)"}
+    plan = contained_path(root / str(params["bind_plan"]), [root / "docs" / "plans"])
+    if plan is None or not plan.is_file():
+        return {"error": f"workflow.revise bind_plan: {params['bind_plan']!r} is not a plan file under docs/plans"}
+    try:
+        split = split_frontmatter(plan.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n"))
+    except OSError as exc:
+        return {"error": f"workflow.revise bind_plan: cannot read the plan: {exc}"}
+    status = read_fm_field_unquoted(split.fm_text, "status") if split else None
+    if status not in BIND_PLAN_STATUSES:
+        return {"error": f"workflow.revise bind_plan: plan status is {status!r}, not one of {', '.join(BIND_PLAN_STATUSES)}"}
+    sizing = read_fm_field_unquoted(split.fm_text, "sizing_object")
+    if not sizing or sizing == "null":
+        return {"error": "workflow.revise bind_plan: the plan carries no sizing_object to bind"}
+    sizing = run_token.normalize_sizing_rel(root, sizing)
+    if not _sizing_path_exists(root, sizing):
+        return {"error": f"workflow.revise bind_plan: the plan's sizing_object {sizing} is not a readable sizing"}
+    token_rec = run_token._read_rec(root, run_id)
+    if token_rec is None:
+        return {"error": f"workflow.revise bind_plan: run {run_id} holds no run token to bind"}
+    held = token_rec.get("sizing_rel")
+    if held and run_token.normalize_sizing_rel(root, str(held)) != sizing:
+        return {"error": f"workflow.revise bind_plan: the token is already bound to {held}, not {sizing}"}
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+
+    recorded = _recorded_emit_params(root, run_id) or {}
+    emit_params = {k: v for k, v in recorded.items() if k not in _RAW_ASK_EMIT_PARAMS}
+    emit_params.update(sizing_path=sizing, target_root=Path(root).as_posix())
+    try:
+        emitted = _dispatch_emit(emit_params, repo_root=root)
+    except Exception as exc:  # noqa: BLE001 - the emit's refusal types vary; the reply names it
+        return {"error": f"workflow.revise bind_plan: the sizing emit raised {type(exc).__name__}: {exc}"}
+    if not isinstance(emitted, dict) or emitted.get("error") or not emitted.get("run_id"):
+        return {"error": f"workflow.revise bind_plan: the sizing emit refused: {emitted}"}
+    if not held and not run_token.bind_sizing(root, run_id, sizing):
+        written = emitted.get("path")
+        if isinstance(written, str):
+            Path(written).unlink(missing_ok=True)
+        return {"error": f"workflow.revise bind_plan: could not record {sizing} on the token of {run_id}"}
+    plan_rel = plan.resolve().relative_to(Path(root).resolve()).as_posix()
+    return {
+        "ok": True, "run_id": run_id, "plan_bound": {"plan": plan_rel, "sizing": sizing},
+        "bound_run_id": emitted["run_id"], "bound_script": emitted.get("path"),
+        "next": {"call": "dispatch.minted_run", "params": {"run_id": emitted["run_id"], "action": "start"}},
+    }
+
+
+def _newest_json_object(paths: Iterable[Path]) -> Optional[dict]:
+    """The newest-modified readable non-empty JSON object among `paths`, else None."""
+    def _mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    for path in sorted(paths, key=_mtime, reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data:
+            return data
+    return None
+
+
+def _recorded_emit_params(root: Path, run_id: str) -> Optional[dict]:
+    """The `dispatch.emit` params the minted run was emitted with: a deferred emit's `defer-params-*.json`
+    naming it as `preminted_run_id`/`reserved_run_id`, else its `*.carry.json` plus the ask from its
+    `relayed-ask.md`; None when neither is recorded. Trap: the carry holds no ask text."""
+    named = []
+    try:
+        spills = list((root / "scratch" / "warp").glob("defer-params-*.json"))
+    except OSError:
+        spills = []
+    for path in spills:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and run_id in (data.get("preminted_run_id"), data.get("reserved_run_id")):
+            named.append(path)
+    found = _newest_json_object(named)
+    if found is not None:
+        return found
+    dir_ = run_dir(root, run_id)
+    carry = _newest_json_object(list(dir_.glob("*.carry.json"))) if dir_.is_dir() else None
+    if carry is None:
+        return None
+    try:
+        ask = (dir_ / "relayed-ask.md").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return {**carry, "ask": ask, "ask_source": "relayed"} if ask else None
+
+
+def _sizing_path_exists(root: Path, sizing_rel: str) -> bool:
+    try:
+        return _sizing_path(root, sizing_rel).is_file()
+    except LedgerRefused:
+        return False
 
 
 def _sizing_plan(root: Path, sizing_rel: Optional[str]) -> tuple[Optional[str], Optional[Path], str]:
@@ -4678,7 +4885,7 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
 
     if warp_live._fire_hosts_run(root, run_id):
         return True
-    if run_token.is_live(root, run_id) and not _token_not_a_runner(root, run_id):
+    if run_token.is_live(root, run_id) and not _token_not_a_runner(root, run_id) and _token_owner_witnessed(root, run_id):
         return True
     if not sizing_rel:
         return False
@@ -4688,6 +4895,7 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
             record["run_id"] != run_id
             and run_token.normalize_sizing_rel(root, str(record.get("sizing_rel") or "")) == want
             and not _token_not_a_runner(root, record["run_id"])
+            and _token_owner_witnessed(root, record["run_id"])
             for record in run_token.live_records(root)
         )
     except OSError:
@@ -4700,6 +4908,23 @@ def _resumer_driving(root: Path, run_id: str, dir_: Path, halted_run) -> bool:
     answers False."""
     marker = halted_run._read(dir_)
     return bool(marker) and marker.get("status") == halted_run.STATUS_RESUMED and halted_run.fire_live(root, run_id)
+
+
+def _token_owner_witnessed(root: Path, run_id: str) -> bool:
+    """True when the run's token names a session that is live now, or a headless fire with a live driver
+    hosts the run. A token inside its TTL with no such witness is not a live owner; a missing record or a
+    read failure answers False."""
+    try:
+        from coordinator_core import warp_live
+        from coordinator_core.ops.dispatch_emit import run_token
+        from coordinator_core.warm import live_runs
+
+        record = run_token._read_rec(root, run_id) or {}
+        submission = warp_live._read_json(warp_live._submission_path(root, run_id)) or {}
+        session_id = record.get("session_id") or submission.get("session_id")
+        return live_runs.owner_live(session_id) or warp_live._fire_hosts_run(root, run_id)
+    except Exception:  # noqa: BLE001 -- no witness is not a live owner
+        return False
 
 
 def _token_not_a_runner(root: Path, run_id: str) -> bool:

@@ -26,6 +26,7 @@ def _cpu() -> float:
 
 @pytest.fixture
 def record(tmp_path: Path) -> Path:
+    (tmp_path / ".git").mkdir()
     rec = tmp_path / ask_contract.RECORD_DIR_ROOT / RUN
     rec.mkdir(parents=True)
     return rec
@@ -238,3 +239,8 @@ def test_zero_spawns_and_under_50ms(tmp_path: Path, record, monkeypatch: pytest.
     assert reply["ok"] is True and reply["terminal"] is True
     assert spawned == []
     assert elapsed < 0.05
+
+
+def test_a_root_with_no_git_entry_is_refused_not_guessed(tmp_path: Path) -> None:
+    reply = _call(tmp_path)
+    assert reply["ok"] is False and "main_worktree_root" in reply["error"]

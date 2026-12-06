@@ -24,7 +24,7 @@ THE THREE ARMS, and the incident each one answers.
     *composition* is ``os.path.join(<settings-home>, "bin", ...)``, a
     ``<settings-home> / "bin" / ...`` pathlib chain, or a string literal
     naming ``${COORDINATOR_SETTINGS_HOME...}/bin/`` /
-    ``.coordinator-claude-settings/bin/``. A function that RETURNS one is a
+    ``.agent-coordinator-settings/bin/`` (or the legacy spelling). A function that RETURNS one is a
     *producer*; a call to a producer taints, and an argument passed tainted
     taints that parameter in a callee DEFINED IN THE SAME FILE. The defect
     is a tainted value reaching an interpreter: ``[sys.executable, path]``,
@@ -142,6 +142,7 @@ import sys
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.git.run import run_git
 
 REMEDY = (
@@ -156,7 +157,10 @@ REMEDY = (
 )
 
 _SETTINGS_HOME_TOKEN = "settings_home"
-_SHELL_HOME_TOKENS = ("COORDINATOR_SETTINGS_HOME", ".coordinator-claude-settings")
+_SHELL_HOME_TOKENS = ("COORDINATOR_SETTINGS_HOME", SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
+_SHELL_HOME_NAME_RE = "(?:COORDINATOR_SETTINGS_HOME|" + "|".join(
+    re.escape(n.lstrip(".")) for n in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
+) + ")"
 
 _INTERPRETER_LITERALS = frozenset(
     {"python", "python3", "python.exe", "python3.exe", "py", "pythonw", "pythonw.exe"}
@@ -815,13 +819,11 @@ def producers_in_source(text: str) -> Set[str]:
     return set() if analysis is None else set(analysis.producers)
 
 
-_SHELL_BIN_RE = re.compile(
-    r"(?:COORDINATOR_SETTINGS_HOME|coordinator-claude-settings)[^\n]{0,160}?/bin/"
-)
+_SHELL_BIN_RE = re.compile(_SHELL_HOME_NAME_RE + r"[^\n]{0,160}?/bin/")
 _SHELL_ASSIGN_RE = re.compile(r"""(?m)^[^\n]*?\b([A-Za-z_][A-Za-z0-9_]*)=["']?([^"'\n]*)""")
 _PY_HOME_ASSIGN_RE = re.compile(
     r"""(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[\s\S]{0,300}?"""
-    r"""(?:COORDINATOR_SETTINGS_HOME|coordinator-claude-settings)"""
+    + _SHELL_HOME_NAME_RE
 )
 _SHELL_RUN_RES = (
     re.compile(r"""["']?\$\{?_?[Pp][Yy][A-Za-z0-9_]*\}?["']?\s+["']?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"""),
@@ -911,8 +913,7 @@ def _taint_arm_files(root: str) -> List[str]:
     for first, second in (
         (_SETTINGS_HOME_TOKEN, '"bin"'),
         (_SETTINGS_HOME_TOKEN, "'bin'"),
-        (_SHELL_HOME_TOKENS[0], "/bin/"),
-        (_SHELL_HOME_TOKENS[1], "/bin/"),
+        *((token, "/bin/") for token in _SHELL_HOME_TOKENS),
     ):
         selected |= set(
             _git(root, ["grep", "-lI", "--all-match", "-F", "-e", first, "-e", second, "--", "*.py"])
@@ -971,7 +972,7 @@ def _text_arm_files(root: str) -> List[str]:
         root,
         [
             "grep", "-lI", "-F",
-            "-e", _SHELL_HOME_TOKENS[0], "-e", _SHELL_HOME_TOKENS[1],
+            *(arg for token in _SHELL_HOME_TOKENS for arg in ("-e", token)),
             "--",
             "*.py", "*.sh", "*.bash", "*.cmd", "*.ps1",
             "bin/*", "coordinator/bin/*", "coordinator/hooks/*", "scripts/*",

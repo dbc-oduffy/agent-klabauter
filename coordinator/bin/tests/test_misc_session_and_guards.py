@@ -3,10 +3,12 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
 import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -256,14 +258,17 @@ class AutonomousSentinelTests(unittest.TestCase):
         self.assertIn("unknown action", stderr.getvalue())
 
     def test_import_failure_exits_transport_fail(self):
-        with mock.patch.object(
+        with tempfile.TemporaryDirectory() as settings, mock.patch.dict(
+            os.environ, {"COORDINATOR_SETTINGS_HOME": settings}
+        ), mock.patch.object(
             _cli, "_import_resolve_session_id", side_effect=RuntimeError("no agent-klabauter root")
         ):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
                 rc = _cli._cmd_autonomous_sentinel(["enable", "--mode", "autonomous"])
         self.assertEqual(rc, _cli._TRANSPORT_FAIL)
-        self.assertIn("AGENT_KLABAUTER_ROOT resolution failed", stderr.getvalue())
+        self.assertIn("engine route: misc-session-and-guards.py did not", stderr.getvalue())
+        self.assertNotIn("no agent-klabauter root", stderr.getvalue())
 
 
 class MainDispatchTests(unittest.TestCase):
@@ -325,14 +330,14 @@ class TestCcInvokeBootstrapReachesTheRealDoor(unittest.TestCase):
             3,
             f"autonomous-sentinel returned _TRANSPORT_FAIL: {proc.stderr!r}",
         )
-        self.assertNotIn("not importable", proc.stderr)
+        self.assertNotIn("engine route:", proc.stderr)
         self.assertNotIn("No module named 'cc_invoke'", proc.stderr)
 
     def test_disable_is_idempotent_through_the_subprocess_door(self):
         self._run("autonomous-sentinel", "disable")
         proc = self._run("autonomous-sentinel", "disable")
         self.assertNotEqual(proc.returncode, 3, proc.stderr)
-        self.assertNotIn("not importable", proc.stderr)
+        self.assertNotIn("engine route:", proc.stderr)
 
 
 if __name__ == "__main__":

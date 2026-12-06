@@ -50,7 +50,8 @@ def _header(status="open"):
         (("residue", "target_missing", [_ev(done=False, status="target_missing")]), R.EVIDENCE_STALE),
         (("residue", "spinoff_kind", [_ev()]), R.PREDICATE_REFUSED),
         (("residue", "no_deliverable_id", [_ev()]), R.NO_DELIVERABLE_ID),
-        (("no_evidence",), R.EVIDENCE_STALE),
+        (("no_evidence", "nothing_cited"), R.NO_EVIDENCE_SHA),
+        (("no_evidence", "targets_not_done"), R.EVIDENCE_STALE),
         (("closable", [_ev(target="docs/plans/other.md")]), R.EVIDENCE_STALE),
         (("closable", [_ev(cls="sizing")]), R.EVIDENCE_STALE),
     ],
@@ -146,6 +147,32 @@ def test_done_evidence_without_ship_ref_is_refused_no_evidence_sha(tmp_path):
     a = _baton(tmp_path, "a.md")
     flips, refused, _ = _select(tmp_path, [a], ev={a: [_ev(ship_ref=None)]})
     assert flips == [] and _reasons(refused) == {a: "no_evidence_sha"}
+
+
+@pytest.mark.parametrize(
+    "row_ev",
+    [[], [_ev(done=False, status="draft")]],
+)
+def test_row_citing_no_delivery_evidence_is_refused_even_when_the_engine_finds_some(tmp_path, row_ev):
+    a = _baton(tmp_path, "a.md")
+    flips, refused, _ = _select(tmp_path, [a], rows=[{"handoff_path": a, "evidence": row_ev}])
+    assert flips == [] and _reasons(refused) == {a: "no_evidence_sha"}
+    assert "no delivery evidence" in refused[0]["detail"]
+
+
+@pytest.mark.parametrize("cls", ["plan", "ac_list", "run"])
+def test_row_citing_a_commit_bearing_item_is_accepted(tmp_path, cls):
+    a = _baton(tmp_path, "a.md")
+    item = _ev(cls=cls, ship_ref=SHA)
+    flips, refused, _ = _select(tmp_path, [a], rows=[{"handoff_path": a, "evidence": [item]}], ev={a: [item]})
+    assert [f["path"] for f in flips] == [a], refused
+
+
+def test_fresh_no_evidence_verdict_names_the_no_evidence_reason(tmp_path):
+    a = _baton(tmp_path, "a.md")
+    flips, refused, _ = _select(tmp_path, [a], ev={a: []})
+    assert flips == [] and _reasons(refused) == {a: "no_evidence_sha"}
+    assert "nothing_cited" in refused[0]["detail"]
 
 
 def test_gated_awaiting_gate_baton_is_predicate_refused_with_leg_c_text(tmp_path):
@@ -375,3 +402,34 @@ def test_leg_b_with_no_live_successor_matches_oracle_absent(tmp_path):
     )
     assert oracle["exit_code"] == 1
     assert chk._leg_b_refusals([target], tmp_path, texts, fms) == {}
+
+
+_SHIP_FM = (
+    "---\n"
+    'title: "ship seam"\n'
+    "created: 2026-01-01\n"
+    "branch: work/test/2026-01-01\n"
+    "status: claimed\n"
+    'predecessor: "none"\n'
+    "deployment_state: in_flight\n"
+    "pickup_ready: true\n"
+    "{extra}"
+    "---\nbody\n"
+)
+
+
+def test_ship_refuses_an_unstamped_baton_and_names_no_evidence():
+    from coordinator_core.locked_write import MutateAbort
+    from coordinator_core.ops.handoff_transition import ship_apply
+
+    text = _SHIP_FM.format(extra="")
+    with pytest.raises(MutateAbort) as exc:
+        ship_apply(text, {"handoff_path": "state/handoffs/x.md"})
+    assert "no delivery evidence" in str(exc.value.args[0])
+
+
+def test_ship_accepts_a_baton_citing_a_landed_commit():
+    from coordinator_core.ops.handoff_transition import ship_apply
+
+    text = _SHIP_FM.format(extra=f"shipped_in: {SHA[:8]}\nshipped_in_kind: ship-commit\n")
+    assert "deployment_state: shipped" in ship_apply(text, {"handoff_path": "state/handoffs/x.md"})

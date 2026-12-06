@@ -541,10 +541,9 @@ def test_a_real_failure_is_never_an_await(tmp_path):
 
 
 def test_fresh_pass_naming_the_invariant_clears_it(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
     from coordinator_core.ops.dispatch_emit.landing_targeted_tests import RETEST_ATTEMPTS_PARAM
 
-    spent = {RETEST_ATTEMPTS_PARAM: MAX_IN_RUN_REMEDY_ATTEMPTS}
+    spent = {RETEST_ATTEMPTS_PARAM: 1}
     node = "pkg/tests/test_inv.py::test_invariant"
     monkeypatch.setattr(li, "landing_invariant_nodes", lambda *a, **k: [node])
     monkeypatch.setattr(
@@ -559,14 +558,13 @@ def test_fresh_pass_naming_the_invariant_clears_it(tmp_path, monkeypatch):
 
 
 def test_a_red_invariant_still_refuses_targeted_tests_failed(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
     from coordinator_core.ops.dispatch_emit.landing_targeted_tests import RETEST_ATTEMPTS_PARAM
 
     node = "pkg/tests/test_inv.py::test_invariant"
     monkeypatch.setattr(li, "landing_invariant_nodes", lambda *a, **k: [node])
     monkeypatch.setattr(li, "fresh_targeted_verdict", lambda *a, **k: {"status": "fail"})
     (owed,) = li.invariant_findings(
-        tmp_path, ["x.py"], "r1", {RETEST_ATTEMPTS_PARAM: MAX_IN_RUN_REMEDY_ATTEMPTS},
+        tmp_path, ["x.py"], "r1", {RETEST_ATTEMPTS_PARAM: 1},
     )
     assert owed.reason == li.TARGETED_TESTS_FAILED
 

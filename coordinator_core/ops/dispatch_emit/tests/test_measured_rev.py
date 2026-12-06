@@ -355,6 +355,43 @@ def test_tracked_path_stays_measured_even_if_gitignore_matches_it(repo):
     assert out["paths"] == ["build/t.txt"]
 
 
+def _drop_only(monkeypatch, victim):
+    real = mr._drop_unmeasurable
+    monkeypatch.setattr(
+        mr, "_drop_unmeasurable",
+        lambda root, run_id, rels, spine: [r for r in real(root, run_id, rels, spine) if r != victim],
+    )
+
+
+def test_changed_declared_path_dropped_from_the_measure_is_refused_naming_it(repo, monkeypatch):
+    (repo / "edit.txt").write_bytes(b"new\n")
+    (repo / "sub" / "deep.txt").write_bytes(b"deeper\n")
+    monkeypatch.setattr(mr, "_run_landing_paths", lambda root, run_id: ["edit.txt", "sub/deep.txt"])
+    _drop_only(monkeypatch, "sub/deep.txt")
+    with pytest.raises(mr.MeasuredRevRefused, match="changed but excluded from the measured image: sub/deep.txt"):
+        mr.measured_rev("run-excl", [], repo_root=repo)
+
+
+def test_unchanged_declared_path_dropped_from_the_measure_is_not_refused(repo, monkeypatch):
+    (repo / "edit.txt").write_bytes(b"new\n")
+    monkeypatch.setattr(mr, "_run_landing_paths", lambda root, run_id: ["edit.txt", "keep.txt"])
+    _drop_only(monkeypatch, "keep.txt")
+    assert mr.measured_rev("run-excl2", [], repo_root=repo)["paths"] == ["edit.txt"]
+
+
+def test_withheld_declared_changed_path_is_excluded_and_not_refused(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_withhold
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    (repo / "edit.txt").write_bytes(b"new\n")
+    (repo / "sub" / "deep.txt").write_bytes(b"deeper\n")
+    monkeypatch.setattr(mr, "_run_landing_paths", lambda root, run_id: ["edit.txt", "sub/deep.txt"])
+    home = record_dir(repo, "run-excl3")
+    home.mkdir(parents=True, exist_ok=True)
+    run_withhold.record(home, [{"path": "sub/deep.txt", "reason": "peer"}], "2026-11-04T00:00:00Z")
+    assert mr.measured_rev("run-excl3", [], repo_root=repo)["paths"] == ["edit.txt"]
+
+
 def test_withheld_path_is_removed_from_every_input(repo):
     from coordinator_core.ops.dispatch_emit import run_withhold
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir

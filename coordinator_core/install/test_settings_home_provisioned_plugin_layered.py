@@ -1,4 +1,4 @@
-"""Pins that `~/.coordinator-claude-settings` is actually PROVISIONED when the
+"""Pins that `~/.agent-coordinator-settings` is actually PROVISIONED when the
 install runs in the plugin-layered (OSS) shape.
 
 This is agent-klabauter's half of a declare/prove split agreed with coordinator-content-repo on
@@ -120,7 +120,7 @@ def test_settings_home_resolves_independently_of_the_plugin_layout(monkeypatch: 
 
 
 def test_plugin_layered_install_provisions_the_settings_home_bin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    settings_home_dir = tmp_path / ".coordinator-claude-settings"
+    settings_home_dir = tmp_path / ".agent-coordinator-settings"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home_dir))
     _use_checkout_as_engine_root(monkeypatch)
 
@@ -148,7 +148,7 @@ def test_plugin_layered_install_provisions_the_settings_home_bin(monkeypatch: py
 
 
 def test_provisioning_is_idempotent_across_a_reinstall(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    settings_home_dir = tmp_path / ".coordinator-claude-settings"
+    settings_home_dir = tmp_path / ".agent-coordinator-settings"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home_dir))
     _use_checkout_as_engine_root(monkeypatch)
 

@@ -96,6 +96,16 @@ def test_stale_assistant_none_ended_and_unrelated_rows_never_answer(row) -> None
     assert _resolve([row]) == {"state": "vacant", "candidates": []}
 
 
+def test_a_multi_hyphen_roster_name_resolves() -> None:
+    got = _resolve([_mirror(name="group-em-codex-machine-a-3093.machine-a", far="group-em-codex-machine-a-3093")])
+    assert got["state"] == "live"
+    assert got["candidates"][0]["name"] == "group-em-codex-machine-a-3093"
+
+
+def test_a_name_not_starting_group_em_never_resolves_however_many_segments() -> None:
+    assert _resolve([_mirror(name="worker-group-em-1.machine-a", far="worker-group-em-1")]) == {"state": "vacant", "candidates": []}
+
+
 def test_stale_attested_mirror_does_not_answer() -> None:
     stale = _mirror(name="worker.machine-a", far="worker", unimatrixSenderRole="group-em", seen=STALE)
     assert _resolve([stale])["state"] == "vacant"

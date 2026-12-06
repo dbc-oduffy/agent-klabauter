@@ -45,16 +45,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(
-            f"check-no-monolith-completion-append.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-no-monolith-completion-append.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(
-            f"check-no-monolith-completion-append.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-no-monolith-completion-append.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     try:
@@ -63,11 +59,8 @@ def main(argv: "list[str] | None" = None) -> int:
             _argv_with_default_root((sys.argv[1:] if argv is None else argv)),
         )
     except ImportError as exc:
-        print(
-            "check-no-monolith-completion-append.py: "
-            f"coordinator_core.ops.check_no_monolith_completion_append not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-no-monolith-completion-append.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return code

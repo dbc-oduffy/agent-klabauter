@@ -14,6 +14,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, halt_refire
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, OP_ASK_STAGE
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -44,8 +45,8 @@ _DISK = {
     "test_targets": ["t.py"], "marker_path": "m", "head_sha": "c" * 40,
 }
 _LANDED = {"committed": True, "sha": "abc1234", "error": None, "refused": None}
-_MET = {"items": [{"id": "T6", "status": "met", "wired": True}, {"id": "R2", "status": "met", "wired": True}]}
-_UNMET = {"items": [{"id": "T6", "status": "not_met", "essential": True, "remaining": ["still red"]}]}
+_MET = {"items": [{"id": "T6", "status": "met", "wired": True}, {"id": "R2", "status": "met", "wired": True}], "late_rows": []}
+_UNMET = {"items": [{"id": "T6", "status": "not_met", "essential": True, "remaining": ["still red"]}], "late_rows": []}
 _NODE_PROGRAM = WORKFLOW_FAKE_JS + r"""
 const src = require('fs').readFileSync(process.env.SRC_FILE, 'utf8').replace(/^export const meta/m, 'const meta');
 const cfg = JSON.parse(process.env.CFG);
@@ -88,7 +89,7 @@ def _run(script: str, *, verify=_MET, commit=_LANDED, manifest=_DISK, gate=None,
     }
     cfg = {
         "token": _TOKEN, "verify": verify, "commit": commit, **readers_cfg(),
-        "replies": {"gate": gate_reply, "gate-stage": gate_reply, **(replies or {})},
+        "replies": {"gate": gate_reply, "gate-stage": gate_reply, "late-rows-read": {"late_rows": []}, **(replies or {})},
     }
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
@@ -160,7 +161,8 @@ def test_a_halt_on_the_resume_ledger_path_lands_its_halt_commit(monkeypatch):
     assert labels.index("verify") < labels.index("halt-commit")
     assert "commit" not in labels
     halt = next(c for c in out["calls"] if c["label"] == "halt-commit")
-    assert HALTED_RECORD_PARAM in halt["prompt"] and "ledger-check" in halt["prompt"]
+    carried = prompt_params(halt["prompt"])
+    assert carried is not None and carried[HALTED_RECORD_PARAM]["halted"] == "ledger-check"
     assert res["halt_commit"]["committed"] is True
 
 
@@ -214,7 +216,7 @@ def test_the_no_folded_manifest_halt_names_the_refire_as_its_resume_route(monkey
     assert halt_refire.is_refire_next_action(nx), nx
     assert "coordinator:engine-ask" in nx["call"] and _SIZING in nx["call"]
     assert nx["resume"]["sizing"] == _SIZING
-    assert "Resume: the stage manifest is rebuilt" in nx["detail"] and "Refire: " in nx["detail"]
+    assert "Resume: the stage manifest is rebuilt" in nx["detail"] and "Resume: " in nx["detail"]
 
 
 def test_a_non_manifest_refusal_does_not_carry_the_no_manifest_resume_phrasing(monkeypatch):

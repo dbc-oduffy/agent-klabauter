@@ -196,3 +196,27 @@ def test_execution_advances_offset_without_inserting_usage(ledger):
     assert _checkpoint(path) == (path.stat().st_size, None, 1)
     with workflow.held_lock(path.resolve(), timeout=0.05), usage_index.open_usage_index(path) as index:
         assert index.latest(child) == index.request(child, 'fire-a:1')
+
+
+def test_append_refuses_a_tail_that_differs_from_the_appended_rows(ledger, monkeypatch):
+    path, receipt = ledger
+    assert _publish(receipt)['status'] == 'appended'
+    size = path.stat().st_size
+    fsync = os.fsync
+    tampered = []
+
+    def tamper(fd):
+        fsync(fd)
+        if tampered:
+            return
+        tampered.append(True)
+        with path.open('r+b') as stream:
+            stream.seek(size)
+            tail = stream.read()
+            edited = tail.replace(b'"output_tokens": 12', b'"output_tokens": 13')
+            assert len(edited) == len(tail) and edited != tail
+            stream.seek(size)
+            stream.write(edited)
+
+    monkeypatch.setattr(os, 'fsync', tamper)
+    assert _publish(receipt, 2)['status'] == 'failed'

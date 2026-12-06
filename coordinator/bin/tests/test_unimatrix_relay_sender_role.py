@@ -109,6 +109,29 @@ def test_the_holder_is_read_once_per_roster_and_only_when_a_session_exports(rela
     assert calls == []
 
 
+def test_client_box_foreign_ip_whose_bind_fails_is_not_this_box(relay, monkeypatch):
+    monkeypatch.setattr(relay, "entries", lambda: iter([]))
+    monkeypatch.setattr(relay, "local_box", lambda: "near")
+
+    class Refuse:
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def bind(self, addr):
+            raise OSError("not ours")
+
+    monkeypatch.setattr(relay.socket, "socket", Refuse)
+    assert relay.client_box("203.0.113.9") == (None, "203-0-113-9")
+    assert relay.client_box("not-an-ip%eth0") == (None, "not-an-ip-eth0")
+    assert relay.client_box("127.0.0.1") == ("near", "near")
+
+
 def test_a_daemon_row_is_attested_too(relay, monkeypatch, capsys):
     holder(monkeypatch, {"session_id": SID, "live": True})
     monkeypatch.setattr(relay, "entries", lambda: iter([]))
@@ -242,6 +265,29 @@ def test_the_daemon_branch_annotates_before_the_router_sees_the_frame(relay, mon
     assert json.loads(capsys.readouterr().out.splitlines()[0])["queued"] is True
 
 
+def test_is_own_address_under_nonlocal_bind_trusts_only_resolved_host_addresses(relay, monkeypatch):
+    monkeypatch.setattr(relay, "_nonlocal_bind_enabled", lambda v: True)
+    monkeypatch.setattr(relay.socket, "gethostname", lambda: "box")
+    monkeypatch.setattr(
+        relay.socket, "getaddrinfo",
+        lambda *a, **k: [(2, 1, 6, "", ("192.168.0.116", 0))],
+    )
+    assert relay._is_own_address("127.0.0.1")
+    assert relay._is_own_address("192.168.0.116")
+    assert not relay._is_own_address("203.0.113.9")
+
+
+def test_is_own_address_under_nonlocal_bind_fails_closed_when_hostname_unresolvable(relay, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("name lookup failed")
+
+    monkeypatch.setattr(relay, "_nonlocal_bind_enabled", lambda v: True)
+    monkeypatch.setattr(relay.socket, "gethostname", lambda: "box")
+    monkeypatch.setattr(relay.socket, "getaddrinfo", boom)
+    assert relay._is_own_address("127.0.0.1")
+    assert not relay._is_own_address("192.168.0.116")
+
+
 def make_codex_seat(relay, root, monkeypatch):
     router_module = relay._peer_router()
     roster_module = router_module._roster()
@@ -260,6 +306,7 @@ def make_codex_seat(relay, root, monkeypatch):
     router.owner_start = generation
     router.draining = False
     router.inflight = 0
+    router.activity = 0
     router.dead_holders = set()
     router.discovered = set()
     router.superseded = set()

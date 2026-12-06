@@ -66,6 +66,67 @@ _BOOTSTRAP_KEYS = (
 )
 
 
+_RAG_PLUGIN = "project-rag"
+_RAG_ADDON_PLUGIN = "example-retrieval-repo-ue-addon"
+
+_RAG_LOOKUP_SENTENCE = (
+    " Before using any UE type, macro or function, look it up via "
+    "project_symbol_source or validate_ue_api (example-retrieval-repo; "
+    "example_retrieval_repo_instructions() lists the rest). Report a corpus gap, "
+    "never guess."
+)
+
+
+def _plugin_installed_for(records: object, cwd: str) -> bool:
+    """True when an installed_plugins.json record list applies to `cwd`: a
+    user-scope record, or a project/local record whose projectPath is `cwd`."""
+    if not isinstance(records, list):
+        return False
+    here = os.path.normcase(os.path.abspath(cwd))
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        project_path = rec.get("projectPath")
+        if rec.get("scope") in (None, "user") or not isinstance(project_path, str):
+            return True
+        if os.path.normcase(os.path.abspath(project_path)) == here:
+            return True
+    return False
+
+
+def rag_ue_addon_installed(cwd: str, config_dir: Optional[Path] = None) -> bool:
+    """True only when BOTH example-retrieval-repo and example-retrieval-repo-ue-addon are installed
+    for `cwd` per the harness's installed_plugins.json and neither is
+    explicitly disabled in "<cwd>/.claude/settings.json". Fail-closed: any
+    unreadable or malformed state reads as not installed."""
+    try:
+        if config_dir is None:
+            from coordinator_core._settings_home import claude_config_dir
+
+            config_dir = claude_config_dir()
+        data = json.loads((Path(config_dir) / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+        plugins = data.get("plugins") if isinstance(data, dict) else None
+        if not isinstance(plugins, dict):
+            return False
+        installed: dict[str, str] = {}
+        for key, records in plugins.items():
+            name = str(key).split("@", 1)[0]
+            if name in (_RAG_PLUGIN, _RAG_ADDON_PLUGIN) and _plugin_installed_for(records, cwd):
+                installed[name] = str(key)
+        if len(installed) != 2:
+            return False
+        try:
+            project = json.loads((Path(cwd) / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            enabled = project.get("enabledPlugins") if isinstance(project, dict) else None
+        except (OSError, json.JSONDecodeError):
+            enabled = None
+        if isinstance(enabled, dict) and any(enabled.get(key) is False for key in installed.values()):
+            return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class DistrustResult(NamedTuple):
 
     banner: str  # UE PROJECT DETECTED heredoc text, or "" when not an Unreal repo
@@ -211,5 +272,7 @@ def run(cwd: str, plugin_root: str) -> DistrustResult:
         "names, signatures, behavior. MCP docs are ground truth; "
         "use quick_ue_lookup first.\n"
     ) % project_name
+    if rag_ue_addon_installed(cwd):
+        banner = banner.rstrip("\n") + _RAG_LOOKUP_SENTENCE + "\n"
 
     return DistrustResult(banner=banner, stderr_lines=stderr_lines)

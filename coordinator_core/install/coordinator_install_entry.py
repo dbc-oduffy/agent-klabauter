@@ -191,6 +191,8 @@ def _cli_present(host: str) -> bool:
 
 
 _RUNTIME_KEY = {"mistral": "vibe_runtime"}
+# Hosts enrolled when their answer key is omitted and the CLI is on PATH; main() reads this.
+_DEFAULT_ENROL_HOSTS = frozenset({"grok", "muse", "mistral"})
 
 
 def _verify_agy_registration() -> int:
@@ -391,7 +393,8 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             "muse": None if check_only else _muse_selection(root, answers_spec),
             "mistral": None if check_only else _vibe_selection(root, answers_spec),
         }
-        strict = [h for h, picked in choices.items() if picked]
+        strict = [h for h, picked in choices.items()
+                  if picked or (picked is None and not check_only and h in _DEFAULT_ENROL_HOSTS and _cli_present(h))]
         if strict:
             source, plugin = _enrollment_roots(script, cmd[2:])
             if "--coordinator-root" not in passthrough:
@@ -437,6 +440,9 @@ def main(argv: "Optional[list[str]]" = None) -> int:
         rc = subprocess.call([*host_cmd, "--host", host, "--enroll-runtime"],
                              stdin=subprocess.DEVNULL, env=env, **no_console_passthrough_kwargs())
         if rc:
+            if choices.get(host) is None:
+                print(f"coordinator-install: defaulted {host} enrolment failed (rc={rc}); continuing", file=sys.stderr)
+                continue
             return rc
         if host == "agy":
             rc = _verify_agy_registration()

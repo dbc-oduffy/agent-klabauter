@@ -1547,11 +1547,16 @@ def _lesson_add_script_path() -> str:
 def _installed_settings_bin_dir() -> str:
     """The settings-home `bin/` dir a bare-PATH probe resolves an installed
     CLI from -- same precedence git_hook_install.py's durable-path constant
-    uses (`COORDINATOR_SETTINGS_HOME`, else `~/.coordinator-claude-settings`).
+    uses (`COORDINATOR_SETTINGS_HOME`, else `~/.agent-coordinator-settings`, the legacy directory while only it exists).
     """
-    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.path.expanduser("~"), ".coordinator-claude-settings"
-    )
+    new = os.path.join(os.path.expanduser("~"), ".agent-coordinator-settings")
+    legacy = os.path.join(os.path.expanduser("~"), ".coordinator-claude-settings")
+    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not settings_home or (
+        os.path.exists(new)
+        and os.path.normcase(os.path.normpath(settings_home)) == os.path.normcase(os.path.normpath(legacy))
+    ):
+        settings_home = legacy if os.path.exists(legacy) and not os.path.exists(new) else new
     return os.path.join(settings_home, "bin")
 
 
@@ -2303,15 +2308,13 @@ def test_skipped_envelope_emits_warn_no_path() -> None:
             raise AssertionError(f"{name}: " + (f"skipped path must NOT print a path to stdout; got: {result.stdout!r}"))
             return
 
-        # WARN must appear in stderr.
-        # Require warn: unconditionally (case-insensitive). The prior
-        # disjunction (warn: OR AGENT_KLABAUTER_ROOT) would pass on any error mentioning AGENT_KLABAUTER_ROOT without
-        # a WARN line present, defeating the AC12 assertion. AC12 requires the legacy WARN message
-        # parity — warn: must always be present on the skipped path.
+        # AC12: the legacy WARN parity -- warn: must always be present on the skipped path.
         combined = result.stdout + result.stderr
         if "warn:" not in combined.lower():
             raise AssertionError(f"{name}: " + (f"skipped path must emit 'warn:' to stderr; got stderr={result.stderr!r}"))
-            return
+        for needle in ("engine route: coordinator-queue-append", "write was skipped"):
+            if needle not in combined:
+                raise AssertionError(f"{name}: " + (f"skipped path must emit {needle!r} to stderr; got stderr={result.stderr!r}"))
 
 
 # ---------------------------------------------------------------------------

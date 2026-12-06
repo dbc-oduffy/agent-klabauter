@@ -100,25 +100,42 @@ _STOP_OUTCOMES = frozenset({"landed", "shipped", "closed", "superseded", _ABANDO
 _ENGINE_SESSIONS = frozenset({"pending-oracle", "stranded-wait", SOURCE})
 _STAMP = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}")
 _SIZING_STATUS = re.compile(r"^status:\s*([A-Za-z_-]+)", re.MULTILINE)
+_SIZING_SHIPPED_SHA = re.compile(r"^status:\s*shipped\b[^\n]*?\blanded at\s+([0-9a-f]{7,40})", re.MULTILINE)
 _SIZING_PLAN = re.compile(r"""^plan:\s*["']?([^"'\s#]+)""", re.MULTILINE)
 _SIZING_DELIVERY = re.compile(r"""^deliverable_id:\s*["']?([^"'\s#]+)""", re.MULTILINE)
 _YOUNG_S = 24 * 3600.0
 _REASON_MAX = 300
 _NO_REASON = "no reason recorded"
 
+#: Process-time seconds one tick spends evaluating candidates before it stops and resumes at its cursor next tick.
+TICK_CPU_BUDGET_S = 2.0
+
+#: Seconds the registry snapshot (and its lock-holder enumeration) is shared by a tick and the next.
+REGISTRY_TTL_S = 90.0
+
+#: Notice causes of a run the engine never refires; a run holding one is not re-evaluated by the candidate sweep.
+_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded"})
+
+_cpu_clock = time.process_time
+
 _last_tick: dict = {}
 _repos: dict = {}
 _sizing_cache: dict = {}
 _entry_cache: dict = {}
+_cursor: dict = {}
+_baton_memo: dict = {}
 
 
 def reset() -> None:
     """Drop every in-memory cache and tick stamp; the next tick reloads state from disk."""
+    _cursor.clear()
+    _baton_memo.clear()
     _last_tick.clear()
     _repos.clear()
     _sizing_cache.clear()
     _entry_cache.clear()
     _landed_cache.clear()
+    _sizing_landed_cache.clear()
     new_landed_window()
 
 
@@ -337,31 +354,26 @@ def _group(repo: _Repo) -> tuple:
 
 
 def _sizing_info(root: Path, sizing: str) -> Optional[dict]:
-    """Live sizing information or the status of its terminal, dated archive copy."""
-    from coordinator_core.session.output_tree_layout import locate, month_for
-
-    path = root / sizing
-    archived = False
+    """`{status, plan, delivery, rel}` of the sizing file, None when it is absent or unreadable; cached on its stat.
+    `rel` is the path that stats: `sizing`, or its relocated or archived copy when the recorded path is gone."""
+    path, rel = root / sizing, sizing
     try:
         st = os.stat(path)
     except OSError:
-        path = root / locate(str(root), sizing)
+        from coordinator_core.ops._sizing_citation import resolve_sizing_citation
+
         try:
+            path = resolve_sizing_citation(root, sizing)
+            if path is None:
+                return None
+            rel = path.relative_to(root.resolve()).as_posix()
             st = os.stat(path)
-        except OSError:
-            month = month_for("state/sizings", path.name)
-            if not sizing.startswith("state/sizings/") or month is None:
-                return None
-            path = root / "archive" / "sizings" / month / path.name
-            try:
-                st = os.stat(path)
-            except OSError:
-                return None
-            archived = True
+        except (OSError, ValueError):
+            return None
     sig = (st.st_mtime_ns, st.st_size)
     held = _sizing_cache.get(str(path))
     if held is not None and held[0] == sig:
-        return held[1] if not archived or held[1]["status"] in _STOP_SIZINGS else None
+        return held[1]
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -371,9 +383,152 @@ def _sizing_info(root: Path, sizing: str) -> Optional[dict]:
         "status": status.group(1) if status else None,
         "plan": _norm(plan.group(1)) if plan else None,
         "delivery": delivery.group(1) if delivery else sizing,
+        "rel": rel,
+        "sha": (_SIZING_SHIPPED_SHA.search(text) or [None, None])[1],
     }
     _sizing_cache[str(path)] = (sig, info)
-    return info if not archived or info["status"] in _STOP_SIZINGS else None
+    return info
+
+
+def _shipped_sha(root: Path, sizing: str, info: dict) -> Optional[str]:
+    """Shipping sha of a shipped sizing: the sha its status line records, else the one on the newest commit's
+    `Sizing-Shipped: <sizing> <sha>` trailer (the sizing schema has no sha field). One `git log` per call, made
+    only when a halted run closes on a shipped archived sizing; None when no commit carries the trailer."""
+    if info.get("sha"):
+        return info["sha"]
+    prefix = f"Sizing-Shipped: {sizing} "
+    done = run_git(
+        ["-C", str(root), "--no-optional-locks", "log", "-1", "--fixed-strings", f"--grep={prefix}", "--format=%B"],
+    )
+    if done.returncode != 0:
+        return None
+    for line in done.stdout.splitlines():
+        if line.startswith(prefix):
+            sha = line[len(prefix):].strip()
+            if re.fullmatch(r"[0-9a-f]{7,40}", sha):
+                return sha
+    return None
+
+
+def _alias_sizing(repo: "_Repo", run_id: str) -> Optional[str]:
+    """The sizing of the newest later run whose `ask.md` is byte-identical to `run_id`'s, for a run whose own
+    records name no sizing; None when it has no `ask.md`, no later run names a sizing, or a read fails."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_TEXT_FILE, record_dir
+
+    try:
+        mine = (record_dir(repo.root, run_id) / ASK_TEXT_FILE).read_bytes()
+    except (OSError, ValueError):
+        return None
+    if not mine:
+        return None
+    floor = (_stamp_of(run_id), run_id)
+    later = sorted(
+        ((_stamp_of(rid), rid) for rid, other in repo.runs.items() if other.get("sz") and (_stamp_of(rid), rid) > floor),
+        reverse=True,
+    )
+    for _, rid in later:
+        try:
+            if (record_dir(repo.root, rid) / ASK_TEXT_FILE).read_bytes() == mine:
+                return repo.runs[rid]["sz"]
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+_sizing_landed_cache: dict = {}
+
+
+def _research_run_of(root: Path, run_id: str, sizing: str, info: dict) -> Optional[str]:
+    """The `pipeline-research-<stamp>` run emitted from the sizing, stamped no earlier than `run_id`; file reads only."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _ask_research_run
+
+    stamp = run_id[4:] if run_id.startswith("ask-") else _stamp_of(run_id)
+    for rel in dict.fromkeys((sizing, info.get("rel") or sizing)):
+        research = _ask_research_run(root, stamp, rel)
+        if research:
+            return research
+    return None
+
+
+def _sizing_landed_sha(root: Path, sizing: str, research: Optional[str]) -> Optional[tuple]:
+    """`(landed, evidence)` from one `git log` over the commits naming the sizing's `Sizing-Shipped` trailer or
+    its research run with a synthesis path in the commit; `(False, "")` when none does, None when git cannot answer."""
+    prefix = f"Sizing-Shipped: {sizing} "
+    greps = [f"--grep={prefix}"]
+    if research:
+        greps.append(f"--grep={research}")
+    done = run_git(
+        ["-C", str(root), "--no-optional-locks", "log", "--fixed-strings", "--name-only",
+         "--format=%x1e%H%x1f%B%x1f", *greps],
+    )
+    if done.returncode != 0:
+        return None
+    for chunk in done.stdout.split("\x1e"):
+        parts = chunk.split("\x1f", 2)
+        if len(parts) != 3:
+            continue
+        sha, body, files = parts[0].strip(), parts[1], parts[2]
+        if any(line.startswith(prefix) for line in body.splitlines()):
+            return True, f"Sizing-Shipped trailer at {sha[:12]}"
+        if research and research in body and any("synthesis" in f.lower() for f in files.split()):
+            return True, f"research run {research} closed at {sha[:12]}"
+    return False, ""
+
+
+def sizing_landed(repo: "_Repo", run_id: str, sizing: str, info: dict, alias: bool = False) -> Optional[tuple]:
+    """`(True, evidence)` when the sizing's work is already landed (a stopped sizing status, a landing marker, a
+    `Sizing-Shipped` trailer, or a research close naming the sizing's run with its synthesis checked in);
+    `(False, "")` when none is found; None when this window's one uncached git read is spent (retry next tick).
+    Cached per (sizing, run, HEAD)."""
+    if info.get("status") in _STOP_SIZINGS:
+        return True, f"sizing status {info['status']}"
+    stem = Path(sizing).stem
+    for name in (run_id, stem):
+        if repo.landed.get(name):
+            return True, f"landing marker {repo.landed[name]}"
+    key = (str(repo.root), sizing, run_id, _head(repo.root) or "")
+    held = _sizing_landed_cache.get(key)
+    if held is not None:
+        return held
+    research = _research_run_of(repo.root, run_id, sizing, info)
+    if not alias and not research:
+        return False, ""
+    if _landed_window[0] <= 0:
+        return None
+    _landed_window[0] -= 1
+    verdict = _sizing_landed_sha(repo.root, sizing, research)
+    if verdict is None:
+        return False, ""
+    if len(_sizing_landed_cache) > 256:
+        _sizing_landed_cache.clear()
+    _sizing_landed_cache[key] = verdict
+    return verdict
+
+
+def _settle_landed_sizing(repo: "_Repo", run_id: str, stem: str, sizing: Optional[str], summary: dict, *, notify: bool) -> Optional[bool]:
+    """Settle `run_id` as complete when its sizing (its own, else the alias a byte-identical later ask names) is
+    landed: the run is stamped settled, its open notices dropped, and, when `notify`, one `landed` notice names
+    the evidence. True when settled, False when not landed or no sizing is known, None when the git budget is spent."""
+    alias = not sizing
+    sizing = sizing or _alias_sizing(repo, run_id)
+    if not sizing:
+        return False
+    info = _sizing_info(repo.root, sizing)
+    if info is None:
+        return False
+    found = sizing_landed(repo, run_id, sizing, info, alias)
+    if found is None:
+        return None
+    if not found[0]:
+        return False
+    repo.settled[run_id] = "sizing-landed"
+    for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
+        del repo.notified[stale]
+    repo.touch_state()
+    if notify:
+        line = f"ask {stem} run {run_id} closed: its sizing {Path(sizing).stem} landed ({found[1]}); no refire."
+        _enqueue_notice(repo, f"{stem}|{run_id}|landed", stem, run_id, "landed", "unlanded_ask_landed", line, summary)
+    return True
 
 
 def _gate_entries(root: Path, plan_rel: Optional[str], *, cleared: bool = False) -> list:
@@ -903,13 +1058,18 @@ def _session_live(root: Path, session: str) -> bool:
         return False
 
 
+def _abandon_call(run_id: str) -> str:
+    """The one runnable close of a run no one will resume; the abandon marker ends every later reminder."""
+    return f"""coordinator-invoke dispatch.minted_run '{{"run_id":"{run_id}","action":"abandon"}}'"""
+
+
 def _resume_call(sizing: Optional[str], run_id: str, kind: Optional[str] = None) -> str:
-    """The `Resume:` clause of a notice. A run bound to no sizing names re-submit; a paused kind that waits on a
-    human answer names the revise call that answers it; every other run resumes by itself."""
+    """The `Resume:` clause of a notice. A run bound to no sizing names re-submit or the abandon close; a paused
+    kind that waits on a human answer names the revise call that answers it; every other run resumes by itself."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
 
     if not sizing:
-        return "re-submit the ask"
+        return f"re-submit the ask, or close it for good with {_abandon_call(run_id)}"
     if kind and CAUSE_CLEARED.get(kind) == "human-answer-recorded":
         return f"answer it with workflow.revise run_id={run_id}; the engine resumes it on the answer"
     return "none needed; dispatch.paused_runs lists it"
@@ -949,14 +1109,37 @@ def _chain_owner(root: Path, sizing: Optional[str]) -> Optional[str]:
     names no session, or the baton index is unreadable."""
     if not sizing:
         return None
-    try:
+    memo_key = (str(root), sizing)
+    if memo_key in _baton_memo:
+        return _baton_memo[memo_key]
+    owner = _chain_owner_uncached(root, sizing)
+    _baton_memo[memo_key] = owner
+    return owner
+
+
+def _baton_rows(root: Path) -> dict:
+    """The newest-first `(created, rel)` handoffs of each normalised `sizing_object`, from one baton-index scan per tick."""
+    key = (str(root), None)
+    rows = _baton_memo.get(key)
+    if rows is None:
         from coordinator_core import baton_index
 
-        rows = sorted(
-            ((row.created, rel) for rel, row in baton_index.load(root).handoffs.items() if _norm(row.sizing_object or "") == sizing),
-            reverse=True,
-        )
-        for _, rel in rows:
+        rows = {}
+        try:
+            handoffs = baton_index.load(root).handoffs
+        except Exception:  # noqa: BLE001 -- an unreadable baton index is read once per tick, not once per ask
+            handoffs = {}
+        for rel, row in handoffs.items():
+            rows.setdefault(_norm(row.sizing_object or ""), []).append((row.created, rel))
+        for found in rows.values():
+            found.sort(reverse=True)
+        _baton_memo[key] = rows
+    return rows
+
+
+def _chain_owner_uncached(root: Path, sizing: str) -> Optional[str]:
+    try:
+        for _, rel in _baton_rows(root).get(sizing, ()):
             head = (Path(root) / rel).read_text(encoding="utf-8")[:4096]
             found = _AUTHORING.search(head)
             if found and _SESSION_TOKEN.match(found.group(1)) and found.group(1) not in _ENGINE_SESSIONS:
@@ -1118,6 +1301,10 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
             if info is not None and info["status"] in _STOP_SIZINGS:
                 repo.settled[run_id] = f"sizing-{info['status']}"
                 keep = False
+        if keep and _ended_kind(summary) == "halted" and _settle_landed_sizing(
+            repo, run_id, Path(sizing).stem if sizing else run_id, sizing, summary, notify=False
+        ):
+            continue
         if keep and _successor_live(repo, main, run_id, summary, now, tokens):
             keep = False
         if keep and _live_token(main, run_id, summary, now, tokens):
@@ -1153,6 +1340,17 @@ def tick(root: Path, now: Optional[float] = None) -> list:
 
 
 def _tick(root: Path, now: float) -> list:
+    from coordinator_core.session import liveness
+
+    _baton_memo.clear()
+    try:
+        with liveness.registry_snapshot_ttl(REGISTRY_TTL_S):
+            return _tick_body(root, now)
+    finally:
+        _baton_memo.clear()
+
+
+def _tick_body(root: Path, now: float) -> list:
     from coordinator_core.ops.dispatch_emit import pending_oracle, run_token, stage_wait, stranded_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
@@ -1181,8 +1379,15 @@ def _tick(root: Path, now: float) -> list:
             continue
         if kind == "quiet" and not summary.get("fire") and now - float(summary.get("act") or 0.0) <= _quiet_after():
             continue
+        if any(e.get("run") == run_id and e.get("cause") in _NO_REFIRE_CAUSES for e in repo.notified.values()):
+            continue
         cands.append((_ended_at(summary), run_id, gkey, kind))
     cands.sort()
+    resume = _cursor.pop(key, None)
+    if resume is not None:
+        at = next((i for i, c in enumerate(cands) if c[1] == resume), 0)
+        cands = cands[at:] + cands[:at]
+    spent_from = _cpu_clock()
 
     sizings_spooled, ours_outstanding, recovering = _spooled(main)
     flags = {f["run_id"]: f for f in pending_oracle.open_flags(main) if isinstance(f.get("run_id"), str)}
@@ -1191,7 +1396,8 @@ def _tick(root: Path, now: float) -> list:
     old_taken = False
     evaluated = 0
     for ended, run_id, gkey, kind in cands:
-        if evaluated >= EVAL_BUDGET:
+        if evaluated >= EVAL_BUDGET or _cpu_clock() - spent_from >= TICK_CPU_BUDGET_S:
+            _cursor[key] = run_id
             break
         summary = repo.runs[run_id]
         sizing = summary.get("sz")
@@ -1228,6 +1434,11 @@ def _tick(root: Path, now: float) -> list:
             if info is not None and info["status"] in _STOP_SIZINGS:
                 repo.settled[run_id] = f"sizing-{info['status']}"
                 repo.touch_state()
+                if info["status"] == "shipped" and kind == "halted" and info["rel"] != sizing:
+                    sha = _shipped_sha(main, sizing, info)
+                    at = f" at {sha}" if sha else " (no shipping sha recorded)"
+                    line = f"ask {stem} run {run_id} closed: its sizing shipped{at}; no refire."
+                    _enqueue_notice(repo, f"{stem}|{run_id}|shipped", stem, run_id, "shipped", "unlanded_ask_shipped", line, summary)
                 continue
         successor = _started_successor(main, run_id, summary) if kind == "halted" else None
         if successor:
@@ -1260,6 +1471,12 @@ def _tick(root: Path, now: float) -> list:
             repo.notified[notice_key]["send_after"] = held[2] + REMIND_EVERY_S
             _record_wait_status(repo, notice_key, halted, sizing, held[1], held[3], held[4])
             continue
+        if kind == "halted":
+            settled = _settle_landed_sizing(repo, run_id, stem, sizing, summary, notify=True)
+            if settled is None:
+                continue
+            if settled:
+                continue
         if not sizing or _sizing_info(main, sizing) is None:
             line = (
                 f"ask {stem} run {run_id} ended without landing ({text}) and names no readable sizing. "
@@ -1270,6 +1487,8 @@ def _tick(root: Path, now: float) -> list:
         if sizing in sizings_spooled:
             continue
         info = _sizing_info(main, sizing) or {}
+        if info.get("rel", sizing) in sizings_spooled:
+            continue
         if kind == "halted" or quota:
             landed = landed_work(main, run_id, info.get("plan"))
             if landed is None:
@@ -1361,7 +1580,7 @@ def _tick(root: Path, now: float) -> list:
             continue
         reason = f"unlanded-ask: {halted}: {text}"[:400]
         made = pending_oracle.spool_refire(
-            main, run_id, sizing, attempt, source=SOURCE, reason=reason, queued=True, prior=prior,
+            main, run_id, info.get("rel", sizing), attempt, source=SOURCE, reason=reason, queued=True, prior=prior,
             recovery_event=event,
         )
         if made:
@@ -1390,7 +1609,7 @@ def _tick(root: Path, now: float) -> list:
         cause = entry.get("cause")
         obsolete_refire = cause == "refired" and (entry.get("rem") or run_id not in recovering)
         stopped = repo.settled.get(run_id) or (summary is not None and _ended_kind(summary) is None)
-        if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent")):
+        if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent", "landed", "shipped")):
             del repo.notified[notice_key]
             repo.touch_state()
     _reconcile_unlinked_notices(repo, now, flags, tokens, sizings_spooled)

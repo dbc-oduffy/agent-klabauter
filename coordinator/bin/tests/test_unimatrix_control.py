@@ -141,7 +141,7 @@ def test_wake_registry_scan_matches_name_and_session_id(tmp_path, monkeypatch):
     '"/p/python3" "/h/unimatrix/unimatrix-control.py" launch myrepo',
     "/p/python3 /h/unimatrix/unimatrix-control.py launch myrepo",
     "'/p/my dir/python3' '/h/my dir/unimatrix-control.py' launch myrepo",
-    '& "C:\\Python\\python.exe" "C:\\Users\\me\\.coordinator-claude-settings\\unimatrix\\unimatrix-control.py" launch myrepo',
+    '& "C:\\Python\\python.exe" "C:\\Users\\me\\.agent-coordinator-settings\\unimatrix\\unimatrix-control.py" launch myrepo',
     '"C:\\Python\\python.exe" "C:\\Users\\me\\unimatrix\\unimatrix-control.py" launch myrepo',
 ])
 def test_parse_accepts_explicit_prefixed_launch(cmd):

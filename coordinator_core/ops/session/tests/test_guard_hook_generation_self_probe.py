@@ -199,7 +199,7 @@ def test_migrated_content_root_pointer_stays_silent(tmp_path: Path, monkeypatch)
     `<settings-home>/machine-local/.coordinator-content-root`, not `{config_dir}/.coordinator-content-root`
     (retired — see that plan's C0 body for the cross-machine-clobber
     history). `config_dir` here is a direct sibling of the settings home
-    (`home/.claude` next to `home/.coordinator-claude-settings`), the exact
+    (`home/.claude` next to `home/.agent-coordinator-settings`), the exact
     shape `_settings_home_scoped_to` trusts and `settings_home()`'s own
     default construction produces. No LEGACY `.coordinator-content-root` exists at all —
     this fixture is unreachable pre-fix, which is the point: today's code
@@ -208,7 +208,7 @@ def test_migrated_content_root_pointer_stays_silent(tmp_path: Path, monkeypatch)
     home.mkdir()
     config_dir = home / ".claude"
     config_dir.mkdir()
-    settings_home_dir = home / ".coordinator-claude-settings"
+    settings_home_dir = home / ".agent-coordinator-settings"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home_dir))
     content_root = tmp_path / "coordinator-content-repo-clone"
     (content_root / "coordinator").mkdir(parents=True)
@@ -234,7 +234,7 @@ def test_migrated_content_root_empty_pointer_falls_through_to_live_legacy(
     home.mkdir()
     config_dir = home / ".claude"
     config_dir.mkdir()
-    settings_home_dir = home / ".coordinator-claude-settings"
+    settings_home_dir = home / ".agent-coordinator-settings"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home_dir))
     content_root = tmp_path / "coordinator-content-repo-clone"
     (content_root / "coordinator").mkdir(parents=True)
@@ -262,7 +262,7 @@ def test_migrated_content_root_unscoped_config_dir_not_consulted(tmp_path: Path,
     to it. Mirrors `test_ambient_settings_home_unrelated_to_config_dir_is_not_trusted`
     in test_guard_settings_integrity_restore_rungs.py."""
     ambient_home = tmp_path / "unrelated-real-home"
-    settings_home_dir = ambient_home / ".coordinator-claude-settings"
+    settings_home_dir = ambient_home / ".agent-coordinator-settings"
     ml_dir = settings_home_dir / "machine-local"
     content_root = tmp_path / "coordinator-content-repo-clone"
     (content_root / "coordinator").mkdir(parents=True)

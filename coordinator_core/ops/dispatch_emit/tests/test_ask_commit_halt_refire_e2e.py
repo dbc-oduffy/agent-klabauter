@@ -178,6 +178,6 @@ def test_the_refired_commit_halted_runs_gate_leg_is_not_the_test_runner(halted, 
     gates = _GATE_AGENT.findall(script)
     assert gates, "the refire script emits no gate leg"
     for agent_type in gates:
-        assert agent_type == ask_compose._GATE_AGENT_TYPE
+        assert agent_type in (ask_compose._GATE_AGENT_TYPE, emit._EXECUTOR_AGENT_TYPE)
         assert agent_type != emit._TEST_AGENT_TYPE
         assert agent_type in emit._AGENT_MODELS

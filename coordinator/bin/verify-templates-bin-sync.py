@@ -108,6 +108,14 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-templates-bin-sync.sh", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 1
+
+
 def main(argv: "list[str] | None" = None) -> int:
     _prev_argv = sys.argv
     if argv is not None:
@@ -115,15 +123,8 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         try:
             run_op_main = _import_runner()
-        except RuntimeError as exc:
-            print(f"verify-templates-bin-sync.sh: engine-root resolution failed: {exc}", file=sys.stderr)
-            return 1
-        except ImportError as exc:
-            print(
-                f"verify-templates-bin-sync.sh: coordinator_core.cli_entry not importable: {exc}",
-                file=sys.stderr,
-            )
-            return 1
+        except (RuntimeError, ImportError) as exc:
+            return _engine_failed(exc)
     
         plugin_root = _resolve_plugin_root()
         mode = sys.argv[1] if len(sys.argv) > 1 else "verify"
@@ -131,11 +132,7 @@ def main(argv: "list[str] | None" = None) -> int:
         try:
             code = run_op_main("coordinator_core.ops.verify_templates_bin_sync", [plugin_root, mode])
         except ImportError as exc:
-            print(
-                f"verify-templates-bin-sync.sh: coordinator_core.ops.verify_templates_bin_sync not importable: {exc}",
-                file=sys.stderr,
-            )
-            return 1
+            return _engine_failed(exc)
     
         return code
     finally:

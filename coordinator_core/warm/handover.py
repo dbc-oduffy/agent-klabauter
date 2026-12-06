@@ -21,21 +21,63 @@ NEW_PAIR_READY_BUDGET_SECS = 10.0
 STAMP_REPLACE_RETRY_SECS = 1.0
 
 
-def _replace_stamp_with_retry(root: Path, stamp_bytes: bytes) -> None:
-    """`skew.replace_engine_stamp_bytes` retried on `PermissionError` for `STAMP_REPLACE_RETRY_SECS`:
-    every hook reads the stamp, and a replace that loses to one aborts the handover with the old
-    token still stamped and the old pair about to be left unstopped. Raises the last error."""
-    from coordinator_core.warm import skew
-
+def _replace_with_retry(replace, root: Path, data: bytes) -> None:
     deadline = time.monotonic() + STAMP_REPLACE_RETRY_SECS
     while True:
         try:
-            skew.replace_engine_stamp_bytes(root, stamp_bytes)
+            replace(root, data)
             return
         except PermissionError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.002)
+
+
+def _replace_stamp_with_retry(root: Path, stamp_bytes: bytes) -> None:
+    """`skew.replace_engine_stamp_bytes` retried on `PermissionError` for `STAMP_REPLACE_RETRY_SECS`:
+    every hook reads the identity records, and a replace that loses to one aborts the handover with
+    the old token still on disk and the old pair about to be left unstopped. Raises the last error."""
+    from coordinator_core.warm import skew
+
+    _replace_with_retry(skew.replace_engine_stamp_bytes, root, stamp_bytes)
+
+
+def _replace_source_head_with_retry(root: Path, head_bytes: bytes) -> None:
+    """`skew.replace_engine_source_head_bytes` retried like `_replace_stamp_with_retry`."""
+    from coordinator_core.warm import skew
+
+    _replace_with_retry(skew.replace_engine_source_head_bytes, root, head_bytes)
+
+
+#: invariant: zero bytes; the doors read mtime under 10s as held, older as not held.
+RESTART_MARKER_NAME = "restart.marker"
+
+
+def _write_restart_marker(svc_dir: Path) -> Optional[Path]:
+    """Create `<svc_dir>/restart.marker` (fresh mtime) and return its path; None when the write
+    fails, since a missing marker only costs the doors their wait. Never raises."""
+    try:
+        svc_dir.mkdir(parents=True, exist_ok=True)
+        path = svc_dir / RESTART_MARKER_NAME
+        path.write_bytes(b"")
+        return path
+    except OSError:
+        return None
+
+
+def _drain_fail_open_friction(engine_root: Path) -> None:
+    """Record the door fail-open lines logged since the last drain as engine-friction rows.
+    Never raises."""
+    try:
+        from coordinator_core.warm import fail_open_friction, swap_window_report
+
+        fail_open_friction.drain(
+            swap_window_report.resolve_settings_home(),
+            fail_open_friction.find_repo_root(Path.cwd()),
+            engine_root=engine_root,
+        )
+    except Exception:  # noqa: BLE001 -- telemetry never fails the swap
+        pass
 
 
 def start_successor_pair_in_hold(
@@ -45,6 +87,8 @@ def start_successor_pair_in_hold(
     ready_budget_secs: float = NEW_PAIR_READY_BUDGET_SECS,
     old_stamp: Optional[bytes] = None,
     new_stamp: Optional[bytes] = None,
+    old_source_head: Optional[bytes] = None,
+    new_source_head: Optional[bytes] = None,
 ) -> bool:
     """Make-before-break handover, under the caller's held publish marker, after the copy:
     start the successor pair from the freshly copied `engine_root`, wait until it answers a
@@ -56,16 +100,20 @@ def start_successor_pair_in_hold(
     released over a root with no answering pair. A root without the pair's entry scripts (not an
     engine tree) is a no-op. Never raises.
 
-    `new_stamp`, when given, is the stamp the copy wrote that `hold_stamp_through_copy` already
-    pinned back; the root then holds `old_stamp` and no pin write is needed.
+    The client token is the `_engine_source_head` record's (`skew.compute_client_token`), so the
+    source-head record is the one that is pinned and flipped; the `_engine_stamp` rides with it.
 
-    `old_stamp` is the engine stamp's bytes from before the copy. When given and the copy changed
-    the stamp, it is put back for the successor's boot and the answer wait, so clients keep the old
-    token (the old pair) until the successor answers; the successor boots under the new token via
-    `skew.HANDOVER_TOKEN_ENV`. The new stamp is written back (the flip) only on a proven answer,
-    before the old pair stops; on no answer or a raise the old stamp stays on disk.
+    `new_stamp` / `new_source_head`, when given, are the records the copy wrote that
+    `hold_stamp_through_copy` already pinned back; the root then holds the old records and no pin
+    write is needed.
+
+    `old_stamp` / `old_source_head` are the records' bytes from before the copy. When given and the
+    copy changed them, they are put back for the successor's boot and the answer wait, so clients
+    keep the old token (the old pair) until the successor answers; the successor boots under the new
+    token via `skew.HANDOVER_TOKEN_ENV`. The new records are written back (the flip) only on a proven
+    answer, before the old pair stops; on no answer or a raise the old records stay on disk.
     The pin is this function's first act, ahead of the breadcrumb read and the pair enumeration, so
-    the window the copy's stamp is visible is two small reads wide.
+    the window the copy's records are visible is two small reads wide.
 
     The spawn skips `should_spawn`: a live young breadcrumb is the OLD pair, which the debounce
     would read as a boot in flight; the election alone refuses a duplicate of the same generation.
@@ -73,10 +121,11 @@ def start_successor_pair_in_hold(
     The spawn is skipped only when a LIVE old pair already serves the new token; a dead pair's
     stale breadcrumb never suppresses it.
 
-    TRAP: with `old_stamp=None`, or a stamp that lands before this runs, clients hold the new token
+    TRAP: with `old_source_head=None`, or a record that lands before this runs, clients hold the new token
     and reach no pair until the successor answers."""
     err = err if err is not None else sys.stderr
     unanswered_baseline: Optional[frozenset] = None
+    marker: Optional[Path] = None
     try:
         from coordinator_core.warm import breadcrumb, client, front_door, pair_stop, skew, supervisor
         from coordinator_core.warm.telemetry import SPAWN_EPOCH_ENV
@@ -84,15 +133,23 @@ def start_successor_pair_in_hold(
         root = Path(engine_root)
         if not (root / client.SERVER_ENTRY_SCRIPT).is_file():
             return True
-        if new_stamp is None:
-            new_stamp = skew.read_engine_stamp_bytes(root)
+        if new_source_head is None:
+            new_source_head = skew.read_engine_source_head_bytes(root)
             token = skew.compute_client_token(root)
         else:
-            token = skew.stamp_token(new_stamp)
-        pinned = old_stamp is not None and new_stamp is not None and old_stamp != new_stamp
+            token = skew.stamp_token(new_source_head)
+        if new_stamp is None:
+            new_stamp = skew.read_engine_stamp_bytes(root)
+        pinned_stamp = old_stamp is not None and new_stamp is not None and old_stamp != new_stamp
+        pinned_head = (
+            old_source_head is not None and new_source_head is not None and old_source_head != new_source_head
+        )
+        pinned = pinned_stamp or pinned_head
         flip_started = time.monotonic()
-        if pinned and skew.read_engine_stamp_bytes(root) != old_stamp:
+        if pinned_stamp and skew.read_engine_stamp_bytes(root) != old_stamp:
             _replace_stamp_with_retry(root, old_stamp)
+        if pinned_head and skew.read_engine_source_head_bytes(root) != old_source_head:
+            _replace_source_head_with_retry(root, old_source_head)
         old = breadcrumb.read_breadcrumb(root) or {}
         old_pid = old.get("pid") if isinstance(old.get("pid"), int) else None
         old_pipe = old.get("pipe") if isinstance(old.get("pipe"), str) else None
@@ -105,8 +162,8 @@ def start_successor_pair_in_hold(
         old_pair_pids = frozenset(p.pid for p in pair_stop.find_pair_processes(root))
         unanswered_baseline = old_pair_pids
         env_extra = {SPAWN_EPOCH_ENV: repr(time.time())}
-        if pinned:
-            env_extra[skew.HANDOVER_TOKEN_ENV] = f"{token}:{skew.stamp_token(old_stamp)}"
+        if pinned_head:
+            env_extra[skew.HANDOVER_TOKEN_ENV] = f"{token}:{skew.stamp_token(old_source_head)}"
         with breadcrumb.holder_successor_spawn():
             if not (old_alive and old_pipe and old_pipe.endswith(token)):
                 client.spawn_detached(str(root), client.SERVER_ENTRY_SCRIPT, env_extra=env_extra)
@@ -114,8 +171,10 @@ def start_successor_pair_in_hold(
             root, token=token, superseded_pid=old_pid, max_secs=ready_budget_secs
         )
         if successor is not None:
-            if pinned:
+            if pinned_stamp:
                 _replace_stamp_with_retry(root, new_stamp)
+            if pinned_head:
+                _replace_source_head_with_retry(root, new_source_head)
             unanswered_baseline = None
             print(
                 f"  [timing] successor token flip: {time.monotonic() - flip_started:.3f}s",
@@ -132,6 +191,7 @@ def start_successor_pair_in_hold(
                 file=err,
             )
             return False
+        marker = _write_restart_marker(breadcrumb.svc_dir(root))
         stop = pair_stop.stop_warm_pair(
             root, keep_pids=frozenset({successor["pid"]}), server_pipe=old_pipe
         )
@@ -141,6 +201,7 @@ def start_successor_pair_in_hold(
                 f"{stop.render_survivors()}",
                 file=err,
             )
+        _drain_fail_open_friction(root)
         with breadcrumb.holder_successor_spawn():
             supervisor.ensure_listener(root)
             if front_door.ensure_front_door(root) is None:
@@ -158,5 +219,11 @@ def start_successor_pair_in_hold(
 
                 _pair_stop.reap_pairs_outside(Path(engine_root), unanswered_baseline)
             except Exception:  # noqa: BLE001 -- best-effort reap of an unanswered successor
+                pass
+    finally:
+        if marker is not None:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
                 pass
     return False

@@ -44,7 +44,7 @@ than re-deriving a parallel judgment of "is this translatable":
     two segments, or an unrecognized head/tail count form. This module's
     `_seam_confirmed_rewrite` helper is the gate: only the genuine-rewrite
     outcome licenses `platform_verdict_for_shape` (rendering the advisory
-    template; DR-280, 2026-08-07: the deny leg this template could also
+    template; the deny leg this template could also
     render is retired as structurally unreachable, see `check()`'s own
     docstring); a bare seam advisory is treated identically to a ``None``
     return -- `_generic_advisory` on EVERY platform. Collapsing that
@@ -69,8 +69,7 @@ than re-deriving a parallel judgment of "is this translatable":
     advisory (no `updatedInput`), which this module treats exactly like the
     bare-glob ``None`` case -- a GENERIC advisory on BOTH platforms. A
     for-loop wrapping a translatable `find -exec` verb instead renders
-    through `platform_verdict_for_shape`'s advisory template (DR-280,
-    2026-08-07: the deny leg that template could also render is retired as
+    through `platform_verdict_for_shape`'s advisory template (the deny leg that template could also render is retired as
     structurally unreachable -- see `check()`'s own docstring).
 
   - WHILE_READ_LOOP -> no seam consulted at all -- goes straight to
@@ -79,7 +78,7 @@ than re-deriving a parallel judgment of "is this translatable":
     outlet path is a lone `find ... -exec` segment; a `while read` loop's
     own first token is `while`, never `find`, so that seam could never
     confirm a rewrite for it -- consulting it here would buy a branch that
-    can never fire. Advisory on every platform, no deny leg (DR-280).
+    can never fire. Advisory on every platform, no deny leg.
 
     FOR_LOOP's leg of AC-5 is, ARCHITECTURALLY, advisory-only on every
     platform, full stop -- not merely "usually" (Review: code-reviewer --
@@ -111,7 +110,7 @@ than re-deriving a parallel judgment of "is this translatable":
     translation without re-implementing a shell interpreter.
 
   - LABEL_OR_EXIT_ECHO -> no seam consulted (no BX-16 rewrite exists for
-    it); `_generic_advisory` on every platform, no deny leg (DR-280).
+    it); `_generic_advisory` on every platform, no deny leg.
 
 DECISION RECORD -- LABEL_OR_EXIT_ECHO (docs/plans/2026-09-11-the-spawn-
 guard-bans-the-pipes-and-bless.md). This is the ONE exception to the
@@ -206,10 +205,10 @@ from coordinator_core.bash_guards._verdict import record_silent
 #: ordering explicitly; this `PRIORITY` governs nothing here.
 CLASS = "hard-deny"
 #: WIDENED (C6, pln-the-shape-classifier-reaches-a-e743e5 § D6, PM ruling
-#: 2026-08-18). The prior hold here named two conditions: DR-280's rewrite
-#: landing, and `state/bash-guards/known-red.json`'s three
+#: 2026-08-18). The prior hold here named two conditions: the
+#: platform-verdict rewrite landing, and `state/bash-guards/known-red.json`'s three
 #: `TestVerbatimHeadTailAlternativeIsRealAndEquivalent` `pending_fix` cells
-#: clearing. DR-280 landed (`b1e2bc932` / `62f66c01a`); the red cells have
+#: clearing. The rewrite landed (`b1e2bc932` / `62f66c01a`); the red cells have
 #: NOT cleared -- the PM ruled to widen ahead of that second precondition
 #: anyway, accepting the five-cell debt (across this file and
 #: `guard_multiprobe_banner.py`) explicitly (AC17) rather than leave this
@@ -634,7 +633,7 @@ def _verdict_for_loop(
             "for-loop", cmd, _FOR_LOOP_GENERIC_SUMMARY, _for_loop_generic_example(), payload
         )
     summary, example, note = _outlet_from_seam_result(seam_result, payload)
-    # DR-280 (2026-08-07): advisory on every host. In practice this branch is
+    # Advisory on every host. In practice this branch is
     # unreachable per this module's own "FOR_LOOP's leg of AC-5" note above --
     # no FOR_LOOP-classified command can produce a seam-confirmed rewrite --
     # but it stays as defense-in-depth against that structural fact changing.
@@ -844,12 +843,12 @@ def check(
 ) -> Optional[AlternativeRecord]:
     """Evaluate the head/tail-plumbing-and-for-loop guard against a
     PreToolUse payload. Returns ``None`` (allow, no advisory) or an
-    advisory AlternativeRecord -- never a deny (DR-280, 2026-08-07: the
+    advisory AlternativeRecord -- never a deny (the
     platform-conditioned deny branch was retired as structurally
     unreachable -- each shape gated on `_seam_confirmed_rewrite`, the same
     seam an earlier-registered `ADVISORY_REWRITE` chain entry already
     consumes and returns on first, so this guard's own deny leg could never
-    be reached through the real dispatcher; see DR-280's Negative-spec for
+    be reached through the real dispatcher; see the module's Negative-spec for
     why the guard itself, its advisory leg, and its seam-calling
     architecture all stay). An unrecognized payload shape or unparseable
     command degrades to ``None`` via the explicit checks below -- this

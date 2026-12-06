@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import _GATE_SCHEMA, compose_ask_script
 from coordinator_core.ops.dispatch_emit.land_run_contract import RECONCILE_CLAUSE
@@ -25,6 +27,19 @@ def _script(monkeypatch, *, prompt: str | None = None) -> str:
         in_run_commit=True,
         **REVIEW_KW,
     )
+
+
+_BB_DECL = re.compile(r"^const (_BB\d+) = `((?:[^`\\]|\\.)*)`;\n", re.M | re.S)
+
+
+def _expanded(script: str) -> str:
+    """``script`` with each shared `_BBn` body block spelled out as its decoded text and its declaration dropped."""
+    unescape = {"n": "\n", "t": "\t", "r": "\r"}
+    decls = {m.group(1): re.sub(r"\\(.)", lambda g: unescape.get(g.group(1), g.group(1)), m.group(2), flags=re.S) for m in _BB_DECL.finditer(script)}
+    body = _BB_DECL.sub("", script)
+    for name, text in sorted(decls.items(), key=lambda kv: -len(kv[0])):
+        body = re.sub(rf"\b{name}\b", lambda _m, t=text: t, body)
+    return body
 
 
 def test_a_ledger_beside_resume_rows_is_dropped_before_the_resume_binds_and_a_genuine_ledger_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,7 +87,7 @@ def test_before_state_unconditional_xs_is_gone(monkeypatch: pytest.MonkeyPatch) 
 
 def test_a_work_owing_m_plus_resume_keeps_its_arm_and_replans_with_the_owed_work(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    owes = script.index("const _ledgerOwes = (_resumeLedger && ((_gate.arm === 'm_plus' &&")
+    owes = script.index("const _ledgerOwes = _pivotResume || (_resumeLedger && ((_gate.arm === 'm_plus' &&")
     assert ".remaining ?? []).length > 0" in script[owes : owes + 400]
     assert "else if (!_ledgerOwes) { _xsTail = true; }" in script
     leg = script.index("label: 'ledger-replan'")
@@ -94,9 +109,9 @@ def test_the_re_plan_adds_rows_that_are_staged_by_id_and_dispatched(monkeypatch:
     prompt = script[leg - 4200 : leg]
     assert "to the ids of exactly the rows you added" in prompt and "only_rows" in prompt
     assert "' together with these unlanded rows: '" in prompt
-    assert "if (_ledgerAdded.length) { _ledgerExec = true; await _adoptStageReply(" in script
+    assert "if (_ledgerAdded.length || _ledgerRetired.length || (_pivotResume && _replanned?.stage_reply)) { _ledgerExec = true; await _adoptStageReply(" in script
     assert (
-        "else { if (!_ledgerUnlanded.length) { _xsTail = true; } "
+        "else { if (!_ledgerUnlanded.length) { _xsTail = true; } else if (_pivotResume) { _ledgerExec = true; } "
         "_stagedManifest = _gateStaged; _relayGap = _gateGap; _diskHalt = _gateDisk; "
     ) in script
     assert script.count("if (!_halted && (!_resumeLedger || _ledgerExec)) {") == 2
@@ -117,7 +132,7 @@ def test_unlanded_rows_set_ledger_exec_without_forcing_xs(monkeypatch: pytest.Mo
     assert (
         "const _ledgerUnlanded = _resumeLedger ? (_gate.resume_ledger.unlanded ?? []) : [];"
     ) in script
-    assert "if (_ledgerUnlanded.length || _ledgerDerived.length) { _ledgerExec = true; }" in script
+    assert "if (!_pivotResume && (_ledgerUnlanded.length || _ledgerDerived.length)) { _ledgerExec = true; }" in script
     assert "const _ledgerDerived = _resumeLedger ? (_gate.resume_ledger.derived_rows ?? []) : [];" in script
     assert script.index("const _ledgerUnlanded") < script.index("const _ledgerOwes")
 
@@ -148,9 +163,10 @@ def test_the_verify_prompt_names_exactly_the_blocking_ids(monkeypatch: pytest.Mo
 
 def test_the_clause_demands_work_changed_since_the_halt_and_lists_the_notes(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    ledger = script.replace(ask_compose._lit(" " + RECONCILE_CLAUSE), "")
-    assert ledger != script
-    assert "already ran" not in ledger.replace("already ran in a separate test-runner leg", "") and "already landed" not in ledger
+    spelled = _expanded(script)
+    assert RECONCILE_CLAUSE in spelled
+    clause = ask_compose._RESUME_LEDGER_CLAUSE_JS.replace(ask_compose._lit(" " + RECONCILE_CLAUSE), "")
+    assert "already ran" not in clause and "already landed" not in clause
     assert "met on work changed since the halt commit" in script
     assert "JSON.stringify(_gate.resume_ledger.revise_notes ?? [])" in script
 
@@ -219,7 +235,7 @@ def test_the_clause_names_em_discharged_rows_from_the_pinned_key(monkeypatch: py
     script = _script(monkeypatch)
     assert "EM-discharged rows (performed by the EM, recorded via em-discharge): " in script
     assert "_gate.resume_ledger.em_discharged" in script
-    assert script.count("em_discharged") == script.count("_gate.resume_ledger.em_discharged")
+    assert len(re.findall(r"em_discharged(?!_items)", script)) == script.count("_gate.resume_ledger.em_discharged")
 
 
 def test_the_discharge_clause_is_gated_on_a_non_empty_em_discharged_map() -> None:
@@ -233,7 +249,7 @@ def test_the_discharge_clause_is_gated_on_a_non_empty_em_discharged_map() -> Non
 
 def test_the_ledger_halt_still_precedes_the_commit_on_the_resume_path(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    halt = script.index("halted: 'ledger-check'")
+    halt = script.index("halted: 'ledger-check'", script.index("label: 'verify'"))
     assert script.index("label: 'verify'") < halt < script.index("phase('commit')")
 
 

@@ -4,8 +4,8 @@ or is named in `substrate.SETTINGS_HOME_WRITER_CARVE_OUT`. An undeclared
 settings-home writer fails; so does a roster entry that now gates.
 
 Settings-home reach is read from the AST: a call to a settings-home resolver,
-a `*claude_home*` name/parameter, or a `.claude` / `.coordinator-claude-settings`
-literal. Modules that take their settings-home target from the caller
+a `*claude_home*` name/parameter, or a `.claude` / `.agent-coordinator-settings` /
+`.coordinator-claude-settings` literal. Modules that take their settings-home target from the caller
 (door_install, door_uninstall) carry no such reference and are pinned by name.
 
 `scripts/setup.py` is one module holding every kind of write, so it is read
@@ -31,7 +31,7 @@ _SETUP_SITE_PREFIX = "scripts/setup.py::"
 _SETUP_WRITES_OUTSIDE_MACHINE_STATE: dict[str, str] = {}
 
 _RESOLVERS = frozenset({"settings_home", "claude_config_dir", "machine_local_dir"})
-_HOME_LITERALS = frozenset({".claude", ".coordinator-claude-settings"})
+_HOME_LITERALS = frozenset({".claude", ".agent-coordinator-settings", ".coordinator-claude-settings"})
 
 # Install-plane carve-outs whose writes land outside the settings home: the
 # complement of SETTINGS_HOME_WRITER_CARVE_OUT within the install-plane class.

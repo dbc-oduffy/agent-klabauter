@@ -18,6 +18,22 @@ def test_every_scenario_reports_the_owner_run_with_zero_spawns(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_same_name_replace_reads_the_post_replace_owner_run_every_trial(tmp_path):
+    row = {r["scenario"]: r for r in scale.measure(10, tmp_path)}["same_name_replace"]
+    n = scale.REPLACE_TRIALS
+    assert row["trials"] == n
+    assert row["correct_trials"] == n
+    assert row["run_id"] == row["expected_run_id"] == f"run-replace-{n - 1:02d}"
+    assert row["spawns"] == 0
+
+
+def test_a_stale_read_is_not_counted_correct(tmp_path, monkeypatch):
+    monkeypatch.setattr(scale, "_measure_read", lambda sid: {"records_read": 1, "cpu_ms": 0.0, "spawns": 0,
+                                                             "run_id": "run-own"})
+    row = {r["scenario"]: r for r in scale.measure(0, tmp_path)}["same_name_replace"]
+    assert row["correct_trials"] == 0
+
+
 def test_unrelated_records_do_not_change_the_reported_run(tmp_path):
     small = {row["scenario"]: row["run_id"] for row in scale.measure(0, tmp_path)}
     large = {row["scenario"]: row["run_id"] for row in scale.measure(60, tmp_path)}

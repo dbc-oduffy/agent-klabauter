@@ -159,7 +159,8 @@ def test_full_sha_that_is_not_a_commit_spawns_nothing(repo, monkeypatch: pytest.
 
 def test_a_written_landing_launches_the_close_job_exactly_once(repo, launches) -> None:
     root, shas = repo
-    _seed_solo(root, plan="docs/plans/p.md", blocking=["R1"], met_by={"R1": "d" * 40}, run_base_sha="c" * 40)
+    _seed_solo(root, plan="docs/plans/p.md", blocking=["R1"], met_by={"R1": shas[0]},
+        met_by_wired={"R1": {"command": "grep -c . a", "output": "1", "recorded_at": "2999-01-01T00:00:00Z"}}, run_base_sha="c" * 40)
     out = op._handler({"run_id": SOLO, "sha": shas[0]}, root)
     assert out["ok"] and out["written"] is True and out["close"]["launched"] is True, out
     assert launches == [SOLO]

@@ -65,6 +65,34 @@ def test_real_nag_text_says_at_least_only_when_truncated(tmp_path):
     assert "3 files / 16 lines" in exact and "at least" not in exact
 
 
+def test_claim_loser_that_took_a_fresh_stamp_restores_it(tmp_path, monkeypatch):
+    stamp = tmp_path / "stamp"
+    stamp.write_text("1.0", encoding="ascii")
+    verdicts = iter([False, True])
+    monkeypatch.setattr(nag, "_within", lambda *_a, **_k: next(verdicts))
+    assert nag._claim(stamp, 100.0, 10.0) is False
+    assert stamp.exists()
+    assert [p.name for p in tmp_path.iterdir()] == ["stamp"]
+
+
+def test_claim_over_a_stale_stamp_wins(tmp_path):
+    stamp = tmp_path / "stamp"
+    stamp.write_text("1.0", encoding="ascii")
+    assert nag._claim(stamp, 1000.0, 10.0) is True
+
+
+def test_claim_third_caller_is_refused_after_a_loser_restored_the_stamp(tmp_path, monkeypatch):
+    stamp = tmp_path / "stamp"
+    stamp.write_text("95.0", encoding="ascii")
+    real_within = nag._within
+    calls = iter([False, True])
+    monkeypatch.setattr(nag, "_within", lambda *a, **k: next(calls))
+    assert nag._claim(stamp, 100.0, 10.0) is False
+    monkeypatch.setattr(nag, "_within", real_within)
+    assert nag._claim(stamp, 101.0, 10.0) is False
+    assert [p.name for p in tmp_path.iterdir()] == ["stamp"]
+
+
 @pytest.mark.parametrize("profile", ["ordinary", "issued", "worker", "issued-worker"])
 def test_invoke_response_delivers_codex_advisory_once(tmp_path, monkeypatch, profile):
     foreign = tmp_path / "foreign"

@@ -77,6 +77,38 @@ def test_bump_after_removal_does_not_resurrect(tmp_path: Path) -> None:
     assert pp.list_pending(tmp_path) == []
 
 
+def test_record_past_twenty_attempts_stays_pending_and_is_due_after_backoff(tmp_path: Path) -> None:
+    pp.write_pending(tmp_path, _record(attempts=40, last_attempt_at=1000.0))
+    row = pp.list_pending(tmp_path)[0]
+
+    assert pp.is_due(row, 1000.0) is False
+    assert pp.is_due(row, 1000.0 + pp.BACKOFF_CEILING_S) is True
+    bumped = pp.bump_attempt(row, "still down")
+    assert bumped["attempts"] == 41
+    assert len(pp.list_pending(tmp_path)) == 1
+
+
+def test_backoff_doubles_then_holds_at_the_ceiling() -> None:
+    assert pp.backoff_s(0) == 0.0
+    assert pp.backoff_s(2) == 2 * pp.backoff_s(1)
+    assert pp.backoff_s(10_000) == pp.BACKOFF_CEILING_S
+
+
+def test_record_without_a_timestamp_is_due(tmp_path: Path) -> None:
+    pp.write_pending(tmp_path, _record(attempts=5))
+    assert pp.is_due(pp.list_pending(tmp_path)[0], 0.0) is True
+
+
+def test_held_notice_is_claimed_once_per_period(tmp_path: Path) -> None:
+    pp.write_pending(tmp_path, _record(attempts=3, last_attempt_at=500.0))
+    row = pp.list_pending(tmp_path)[0]
+
+    assert pp.claim_held_notice(row, 600.0) is True
+    row = pp.list_pending(tmp_path)[0]
+    assert pp.claim_held_notice(row, 700.0) is False
+    assert pp.claim_held_notice(row, 600.0 + pp.HELD_NOTICE_PERIOD_S) is True
+
+
 def test_retarget_writes_new_and_removes_old(tmp_path: Path) -> None:
     pp.write_pending(tmp_path, _record(_SHA_A))
 

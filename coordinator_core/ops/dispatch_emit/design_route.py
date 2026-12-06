@@ -111,12 +111,12 @@ def stage_refusal(payload: Optional[Mapping]) -> Optional[str]:
 
 
 def approval_touchpoint(sizing_rel: str) -> str:
-    """What clears a design-review halt: the approval record call, then the refire."""
+    """What clears a design-review halt: the approval record call; the engine then resumes the run."""
     return (
         "run `coordinator-invoke dispatch.ask_gate` with "
         f"record {{kind: {RECORD_KIND}, board_url: <board link>, "
         "pm_ruling: <the PM's approval, verbatim>, ruling_ref: <where the PM said it>}; "
-        f"then refire engine-ask with {{sizing: {sizing_rel}}}"
+        f"the engine resumes engine-ask with {{sizing: {sizing_rel}}} once the approval is recorded"
     )
 
 

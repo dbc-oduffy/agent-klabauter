@@ -74,23 +74,26 @@ def _prepare_agent_klabauter_root() -> None:
     agent_klabauter_root = require_dispatch_engine_on_path()
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-no-console-flash.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 2
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"verify-no-console-flash.py: engine-root resolution failed: {exc}", file=sys.stderr)
-        return 2
+        return _engine_failed(exc)
 
     from coordinator_core.cli_entry import run_op_main
 
     try:
         code = run_op_main("coordinator_core.ops.verify_no_console_flash", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"verify-no-console-flash.py: coordinator_core.ops.verify_no_console_flash not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+        return _engine_failed(exc)
     return code
 
 

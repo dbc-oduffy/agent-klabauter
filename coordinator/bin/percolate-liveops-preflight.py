@@ -338,11 +338,14 @@ def main(argv: list[str]) -> int:
 
     try:
         liveness_mod, peer_roster_mod, machine_resolver_mod = _import_modules()
-    except RuntimeError as exc:
-        print(f"percolate-liveops-preflight: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(f"percolate-liveops-preflight: coordinator_core.session modules not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(
+            engine_failure.message("percolate-liveops-preflight", exc, effect=engine_failure.EFFECT_NOT_RUN),
+            file=sys.stderr,
+        )
         return _TRANSPORT_FAIL
 
     return _run(liveness_mod, peer_roster_mod, machine_resolver_mod)

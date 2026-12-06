@@ -56,9 +56,7 @@ def write_deferral(root: RepoRoot, run_id: str, params: dict) -> Path:
     return target
 
 
-def pending_deferrals(root: RepoRoot) -> list[tuple[str, dict]]:
-    """Every readable deferral as (run_id, params), sorted by run id. An unreadable or malformed
-    record is skipped. Never raises."""
+def _deferrals_in(root: RepoRoot) -> list[tuple[str, dict]]:
     base = Path(root) / RECORD_DIR_ROOT
     try:
         names = sorted(os.listdir(base))
@@ -80,9 +78,32 @@ def pending_deferrals(root: RepoRoot) -> list[tuple[str, dict]]:
     return found
 
 
-def clear_deferral(root: RepoRoot, run_id: str) -> None:
-    """Remove the run's deferral record if present. Never raises."""
+def pending_deferral_sites(roots: list[RepoRoot]) -> list[tuple[Path, str, dict]]:
+    """Every readable deferral across `roots` as (record_root, run_id, params), the first root's records
+    first and each run id listed once (the earliest root wins). Never raises."""
+    found: list[tuple[Path, str, dict]] = []
+    seen: set[str] = set()
+    for root in roots:
+        for run_id, params in _deferrals_in(root):
+            if run_id not in seen:
+                seen.add(run_id)
+                found.append((Path(root), run_id, params))
+    return found
+
+
+def pending_deferrals(root: RepoRoot, *more_roots: RepoRoot) -> list[tuple[str, dict]]:
+    """Every readable deferral under `root` and any `more_roots` (e.g. the main checkout beside a
+    linked worktree) as (run_id, params). An unreadable or malformed record is skipped. Never raises."""
+    return [(run_id, params) for _, run_id, params in pending_deferral_sites([root, *more_roots])]
+
+
+def clear_deferral(root: RepoRoot, run_id: str) -> bool:
+    """Remove the run's deferral record. True when it is gone (absent counts); False when an
+    OS error left it in place. Never raises."""
     try:
         _deferral_path(root, run_id).unlink()
-    except Exception:
-        pass
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True

@@ -15,15 +15,13 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core._settings_home import settings_home
+from coordinator_core.agent_pipe.contract import PAYMENT_PATTERN
 
 PAYMENT_KIND = "payment"
 TTL_SECONDS = 6 * 60 * 60
 MARKER_NAME = "family-availability.json"
 
-_PAYMENT_RE = re.compile(
-    r"(?<![\w.])(?:HTTP\s*)?402(?![\w.])|payment[\s_-]+required",
-    re.IGNORECASE,
-)
+_PAYMENT_RE = re.compile(PAYMENT_PATTERN, re.IGNORECASE)
 
 
 def is_payment_failure(text: Optional[str]) -> bool:
@@ -46,7 +44,7 @@ def _read() -> dict:
 
 
 def mark_unavailable(family: str, reason: str, now: Optional[float] = None) -> None:
-    """Record ``family`` as out of credit at ``now`` (epoch seconds), keeping other families' entries."""
+    """Record ``family`` as out of credit at ``now`` (epoch seconds), keeping other families' entries. The read-modify-write is unlocked: two simultaneous marks may lose one entry, which the next 402 re-marks."""
     path = _marker_path()
     data = _read()
     data[family] = {

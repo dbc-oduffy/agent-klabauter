@@ -32,6 +32,7 @@ _REVIEW_SUFFIXES = ("reviewer", "judge")
 _MARKER = b'"attachment":{"type":"agent_listing_delta"'
 _TOOLS_LINE = re.compile(r"^tools:\s*(.*)$", re.MULTILINE)
 
+_TRANSCRIPT_MEMO_CAP = 32
 _transcript_memo: Dict[Tuple[str, int, int], Optional[frozenset]] = {}
 
 
@@ -105,6 +106,8 @@ def loaded_agent_types(session_id: str, *, projects_root: Optional[Path] = None)
     if key not in _transcript_memo:
         for stale in [k for k in _transcript_memo if k[0] == key[0]]:
             del _transcript_memo[stale]
+        if len(_transcript_memo) >= _TRANSCRIPT_MEMO_CAP:
+            _transcript_memo.clear()
         _transcript_memo[key] = _scan_transcript(newest)
     return _transcript_memo[key]
 

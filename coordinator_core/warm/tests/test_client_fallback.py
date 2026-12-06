@@ -601,7 +601,9 @@ def test_permission_error_someone_elses_pipe_never_spawns(monkeypatch: pytest.Mo
 
 
 def _denied_winerror_5() -> PermissionError:
-    return PermissionError(13, "Access is denied", None, 5)
+    exc = PermissionError(13, "Access is denied")
+    exc.winerror = 5
+    return exc
 
 
 def test_restricted_token_pipe_denial_names_the_cause_and_never_spawns(

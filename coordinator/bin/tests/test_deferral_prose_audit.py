@@ -173,8 +173,11 @@ def test_seed_with_launcher_absent_exits_2(tmp_path, monkeypatch):
 def test_seed_with_engine_unresolvable_exits_2(tmp_path, monkeypatch, capsys):
     _write(tmp_path, "2026-08-01-a.md", PLAN)
     monkeypatch.setitem(sys.modules, "coordinator_core.win_portability", None)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
     assert audit.main(["--root", str(tmp_path), "--seed"], launcher="launcher") == 2
-    assert "could not check: engine unavailable" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "could not check: engine route: deferral-prose-audit did not run" in err
+    assert "win_portability" not in err
 
 
 def test_launcher_found_in_settings_home(tmp_path, monkeypatch):

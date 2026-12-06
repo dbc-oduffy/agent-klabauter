@@ -701,3 +701,47 @@ def test_cli_crash_reserved_code_does_not_collide_with_business_codes(monkeypatc
     rc = dep_check.main(["phase-zero-should-run"])
     assert rc == dep_check.CRASH_RC
     assert dep_check.CRASH_RC not in (0, 1)
+
+
+# ---------------------------------------------------------------------------
+# coordinator/scripts/lib/dep_check.py veneer: unreachable-engine text
+# ---------------------------------------------------------------------------
+
+def _load_veneer():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[2] / "coordinator" / "scripts" / "lib" / "dep_check.py"
+    spec = importlib.util.spec_from_file_location("dep_check_veneer_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_veneer_engine_miss_prints_plain_text_and_keeps_degrade(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    veneer = _load_veneer()
+
+    def _gone():
+        raise ImportError("No module named 'coordinator_core'", name="coordinator_core")
+
+    monkeypatch.setattr(veneer, "_import_dep_check", _gone)
+    assert veneer.co_dep_probe("some-dep") == "missing"
+    err = capsys.readouterr().err
+    assert "engine route:" in err
+    assert "The probe of 'some-dep' did not run" in err
+    assert "No module named" not in err
+
+
+def test_veneer_non_engine_error_keeps_its_own_text(monkeypatch, tmp_path, capsys):
+    """An error that is not an engine miss is still printed as the op's own text."""
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    veneer = _load_veneer()
+
+    def _bad():
+        raise RuntimeError("manifest is not valid")
+
+    monkeypatch.setattr(veneer, "_import_dep_check", _bad)
+    assert veneer.co_dep_probe("some-dep") == "missing"
+    err = capsys.readouterr().err
+    assert "engine route:" not in err
+    assert "manifest is not valid" in err

@@ -6,6 +6,7 @@ import types
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import family_availability as fa
 from coordinator_core.ops.dispatch_emit import family_credit
 from coordinator_core.ops.dispatch_emit import family_invoke as fi
 from coordinator_core.ops.dispatch_emit import family_invoke_record as fir
@@ -175,6 +176,9 @@ def test_the_codex_branch_runs_scoped_with_exactly_the_worktree_and_its_temp_dir
     assert out["family_authored"] is True and out["vendor_model"] == "gpt-x"
     assert "--dangerously-bypass-approvals-and-sandbox" not in argv
     assert argv[argv.index("--sandbox") + 1] == "workspace-write"
+    from coordinator_core.agent_pipe.start_context import reduction
+    keep = list(reduction("codex", "code"))
+    assert keep and argv[-1 - len(keep):-1] == keep and argv[-1] == "-"
     roots = json.loads(next(a for a in argv if a.startswith("sandbox_workspace_write.writable_roots=")).split("=", 1)[1])
     assert roots == [str(tmp_path.absolute()), str(tmp_path.absolute() / "scratch" / "codex-tmp")]
     assert seen["env"]["TEMP"] == seen["env"]["TMP"] == roots[1]
@@ -391,3 +395,52 @@ def test_a_muse_or_mistral_launch_failure_is_recorded(tmp_path, monkeypatch, fam
     out = _invoke(tmp_path, None, family=family)
     assert out["family_authored"] is False and "executable unavailable" in out["blocked_reason"]
     assert fir.read(tmp_path, "r1", "C1")[0]["exit_code"] == 1
+
+
+_PAYMENT_LINE = "grok: HTTP 402 payment required"
+
+
+def _marker(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    return fa
+
+
+def test_a_402_line_is_kind_payment_and_marks_the_family(tmp_path, monkeypatch):
+    _marker(tmp_path, monkeypatch)
+    _setup(tmp_path)
+    out = _invoke(tmp_path, _failing(_PAYMENT_LINE + "\n"), family="grok")
+    assert out["cli_failure"] == {"kind": "payment", "stderr_line": _PAYMENT_LINE}
+    assert fa.is_unavailable("grok") and not fa.is_unavailable("agy")
+
+
+def test_a_402_line_followed_by_trailing_noise_is_still_payment(tmp_path, monkeypatch):
+    _marker(tmp_path, monkeypatch)
+    _setup(tmp_path)
+    out = _invoke(tmp_path, _failing(f"{_PAYMENT_LINE}\nrun `grok --help` for usage\n"), family="grok")
+    assert out["cli_failure"] == {"kind": "payment", "stderr_line": _PAYMENT_LINE}
+
+
+def test_a_payment_line_is_never_auth_even_beside_an_auth_line(tmp_path, monkeypatch):
+    _marker(tmp_path, monkeypatch)
+    _setup(tmp_path)
+    out = _invoke(tmp_path, _failing(f"{_PAYMENT_LINE}\nunauthorized\n"), family="grok")
+    assert out["cli_failure"]["kind"] == "payment"
+
+
+def test_a_payment_in_the_error_text_alone_is_payment(tmp_path, monkeypatch):
+    _marker(tmp_path, monkeypatch)
+    _setup(tmp_path)
+
+    def boom(prompt, **kw):
+        raise RuntimeError("HTTP 402 payment required")
+
+    out = _invoke(tmp_path, boom, family="grok")
+    assert out["cli_failure"]["kind"] == "payment" and fa.is_unavailable("grok")
+
+
+def test_non_payment_failures_do_not_mark_the_family(tmp_path, monkeypatch):
+    _marker(tmp_path, monkeypatch)
+    _setup(tmp_path)
+    assert _invoke(tmp_path, _failing("port 4020 closed\n"), family="grok")["cli_failure"]["kind"] == "exit"
+    assert _invoke(tmp_path, _failing(_AUTH_LINE + "\n"), family="grok")["cli_failure"]["kind"] == "auth"
+    assert not fa.is_unavailable("grok")

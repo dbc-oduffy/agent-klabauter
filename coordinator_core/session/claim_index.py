@@ -241,6 +241,11 @@ def _normalize_key(path: str) -> str:
     return canonicalize_relative_path(path)
 
 
+def normalize_key(path: str) -> str:
+    """The key under which ``lookup`` results and ``held_by`` list ``path``."""
+    return _normalize_key(path)
+
+
 class _LookupResult(dict):
     """``dict`` subclass returned by ``lookup()`` — identical in every
     respect to a plain ``{path: [claimant, ...]}`` dict for every consumer

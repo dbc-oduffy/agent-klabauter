@@ -326,6 +326,18 @@ def sweep_due(state_dir: Path, policy: Policy, wall: float) -> bool:
     return wall - ts >= policy.throttle_hours * 3600
 
 
+_SETTINGS_DIR_NAME = ".agent-coordinator-settings"
+_LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
+
+
+def _default_settings_home(base: Path) -> Path:
+    new = base / _SETTINGS_DIR_NAME
+    if new.exists():
+        return new
+    legacy = base / _LEGACY_SETTINGS_DIR_NAME
+    return legacy if legacy.exists() else new
+
+
 def resolve_roots(
     home: Optional[Path] = None,
     environ: Optional[Mapping[str, str]] = None,
@@ -337,12 +349,15 @@ def resolve_roots(
     cache = Path(env["XDG_CACHE_HOME"]) if env.get("XDG_CACHE_HOME") else base / ".cache"
     uv = Path(env["UV_CACHE_DIR"]) if env.get("UV_CACHE_DIR") else cache / "uv"
     hf = Path(env["HF_HOME"]) / "hub" if env.get("HF_HOME") else cache / "huggingface" / "hub"
+    settings_base = Path(env["CLAUDE_HOME"]) if env.get("CLAUDE_HOME") else base
+    settings = _default_settings_home(settings_base)
     if env.get("COORDINATOR_SETTINGS_HOME"):
-        settings = Path(env["COORDINATOR_SETTINGS_HOME"])
-    elif env.get("CLAUDE_HOME"):
-        settings = Path(env["CLAUDE_HOME"]) / ".coordinator-claude-settings"
-    else:
-        settings = base / ".coordinator-claude-settings"
+        override = env["COORDINATOR_SETTINGS_HOME"]
+        stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(
+            os.path.normpath(str(settings_base / _LEGACY_SETTINGS_DIR_NAME))
+        )
+        new = settings_base / _SETTINGS_DIR_NAME
+        settings = new if stale and new.exists() else Path(override)
     return Roots(
         deletion_log=settings / "disk-budget" / DELETION_LOG_NAME,
         projects=base / ".claude" / "projects",

@@ -72,7 +72,7 @@ def test_every_refusal_halt_site_on_a_sizing_submission_names_the_sizing_refire(
     sizing_call = _lit(fire_command(_SIZING))
     staged = re.search(rf"const (_PF\d+) = {re.escape(sizing_call)};", script)
     operand = staged.group(1) if staged else sizing_call
-    assert f"if (_halted.halted === 'refusal') return 'Refire: ' + {operand};" in script
+    assert f"if (_halted.halted === 'refusal') return 'Resume: ' + {operand};" in script
     assert "_refireCmd" not in script
     assert 'args: {"ask"' not in script
 

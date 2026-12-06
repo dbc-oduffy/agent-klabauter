@@ -1,4 +1,4 @@
-"""An ask checkpoint waits on its wave's `verify:wave-<n>` verdict: red or timeout is recorded and never blocks the commit; the runner is deadline-bounded."""
+"""An ask checkpoint awaits its wave's `verify:wave-<n>` verdict while each pytest command keeps its own cap."""
 
 from __future__ import annotations
 
@@ -165,14 +165,16 @@ def test_default_composed_ask_script_wires_reds_and_surfaces_fix_ids_in_the_resu
     assert _checkpoint_js().count("checkpoint_reds") == 0
 
 
-def test_wave_verify_prompts_carry_the_deadline_and_the_no_investigate_hang_report():
+def test_wave_verify_prompts_bound_pytest_only_and_keep_the_hang_report():
     clause = emit._wave_verify_bound_clause()
-    assert emit._verify_deadline_clause() in clause
+    assert "Deadline:" not in clause and "return your test_result within" not in clause
+    assert "Run every pytest command with your Bash tool timeout set to 240000 ms or less" in clause
     assert "timeout:" in clause and "node id" in clause and "never investigate" in clause
     ask = ask_compose._wave_tests_green_js(None, repo_root=None, run_id="r1")
     owed = emit._owed_gates_green_js(None, repo_root=None, owed_scope={"C0": ["t.py"]})
     for js in (ask, owed):
         assert emit._js_string_literal(emit._test_runner_clause(None) + clause) in js
+        assert "r = await agent(" in js and "Promise.race" not in js
     assert "return false" not in owed.split("const status")[1]
     assert ask.split("const status")[1].count("return false") == 1
 

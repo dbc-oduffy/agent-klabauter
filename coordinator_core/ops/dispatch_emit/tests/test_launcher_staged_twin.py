@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import ask_compose, reply_sidecar
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 from coordinator_core.ops.dispatch_emit import launcher_staged_twin as twin
 from coordinator_core.ops.dispatch_emit import nested_run_contract as nrc
@@ -99,7 +102,10 @@ def test_absent_scratch_script_stages_from_the_run_dirs_kept_composed_script(tmp
     kept = tmp_path / "state" / "warp" / "run1" / hrb.COMPOSED_SCRIPT_FILE
     kept.parent.mkdir(parents=True)
     kept.write_text(SCRIPT, encoding="utf-8")
-    hrr.write(kept.parent, {"schema": hrr.SCHEMA, "fingerprint": {"engine_sha": hrr.engine_sha()}})
+    hrr.write(
+        kept.parent,
+        {"schema": hrr.SCHEMA, "fingerprint": {"engine_sha": hrr.engine_sha(), "workflow_text_sha256": hrr.workflow_text_sha256()}},
+    )
     rel = twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", RAW, HANDLE, max_bytes=CAP, refuse=ValueError)
     assert rel == nrc.staged_twin_rel("run1", SHA)
     assert "const _STAGED_INLINE = " in _twin_path(tmp_path).read_text(encoding="utf-8")
@@ -253,7 +259,7 @@ def test_small_manifest_inlines_whole_with_no_spill(tmp_path):
     assert not (tmp_path / nrc.staged_spill_rel("run1", handle["sha256"])).exists()
 
 
-def test_400_writes_over_budget_slims_the_twin_and_spills_the_full_manifest(tmp_path):
+def test_400_writes_over_budget_splits_the_twin_into_parts_and_spills_the_full_manifest(tmp_path):
     _script(tmp_path)
     raw, handle = _big_manifest(400)
     assert len(raw) > SMALL_CAP
@@ -264,7 +270,7 @@ def test_400_writes_over_budget_slims_the_twin_and_spills_the_full_manifest(tmp_
     assert hashlib.sha256(spill.read_bytes()).hexdigest() == handle["sha256"]
 
 
-def test_slim_twin_size_is_independent_of_writes_count(tmp_path):
+def test_split_twin_size_is_independent_of_writes_count(tmp_path):
     sizes = {}
     for count in (400, 4000):
         root = tmp_path / f"r{count}"
@@ -275,21 +281,138 @@ def test_slim_twin_size_is_independent_of_writes_count(tmp_path):
     assert abs(sizes[4000] - sizes[400]) < 64
 
 
-def test_slim_inline_text_has_handle_of_its_own_and_counts_writes(tmp_path):
+def _split_inline(root, handle) -> dict:
+    """The `_STAGED_INLINE` object of the twin staged for ``handle`` (an unpacked, split twin)."""
+    line = next(
+        ln for ln in (root / nrc.staged_twin_rel("run1", handle["sha256"])).read_text(encoding="utf-8").splitlines()
+        if ln.startswith("const _STAGED_INLINE = ")
+    )
+    assert "_unpackStaged(" not in line
+    return json.loads(line[len("const _STAGED_INLINE = "):-1])
+
+
+def _part_text(root, entry: dict) -> str:
+    """The part text a part reader returns: the reader script is `meta + "return " + <JS string literal> + ";\\n"`."""
+    body = (root / entry["path"]).read_text(encoding="ascii")
+    assert body.startswith(reply_sidecar.READER_META + "return ") and body.endswith(";\n")
+    return json.loads(body[len(reply_sidecar.READER_META) + len("return "):-2])
+
+
+def _reassemble(root, inline: dict) -> dict:
+    """The manifest the script rebuilds: the inline small keys plus each key's parts, joined and parsed."""
+    manifest = json.loads(inline["text"])
+    for key, entries in inline[nrc.STAGED_PARTS_KEY].items():
+        manifest[key] = json.loads("".join(json.loads(_part_text(root, entry)) for entry in entries))
+    return manifest
+
+
+def test_split_inline_text_has_handle_of_its_own_and_lists_each_leaving_key_as_sha_named_parts(tmp_path):
     _script(tmp_path)
     raw, handle = _big_manifest(400, rows=1)
     twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", raw, handle, max_bytes=SMALL_CAP, refuse=ValueError)
-    inline = json.loads(next(
-        ln for ln in (tmp_path / nrc.staged_twin_rel("run1", handle["sha256"])).read_text(encoding="utf-8").splitlines()
-        if ln.startswith("const _STAGED_INLINE = ")
-    )[len("const _STAGED_INLINE = "):-1])
+    inline = _split_inline(tmp_path, handle)
     assert inline["full_handle"] == handle
     assert inline[nrc.STAGED_SPILL_KEY] == nrc.staged_spill_rel("run1", handle["sha256"])
     assert inline["handle"]["sha256"] == hashlib.sha256(inline["text"].encode("ascii")).hexdigest()
     assert inline["handle"]["bytes"] == len(inline["text"])
-    row = json.loads(inline["text"])["rows"][0]
-    assert row["writes"] == [] and row["writes_count"] == 400 and "title" not in row
-    assert row["id"] == "C0" and row["brief_path"] == "scratch/b0.md"
+    assert json.loads(inline["text"]) == {"head_sha": "a" * 40}
+    entries = inline[nrc.STAGED_PARTS_KEY]["rows"]
+    assert entries and list(inline[nrc.STAGED_PARTS_KEY]) == ["rows"]
+    for entry in entries:
+        text = _part_text(tmp_path, entry)
+        assert entry["sha256"] == hashlib.sha256(text.encode("ascii")).hexdigest()
+        assert entry["bytes"] == len(text) and entry["path"] == nrc.staged_part_rel(entry["sha256"])
+        assert (tmp_path / entry["path"]).stat().st_size <= reply_sidecar.READER_MAX_BYTES
+
+
+def test_the_reassembled_manifest_equals_json_loads_of_the_raw_manifest(tmp_path):
+    _script(tmp_path)
+    raw, handle = _big_manifest(400)
+    twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", raw, handle, max_bytes=SMALL_CAP, refuse=ValueError)
+    assert _reassemble(tmp_path, _split_inline(tmp_path, handle)) == json.loads(raw)
+
+
+def test_a_key_dense_with_quotes_still_yields_parts_each_under_the_reader_cap(tmp_path):
+    _script(tmp_path)
+    manifest = {"head_sha": "a" * 40, "dense": '"' * 300_000, "tail": "\\" * 1000}
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    handle = {"path": "state/warp/run1/manifest.json", "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+    assert len(raw) > CAP
+    twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", raw, handle, max_bytes=CAP, refuse=ValueError)
+    inline = _split_inline(tmp_path, handle)
+    entries = inline[nrc.STAGED_PARTS_KEY]["dense"]
+    assert len(entries) > 1
+    for entry in entries:
+        assert (tmp_path / entry["path"]).stat().st_size <= reply_sidecar.READER_MAX_BYTES
+    assert (tmp_path / nrc.staged_twin_rel("run1", handle["sha256"])).stat().st_size <= CAP
+    assert _reassemble(tmp_path, inline) == manifest
+
+
+def _adopt_twin_in_node(root, inline: dict, handle: dict, texts: dict | None = None) -> dict:
+    """Run the script's own `_adoptStagedInline` under node with the start args the launcher passes.
+
+    ``texts`` maps a part's sha256 to the text the launcher read for it; by default every part file on disk. No
+    `workflow` binding exists here, so a `workflow(` call in the twin would raise.
+    """
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node unavailable")
+    if texts is None:
+        texts = {
+            entry["sha256"]: _part_text(root, entry)
+            for entries in inline.get(nrc.STAGED_PARTS_KEY, {}).values()
+            for entry in entries
+        }
+    prog = (
+        reply_sidecar.VERIFY_REPLY_JS
+        + f"const REPO_ROOT = {json.dumps(root.as_posix())};\n"
+        + f"const _STAGED_INLINE = {json.dumps(inline)};\n"
+        + f"const args = {{ {nrc.STAGED_PART_TEXTS_ARG}: {json.dumps(texts)} }};\n"
+        + ask_compose._ADOPT_STAGED_INLINE_JS
+        + f"_adoptStagedInline({json.dumps(handle)}).then((r) => console.log(JSON.stringify(r)));\n"
+    )
+    out = subprocess.run(
+        [node, "-"], input=prog, capture_output=True, text=True, timeout=60, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return json.loads(out.stdout)
+
+
+def test_the_script_adopts_the_manifest_from_its_parts_equal_to_the_raw_manifest(tmp_path):
+    _script(tmp_path)
+    raw, handle = _big_manifest(400)
+    twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", raw, handle, max_bytes=SMALL_CAP, refuse=ValueError)
+    got = _adopt_twin_in_node(tmp_path, _split_inline(tmp_path, handle), handle)
+    manifest = got["manifest"]
+    assert manifest.pop("spill") == nrc.staged_spill_rel("run1", handle["sha256"])
+    assert manifest.pop("full_handle") == handle
+    assert manifest == json.loads(raw)
+
+
+def test_a_tampered_part_halts_by_name(tmp_path):
+    _script(tmp_path)
+    raw, handle = _big_manifest(400)
+    twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", raw, handle, max_bytes=SMALL_CAP, refuse=ValueError)
+    inline = _split_inline(tmp_path, handle)
+    entries = inline[nrc.STAGED_PARTS_KEY]["rows"]
+    texts = {entry["sha256"]: _part_text(tmp_path, entry) for entry in entries}
+    assert "pkg/mod0" in texts[entries[0]["sha256"]]
+    texts[entries[0]["sha256"]] = texts[entries[0]["sha256"]].replace("pkg/mod0", "pkg/modZ", 1)
+    assert _adopt_twin_in_node(tmp_path, inline, handle, texts) == {"fail": "staged twin part does not match its handle: rows"}
+
+
+def test_a_part_the_launcher_did_not_pass_defers_naming_the_parts_to_read(tmp_path):
+    _script(tmp_path)
+    raw, handle = _big_manifest(400)
+    twin.ensure_twin(tmp_path, "state/warp/run1/manifest.json", raw, handle, max_bytes=SMALL_CAP, refuse=ValueError)
+    inline = _split_inline(tmp_path, handle)
+    assert _adopt_twin_in_node(tmp_path, inline, handle, texts={}) == {
+        "defer": handle, "reads": inline[nrc.STAGED_PARTS_KEY]["rows"],
+    }
+
+
+def test_the_adopt_helper_holds_no_workflow_call(tmp_path):
+    assert "workflow(" not in ask_compose._ADOPT_STAGED_INLINE_JS
 
 
 def test_manifest_without_rows_list_inlines_whole_with_no_spill(tmp_path):

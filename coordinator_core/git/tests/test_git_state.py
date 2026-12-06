@@ -21,8 +21,10 @@ apart rather than faked together.
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -359,13 +361,22 @@ def test_read_index_outside_scope_stays_fresh_on_every_call(tmp_path):
     assert "b.txt" in snap2
 
 
+def _age_past_racy_window(index_path: Path, seconds: int = 3600) -> None:
+    old = time.time() - seconds
+    os.utime(index_path, (old, old))
+
+
 def test_read_index_cache_scope_serves_second_call_from_first_read(tmp_path):
     repo = _plain_repo(tmp_path)
     raw1 = _build_index([{"mode": 0o100644, "sha": "1" * 40, "name": "a.txt"}])
     index_path = _write_index(repo / ".git", raw1)
 
+    _age_past_racy_window(index_path)
+
     with index_read_cache_scope():
         snap1 = read_index(repo)
+        snap2 = read_index(repo)
+        assert snap2 is snap1
 
         raw2 = _build_index(
             [
@@ -374,11 +385,13 @@ def test_read_index_cache_scope_serves_second_call_from_first_read(tmp_path):
             ]
         )
         index_path.write_bytes(raw2)
+        _age_past_racy_window(index_path)
 
-        snap2 = read_index(repo)
+        snap3 = read_index(repo)
 
-    assert "b.txt" not in snap2
-    assert snap1.stat_identity == snap2.stat_identity
+    assert "b.txt" not in snap1
+    assert "b.txt" in snap3
+    assert snap1.stat_identity != snap3.stat_identity
 
 
 def test_read_index_scope_does_not_leak_across_scopes(tmp_path):
@@ -408,9 +421,14 @@ def test_read_index_fresh_true_bypasses_an_open_cache_scope(tmp_path):
     raw1 = _build_index([{"mode": 0o100644, "sha": "1" * 40, "name": "a.txt"}])
     index_path = _write_index(repo / ".git", raw1)
 
+    _age_past_racy_window(index_path)
+
     with index_read_cache_scope():
         cached = read_index(repo)
         assert "b.txt" not in cached
+        assert read_index(repo) is cached
+
+        assert read_index(repo, fresh=True) is not cached
 
         raw2 = _build_index(
             [
@@ -419,15 +437,12 @@ def test_read_index_fresh_true_bypasses_an_open_cache_scope(tmp_path):
             ]
         )
         index_path.write_bytes(raw2)
+        _age_past_racy_window(index_path)
 
         fresh_snap = read_index(repo, fresh=True)
         assert "b.txt" in fresh_snap
 
-        # A subsequent ordinary call still returns the ORIGINAL cached
-        # snapshot -- `fresh=True` does not silently refresh the scope's
-        # cache entry for later ordinary callers.
-        still_cached = read_index(repo)
-        assert "b.txt" not in still_cached
+        assert "b.txt" in read_index(repo)
 
 
 def test_read_index_stat_identity_matches_read_index_fresh(tmp_path):

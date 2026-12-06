@@ -77,7 +77,7 @@ def test_over_cap_compose_stages_more_bodies_under_the_cap(_production_inputs, m
     before = set(_pointer_paths(first_script))
     assert before and all(path.startswith(prompts_dir) for path in before)
     assert prompts_dir in script or "/prompts/" in script
-    assert any(repr(name) in script for name in set(second) - set(first))
+    assert any(repr(name) in script or f"/{name}.md" in script for name in set(second) - set(first))
 
 
 def test_over_cap_compose_without_a_sink_still_refuses(_production_inputs, monkeypatch):
@@ -144,6 +144,7 @@ def test_compact_staging_reuses_one_body_across_prompt_and_template_sites():
 @pytest.mark.parametrize("last_refused", [False, True])
 def test_overflow_keeps_the_smallest_usable_script_and_its_files(monkeypatch, last_refused):
     monkeypatch.setattr(ask_compose, "_OVERFLOW_STAGE_FLOORS", (300, 150))
+    token = ask_compose._STAGE_FLOOR.set(_DEFAULT_FLOOR)
 
     @ask_compose._overflow_tier
     def compose(*, staged_out):
@@ -156,5 +157,8 @@ def test_overflow_keeps_the_smallest_usable_script_and_its_files(monkeypatch, la
         return "// larger but usable\n"
 
     sink = {"existing": "keep"}
-    assert compose(staged_out=sink) == "// usable\n" + " " * 9
+    try:
+        assert compose(staged_out=sink) == "// usable\n" + " " * 9
+    finally:
+        ask_compose._STAGE_FLOOR.reset(token)
     assert sink == {"existing": "keep", "600": "prompt"}

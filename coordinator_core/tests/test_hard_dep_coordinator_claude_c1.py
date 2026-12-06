@@ -83,7 +83,7 @@ def _drop_settings_home_override(monkeypatch):
     Both the dep probe and ``register_agent_klabauter_root`` resolve through
     settings-home: the dep ladder's content-root pointer rung and the engine-build
     provisioning path (which this file asserts against as
-    ``$USERPROFILE/.coordinator-claude-settings/engine-build/...``, i.e. the
+    ``$USERPROFILE/.agent-coordinator-settings/engine-build/...``, i.e. the
     quarantined home). ``_settings_home.settings_home()`` prefers
     ``COORDINATOR_SETTINGS_HOME`` over USERPROFILE and the suite-root home
     quarantine (``coordinator_core/conftest.py::_quarantine_real_home``) does

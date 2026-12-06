@@ -82,7 +82,9 @@ def _commit_all(root: Path) -> str:
 
 
 def _ledger(revisions: int) -> str:
-    quote = f"{REVISION_MARK} " + "revise the staged twin so it stays small. " * 30
+    lead = "revise the staged twin so it stays small. " * 6
+    assert len(lead) > ask_compose._REQ_TEXT_CHARS
+    quote = lead + f"{REVISION_MARK} " + "revise the staged twin so it stays small. " * 30
     rows = "".join(f"\n## R{i} (relayed)\n\n> {quote.strip()} {i}\n" for i in range(1, revisions + 1))
     return f"# Requirements -- run {RUN}\n{rows}"
 

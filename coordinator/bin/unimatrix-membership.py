@@ -515,6 +515,62 @@ def adopt(home, snap, sig, notifier=notify, run=subprocess.run):
     return members
 
 
+def onboard_box(home, member, signer, notifier=notify, run=subprocess.run) -> tuple:
+    """Onboard `member` in one call (join or update, sign, adopt); return (snapshot, members).
+
+    A member already held identical signs nothing; no stored snapshot creates epoch 1."""
+    held, _ = load_snapshot(home)
+    if held is not None:
+        members = verified_members(home, run=run)
+        current = next((m for m in members if m["box"] == member.get("box")), None)
+        if current == member:
+            return held, members
+        change = {"op": "join" if current is None else "update", "member": member}
+    else:
+        change = {"op": "join", "member": member}
+    snap = next_snapshot(held, change)
+    sig = signer.sign(canonical_bytes(snap))
+    return snap, adopt(home, snap, sig, notifier=notifier, run=run)
+
+
+def main(argv=None, home=None, signer=None, stdin=None, out=None, err=None, environ=None, run=subprocess.run) -> int:
+    """`onboard <member-json-file|->`: run `onboard_box` with the pinned agent signer; return the exit status."""
+    import argparse
+
+    out, err, stdin = out or sys.stdout, err or sys.stderr, stdin or sys.stdin
+    env = os.environ if environ is None else environ
+    ap = argparse.ArgumentParser(prog="unimatrix-membership.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("onboard")
+    p.add_argument("member", help="member record JSON file, or - for stdin")
+    p.add_argument("--home")
+    args = ap.parse_args(argv)
+    home = Path(home or args.home or env.get("COORDINATOR_SETTINGS_HOME")
+                or Path(env.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings")
+    try:
+        refuse_service_token(environ)
+        text = stdin.read() if args.member == "-" else Path(args.member).read_text(encoding="utf-8")
+        try:
+            member = json.loads(text)
+        except ValueError as ex:
+            raise MembershipError(f"member record is not JSON: {ex}") from None
+        _validate_member(member)
+        if load_pin(home) is None:
+            raise MembershipError("no signer pin; run `unimatrix-pair.py pin <pubfile>` first")
+        if signer is None:
+            signer = AgentSigner(pin_path(home), sock=env.get("SSH_AUTH_SOCK"), environ=environ, run=run)
+        snap, _ = onboard_box(home, member, signer, run=run)
+        print(f"{member['box']} onboarded; epoch {snap['epoch']}", file=out)
+        return 0
+    except (MembershipError, OSError) as ex:
+        print(f"unimatrix-membership: {ex}", file=err)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
 # ---- authorized_keys ----------------------------------------------------------------------------
 
 def member_key_bodies(m):

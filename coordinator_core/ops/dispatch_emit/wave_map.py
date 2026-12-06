@@ -166,6 +166,8 @@ class WaveRow(NamedTuple):
     effort: Optional[str] = None
     body: str = ""
     writes_under: tuple = ()
+    scratch_outputs: tuple = ()
+    artifact_outputs: tuple = ()
     verification_runs: Optional[bool] = None
     change_kind: Optional[str] = None
     appends: tuple = ()
@@ -996,6 +998,8 @@ def build_waves(
                 surface=row.surface,
                 writes=row.writes,
                 writes_under=row.writes_under,
+                scratch_outputs=row.scratch_outputs,
+                artifact_outputs=row.artifact_outputs,
                 reads=row.reads,
                 depends_on=row.depends_on,
                 agent_type=row.agent_type,

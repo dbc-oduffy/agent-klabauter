@@ -1208,7 +1208,7 @@ def test_provision_direct_call_no_type_key_in_payload_matches_legacy_shape(
     assert report_sidecar is not None
 
     doc_path = git_repo / report_sidecar
-    text = doc_path.read_text(encoding="utf-8")
+    text = re.sub(r"^freshness_token: [0-9a-f]{16}\n", "", doc_path.read_text(encoding="utf-8"), flags=re.M)
 
     # spawned_at is a live UTC timestamp we don't control -- strip it via
     # the same template, substituting the actual emitted value. The receipt's

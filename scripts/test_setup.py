@@ -466,8 +466,8 @@ def _stub_engine_site_ensure(monkeypatch, *, fail=None):
 def test_provision_deps_guarded_unsatisfied_provisions_engine_site_returns_own_interpreter(
     setup_mod, monkeypatch, tmp_path, capsys
 ):
-    """A guarded, unsatisfied candidate is provisioned through engine-site
-    (DR-478): ensure runs once on the installer's interpreter, exit is clean,
+    """A guarded, unsatisfied candidate is provisioned through engine-site:
+    ensure runs once on the installer's interpreter, exit is clean,
     no pip install lands in the guarded interpreter, and the installer's own
     interpreter comes back as engine_python."""
     pyproject_dir = tmp_path / "root"
@@ -611,8 +611,8 @@ def test_provision_deps_guarded_but_satisfied_candidate_passes_no_refusal(setup_
 
 
 # ---------------------------------------------------------------------------
-# DR-411 container opt-in — --i-assert-no-other-consumer
-# (docs/decisions/DR-411-the-pep-668-refusal-does-not-reach-an-ephemeral-container.md)
+# Container opt-in — --i-assert-no-other-consumer
+# (docs/install/cloud-environment.md)
 # ---------------------------------------------------------------------------
 
 
@@ -654,7 +654,7 @@ def test_provision_deps_container_optin_honoured_appends_break_system_packages_o
     ORDINARY argv plus exactly one token, `--break-system-packages` --
     asserted token-by-token, not merely "provisioned", per the chunk body's
     warning that a looser assertion is satisfied by exactly the mechanism
-    DR-411 forbids (an env-var override). The child env carries no
+    is forbidden (an env-var override). The child env carries no
     PIP_BREAK_SYSTEM_PACKAGES."""
     pyproject_dir = tmp_path / "root"
     pyproject_dir.mkdir()
@@ -693,7 +693,7 @@ def test_provision_deps_container_optin_honoured_appends_break_system_packages_o
 
 def test_provision_deps_container_optin_wrong_host_refuses_exit_96(setup_mod, monkeypatch, tmp_path, capsys):
     """WITH the flag on a non-Linux or non-root host: the opt-in is itself a
-    refusal (DR-411's one real enforcement) -- exit 96, naming the host and
+    refusal (its one real enforcement) -- exit 96, naming the host and
     the asserted property. Never a positive container-detection branch."""
     pyproject_dir = tmp_path / "root"
     pyproject_dir.mkdir()
@@ -3316,7 +3316,7 @@ def test_start_warm_engine_advisory_on_spawn_failure(setup_mod, tmp_path, monkey
     # `SERVER_ENTRY_SCRIPT` is repo-relative and resolves against the PUBLISHED
     # root, never the operator's cwd -- and the same relative path exists in a
     # source clone, where a server started from it is ineligible to serve
-    # (DR-315 s2 / DR-331). A rootless advisory therefore reads as a working
+    # (DR-331). A rootless advisory therefore reads as a working
     # instruction and starts the wrong thing.
     assert str(published) in err
 
@@ -3342,7 +3342,7 @@ def test_start_warm_engine_advisory_on_unserved_ping(setup_mod, tmp_path, monkey
     # `SERVER_ENTRY_SCRIPT` is repo-relative and resolves against the PUBLISHED
     # root, never the operator's cwd -- and the same relative path exists in a
     # source clone, where a server started from it is ineligible to serve
-    # (DR-315 s2 / DR-331). A rootless advisory therefore reads as a working
+    # (DR-331). A rootless advisory therefore reads as a working
     # instruction and starts the wrong thing.
     assert str(published) in err
 
@@ -3372,7 +3372,7 @@ def test_start_warm_engine_advisory_when_resolved_file_outside_published_root(
     # `SERVER_ENTRY_SCRIPT` is repo-relative and resolves against the PUBLISHED
     # root, never the operator's cwd -- and the same relative path exists in a
     # source clone, where a server started from it is ineligible to serve
-    # (DR-315 s2 / DR-331). A rootless advisory therefore reads as a working
+    # (DR-331). A rootless advisory therefore reads as a working
     # instruction and starts the wrong thing.
     assert str(published) in err
 

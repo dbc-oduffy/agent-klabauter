@@ -14,8 +14,8 @@ _spec = importlib.util.spec_from_file_location("router_discovery_telemetry", _BI
 R = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(R)
 
-PHASES = ("check_control_socket", "refresh_discovered", "repair_faces", "expire_mirror_routes",
-          "reconcile_transports", "queue_drain")
+PHASES = ("check_control_socket", "refresh_discovered", "prune_gone_peers", "repair_faces",
+          "expire_mirror_routes", "reconcile_transports", "queue_drain")
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ def test_slow_cycle_logs_one_discover_cycle_line(box):
     assert Path(router.log_path).read_text().count("DISCOVER-CYCLE") == 1
 
 
-HEAVY = ("refresh_discovered", "repair_faces", "reconcile_transports")
+HEAVY = ("refresh_discovered", "prune_gone_peers", "repair_faces", "reconcile_transports")
 
 
 def _count_calls(router, name):

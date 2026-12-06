@@ -32,7 +32,7 @@ def test_every_floor_key_is_on_the_ratchet_floor_or_keeps_its_model() -> None:
 
 def test_arm_split_labels_hold_one_disposition_each() -> None:
     assert lr.DISPOSITIONS[("ask", "size-retry")][0] is Disposition.JUDGMENT
-    assert lr.DISPOSITIONS[("ask", "gate")][0] is Disposition.FLOOR
+    assert ("ask", "gate") not in lr.DISPOSITIONS
     disposition, reason = lr.DISPOSITIONS[("ask", "verify")]
     assert disposition is Disposition.FOLD and "skipped" in reason and "pre-rule" in reason
 

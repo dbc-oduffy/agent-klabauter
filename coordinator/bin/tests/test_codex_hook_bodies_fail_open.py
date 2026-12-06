@@ -67,6 +67,8 @@ def _stdin(kind, event):
     if kind == "non_object_payload":
         return json.dumps([SESSION_ID])
     payload = {"session_id": SESSION_ID, "transcript_path": None, "cwd": str(BIN), "hook_event_name": event}
+    if event == "SessionStart":
+        payload["thread_source"] = "cli"
     if event == "PreToolUse":
         payload.update(tool_name="Bash", tool_input={"command": "echo hi"})
     return json.dumps(payload)
@@ -78,11 +80,15 @@ def _run(tmp_path, monkeypatch, body, kind):
     event, index = BODIES[body]
     hooks = install.codex_hook_events(BIN, engine)[event]["hooks"]
     argv = shlex.split(hooks[index]["command"])
-    script = Path(argv[1])
+    assert Path(argv[1]).name == "unimatrix-hook-run.py" and argv[2:6] == ["--event", event, "--source", "user"], argv
+    script = Path(argv[argv.index("--") + 1])
     assert script.is_file(), argv
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings"),
+    env = {k: v for k, v in os.environ.items() if k not in ("COORDINATOR_ENGINE_ROOT", "MACHINE_LOCAL_REGISTRY_DIR")}
+    if engine is not None:
+        env["COORDINATOR_ENGINE_ROOT"] = str(engine)
+    env = {**env, "COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings"),
            "HOME": str(home), "USERPROFILE": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
     proc = subprocess.run(
         argv, input=_stdin(kind, event), capture_output=True, text=True, env=env, timeout=TIMEOUT_SECS,
@@ -114,6 +120,27 @@ def test_body_prints_typed_advisory_on_injected_failure(tmp_path, monkeypatch, b
     obj = json.loads(lines[0])
     assert isinstance(obj, dict), obj
     assert re.match(rf"^{re.escape(stem)}: degraded: \w+: ", obj.get("systemMessage", "")), obj
+
+
+@pytest.mark.parametrize("body", HOOK_BODIES + ("guard",))
+def test_body_poisoned_before_its_try_exits_nonzero_and_leaves_a_receipt(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(install, "_console_python", lambda: sys.executable)
+    event, index = BODIES[body]
+    argv = shlex.split(install.codex_hook_events(BIN, None)[event]["hooks"][index]["command"])
+    split = argv.index("--")
+    real = Path(argv[split + 1])
+    poisoned = tmp_path / "poisoned" / real.name
+    _write(poisoned, "raise SystemExit(3)\n")
+    argv[split + 1] = str(poisoned)
+    settings = tmp_path / "settings"
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(settings), "PYTHONDONTWRITEBYTECODE": "1"}
+    proc = subprocess.run(argv, input=_stdin("ok", event), capture_output=True, text=True, env=env,
+                          timeout=TIMEOUT_SECS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert proc.returncode == 3, proc.stderr[-800:]
+    receipts = list((settings / "hook-receipts" / "codex").glob("*.json"))
+    assert len(receipts) == 1, receipts
+    row = json.loads(receipts[0].read_text(encoding="utf-8"))
+    assert row["event"] == event and row["exit_code"] == 3, row
 
 
 GUARD_CAUSE = {"no_root": "no_engine_root", "missing_module": "import_error", "import_raises": "import_error",

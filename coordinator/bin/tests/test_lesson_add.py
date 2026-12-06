@@ -436,7 +436,7 @@ def test_meta_repo_unresolvable_agent_klabauter_falls_back():
     assert result == expected, (
         "unresolvable agent-klabauter must degrade gracefully to git-root path"
     )
-    assert "agent-klabauter root unresolvable" in captured_err.getvalue(), (
+    assert "the coordinator engine was not found" in captured_err.getvalue(), (
         "unresolvable agent-klabauter must emit a warning to stderr"
     )
 

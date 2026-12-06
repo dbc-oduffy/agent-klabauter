@@ -83,6 +83,7 @@ the read/clear half of the surfacing mechanism:
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -290,7 +291,39 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
 
 
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-_POSIX_NICE_INCREMENT = 10
+_POSIX_NICE_VALUE = 10
+_CALLER_SECURITY_SESSION = 0xFFFFFFFF
+_SESSION_HAS_GRAPHIC_ACCESS = 0x0010
+
+
+def _darwin_lacks_graphic_session() -> bool:
+    """True on macOS when the calling process's SecuritySession lacks `sessionHasGraphicAccess`
+    (e.g. an off-box SSH `Background` session); False in Aqua or on any probe failure."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+        import ctypes.util
+
+        lib = ctypes.util.find_library("Security")
+        if not lib:
+            return False
+        sec = ctypes.CDLL(lib)
+        sess_id = ctypes.c_uint32(0)
+        attrs = ctypes.c_uint32(0)
+        rc = sec.SessionGetInfo(
+            ctypes.c_uint32(_CALLER_SECURITY_SESSION),
+            ctypes.byref(sess_id),
+            ctypes.byref(attrs),
+        )
+        return rc == 0 and not bool(attrs.value & _SESSION_HAS_GRAPHIC_ACCESS)
+    except Exception:  # noqa: BLE001 -- never fail a spawn on an audit-session probe
+        return False
+
+
+def _darwin_launchctl_exe() -> str | None:
+    cand = shutil.which("launchctl") or os.path.join(os.sep, "bin", "launchctl")
+    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
 
 
 def spawn_detached(
@@ -310,8 +343,8 @@ def spawn_detached(
     `low_priority=True` starts a CPU-bound child below the parent's priority so it cannot
     starve a latency-sensitive caller: Windows ORs BELOW_NORMAL_PRIORITY_CLASS into the
     creation flags; POSIX calls `os.setpriority(PRIO_PROCESS, pid, 10)` after `Popen`
-    returns (never `preexec_fn`, unsafe in a multithreaded parent). A failed renice is
-    ignored: the spawn itself still succeeded.
+    returns (never `preexec_fn`, unsafe in a multithreaded parent). A failed renice
+    logs a warning and the spawn still succeeds.
 
     `stderr_path`, when given, receives the child's stderr (file truncated per spawn) so a
     death before the child's own guard leaves a tail; an unopenable path falls back to DEVNULL.
@@ -408,6 +441,13 @@ def spawn_detached(
         paths = sysconfig.get_paths()
         for key in dict.fromkeys((paths["purelib"], paths["platlib"])):
             child_env["PYTHONPATH"] += os.pathsep + key
+    if resolved_path.parent.name == "warm" and _darwin_lacks_graphic_session():
+        launchctl = _darwin_launchctl_exe()
+        if launchctl is not None and hasattr(os, "getuid"):
+            # external-constraint: off-box SSH lands in Darwin's Background session without Keychain
+            # access (errSecInteractionNotAllowed); `launchctl asuser <uid>` adopts the user's
+            # bootstrap and security audit session while preserving cwd and env.
+            argv = [launchctl, "asuser", str(os.getuid()), *argv]
 
     stderr_target: object = subprocess.DEVNULL
     stderr_fh = None
@@ -431,9 +471,11 @@ def spawn_detached(
         )
         if low_priority and posix:
             try:
-                os.setpriority(os.PRIO_PROCESS, proc.pid, _POSIX_NICE_INCREMENT)
-            except Exception:  # noqa: BLE001 -- a failed renice never fails the spawn
-                pass
+                os.setpriority(os.PRIO_PROCESS, proc.pid, _POSIX_NICE_VALUE)
+            except Exception as exc:  # noqa: BLE001 -- a failed renice never fails the spawn
+                logging.getLogger(__name__).warning(
+                    "could not lower priority of detached child %s: %s", proc.pid, exc
+                )
     except Exception as exc:  # noqa: BLE001 -- helper contract is "never raise into caller"
         _log_spawn_failure(repo_root, script_path, args, exc)
         return False

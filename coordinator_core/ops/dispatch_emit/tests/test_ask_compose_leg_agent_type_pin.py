@@ -14,7 +14,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _PLUGIN_ROOT = resolve_plugin_root()
-_PLACE = ask_compose._placed_leg_js("// anchor", "ask-x-1", "/fixture/repo", "/fixture/repo/state/run/ask-x-1", "'Execute'")
+_PLACE = ask_compose._placed_leg_js("ask-x-1", "/fixture/repo", "/fixture/repo/state/run/ask-x-1")
 
 
 def _node_run(body: str) -> list:
@@ -32,29 +32,36 @@ def _node_run(body: str) -> list:
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
-def _placing_agent_type() -> str:
-    row = "const r = { id: 'C8', brief_path: 'scratch/b.md', model: 'sonnet', writes: ['a.py'] };\n"
+def _placed(leg: str, writes: str) -> dict:
+    row = f"const r = {{ id: 'C8', brief_path: 'scratch/b.md', model: 'sonnet', writes: {writes} }};\n"
     out = _node_run(
-        row + "await _placeLeg('executor', '', async () => 'LOCAL');\nconsole.log(JSON.stringify({ t: prompts[0][1].agentType }));"
+        row + f"const got = await _placeLeg('{leg}', '', async (p) => agent(p + 'BRIEF', {{ agentType: 'row-type' }}));\n"
+        "console.log(JSON.stringify({ t: prompts[0][1].agentType, p: prompts[0][0], got }));"
     )
-    return out[0]["t"]
+    return out[0]
 
 
-def test_the_placed_executor_leg_is_dispatched_as_the_executor():
-    assert emit._EXECUTOR_AGENT_TYPE == "coordinator:executor"
-    assert _placing_agent_type() == "coordinator:executor"
+def test_the_placer_keeps_the_callers_agent_type():
+    assert _placed("executor", "['a.py']")["t"] == "row-type"
 
 
-def test_the_placed_executor_leg_is_never_handed_to_the_test_runner():
-    assert _placing_agent_type() != emit._TEST_AGENT_TYPE
+def test_the_placer_never_substitutes_the_test_runner():
+    assert _placed("executor", "['a.py']")["t"] != emit._TEST_AGENT_TYPE
+    assert _placed("review", "[]")["t"] != emit._TEST_AGENT_TYPE
 
 
-def test_a_non_executor_leg_still_places_through_the_test_runner():
-    row = "const r = { id: 'C8', brief_path: 'scratch/b.md', model: 'sonnet', writes: [] };\n"
-    out = _node_run(
-        row + "await _placeLeg('review', '', async () => 'LOCAL');\nconsole.log(JSON.stringify({ t: prompts[0][1].agentType }));"
-    )
-    assert out[0]["t"] == emit._TEST_AGENT_TYPE
+def test_the_executor_prefix_names_its_leg_out_and_writes():
+    p = _placed("executor", "['a.py']")["p"]
+    assert "--leg executor" in p
+    assert "/fixture/repo/state/run/ask-x-1/executor-C8.result.json" in p
+    assert '--writes "a.py"' in p
+    assert p.endswith("BRIEF")
+
+
+def test_a_non_executor_leg_carries_no_writes():
+    p = _placed("review", "[]")["p"]
+    assert "--leg review" in p
+    assert "--writes" not in p
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +88,8 @@ def test_the_composed_executor_row_arm_dispatches_its_local_leg_as_the_row_agent
     assert emit._TEST_AGENT_TYPE not in opts
 
 
-def test_the_composed_placer_selects_the_executor_type_for_the_executor_leg(script):
+def test_the_composed_placer_dispatches_no_agent_of_its_own(script):
     placer = script[script.index("const _placeLeg ="):]
-    placer = placer[: placer.index("return localCall();")]
-    assert f"agentType: (leg === 'executor' ? {ask_compose._lit(emit._EXECUTOR_AGENT_TYPE)} : " in placer
+    placer = placer[: placer.index("};")]
+    assert "agentType" not in placer
+    assert "agent(" not in placer

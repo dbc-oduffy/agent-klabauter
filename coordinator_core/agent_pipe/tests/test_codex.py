@@ -7,6 +7,7 @@ import pytest
 
 from coordinator_core.agent_pipe import codex as codex_mod
 from coordinator_core.agent_pipe.codex import CodexAdapter
+from coordinator_core.agent_pipe.start_context import reduction
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codex_exec.jsonl"
 FAKE = ["/fake/node", "/fake/codex.js"]
@@ -56,6 +57,19 @@ def test_spawn_argv_starts_with_resolver_output_and_has_no_bypass():
     assert argv[2:5] == ["exec", "--json", "--skip-git-repo-check"]
     assert argv[-1] == "hi"
     assert not any(b in " ".join(argv) for b in BANNED)
+
+
+def test_fresh_spawn_carries_the_code_reduction_and_resume_does_not():
+    cut = list(reduction("codex", "code"))
+    fresh = CodexAdapter().spawn_argv("hi")
+    assert cut and fresh[5:5 + len(cut)] == cut and fresh[-1] == "hi"
+    assert CodexAdapter().spawn_argv("hi", profile="relay")[5:5 + len(reduction("codex", "relay"))] == list(reduction("codex", "relay"))
+    assert not set(cut) & set(CodexAdapter().resume_argv("tid-1", "reply"))
+
+
+def test_fresh_spawn_loses_the_reduction_when_the_table_call_is_removed(monkeypatch):
+    monkeypatch.setattr(codex_mod, "reduction", lambda family, profile: ())
+    assert CodexAdapter().spawn_argv("hi") == [*FAKE, "exec", "--json", "--skip-git-repo-check", "hi"]
 
 
 def test_resume_argv_shape_and_no_bypass():

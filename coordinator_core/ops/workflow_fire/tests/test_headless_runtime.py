@@ -35,6 +35,7 @@ def test_refire_after_emitted_root_failure(repo, monkeypatch, tmp_path, smoke_ro
     stamp = engine / "coordinator_core" / "_engine_stamp"
     stamp.parent.mkdir(parents=True)
     stamp.write_text("sha:" + "a" * 40, encoding="utf-8")
+    (stamp.parent / "_engine_source_head").write_text("sha:" + "a" * 40, encoding="utf-8")
     monkeypatch.setattr(headless, "_worker_engine_root", lambda: engine)
     monkeypatch.setattr(headless, "_executor_root", lambda: engine)
     if smoke_root:
@@ -126,13 +127,14 @@ def test_refire_after_emitted_root_failure(repo, monkeypatch, tmp_path, smoke_ro
         second = fire_and_wait({**params, "refire": True})
         assert second["fire_id"] != first["fire_id"]
         assert bindings == [expected_binding] * 4, second.get("error")
-        assert reached == [(first["fire_id"], stage), (second["fire_id"], stage)]
+        assert reached == [(first["fire_id"], stage), (second["fire_id"], stage)] + (
+            [] if smoke_root else [(second["fire_id"], "size-retry")])
         if smoke_root:
             assert second["outcome"] == "clean", second.get("error")
             assert second["result"] == {"smoke": "recovered"}
         else:
             # The actual ask proceeds to sizing. End the offline fixture at that agent boundary.
-            assert "the scout could not run sizing-assemble" in second["error"]
+            assert "the scout made no shell call on two asks" in second["error"]
         assert second["emitted_root"]["run_id"] == run_id
         assert fire.fire_status(first["fire_id"], cwd=str(repo))["outcome"] == "failed"
 
@@ -174,6 +176,7 @@ def test_refire_recovers_the_state_a_failed_refire_left(repo, monkeypatch, tmp_p
     stamp = engine / "coordinator_core" / "_engine_stamp"
     stamp.parent.mkdir(parents=True)
     stamp.write_text("sha:" + "a" * 40, encoding="utf-8")
+    (stamp.parent / "_engine_source_head").write_text("sha:" + "a" * 40, encoding="utf-8")
     monkeypatch.setattr(headless, "_worker_engine_root", lambda: engine)
     monkeypatch.setattr(headless, "_executor_root", lambda: engine)
 
@@ -260,9 +263,9 @@ def test_refire_recovers_the_state_a_failed_refire_left(repo, monkeypatch, tmp_p
         assert third["fire_id"] not in (first["fire_id"], second["fire_id"])
         assert "emitted root live run binding mismatch" not in (third.get("error") or ""), third.get("error")
         # The actual ask proceeds to sizing. End the offline fixture at that agent boundary.
-        assert "the scout could not run sizing-assemble" in third["error"]
+        assert "the scout made no shell call on two asks" in third["error"]
         assert third["emitted_root"]["run_id"] == run_id
-        assert len(reached) == 3 and reached[-1][0] == third["fire_id"]
+        assert len(reached) == 4 and reached[-1] == (third["fire_id"], "size-retry")
         assert all(b["escrow_present"] and b["record_path"] == str(root.resolve())
                    and b["emitted_path"] == str(root.resolve()) for b in bindings)
         assert all(b["reply_digest"] == b["receipt_digest"] for b in bindings)
@@ -499,6 +502,136 @@ def test_engine_op_direct_run_capability_excludes_nested_workflows(tmp_path):
     )
     assert code == 0, stderr
     assert events[-1]["result"] == [True, False]
+
+
+def test_attested_staged_twin_gets_direct_run_without_host_gate(tmp_path):
+    grandchild = tmp_path / "grandchild.mjs"
+    grandchild.write_text(
+        "export const meta = {}; return {directRun: engineOp.directRun, hostGateOwned: engineOp.hostGateOwned};",
+        encoding="utf-8",
+    )
+    twin = tmp_path / "ask-run.staged-twin.workflow.mjs"
+    twin.write_text(
+        "export const meta = {};\n"
+        "const denied = {};\n"
+        "for (const op of ['gate.host_run', 'gate.host_receipt', 'workflow.host_start']) {\n"
+        "  try { await engineOp(op, {}); denied[op] = 'allowed'; }\n"
+        "  catch (err) { denied[op] = err.message; }\n"
+        "}\n"
+        f"const nested = await workflow({json.dumps({'scriptPath': str(grandchild)})});\n"
+        "return {\n"
+        "  directRun: engineOp.directRun,\n"
+        "  stagedLateRows: engineOp.stagedLateRows === true,\n"
+        "  hostGateOwned: engineOp.hostGateOwned,\n"
+        "  denied,\n"
+        "  nested,\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    twin_sha = hashlib.sha256(twin.read_bytes()).hexdigest()
+    root_source = (
+        "export const meta = {};\n"
+        "await engineOp('gate.host_run', {});\n"
+        f"return await workflow({json.dumps({'scriptPath': str(twin)})});\n"
+    )
+    code, events, stderr = run_script(
+        tmp_path,
+        root_source,
+        answer=lambda req: {"stage_reply": {"twin_path": str(twin), "twin_sha256": twin_sha}},
+    )
+    assert code == 0, (events, stderr)
+    assert events[-1]["result"] == {
+        "directRun": True,
+        "stagedLateRows": True,
+        "hostGateOwned": False,
+        "denied": {
+            "gate.host_run": "Nested workflows do not own host operations",
+            "gate.host_receipt": "Nested workflows do not own host operations",
+            "workflow.host_start": "Nested workflows do not own host operations",
+        },
+        "nested": {"directRun": False, "hostGateOwned": False},
+    }
+
+    cli = subprocess.run(
+        [NODE, str(RUNTIME), str(twin), "--staged-sha", twin_sha],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert cli.returncode == 0, cli.stderr
+    cli_events = [json.loads(line) for line in cli.stdout.splitlines()]
+    assert cli_events[-1]["result"]["directRun"] is True
+    assert cli_events[-1]["result"]["stagedLateRows"] is True
+    assert cli_events[-1]["result"]["hostGateOwned"] is False
+
+
+def test_digest_mismatched_depth_one_script_does_not_get_direct_run(tmp_path):
+    twin = tmp_path / "mismatched.staged-twin.workflow.mjs"
+    twin_source = (
+        "export const meta = {};\n"
+        "const denied = {};\n"
+        "for (const op of ['gate.host_run', 'gate.host_receipt', 'workflow.host_start']) {\n"
+        "  try { await engineOp(op, {}); denied[op] = 'allowed'; }\n"
+        "  catch (err) { denied[op] = err.message; }\n"
+        "}\n"
+        "return {\n"
+        "  directRun: engineOp.directRun,\n"
+        "  stagedLateRows: engineOp.stagedLateRows === true,\n"
+        "  hostGateOwned: engineOp.hostGateOwned,\n"
+        "  denied,\n"
+        "};\n"
+    )
+    twin.write_text(twin_source, encoding="utf-8")
+    wrong_sha = "0" * 64
+    probe = tmp_path / "probe-mismatch.mjs"
+    probe.write_text(
+        f"import {{executeWorkflow}} from {json.dumps(RUNTIME.as_uri())};\n"
+        f"const source = {json.dumps(twin_source)};\n"
+        f"const scriptPath = {json.dumps(str(twin))};\n"
+        f"const stagedDigests = new Map([[scriptPath, {json.dumps(wrong_sha)}]]);\n"
+        "const result = await executeWorkflow(\n"
+        "  source,\n"
+        "  () => { throw new Error('agent must not be used'); },\n"
+        "  () => {},\n"
+        "  {},\n"
+        "  { depth: 1, scriptPath, stagedDigests, hostGateOwned: true, engineOp: async () => ({}) }\n"
+        ");\n"
+        "console.log(JSON.stringify(result));\n",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [NODE, str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == {
+        "directRun": False,
+        "stagedLateRows": False,
+        "hostGateOwned": False,
+        "denied": {
+            "gate.host_run": "Nested workflows do not own host operations",
+            "gate.host_receipt": "Nested workflows do not own host operations",
+            "workflow.host_start": "Nested workflows do not own host operations",
+        },
+    }
+
+    cli = subprocess.run(
+        [NODE, str(RUNTIME), str(twin), "--staged-sha", wrong_sha],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert cli.returncode == 1
+    cli_events = [json.loads(line) for line in cli.stdout.splitlines()]
+    assert cli_events[-1]["type"] == "error"
+    assert "Staged workflow differs from host-issued source" in cli_events[-1]["error"]
 
 
 def test_policy_denial_reaches_error_event_verbatim_and_typed(tmp_path):

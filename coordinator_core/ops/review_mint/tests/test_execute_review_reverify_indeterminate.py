@@ -297,3 +297,58 @@ def test_emitted_reverify_consumes_host_verdict_and_preserves_legacy_route():
         assert result["import_error_text"] == "  cannot import x\r\ntraceback"
         assert halt["halted"] == "test_infra_failure"
         assert halt["detail"] == "review reverify ran zero tests (import-error): cannot import x"
+
+
+def _record_replay(engine_throw: str | None, worker_throw: str | None) -> dict:
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable")
+    script = (
+        "const recorded = [];"
+        " const _testRelayRecord = (leg, e) => { recorded.push([leg, String(e?.message ?? e)]); return true; };"
+        " async function run(engineOp, agent) {"
+        " const phase = () => {}; const _verifyOnly = false;"
+        " const _reviewWave = []; const _reviewPrep = null;"
+        + _phase()
+        + " return _reviewReverify; }"
+        f" const eThrow = {json.dumps(engine_throw)}; const wThrow = {json.dumps(worker_throw)};"
+        " const r = await run("
+        " async () => { if (eThrow) throw new Error(eThrow);"
+        " return { edited: [], failing: [], failing_detail: [], reverted: [], tests_run: 0, status_before: 'fail' }; },"
+        " () => { if (wThrow) return Promise.reject(new Error(wThrow));"
+        " return Promise.resolve({ edited: [], failing: [], reverted: [], status_before: 'pass' }); });"
+        " console.log(JSON.stringify({ r, recorded }));"
+    )
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_worker_rejection_records_the_relay_failure_and_still_resolves_null():
+    out = _record_replay(None, "StructuredOutput invalid")
+    assert out["recorded"] == [["review:coordinator:test-runner", "StructuredOutput invalid"]]
+    assert out["r"]["status_before"] == "fail"
+
+
+def test_host_leg_rejection_records_before_the_indeterminate_shape():
+    out = _record_replay("host leg broke", None)
+    assert out["recorded"] == [["review.reverify.host_test_leg", "host leg broke"]]
+    assert out["r"]["status_before"] == "indeterminate" and "host leg broke" in out["r"]["reverify_error"]
+
+
+def test_a_block_without_the_recorder_defined_is_guarded_by_typeof():
+    block = _phase()
+    assert "typeof _testRelayRecord === 'function'" in block
+    assert block.count("_testRelayRecord(") == 2
+
+
+def test_schema_status_fields_carry_the_prompt_vocabulary():
+    props = er._REVERIFY_SCHEMA["properties"]
+    assert props["status_before"]["enum"] == ["not_run", "indeterminate", "pass", "fail"]
+    assert set(props["status_after"]["enum"]) == {"not_run", "indeterminate", "pass", "fail", None}

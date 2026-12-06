@@ -85,6 +85,7 @@ except Exception:  # pragma: no cover -- defensive: an isolated test harness
     # or partial deploy must still fail open rather than crash on import.
     yaml = None
 
+from coordinator_core._settings_home import default_settings_home, settings_home
 from coordinator_core.git.run import run_git
 from coordinator_core.hooks._envelope import context_only, no_advisory, payload_of
 from coordinator_core.hooks.support.forwarder_resolve import forwarder_argv, resolve_forwarder
@@ -117,13 +118,15 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def resolve_settings_home() -> Path:
-    """Resolve the coordinator-claude settings-home root — bit-for-bit the
+    """Resolve the coordinator settings-home root — bit-for-bit the
     same precedence as `mise_autofire.py`'s own copy."""
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return Path(override)
-    base = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(base) / ".coordinator-claude-settings"
+    try:
+        return settings_home()
+    except ValueError:
+        override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+        if override:
+            return Path(override)
+        return default_settings_home(Path(os.environ.get("CLAUDE_HOME") or Path.home()))
 
 
 def _residue_dir() -> Optional[Path]:

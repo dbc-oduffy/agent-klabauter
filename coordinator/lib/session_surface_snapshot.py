@@ -19,11 +19,14 @@ _KEEP = 50
 
 
 def settings_home() -> Path:
+    base = Path(os.environ.get("CLAUDE_HOME") or str(Path.home()))
+    new = base / ".agent-coordinator-settings"
+    legacy = base / ".coordinator-claude-settings"
     explicit = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if explicit:
-        return Path(explicit)
-    base = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(base) / ".coordinator-claude-settings"
+        stale = os.path.normcase(os.path.normpath(explicit)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale and new.exists() else Path(explicit)
+    return legacy if not new.exists() and legacy.exists() else new
 
 
 def cache_dir() -> Path:

@@ -23,7 +23,7 @@ def _tests_call() -> str:
 
 def test_the_leg_runs_test_leg_run_in_the_background_and_reads_its_out_file():
     call = _tests_call()
-    assert "coordinator_core.ops.test_leg_run" in call
+    assert "coordinator_core.ops.test_leg_remote" in call
     assert "--out /run/test-leg.json -- " in call and "--base-sha abc123" in call
     assert "run_in_background: true" in call
     assert "PowerShell:" in call and "Run once using the native shell" in call
@@ -46,6 +46,7 @@ def test_no_js_race_bound_wraps_the_verify_tests_call():
     at = src.index("_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}")
     window = src[at - 400 : at + 400]
     assert "Promise.race" not in window and "VERIFY_WALL_BUDGET_S" not in window and "bounded_js" not in window
+    assert "await _runTests()" in src
 
 
 def test_the_judge_rules_hold_a_zero_test_leg_not_met_and_keep_stall_only_for_other_legs():
@@ -80,9 +81,12 @@ def test_emitted_verifier_runs_from_foreign_cwd(shell, tmp_path, monkeypatch):
     )
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
+    if shell == "powershell":
+        env.update(TMP=str(tmp_path), TEMP=str(tmp_path), TMPDIR=str(tmp_path))
     flags = ["-c"] if shell == "bash" else ["-NoProfile", "-Command"]
     proc = subprocess.run([executable, *flags, command], cwd=tmp_path, env=env,
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=30,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     receipt = json.loads(out.read_text(encoding="utf-8"))
     assert receipt["tests_run"] == 1 and receipt["pytest_exit_code"] == 0, receipt

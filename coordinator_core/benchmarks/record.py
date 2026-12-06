@@ -97,7 +97,7 @@ class ConformanceRecord:
 
     cold_start_floor_ms: float
     """The run-level `ping`-derived cold-start floor statistic (see floor.py).
-    This is a measured baseline, not a target — it characterizes the DR-215
+    This is a measured baseline, not a target — it characterizes the
     spawn-per-call floor shared by every record in this run (floor_scope)."""
 
     floor_delta_ms: Optional[float]

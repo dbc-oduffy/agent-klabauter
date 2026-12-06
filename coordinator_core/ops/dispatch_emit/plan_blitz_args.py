@@ -13,11 +13,13 @@ import shutil
 import sys
 from pathlib import Path
 
+from coordinator_core._settings_home import default_settings_home
+
 
 def _settings_home_bin(name: str) -> str | None:
     """A settings-home launcher path, or None. Rung 2 of the resolution ladder."""
     settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(
-        Path(os.environ.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings"
+        default_settings_home(Path(os.environ.get("CLAUDE_HOME") or Path.home()))
     )
     candidate = Path(settings_home) / "bin" / name
     if candidate.is_file():
@@ -117,6 +119,24 @@ def _plugin_agents_available(plugin_root: Path | None, explicit: str) -> tuple[b
     return True, f"{agents_dir} defines every agent this wave dispatches"
 
 
+def lean_agents_arg(plugin_root: Path | None, session_id: str | None = None) -> bool:
+    """`leanAgentsAvailable` for the firing session: True only when its transcript proves every
+    lean type loaded; False when unproven. `session_id` defaults to the carried environment's."""
+    try:
+        from coordinator_core.agent_types import lean_agents_available
+
+        sid = session_id
+        if not sid:
+            from coordinator_core.session.core import resolve_session_id
+
+            sid = resolve_session_id()
+        if not sid:
+            return False
+        return bool(lean_agents_available(sid, plugin_root=str(plugin_root) if plugin_root else None))
+    except (ImportError, OSError, ValueError):
+        return False
+
+
 def _plugin_bin_cli(plugin_root: Path | None, script: str) -> str | None:
     if plugin_root is None:
         return None
@@ -210,9 +230,13 @@ def pre_planning(repo_root: Path, sizing: dict | None, writes=()) -> dict | None
         known += [str(w) for w in cited] if isinstance(cited, list) else []
         found = rb.resolve(rb.SLOT_PRE_PLANNING, repo_root, writes=known)
         research_item = doc.get("route") == "research"
-        providers = [p for p in found["providers"] if rb.size_allows(p, tshirt, research_item=research_item)]
+        owed = mandatory_slots(repo_root, tshirt)
+        providers = [
+            p for p in found["providers"]
+            if rb.size_allows(p, tshirt, research_item=research_item, owed=rb.SLOT_PRE_PLANNING in owed)
+        ]
         issues = list(found["issues"])
-        mandatory = bool(mandatory_slots(repo_root, tshirt))
+        mandatory = bool(owed)
     except Exception:
         return None
     if not providers:
@@ -231,7 +255,7 @@ def resolve(
 ) -> dict:
     """planBlitz args for a single-mode ask. `plan_review` carries the fragment's roster block so
     plan-blitz never dispatches a roster-reader. A key with no resolvable value is omitted,
-    except `pluginAgentsAvailable`, which is always present. `sizing_abs` is None on a raw
+    except `pluginAgentsAvailable` and `leanAgentsAvailable`, which are always present. `sizing_abs` is None on a raw
     ask, whose sizing is minted in-run; the emitted call then binds `gateReportPath` itself.
     `chatty_run_id` set adds `chatty: True` and the `chattyReview` wave template."""
     available, _why = _plugin_agents_available(plugin_root, "")
@@ -240,6 +264,7 @@ def resolve(
     if sidecar:
         out["provisionSidecarCli"] = sidecar
     out["pluginAgentsAvailable"] = available
+    out["leanAgentsAvailable"] = lean_agents_arg(plugin_root)
     if plugin_root is not None:
         out["pluginRoot"] = str(plugin_root)
     if sizing_abs:

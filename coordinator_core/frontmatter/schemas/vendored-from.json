@@ -190,9 +190,9 @@
     "mirror_blob": "989bd28055942d54c6a5cff6d491cd011acd70eb"
   },
   "sizing-object.schema.json": {
-    "blob": "5148b3dd80a7facfef09b2a8a1740215060dfc01",
-    "doe_commit": "1f41e2a5be32cf327e74e793ca331b0f9a46b734",
-    "mirror_blob": "ac9b04a196c5ea3013d7b4cd928fc3107e5a9d84"
+    "blob": "a7ffb2c9f94e9400f830d3ba37ad02c7863ff78c",
+    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
+    "mirror_blob": "a7ffb2c9f94e9400f830d3ba37ad02c7863ff78c"
   },
   "spike-result.schema.json": {
     "blob": "7841a771783db326b190cb7cbf47aa94353d2b65",

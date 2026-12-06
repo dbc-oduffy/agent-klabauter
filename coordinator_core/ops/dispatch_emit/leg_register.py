@@ -165,15 +165,17 @@ REGISTER: tuple[LegDecl, ...] = (
         "ask", "ledger-fixer", "closes a same-reason re-halt's remaining ledger lines in-run",
         "edits code to close the unmet lines a refire alone would only re-halt on, so it runs on the executor tier",
     ),
+    _earns(
+        "ask", "owed-run", "performs the work an em-performed or memo-send owed row names, then records it with em-discharge",
+        "performs real work with its own tools that no relay or script can do, so it runs on the executor tier",
+    ),
     _earns("ask", "ledger-fix:", "fixes one reopened chunk behind a not_met ledger row inside its footprint; the chunks run in parallel"),
     _earns("ask", "ledger-reverify", "re-judges only the reopened rows and re-runs only the reopened chunks' scoped tests"),
     _earns("ask", "halt-fix", "closes the owned failing tests and blocked-slice findings inside the review footprint before the review_blocked halt"),
     _earns("ask", "halt-reverify", "re-runs only the owned failing ids on a haiku test-runner and re-reads the blocked slices' findings after a halt-fix leg; writes nothing"),
-    _earns("ask", "ledger-recovery-record", "writes recovery.json once the loop's final chunk statuses are known; a held-only run has no other agent to fold the write into"),
     _earns("ask", "remnant-complete", "completes the not_met remnant (unattributed or capped ledger rows, a not_met criterion, a delivery FAIL) inside its footprint; the judge stays read-only"),
     _earns("ask", "remnant-reverify", "re-runs the scoped tests and re-rules the ledger, criterion and delivery once after the remnant leg"),
     _earns("ask", "remnant-rejudge", "re-judges the capped ledger rows the remnant re-verify left not_met against the repaired tree; edits nothing"),
-    _earns("ask", "remnant-record", "records the remnant attempt under recovery.json's `remnant` key once the re-verify settled"),
     _earns(
         "ask", "writes-replan",
         "re-plans the rows the staged manifest owes as writes-undeclared-at-dispatch so each declares its writes",
@@ -224,11 +226,6 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns(
         "ask", "scope-admit",
         "lands the review halt-fix loop's add-task row and reads the refusal's live owners; runs on the gate shell type, not the plan author",
-    ),
-    _floor(
-        "ask", "gate",
-        "arm: an existing sizing, whose first leg it is; a raw ask's scout runs the gate in its tail, and an XS "
-        "sizing with no writes reads its footprint first because the gate's input is that agent's reply",
     ),
     _floor("ask", "commit", _COMMIT_FLOOR),
     _floor("ask", "halt-commit", _COMMIT_FLOOR),
@@ -308,7 +305,7 @@ class Disposition(str, Enum):
 _DISPOSITION_WORKFLOWS = ("ask", "emit", "review")
 
 #: Non-JUDGMENT dispositions. Two labels are split by arm in the plan's inventory but hold one key:
-#: ("ask", "size-retry") is its no-values arm (the values arm composes under `gate`), and
+#: ("ask", "size-retry") is its no-values arm, and
 #: ("ask", "verify") carries both the pre-rule fold and the fully-decided skip.
 _NON_JUDGMENT: dict[tuple[str, str], tuple[Disposition, str]] = {
     ("ask", "footprint"): (
@@ -320,7 +317,6 @@ _NON_JUDGMENT: dict[tuple[str, str], tuple[Disposition, str]] = {
         "fold condition: the engine pre-rule decides the ledger fields and --select-tests picks the tests; "
         "when nothing is owed the whole leg is skipped; otherwise the agent stays",
     ),
-    ("ask", "gate"): (Disposition.FLOOR, "the gate op where no agent precedes it, and the values arm of size-retry"),
     ("ask", "blitz-stage-read"): (Disposition.FLOOR, "stage op relay: plan-blitz readyOp-miss, stage-recover re-ask and roadmap staged-from-disk, none with a judgment agent to carry it"),
     ("ask", "commit"): (Disposition.FLOOR, _COMMIT_FLOOR),
     ("ask", "halt-commit"): (Disposition.FLOOR, _COMMIT_FLOOR),

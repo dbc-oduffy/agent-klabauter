@@ -144,3 +144,63 @@ def test_engine_stamp_pins_the_shipped_ref_not_the_checkout_head(tmp_path, monke
 
     monkeypatch.setattr(publish, "_SOURCE_REF_PINS", {})
     assert publish._round_engine_stamp(engine, {}) == f"sha:{head}"
+
+
+@pytest.fixture()
+def target_repo(tmp_path):
+    """(repo, sha): a second repo whose one commit the checkout does not hold."""
+    repo = tmp_path / "target-source"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "f.txt").write_text("target\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "target only")
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def _delegate_target(rnd, repo: Path, source_dir, monkeypatch, source_ref):
+    cc = rnd._commit_clone_module()
+    monkeypatch.setattr(rnd, "_REPO_ROOT", repo)
+    monkeypatch.setattr(rnd, "_bootstrap_engine", lambda: None)
+    monkeypatch.setattr(rnd, "_resolve_percolate_root", lambda override: "root")
+    monkeypatch.setattr(rnd, "_branch0_gate", lambda target, root: str(source_dir))
+    ran: list[Path] = []
+    monkeypatch.setattr(cc, "run_entry_from_clone", lambda clone, entry, argv: ran.append(clone) or 0)
+    return rnd._delegate_to_commit_clone(["agent-coordinator"], source_ref, "agent-coordinator", "agent-coordinator", None), ran
+
+
+def test_a_ref_held_only_by_the_target_source_repo_runs_the_code_from_checkout_head(
+    rnd, checkout, target_repo, monkeypatch
+):
+    repo, _shipped, head = checkout
+    source_dir, target_sha = target_repo
+    rc, ran = _delegate_target(rnd, repo, source_dir, monkeypatch, target_sha)
+
+    assert rc == 0
+    [clone] = ran
+    assert clone.name == head != target_sha
+
+
+def test_a_ref_absent_from_checkout_and_target_source_repo_refuses_naming_that_repo(
+    rnd, checkout, target_repo, monkeypatch, capsys
+):
+    repo, _shipped, _head = checkout
+    source_dir, _target_sha = target_repo
+    missing = "d" * 40
+    rc, ran = _delegate_target(rnd, repo, source_dir, monkeypatch, missing)
+
+    err = capsys.readouterr().err
+    assert rc == rnd._EXIT_FAIL
+    assert not ran
+    assert missing in err and str(source_dir) in err
+
+
+def test_a_ref_the_checkout_lacks_still_refuses_when_the_target_source_repo_is_the_checkout(
+    rnd, checkout, monkeypatch, capsys
+):
+    repo, _shipped, _head = checkout
+    rc, ran = _delegate_target(rnd, repo, repo, monkeypatch, "d" * 40)
+
+    assert rc == rnd._EXIT_FAIL
+    assert not ran
+    assert "is not a commit in this checkout" in capsys.readouterr().err

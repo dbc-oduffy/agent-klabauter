@@ -1,8 +1,10 @@
 """Engine-side staged twin: the launcher child's run script with its manifest inlined.
 
-A multi-ask launcher child receives no args and never calls ``workflow()``, so the stage op leaves a
-copy of the child's script whose ``STAGED_INLINE_SLOT`` line carries the sha-verified manifest text
-(``nested_run_contract.staged_twin_rel``); ``ensure_twin`` adds the run's escrowed token to that twin alone.
+A multi-ask launcher child never calls ``workflow()``, so the stage op leaves a copy of the child's
+script whose ``STAGED_INLINE_SLOT`` line carries the sha-verified inline manifest keys plus sha-checked
+part handles for every over-budget key (``nested_run_contract.staged_twin_rel``); the top-level launcher
+reads the parts and starts the twin with their texts as args. ``ensure_twin`` adds the run's escrowed
+token to that twin alone.
 No git, no subprocess.
 """
 
@@ -141,29 +143,99 @@ def _resume_block(root: Path, run_id: str) -> dict | None:
     return {key: block[key] for key in _nested.STAGED_RESUME_FIELDS}
 
 
-def _slim_manifest(raw: bytes, handle: Mapping) -> tuple[str, dict] | None:
-    """``(slim text, its handle)`` for a manifest with a ``rows`` list, else None (nothing to slim).
+_PART_KEY_BUDGET = 8192
+_PART_MARGIN = 64
 
-    Each row keeps ``SLIM_ROW_KEYS`` only; ``writes_count`` records the dropped ``writes`` length. Trap: a
-    slim row's ``writes`` is ``[]``, so a reader must resolve the full list from the spill."""
+
+def _canon(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _part_defaults() -> tuple[Callable[[str], str], int]:
+    """``(reader_script, READER_MAX_BYTES)`` of ``reply_sidecar``, imported at call time: that module imports this one."""
+    from coordinator_core.ops.dispatch_emit import reply_sidecar
+
+    return reply_sidecar.reader_script, reply_sidecar.READER_MAX_BYTES
+
+
+def _cut_parts(key_json: str, reader_script: Callable[[str], str], reader_max: int) -> list[tuple[str, bytes]]:
+    """``[(part text, its reader script bytes), ...]`` covering ``key_json`` in order, every reader at most ``reader_max``.
+
+    A part text is a JSON string literal of one slice, so ``_verifyReplyText`` accepts it. Trap: each cut is sized by
+    its ``reader_script`` bytes, never by raw length; the slice is escaped twice (the literal, then the reader's
+    own ``json.dumps``), so a quote-dense slice can quadruple."""
+    parts: list[tuple[str, bytes]] = []
+    start, total = 0, len(key_json)
+    span = reader_max
+    while start < total:
+        end = min(total, start + span)
+        while True:
+            text = json.dumps(key_json[start:end], ensure_ascii=True)
+            body = reader_script(text).encode("ascii")
+            if len(body) <= reader_max:
+                break
+            if end - start == 1:
+                raise ValueError(f"a one-character part reader is {len(body)} bytes, over the {reader_max} cap")
+            end = start + max(1, (end - start) * (reader_max - _PART_MARGIN) // len(body) - 1)
+        parts.append((text, body))
+        span = max(1, (end - start) * (reader_max - _PART_MARGIN) // len(body))
+        start = end
+    return parts
+
+
+def _split_manifest(
+    raw: bytes,
+    render: Callable[[dict], bytes],
+    handle: Mapping,
+    spill_rel: str,
+    max_bytes: int,
+    reader_script: Callable[[str], str],
+    reader_max: int,
+) -> tuple[bytes, dict[str, bytes]] | None:
+    """``(twin body, {part rel: reader script bytes})`` with the manifest split per top-level key, else None when no split fits.
+
+    Every key whose JSON exceeds ``_PART_KEY_BUDGET`` leaves the inline text; then, largest first, further keys leave
+    until the body fits ``max_bytes``, so many medium keys cannot sum over the cap. A leaving key's canonical JSON is
+    cut by ``_cut_parts``. Trap: None means even an all-parts body is over ``max_bytes``; nothing was written."""
     try:
         manifest = json.loads(raw)
     except ValueError:
         return None
-    rows = manifest.get("rows") if isinstance(manifest, dict) else None
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+    if not isinstance(manifest, dict):
         return None
-    slim_rows = []
-    for row in rows:
-        slim = {key: row[key] for key in _nested.SLIM_ROW_KEYS if key in row}
-        for key in _nested.SPILLED_ROW_KEYS:
-            if isinstance(row.get(key), list):
-                slim[key] = []
-        if isinstance(row.get("writes"), list):
-            slim["writes_count"] = len(row["writes"])
-        slim_rows.append(slim)
-    text = json.dumps({**manifest, "rows": slim_rows}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return text, {"path": handle.get("path"), "sha256": hashlib.sha256(text.encode("ascii")).hexdigest(), "bytes": len(text)}
+    key_json = {key: _canon(value) for key, value in manifest.items()}
+    by_size = sorted(manifest, key=lambda key: -len(key_json[key]))
+    leaving = [key for key in by_size if len(key_json[key]) > _PART_KEY_BUDGET]
+    queue = [key for key in by_size if key not in leaving]
+    cut: dict[str, list[tuple[str, bytes]]] = {}
+    while True:
+        for key in leaving:
+            if key not in cut:
+                cut[key] = _cut_parts(key_json[key], reader_script, reader_max)
+        text = _canon({key: manifest[key] for key in manifest if key not in leaving})
+        parts_key = {
+            key: [
+                {"path": _nested.staged_part_rel(hashlib.sha256(t.encode("ascii")).hexdigest()),
+                 "sha256": hashlib.sha256(t.encode("ascii")).hexdigest(), "bytes": len(t)}
+                for t, _ in cut[key]
+            ]
+            for key in leaving
+        }
+        body = render(
+            {
+                "handle": {"path": handle.get("path"), "sha256": hashlib.sha256(text.encode("ascii")).hexdigest(), "bytes": len(text)},
+                "text": text,
+                "full_handle": dict(handle),
+                _nested.STAGED_SPILL_KEY: spill_rel,
+                _nested.STAGED_PARTS_KEY: parts_key,
+            }
+        )
+        if len(body) <= max_bytes:
+            readers = {entry["path"]: reader for key in leaving for entry, (_, reader) in zip(parts_key[key], cut[key])}
+            return body, readers
+        if not queue:
+            return None
+        leaving.append(queue.pop(0))
 
 
 _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
@@ -415,6 +487,8 @@ def ensure_twin(
     refuse: Callable[[str], Exception],
     refuse_over_cap: Callable[[str], Exception] | None = None,
     source_receipt: dict | None = None,
+    reader_script: Callable[[str], str] | None = None,
+    reader_max_bytes: int | None = None,
 ) -> str | None:
     """Leave the staged twin for a launcher child's manifest; return its repo-relative path when the
     twin on disk now holds the body, else None (any other sidecar, a standalone run: no script or no slot).
@@ -424,8 +498,10 @@ def ensure_twin(
     ``refuse_over_cap`` (default ``refuse``) builds the one raised when the twin still exceeds ``max_bytes``
     after slimming; both are passed in so this module never imports ``reply_sidecar``.
     A body over ``max_bytes`` is first packed (repeated JSON strings become table references the twin rebuilds
-    losslessly, ``STAGED_UNPACK_JS``); only if still over, and the manifest has a ``rows`` list, is it slimmed:
-    row bulk (``SPILLED_ROW_KEYS``) leaves the inline text for a spill file beside the twin holding the full manifest.
+    losslessly, ``STAGED_UNPACK_JS``); only if still over is it split per top-level key (``_split_manifest``): the
+    keys that leave the inline text become sha-named part readers under ``STAGED_PART_ROOT`` (cut with
+    ``reader_script`` under ``reader_max_bytes``, both defaulting to ``reply_sidecar``'s), listed in the twin under
+    ``STAGED_PARTS_KEY``, and a spill file beside the twin keeps the full manifest.
     No write when the twin on disk is already identical. The run's escrowed token (if live) is inlined
     as ``runToken`` into the twin only.
 
@@ -490,24 +566,33 @@ def ensure_twin(
         raise refuse(f"staged twin write failed: {twin_rel!r} is outside {_RUN_DIR_ROOT}/")
     body = render({"handle": dict(handle), "text": raw.decode("ascii")})
     spill_target = None
+    part_files: dict[Path, bytes] = {}
     if len(body) > max_bytes:
         packed = _pack_manifest(raw.decode("ascii"))
         if packed is not None:
             packed_text, table = packed
             body = render({"handle": dict(handle), "text": packed_text, _nested.STAGED_PACK_KEY: table}, packed=True)
     if len(body) > max_bytes:
-        slim = _slim_manifest(raw, handle)
-        if slim is not None:
-            spill_rel = _nested.staged_spill_rel(run_id, sha)
-            spill_target = _path_guard.contained_path(Path(root) / spill_rel, [Path(root) / _RUN_DIR_ROOT])
-            if spill_target is None:
-                raise refuse(f"staged twin write failed: spill {spill_rel!r} is outside {_RUN_DIR_ROOT}/")
-            slim_text, slim_handle = slim
-            body = render(
-                {"handle": slim_handle, "text": slim_text, "full_handle": dict(handle), _nested.STAGED_SPILL_KEY: spill_rel}
-            )
+        spill_rel = _nested.staged_spill_rel(run_id, sha)
+        spill_target = _path_guard.contained_path(Path(root) / spill_rel, [Path(root) / _RUN_DIR_ROOT])
+        if spill_target is None:
+            raise refuse(f"staged twin write failed: spill {spill_rel!r} is outside {_RUN_DIR_ROOT}/")
+        script_of, reader_max = (reader_script, reader_max_bytes) if reader_script and reader_max_bytes else _part_defaults()
+        split = _split_manifest(raw, render, handle, spill_rel, max_bytes, script_of, reader_max)
+        if split is None:
+            spill_target = None
+        else:
+            body, readers = split
+            part_roots = [Path(root) / _nested.STAGED_PART_ROOT]
+            for part_rel, reader_body in readers.items():
+                part_target = _path_guard.contained_path(Path(root) / part_rel, part_roots)
+                if part_target is None:
+                    raise refuse(f"staged twin write failed: part {part_rel!r} is outside {_nested.STAGED_PART_ROOT}/")
+                part_files[part_target] = reader_body
     if len(body) > max_bytes:
         raise over_cap(f"{_nested.STAGED_TWIN_OVER_CAP_HEAD}: twin is {len(body)} bytes, over the {max_bytes}-byte cap")
+    for part_target, reader_body in part_files.items():
+        _land(part_target, reader_body, refuse, f"part {part_target.name}")
     if spill_target is not None:
         _land(spill_target, raw, refuse, f"spill {spill_target.name}")
     _land(target, body, refuse, twin_rel)

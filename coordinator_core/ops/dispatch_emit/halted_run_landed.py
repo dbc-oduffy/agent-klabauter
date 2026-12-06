@@ -247,12 +247,77 @@ def _sizing_plan(root: Path, run_id: str, marker: dict) -> Optional[str]:
     return None
 
 
+def _wired_proofs(root: Path, run_id: str, marker: dict) -> dict:
+    """``{row id: {command, output}}`` the landing credited with a re-run proof (``met_by_wired``), from *marker* merged over the run's landed marker on disk (a solo landing stamps the proof after *marker* was read)."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+    wired: dict = {}
+    try:
+        disk = halted_run._read(ask_contract.record_dir(root, run_id))
+    except (OSError, ValueError):
+        disk = None
+    for source in (disk, marker):
+        proof = source.get(MET_BY_WIRED_FIELD) if isinstance(source, dict) else None
+        if isinstance(proof, dict):
+            wired.update(proof)
+    return {str(row): entry for row, entry in sorted(wired.items(), key=lambda kv: str(kv[0])) if isinstance(entry, dict) and entry.get("command")}
+
+
+def _plan_id(root: Path, plan: str) -> Optional[str]:
+    """The ``plan_id`` frontmatter of the repo-relative *plan*; None when unreadable or absent."""
+    import yaml
+
+    from coordinator_core.frontmatter.primitives import split_frontmatter
+
+    try:
+        split = split_frontmatter((root / plan).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n"))
+        fm = (yaml.safe_load(split.fm_text) or {}) if split else {}
+    except (OSError, yaml.YAMLError):
+        return None
+    value = fm.get("plan_id") if isinstance(fm, dict) else None
+    return str(value) if value else None
+
+
+def _record_wired_rejudge(root: Path, run_id: str, sha: str, marker: dict, plan: str, proofs: dict, session_id: Optional[str]) -> dict:
+    """Write the one ``criterion-rejudge`` record the ledger's ``met_by_wired`` verdict stands for, so the judge-only review-stamp mints.
+
+    Returns ``{"rejudge_record": <rel path>}``, or ``{"rejudge_error": <reason>}`` when the plan has no id, the
+    record collides with an existing one, or the criterion is refused; never raises and never overwrites.
+    """
+    from coordinator_core.ops.dispatch_emit.reverify_delivery import record_criterion_rejudge
+
+    plan_id = _plan_id(root, plan)
+    if not plan_id:
+        return {"rejudge_error": f"{plan} carries no plan_id"}
+    base = marker.get("run_base_sha")
+    rows = [
+        {"id": row, "claim": "this-plan", "status": "met", "wired": True, "observed_ref": str(entry.get("command"))}
+        for row, entry in proofs.items()
+    ]
+    observation = "; ".join(
+        f"{row}: ledger met_by_wired: {entry.get('command')} -> {entry.get('output') or entry.get('observed') or ''}"
+        f"{' (recorded_at ' + entry['recorded_at'] + ')' if entry.get('recorded_at') else ''}".strip()
+        for row, entry in proofs.items()
+    )
+    try:
+        rel = record_criterion_rejudge(
+            repo_root=root, plan_id=plan_id, head_sha=sha,
+            criterion={"status": "met", "observation": observation, "register_rows": rows},
+            session_id=session_id or "", run_base_sha=base if isinstance(base, str) and _FULL_SHA.fullmatch(base) else None,
+            plan_path=plan,
+        )
+    except Exception as exc:  # noqa: BLE001 -- an exclusive-create collision or refusal is reported; the landing stands
+        return {"rejudge_error": f"{type(exc).__name__}: {exc}"}
+    return {"rejudge_record": rel}
+
+
 def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], session_id: Optional[str]) -> dict:
     """The reply's ``close`` and ``withheld`` for a run just recorded landed at *sha*.
 
     Writes the close-job record and launches it once; a failed write or launch reports
     ``launched: false`` and never fails the op. With a resolvable review record the review-stamp leg
-    is queued and handed it; otherwise that leg is settled ``review skipped: no-review-outcome``.
+    is queued and handed it; a landing carrying ``met_by_wired`` proof with no record queues it for the judge-only mint and
+    hands the wired row ids as ``ledger_met``/``ledger_judged``; otherwise that leg is settled ``review skipped: no-review-outcome``.
     """
     from datetime import datetime, timedelta
 
@@ -267,8 +332,15 @@ def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], sess
     deadline = datetime.now().astimezone() + timedelta(minutes=_CLOSE_JOB_WINDOW_MINUTES)
     try:
         record = _review_record(root, run_id, session_id)
+        proofs = _wired_proofs(root, run_id, marker)
+        wired_ids = sorted(proofs)
+        rejudge: dict = {}
         if record is not None:
             queued, settled, inputs = CLOSE_LEGS, None, {"review_record": record}
+        elif wired_ids:
+            rejudge = _record_wired_rejudge(root, run_id, sha, marker, plan, proofs, session_id)
+            queued, settled = CLOSE_LEGS, None
+            inputs = {"ledger_met": "met: " + ", ".join(wired_ids), "ledger_judged": wired_ids}
         else:
             queued = tuple(leg for leg in CLOSE_LEGS if leg != "review-stamp")
             settled = {"review-stamp": run_close.review_skipped("no-review-outcome")}
@@ -296,6 +368,7 @@ def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], sess
     close = {"job": job, "launched": launched, "queued": list(queued)}
     if launch_error is not None:
         close["error"] = launch_error
+    close.update(rejudge)
     return {"close": close, "blocking_rows": withheld}
 
 
@@ -326,6 +399,40 @@ def _commit_records(
         root, run_id, record_dir, f"dispatch.record_halted_run_landed: {run_id} landed at {sha[:12]}",
         closed=verified, allow_empty=allow_empty, extra_trailers=_trailer_tail(claims), covered=covered,
     )
+
+
+def _released_fires(root: Path, run_id: str, reply: Optional[dict]) -> list:
+    """Each fire call the close frees, once: *reply*'s ``released``, else a read-only ``release_view`` of the run's parent.
+
+    A reaped sibling status makes ``sibling_release`` yield None, so the parent is read from scratch, then from the
+    tracked per-run copy.
+    """
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
+    from coordinator_core.ops.dispatch_emit import run_close
+
+    released = list((reply or {}).get("released") or [])
+    if not released:
+        base = Path(root)
+        parent_id = run_close._own_parent_id(base, run_id, contract)
+        parent = run_close._load_parent(base, parent_id, contract) if parent_id else None
+        if parent is None and parent_id:
+            copy = run_close._read_json(base / contract.run_parent_copy_rel(run_id))
+            try:
+                parent = contract.ParentRecord.from_json(copy) if copy else None
+            except (ValueError, KeyError, TypeError):
+                parent = None
+        if parent is not None:
+            released = list(run_close.release_view(base, parent, own_run_id=run_id)[1].get("released") or [])
+    return list(dict.fromkeys(released))
+
+
+def _with_next_action(root: Path, run_id: str, out: dict, reply: Optional[dict] = None) -> dict:
+    """*out* with ``next_action`` naming each released successor fire call, once; unchanged when none is freed."""
+    fires = _released_fires(root, run_id, reply)
+    if fires:
+        calls = ", then ".join(f"`{call}`" for call in fires)
+        out["next_action"] = f"Next step, the only one: call {calls}, once each."
+    return out
 
 
 def _close_landed(
@@ -2231,10 +2338,10 @@ def _record_solo(
     if status == halted_run.STATUS_LANDED:
         landed = marker.get("sha")
         if isinstance(landed, str) and any(landed.startswith(s) for s in shas):
-            return {
+            return _with_next_action(root, run_id, {
                 "ok": True, "run_id": run_id, "sha": landed, "written": False,
                 **_close_landed(root, run_id, landed, session_id),
-            }
+            })
         return _refuse(f"{run_id} already landed at {marker.get('sha')}; nothing to record")
     if status == halted_run.STATUS_RESUMED:
         successor = _live_successor(root, run_id)
@@ -2347,10 +2454,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if status == contract.STATUS_LANDED:
         landed = prior.get("sha")
         if isinstance(landed, str) and any(landed.startswith(s) for s in shas):
-            return {
+            return _with_next_action(root, run_id, {
                 "ok": True, "run_id": run_id, "sha": landed, "written": False,
                 **_close_landed(root, run_id, landed, session_id),
-            }
+            })
         return _refuse(f"{run_id} already landed at {prior.get('sha')}; nothing to record")
     admitted = status == contract.STATUS_HALTED or (
         status == contract.STATUS_RUNNING and (in_run or _launcher_gone(Path(root), run_id) or _hand_landed(root, run_id, shas))
@@ -2382,4 +2489,4 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if reply is not None:
         out["siblings"] = reply
     out.update(_close_landed(root, run_id, sha, session_id, True, claims=echo))
-    return out
+    return _with_next_action(root, run_id, out, reply)

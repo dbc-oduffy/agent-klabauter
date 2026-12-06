@@ -23,10 +23,13 @@ from typing import Any, Callable, Optional
 from coordinator_core.ipc import register_op
 from coordinator_core.ops import rag_freshness
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_CITATION_UNBACKED
-from coordinator_core.ops.dispatch_emit import docs_check_citations, rag_use
+from coordinator_core.ops.dispatch_emit import agent_sidecar, docs_check_citations, rag_use
+from coordinator_core.subagent_sandbox import terse_reply
 from coordinator_core.win_portability import no_console_creationflags
 
+MISSING_REPORT_MARKER = "[report: sidecar report missing or unreadable]"
 OP_NAME = "dispatch.docs_check_rag_gate"
+DOCS_CHECK_REPORT_NAME = "docs-check-report.md"
 _HEAD_BYTES = 65536
 # One CLI name for probe and halt text: `rag_use` owns it, so no second literal can drift or be scrubbed.
 _CORPUS = rag_use._CLI
@@ -150,9 +153,30 @@ def _final_text(transcript: Path) -> str:
     return last
 
 
-def _unbacked_citations(run_dir: Path, agent_id: str) -> list:
-    """Citations in the checker's final text that no tool call anywhere in the run backs."""
-    cites = docs_check_citations.parse(_final_text(run_dir / f"agent-{agent_id}.jsonl"))
+def report_sidecar_path(run_id: str, label: str) -> str:
+    """Repo-relative path of the report the checker writes: its provisioned sidecar dir plus ``DOCS_CHECK_REPORT_NAME``.
+
+    Raises ValueError when ``run_id`` or ``label`` yields no valid sidecar segment.
+    """
+    return agent_sidecar.sidecar_dir("ask", run_id, label) + DOCS_CHECK_REPORT_NAME
+
+
+_REPORT_READ_BYTES = 1_000_000
+
+
+def _sidecar_report(root: str, run_id: str, label: str) -> tuple[str, str]:
+    """(path, text) of the checker's sidecar report; text is empty when absent or unreadable."""
+    try:
+        rel = report_sidecar_path(run_id, label)
+        with (Path(root) / rel).open("rb") as fh:
+            return rel, fh.read(_REPORT_READ_BYTES).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return "", ""
+
+
+def _unbacked_citations(run_dir: Path, agent_id: str, report: str = "", final: Optional[str] = None) -> list:
+    """Citations in the checker's final text and sidecar report that no tool call anywhere in the run backs."""
+    cites = docs_check_citations.parse((final if final is not None else _final_text(run_dir / f"agent-{agent_id}.jsonl")) + "\n" + report)
     if not cites:
         return []
     calls: list[tuple[str, str]] = []
@@ -179,6 +203,10 @@ def _unreadable(branch: str, reason: str, queryable: Any) -> dict:
                 "message": _down_message("engine_queryable_false", raw),
                 "reason": reason, "branch": "engine_queryable_false"}
     return {"verdict": rag_use.TRANSCRIPT_UNREADABLE, "reason": reason, "branch": branch}
+
+
+def _cite_label(c: Any) -> str:
+    return f"[{c.form}: {c.tool} {c.subject}]"
 
 
 def _headless_verdict(root: str, run_id: str, label: str, queryable: Any, branch: str, reason: str,
@@ -209,9 +237,9 @@ def _headless_verdict(root: str, run_id: str, label: str, queryable: Any, branch
         out = _unreadable("headless_transcript_unreadable", row.get("reason") or
                           f"headless checker {_CORPUS} coverage unavailable", queryable)
         if not citation_unknown:
-            out["unbacked"] = [f"[{c.form}: {c.tool} {c.subject}]" for c in missing]
+            out["unbacked"] = [_cite_label(c) for c in missing]
     else:
-        out = _judge(row, queryable, lambda: missing)
+        out = _judge(row, queryable, lambda _out: [_cite_label(c) for c in missing])
         if citation_unknown and out["verdict"] != rag_use.HALT_RAG_CORPUS_DOWN and out.get("branch") != "reprobe_recovered":
             out.update(verdict=rag_use.TRANSCRIPT_UNREADABLE, branch="headless_citation_evidence_incomplete",
                        reason="headless checker claims or run-wide invocation evidence unavailable")
@@ -282,10 +310,20 @@ def _verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _unreadable(
             "transcript_unreadable",
             f"transcript unreadable: {type(exc).__name__}: {exc}", queryable)
-    return _judge(row, queryable, lambda: _unbacked_citations(Path(run_dir), agent_id))
+
+    def check(out: dict) -> list:
+        report_path, report = _sidecar_report(root, run_id, label)
+        if report_path and report:
+            out["report_sidecar"] = report_path
+        final = _final_text(Path(run_dir) / f"agent-{agent_id}.jsonl")
+        if not report and terse_reply.parse_sidecar_marker(final):
+            return [MISSING_REPORT_MARKER]
+        return [_cite_label(c) for c in _unbacked_citations(Path(run_dir), agent_id, report, final)]
+
+    return _judge(row, queryable, check)
 
 
-def _judge(row: dict, queryable: Any, check_citations: Callable[[], list]) -> dict:
+def _judge(row: dict, queryable: Any, check_citations: Callable[[dict], list]) -> dict:
     calls, failed = int(row.get("rag_calls") or 0), int(row.get("rag_failed") or 0)
     timeouts, refused = int(row.get("rag_timeouts") or 0), int(row.get("rag_refused") or 0)
     verdict = rag_use.docs_check_rag_verdict(
@@ -310,10 +348,10 @@ def _judge(row: dict, queryable: Any, check_citations: Callable[[], list]) -> di
             return out
     if verdict == rag_use.RAG_NOT_USED:
         out["branch"] = "zero_rag_calls"
-    missing = check_citations()
-    if missing:
+    unbacked = check_citations(out)
+    if unbacked:
         out["verdict"] = HALT_CITATION_UNBACKED
-        out["unbacked"] = [f"[{c.form}: {c.tool} {c.subject}]" for c in missing]
+        out["unbacked"] = unbacked
     else:
         out["unbacked"] = []
     return out

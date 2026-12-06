@@ -447,6 +447,40 @@ def test_halted_runs_withheld_path_owns_nothing(owned_repo, monkeypatch: pytest.
     assert not _post_fire_advised(mod.op(_edit(owned_repo, "scripts/withheld.py")))
 
 
+def test_live_run_ids_includes_a_native_codex_fire_without_harness_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.session import engine_route_state as ers
+
+    seen = []
+    monkeypatch.setattr(ers, "native_live_run_ids", lambda root, sid, prior=None: seen.append(prior) or ["7be471"])
+    monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
+    monkeypatch.setattr(wrd, "_halted", lambda root, rid: False)
+    _runs(monkeypatch, [])
+    assert pf.live_run_ids("codex-sid", str(tmp_path)) == ["7be471"]
+    assert seen == [None]
+
+
+def test_native_run_that_landed_is_not_live(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.session import engine_route_state as ers
+
+    monkeypatch.setattr(ers, "native_live_run_ids", lambda root, sid, prior=None: ["7be471"])
+    monkeypatch.setattr(wrd, "_landed", lambda root, rid: True)
+    _runs(monkeypatch, [])
+    assert pf.live_run_ids("codex-sid", str(tmp_path)) == []
+
+
+def test_native_and_harness_ids_are_not_duplicated_in_live_run_ids(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.session import engine_route_state as ers
+
+    monkeypatch.setattr(ers, "native_live_run_ids", lambda root, sid, prior=None: ["run-l"])
+    monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
+    monkeypatch.setattr(wrd, "_halted", lambda root, rid: False)
+    _runs(monkeypatch, ["run-l"])
+    assert pf.live_run_ids("s1", str(tmp_path)) == ["run-l"]
+
+
 def test_native_fire_retains_the_open_em_row_exemption(em_repo, monkeypatch):
     from coordinator_core.session import engine_route_state
 

@@ -30,6 +30,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 READY_SECONDS = 20
@@ -38,8 +42,12 @@ EXPECTED_MODEL_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
 from cc_invoke import ensure_engine_on_path  # noqa: E402
 
-ensure_engine_on_path(__file__)
-from coordinator_core.codex_status import session_server  # noqa: E402
+
+def _session_server() -> "ModuleType":
+    """The engine's codex session_server module, with the engine on sys.path first."""
+    ensure_engine_on_path(__file__)
+    from coordinator_core.codex_status import session_server
+    return session_server
 
 
 def load_sibling(name):
@@ -64,8 +72,10 @@ def daemon_live(sock):
         s.close()
 
 
-def daemon_argv(codex, sock, default_sock, concurrency=session_server.CONCURRENCY_DEFAULT) -> tuple[list[str], bool]:
-    """argv that brings the daemon up on `sock` with the `concurrency` cap, and whether it must be detached."""
+def daemon_argv(codex, sock, default_sock, concurrency=None) -> tuple[list[str], bool]:
+    """argv that brings the daemon up on `sock` with the `concurrency` cap (None: the engine default), and whether it must be detached."""
+    if concurrency is None:
+        concurrency = _session_server().CONCURRENCY_DEFAULT
     if sock == default_sock:
         return [codex, "app-server", "daemon", "start", "-c", concurrency], False
     return [codex, "app-server", "-c", concurrency, "--listen", f"unix://{sock}"], True
@@ -87,7 +97,7 @@ def split_concurrency(args) -> tuple[list[str], str | None]:
             kept.append(arg)
             i += 1
             continue
-        if setting.split("=", 1)[0].strip() == session_server.CONCURRENCY_KEY:
+        if setting.split("=", 1)[0].strip() == _session_server().CONCURRENCY_KEY:
             value = setting.strip()
         else:
             kept.extend(args[i:i + step])
@@ -97,7 +107,7 @@ def split_concurrency(args) -> tuple[list[str], str | None]:
 
 def ensure_daemon(codex, sock, default_sock, run=subprocess.run, popen=subprocess.Popen,
                   live=daemon_live, sleep=time.sleep, ready_seconds=READY_SECONDS,
-                  concurrency=session_server.CONCURRENCY_DEFAULT) -> bool:
+                  concurrency=None) -> bool:
     """Start the daemon when none is live; raise RuntimeError if it is not accepting in time.
 
     A daemon already live keeps the cap it started with; `concurrency` applies only to a daemon this call starts."""
@@ -124,7 +134,7 @@ WS_HOST = "127.0.0.1"
 
 def ws_port_file(codex_home, cwd) -> Path:
     """The port file under `codex_home` for the ws app-server serving launch directory `cwd`: one file, so one server, per directory."""
-    return session_server.directory_port_file(codex_home, cwd)
+    return _session_server().directory_port_file(codex_home, cwd)
 
 
 def ws_live(port) -> bool:
@@ -143,8 +153,10 @@ def free_loopback_port() -> int:
         return s.getsockname()[1]
 
 
-def ws_daemon_argv(codex, port, concurrency=session_server.CONCURRENCY_DEFAULT) -> list[str]:
-    """argv for a detached app-server listening on loopback ws `port` with the `concurrency` cap."""
+def ws_daemon_argv(codex, port, concurrency=None) -> list[str]:
+    """argv for a detached app-server listening on loopback ws `port` with the `concurrency` cap (None: the engine default)."""
+    if concurrency is None:
+        concurrency = _session_server().CONCURRENCY_DEFAULT
     return [codex, "app-server", "-c", concurrency, "--listen", f"ws://{WS_HOST}:{port}"]
 
 
@@ -181,7 +193,7 @@ def _take_lock(lock, stale_seconds) -> bool:
 
 
 def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sleep=time.sleep,
-                     ready_seconds=READY_SECONDS, concurrency=session_server.CONCURRENCY_DEFAULT,
+                     ready_seconds=READY_SECONDS, concurrency=None,
                      alloc=free_loopback_port, env=None, cwd=None) -> tuple[int, bool]:
     """(port, started): reuse the daemon recorded in `port_file` when it is live, else start one on a fresh port.
 
@@ -341,7 +353,7 @@ def redirected_streams() -> dict[str, object]:
 
 
 def main(argv=None) -> int:
-    ensure_engine_on_path(__file__)
+    session_server = _session_server()
     for name in (session_server.SOCK_ENV, session_server.HOST_PID_ENV):
         os.environ.pop(name, None)
     args = list(sys.argv[1:] if argv is None else argv)

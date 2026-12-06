@@ -66,6 +66,23 @@ def _payload_sha(payload: Any) -> Optional[str]:
     return sha if isinstance(sha, str) and len(sha) == 40 else None
 
 
+def _running(root: Path, run_id: str) -> bool:
+    """True when the run holds a live token or escrow, or its marker no longer reads `halted`; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run, run_token
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        if run_token.escrowed(root, run_id) is not None:
+            return True
+        for rec in run_token.live_records(root):
+            if rec.get("run_id") == run_id and not run_token._predates_halt(root, rec):
+                return True
+        marker = halted_run.read_strict(record_dir(root, run_id))
+        return isinstance(marker, dict) and marker.get("status") != halted_run.STATUS_HALTED
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _flag_of(root: Path, record: dict) -> Optional[str]:
     flag = record.get("flag")
     if isinstance(flag, str) and flag:
@@ -193,7 +210,7 @@ def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> 
     if record is None:
         return _err(f"dispatch.stage_wait_status: no stage wait record for run {run_id}")
     moment = time.time() if now is None else now
-    started = bool(record.get("started"))
+    started = bool(record.get("started")) and (record.get("resume_action", "refire") != "refire" or _running(base, run_id))
     blockers: list[dict[str, Any]] = []
     sha = record.get("sha") if isinstance(record.get("sha"), str) else None
     dead = False

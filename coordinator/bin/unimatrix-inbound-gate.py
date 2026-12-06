@@ -49,7 +49,11 @@ SSH_TIMEOUT_S = 60
 # Interpreter candidates tried on the far box in order (homebrew first: a stock /usr/bin/python3 may be 3.9).
 _PY_CANDIDATES = ("/opt/homebrew/bin/python3", "python3", '"$HOME/.pyenv/shims/python3"', "/usr/local/bin/python3",
                   "/usr/bin/python3")
-_FAR_SEND_PATH = "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/unimatrix-send"
+_FAR_SETTINGS_HOME_SH = (
+    'H="${COORDINATOR_SETTINGS_HOME:-}"; N="$HOME/.agent-coordinator-settings"; L="$HOME/.coordinator-claude-settings"; '
+    'if [ -z "$H" ]; then H="$N"; if [ ! -e "$N" ] && [ -e "$L" ]; then H="$L"; fi; '
+    'elif [ "${H%/}" = "$L" ] && [ -e "$N" ]; then H="$N"; fi; ')
+_FAR_SEND_PATH = "$H/bin/unimatrix-send"
 REQUIRED_KEY = "unimatrix.inbound_gate_boxes"
 
 ARRIVED = "arrived"
@@ -68,6 +72,12 @@ READ_KEY = object()  # main(required=READ_KEY) reads REQUIRED_KEY; an explicit s
 
 # Registry fields that mark a mirror of a far session; the router and relay exclude the same set.
 _MIRROR_MARKERS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid")
+_OWN_SESSION_ENV_VARS = (
+    "CLAUDE_CODE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "COORDINATOR_SESSION_ID",
+    "CODEX_SESSION_ID",
+)
 
 
 def _sibling(rel: str, key: str) -> Any:
@@ -98,11 +108,12 @@ def new_probe(box: str) -> str:
 def local_target(entries: Any, name: str | None = None, session_id: str | None = None) -> tuple[str, str] | None:
     """(name, session id) of the local session the probes go to, or None.
 
-    An explicit name+id wins; else the entry named `name`, else the first live non-mirror entry."""
+    An explicit name+id wins; else the entry named `name`, else the first live non-mirror, non-transport entry."""
     if name and session_id:
         return name, session_id
     rows = [e for e in entries if isinstance(e, dict) and isinstance(e.get("name"), str)
-            and isinstance(e.get("sessionId"), str) and not any(e.get(k) for k in _MIRROR_MARKERS)]
+            and isinstance(e.get("sessionId"), str) and not any(e.get(k) for k in _MIRROR_MARKERS)
+            and not e.get("unimatrixTransport") and e.get("vendor") != "transport"]
     if name:
         rows = [e for e in rows if e["name"] == name]
     else:
@@ -116,8 +127,14 @@ def local_target(entries: Any, name: str | None = None, session_id: str | None =
         # for it (2026-11-26: every probe refused "ambiguous" on an agy leg) and a pending leg may not listen.
         # trap: an arbitrary first row is some peer's live EM inbox (2026-11-28: probes landed in example-game-repo's EM);
         # the publishing session itself is the sink, else the group EM, whose lane the transport is.
-        own = os.environ.get("CLAUDE_CODE_SESSION_ID")
-        rows.sort(key=lambda e: (e["sessionId"] != own, not e["name"].startswith("group-em"),
+        own_ids = {v for k in _OWN_SESSION_ENV_VARS if (v := (os.environ.get(k) or "").strip())}
+
+        def _is_own(e: dict) -> bool:
+            if not own_ids:
+                return False
+            return e["sessionId"] in own_ids or (isinstance(e.get("target"), str) and e["target"] in own_ids)
+
+        rows.sort(key=lambda e: (not _is_own(e), not e["name"].startswith("group-em"),
                                  e.get("vendor") not in (None, "claude"), bool(e.get("leg_mode"))))
     return (rows[0]["name"], rows[0]["sessionId"]) if rows else None
 
@@ -171,7 +188,7 @@ def far_send_command() -> str:
     The non-interactive ssh PATH carries neither the settings-home `bin/` nor a usable python everywhere, so
     neither is assumed; the snippet is plain sh that zsh and bash both accept."""
     cands = " ".join(_PY_CANDIDATES)
-    return ('s() ( F="' + _FAR_SEND_PATH + '"; if [ "$(head -c 2 "$F")" = "#!" ]; then '
+    return ('s() ( ' + _FAR_SETTINGS_HOME_SH + 'F="' + _FAR_SEND_PATH + '"; if [ "$(head -c 2 "$F")" = "#!" ]; then '
             'for c in ' + cands + '; do if "$c" -c "import sys; sys.exit(sys.version_info < (3, 11))" '
             '>/dev/null 2>&1; then PY="$c"; break; fi; done; [ -n "$PY" ] || { echo "no python3>=3.11 on this box" >&2; exit 127; }; '
             'exec "$PY" "$F" "$@"; fi; exec "$F" "$@"); s')
@@ -185,7 +202,10 @@ def _windows_probe_command(addressed: str, name: str, text: str) -> str:
     recipients = ", ".join(literal(target) for target in dict.fromkeys((addressed, name)))
     script = f"""
 $root = $env:COORDINATOR_SETTINGS_HOME
-if (!$root) {{ $root = Join-Path $HOME '.coordinator-claude-settings' }}
+$new = Join-Path $HOME '.agent-coordinator-settings'
+$old = Join-Path $HOME '.coordinator-claude-settings'
+if (!$root) {{ if ((Test-Path $old) -and !(Test-Path $new)) {{ $root = $old }} else {{ $root = $new }} }}
+elseif ((Test-Path $new) -and ($root.TrimEnd('\\', '/') -ieq $old)) {{ $root = $new }}
 $sender = Join-Path $root 'unimatrix/unimatrix-send.py'
 foreach ($python in 'py', 'python', 'python3') {{
     $exe = Get-Command $python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

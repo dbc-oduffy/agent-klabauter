@@ -205,13 +205,75 @@ def _needed_paths(records: Iterable[Tuple[str, ImportRecord]]) -> Set[str]:
     return needed
 
 
+class _FileState:
+    """What `detect` learned about one gate file from its landed text; valid while that text and the
+    gate membership of `deps` are unchanged."""
+
+    __slots__ = ("text", "is_import", "aliases", "alias_files", "records", "refs", "needed", "deps", "key",
+                 "check_findings", "attr_findings")
+
+    def __init__(self, text: str, is_import: bool, aliases: Dict[str, frozenset], alias_files: frozenset) -> None:
+        self.text = text
+        self.is_import = is_import
+        self.aliases = aliases
+        self.alias_files = alias_files
+        self.records: Optional[List[ImportRecord]] = None
+        self.refs: Optional[List[AttrRef]] = None
+        self.needed: Set[str] = set()
+        self.deps: frozenset = alias_files
+        self.key: Optional[tuple] = None
+        self.check_findings: List[LeakFinding] = []
+        self.attr_findings: List[LeakFinding] = []
+
+
+class DetectCache:
+    """State that survives successive `detect` calls over one unchanging tree and one HEAD: stat answers,
+    worktree texts, the shared HEAD view, per-file prefilter results and per-file findings.
+
+    Invariant: the caller writes nothing under `root` and passes the same `head` between calls; only the
+    gate (and what `landed_text` answers for a path that left it) may differ. A file's findings are reused
+    until the gate membership of a path it consulted changes."""
+
+    def __init__(self) -> None:
+        self._is_file: Dict[str, bool] = {}
+        self._differs: Dict[str, bool] = {}
+        self.wt_texts: Dict[str, Optional[str]] = {}
+        self.files: Dict[str, _FileState] = {}
+        self._view: Optional[HeadView] = None
+        self._view_paths: Set[str] = set()
+
+    def is_file(self, root: Path, rel: str) -> bool:
+        found = self._is_file.get(rel)
+        if found is None:
+            found = self._is_file[rel] = (root / rel).is_file()
+        return found
+
+    def view_for(self, root: Path, paths: Iterable[str]) -> HeadView:
+        """One HEAD view covering every path asked for so far; rebuilt over the union only when `paths` adds one."""
+        want = set(paths)
+        if self._view is None or not want <= self._view_paths:
+            self._view_paths |= want
+            self._view = HeadView(root, self._view_paths)
+        return self._view
+
+    def differs(self, view: HeadView, rel: str) -> bool:
+        found = self._differs.get(rel)
+        if found is None:
+            found = self._differs[rel] = view.worktree_differs(rel)
+        return found
+
+
 class _Closure:
-    def __init__(self, root: Path, gate: Set[str], view: HeadView, landed_text: Optional[LandedText] = None) -> None:
+    def __init__(
+        self, root: Path, gate: Set[str], view: HeadView, landed_text: Optional[LandedText] = None,
+        cache: Optional[DetectCache] = None,
+    ) -> None:
         self.root = root
         self.gate = gate
         self.view = view
         self.landed_text = landed_text
-        self._wt_texts: Dict[str, Optional[str]] = {}
+        self._cache = cache
+        self._wt_texts: Dict[str, Optional[str]] = cache.wt_texts if cache is not None else {}
 
     def worktree_text(self, rel: str) -> Optional[str]:
         """Worktree text of ``rel``, read once per closure: one read per declared path, not per imported name."""
@@ -222,6 +284,8 @@ class _Closure:
     def worktree_has(self, path: str) -> bool:
         if self.landed_text is not None and path in self.gate:
             return self.landed_text(path) is not None
+        if self._cache is not None:
+            return self._cache.is_file(self.root, path)
         return (self.root / path).is_file()
 
     def post_has(self, path: str) -> bool:
@@ -494,66 +558,84 @@ def residue_findings(
     return sorted(findings.values(), key=lambda f: (f.path, f.line, f.detail))
 
 
+def _file_state(rel: str, wt_text: str, head: HeadView) -> _FileState:
+    added = added_lines(head.head_text(rel), wt_text)
+    is_import = any(_IMPORT_LINE.match(text) for _, text in added)
+    aliases = _alias_hits(wt_text, rel, added)
+    pfx = prefixes(rel)
+    alias_files = frozenset(f for mods in aliases.values() for mod in mods for f in module_files(mod, pfx))
+    return _FileState(wt_text, is_import, aliases, alias_files)
+
+
+def _refresh(rel: str, st: _FileState, is_attr: bool) -> None:
+    """Parse `st.text` once and recompute the file's own findings; `st.deps` records every path they consulted."""
+    tree = _parse(st.text) if st.records is None or (is_attr and st.refs is None) else None
+    if st.records is None:
+        st.records = collect_imports(tree)[0] if tree is not None and st.is_import else []
+    if is_attr and st.refs is None:
+        st.refs = attribute_refs(tree, rel) if tree is not None else []
+    refs = st.refs if is_attr and st.refs is not None else []
+    needed = _needed_paths((rel, rec) for rec in st.records)
+    pfx = prefixes(rel)
+    for ref in refs:
+        needed.update(module_files(ref.module.split(".")[0], pfx))
+        needed.update(module_files(ref.module, pfx))
+        needed.update(module_files(f"{ref.module}.{ref.name}", pfx))
+    st.needed = needed
+    st.deps = st.alias_files | needed
+
+
 def detect(
-    root: Path, gate_paths: Sequence[str], head: HeadView, *, landed_text: Optional[LandedText] = None
+    root: Path, gate_paths: Sequence[str], head: HeadView, *, landed_text: Optional[LandedText] = None,
+    cache: Optional[DetectCache] = None,
 ) -> List[LeakFinding]:
-    """Findings for `gate_paths`. `landed_text(rel)` supplies a gate path's bytes (None = absent) in place of the worktree's."""
+    """Findings for `gate_paths`. `landed_text(rel)` supplies a gate path's bytes (None = absent) in place of the worktree's.
+
+    `cache` carries work between calls of one caller over an unchanging tree (see `DetectCache`); the findings
+    are those a cache-less call returns."""
     root = Path(root)
+    cache = cache if cache is not None else DetectCache()
     gate = set(gate_paths)
-    texts: Dict[str, str] = {}
-    import_files: Set[str] = set()
-    hits: Dict[str, Dict[str, frozenset]] = {}
+    states: Dict[str, _FileState] = {}
     for rel in sorted(p for p in gate if p.endswith(".py")):
         wt_text = landed_text(rel) if landed_text is not None else _read_text(root / rel)
         if wt_text is None:
             continue
-        added = added_lines(head.head_text(rel), wt_text)
-        texts[rel] = wt_text
-        if any(_IMPORT_LINE.match(text) for _, text in added):
-            import_files.add(rel)
-        alias_map = _alias_hits(wt_text, rel, added)
-        if alias_map:
-            hits[rel] = alias_map
-    probe: Set[str] = set()
-    for rel, alias_map in hits.items():
-        for mods in alias_map.values():
-            for mod in mods:
-                probe.update(f for f in module_files(mod, prefixes(rel)) if (root / f).is_file())
-    probe_view = HeadView(root, probe) if probe else None
+        st = cache.files.get(rel)
+        if st is None or st.text != wt_text:
+            st = cache.files[rel] = _file_state(rel, wt_text, head)
+        states[rel] = st
+    if landed_text is None:
+        cache.wt_texts.update((rel, st.text) for rel, st in states.items())
+    probe = {f for st in states.values() for f in st.alias_files if cache.is_file(root, f)}
+    probe_view = cache.view_for(root, probe) if probe else None
     attr_files: Set[str] = set()
     if probe_view is not None:
-        for rel, alias_map in hits.items():
-            if any(f in gate or probe_view.worktree_differs(f) for mods in alias_map.values() for mod in mods for f in module_files(mod, prefixes(rel)) if f in probe):
+        for rel, st in states.items():
+            if any(f in gate or cache.differs(probe_view, f) for f in st.alias_files if f in probe):
                 attr_files.add(rel)
-    parsed: List[Tuple[str, ImportRecord]] = []
-    refs: List[Tuple[str, AttrRef]] = []
-    for rel in sorted(import_files | attr_files):
-        tree = _parse(texts[rel])
-        if tree is None:
-            continue
-        if rel in import_files:
-            records, _ = collect_imports(tree)
-            parsed.extend((rel, rec) for rec in records)
-        if rel in attr_files:
-            refs.extend((rel, ref) for ref in attribute_refs(tree, rel))
-    if not parsed and not refs:
-        return []
-    needed = _needed_paths(parsed)
-    for rel, ref in refs:
-        pfx = prefixes(rel)
-        needed.update(module_files(ref.module.split(".")[0], pfx))
-        needed.update(module_files(ref.module, pfx))
-        needed.update(module_files(f"{ref.module}.{ref.name}", pfx))
-    closure = _Closure(root, gate, HeadView(root, needed), landed_text)
-    if landed_text is None:
-        closure._wt_texts.update(texts)
-    findings: List[LeakFinding] = []
-    for rel, rec in parsed:
-        findings.extend(closure.check(rel, rec))
-    for rel, ref in refs:
-        finding = _check_attr(closure, rel, ref)
-        if finding is not None:
-            findings.append(finding)
+    todo = [rel for rel in sorted(states) if states[rel].is_import or rel in attr_files]
+    stale: List[str] = []
+    for rel in todo:
+        st = states[rel]
+        if st.key is None or st.key != (rel in attr_files, frozenset(d for d in st.deps if d in gate)):
+            _refresh(rel, st, rel in attr_files)
+            st.key = (rel in attr_files, frozenset(d for d in st.deps if d in gate))
+            stale.append(rel)
+    if stale:
+        needed: Set[str] = set()
+        for rel in stale:
+            needed |= states[rel].needed
+        closure = _Closure(root, gate, cache.view_for(root, needed | probe), landed_text, cache)
+        for rel in stale:
+            st = states[rel]
+            st.check_findings = [f for rec in st.records or () for f in closure.check(rel, rec)]
+            st.attr_findings = [
+                f for ref in (st.refs if rel in attr_files and st.refs else ())
+                for f in (_check_attr(closure, rel, ref),) if f is not None
+            ]
+    findings: List[LeakFinding] = [f for rel in todo for f in states[rel].check_findings]
+    findings.extend(f for rel in todo for f in states[rel].attr_findings)
     return _annotate_owners(root, findings)
 
 

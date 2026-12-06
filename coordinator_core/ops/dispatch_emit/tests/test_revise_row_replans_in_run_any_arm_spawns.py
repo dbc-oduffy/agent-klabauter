@@ -32,6 +32,7 @@ def test_live_revise_adding_a_row_is_neither_refused_nor_told_to_resize(repo, mo
     rl.start(repo, "ra1")
     rl.bind(repo, "ra1", SIZING_REL)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": "ra1", "verbatim": "also refuse undeclared writes"}, repo_root=repo)
     assert out["ok"] is True and out["refused"] == []
     assert "resize" not in out and "no re-plan leg" not in out.get("warning", "")

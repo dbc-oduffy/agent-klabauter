@@ -140,7 +140,7 @@ def _judge(outcome: dict) -> tuple:
     if not isinstance(criterion, dict):
         return "none", None, False
     status = criterion.get("status")
-    judge = status if status in ("met", "not_met", "indeterminate") else "none"
+    judge = status if status in ("met", "not_met", "indeterminate", "engine_judge_missing") else "none"
     obs = criterion.get("observation")
     obs_ok = isinstance(obs, str) and bool(obs.strip())
     tests = review.get("tests")

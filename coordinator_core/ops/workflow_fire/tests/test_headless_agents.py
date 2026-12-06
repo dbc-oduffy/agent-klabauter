@@ -257,23 +257,6 @@ def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
     assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
 
 
-def _grant_admits(rule: str, command: str) -> bool:
-    """A Claude `Tool(prefix:*)` allow rule matches a command that is the prefix, or the prefix and a space onward."""
-    tool, _, rest = rule.partition("(")
-    prefix = rest[:-len(":*)")]
-    return rule.endswith(":*)") and (command == prefix or command.startswith(prefix + " "))
-
-
-def _invoke_grants(argv: list[str]) -> list[str]:
-    return [t for t in argv[argv.index("--allowedTools") + 1:] if not t.startswith("mcp__") and "(" in t]
-
-
-_CHAINED_OPS = (
-    "coordinator-invoke dispatch.land_run '{\"run_id\":\"r\"}'",
-    "coordinator-invoke dispatch.emit '{\"plan\":\"p\"}'",
-)
-
-
 def test_claude_worker_rag_grant_covers_every_tool_the_prefetch_prompt_names() -> None:
     from coordinator_core.ops.dispatch_emit import pipeline_compose
 
@@ -284,39 +267,20 @@ def test_claude_worker_rag_grant_covers_every_tool_the_prefetch_prompt_names() -
             "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol"} <= granted
 
 
-def test_claude_worker_argv_grants_coordinator_invoke_in_posix_bash_form(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "posix")
-    grants = _invoke_grants(_claude_argv(tmp_path, monkeypatch, "claude"))
-    assert grants and all(g.startswith("Bash(") for g in grants)
-    assert tuple(grants) == headless_agents.claude_worker_invoke_tools("posix")
-    for command in _CHAINED_OPS:
-        assert any(_grant_admits(g, command) for g in grants)
-    quoted = [g for g in grants if "/bin/coordinator-invoke" in g]
-    assert quoted
-    for command in _CHAINED_OPS:
-        spelled = command.replace("coordinator-invoke", quoted[0][len("Bash("):-len(":*)")], 1)
-        assert _grant_admits(quoted[0], spelled)
+@pytest.mark.parametrize("os_name", ["posix", "nt"])
+def test_claude_worker_argv_carries_no_coordinator_invoke_allowlist(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, os_name: str) -> None:
+    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: os_name)
+    argv = _claude_argv(tmp_path, monkeypatch, "claude")
+    granted = argv[argv.index("--allowedTools") + 1:]
+    assert tuple(t for t in granted if not t.startswith("--"))[:len(headless_agents.CLAUDE_WORKER_RAG_TOOLS)] \
+        == headless_agents.CLAUDE_WORKER_RAG_TOOLS
+    assert not any("coordinator-invoke" in t or "(" in t for t in granted)
 
 
-def test_claude_worker_argv_grants_coordinator_invoke_in_windows_powershell_form(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "nt")
-    grants = _invoke_grants(_claude_argv(tmp_path, monkeypatch, "claude"))
-    assert grants == ["PowerShell(coordinator-invoke:*)"]
-    for command in _CHAINED_OPS:
-        assert _grant_admits(grants[0], command)
-
-
-def test_claude_worker_invoke_grant_is_scoped_to_coordinator_invoke_and_nothing_wider() -> None:
-    for os_name in ("posix", "nt"):
-        for rule in headless_agents.claude_worker_invoke_tools(os_name):
-            assert rule.endswith(":*)")
-            assert not _grant_admits(rule, "rm -rf /")
-            assert not _grant_admits(rule, "coordinator-invoker dispatch.emit '{}'")
-            assert not _grant_admits(rule, "python -c 'print(1)'")
-    assert all(r.startswith(("Bash(", "PowerShell(")) and "coordinator-invoke" in r
-               for os_name in ("posix", "nt") for r in headless_agents.claude_worker_invoke_tools(os_name))
+def test_per_command_invoke_allowlist_is_deleted() -> None:
+    assert not hasattr(headless_agents, "claude_worker_invoke_tools")
+    assert not [n for n in dir(headless_agents) if n.startswith("CLAUDE_WORKER_" "INVOKE")]
 
 
 def test_codex_worker_argv_carries_no_allowed_tools_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -957,15 +921,15 @@ def test_live_fire_53662a32_malformed_reply_is_reasked_once_then_halts(tmp_path:
 
 def test_codex_runner_route_reasks_a_malformed_commit_leg_reply_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """headless.execute drives every leg, commit and halt-commit included, through codex_runner.workflow.run_agent."""
-    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1}"}', '{"arm": "a", "n": 1}'])
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1,}', '{"arm": "a", "n": 1}'])
     got = agents.run_agent("commit", {"schema": _ARM_SCHEMA, "label": "halt-commit"}, repo_root=tmp_path,
                            artifact_dir=tmp_path / "a")
     assert got == {"arm": "a", "n": 1} and count.read_text() == "2"
 
 
 def test_codex_runner_route_names_the_parse_failure_after_one_reask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1}"}'])
-    with pytest.raises(agents.AgentFailed, match="Extra data"):
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1,}'])
+    with pytest.raises(agents.AgentFailed, match="Illegal trailing comma|Expecting property name"):
         agents.run_agent("commit", {"schema": _ARM_SCHEMA, "label": "halt-commit"}, repo_root=tmp_path,
                          artifact_dir=tmp_path / "a")
     assert count.read_text() == "2"

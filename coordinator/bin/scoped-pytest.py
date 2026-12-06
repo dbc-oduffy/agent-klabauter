@@ -28,7 +28,10 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run = _import_main()
     except (RuntimeError, ImportError) as exc:
-        print(f"scoped-pytest: engine unavailable: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("scoped-pytest", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     return run(args)
 

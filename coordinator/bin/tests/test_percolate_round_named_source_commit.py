@@ -111,7 +111,7 @@ def test_round_pins_remote_tip_before_delegating(round_mod, repo, tmp_path, monk
         lambda: SimpleNamespace(is_commit_clone=lambda _: False, source_repo_root=lambda root: root),
     )
     delegated = []
-    monkeypatch.setattr(round_mod, "_delegate_to_commit_clone", lambda argv, sha, _label: delegated.append((argv, sha)) or 0)
+    monkeypatch.setattr(round_mod, "_delegate_to_commit_clone", lambda argv, sha, *_: delegated.append((argv, sha)) or 0)
 
     assert round_mod.main(["mirror", "--source-ref", "origin/release/stamp"]) == 0
 

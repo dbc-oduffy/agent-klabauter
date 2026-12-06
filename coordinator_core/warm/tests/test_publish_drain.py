@@ -33,6 +33,7 @@ def short_tmp_path():
     stamp = base / "coordinator_core" / "_engine_stamp"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text("test-engine-stamp\n", encoding="utf-8")
+    (stamp.parent / "_engine_source_head").write_text("test-engine-stamp\n", encoding="utf-8")
     return base
 
 

@@ -109,9 +109,9 @@ def test_body_only_dirty_callees_add_little_and_spawn_nothing(tmp_path, monkeypa
 
 def test_terminal_commit_live_repo_spawns_nothing_and_stays_under_the_brightline(monkeypatch):
     original = (REPO_ROOT / TERMINAL_COMMIT).read_text(encoding="utf-8")
-    anchor = "    integrity_extra = _landing_integrity_gate(\n"
+    anchor = "            landing_blobs=kept_supplied,\n"
     assert anchor in original
-    landed = original.replace(anchor, anchor + "        withheld=None,\n", 1)
+    landed = original.replace(anchor, anchor + "            withheld=None,\n", 1)
     assert landed != original
     base, after = _detector_sets()
     base_ms, base_spawns, _ = _median_ms(REPO_ROOT, [TERMINAL_COMMIT], base, monkeypatch, lambda rel: landed)

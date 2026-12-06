@@ -79,7 +79,48 @@ def test_agent_klabauter_root_unresolvable_exits_two(monkeypatch: pytest.MonkeyP
 
     assert rc == 2
     captured = capsys.readouterr()
-    assert "engine-root resolution failed" in captured.err
+    assert "engine route:" in captured.err
+    assert "write-identity-file did not" in captured.err
+    assert "no engine root" not in captured.err
+
+
+def test_a_dispatch_runtime_error_with_no_engine_cause_keeps_its_own_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _invoke(op, params, root):
+        raise RuntimeError("op refused: claude_home is read-only")
+
+    _install_fake_cc_invoke(monkeypatch, invoke=_invoke)
+
+    rc = _mod.main(["--claude-home", "/some/home", "--operator-name", "Dax"])
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "op refused: claude_home is read-only" in captured.err
+    assert "engine route:" not in captured.err
+    assert "did not run" not in captured.err
+
+
+def test_a_dispatch_timeout_says_the_write_may_have_completed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class _Timeout(RuntimeError):
+        cause = "timed_out"
+        may_have_completed = True
+
+    def _invoke(op, params, root):
+        raise _Timeout("cc_invoke: invoke timed out (op=install.write_identity_file) raw-detail-xyz")
+
+    _install_fake_cc_invoke(monkeypatch, invoke=_invoke)
+
+    rc = _mod.main(["--claude-home", "/some/home", "--operator-name", "Dax"])
+
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "engine route:" in captured.err
+    assert "may have completed" in captured.err
+    assert "The work did not run." not in captured.err
+    assert "raw-detail-xyz" not in captured.err
 
 
 def test_both_fields_forwarded_in_one_call(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

@@ -39,9 +39,12 @@ def test_note_named_as_superseded_by_is_not_unjudged() -> None:
     assert result["failures"] == [] and result["open"] == []
 
 
-def test_judged_not_met_note_still_fails_not_met_once() -> None:
+def test_judged_not_met_note_is_advisory_never_a_failure() -> None:
     items = [{"id": "R1", "status": "met"}, {"id": "N2", "status": "not_met"}]
-    assert _failures(items, ["N2"]) == [{"id": "N2", "reason": rl.NOTE_NOT_MET_REASON}]
+    result = rl.judge(_ledger(), {"items": items}, note_ids=["N2"])
+    assert result["pass"] is True and result["failures"] == []
+    assert [(a["id"], a[rl.NOTE_ADVISORY_KEY]) for a in result["advisory"]] == [("N2", True)]
+    assert rl.NOTE_NOT_MET_REASON in result["advisory"][0]["reason"]
 
 
 def test_no_live_notes_adds_no_failure() -> None:

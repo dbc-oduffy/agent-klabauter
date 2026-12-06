@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.bash_guards._override_doc import (
     OVERRIDE_KEYS_DOC,
     OVERRIDE_KEYS_DOC_DISPLAY,
@@ -49,7 +50,7 @@ def test_display_form_names_no_repo() -> None:
 
 
 def test_display_form_is_settings_root_literal() -> None:
-    assert OVERRIDE_KEYS_DOC_DISPLAY.startswith("~/.coordinator-claude-settings/")
+    assert OVERRIDE_KEYS_DOC_DISPLAY.startswith("~/" + settings_home_basename() + "/")
     assert OVERRIDE_KEYS_DOC_DISPLAY.endswith("guard-override-keys.md")
 
 

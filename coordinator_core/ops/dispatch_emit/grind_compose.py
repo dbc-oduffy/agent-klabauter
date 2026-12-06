@@ -581,6 +581,8 @@ class _Batch:
     closed_rows: set[str] = field(default_factory=set)
 
 
+_STALE_RULED_REASONS = ("fix outcome NOT_REPRODUCED", "triage verdict needs-judgment")
+
 _EXHAUSTED_REASON = (
     "emit-admitted row; runtime ceiling reached (per-row cost above the measured "
     "admission cost, or runtime budget bound)"
@@ -3709,11 +3711,26 @@ def compose_grind_script(
         "  }\n"
         "  try { await runGrind(); } catch (e) { _grindErr = e; throw e; } finally { await _terminalCommit(); await _undoUnfinished(); }\n"
         "}\n"
+        "const STALE_RULED_REASONS = [" + ", ".join(_js_string_literal(r) for r in _STALE_RULED_REASONS) + "];\n"
+        "function _routeStaleRuled() {\n"
+        "  const _stale = _handedBack.filter((h) => PM_BOUND_TYPES.includes(h.type) && _rows[h.row] && h.adjudication"
+        " && h.adjudication.verdict === 'ruled' && h.adjudication.actionable === false && h.adjudication.pmOnly === false"
+        " && STALE_RULED_REASONS.includes(h.reason) && String(h.adjudication.ruling || '').trim());\n"
+        "  for (const h of _stale) {\n"
+        "    _handedBack.splice(_handedBack.indexOf(h), 1);\n"
+        "    const row = _rows[h.row];\n"
+        "    row.origin = 'adjudication:not-reproduced';\n"
+        "    row.evidence = String(h.adjudication.ruling).trim();\n"
+        "    _bookkeepIds.add(h.row);\n"
+        "    _bookkeepReady.set(h.row, []);\n"
+        "  }\n"
+        "}\n"
         "try {\n"
         + prevet_call
         + "try { await runGrind(); } catch (e) { _grindErr = e; throw e; } finally { await _terminalCommit(); await _undoUnfinished(); }\n"
         "await _adjudicatePmBound();\n"
-        "await _continueRuled();"
+        "await _continueRuled();\n"
+        "_routeStaleRuled();"
     )
 
     review_fix_raw = stages.compose_review_fix_commit_call(

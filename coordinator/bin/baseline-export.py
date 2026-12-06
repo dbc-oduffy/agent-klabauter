@@ -39,11 +39,15 @@ def main(argv: list[str]) -> int:
     try:
         engine_main = _load_main()
     except (RuntimeError, ImportError) as exc:
-        print(f"baseline-export: engine unavailable: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        text = message("baseline-export", exc, effect=EFFECT_NOT_RUN)
+        print(text, file=sys.stderr)
         print(json.dumps({"baseline_export": {
             "sha": _sha_arg(argv),
             "export": "failed",
-            "why": f"engine unavailable: {exc}",
+            "why": " ".join(text.split()),
             "runner_exit": None,
             "removed": True,
         }}))

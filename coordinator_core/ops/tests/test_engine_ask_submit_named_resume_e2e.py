@@ -46,7 +46,7 @@ def stubs(monkeypatch: pytest.MonkeyPatch):
 def _submit(root: Path, resume_run_id: str, **extra) -> dict:
     params = {
         "ask": ASK, "ask_source": "relayed", "session_id": SESSION, "caller": "claude-em", "cwd": str(root),
-        "resume_run_id": resume_run_id, **extra,
+        "resume_run_id": resume_run_id, "executor": "headless", **extra,
     }
     return op._engine_ask_submit(params, root)
 

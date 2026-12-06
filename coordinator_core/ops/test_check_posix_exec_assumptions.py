@@ -1222,7 +1222,7 @@ def test_scan_does_not_flag_settings_home_resolved_path(tmp_path: Path) -> None:
         "import os\n\n"
         "def settings_home():\n"
         "    return os.environ.get('COORDINATOR_SETTINGS_HOME') or "
-        "os.path.join(os.path.expanduser('~'), '.coordinator-claude-settings')\n"
+        "os.path.join(os.path.expanduser('~'), '.agent-coordinator-settings')\n"
     )
     _commit_all(repo)
 

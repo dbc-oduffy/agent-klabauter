@@ -212,7 +212,8 @@ def main(argv: list[str]) -> int:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"{_PROG}: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message(_PROG, exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
 
     from coordinator_core.argv_fidelity import ArgvFidelityError, resolve_optional_prose

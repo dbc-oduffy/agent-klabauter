@@ -209,6 +209,9 @@ def test_grok_shell_send_carries_its_session_id_as_sender_target(monkeypatch: py
     sid = "01a1c000-0000-7000-8000-00000000c0c0"
     (tmp_path / "active_sessions.json").write_text(json.dumps(
         [{"session_id": sid, "pid": os.getpid(), "cwd": str(tmp_path)}]), encoding="utf-8")
+    summary = us._core_module("adapters.grok").session_updates_path(tmp_path, str(tmp_path), sid).with_name("summary.json")
+    summary.parent.mkdir(parents=True)
+    summary.write_text(json.dumps({"info": {"cwd": str(tmp_path), "id": sid}}), encoding="utf-8")
     monkeypatch.setenv("GROK_HOME", str(tmp_path))
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)

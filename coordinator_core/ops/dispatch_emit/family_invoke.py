@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import engine_identity
+from coordinator_core.ops.dispatch_emit import family_availability
 from coordinator_core.ops.dispatch_emit import family_invoke_record as rec_mod
 from coordinator_core.ops.dispatch_emit import stage_family
 from coordinator_core.session.claimed_write import replace_bytes, replace_text
@@ -100,6 +101,7 @@ def _agent_runner(prompt: str, *, backend: str, repo_root: Path, artifact_dir: P
 def _codex_runner(prompt: str, *, repo_root: Path, artifact_dir: Path, parent_session_id: Optional[str] = None,
                   on_spawn: Optional[Callable[[int], None]] = None) -> dict:
     """codex: `exec` under `--sandbox` with writable roots exactly the worktree and its scratch temp dir."""
+    from coordinator_core.agent_pipe.start_context import reduction
     from coordinator_core.codex_runner import workflow
     from coordinator_core.codex_runner.codex_spawn_env import WRITABLE_TEMP_RELPATH, shape_codex_child, writeback_codex_auth
     from coordinator_core.codex_runner.resolve import codex_scoped_stage_argv, preflight_auth, resolve_codex
@@ -120,7 +122,8 @@ def _codex_runner(prompt: str, *, repo_root: Path, artifact_dir: Path, parent_se
     except SandboxSetupRefused as exc:
         raise workflow.AgentFailed(str(exc)) from exc
     argv = codex_scoped_stage_argv(
-        cli, [str(root), str(root / WRITABLE_TEMP_RELPATH)], "--ephemeral", "-o", str(artifact_dir / "last.txt"), "-",
+        cli, [str(root), str(root / WRITABLE_TEMP_RELPATH)], "--ephemeral", "-o", str(artifact_dir / "last.txt"),
+        *reduction("codex", "code"), "-",
     )
     proc = None
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -165,23 +168,34 @@ def _capture(src: Path, dst: Path) -> None:
 
 
 def _stderr_line(artifact_dir: Path) -> str:
-    """The stderr line naming the failure: the last auth-matching line, else the last non-empty line; "" when none."""
+    """The stderr line naming the failure: the last payment-matching line, else the last auth-matching, else the last non-empty line; "" when none."""
     try:
         text = (artifact_dir / "stderr.txt").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    for ln in reversed(lines):
-        if _AUTH_RE.search(ln):
-            return ln[:_LINE_CAP]
+    for matches in (family_availability.is_payment_failure, _AUTH_RE.search):
+        for ln in reversed(lines):
+            if matches(ln):
+                return ln[:_LINE_CAP]
     return lines[-1][:_LINE_CAP] if lines else ""
 
 
-def _classify_failure(artifact_dir: Path, error: Optional[str], raised: bool) -> tuple:
-    """`(cli_failure, blocked_reason)` for a non-zero exit: kind auth|launch|exit plus the quoted cause line."""
+def _classify_failure(artifact_dir: Path, family: str, error: Optional[str], raised: bool) -> tuple:
+    """`(cli_failure, blocked_reason)` for a non-zero exit: kind payment|auth|launch|exit plus the quoted cause line.
+
+    A payment failure is never auth and marks `family` unavailable.
+    """
     first = (error or "").strip().splitlines()[0][:_LINE_CAP] if (error or "").strip() else ""
     line = first if raised else (_stderr_line(artifact_dir) or first)
-    kind = "auth" if _AUTH_RE.search(line) or _AUTH_RE.search(error or "") else "launch" if raised else "exit"
+    if family_availability.is_payment_failure(line) or family_availability.is_payment_failure(error):
+        try:
+            family_availability.mark_unavailable(family, line)
+        except OSError:
+            pass
+        kind = family_availability.PAYMENT_KIND
+    else:
+        kind = "auth" if _AUTH_RE.search(line) or _AUTH_RE.search(error or "") else "launch" if raised else "exit"
     reason = error if not error or line in error else f"{error}: {line}"
     return {"kind": kind, "stderr_line": line}, reason
 
@@ -266,7 +280,7 @@ def invoke(
         stage_family.VENDOR_MODEL_KEY: model, stage_family.FAMILY_AUTHORED_KEY: authored,
     }
     if exit_code != 0:
-        result["cli_failure"], reason = _classify_failure(artifact_dir, error or f"{family} exited {exit_code}", raised)
+        result["cli_failure"], reason = _classify_failure(artifact_dir, family, error or f"{family} exited {exit_code}", raised)
     if reason and not authored:
         result["blocked_reason"] = reason
     return result

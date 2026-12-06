@@ -293,7 +293,10 @@ _MEASURE_MAX_RETRIES = 5
 
 def _measure_retrying(sha: str, ids: List[str], repo_root: Path) -> Tuple[Set[str], Set[str], Optional[str]]:
     """`reverify_base_measure.measure_ids` re-run with backoff while it answers an error that differs from
-    the previous one; an identical repeat is the same failure, so that answer stands as the held reason."""
+    the previous one; an identical repeat is the same failure, so that answer stands as the held reason.
+    `_MEASURE_MAX_RETRIES` is a deliberate hold, not an attempt cap on a spool or recovery: it bounds a
+    synchronous op against errors that alternate or never repeat, and the last error is returned as the
+    held reason the caller records."""
     from coordinator_core.ops import reverify_base_measure
 
     answer = reverify_base_measure.measure_ids(sha, ids, str(repo_root), _BASE_MEASURE_BUDGET_S)

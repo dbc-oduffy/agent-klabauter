@@ -25,7 +25,9 @@ _SCRIPT_TIMEOUT_S = 60
 def content_root() -> Path:
     """The DoE checkout from the machine-local repo key; skips the test naming the key when it is unset."""
     try:
-        home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".coordinator-claude-settings")
+        from coordinator_core._settings_home import settings_home
+
+        home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(settings_home())
         sys.path.insert(0, str(Path(home) / "bin"))
         try:
             from claude_machine_local import repos

@@ -615,13 +615,18 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
     # reason _machine_local.py documents — no cross-file import hack across
     # the source/install-tree split):
     #   COORDINATOR_SETTINGS_HOME (explicit override) →
-    #   ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings
+    #   ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings (legacy while only it exists)
     #
     # Spec backlink: pln-agent-klabauter-windows-portability-a48fac § C1
-    _settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"),
-        ".coordinator-claude-settings",
-    )
+    _ml_base = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")
+    _ml_new = os.path.join(_ml_base, ".agent-coordinator-settings")
+    _ml_legacy = os.path.join(_ml_base, ".coordinator-claude-settings")
+    _settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not _settings_home or (
+        os.path.exists(_ml_new)
+        and os.path.normcase(os.path.normpath(_settings_home)) == os.path.normcase(os.path.normpath(_ml_legacy))
+    ):
+        _settings_home = _ml_legacy if os.path.exists(_ml_legacy) and not os.path.exists(_ml_new) else _ml_new
     _ml_pointer_dir = os.path.join(_settings_home, "machine-local")
 
     def _read_pointer(name: str) -> str:

@@ -129,7 +129,7 @@ def test_a_run_already_ended_or_closed_out_gets_no_new_record_or_notice(tmp_path
     assert _notices(tmp_path) == [] and out["unlanded_halt"]["runs"] == []
 
 
-@pytest.mark.parametrize("holder", ["stage_wait", "live_stage", "live_child"])
+@pytest.mark.parametrize("holder", ["stage_wait", "live_stage", "minted_child"])
 def test_a_waiting_or_live_run_gets_no_record_or_notice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holder: str) -> None:
     _stage(tmp_path)
     if holder == "stage_wait":
@@ -137,11 +137,46 @@ def test_a_waiting_or_live_run_gets_no_record_or_notice(tmp_path: Path, monkeypa
     elif holder == "live_stage":
         monkeypatch.setattr(live_runs, "run_stage_live", lambda root, run_id: True)
     else:
-        monkeypatch.setattr(minted_run, "live_chained_child", lambda root, run_id: "warp-child")
+        monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, name: False)
+        monkeypatch.setattr(fire, "_chained_stamp", lambda record: None)
+        monkeypatch.setattr(minted_run, "pending_chained_child", lambda root, run_id: "warp-child")
     path, record = _fire_record(tmp_path, "x")
     out = refresh_record(path, record)
     assert _marker(tmp_path) is None and _notices(tmp_path) == []
     assert out["unlanded_halt"]["runs"] == [] and out["unlanded_halt"]["skipped"]
+
+
+def test_a_chained_sizing_with_a_minted_unfired_child_is_chained_and_never_halted(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.session import record_homes
+
+    _stage(tmp_path, "sizing")
+    child = "warp-2026-12-04-child-20261204T003707-435a19"
+    (Path(record_homes.home_dir(str(tmp_path), "warp")) / child).mkdir(parents=True, exist_ok=True)
+    cd = tmp_path / RECORD_DIR_ROOT / child
+    cd.mkdir(parents=True, exist_ok=True)
+    (cd / "run.json").write_text(json.dumps({"chain_parent": RUN}), encoding="utf-8")
+    path, record = _fire_record(tmp_path, "x")
+    out = refresh_record(path, record)
+    assert out["outcome"] == "chained" and out["chained"]["child_run_id"] == child
+    assert "unlanded_halt" not in out and _marker(tmp_path) is None and _notices(tmp_path) == []
+
+
+def test_a_chained_sizing_with_a_dead_child_is_still_halted(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+    from coordinator_core.session import record_homes
+
+    _stage(tmp_path, "sizing")
+    child = "warp-2026-12-04-child-20261204T003707-435a19"
+    (Path(record_homes.home_dir(str(tmp_path), "warp")) / child).mkdir(parents=True, exist_ok=True)
+    cd = tmp_path / RECORD_DIR_ROOT / child
+    cd.mkdir(parents=True, exist_ok=True)
+    (cd / "run.json").write_text(json.dumps({"chain_parent": RUN}), encoding="utf-8")
+    (cd / "run-stage.json").write_text(json.dumps({"stage": "sizing", "staged_at": "2026-12-04T00:40:00Z"}), encoding="utf-8")
+    path, record = _fire_record(tmp_path, "x")
+    out = refresh_record(path, record)
+    assert out["outcome"] == "not_landed" and "chained" not in out
+    assert _marker(tmp_path) is not None
 
 
 def test_a_landed_run_is_not_halted(tmp_path: Path) -> None:
@@ -319,10 +354,32 @@ def test_headless_uses_native_quota_results_instead_of_workflow_values(tmp_path,
         assert "quota_clear" not in saved
 
 
-def test_a_commit_retry_stops_at_the_attempt_cap() -> None:
+def test_a_commit_retry_is_paced_by_backoff_and_never_stops_at_a_count() -> None:
     from coordinator_core.ops.workflow_fire import notify
 
     base = {"state": "exited", "unlanded_halt": {"runs": [RUN]}, "halt_commit": {"committed": False}}
-    cap = failed_fire_halt.COMMIT_ATTEMPT_CAP
-    assert notify._halt_commit_owed({**base, "halt_commit_attempts": cap - 1}) is True
-    assert notify._halt_commit_owed({**base, "halt_commit_attempts": cap}) is False
+    assert notify._halt_commit_owed({**base, "halt_commit_attempts": 50}, now=1000.0) is True
+    held = {**base, "halt_commit_attempts": 50, "halt_commit_not_before": 1500.0}
+    assert notify._halt_commit_owed(held, now=1000.0) is False
+    assert notify._halt_commit_owed(held, now=1500.0) is True
+
+
+def test_failed_commits_back_off_and_the_fire_keeps_retrying_past_the_old_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire import notify
+
+    calls: list = []
+    monkeypatch.setattr(failed_fire_halt, "_commit", lambda *a, **k: calls.append(1) or {"committed": False, "error": "git busy"})
+    _stage(tmp_path)
+    path, record = _fire_record(tmp_path, json.dumps({"halted_by": "refusal", "reason": REASON}))
+    refresh_record(path, record)
+    failed_fire_halt.join_commits()
+    for _ in range(8):
+        current = fire._read_record(path)
+        fire._write_record(path, {**current, "halt_commit_not_before": 0.0})
+        fire.fire_status("f1", cwd=str(tmp_path))
+        failed_fire_halt.join_commits()
+    after = fire._read_record(path)
+    assert after["halt_commit_attempts"] > 5 and len(calls) > 5
+    assert after["halt_commit_not_before"] > 0.0
+    assert notify._halt_commit_owed(after, now=after["halt_commit_not_before"] - 1.0) is False
+    assert notify._halt_commit_owed(after, now=after["halt_commit_not_before"] + 1.0) is True

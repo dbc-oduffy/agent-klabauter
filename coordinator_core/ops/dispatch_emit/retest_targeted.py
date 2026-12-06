@@ -1357,28 +1357,29 @@ def _run_pass(
     failed_cmds: list[str] = []
     broken_msgs: list[str] = []
     kept: "tuple[list[str], list[list[str]]] | str | None" = None  # keep-tier fallback plan, built once
-    for n, group in enumerate(groups):
+    sessions = [[*base, *group] for group in groups]
+    for n, (argv, group) in enumerate(zip(sessions, groups)):
         offset = _log_size(log_path) if n > 0 else 0
-        argv = [*base, *group]
+        ran = argv
         rc, err = _run_session(argv, run, root, log_path, deadline, n > 0)
         if rc == 2 and not _collection_failed_since(log_path, offset):
             if kept is None:
                 kept = _launch_plan(root, tests, keep_tier=True)
             if not isinstance(kept, str) and kept[1] == groups and kept[0] != base:
-                argv = [*kept[0], *group]
-                rc, err = _run_session([*kept[0], *group], run, root, log_path, deadline, True)
+                ran = [*kept[0], *group]
+                rc, err = _run_session(ran, run, root, log_path, deadline, True)
         if rc == NO_TESTS_COLLECTED and err is None and _deselected_total(log_path, offset):
             offset = _log_size(log_path)
-            argv = [*base, "-m", marker, *group]
-            rc, err = _run_session(argv, run, root, log_path, deadline, True)
+            ran = [*base, "-m", marker, *group]
+            rc, err = _run_session(ran, run, root, log_path, deadline, True)
             reran = True
         if rc == NO_TESTS_COLLECTED and err is None and not _deselected_total(log_path, offset) \
                 and _foreign_rootdir(log_path, offset, root):
             offset = _log_size(log_path)
-            argv = [*base, *_absolute_ids(root, group)]
-            rc, err = _run_session(argv, run, root, log_path, deadline, True)
+            ran = [*base, *_absolute_ids(root, group)]
+            rc, err = _run_session(ran, run, root, log_path, deadline, True)
         codes.append(rc)
-        cmd = shlex.join(argv)
+        cmd = shlex.join(ran)
         if err is not None:
             broken_msgs.append(f"launcher could not start: {err}: {cmd}")
         elif rc == _NOT_LAUNCHED:

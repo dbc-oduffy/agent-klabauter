@@ -580,11 +580,10 @@ def main(argv):
         from coordinator_core.daily_day import local_day as coordinator_local_day
         from coordinator_core.ops import changelog_ops
         from coordinator_core.cli_entry import recording_declared_writes
-    except RuntimeError as exc:
-        print(f"ERROR: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(f"ERROR: coordinator_core dependency not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("workday-complete-step9-append-changelog", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     try:

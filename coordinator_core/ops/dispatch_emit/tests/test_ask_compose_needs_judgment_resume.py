@@ -60,13 +60,13 @@ def test_split_recommended_pull_reaches_the_split_stage() -> None:
 _RULED_GUARD = "if (_gate.resume_plan && (_gate.pending_rulings == null || _gate.pending_rulings.length > 0))"
 
 
-def test_apply_rulings_and_pull_split_run_on_general_purpose_sonnet() -> None:
+def test_apply_rulings_and_pull_split_name_a_narrow_type_never_general_purpose() -> None:
     script = _script()
     for label in ("apply-rulings", "pull-split"):
         i = script.index(f"label: '{label}'")
         opts = script[i : script.index("schema:", i)]
-        assert "agentType: 'general-purpose'" in opts and "model: 'sonnet'" in opts
-        assert "coordinator:plan-author" not in opts
+        assert "general-purpose" not in opts
+        assert "agentType: 'coordinator:plan-author'" in opts
 
 
 def test_resume_plan_runs_the_apply_rulings_leg_before_the_blitz() -> None:

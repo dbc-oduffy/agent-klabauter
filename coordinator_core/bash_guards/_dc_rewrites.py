@@ -421,7 +421,7 @@ def check_cat_heredoc_write_advise(
     subprocess heredoc. Advisory only, for the same reason as the sed check
     above -- but the fact it states is a recording one, not a tool
     preference: since 2026-08-30 this write is recorded and claimed for the
-    session's commit the same as any other (DR-258 § Amendment 2026-08-30),
+    session's commit the same as any other,
     so the message names what stays true regardless of which tool wrote the
     file (the redirect target is what's recorded; a path the command does
     not name is not), mirroring `check_heredoc_repo_write_advise`'s register
@@ -461,7 +461,7 @@ def check_cat_heredoc_write_advise(
     _cat_text = (
         "Advisory: this heredoc writes `%s`. This write is recorded; if "
         "the path is inside this session's repo it will be in this "
-        "session's commit (DR-258 § Amendment 2026-08-30); a path this "
+        "session's commit; a path this "
         "command does not name is not." % target
     )
     return _alt_record(
@@ -632,11 +632,11 @@ def check_heredoc_repo_write_advise(
     PY`, a generator, a formatter). The PostToolUse touch-tracker
     (`coordinator_core/hooks/track_touched_files.py::_handler`, matcher
     `Write|Edit|MultiEdit|NotebookEdit` ONLY -- a ratified permanent limit,
-    DR-258, NOT touched or widened by this guard) still never sees that
+    NOT touched or widened by this guard) still never sees that
     write. What it no longer implies is a dropped file: since 2026-08-30
     `bash_guards.write_claim_record.record_write_claims` appends a claim from
     THIS SAME PreToolUse call for every path the command literally names, so
-    `safe-commit-offer` carries them (DR-258 section "Amendment 2026-08-30").
+    `safe-commit-offer` carries them.
     The residue this guard's message still names is the path a heredoc
     COMPUTES at runtime and never spells out -- unclaimable by construction,
     and deliberately so.
@@ -723,8 +723,8 @@ def check_heredoc_repo_write_advise(
             )
             _hd_text = (
                 "Advisory: this heredoc writes `%s`, a path inside this repo. "
-                "This write is recorded and will be in this session's commit "
-                "(DR-258 § Amendment 2026-08-30); a path this command does not "
+                "This write is recorded and will be in this session's commit; "
+                "a path this command does not "
                 "name is not." % rel
             )
             return _alt_record(

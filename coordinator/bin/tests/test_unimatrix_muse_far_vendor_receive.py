@@ -201,6 +201,41 @@ def test_not_live_hooks_and_refused_native_send_is_not_receiving(tmp_path, monke
     assert isinstance(result, str) and result.startswith("delivery failed: not-receiving:") and "native send refused" in result
 
 
+def test_a_native_push_the_leg_accepted_is_a_receipt_without_a_msg_id():
+    push = {"written": True, "delivery_state": "delivered-native", "target_verification": "verified"}
+    assert router_module._native_receipt("p", push) == {"ok": True, "written": True, "delivery_state": "delivered-native"}
+
+
+@pytest.mark.parametrize("reply", [
+    {"written": True},
+    {"written": True, "delivery_state": "queued-until-next-turn"},
+    {"queued": True, "delivery_state": "delivered-native"},
+    {"ok": False, "written": True, "delivery_state": "delivered-native"},
+    "delivery failed: not-receiving: x",
+    None,
+])
+def test_a_reply_without_proof_of_receipt_stays_a_refusal(reply):
+    receipt = router_module._native_receipt("p", reply)
+    assert receipt["ok"] is False and receipt["error"]
+
+
+def test_a_queued_receipt_keeps_its_delivery_state():
+    queued = {"queued": True, "msg_id": "m1", "delivery_state": "queued-until-next-turn", "delivers_on": "next-prompt"}
+    assert router_module._native_receipt("p", queued) == {
+        "ok": True, "queued": True, "msg_id": "m1", "delivery_state": "queued-until-next-turn",
+        "delivers_on": "next-prompt"}
+
+
+def test_a_far_inbound_frame_the_leg_took_by_native_push_is_ok(far_muse, monkeypatch):
+    router, _, endpoints = far_muse
+    _native(monkeypatch, lambda argv, **kw: _Run(b'{"status": "accepted", "target_verification": "verified"}'))
+    contract = router_module._contract()
+    frame = contract.build_frame(endpoints[ORIGIN], ORIGIN, "probe-native", from_box="mac-mini")
+    frame = router_module.routable_from(frame, f"{ORIGIN}.mac-mini")
+    receipt = asyncio.run(router._dispatch({"op": "inbound", "peer": NAME, "frame": frame}))
+    assert receipt["ok"] is True and receipt["delivery_state"] == "delivered-native", receipt
+
+
 def _send_module():
     spec = importlib.util.spec_from_file_location("far_muse_send", BIN / "unimatrix-send.py")
     module = importlib.util.module_from_spec(spec)

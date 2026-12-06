@@ -275,10 +275,37 @@ def _pending_cell(pending) -> str:
     return f"{n}, oldest {_age(pending.get('oldest_age_s') or 0)}" if n else "0"
 
 
+_SHOW_ROLES = False
+
+
+def _role_cell(name, vendor) -> str:
+    """`em`/`agent` from session_role for a this-box agy row whose leg record names a conversation; `-` when no host evidence is on disk."""
+    if vendor != "agy":
+        return "-"
+    home = _sibling("unimatrix-roster.py", "unimatrix_roster_send").delivery_settings_home() / "unimatrix" / "agy-legs"
+    try:
+        for f in sorted(os.listdir(home)):
+            if not f.endswith(".json"):
+                continue
+            try:
+                with open(home / f, encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get("name") == name:
+                role = _core_module("session_role")
+                conv = rec.get("conversation") or f[:-len(".json")]
+                return role.classify("agy", role.evidence_for("agy", {"conversationId": conv}))
+    except Exception:
+        return "-"
+    return "-"
+
+
 def _print_rows(rows) -> None:
-    print("NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING")
+    print("NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING" + ("\tROLE" if _SHOW_ROLES else ""))
     for name, box, this_box, vendor, state, alive, pending in rows:
-        print(f"{name}\t{box}\t{this_box}\t{vendor}\t{state}\t{alive}\t{pending}")
+        print(f"{name}\t{box}\t{this_box}\t{vendor}\t{state}\t{alive}\t{pending}"
+              + (f"\t{_role_cell(name, vendor)}" if _SHOW_ROLES else ""))
 
 
 def _agy_alive(name) -> str:
@@ -313,6 +340,29 @@ def _agy_alive(name) -> str:
     return "-"
 
 
+def _agy_leg_served(name, row) -> bool:
+    """True for a this-box pending agy row whose leg record is hook-active (`proc.agy_pending_served`), or whose row says so."""
+    if row.get("leg_served") is True:
+        return True
+    proc = _core_module("proc")
+    home = _sibling("unimatrix-roster.py", "unimatrix_roster_send").delivery_settings_home()
+    try:
+        files = sorted(os.listdir(home / "unimatrix" / "agy-legs"))
+    except OSError:
+        return False
+    for f in files:
+        if not f.endswith(".json"):
+            continue
+        try:
+            with open(home / "unimatrix" / "agy-legs" / f, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("name") == name:
+            return proc.agy_pending_served({"conversation": f[:-len(".json")], **rec}, home)
+    return False
+
+
 def _grok_queued_only(name, row, owner) -> bool:
     """True for a Grok row this box owns with no accepting agent-mail listener: mail queues in its inbox, not delivered live."""
     if row.get("vendor") != "grok" or row.get("this_box") is not True or row.get("box") != owner:
@@ -324,7 +374,8 @@ LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to i
           "the peer's next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
           "session: a registered Claude session reached over its own socket as a next-priority "
           "user message. ALIVE yes/no/unknown is process evidence on disk, never a read receipt; unverified: a far "
-          "Mistral row with no fresh origin liveness stamp, not a live session.")
+          "Mistral row with no fresh origin liveness stamp, not a live session; unreachable: an off-box row whose "
+          "own recent send missed with no registration, so a send returns unreachable naming a relay route.")
 
 
 def _host_session_id(provider, prefix, name) -> "tuple[str, bool]":
@@ -475,6 +526,81 @@ def _owning_box(name, box, local_box) -> str:
         return stamped
     owner = _core_module("paths").box_id(str(name).split(".")[0].rpartition("-on-")[2]) if "-on-" in str(name) else ""
     return owner if owner and owner != local_box else (stamped or box)
+
+
+MISS_RECENCY_SECONDS = 15 * 60
+
+
+def _miss_marker(name) -> Path:
+    """The per-name file recording the last off-box send miss for `name`."""
+    home = _sibling("unimatrix-roster.py", "unimatrix_roster_send").delivery_settings_home() / "unimatrix"
+    return home / "send-misses" / (hashlib.sha256(name.encode("utf-8")).hexdigest()[:24] + ".json")
+
+
+def _record_send_miss(name) -> None:
+    """Stamp that a send to `name` just missed; best effort, never raises."""
+    try:
+        path = _miss_marker(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"name": name, "at": time.time()}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _recent_send_miss(name) -> bool:
+    """True when a send to this exact `name` missed within `MISS_RECENCY_SECONDS`."""
+    try:
+        rec = json.loads(_miss_marker(name).read_text(encoding="utf-8"))
+        return rec.get("name") == name and 0 <= time.time() - float(rec.get("at", 0)) <= MISS_RECENCY_SECONDS
+    except Exception:
+        return False
+
+
+def _clear_send_miss(name) -> None:
+    """Drop the recorded send miss for `name` after a send the router accepted; best effort, never raises."""
+    try:
+        _miss_marker(name).unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _listed_unreachable(name, row, owner, local, peers, entries) -> bool:
+    """True for a listed off-box row with positive evidence its own send fails: a recent recorded send miss for this exact name.
+
+    `entries` is a zero-argument callable returning one `_session_entries()` snapshot shared across the listing.
+    invariant: an unprobed or merely unregistered far row keeps `session`; only `this_box: false` rows with a real owning box qualify."""
+    return (row.get("this_box") is False and row.get("mirror_only") is not True
+            and owner not in ("", "-", local) and name not in peers and row.get("stale") is not True
+            and _recent_send_miss(name)
+            and not _mirror_name(name, entries()))
+
+
+def _relay_route() -> str:
+    """The command that reaches the Group EM: `--to <address>` for one live holder, else `--gem`."""
+    found = _core_module("gem_holder").resolve(_session_entries())
+    cands = found.get("candidates") or []
+    if found.get("state") == "live" and len(cands) == 1:
+        c = cands[0]
+        return f"unimatrix-send.py --to {c['address'] or c['name']} '<message>'"
+    return "unimatrix-send.py --gem"
+
+
+def _typed_off_box_miss(r, ctl, to, error) -> str:
+    """The `unreachable:` line for a send miss on a name the router lists as owned by another box; '' keeps `undelivered:`."""
+    try:
+        listing = r.request_line(ctl, {"op": "list", "as": "cli"})
+        if not isinstance(listing, dict) or to not in (listing.get("reachable") or []):
+            return ""
+        row = next((x for x in listing.get("agents", []) if isinstance(x, dict) and x.get("name") == to), {})
+        local = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send").local_box()
+        owner = _owning_box(to, row.get("box", "-"), local)
+        if not owner or owner in ("-", local):
+            return ""
+        route = _relay_route()
+        _record_send_miss(to)
+        return f"unreachable: {to}: {error}; relay route: {route}"
+    except Exception:
+        return ""
 
 
 def _down_bridges() -> list:
@@ -705,11 +831,14 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-send.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--to", help="name of the agent to message (see --list)")
     p.add_argument("--list", action="store_true", help="list the agents you can message")
+    p.add_argument("--roles", action="store_true", help="with --list, add a ROLE column (em or agent, from session_role)")
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
     p.add_argument("--status", metavar="MSG_ID", help="delivery state of a message id sent to a Vibe session")
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("text", nargs="*")
     a = p.parse_args(argv)
+    global _SHOW_ROLES
+    _SHOW_ROLES = bool(a.roles and a.list)
     if a.status is not None:
         clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem)) if v]
         if clash:
@@ -766,6 +895,10 @@ def main(argv=None) -> int:
             detail = error.removeprefix("delivery failed: ")
             print(f"delivery unconfirmed: {a.to}: {detail}; check before resending", file=sys.stderr)
             return 0
+        if resp.get("miss") is True and not a.list \
+                and (typed := _typed_off_box_miss(r, ctl, a.to, error)):
+            print(typed, file=sys.stderr)
+            return 1
         prefix = "" if a.list else f"undelivered: {a.to}: "
         print(prefix + error, file=sys.stderr)
         if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) and not a.list \
@@ -779,6 +912,8 @@ def main(argv=None) -> int:
         elif "same_stem" not in resp and resp.get("peers"):
             print("agents: " + ", ".join(resp["peers"]), file=sys.stderr)
         return 1
+    if not a.list:
+        _clear_send_miss(a.to)
     if a.list:
         reachable = resp.get("reachable")
         if not isinstance(reachable, list):
@@ -788,14 +923,21 @@ def main(argv=None) -> int:
         peers = set(resp.get("peers", []))
         pend = resp.get("codex_pending") if isinstance(resp.get("codex_pending"), dict) else {}
         local = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send").local_box()
+        snapshot = []
+
+        def entries() -> list:
+            snapshot or snapshot.append(_session_entries())
+            return snapshot[0]
         owners = {name: _owning_box(name, agents.get(name, {}).get("box", "-"), local) for name in reachable}
         _print_rows([(name, owners[name],
                       _yes_no(agents.get(name, {}).get("this_box")) if owners[name] == agents.get(name, {}).get("box", "-")
                       else _yes_no(False),
                       agents.get(name, {}).get("vendor", "-"),
                       "stale" if agents.get(name, {}).get("stale") is True
+                      else "live" if agents.get(name, {}).get("leg_mode") == "pending" and _agy_leg_served(name, agents[name])
                       else "pending" if agents.get(name, {}).get("leg_mode") == "pending"
                       else "session" if agents.get(name, {}).get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
+                      else "unreachable" if _listed_unreachable(name, agents.get(name, {}), owners[name], local, peers, entries)
                       else "queued-only" if name in peers and _grok_queued_only(name, agents.get(name, {}), owners[name])
                       else "ready" if name in peers
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",

@@ -170,7 +170,7 @@ def main(argv: list[str]) -> int:
     from coordinator_core.workweek_complete import brief
 
     for _ in range(calls):
-        rc, envelope = brief.brief()
+        rc, envelope = brief.brief(conclude=True)
         ids = [p.get("id", "") for p in envelope.get("judgment_points", [])]
         if rc != 0 or SENTINEL_ID not in ids:
             print(

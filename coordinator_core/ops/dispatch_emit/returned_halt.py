@@ -37,35 +37,77 @@ def _persist_owed(record_dir: Path, halted_by: dict) -> None:
 
 
 def land_returned_halt(record_dir: Path, result: dict, *, launched_at: float) -> Optional[Path]:
-    """Write `halted.json` via `halted_run.write_halt_marker` when `result` carries a `halted_by` dict,
-    `halt_commit` is not a committed reply, and the record dir's `halted.json` is absent or older than
-    `launched_at`; return the marker path, else None. Never raises."""
+    """Persist returned halts and return the new marker, if any, for the watcher's selected run."""
     try:
         if not isinstance(result, dict):
             return None
+        rd = Path(record_dir)
+        if isinstance(result.get("parent_id"), str) and isinstance(result.get("runs"), list):
+            return _land_launcher_halts(rd, result["runs"], launched_at)
+        return _land_one(rd, result, launched_at)
+    except Exception:
+        return None
+
+
+def _land_launcher_halts(record_dir: Path, runs: list, launched_at: float) -> Optional[Path]:
+    from coordinator_core import warp_live
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    root = record_dir.parents[2]
+    selected = warp_live._read_json(warp_live._submission_path(root, record_dir.name)) or {}
+    marker = None
+    for entry in runs:
+        if not isinstance(entry, dict) or entry.get("status") != "halted" or not isinstance(entry.get("result"), dict):
+            continue
+        run_id = entry.get("run_id")
+        if not isinstance(run_id, str) or not safe_id(run_id):
+            continue
+        submission = warp_live._read_json(warp_live._submission_path(root, run_id)) or {}
+        at = submission.get("submitted_at")
+        if run_id == record_dir.name:
+            marker = _land_one(record_dir, entry["result"], launched_at, sizing_rel=_str(submission.get("sizing_rel")))
+        elif (
+            isinstance(at, (int, float)) and submission.get("tool_use_id") == selected.get("tool_use_id")
+            and warp_live._same_path(submission.get("script_path"), selected.get("script_path"))
+        ):
+            _land_one(ask_contract.record_dir(root, run_id), entry["result"], at, sizing_rel=_str(submission.get("sizing_rel")))
+    return marker
+
+
+def _land_one(record_dir: Path, result: dict, launched_at: float, *, sizing_rel: Optional[str] = None) -> Optional[Path]:
+    try:
         halted_by = result.get("halted_by")
         halted = _str(halted_by.get("halted")) if isinstance(halted_by, dict) else None
         if halted is None:
             return None
-        _persist_owed(Path(record_dir), halted_by)
+        _persist_owed(record_dir, halted_by)
+        evidence = halted_run.nested_refusal_fields(halted_by)
         commit = result.get("halt_commit")
-        if isinstance(commit, dict) and commit.get("committed") is True:
-            return None
-        marker = Path(record_dir) / halted_run.HALTED_FILE
+        marker = record_dir / halted_run.HALTED_FILE
         if marker.exists() and marker.stat().st_mtime >= launched_at:
+            if evidence:
+                prior = halted_run.read_strict(record_dir)
+                if prior and prior.get("status") == halted_run.STATUS_HALTED and prior.get("halted") == halted:
+                    updated = {**prior, **evidence}
+                    if updated != prior:
+                        halted_run._write(record_dir, updated)
+            return None
+        if isinstance(commit, dict) and commit.get("committed") is True and not evidence:
             return None
         blocking = halted_by.get(HALT_BLOCKING_FIELD)
         items = halted_by.get(HALT_BLOCKING_ITEMS_FIELD)
         return halted_run.write_halt_marker(
-            Path(record_dir),
+            record_dir,
             halted=halted,
-            sizing_rel=_str(result.get("sizing")) or _str(halted_by.get("sizing")),
+            sizing_rel=sizing_rel or _str(result.get("sizing")) or _str(halted_by.get("sizing")),
             plan_rel=_str(halted_by.get(HALT_PLAN_FIELD)),
             blocking=tuple(blocking) if isinstance(blocking, list) else None,
             blocking_items=items if isinstance(items, list) else None,
             run_base_sha=_str(halted_by.get(halted_run.HALT_RUN_BASE_FIELD)),
             reason=_str(halted_by.get("reason")),
             next_action=halted_by.get("next_action") if isinstance(halted_by.get("next_action"), dict) else None,
+            nested_refusal=evidence,
         )
     except Exception:
         return None

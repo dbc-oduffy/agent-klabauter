@@ -1,9 +1,12 @@
-"""op_dispatch_nag: over-bound non-Claude EM nagged; others silent; one git spawn, throttled."""
+"""op_dispatch_nag: over-bound non-Claude EM nagged; others silent; zero spawns, throttled, one claimant."""
 
 import json
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +23,17 @@ def _git(root, *args):
                    check=True, capture_output=True, creationflags=_NO_WINDOW)
 
 
+_HEADS = {}
+
+
+def _head(root):
+    key = str(root)
+    if key not in _HEADS:
+        _HEADS[key] = subprocess.run(["git", "-C", key, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                     text=True, creationflags=_NO_WINDOW).stdout.strip()
+    return _HEADS[key]
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
@@ -29,11 +43,12 @@ def repo(tmp_path, monkeypatch):
         (root / f"f{i}.txt").write_text("a\n" * 5)
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "base")
+    _head(root)
     monkeypatch.setattr(nag.xs_lane_budget, "lane_path",
                         lambda repo_root, sid: tmp_path / "hub" / sid / "lane.json")
     monkeypatch.setattr(
         warp_fire, "nag_text",
-        lambda sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False: f"NAG[{host}]",
+        lambda sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False, repeat=False, *, codex_env=None: f"NAG[{host}]",
     )
     return root
 
@@ -42,7 +57,7 @@ def _own(root, sid, *rels):
     """Record `rels` as the session's own hand-edited paths (the lane record the write guard keeps)."""
     lane = root.parent / "hub" / sid / "lane.json"
     lane.parent.mkdir(parents=True, exist_ok=True)
-    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": "x", "paths": list(rels)}),
+    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": _head(root), "paths": list(rels)}),
                     encoding="utf-8")
 
 
@@ -69,7 +84,7 @@ def test_over_bound_returns_nag(repo, family):
 def test_nag_receives_measured_size_without_extra_spawn(repo, monkeypatch):
     seen = {}
 
-    def spy(sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False):
+    def spy(sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False, repeat=False, *, codex_env=None):
         seen["size"] = edit_size
         seen["truncated"] = edit_size_truncated
         return "N"
@@ -77,7 +92,7 @@ def test_nag_receives_measured_size_without_extra_spawn(repo, monkeypatch):
     _edit(repo, 3, 7, "sid-size")
     assert nag.advisory_for_dispatch(repo, "sid-size", _env("codex")) == "N"
     assert seen["size"] == (3, 36)
-    assert seen["truncated"] is True
+    assert seen["truncated"] is False
 
 
 def test_zero_op_hand_edit_session_nagged_on_first_non_op_call(repo, tmp_path):
@@ -110,30 +125,42 @@ def test_claude_subagent_unmarked_return_none(repo, env):
     assert nag.advisory_for_dispatch(repo, "sid1", env) is None
 
 
-def test_one_spawn_then_throttled(repo, monkeypatch):
-    _edit(repo, 3, 7, "sid1")
+@pytest.fixture
+def no_spawn(monkeypatch):
     calls = []
-    real = subprocess.run
 
-    def counting(*a, **k):
+    def boom(*a, **k):
         calls.append(a)
-        return real(*a, **k)
-    monkeypatch.setattr(nag.subprocess, "run", counting)
+        raise AssertionError("spawned")
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    return calls
+
+
+def test_zero_spawns_then_throttled(repo, no_spawn):
+    _edit(repo, 3, 7, "sid1")
     t0 = time.process_time()
     assert nag.advisory_for_dispatch(repo, "sid1", _env("codex")) == "NAG[codex]"
-    assert len(calls) == 1
     assert time.process_time() - t0 < 0.2
     nag.mark_nag_emitted(repo, "sid1")
     assert nag.advisory_for_dispatch(repo, "sid1", _env("codex")) is None
-    assert len(calls) == 1
+    assert no_spawn == []
 
 
-def test_binary_row_counts_as_file(repo, monkeypatch):
-    class P:
-        stdout = "-\t-\ta.bin\n-\t-\tb.bin\n-\t-\tc.bin\n"
-    monkeypatch.setattr(nag.subprocess, "run", lambda *a, **k: P)
-    assert nag._measure(str(repo), ["a.bin"]) == (3, 0, True)
-    _own(repo, "sid1", "a.bin")
+def test_over_bound_own_edit_with_an_untracked_file_nags_with_no_spawn(repo, no_spawn):
+    (repo / "f0.txt").write_text("b\n" * 7)
+    (repo / "f1.txt").write_text("b\n" * 7)
+    (repo / "new.txt").write_text("n\n" * 12)
+    _own(repo, "sid-untracked", "f0.txt", "f1.txt", "new.txt")
+    assert nag.advisory_for_dispatch(repo, "sid-untracked", _env("codex")) == "NAG[codex]"
+    assert no_spawn == []
+
+
+def test_binary_row_counts_as_file(repo):
+    for i in range(3):
+        (repo / f"f{i}.txt").write_bytes(b"\0\1\2" * 100)
+    assert nag._measure(str(repo), _head(repo), list(_ALL3))[0] == 3
+    _own(repo, "sid1", *_ALL3)
     assert nag.advisory_for_dispatch(repo, "sid1", _env("agy")) == "NAG[agy]"
 
 
@@ -141,24 +168,24 @@ def test_untracked_new_files_count_toward_bound(repo):
     rels = [f"new{i}.txt" for i in range(3)]
     for rel in rels:
         (repo / rel).write_text("n\n" * 12)
-    assert nag._measure(str(repo), rels) == (3, 36, False)
+    assert nag._measure(str(repo), _head(repo), rels) == (3, 36)
     _own(repo, "sid1", *rels)
     assert nag.advisory_for_dispatch(repo, "sid1", _env("codex")) == "NAG[codex]"
 
 
 def test_small_untracked_file_stays_under_bound(repo):
     (repo / "new.txt").write_text("n\n" * 5)
-    assert nag._measure(str(repo), ["new.txt"]) == (1, 5, False)
+    assert nag._measure(str(repo), _head(repo), ["new.txt"]) == (1, 5)
     _own(repo, "sid1", "new.txt")
     assert nag.advisory_for_dispatch(repo, "sid1", _env("codex")) is None
 
 
-def test_ignored_untracked_files_not_counted(repo):
+def test_a_gitignored_path_in_the_lane_record_is_the_sessions_edit_and_counts(repo):
     (repo / ".gitignore").write_text("*.log\n")
     rels = [f"x{i}.log" for i in range(5)]
     for rel in rels:
         (repo / rel).write_text("n\n" * 50)
-    assert nag._measure(str(repo), [".gitignore", *rels]) == (1, 1, False)
+    assert nag._measure(str(repo), _head(repo), [".gitignore", *rels]) == (6, 251)
 
 
 def test_coordinator_local_engine_output_not_counted(repo):
@@ -166,7 +193,7 @@ def test_coordinator_local_engine_output_not_counted(repo):
     rels = [f".coordinator-local/e{i}.txt" for i in range(5)]
     for rel in rels:
         (repo / rel).write_text("n\n" * 50)
-    assert nag._measure(str(repo), rels) == (0, 0, False)
+    assert nag._measure(str(repo), _head(repo), rels) == (0, 0)
 
 
 def test_state_records_not_counted(repo):
@@ -174,54 +201,45 @@ def test_state_records_not_counted(repo):
     rels = [f"state/r{i}.yaml" for i in range(5)]
     for rel in rels:
         (repo / rel).write_text("n\n" * 50)
-    assert nag._measure(str(repo), rels) == (0, 0, False)
+    assert nag._measure(str(repo), _head(repo), rels) == (0, 0)
 
 
-def test_binary_untracked_file_is_a_file_with_no_lines(repo):
+def test_binary_untracked_file_is_a_file(repo):
     (repo / "blob.bin").write_bytes(b"\0\1\2" * 100)
-    assert nag._measure(str(repo), ["blob.bin"]) == (1, 0, False)
+    assert nag._measure(str(repo), _head(repo), ["blob.bin"])[0] == 1
 
 
-def test_measure_uses_at_most_two_spawns(repo, monkeypatch):
+def test_measure_spawns_nothing(repo, no_spawn):
     (repo / "new.txt").write_text("n\n")
-    calls = []
-    real = subprocess.run
-
-    def counting(*a, **k):
-        calls.append(a)
-        return real(*a, **k)
-    monkeypatch.setattr(nag.subprocess, "run", counting)
-    nag._measure(str(repo), ["new.txt"])
-    assert len(calls) == 2
+    nag._measure(str(repo), _head(repo), ["new.txt"])
+    assert no_spawn == []
 
 
-def test_git_failure_fails_open(repo, monkeypatch):
+def test_unreadable_base_sha_fails_open_with_no_nag(repo):
     _edit(repo, 3, 7, "sid1")
-
-    def fail(*a, **k):
-        raise subprocess.CalledProcessError(1, "git")
-    monkeypatch.setattr(nag.subprocess, "run", fail)
+    assert nag._measure(str(repo), "0" * 40, list(_ALL3)) == (0, 0)
+    lane = repo.parent / "hub" / "sid1" / "lane.json"
+    rec = json.loads(lane.read_text(encoding="utf-8"))
+    rec["base_sha"] = "0" * 40
+    lane.write_text(json.dumps(rec), encoding="utf-8")
     assert nag.advisory_for_dispatch(repo, "sid1", _env("codex")) is None
 
 
-def test_foreign_session_dirt_over_the_bound_is_not_this_sessions_edit(repo, monkeypatch):
+def test_foreign_session_dirt_over_the_bound_is_not_this_sessions_edit(repo, no_spawn):
     """Replay of the live 1b pass: a shared worktree dirty with other sessions' edits (26 files / 437 lines)
     nagged an EM that had made none. Same dirt nags its owner."""
     _edit(repo, 3, 40, "peer-sid")
     for i in range(3):
         (repo / f"peer{i}.py").write_text("x\n" * 50)
-    spawns = []
-    real = subprocess.run
-    monkeypatch.setattr(nag.subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
     assert nag.advisory_for_dispatch(repo, "own-sid", _env("codex")) is None
-    assert spawns == []
+    assert no_spawn == []
     assert nag.advisory_for_dispatch(repo, "peer-sid", _env("codex")) == "NAG[codex]"
 
 
 def test_nag_size_is_the_sessions_own_edit_not_the_worktree_dirt(repo, monkeypatch):
     seen = {}
 
-    def spy(sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False):
+    def spy(sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False, repeat=False, *, codex_env=None):
         seen["size"], seen["truncated"] = edit_size, edit_size_truncated
         return "N"
     monkeypatch.setattr(warp_fire, "nag_text", spy)
@@ -272,20 +290,27 @@ def test_advisory_leaves_the_nag_window_open_until_the_writer_marks(repo, tmp_pa
     assert stamp.exists()
 
 
-def test_measure_flags_an_early_stop_and_not_an_exact_count(repo):
-    _edit(repo, 3, 7)
-    assert nag._measure(str(repo), list(_ALL3)) == (3, 36, True)
-    for i in range(3):
-        (repo / f"f{i}.txt").write_text("a\n" * 5)
-    (repo / "new.txt").write_text("n\n" * 5)
-    assert nag._measure(str(repo), [*_ALL3, "new.txt"]) == (1, 5, False)
+def test_concurrent_claims_on_one_fresh_stamp_yield_exactly_one_winner(tmp_path):
+    stamp = tmp_path / "hub" / "op-dispatch-nag.checked"
+    barrier = threading.Barrier(12)
+
+    def go(_):
+        barrier.wait()
+        return nag._claim(stamp, time.time(), nag.CHECK_SECONDS)
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(go, range(12)))
+    assert results.count(True) == 1
 
 
-def test_untracked_break_on_the_last_row_is_exact(repo):
-    (repo / "only.txt").write_text("n\n" * 200)
-    assert nag._measure(str(repo), ["only.txt", "only2.txt"]) == (1, 200, False)
-    (repo / "only2.txt").write_text("n\n")
-    assert nag._measure(str(repo), ["only.txt", "only2.txt"])[2] is True
+def test_claim_is_refused_inside_the_window_and_regranted_after_it(tmp_path):
+    stamp = tmp_path / "hub" / "op-dispatch-nag.checked"
+    assert nag._claim(stamp, 1000.0, 5) is True
+    assert nag._claim(stamp, 1002.0, 5) is False
+    assert nag._claim(stamp, 1006.0, 5) is True
+
+
+def test_nag_module_source_imports_no_subprocess():
+    assert "import subprocess" not in Path(nag.__file__).read_text(encoding="utf-8")
 
 
 def test_nag_module_import_does_not_load_the_git_object_reader():

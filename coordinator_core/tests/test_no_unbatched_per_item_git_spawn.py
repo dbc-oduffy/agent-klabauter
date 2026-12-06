@@ -764,6 +764,11 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # batched call cannot be starved per leg. Benchmark-only, never on an engine path; it is
         # the acceptance oracle of `docs/plans/2026-11-15-hnd-engine-ask-submission-silently-b2be6d.md`.
         ('coordinator_core/benchmarks/submit_ask_hook_to_reply_legs.py', 'measure_starved', '_door_call', 0),
+        # 2026-12-05 -- # class: measurement-is-the-loop. `warm_restart_fail_open_loop.run_loop` times
+        # one door call per index while a warm-engine restart is triggered mid-loop; each call IS
+        # the sample of fail-open behaviour across the restart, so one batched call has no
+        # before/during/after to observe. Benchmark-only, never on an engine path.
+        ('coordinator_core/benchmarks/warm_restart_fail_open_loop.py', 'run_loop', 'door_call', 0),
         # 2026-10-12 -- # class: structural-floor. `ceremony_common.run.driver._run_segments`
         # walks a ceremony spec's front door then its residue segments: a fixed, spec-declared
         # handful of ordered stages, not data items. Each segment's owed steps come from the run
@@ -800,6 +805,13 @@ _EXEMPT_SITES: frozenset[tuple[str, str, str, int]] = frozenset(
         # timestamp, so no single invocation answers two of them; the alternative is rebuilding
         # ancestry in Python from a full `rev-list --parents`.
         ('coordinator_core/ops/orphan_branch_sweep.py', 'main', '_git', 0),
+        # 2026-12-02 -- # class: structural-floor. `retest_targeted._run_pass` runs one pytest
+        # session per conftest-bearing scope when two or more scopes collide on a bare `conftest`
+        # name, else exactly one (`_launch_plan` batches every non-conflicting scope into one
+        # session). One process cannot import two same-named conftests, so the partition is the
+        # floor and nothing further batches; N is the count of conflicting scopes in one landing's
+        # targeted set, bounded by the shared RETEST_CHILD_TIMEOUT_SECS deadline.
+        ('coordinator_core/ops/dispatch_emit/retest_targeted.py', '_run_pass', '_run_session', 0),
         # 2026-09-18 -- # class: measurement-is-the-loop. `stable-suite-run.py::_triage_isolation`
         # re-runs each already-FAILED node id alone, in its own process, to decide GENUINE
         # (fails alone too) vs. ORDER-DEPENDENT (passes alone). The per-node process boundary IS

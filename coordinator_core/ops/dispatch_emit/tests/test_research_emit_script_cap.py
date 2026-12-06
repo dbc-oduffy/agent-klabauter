@@ -27,8 +27,11 @@ class _Admitted:
         return {"verdict": "disabled"}
 
 
-def _emit(monkeypatch, tmp_path, capsys, content_root, sources, count, *, questions=True):
-    """Emit a corpus research run over `sources` with `count` notebooklm targets (and questions); return (script, reply)."""
+def _emit(monkeypatch, tmp_path, capsys, content_root, sources, count, *, questions=True, letter_slots=False):
+    """Emit a corpus research run over `sources` with `count` notebooklm targets (and questions); return (script, reply).
+
+    `letter_slots` names the targets `A`, `B`, ... (fresh notebooks, scout gated); the default `T<i>` names bind existing notebook IDs.
+    """
     (tmp_path / ".git").mkdir(parents=True, exist_ok=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(_pkg, "admission", _Admitted, raising=False)
@@ -42,7 +45,7 @@ def _emit(monkeypatch, tmp_path, capsys, content_root, sources, count, *, questi
     if "notebooklm" in sources:
         flags += ["--research-notebooklm-need", "youtube"]
     for i in range(count):
-        flags += ["--research-target", f"notebooklm=T{i}"]
+        flags += ["--research-target", f"notebooklm={chr(65 + i) if letter_slots else f'T{i}'}"]
         if questions:
             flags += ["--research-question", f"Question number {i} about the subject under research?"]
     rel = _write_sizing(tmp_path, *flags)

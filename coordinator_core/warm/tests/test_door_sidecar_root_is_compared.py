@@ -119,11 +119,16 @@ def test_stale_pointer_is_named_and_never_waits_on_a_respawn(
     assert settle_warm_miss(_MSG) is None
 
     err = capsys.readouterr().err
-    assert str(pointer) in err and str(stale) in err
-    assert ("does not exist" in err) is not exists
-    if not exists:
-        assert str(sidecar_root) in err
+    assert err.count("engine route:") == 1
+    assert "names another engine" in err
     assert "respawn" not in err and "ENGINE UNREACHABLE" not in err
+    detail = (Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "state" / "engine-unreachable.log").read_text(
+        encoding="utf-8"
+    )
+    assert str(pointer) in detail and str(stale) in detail
+    assert ("does not exist" in detail) is not exists
+    if not exists:
+        assert str(sidecar_root) in detail
     assert stub == []
 
 

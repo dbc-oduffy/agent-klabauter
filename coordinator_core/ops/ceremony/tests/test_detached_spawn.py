@@ -113,6 +113,78 @@ def test_windows_uses_detached_flags(
     assert not kwargs["creationflags"] & getattr(subprocess, "DETACHED_PROCESS", 0)
 
 
+def test_low_priority_posix_renices_child_after_popen(repo_root: str, existing_script: str) -> None:
+    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
+         mock.patch.object(detached_spawn.os, "PRIO_PROCESS", 0, create=True), \
+         mock.patch.object(detached_spawn.os, "setpriority", create=True) as setprio, \
+         mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        mock_popen.return_value.pid = 4242
+        ok = detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True)
+
+    assert ok is True
+    setprio.assert_called_once_with(0, 4242, 10)
+    assert "preexec_fn" not in mock_popen.call_args.kwargs
+
+
+def test_default_priority_is_never_reniced(repo_root: str, existing_script: str) -> None:
+    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
+         mock.patch.object(detached_spawn.os, "setpriority", create=True) as setprio, \
+         mock.patch.object(detached_spawn.subprocess, "Popen"):
+        assert detached_spawn.spawn_detached(repo_root, existing_script) is True
+    setprio.assert_not_called()
+
+
+def test_low_priority_renice_failure_does_not_fail_the_spawn(repo_root: str, existing_script: str) -> None:
+    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
+         mock.patch.object(detached_spawn.os, "PRIO_PROCESS", 0, create=True), \
+         mock.patch.object(detached_spawn.os, "setpriority", create=True, side_effect=PermissionError), \
+         mock.patch.object(detached_spawn.subprocess, "Popen"):
+        assert detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True) is True
+
+
+def test_low_priority_renice_failure_logs_the_child_pid(
+    repo_root: str, existing_script: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
+         mock.patch.object(detached_spawn.os, "PRIO_PROCESS", 0, create=True), \
+         mock.patch.object(detached_spawn.os, "setpriority", create=True, side_effect=PermissionError("denied")), \
+         mock.patch.object(detached_spawn.subprocess, "Popen") as popen:
+        popen.return_value.pid = 4242
+        assert detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True) is True
+
+    assert "could not lower priority of detached child 4242: denied" in caplog.text
+    assert not detached_spawn.housekeeping_failures_log_path(repo_root).exists()
+
+
+def test_low_priority_windows_ors_below_normal_class(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(detached_spawn.os, "fork", raising=False)
+    with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True) is True
+    flags = mock_popen.call_args.kwargs["creationflags"]
+    assert flags & detached_spawn._BELOW_NORMAL_PRIORITY_CLASS
+    assert flags & getattr(subprocess, "CREATE_NO_WINDOW", 0) == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def test_default_windows_flags_omit_below_normal_class(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(detached_spawn.os, "fork", raising=False)
+    with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        detached_spawn.spawn_detached(repo_root, existing_script)
+    assert not mock_popen.call_args.kwargs["creationflags"] & detached_spawn._BELOW_NORMAL_PRIORITY_CLASS
+
+
+def test_spawn_recompose_asks_for_low_priority(tmp_path: Path) -> None:
+    from coordinator_core.hooks import submit_engine_ask
+
+    with mock.patch.object(detached_spawn, "spawn_detached", return_value=True) as spawn:
+        assert submit_engine_ask._spawn_recompose(tmp_path, "run-1") is True
+    assert spawn.call_args.kwargs["low_priority"] is True
+    assert spawn.call_args.args[2] == [str(tmp_path), "run-1"]
+
+
 def _argv_env_flags(repo_root: str, script: str, **kw):
     with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
         detached_spawn.spawn_detached(repo_root, script, ["a"], **kw)
@@ -658,4 +730,74 @@ class TestPerReaderDelivery:
         assert "bulk" in archive.read_text(encoding="utf-8", errors="replace"), (
             "retention must survive the trim -- a drain without history answers "
             "no failure-rate question"
+        )
+
+
+class TestDarwinBackgroundWarmBootstrap:
+    def _warm_script(self, tmp_path: Path) -> Path:
+        warm = tmp_path / "coordinator_core" / "warm"
+        warm.mkdir(parents=True, exist_ok=True)
+        script = warm / "server.py"
+        script.write_text("# warm placeholder\n", encoding="utf-8")
+        return script
+
+    def test_warm_spawn_in_non_graphic_darwin_session_wraps_launchctl_asuser(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        script = self._warm_script(tmp_path)
+        monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+        monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: True)
+        monkeypatch.setattr(detached_spawn, "_darwin_launchctl_exe", lambda: "/bin/launchctl")
+        monkeypatch.setattr(detached_spawn.os, "getuid", lambda: 501, raising=False)
+
+        with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+            ok = detached_spawn.spawn_detached(str(tmp_path), str(script), ["--flag"], site_free=True)
+
+        assert ok is True
+        argv = mock_popen.call_args[0][0]
+        assert argv[:3] == ["/bin/launchctl", "asuser", "501"]
+        assert argv[3:] == [detached_spawn._resolve_python_exe(), "-S", str(script), "--flag"]
+
+    def test_aqua_or_non_warm_spawn_never_wraps_launchctl(
+        self, tmp_path: Path, existing_script: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        script = self._warm_script(tmp_path)
+        monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+        monkeypatch.setattr(detached_spawn, "_darwin_launchctl_exe", lambda: "/bin/launchctl")
+        monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: False)
+        with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+            assert detached_spawn.spawn_detached(str(tmp_path), str(script))
+            assert mock_popen.call_args[0][0][0] == detached_spawn._resolve_python_exe()
+
+        monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: True)
+        with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+            assert detached_spawn.spawn_detached(str(tmp_path), existing_script)
+            assert mock_popen.call_args[0][0][0] == detached_spawn._resolve_python_exe()
+
+    @pytest.mark.skipif(os.sys.platform != "darwin", reason="macOS launchctl asuser integration check")
+    def test_darwin_launchctl_asuser_executes_warm_child_preserving_cwd_and_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        warm = tmp_path / "coordinator_core" / "warm"
+        warm.mkdir(parents=True, exist_ok=True)
+        marker = tmp_path / "asuser-marker.txt"
+        probe = warm / "probe.py"
+        probe.write_text(
+            "import os, sys\n"
+            "open(sys.argv[1], 'w').write(f\"{os.getcwd()}|{os.environ.get('WARM_PROBE_TOKEN')}\")\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+        monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: True)
+        real_popen = subprocess.Popen
+        procs: list = []
+        with mock.patch.object(
+            detached_spawn.subprocess, "Popen", side_effect=lambda *a, **k: procs.append(real_popen(*a, **k)) or procs[-1]
+        ):
+            assert detached_spawn.spawn_detached(
+                str(tmp_path), str(probe), [str(marker)], env_extra={"WARM_PROBE_TOKEN": "aqua-ok"}
+            )
+        assert procs[0].wait(timeout=15) == 0
+        assert marker.read_text(encoding="utf-8") == f"{os.path.realpath(tmp_path)}|aqua-ok" or (
+            marker.read_text(encoding="utf-8") == f"{tmp_path}|aqua-ok"
         )

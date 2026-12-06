@@ -38,7 +38,7 @@ import threading
 import time
 from pathlib import Path
 from types import ModuleType
-from contextvars import ContextVar
+import contextvars
 
 IS_WIN = sys.platform == "win32"
 LOOPBACK = "localhost"
@@ -49,7 +49,7 @@ BOX_FIELD = "unimatrixBox"  # the peer contract's mirror-row box stamp
 
 log = None
 cfg = None
-_shared_route = ContextVar("unimatrix_shared_route", default=None)
+_shared_route = contextvars.ContextVar("unimatrix_shared_route", default=None)
 bound_ino = None  # inode of the endpoint socket this bridge bound (unix only)
 
 

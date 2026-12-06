@@ -35,7 +35,7 @@ with the bash oracle, INCLUDING its known quirk):
     - The registry.toml/registry.local.toml lookup resolves under
       `_coordinator_settings_home()/machine-local`, which — under the
       COORDINATOR_TEST_HOME bridge — is `${COORDINATOR_TEST_HOME}/
-      .coordinator-claude-settings/machine-local`, NOT
+      .agent-coordinator-settings/machine-local`, NOT
       `${COORDINATOR_TEST_HOME}/.claude/machine-local` (where the DoE test's
       `write_registry_with_rag()` fixture actually writes). This mismatch is
       a PRE-EXISTING bash-oracle quirk (verified: the bash oracle itself
@@ -60,9 +60,10 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from typing import List, Optional, Tuple
 
-from coordinator_core._settings_home import machine_local_dir
+from coordinator_core._settings_home import default_settings_home, machine_local_dir
 from coordinator_core.git.repo_root import show_toplevel
 
 USAGE = """Usage: probe-cwd-example-retrieval-repo-relevance.sh
@@ -72,7 +73,7 @@ Reads:
   - $HOME/.claude.json (mcpServers — look for "project-rag" key)
   - <settings-home>/machine-local/registry.local.toml (repos.project_rag for bound-source check; per-machine values)
   - <settings-home>/machine-local/registry.toml (fallback if registry.local.toml absent)
-    (settings-home defaults to ~/.coordinator-claude-settings; override via COORDINATOR_SETTINGS_HOME)
+    (settings-home defaults to ~/.agent-coordinator-settings; override via COORDINATOR_SETTINGS_HOME)
   - whoami output (project_kind probe, when example-retrieval-repo tools registered)
   - presence of *.uproject file at PWD top level (canonical UE signal)
   - ~/.claude/plugins/coordinator-claude/data/mcp-registration-last-check.json (sentinel cache, optional)
@@ -114,7 +115,7 @@ def _resolve_home_base() -> Tuple[str, Optional[str]]:
     if test_home:
         override = None
         if not os.environ.get("COORDINATOR_SETTINGS_HOME"):
-            override = os.path.join(test_home, ".coordinator-claude-settings")
+            override = str(default_settings_home(Path(test_home)))
         return test_home, override
     return (
         os.environ.get("HOME")

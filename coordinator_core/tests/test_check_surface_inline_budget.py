@@ -13,7 +13,7 @@ _CLEAN_SURFACE = """# Fake converted skill (test fixture)
 
 This surface links to a named entrypoint instead of narrating a procedure.
 
-Run `"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/some-op"`.
+Run `"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/some-op"`.
 
 That's it.
 """

@@ -54,7 +54,7 @@ if __package__ in (None, ""):
 from coordinator_core.benchmarks import declare_benchmark_origin
 from coordinator_core.win_portability import no_console_creationflags
 
-#: The brightline process-time bar, ms (DR-344).
+#: The brightline process-time bar, ms.
 BAR_MS = 500.0
 #: Sha the unchanged doors are pinned at; `--door-ref` defaults to it.
 BASE_SHA = "9525213e376453fb0c9cf7b39c234ead8ff7b10f"

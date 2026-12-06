@@ -14,6 +14,7 @@ from coordinator_core.hooks.tests.test_submit_engine_ask_minted_stage_pending im
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 
 _CHAIN_REL = "scratch/warp/warp-chain-2-20261101T202113-c742fc.workflow.mjs"
+_CHAIN_REL_3 = "scratch/warp/warp-chain-3-20261101T202114-c742fd.workflow.mjs"
 
 
 def _handoff(path: str = _CHAIN_REL) -> dict:
@@ -38,9 +39,24 @@ def test_the_chained_run_answers_stage_pending_with_its_staged_twin(repo, tmp_pa
 
 
 @pytest.mark.spawns_process
-def test_a_second_hand_off_from_the_chained_run_fails_the_hop(repo, tmp_path: Path) -> None:
-    got = _node(_direct_script(repo), tmp_path, [], [_handoff(), _handoff()])
-    assert got["out"]["status"] == "failed" and "second hand-off" in got["out"]["error"]
+def test_a_second_hand_off_from_the_chained_run_is_followed(repo, tmp_path: Path) -> None:
+    got = _node(_direct_script(repo), tmp_path, [], [_handoff(), _handoff(_CHAIN_REL_3), {"done": True}])
+    assert [Path(s["scriptPath"]).name for s in _starts(got)][1:] == [Path(_CHAIN_REL).name, Path(_CHAIN_REL_3).name]
+    assert got["out"] == {"done": True, "chained_from": RUN_ID}
+
+
+@pytest.mark.spawns_process
+def test_a_third_hand_off_fails_the_hop(repo, tmp_path: Path) -> None:
+    got = _node(_direct_script(repo), tmp_path, [], [_handoff(), _handoff(_CHAIN_REL_3), _handoff(_CHAIN_REL_3)])
+    assert got["out"]["status"] == "failed" and "third hand-off" in got["out"]["error"]
+    assert len(_starts(got)) == 3
+
+
+@pytest.mark.spawns_process
+def test_a_second_hand_off_naming_the_started_chained_run_is_refused(repo, tmp_path: Path) -> None:
+    again = {"path": _CHAIN_REL, "run_id": "warp-chain-2", "fire_args": {}}
+    got = _node(_direct_script(repo), tmp_path, [again], [_handoff(), _handoff()])
+    assert got["out"]["status"] == "failed" and "not a fresh run id" in got["out"]["error"]
     assert len(_starts(got)) == 2
 
 

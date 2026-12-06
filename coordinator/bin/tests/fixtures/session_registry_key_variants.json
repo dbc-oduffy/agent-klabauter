@@ -50,6 +50,16 @@
     "expected": {"session_id": "sess-iii", "name": "", "pid": 6789, "cwd": "/synthetic/work", "status": ""}
   },
   {
+    "label": "router-written proxy record carries peerProtocol and vendor",
+    "file": {"sessionId": "peer-mistral-9", "pid": 9, "name": "m", "peerProtocol": 1, "vendor": "mistral", "unimatrixRouterPid": 9, "target": "t1"},
+    "expected": {"session_id": "peer-mistral-9", "name": "m", "pid": 9, "peer_protocol": 1, "vendor": "mistral"}
+  },
+  {
+    "label": "peerProtocol non-int degrades to None",
+    "file": {"sessionId": "sess-ppp", "pid": 3, "peerProtocol": "1"},
+    "expected": {"session_id": "sess-ppp", "pid": 3, "peer_protocol": null, "vendor": ""}
+  },
+  {
     "label": "no id key rejected",
     "file": {"name": "orphan", "pid": 7890, "cwd": "/synthetic/work", "status": "idle"},
     "expected": null

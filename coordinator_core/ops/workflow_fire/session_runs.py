@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -22,6 +23,71 @@ class SessionRun:
     terminal_outcome: str | None = None
     fire_id: str | None = None
     exit_code: int | None = None
+    next_action: str | None = None
+    freshness: str | None = None
+
+
+def fire_outcome(record: dict) -> str | None:
+    """`failed`, `clean` or `unknown` for an exited fire record; None while it has not exited.
+
+    Any other recorded outcome, `chained` and `not_landed` included, reads as `unknown`."""
+    if record.get("state") != "exited":
+        return None
+    code = record.get("exit_code")
+    code = code if type(code) is int else None
+    outcome = record.get("outcome")
+    if outcome == "failed" or code not in (None, 0):
+        return "failed"
+    return outcome if outcome in ("clean", "unknown") else "unknown"
+
+
+# invariant: the signature is every record's (name, mtime_ns, size), so a replace inside one directory timestamp tick still invalidates.
+_FIRE_INDEX: dict[str, tuple[tuple, dict[str, dict]]] = {}
+_FIRE_INDEX_MAX = 8
+
+
+def _registry_signature(registry: Path) -> tuple:
+    entries = []
+    with os.scandir(registry) as scan:
+        for entry in scan:
+            if entry.name.endswith(".json"):
+                info = entry.stat()
+                entries.append((entry.name, info.st_mtime_ns, info.st_size))
+    return (registry.stat().st_mtime_ns, tuple(sorted(entries)))
+
+
+def fire_records_by_run(repo_root: Path) -> dict[str, dict]:
+    """Newest fire record per run id in this repo's registry; empty when the registry is unreadable.
+
+    Returns top-level copies; the cached index is never handed out."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    try:
+        registry = fire._registry_dir(str(repo_root))
+        mtime = _registry_signature(registry)
+    except (OSError, RuntimeError):
+        return {}
+    cached = _FIRE_INDEX.get(str(registry))
+    if cached is not None and cached[0] == mtime:
+        return {run_id: dict(record) for run_id, record in cached[1].items()}
+    newest: dict[str, tuple[tuple[float, str], dict]] = {}
+    for path in registry.glob("*.json"):
+        try:
+            record = fire._read_record(path)
+        except UnicodeError:
+            continue
+        run_id = record.get("run_id") if isinstance(record, dict) else None
+        if not isinstance(run_id, str) or not run_id:
+            continue
+        key = (_epoch(record.get("started_at")) or _epoch(record.get("reserved_at")) or 0, path.stem)
+        if run_id not in newest or newest[run_id][0] < key:
+            newest[run_id] = (key, record)
+    index = {run_id: record for run_id, (_, record) in newest.items()}
+    _FIRE_INDEX.pop(str(registry), None)
+    _FIRE_INDEX[str(registry)] = (mtime, index)
+    while len(_FIRE_INDEX) > _FIRE_INDEX_MAX:
+        del _FIRE_INDEX[next(iter(_FIRE_INDEX))]
+    return {run_id: dict(record) for run_id, record in index.items()}
 
 
 def session_run_status(
@@ -342,6 +408,144 @@ def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
         return SessionRun(run_id, state, outcome if outcome in ("clean", "unknown") else "unknown", fire_id, exit_code)
     phase = _journal_phase(registry, fire_id) if state == "running" else None
     return SessionRun(run_id, phase or state, fire_id=fire_id)
+
+
+def read_run_ownership(script_path: "str | None", record_session_id: str) -> dict:
+    """Ownership proof for a run, from one read of `<script_path>.emitted.json`. Never raises.
+
+    Keys: `emitting_session_id` (the receipt's `session_id`, else `record_session_id`),
+    `record_session_id`, `sizing_path` ("unknown" when no receipt or key), `pm_turn` (None when
+    absent), `ask_rows` (list) and `sidecar_found`. A receipt `session_id` that differs from
+    `record_session_id` is returned as-is, so a caller can name both.
+    """
+    ownership = {"emitting_session_id": record_session_id, "record_session_id": record_session_id,
+                 "sizing_path": "unknown", "pm_turn": None, "ask_rows": [], "sidecar_found": False}
+    try:
+        if not isinstance(script_path, str) or not script_path:
+            return ownership
+        receipt = json.loads(Path(script_path + ".emitted.json").read_text(encoding="utf-8"))
+        if not isinstance(receipt, dict):
+            return ownership
+        ownership["sidecar_found"] = True
+        emitter = receipt.get("session_id")
+        if isinstance(emitter, str) and emitter:
+            ownership["emitting_session_id"] = emitter
+        sizing = receipt.get("sizing_path")
+        if isinstance(sizing, str) and sizing:
+            ownership["sizing_path"] = sizing
+        serves = receipt.get("serves")
+        if isinstance(serves, dict):
+            rows = serves.get("ask_rows")
+            if isinstance(rows, list):
+                ownership["ask_rows"] = [row for row in rows if isinstance(row, str) and row]
+            turn = serves.get("pm_turn")
+            if turn is not None and not isinstance(turn, bool) and isinstance(turn, (int, str)):
+                ownership["pm_turn"] = turn
+    except Exception:  # noqa: BLE001 -- ownership proof is advisory; a bad receipt reads as absent
+        pass
+    return ownership
+
+
+def _read_tail(transcript_path: str) -> str:
+    from coordinator_core.workflow_watch.tail import TailReader
+
+    return TailReader(transcript_path, seek_to_tail=True).poll() or ""
+
+
+def _task_gone_in_tail(transcript_path: str, task_id: str, text: "str | None" = None) -> bool:
+    """True when the tail holds the harness's `No task found with ID: <task_id>`. Never raises."""
+    try:
+        text = _read_tail(transcript_path) if text is None else text
+    except Exception:  # noqa: BLE001
+        return False
+    return f"No task found with ID: {task_id}" in (text or "")
+
+
+def _task_finished_in_tail(transcript_path: str, task_id: str, text: "str | None" = None) -> bool:
+    """True when the tail holds a `<task-notification>` for `task_id` with a terminal status
+    (completed, failed, killed). Never raises."""
+    try:
+        text = _read_tail(transcript_path) if text is None else text
+    except Exception:  # noqa: BLE001
+        return False
+    pattern = (r"<task-id>" + re.escape(task_id)
+               + r"</task-id>.{0,300}?<status>(?:completed|failed|killed)</status>")
+    return re.search(pattern, text or "", re.DOTALL) is not None
+
+
+def _task_paused_in_tail(transcript_path: str, task_id: str, text: "str | None" = None) -> bool:
+    """True when one tail line holds `task_id` and `not running, status: paused`. Never raises."""
+    try:
+        text = _read_tail(transcript_path) if text is None else text
+    except Exception:  # noqa: BLE001
+        return False
+    return any(task_id in line and "not running, status: paused" in line
+               for line in (text or "").splitlines())
+
+
+def _superseded_by_live_run(record: dict, records: list, now: float) -> bool:
+    """True when a newer record of the same args has a journal that is not stalled. Same args
+    alone match when they name a `sizing`; otherwise scriptPath must match too."""
+    from coordinator_core.workflow_watch import stall
+
+    fired_at = record.get("fired_at")
+    for other in records:
+        other_fired = other.get("fired_at")
+        if (other is record or other.get("pending")
+                or not isinstance(other_fired, (int, float)) or other_fired <= fired_at
+                or other.get("task_id") == record.get("task_id")):
+            continue
+        args = record.get("args")
+        same_sizing = isinstance(args, dict) and isinstance(args.get("sizing"), str) and bool(args["sizing"])
+        same_run = other.get("args") == args and (
+            same_sizing or other.get("scriptPath") == record.get("scriptPath"))
+        other_dir = other.get("transcript_dir")
+        if not same_run or not isinstance(other_dir, str):
+            continue
+        journal = os.path.join(other_dir, "journal.jsonl")
+        if os.path.isfile(journal) and stall.scan_for_stall(journal, now) is None:
+            return True
+    return False
+
+
+def classify_workflow_run(
+    record: dict, records: list, tail_text: "str | None", transcript_path: str, now: float,
+    *, marker_present: bool, horizon: bool = True,
+) -> "str | None":
+    """Classify one Workflow run record: "in_flight", "stalled", "abandoned", or None.
+
+    None means finished, paused, superseded, past the stall horizon (when `horizon`) or an
+    unusable record. `marker_present` is the caller's stopped-marker fact: a marker with the
+    task gone from the tail stays "abandoned" (the op still lists it); a marker otherwise is None.
+    Pure: never touches markers or records, spawns nothing, never raises.
+    """
+    try:
+        from coordinator_core.workflow_watch import stall
+
+        task_id = record.get("task_id")
+        transcript_dir = record.get("transcript_dir")
+        fired_at = record.get("fired_at")
+        if (record.get("pending") or not isinstance(record.get("run_id"), str)
+                or not isinstance(task_id, str) or not isinstance(transcript_dir, str)
+                or not isinstance(fired_at, (int, float))):
+            return None
+        if horizon and now - fired_at > stall.STALL_HORIZON_SECONDS:
+            return None
+        gone = bool(transcript_path) and _task_gone_in_tail(transcript_path, task_id, tail_text)
+        if marker_present:
+            return "abandoned" if gone else None
+        if tail_text is not None and _task_finished_in_tail(transcript_path, task_id, tail_text):
+            return None
+        stalled = stall.scan_for_stall(os.path.join(transcript_dir, "journal.jsonl"), now)
+        if stalled is None:
+            return "in_flight"
+        if transcript_path and _task_paused_in_tail(transcript_path, task_id, tail_text):
+            return None
+        if _superseded_by_live_run(record, records, now):
+            return None
+        return "abandoned" if gone else "stalled"
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def open_runs_for_session(repo_root: Path, session_id: str) -> list[dict]:

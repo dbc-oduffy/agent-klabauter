@@ -41,7 +41,8 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"check-rag-state.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-rag-state.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     from coordinator_core.cli_entry import run_op_main
@@ -49,7 +50,8 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         code = run_op_main("coordinator_core.ops.check_rag_state", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(f"check-rag-state.py: coordinator_core.ops.check_rag_state not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-rag-state.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     return code
 

@@ -102,7 +102,8 @@ def _settings_home_dir() -> Path:
     """Resolve the coordinator settings home.
 
     Mirrors ``coordinator_core._settings_home.settings_home()``'s precedence
-    (``COORDINATOR_SETTINGS_HOME`` when set, else ``.coordinator-claude-settings``
+    (``COORDINATOR_SETTINGS_HOME`` when set, else ``.agent-coordinator-settings``,
+    or the legacy ``.coordinator-claude-settings`` when only that exists,
     under ``CLAUDE_HOME`` or the home directory)
     rather than importing it: this module is deliberately self-contained, since
     agent-klabauter-live-root resolution itself routes through the machine-local CLI this
@@ -113,12 +114,15 @@ def _settings_home_dir() -> Path:
     shells (PowerShell, cmd.exe). A bare ``os.environ["HOME"]`` would resolve
     empty there and silently produce a relative path.
     """
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return Path(override)
     claude_home = os.environ.get("CLAUDE_HOME")
     base = Path(claude_home) if claude_home else Path.home()
-    return base / ".coordinator-claude-settings"
+    new = base / ".agent-coordinator-settings"
+    legacy = base / ".coordinator-claude-settings"
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override:
+        stale = os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale and new.exists() else Path(override)
+    return new if new.exists() or not legacy.exists() else legacy
 
 
 def resolve_machine_local_bin(root: Path) -> Optional[str]:

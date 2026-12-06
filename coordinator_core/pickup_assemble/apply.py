@@ -175,7 +175,12 @@ from coordinator_core.archive_stamp import (
     cs_release_memo_revert,
     cs_unclaim_handoff,
 )
-from coordinator_core.claim_state import compare_claim_state, handoff_claim_dir
+from coordinator_core.claim_state import (
+    _LEDGER_RESOLVER_SOURCE_FILENAME,
+    _read_mirror_claim,
+    compare_claim_state,
+    handoff_claim_dir,
+)
 from coordinator_core.contract import apply_base
 from coordinator_core.contract.decision_object.envelope import (
     judgment_points_by_id as _persisted_judgment_points_by_id,
@@ -198,6 +203,7 @@ from coordinator_core.pickup_assemble import (
     split_artifact_args,
     validate_decisions_shape,
 )
+from coordinator_core.claim_state import foreign_claim_insist
 from coordinator_core.pickup_brief import (
     brief,
     compute_claim_grant,
@@ -216,7 +222,11 @@ from coordinator_core.session.claims import (
     promote_claim_stage,
     release_artifact,
 )
-from coordinator_core.session.core import in_warm_served_request
+from coordinator_core.session.claims import _write_claim_meta
+from coordinator_core.session.core import (
+    attributable_session_id_with_source,
+    in_warm_served_request,
+)
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.telemetry.composition_record import (
     flush_composition_record,
@@ -252,6 +262,107 @@ _COMPARATOR_REPORT_EXIT_CODES = (
 #: Anything else (including `_LEDGER_RESOLVER_SOURCE_NOT_RECORDED`, and the
 #: unhardened `resolve_session_id`-sourced resolution) is unqualified.
 _HARDENED_LEDGER_RESOLVER_PREFIX = "attributable_session_id"
+
+
+def _hand_over_ledger_claim(
+    root: Path, class_: str, basename: str, artifact_path_value: str, claim_grant: dict[str, Any]
+) -> bool:
+    """Move the ledger claim of a granted lineage handover onto this session.
+
+    A handover grant leaves the predecessor's claim dir in place (d1 is
+    `already_satisfied` while any holder exists) while d2 stamps this
+    session into the frontmatter mirror, so ledger and mirror name different
+    holders. Acts only when the grant is a live-holder handover, the ledger
+    still names that holder, and the mirror already names this session; any
+    other divergence is left for the comparator to report. Rewrites the claim
+    files in place (the claim-stamped marker survives) and records the
+    resolver source. Best-effort: returns False on any failure."""
+    if class_ != "handoff":
+        return False
+    try:
+        if (
+            claim_grant.get("verdict") != "granted"
+            or claim_grant.get("held_by_self")
+            or not claim_grant.get("holder_live")
+        ):
+            return False
+        prior = claim_grant.get("holder")
+        resolution = attributable_session_id_with_source(str(root))
+        sid = resolution.session_id
+        if not prior or not sid or prior == sid:
+            return False
+        if _read_mirror_claim(root / artifact_path_value)[0] != sid:
+            return False
+        claim_dir = handoff_claim_dir(git_common_dir(root), Path(basename))
+        if (claim_dir / "session_id").read_text(encoding="utf-8").strip() != prior:
+            return False
+        _write_claim_meta(
+            claim_dir,
+            sid,
+            CLAIM_STAGE_APPLY,
+            takeover={
+                "taken_from_session_id": prior,
+                "takeover_evidence": "lineage-handover (claim_grant granted)",
+                "justification": "pickup handover: predecessor's claim moved to the picking-up session",
+            },
+        )
+        (claim_dir / _LEDGER_RESOLVER_SOURCE_FILENAME).write_text(
+            f"{_HARDENED_LEDGER_RESOLVER_PREFIX}:{resolution.source}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    except Exception:  # noqa: BLE001 - best-effort; the comparator still reports
+        return False
+    return True
+
+
+def _reconcile_ledger_only_claim(
+    root: Path,
+    class_: str,
+    artifact_path_value: str,
+    directives: list[dict[str, Any]],
+    resolve_claim_grant: Callable[[], dict[str, Any]],
+    exit_code: int,
+    report: dict[str, Any],
+) -> int:
+    """Stamp the frontmatter claim when a halted handoff run left only the ledger holding it.
+
+    Acts only when the run halted with every blocking judgment point answered
+    (`jgate` declined, none unresolved), `d2` neither landed nor already
+    satisfied, the grant still names this session as holder, and the
+    comparator reads `ledger-only` with that holder on the ledger. Dispatches the
+    run's own `d2` directive, records it in `report`, and returns
+    `APPLY_EXIT_OK`; any other shape, or a failed stamp, returns `exit_code`
+    unchanged (a failure is named in `report["ledger_only_reconcile_error"]`)."""
+    if class_ != "handoff" or exit_code != APPLY_EXIT_HALTED_AT_JUDGMENT:
+        return exit_code
+    if report.get("unresolved_judgment_points") or "jgate" not in (
+        report.get("declined_judgment_points") or []
+    ):
+        return exit_code
+    if "d2" in (report.get("landed") or []):
+        return exit_code
+    d2 = next((d for d in directives if d.get("id") == "d2"), None)
+    if d2 is None or d2.get("already_satisfied") or d2.get("cli") != "archive-stamp-cli":
+        return exit_code
+    try:
+        grant = resolve_claim_grant()
+        if grant.get("verdict") not in apply_base.GRANTED_VERDICTS or not grant.get("held_by_self"):
+            return exit_code
+        comparison = compare_claim_state(root / artifact_path_value, repo_root=root)
+        if comparison.verdict != "ledger-only" or comparison.ledger_holder != grant.get("holder"):
+            return exit_code
+        with apply_base._mirror_session_env_for_subprocess():
+            detail = _CLI_DISPATCH["archive-stamp-cli"](list(d2.get("args", [])), root)
+    except Exception as exc:  # noqa: BLE001 - a failed reconcile leaves the halt as it was
+        report["ledger_only_reconcile_error"] = str(exc)
+        return exit_code
+    report.setdefault("results", []).append(
+        apply_base.DirectiveResult("d2", already_satisfied=False, detail=detail).to_report()
+    )
+    report.setdefault("landed", []).append("d2")
+    report["ledger_only_reconciled"] = True
+    return APPLY_EXIT_OK
 
 
 def _report_claim_comparison(root: Path, artifact_path_value: str) -> None:
@@ -1328,9 +1439,19 @@ def apply(
             # handover could be re-classified `denied` at dispatch time even
             # though the lineage relationship never changed between calls —
             # an asymmetry, not a deliberate stricter dispatch-time check.
-            return compute_claim_grant(
+            grant = compute_claim_grant(
                 root, class_, basename, artifact_path_value, cwd=str(root), fm=artifact.get("frontmatter")
             )
+            # j1=proceed is the PM insist. Upgrade only a live-foreign denial
+            # so execute_directives' GRANTED_VERDICTS check lets the claim
+            # through. Author denial and venue denial stay denied.
+            if foreign_claim_insist(grant, effective_decisions):
+                grant = {
+                    **grant,
+                    "verdict": "granted-with-warning",
+                    "reason": f"{grant.get('reason')} — j1 proceed",
+                }
+            return grant
 
         # Promote the pre-work reservation into a durable claim before any
         # directive runs. Explicit rather than a side effect of d1: once
@@ -1360,6 +1481,10 @@ def apply(
                 outcome = "partial_mutation"
         finally:
             flush_composition_record(composition_budget, outcome, exit_code_label=exit_label)
+
+        exit_code = _reconcile_ledger_only_claim(
+            root, class_, artifact_path_value, directives, _resolve_claim_grant, exit_code, report
+        )
 
         # AMENDMENT 2026-07-24 (chunk C7 Part B(c), the Director of Engineering v2 finding 3, EM
         # ruling (a) BANK-THE-GRAB) — the "only APPLY_EXIT_OK commits"
@@ -1459,6 +1584,13 @@ def apply(
                 demote_claim_stage_to_brief(class_, basename, cwd=str(root))
 
         if exit_code in _COMPARATOR_REPORT_EXIT_CODES:
+            if class_ == "handoff" and "d2" in dispatched_before_commit:
+                try:
+                    _hand_over_ledger_claim(
+                        root, class_, basename, artifact_path_value, _resolve_claim_grant()
+                    )
+                except Exception:  # noqa: BLE001 - read-side alignment never gates
+                    pass
             _report_claim_comparison(root, artifact_path_value)
 
         return exit_code, report

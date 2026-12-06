@@ -39,29 +39,27 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException, ran: bool = False) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_MAY_HAVE_COMPLETED, EFFECT_NOT_RUN, message
+
+    effect = EFFECT_MAY_HAVE_COMPLETED if ran else EFFECT_NOT_RUN
+    print(message("review-findings-ledger.py", exc, effect=effect), file=sys.stderr)
+    return EXIT_TRANSPORT_FAILURE
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(f"review-findings-ledger.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return EXIT_TRANSPORT_FAILURE
-    except ImportError as exc:
-        print(
-            f"review-findings-ledger.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return EXIT_TRANSPORT_FAILURE
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main(
             "coordinator_core.ops.review_findings_ledger", (sys.argv[1:] if argv is None else argv)
         )
     except ImportError as exc:
-        print(
-            f"review-findings-ledger.py: coordinator_core.ops.review_findings_ledger not importable: {exc}",
-            file=sys.stderr,
-        )
-        return EXIT_TRANSPORT_FAILURE
+        return _engine_failed(exc, ran=True)
 
     return code
 

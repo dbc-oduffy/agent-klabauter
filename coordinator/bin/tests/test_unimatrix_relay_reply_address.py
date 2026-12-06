@@ -201,6 +201,31 @@ def test_two_reply_inboxes_from_one_box_leave_the_frame_unchanged(monkeypatch):
     assert R.local_reply_address(line) == line
 
 
+def test_client_box_own_address_is_this_box_never_the_ip(monkeypatch):
+    serve(monkeypatch, [])
+    monkeypatch.setattr(R, "local_box", lambda: "group-em-5a")
+    monkeypatch.setattr(R, "_is_own_address", lambda c: c == "192.168.0.116")
+    assert R.client_box("192.168.0.116") == ("group-em-5a", "group-em-5a")
+
+
+def test_client_box_foreign_unknown_address_keeps_the_sanitized_ip(monkeypatch):
+    serve(monkeypatch, [])
+    monkeypatch.setattr(R, "_is_own_address", lambda c: False)
+    assert R.client_box("192.168.0.144") == (None, "192-168-0-144")
+
+
+def test_client_box_known_far_box_row_names_its_box(monkeypatch):
+    serve(monkeypatch, [production_mirror("me@gipsy.local", "gipsy", "\\\\.\\pipe\\cc-a", ip="192.168.0.144")])
+    monkeypatch.setattr(R, "_is_own_address", lambda c: False)
+    assert R.client_box("192.168.0.144") == ("gipsy", "gipsy")
+
+
+def test_is_own_address_accepts_loopback_and_refuses_names_and_foreign_ips():
+    assert R._is_own_address("127.0.0.1")
+    assert not R._is_own_address("not-an-ip")
+    assert not R._is_own_address("203.0.113.9")
+
+
 def test_relay_inbox_mirror_is_still_preferred(monkeypatch):
     inbox = {"unimatrixMirror": True, "unimatrixRemoteSocket": FAR, "messagingSocketPath": "\\\\.\\pipe\\cc-inbox"}
     serve(monkeypatch, [roster_mirror(), inbox])

@@ -232,7 +232,19 @@ def test_default_journal_path_uses_settings_home(monkeypatch: pytest.MonkeyPatch
 
     path = target._journal_path()
 
-    assert path == fake_home / ".coordinator-claude-settings" / "install" / "resolution-journal.jsonl"
+    assert path == fake_home / ".agent-coordinator-settings" / "install" / "resolution-journal.jsonl"
+
+
+def test_default_journal_path_follows_a_legacy_only_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv(target.RESOLUTION_JOURNAL_ENV_VAR, raising=False)
+    fake_home = tmp_path / "home"
+    (fake_home / ".coordinator-claude-settings").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+
+    assert target._journal_path() == (
+        fake_home / ".coordinator-claude-settings" / "install" / "resolution-journal.jsonl"
+    )
 
 
 def test_write_surface_declares_journal_file() -> None:

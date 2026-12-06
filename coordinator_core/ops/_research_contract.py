@@ -24,7 +24,7 @@ SEED_KIND_SOURCE: Final[dict[str, str]] = {
     "paper": "web",
 }
 DEPTHS: Final = ("standard", "deep", "deeper", "deepest")
-TIERS: Final = ("scouts", "corpus", "unblock")
+TIERS: Final = ("scouts", "corpus", "unblock", "spike")
 # A tier spelling an emitted script may still send, mapped to its current name.
 LEGACY_TIER_ALIASES: Final[dict[str, str]] = {"deep": "unblock"}
 # local-only: every output stays under machine-local research.local_root, outside every repo.
@@ -37,9 +37,8 @@ TIER_TABLE: Final[dict[str, dict[str, str]]] = {
     "scouts": {"small": "scouts", "medium": "scouts", "large": "corpus"},
     "corpus": {"small": "scouts", "medium": "corpus", "large": "corpus"},
     "unblock": {"small": "corpus", "medium": "unblock", "large": "unblock"},
+    "spike": {"small": "spike", "medium": "spike", "large": "spike"},
 }
-# spike is its own verdict class (procedure: /coordinator:spike, run by the EM); the engine has no
-# spike pipeline, so it has no TIER_TABLE row and `research_shape.shape` refuses it.
 SPIKE_CLASS: Final = "spike"
 
 # A research block whose `sources` name any of these is raised from scouts to corpus. A scout
@@ -49,11 +48,13 @@ FLOOR_SOURCES: Final = frozenset({"repo", "structured", "notebooklm"})
 SCOUTS_PIPELINE: Final = "scouts"
 DEEP_PIPELINE: Final = "unblock"
 PREFLIGHT_PIPELINE: Final = "nlm-preflight"
+SPIKE_PIPELINE: Final = "spike"
 
 # What each pipeline is for, named in the shape reason: class `unblock` resolves to the unblock
 # diagnostic, which a comprehension ask must not run by mistake.
 PIPELINE_JOBS: Final[dict[str, str]] = {
     SCOUTS_PIPELINE: "quick web scouts over the ask",
+    SPIKE_PIPELINE: "bounded spike: web research plus local empirical probes to a viable/not-viable verdict",
     "web": "web corpus survey",
     "repo": "repo corpus survey",
     "structured": "structured-data corpus survey",
@@ -116,6 +117,12 @@ PROBE_VERBS_KEY: Final = "verbs"
 # Keys of the sizing object's research block.
 QUESTION_MODE_KEY: Final = "question_mode"
 QUESTION_TARGETS_KEY: Final = "question_targets"
+QUESTION_TARGET_NEED_KEY: Final = "need"
+TARGET_NEEDS: Final = ("optional", "required")
+UE_SKIP_REMEDY: Final = (
+    "declare a pre-planning provider in example-retrieval-repo-ue-addon, or resubmit the UE part "
+    "separately (sizing-assemble --amend-research <sizing>)"
+)
 # research.primary names the source whose segments run first and whose findings outrank the rest.
 PRIMARY_KEY: Final = "primary"
 PRIMARIES: Final = ("repo",)
@@ -141,6 +148,16 @@ class ScoutTarget(TypedDict):
 
     target: str
     ref: str
+    need: NotRequired[str]
+
+
+class SkippedTarget(TypedDict):
+    """A target the emit left out: its question index, target, reason and remedy."""
+
+    question: int
+    target: str
+    reason: str
+    remedy: str
 
 
 class ScoutQuestion(TypedDict):

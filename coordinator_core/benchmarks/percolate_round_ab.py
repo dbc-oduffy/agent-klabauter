@@ -4,7 +4,7 @@ round-as-six-steps.md, chunk C1.
 
 Purpose: AC1 and AC2/AC3 of that plan need a repeatable, on-disk figure for
 "how much does a full 9-row percolate round cost" that gates on the two axes
-DR-344 actually gates on -- PROCESS TIME (whole process tree, including every
+the brightline actually gates on -- PROCESS TIME (whole process tree, including every
 spawned child) and SPAWN COUNT -- never wall clock, which on this box (50-70
 concurrent LLM sessions is the design condition) measures peer load and
 nothing about this round's own cost.

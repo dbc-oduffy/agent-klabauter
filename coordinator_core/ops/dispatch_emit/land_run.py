@@ -303,7 +303,7 @@ from coordinator_core.ops.workflow_fire.finalizer import terminal_action as _pri
 @register_op("dispatch.land_run")
 @_private_terminal_action('dispatch.land_run')
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """Land a run's product and record in one scoped commit; reply keys are ``REPLY_KEYS``.
+    """Land a run's product and record in one scoped commit; reply keys are ``REPLY_KEYS``. A joint call replies at once with a receipt (``joint-land-started``) and lands in a detached worker.
 
     Product mode params: ``script_path``, ``incomplete_chunks`` and ``inline_review`` (or a
     ``task_output_path`` supplying them), plus ``run_id``/``run_token``, ``ledger_verdict``,
@@ -2367,6 +2367,102 @@ def record_post_land_gaps(root: Path, run_id: str, plan_rel: Optional[str], resu
         return []
 
 
+def record_published_checks(root: Path, run_id: str, plan_rel: Optional[str], verdict: object) -> list:
+    """Open one owed item per normalized ``post_commit`` verdict item naming ``PUBLISHED_CHECK_ACT``
+    through ``owed_leg_queue.write_owed_legs`` (id ``<row>-published-check``, reason
+    ``published-entry-check``, detail the item's evidence or requirement). Returns the written paths;
+    never raises: a failed write leaves the landing to stand.
+
+    Trap: ``apply_verdict`` registers such an item ``met``; this record is its only open trace."""
+    try:
+        from coordinator_core.ops.dispatch_emit import owed_leg_queue, requirements_ledger
+
+        items = requirements_ledger.normalize_verdict(verdict)
+        items = items.get("items") if isinstance(items, dict) else None
+        owed = []
+        for item in items if isinstance(items, list) else ():
+            if not isinstance(item, dict) or item.get("status") != "post_commit" or not item.get("id"):
+                continue
+            acts = item.get("post_commit_acts")
+            if requirements_ledger.PUBLISHED_CHECK_ACT not in (acts if isinstance(acts, list) else ()):
+                continue
+            detail = item.get("evidence") or item.get("requirement") or ""
+            owed.append({"id": f"{item['id']}-published-check", "reason": "published-entry-check", "detail": str(detail)})
+        return owed_leg_queue.write_owed_legs(root, run_id, plan_rel or "", owed) if owed else []
+    except Exception as exc:  # noqa: BLE001 -- the landing stands
+        import sys
+
+        print(f"record_published_checks: run {run_id}: owed published check not recorded: {exc}", file=sys.stderr)
+        return []
+
+
+def record_post_land_proofs(root: Path, run_id: str, plan_rel: Optional[str], proofs: object) -> list:
+    """Open one typed owed item per installed-build proof row (``proofs`` = ``[{id, recheck}]``) through
+    ``owed_leg_queue.write_owed_legs`` (id ``<row>-post-land-proof``, reason ``post-land-proof``, kind
+    ``post_land_proof``, ``recheck`` the row's acceptance command). Returns the written paths; never
+    raises: a failed write leaves the landing to stand."""
+    try:
+        from coordinator_core.ops.dispatch_emit import owed_leg_queue
+
+        owed = [
+            {
+                "id": f"{p['id']}-post-land-proof", "reason": "post-land-proof", "kind": "post_land_proof",
+                "recheck": p["recheck"],
+                "detail": f"{p['id']}: needs land + publish + reinstall before its re-check can run",
+            }
+            for p in proofs if isinstance(p, dict) and p.get("id") and p.get("recheck")
+        ] if isinstance(proofs, (list, tuple)) else []
+        return owed_leg_queue.write_owed_legs(root, run_id, plan_rel or "", owed) if owed else []
+    except Exception as exc:  # noqa: BLE001 -- the landing stands
+        import sys
+
+        print(f"record_post_land_proofs: run {run_id}: owed proof not recorded: {exc}", file=sys.stderr)
+        return []
+
+
+def _owe_installed_build_proofs(result: dict, verdict: object, plan_text: Optional[str]) -> tuple[dict, list]:
+    """``(result, proofs)``: every ``not_met`` verdict item whose register id is served only by
+    installed-build proof rows leaves the blocking failures (``result`` passes when none remain) and
+    returns in ``open``; ``proofs`` is the ``[{id, recheck}]`` of the proof rows to owe. A register id
+    any other plan row serves keeps blocking."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    items = verdict.get("items") if isinstance(verdict, dict) else None
+    if not (plan_text and result.get("failures") and isinstance(items, list)):
+        return result, []
+    try:
+        spine = requirements_ledger._spine_rows(plan_text) or []
+        proofs = requirements_ledger.proof_rows(plan_text)
+    except Exception:  # noqa: BLE001 -- an unreadable plan owes nothing
+        return result, []
+    proof_ids = {p["id"] for p in proofs}
+    by_register: dict = {}
+    for p in proofs:
+        for reg in p["register_rows"]:
+            by_register.setdefault(reg, []).append(p)
+    served_elsewhere = {
+        str(reg) for row in spine
+        if isinstance(row, dict) and str(row.get("id")) not in proof_ids
+        for reg in (row.get("register_rows") or ()) if isinstance(row.get("register_rows"), list)
+    }
+    owed_ids = {
+        str(i["id"]) for i in items
+        if isinstance(i, dict) and i.get("status") == "not_met" and str(i.get("id")) in by_register
+        and str(i.get("id")) not in served_elsewhere
+    }
+    if not owed_ids:
+        return result, []
+    failures = [f for f in result["failures"] if not (isinstance(f, dict) and str(f.get("id")) in owed_ids)]
+    if len(failures) == len(result["failures"]):
+        return result, []
+    owed_proofs = list({p["id"]: {"id": p["id"], "recheck": p["recheck"]} for i in sorted(owed_ids) for p in by_register[i]}.values())
+    opened = [{"id": i, "reason": "owed-post-land-proof " + ", ".join(p["id"] for p in by_register[i])} for i in sorted(owed_ids)]
+    out = {**result, "failures": failures, "open": [*(result.get("open") or []), *opened]}
+    if not failures:
+        out["pass"] = True
+    return out, owed_proofs
+
+
 def _unclosed_halt_gaps(resume: object, verdict: object, gap_lines: object, reverify: object = None) -> list:
     """``[{id, reason}]`` for each blocking row the verdict calls met or post_commit while one of its
     halt gap lines (stripped, exact) has no ``gaps_closed`` entry of the same gap with a non-empty
@@ -2541,11 +2637,10 @@ def _recovery_chunks(root: Path, ask_run_dir: Optional[Path]) -> dict:
 
 def _recovery_backing(chunks: dict, ids: Sequence[str]) -> tuple[dict, list]:
     """``({chunk: open-row reason}, unbacked ids)`` for ``params.recovery_withheld``. A chunk is backed when
-    ``recovery.json`` records it exhausted (at the attempt cap), blocked or held. The record is written by
+    ``recovery.json`` records it exhausted (no pass closed a gap), blocked or held. The record is written by
     the re-verify agent: this catches a param the record does not support, not an agent misreporting its
     own attempts."""
     from coordinator_core.ops.dispatch_emit import ledger_recovery as lr
-    from coordinator_core.ops.dispatch_emit import self_correction as sc
 
     reasons: dict = {}
     unbacked: list = []
@@ -2554,15 +2649,8 @@ def _recovery_backing(chunks: dict, ids: Sequence[str]) -> tuple[dict, list]:
         status = entry.get("status") if isinstance(entry, dict) else None
         attempts = entry.get("attempts") if isinstance(entry, dict) else None
         last = str(entry.get("last_reason") or "") if isinstance(entry, dict) else ""
-        if status == lr.STATUS_EXHAUSTED and attempts == lr.RECOVERY_ATTEMPT_CAP:
-            reasons[cid] = f"{lr.CAP_EXHAUSTED} ({attempts} attempts): {last}"
-        elif (
-            status == lr.STATUS_EXHAUSTED
-            and type(attempts) is int
-            and 1 <= attempts <= lr.RECOVERY_ATTEMPT_CAP
-            and last == sc.NO_PROGRESS
-        ):
-            reasons[cid] = f"{sc.NO_PROGRESS} ({attempts} attempts): {last}"
+        if status == lr.STATUS_EXHAUSTED and type(attempts) is int and attempts >= 1:
+            reasons[cid] = f"{lr.NO_PROGRESS_HELD} ({attempts} attempts): {last}"
         elif status == lr.STATUS_BLOCKED and isinstance(attempts, int):
             reasons[cid] = f"{lr.FIX_BLOCKED} ({attempts} attempts): {last}"
         elif status == lr.STATUS_HELD:
@@ -2888,12 +2976,15 @@ def _ledger_gate(
         )
         if on_breach:
             result = {**result, "pass": False, "failures": [*result["failures"], *on_breach]}
+    result, owed_proofs = _owe_installed_build_proofs(result, verdict, plan_text)
     advisory = requirements_ledger.advisory_text(result)
     if advisory is not None and advisories is not None:
         advisories.append(advisory)
     if result["pass"]:
         if resume_ledger is not None:
             record_post_land_gaps(root, run_dir.name, plan_rel, resume_ledger, verdict)
+        record_published_checks(root, run_dir.name, plan_rel, verdict)
+        record_post_land_proofs(root, run_dir.name, plan_rel, owed_proofs)
         return None, ledger, [
             {**r, "reason": recovery_reasons.get(str(r["reason"])[len("withheld_by "):], r["reason"])}
             if str(r.get("reason", "")).startswith("withheld_by ") else r
@@ -3044,7 +3135,8 @@ def _reviewed_files(inline_review: dict, *, need_pass: bool) -> Optional[set]:
 def _grade(
     root: Path, request, incomplete: set, inline_review: dict, ledger, verdict: object, held: set,
     artifacts, record_dir_rel: Optional[str], run_dir: Optional[Path], sizing_rel: Optional[str],
-    cache: dict, manifest=None,
+    cache: dict, manifest=None, plan_text: Optional[str] = None, artifact_refusals: Optional[dict] = None,
+    artifact_pending: Optional[dict] = None,
 ) -> dict:
     """``{chunk id: reason}`` for incomplete chunks the run's own evidence clears: ``outside-footprint``
     (the executor's ``gate-blocker: outside-footprint`` line, every file in a passed review's slices),
@@ -3120,6 +3212,102 @@ def _grade(
     if ledger is not None:
         for cid in _writes_empty_ledger_met(root, request, incomplete, verdict, held, manifest):
             out.setdefault(cid, reason)
+    delivered, refused = _artifact_delivered(root, request, incomplete, held, plan_text, run_dir, artifact_pending)
+    for cid, why in delivered.items():
+        if cid in incomplete and not _chunk_writes(request, cid):
+            out.setdefault(cid, why)
+    if artifact_refusals is not None:
+        artifact_refusals.update({cid: why for cid, why in refused.items() if cid not in out})
+    return out
+
+
+def _chunk_writes(request, cid: str) -> bool:
+    """True when the chunk commits tracked paths: delivery is additive and never completes such a row."""
+    return any(c.id == cid and (c.paths or c.prefixes) for c in request.chunks)
+
+
+def _artifact_delivered(
+    root: Path, request, incomplete: set, held: set, plan_text: Optional[str], run_dir: Optional[Path],
+    pending: Optional[dict] = None,
+) -> tuple:
+    """``(validated, refused)``, each ``{row id: text}``, for incomplete rows that declare ``artifact_outputs``
+    (with or without tracked writes): ``artifact_delivery.validate`` runs, reading each produced file from the
+    row's sidecar dir, and writes nothing. A refusal leaves the row incomplete with its stable code. Each
+    validated row is added to ``pending`` as ``{row id: (entries, run_dir, produce_dir)}`` for
+    ``_deliver_pending`` to copy once the commit lands. Runs with or without a ledger."""
+    if plan_text is None or run_dir is None:
+        return {}, {}
+    from types import SimpleNamespace
+
+    from coordinator_core.frontmatter.body_blocks import LocateStatus
+    from coordinator_core.ops.dispatch_emit import artifact_delivery, emit as emit_mod
+    from coordinator_core.ops.dispatch_emit import artifact_outputs as artifact_outputs_mod
+    from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+
+    wanted = {c.id: c for c in request.chunks if c.id not in held}
+    if not wanted:
+        return {}, {}
+    loaded = load_rows_memo(plan_text)
+    if loaded.status is not LocateStatus.LOCATED:
+        return {}, {}
+    delivered: dict = {}
+    refused: dict = {}
+    for raw in loaded.rows:
+        rid = raw.get("id") if isinstance(raw, dict) else None
+        if rid not in wanted or raw.get("artifact_outputs") in (None, []):
+            continue
+        try:
+            entries = artifact_outputs_mod.parse(rid, raw.get("artifact_outputs"))
+        except artifact_outputs_mod.ArtifactOutputError as exc:
+            refused[rid] = f"artifact-delivery-refused: {exc}"[:_UNDONE_CAP]
+            continue
+        if not entries:
+            continue
+        produce_dir = emit_mod._sidecar_dir_memo(
+            emit_mod._SIDECAR_WORKFLOW, emit_mod._sidecar_run_key(getattr(request, "plan_path", None)), rid
+        )
+        try:
+            artifact_delivery.validate(
+                SimpleNamespace(id=rid, artifact_outputs=entries), run_dir, root, produce_dir=produce_dir,
+            )
+        except artifact_delivery.ArtifactDeliveryError as exc:
+            refused[rid] = f"artifact-delivery-refused: {exc}"[:_UNDONE_CAP]
+            continue
+        if pending is not None:
+            pending[rid] = (entries, run_dir, produce_dir)
+        delivered[rid] = f"artifact-validated: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'} deliver after the commit"
+    return delivered, refused
+
+
+def _deliver_pending(root: Path, pending: dict, reply: dict) -> dict:
+    """Copy each validated row's artifacts once the commit reply says ``committed: True``; a reply that
+    committed nothing delivers nothing. Records ride ``reply["artifact_delivery"]``; a copy failure or a
+    record short of its entries leaves the row open in ``incomplete_reasons`` with the code."""
+    if not pending or reply.get("committed") is not True:
+        return reply
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.dispatch_emit import artifact_delivery
+
+    records: dict = {}
+    failed: dict = {}
+    for rid, (entries, run_dir, produce_dir) in sorted(pending.items()):
+        try:
+            got = artifact_delivery.deliver(
+                SimpleNamespace(id=rid, artifact_outputs=entries), run_dir, root, produce_dir=produce_dir,
+            )
+        except (artifact_delivery.ArtifactDeliveryError, OSError) as exc:
+            failed[rid] = f"artifact-delivery-refused: {exc}"[:_UNDONE_CAP]
+            continue
+        if len(got) != len(entries):
+            failed[rid] = f"artifact-delivery-refused: {len(got)} of {len(entries)} entries recorded"
+            continue
+        records[rid] = got
+    out = dict(reply)
+    if records:
+        out["artifact_delivery"] = records
+    if failed:
+        out["incomplete_reasons"] = {**(out.get("incomplete_reasons") or {}), **failed}
     return out
 
 
@@ -4121,6 +4309,7 @@ def _land_product(root: Path, repo_root: Path, params: dict, token_state: dict) 
         reply = {**reply, "stamp_merge": stamp_merge}
     if stamp_advisories:
         reply = {**reply, "advisories": [*(reply.get("advisories") or []), *stamp_advisories]}
+    reply = _deliver_pending(root, token_state.pop("artifact_pending", None) or {}, reply)
     close = token_state.pop("since_halt_close", None)
     if close is not None:
         if reply.get("committed"):
@@ -4390,6 +4579,50 @@ def _red_is_foreign_import(detail: object, foreign: dict) -> bool:
     return all(_held(stem, symbol) for stem, symbol in named)
 
 
+def _halted_on_shared_path(root: Path, run_id: str) -> bool:
+    """True when `run_id` carries a `halted` marker whose halt is a shared-path wait: a `co_tenant*` kind or a
+    reason naming the `verify-overlay-unverified` land refusal. A live run, or one halted on anything else, is not waiting."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id))
+    except (ValueError, OSError):
+        return False
+    if not marker or marker.get("status") != halted_run.STATUS_HALTED:
+        return False
+    return str(marker.get("halted") or "").startswith("co_tenant") or VERIFY_OVERLAY_UNVERIFIED in str(
+        marker.get(halted_run.HALT_REASON_FIELD) or ""
+    )
+
+
+def _mutual_wait_holders(
+    root: Path, reach_dirt_foreign: dict, measured_run: object, own_paths: object = (),
+) -> list:
+    """The claimant run ids when every claimed holder of `reach_dirt_foreign` waits on `measured_run`, else [].
+    A holder waits when it is halted on a shared path and either its recorded own delta shares a path with
+    `measured_run`'s (or `own_paths`), or `co_tenant_cycle.cycle_through` closes. A live holder, one halted on
+    its own red or any other reason, and an unattributed holder keep the refusal."""
+    if not reach_dirt_foreign or not isinstance(measured_run, str) or not measured_run:
+        return []
+    from coordinator_core.ops.dispatch_emit import co_tenant_cycle, hunk_provenance
+
+    holders = sorted({
+        h.strip() for v in reach_dirt_foreign.values() for h in str(v).split(",") if h.strip()
+    })
+    if not holders or "unattributed" in holders:
+        return []
+    own = set(hunk_provenance.recorded_own_delta(root, measured_run)) | {str(p) for p in own_paths}
+    for holder in holders:
+        if not _halted_on_shared_path(root, holder):
+            return []
+        if own & set(hunk_provenance.recorded_own_delta(root, holder)):
+            continue
+        if co_tenant_cycle.cycle_through(root, measured_run, holder) is None:
+            return []
+    return holders
+
+
 def _overlay_refusal_text(
     reach_dirt_foreign: dict, own_withheld: dict, verdict: str, detail: object, remedy: str,
 ) -> str:
@@ -4554,6 +4787,27 @@ def _drop_lost_baseline_verified(root: Path, refusals: list, measured: Optional[
                 pass
         kept.append((p, run, header))
     return kept
+
+
+def _registry_surface_own_rows(
+    root: Path, run_id: str, commit_set: Collection[str], settled: Mapping, baseline: Optional[Mapping],
+) -> dict:
+    """`{path: blob}` of HEAD plus only the run's own rows for each registry surface in `commit_set` that
+    no settled blob and no write_baseline blob covers: a row naming a module the run does not own is a
+    peer's, left dirty; `hunk_provenance.unproduced_hunks` attributes the rows. Never raises: an unreadable
+    attribution leaves the path out, landing whole as before."""
+    try:
+        from coordinator_core.ops.dispatch_emit import hunk_provenance
+
+        paths = [p for p in commit_set if p not in settled and not (baseline or {}).get(p) and hunk_provenance._is_registry_surface(p)]
+        if not paths or not run_id:
+            return {}
+        found: dict = {}
+        hunk_provenance.unproduced_hunks(root, run_id, paths, own_plan=None, advisories=[], settled=found)
+        return {p: e["blob"] for p, e in found.items()
+                if e.get("owner") != hunk_provenance.NO_BASELINE_OWNER and isinstance(e.get("blob"), str)}
+    except Exception:  # noqa: BLE001 -- unreadable attribution lands the path as before
+        return {}
 
 
 def _drop_unattributed_overlaps(refusals: list) -> list:
@@ -5234,11 +5488,16 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     held_now = _held_ids(params)
     known_ids = {c.id for c in request.chunks}
     sizing_for_credit = cited_sizing or (next(iter(artifacts.by_class.get("sizing", ())), None) if artifacts else None)
+    artifact_refusals: dict = {}
+    artifact_pending: dict = {}
     regraded = _grade(
         root, request, incomplete, inline_review, ledger, params.get("ledger_verdict"), held_now, artifacts,
-        record_dir_rel, ask_run_dir, sizing_for_credit, cache, manifest,
+        record_dir_rel, ask_run_dir, sizing_for_credit, cache, manifest, plan_text, artifact_refusals,
+        artifact_pending,
     )
+    token_state["artifact_pending"] = {c: v for c, v in artifact_pending.items() if c not in artifact_refusals}
     incomplete -= set(regraded)
+    incomplete |= set(artifact_refusals) & known_ids
     held_ids = held_now
     incomplete |= held_ids & known_ids
     incomplete |= set(recovery_reasons)
@@ -5309,7 +5568,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     inherited: dict = {}
     if ask_run_dir is not None:
         inherited = {
-            p: origin for p, origin in inherited_scope(root, params.get(TERMINAL_RESUME_LEDGER_PARAM)).items()
+            p: origin for p, origin in inherited_scope(root, params.get(TERMINAL_RESUME_LEDGER_PARAM), Path(ask_run_dir).name).items()
             if (root / p).is_file()
         }
         declared += [p for p in inherited if p not in owner]
@@ -6311,6 +6570,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 )
             settled_blobs[p] = b
 
+    if merge_plan is None:
+        settled_blobs = {
+            **_registry_surface_own_rows(
+                root, str(sibling_run_id or rid), commit_set, settled_blobs,
+                manifest.write_baseline if manifest is not None else None,
+            ),
+            **settled_blobs,
+        }
+
     # A "pre_existing" or "peer_reach" verdict (a red that reached a peer's uncommitted path) or a "missing" one (the engine never
     # produced a verdict) lands with an advisory, as does an "environment_defect" one; red, inconclusive and
     # mismatch refuse.
@@ -6407,7 +6675,22 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 foreign_red = import_red or _red_is_foreign_runs(
                     overlay.failing, reach_dirt_foreign, failing_reach, landing_set,
                 )
-            if overlay.verdict in ("pre_existing", "peer_reach", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
+            mutual_wait = (
+                [] if overlay.verdict == "green" or overlay.red
+                else _mutual_wait_holders(
+                    root, reach_dirt_foreign, measured_run,
+                    {**art_withheld, **art_dropped, **recorded_reason, **withhold_reason},
+                )
+            )
+            if mutual_wait:
+                reach_dirt_overlay["advisory"] = (
+                    f"clean-overlay verdict {overlay.verdict} (mutual wait with {', '.join(mutual_wait)}): {overlay.detail}"
+                )
+                body = message.rstrip("\n")
+                last = body.rsplit("\n\n", 1)[-1].splitlines()
+                sep = "\n" if last and all(_TRAILER_LINE.match(ln) for ln in last) else "\n\n"
+                message = f"{body}{sep}Overlay: unverified — mutual wait with {', '.join(mutual_wait)}\n"
+            elif overlay.verdict in ("pre_existing", "peer_reach", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
                 reach_dirt_overlay["advisory"] = (
                     f"clean-overlay verdict {overlay.verdict}"
                     f"{' (timed out; the run reverify passed)' if timed_out_reverified else ''}"
@@ -6435,7 +6718,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                         reach_dirt_foreign,
                         {**art_withheld, **art_dropped, **recorded_reason, **withhold_reason},
                         overlay.verdict, overlay.detail, remedy,
-                    ),
+                    ) + ("" if overlay.red else f" [{VERIFY_OVERLAY_UNVERIFIED}]"),
                     refused=VERIFY_OVERLAY_RED if overlay.red else VERIFY_OVERLAY_UNVERIFIED,
                     reach_dirt_foreign=reach_dirt_foreign,
                     paths=sorted(reach_dirt_foreign),
@@ -6532,6 +6815,16 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     except land_deadline.LandDeadlineExceeded:
         _remove(root, receipt_paths)
         raise
+
+    from coordinator_core.ops.dispatch_emit import run_landing as _run_landing
+
+    registry_refusal = _run_landing._fallback_registry_refusal(
+        root, sorted(commit_set), sorted(commit_deleted), dict(settled_blobs or {})
+    )
+    if registry_refusal is not None:
+        _remove(root, receipt_paths)
+        _reap_measured_export(root, measured_run)
+        return registry_refusal
 
     def _attempt():
         # Trap: checked once before the commit; an adopter arriving after it is not stopped here.
@@ -6869,7 +7162,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if objective_gate is not None:
         reply["objective_gate"] = {k: objective_gate[k] for k in ("outcome", "exit_reason", "unmet_axes", "summary")}
     reasons = _incomplete_reasons(
-        incomplete, held_now, _held_reasons(params), withheld_by_gate, blockers, regraded, unlanded
+        incomplete, held_now, _held_reasons(params), withheld_by_gate, blockers, regraded, unlanded,
+        artifact_refusals,
     )
     if reasons:
         reply["incomplete_reasons"] = reasons
@@ -7187,7 +7481,7 @@ def _falsifier_broken_tells(marks: object, plan_path: Optional[str]) -> Optional
 
 def _incomplete_reasons(
     incomplete: set, held: set, held_text: dict, withheld_by_gate: dict, blockers: dict, regraded: dict,
-    unlanded: list,
+    unlanded: list, artifact_refusals: Optional[dict] = None,
 ) -> dict:
     """``{row id: why}`` for every row still open after the landing."""
     reasons: dict = {}
@@ -7196,6 +7490,8 @@ def _incomplete_reasons(
             reasons[cid] = f"held: {held_text.get(cid, '')}"
         elif cid in withheld_by_gate:
             reasons[cid] = withheld_by_gate[cid]
+        elif artifact_refusals and cid in artifact_refusals:
+            reasons[cid] = artifact_refusals[cid]
         elif cid in blockers:
             reasons[cid] = f"executor_partial: {blockers[cid]}" if blockers[cid] else "executor_partial"
         else:

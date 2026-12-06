@@ -97,12 +97,22 @@ def _point_at_definitions(monkeypatch, tmp_path, definitions):
 def test_agent_tier_is_the_installed_definitions_declared_tier(monkeypatch, tmp_path):
     _point_at_definitions(monkeypatch, tmp_path, {
         "code-reviewer": "---\nmodel: sonnet\n---\n",
+        "executor": "---\nmodel: sonnet\n---\n",
+        "plan-author": "---\nmodel: opus\n---\n",
         "staff-eng": "---\nmodel: opus\n---\n",
         "scout": "---\ntier: 1\n---\n",
     })
-    assert model_tiers.AGENT_TIERS == {"code-reviewer": 2, "scout": 1, "staff-eng": 3}
+    assert model_tiers.AGENT_TIERS == {
+        "code-reviewer": 2,
+        "executor": 2,
+        "plan-author": 3,
+        "scout": 1,
+        "staff-eng": 3,
+    }
     assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer") == "grok-4.7-build-fast"
     assert model_tiers.model_for_agent("codex", "coordinator:staff-eng") == "gpt-6.2-sol"
+    assert model_tiers.model_for_agent("agy", "coordinator:executor") == "gemini-4-hydrogen"
+    assert model_tiers.model_for_agent("agy", "coordinator:plan-author") == "gemini-4-carbon"
     assert model_tiers.model_for_agent("agy", "coordinator:staff-eng") == "gemini-4-carbon"
     assert model_tiers.model_for_agent("grok", "coordinator:scout") == "grok-4.5"
     assert model_tiers.model_for_agent("grok", "coordinator:code-reviewer", "---\ntier: 1\n---\n") == "grok-4.5"
@@ -155,10 +165,17 @@ def test_retired_role_symbols_are_gone():
         assert not hasattr(model_tiers, name), name
 
 
-def test_agy_executor_is_the_verified_neon_slot():
-    assert model_tiers.model_for_agent("agy", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "gemini-4-neon"
+def test_agy_executor_is_the_verified_hydrogen_slot():
+    assert model_tiers.model_for_agent("agy", "coordinator:executor", "---\nmodel: sonnet\n---\n") == "gemini-4-hydrogen"
+    assert "gemini-4-hydrogen" in model_tiers.MODEL_SOURCES["agy"]
     assert "gemini-4-neon" in model_tiers.MODEL_SOURCES["agy"]
     assert "antigravity.google/docs/cli/headless" in model_tiers.MODEL_SOURCES["agy"]
+
+
+def test_agy_em_default_effort_is_medium():
+    assert model_tiers.AGY_EM_EFFORT == "medium"
+    assert model_tiers.AGY_EM_EFFORT in model_tiers.AGY_EFFORTS
+    assert model_tiers.effort_for_role("agy", "em") == "medium"
 
 
 def test_current_mistral_routing_avoids_deprecated_medium():
@@ -218,8 +235,12 @@ def test_resolve_mistral_model_reads_the_vibe_home_catalog(tmp_path, monkeypatch
 
 def test_catalogued_agy_gemini4_roles_and_legacy_attribution():
     assert model_for_tier("agy", "opus") == "gemini-4-carbon"
-    assert model_for_tier("agy", "sonnet") == "gemini-4-neon"
+    assert model_for_tier("agy", "sonnet") == "gemini-4-hydrogen"
     assert model_for_tier("agy", "haiku") == "gemini-4-hydrogen"
+    assert model_tiers.resolve("agy", 2) == (2, "gemini-4-hydrogen")
+    assert model_tiers.resolve("agy", 3) == (3, "gemini-4-carbon")
+    assert all(row["agy"] != "gemini-4-neon" for row in model_tiers._TABLE["tiers"].values())
+    assert ("agy", "gemini-4-neon") in model_tiers._EXPLICIT_STANDARD
     assert model_tier("agy", "gemini-4-carbon") == "frontier"
     assert model_tier("agy", "gemini-4-neon") == "standard"
     assert model_tier("agy", "gemini-4-hydrogen") == "standard"

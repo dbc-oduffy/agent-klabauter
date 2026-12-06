@@ -286,9 +286,13 @@ def cadence(args) -> int:
     if rc != 0:
         return rc
 
-    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(
-        Path.home() / ".coordinator-claude-settings"
-    )
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not settings_home or (
+        new.exists()
+        and os.path.normcase(os.path.normpath(settings_home)) == os.path.normcase(os.path.normpath(str(legacy)))
+    ):
+        settings_home = str(legacy if legacy.exists() and not new.exists() else new)
     commit_cli = shutil.which("coordinator-safe-commit", path=str(Path(settings_home) / "bin"))
     if commit_cli is None:
         # Regenerated but uncommitted is a legitimate standalone-run outcome (AC5), not a

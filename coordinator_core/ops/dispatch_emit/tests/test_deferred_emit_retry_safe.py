@@ -11,6 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
 from coordinator_core.ops.dispatch_emit.op import StagedPromptWriteIndeterminate
+from coordinator_core.ops.dispatch_emit.tests._receipt_check_fake import RECEIPT_MATCH_FAKE_JS
 
 STALL = StagedPromptWriteIndeterminate(Path("scratch/warp/x.staged-prompt.md")).reply
 OK = {"path": "scratch/warp/ok.workflow.mjs", "run_id": "ok", "fire_args": {}}
@@ -29,7 +30,7 @@ def _run(tmp_path: Path, replies: list, *, headless: bool) -> dict:
         "const next = () => { const r = REPLIES[Math.min(calls.length, REPLIES.length - 1)]; calls.push('emit'); return r; };\n"
         "const workflow = async () => ({ started: true });\n"
         + ("const engineOp = async () => next();\n" if headless else
-           "const agent = async (_p, o) => o.label === 'receipt-check' ? { found: true, verdict: 'MATCH' } : next();\n")
+           RECEIPT_MATCH_FAKE_JS + "const agent = async () => _withReceipt(next());\n")
         + f"(async () => {{\n{body}\n}})().then((r) => console.log(JSON.stringify({{ result: r, calls }})));\n"
     )
     out = subprocess.run([node, "--input-type=commonjs", "-e", code], capture_output=True, text=True, timeout=30,

@@ -264,6 +264,13 @@ def test_valid_fixture_resolves_bin_dir(tmp_path: Path, monkeypatch):
 def test_settings_home_prefers_claude_home(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "sb"))
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    assert resolve_agent_klabauter._settings_home() == (tmp_path / "sb" / ".agent-coordinator-settings")
+
+
+def test_settings_home_follows_a_legacy_only_directory(monkeypatch, tmp_path):
+    (tmp_path / "sb" / ".coordinator-claude-settings").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "sb"))
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     assert resolve_agent_klabauter._settings_home() == (tmp_path / "sb" / ".coordinator-claude-settings")
 
 
@@ -273,7 +280,7 @@ def test_settings_home_falls_back_to_userprofile_when_no_home(monkeypatch, tmp_p
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     monkeypatch.delenv("HOME", raising=False)
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "winhome"))
-    assert resolve_agent_klabauter._settings_home() == (tmp_path / "winhome" / ".coordinator-claude-settings")
+    assert resolve_agent_klabauter._settings_home() == (tmp_path / "winhome" / ".agent-coordinator-settings")
 
 
 def test_settings_home_fails_loud_when_home_unresolvable(monkeypatch):
@@ -291,7 +298,7 @@ def test_settings_home_empty_override_still_falls_through(monkeypatch, tmp_path)
     # empty override falls through to the home chain (unchanged behavior).
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", "")
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "sb"))
-    assert resolve_agent_klabauter._settings_home() == (tmp_path / "sb" / ".coordinator-claude-settings")
+    assert resolve_agent_klabauter._settings_home() == (tmp_path / "sb" / ".agent-coordinator-settings")
 
 
 # ---------------------------------------------------------------------------
@@ -465,7 +472,9 @@ def _resolve_installed_shim_path() -> Path:
     home = os.environ.get("CLAUDE_HOME") or os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
     if not home:
         return Path()
-    return Path(home) / ".coordinator-claude-settings" / "bin" / "_resolve_agent_klabauter.py"
+    new = Path(home) / ".agent-coordinator-settings"
+    legacy = Path(home) / ".coordinator-claude-settings"
+    return (legacy if legacy.exists() and not new.exists() else new) / "bin" / "_resolve_agent_klabauter.py"
 
 
 _INSTALLED_SHIM_PATH = _resolve_installed_shim_path()

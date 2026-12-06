@@ -192,7 +192,7 @@ def main(argv: list) -> int:
     print(json.dumps([asdict(r) for r in rows], indent=1) if args.json else render(rows))
     print(f"baseline {BASELINE_REF} carries the reaper: {baseline_has_reaper()}")
     if over_bar(rows):
-        print(f"OVER-BAR: end row breaches {BAR_MS:.0f}ms / 0 spawns / 0 listings (DR-344)", file=sys.stderr)
+        print(f"OVER-BAR: end row breaches {BAR_MS:.0f}ms / 0 spawns / 0 listings", file=sys.stderr)
         return 2
     return 0
 

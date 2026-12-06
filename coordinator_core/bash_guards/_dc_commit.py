@@ -42,7 +42,6 @@ never the ``dispatch_checks`` facade or another family module.
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import os
 import posixpath
 import re
@@ -108,10 +107,20 @@ from coordinator_core.bash_guards._rewrite_support import (
     _crlf_strip,
     _offer, _override, _ready,
 )
-from coordinator_core.bash_guards.block_subagent_commit import (
-    _bracket_candidate_exists_literally as bracket_candidate_exists_literally,
-    _literal_pathspec_inner_path as literal_pathspec_inner_path,
-)
+
+def bracket_candidate_exists_literally(candidate: str, git_root: str) -> bool:
+    """`block_subagent_commit._bracket_candidate_exists_literally`, imported on first call."""
+    from coordinator_core.bash_guards.block_subagent_commit import _bracket_candidate_exists_literally
+
+    return _bracket_candidate_exists_literally(candidate, git_root)
+
+
+def literal_pathspec_inner_path(candidate: str) -> Optional[str]:
+    """`block_subagent_commit._literal_pathspec_inner_path`, imported on first call."""
+    from coordinator_core.bash_guards.block_subagent_commit import _literal_pathspec_inner_path
+
+    return _literal_pathspec_inner_path(candidate)
+
 
 if TYPE_CHECKING:
     from coordinator_core.session.scope import OwnerFact
@@ -346,7 +355,7 @@ def check_validate_commit(
     # a `--name-only` call with a SECOND `--name-status` call further down for
     # the deletion re-add; folding them removes a process from the pathspec'd
     # commit path and adds none to the bare one. Process creation, not the
-    # query, is what the brightline budget is spent on (DR-344), so a third
+    # query, is what the brightline budget is spent on, so a third
     # probe for Check 14 was not an option.
     #
     # `-M` is explicit but NOT a behaviour change: `diff.renames` defaults to
@@ -1138,6 +1147,8 @@ def check_validate_commit(
                                 # foreign edit (different content, not just line
                                 # endings) still falls through and denies below.
                                 try:
+                                    import hashlib
+
                                     _current_bytes = Path(_abs_staged).read_bytes()
                                     _eol_normalized_hash = hashlib.sha256(
                                         _current_bytes.replace(
@@ -1828,7 +1839,7 @@ def _bt_commit_scope_operand_is_sweeping(operand: str, cwd: Optional[str]) -> bo
 
     Four sweeping shapes, cheapest test first (this runs on the
     PreToolUse(Bash) hot path -- `os.path.isdir` is one stat, no spawn, and
-    the glob/separator/magic arms are pure string work; DR-344):
+    the glob/separator/magic arms are pure string work):
 
       1. a `:`-magic pathspec form (`:/`, `:(top)`, `:(glob)`, ...), with
          ONE named carve-out: `:(literal)<path>` is unwrapped to `<path>`

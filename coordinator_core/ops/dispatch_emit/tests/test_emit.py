@@ -401,7 +401,7 @@ def test_unmodellable_agent_type_with_agent_model_does_not_raise() -> None:
     assert "model: 'opus'" in script
 
 
-def test_agent_model_is_escaped_not_interpolated_raw() -> None:
+def test_agent_model_is_escaped_not_interpolated_raw(monkeypatch) -> None:
     """agent_model is spliced into `model: '{...}'` the same way agent_type
     is spliced into `agentType:` -- through `_js_string_literal`, not a raw
     f-string -- so a value carrying a quote cannot deform the emitted
@@ -409,6 +409,8 @@ def test_agent_model_is_escaped_not_interpolated_raw() -> None:
     proves the escaping path is exercised for a value the grammar itself
     permits, not merely that malformed input is refused elsewhere
     (Ruling 3)."""
+    monkeypatch.setattr(emit._em_family, "em_family", lambda repo_root: None)
+    monkeypatch.setattr(emit._em_family, "host_family", lambda: None)
     waves = [
         [
             _wave_row(

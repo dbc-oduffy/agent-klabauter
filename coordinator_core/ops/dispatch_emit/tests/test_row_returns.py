@@ -64,6 +64,69 @@ def test_is_done_and_persisted_path() -> None:
     assert r.persisted_path("state/runs/a\\b/") == "state/runs/a/b/returns.json"
 
 
+_REFUSAL = "This subagent's parent bg session hasn't isolated yet, so writes to the shared checkout are blocked."
+
+
+def _consumed(**replies: str) -> dict:
+    return {r.CONSUMED_RETURNS_PARAM: replies}
+
+
+def test_inband_reports_keeps_status_head_and_report_for_a_done_row() -> None:
+    reply = "DONE: C3\nREPORT-INBAND:\nfiles: a.py\n"
+    out = r.inband_reports(_consumed(C3=reply, C4="DONE: C4\n"))
+    assert out == {"C3": "DONE: C3\nfiles: a.py"}
+    assert r.inband_done(_consumed(C3=reply, C4="DONE: C4\n")) == frozenset({"C3"})
+
+
+def test_inband_status_is_the_head_never_a_line_the_report_quotes() -> None:
+    quoting = "DONE: C3\nREPORT-INBAND:\nBLOCKED: older note\nstatus: PARTIAL\n"
+    assert r.inband_done(_consumed(C3=quoting)) == frozenset({"C3"})
+    blocked = "BLOCKED: C3\nBG-ISOLATION-REFUSED: a.py\nREPORT-INBAND:\nDONE: quoted\n"
+    out = r.inband_reports(_consumed(C3=blocked))
+    assert out == {"C3": "BLOCKED: C3\nBG-ISOLATION-REFUSED: a.py\n"}
+    assert r.inband_done(_consumed(C3=blocked)) == frozenset()
+
+
+def test_inband_reports_takes_a_done_reply_quoting_the_refusal_whole() -> None:
+    reply = f"DONE: C3\n{_REFUSAL}\n"
+    assert r.inband_reports(_consumed(C3=reply)) == {"C3": reply}
+    assert r.inband_done(_consumed(C3=reply)) == frozenset({"C3"})
+    assert r.inband_reports(_consumed(C3=f"BLOCKED: C3\n{_REFUSAL}\n")) == {}
+
+
+def test_inband_reports_malformed_input_is_empty() -> None:
+    for params in (None, [], {}, {r.CONSUMED_RETURNS_PARAM: "x"}, {r.CONSUMED_RETURNS_PARAM: {1: "DONE", "C1": 5}}):
+        assert r.inband_reports(params) == {}
+        assert r.inband_done(params) == frozenset()
+
+
+def test_persist_inband_merges_and_names_no_other_copy(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit
+
+    rec = tmp_path / "rec"
+    r.write(rec, {"C1": "DONE: older"})
+    chunks = [ChunkCommit(id="C3", title="C3", paths=("a.py",), report="reports/C3.md")]
+    big = "DONE: C3\nREPORT-INBAND:\n" + "x" * (r.RETURN_CAP_CHARS + 5)
+    rel = r.persist_inband(tmp_path, "rec", _consumed(C3=big), chunks)
+    assert rel == "rec/returns.json"
+    got = r.read(rec)
+    assert got["C1"]["text"] == "DONE: older"
+    assert got["C3"]["text"].splitlines()[-1].endswith("no other copy exists]")
+    assert r.persist_inband(tmp_path, "rec", {}, chunks) is None
+    assert r.persist_inband(tmp_path, None, _consumed(C3=big), chunks) is None
+
+
+def test_persist_inband_with_a_report_file_names_it_not_sole_copy(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit
+
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "C3.md").write_text("DONE\n", encoding="utf-8")
+    chunks = [ChunkCommit(id="C3", title="C3", paths=("a.py",), report="reports/C3.md")]
+    big = "DONE: C3\nREPORT-INBAND:\n" + "x" * (r.RETURN_CAP_CHARS + 5)
+    r.persist_inband(tmp_path, "rec", _consumed(C3=big), chunks)
+    assert "no other copy" not in r.read(tmp_path / "rec")["C3"]["text"]
+
+
 def test_worker_reply_receipt_digests_and_quotes_the_complete_original() -> None:
     text = "DONE: line one\nline two µ"
     receipt = r.worker_reply_receipt({"C1": {"attempt": 2, "text": text, "status": "DONE", "reask": True}})

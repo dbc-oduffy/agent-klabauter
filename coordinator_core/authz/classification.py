@@ -2511,6 +2511,12 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     # Spec: docs/plans/2026-10-01-warp-ask.md § C2, C10
     "dispatch.ask_gate": OpClass.MUTATING,
+    # dispatch.backfill_run_records — MUTATING: commits backfilled run records in the target tree.
+    "dispatch.backfill_run_records": OpClass.MUTATING,
+    # dispatch.claim_cli_write — MUTATING: records the on-disk sha of a row-declared, CLI-written path.
+    "dispatch.claim_cli_write": OpClass.MUTATING,
+    # research.promote_out — MUTATING: commits a reviewed research run out to its target with provenance.
+    "research.promote_out": OpClass.MUTATING,
     # dispatch.ask_stage — MUTATING: writes the minted spine, manifest.json and pm-intent.md under state/warp/<run_id>/ and
     # briefs and commit-request.txt under scratch/warp/<run_id>/ (ops/dispatch_emit/ask_stage.py); nothing else.
     # DR-208 five-question affirmation (citing dispatch.ask_stage handler):
@@ -4817,6 +4823,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # A read-shaped NAME is not a read-only handler — the refresh is the point.
     # Spec: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md § C4
     "workflow.fire_status": OpClass.MUTATING,
+    # workflow.session_runs — COMPUTE_ONLY: lists a session's unfinished runs; writes nothing
+    # (ops/workflow_fire/session_runs_op.py module docstring: read-only, no marker or record touched).
+    "workflow.session_runs": OpClass.COMPUTE_ONLY,
     # workflow.fire_wait — MUTATING: one fire_status refresh (the same _write_record /
     # notify_terminal side effects as workflow.fire_status above) plus a read-only git log.
     # DR-208: writes the registry record YES; no rag store; no sentinel of its own; shared

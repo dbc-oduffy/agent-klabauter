@@ -60,6 +60,7 @@ from typing import Iterator, Optional
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from coordinator_core._settings_home import settings_home_under
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 from coordinator_core.benchmarks.isolated_clone import (
     WarmEngineBootTimeout,
@@ -216,8 +217,7 @@ if _legs_connect_pipe is not None:
 
 def installed_door() -> Optional[Path]:
     """The installed `hook-run` door (the image the PreToolUse hook wiring runs) under the settings home, or None."""
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"), ".coordinator-claude-settings")
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
     for name in (f"{ENTRYPOINT}.exe", ENTRYPOINT):
         door = Path(home) / "bin" / name
         if door.is_file():
@@ -518,8 +518,7 @@ def measure(concurrent_runs: int = DEFAULT_CONCURRENT_RUNS, runs: int = DEFAULT_
 
 
 def _fail_open_log() -> Path:
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"), ".coordinator-claude-settings")
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
     return Path(home) / "state" / "door-fail-open.log"
 
 

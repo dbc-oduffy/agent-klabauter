@@ -344,7 +344,12 @@ def test_kernel_path_honours_settings_home_then_claude_home(tmp_path, monkeypatc
     assert mls.kernel_path() == str(tmp_path / "sh" / "bin" / "_machine_local.py")
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME")
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "ch"))
-    expected = tmp_path / "ch" / ".coordinator-claude-settings" / "bin" / "_machine_local.py"
+    expected = tmp_path / "ch" / ".agent-coordinator-settings" / "bin" / "_machine_local.py"
+    assert mls.kernel_path() == str(expected)
+    (tmp_path / "ch" / ".coordinator-claude-settings").mkdir(parents=True)
+    legacy_only = tmp_path / "ch" / ".coordinator-claude-settings" / "bin" / "_machine_local.py"
+    assert mls.kernel_path() == str(legacy_only)
+    (tmp_path / "ch" / ".agent-coordinator-settings").mkdir()
     assert mls.kernel_path() == str(expected)
 
 

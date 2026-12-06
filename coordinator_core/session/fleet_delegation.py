@@ -198,7 +198,7 @@ _GRANT_FILENAME = "fleet-delegation.json"
 #: Generator-provenance declaration: write_fleet_delegation()'s only write is
 #: `_grant_file()` = `settings_home() / _GRANT_FILENAME` — the operator's
 #: coordinator settings home (COORDINATOR_SETTINGS_HOME / CLAUDE_HOME /
-#: `~/.coordinator-claude-settings`), never a path inside this repo's tracked
+#: `~/.agent-coordinator-settings`), never a path inside this repo's tracked
 #: tree. No tracked artifact exists for `GENERATES` to name.
 GENERATES = []
 

@@ -407,3 +407,25 @@ def test_worktree_partition_whole_diff_refusal_falls_back_to_the_numstat_measure
     plain = partition_slices(repo, base, ["a/b/x.py"], "r")
     refused = partition_slices(repo, base, ["a/b/x.py"], "r2", whole_diff=lambda _o: {"error": "boom"})
     assert refused["loc"] == plain["loc"] == 40
+
+
+def test_untracked_paths_are_attributed_adopted_or_run_added_not_bare_additions(repo):
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    rels = [f"pkg{i % 8}/sub{i % 3}/mod{i}.py" for i in range(19)]
+    _write(repo, rels, 30)
+    out = partition_slices(repo, base, rels, "attr", adopted=[rels[0]])
+    assert out["error"] is None and out["slices"]
+    assert out["attribution"][rels[0]] == {"untracked": True, "basis": "adopted-draft"}
+    assert out["attribution"][rels[1]] == {"untracked": True, "basis": "run-added"}
+    carried = {p: a for s in out["slices"] for p, a in s.get("attribution", {}).items()}
+    assert carried == out["attribution"]
+
+
+def test_a_tracked_path_carries_no_attribution(repo):
+    _write(repo, ["t.py"], 3)
+    _git(repo, "add", "t.py")
+    _git(repo, "commit", "-q", "-m", "t")
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    _write(repo, ["t.py"], 5)
+    out = partition_slices(repo, base, ["t.py"], "tr", adopted=["t.py"])
+    assert "attribution" not in out

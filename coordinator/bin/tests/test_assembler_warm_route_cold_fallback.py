@@ -43,6 +43,7 @@ for _p in (str(_LIB_DIR), str(_REPO_ROOT)):
 
 import entry_point_shim  # noqa: E402
 import cc_invoke  # noqa: E402
+import engine_failure  # noqa: E402
 
 # name -> dotted engine module, per `entry_point_shim._ENGINE_ENTRIES`'s own
 # construction of these three (the only three routed through
@@ -146,7 +147,9 @@ def test_state1_legacy_entry_is_byte_identical_simple_entry(monkeypatch, capsys)
 
     err = capsys.readouterr().err
     assert code == entry_point_shim._TRANSPORT_FAIL
-    assert f"{name}: {dotted} not importable" in err
+    assert engine_failure.MARKER in err
+    assert f"{name} did not run" in err
+    assert "boom" not in err
 
 
 @pytest.mark.parametrize("name, dotted", list(_ROUTED_TARGETS.items()))

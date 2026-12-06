@@ -298,6 +298,22 @@ def test_a_bound_session_keeps_the_binding_text_after_the_status_line(tmp_path, 
     assert out["system_message"].startswith("ADDR · model · $0.00 | unimatrix: peer repo-mistral-um01-7 bound")
 
 
+def test_bar_ownership_suppresses_status_text_but_preserves_binding(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(hook.BAR_OWNED_ENV, "1")
+    monkeypatch.setattr(hook, "status_line_for", lambda *args: pytest.fail("duplicate status surface"))
+    reg = tmp_path / "registry"
+    write_address(reg)
+    out = hook.run(PAYLOAD, tmp_path / "peers.json", registry_dir=reg)
+    assert out["system_message"].startswith("unimatrix: peer repo-mistral-um01-7 bound")
+    assert "additional_context" in out["hook_specific_output"]
+
+    monkeypatch.setattr(hook, "resolve_engine_root", lambda explicit: (None, None))
+    monkeypatch.setattr(sys, "argv", ["hook", "--status"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(PAYLOAD)))
+    assert hook.main() == 0
+    assert capsys.readouterr().out == ""
+
+
 def test_the_status_line_is_for_the_payloads_own_uuid_only(tmp_path, monkeypatch):
     seen = []
     companion = hook.load_sibling("vibe-status-companion")

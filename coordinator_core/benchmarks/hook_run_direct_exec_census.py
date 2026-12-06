@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from coordinator_core._settings_home import settings_home_under
 from coordinator_core.benchmarks import declare_benchmark_origin
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -137,7 +138,7 @@ def stage_image(image: Path, run_dir: Path) -> Path:
         os.link(image, staged)
     except OSError:
         shutil.copy2(image, staged)
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".coordinator-claude-settings")
+    home = str(settings_home_under(Path.home()))
     for sidecar in (image.parent / _ENGINE_ROOT_SIDECAR, Path(home) / "bin" / _ENGINE_ROOT_SIDECAR):
         if sidecar.is_file():
             shutil.copy2(sidecar, run_dir / _ENGINE_ROOT_SIDECAR)
@@ -506,7 +507,7 @@ def group_per_event(door_rows: list[dict]) -> dict:
 def default_doe_paths() -> tuple[Optional[Path], Optional[Path]]:
     """`(census, hooks.json)` of the registered `content_root` repo, `(None, None)` when unregistered."""
     try:
-        home = os.environ.get("COORDINATOR_SETTINGS_HOME") or str(Path.home() / ".coordinator-claude-settings")
+        home = str(settings_home_under(Path.home()))
         sys.path.insert(0, str(Path(home) / "bin"))
         try:
             from claude_machine_local import repos

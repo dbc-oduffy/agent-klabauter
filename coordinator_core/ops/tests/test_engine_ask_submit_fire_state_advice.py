@@ -124,3 +124,22 @@ def test_mismatched_receipt_reconciles_its_handle_even_if_running(invoke):
     assert reply["fire_state"] == "indeterminate" and reply["fire_id"] == FIRE
     assert "workflow.fire_status" in reply["next_action"] and not _has_fire_instruction(reply)
 
+
+def test_registry_active_fire_waits_and_names_no_fire_call(invoke, monkeypatch):
+    monkeypatch.setattr(submit, "_active_fire_for", lambda reply, cwd: FIRE)
+    reply = invoke({"fire_id": "g" * 32, "state": "running", "run_id": RUN})
+    assert reply["fire_state"] == "running" and reply["active_fire_id"] == FIRE
+    assert "completion wake" in reply["next_action"] and not _has_fire_instruction(reply)
+
+
+@pytest.mark.parametrize("fired,extra", [
+    ({"fire_id": FIRE, "state": "running"}, {}),
+    ({"fire_id": FIRE, "state": "running"}, {"executor": "headless"}),
+    ({"refused": "x", "reason": "y"}, {}),
+    (None, {"fire": False}),
+])
+def test_no_receipt_both_reports_running_and_advises_firing(invoke, fired, extra):
+    reply = invoke(fired, **extra)
+    running = reply["fire_state"] == "running" or (isinstance(reply.get("fire"), dict) and reply["fire"].get("state") == "running")
+    assert not (running and _has_fire_instruction(reply))
+

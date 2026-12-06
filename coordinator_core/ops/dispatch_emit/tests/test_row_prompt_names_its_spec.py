@@ -322,9 +322,10 @@ def test_row_prompt_forbids_bash_writes():
     assert "Write, Edit, MultiEdit or NotebookEdit" in prompt
 
 
-def test_row_prompt_names_the_resave_for_cli_written_files():
+def test_row_prompt_names_the_claim_op_for_cli_written_files():
     prompt = _row_prompt(_ROW, _PLAN)
     assert "A file a CLI you run writes into your footprint is unclaimed" in prompt
-    assert "Write it back unchanged with the Write tool" in prompt
+    assert "dispatch.claim_cli_write" in prompt
+    assert "Write it back unchanged" not in prompt
 
 

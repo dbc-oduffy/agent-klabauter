@@ -25,8 +25,9 @@ PLAN_AUTHOR_TYPES = frozenset({"coordinator:plan-author", "plan-author"})
 PLANNER_TYPES = PLAN_AUTHOR_TYPES | frozenset({"coordinator:roadmap-planner", "roadmap-planner"})
 _MISE_PREP_TOKEN = re.compile(r"(?<![\w-])mise-prep-gate(?![\w-])")
 _REASON = (
-    "Planning starts at sizing: Skill(coordinator:sizing) fires the ask workflow, "
-    "then Skill(coordinator:plan) plans what it routes."
+    "Planning starts at the engine ask, which sizes in-run: "
+    'Workflow({name: "coordinator:engine-ask", args: {ask: "<PM verbatim>"}}) '
+    "routes the ask, then Skill(coordinator:plan) plans what it routes."
 )
 
 

@@ -124,7 +124,9 @@ from cc_invoke import require_colocated_engine_on_path, child_env  # noqa: E402
 try:
     _REPO_ROOT = require_colocated_engine_on_path(__file__)
 except RuntimeError as _exc:
-    print(f"{os.path.basename(__file__)}: engine-root resolution failed: {_exc}", file=sys.stderr)
+    from engine_failure import EFFECT_NOT_RUN, message  # noqa: E402
+
+    print(message(os.path.basename(__file__), _exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
     sys.exit(1)
 
 from coordinator_core.diff_scoped_tests import (  # noqa: E402

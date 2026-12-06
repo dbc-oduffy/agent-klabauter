@@ -370,11 +370,18 @@ def cmd_chain(
         )
         return 1
     except RuntimeError as exc:
-        print(
-            f"chain-archival: handoff.archive_transition (mode=stamp_shipped) failed "
-            f"for {handoff_path!r} — transport/engine failure: {exc}",
-            file=sys.stderr,
-        )
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+            effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if timed_out else engine_failure.EFFECT_NOT_RUN
+            print(engine_failure.message("chain-archival", exc, effect=effect), file=sys.stderr)
+        else:
+            print(
+                f"chain-archival: handoff.archive_transition (mode=stamp_shipped) failed "
+                f"for {handoff_path!r} — transport/engine failure: {exc}",
+                file=sys.stderr,
+            )
         return 1
 
     # `moved` is the envelope's own
@@ -520,7 +527,14 @@ def cmd_supersede(handoff_path: str, continued_into: str | None, exclude: list[s
         )
         return 1
     except RuntimeError as exc:
-        print(f"ERROR: handoff.archive_transition (mode=supersede) failed: {exc}", file=sys.stderr)
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+            effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if timed_out else engine_failure.EFFECT_NOT_RUN
+            print(engine_failure.message("chain-archival", exc, effect=effect), file=sys.stderr)
+        else:
+            print(f"ERROR: handoff.archive_transition (mode=supersede) failed: {exc}", file=sys.stderr)
         return 1
 
     # Never silently succeed with no trace: _call_transition only raises on a

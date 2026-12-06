@@ -1344,6 +1344,19 @@ def test_claude_home_cli_argv_posix_prefers_settings_home_explicit_path(tmp_path
     assert maximalist._claude_home_cli_argv("plugins") == [str(cand), "plugins"]
 
 
+def test_claude_home_cli_argv_posix_prefers_the_new_settings_home_over_the_legacy_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(maximalist.os, "name", "posix")
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    new = tmp_path / ".agent-coordinator-settings" / "bin" / "claude-home"
+    legacy = tmp_path / ".coordinator-claude-settings" / "bin" / "claude-home"
+    for cand in (new, legacy):
+        cand.parent.mkdir(parents=True, exist_ok=True)
+        cand.write_text("", encoding="utf-8")
+    monkeypatch.setattr(maximalist.shutil, "which", lambda name: None)
+    assert maximalist._claude_home_cli_argv("plugins") == [str(new), "plugins"]
+
+
 def test_claude_home_cli_argv_posix_falls_back_to_mirror_explicit_path(tmp_path, monkeypatch):
     monkeypatch.setattr(maximalist.os, "name", "posix")
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)

@@ -15,28 +15,27 @@ def _resolve_run_op_main():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.message(
+        "read-frontmatter-field.py", exc, effect="The field was not read; the output is empty and the run continues."
+    )
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
-    except RuntimeError as exc:
-        print(f"read-frontmatter-field.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.stdout.write("")
-        return 0
-    except ImportError as exc:
-        print(
-            f"read-frontmatter-field.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         sys.stdout.write("")
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.read_frontmatter_field", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"read-frontmatter-field.py: coordinator_core.ops.read_frontmatter_field not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc), file=sys.stderr)
         sys.stdout.write("")
         return 0
 

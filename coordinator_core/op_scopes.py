@@ -52,6 +52,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "engine_ask.submit":                     "common_dir",
     "workflow.fire_status":                  "common_dir",
     "workflow.fire_wait":                    "common_dir",
+    "workflow.session_runs":                 "common_dir",
     "headless.execute":                      "common_dir",  # Reads the same shared fire registry.
     "handoff.blocked_by_dependents":         "common_dir",
     "hooks.nudge_foreground_agent_dispatch": "common_dir",
@@ -901,6 +902,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # dispatch.land_blobs — MUTATING: index-only declared-blob landing;
     # the caller's own worktree, never a params override.
     "dispatch.land_blobs":                      "common_dir",
+    "dispatch.backfill_run_records":            "show_top",
+    "dispatch.claim_cli_write":                 "common_dir",
+    "research.promote_out":                     "common_dir",
     # dispatch.grind_bookkeep — MUTATING: closes, lands and ledger-sweeps a no-product-edit grind run
     # in process; the caller's own worktree, never a params override.
     "dispatch.grind_bookkeep":                  "common_dir",

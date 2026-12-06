@@ -81,7 +81,7 @@ def test_falls_back_to_legacy_via_userprofile_when_home_absent(tmp_path: Path, m
     # operator home, a genuine quarantine bypass RealSettingsHomeLeakError
     # now catches.
     monkeypatch.setattr(
-        bare_forwarder, "settings_home", lambda: userprofile_home / ".coordinator-claude-settings"
+        bare_forwarder, "settings_home", lambda: userprofile_home / ".agent-coordinator-settings"
     )
 
     monkeypatch.setattr(

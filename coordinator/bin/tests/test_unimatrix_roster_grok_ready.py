@@ -31,6 +31,7 @@ def world(tmp_path, monkeypatch):
     send = _load("unimatrix-send.py", "unimatrix_send_grok_ready")
     grok = roster._core_module("adapters.grok")
     monkeypatch.setattr(grok, "grok_home", lambda: tmp_path / "grok")
+    monkeypatch.setattr(grok, "native_session_kind", lambda *a, **k: "headless")
     home = tmp_path / "grok"
     home.mkdir()
     me = os.getpid()

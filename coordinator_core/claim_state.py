@@ -95,6 +95,64 @@ from coordinator_core.session_hub_path import hub_for_common
 #: and untouched by this move.
 _HANDOFF_CLAIM_SUBDIR = "handoff-claims"
 
+#: Stable denial reason. `foreign_claim_insist` refuses to bypass a grant
+#: whose reason is this string — a j1 proceed takes a live peer's baton and
+#: never the baton this session authored.
+AUTHOR_CLAIM_REFUSAL_REASON = "the session that authored this handoff cannot claim it"
+
+_AUTHOR_SESSION_SENTINELS = frozenset({"", "none", "null", "em-unknown"})
+
+
+def authoring_session_cannot_claim(authoring_session: object, session_id: object) -> bool:
+    """True when `session_id` is the handoff's own author.
+
+    A path-shaped `authoring_session` (roadmap batons) and the empty /
+    sentinel values are not session ids, so they do not trip this.
+    """
+    if not isinstance(authoring_session, str) or not isinstance(session_id, str):
+        return False
+    author = authoring_session.strip().strip("\"'")
+    claimant = session_id.strip()
+    if not author or not claimant or author.casefold() in _AUTHOR_SESSION_SENTINELS:
+        return False
+    if "/" in author or "\\" in author:
+        return False
+    return author == claimant
+
+
+def decision_disposition(decisions: object, judgment_id: str) -> Optional[str]:
+    """The disposition string on `decisions[judgment_id]`, or None.
+
+    Accepts the three shapes `apply_base.normalize_decisions` already
+    accepts: a bare string, `{"disposition": ...}`, or `{"value": ...}`.
+    """
+    if not isinstance(decisions, dict):
+        return None
+    entry = decisions.get(judgment_id)
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        value = entry.get("disposition", entry.get("value"))
+        return value if isinstance(value, str) else None
+    return None
+
+
+def foreign_claim_insist(claim_grant: object, decisions: object) -> bool:
+    """True when a denied live-foreign grant is taken by `j1=proceed`.
+
+    Author denial and a holder-less denial (venue) stay denied. A
+    `granted` / `granted-with-warning` grant does not need this.
+    """
+    if not isinstance(claim_grant, dict):
+        return False
+    if claim_grant.get("reason") == AUTHOR_CLAIM_REFUSAL_REASON:
+        return False
+    if claim_grant.get("verdict") != "denied" or claim_grant.get("held_by_self"):
+        return False
+    if not claim_grant.get("holder"):
+        return False
+    return decision_disposition(decisions, "j1") == "proceed"
+
 
 def _sessions_dir(common_dir: Path) -> Path:
     """Return the session hub dir (``session_hub_path.hub_for_common``).

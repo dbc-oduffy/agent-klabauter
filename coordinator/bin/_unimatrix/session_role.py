@@ -56,7 +56,7 @@ def _agy_store_evidence(conversation, env) -> dict:
             row = con.execute("SELECT data FROM gen_metadata ORDER BY idx LIMIT 1").fetchone()
         finally:
             con.close()
-    except sqlite3.Error:
+    except (sqlite3.Error, ValueError):
         return unreadable
     if not row or not isinstance(row[0], (bytes, str)):
         return unreadable
@@ -69,7 +69,34 @@ def _codex_source(payload) -> str:
     source = payload.get("thread_source", payload.get("source"))
     if isinstance(source, dict):
         return "subagent" if any("subagent" in str(k).lower() or "spawn" in str(k).lower() for k in source) else ""
-    return _text(source).lower()
+    text = _text(source).lower()
+    if text in _LIFECYCLE_SOURCES:
+        return _codex_meta_source(payload) or text
+    return text
+
+
+_LIFECYCLE_SOURCES = ("", "startup", "resume", "clear")
+
+
+def _codex_meta_source(payload) -> str:
+    """The launch source recorded in the first `session_meta` row of the payload's transcript, else "".
+
+    A SessionStart hook's own `source` names the lifecycle event (startup, resume), not how the thread was launched."""
+    path = _text(payload.get("transcript_path"))
+    if not path:
+        return ""
+    try:
+        import json
+        with open(path, "rb") as stream:
+            row = json.loads(stream.readline(1024 * 1024))
+    except (OSError, ValueError):
+        return ""
+    meta = row.get("payload") if isinstance(row, dict) else None
+    if not isinstance(meta, dict):
+        return ""
+    if isinstance(meta.get("source"), dict):
+        return _codex_source({"source": meta["source"]})
+    return _text(meta.get("thread_source") or meta.get("source")).lower()
 
 
 def evidence_for(family: str, payload, env=None) -> dict:
@@ -103,6 +130,8 @@ def evidence_for(family: str, payload, env=None) -> dict:
         kind = _text(payload.get("session_kind"))
         if kind:
             marks["session_kind"] = kind
+        if payload.get("summary_readable") is True:
+            marks["summary_readable"] = True
     elif family in ("vibe", "muse"):
         sid = _text(payload.get("session_id"))
         if sid:
@@ -120,12 +149,16 @@ def _positive_em(family: str, evidence: dict) -> bool:
     if family in ("claude", "vibe", "muse"):
         return bool(evidence.get("session_id"))
     if family == "codex":
-        return bool(evidence.get("thread_id")) and evidence.get("thread_source") == "cli"
+        return bool(evidence.get("thread_id")) and evidence.get("thread_source") in ("cli", "user")
     if family == "agy":
         return bool(evidence.get("conversation_id")) and evidence.get("gen_metadata_readable") is True
     if family == "grok":
+        # external-constraint: grok records session_kind only for headless and subagent sessions; an interactive root's
+        # summary.json carries none, so a readable summary with no subagent kind is the root's positive evidence.
         kind = evidence.get("session_kind")
-        return bool(evidence.get("session_id")) and isinstance(kind, str) and bool(kind) and kind not in SUBAGENT_KINDS
+        kind = kind if isinstance(kind, str) else ""
+        return (bool(evidence.get("session_id")) and kind not in SUBAGENT_KINDS
+                and (bool(kind) or evidence.get("summary_readable") is True))
     return False
 
 
@@ -136,3 +169,8 @@ def classify(family: str, evidence: dict) -> Role:
     if _is_child(evidence) or evidence.get("session_kind") in SUBAGENT_KINDS:
         return "agent"
     return "em" if _positive_em(family, evidence) else "agent"
+
+
+def may_enroll(family: str, payload, env=None, **extra) -> bool:
+    """True only when `payload` (plus host `extra` evidence) classifies as an EM; every enrollment path asks this before it writes a record."""
+    return classify(family, {**evidence_for(family, payload, env), **extra}) == "em"

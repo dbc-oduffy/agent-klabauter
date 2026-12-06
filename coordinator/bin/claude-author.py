@@ -390,7 +390,7 @@ def _is_stamped_engine_root(root: str) -> bool:
 
 
 def _settings_home_for_engine_lookup() -> str | None:
-    """`COORDINATOR_SETTINGS_HOME`, else `<home>/.coordinator-claude-settings`.
+    """`COORDINATOR_SETTINGS_HOME`, else `<home>/.agent-coordinator-settings` (legacy while only it exists).
 
     Mirrors `_resolve_agent_klabauter._settings_home`'s precedence, reusing this file's
     own `_resolve_home_for_clone_shim` for the CLAUDE_HOME -> HOME -> USERPROFILE
@@ -398,12 +398,13 @@ def _settings_home_for_engine_lookup() -> str | None:
     resolves: this is a best-effort routing-key lookup, and a launch must never
     fail over one."""
     override = os.environ.get("COORDINATOR_SETTINGS_HOME") or ""
-    if override:
-        return override
     home = _resolve_home_for_clone_shim()
     if not home:
-        return None
-    return str(Path(home) / ".coordinator-claude-settings")
+        return override or None
+    new, legacy = Path(home) / ".agent-coordinator-settings", Path(home) / ".coordinator-claude-settings"
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
+        return override
+    return str(legacy if legacy.exists() and not new.exists() else new)
 
 
 def _published_engine_from_registry(ml_dir: Path, key: str = "") -> str:

@@ -83,6 +83,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 from coordinator_core import locked_write
+from coordinator_core._settings_home import settings_home
 from coordinator_core.session.core import stable_pid_alive
 from coordinator_core.warm.engine_root import current_engine_clone
 
@@ -296,13 +297,11 @@ def _machine_local_runtime_base() -> str:
     """The base named by settings-home `machine-local/<RUNTIME_BASE_KEY_FILE>`;
     empty when absent, unreadable, blank or not absolute (a relative value
     would resolve against whatever cwd the engine has, so it reads as unset)."""
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME", "").strip()
-    if home:
-        root = Path(home)
-    else:
-        base = os.environ.get("CLAUDE_HOME", "").strip() or str(Path.home())
-        root = Path(base) / ".coordinator-claude-settings"
-    return _read_runtime_base_key(str(root / "machine-local" / RUNTIME_BASE_KEY_FILE))
+    try:
+        key_path = settings_home() / "machine-local" / RUNTIME_BASE_KEY_FILE
+    except ValueError:
+        return ""
+    return _read_runtime_base_key(str(key_path))
 
 
 @functools.lru_cache(maxsize=8)

@@ -117,6 +117,51 @@ def test_repo_root_recursive_search_is_not_handled_here(tmp_path: Path, heavy) -
         assert _run_cwd(cmd, root) is None, cmd
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep -rln foo --include=*.py --color=never .",
+        "grep -rn --color=always foo .",
+        "rg --hidden foo .",
+        "grep -rln foo --include=*.py --exclude-dir=data --color=never .",
+    ],
+)
+def test_repo_root_walk_of_scratch_denies(tmp_path: Path, cmd) -> None:
+    root = _repo(tmp_path)
+    (root / "data").mkdir()
+    out = _run_cwd(cmd, root)
+    assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+    assert "project_semantic_search" in _reason(out) and "scratch" in _reason(out)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep -rln foo --include=*.py --exclude-dir={scratch,data} --color=never .",
+        "grep -rln foo --include=*.py --exclude-dir=scratch --exclude-dir=data --color=never .",
+        "rg --hidden -g '!scratch' -g '!data' foo .",
+        "grep -rln foo --include=*.py --color=never src",
+        "grep -rln foo --include=*.py --color=never scratch/run-1",
+        "grep -rn foo .",
+    ],
+)
+def test_repo_root_walk_allows_excluded_subdir_or_git_grep_rewrite(tmp_path: Path, cmd) -> None:
+    root = _repo(tmp_path)
+    (root / "data").mkdir()
+    assert _run_cwd(cmd, root) is None, cmd
+
+
+def test_repo_root_walk_with_no_heavy_tree_allows(tmp_path: Path) -> None:
+    root = _repo(tmp_path, heavy=None)
+    assert _run_cwd("rg --hidden foo .", root) is None
+
+
+def test_non_repo_dir_walk_allows(tmp_path: Path) -> None:
+    d = tmp_path / "plain"
+    (d / "scratch").mkdir(parents=True)
+    assert _run_cwd("rg --hidden foo .", d) is None
+
+
 def test_scoped_grep_passes_untouched(tmp_path: Path) -> None:
     root = _repo(tmp_path, heavy=None)
     assert _check({"tool_name": "Bash", "tool_input": {"command": "grep -rn x coordinator/hooks"}, "cwd": str(root)}) is None

@@ -29,15 +29,15 @@ import types
 from pathlib import Path
 from typing import Optional
 
-_ENGINE_ROOT = Path(__file__).resolve().parents[2]
-if str(_ENGINE_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ENGINE_ROOT))
+import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+import cc_invoke
 
 _RELEASE_WAIT_SECS = 3.0
 _RELEASE_POLL_SECS = 0.1
 
 
 def _hook() -> "types.ModuleType":
+    cc_invoke.ensure_engine_on_path(__file__)
     from coordinator_core.hooks import sessionstart_ensure_http_forwarder as hook
 
     return hook

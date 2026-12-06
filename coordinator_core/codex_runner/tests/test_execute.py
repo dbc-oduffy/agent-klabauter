@@ -109,6 +109,15 @@ def test_in_scope_file_change_is_ok(env) -> None:
     assert pids == [res.codex_pid]
 
 
+def test_execute_drains_full_stdout_before_child_exit(env) -> None:
+    root, plan, _, tmp_path, mp = env
+    _jsonl(tmp_path, mp, [], extra=[{"type": "output", "text": "x" * (1024 * 1024)}])
+    res, _ = _run(root, plan, "C1", tmp_path)
+    assert res.status == "ok", res.error
+    assert res.usage == {"input_tokens": 3, "output_tokens": 1}
+    assert (tmp_path / "run1" / "events.jsonl").stat().st_size > 1024 * 1024
+
+
 def test_spawn_form_is_unrestricted_in_shared_tree(env) -> None:
     root, plan, argv_out, tmp_path, mp = env
     _jsonl(tmp_path, mp, [])
@@ -117,6 +126,9 @@ def test_spawn_form_is_unrestricted_in_shared_tree(env) -> None:
     argv = json.loads(argv_out.read_text())
     assert argv[:3] == ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox"]
     assert "--sandbox" not in argv
+    from coordinator_core.agent_pipe.start_context import reduction
+    keep = list(reduction("codex", "code"))
+    assert keep and argv[-1 - len(keep):-1] == keep
     prompt = argv[-1]
     assert "Edit things" in prompt and "Make the edit." in prompt
     assert "- src/a.py" in prompt and "Write only these files" in prompt
@@ -366,3 +378,7 @@ def test_real_shape_sets_temp_under_repo_scratch(env) -> None:
     want = str(root / "scratch" / "codex-tmp")
     assert seen and seen[0]["TEMP"] == want and seen[0]["TMP"] == want
     assert (root / "scratch" / "codex-tmp").is_dir()
+
+
+def test_execute_carries_no_fixed_codex_wall_bound():
+    assert not hasattr(execute, "EXECUTE_TIMEOUT_S")

@@ -257,7 +257,9 @@ class ListSchemasTests(unittest.TestCase):
             else:
                 sys.modules["cc_invoke"] = orig
         self.assertEqual(rc, 3)
-        self.assertIn("AGENT_KLABAUTER_ROOT resolution failed", err)
+        self.assertIn("engine route: query-records did not", err)
+        self.assertIn("The work did not run.", err)
+        self.assertNotIn("AGENT_KLABAUTER_ROOT not set", err)
 
     def test_list_schemas_engine_import_failure_exits_3(self) -> None:
         import types
@@ -281,7 +283,9 @@ class ListSchemasTests(unittest.TestCase):
             else:
                 sys.modules["coordinator_core.ops.records_query"] = orig_ops_records_query
         self.assertEqual(rc, 3)
-        self.assertIn("not importable", err)
+        self.assertIn("engine route: query-records did not run because", err)
+        self.assertIn("broken or too old", err)
+        self.assertNotIn("not importable", err)
 
 
 class UnportedFlagFailLoudTests(unittest.TestCase):

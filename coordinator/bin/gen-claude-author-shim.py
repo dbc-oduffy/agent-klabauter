@@ -80,21 +80,19 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if ran else engine_failure.EFFECT_NOT_RUN
+    return engine_failure.message("gen-claude-author-shim.py", exc, effect=effect)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(
-            f"gen-claude-author-shim.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 2
-    except ImportError as exc:
-        print(
-            "gen-claude-author-shim.py: "
-            f"coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 2
 
     argv = (sys.argv[1:] if argv is None else argv)
@@ -102,21 +100,23 @@ def main(argv: "list[str] | None" = None) -> int:
         try:
             argv = argv + ["--template", _default_template_path(_shell_family_from_argv(argv))]
         except RuntimeError as exc:
-            print(
-                f"gen-claude-author-shim.py: could not resolve a default "
-                f"--template: {exc}",
-                file=sys.stderr,
-            )
+            import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+            import engine_failure
+
+            if engine_failure.is_engine_failure(exc):
+                print(_engine_failure_text(exc), file=sys.stderr)
+            else:
+                print(
+                    f"gen-claude-author-shim.py: could not resolve a default "
+                    f"--template: {exc}",
+                    file=sys.stderr,
+                )
             return 1
 
     try:
         code = run_op_main("coordinator_core.ops.gen_claude_author_shim", argv)
     except ImportError as exc:
-        print(
-            "gen-claude-author-shim.py: "
-            f"coordinator_core.ops.gen_claude_author_shim not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc, ran=True), file=sys.stderr)
         return 2
 
     return code

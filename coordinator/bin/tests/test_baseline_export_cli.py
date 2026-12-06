@@ -51,7 +51,10 @@ def test_engine_unavailable_exits_3_with_result_line(monkeypatch, capsys):
     assert result["sha"] == "abc123"
     assert result["export"] == "failed"
     assert result["runner_exit"] is None
-    assert "engine unavailable" in out.err
+    assert "engine route:" in out.err
+    assert "baseline-export did not" in out.err
+    assert "no engine" not in out.err
+    assert "engine route:" in result["why"]
 
 
 def test_fixture_repo_result_line_and_cleanup(tmp_path):

@@ -203,15 +203,6 @@ def guard_plugin_root(
     return coordinator_trusted_root_guard(mode=mode, root=root, site=site, env=env)
 
 
-#: Named RUNNABLE SCRIPT for the unreachable verdict — never a slash command
-#: (agent-klabauter#31 item 2; a cold path with no engine can have no session
-#: to run one in). ``scripts/setup.py`` is agent-klabauter's own standalone
-#: installer (see its module docstring, Responsibility 3): it idempotently
-#: writes the ``repos.agent_klabauter`` registry key this probe checks, so
-#: running it from a agent-klabauter checkout is what would flip the verdict.
-_UNREACHABLE_REMEDIATION_SCRIPT = "scripts/setup.py"
-
-
 @dataclass(frozen=True)
 class EngineReachability:
     """Structured verdict from :func:`probe_engine_reachability`.
@@ -273,11 +264,19 @@ def probe_engine_reachability(*, env: dict | None = None) -> EngineReachability:
         reachable=False,
         rung=None,
         root=None,
-        remediation=(
-            "engine unreachable — no resolution rung (registry "
-            "repos.agent_klabauter) produced a agent-klabauter root that exists on "
-            "disk. Run "
-            f"'python3 {_UNREACHABLE_REMEDIATION_SCRIPT}' from a agent-klabauter "
-            "checkout to register repos.agent_klabauter."
-        ),
+        remediation=_unreachable_remediation(),
+    )
+
+
+def _unreachable_remediation() -> str:
+    """The four-part not-found text; names `scripts/setup.py` as the runnable remedy."""
+    from coordinator_core import engine_failure
+
+    searched = RuntimeError("no resolution rung produced a agent-klabauter root that exists on disk")
+    searched.searched = "the repos.agent_klabauter registry key"
+    return engine_failure.message(
+        "the engine reachability probe",
+        searched,
+        effect=engine_failure.EFFECT_NOT_RUN,
+        cause=engine_failure.NOT_FOUND,
     )

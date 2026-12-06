@@ -17,7 +17,6 @@ def _row(rid, **kw):
 
 def test_constants_do_not_collide_with_the_one_verify_leg() -> None:
     assert lr.REMNANT_LABEL == "remnant-complete"
-    assert lr.REMNANT_ATTEMPT_CAP == 1
     assert lr.REMNANT_REVERIFY_LABEL not in ("verify", lr.LEDGER_REVERIFY_LABEL)
     assert lr.REMNANT_PHASE
 
@@ -96,3 +95,37 @@ def test_js_mirror_matches_python() -> None:
     out = subprocess.run([node, "-e", program], capture_output=True, text=True, timeout=30, **no_console_creationflags())
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == lr.remnant_items(*args)
+
+
+def _git(args, cwd) -> None:
+    subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, **no_console_creationflags())
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_halted_runs_record_commit_persists_the_scripts_recovery_record(tmp_path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_record_commit
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+
+    run = "ask-20261015T000000-bbbbbb"
+    root = tmp_path / "repo"
+    root.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+        _git(args, root)
+    (root / "seed.md").write_text("seed\n", encoding="utf-8")
+    (root / "run.mjs").write_text("// script\n", encoding="utf-8")
+    _git(["add", "."], root)
+    _git(["commit", "-q", "-m", "seed"], root)
+    rec_dir = root / RECORD_DIR_ROOT / run
+    rec_dir.mkdir(parents=True)
+    (rec_dir / "run.json").write_text("{}\n", encoding="utf-8")
+    entry = {"rows": ["R1"], "attempts": 1, "status": "exhausted", "footprint": [], "paths": [], "last_reason": "r"}
+    record = {"cap": 2, "chunks": {"C1": entry}, "remnant": {"status": "exhausted", "field": "remnant"}}
+    params = {"script_path": "run.mjs", "run_id": run, HALTED_RECORD_PARAM: {"halted": "ledger-check"}, lr.RECOVERY_RECORD_PARAM: record}
+
+    reply = halted_record_commit.commit_halted_record(root, root, params)
+
+    assert reply.get("committed") is True, reply
+
+    doc = json.loads((rec_dir / lr.RECOVERY_RECORD_FILE).read_text(encoding="utf-8"))
+    assert doc["chunks"]["C1"]["attempts"] == 1 and doc["remnant"]["status"] == "exhausted" and "cap" not in doc

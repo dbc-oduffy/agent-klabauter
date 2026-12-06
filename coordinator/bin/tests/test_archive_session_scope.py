@@ -84,15 +84,23 @@ def test_archive_session_raising_is_non_fatal():
     assert "boom" in err.getvalue()
 
 
+class _RootMiss(RuntimeError):
+    cause = "not_found"
+
+
 def test_archive_session_agent_klabauter_root_unresolvable_is_non_fatal():
     with mock.patch.object(
         _archive_session_scope,
         "require_colocated_engine_on_path",
-        side_effect=RuntimeError("no agent-klabauter checkout found"),
+        side_effect=_RootMiss("no agent-klabauter checkout found"),
     ):
         err = io.StringIO()
         with redirect_stderr(err):
             rc = _archive_session_scope.main(["archive-session", "--sid", "sess-123"])
 
     assert rc == 0
-    assert "no agent-klabauter checkout found" in err.getvalue()
+    text = err.getvalue()
+    assert "engine route:" in text
+    assert "was not found" in text
+    assert "The session was not archived" in text
+    assert "no agent-klabauter checkout found" not in text

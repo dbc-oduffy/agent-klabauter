@@ -9,7 +9,7 @@ precisely why the shell arm exists. `.py.txt` so nothing else reads it.
 
 def hook_body(script_name):
     settings_home_script = (
-        '${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/'
+        '${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/'
         f'{script_name}'
     )
     return (

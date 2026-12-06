@@ -8,17 +8,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_gate, ask_stage, ask_stage_receipt
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_gate, ask_stage, ask_stage_receipt, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_NO_DISPATCHABLE_EXECUTOR, record_dir
 from coordinator_core.ops.dispatch_emit.ask_stage_receipt import ALREADY_STAGED_KEY
+from coordinator_core.ops.dispatch_emit.halt_refire import refire_next_action
+from coordinator_core.ops.dispatch_emit.halted_run import record_resume_stage, write_halt_marker
 from coordinator_core.ops.dispatch_emit.reply_sidecar import read_reply, write_reply
 from coordinator_core.ops.dispatch_emit.review_floor import HALT_REVIEW_FLOOR, no_delta_code_paths
+from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (
@@ -28,6 +32,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle impo
 )
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate_resume import PLAN_REL
+from coordinator_core.ops.review_mint.execute_review import NO_SLICES_HALT
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -49,6 +54,8 @@ const agent = async (prompt, opts) => {
   calls.push({ label, prompt: String(prompt) });
   if (label === 'halt-commit' || label === 'commit') return cfg.commit;
   if (cfg.replies[label] !== undefined) return cfg.replies[label];
+  if (cfg.reviewReply !== undefined && label?.startsWith('review:')) return cfg.reviewReply;
+  if (cfg.reviewReply !== undefined && label?.startsWith('work:')) return 'DONE: ' + label.replace(/^work:(g\d+-)?/, '');
   return {};
 };
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -63,30 +70,35 @@ def _git(root, *args):
     subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True, **no_console_creationflags())
 
 
-def _refire_repo(root):
-    """C0/C1 landed by a checkpoint commit; C3 coded; C2, C4, C5, C6 open code rows with no delta."""
+def _refire_repo(root, *, rows=ALL_ROWS, landed=LANDED, dependencies=None):
+    """Seed plan rows and checkpoint the selected landed rows."""
     _put(root, tshirt="M", route="plan", accepted=ACCEPTED, plan=PLAN_REL)
     _git(root, "init", "-q")
     _git(root, "config", "user.email", "t@t.example")
     _git(root, "config", "user.name", "t")
     body = "".join(
         f"- id: {i}\n  title: T{i}\n  change_kind: code-edit\n  surface: some/{i}.py\n"
-        f"  disposition: {'coded' if i == 'C3' else 'open'}\n  writes:\n    - some/{i}.py\n"
-        for i in ALL_ROWS
+        f"  disposition: {'coded' if i == 'C3' and i not in landed else 'open'}\n  writes:\n    - some/{i}.py\n"
+        + ("  depends_on:\n" + "".join(
+            f"    - chunk: {dep}\n      gate_kind: output-consumption-runtime\n" for dep in dependencies[i]
+        )
+           if dependencies and i in dependencies else "")
+        for i in rows
     )
     plan = root / PLAN_REL
     plan.parent.mkdir(parents=True, exist_ok=True)
     plan.write_text(f"---\nrun_id: fixture\n---\n\n## Tasks\n\n```yaml plan-tasks\n{body}```\n", encoding="utf-8", newline="\n")
     (root / "some").mkdir(exist_ok=True)
-    for i in ALL_ROWS:
+    for i in rows:
         (root / "some" / f"{i}.py").write_text("x = 1\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "base")
-    for i in LANDED:
+    for i in landed:
         (root / "some" / f"{i}.py").write_text("x = 2\n", encoding="utf-8")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-q", "-m", f"checkpoint(wave 1): {len(LANDED)} rows — {', '.join(LANDED)}",
-         "-m", f"Checkpoint-Plan: {PLAN_REL}\nCheckpoint-Base: abc1234")
+    if landed:
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", f"checkpoint(wave 1): {len(landed)} rows — {', '.join(landed)}",
+             "-m", f"Checkpoint-Plan: {PLAN_REL}\nCheckpoint-Base: abc1234")
     write_run_scripts(root, RUN)
 
 
@@ -98,7 +110,8 @@ def _already_staged_reply(root, recorded=None) -> dict:
     assert "manifest_handle" in first and ALREADY_STAGED_KEY not in first, first
     if recorded is not None:
         rec = record_dir(root, RUN)
-        manifest = {**read_reply(root, first["manifest_handle"]), **recorded}
+        manifest = read_reply(root, first["manifest_handle"])
+        manifest = {**manifest, **(recorded(manifest) if callable(recorded) else recorded)}
         handle = write_reply(root, rec / "manifest.json", manifest)
         ask_stage_receipt.write(rec, ask_stage_receipt.params_digest(params), handle, ask_stage._spine_sha(root, PLAN_REL))
     again = ask_stage._handler(dict(params), repo_root=root)
@@ -110,26 +123,33 @@ def _blitz_fn() -> str:
     return f"  async function planBlitz(args) {{\n    return {{ ready: [{json.dumps({'planPath': PLAN_REL})}] }};\n  }}"
 
 
-def _run_composed(root, monkeypatch, recorded=None, gate_extra=None, mutate_script=None) -> tuple[dict, dict]:
+def _run_composed(
+    root, monkeypatch, recorded=None, gate_extra=None, mutate_script=None, *,
+    resume_rows=RESUME_ROWS, review_reply=None, record_halt=False,
+) -> tuple[dict, dict]:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     gate = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo_root=root)
-    assert gate.get("halt") is None and gate["resume_rows"] == RESUME_ROWS, gate
+    assert gate.get("halt") is None and gate.get("resume_rows") == resume_rows, gate
     staged = _already_staged_reply(root, recorded)
+    script_path = f"scratch/warp/{RUN}.workflow.mjs"
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=REL, run_id=RUN, session_id=None,
         wrap_stage=lambda _t: (_blitz_fn(), ["Size", "Plan"]), plan_blitz_text="stub",
-        script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
+        script_path=script_path, in_run_commit=True, **REVIEW_KW,
     )
     if mutate_script is not None:
         script = mutate_script(script)
     gate_reply = {**agent_gate_reply(root, gate), **(gate_extra or {})}
     cfg = {
-        "token": TOKEN, "commit": COMMITTED, **readers_cfg(root),
+        "token": run_token.mint(root, RUN, script_path, sizing_rel=REL) if record_halt else TOKEN,
+        "commit": COMMITTED, **readers_cfg(root),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, "blitz-stage-read": {"stage_reply": staged}},
     }
+    if record_halt:
+        cfg["reviewReply"] = review_reply
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
@@ -146,8 +166,8 @@ def _labels(out: dict) -> list[str]:
 
 
 def _dispatched(out: dict) -> set[str]:
-    """Row ids that got an executor leg (`work:g<wave>-<id>`)."""
-    return {lab.split("-", 1)[1] for lab in _labels(out) if lab and lab.startswith("work:g")}
+    """Row ids from standalone and wave executor labels."""
+    return {re.sub(r"^work:(g\d+-)?", "", lab) for lab in _labels(out) if lab and lab.startswith("work:")}
 
 
 def test_the_gate_derives_the_resume_rows_with_no_ledger_so_the_ledger_derivation_cause_is_ruled_out(repo, monkeypatch):  # noqa: F811
@@ -252,6 +272,91 @@ def test_staged_rows_that_reach_no_executor_halt_naming_execution_before_review_
     assert set(RESUME_ROWS) <= set(halted["stopped_rows"]) and set(RESUME_ROWS) <= set(res["incomplete"]), res
     labels = _labels(out)
     assert not [lab for lab in labels[: labels.index("halt-commit")] if lab and lab.startswith(("review", "test")) or lab == "plan"], labels
+
+
+_PREP_ERROR = "warm dispatch indeterminate (JSON-RPC -32004): blocked in _stat_dirty"
+_RESUME_400391 = {
+    "chunks": ["C4", "C5"],
+    "returns": ["DONE: C1", "DONE: C2", "DONE: C3"],
+    "plan_gate": False,
+}
+
+
+def _seed_review_prep_halt(repo, stage):
+    prior_run = "warp-fixture-review-prep-halt"
+    record = record_dir(repo, prior_run)
+    action = refire_next_action(call="Workflow({name: 'coordinator:engine-ask'})", run_id=prior_run,
+                                sizing=REL, halted=NO_SLICES_HALT)
+    write_halt_marker(record, halted=NO_SLICES_HALT, sizing_rel=REL, next_action=action)
+    if stage is not None:
+        assert record_resume_stage(record, stage)
+
+
+def _durable_halt(repo, out):
+    [prompt] = [call["prompt"] for call in out["calls"] if call["label"] == "halt-commit"]
+    params = prompt_params(prompt)
+    assert params is not None and params["halted_by"] == out["result"]["halted_by"]
+    reply = terminal_commit._handler(params, repo_root=repo / ".git")
+    assert reply.get("error") is None, reply
+    marker = json.loads((record_dir(repo, RUN) / "halted.json").read_text(encoding="utf-8"))
+    assert marker["halted"] == out["result"]["halted_by"]["halted"]
+    prep = params["halted_by"]["prep"]
+    if prep is None:
+        assert marker["prep_reply"] is None
+    else:
+        assert marker["prep_reply"]["error"] == prep["error"]
+    return marker
+
+
+@pytest.mark.parametrize("withheld", [False, True], ids=["runnable", "dependency-withheld"])
+def test_400391_reports_prep_failure_with_the_observed_execution_state(repo, monkeypatch, withheld):
+    _refire_repo(
+        repo, rows=("C1", "C2", "C3", "C4", "C5"), landed=("C1", "C2", "C3"),
+        dependencies={"C3": ["C1", "C2"], "C4": ["C3"], "C5": ["C3"]},
+    )
+    _seed_review_prep_halt(repo, _RESUME_400391)
+    (repo / ("some/C3.py" if withheld else "some/C4.py")).write_text("x = 3\n", encoding="utf-8")
+
+    def withhold_dependents(manifest):
+        kept = [
+            {**manifest["rows"][0], "id": row, "kept_from": "prior-run", "writes": [f"some/{row}.py"]}
+            for _, row in (entry.split() for entry in _RESUME_400391["returns"])
+        ]
+        return {
+            "rows": kept,
+            "review_declared_paths": ["some/C3.py"],
+            "owed": [{"id": row, "reason": "withheld_by_owed_dependency"} for row in _RESUME_400391["chunks"]],
+        }
+
+    out, _ = _run_composed(
+        repo, monkeypatch, recorded=withhold_dependents if withheld else None,
+        resume_rows=_RESUME_400391["chunks"], record_halt=True,
+        review_reply={"prep": {"slices": [], "error": _PREP_ERROR}},
+    )
+    assert _dispatched(out) == (set() if withheld else {"C4", "C5"}), _labels(out)
+    first_review = next(i for i, label in enumerate(_labels(out)) if label.startswith("review:"))
+    assert all(i < first_review for i, label in enumerate(_labels(out)) if label.startswith("work:"))
+    halt = f"{NO_SLICES_HALT} (prep error: {_PREP_ERROR})"
+    if withheld:
+        halt += "; withheld rows still owed: C4, C5"
+    assert _durable_halt(repo, out)["halted"] == halt
+
+
+@pytest.mark.parametrize("prep_error", [None, _PREP_ERROR], ids=["missing-prep", "terminal-prep-error"])
+def test_fd5924_null_resume_stage_records_the_observed_prep_outcome(repo, monkeypatch, prep_error):
+    _refire_repo(repo, rows=("C0", "C6"), landed=())
+    _seed_review_prep_halt(repo, None)
+    (repo / "some/C0.py").write_text("x = 2\n", encoding="utf-8")
+    out, _ = _run_composed(
+        repo, monkeypatch, resume_rows=["C0", "C6"], record_halt=True,
+        review_reply={"prep": {"slices": [], "error": prep_error}} if prep_error else None,
+    )
+    assert _dispatched(out) == {"C0", "C6"}, _labels(out)
+    assert any(label.startswith("review:") for label in _labels(out)), out
+    cause = f"prep error: {prep_error}" if prep_error else "prep reply absent"
+    marker = _durable_halt(repo, out)
+    assert marker["next_action"]["resume"]["stage"] is None
+    assert marker["halted"] == f"{NO_SLICES_HALT} ({cause})"
 
 
 @pytest.mark.parametrize("gate_resume_rows, ledger, kept", [

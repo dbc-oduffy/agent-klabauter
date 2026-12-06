@@ -30,3 +30,13 @@ def test_a_real_timeout_matches(reason):
 ])
 def test_a_negated_mention_does_not_match(reason):
     assert not _rx().search(reason)
+
+
+@pytest.mark.designed_red
+@pytest.mark.parametrize("reason", [
+    "-32603 StagedTwinOverCapError: staged twin over the Workflow runner cap: twin is 551214 bytes, over the 524288-byte "
+    "cap. The reconcile clause covers error code -32004 only.",
+    "dispatch.ask_gate refused: staged twin over the Workflow runner cap (error code -32004 clause quoted)",
+])
+def test_an_over_cap_refusal_quoting_32004_does_not_match(reason):
+    assert not _rx().search(reason)

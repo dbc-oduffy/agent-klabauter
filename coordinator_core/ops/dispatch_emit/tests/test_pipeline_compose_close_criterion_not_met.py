@@ -107,5 +107,5 @@ def test_the_pure_research_leg_carries_a_second_guarded_chain_for_the_close_halt
 def test_a_launcher_child_hands_the_close_halt_refire_off_and_a_final_run_does_not_chain() -> None:
     child = _ask(launcher_child=True)
     assert CLOSE_REFIRE_ADVANCES_JS in child
-    final = _ask(chain_final=True)
+    final = _ask(launcher_child=True, chain_hop=True)
     assert "a chained run cannot chain the next stage of the research run again" in final

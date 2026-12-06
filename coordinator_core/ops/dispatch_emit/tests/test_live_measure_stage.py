@@ -110,7 +110,7 @@ def test_wait_for_slot_admitted_without_a_grant_never_polls() -> None:
     assert out is None
 
 
-def test_wait_for_slot_timeout_is_the_mechanical_halt_after_bounded_attempts() -> None:
+def test_wait_for_slot_timeout_is_the_held_notice_without_a_blind_repost() -> None:
     now, clock, sleep = _clock()
     posts = []
     halt = lms.wait_for_slot(
@@ -120,7 +120,7 @@ def test_wait_for_slot_timeout_is_the_mechanical_halt_after_bounded_attempts() -
     )
     assert halt["halted"] == lms.HALT_LIVE_LEG_SLOT_WAIT == ask_compose.HALT_LIVE_LEG_SLOT_WAIT
     assert halt["status"] == "slot_wait" and halt["next_action"] == "refire-after-slot-grant"
-    assert len(posts) == 2 and halt["detail"].count("attempt") == 2
+    assert len(posts) == 1 and halt["detail"].count("attempt") == 1
 
 
 def test_wait_for_slot_refused_post_halts_not_decides() -> None:
@@ -270,9 +270,7 @@ def test_compose_stage_is_valid_javascript(tmp_path: Path) -> None:
 
 
 def test_worst_case_leg_is_the_sum_of_its_bounded_steps() -> None:
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
-
-    assert lms.worst_case_leg_s() == MAX_IN_RUN_REMEDY_ATTEMPTS * lms.SLOT_WAIT_TIMEOUT_S + 2 * lms.STEP_TIMEOUT_S
+    assert lms.worst_case_leg_s() == lms.SLOT_WAIT_TIMEOUT_S + 2 * lms.STEP_TIMEOUT_S
     assert lms.worst_case_leg_s() <= 2 * 60 * 60
 
 

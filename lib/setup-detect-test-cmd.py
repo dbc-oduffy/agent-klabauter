@@ -53,20 +53,10 @@ def _import_main():
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"setup-detect-test-cmd: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        print(
-            "  Remediation: ensure AGENT_KLABAUTER_ROOT is set, or that "
-            "repos.agent_klabauter is registered in "
-            "<settings-home>/machine-local/registry(.local).toml.",
-            file=sys.stderr,
-        )
-        sys.exit(4)
-    except ImportError as exc:
-        print(
-            f"setup-detect-test-cmd: coordinator_core.install.detect_test_cmd not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("setup-detect-test-cmd", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(4)
     sys.exit(op_main(sys.argv[1:]))
 

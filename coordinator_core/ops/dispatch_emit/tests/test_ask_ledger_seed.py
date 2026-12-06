@@ -86,7 +86,7 @@ def test_ask_sizing_seeds_the_pm_verbatims(repo, capsys):
     assert cli.main(["--ask", "--sizing", REL, "--repo-root", str(repo)]) == 0
     (path,) = _runs(repo)
     ledger = rl.read_ledger(repo, path.parent)
-    assert [i.text for i in ledger.items] == ["make the seed verbatim"] and ledger.all_of_pm_ask is False
+    assert [i.text for i in ledger.items] == ["make the seed verbatim"] and ledger.all_of_pm_ask is True
     assert ledger.sizing_rel == REL and [r["id"] for r in _rows(repo)] == ["R1"]
 
 

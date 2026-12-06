@@ -865,6 +865,8 @@ _GRANDFATHERED_RUNNER_MODULES: frozenset[str] = frozenset(
         "coordinator_core/benchmarks/harness.py",
         "coordinator_core/benchmarks/interleave.py",
         "coordinator_core/benchmarks/op_fixtures.py",
+        # external-constraint: fixture build; `git archive` and `add -A` of the coordinator_core tree exceed run_git's process-time bound.
+        "coordinator_core/benchmarks/pool_leg_io_stall_canary.py",
         "coordinator_core/benchmarks/quick_wrap_brief_full_path.py",
         "coordinator_core/benchmarks/terminal_commit_full_path.py",
         "coordinator_core/benchmarks/workstream_complete_brief_full_path.py",
@@ -1104,7 +1106,7 @@ _GRANDFATHERED_DIALS: frozenset = frozenset(
 #: all. Lowering either is free and is the point; raising either is the
 #: deliberate, reviewable act of arguing that the tree needs one more private
 #: git runner than it had yesterday.
-_PINNED_RUNNER_CEILING = 208
+_PINNED_RUNNER_CEILING = 209
 _PINNED_DIAL_CEILING = 69
 
 #: Frozen inventory of destructive-verb call sites (plan AC2/AC3). FROZEN

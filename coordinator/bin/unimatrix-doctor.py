@@ -261,11 +261,18 @@ def local_relay_sha():
         return None
 
 
-def relay_drift(name, roster_out):
-    """Problem lines when the far relay's `roster` rows carry a relay_sha other than this box's.
+LINK_VERBS = ("send-session", "receipts")
+INBOX_VERBS = ("inbox-pipe", "inbox-mux")
+REMEDY_REINSTALL = "remedy: reinstall unimatrix-relay.py on both boxes (publish, then install)"
 
-    A far box with no live session prints no rows and says nothing; a row without relay_sha is a relay
-    older than the field."""
+
+def relay_drift(name, roster_out) -> list[str]:
+    """Problem lines when the far relay's `roster` rows lack a verb this box's link needs.
+
+    Judged by capability skew (`unimatrix_capabilities.skew_reason`), never by `relay_sha` equality: a sha
+    difference with the needed verbs present is silent. The link needs `send-session`, `receipts` and one
+    inbox host verb (`inbox-pipe` or `inbox-mux`). A far box with no live session prints no rows and says
+    nothing; a row without `capabilities` is a relay older than the field and cannot be judged."""
     rows = []
     for ln in (roster_out or b"").decode("utf-8", "replace").splitlines():
         try:
@@ -274,15 +281,25 @@ def relay_drift(name, roster_out):
             continue
         if isinstance(row, dict):
             rows.append(row)
-    local = local_relay_sha()
-    if not rows or local is None:
+    if not rows:
         return []
-    far = {r.get("relay_sha") for r in rows}
-    if far == {local}:
-        return []
-    shown = ", ".join(sorted(str(s) for s in far if s)) or "none reported (relay predates relay_sha)"
-    return [f"{name}: relay version drift: far relay {shown}, this box {local}; "
-            f"remedy: reinstall unimatrix-relay.py on both boxes (publish, then install)"]
+    caps_mod = _load("unimatrix_capabilities", "lib/unimatrix_capabilities.py")
+    reasons = []
+    unjudged = False
+    for r in rows:
+        caps = r.get("capabilities")
+        if not isinstance(caps, (list, tuple, set, frozenset)):
+            unjudged = True
+            continue
+        reason = caps_mod.skew_reason(caps, LINK_VERBS)
+        if not reason and not any(v in caps for v in INBOX_VERBS):
+            reason = caps_mod.skew_reason(caps, INBOX_VERBS[0])
+        if reason and reason not in reasons:
+            reasons.append(reason)
+    out = [f"{name}: relay version skew: {reason}; {REMEDY_REINSTALL}" for reason in reasons]
+    if unjudged and not out:
+        out.append(f"{name}: relay version cannot be judged: far relay reports no capabilities (predates the field); {REMEDY_REINSTALL}")
+    return out
 
 
 AUTOLINK_LABELS = ("com.unimatrix.autolink", "com.coordinator.unimatrix-autolink")  # unimatrix-install.py LOGIN_AGENT_LABEL, then LEGACY_LOGIN_AGENT_LABELS

@@ -973,7 +973,7 @@ def _landing_test_gate_body(
         )
         return [remedy_or_halt(
             TARGETED_TESTS_FAILED, _in_leg_attempt,
-            lambda _f: RetestAwait("", TARGETED_TESTS_FAILED, await_detail), attempts=1,
+            lambda _f: RetestAwait("", TARGETED_TESTS_FAILED, await_detail),
         )], "retest-running"
     fresh = fresh_targeted_verdict(worktree_root, run_id) if run_id else None
     leg = _zero_test_leg_record(worktree_root, run_id)

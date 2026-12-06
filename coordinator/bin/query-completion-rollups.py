@@ -161,14 +161,21 @@ def main(argv: list[str] | None = None) -> int:
         from coordinator_core.ops.emit.resolvers import resolve_context
         from coordinator_core.ops.emit.sections import rollups
     except ImportError as exc:
-        print(f"query-completion-rollups: coordinator_core not importable: {exc}", file=sys.stderr)
+        import engine_failure
+
+        print(engine_failure.message("query-completion-rollups", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     try:
         ctx = resolve_context(Path(repo_root))
         records, _malformed = rollups.collect(ctx)
     except Exception as exc:  # noqa: BLE001 -- any failure on this path is exit 1
-        print(f"query-completion-rollups: {exc}", file=sys.stderr)
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            print(engine_failure.message("query-completion-rollups", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
+        else:
+            print(f"query-completion-rollups: {exc}", file=sys.stderr)
         return 1
 
     print(json.dumps(records, ensure_ascii=False))

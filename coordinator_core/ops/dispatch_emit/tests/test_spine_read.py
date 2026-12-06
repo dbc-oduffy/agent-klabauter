@@ -1065,7 +1065,7 @@ def test_operator_blocks_like_a_gate_not_like_a_deferral() -> None:
     src = inspect.getsource(spine_read.read_spine)
     import re
 
-    assert re.search(r"_has_uncleared_execution_gate\(raw\b[^\n]*\)\s*or _is_operator_row\(raw\)", src)
+    assert re.search(r"_has_uncleared_execution_gate\(\s*raw\b[^;]*?\)\s*or _is_operator_row\(raw\)\s*or box_withhold", src)
 
 
 def test_an_excluded_row_is_reported_not_silently_dropped() -> None:

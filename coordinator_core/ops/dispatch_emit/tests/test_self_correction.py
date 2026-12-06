@@ -9,7 +9,6 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import self_correction as sc
-from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_ATTEMPT_CAP
 from coordinator_core.win_portability import no_console_creationflags
 
 _WS = ["coordinator/bin/with-tier-t-slot", "coordinator/bin/tests/test_with_tier_t_slot.py"]
@@ -32,8 +31,8 @@ def _py(case):
     return {"owned": list(r.owned), "foreign": list(r.foreign), "unverified": list(r.unverified)}
 
 
-def test_cap_is_the_recovery_cap() -> None:
-    assert sc.SELF_CORRECTION_CAP == RECOVERY_ATTEMPT_CAP == 2
+def test_no_fixed_attempt_cap_constant_remains() -> None:
+    assert not [n for n in dir(sc) if n.endswith("_CORRECTION_CAP")]
 
 
 def test_c04f17_shape_is_all_foreign() -> None:
@@ -120,6 +119,15 @@ def test_schemas_are_closed() -> None:
     assert sc.HALT_FIX_SCHEMA["properties"]["status"]["enum"] == ["DONE", "BLOCKED", "SCOPE"]
     assert sc.HALT_REVERIFY_SCHEMA["additionalProperties"] is False
     assert set(sc.HALT_REVERIFY_SCHEMA["properties"]) == {"test", "slices"}
+
+
+def test_fix_schema_attribution_is_optional_closed_and_names_the_committing_session() -> None:
+    props = sc.HALT_FIX_SCHEMA["properties"]
+    assert props["attribution"]["required"] == ["node_id", "sha", "session"]
+    assert "attribution" not in sc.HALT_FIX_SCHEMA["required"]
+    assert set(props["attribution"]["properties"]) == {"node_id", "sha", "session"}
+    assert props["attribution"]["additionalProperties"] is False
+    assert sc.HALT_FIX_SCHEMA["additionalProperties"] is False
 
 
 def _node() -> str:

@@ -72,7 +72,16 @@ def main() -> int:
     # `strict` docstring.
     strict = "--strict" in sys.argv[1:]
     if _BOOTSTRAP_ERROR is not None:
-        print(f"coordinator-ensure-hooks-fleet: {_BOOTSTRAP_ERROR}", file=sys.stderr)
+        from engine_failure import message
+
+        print(
+            message(
+                "coordinator-ensure-hooks-fleet",
+                _BOOTSTRAP_ERROR,
+                effect="The session start continues; git hooks were not checked.",
+            ),
+            file=sys.stderr,
+        )
         return 1 if strict else 0
     try:
         return ensure_hooks_fleet(_BIN_DIR, strict=strict)

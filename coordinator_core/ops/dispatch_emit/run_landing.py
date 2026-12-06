@@ -886,6 +886,9 @@ def _after_landing(root: Path, params: dict, request, book: SimpleNamespace, by_
         owed = requirements_ledger.post_commit_owed(verdict, sha)
         if owed:
             out["post_commit_owed"] = owed
+        from coordinator_core.ops.dispatch_emit.land_run import record_published_checks
+
+        record_published_checks(root, run_id, request.plan_path, verdict)
     if book.resolves is not None:
         out.update(_append_resolution(root, book.resolves, sha))
     if book.outcome_run:
@@ -1082,10 +1085,92 @@ def _land_siblings(siblings: dict, message: str, params: dict) -> dict:
     return out
 
 
+class _UnreadableObject(Exception):
+    """A tree or blob the registry gate needs could not be read."""
+
+
+def _registry_refusal(common: Path, tree_sha: Optional[str], landed: list, overrides=None) -> Optional[dict]:
+    """The `registry-incomplete` error when the tree at `tree_sha` (overridden per path by `overrides`, a
+    callable returning `(found, bytes)`) has a registry naming a module it lacks, else None. Reads git
+    objects only, never the worktree tree; an unreadable object refuses."""
+    from coordinator_core.authz import registration_quad_static as rqs
+
+    if not any(_norm(p) in rqs.SURFACE_PATHS or _norm(p) in rqs.CONTRACT_JSON_PATHS for p in landed):
+        return None
+    from coordinator_core.git import git_objects, rollback_check
+    from coordinator_core.ops.ceremony import commit_gates
+
+    def read_source(path: str) -> Optional[bytes]:
+        if overrides is not None:
+            found, data = overrides(path)
+            if found:
+                return data
+        if tree_sha is None:
+            raise _UnreadableObject(f"{path}: no tree to read")
+        cur = tree_sha
+        parts = path.split("/")
+        for part in parts[:-1]:
+            entry = rollback_check._tree_entry(common, cur, part)
+            if entry is None:
+                raise _UnreadableObject(f"{path}: tree unreadable")
+            if entry is rollback_check.ABSENT or entry[0] != rollback_check._TREE_MODE:
+                return None
+            cur = entry[1]
+        entry = rollback_check._tree_entry(common, cur, parts[-1])
+        if entry is None:
+            raise _UnreadableObject(f"{path}: tree unreadable")
+        if entry is rollback_check.ABSENT:
+            return None
+        obj = git_objects.read_object(common, entry[1])
+        if obj is None:
+            raise _UnreadableObject(f"{path}: blob {entry[1][:12]} unreadable")
+        return obj[1]
+
+    try:
+        outcome = commit_gates.registration_quad_gate(common, landed, read_source=read_source)
+    except _UnreadableObject as exc:
+        return _error(f"registry-incomplete: unreadable-object: {exc}", refused="registry-incomplete")
+    if outcome.passed:
+        return None
+    return _error("registry-incomplete: " + "; ".join(outcome.diagnostics), refused="registry-incomplete")
+
+
+def _fallback_registry_refusal(root: Path, present: list, deleted: list, supplied: dict) -> Optional[dict]:
+    """`_registry_refusal` over HEAD plus the paths the fallback would commit (worktree bytes, or the
+    supplied blob), before `commit_paths` writes anything."""
+    from coordinator_core.git import git_objects, git_state
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    common = resolve_git_common_dir(root)
+    landing = set(present)
+    gone = set(deleted)
+
+    def overrides(path: str) -> tuple:
+        if path in gone:
+            return True, None
+        if path not in landing:
+            return False, None
+        blob = supplied.get(path)
+        if blob:
+            obj = git_objects.read_object(common, blob)
+            if obj is None:
+                raise _UnreadableObject(f"{path}: supplied blob unreadable")
+            return True, obj[1]
+        try:
+            return True, (root / path).read_bytes()
+        except OSError as exc:
+            raise _UnreadableObject(f"{path}: {exc}") from exc
+
+    return _registry_refusal(common, git_state.head_tree_sha(root), [*present, *deleted], overrides)
+
+
 def _fallback_commit(root: Path, present: list, deleted: list, message: str, supplied: dict) -> dict:
     """The shapes the in-process writer does not cover go through `git.commit.commit_paths`."""
     from coordinator_core.git.commit import CommitRefused, commit_paths
 
+    refusal = _fallback_registry_refusal(root, present, deleted, supplied or {})
+    if refusal is not None:
+        return refusal
     try:
         outcome = commit_paths(root, present, message, deleted_paths=deleted, supplied_blobs=supplied or None)
     except CommitRefused as exc:
@@ -1257,6 +1342,10 @@ def _commit(root: Path, present: list, deleted: list, scans: dict, spine: dict, 
     commit_sha = hashlib.sha1(b"commit %d\x00" % len(body) + body).hexdigest()
     pending[commit_sha] = (b"commit", body)
     git_objects._flush_pack(common, pending)
+
+    refusal = _registry_refusal(common, root_tree, [*(p for p in present if p not in foreign_excluded), *deleted])
+    if refusal is not None:
+        return refusal
 
     target = gc._cas_target(root)
     if target is None:

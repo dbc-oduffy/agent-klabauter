@@ -271,7 +271,10 @@ def test_op_idempotent_on_byte_identical_refire(tmp_path: Path, monkeypatch: pyt
     assert "PLAN PERSISTED" in first["hookSpecificOutput"]["additionalContext"]
 
     second = mod._handler({"payload": payload})
-    assert "ALREADY PERSISTED" in second["hookSpecificOutput"]["additionalContext"]
+    text = second["hookSpecificOutput"]["additionalContext"]
+    assert "ALREADY PERSISTED" in text
+    assert "coordinator:engine-ask" in text
+    assert "coordinator:sizing" not in text
 
 
 def test_op_routes_meta_repo_to_engine_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

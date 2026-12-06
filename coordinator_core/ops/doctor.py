@@ -269,6 +269,12 @@ def _extract_script_path(argv: List[str]) -> Optional[str]:
     rest = argv[1:]
     if rest and rest[0] == "-c":
         rest = rest[2:]
+    if (
+        rest
+        and os.path.basename(rest[0].replace("\\", "/")) == "unimatrix-hook-run.py"
+        and "--" in rest
+    ):
+        rest = rest[rest.index("--") + 1:]
     for token in rest:
         if token.endswith(".py"):
             return token
@@ -1292,6 +1298,23 @@ def _fix_box_identity(fix_report: List[str]) -> None:
     fix_report.append(f"--fix: minted box identity {box_id} in {home / 'state' / 'group-em' / 'box.json'}.")
 
 
+def _check_settings_home_unmoved() -> Layer:
+    """Report-only: a legacy settings directory not yet moved. Never broken, never touched by `--fix`."""
+    name = "Settings home name"
+    from coordinator_core.install.settings_home_report import (
+        format_legacy_home_lines,
+        legacy_home_report,
+    )
+
+    try:
+        report = legacy_home_report()
+    except (OSError, ValueError) as exc:
+        return Layer(name, "unknown", [Finding("info", f"settings home state unreadable ({type(exc).__name__}: {exc}).")])
+    if report is None:
+        return Layer(name, "ok", [])
+    return Layer(name, "ok", [Finding("info", "\n".join(format_legacy_home_lines(report)))])
+
+
 def _check_agy_runtime() -> Layer:
     """Read-only Agy runtime check: hooks.json, strict-valid agy-plugin (version + skills), and MCP entry.
 
@@ -1370,6 +1393,7 @@ def run_doctor(
     report.layers.append(_check_install_drift())
     report.layers.append(_check_spotlight_exclusion())
     report.layers.append(_check_box_identity())
+    report.layers.append(_check_settings_home_unmoved())
     report.layers.append(_check_agy_runtime())
     from coordinator_core.ops.doctor_release_age import _check_release_age
 
@@ -1377,6 +1401,12 @@ def run_doctor(
     from coordinator_core.ops.doctor_staged_behind import staged_behind_layer
 
     report.layers.append(staged_behind_layer())
+    from coordinator_core.ops.doctor_hook_receipts import hook_receipts_layer
+
+    try:
+        report.layers.append(hook_receipts_layer())
+    except Exception as exc:
+        report.layers.append(Layer("Codex hook failure receipts", "unknown", [Finding("info", f"{type(exc).__name__}: {exc}")]))
     from coordinator_core.ops.doctor_boot_banners import boot_banner_layers
 
     report.layers.extend(boot_banner_layers(_config_dir()))

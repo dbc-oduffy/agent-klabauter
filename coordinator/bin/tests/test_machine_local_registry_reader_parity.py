@@ -210,7 +210,7 @@ _CLI_SRC = os.path.join(_REPO_ROOT, "templates", "bin", "_machine_local.py")
 
 CONCERN_REGISTRY_TOML = """
 schema = 1
-concerns = ["project_rag", "unreal"]
+concerns = ["example_retrieval_repo", "unreal"]
 
 [example_retrieval_repo]
 python = "registry-shadowed"

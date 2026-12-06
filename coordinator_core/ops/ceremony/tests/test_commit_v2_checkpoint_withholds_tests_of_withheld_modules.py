@@ -34,9 +34,13 @@ SPINE = """# plan
   disposition: open
   writes:
     - pkg/other.py
+    - pkg/tests/test_imports_other.py
+- id: R3
+  title: row three
+  disposition: open
+  writes:
     - pkg/tests/test_imports_code.py
     - pkg/tests/test_names_script.py
-    - pkg/tests/test_imports_other.py
     - pkg/tests/test_chain.py
 ```
 """

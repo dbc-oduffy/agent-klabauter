@@ -121,10 +121,9 @@ def test_a_successful_chain_returns_without_halted_by():
     assert out["result"]["chained_from"] == _ASK
 
 
-def _deferred(reply: dict | None, verdict: dict | None = None) -> dict:
-    """Run the deferred emit's own failure returns in node: the emit relay answers `reply`; a receipt check answers `verdict`."""
+def _deferred(reply: dict | None) -> dict:
+    """Run the deferred emit's own failure returns in node: the emit relay answers `reply`, receipt_verdict included."""
     block = des._EMIT_RELAY_JS + des._RECEIPT_PATH_JS
-    block = block.replace("const RECEIPT_RETRY_WAIT_MS = 1000", "const RECEIPT_RETRY_WAIT_MS = 0")
     head, tail = des._DEFERRED_JS.split("const EMIT_PROMPT", 1)
     body = "const EMIT_PROMPT" + tail.split("__START__", 1)[0]
     values = {
@@ -134,8 +133,7 @@ def _deferred(reply: dict | None, verdict: dict | None = None) -> dict:
     code = (
         "const REPO_ROOT = '/r';\n"
         f"const EMIT_REPLY = {json.dumps(reply)};\n"
-        f"const VERDICT = {json.dumps(verdict)};\n"
-        "const agent = async (_p, opts) => (opts.label === 'receipt-check' ? VERDICT : EMIT_REPLY);\n"
+        "const agent = async () => EMIT_REPLY;\n"
         "(async () => {\n" + script + "\nreturn { reached: true };\n})().then((result) => console.log(JSON.stringify(result)));\n"
     )
     out = subprocess.run([_node(), "-e", code], capture_output=True, text=True, timeout=30,
@@ -152,9 +150,10 @@ def test_a_refused_deferred_emit_ends_halted_with_the_refusal():
 
 def test_a_minted_but_unverified_deferred_emit_ends_halted():
     reply = {"path": f"/r/scratch/warp/{_MINTED}.workflow.mjs", "run_id": _MINTED, "fire_args": {}}
-    out = _deferred(reply, {"found": False, "error": "no such file"})
+    out = _deferred(reply)
     assert out["status"] == "minted_not_started"
     assert "dispatch.minted_run start " + _MINTED in out["halted_by"]["halted"]
+    assert "no receipt_verdict on the emit reply" in out["halted_by"]["halted"]
     assert out["halted_by"]["halted"] == out["error"]
 
 

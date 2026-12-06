@@ -167,8 +167,9 @@ def _drive_remnant(root, monkeypatch, *, leg_writes):
 
 
 def _remnant_rec(out: dict) -> dict:
-    prompt = next(c for c in out["calls"] if c["label"] == "remnant-record")["prompt"]
-    return json.loads(prompt.split("exactly this JSON text: ", 1)[1].split(". Edit nothing else", 1)[0])
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_ledger_recovery_loop import _record
+
+    return _record(out)["remnant"]
 
 
 def test_a_remnant_leg_that_writes_head_plus_own_over_a_foreign_hunk_keeps_the_foreign_hunk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

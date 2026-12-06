@@ -182,6 +182,58 @@ def test_empty_writes_renders_as_a_positive_no_files_claim() -> None:
     assert "- `" not in out.split("## Files you may write")[1]
 
 
+def test_empty_writes_with_scratch_outputs_lists_them_and_still_blocks_tracked_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core import machine_resolver
+    from coordinator_core.ops.dispatch_emit.scratch_outputs import ScratchOutput
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: str(tmp_path))
+    row = _wave_row("C1", [])._replace(scratch_outputs=(ScratchOutput("scratch_root", "m.json"),))
+    out = emit._declared_scope_block(row, plan_path="docs/plans/p.md")
+    assert str(tmp_path.resolve() / "m.json") in out
+    assert "creates or modifies NO files" not in out
+    assert "writes NO tracked file" in out
+    assert "ROW-LOCAL-BLOCK" in out
+
+
+def _artifact_entry(rel: str = "report.html"):
+    from coordinator_core.ops.dispatch_emit.artifact_outputs import ArtifactOutput, Authority
+    from coordinator_core.ops.dispatch_emit.scratch_outputs import ScratchOutput
+
+    return ArtifactOutput(
+        ScratchOutput("run_dir", rel),
+        "desktop",
+        "out/report.html",
+        Authority("state/sizings/s.yaml", "R1", "q", "desktop:out/report.html"),
+    )
+
+
+def test_artifact_only_row_lists_run_dir_produce_path_and_not_the_no_files_claim() -> None:
+    row = _wave_row("C1", [])._replace(artifact_outputs=(_artifact_entry(),))
+    out = emit._declared_scope_block(row, plan_path="docs/plans/p.md")
+    assert "creates or modifies NO files" not in out
+    assert "writes NO tracked file" in out
+    assert "report.html" in out
+    assert "ROW-LOCAL-BLOCK" in out
+    assert "never write the destination" in out
+    assert "out/report.html" not in out
+
+
+def test_artifact_produce_path_is_additive_beside_tracked_writes() -> None:
+    row = _wave_row("C1", ["a/one.py"])._replace(artifact_outputs=(_artifact_entry(),))
+    out = emit._declared_scope_block(row, plan_path="docs/plans/p.md")
+    assert "- `a/one.py`" in out
+    assert "report.html" in out
+    assert "over this list of 1" in out
+
+
+def test_empty_writes_without_outputs_still_claims_no_files() -> None:
+    row = _wave_row("C1", [])._replace(artifact_outputs=(), scratch_outputs=())
+    out = emit._declared_scope_block(row, plan_path="docs/plans/p.md")
+    assert "creates or modifies NO files" in out
+
+
 def test_undeclared_writes_instructs_stop_and_report_blocked() -> None:
     row = _wave_row("C1", UNDECLARED)
     out = emit._declared_scope_block(row)

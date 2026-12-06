@@ -85,6 +85,25 @@ def test_green_sha_writes_a_green_verdict(tmp_path: Path):
     assert verdict["failed"] == 0 and verdict["reds"] == []
 
 
+def test_unreachable_engine_exits_3_with_plain_message_and_writes_nothing(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.syspath_prepend(str(_CLI.parent / "lib"))
+    import cc_invoke
+
+    def _miss():
+        exc = RuntimeError("secret-rung-detail")
+        exc.cause = "not_found"
+        raise exc
+
+    monkeypatch.setattr(cc_invoke, "require_dispatch_engine_on_path", _miss)
+    repo, _, _ = _seeded_repo(tmp_path)
+    assert sv.main(["--repo", str(repo)]) == 3
+    err = capsys.readouterr().err
+    assert err.startswith("suite-verdict: engine route: suite-verdict did not run because")
+    assert "secret-rung-detail" not in err and "no live tier-u grant" not in err
+    assert not (repo / "state").exists()
+
+
 def test_no_live_grant_refuses_and_writes_nothing(tmp_path: Path):
     repo, _, _ = _seeded_repo(tmp_path)
     assert sv.main(["--repo", str(repo)], grant_check=_grant(False)) == 3

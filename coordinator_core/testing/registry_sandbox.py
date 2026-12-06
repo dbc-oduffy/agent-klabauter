@@ -17,7 +17,7 @@ themselves were disciplined about ``tmp_path``; the escape was one layer down.
 scaffolded project by spawning ``machine-local set repos.<slug> <abs-path>``, and
 that child process inherits the parent's environment. With no settings-home or
 registry-dir override in that environment, ``machine-local`` resolved the REAL
-``$HOME/.coordinator-claude-settings/machine-local`` and wrote there. The three
+``$HOME/.agent-coordinator-settings/machine-local`` and wrote there. The three
 tests in that module that DID override ``HOME`` for the child left the live
 registry untouched; the five that did not are exactly the five that polluted it.
 
@@ -135,6 +135,8 @@ import warnings
 from pathlib import Path
 from typing import List, Optional
 
+from coordinator_core._settings_home import default_settings_home, stale_legacy_override
+
 REGISTRY_FILENAMES = ("registry.local.toml", "registry.toml")
 
 LIVE_REGISTRY_FILENAME = "registry.local.toml"
@@ -157,20 +159,22 @@ def live_registry_dir() -> Path:
 
     Mirrors ``_machine_local.py::_settings_home``'s ladder — the
     ``COORDINATOR_SETTINGS_HOME`` override first, else a
-    ``.coordinator-claude-settings`` directory under the CLAUDE_HOME override
-    or, absent that, the expanded user home — minus the rung-1 override, so
+    ``.agent-coordinator-settings`` directory (the legacy one while only it exists)
+    under the CLAUDE_HOME override or, absent that, the expanded user home — minus the rung-1 override, so
     callers can ask "what would an UNSANDBOXED process have written to" even
     from inside a sandbox.
     """
     settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if not settings_home:
+    if settings_home:
+        settings_home = str(stale_legacy_override(settings_home) or settings_home)
+    else:
         home = (
             os.environ.get("CLAUDE_HOME")
             or os.environ.get("HOME")
             or os.environ.get("USERPROFILE")
             or os.path.expanduser("~")
         )
-        settings_home = os.path.join(home, ".coordinator-claude-settings")
+        settings_home = str(default_settings_home(Path(home)))
     return Path(settings_home) / "machine-local"
 
 

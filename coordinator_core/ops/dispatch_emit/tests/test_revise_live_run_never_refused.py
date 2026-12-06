@@ -44,6 +44,7 @@ def test_live_revise_never_refuses_a_row_or_note(tmp_path: Path, monkeypatch: py
     if briefed:
         _brief(root)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, **params}, repo_root=root)
     assert out["ok"] is True and out["refused"] == []
     assert out["run_live"] is True
@@ -55,6 +56,7 @@ def test_live_revise_refuses_only_when_the_script_lacks_the_late_leg(tmp_path, m
     _brief(root)
     (record_dir(root, RUN) / "resume-script.workflow.mjs").write_text("export default 1;\n", encoding="utf-8")
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
     assert out["will_not_read"] is True
     assert {"input": "verbatim", "reason": "run_will_not_read"} in out["refused"]
@@ -64,6 +66,7 @@ def test_briefed_live_revise_before_verify_names_the_late_row_leg_and_writes_no_
     root = _repo(tmp_path, "M")
     _brief(root)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
     assert out["briefed"] is True and "lands_on_refire" not in out
     assert "late-row leg" in out["note"] and "next stage claims" not in json.dumps(out)
@@ -74,6 +77,7 @@ def test_live_revise_after_verify_staged_lands_on_refire(tmp_path: Path, monkeyp
     root = _repo(tmp_path, "M")
     rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=root)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
     assert out["ok"] is True and out["run_live"] is True and out["lands_on_refire"] is True
     assert out["next"]["kind"] == "refire" and "refire" in out["note"]
@@ -87,6 +91,7 @@ def test_live_revise_with_every_prompt_staged_but_no_verify_read_is_read_by_the_
     for name in ("verify.md", "verify-2.md", "scout.md"):
         (prompts / name).write_text("p", encoding="utf-8")
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
     assert out["run_live"] is True and "lands_on_refire" not in out
     assert "late-row leg" in out["note"]
@@ -103,5 +108,6 @@ def test_test_blockers_js_excludes_designed_red_nodes() -> None:
 def test_unbriefed_live_revise_writes_no_delta_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path, "S")
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
     assert "delta_cycle" not in out and not list(record_dir(root, RUN).glob("delta*"))

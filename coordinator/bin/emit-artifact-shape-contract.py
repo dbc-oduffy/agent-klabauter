@@ -228,13 +228,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"emit-artifact-shape-contract: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("emit-artifact-shape-contract", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(
-            f"emit-artifact-shape-contract: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("emit-artifact-shape-contract", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     # This is DoE-side data (schemas/ input, artifact-shape-contract/ output) that
@@ -254,11 +253,8 @@ def main(argv: "list[str] | None" = None) -> int:
             "coordinator_core.ops.emit_artifact_shape_contract", (sys.argv[1:] if argv is None else argv)
         )
     except ImportError as exc:
-        print(
-            f"emit-artifact-shape-contract: coordinator_core.ops.emit_artifact_shape_contract "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("emit-artifact-shape-contract", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return code

@@ -59,7 +59,10 @@ _CLI_ROOT = Path(__file__).resolve().parents[2]
 
 
 class TriageError(RuntimeError):
-    pass
+    def __init__(self, text: str, cause: "str | None" = None) -> None:
+        super().__init__(text)
+        if cause:
+            self.cause = cause
 
 
 def _resolve_engine_root() -> Path:
@@ -69,12 +72,13 @@ def _resolve_engine_root() -> Path:
 
         root = cc_invoke.require_engine_on_path(__file__)
     except Exception as exc:
-        raise TriageError(f"coordinator_core unreachable: engine bootstrap failed ({exc})")
+        raise TriageError(f"coordinator_core unreachable: engine bootstrap failed ({exc})") from exc
 
     root_path = Path(root)
     if not (root_path / "coordinator_core").is_dir():
         raise TriageError(
-            f"coordinator_core unreachable: {root_path} has no coordinator_core/ package"
+            f"coordinator_core unreachable: {root_path} has no coordinator_core/ package",
+            "broken_or_old",
         )
     return root_path
 
@@ -328,7 +332,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         _resolve_engine_root()
     except TriageError as exc:
-        print(str(exc), file=sys.stderr)
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("triage-plan-candidates", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))

@@ -56,7 +56,7 @@ def box(monkeypatch, tmp_path):
 
 
 def _send(monkeypatch, pid, endpoint, name, sid):
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"msg":1}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"content":"hi"}}\n'))
     R.send_batch(pid, _digest(endpoint), _digest(name), sid)
 
 

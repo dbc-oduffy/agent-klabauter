@@ -3,7 +3,8 @@ coordinator_core.ops.review_partition_slices — registers ``review.partition_sl
 the brightline verdict plus, when it is PARTITION-MANDATORY, the run's product files
 grouped into at most six review slices, each frozen in-process through
 ``review_freeze_diff.freeze_diff``: committed ``base..head`` in range mode (``head`` given),
-``base``->worktree otherwise.
+``base``->worktree otherwise. An untracked product path is attributed (``attribution``), an adopted
+draft as such, never left a bare full addition.
 
 Grouping rule: the first two DIRECTORY segments of a product path (``a/b/c.py`` -> ``a/b``;
 a top-level file -> ``.``); while more than ``MAX_SLICES`` groups remain, the two smallest
@@ -24,7 +25,7 @@ MUTATES = ["state/review-trail/diffs/*.diff", "state/review-trail/diffs/*.head.s
 
 import re
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.review_brightline_gate import (
@@ -270,6 +271,25 @@ def _dirty_in_process(repo_root: Path, paths: List[str]) -> Optional[set]:
     return None if found is None else found & set(paths)
 
 
+def _attribute_untracked(repo_root: Path, paths: List[str], adopted: Optional[Iterable[str]]) -> Dict[str, dict]:
+    """`{path: {untracked: True, basis}}` for the untracked `paths`; empty when none or undecidable in process."""
+    if not paths:
+        return {}
+    untracked = _untracked_in_process(repo_root, paths)
+    if not untracked:
+        return {}
+    owned = set(adopted or ())
+    return {p: {"untracked": True, "basis": "adopted-draft" if p in owned else "run-added"} for p in sorted(untracked)}
+
+
+def _slice_entry(slice_id: str, paths: List[str], diff_path: str, attribution: Dict[str, dict]) -> dict:
+    entry = {"slice_id": slice_id, "paths": paths, "diff_path": diff_path}
+    mine = {p: attribution[p] for p in paths if p in attribution}
+    if mine:
+        entry["attribution"] = mine
+    return entry
+
+
 def _partition(
     repo_root: Path,
     base: str,
@@ -280,8 +300,14 @@ def _partition(
     path_bases: Optional[Dict[str, str]] = None,
     head_fallback: Optional[List[str]] = None,
     whole_diff: Optional[Callable[[dict], dict]] = None,
+    adopted: Optional[Iterable[str]] = None,
 ) -> dict:
     """Gate verdict over `paths`, and the frozen slices when partitioned.
+
+    `adopted` lists the run's adopted-draft paths (`adopted_draft.adopted_paths`). An untracked product
+    path is then attributed in `attribution` (`{path: {untracked, basis}}`, only when non-empty and
+    only when the untracked split is decidable in process): basis `adopted-draft` for an adopted path
+    (inherited at submit, run-owned), else `run-added`. Each slice carries its own `attribution` subset.
 
     With `head` set, measures and freezes committed `base..head` only (range mode); otherwise
     `base`->worktree. Range mode never reads the working tree.
@@ -387,6 +413,9 @@ def _partition(
         product_paths=sorted(files | fb_files),
         fallback_paths=sorted(fb_files),
     )
+    attribution = _attribute_untracked(repo_root, sorted((fb_files | dirty) if head else (files | fb_files)), adopted)
+    if attribution:
+        out["attribution"] = attribution
     n = 0
 
     def freeze(rev: str, slice_id: str, group: List[str], *, worktree: bool, ranged: bool = False) -> dict:
@@ -411,7 +440,7 @@ def _partition(
             if frozen.get("error"):
                 out["error"] = refusal(frozen, slice_id)
                 return out
-            out["slices"].append({"slice_id": slice_id, "paths": group, "diff_path": frozen["diff_path"]})
+            out["slices"].append(_slice_entry(slice_id, group, frozen["diff_path"], attribution))
     if verdict != "PARTITION-MANDATORY" or not files:
         return out
     for group in group_paths(sorted(files)):
@@ -431,7 +460,7 @@ def _partition(
             if frozen.get("error"):
                 out["error"] = refusal(frozen, slice_id)
                 return out
-            out["slices"].append({"slice_id": slice_id, "paths": sub_group, "diff_path": frozen["diff_path"]})
+            out["slices"].append(_slice_entry(slice_id, sub_group, frozen["diff_path"], attribution))
     return out
 
 
@@ -455,6 +484,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {"error": "review.partition_slices requires params.paths as a list"}
     head = str(params.get("head") or "")
     worktree = bool(params.get("worktree"))
+    adopted = [str(p) for p in (params.get("adopted_paths") or [])]
+    if not adopted and params.get("run_id"):
+        from coordinator_core.ops.dispatch_emit.adopted_draft import adopted_paths
+
+        adopted = sorted(adopted_paths(repo_root, str(params["run_id"])))
     if bool(head) == worktree:
         return {"error": "review.partition_slices requires exactly one of head (range mode) or worktree=true"}
     return partition_slices(
@@ -467,4 +501,5 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         head_fallback=[str(p) for p in (params.get("head_fallback") or [])],
         roster=params.get("roster") if isinstance(params.get("roster"), dict) else None,
         rostered=[str(a) for a in (params.get("rostered") or [])],
+        adopted=adopted,
     )

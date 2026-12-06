@@ -148,10 +148,12 @@ def main(argv: list[str]) -> int:
     try:
         sweep = _import_baton_drift_sweep()
     except RuntimeError as exc:
-        print(f"baton-drift-sweep.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("baton-drift-sweep.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(f"baton-drift-sweep.py: coordinator_core.ops.baton_drift_sweep not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("baton-drift-sweep.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     from pathlib import Path

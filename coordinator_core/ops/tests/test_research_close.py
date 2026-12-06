@@ -153,6 +153,78 @@ def test_reclose_after_the_research_block_dropped_keeps_the_stamped_audience_lan
     assert 'audience: "client"' in (repo / _TRAIL).read_text(encoding="utf-8")
 
 
+def _output_class_sizing(repo: Path, output_class: str | None) -> None:
+    p = repo / "state/sizings/x.yaml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    research = "research:\n  question: q\n" + (f"  output_class: {output_class}\n" if output_class else "")
+    p.write_text("size: S\n" + research, encoding="utf-8")
+
+
+def _trail_text(repo: Path) -> str:
+    return (repo / _TRAIL).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("sizing_class", [None, "working"])
+def test_close_stamps_working_when_the_sizing_is_silent_or_asks_working(repo, scratch, sizing_class):
+    _output_class_sizing(repo, sizing_class)
+    out = _close(repo, scratch, "corpus", outputs=["final.md"], sizing="state/sizings/x.yaml")
+    assert out["exit_code"] == 0, out
+    assert 'output_class: "working"' in _trail_text(repo) and "promote_requested" not in _trail_text(repo)
+
+
+def test_a_close_with_no_sizing_stamps_working(repo, scratch):
+    assert _close(repo, scratch, "corpus", outputs=["final.md"])["exit_code"] == 0
+    assert 'output_class: "working"' in _trail_text(repo)
+
+
+def test_a_permanent_ask_lands_working_with_promote_requested_and_survives_reclose(repo, scratch):
+    _output_class_sizing(repo, "permanent")
+    first = _close(repo, scratch, "corpus", outputs=["final.md"], sizing="state/sizings/x.yaml")
+    second = _close(repo, scratch, "corpus", outputs=["final.md"], sizing="state/sizings/x.yaml")
+    assert first["exit_code"] == 0 and second["exit_code"] == 0, second
+    assert second["sha"] == first["sha"]
+    text = _trail_text(repo)
+    assert 'output_class: "working"' in text and "promote_requested: true" in text
+    assert "permanent" not in text
+
+
+def test_an_invalid_output_class_refuses_the_close_and_writes_no_trail(repo, scratch):
+    _output_class_sizing(repo, "everywhere")
+    head = _git(repo, "rev-parse", "HEAD")
+    out = _close(repo, scratch, "corpus", outputs=["final.md"], sizing="state/sizings/x.yaml")
+    assert out["exit_code"] == 1 and "trail record refused" in out["error"]
+    assert not (repo / _TRAIL).exists() and _git(repo, "rev-parse", "HEAD") == head
+
+
+def _declare_roots(repo: Path, permanent_root: str) -> None:
+    p = repo / ".coordinator" / "research-roots.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"permanent_root": permanent_root}), encoding="utf-8")
+
+
+def test_close_refuses_when_the_run_dir_sits_under_permanent_root(repo, scratch):
+    _declare_roots(repo, "docs")
+    head = _git(repo, "rev-parse", "HEAD")
+    out = _close(repo, scratch, "corpus", outputs=["final.md"])
+    assert out["exit_code"] == 1 and out["committed"] is False and "permanent_root" in out["error"]
+    assert not (repo / "docs").exists() and _git(repo, "rev-parse", "HEAD") == head
+
+
+def test_close_lands_when_permanent_root_is_a_disjoint_directory(repo, scratch):
+    _declare_roots(repo, "docs/reference/research")
+    out = _close(repo, scratch, "corpus", outputs=["final.md"])
+    assert out["exit_code"] == 0, out
+    assert (repo / _TRAIL).is_file()
+
+
+def test_close_refuses_on_an_unreadable_roots_declaration(repo, scratch):
+    p = repo / ".coordinator" / "research-roots.json"
+    p.parent.mkdir(parents=True)
+    p.write_text("[]", encoding="utf-8")
+    out = _close(repo, scratch, "corpus", outputs=["final.md"])
+    assert out["exit_code"] == 1 and "research-roots.json" in out["error"] and not (repo / "docs").exists()
+
+
 def test_a_missing_sizing_is_refused_with_no_file_written(repo, scratch):
     head = _git(repo, "rev-parse", "HEAD")
     out = _close(repo, scratch, "corpus", sizing="state/sizings/nope.yaml")

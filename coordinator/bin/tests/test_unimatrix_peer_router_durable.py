@@ -43,13 +43,14 @@ def register_sender(box, name, endpoint, pid, started):
 
 def test_peer_restart_keeps_the_same_address(box):
     async def go():
-        r = make_router(box, base.echo_adapters())
+        log = []
+        r = make_router(box, base.echo_adapters(log))
         s = FakeSender(str(box / "s.sock"))
         await r.start()
         try:
             old = r.faces["codex-a"].reg
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "one"))
-            await until(lambda: len(s.frames) == 1)
+            await until(lambda: len(log) == 1)
             await r.restart_face("codex-a")
             new = r.faces["codex-a"].reg
             assert new.pid == old.pid == os.getpid()
@@ -57,23 +58,27 @@ def test_peer_restart_keeps_the_same_address(box):
             assert not new.accepts(old.token)
             assert json.loads(Path(new.key).read_text())["peerToken"] == new.token
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "two"))
-            await until(lambda: len(s.frames) == 2)
-            assert all("[reply] codex-a: " in c for c in s.contents())
-            assert all(f["provenance"]["peer"] == "codex-a" and f["from_name"] == "codex-a" for f in s.frames)
+            await until(lambda: len(log) == 2)
+            await asyncio.sleep(0.3)
+            assert s.frames == []
             resp = await asyncio.to_thread(pr.request_line, r.ctl, {"op": "send", "to": "codex-a", "text": "three"})
-            assert resp["reply"].startswith("[codex-a] ")
+            assert resp["ok"] is True and "reply" not in resp
+            assert len(log) == 3 and "three" in log[2][1]
         finally:
             s.close()
             await r.stop()
     run(go())
 
 
-def test_name_resolves_to_the_restarted_sender_but_a_local_reply_keeps_the_frame_endpoint(box):
+def test_name_resolves_to_the_restarted_sender_but_a_codex_final_answer_is_forwarded_to_neither(box):
     async def go():
         gate = asyncio.Event()
 
+        answered = []
+
         async def codex(peer, text):
             await gate.wait()
+            answered.append(text)
             return "answer"
 
         r = make_router(box, {"codex": codex, "agy": codex})
@@ -89,9 +94,9 @@ def test_name_resolves_to_the_restarted_sender_but_a_local_reply_keeps_the_frame
             assert r.resolve_sender("em-one", old_sock.path) == new_sock.path  # the name still addresses the live session
             gate.set()
             # A local roster row never retargets a frame's own endpoint (fde11ea28b: it may be a far sender's name).
-            await until(lambda: len(old_sock.frames) == 1)
-            assert new_sock.frames == []
-            assert "[reply] codex-a: answer" in old_sock.contents()[0]
+            await until(lambda: len(answered) == 1)
+            await asyncio.sleep(0.3)
+            assert old_sock.frames == [] and new_sock.frames == []
         finally:
             sleeper.kill()
             sleeper.wait()

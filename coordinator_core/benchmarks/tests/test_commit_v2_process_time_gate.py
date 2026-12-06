@@ -106,6 +106,7 @@ from typing import Callable, Iterator, List, Optional
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.benchmarks.process_time import IS_WINDOWS, LiveTreeAccountant
 from coordinator_core.benchmarks.isolated_clone import (
     close_clone_job,
@@ -152,8 +153,7 @@ _POLL_SECS = 0.2
 _SUBPROCESS_TIMEOUT_S = 120
 
 _INSTALLED_DOOR_EXE = (
-    Path(os.path.expanduser("~"))
-    / ".coordinator-claude-settings"
+    default_settings_home(Path(os.path.expanduser("~")))
     / "bin"
     / "coordinator-invoke.exe"
 )

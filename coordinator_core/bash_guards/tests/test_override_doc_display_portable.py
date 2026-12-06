@@ -47,6 +47,7 @@ import posixpath
 
 import pytest
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.bash_guards import _helpers as h
 
 
@@ -78,7 +79,7 @@ class TestOverrideKeysDocDisplayIsPortable:
         the page there at install time. The two constants stay distinct --
         the resolution form below is still what a caller joins to a repo
         root."""
-        assert h.OVERRIDE_KEYS_DOC_DISPLAY.startswith("~/.coordinator-claude-settings/")
+        assert h.OVERRIDE_KEYS_DOC_DISPLAY.startswith("~/" + settings_home_basename() + "/")
         assert h.OVERRIDE_KEYS_DOC_DISPLAY.endswith("/guard-override-keys.md")
         assert "agent-klabauter" not in h.OVERRIDE_KEYS_DOC_DISPLAY
         assert not os.path.isabs(h.OVERRIDE_KEYS_DOC)

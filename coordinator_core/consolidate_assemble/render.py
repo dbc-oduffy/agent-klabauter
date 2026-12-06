@@ -139,6 +139,58 @@ def _example(points: list[Mapping[str, Any]]) -> list[str]:
     return lines
 
 
+def summarize(decision_object: Mapping[str, Any]) -> dict[str, Any]:
+    """Compact decision object: counts, directives, point recommendations, next_move; no per-branch evidence."""
+    pre = decision_object.get("preflight") or {}
+    gates = decision_object.get("gates") or {}
+    points = decision_object.get("judgment_points") or []
+    directives = decision_object.get("directives") or []
+    branches = gates.get("branches") or []
+    worktrees = gates.get("worktrees") or []
+
+    def _point(p: Mapping[str, Any]) -> dict[str, Any]:
+        rec = p.get("recommendation")
+        out: dict[str, Any] = {
+            "id": p.get("id"),
+            "question": p.get("question"),
+            "options": [d.get("value") for d in p.get("dispositions") or []],
+        }
+        if isinstance(rec, Mapping):
+            out["recommendation"] = {"disposition": rec.get("disposition"), "rationale": rec.get("rationale")}
+        else:
+            out["recommendation"] = None
+            out["missing_evidence"] = _missing_text(p)
+        return out
+
+    return {
+        "summary": True,
+        "preflight": {
+            "current_branch": pre.get("current_branch"),
+            "main_branch": pre.get("main_branch"),
+        },
+        "counts": {
+            "branches": len(branches),
+            "worktrees": len(worktrees),
+            "directives": len(directives),
+            "judgment_points": len(points),
+            "branches_by_category": dict(Counter(str(b.get("category")) for b in branches)),
+            "worktrees_by_category": dict(Counter(str(w.get("category")) for w in worktrees)),
+        },
+        "behind_main": bool(gates.get("behind_main")),
+        "directives": [
+            {
+                "id": d.get("id"),
+                "op": d.get("op", d.get("cli")),
+                "args": d.get("args") or [],
+                "depends_on": d.get("depends_on"),
+            }
+            for d in directives
+        ],
+        "judgment_points": [_point(p) for p in points],
+        "next_move": decision_object.get("next_move"),
+    }
+
+
 def render_report(decision_object: Mapping[str, Any]) -> str:
     """Readable ASCII report of a consolidate decision object; never raises on absent keys."""
     pre = decision_object.get("preflight") or {}

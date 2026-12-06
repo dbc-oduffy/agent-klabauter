@@ -120,10 +120,12 @@ def main(argv: list[str]) -> int:
     try:
         sweep = _import_day_coverage_sweep()
     except RuntimeError as exc:
-        print(f"day-coverage-sweep.py: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("day-coverage-sweep.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(f"day-coverage-sweep.py: coordinator_core.ops.completion_ops not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("day-coverage-sweep.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     from pathlib import Path

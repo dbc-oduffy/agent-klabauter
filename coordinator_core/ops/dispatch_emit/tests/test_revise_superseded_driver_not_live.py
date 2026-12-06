@@ -56,6 +56,7 @@ def _revise(root: Path) -> dict:
 @pytest.fixture(autouse=True)
 def _runner_not_disproven(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, _id: False)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda _r, _id: True)
 
 
 @pytest.mark.parametrize("how", ["superseded", "halted"])

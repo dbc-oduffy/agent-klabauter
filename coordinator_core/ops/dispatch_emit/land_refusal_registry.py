@@ -229,6 +229,8 @@ _CLASSES: dict = {
                              "a commit built on an unreadable HEAD tree would drop its files"),
     "dispatch-abandoned": _harm("refusal", HEAD_INTEGRITY, _e("run_landing", "_commit"),
                                 "no ref moves after the dispatcher gave up on the op"),
+    "registry-incomplete": _harm("refusal", HEAD_INTEGRITY, _e("run_landing", "_commit"),
+                                 "a tree whose registry names a module it lacks breaks HEAD for every consumer"),
     # -- Withholds (a path is left out; the land of the rest proceeds).
     "halt-record-only": _bug("withhold", _e("halted_record_commit", "_land"),
                              _q("halt-record-only"), denies=False),

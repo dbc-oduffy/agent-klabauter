@@ -305,3 +305,49 @@ def test_hanging_repo_stays_within_per_repo_bound_and_later_repos_still_report(t
     assert spent <= fte.FLEET_REPO_BUDGET_S - fte.FLEET_COLLECT_TIMEOUT_S < fte.FLEET_TEST_DEP_INSTALL_SECS
     assert not items["fleet-test-env:hang"].ok
     assert items["fleet-test-env:later"].ok and items["fleet-test-env:later"].detail == "collected 3"
+
+
+def test_baseline_path_is_under_settings_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    assert fte.baseline_path() == (tmp_path / "fleet-test-env-baseline.json")
+
+
+def test_baseline_path_unresolved_settings_home_is_typed_refusal(monkeypatch):
+    from coordinator_core import _settings_home
+
+    def boom():
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(_settings_home, "settings_home", boom)
+    with pytest.raises(fte.FleetBaselineError, match="settings home"):
+        fte.baseline_path()
+
+
+def test_record_then_load_round_trips_failing_names(tmp_path):
+    from coordinator_core.install.setup_check import CheckItem
+
+    path = tmp_path / "sub" / "b.json"
+    items = [CheckItem("fleet-test-env:a", False, "missing: x"), CheckItem("fleet-test-env:b", True, "collected 3")]
+    assert fte.record_baseline(items, path) == ["fleet-test-env:a"]
+    assert fte.load_baseline(path) == {"fleet-test-env:a"}
+
+
+def test_load_baseline_absent_or_corrupt_is_empty(tmp_path):
+    assert fte.load_baseline(tmp_path / "none.json") == set()
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert fte.load_baseline(bad) == set()
+
+
+def test_apply_baseline_passes_only_baselined_failures():
+    from coordinator_core.install.setup_check import CheckItem
+
+    items = [
+        CheckItem("fleet-test-env:a", False, "missing: x"),
+        CheckItem("fleet-test-env:new", False, "missing: y"),
+        CheckItem("fleet-test-env:ok", True, "collected 3"),
+    ]
+    out = {i.name: i for i in fte.apply_baseline(items, {"fleet-test-env:a", "fleet-test-env:ok"})}
+    assert out["fleet-test-env:a"].ok and out["fleet-test-env:a"].detail == "baselined: missing: x"
+    assert not out["fleet-test-env:new"].ok
+    assert out["fleet-test-env:ok"].detail == "collected 3"

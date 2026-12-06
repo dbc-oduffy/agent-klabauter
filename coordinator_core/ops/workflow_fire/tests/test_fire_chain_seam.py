@@ -113,6 +113,32 @@ def test_spawn_failure_with_session_id_raises_and_discards(tmp_path: Path, monke
     assert not [p for p in reg.glob("*.json")]
 
 
+def test_a_waited_fire_of_a_chaining_run_starts_its_child_through_the_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire.tests.test_fire import _chained_child, _stage_run
+
+    monkeypatch.setattr(fire, "resolve_plugin_dir", lambda: str(tmp_path))
+    repo, script = _repo_with_script(tmp_path)
+    _stage_run(repo, "run-seam", "sizing")
+    child = _chained_child(repo, "run-seam")
+    launched = []
+    real_fire = fire.fire_workflow
+
+    def _launcher(script_path, **kwargs):
+        if kwargs.get("run_id") == child:
+            launched.append(script_path)
+            return {"fire_id": "d" * 32}
+        return real_fire(script_path, **kwargs)
+
+    monkeypatch.setattr(fire, "fire_workflow", _launcher)
+    record = fire.fire_workflow(
+        str(script), cwd=str(repo), claude_bin=str(_stub_claude(tmp_path)), run_id="run-seam",
+        session_id="33333333-3333-4333-8333-333333333333", wait=True,
+    )
+    assert record["outcome"] == "chained"
+    assert record["chained"]["child_run_id"] == child and record["chained"]["started"] is True
+    assert len(launched) == 1 and child in launched[0]
+
+
 def test_prompt_never_inlines_json_and_forward_slashes_windows_paths() -> None:
     prompt = fire.render_prompt(r"E:\coordinator-content-repo\scratch\wf.js")
     assert "\\" not in prompt

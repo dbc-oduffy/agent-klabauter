@@ -123,13 +123,13 @@ def test_degrade_agent_type_unchanged_when_not_degraded() -> None:
     )
 
 
-def test_degrade_agent_type_substitutes_known_types_on_degrade() -> None:
+def test_degrade_agent_type_never_swaps_in_an_all_tools_type_on_degrade() -> None:
     for agent_type in (
         _EXECUTOR_AGENT_TYPE,
         _ENRICHER_AGENT_TYPE,
         _TEST_AGENT_TYPE,
     ):
-        assert _degrade_agent_type(agent_type, _AGENT_TYPE_HOST_DEGRADED) == "general-purpose"
+        assert _degrade_agent_type(agent_type, _AGENT_TYPE_HOST_DEGRADED) == agent_type
 
 
 def test_degrade_agent_type_leaves_unregistered_type_unchanged() -> None:
@@ -147,17 +147,17 @@ def test_compose_script_leaves_agent_types_untouched_absent_agent_type_host() ->
     assert "general-purpose" not in script
 
 
-def test_compose_script_degrades_every_emitted_agent_type_on_host() -> None:
+def test_compose_script_on_a_degraded_host_names_no_all_tools_agent_type() -> None:
     waves = _one_wave_fixture()
     script = compose_script(
         waves, name="wf", description="one wave", agent_type_host=_AGENT_TYPE_HOST_DEGRADED, **REVIEW_KW
     )
 
     agent_types = set(_AGENT_TYPE_LITERAL_RE.findall(script))
-    assert agent_types == {"general-purpose"}
-    assert "coordinator:" not in "".join(_AGENT_TYPE_LITERAL_RE.findall(script))
-    assert _EXECUTOR_AGENT_TYPE not in script
-    assert "Review wave" in script and "acting as the" in script
+    assert agent_types and all(t.startswith("coordinator:") for t in agent_types)
+    assert "general-purpose" not in script
+    assert _EXECUTOR_AGENT_TYPE in script
+    assert "Review wave" in script and "acting as the" not in script
 
 
 def test_compose_script_degraded_narrates_the_loss() -> None:
@@ -167,7 +167,7 @@ def test_compose_script_degraded_narrates_the_loss() -> None:
     )
 
     assert "Agent-type host degradation" in script
-    assert "general-purpose" in script
+    assert "general-purpose" not in script
 
 
 def test_compose_script_not_degraded_emits_no_narration() -> None:

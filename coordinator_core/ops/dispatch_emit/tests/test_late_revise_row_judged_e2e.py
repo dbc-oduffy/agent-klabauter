@@ -19,7 +19,6 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import REGISTER_ROWS_UNCLAIMED_REFUSAL, record_dir
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put
 from coordinator_core.ops.dispatch_emit import live_run_index
@@ -32,6 +31,13 @@ from pathlib import Path
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
+
+@pytest.fixture(autouse=True)
+def _no_runner_byte_cap(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    monkeypatch.setattr(ask_compose._emit, "runner_byte_cap", lambda: None)
+
 RUN = "ask-20261029T000000-aaa111"
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 
@@ -41,6 +47,7 @@ def repo(_bare_repo, monkeypatch: pytest.MonkeyPatch):
     (_bare_repo / ".git").mkdir()
     monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     _put(_bare_repo, tshirt="M", route="plan", accepted=ACCEPTED, plan=PLAN_REL)
     _plan(_bare_repo, {"C1": "open"})
     script = _bare_repo / "scratch" / "warp" / f"{RUN}.workflow.mjs"
@@ -236,9 +243,9 @@ def test_a_row_revised_after_execute_is_executed_once_then_verify_runs_without_a
     assert out["verifyIds"] == ["R2"]
 
 
-def test_a_late_row_the_replan_cannot_plan_is_retried_within_the_bound_then_recorded_unplanned(tmp_path: Path) -> None:
+def test_a_late_row_the_replan_cannot_plan_is_not_blind_retried_then_recorded_unplanned(tmp_path: Path) -> None:
     out = _run_composed_late_legs([["R2"], ["R2"]], tmp_path, added=())
-    assert out["order"].count("ledger-late") == MAX_IN_RUN_REMEDY_ATTEMPTS, out["order"]
+    assert out["order"].count("ledger-late") == 1, out["order"]
     assert out["unplanned"] == ["R2"] and out["rows"] == ["C1"] and out["halted"] is None
     assert out["order"][-1] == "verify"
 

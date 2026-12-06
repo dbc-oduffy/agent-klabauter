@@ -413,25 +413,37 @@ def _drift_problems(box, row):
     box.seed_live("kim@machine-a.local")
     box.net.roster_out = {"kim@machine-a.local": (json.dumps(row) + "\n").encode()}
     rc, out = box.main()
-    return [ln for ln in out.splitlines() if "relay version drift" in ln], box.net.cmds
+    return [ln for ln in out.splitlines() if "relay version" in ln], box.net.cmds
 
 
-def test_far_relay_sha_differing_from_local_is_named_on_the_same_roster_round_trip(box):
-    local = box.dr.local_relay_sha()
-    assert local
-    lines, cmds = _drift_problems(box, {"entry": {}, "relay_sha": "deadbeef0000"})
-    assert len(lines) == 1 and "machine-a" in lines[0] and "deadbeef0000" in lines[0] and local in lines[0]
+FULL_CAPS = ["send-session", "receipts", "capabilities", "inbox-mux"]
+
+
+def test_differing_relay_sha_with_equal_capabilities_is_silent_on_one_roster_round_trip(box):
+    lines, cmds = _drift_problems(box, {"entry": {}, "relay_sha": "deadbeef0000", "capabilities": FULL_CAPS})
+    assert lines == []
     assert sum(1 for c in cmds if c[:1] == ["ssh"] and c[-1] == "roster") == 1
+    assert not any(c[-1:] == ["capabilities"] for c in cmds)
 
 
-def test_far_relay_with_matching_sha_is_silent(box):
-    lines, _ = _drift_problems(box, {"entry": {}, "relay_sha": box.dr.local_relay_sha()})
+def test_far_relay_lacking_a_link_verb_is_named_with_the_verb(box):
+    lines, _ = _drift_problems(box, {"entry": {}, "relay_sha": "deadbeef0000", "capabilities": ["capabilities", "inbox-mux", "send-session"]})
+    assert len(lines) == 1 and "machine-a" in lines[0] and "lacks receipts" in lines[0] and "reinstall" in lines[0]
+
+
+def test_far_relay_with_no_inbox_host_verb_is_named(box):
+    lines, _ = _drift_problems(box, {"entry": {}, "capabilities": ["send-session", "receipts"]})
+    assert len(lines) == 1 and "lacks inbox-pipe" in lines[0]
+
+
+def test_inbox_pipe_alone_satisfies_the_inbox_host_verb(box):
+    lines, _ = _drift_problems(box, {"entry": {}, "capabilities": ["send-session", "receipts", "inbox-pipe"]})
     assert lines == []
 
 
-def test_far_relay_row_without_relay_sha_is_drift_and_an_empty_roster_is_not(box):
-    lines, _ = _drift_problems(box, {"entry": {}})
-    assert len(lines) == 1 and "predates relay_sha" in lines[0]
+def test_far_relay_row_without_capabilities_cannot_be_judged_and_an_empty_roster_is_silent(box):
+    lines, _ = _drift_problems(box, {"entry": {}, "relay_sha": "deadbeef0000"})
+    assert len(lines) == 1 and "cannot be judged" in lines[0] and "reinstall" in lines[0]
     assert box.dr.relay_drift("x", b"") == []
 
 

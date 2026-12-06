@@ -16,9 +16,11 @@ from coordinator_core.ops.dispatch_emit.nested_run_contract import (
     CHAIN_HANDOFF_KEY,
     LAUNCHER_CHILD_EMIT_PARAM,
     STAGE_PENDING_KEY,
+    STAGED_PART_TEXTS_ARG,
     staged_twin_rel,
 )
 from coordinator_core.ops.dispatch_emit.reply_sidecar import READ_STAGE_SIDECAR_JS, VERIFY_REPLY_JS
+from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_only_part_and_row_reads
 
 pytestmark = pytest.mark.complete
 
@@ -123,9 +125,10 @@ def test_no_run_token_literal_in_the_script(tmp_path: Path) -> None:
 
 def test_every_start_passes_script_path_only(tmp_path: Path) -> None:
     _, script = _write(tmp_path)
-    assert script.count("workflow({ scriptPath: scriptPath })") == 1  # one start site, run for every child
-    assert script.count("workflow(") == 1
-    assert not re.search(r"workflow\([^)]*\bargs\s*:", script)
+    assert script.count("workflow({ scriptPath: scriptPath })") == 1
+    assert script.count("workflow({ scriptPath: scriptPath, args: { " + STAGED_PART_TEXTS_ARG + ": partTexts } })") == 1
+    assert assert_only_part_and_row_reads(script) == ["REPO_ROOT+'/'+ph.path"]
+    assert len(re.findall(r"workflow\([^)]*\bargs\s*:", script)) == 1
     assert "launcherChild" not in script and "stagedManifest" not in script
     assert STAGE_PENDING_KEY in script
 
@@ -312,11 +315,12 @@ def test_chain_hop_renders_one_hop_on_the_one_start_site(tmp_path: Path) -> None
     _, script = _write(tmp_path)
     assert f"result.{CHAIN_HANDOFF_KEY}" in script
     assert f"{LAUNCHER_CHILD_EMIT_PARAM}: true" in script
-    assert "'chain-emit-' + child.run_id" in script
+    assert "'chain-emit-'" in script and "+ child.run_id" in script
     assert "TWIN_MIDDLE + sha + TWIN_SUFFIX" in script and "TWIN_PREFIX + runId" not in script
-    assert "the chained run returned a second hand-off" in script
+    assert "the chained run returned a third hand-off" in script
+    assert "const MAX_CHAIN_HOPS = 2;" in script
     assert "Workflow({name: " in script
-    assert script.count("workflow(") == 1
+    assert assert_only_part_and_row_reads(script) == ["REPO_ROOT+'/'+ph.path"]
 
 
 def test_launcher_no_longer_reads_the_sidecar(tmp_path: Path) -> None:
@@ -405,6 +409,46 @@ def test_a_hand_off_chain_parent_is_kept_over_the_child_run_id(tmp_path: Path) -
     fresh = "/scratch/warp/warp-sizing-20261115T200000-abcdef.workflow.mjs"
     _, prompts, _ = _run_chain_hop(script, {"sizing_path": "state/sizings/ask-r1.yaml", "chain_parent": "ask-own"}, fresh)
     assert prompts[0].count("chain_parent") == 1 and '"chain_parent":"ask-own"' in prompts[0]
+
+
+@pytest.mark.spawns_process
+def test_two_m_plus_children_with_a_pre_emitted_chain_script_each_end_ok_in_one_hand_off(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    _, script = _write(tmp_path, ids=("ask-r1", "ask-r2"))
+    body = script.split("\n", 1)[1].split("const _settled", 1)[0].replace("export const meta", "const meta")
+    root = re.search(r"const REPO_ROOT = (\".*?\");", body).group(1)
+    handoff = json.dumps({CHAIN_HANDOFF_KEY: {"sizing_path": "state/sizings/x.yaml"}})
+    code = (
+        "const calls = [];\nconst prompts = [];\n"
+        f"const mk = (stem) => ({{ path: {root} + '/scratch/warp/' + stem + '.workflow.mjs', run_id: '', fire_args: {{}} }});\n"
+        "const pre = { 'ask-r1': mk('warp-sizing-20261203T100000-aaaaaa'), 'ask-r2': mk('warp-sizing-20261203T100000-bbbbbb') };\n"
+        "const later = { 'ask-r1': mk('warp-sizing-20261203T100001-cccccc'), 'ask-r2': mk('warp-sizing-20261203T100001-dddddd') };\n"
+        "const agent = async (p, o) => { prompts.push(p); return p.indexOf('ask-r1') !== -1 ? later['ask-r1'] : later['ask-r2']; };\n"
+        f"const HAND = {handoff};\n"
+        "const workflow = async (o) => {\n"
+        "  calls.push(o.scriptPath);\n"
+        "  const s = o.scriptPath;\n"
+        "  if (/ask-r[12]\\.workflow\\.mjs$/.test(s)) return { ...HAND, [Object.keys(HAND)[0]]: { ...HAND[Object.keys(HAND)[0]], path: pre[s.indexOf('ask-r1') !== -1 ? 'ask-r1' : 'ask-r2'].path } };\n"
+        "  if (/-(aaaaaa|bbbbbb)\\.workflow\\.mjs$/.test(s)) return HAND;\n"
+        "  return { done: true };\n"
+        "};\n"
+        "const parallel = async () => [];\n"
+        + body
+        + "\nPromise.all([0, 1].map((i) => _runChild(CHILDREN[i], { path: " + root + " + '/scratch/warp/' + CHILDREN[i].run_id + '.workflow.mjs', run_id: CHILDREN[i].run_id, fire_args: {} })))"
+        ".then((r) => console.log(JSON.stringify([r, calls, prompts])));\n"
+    )
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert out.returncode == 0, out.stderr
+    results, calls, prompts = json.loads(out.stdout)
+    assert [r["status"] for r in results] == ["ok", "ok"], results
+    assert all("hand-off" not in (r.get("error") or "") for r in results)
+    assert len(calls) == 6 and len(prompts) == 2
 
 
 @pytest.mark.spawns_process
@@ -925,6 +969,29 @@ def test_three_ready_runs_where_only_the_first_starts_name_the_other_two_not_sta
     for r in runs[1:]:
         assert r["status"] == "not_started"
         assert r["reason"].startswith("emit leg ")
+
+
+@pytest.mark.spawns_process
+def test_minted_sibling_settles_not_started(tmp_path: Path) -> None:
+    err = "minted, not started: the emit of ask-r2 was still running after 120s; dispatch.minted_run start ask-r2 once it lands"
+    minted = {"status": "minted_not_started", "run_id": "ask-r2", "error": err}
+    ok = {"run_id": "ask-r1", "status": "ok", "result": {"done": True}}
+    for sibling in (minted, {"run_id": "ask-r2", "status": "ok", "result": minted}):
+        runs = _settle_under_node(tmp_path / sibling["status"], "({ done: true })", "LEGS['ask-r2'] = 'emit';",
+                                  settled_js=f"[{json.dumps(ok)}, {json.dumps(sibling)}]")
+        assert [r["run_id"] for r in runs] == ["ask-r1", "ask-r2"]
+        assert runs[0] == ok
+        assert runs[1] == {"run_id": "ask-r2", "status": "not_started", "reason": "emit leg " + err}
+    renamed = dict(minted, run_id="warp-x-20261201T000000-aaaaaa")
+    runs = _settle_under_node(tmp_path / "renamed", "({ done: true })", settled_js=f"[{json.dumps(ok)}, {json.dumps(renamed)}]")
+    assert runs[1]["run_id"] == "ask-r2" and runs[1]["status"] == "not_started"
+    assert runs[1]["minted_run_id"] == "warp-x-20261201T000000-aaaaaa"
+    bare = {"status": "minted_not_started", "run_id": "ask-r2"}
+    runs = _settle_under_node(tmp_path / "bare", "({ done: true })", "LEGS['ask-r2'] = 'emit';", settled_js=f"[{json.dumps(ok)}, {json.dumps(bare)}]")
+    assert runs[1] == {"run_id": "ask-r2", "status": "not_started", "reason": "emit leg minted, not started"}
+    refused = {"run_id": "ask-r2", "status": "emit_refused", "error": "x"}
+    runs = _settle_under_node(tmp_path / "refused", "({ done: true })", settled_js=f"[{json.dumps(ok)}, {json.dumps(refused)}]")
+    assert runs == [ok, refused]
 
 
 @pytest.mark.spawns_process

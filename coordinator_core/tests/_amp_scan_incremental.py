@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import functools
 import hashlib
 import marshal
 import os
@@ -377,9 +378,24 @@ def _hash_and_classify(candidate) -> str:
     return key if is_python else _NON_PYTHON + key
 
 
-def _walk_production_sources(root: pathlib.Path, prefix: str):
+@functools.lru_cache(maxsize=None)
+def op_module_test_files() -> frozenset[str]:
+    """Repo-relative posix paths of the `test_`-named files `OP_MODULE_MAP` names as op modules
+    (today `coordinator_core/ops/test_leg_remote.py`). The budgeted gate's corpus admits exactly
+    these past the test-tree filter; the per-item gate admits none."""
+    from coordinator_core.ops import _registry_map
+
+    return frozenset(
+        f"{module.replace('.', '/')}.py"
+        for module in _registry_map.OP_MODULE_MAP.values()
+        if module.rpartition(".")[2].startswith("test_")
+    )
+
+
+def _walk_production_sources(root: pathlib.Path, prefix: str, admitted: frozenset[str] = frozenset()):
     """The `walk_candidate_files` order and exclusions, minus every test-tree file: a `tests`
-    directory is pruned unread and a `test_*` basename is never stat-ed. Yields `CandidateFile`s."""
+    directory is pruned unread and a `test_*` basename is never stat-ed, unless its repo-relative
+    path is in `admitted`. Yields `CandidateFile`s."""
     if prefix and is_test_tree_site(f"{prefix}/x"):
         return
     found: list[tuple[tuple[str, ...], CandidateFile]] = []
@@ -400,7 +416,11 @@ def _walk_production_sources(root: pathlib.Path, prefix: str):
                     if name != "tests":
                         walk(entry.path, parts + (name,))
                     continue
-                if name.startswith("test_") or not entry.is_file():
+                if not entry.is_file():
+                    continue
+                if name.startswith("test_") and (
+                    "/".join(((prefix,) if prefix else ()) + parts + (name,)) not in admitted
+                ):
                     continue
                 st = entry.stat()
             except OSError:
@@ -416,9 +436,10 @@ def _walk_production_sources(root: pathlib.Path, prefix: str):
         yield candidate
 
 
-def _collect(roots, old_memo, now_ns):
+def _collect(roots, old_memo, now_ns, admitted: frozenset[str] = frozenset()):
     """Python source files under `roots` in the uncached discovery order, as
-    `(relpath, path, content key)`, plus the refreshed memo and whether it changed."""
+    `(relpath, path, content key)`, plus the refreshed memo and whether it changed. `admitted`
+    names `test_`-prefixed repo-relative paths kept in scope."""
     memo = store.StatMemo()
     entries = []
     rehashed = 0
@@ -426,7 +447,7 @@ def _collect(roots, old_memo, now_ns):
         if not root.exists():
             continue
         prefix = _root_prefix(root)
-        for c in _walk_production_sources(root, prefix):
+        for c in _walk_production_sources(root, prefix, admitted):
             relpath = f"{prefix}/{c.rel_posix}" if prefix else c.rel_posix
             key = old_memo.trust(relpath, c.size, c.mtime_ns)
             if key is not None:
@@ -515,7 +536,7 @@ def _digest_only_merge(body, cached_summaries, new_summaries, summarised):
                     changed.add(("func_defs", (relpath, new_f[0])))
         index = _cached_merge(body, entry[0])
         return None if index is None else (index, changed)
-    except Exception:
+    except (TypeError, IndexError, KeyError, ValueError, AttributeError):
         return None
 
 

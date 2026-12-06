@@ -86,7 +86,9 @@ def main(argv: list[str]) -> int:
     try:
         agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"write-identity-file: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("write-identity-file", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _EXIT_TRANSPORT_FAILURE
 
     params = {"claude_home": args.claude_home, "fields": fields}
@@ -94,7 +96,12 @@ def main(argv: list[str]) -> int:
     try:
         result = cc_invoke("install.write_identity_file", params, agent_klabauter_root)
     except RuntimeError as exc:
-        print(f"write-identity-file: transport failure: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, is_engine_failure, message
+
+        if is_engine_failure(exc):
+            print(message("write-identity-file", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+        else:
+            print(f"write-identity-file: transport failure: {exc}", file=sys.stderr)
         return _EXIT_TRANSPORT_FAILURE
 
     if not isinstance(result, dict):

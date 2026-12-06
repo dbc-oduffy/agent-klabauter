@@ -39,16 +39,16 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
 VENDOR = "mistral"
 HOOK = "unimatrix-vibe-hook-sessionstart"
-STARTED = time.monotonic()
+STARTED: "float | None" = None
 OPTIONAL_STEP_DEADLINE_S = 5.0
 
 
 def past_deadline(now=None) -> bool:
-    """True once this hook process has spent OPTIONAL_STEP_DEADLINE_S, half the installed 10s hook timeout; the status line and the drain skip then, and the pre_agent row drains next turn."""
+    """True once this hook process has spent OPTIONAL_STEP_DEADLINE_S, half the installed 10s hook timeout; the status line and the drain skip then, and the pre_agent row drains next turn. STARTED is stamped by main(); before that nothing has elapsed."""
+    if STARTED is None:
+        return False
     return (time.monotonic() if now is None else now) - STARTED > OPTIONAL_STEP_DEADLINE_S
 
 
@@ -102,6 +102,17 @@ def settings_home_here() -> Path:
     return hook_settings_home(__file__)
 
 
+def _not_em(payload) -> bool:
+    """True unless session_role proves the payload an EM root; a subagent or an evidence-less payload never enrolls."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.session_role import may_enroll
+        return not may_enroll("vibe", payload)
+    except Exception:
+        return True
+
+
 def allocate_engine_address(payload, engine_root) -> "str | None":
     """Run the published engine's registration for a root session so its address exists before publishing.
 
@@ -110,7 +121,7 @@ def allocate_engine_address(payload, engine_root) -> "str | None":
     """
     try:
         root = Path(engine_root)
-        if payload.get("agent_id"):
+        if _not_em(payload):
             return None
         if not root.is_absolute() or not (root / "coordinator_core" / "_engine_stamp").read_bytes():
             return f"engine root {engine_root} is not a stamped engine checkout"
@@ -140,7 +151,7 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None, engine_er
     failure = engine_error
     bound = None
     if isinstance(payload, dict):
-        if payload.get("agent_id") or payload.get("parent_session_id"):
+        if _not_em(payload):
             return None
         if engine_root:
             if _has_retained_address(payload, registry_dir):
@@ -222,7 +233,7 @@ def status_line_for(payload, engine_root=None) -> "str | None":
 
 def _with_status(out, payload, engine_root) -> "dict | None":
     """Put the status line first in out's system_message, keeping any binding outcome after it."""
-    line = status_line_for(payload, engine_root) if out is not None else None
+    line = status_line_for(payload, engine_root) if out is not None and not os.environ.get(BAR_OWNED_ENV) else None
     if line:
         prior = out.get("system_message")
         out["system_message"] = f"{line} | {prior}" if prior else line
@@ -240,6 +251,8 @@ def status_only(payload, engine_root=None, registry_dir=None) -> "dict | None":
         folder = Path(registry_dir) if registry_dir else settings_home_here() / "host-sessions" / VENDOR
         if not (folder / f"{session}.json").exists():
             allocate_engine_address(payload, engine_root)
+    if os.environ.get(BAR_OWNED_ENV):
+        return None
     line = status_line_for(payload, engine_root)
     return {"decision": "allow", "system_message": line} if line else None
 
@@ -361,6 +374,10 @@ def start_companion(payload, owner_pid=None, directory=None, popen=None) -> "str
 
 
 def main() -> int:
+    global STARTED
+    STARTED = time.monotonic()
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
     try:
         payload = json.load(sys.stdin)
         argv = sys.argv[1:]

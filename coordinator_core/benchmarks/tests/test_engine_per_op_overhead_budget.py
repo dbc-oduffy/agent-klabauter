@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.benchmarks.engine_op_overhead import (
     OverheadSample,
     WarmEngine,
@@ -63,7 +64,7 @@ _SETTLE_TIMEOUT_S = 90.0
 # Resolved at import: the suite root's conftest quarantines HOME for unmarked tests.
 _SETTINGS_HOME = Path(
     os.environ.get("COORDINATOR_SETTINGS_HOME")
-    or Path(os.path.expanduser("~")) / ".coordinator-claude-settings"
+    or default_settings_home(Path(os.path.expanduser("~")))
 )
 _DOOR_DIR = _SETTINGS_HOME / "bin"
 _ENTRY_DOOR = _DOOR_DIR / f"{ENTRYPOINT}.exe"

@@ -209,7 +209,7 @@ def test_an_emit_time_stop_after_parks_with_a_sizing_continuation(tmp_path: Path
     assert halt["plan"] == e2e.PLAN_PATH and halt["run_id"] == "run-1"
     # The emitted JS appends " Call <refire Workflow(...)>" after the shared parked text, so the pin is a prefix.
     assert halt["next_action"].startswith(parked_next_action(e2e.PLAN_PATH))
-    assert "mise-prep" not in halt["next_action"]
+    assert "mise-prep" not in halt["next_action"] and "the sizing stages and runs it" in halt["next_action"]
     assert 'Call Workflow({name: "coordinator:engine-ask"' in halt["next_action"]
     assert f'"sizing": "{rel}"' in halt["next_action"]
 

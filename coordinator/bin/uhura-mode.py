@@ -134,7 +134,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         atomic_record = _resolve_module()
     except Exception as exc:  # noqa: BLE001
-        print(f"uhura-mode: engine unresolvable — {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("uhura-mode", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     if args.verb == "who":

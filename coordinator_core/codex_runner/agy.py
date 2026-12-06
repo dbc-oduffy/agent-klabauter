@@ -13,6 +13,7 @@ Google calls wrapping agy on consumer plans unsupported (DoE W5.8); the PM accep
 from __future__ import annotations
 
 from coordinator_core import tenant_priority
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.identity_env import provider_identity_env
 
 import json
@@ -41,7 +42,6 @@ from coordinator_core.codex_runner.contract import (
 from coordinator_core.codex_runner.resolve import CodexUnavailable, allow_api_key, resolve_native_cli
 from coordinator_core.codex_runner.review import _ENV_ALLOW_WINDOWS as _REVIEW_ENV_ALLOW_WINDOWS
 
-AGY_TIMEOUT_S = 900
 CLOSE_GRACE_S = 10
 MAX_ARTIFACT_CHARS = 200_000
 EVENTS_FILE = "agy-events.jsonl"
@@ -74,7 +74,7 @@ class AgyUnavailable(CodexUnavailable):
 
 
 class AgyError(RuntimeError):
-    """The agy process died, timed out or broke the stream-json protocol mid-conversation."""
+    """The agy process died or broke the stream-json protocol mid-conversation."""
 
 
 def resolve_agy() -> list[str]:
@@ -120,7 +120,7 @@ def build_argv(prefix: list[str], schema: Optional[Path] = None, api_key_route: 
     argv = [
         *prefix,
         "--input-format", "stream-json", "--output-format", "stream-json", "-p=",
-        "--mode", "plan", "--sandbox",
+        "--mode", "plan", "--sandbox", *reduction("agy", "read"),
     ]
     if api_key_route:
         argv += ["--settings", json.dumps({"modelProvider": "gemini"})]
@@ -158,7 +158,6 @@ class AgyConversation:
         run_dir: Path,
         argv_prefix: Optional[list[str]] = None,
         schema: Optional[Path] = None,
-        timeout_s: float = AGY_TIMEOUT_S,
         on_spawn: Optional[OnSpawn] = None,
         api_key: Optional[str] = None,
     ) -> None:
@@ -166,7 +165,6 @@ class AgyConversation:
         self.run_dir = Path(run_dir)
         self._prefix = argv_prefix
         self._schema = schema
-        self._timeout_s = timeout_s
         self._on_spawn = on_spawn
         self.proc: Optional[subprocess.Popen] = None
         self.pid: Optional[int] = None
@@ -230,13 +228,8 @@ class AgyConversation:
             self.proc.stdin.flush()
         except (OSError, ValueError) as exc:
             raise AgyError(f"agy stdin closed: {exc}") from exc
-        deadline = time.monotonic() + self._timeout_s
         while True:
-            try:
-                raw = self._lines.get(timeout=max(0.0, deadline - time.monotonic()))
-            except queue.Empty:
-                self.kill()
-                raise AgyError(f"agy timed out after {self._timeout_s:g}s") from None
+            raw = self._lines.get()
             if raw is None:
                 rc = self.proc.wait()
                 raise AgyError(f"agy exited {rc} before a result event: {_tail(self.stderr_path)}")

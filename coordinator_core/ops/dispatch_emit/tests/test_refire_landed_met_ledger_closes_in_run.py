@@ -347,15 +347,6 @@ def test_default_sizing_refire_delivers_discharge_and_consistent_result(tmp_path
                 reply = {"status": "DONE", "paths": ["a.py"], "reason": "delivered"}
             elif label == "remnant-reverify":
                 reply = {**verdict, "delivery": {"verdict": "PASS", "reason": "delivered"}}
-            elif label in ("ledger-recovery-record", "remnant-record"):
-                match = re.search(r"(\{[^\n]*\})\. Edit nothing else", request["prompt"])
-                assert match, request["prompt"]
-                path = record_dir(root, run_id) / "recovery.json"
-                record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-                change = json.loads(match[1])
-                record = {**record, "remnant": change} if label == "remnant-record" else change
-                path.write_text(json.dumps(record), encoding="utf-8")
-                reply = {"written": True}
             elif request.get("type") == "coordinator:review-prep":
                 reply = {"slice_files": ["a.py"], "foreign_claims": [], "product_files": 1}
             elif request.get("type") == "coordinator:code-reviewer":

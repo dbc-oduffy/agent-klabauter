@@ -135,7 +135,7 @@ def test_shim_body_missing_interpreter_and_missing_script_read_the_same_shape() 
 # rungs, and losing either must still be caught.
 # ---------------------------------------------------------------------------
 
-_EXPECTED_BODY_SHAPE_CHECKSUM = "ba20e893980a576cce1f4266aba493da490e33258c3d592356332e43eef10b3c"
+_EXPECTED_BODY_SHAPE_CHECKSUM = "20d984acde1ec9d980f17b81211274ea87ee9e2002541a7d37a1f470e946ba42"
 
 _BAKED_PY_PLACEHOLDER = "<BAKED-INTERPRETER>"
 

@@ -54,6 +54,41 @@ def fire_token_matches(receipt: Mapping, env: object) -> bool:
     return fire_token_digest(token) == recorded
 
 
+def verify_fire_receipt(script_path: Path) -> dict:
+    """Compare `<script>.emitted.json`'s top-level `sha256` with the digest of the script's bytes.
+
+    Returns `{"path": <posix>, "sha256": <hex of the script bytes>, "verdict": "MATCH"|"MISMATCH"|"MISSING",
+    "detail"?: str}`. A script or receipt that cannot be read, or a receipt without a string
+    `sha256`, is MISSING with a `detail`; this never raises and spawns nothing.
+    """
+    script = Path(script_path)
+    verdict: dict = {"path": script.as_posix(), "sha256": "", "verdict": "MISSING"}
+    receipt_path = script.with_name(script.name + ".emitted.json")
+    try:
+        verdict["sha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError as exc:
+        verdict["detail"] = f"script unreadable: {exc}"
+        return verdict
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        verdict["detail"] = f"no emit receipt at {receipt_path.as_posix()}"
+        return verdict
+    except (OSError, ValueError) as exc:
+        verdict["detail"] = f"emit receipt unreadable: {exc}"
+        return verdict
+    recorded = receipt.get("sha256") if isinstance(receipt, dict) else None
+    if not (isinstance(recorded, str) and recorded):
+        verdict["detail"] = "emit receipt carries no sha256"
+        return verdict
+    if recorded.lower() == verdict["sha256"].lower():
+        verdict["verdict"] = "MATCH"
+    else:
+        verdict["verdict"] = "MISMATCH"
+        verdict["detail"] = f"receipt sha256 {recorded.lower()} != script sha256 {verdict['sha256']}"
+    return verdict
+
+
 def _host_fire_path(script: Path) -> Path:
     return script.with_name(script.name + ".host-fire.json")
 

@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import _BLITZ_FN, _SIZING
@@ -20,6 +20,7 @@ _GUARD_OPEN ="  if (!_STAGED_RESUME) {\n  phase('size');"
 
 def _script(monkeypatch, *, launcher_child: bool, raw: bool, arm: str = "s") -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
     return compose_ask_script(
         repo_root="REPO", prompt="do the thing" if raw else None, sizing_rel=None if raw else _SIZING,
         run_id="run-1", session_id=None, wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]),
@@ -107,17 +108,18 @@ def test_the_guard_keys_on_the_resume_block_never_on_the_arm(monkeypatch: pytest
         assert not re.search(r"_STAGED_RESUME\.arm\s*===\s*'(?:xs|s|m_plus)'\s*\)\s*\{\s*phase\('size'", script)
 
 
-def test_only_a_launcher_child_holds_the_slim_manifest_halt(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert "staged twin is slim" in _script(monkeypatch, launcher_child=True, raw=True)
-    assert "staged twin is slim" not in _script(monkeypatch, launcher_child=False, raw=True)
+@pytest.mark.parametrize("launcher_child", [True, False])
+def test_no_composed_script_holds_a_slim_manifest_halt(monkeypatch: pytest.MonkeyPatch, launcher_child) -> None:
+    assert "staged twin is slim" not in _script(monkeypatch, launcher_child=launcher_child, raw=True)
 
 
-def _adopt_with_node(inline: dict, h: dict) -> dict:
+def _adopt_with_node(inline: dict, h: dict, texts: dict | None = None) -> dict | None:
     import json
     import subprocess
     import shutil
 
     from coordinator_core.ops.dispatch_emit import reply_sidecar
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_PART_TEXTS_ARG
 
     node = shutil.which("node")
     if node is None:
@@ -125,41 +127,53 @@ def _adopt_with_node(inline: dict, h: dict) -> dict:
     prog = (
         reply_sidecar.VERIFY_REPLY_JS
         + f"const _STAGED_INLINE = {json.dumps(inline)};\n"
+        + f"const args = {{ {STAGED_PART_TEXTS_ARG}: {json.dumps(texts or {})} }};\n"
         + ask_compose._ADOPT_STAGED_INLINE_JS
-        + f"console.log(JSON.stringify(_adoptStagedInline({json.dumps(h)})));\n"
+        + f"_adoptStagedInline({json.dumps(h)}).then((r) => console.log(JSON.stringify(r)));\n"
     )
     out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=60, check=True,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return json.loads(out.stdout)
 
 
-def _slim_inline():
+def _split_inline():
+    """A split twin's inline slot: small keys inline, `rows` as one part; returns (inline, full handle, part texts)."""
     import hashlib
     import json
 
-    text = json.dumps({"rows": [{"id": "C1", "writes": [], "writes_count": 400}]}, sort_keys=True, separators=(",", ":"))
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_PARTS_KEY, STAGED_SPILL_KEY
+
+    rows = [{"id": "C1", "writes": ["a.py"] * 400}]
+    text = json.dumps({"head_sha": "a" * 40}, sort_keys=True, separators=(",", ":"))
+    part_text = json.dumps(json.dumps(rows, sort_keys=True, separators=(",", ":")))
+    part = {"path": "scratch/warp/parts/x.workflow.mjs", "sha256": hashlib.sha256(part_text.encode()).hexdigest(), "bytes": len(part_text)}
     full = {"path": "state/warp/r/manifest.json", "sha256": "f" * 64, "bytes": 99999}
     own = {"path": full["path"], "sha256": hashlib.sha256(text.encode()).hexdigest(), "bytes": len(text)}
-    return {"handle": own, "full_handle": full, "spill": "scratch/warp/r.staged-" + "f" * 64 + ".spill.json", "text": text}, full
+    inline = {"handle": own, "full_handle": full, STAGED_SPILL_KEY: "scratch/warp/r.staged-" + "f" * 64 + ".spill.json",
+              "text": text, STAGED_PARTS_KEY: {"rows": [part]}}
+    return inline, full, {part["sha256"]: part_text}
 
 
-def test_adopt_accepts_the_slim_text_against_the_full_handle_and_marks_the_spill() -> None:
-    inline, full = _slim_inline()
-    got = _adopt_with_node(inline, full)
-    assert got["manifest"]["spill"] == inline["spill"]
+def test_adopt_rebuilds_the_manifest_from_its_parts_against_the_full_handle_and_marks_the_spill() -> None:
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_SPILL_KEY
+
+    inline, full, texts = _split_inline()
+    got = _adopt_with_node(inline, full, texts)
+    assert got["manifest"]["spill"] == inline[STAGED_SPILL_KEY]
     assert got["manifest"]["full_handle"] == full
-    assert got["manifest"]["rows"][0]["writes_count"] == 400
+    assert got["manifest"]["head_sha"] == "a" * 40
+    assert got["manifest"]["rows"][0]["writes"] == ["a.py"] * 400
 
 
-def test_adopt_refuses_a_slim_text_whose_bytes_do_not_match_its_own_handle() -> None:
-    inline, full = _slim_inline()
-    inline["text"] = inline["text"].replace("C1", "C2")
-    assert "fail" in _adopt_with_node(inline, full)
+def test_adopt_refuses_an_inline_text_whose_bytes_do_not_match_its_own_handle() -> None:
+    inline, full, texts = _split_inline()
+    inline["text"] = inline["text"].replace("a" * 40, "b" * 40)
+    assert "fail" in _adopt_with_node(inline, full, texts)
 
 
 def test_adopt_returns_null_when_the_handle_is_not_the_full_handle() -> None:
-    inline, full = _slim_inline()
-    assert _adopt_with_node(inline, inline["handle"]) is None
+    inline, full, texts = _split_inline()
+    assert _adopt_with_node(inline, inline["handle"], texts) is None
 
 
 def test_adopt_of_a_whole_inline_carries_no_spill_mark() -> None:

@@ -52,7 +52,9 @@ def _place_engine_on_path() -> str:
         else:
             root = getattr(engine_root, "resolve_" + "mak" + "ima" + "_root")()
         if not root:
-            raise RuntimeError("engine root unresolved")
+            unresolved = RuntimeError("engine root unresolved")
+            unresolved.cause = "not_found"
+            raise unresolved
         return engine_root.place_engine_root_on_path(root)
     lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
     if lib not in sys.path:
@@ -62,7 +64,9 @@ def _place_engine_on_path() -> str:
 
     root = _resolve_engine_root(os.path.abspath(__file__))
     if not root:
-        raise RuntimeError("engine root unresolved")
+        unresolved = RuntimeError("engine root unresolved")
+        unresolved.cause = "not_found"
+        raise unresolved
     return place_engine_root_on_path(root)
 
 
@@ -133,12 +137,32 @@ def _sync_or_prune(args, home) -> int:
     return 0
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    """Plain-words engine failure: the engine copy of the renderer, else bin/lib's, else a fixed sentence."""
+    try:
+        from coordinator_core import engine_failure
+    except ImportError:
+        import importlib.util
+
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "engine_failure.py")
+        try:
+            spec = importlib.util.spec_from_file_location("engine_failure", path)
+            engine_failure = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(engine_failure)
+        except (ImportError, OSError, AttributeError):
+            return (
+                "engine route: group-em-home did not run because the coordinator engine was not found. "
+                "The work did not run.\nSet COORDINATOR_ENGINE_ROOT to the engine folder."
+            )
+    return engine_failure.message("group-em-home", exc, effect=engine_failure.EFFECT_NOT_RUN)
+
+
 def main(argv=None) -> int:
     try:
         _place_engine_on_path()
         from coordinator_core.group_em import gem_home as _gem_home
     except Exception as exc:
-        print(f"group-em-home: engine gem_home unresolvable: {exc}", file=sys.stderr)
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 2
 
     ap = argparse.ArgumentParser(prog="group-em-home")

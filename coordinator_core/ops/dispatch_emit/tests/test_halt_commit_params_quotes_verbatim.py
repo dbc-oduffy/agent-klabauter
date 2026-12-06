@@ -38,7 +38,7 @@ def _composed_prompt(repo_root: Path, halted: dict) -> str:
         head="H", anchor="A", script_path="scratch/warp/x.mjs", repo_root=str(repo_root), run_id=_RUN_ID
     )
     prog = (
-        f"{chan.PARAMS_BLOCK_JS}\n"
+        f"{chan.PARAMS_LINE_JS}\n"
         "const _runId = " + json.dumps(_RUN_ID) + ", _RUN_TOKEN = 'tok', _consumedReturns = [], _planRel = null;\n"
         "const _nextAction = null, _testResult = null;\n"
         "const _halted = " + json.dumps(halted) + ";\n"
@@ -61,8 +61,11 @@ def test_halt_commit_prompt_runs_a_bare_params_file_command_and_never_inlines_pa
         f"coordinator-invoke dispatch.land_run --params-file {params_file.as_posix()} --repo {tmp_path.as_posix()}"
     ]
     assert ask_compose._PARAMS_FILE_ONLY_CLAUSE.strip() in " ".join(prompt.split())
-    outside_block = prompt.split(chan.BLOCK_OPEN)[0] + prompt.split(chan.BLOCK_CLOSE)[1]
+    outside_block = "\n".join(ln for ln in prompt.split("\n") if chan.LINE_PREFIX not in ln)
     assert "self_correction" not in outside_block and _APPLIED not in outside_block
+    assert chan.BLOCK_OPEN not in prompt and "the block below is their source" not in prompt
+    assert "self_correction" not in prompt and _APPLIED not in prompt
+    assert sum(chan.LINE_PREFIX in ln for ln in prompt.split("\n")) == 1
 
 
 def test_params_with_both_quote_kinds_reach_the_params_file_byte_identical(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

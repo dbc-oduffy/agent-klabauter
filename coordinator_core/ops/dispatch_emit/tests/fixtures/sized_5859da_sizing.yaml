@@ -1,0 +1,76 @@
+schema: sizing-object
+name: "close-loop-one-engineering-levers"
+intent: "have we passed loop one?  or are we jumping the gun?"
+estimate:
+  tshirt: L
+  provisional: true
+route: plan  # dispatch | spec-dispatch | shape | plan | roadmap | pm-decision | goal-setting
+detents: ["precedent_shipped_before"]  # boundary detents crossed while sizing (e.g. appetite_exceeded); [] if none
+fork: null  # cut_to_fit | raise_appetite | null — set ONLY on genuine appetite/estimate divergence; never auto-resolved
+xl_exit: null  # split | shape | roadmap | accept_multi_session | fan_out | null — the PM's pick at a pm-decision route; null means NOT YET CHOSEN, never 'accepted'
+status: routed  # draft | sized | routed | shipped | declined | superseded
+plan: "docs/plans/2026-12/2026-12-02-hnd-close-loop-one-engineering-lev-f4b2ea.md"
+baton: "state/handoffs/2026-12/2026-12-02-close-loop-one-engineering-levers-5859da.md"
+premise:
+  provenance: executed
+  evidence: 'Research run pipeline-research-20261202T001459-942a09 synthesis.md executed loop_one_verdict.build() in memory: can_close_loop_one False, l1_verdicts.json absent, hrn REFUSED evaluator_identity_unverified, others no_paper_figure. Depth: levers L3/L5/L4/L6 each need unproven runs (official_repro regeneration may not yield executed_equals_vendor; epoch_10.pth may be unobtainable; n10 anomaly cause unknown; per-subject CD retention needs a runner change), GPU runs gated on G-EM GO plus likeness.go_launch, one-subject-first then n=10. L2 (model coverage) and L9 (p90 scope) are APM-owned and gated. Not a refactor; no floor trigger. Search degraded: semantic (backpressure), symbol_brief returned no loop_one_verdict hit; fell back to Read of synthesis and Glob.'
+deliverable_id: "dlv-have-we-passed-loop-one-or-are-we-d39d74"  # durable spine join key — a --deliverable-id join works on a new record or one whose deliverable_id is empty or equal, never a re-key; never hand-edit it
+provenance:
+  engine_sha: 21a90452529f21a68bbc9891c0bf54118c78514e
+  engine_dirty: null
+  doe_plugin_sha: 0.1.1
+exit_criterion:
+  statement: 'Running loop_one_verdict.build through its default entry writes state/likeness/loop1/verdict/l1_verdicts.json from on-disk official-repro records with no sparse or hand-matched correspondence, and it reports a true per-model verdict (PASS or a named refusal) for every model in scope, with tests covering touched files passing; UNWIRED: no entry point or runnable check named; the plan author must name both'
+  accepted:
+    source: engine-size-rule
+    rule: engine-size-rule
+    route: plan
+    tshirt: L
+    'on': '2026-12-02'
+    mode: ceo
+interaction_mode: ceo
+pm_verbatims:
+  - turn: 34
+    ts: '2026-12-02T00:12:33Z'
+    text: have we passed loop one yet?  or are we jumping the gun?
+requirement_register:
+  sources:
+  - doc: state/sizings/2026-12/2026-12-02-close-loop-one-engineering-levers-5859da.yaml
+    ref: pm_verbatims turn 34
+  rows:
+  - id: T34
+    source_text: have we passed loop one yet?  or are we jumping the gun?
+    anchor: pm_verbatims turn 34
+    surface: internal
+    status: open
+    claimed_by: []
+  - id: R2
+    source_text: then what the fuck are you three playing at?  I want loop one closed!  I don't want "our own scorer" to be the only method, I want the official scorer too
+    anchor: revision@2026-12-02T00:37:09Z
+    surface: internal
+    status: open
+    claimed_by: []
+  - id: R3
+    source_text: that doesn't mean cancel things in flight, that means actually do the loops in order
+    anchor: revision@2026-12-02T00:37:28Z
+    surface: internal
+    status: open
+    claimed_by: []
+  - id: R4
+    source_text: FaceScape benchmark is not the only benchmark, because each model has their published benchmarks too.  We do both
+    anchor: revision@2026-12-02T00:38:52Z
+    surface: internal
+    status: open
+    claimed_by: []
+  rollup:
+    open: 4
+    partial: 0
+    met: 0
+    deferred: 0
+    waived: 0
+    unclaimed: 4
+    unwired: 0
+    coverage:
+      met: 0
+      total: 4
+    computed_at: '2026-12-02T00:38:52Z'

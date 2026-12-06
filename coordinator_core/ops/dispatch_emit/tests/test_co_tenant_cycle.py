@@ -64,6 +64,15 @@ def test_live_owner_parked_behind_the_needer_closes_the_cycle(repo) -> None:
     assert co_tenant_cycle.cycle_through(repo, A, B) == (A, B)
 
 
+def test_needs_unions_the_spool_held_blockers(repo, monkeypatch) -> None:
+    from coordinator_core.ask_spool import held
+
+    stage_wait.park(repo, B, [C], ["p.py"])
+    monkeypatch.setattr(held, "waiting_runs", lambda root: {B: (A,), C: ("other",)})
+    assert co_tenant_cycle.needs(repo, B) == (A, C)
+    assert co_tenant_cycle.needs(repo, A) == ()
+
+
 def test_three_run_cycle_through_stage_waits(repo) -> None:
     stage_wait.park(repo, B, [C], ["p.py"])
     stage_wait.park(repo, C, [A], ["q.py"])
@@ -146,3 +155,54 @@ def test_walk_spawns_nothing(repo, monkeypatch) -> None:
 
     monkeypatch.setattr(subprocess, "Popen", _boom)
     assert co_tenant_cycle.cycle_through(repo, C, B) == (C, B, A)
+
+
+def _git(root: Path, *args: str, data: bytes | None = None) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        input=data, capture_output=True, check=True,
+    ).stdout.decode().strip()
+
+
+def _real_repo(repo: Path, files: dict) -> None:
+    import shutil
+
+    shutil.rmtree(repo / ".git")
+    _git(repo, "init", "-q")
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+        _git(repo, "add", rel)
+    _git(repo, "commit", "-q", "-m", "base")
+
+
+def _own_delta(repo: Path, run_id: str, rel: str, text: str) -> None:
+    sha = _git(repo, "hash-object", "-w", "--stdin", data=text.encode("utf-8"))
+    rd = repo / "state" / "warp" / run_id
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "withheld-own-delta.json").write_text(json.dumps({"paths": {rel: {"blob": sha}}}), encoding="utf-8")
+
+
+def test_joint_needs_links_a_run_importing_a_name_another_own_delta_defines(repo, monkeypatch) -> None:
+    _real_repo(repo, {"a.py": "x = 1\n", "infra.py": "OLD = 1\n"})
+    _own_delta(repo, A, "a.py", "x = 1\nfrom infra import INFRA_STAGES\n")
+    _own_delta(repo, B, "infra.py", "OLD = 1\nINFRA_STAGES = ('a',)\n")
+
+    def _boom(*_a, **_k):
+        raise AssertionError("spawn")
+
+    monkeypatch.setattr(subprocess, "Popen", _boom)
+    assert co_tenant_cycle.joint_needs(repo, A, (A, B)) == (B,)
+    assert co_tenant_cycle.joint_needs(repo, B, (A, B)) == ()
+
+
+def test_joint_needs_draws_no_edge_for_a_name_head_already_defines(repo) -> None:
+    _real_repo(repo, {"a.py": "x = 1\n", "infra.py": "INFRA_STAGES = 1\n"})
+    _own_delta(repo, A, "a.py", "x = 1\nfrom infra import INFRA_STAGES\n")
+    _own_delta(repo, B, "infra.py", "INFRA_STAGES = 1\nOTHER = 2\n")
+    assert co_tenant_cycle.joint_needs(repo, A, (A, B)) == ()
+
+
+def test_joint_needs_draws_no_edge_without_own_deltas(repo) -> None:
+    _real_repo(repo, {"a.py": "x = 1\n"})
+    assert co_tenant_cycle.joint_needs(repo, A, (A, B)) == ()

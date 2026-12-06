@@ -53,6 +53,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core._settings_home import default_settings_home, settings_home
 from coordinator_core.hooks._envelope import context_only, no_advisory, payload_of
 from coordinator_core.hooks.support.forwarder_resolve import forwarder_argv, resolve_forwarder
 from coordinator_core.hooks.support.skill_invocation import read_invocation
@@ -68,15 +69,14 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def resolve_settings_home() -> Path:
-    """Resolve the coordinator-claude settings-home root. Precedence: an
-    explicit `COORDINATOR_SETTINGS_HOME` override, then `CLAUDE_HOME` (or
-    `HOME`) joined with `.coordinator-claude-settings` — unchanged from the
-    DoE source's own copy."""
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return Path(override)
-    base = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(base) / ".coordinator-claude-settings"
+    """Resolve the coordinator settings-home root."""
+    try:
+        return settings_home()
+    except ValueError:
+        override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+        if override:
+            return Path(override)
+        return default_settings_home(Path(os.environ.get("CLAUDE_HOME") or Path.home()))
 
 
 def resolve_backlog_grind_assemble_bin(settings_home: Path) -> Optional[Path]:

@@ -4,7 +4,7 @@ coordinator_core.invoke.warm_miss -- the one warm-miss policy for the op/CLI doo
 Purpose: after `try_warm_dispatch` returns None, `settle_warm_miss` waits once,
 bounded, for the respawned warm server, and otherwise announces the cold run on
 stderr. Only the cold `_dispatch_argv_body` calls it; cc_invoke's stamped
-in-process rung serves the op itself, so neither the wait nor the defect line
+in-process rung serves the op itself, so neither the wait nor the cold notice
 applies there.
 
 Import safety: module-level imports are stdlib only; every coordinator_core
@@ -160,8 +160,8 @@ def _wait_for_warm_boot(msg: dict) -> Tuple[Optional[dict], float]:
 
     started = _time.monotonic()
     print(
-        "[warm-client] no warm server answered; a respawn was triggered and this call "
-        f"is waiting up to {deadline_secs:g}s for it to start answering.",
+        f"[warm-client] no warm engine answered {msg.get('method')}; one was started and this call "
+        f"is waiting up to {deadline_secs:g}s for it. If none answers, the call runs here, slower.",
         file=sys.stderr,
     )
     sys.stderr.flush()
@@ -203,9 +203,8 @@ def _wait_for_warm_boot(msg: dict) -> Tuple[Optional[dict], float]:
 
 
 #: True while the caller will serve a miss in its own interpreter (cc_invoke
-#: rung 3). The miss is then not a cold spawn, so the "ENGINE UNREACHABLE ...
-#: COLD ... defect" register would be false; a terse path=in-process line
-#: replaces it. A context flag, not a parameter, so callers that patch
+#: rung 3). The miss is then not a cold spawn, so the cold-spawn wording
+#: would be false; a path=in-process notice replaces it. A context flag, not a parameter, so callers that patch
 #: `settle_warm_miss` with a one-argument stand-in keep working.
 _serving_in_process: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "warm_miss_serving_in_process", default=False
@@ -222,6 +221,43 @@ def serving_in_process() -> Iterator[None]:
         _serving_in_process.reset(token)
 
 
+_COLD_BY_DESIGN_MARKER = "carries no engine build stamp"
+_BOOT_DEATH_PREFIX = "warm server died at boot"
+_STILL_RUNS_EFFECT = "The work still runs here, slower."
+
+
+def _boot_death_where_to_look(reason: str) -> Optional[str]:
+    """The record, stderr capture and next-respawn tail of a boot-death reason, else None."""
+    _, sep, tail = reason.partition("); ")
+    return f"The warm server died at boot: {tail}." if sep and tail else None
+
+
+def _cold_notice(op: object, reason: str, *, extra: Optional[str] = None) -> str:
+    """One stderr warning for a cold run that still serves the op; the raw reason goes to the log."""
+    from coordinator_core import engine_failure
+
+    lines = engine_failure.message(
+        str(op), reason, effect=_STILL_RUNS_EFFECT, cause=engine_failure.RAN_SLOWER
+    ).split("\n")
+    if extra:
+        lines.insert(1, extra)
+    return "[warm-client] " + "\n".join(lines)
+
+
+def _plain_notice(
+    op: object, headline: str, effect: str, action: str, *, log_reason: Optional[str]
+) -> str:
+    """A by-design or in-process line in the same four parts; logs `log_reason` when given."""
+    from coordinator_core import engine_failure
+
+    lines = [f"{engine_failure.MARKER} {headline}.", effect, action]
+    if log_reason is not None and engine_failure.write_log(
+        str(op), engine_failure.RAN_SLOWER, log_reason
+    ):
+        lines.append(f"Detail: {engine_failure.LOG_NAME}")
+    return "[warm-client] " + "\n".join(lines)
+
+
 def settle_warm_miss(msg: dict) -> Optional[dict]:
     """Handle a warm miss for `msg`: wait once, bounded, then pass loudly.
 
@@ -231,7 +267,7 @@ def settle_warm_miss(msg: dict) -> Optional[dict]:
     `ipc.is_unstamped_dispatch_allowed()` (that caller asked for cold). A
     permanent `last_cold_reason` skips the wait. A configured root naming another
     engine skips it too and prints that reason instead. On None otherwise, prints
-    the "ENGINE UNREACHABLE ... COLD" line to stderr once.
+    one stderr notice (what ran slower, why, the effect, the log) once.
 
     `None` from `try_warm_dispatch` is never a delivered mutation (a delivered
     but unanswered mutation returns the -32004 indeterminate envelope), so
@@ -247,7 +283,14 @@ def settle_warm_miss(msg: dict) -> Optional[dict]:
 
     foreign = last_foreign_root_reason()
     if foreign:
-        print(f"[warm-client] {msg.get('method')} runs cold: {foreign}", file=sys.stderr)
+        print(
+            _cold_notice(
+                msg.get("method"),
+                foreign,
+                extra="The configured engine root names another engine than this tree's.",
+            ),
+            file=sys.stderr,
+        )
         sys.stderr.flush()
         return None
 
@@ -267,24 +310,32 @@ def settle_warm_miss(msg: dict) -> Optional[dict]:
             else "no warm server answered, and the boot wait is off "
             "in this process"
         )
+        op = msg.get("method")
         if _serving_in_process.get():
             print(
-                f"[warm-client] no warm server answered ({why}); "
-                f"{msg.get('method')} path=in-process.",
+                _plain_notice(
+                    op,
+                    f"{op} path=in-process because no warm engine answered",
+                    "The work runs in this process, slower than a warm engine.",
+                    "No action needed; if it repeats, restart the warm engine.",
+                    log_reason=why,
+                ),
                 file=sys.stderr,
             )
-        elif "carries no engine build stamp" in why:
+        elif _COLD_BY_DESIGN_MARKER in why:
             print(
-                f"[warm-client] {msg.get('method')} runs cold by design: {why}",
+                _plain_notice(
+                    op,
+                    f"{op} runs here, not in a warm engine, because this tree carries no engine build stamp",
+                    "The work still runs here, slower.",
+                    "No action needed; an unstamped tree is cold by design.",
+                    log_reason=None,
+                ),
                 file=sys.stderr,
             )
+        elif why.startswith(_BOOT_DEATH_PREFIX):
+            print(_cold_notice(op, why, extra=_boot_death_where_to_look(why)), file=sys.stderr)
         else:
-            print(
-                f"[warm-client] ENGINE UNREACHABLE -- running {msg.get('method')} "
-                f"COLD: {why}. This is a defect (reaching the engine is "
-                "budgeted in hundreds of milliseconds), not a queue; the "
-                "op still runs, slower.",
-                file=sys.stderr,
-            )
+            print(_cold_notice(op, why), file=sys.stderr)
         sys.stderr.flush()
     return response

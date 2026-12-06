@@ -21,13 +21,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"coordinator-uninstall.py: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-uninstall.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     except ImportError as exc:
-        print(
-            f"coordinator-uninstall.py: coordinator_core.install.uninstall_legs not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-uninstall.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     return op_main((sys.argv[1:] if argv is None else argv))
 

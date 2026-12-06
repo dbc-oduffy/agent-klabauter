@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.agent_pipe import start_context
-from coordinator_core.agent_pipe.start_context import (depth_reduction, depth_reduction_env, profile_for,
-                                                       reduction, reduction_env)
+from coordinator_core.agent_pipe.start_context import (AGY_LEAN_HOME_OMISSIONS, agy_omits_mcp, depth_reduction,
+                                                       depth_reduction_env, profile_for, reduction, reduction_env)
 from coordinator_core.codex_runner import workflow
 
 FLAGS_JSON = (Path(__file__).resolve().parents[3] / "docs" / "research" / "family-worker-start-context"
@@ -32,9 +32,10 @@ CODEX_BASE = (
     "--disable", "tool_suggest", "--disable", "browser_use", "--disable", "computer_use", "--disable", "goals",
     "-c", 'web_search="disabled"',
 )
+VIBE_READ = ("--enabled-tools", "read_file", "--enabled-tools", "re:^example_retrieval_repo.*")
 VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file",
              "--enabled-tools", "write_file", "--enabled-tools", "edit",
-             "--enabled-tools", "search_replace")
+             "--enabled-tools", "search_replace", "--enabled-tools", "re:^example_retrieval_repo.*")
 VIBE_RELAY = ("--enabled-tools", "bash", "--enabled-tools", "read_file")
 VIBE_DEPTH_ENV = (
     ("VIBE_ENABLE_BACKGROUND_PROCESSES", "false"), ("VIBE_INCLUDE_COMMIT_SIGNATURE", "false"),
@@ -99,10 +100,16 @@ def test_muse_never_takes_the_toolless_preset():
         assert "--preset" not in reduction("muse", profile)
 
 
-@pytest.mark.parametrize("profile, argv", [("relay", VIBE_RELAY), ("read", VIBE_CODE), ("code", VIBE_CODE)])
+@pytest.mark.parametrize("profile, argv", [("relay", VIBE_RELAY), ("read", VIBE_READ), ("code", VIBE_CODE)])
 def test_vibe_argv_per_profile(profile, argv):
     assert reduction("vibe", profile) == argv
     assert reduction("mistral", profile) == argv
+
+
+def test_vibe_read_and_code_keep_the_example_retrieval_repo_tools_the_stage_calls():
+    for profile in ("read", "code"):
+        assert "re:^example_retrieval_repo.*" in reduction("vibe", profile)
+    assert "re:^example_retrieval_repo.*" not in reduction("vibe", "relay")
 
 
 def test_vibe_env_per_profile():
@@ -138,7 +145,7 @@ def test_every_empty_entry_has_an_unreducible_reason():
 
 
 def test_agy_and_grok_are_calculated_and_the_rest_measured():
-    assert {f: b for f, b in start_context.BASIS.items()} == {
+    assert dict(start_context.BASIS) == {
         "codex": "measured", "muse": "measured", "mistral": "measured", "grok": "calculated", "agy": "calculated"}
 
 
@@ -177,6 +184,9 @@ def test_lookups_spawn_nothing_and_read_no_file(monkeypatch):
             for tier in RESOLVABLE_MISTRAL_TIERS:
                 depth_reduction(family, profile, tier)
                 depth_reduction_env(family, profile, tier)
+    for profile in start_context.PROFILES:
+        agy_omits_mcp(profile, has_example_retrieval_repo=True)
+        agy_omits_mcp(profile, has_example_retrieval_repo=False)
 
 
 def test_unknown_family_and_profile_are_refused():
@@ -227,6 +237,66 @@ def test_every_measured_flag_appears_in_flags_json_with_a_positive_saving(family
             used |= {f"{k}={v}" for k, v in depth_reduction_env(family, profile, tier)}
     assert used
     assert used <= saved, sorted(used - saved)
+
+
+BASE_JSON = FLAGS_JSON.parent / "base.json"
+
+
+def test_every_grok_flag_in_the_table_has_a_positive_calculated_saving_in_flags_json():
+    entries = json.loads(FLAGS_JSON.read_text(encoding="utf-8"))["entries"]
+    calculated = set()
+    for entry in entries:
+        if entry["family"] == "grok" and entry.get("status") == "calculated" and entry.get("delta", 0) > 0:
+            calculated |= _units(shlex.split(entry["flags"]))
+    used = set()
+    for profile in start_context.PROFILES:
+        used |= _units(reduction("grok", profile))
+    assert used and used <= calculated, sorted(used - calculated)
+
+
+def test_grok_table_leaves_out_the_flags_a_launcher_sets_or_that_remove_a_named_tool():
+    for profile in start_context.PROFILES:
+        tokens = reduction("grok", profile)
+        assert "--no-plan" not in tokens and "--disallowed-tools" not in tokens and "--no-memory" not in tokens
+
+
+def test_agy_is_unreducible_because_every_probed_flag_calculates_no_saving():
+    data = json.loads(FLAGS_JSON.read_text(encoding="utf-8"))
+    agy = [e for e in data["entries"] if e["family"] == "agy"]
+    assert agy and all(e["status"] == "calculated" and e["delta"] == 0 for e in agy)
+    assert all(reduction("agy", p) == () for p in start_context.PROFILES)
+
+
+def test_agy_unreducible_entry_quotes_the_calculated_base_cells():
+    cells = json.loads(BASE_JSON.read_text(encoding="utf-8"))["cells"]
+    for profile in start_context.PROFILES:
+        cell = cells[f"agy/{profile}"]
+        assert cell["status"] == "calculated" and str(cell["lo"]) in start_context.UNREDUCIBLE["agy"]
+
+
+def test_agy_lean_home_omissions_and_unreducible_note():
+    assert AGY_LEAN_HOME_OMISSIONS == ("GEMINI.md", "skills", "agents", "rules")
+    note = start_context.UNREDUCIBLE["agy"]
+    assert "20024" in note and "9971" in note
+    assert "mcp_config.json" in note
+
+
+@pytest.mark.parametrize("profile, has_example_retrieval_repo, expected", [
+    ("relay", True, True),
+    ("relay", False, True),
+    ("read", True, False),
+    ("read", False, True),
+    ("code", True, False),
+    ("code", False, True),
+])
+def test_agy_omits_mcp_matrix(profile, has_example_retrieval_repo, expected):
+    assert agy_omits_mcp(profile, has_example_retrieval_repo=has_example_retrieval_repo) is expected
+
+
+@pytest.mark.parametrize("bad_profile", ("admin", "", "none"))
+def test_agy_omits_mcp_refuses_unknown_profile(bad_profile):
+    with pytest.raises(ValueError, match="profile"):
+        agy_omits_mcp(bad_profile, has_example_retrieval_repo=True)
 
 
 @pytest.mark.parametrize("family", ("vibe", "mistral"))

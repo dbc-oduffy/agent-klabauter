@@ -2954,7 +2954,16 @@ def main(argv: list[str] | None = None) -> int:
         try:
             written = register_engine(args.engine_root, args.engine_target)
         except (OSError, ValueError, ImportError) as exc:
-            print(json.dumps({"error": f"engine registration failed: {exc}"}), file=sys.stderr)
+            bin_lib = str(Path(__file__).resolve().parents[2] / "bin" / "lib")
+            if bin_lib not in sys.path:
+                sys.path.insert(0, bin_lib)
+            import engine_failure
+
+            if engine_failure.is_engine_failure(exc):
+                text = engine_failure.message("coordinator_install", exc, effect=engine_failure.EFFECT_NOT_RUN)
+            else:
+                text = f"engine registration failed: {exc}"
+            print(json.dumps({"error": text}), file=sys.stderr)
             return 2
         print("registered " + ", ".join(written), file=sys.stderr)
     default_plugin_root_env()

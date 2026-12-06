@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from coordinator_core._settings_home import settings_home
+
 LOG_NAME = "io-probe.log"
 LOG_MAX_BYTES = 1_000_000
 WINDOW_S = 20 * 60.0
@@ -109,8 +111,7 @@ def _same_device(a, b) -> bool:
 
 
 def _settings_home() -> Path:
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME", "").strip()
-    return Path(home) if home else Path.home() / ".coordinator-claude-settings"
+    return settings_home()
 
 
 def targets_for(repo_root) -> List[Tuple[str, Path]]:

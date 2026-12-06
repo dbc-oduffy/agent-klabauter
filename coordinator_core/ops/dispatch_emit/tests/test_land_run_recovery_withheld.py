@@ -29,11 +29,11 @@ def _chunks(repo: Path, rows: dict) -> None:
 
 
 def _record(repo: Path, chunks: dict) -> None:
-    base._write(repo, f"{RUN_DIR_ROOT}/{base.RUN}/{lr.RECOVERY_RECORD_FILE}", json.dumps({"cap": 2, "chunks": chunks}))
+    base._write(repo, f"{RUN_DIR_ROOT}/{base.RUN}/{lr.RECOVERY_RECORD_FILE}", json.dumps({"chunks": chunks}))
 
 
 def _exhausted(paths=()) -> dict:
-    return {"rows": ["R1"], "attempts": lr.RECOVERY_ATTEMPT_CAP, "status": "exhausted", "paths": list(paths),
+    return {"rows": ["R1"], "attempts": 2, "status": "exhausted", "paths": list(paths),
             "last_reason": "test_x still red"}
 
 
@@ -64,8 +64,8 @@ def test_a_backed_exhausted_chunk_stays_out_and_the_others_land(repo):
     assert {"a.py", "b.py"} <= names and "c.py" not in names
     msg = _message(repo)
     assert "Lands-Chunks: C1, C2" in msg
-    assert "Requirement-Open: R1 recovery-cap-exhausted (2 attempts): test_x still red" in msg
-    assert out["recovery"]["withheld"] == {"C3": "recovery-cap-exhausted (2 attempts): test_x still red"}
+    assert "Requirement-Open: R1 recovery-no-progress-held (2 attempts): test_x still red" in msg
+    assert out["recovery"]["withheld"] == {"C3": "recovery-no-progress-held (2 attempts): test_x still red"}
     assert out["recovery"]["open_rows"] == ["R1"]
     assert "C3" in out["withheld"]
 
@@ -83,17 +83,19 @@ def test_an_unbacked_param_refuses_and_nothing_lands(repo):
     assert base._git(repo, "rev-parse", "HEAD") == head
 
 
-def test_an_exhausted_record_below_the_cap_does_not_back_the_param(repo):
+def test_an_exhausted_record_backs_the_param_at_any_positive_attempt_count(repo):
+    base._write(repo, "b.py", "b\n")
     base._write(repo, "c.py", "c\n")
-    _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
-    _record(repo, {"C3": {**_exhausted(), "attempts": 1}})
+    _chunks(repo, {"C1": ["a.py"], "C2": ["b.py"], "C3": ["c.py"]})
+    _record(repo, {"C3": {**_exhausted(), "attempts": 7}})
 
     out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"]})
 
-    assert out["refused"] == "recovery-withheld-unbacked", out
+    assert out["committed"] is True, out
+    assert out["recovery"]["withheld"] == {"C3": "recovery-no-progress-held (7 attempts): test_x still red"}
 
 
-def test_a_no_progress_exhausted_record_below_the_cap_backs_the_param(repo):
+def test_a_no_progress_exhausted_record_backs_the_param(repo):
     from coordinator_core.ops.dispatch_emit import self_correction as sc
 
     base._write(repo, "b.py", "b\n")
@@ -104,7 +106,7 @@ def test_a_no_progress_exhausted_record_below_the_cap_backs_the_param(repo):
     out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"]})
 
     assert out["committed"] is True, out
-    assert out["recovery"]["withheld"] == {"C3": f"{sc.NO_PROGRESS} (1 attempts): {sc.NO_PROGRESS}"}
+    assert out["recovery"]["withheld"] == {"C3": f"{lr.NO_PROGRESS_HELD} (1 attempts): {sc.NO_PROGRESS}"}
 
 
 def test_a_no_progress_reason_at_zero_attempts_does_not_back_the_param(repo):
@@ -163,7 +165,7 @@ def test_an_out_of_footprint_fix_path_the_record_names_withholds_its_importer(re
     out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"]})
 
     assert out["committed"] is True, out
-    assert out["withheld"]["pkg/_substrate.py"].startswith(lr.CAP_EXHAUSTED)
+    assert out["withheld"]["pkg/_substrate.py"].startswith(lr.NO_PROGRESS_HELD)
     assert out["recovery"]["withheld"]["C2"] == lr.IMPORT_CLOSURE_OPEN
     assert "pkg/user.py" not in base._names(repo, out["sha"])
 
@@ -182,7 +184,7 @@ def test_an_import_of_a_path_no_withheld_chunk_owns_is_recorded_as_provenance_no
     names = base._names(repo, out["sha"])
     assert "pkg/user.py" in names and "pkg/orphan.py" not in names and "c.py" not in names
     assert any(e["reason"] == "import-closure-untracked" and e["path"] == "pkg/user.py" for e in out["provenance"]), out
-    assert out["recovery"]["withheld"] == {"C3": "recovery-cap-exhausted (2 attempts): test_x still red"}
+    assert out["recovery"]["withheld"] == {"C3": "recovery-no-progress-held (2 attempts): test_x still red"}
 
 
 def test_a_held_only_run_lands_no_product_and_the_reply_still_names_the_recovery(repo):
@@ -193,7 +195,7 @@ def test_a_held_only_run_lands_no_product_and_the_reply_still_names_the_recovery
     out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"]})
 
     assert "c.py" not in (base._names(repo, out["sha"]) if out.get("sha") else set()), out
-    assert out["recovery"]["withheld"] == {"C3": "recovery-cap-exhausted (2 attempts): test_x still red"}
+    assert out["recovery"]["withheld"] == {"C3": "recovery-no-progress-held (2 attempts): test_x still red"}
 
 
 def test_the_param_is_validated_as_a_string_list(repo):

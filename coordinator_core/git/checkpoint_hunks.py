@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence
 
+if TYPE_CHECKING:
+    from coordinator_core.ops.dispatch_emit.run_hunk_claims import Hunk
 
 _RUN_ID_TRAILER = re.compile(r"^Checkpoint-Run-Id:([^\r\n]*)", re.M)
 
@@ -164,6 +166,48 @@ def _names_withheld(source: str, held_modules: dict[str, str], held_paths: set[s
     return None
 
 
+def _module_candidates(path: str) -> list[str]:
+    """Every dotted name a consumer may import the `.py` at `path` under: its full module path and
+    each suffix of at least 2 parts (one per possible import root), longest first. A single-part
+    module is only its full path."""
+    mod = path[:-3].replace("/", ".")
+    if mod.endswith(".__init__"):
+        mod = mod[: -len(".__init__")]
+    parts = mod.split(".")
+    return [".".join(parts[i:]) for i in range(max(len(parts) - 1, 1))]
+
+
+def _unparsed(source: Optional[str]) -> bool:
+    """True when `source` is present but is not valid Python."""
+    import ast
+
+    if source is None:
+        return False
+    try:
+        ast.parse(source)
+    except (SyntaxError, ValueError):
+        return True
+    return False
+
+
+def _imports_module(source: str, module: str) -> bool:
+    """True when `source` imports dotted `module` by `import m`, `from m import x` or `from parent import leaf`."""
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    parent, _, leaf = module.rpartition(".")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            if node.module == module or (node.module == parent and any(a.name == leaf for a in node.names)):
+                return True
+        elif isinstance(node, ast.Import) and any(a.name == module for a in node.names):
+            return True
+    return False
+
+
 def tests_exercising_withheld_code(
     root: Path, paths: Sequence[str], withheld: Sequence[str], blobs: Optional[dict] = None,
 ) -> dict[str, str]:
@@ -180,7 +224,7 @@ def tests_exercising_withheld_code(
         blobs = {_norm(k): v for k, v in (blobs or {}).items()}
         held = {_norm(p) for p in withheld}
         tests = [_norm(p) for p in paths if _is_test_path(p) and _norm(p) not in held]
-        if not held or not tests:
+        if not tests or not (held or blobs):
             return {}
         common = resolve_git_common_dir(root)
 
@@ -193,16 +237,32 @@ def tests_exercising_withheld_code(
             except OSError:
                 return None
 
-        def module_of(path: str) -> str:
-            mod = path[:-3].replace("/", ".")
-            return mod[: -len(".__init__")] if mod.endswith(".__init__") else mod
-
         sources = {p: text(p) for p in tests if p.endswith(".py")}
         found: dict[str, str] = {}
-        grew = True
+        for prod in sorted(blobs):
+            if not prod.endswith(".py") or _is_test_path(prod) or prod in held:
+                continue
+            try:
+                live = (root / prod).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            names, params = _new_definitions(live, text(prod))
+            if not names and not params:
+                continue
+            for path, src in sources.items():
+                if path in found or not src:
+                    continue
+                why = next(
+                    (w for m in _module_candidates(prod) if (w := uses_new_definition(src, m, names, params))),
+                    None,
+                )
+                if why:
+                    found[path] = f"{why}, defined only in the withheld hunks of {prod}"
+                    held.add(path)
+        grew = bool(held)
         while grew:
             grew = False
-            modules = {module_of(p): p for p in held if p.endswith(".py")}
+            modules = {m: p for p in held if p.endswith(".py") for m in _module_candidates(p)}
             for path, src in sources.items():
                 if path in found or not src:
                     continue
@@ -236,6 +296,13 @@ def _definitions(source: Optional[str]) -> tuple[set[str], dict[str, set[str]]]:
                 x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]
             )
     for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
+                    a = item.args
+                    params.setdefault(node.name, set()).update(
+                        x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs]
+                    )
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.add(node.name)
         elif isinstance(node, ast.Assign):
@@ -354,17 +421,29 @@ def consumers_of_withheld_definitions(
         while grew:
             grew = False
             for prod in sorted(held):
+                if _unparsed(live(prod)):
+                    for path in staged:
+                        src = sources.get(path)
+                        if path in found or not src:
+                            continue
+                        hit = next((m for m in _module_candidates(prod) if _imports_module(src, m)), None)
+                        if hit:
+                            found[path] = f"imports {hit}, whose withheld producer {prod} does not parse"
+                            held.add(path)
+                            grew = True
+                    continue
                 names, params = producer(prod)
                 if not names and not params:
                     continue
-                module = prod[:-3].replace("/", ".")
-                if module.endswith(".__init__"):
-                    module = module[: -len(".__init__")]
                 for path in staged:
                     src = sources.get(path)
                     if path in found or not src:
                         continue
-                    why = uses_new_definition(src, module, names, params)
+                    why = next(
+                        (w for m in _module_candidates(prod)
+                         if (w := uses_new_definition(src, m, names, params))),
+                        None,
+                    )
                     if why:
                         found[path] = f"{why}, defined only in withheld {prod}"
                         held.add(path)
@@ -377,16 +456,16 @@ def consumers_of_withheld_definitions(
 NO_PRINT_REASON = "no write-time print of this run: the run's own write of this path was not recorded"
 
 
-def _hunk_label(hunk: object) -> str:
-    return f"@@ -{hunk.old_start},{hunk.old_len} @@"  # type: ignore[attr-defined]
+def _hunk_label(hunk: Hunk) -> str:
+    return f"@@ -{hunk.old_start},{hunk.old_len} @@"
 
 
-def _nonrun_reason(nonrun: Sequence[object]) -> str:
-    labels = [f"{_hunk_label(h)} (line {h.old_start})" for h in nonrun]  # type: ignore[attr-defined]
+def _nonrun_reason(nonrun: Sequence[Hunk]) -> str:
+    labels = [f"{_hunk_label(h)} (line {h.old_start})" for h in nonrun]
     return "hunk a non-run edit wrote after this run's last recorded write: " + ", ".join(labels)
 
 
-def _withheld_reason(split: object, hunks: Sequence[object]) -> str:
+def _withheld_reason(split: object, hunks: Sequence[Hunk]) -> str:
     overlapping = getattr(split, "overlapping", None) or {}
     unattributed = getattr(split, "unattributed", None) or []
     if overlapping:
@@ -460,16 +539,76 @@ def _apply_peer_recorded(
                 why[path] = "candidate blob unwritable"
 
 
+def _green_declared_or_adopted(root: Path, run_id: str, unprinted: Sequence[str]) -> frozenset[str]:
+    """The `unprinted` paths the run declares (manifest `review_declared_paths`, leg-footprint `writes`) or
+    adopted, when its recorded `test-leg.json` is green; empty otherwise. Reads the run record dir, never
+    the sidecar dir. Never raises."""
+    if not unprinted:
+        return frozenset()
+    try:
+        from coordinator_core.ops.dispatch_emit import adopted_draft, landing_integrity
+        from coordinator_core.ops.dispatch_emit import run_write_set as rws
+        from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, record_dir
+
+        if not landing_integrity._test_leg_green(root, run_id):
+            return frozenset()
+        base = record_dir(root, run_id)
+        manifest = rws._json_object(base / "manifest.json") or {}
+        footprint = rws._json_object(base / LEG_FOOTPRINT_FILE) or {}
+        owned = {_norm(p) for p in (*rws._str_list(manifest.get("review_declared_paths")),
+                                    *rws._str_list(footprint.get("writes")))}
+        owned |= {_norm(p) for p in adopted_draft.adopted_paths(root, run_id)}
+        return frozenset(p for p in unprinted if p in owned)
+    except Exception:  # noqa: BLE001 -- unknown ownership: the checkpoint withholds
+        return frozenset()
+
+
+def _carried_prior_draft(root: Path, run_id: str, message: str, unprinted: Sequence[str]) -> frozenset[str]:
+    """The `unprinted` paths that are this checkpoint's carried prior draft: every plan row declaring the
+    path in `writes` is a row the message names (the `own_leftover` rule of `dirty_write_set`), and no
+    other run's record names it (`co_tenant_owner.peer_hunk_runs`). Plan-row ownership, not run lineage.
+    Empty on any unreadable input; never raises."""
+    if not unprinted:
+        return frozenset()
+    try:
+        from coordinator_core.git.checkpoint_guard import checkpoint_row_ids
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner
+        from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+
+        plan = _message_plan(message)
+        ids = set(checkpoint_row_ids((message or "").split("\n", 1)[0]))
+        if not plan or not ids:
+            return frozenset()
+        rows = getattr(load_rows_memo((Path(root) / plan).read_text(encoding="utf-8")), "rows", None) or []
+        owners: dict[str, set[str]] = {}
+        for row in rows:
+            writes = row.get("writes") if isinstance(row, dict) else None
+            if not isinstance(writes, list):
+                continue
+            for w in writes:
+                if isinstance(w, str):
+                    owners.setdefault(_norm(w), set()).add(str(row.get("id")))
+        return frozenset(
+            p for p in unprinted
+            if owners.get(_norm(p)) and owners[_norm(p)] <= ids
+            and not co_tenant_owner.peer_hunk_runs(root, p, exclude_run_id=run_id)
+        )
+    except Exception:  # noqa: BLE001 -- unknown ownership: the checkpoint withholds
+        return frozenset()
+
+
 def checkpoint_own_blobs(
     root: Path, run_id: Optional[str], paths: Sequence[str], message: str = "",
     reasons: Optional[dict[str, str]] = None,
 ) -> tuple[dict[str, str], list[str]]:
     """`(supplied_blobs, withheld)`: `{path: blob sha}` for each tracked path whose worktree carries
     foreign hunks beside the run's own (the blob is HEAD plus the own hunks only), and the paths
-    held whole off the commit. A path with no diff or absent from HEAD appears in neither; a path
-    wholly the run's own by write-print appears in neither unless `checkpoint_candidates` names a
-    peer-recorded hunk in it (blob without that hunk, or withheld). A diffed path the run has no write-time print for (`run_write_prints`) is
-    withheld whole and named: its hunks cannot be told from a peer's, unless a chunk credited for the
+    held whole off the commit. A path absent from HEAD that the run wrote (a write-time print) is
+    supplied as its whole worktree blob; a path absent from HEAD with no print, and a tracked path
+    equal to HEAD, appear in neither. A path wholly the run's own by write-print appears in neither
+    unless `checkpoint_candidates` names a peer-recorded hunk in it (blob without that hunk, or
+    withheld). A new file whose worktree read is refused is withheld. A diffed path the run has no write-time
+    print for (`run_write_prints`) is withheld whole and named: its hunks cannot be told from a peer's, unless a chunk credited for the
     run declares the path (an earlier pass wrote it; claims alone attribute it). `message` supplies the
     `Checkpoint-Plan:` value that scopes the peer-hold read. A `reasons` dict, when given, receives
     `{path: why}` for each withheld path, naming the foreign hunk where one is known. Never raises;
@@ -480,24 +619,46 @@ def checkpoint_own_blobs(
     blobs: dict[str, str] = {}
     withheld: list[str] = []
     try:
+        from coordinator_core.git import git_objects
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_state import head_blobs
         from coordinator_core.ops.dispatch_emit import (
             family_credit, own_hunk_stage, peer_hunk_gate, run_credit, run_hunk_claims, run_write_prints,
         )
 
-        try:
-            diffs = own_hunk_stage.read_diff(root, wanted)
-        except own_hunk_stage.OwnHunkRefused:
-            why.update({p: "diff unreadable" for p in wanted})
-            return {}, sorted(set(wanted))
+        diffs, unreadable = own_hunk_stage.read_diff_each(root, wanted)
+        for path in unreadable:
+            withheld.append(path)
+            why[path] = "diff unreadable"
+        wanted = [p for p in wanted if p not in unreadable]
         pending = [p for p in wanted if p in diffs and diffs[p].hunks]
-        if not pending:
-            return {}, []
+        undiffed = [p for p in dict.fromkeys(wanted) if p not in diffs or not diffs[p].hunks]
+        in_head = head_blobs(root, undiffed) if undiffed else {}
+        absent = [p for p in undiffed if p not in in_head]
+        if not pending and not (absent and run_id):
+            return {}, sorted(set(withheld))
         if not run_id:
             why.update({p: "run unresolved: no live run of this session works the Checkpoint-Plan" for p in pending})
-            return {}, sorted(set(pending))
+            return {}, sorted(set(pending) | set(withheld))
         prints = run_write_prints.read(root, run_id) or {}
+        for path in absent:
+            if path in prints:
+                try:
+                    data = b"".join(own_hunk_stage._worktree_lines(root, path))
+                except own_hunk_stage.OwnHunkRefused:
+                    withheld.append(path)
+                    why[path] = "new file unreadable"
+                    continue
+                blobs[path] = git_objects.write_object(resolve_git_common_dir(root), b"blob", data)
+        if not pending:
+            return blobs, sorted(set(withheld))
         unprinted = [p for p in dict.fromkeys(pending) if p not in prints]
         credited = run_credit.credited_writes(root, run_id) if unprinted else frozenset()
+        prior_draft: frozenset[str] = frozenset()
+        if unprinted:
+            credited = credited | _green_declared_or_adopted(root, run_id, [p for p in unprinted if p not in credited])
+            prior_draft = _carried_prior_draft(root, run_id, message, [p for p in unprinted if p not in credited])
+            credited = credited | prior_draft
         uncredited = [p for p in unprinted if p not in credited]
         family, family_why = family_credit.credit(root, run_id, uncredited, message) if uncredited else (frozenset(), {})
         credited = credited | family
@@ -514,7 +675,7 @@ def checkpoint_own_blobs(
             )
         pending = [p for p in pending if p in prints or p in credited]
         if not pending:
-            return {}, sorted(set(withheld))
+            return blobs, sorted(set(withheld))
         pairs = peer_hunk_gate.co_declared_peer_holds(
             root, run_id, pending, pending, own_plan=_message_plan(message) or None,
         )
@@ -523,9 +684,17 @@ def checkpoint_own_blobs(
             holders.setdefault(_norm(path), {})[sibling] = True
         lineage = run_hunk_claims.lineage_holders(root, run_id)  # an earlier attempt's delta is the run's own
         whole: list[str] = []
+        adopted_whole: frozenset[str] = frozenset()
+        if unprinted:
+            from coordinator_core.ops.dispatch_emit import adopted_draft
+
+            adopted_whole = (frozenset(_norm(p) for p in adopted_draft.adopted_paths(root, run_id)) & credited) | prior_draft
         for path in dict.fromkeys(pending):
             diff = diffs[path]
             hunks = list(diff.hunks)
+            if path in adopted_whole and not holders.get(path):
+                whole.append(path)
+                continue
             split = run_hunk_claims.own_hunks(
                 root, run_id, path, hunks, {**lineage, **holders.get(path, {})},
             )

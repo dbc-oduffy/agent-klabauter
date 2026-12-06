@@ -79,12 +79,12 @@ def main(argv: list[str]) -> int:
     argv = _apply_repo(argv)
     try:
         mod = _import_module()
-    except RuntimeError as exc:
-        print(f"learn-lessons-reconcile-candidates: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"learn-lessons-reconcile-candidates: coordinator_core.learn_lessons_assemble not importable: {exc}",
+            engine_failure.message("learn-lessons-reconcile-candidates", exc, effect=engine_failure.EFFECT_NOT_RUN),
             file=sys.stderr,
         )
         return _TRANSPORT_FAIL

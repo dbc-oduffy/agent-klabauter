@@ -1,6 +1,6 @@
 """
 coordinator_core.benchmarks.measure_render_status -- C10 projection
-cold-start replay-cost measurement against the DR-215 per-op budget
+cold-start replay-cost measurement against the per-op budget
 (AC16, AC17).
 
 Purpose: `sat-01`'s AC3 (`measure_read_events.py`) measured
@@ -15,7 +15,7 @@ measured it. This module produces the two numbers AC16/AC17 require:
      exit, via `_render_status_probe.py`, exactly as `measure_read_events`
      times `_read_events_probe.py`) over a synthetic log at a STATED
      (events_per_shard, shard_count) pair, checked against the resolved
-     DR-215 budget, plus the extrapolated total-event count at which that
+     per-op budget, plus the extrapolated total-event count at which that
      budget would breach (same secant-extrapolation shape as
      `measure_read_events._extrapolate_breach_total_events`).
   2. **Compacted.** The SAME log, except the benchmark item's own axis

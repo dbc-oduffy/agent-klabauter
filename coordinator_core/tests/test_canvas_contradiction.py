@@ -80,6 +80,23 @@ def test_polarity_antonym_pair() -> None:
     assert [f["rule"] for f in found] == ["polarity"]
 
 
+def test_negator_in_an_unrelated_clause_is_not_polarity() -> None:
+    src = [{"kind": "canvas-settled", "ref": "w#thread:t1", "text": "The nudge banner is dismissable by click."}]
+    note = "The nudge banner is dismissable by click, and never touch the schema."
+    assert cc.contradictions(note, src) == []
+    assert cc.contradictions("Never touch the schema; the nudge banner is dismissable by click.", src) == []
+    assert [f["rule"] for f in cc.contradictions("The nudge banner is dismissable, but never by click.", src)] == [
+        "polarity"
+    ]
+
+
+def test_negator_governing_a_conjunction_still_flags_and_agreement_does_not() -> None:
+    src = [{"kind": "canvas-settled", "ref": "w#thread:t1", "text": "Cache the spool lock and reuse the wait cycle."}]
+    flagged = cc.contradictions("Do not cache the spool lock and reuse the wait cycle.", src)
+    assert [f["rule"] for f in flagged] == ["polarity"]
+    assert cc.contradictions("Cache the spool lock and reuse the wait cycle.", src) == []
+
+
 def test_one_shared_word_is_not_polarity() -> None:
     src = [{"kind": "canvas-settled", "ref": "w#thread:t1", "text": "The banner is dismissable."}]
     assert cc.contradictions("Do not touch the schema.", src) == []

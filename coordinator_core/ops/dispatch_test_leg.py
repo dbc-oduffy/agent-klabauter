@@ -1,7 +1,9 @@
 """dispatch.test_leg -- the review wave's model-free whole-diff test leg.
 
-Reads the run's recorded test-runner verdict (`tests-reverify`) and returns a whole-diff review result.
+Reads the run's recorded test-runner verdict (`tests-reverify`, or the worker's scoped-test `test-leg.json`
+beside the run manifest) and returns a whole-diff review result.
 If the record carries no measurement, the caller gets the scoped test action. The op starts no tests.
+At most one git spawn, to date the run base for the freshness floor.
 """
 from __future__ import annotations
 
@@ -89,6 +91,61 @@ def _write_sidecar(root: Path, plan_id: str, sha: str, verdict: str, findings: i
     return rel.as_posix()
 
 
+_WORKER_LEG_FILE = "test-leg.json"
+_PASS_STATUSES = ("pass", "pass-with-skips")
+
+
+def _worker_leg_record(plan_file: Path, root: Path, newer_than: datetime) -> Optional[dict]:
+    """The worker's scoped-test record (`test-leg.json` beside the run's `manifest.json`) as a
+    `tests` record when it was measured strictly after `newer_than`; `None` otherwise. A pass that
+    ran no test reads unmeasured, not passed."""
+    if plan_file.name != "manifest.json":
+        return None
+    path = plan_file.parent / _WORKER_LEG_FILE
+    try:
+        leg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(leg, dict):
+        return None
+    try:
+        at = datetime.fromisoformat(str(leg.get("measured_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    if at <= newer_than:
+        return None
+    status = leg.get("status_after", leg.get("status"))
+    ran, failing = leg.get("tests_run"), leg.get("failing")
+    is_int = isinstance(ran, int) and not isinstance(ran, bool)
+    if status in _PASS_STATUSES and is_int and ran > 0 and not failing:
+        verdict = "pass"
+    elif status == "fail":
+        verdict = "fail"
+    else:
+        verdict = "unmeasured" if status in _PASS_STATUSES else str(status)
+    failed = leg.get("tests_failed")
+    if not isinstance(failed, int) or isinstance(failed, bool):
+        failed = len(failing) if isinstance(failing, list) else None
+    try:
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    return {"tests": {"status": verdict, "run": ran, "failed": failed}, "record_path": rel, "recorded_at": at.isoformat()}
+
+
+def _newer(a: Optional[dict], b: Optional[dict]) -> Optional[dict]:
+    if a is None or b is None:
+        return a or b
+    def when(rec: dict) -> datetime:
+        try:
+            at = datetime.fromisoformat(str(rec.get("recorded_at")).replace("Z", "+00:00"))
+        except ValueError:
+            return datetime.min.replace(tzinfo=timezone.utc)
+        return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    return b if when(b) > when(a) else a
+
+
 def _plan_test_targets(plan_file: Path) -> "list[str]":
     """The plan's scoped test files: `writes:` paths of its `plan-tasks` spine that are test modules, in order."""
     from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _is_test_path
@@ -133,7 +190,8 @@ def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
     root = _root(params, repo_root)
     plan_file = Path(plan_path) if Path(plan_path).is_absolute() else root / plan_path
     plan_id = _plan_id(plan_file)
-    record = latest_tests_record(root, plan_id, _committed_at(root, sha))
+    base_at = _committed_at(root, sha)
+    record = _newer(latest_tests_record(root, plan_id, base_at), _worker_leg_record(plan_file, root, base_at))
     judged = _judge(record)
     if judged is None:
         why = ("no recorded test verdict newer than the run base" if record is None

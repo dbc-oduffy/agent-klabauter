@@ -703,3 +703,70 @@ def test_a_staged_unhalted_run_with_a_live_owner_is_still_denied(tmp_path, monke
     _staged_owned_run(tmp_path, "run-a", "live-sess")
     why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {})
     assert why and "run-a" in why
+
+
+def _own_run(monkeypatch, own: str) -> None:
+    monkeypatch.setattr(
+        "coordinator_core.ops.dispatch_emit.halted_run.halted_run_to_resume", lambda root, rel: own
+    )
+
+
+def test_a_run_parked_on_the_refires_own_run_is_not_a_blocker(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    (tmp_path / ".git").mkdir()
+    _own_run(monkeypatch, "run-a")
+    _live(tmp_path, {"run-a": {"pkg/mod.py"}, "run-b": {"pkg/mod.py"}})
+    assert stage_wait.park(tmp_path, "run-b", ["run-a"], ["pkg/mod.py"]) is not None
+    assert _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}, "state/sizings/s.yaml") is None
+
+
+def test_a_run_parked_on_an_unrelated_blocker_still_blocks(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    (tmp_path / ".git").mkdir()
+    _own_run(monkeypatch, "run-a")
+    _live(tmp_path, {"run-a": {"pkg/mod.py"}, "run-b": {"pkg/mod.py"}})
+    stage_wait.park(tmp_path, "run-b", ["run-z"], ["pkg/mod.py"])
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}, "state/sizings/s.yaml")
+    assert why and "run-b" in why and "run-a" not in why
+
+
+def test_a_run_with_no_stage_wait_record_still_blocks(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    _own_run(monkeypatch, "run-a")
+    _live(tmp_path, {"run-a": {"pkg/mod.py"}, "run-b": {"pkg/mod.py"}})
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}, "state/sizings/s.yaml")
+    assert why and "run-b" in why
+
+
+def test_an_unreadable_stage_wait_record_denies_nothing_extra(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    (tmp_path / ".git").mkdir()
+    _own_run(monkeypatch, "run-a")
+    _live(tmp_path, {"run-a": {"pkg/mod.py"}, "run-b": {"pkg/mod.py"}})
+
+    def boom(root, run_id):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(stage_wait, "read", boom)
+    why = _overlap(tmp_path, {"args": {"writes": ["pkg/mod.py"]}}, {}, "state/sizings/s.yaml")
+    assert why and "run-b" in why
+
+
+def test_a_run_parked_on_the_named_resume_run_is_not_a_blocker(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(
+        "coordinator_core.ops.dispatch_emit.halted_run.halted_run_to_resume", lambda root, rel, run_id=None: None
+    )
+    _live(tmp_path, {"run-a": {"pkg/mod.py"}, "run-b": {"pkg/mod.py"}})
+    assert stage_wait.park(tmp_path, "run-b", ["run-a"], ["pkg/mod.py"]) is not None
+    args = {"writes": ["pkg/mod.py"], "resume_run_id": "run-a"}
+    why = _overlap(tmp_path, {"args": args}, {}, "state/sizings/s.yaml")
+    assert not why or "run-b" not in why
+    unrelated = {"writes": ["pkg/mod.py"], "resume_run_id": "run-z"}
+    why = _overlap(tmp_path, {"args": unrelated}, {}, "state/sizings/s.yaml")
+    assert why and "run-b" in why

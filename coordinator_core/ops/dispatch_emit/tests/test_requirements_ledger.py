@@ -229,8 +229,9 @@ def test_revise_refusals_name_the_cause(run, params, needle):
     assert needle in out["error"]
 
 
-def test_run_live_reports_the_unredeemed_run_token(run):
+def test_run_live_reports_the_unredeemed_run_token(run, monkeypatch):
     repo, _d = run
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     assert _revise(repo, verbatim="a")["run_live"] is False
     token = run_token.mint(repo, RUN, "s.mjs")
     assert _revise(repo, verbatim="b")["run_live"] is True
@@ -238,10 +239,11 @@ def test_run_live_reports_the_unredeemed_run_token(run):
     assert _revise(repo, verbatim="c")["run_live"] is False
 
 
-def test_a_non_live_run_replies_the_refire_next_and_a_live_one_does_not(run):
+def test_a_non_live_run_replies_the_refire_next_and_a_live_one_does_not(run, monkeypatch):
     from coordinator_core.warp_fire import fire_command
 
     repo, _d = run
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     out = _revise(repo, verbatim="a")
     assert out["next"] == {"kind": "refire", "call": fire_command(REL)}
     assert "refire" in out["note"]
@@ -255,6 +257,7 @@ def test_a_stage_receipt_or_a_live_sizing_launch_reads_live_and_names_no_refire(
     from coordinator_core.warm import live_runs
 
     repo, _d = run
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     assert "next" in _revise(repo, verbatim="idle")
     monkeypatch.setattr(live_runs, "run_is_live", lambda root, run_id: True)
     stage = _revise(repo, verbatim="stage")
@@ -450,7 +453,8 @@ def test_apply_verdict_writes_met_wired_and_superseded_rows(run):
 def test_judge_passes_a_post_commit_item_and_the_landing_writes_it_back(run):
     repo, _d = run
     assert "post_commit" in rl.STATUSES and rl.POST_COMMIT_ACTS == (
-        "commit", "sha_reply", "sha_memo", "baton_archive", "plan_implemented", "bug_close")
+        "commit", "sha_reply", "sha_memo", "baton_archive", "plan_implemented", "bug_close",
+        "published_check", "installed_build_proof")
     verdict = _verdict(
         ("R1", "post_commit", {"post_commit_acts": ["commit", "sha_reply"], "wired": True}),
         ("R2", "met", {"wired": True}), ("R3", "met", {"wired": True}),
@@ -773,13 +777,6 @@ def _halt(d, halted, **extra):
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 
     (d / halted_run.HALTED_FILE).write_text(json.dumps({"status": STATUS_HALTED, "halted": halted, **extra}), encoding="utf-8")
-
-
-def test_revise_of_a_run_halted_run_failed_refuses_and_names_the_resubmit_route(run):
-    repo, d = run
-    _halt(d, "run_failed", sizing_rel=REL)
-    out = _revise(repo, verbatim="a later word")
-    assert "failed (halted: run_failed)" in out["error"] and f"resubmit {REL}" in out["error"]
 
 
 def test_revise_of_a_run_halted_for_another_cause_is_not_refused_as_failed(run):

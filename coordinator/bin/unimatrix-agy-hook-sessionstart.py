@@ -13,6 +13,9 @@ records no agy pid), takes the leg cwd from `workspacePaths[0]` else the payload
 the leg record, then the conversation is upserted into peers.json (register_peer, as the Codex hook
 does). Where the env does carry the address and token the leg starts live here.
 
+Also writes example-retrieval-repo by-pid session markers for the agy pid and its direct child pids (write_rag_markers),
+so example-retrieval-repo resolves the repo of the Language Server connection.
+
 Always exits 0. Prints one JSON object: a plain systemMessage noting registration when a leg record exists afterwards, else `{}`.
 
 unimatrix-agy-hook-launch.py and unimatrix-roster.py are resolved beside this file.
@@ -27,6 +30,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+INSTALL_CLASS = True
 VENDOR = "agy"
 NOTE = "Registered with the unimatrix peer router: Claude/Codex peers can message this session."
 _LOOK_UP_PID = object()
@@ -76,22 +80,78 @@ def record_sidecar_miss(home, conv, agy_pid, reason, sidecar=None) -> None:
         pass
 
 
-def _child_session(payload, engine_root):
-    if (os.environ.get("COORDINATOR_AGENT_WORKER", "").lower() in ("1", "true", "yes")
-            or os.environ.get("COORDINATOR_PARENT_SESSION_ID", "").strip()
-            or os.environ.get("COORDINATOR_AGENT_ROLE", "").strip() not in ("", "em")
-            or any(isinstance(payload.get(k), str) and payload[k].strip() for k in ("agentId", "agent_id"))):
+def _child_session(payload, engine_root=None) -> bool:
+    """True unless session_role proves the conversation an EM; a child, or one the store cannot yet prove, never enrolls."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.session_role import may_enroll
+        return not may_enroll("agy", payload)
+    except Exception:
         return True
-    conv = payload.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    if not isinstance(conv, str) or not conv:
-        return False
-    root = _resolve_engine_root(engine_root)
-    if root is None or not (root / "coordinator_core" / "host_hooks" / "agy_adapter.py").is_file():
-        return False
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
-    from coordinator_core.host_hooks.agy_adapter import is_subagent_conversation
-    return is_subagent_conversation(conv)
+
+
+def _marker_git_root(cwd) -> "str | None":
+    """Nearest ancestor of `cwd` (inclusive) holding a `.git`, in example-retrieval-repo's marker form (forward slashes, no trailing slash, lower-cased on Windows); None when there is none."""
+    cur = Path(cwd).resolve()
+    root = next((p for p in (cur, *cur.parents) if (p / ".git").exists()), None)
+    if root is None:
+        return None
+    text = str(root).replace("\\", "/").rstrip("/") or "/"
+    return text.lower() if os.name == "nt" else text
+
+
+def _agy_child_pids(agy_pid) -> list:
+    """Pids of the direct children of `agy_pid` (the Language Server owns the :8767 connection); [] when psutil cannot say."""
+    try:
+        import psutil
+        return [c.pid for c in psutil.Process(agy_pid).children()]
+    except Exception:
+        return []
+
+
+def write_rag_markers(payload, agy_pid) -> list:
+    """Write a example-retrieval-repo by-pid marker for `agy_pid` and each direct child of it; returns the pids written.
+
+    Marker keys are cwd (from `payload_cwd`), git_root, machine, timestamp and pid, written tmp-then-rename under
+    <settings-home>/example-retrieval-repo/sessions/by-pid. No agy pid or no launch dir writes nothing. Never raises:
+    a failed write loses only that marker."""
+    written = []
+    try:
+        cwd = payload_cwd(payload)
+        if not isinstance(agy_pid, int) or isinstance(agy_pid, bool) or not cwd:
+            return written
+        import socket
+        target_dir = load_sibling("unimatrix-roster").settings_home() / "project-rag" / "sessions" / "by-pid"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        base = {"cwd": cwd, "git_root": _marker_git_root(cwd), "machine": socket.gethostname(), "timestamp": int(time.time())}
+        for pid in dict.fromkeys([agy_pid, *_agy_child_pids(agy_pid)]):
+            tmp = None
+            try:
+                target = target_dir / f"{pid}.json"
+                tmp = target_dir / f"{pid}.json.{os.getpid()}.tmp"
+                tmp.write_text(json.dumps({**base, "pid": pid}), encoding="utf-8", newline="")
+                for attempt in range(5):
+                    try:
+                        os.replace(tmp, target)
+                        break
+                    except PermissionError:  # trap: Windows refuses os.replace while a reader holds the target open
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.01)
+                tmp = None
+                written.append(pid)
+            except Exception:
+                pass
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    return written
 
 
 def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
@@ -100,6 +160,7 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
         return False
     if agy_pid is _LOOK_UP_PID:
         agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid()
+    write_rag_markers(payload, agy_pid)
     launch = load_sibling("unimatrix-agy-hook-launch")
     roster = launch.load_sibling("unimatrix-roster")
     conv = payload.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
@@ -220,20 +281,49 @@ def reap_dead_peers(hook, peers_file, keep=None) -> list:
     `keep` is a target never dropped (the row just bound: its leg may not be observable yet).
     Never raises; returns the dropped row names. Non-agy rows are never touched."""
     try:
+        from _unimatrix.adapters.agy import reap_child_legs
+        children = set(reap_child_legs())
         orphans = load_sibling("unimatrix-liveness").agy_peer_rows_orphaned()
-        targets = {t for _, t in orphans if t != keep}
+        targets = {t for _, t in orphans if t != keep} | (children - {keep})
         return hook.drop_peer_rows(peers_file, targets) if targets else []
     except Exception:
         return []
 
 
+def _agy_settings_path() -> Path:
+    """agy CLI settings.json, located beside the HostPlan's agy config dir (<gemini>/antigravity-cli/settings.json)."""
+    env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    if env:
+        return Path(env) / "settings.json"
+    from coordinator_core.install.host_targets import HOST_AGY, plan
+    return plan(HOST_AGY).config_path.parent.parent / "antigravity-cli" / "settings.json"
+
+
+def _trusted_workspaces() -> "list[Path] | None":
+    """Resolved `trustedWorkspaces` from agy settings; None when the settings are unreadable or malformed."""
+    try:
+        raw = json.loads(_agy_settings_path().read_text(encoding="utf-8")).get("trustedWorkspaces")
+        if isinstance(raw, dict):
+            raw = list(raw)
+        if not isinstance(raw, list):
+            return None
+        return [Path(w).resolve() for w in raw if isinstance(w, str) and w]
+    except Exception:
+        return None
+
+
 def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
-    """Collect standing repo conventions (CLAUDE.md, else AGENTS.md) from nearest .git root down to cwd, capped cleanly at max_bytes."""
+    """Collect standing repo conventions (CLAUDE.md, else AGENTS.md) from nearest .git root down to cwd, capped cleanly at max_bytes.
+
+    An AGENTS.md section is skipped when cwd or an ancestor is in agy's `trustedWorkspaces`: agy loads it natively there.
+    CLAUDE.md sections always stay; unreadable settings keep every section."""
     if not isinstance(cwd, str) or not cwd:
         return None
     cur = Path(cwd).resolve()
     if not cur.is_dir():
         return None
+    trusted = _trusted_workspaces()
+    agy_loads_agents = bool(trusted) and any(t == cur or t in cur.parents for t in trusted)
     chain = [cur, *cur.parents]
     git_idx = next((i for i, p in enumerate(chain) if (p / ".git").exists()), None)
     dirs = list(reversed(chain[: git_idx + 1])) if git_idx is not None else [cur]
@@ -241,7 +331,7 @@ def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
     sections = []
     for d in dirs:
         candidate = next((p for p in (d / "CLAUDE.md", d / "AGENTS.md") if p.is_file()), None)
-        if candidate is None:
+        if candidate is None or (agy_loads_agents and candidate.name == "AGENTS.md"):
             continue
         resolved = candidate.resolve()
         if resolved in seen:

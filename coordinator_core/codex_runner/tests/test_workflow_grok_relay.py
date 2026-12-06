@@ -82,9 +82,7 @@ def test_grok_stage_rejects_an_unknown_effort(tmp_path, stub):
         )
 
 
-def test_grok_stage_takes_the_tier_table_model_when_omitted(tmp_path, stub):
-    from coordinator_core.agent_pipe.model_tiers import FALLBACK_TIER, resolve
-
+def test_grok_stage_resolves_the_fallback_tier_model_and_leaves_effort_to_the_cli_when_omitted(tmp_path, stub):
     seen, box = stub
     box["STUB_ENVELOPE"] = json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"})
     workflow.run_agent(
@@ -92,7 +90,7 @@ def test_grok_stage_takes_the_tier_table_model_when_omitted(tmp_path, stub):
         repo_root=tmp_path, artifact_dir=tmp_path / "art", backend="grok", parent_session_id="sid",
     )
     argv, = seen
-    assert argv[argv.index("--model") + 1] == resolve("grok", FALLBACK_TIER)[1]
+    assert argv[argv.index("--model") + 1] == "grok-4.7-build-fast" and "--reasoning-effort" not in argv
 
 
 def test_grok_sizing_uses_native_progress_and_reads_terminal_result(tmp_path, stub):
@@ -202,7 +200,7 @@ def _rule_matches(rule, command):
     return command == prefix or command.startswith(prefix + " ")
 
 
-_WINDOWS_FULL_PATH_CALL = ('& "C:\\Users\\x\\.coordinator-claude-settings\\bin\\coordinator-invoke.exe" '
+_WINDOWS_FULL_PATH_CALL = ('& "C:\\Users\\x\\.agent-coordinator-settings\\bin\\coordinator-invoke.exe" '
                            "dispatch.land_run --params-file C:/x/p.json")
 
 
@@ -380,7 +378,7 @@ def test_windows_grok_prompt_carries_no_quoted_settings_home_invoke(
             return getattr(real_os, attr)
 
     monkeypatch.setattr(workflow, "os", _OsView())
-    quoted = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+    quoted = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/coordinator-invoke"'
     workflow.run_agent(f"run {quoted} dispatch.land_run --params-file p.json", {"schema": _SCHEMA, "agentType": "coordinator:executor"},
                        repo_root=tmp_path, artifact_dir=tmp_path / "art", backend="grok", parent_session_id="sid")
     prompt = (tmp_path / "art" / "prompt.txt").read_text(encoding="utf-8")

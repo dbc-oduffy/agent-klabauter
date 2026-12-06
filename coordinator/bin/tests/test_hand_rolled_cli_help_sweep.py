@@ -176,6 +176,7 @@ _SWEPT_HELP_ENTRYPOINTS = (
 _SEPARATELY_TESTED_ENTRYPOINTS = frozenset({
     "claude-author.py",  # TestClaudeAuthorHelp, whole-argv scan, its own env staging
     "coordinator-safe-commit.py",  # exercised via exported main/usage, not a bare subprocess spawn
+    "unimatrix-hook-run.py",  # test_hook_receipt.py; argv is --event/--source -- BODY, no --help surface
 })
 
 # Pre-existing hand-rolled entrypoints as of this guard's introduction

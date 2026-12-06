@@ -291,7 +291,7 @@ def test_run_agent_klabauter_setup_argv_names_coordinator_root(monkeypatch, tmp_
 
 
 def test_run_agent_klabauter_setup_records_nonzero_exit_code(monkeypatch, tmp_path, cloud_mod):
-    """DR-411's audit case: a PEP-668 refusal (exit 96) must be recoverable from
+    """The audit case: a PEP-668 refusal (exit 96) must be recoverable from
     the report, not just the raised exception's message."""
     scratch_clones = _make_scratch_clones(cloud_mod, tmp_path)
     monkeypatch.setattr(cloud_mod, "CLONES", scratch_clones)

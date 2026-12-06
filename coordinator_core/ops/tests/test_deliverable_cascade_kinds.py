@@ -90,16 +90,16 @@ def _init_repo(repo: Path) -> None:
     import shutil
     import tempfile
 
-    if not _REPO_TEMPLATE:
-        tpl = Path(tempfile.mkdtemp(prefix="cascade-tpl-")) / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    if not _REPO_TEMPLATE or not _REPO_TEMPLATE[0].is_dir():
+        tpl = Path(tempfile.mkdtemp(prefix="cascade-tpl-", dir=repo.parent)) / "repo"
         tpl.mkdir()
         _git(tpl, "init")
         _git(tpl, "config", "commit.gpgsign", "false")
         (tpl / "README.md").write_text("init\n", encoding="utf-8")
         _git(tpl, "add", "README.md")
         _git(tpl, "commit", "-m", "init")
-        _REPO_TEMPLATE.append(tpl)
-    repo.mkdir(parents=True, exist_ok=True)
+        _REPO_TEMPLATE[:] = [tpl]
     shutil.copytree(_REPO_TEMPLATE[0], repo, dirs_exist_ok=True)
 
 

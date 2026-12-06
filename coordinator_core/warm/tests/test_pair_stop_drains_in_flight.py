@@ -127,6 +127,7 @@ def engine_root(tmp_path: Path) -> Path:
     warm.mkdir(parents=True)
     (root / ".git").mkdir()
     (root / "coordinator_core" / "_engine_stamp").write_text("sha:drain-falsifier\n", encoding="utf-8")
+    (root / "coordinator_core" / "_engine_source_head").write_text("sha:drain-falsifier\n", encoding="utf-8")
     return root
 
 
@@ -387,6 +388,7 @@ def _stamped_root(tmp_path: Path, stamp: "bytes | None") -> Path:
     (root / "coordinator_core").mkdir(parents=True)
     if stamp is not None:
         (root / "coordinator_core" / "_engine_stamp").write_bytes(stamp)
+        (root / "coordinator_core" / "_engine_source_head").write_bytes(stamp)
     return root
 
 
@@ -428,8 +430,10 @@ def test_restart_hands_a_rotated_stamp_to_the_successor(tmp_path, monkeypatch, a
     monkeypatch.setattr(pair_stop, "find_pair_processes", lambda *_a, **_k: [object()])
     calls: list = []
 
-    def _start(r, *, err=None, old_stamp, new_stamp):
+    def _start(r, *, err=None, old_stamp, new_stamp, old_source_head, new_source_head):
         calls.append((r, old_stamp, new_stamp))
+        assert old_source_head == b"sha:abc\n"
+        assert new_source_head != old_source_head and new_source_head.startswith(b"sha:abc+restart-")
         return answered
 
     result = pair_stop.restart_warm_pair(root, start_successor=_start)

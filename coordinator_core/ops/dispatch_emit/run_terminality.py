@@ -74,6 +74,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if repo_root is None:
         return _refuse(f"{OP_NAME} requires repo_root")
+    from coordinator_core.lifecycle import main_worktree_root
+
+    # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`.
+    try:
+        repo_root = main_worktree_root(Path(repo_root))
+    except ValueError as exc:
+        return _refuse(f"{OP_NAME}: {exc}")
     params = params if isinstance(params, dict) else {}
     run_dir = params.get("run_dir")
     if not isinstance(run_dir, str) or not run_dir.strip():

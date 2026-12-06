@@ -289,21 +289,32 @@ class TestExitCodeContract:
             "state/handoffs/h1.md", session_id="sid-denied", repo_root=repo
         )
 
-        assert exit_code == pa_apply.APPLY_EXIT_CLAIM_DENIED
+        # First pass warns: j1 is the insist, not a bare denial with no
+        # decision key. A later apply with j1=proceed takes the baton.
+        assert exit_code == pa_apply.APPLY_EXIT_HALTED_AT_JUDGMENT
         assert report["landed"] == []
-        assert report["claim_grant"]["verdict"] == "denied"
+        assert "j1" in report["unresolved_judgment_points"]
+
+        taken_code, taken = pa_apply.apply(
+            "state/handoffs/h1.md",
+            session_id="sid-denied",
+            repo_root=repo,
+            decisions={"j1": {"disposition": "proceed"}},
+        )
+        assert taken_code == pa_apply.APPLY_EXIT_OK
+        assert "d2" in taken["landed"]
+        text = (repo / "state" / "handoffs" / "h1.md").read_text(encoding="utf-8")
+        assert "sid-denied" in text
 
     def test_claim_denied_live_holder_no_durable_stamp_early_check(self, tmp_path):
         """The handoff-branch counterpart to `TestMemoClaimSameSessionReentry
         ::test_different_session_live_holder_still_blocks_denied_unchanged` --
         a LIVE foreign brief-stage holder (registered live, fresh claim dir,
         no `claimed_by` frontmatter stamp) routes through `brief()`'s own
-        live-claim-holder stand-down (`pickup_assemble.__init__.py`'s handoff
-        branch, ~L8260), which returns `directives: []` and, absent a
-        durable stamp, `judgment_points: []` too (`gates.liveness_signal`
-        never fires off a claim-dir-only lock). That combination lands in
-        `apply()`'s early check (no judgment_points, non-OK brief exit, no
-        directives) -- the same denial `test_claim_denied` above asserts;
+        live-claim-holder stand-down. The handoff branch always offers `j1`
+        on that stand-down, including when no durable stamp made
+        `gates.liveness_signal` fire, so the next pickup can pass
+        `j1=proceed`. `apply()` halts on that unresolved point.
         the pre-loop `claim_grant` gate in `_execute_directives` is covered
         by the stale-compute race test in
         `TestRevalidateAtDispatchGeneralRule`. This case was unasserted before the memo/handoff parity
@@ -324,19 +335,21 @@ class TestExitCodeContract:
             "state/handoffs/h1.md", session_id="sid-mine-handoff", repo_root=repo
         )
 
-        assert exit_code == pa_apply.APPLY_EXIT_CLAIM_DENIED
+        # Brief-stage lock with no frontmatter stamp still offers j1, so the
+        # PM can insist on the next pickup without a CLI flag.
+        assert exit_code == pa_apply.APPLY_EXIT_HALTED_AT_JUDGMENT
         assert report["landed"] == []
-        claim_grant = report["claim_grant"]
-        assert claim_grant["verdict"] == "denied"
-        assert claim_grant["holder"] == foreign_sid
-        assert claim_grant["holder_live"] is True
-        assert claim_grant["held_by_self"] is False
+        assert "j1" in report["unresolved_judgment_points"]
 
         brief_result = pa_apply.brief("state/handoffs/h1.md", repo_root=repo)
         obj = brief_result.decision_object
         assert obj["directives"] == []
-        assert obj["judgment_points"] == []
-        assert obj["gates"]["claim_grant"] == claim_grant
+        assert [jp["id"] for jp in obj["judgment_points"]] == ["j1"]
+        claim_grant = obj["gates"]["claim_grant"]
+        assert claim_grant["verdict"] == "denied"
+        assert claim_grant["holder"] == foreign_sid
+        assert claim_grant["holder_live"] is True
+        assert claim_grant["held_by_self"] is False
 
     def test_transport_failure_no_repo_root(self, tmp_path):
         # tmp_path is deliberately NOT a git worktree.

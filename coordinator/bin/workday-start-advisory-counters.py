@@ -21,7 +21,9 @@ def _ensure_engine_on_path() -> None:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as exc:
-        print(f"{Path(__file__).name}: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("workday-start-advisory-counters", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(1)
 
 

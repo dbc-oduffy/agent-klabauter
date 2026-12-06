@@ -182,5 +182,5 @@ def test_a_staged_executed_run_halted_review_blocked_refires_without_an_inherite
 
 def test_the_parked_next_action_names_the_sizing_refire_not_the_baton_intake(repo) -> None:
     text = parked_next_action(STAGEABLE_REL)
-    assert STAGEABLE_REL in text and "re-fire the sizing" in text
+    assert STAGEABLE_REL in text and "the sizing stages and runs it" in text
     assert "mise-prep" not in text and "mise-en-place" not in text

@@ -188,11 +188,9 @@ def _engine_plan_gate():
         root = require_engine_on_path(__file__)
         from coordinator_core.roadmap.gate_v2 import GateReadRefused, compute_gate_report
     except (RuntimeError, ImportError) as exc:
-        raise SeamError(
-            f"engine root unresolved ({root or 'none found'}): {exc} — set "
-            "COORDINATOR_ENGINE_ROOT to the engine checkout or run the settings-home "
-            "`mise-prep-run` launcher"
-        )
+        import engine_failure
+
+        raise SeamError(engine_failure.message("mise-prep-entry", exc, effect=engine_failure.EFFECT_NOT_RUN))
 
     def read(repo_root, roadmap_id=None):
         try:

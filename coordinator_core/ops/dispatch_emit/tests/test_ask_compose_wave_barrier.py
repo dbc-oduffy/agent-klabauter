@@ -21,7 +21,7 @@ def _script() -> str:
 
 
 def _loop(script: str) -> str:
-    start = script.rindex("for (const w of _waves) {", 0, script.index("const _waveIds"))
+    start = script.rindex("const _launchRow = (r) => {", 0, script.index("const _waveIds"))
     return script[start: script.index("await Promise.all(_verifications);", start)]
 
 

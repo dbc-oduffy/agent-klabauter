@@ -69,8 +69,14 @@ def repo(tmp_path, monkeypatch):
     records = [{"run_id": run, "session_id": SESSION, "minted_at": float(i)} for i, run in enumerate(RUNS)]
     monkeypatch.setattr(run_token, "held_records", lambda root: records)
     monkeypatch.setattr(wrd, "_live_peer_run", lambda *a, **kw: True)
+    from coordinator_core.session import core, touch_record
+
+    sink = touch_record.sink_path(Path(core.sessions_dir(str(tmp_path))) / SESSION)
     for rel in (A_OWN, A_TEST, B_OWN, B_OWN2):
         (tmp_path / rel).write_text("v = 2\n", encoding="utf-8")
+        touch_record.append_event(
+            sink, session_id=SESSION, agent_id=None, verb=touch_record.VERB_TOUCH, path=rel, kind=touch_record.KIND_WRITE
+        )
     return tmp_path
 
 

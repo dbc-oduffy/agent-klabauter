@@ -94,7 +94,7 @@ def test_turn_returns_first_final_reply_after_baseline_skipping_tool_calls(env):
     transcript, make = env
     fake = make({"ok": True}, lambda t: append(
         transcript, row("thinking", tool_calls=[{"n": 1}]), row("final answer"), row("later")))
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hello", timeout=5, interval=0.02))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hello", interval=0.02))
     assert out == "final answer"
     assert fake.seen == ["hello"]
 
@@ -102,14 +102,14 @@ def test_turn_returns_first_final_reply_after_baseline_skipping_tool_calls(env):
 def test_turn_ignores_replies_older_than_the_baseline(env):
     transcript, make = env
     make({"ok": True})
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", timeout=0.2, interval=0.02))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", interval=0.02, is_alive=lambda: False))
     assert out == agy.NO_REPLY
 
 
 def test_turn_reports_failed_delivery_without_polling(env):
     transcript, make = env
     make({"ok": False, "status": 403, "body": "csrf"})
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", timeout=30, interval=30))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", interval=30))
     assert out.startswith("[unimatrix-peer-agy] delivery failed") and "403" in out
 
 
@@ -118,7 +118,7 @@ def test_turn_waits_for_a_reply_that_lands_late(env):
     make({"ok": True})
 
     async def run():
-        task = asyncio.create_task(agy.agy_turn("leg.sock", transcript, "hi", timeout=5, interval=0.02))
+        task = asyncio.create_task(agy.agy_turn("leg.sock", transcript, "hi", interval=0.02))
         await asyncio.sleep(0.15)
         append(transcript, row("late final"))
         return await task
@@ -303,14 +303,14 @@ def test_drain_with_no_spool_is_a_no_op(monkeypatch, tmp_path):
 def test_a_queued_ack_returns_the_queued_notice_without_waiting_for_a_reply(env):
     transcript, make = env
     make({"ok": True, "queued": True})
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", timeout=30, interval=30))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", interval=30))
     assert out == {"queued": True}
 
 
 def test_live_ack_returns_the_planner_response_the_transcript_gains(env):
     transcript, make = env
     fake = make({"ok": True, "status": 200}, lambda t: append(transcript, row("live answer")))
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=5, interval=0.02))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", interval=0.02))
     assert out == "live answer" and out != agy.QUEUED
     assert fake.seen == ["ping"]
 
@@ -318,28 +318,28 @@ def test_live_ack_returns_the_planner_response_the_transcript_gains(env):
 def test_live_ack_with_wait_reply_false_returns_receipt_not_the_transcript_reply(env):
     transcript, make = env
     make({"ok": True}, lambda t: append(transcript, row("would-be reply")))
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=30, interval=30, wait_reply=False))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", interval=30, wait_reply=False))
     assert isinstance(out, dict) and out["written"] is True
 
 
 def test_queued_ack_with_wait_reply_false_still_reports_queued(env):
     transcript, make = env
     make({"ok": True, "queued": True})
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=30, interval=30, wait_reply=False))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", interval=30, wait_reply=False))
     assert out == {"queued": True}
 
 
 def test_rung_ack_with_wait_reply_false_returns_receipt_carrying_the_ack_msg_id(env):
     transcript, make = env
     make({"ok": True, "queued": True, "rung": True, "msg_id": "abc123"})
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=30, interval=30, wait_reply=False))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", interval=30, wait_reply=False))
     assert out == {"queued": True, "msg_id": "abc123"}
 
 
 def test_rung_ack_with_wait_reply_awaits_the_transcript_reply(env):
     transcript, make = env
     make({"ok": True, "queued": True, "rung": True, "msg_id": "abc123"}, lambda t: append(transcript, row("rung answer")))
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", timeout=5, interval=0.02))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "ping", interval=0.02))
     assert out == "rung answer"
 
 
@@ -348,7 +348,7 @@ def test_a_conversation_without_a_leg_gets_an_actionable_refusal(tmp_path, monke
     def boom(*a, **k):
         raise err
     monkeypatch.setattr(agy, "to_leg", boom)
-    out = asyncio.run(agy.agy_turn(str(tmp_path / "absent.sock"), str(tmp_path / "t.jsonl"), "hi", timeout=1))
+    out = asyncio.run(agy.agy_turn(str(tmp_path / "absent.sock"), str(tmp_path / "t.jsonl"), "hi"))
     assert out == agy.NO_LEG and "run_command" in out
 
 
@@ -395,7 +395,7 @@ def test_main_wrong_argc_exits_with_usage_and_prints_reply_on_two(monkeypatch, c
         agy.main(["only-conv"])
     assert "usage" in str(e.value)
 
-    async def fake_turn(endpoint, transcript, text):
+    async def fake_turn(endpoint, transcript, text, **_kw):
         return f"reply:{endpoint}:{transcript}:{text}"
 
     monkeypatch.setattr(agy, "agy_turn", fake_turn)
@@ -408,7 +408,7 @@ def test_main_wrong_argc_exits_with_usage_and_prints_reply_on_two(monkeypatch, c
 def test_turn_with_wait_reply_false_returns_written_receipt_without_waiting(env):
     transcript, make = env
     fake = make({"ok": True})
-    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hello", timeout=30, interval=30, wait_reply=False))
+    out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hello", interval=30, wait_reply=False))
     assert isinstance(out, dict) and out["written"] is True and out["msg_id"]
     assert fake.seen == ["hello"]
 

@@ -1674,13 +1674,19 @@ def _review_halt_task_output(repo: Path, failing: list, pre_existing: list) -> s
     script = repo / "scratch" / "warp" / f"{run_id}.workflow.mjs"
     script.parent.mkdir(parents=True)
     script.write_text("// emitted\n" + render_marker(request) + "\n", encoding="utf-8")
+    sidecar = script.parent / f"{run_id}.wave-review.md"
+    rows = json.dumps([{"id": "F1", "file": "a.py", "status": "applied", "verified": True, "before": "x", "after": "a"}])
+    sidecar.write_text(
+        f"---\nverdict: BLOCKED\n---\n\n## Findings Ledger\n\n```json\n{rows}\n```\n", encoding="utf-8"
+    )
+    sidecar_rel = sidecar.relative_to(repo).as_posix()
     digest = {
         "run_id": run_id,
         "halted_by": {"halted": "review_blocked", "blocker": "failing_test", "failing": failing},
         "incomplete": ["C2"],
         "ledger": {"items": [{"id": "R1", "status": "met"}]},
         "review": {
-            "wave": [{"agent_type": "coordinator:reviewer", "verdict": "BLOCKED", "sidecar_path": "../wave-review.md",
+            "wave": [{"agent_type": "coordinator:reviewer", "verdict": "BLOCKED", "sidecar_path": sidecar_rel,
                       "applied": 0}],
             "prep": None,
             "delivery": None,
@@ -1718,6 +1724,21 @@ def test_a_review_halt_over_an_own_red_lands_its_finished_rows_listing_the_red_i
     assert out["committed"] is True, out
     assert _head(repo) != before
     assert "red: tests/test_a.py::t (introduced)" in _show(repo, "--format=%B", "-s", "HEAD")
+
+
+def test_a_review_halt_with_an_unapplied_finding_still_refuses_to_land(repo):
+    (repo / "a.py").write_text("a\n", encoding="utf-8")
+    path = _review_halt_task_output(repo, ["tests/test_a.py::t"], [])
+    sidecar = repo / "scratch" / "warp" / "warp-rh-1.wave-review.md"
+    sidecar.write_text(sidecar.read_text(encoding="utf-8").replace('"after": "a"', '"after": "never-landed"'),
+                       encoding="utf-8")
+    before = _head(repo)
+
+    out = terminal_commit._handler({"task_output_path": path}, repo_root=repo / ".git")
+
+    assert out["committed"] is False
+    assert "stands with 1 finding" in out["error"]
+    assert _head(repo) == before
 
 
 def _already_landed_ctx(root):

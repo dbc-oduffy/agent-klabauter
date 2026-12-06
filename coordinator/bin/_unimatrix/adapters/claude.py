@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from _unimatrix.paths import sessions_dir
+from _unimatrix.session_role import may_enroll
 
 
 def own_session(env=None) -> str | None:
@@ -21,6 +22,10 @@ class ClaudeAdapter:
 
     def discover_peers(self, **kwargs) -> list[dict]:
         return []  # Claude sessions register directly in ~/.claude/sessions
+
+    def may_enroll(self, payload, env=None) -> bool:
+        """True only when session_role proves the Claude hook payload an EM; a payload with an agent id or parent session is a subagent."""
+        return may_enroll("claude", payload, env)
 
     async def deliver(self, peer: dict, text: str, **kwargs) -> str:
         raise NotImplementedError("Claude delivery uses native session sockets via roster/relay")

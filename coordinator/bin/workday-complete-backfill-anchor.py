@@ -395,7 +395,9 @@ def _cmd_write_gap(argv: list[str]) -> int:
         ensure_engine_on_path(__file__)
         from coordinator_core.ops.daily_summary_gap import GapRefusal, compose_daily_summary_gap
     except (RuntimeError, ImportError) as exc:
-        _err(f"ERROR: coordinator engine unavailable: {exc}")
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        _err(message("workday-complete-backfill-anchor", exc, effect=EFFECT_NOT_RUN))
         return 1
 
     machine = args.machine

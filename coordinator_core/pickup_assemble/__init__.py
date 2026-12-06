@@ -97,6 +97,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Sequence, Union
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.artifact_basename import md_fallback_candidates
 from coordinator_core.ceremony_common.json_payload_flag import (
     detect_conflicting_payload_channels,
@@ -4920,7 +4921,7 @@ def _render_reply_closure(
     status_display = status if status else "unknown"
     inbound_basename = Path(memo_path).name
     cli_hint = (
-        'the cross-repo-memo CLI ("${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}'
+        f'the cross-repo-memo CLI ("${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}'
         '/bin/cross-repo-memo") — never hand-write a memo file into the receiver\'s tree, which '
         "silently bypasses the summary cap and frontmatter shape every engine path enforces."
     )

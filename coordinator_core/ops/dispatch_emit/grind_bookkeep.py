@@ -126,10 +126,21 @@ def _land(root: Path, run_id: str, profile: str, closed: Sequence[Mapping[str, A
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.ops.dispatch_emit import land_run_grind
 
+    claims: dict[str, int] = {}
+    for c in closed:
+        for p in set(c["touched"]):
+            claims[p] = claims.get(p, 0) + 1
+
+    def _own_paths(c: Mapping[str, Any]) -> list[str]:
+        if all(record_paths.is_record_path(p) for p in c["touched"]):
+            return [p for p in c["touched"] if claims[p] == 1]
+        return list(c["touched"])
+
     grind_rows = [
         {
             "row_id": c["row_id"], "outcome": "closed",
-            "paths": list(dict.fromkeys([*c["touched"], c["new"]])), "deleted_paths": [c["path"]],
+            "paths": list(dict.fromkeys([*_own_paths(c), c["new"]])),
+            "deleted_paths": [c["path"]],
         }
         for c in closed
     ]

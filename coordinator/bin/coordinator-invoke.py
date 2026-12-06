@@ -20,21 +20,25 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, NOT_FOUND, REPORTED_ERROR, classify, message
+
+        cause = classify(exc)
         print(
-            "coordinator-invoke.py: engine unreachable (searched "
-            "COORDINATOR_ENGINE_ROOT, machine-local pointer files, "
-            "repos.agent_klabauter, self-location). Run: python3 "
-            "<engine repo>/scripts/setup.py (cloud box: scripts/cloud_setup.py)",
+            message(
+                "coordinator-invoke",
+                exc,
+                effect=EFFECT_NOT_RUN,
+                cause=NOT_FOUND if cause == REPORTED_ERROR else cause,
+            ),
             file=sys.stderr,
         )
-        print(f"coordinator-invoke.py: detail: {exc}", file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(
-            f"coordinator-invoke.py: coordinator_core.invoke.__main__ "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("coordinator-invoke", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     op_main()
     return 0

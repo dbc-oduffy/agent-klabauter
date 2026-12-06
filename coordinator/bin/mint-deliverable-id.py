@@ -16,26 +16,25 @@ def _resolve_run_op_main():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if ran else engine_failure.EFFECT_NOT_RUN
+    return engine_failure.message("mint-deliverable-id", exc, effect=effect)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
-    except RuntimeError as exc:
-        print(f"mint-deliverable-id: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(
-            f"mint-deliverable-id: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     try:
         code = run_op_main("coordinator_core.ops.mint_deliverable_id", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"mint-deliverable-id: coordinator_core.ops.mint_deliverable_id not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc, ran=True), file=sys.stderr)
         return 1
 
     return code

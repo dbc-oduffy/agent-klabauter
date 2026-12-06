@@ -25,7 +25,7 @@ def _isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / ".coordinator-claude-settings"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / ".agent-coordinator-settings"))
     return home
 
 
@@ -36,7 +36,7 @@ def _isolated_env(tmp_path, monkeypatch):
 
 def test_resolve_registry_path_under_settings_home_machine_local(_isolated_env):
     reg_path = resolve_registry_path()
-    assert reg_path == _isolated_env / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
+    assert reg_path == _isolated_env / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
 
 
 # ---------------------------------------------------------------------------

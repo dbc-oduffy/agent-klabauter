@@ -44,6 +44,25 @@ _CONTENT_TOOLS = frozenset({"write_file", "write_to_file"})
 _AGENT_ID_KEYS = ("agentId", "agent_id")
 
 
+def _edit_pair(lowered: Mapping[str, Any]) -> Optional[tuple]:
+    """(old, new) from lowercase-keyed `Target`/`TargetContent` and `Replacement`/`ReplacementContent`, or None unless both are strings."""
+    old = next((lowered[k] for k in ("target", "targetcontent") if isinstance(lowered.get(k), str)), None)
+    new = next((lowered[k] for k in ("replacement", "replacementcontent") if isinstance(lowered.get(k), str)), None)
+    return (old, new) if old is not None and new is not None else None
+
+
+def _project_edits(edits: Any) -> list:
+    """`[{old_string, new_string}]` from agy's `Edits` list; entries that are not a Target/Replacement dict are skipped."""
+    if not isinstance(edits, (list, tuple)):
+        return []
+    out = []
+    for entry in edits:
+        pair = _edit_pair({str(k).lower(): v for k, v in entry.items()}) if isinstance(entry, Mapping) else None
+        if pair:
+            out.append({"old_string": pair[0], "new_string": pair[1]})
+    return out
+
+
 def conversations_dir() -> Path:
     """Where agy keeps one sqlite file per conversation (`<conversationId>.db`)."""
     return Path.home() / ".gemini" / "antigravity-cli" / "conversations"
@@ -127,8 +146,19 @@ class AgyAdapter:
             tool_input = dict(args)
             lowered = {str(k).lower(): v for k, v in args.items()}
             tool_input["file_path"] = next((str(lowered[k]) for k in _PATH_KEYS if lowered.get(k)), "")
-            if name in _CONTENT_TOOLS and isinstance(lowered.get("content"), str):
-                tool_input["content"] = lowered["content"]
+            if name in _CONTENT_TOOLS:
+                body = next((lowered[k] for k in ("content", "codecontent") if isinstance(lowered.get(k), str)), None)
+                if body is not None:
+                    tool_input["content"] = body
+            if name not in _CONTENT_TOOLS:
+                projected = _project_edits(lowered.get("edits"))
+                if projected:
+                    tool_name = "MultiEdit"
+                    tool_input["edits"] = projected
+                else:
+                    pair = _edit_pair(lowered)
+                    if pair:
+                        tool_input["old_string"], tool_input["new_string"] = pair
         else:
             tool_name = name
             tool_input = dict(args)

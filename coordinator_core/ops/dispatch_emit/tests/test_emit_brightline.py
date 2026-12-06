@@ -93,7 +93,7 @@ def _write_two_row_plan(tmp_path, name, surface):
 def test_memo_shaped_row_costs_the_same_spawns_and_process_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     receiver = tmp_path / "receiver-repo"
     (receiver / ".git").mkdir(parents=True)
-    machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+    machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     (machine_local / "registry.local.toml").write_text(

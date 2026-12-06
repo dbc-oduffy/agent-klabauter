@@ -1,7 +1,7 @@
-"""Close dead `abandoned_at_minted` halt markers so they stop reading as open halts.
+"""Close answered `abandoned_at_minted` halt markers; leave an unresumed one open as a pause.
 
-A run the stale-minted reaper halted `abandoned_at_minted` was a shell (nothing withheld). Its marker stays `halted` forever unless closed; `close_abandoned` rewrites it `closed` through `halted_run.mark_closed`, except while the run or a descendant is active (`run_activity_epoch`) or a run whose Workflow started still holds a live run token.
-Stat and marker reads only: no git, no subprocess. At most `limit` markers are closed per call, and the scan stops at `SCAN_BUDGET_SECONDS`.
+A run the stale-minted reaper halted `abandoned_at_minted` was a shell (nothing withheld). `close_abandoned` rewrites its marker `closed` through `halted_run.mark_closed` only once a run continued it (a `resumed_from` descendant record exists, so the halt was answered), and never while the run or a descendant is active (`run_activity_epoch`) or a run whose Workflow started still holds a live run token. An unresumed marker stays `halted`, so `halt_pauses.open_pauses` lists it with its resume command.
+Stat and marker reads only: no git, no subprocess. At most `limit` markers are closed per call, and the marker scan and the resume scan both stop at `SCAN_BUDGET_SECONDS`.
 
 `python -m coordinator_core.ops.dispatch_emit.abandoned_minted_close --root <repo>` closes one bounded batch.
 """
@@ -22,6 +22,7 @@ from coordinator_core.ops.dispatch_emit import halted_run, run_hold, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     PLAN_STARTED_FIELD,
     RECORD_DIR_ROOT,
+    RUN_DIR_ROOT,
     read_run_stage,
     record_dir,
 )
@@ -33,9 +34,31 @@ from coordinator_core.ops.warp_run_deliverable import (
     run_activity_epoch,
 )
 
-CLOSE_REASON = "abandoned_at_minted: shell run with nothing withheld and no live descendant; closed"
+CLOSE_REASON = "abandoned_at_minted: shell run with nothing withheld, resumed by a later run and no live descendant; closed"
 DEFAULT_LIMIT = 8
 SCAN_BUDGET_SECONDS = 0.2
+
+
+def _resumed_parents(wt: Path, deadline: float) -> frozenset:
+    """Run ids some run record names in `resumed_from`: the halts a resume has answered.
+    Stops at `deadline` (`time.process_time()`); a partial set only leaves markers open."""
+    parents: set = set()
+    for base in (RECORD_DIR_ROOT, RUN_DIR_ROOT):
+        try:
+            names = [e.name for e in os.scandir(wt / base) if e.is_dir()]
+        except OSError:
+            continue
+        for name in names:
+            if time.process_time() > deadline:
+                return frozenset(parents)
+            try:
+                data = json.loads((wt / base / name / "run.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            prev = data.get("resumed_from") if isinstance(data, dict) else None
+            if isinstance(prev, str):
+                parents.add(prev)
+    return frozenset(parents)
 
 
 def _closable(wt: Path, run_id: str, marker: dict, now: float) -> bool:
@@ -57,7 +80,8 @@ def _closable(wt: Path, run_id: str, marker: dict, now: float) -> bool:
 def close_abandoned(
     root: Any, now: Optional[float] = None, limit: int = DEFAULT_LIMIT, skip: Collection[str] = (),
 ) -> list[str]:
-    """Close up to `limit` dead `abandoned_at_minted` markers (oldest run id first); returns the closed run ids.
+    """Close up to `limit` dead, resumed `abandoned_at_minted` markers (oldest run id first); returns the closed run ids.
+    A marker no run resumed stays `halted` (an open pause), however old.
     Only closes count against `limit`; a kept (not closable) marker is bounded by `SCAN_BUDGET_SECONDS` instead,
     so unclosable markers at the oldest end never starve the closable ones behind them.
     Run ids in `skip` are never touched (the caller just halted them). Also wakes the parked stages whose
@@ -72,6 +96,7 @@ def close_abandoned(
     except OSError:
         return []
     closed: list[str] = []
+    resumed: Optional[frozenset] = None
     for name in names:
         if len(closed) >= limit or time.process_time() > deadline:
             break
@@ -81,7 +106,9 @@ def close_abandoned(
         marker = halted_run._read(rdir)
         if marker is None or marker.get("halted") != ABANDONED_AT_MINTED or marker.get("status") != "halted":
             continue
-        if _closable(wt, name, marker, current) and halted_run.mark_closed(rdir, CLOSE_REASON, at):
+        if resumed is None:
+            resumed = _resumed_parents(wt, deadline)
+        if name in resumed and _closable(wt, name, marker, current) and halted_run.mark_closed(rdir, CLOSE_REASON, at):
             closed.append(name)
     return closed
 

@@ -486,5 +486,6 @@ def test_root_glob_already_holds_the_whole_index_so_ignored_dirs_skip_the_reload
     repo = _repo(tmp_path, {**_BASE, ".gitignore": "cache/\n"})
     _write(repo, "cache/a.txt")
     calls = _count_detail_calls(monkeypatch)
-    scoped_worktree_status(repo, [], [], [""])
+    res = scoped_worktree_status(repo, [], [], [":(glob)*"])
+    assert res is not None and "cache/" in res[1]
     assert len(calls) == 1

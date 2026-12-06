@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+import time
 from typing import Any, Dict, Mapping, Optional
 
 from coordinator_core.host_hooks.contract import (
@@ -27,8 +28,11 @@ from coordinator_core.host_hooks.contract import (
     neutral_fallback,
 )
 
-#: Hard wall for the engine dial, inside the 200ms process budget.
+#: Hard wall for the engine dial; a verdict past it may still land before `LATE_VERDICT_WALL_SECS`.
 DIAL_BUDGET_SECS = 0.15
+
+#: Wall from dial start for a verdict that outruns `DIAL_BUDGET_SECS`; the dial reads this long.
+LATE_VERDICT_WALL_SECS = 0.30
 
 ENGINE_METHOD = "warm_guard.evaluate"
 
@@ -97,12 +101,20 @@ def _dial(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """One warm-socket round trip; the JSON-RPC response, or None on any miss."""
     from coordinator_core.warm import client
 
-    return client.try_warm_dispatch(request, read_deadline_secs=DIAL_BUDGET_SECS, hook_path=True)
+    return client.try_warm_dispatch(
+        request, read_deadline_secs=max(DIAL_BUDGET_SECS, LATE_VERDICT_WALL_SECS), hook_path=True)
+
+
+_inflight: list = []
 
 
 def _budgeted(request: Dict[str, Any], budget: float) -> tuple:
-    """(response, timed_out). Runs `_dial` on a daemon thread so the wall holds whatever it blocks on."""
+    """(response, timed_out). Runs `_dial` on a daemon thread so the wall holds whatever it blocks on.
+
+    A call that outruns `budget` leaves its thread in `_inflight` for `_late_response`."""
     box: Dict[str, Any] = {}
+    _inflight[:] = []
+    started = time.monotonic()
 
     def _run() -> None:
         try:
@@ -114,8 +126,55 @@ def _budgeted(request: Dict[str, Any], budget: float) -> tuple:
     worker.start()
     worker.join(budget)
     if worker.is_alive():
+        _inflight[:] = [(worker, box, started)]
         return None, True
     return box.get("response"), False
+
+
+def _late_response() -> Optional[Dict[str, Any]]:
+    """The response of the dial `_budgeted` left running, if it lands before `LATE_VERDICT_WALL_SECS`; else None."""
+    if not _inflight:
+        return None
+    worker, box, started = _inflight[0]
+    _inflight[:] = []
+    worker.join(max(0.0, LATE_VERDICT_WALL_SECS - (time.monotonic() - started)))
+    return None if worker.is_alive() else box.get("response")
+
+
+def _fail_open_class(event: HostEvent) -> str:
+    """`irreversible` when the in-process classifier names the payload irreversible-shaped, else `recoverable`."""
+    try:
+        from coordinator_core.host_hooks import backstop
+
+        return "irreversible" if backstop.degrade_match(event) is not None else "recoverable"
+    except Exception:  # noqa: BLE001 -- classification never changes the answer
+        return "recoverable"
+
+
+def _log_fail_open(host: str, event: HostEvent, kind: str, cause: str, answer: str, started: float) -> None:
+    """One `door-fail-open.log` row per neutral-unknown or degraded result, the door's line shape plus `class=`.
+
+    An irreversible-class row also warns on stderr (DR-402 loud allow). Never raises, never changes the answer."""
+    try:
+        from datetime import datetime, timezone
+
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.atomic_append import append_line
+
+        klass = _fail_open_class(event)
+        session = "".join((event.session_id or "").split()) or "-"
+        op = ":".join(p for p in (event.event, event.tool_name) if p) or "-"
+        elapsed = int((time.monotonic() - started) * 1000)
+        line = "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%d op=%s door_pid=- leg=shim leg_ms=%d class=%s answer=%s cause=%s\n" % (
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), session, kind, int(DIAL_BUDGET_SECS * 1000),
+            elapsed, op, elapsed, klass, answer, " ".join(("%s %s" % (host, cause)).split())[:160])
+        state = settings_home() / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        append_line(state / "door-fail-open.log", line.encode("utf-8"))
+        if klass == "irreversible" and answer == "neutral":
+            sys.stderr.write("coordinator: the guard did not run on an irreversible-class command (%s); allowed loudly.\n" % cause)
+    except Exception:  # noqa: BLE001 -- a failed log write never changes the answer
+        return
 
 
 def _verdict(response: Any) -> Optional[Dict[str, Any]]:
@@ -126,11 +185,12 @@ def _verdict(response: Any) -> Optional[Dict[str, Any]]:
     return result if isinstance(result, dict) else None
 
 
-def _degrade(kind_name: str, cause: str) -> None:
+def _degrade(kind_name: str, cause: str, session_id: str = "", op: str = "") -> None:
     try:
         from coordinator_core.warm import telemetry
 
-        telemetry.record_degrade(kind=getattr(telemetry, kind_name), cause=cause)
+        extra = {k: v for k, v in (("session_id", session_id), ("op", op)) if v}
+        telemetry.record_degrade(kind=getattr(telemetry, kind_name), cause=cause, **extra)
     except Exception:  # noqa: BLE001 -- telemetry never breaks the hook
         return
 
@@ -398,6 +458,7 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     previous = os.environ.get(_SESSION_ENV)
     if event.session_id:
         os.environ[_SESSION_ENV] = event.session_id
+    started = time.monotonic()
     try:
         response, timed_out = _budgeted(_request(engine_event), DIAL_BUDGET_SECS)
     finally:
@@ -407,15 +468,7 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
             os.environ[_SESSION_ENV] = previous
     verdict = _verdict(response)
     if verdict is not None:
-        verdict = dict(verdict)
-        named = verdict.pop("guards_evaluated", None)
-        warm_guards = [str(g) for g in named] if isinstance(named, list) and named else _chain_guards(event, engine_event)
-        nested = verdict.get("hookSpecificOutput")
-        warm_deny = "deny" in (verdict.get("permissionDecision"), verdict.get("decision"),
-                               nested.get("permissionDecision") if isinstance(nested, Mapping) else None)
-        _note("warm", [(g, "engine") for g in ["backstop"] + warm_guards],
-              warm_deny and any(g in _BACKSTOP_CLASS_GUARDS for g in warm_guards))
-        return adapter.render(event, _with_nag(host, event, engine_event, verdict))
+        return _warm_answer(host, adapter, event, engine_event, verdict)
     from coordinator_core.host_hooks import backstop
 
     denied = backstop.match(event)
@@ -424,18 +477,26 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         rows += [("backstop:%s" % g, v) for g, v in backstop.take_trace() if v == "deny"]
     _note("cold", rows, denied is not None)
     if denied is not None:
+        _log_fail_open(host, event, "hook_timeout" if timed_out else "cold_run", "backstop answered, no engine verdict",
+                       "backstop", started)
         return adapter.render(event, denied)
+    late = _verdict(_late_response()) if timed_out else None
+    if late is not None:
+        return _warm_answer(host, adapter, event, engine_event, late)
     # Trap: the nag must answer before the cold guard chain. That chain costs ~800ms of process time, so
     # under the host guard's 500ms wall it was killed every time and the nag never reached any non-Claude EM.
     # The backstop above still holds the irreversible denies, and no other guard may deny recoverable work.
+    kind, cause = _degrade_kind(timed_out)
     nag = _nag_text(host, event, engine_event)
     if nag:
+        _log_fail_open(host, event, kind, cause, "nag", started)
         return adapter.render(event, {"additionalContext": nag})
     if host == HOST_MUSE:
         nudged = _write_nudge_verdict(event, engine_event)
         if nudged is not None:
             denied_write = nudged.get("permissionDecision") == "deny"
             _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
+            _log_fail_open(host, event, kind, cause, "cold", started)
             return adapter.render(event, nudged)
     cold = _cold_verdict(event, engine_event)
     if cold is not None:
@@ -443,14 +504,35 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         denier = next((g for g, v in trace if v == "deny"), None)
         _note("cold", [("backstop", "allow")] + trace, denier in _BACKSTOP_CLASS_GUARDS)
     if cold:
+        _log_fail_open(host, event, kind, cause, "cold", started)
         return adapter.render(event, _with_nag(host, event, engine_event, cold))
-    if timed_out:
-        _degrade("KIND_HOOK_TIMEOUT", "host_hooks.shim %s: engine dial exceeded %.0fms" % (host, DIAL_BUDGET_SECS * 1000))
-    else:
-        _degrade("KIND_COLD_RUN", "host_hooks.shim %s: no engine verdict" % host)
+    op = ":".join(p for p in (event.event, event.tool_name) if p)
+    _degrade("KIND_HOOK_TIMEOUT" if timed_out else "KIND_COLD_RUN", "host_hooks.shim %s: %s" % (host, cause),
+             event.session_id, op)
+    _log_fail_open(host, event, kind, cause, "neutral", started)
     if cold is not None:
         return adapter.render(event, cold)
     return neutral_fallback(host)
+
+
+def _degrade_kind(timed_out: bool) -> tuple:
+    """(row kind, cause) for a dial that returned no verdict."""
+    if timed_out:
+        return "hook_timeout", "engine dial exceeded %.0fms" % (DIAL_BUDGET_SECS * 1000)
+    return "cold_run", "no engine verdict"
+
+
+def _warm_answer(host: str, adapter: Any, event: HostEvent, engine_event: Mapping[str, Any], verdict: Dict[str, Any]) -> Dict[str, Any]:
+    """The host-shaped answer for a verdict the engine computed."""
+    verdict = dict(verdict)
+    named = verdict.pop("guards_evaluated", None)
+    warm_guards = [str(g) for g in named] if isinstance(named, list) and named else _chain_guards(event, engine_event)
+    nested = verdict.get("hookSpecificOutput")
+    warm_deny = "deny" in (verdict.get("permissionDecision"), verdict.get("decision"),
+                           nested.get("permissionDecision") if isinstance(nested, Mapping) else None)
+    _note("warm", [(g, "engine") for g in ["backstop"] + warm_guards],
+          warm_deny and any(g in _BACKSTOP_CLASS_GUARDS for g in warm_guards))
+    return adapter.render(event, _with_nag(host, event, engine_event, verdict))
 
 
 def run(host: str, stdin_text: str) -> Dict[str, Any]:

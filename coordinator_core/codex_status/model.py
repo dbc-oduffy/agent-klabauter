@@ -315,8 +315,11 @@ def ingest(state: dict, event: dict, source: dict) -> None:
         return
     if kind == "turn_context":
         model = payload.get("model")
-        source.update(model=model, effort=payload.get("effort"), speed=payload.get("service_tier"))
-        configure(owner, model, payload.get("effort"), payload.get("service_tier"), event.get("timestamp"))
+        mode = payload.get("collaboration_mode")
+        settings = mode.get("settings") if isinstance(mode, dict) else None
+        effort = payload.get("effort") or (settings.get("reasoning_effort") if isinstance(settings, dict) else None)
+        source.update(model=model, effort=effort, speed=payload.get("service_tier"))
+        configure(owner, model, effort, payload.get("service_tier"), event.get("timestamp"))
         if owner.get("configuration_at") == epoch(event.get("timestamp")):
             owner.pop("auto_compact_limit", None)
             owner["auto_compact_scope"] = payload.get("model_auto_compact_token_limit_scope")

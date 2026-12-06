@@ -60,5 +60,5 @@ def test_no_timeout_parameter():
 def test_pid_probe_is_proc_pid_alive():
     from _unimatrix import proc
     assert turn_liveness.pid_alive is proc.pid_alive
-    assert run(await_until_dead(lambda: None, lambda: turn_liveness.pid_alive(os.getpid()) and False, interval=0)) is None
     assert turn_liveness.pid_alive(os.getpid()) is True
+    assert run(await_until_dead(lambda: None, lambda: False, interval=0)) is None

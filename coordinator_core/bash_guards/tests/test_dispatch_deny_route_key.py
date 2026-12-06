@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.bash_guards import dispatch
 from coordinator_core.bash_guards._advisory_value import AdvisoryValue
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
@@ -30,7 +31,7 @@ def _deny(name: str) -> AlternativeRecord:
 def _seed_readme(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    d = tmp_path / ".coordinator-claude-settings" / "coordinator-claude" / "docs" / "wiki" / "guard-routes"
+    d = default_settings_home(tmp_path) / "coordinator-claude" / "docs" / "wiki" / "guard-routes"
     d.mkdir(parents=True)
     (d / "README.md").write_text("index", encoding="utf-8")
 

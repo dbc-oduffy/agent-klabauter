@@ -18,8 +18,7 @@
 # none was resolvable). Falls back to `python.exe` on PATH, then `py -3` -- when
 # the baked value is empty, still the unsubstituted token, OR names a path that
 # is no longer on disk. That fallback also tries a host-local %LOCALAPPDATA%
-# resolution cache first (see DR-303, docs/decisions/DR-303-windows-spawn-
-# economics-is-a-fix-not-a-desig.md) -- what makes a `~/.claude` synced
+# resolution cache first -- what makes a `~/.claude` synced
 # between a Mac and a Windows box self-healing instead of a permanent hard
 # failure: each launcher carries the OTHER platform's interpreter path, and
 # falling back on non-existence is the only repair that is correct on whichever
@@ -40,7 +39,7 @@ if ($_pybin -ne '') {
     if ($_piped) { $input | & $_pybin $_entry @args } else { & $_pybin $_entry @args }
     exit $LASTEXITCODE
 }
-# Host-local resolution cache (DR-303 / windows-interpreter-bake-is-empty):
+# Host-local resolution cache (windows-interpreter-bake-is-empty):
 # %LOCALAPPDATA% never syncs between machines, unlike the settings-home a
 # bake is written into, so it cannot be poisoned by a Mac/Windows-synced
 # home the way a bake can. Mirrors the bake's own Test-Path self-heal: a

@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core import atomic_replace
 from coordinator_core.ops.dispatch_emit import ask_contract
+from coordinator_core.ops.workflow_fire import fire_owner_index
 from coordinator_core.tui_status import session_status as status
 
 
@@ -213,6 +214,7 @@ def put_fire(registry, owner, fire_id, run_id, **extra):
     record = {"fire_id": fire_id, "executor": "headless", "state": "running", "run_id": run_id,
               "caller_session_id": owner.session_id, "registration_generation": owner.generation, **extra}
     (registry / f"{fire_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    fire_owner_index.record_owner_entry(registry, record)
 
 
 def put_phase(registry, fire_id, label):

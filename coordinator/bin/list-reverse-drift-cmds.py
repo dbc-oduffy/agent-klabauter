@@ -49,11 +49,18 @@ def _prepare_agent_klabauter_root() -> None:
     agent_klabauter_root = require_dispatch_engine_on_path()
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.message("list-reverse-drift-cmds.py", exc, effect=engine_failure.EFFECT_NOT_RUN)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"list-reverse-drift-cmds.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     from coordinator_core.cli_entry import run_op_main
@@ -61,10 +68,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         code = run_op_main("coordinator_core.ops.list_reverse_drift_cmds", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"list-reverse-drift-cmds.py: coordinator_core.ops.list_reverse_drift_cmds not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 1
 
     return code

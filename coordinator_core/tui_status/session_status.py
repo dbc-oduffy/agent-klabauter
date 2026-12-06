@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
@@ -99,6 +99,25 @@ def registered_session_owner(session_id: str) -> SessionOwner | None:
     cwd = row.get("cwd")
     repo_root = Path(cwd) if isinstance(cwd, str) and Path(cwd).is_absolute() else None
     return SessionOwner(session_id, generation, alias, repo_root, observed_at)
+
+
+def _with_run_view(root: Path, run: SessionRun | None) -> SessionRun | None:
+    """`run` with `next_action` and `freshness` filled from its fire's `run_view`; unchanged when no fire record reads.
+
+    Applied only to a run read back through a binding that names its fire; an unbound recovery keeps no tail."""
+    if run is None or not run.fire_id or (run.next_action is not None and run.freshness is not None):
+        return run
+    try:
+        from coordinator_core.ops.workflow_fire import fire
+        from coordinator_core.ops.workflow_fire.run_feed import run_view
+
+        record = fire._read_record(fire._record_path(fire._registry_dir(str(root)), run.fire_id))
+        if not isinstance(record, dict) or record.get("fire_id") != run.fire_id:
+            return run
+        view = run_view(root, record)
+        return replace(run, next_action=run.next_action or view["next_action"], freshness=run.freshness or view["freshness"])
+    except (AttributeError, ImportError, OSError, TypeError, ValueError, KeyError):  # a missing view leaves the tail off
+        return run
 
 
 class SessionStatusStore:
@@ -227,6 +246,8 @@ class SessionStatusStore:
                 if run is None:
                     run = session_run_status(root, session_id, binding["run_id"], include_phase=True,
                                              generation=owner.generation, allow_unfired=True)
+                if binding.get("fire_id"):
+                    run = _with_run_view(root, run)
                 # The engine record must have been read while this binding was current.
                 if path.read_bytes() == raw:
                     break

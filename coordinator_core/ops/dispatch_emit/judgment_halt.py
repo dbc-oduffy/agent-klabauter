@@ -5,13 +5,15 @@ Leaf module: it never imports ask_compose, so the composer can import it at load
 
 from __future__ import annotations
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import FANOUT_OP
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
 NEXT_ACTION_KIND = "rule_and_refire"
 REVISE_OP = "workflow.revise"
 
-_INVOKE = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+def _invoke() -> str:
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
 
 
 def rule_and_refire_next_action_js(plan_js: str, rulings_js: str, refire_js: str) -> str:
@@ -23,7 +25,7 @@ def rule_and_refire_next_action_js(plan_js: str, rulings_js: str, refire_js: str
     revise = (
         "{ op: " + _js_string_literal(REVISE_OP)
         + ", note_per_ruling: (" + rulings_js + ").map((r) => r.id)"
-        + ", call: " + _js_string_literal(f"{_INVOKE} {REVISE_OP} (run_id; one note per ruling id, each starting with its J<n> id: ")
+        + ", call: " + _js_string_literal(f"{_invoke()} {REVISE_OP} (run_id; one note per ruling id, each starting with its J<n> id: ")
         + " + (" + rulings_js + ").map((r) => r.id).join(', ') + ')' }"
     )
     return (
@@ -61,7 +63,7 @@ def pull_split_prompt(plan_js: str, sizing_js: str) -> str:
         + " + (" + confirm + " ? " + lit(
             "confirm_split is set: return the slices only and run nothing. "
         ) + " : " + lit(
-            f"Then run `{_INVOKE} {FANOUT_OP} '"
+            f"Then run `{_invoke()} {FANOUT_OP} '"
             "{\"slices\": <your slices, as JSON>, \"parent_sizing\": \""
         ) + " + " + sizing_js + " + " + lit(
             "\"}'` (a single quote inside the JSON is written '\\''), and return its JSON reply as "

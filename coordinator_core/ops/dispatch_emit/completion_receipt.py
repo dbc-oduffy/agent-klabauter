@@ -193,13 +193,17 @@ def _observed(record: Optional[dict]) -> str:
     return "criterion not recorded"
 
 
-def _prose(done_ids: list, incomplete_ids: list, record: Optional[dict]) -> str:
+def _prose(done_ids: list, incomplete_ids: list, record: Optional[dict], owed_after_publish: tuple = ()) -> str:
     concluded = ", ".join(done_ids) if done_ids else "none"
     remains = ", ".join(incomplete_ids) if incomplete_ids else "none"
+    owed = ""
+    if owed_after_publish:
+        named = ", ".join(f"{o.get('row')} (register row {o.get('id')})" for o in owed_after_publish)
+        owed = f"\n## Owed after publish\n\n{named}\n"
     return (
         f"## Concluded\n\n{concluded}\n\n"
         f"## Observed\n\n{_observed(record)}\n\n"
-        f"## Remains\n\n{remains}\n"
+        f"## Remains\n\n{remains}\n{owed}"
     )
 
 
@@ -269,9 +273,11 @@ def build_run_receipts(
     branch: Optional[str],
     now: str,
     local: bool = False,
+    owed_after_publish: tuple = (),
 ) -> list[tuple[dict, str]]:
     """One ``(frontmatter, prose)`` receipt per baton the run claimed; ``local`` homes each under
     ``.coordinator-local/`` (a warp ask run, whose product commit names it by trailer).
+    ``owed_after_publish`` (``[{id, row, command}]``) is named in the prose under ``## Owed after publish``.
 
     Plan and warp runs record ``run.kind: execute-plan``; a run whose marker names a
     minted mise spine records ``mise-en-place`` (plan § D3). ``[]`` when no baton or
@@ -283,7 +289,7 @@ def build_run_receipts(
     run_id = Path(script_path).stem
     started_at = _started_at(worktree_root, script_path)
     actual = _actual_loe(worktree_root, session_id)
-    prose = _prose(list(done_ids), list(incomplete_ids), record)
+    prose = _prose(list(done_ids), list(incomplete_ids), record, tuple(owed_after_publish))
     common = dict(
         run_id=run_id, started_at=started_at, branch=branch, base_sha=base_sha, now=now,
         prose=prose, local=local,

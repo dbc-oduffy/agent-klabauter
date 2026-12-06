@@ -67,7 +67,10 @@ def main(argv: list[str]) -> int:
     try:
         mod = _load_op()
     except (RuntimeError, ImportError) as exc:
-        print(f"pm-turns: engine unavailable: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("pm-turns", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_TRANSPORT
 
     if args.verb == "window":

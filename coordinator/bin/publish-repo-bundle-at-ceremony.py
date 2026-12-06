@@ -80,14 +80,16 @@ _ADMISSION_PREFIX = "admission: "
 
 def _settings_home() -> Path:
     """Same two-rung precedence every settings-home reader in this repo uses:
-    COORDINATOR_SETTINGS_HOME, else ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings.
-    Pure path arithmetic -- never reads a file to resolve this.
+    COORDINATOR_SETTINGS_HOME, else ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings
+    (the legacy .coordinator-claude-settings while only that exists).
+    Pure path arithmetic -- a stat or two, never a file read.
     """
+    base = Path(os.environ.get("CLAUDE_HOME") or str(Path.home()))
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(override)
-    home = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(home) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _resolve_registry_key(key: str) -> tuple[str | None, str | None]:

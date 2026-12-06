@@ -35,11 +35,12 @@ def _git_toplevel(start: Path) -> Path | None:
 
 
 def _settings_home() -> Path:
+    base = Path(os.environ.get("CLAUDE_HOME") or str(Path.home()))
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if env:
+    if env and not (new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(env)
-    base = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(base) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def default_log_path(cmd0: str, cwd: Path, now: float | None = None) -> Path:

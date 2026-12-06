@@ -69,22 +69,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"detect-project-runtime.py: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("detect-project-runtime.py", exc, effect="The detection did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"detect-project-runtime.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("detect-project-runtime.py", exc, effect="The detection did not run; the run continues."), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.detect_project_runtime", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"detect-project-runtime.py: coordinator_core.ops.detect_project_runtime not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("detect-project-runtime.py", exc, effect="The detection did not run; the run continues."), file=sys.stderr)
         return 0
 
     return code

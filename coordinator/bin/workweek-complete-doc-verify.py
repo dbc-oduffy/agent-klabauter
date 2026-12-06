@@ -12,7 +12,9 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as exc:
-        print(f"{Path(__file__).name}: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("workweek-complete-doc-verify", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
 
     from coordinator_core.cli_entry import run_op_main

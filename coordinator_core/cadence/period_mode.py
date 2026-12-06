@@ -8,12 +8,13 @@ compared by DoE's parity test against its `cadence-period-mode-fragment.json`.
 
 from __future__ import annotations
 
-import os
 import tomllib
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
+
+from coordinator_core._settings_home import settings_home
 
 CATCH_UP_FLAG = "--catch-up"
 CONCLUDE_FLAG = "--conclude"
@@ -100,11 +101,7 @@ _REGISTRY_CACHE: dict[str, dict[str, object]] = {}
 
 
 def _machine_local_dir() -> Path:
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if not home:
-        base = os.environ.get("CLAUDE_HOME") or str(Path.home())
-        home = str(Path(base) / ".coordinator-claude-settings")
-    return Path(home) / "machine-local"
+    return settings_home() / "machine-local"
 
 
 def _registry_values() -> dict[str, object]:

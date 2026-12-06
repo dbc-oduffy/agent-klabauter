@@ -35,10 +35,9 @@ from coordinator_core.codex_runner.sandbox_preflight import (
     SandboxSetupRefused,
 )
 from coordinator_core import tenant_priority
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.review import _LIMIT_MARKERS, _build_env, _usage
-
-EXECUTE_TIMEOUT_S = 3600
 
 class ChunkRefused(ValueError):
     """The chunk cannot be run: absent from the spine, excluded, or declaring no writes."""
@@ -184,7 +183,7 @@ def _run_shaped(req: RunRequest, run_id: str, run_dir: Path, on_spawn: OnSpawn, 
         argv = resolve_codex()
     except CodexUnavailable as exc:
         return RunResult(run_id=run_id, status=STATUS_FAILED, error=f"codex unavailable: {exc}")
-    argv = codex_family_stage_argv(argv, build_prompt(chunk))
+    argv = codex_family_stage_argv(argv, *reduction("codex", "code"), build_prompt(chunk))
 
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -208,19 +207,11 @@ def _run_shaped(req: RunRequest, run_id: str, run_dir: Path, on_spawn: OnSpawn, 
             return RunResult(run_id=run_id, status=STATUS_FAILED, error=f"codex spawn failed: {exc}")
         try:
             on_spawn(proc.pid)
+            stdout_text, _ = proc.communicate()
         except BaseException:
             proc.kill()
             proc.communicate()
             raise
-        try:
-            stdout_text, _ = proc.communicate(timeout=EXECUTE_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            return RunResult(
-                run_id=run_id, status=STATUS_FAILED, codex_pid=proc.pid,
-                error=f"codex timed out after {EXECUTE_TIMEOUT_S}s",
-            )
         lines = (stdout_text or "").splitlines()
         code = proc.returncode
     (run_dir / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")

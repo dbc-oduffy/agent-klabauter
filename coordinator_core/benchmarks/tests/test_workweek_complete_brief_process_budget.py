@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.benchmarks import workweek_complete_brief_full_path as brief_fixture
 from coordinator_core.benchmarks.isolated_clone import WarmEngineBootTimeout, booted_warm_engine
 from coordinator_core.benchmarks.process_time import (
@@ -50,7 +51,7 @@ _CALL_TIMEOUT_S = 120
 # Resolved at import: the suite root's conftest quarantines HOME for unmarked tests.
 _SETTINGS_HOME = Path(
     os.environ.get("COORDINATOR_SETTINGS_HOME")
-    or Path(os.path.expanduser("~")) / ".coordinator-claude-settings"
+    or default_settings_home(Path(os.path.expanduser("~")))
 )
 _ENTRY_DOOR = _SETTINGS_HOME / "bin" / f"{_ENTRYPOINT}.exe"
 _PING_DOOR = _SETTINGS_HOME / "bin" / "coordinator-invoke.exe"

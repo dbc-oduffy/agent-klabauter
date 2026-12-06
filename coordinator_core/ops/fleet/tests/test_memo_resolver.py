@@ -46,7 +46,7 @@ def _drop_settings_home_override(monkeypatch):
     every test in this module.
 
     Every fixture here builds its registry under
-    ``<CLAUDE_HOME>/.coordinator-claude-settings/machine-local`` and then points
+    ``<CLAUDE_HOME>/.agent-coordinator-settings/machine-local`` and then points
     ``CLAUDE_HOME`` at it — which only works while
     ``_settings_home.settings_home()`` derives the settings home from
     CLAUDE_HOME. That resolver checks ``COORDINATOR_SETTINGS_HOME`` FIRST, and
@@ -79,7 +79,7 @@ def _make_claude_home(
     tmp_path: Path, receiver_repos: dict[str, Path], *, make_checkouts: bool = True,
 ) -> Path:
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     lines = []
@@ -110,14 +110,14 @@ def _install_doe_manifest(claude_home: Path, content_root: Path, manifest: dict)
     (schemas_dir / "coordinator-registry.manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
     )
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True, exist_ok=True)
     (machine_local / ".coordinator-content-root").write_text(str(content_root), encoding="utf-8")
 
 
 class TestReadRegistryReposNestedTable:
     def _home(self, tmp_path, monkeypatch, body):
-        machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+        machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
         (machine_local / "registry.local.toml").write_text(body, encoding="utf-8")
@@ -160,7 +160,7 @@ class TestReadRegistryReposFailLoud:
         assert read_registry_repos() == {}
 
     def test_raises_on_corrupt_registry_file(self, tmp_path, monkeypatch):
-        machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+        machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text(
             'schema = 1\n"repos.broken" = "unterminated\n', encoding="utf-8"
@@ -171,7 +171,7 @@ class TestReadRegistryReposFailLoud:
             read_registry_repos()
 
     def test_corrupt_registry_does_not_fall_back_to_folder_scan(self, tmp_path, monkeypatch):
-        machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+        machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("not [ valid toml =", encoding="utf-8")
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "claude-home"))
@@ -355,7 +355,7 @@ class TestResolveReceiverInboxZeroMatch:
         assert all_repos["repos.gadget_repo"] == str(receiver_repo)
 
     def test_registry_read_failure_propagates(self, tmp_path, monkeypatch):
-        machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+        machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("not [ valid toml =", encoding="utf-8")
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "claude-home"))
@@ -574,7 +574,7 @@ class TestCanonicalReceiverId:
             canonical_receiver_id("central-em")
 
     def test_registry_read_failure_propagates(self, tmp_path, monkeypatch):
-        machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+        machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("not [ valid toml =", encoding="utf-8")
         claude_home = tmp_path / "claude-home"
@@ -648,7 +648,7 @@ class TestResolveSelfEmId:
     ):
         self_repo = tmp_path / "some-repo"
         self_repo.mkdir()
-        machine_local = tmp_path / "claude-home" / ".coordinator-claude-settings" / "machine-local"
+        machine_local = tmp_path / "claude-home" / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("not [ valid toml =", encoding="utf-8")
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "claude-home"))
@@ -684,7 +684,7 @@ def _install_flat_mirror_manifest(claude_home: Path, content_root: Path, manifes
     (schemas_dir / "coordinator-registry.manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
     )
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True, exist_ok=True)
     (machine_local / ".coordinator-content-root").write_text(str(content_root), encoding="utf-8")
 
@@ -707,7 +707,7 @@ class TestDoeIdentityContentLayouts:
     def test_bare_directory_warns_and_returns_empty(self, tmp_path, monkeypatch, caplog):
         claude_home = _make_claude_home(tmp_path, {_DOE_KEY: tmp_path / "bare"})
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
-        machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+        machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
         (machine_local / ".coordinator-content-root").write_text(str(tmp_path / "bare"), encoding="utf-8")
 
         with caplog.at_level("WARNING"):
@@ -716,7 +716,7 @@ class TestDoeIdentityContentLayouts:
 
 
 def _add_mirrors(claude_home: Path, mirrors: dict[str, dict[str, str]]) -> None:
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     lines = ["schema = 1"]
     for key, fields in mirrors.items():
         lines.append(f"\n[publish.mirrors.{key}]")
@@ -757,7 +757,7 @@ class TestPublishMirrorReroute:
         gem = tmp_path / "gem-box"
         (gem / ".git").mkdir(parents=True)
         local = (
-            claude_home / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
+            claude_home / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
         )
         local.write_text(
             local.read_text(encoding="utf-8")
@@ -799,7 +799,7 @@ class TestPublishMirrorReroute:
             "agent_klabauter": {"owner": "gadget-owner-em", "path": str(mirror)},
         })
         local = (
-            claude_home / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
+            claude_home / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
         )
         local.write_text(
             local.read_text(encoding="utf-8")
@@ -969,7 +969,7 @@ class TestExternalWorkspaceReceiverRefused:
         home = _make_claude_home(tmp_path, repos)
         ws = tmp_path / "ws"
         (ws / "sub" / ".git").mkdir(parents=True)
-        local = home / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
+        local = home / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
         local.write_text(
             local.read_text(encoding="utf-8")
             + f'[external_workspaces.p4_x]\npath = "{ws.as_posix()}"\n'
@@ -984,7 +984,7 @@ class TestExternalWorkspaceReceiverRefused:
 
         ws = self._setup(tmp_path, monkeypatch, {})
         home = Path(os.environ["CLAUDE_HOME"])
-        local = home / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
+        local = home / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
         local.write_text(
             f'"repos.gadget_repo" = "{(ws / "sub").as_posix()}"\n'
             + local.read_text(encoding="utf-8"),

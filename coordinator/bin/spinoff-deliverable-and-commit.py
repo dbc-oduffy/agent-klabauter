@@ -133,11 +133,11 @@ def main(argv: list[str]) -> int:
 
     try:
         read_frontmatter_field = _import_ops()
-    except RuntimeError as exc:
-        print(f"spinoff-deliverable-and-commit.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(f"spinoff-deliverable-and-commit.py: coordinator_core ops not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("spinoff-deliverable-and-commit.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if args.subcommand == "resolve-origin-handoff-id":

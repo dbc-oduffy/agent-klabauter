@@ -341,7 +341,9 @@ def main(argv: list[str]) -> int:
         try:
             result = assert_empty(args.this_repo_root)
         except RuntimeError as exc:
-            print(f"{Path(__file__).name}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            import engine_failure
+
+            print(engine_failure.message(Path(__file__).name, exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
             return 1
         print(json.dumps(result, indent=2))
         # DELIBERATE DIVERGENCE from `learn-lessons-roots.py`'s exit-0-always convention,

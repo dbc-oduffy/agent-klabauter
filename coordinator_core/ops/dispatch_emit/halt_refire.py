@@ -7,6 +7,7 @@ refire reads rides under `input`.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 
@@ -22,16 +23,15 @@ from coordinator_core.ops.dispatch_emit.run_truth_contract import MutationReply
 
 REFIRE_KIND = "refire"
 APPLIED_KEY = "applied"
+# The `halted` kind whose refire lands the cycle's runs jointly; equals `halted_run.CO_TENANT_HALT_BY_CAUSE["co_tenant_cycle"]`.
+CO_TENANT_CYCLE_HALT = "co_tenant_cycle"
 REFUSED_KEY = "refused"
 EXIT_KIND = "exit"
 ROUTE_REVIEW_ONLY = "review-only"
 ROUTE_REVISE = "revise"
 ROUTE_ADOPT = "adopt"
 ROUTE_LANDED = "landed"
-ROUTE_HEADLESS = "headless"
-EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED, ROUTE_HEADLESS)
-# invariant: equals the literal in research_belt_legs' `_beltLeg` catch (a test pins it).
-CAUSE_ENGINE_OP_UNAVAILABLE = "engine_op_unavailable"
+EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED)
 # Twin of review_mint.execute_review.NO_SLICES_HALT (this leaf cannot import it); a test pins equality.
 NO_SLICES_HALT_PREFIX = "review prep returned no slices"
 # plan-blitz's `agentIncidents[].kind` for a roster it could not read: a refire re-enters the same read.
@@ -77,6 +77,8 @@ LEGACY_INPUT_KIND = {
 
 # ask_compose's HALT_USAGE_LIMIT, spelled out because this module must not import ask_compose.
 HALT_USAGE_LIMIT = "usage_limit"
+HALT_STAGE_AGENT_REFUSED = "stage_agent_refused"
+NO_REPLAN_HALTS = (HALT_USAGE_LIMIT, HALT_STAGE_AGENT_REFUSED)
 INPUT_BY_HALT = {HALT_DESIGN_REVIEW: "touchpoint", HALT_USAGE_LIMIT: "wait"}
 
 ENVELOPE_EXEMPT_KINDS = ("parked", "no-op")
@@ -125,8 +127,12 @@ def refire_next_action(
     `detect_host()`; an engine-ask `call` is rendered host-native by `host_native_call`. A `halted` in
     REPLAN_HALTS makes the envelope `kind` REPLAN_KIND; every other field keeps the refire shape.
     """
-    call = host_native_call(call, detect_host() if host is None else host) if op == OP_ENGINE_ASK else call
-    resume = {"run_id": run_id, "sizing": sizing, "halted": halted, "stage": stage}
+    native_host = detect_host() if host is None else host
+    rendered = host_native_call(call, native_host) if op == OP_ENGINE_ASK else call
+    if rendered != call and (refusal := identity_refusal(native_host)):
+        detail = refusal if detail is None else f"{refusal} | {detail}"
+    call = rendered
+    resume ={"run_id": run_id, "sizing": sizing, "halted": halted, "stage": stage}
     phase = HALT_PHASE.get(halted)
     if phase is not None:
         resume[RESUME_PHASE_KEY] = phase
@@ -144,7 +150,10 @@ def refire_next_action(
 
 
 def refire_applied(run_id: str, halted: str, phase: str | None) -> list[str]:
-    """What the refire re-arms: the halted run, its halt kind and the phase it resumes at."""
+    """What the refire re-arms: the halted run, its halt kind and the phase it resumes at. A `co_tenant_cycle` halt
+    is not re-armed: its refire starts the joint landing of the cycle."""
+    if halted == CO_TENANT_CYCLE_HALT:
+        return [f"start the joint landing of the {halted} halt of run {run_id}"]
     where = f" at phase {phase}" if phase is not None else " as a full pass"
     verb = "replan" if halted in REPLAN_HALTS else "re-arm"
     return [f"{verb} {halted} halt of run {run_id}{where}"]
@@ -266,11 +275,48 @@ def detect_host(env: dict | None = None) -> str | None:
     return prov.vendor if prov is not None and prov.vendor in NO_WORKFLOW_HOSTS else None
 
 
-def host_native_call(call: str, host: str | None) -> str:
+#: The composing session's id: a resume command printed for a Workflow-less host carries it, as the op requires.
+RESUME_SESSION_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("resume_session_id", default=None)
+
+
+def _env_session_id(host: str | None) -> str | None:
+    """The composing session's own id from the host identity env (the source `detect_host` reads), else None."""
+    import os
+
+    from coordinator_core.git.agent_provenance import UNKNOWN, detect_agent_provenance
+
+    prov = detect_agent_provenance(os.environ)
+    if prov is None or (host is not None and prov.vendor != host) or not prov.session or prov.session == UNKNOWN:
+        return None
+    return prov.session
+
+
+def composing_session_id(host: str | None, session_id: str | None = None) -> str | None:
+    """`session_id`, else the bound `RESUME_SESSION_ID`, else the host identity env's session; None when none resolves."""
+    return session_id or RESUME_SESSION_ID.get() or _env_session_id(host)
+
+
+def identity_refusal(host: str | None) -> str | None:
+    """The typed refusal naming the missing `session_id` key when no session resolves for `host`, else None."""
+    if composing_session_id(host):
+        return None
+    return (
+        f"identity-unresolved: session_id missing for the {host} submit; set COORDINATOR_AGENT_SESSION "
+        "(or CODEX_THREAD_ID / ANTIGRAVITY_CONVERSATION_ID) or add session_id to the printed call"
+    )
+
+
+def native_identity(host: str, session_id: str | None = None) -> dict:
+    """The `session_id` (when resolvable) and `caller` a CLI submit on `host` must carry to be runnable as printed."""
+    sid = composing_session_id(host, session_id)
+    return {**({"session_id": sid} if sid else {}), "caller": f"{host}-em"}
+
+
+def host_native_call(call: str, host: str | None, session_id: str | None = None) -> str:
     """`call` as the host runs it: an engine-ask `Workflow(...)` call becomes the CLI submit on a Workflow-less host.
 
     Any other call, or a Claude host, comes back unchanged. `resume_run_id` rides into the submit
-    (`engine_ask_submit._EXTRA_KEYS`), which resumes the halted run.
+    (`engine_ask_submit._EXTRA_KEYS`), which resumes the halted run; `session_id` and `caller` ride with it.
     """
     from coordinator_core.warp_fire import NO_WORKFLOW_HOSTS
 
@@ -283,6 +329,7 @@ def host_native_call(call: str, host: str | None) -> str:
         return call
     if not isinstance(args, dict):
         return call
+    args = {**args, **native_identity(host, session_id)}
     return f"{INVOKE_SUBMIT} '{json.dumps(args, separators=(',', ':'))}'"
 
 
@@ -359,7 +406,7 @@ def reviewer_unready_js(blitz_js: str, retry_re_js: str) -> str:
 
 
 def _exit_route_js(run_id_js: str, sizing_js: str = "_sizingRel") -> str:
-    """JS `_exitRoute(refused)` for a NON_REFIRE refusal, plus the cause-unchanged exits `_rosterExit` and `_headlessExit`."""
+    """JS `_exitRoute(refused)` for a NON_REFIRE refusal, plus the cause-unchanged exit `_rosterExit`."""
     j = json.dumps
     return "\n".join(
         [
@@ -380,18 +427,7 @@ def _exit_route_js(run_id_js: str, sizing_js: str = "_sizingRel") -> str:
             "      reason: 'The run produced no review, so its commit refuses as unreviewed. A refire reproduces the refusal: re-emit it review-only.' };",
             "  };",
             "  const _causeUnchangedByRefire = () => [_halted.blitz, _halted.blitz && _halted.blitz.regate].some((_b) =>",
-            f"    _b && Array.isArray(_b.agentIncidents) && _b.agentIncidents.some((_i) => _i && _i.kind === {j(ROSTER_UNREADABLE_KIND)}))",
-            f"    || _halted.cause === {j(CAUSE_ENGINE_OP_UNAVAILABLE)};",
-            "  const _headlessExit = () => {",
-            "    const _args = {};",
-            f"    const _s = {sizing_js};",
-            "    if (typeof _s === 'string' && _s) _args.sizing = _s;",
-            "    if (typeof _writes !== 'undefined' && Array.isArray(_writes) && _writes.length) _args.writes = _writes;",
-            f"    _args.resume_run_id = {run_id_js};",
-            f"    return {{ kind: {j(EXIT_KIND)}, route: {j(ROUTE_HEADLESS)},",
-            f"      call: {j(INVOKE_SUBMIT + ' ')} + \"'\" + JSON.stringify(_args) + \"'\",",
-            "      reason: 'This run has no engine op to run the research-belt gate (a native Workflow-tool run binds none), and the agent relay is gone. A Workflow refire throws the same error: resume the run through the headless runner, which binds the engine op.' };",
-            "  };",
+            f"    _b && Array.isArray(_b.agentIncidents) && _b.agentIncidents.some((_i) => _i && _i.kind === {j(ROSTER_UNREADABLE_KIND)}));",
             "  const _rosterExit = () => ({",
             f"    kind: {j(EXIT_KIND)}, route: {j(ROUTE_REVISE)},",
             f"    call: 'workflow.revise {{run_id: ' + {run_id_js} + ', note: <name the plan_review roster fix>}}',",
@@ -440,6 +476,17 @@ def _replan_js() -> str:
     )
 
 
+_HOST_NATIVE_NEEDLE = "JSON.stringify(_a)"
+
+
+def _host_native_js(host: str) -> str:
+    """`_HOST_NATIVE_JS` with the composing session's identity (`native_identity`) merged into the printed submit's args."""
+    ident = json.dumps(native_identity(host))
+    if _HOST_NATIVE_NEEDLE not in _HOST_NATIVE_JS:
+        raise ValueError(f"_HOST_NATIVE_JS no longer carries {_HOST_NATIVE_NEEDLE!r}; the identity merge has nowhere to land")
+    return _HOST_NATIVE_JS.replace(_HOST_NATIVE_NEEDLE, f"JSON.stringify(Object.assign(_a, {ident}))")
+
+
 # JS twin of `host_native_call`, emitted only for a Workflow-less submitter so a Claude script is unchanged.
 _HOST_NATIVE_JS = "\n".join(
     [
@@ -474,12 +521,13 @@ def refire_next_action_js(
     submitter gets the engine-ask call as the CLI submit (`_hostNativeCall`).
     """
     j = json.dumps
-    native = (detect_host() if host is None else host) is not None
+    native_host = detect_host() if host is None else host
+    native = native_host is not None
     return "\n".join(
         [
             _WITH_FOOTPRINT_JS,
             _replan_js(),
-            *([_HOST_NATIVE_JS] if native else []),
+            *([_host_native_js(native_host)] if native else []),
             "function _refireNextAction() {",
             "  if (!_halted || typeof _halted !== 'object') return;",
             _exit_route_js(run_id_js, sizing_js),
@@ -488,7 +536,7 @@ def refire_next_action_js(
             "    return;",
             "  }",
             "  if (_causeUnchangedByRefire()) {",
-            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _halted.cause === {j(CAUSE_ENGINE_OP_UNAVAILABLE)} ? _headlessExit() : _rosterExit();",
+            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _rosterExit();",
             "    return;",
             "  }",
             f"  let _hk = {kind_js};",
@@ -497,7 +545,7 @@ def refire_next_action_js(
             f"  const _legacy = {legacy_js};",
             f"  if (_legacy && typeof _legacy === 'object' && _legacy.kind === {j(REFIRE_KIND)}) return;",
             f"  if (_legacy && typeof _legacy === 'object' && _legacy.kind === {j(REPLAN_KIND)}) return;",
-            "  const _rk = typeof _hk === 'string' && _hk !== " + j(HALT_USAGE_LIMIT) + " ? _replanKind(_halted) : null;",
+            "  const _rk = typeof _hk === 'string' && !" + j(list(NO_REPLAN_HALTS)) + ".includes(_hk) ? _replanKind(_halted) : null;",
             f"  const _legacyKind = {j(LEGACY_INPUT_KIND)};",
             f"  const _byHalt = {j(INPUT_BY_HALT)};",
             f"  const _haltPhase = {j(HALT_PHASE)};",
@@ -518,7 +566,11 @@ def refire_next_action_js(
             f"    call: {'_hostNativeCall(' if native else ''}_withFootprint({call_js}){')' if native else ''},",
             f"    resume: Object.assign({{ run_id: {run_id_js}, sizing: {sizing_js}, halted: _hk, stage: {stage_js} }}, Object.prototype.hasOwnProperty.call(_haltPhase, _hk) ? {{ {j(RESUME_PHASE_KEY)}: _haltPhase[_hk] }} : {{}}),",
             "    input: _input,",
-            "    detail: _detail === undefined ? null : _detail,",
+            *(
+                [f"    detail: {j(refusal)} + (_detail === undefined || _detail === null ? '' : ' | ' + _detail),"]
+                if native and (refusal := identity_refusal(native_host))
+                else ["    detail: _detail === undefined ? null : _detail,"]
+            ),
             f"    {EM_RULE_KEY}: {j(EM_ACTION_AFTER_HALT_RULE)},",
             f"    {APPLIED_KEY}: [(_rk ? 'replan ' : 're-arm ') + _hk + ' halt of run ' + {run_id_js} + (Object.prototype.hasOwnProperty.call(_haltPhase, _hk) ? ' at phase ' + _haltPhase[_hk] : ' as a full pass')],",
             f"    {REFUSED_KEY}: [],",

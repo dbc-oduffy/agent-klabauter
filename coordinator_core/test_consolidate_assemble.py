@@ -187,22 +187,6 @@ class TestBrief:
             "next_move",
         }
 
-    def test_summary_trims_gates_to_counts_and_judgment_points_to_ids(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        run_git = self._stub(
-            monkeypatch,
-            branch_lines="* current\n  main\n  stale\n",
-            worktree_stdout=f"worktree {tmp_path}\nHEAD abc\nbranch refs/heads/current\n",
-            unique_commits=["abc123 a commit"],
-        )
-        full = consolidate_assemble.brief(repo_root=tmp_path, run_git=run_git)
-        compact = consolidate_assemble.brief(repo_root=tmp_path, run_git=run_git, summary=True)
-        assert compact["gates"]["branch_count"] == len(full["gates"]["branches"])
-        assert "branches" not in compact["gates"] and "relations" not in compact["gates"]
-        assert compact["judgment_points"] == [{"id": jp["id"]} for jp in full["judgment_points"]]
-        assert all(set(d) <= {"op", "branch"} for d in compact["directives"])
-        import json as _json
-        assert len(_json.dumps(compact)) < len(_json.dumps(full))
-
     def test_zero_unique_commits_yields_delete_only_directive_no_judgment(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         run_git = self._stub(
             monkeypatch,

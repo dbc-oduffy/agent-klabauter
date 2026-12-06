@@ -167,6 +167,80 @@ def test_a_commit_without_the_rows_closed_trailer_is_unverified_and_reopened(rep
     assert (repo / ROW).exists() and not (repo / ARCHIVE).exists()
 
 
+SHARED = "state/backlog/shared-note.md"
+
+
+def test_stale_rows_sharing_a_touched_file_still_close_beside_triage_rows(repo, monkeypatch):
+    names = [f"n{i}" for i in range(4)] + [f"t{i}" for i in range(2)]
+    for name in names:
+        (repo / "state" / "backlog" / f"{name}.md").write_text(f"row {name}\n", encoding="utf-8")
+    (repo / SHARED).write_text("shared\n", encoding="utf-8")
+    _git(["add", "."], repo)
+    _git(["commit", "-q", "-m", "seed rows"], repo)
+    (repo / SHARED).write_text("shared, edited by a peer\n", encoding="utf-8")
+
+    def close(argv):
+        src = repo / argv[argv.index("--row") + 1]
+        dest = repo / "state" / "backlog" / "archive" / "2026-11" / src.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        src.replace(dest)
+        print(json.dumps({"old": str(src), "new": str(dest)}))
+        return 0
+
+    from coordinator_core.ops.dispatch_emit import grind_landing_select
+
+    monkeypatch.setattr(grind_rows, "cmd_close", close)
+    monkeypatch.setattr(grind_landing_select, "_live_peer_held", lambda _root, paths: {p for p in paths if p == SHARED})
+    rows = []
+    for name in names:
+        row_path = f"state/backlog/{name}.md"
+        stale = name.startswith("n")
+        rows.append(_row(
+            row_id=name, path=row_path, verdict="ruled" if stale else "triage",
+            evidence="Confirmed not reproducing: passes at head (targeted run 6 passed, none skipped)" if stale else "stale",
+            touchedFiles=[row_path, SHARED] if stale else [row_path],
+        ))
+    reply = _call(repo, rows)
+    assert reply["closed"] == names
+    assert reply["error"] is None and not reply.get("dropped")
+    assert (repo / SHARED).read_text(encoding="utf-8") == "shared, edited by a peer\n"
+    assert SHARED not in _git(["show", "--name-only", "--format=", "HEAD"], repo)
+    for name in names:
+        assert not (repo / "state" / "backlog" / f"{name}.md").exists()
+        assert (repo / "state" / "backlog" / "archive" / "2026-11" / f"{name}.md").exists()
+
+
+def test_a_shared_product_edit_row_never_closes(repo, verbs):
+    product = "coordinator_core/shared_edit.py"
+    rows = [_row(row_id=f"p{i}", touchedFiles=[ROW, product]) for i in range(2)]
+    reply = _call(repo, rows)
+    assert reply["closed"] == [] and reply["refused"] == gb.REFUSED_PRODUCT_PATH
+    assert verbs["close"] == [] and (repo / ROW).exists()
+
+
+def test_land_keeps_a_shared_product_path_and_drops_a_shared_record_path(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import land_run_grind
+
+    seen = {}
+    monkeypatch.setattr(land_run_grind, "commit_grind_rows", lambda _r, _g, params: seen.update(params) or {})
+    product, record = "coordinator_core/shared_edit.py", "state/backlog/shared-note.md"
+    closed = [
+        {"row_id": "p0", "path": "state/backlog/p0.md", "new": "state/backlog/archive/p0.md", "touched": [product, record]},
+        {"row_id": "p1", "path": "state/backlog/p1.md", "new": "state/backlog/archive/p1.md", "touched": [product, record]},
+        {"row_id": "s0", "path": "state/backlog/s0.md", "new": "state/backlog/archive/s0.md", "touched": [record]},
+    ]
+    gb._land(repo, RUN, PROFILE, closed, {})
+    paths = {r["row_id"]: r["paths"] for r in seen["grind"]["rows"]}
+    assert paths["p0"] == [product, record, "state/backlog/archive/p0.md"]
+    assert paths["p1"] == [product, record, "state/backlog/archive/p1.md"]
+    assert paths["s0"] == ["state/backlog/archive/s0.md"]
+
+
+def test_a_path_touched_by_one_row_alone_still_lands_with_it(repo, verbs):
+    reply = _call(repo, [_row(touchedFiles=[ROW, ARCHIVE, "state/backlog/own-note.md"])])
+    assert reply["closed"] == ["r1"] and reply["error"] is None
+
+
 def test_a_failed_sweep_is_reported_not_swallowed(repo, verbs):
     verbs["sweep_swept"] = False
     reply = _call(repo, [_row()], record=_record())

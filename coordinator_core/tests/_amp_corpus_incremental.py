@@ -280,7 +280,9 @@ def corpus_incremental(
     analyzer = _analyzer_digest()
     head = store.load_head(sdir, analyzer) if sdir is not None else None
     old_memo = store.StatMemo.from_obj(head.get("memo") if head else None)
-    memo, entries, memo_dirty = inc._collect(roots, old_memo, inc._fs_now_ns(sdir))
+    memo, entries, memo_dirty = inc._collect(
+        roots, old_memo, inc._fs_now_ns(sdir), inc.op_module_test_files()
+    )
     this_name = gate._THIS_FILE.name
     gate._assert_not_self_scanned(
         [(rp, p) for rp, p, _ in entries if rp.rpartition("/")[2] == this_name]

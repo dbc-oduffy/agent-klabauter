@@ -122,7 +122,7 @@ def _set_anchor(monkeypatch, repos, session_id: str) -> None:
     (mirrors `test_bump_foreign_repo_write.py::_set_anchor`). Also isolates
     `COORDINATOR_SETTINGS_HOME` per-test (mirrors `test_bump_outside_repo_
     write.py::_clean_bump_env`) so this test never writes into a real
-    developer's `~/.coordinator-claude-settings/`."""
+    developer's `~/.agent-coordinator-settings/`."""
     monkeypatch.setenv("HOME", str(repos["home"]))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(repos["settings_home"]))
     session_start.write_session_start_record(session_id, launch_cwd=str(repos["anchor"]))

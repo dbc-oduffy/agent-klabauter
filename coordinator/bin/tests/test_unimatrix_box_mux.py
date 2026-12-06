@@ -686,3 +686,35 @@ def test_a_255_without_a_usage_line_is_a_transport_fault_and_never_asks_capabili
     calls = _send_with_ssh_255(bridge, monkeypatch, b"ssh: connect to host farbox port 22: Connection refused\n")
     assert "capabilities" not in [c.split()[0] for c in calls]
     assert "lacks send-session" not in bridge.delivery_status()[0]
+
+
+def _ssh_capture(monkeypatch):
+    """Replace subprocess.run with a recorder of ssh argv lists; returns that list."""
+    calls = []
+
+    def run(argv, **k):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_the_bridge_relay_given_an_unmapped_ip_remote_dials_the_ip_and_raises_no_ip_literal_refusal(bridge, monkeypatch):
+    monkeypatch.setattr(bridge._box_mux(), "member_ip_hosts", lambda: {})
+    monkeypatch.setattr(bridge, "pick_remote", lambda *a: "me@192.168.0.116")
+    calls = _ssh_capture(monkeypatch)
+    r = bridge._ssh_relay("capabilities", b"")
+    assert r.returncode == 0 and "IpLiteral" not in r.stderr.decode()
+    assert "me@192.168.0.116" in calls[0] and "HostKeyAlias=192.168.0.116" in calls[0]
+
+
+def test_the_mirror_all_stale_mark_given_an_unmapped_ip_remote_dials_the_ip_and_raises_no_ip_literal_refusal(monkeypatch):
+    mirror_all = _load(BIN / "unimatrix-mirror-all.py", "unimatrix_mirror_all_under_test")
+    monkeypatch.setattr(mirror_all._box_mux(), "member_ip_hosts", lambda: {})
+    monkeypatch.setattr(mirror_all, "_roster", lambda: types.SimpleNamespace(
+        pick_remote=lambda *a: "me@192.168.0.116", mux_options=lambda h, k: []))
+    calls = _ssh_capture(monkeypatch)
+    r = mirror_all._send_stale_mark(types.SimpleNamespace(remote="me@192.168.0.116", key="k"), "stale x")
+    assert r.returncode == 0
+    assert "me@192.168.0.116" in calls[0] and "HostKeyAlias=192.168.0.116" in calls[0]

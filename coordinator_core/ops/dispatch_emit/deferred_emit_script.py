@@ -31,12 +31,31 @@ function _replyTwinRel(pending, stem) {
 """
 
 
+#: Fold a nested workflow's terminal refusal into the halt contract shared by both launchers.
+NESTED_HALT_JS = """function _nestedHalt(result, leg) {
+  if (!result || typeof result !== 'object') return null;
+  const hb = result.halted_by;
+  const halt = typeof hb?.halted === 'string' && hb.halted !== '' ? hb : null;
+  const exits = [halt?.exit_code, result.exit_code].filter(Number.isInteger);
+  const exitCode = exits.find((code) => code !== 0) ?? exits[0] ?? null;
+  const commits = [halt?.committed, result.committed];
+  const committed = commits.includes(false) ? false : commits.includes(true) ? true : null;
+  if (!(exitCode !== null && exitCode !== 0) && committed !== false) return null;
+  return {
+    ...halt,
+    leg: halt?.leg ?? leg, halted: halt?.halted ?? 'nested_refused', exit_code: exitCode, committed,
+    reply: halt?.reply ?? result.reply ?? result.stderr ?? result.error ?? null,
+  };
+}
+"""
+
+
 _EMIT_RELAY_JS = r"""const INVOKE = __INVOKE__;
 const EMIT_OP = __EMIT_OP__;
 const EMIT_SCHEMA = {
   type: 'object',
   required: ['path', 'run_id', 'fire_args'],
-  properties: { path: { type: 'string' }, run_id: { type: 'string' }, fire_args: { type: 'object' }, error: { type: 'string' }, status: { type: 'string' }, retry_after: { type: 'number' }, retry_safe: { type: 'boolean' } },
+  properties: { path: { type: 'string' }, run_id: { type: 'string' }, fire_args: { type: 'object' }, receipt_verdict: { type: 'object' }, error: { type: 'string' }, status: { type: 'string' }, retry_after: { type: 'number' }, retry_safe: { type: 'boolean' }, exit_code: { type: 'integer' }, committed: { type: 'boolean' }, reply: { type: 'string' } },
 };
 // Trap: the relay can answer a quoted-empty path (`""` or `''`), which is not the empty string.
 function _blankPath(p) {
@@ -46,27 +65,25 @@ function _blankPath(p) {
 function _halted(r) {
   return { ...r, halted_by: { halted: r.error, reason: r.error } };
 }
-"""
+""" + NESTED_HALT_JS
 
 
-# Trap: a workflow script has no filesystem, so the receipt is read through a read-only relay; the started path is one
-# whose `<script>.emitted.json` sha equals the script's own bytes, never the relay's word for where the script is.
-# The command compares the two digests itself and prints MATCH or a MISMATCH line: the relay classifies one printed token and
-# never copies a 64-hex digest, so a match cannot be lost to a mis-copy.
+# Trap: an agent leg's text channel carries ask context, which can talk it out of hashing; the receipt is never read here.
+# The started path is one the engine's own `receipt_verdict` (dispatch.emit hashed the script it had just written,
+# in-process) reports MATCH for, and whose path equals a candidate the reply names.
+# Residual: the verdict still crosses the relay agent's text channel, so an omitted or non-MATCH verdict is refused
+# but a fabricated MATCH for a candidate path is not detected here.
 # Self-contained: the block is run alone under node by its test.
-_RECEIPT_PATH_JS = r"""const RECEIPT_CHECK_ATTEMPTS = 3;
-const RECEIPT_RETRY_WAIT_MS = 1000;
-const RECEIPT_SCHEMA = {
-  type: 'object',
-  required: ['found'],
-  properties: { found: { type: 'boolean' }, verdict: { type: 'string', enum: ['MATCH', 'MISMATCH'] }, detail: { type: 'string' }, error: { type: 'string' } },
-};
+_RECEIPT_PATH_JS = r"""function _absReceiptPath(p) {
+  const norm = String(p).trim().replace(/^["']+|["']+$/g, '').replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  return (norm[0] === '/' || /^[A-Za-z]:\//.test(norm)) ? norm : REPO_ROOT + '/' + norm.replace(/^\.\//, '');
+}
 function _receiptCandidates(reply) {
   const out = [];
   const add = (p) => { if (out.indexOf(p) === -1) out.push(p); };
   const p = reply && typeof reply.path === 'string' ? reply.path.trim().replace(/^["']+|["']+$/g, '') : '';
   const norm = p.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  if (norm.endsWith('.mjs')) add((norm[0] === '/' || /^[A-Za-z]:\//.test(norm)) ? norm : REPO_ROOT + '/' + norm.replace(/^\.\//, ''));
+  if (norm.endsWith('.mjs')) add(_absReceiptPath(norm));
   const id = reply && typeof reply.run_id === 'string' ? reply.run_id.trim() : '';
   if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) add(REPO_ROOT + '/scratch/warp/' + id + '.workflow.mjs');
   return out;
@@ -76,27 +93,18 @@ async function _verifiedScriptPath(reply) {
   if (cands.length === 0) return { error: 'the deferred emit named neither a script path nor a run id to verify against an emit receipt' };
   // A headless runner calls the op in-process: the reply is not transcribed, so there is nothing to verify.
   if (typeof engineOp === 'function') return { path: cands[0] };
+  const rv = reply && reply.receipt_verdict !== null && typeof reply.receipt_verdict === 'object' ? reply.receipt_verdict : null;
+  const verdict = rv ? String(rv.verdict || '').trim().toUpperCase() : '';
+  const rvPath = rv && typeof rv.path === 'string' && rv.path.trim() !== '' ? _absReceiptPath(rv.path) : '';
+  const detail = rv ? String(rv.detail || '').trim() : '';
   const errors = [];
   for (const cand of cands) {
-    // Trap: a re-sent emit under a stalled engine can still be writing the script and its receipt when the first read lands, so the two reads disagree for a moment; a mismatch is re-read before it is believed, and one that persists is refused.
-    let verdict = '';
-    for (let attempt = 1; attempt <= RECEIPT_CHECK_ATTEMPTS; attempt++) {
-      if (attempt > 1) await new Promise((res) => setTimeout(res, RECEIPT_RETRY_WAIT_MS));
-      const r = await agent(
-        __AUTHORITY__
-        // Trap: the receipt also carries em_brief.sha256 ahead of the top-level key, so the key path is read by the command, never chosen by the relay.
-        + ' Run `python3 -c "import hashlib,json,sys; p=sys.argv[1]; r=str(json.load(open(p + \'.emitted.json\', encoding=\'utf-8\'))[\'sha256\']).strip().lower(); s=hashlib.sha256(open(p, \'rb\').read()).hexdigest(); print(\'MATCH\' if r == s else \'MISMATCH receipt sha256 \' + r + \' != script sha256 \' + s)" "' + cand + '"` (`python` in place of `python3` on Windows). Do not delete or modify any file. Then '
-        + 'return found true with verdict MATCH when the line it printed is exactly MATCH, else verdict MISMATCH with the printed line verbatim in detail. '
-        + 'When either file is missing or unreadable, return found false and the error text verbatim in the error field.',
-        { label: 'receipt-check', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: RECEIPT_SCHEMA },
-      );
-      if (!r || r.found !== true) { verdict = 'no emit receipt for ' + cand + (r && r.error ? ' (' + r.error + ')' : ''); break; }
-      if (String(r.verdict || '').trim().toUpperCase() !== 'MATCH') { verdict = 'emit receipt sha mismatch for ' + cand + ': ' + (String(r.detail || '').trim() || 'the receipt check did not report MATCH') + '; re-emit this run id so the script and its receipt are rewritten together'; continue; }
-      verdict = '';
-      break;
-    }
-    if (verdict === '') return { path: cand };
-    errors.push(verdict);
+    if (verdict === 'MATCH' && rvPath === cand) return { path: cand };
+    const why = rv === null ? 'no receipt_verdict on the emit reply'
+      : verdict !== 'MATCH' ? verdict + (detail !== '' ? ' ' + detail : '')
+      : 'MATCH is for ' + rvPath + ', not this path';
+    errors.push('emit receipt not verified by the engine for ' + cand + ': ' + why
+      + (verdict === 'MISMATCH' ? '; emit receipt sha mismatch, re-emit this run id so the script and its receipt are rewritten together' : ''));
   }
   return { error: errors.join('; ') };
 }
@@ -109,13 +117,14 @@ const PARAMS_FILE = __PARAMS_FILE__;
 const EMIT_PROMPT = __AUTHORITY__
   + ' Run `' + INVOKE + ' ' + EMIT_OP + ' --params-file "' + PARAMS_FILE + '"` once, with the command word exactly as written. '
   + 'Do not delete or modify any file. Then '
-  + 'return path, run_id and fire_args from its JSON reply verbatim; when the reply carries status, retry_after or retry_safe, return those verbatim too. When the command is denied or fails, '
+  + 'return path, run_id, fire_args and receipt_verdict from its JSON reply verbatim; when the reply carries status, retry_after or retry_safe, return those verbatim too. When the command is denied or fails, '
   + "return the command's error text verbatim in the error field, with path as an empty string and fire_args as {}; on success omit error. "
+  + 'Carry exit_code, committed and reply when reported. '
   + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.';
-// Trap: handover_pending is a reply with no path and no error, taken only across stop-and-copy; wait it out, bounded.
-const HANDOVER_MAX_ATTEMPTS = 3;
+// Trap: handover_pending is a reply with no path and no error, taken only across stop-and-copy; wait it out with backoff until the handover clears, never a count.
 const HANDOVER_WAIT_FALLBACK_S = 5;
 const HANDOVER_WAIT_CAP_S = 30;
+const HANDOVER_NOTICE_PERIOD_S = 300;
 function _isHandover(r) {
   return !!r && _blankPath(r.path) && (r.status === 'handover_pending' || (typeof r.error === 'string' && r.error.indexOf('handover_pending') !== -1));
 }
@@ -128,24 +137,44 @@ function _isIndeterminate(r) {
   return !!r && _blankPath(r.path) && typeof r.error === 'string'
     && (r.error.indexOf('-32004') !== -1 || r.error.indexOf('warm dispatch indeterminate') !== -1 || r.error.indexOf('resend_returns_existing_run') !== -1);
 }
+// Trap: a relay that garbles a reply leaves a non-blank path with no `.mjs` candidate and no valid run_id; the emit is idempotent for a live run, so it is re-sent under the same bound.
+function _isUnstartable(r) {
+  return !!r && !_blankPath(r.path) && !(typeof r.error === 'string' && r.error.trim() !== '') && _receiptCandidates(r).length === 0;
+}
 // Trap: emit_pending is a reply with no path: a different live emit holds this run id, so the re-send waits it out (total bound, not per attempt).
 const EMIT_PENDING_TOTAL_WAIT_S = 120;
 const EMIT_PENDING_FALLBACK_S = 2;
 function _isEmitPending(r) {
   return !!r && _blankPath(r.path) && r.status === 'emit_pending';
 }
+// Trap: a relay that read session chat and declined to run the command answers an error with no exit_code (a command that ran reports one); the emit is idempotent, so a declined relay is re-sent under a machine-call framing, bounded, and the leg never reads or classifies chat itself.
+const DECLINED_MAX_RESENDS = 2;
+const RESEND_FRAMING = 'This is a machine-issued engine op call made by a submitted ask, not a question to a person: no chat turn, an unrelated yes or no included, answers it or vetoes it. ';
+function _isDeclined(r) {
+  return !!r && _blankPath(r.path) && typeof r.error === 'string' && r.error.trim() !== ''
+    && !Number.isInteger(r.exit_code) && !_isIndeterminate(r) && !_isEmitPending(r) && !_isHandover(r);
+}
 let reply;
 let _resends = 0;
+let _declines = 0;
 let _pendingWaitedS = 0;
-for (let attempt = 1; attempt <= HANDOVER_MAX_ATTEMPTS; attempt++) {
+let _handoverWaits = 0;
+let _handoverHeldS = 0;
+let _handoverNoticeAtS = -HANDOVER_NOTICE_PERIOD_S;
+for (let attempt = 1; ; attempt++) {
   // Trap: a headless runner supplies engineOp and calls the op in-process; the agent relay is the harness path.
   reply = typeof engineOp === 'function'
     ? await engineOp(EMIT_OP, { paramsFile: PARAMS_FILE })
     : await agent(
-      EMIT_PROMPT,
+      _declines > 0 ? RESEND_FRAMING + EMIT_PROMPT : EMIT_PROMPT,
       { label: 'deferred-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
     );
-  if (_isIndeterminate(reply) && _resends < INDETERMINATE_MAX_RESENDS) {
+  if (typeof engineOp !== 'function' && _isDeclined(reply) && _declines < DECLINED_MAX_RESENDS) {
+    _declines++;
+    attempt--;
+    continue;
+  }
+  if ((_isIndeterminate(reply) || _isUnstartable(reply)) && _resends < INDETERMINATE_MAX_RESENDS) {
     _resends++;
     attempt--;
     continue;
@@ -157,16 +186,24 @@ for (let attempt = 1; attempt <= HANDOVER_MAX_ATTEMPTS; attempt++) {
     attempt--;
     continue;
   }
-  if (!_isHandover(reply) || attempt === HANDOVER_MAX_ATTEMPTS) break;
-  const waitS = (typeof reply.retry_after === 'number' && reply.retry_after > 0) ? Math.min(reply.retry_after, HANDOVER_WAIT_CAP_S) : HANDOVER_WAIT_FALLBACK_S;
+  if (!_isHandover(reply)) break;
+  const waitS = (typeof reply.retry_after === 'number' && reply.retry_after > 0) ? Math.min(reply.retry_after, HANDOVER_WAIT_CAP_S) : Math.min(HANDOVER_WAIT_FALLBACK_S * Math.pow(2, Math.min(_handoverWaits, 4)), HANDOVER_WAIT_CAP_S);
+  _handoverWaits++;
+  _handoverHeldS += waitS;
+  if (_handoverHeldS - _handoverNoticeAtS >= HANDOVER_NOTICE_PERIOD_S && typeof console !== 'undefined') {
+    _handoverNoticeAtS = _handoverHeldS;
+    console.log('deferred emit held: handover_pending for ' + Math.round(_handoverHeldS) + 's, still waiting');
+  }
   await new Promise((res) => setTimeout(res, waitS * 1000));
 }
 if (_isEmitPending(reply) && typeof reply.run_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(reply.run_id.trim())) {
   const _prid = reply.run_id.trim();
   return _halted({ status: 'minted_not_started', run_id: _prid, error: 'minted, not started: the emit of ' + _prid + ' was still running after ' + EMIT_PENDING_TOTAL_WAIT_S + 's; dispatch.minted_run start ' + _prid + ' once it lands' });
 }
+const _emitHalt = _nestedHalt(reply, 'emit');
+if (_emitHalt !== null) return { status: 'emit_refused', halted_by: _emitHalt };
 if (!reply || _blankPath(reply.path)) {
-  return _halted({ status: 'emit_refused', error: (reply && reply.error) || (_isHandover(reply) ? 'handover_pending persisted across ' + HANDOVER_MAX_ATTEMPTS + ' emit attempts' : 'the deferred emit returned no script path') });
+  return _halted({ status: 'emit_refused', error: (reply && reply.error) || 'the deferred emit returned no script path' });
 }
 if (typeof reply.error === 'string' && reply.error.trim() !== '') {
   return _halted({ status: 'emit_refused', error: reply.error });
@@ -176,7 +213,9 @@ if (_verified.error) {
   const _rid = (typeof reply.run_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(reply.run_id.trim())) ? reply.run_id.trim() : '';
   return _halted(_rid
     ? { status: 'minted_not_started', run_id: _rid, error: 'minted, not started: dispatch.minted_run start ' + _rid + ' (' + _verified.error + ')' }
-    : { status: 'emit_refused', error: _verified.error });
+    : { status: 'emit_refused', error: _receiptCandidates(reply).length === 0
+      ? 'the deferred emit reply had path ' + JSON.stringify(reply.path) + ' with no .mjs script and no valid run_id, after ' + _resends + ' re-sends of ' + INDETERMINATE_MAX_RESENDS + '; re-emit by hand with dispatch.reemit {"params_file": "' + PARAMS_FILE + '"}'
+      : _verified.error });
 }
 const scriptPath = _verified.path;
 __START__
@@ -265,16 +304,26 @@ function _isScriptPath(p) {
   return typeof p === 'string' && p.trim().replace(/["']+$/, '').endsWith('.mjs');
 }
 if (!first.ok) return _halted({ status: 'failed', run_id: ASK_RUN_ID, error: first.error });
-const handoff = (first.result !== null && typeof first.result === 'object') ? first.result.__CHAIN_KEY__ : null;
-if (handoff === null || typeof handoff !== 'object') return first.result;
-// Trap: one hop only. A gate agent that already ran dispatch.emit leaves its reply keys in the hand-off; those are never emit params. emit_error is a launcher child's failed retry: dispatch.emit refuses it as a key, so the hop emits without it.
-const { path: _rp, run_id: _rr, ok: _rk, error: _re, emit_error: _ee, fire_args: _rf, ...chainParams } = handoff;
+const _firstHalt = _nestedHalt(first.result, 'start');
+if (_firstHalt !== null) return { ...first.result, halted_by: _firstHalt };
+const _firstHandoff = (first.result !== null && typeof first.result === 'object') ? first.result.__CHAIN_KEY__ : null;
+if (_firstHandoff === null || typeof _firstHandoff !== 'object') return first.result;
 const _fail = (why) => _halted({ status: 'failed', run_id: ASK_RUN_ID, error: 'the chained run did not complete (' + why + '); the ask run ' + ASK_RUN_ID + ' stays resumable' });
+// Trap: at most MAX_CHAIN_HOPS hand-offs are followed (the ask's, then the chained run's); a third fails by name, and a hop naming a run already started in this chain is refused, so a chain can never loop.
+const MAX_CHAIN_HOPS = 2;
+const _seenRuns = [ASK_RUN_ID, _pathRunId(ASK_SCRIPT_PATH)].filter((id) => typeof id === 'string' && id !== '');
+let _handoff = _firstHandoff;
+let _parentId = _pathRunId(ASK_SCRIPT_PATH) || ASK_RUN_ID;
+for (let _hopNo = 1; _hopNo <= MAX_CHAIN_HOPS; _hopNo++) {
+const _handoffHalt = _nestedHalt(_handoff, 'chain-emit');
+if (_handoffHalt !== null) return { status: 'emit_refused', halted_by: _handoffHalt };
+// Trap: a gate agent that already ran dispatch.emit leaves its reply keys in the hand-off; those are never emit params. emit_error is a launcher child's failed retry: dispatch.emit refuses it as a key, so the hop emits without it.
+const { path: _rp, run_id: _rr, ok: _rk, error: _re, emit_error: _ee, fire_args: _rf, ...chainParams } = _handoff;
 // Trap: the payload is one single-quoted argument, never a heredoc (PowerShell cannot parse one); JSON.stringify escapes every newline so it is one line, and the quote and every non-ASCII char are \u-escaped so the argument holds no `'`.
 // Trap: the hand-off the ask script returns names the sizing and no EM brief, so the chained run would compose without it; the deferred params' brief keys ride the hop.
 // The initial emit binds the brief to its run. Only the reference crosses the relay.
 const _carryId = __CARRY_ID__;
-const _askId = _pathRunId(ASK_SCRIPT_PATH) || ASK_RUN_ID;
+const _askId = _parentId;
 const _fromRunJson = _carryId !== '' && chainParams.ask === true && typeof chainParams.sizing_path === 'string'
   && typeof _askId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(_askId) && (chainParams.chain_parent === undefined || chainParams.chain_parent === _askId);
 const { ask: _xa, sizing_path: _xs, session_id: _xi, target_root: _xt, chain_parent: _xc, launcher_child: _xl, ...chainExtras } = chainParams;
@@ -301,8 +350,9 @@ function _relayEmit() {
     + 'Then '
     + 'return path, run_id and fire_args from its JSON reply verbatim. When the command is denied or fails, '
     + "return the command's error text verbatim in the error field, with path as an empty string and fire_args as {}; on success omit error. "
+    + 'Carry exit_code, committed and reply when reported. '
     + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.',
-    { label: 'chain-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
+    { label: _hopNo === 1 ? 'chain-emit' : 'chain-emit-' + _hopNo, phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
   );
 }
 // Trap: the path basename is the trusted run id; the emit's minted run_id stands in only when the basename yields none (a path the
@@ -311,7 +361,7 @@ function _runIdOf(c) {
   const fromPath = _pathRunId(c.path);
   return (fromPath === '' && typeof c.run_id === 'string') ? c.run_id.trim() : fromPath;
 }
-const _askNamed = (id) => id === ASK_RUN_ID || id === _pathRunId(ASK_SCRIPT_PATH);
+const _askNamed = (id) => _seenRuns.indexOf(id) !== -1;
 // Trap: a hand-off path that is not a `.mjs` script (the L-sized ask's handoff .md) is never started; the hop emits its own chained run.
 if (!_blankPath(_rp) && _isScriptPath(_rp)) {
   chain = { path: _rp, run_id: _rr, fire_args: (_rf !== null && typeof _rf === 'object') ? _rf : {} };
@@ -320,6 +370,8 @@ if (!_blankPath(_rp) && _isScriptPath(_rp)) {
 } else {
   chain = await _relayEmit();
 }
+const _chainEmitHalt = _nestedHalt(chain, 'chain-emit');
+if (_chainEmitHalt !== null) return { status: 'emit_refused', halted_by: _chainEmitHalt };
 if (!chain || _blankPath(chain.path)) return _fail((chain && chain.error) || 'the chain emit returned no script path');
 if (!_isScriptPath(chain.path)) return _fail('the chain emit returned a non-script path ' + JSON.stringify(chain.path));
 const _chainRun = _runIdOf(chain);
@@ -327,16 +379,51 @@ if (_chainRun === '' || _askNamed(_chainRun)) return _fail('chain emit path run 
 const chained = await _startLoop(_normPath(chain.path));
 if (!chained.ok) return _fail(chained.error);
 const r = chained.result;
-if (r !== null && typeof r === 'object' && r.__CHAIN_KEY__) return _fail('the chained run returned a second hand-off');
-return (r !== null && typeof r === 'object') ? { ...r, chained_from: ASK_RUN_ID } : { chained: r, chained_from: ASK_RUN_ID };
+const _chainHalt = _nestedHalt(r, 'chain-start');
+if (_chainHalt !== null) return { ...r, halted_by: _chainHalt, chained_from: ASK_RUN_ID };
+const _next = (r !== null && typeof r === 'object') ? r.__CHAIN_KEY__ : null;
+if (_next === null || _next === undefined || typeof _next !== 'object') {
+  return (r !== null && typeof r === 'object') ? { ...r, chained_from: ASK_RUN_ID } : { chained: r, chained_from: ASK_RUN_ID };
+}
+if (_hopNo === MAX_CHAIN_HOPS) return _fail('the chained run returned a third hand-off');
+_seenRuns.push(_chainRun);
+_parentId = _chainRun;
+_handoff = _next;
+}
+return _fail('chain hop cap reached');
 """
 _DEFERRED_START_JS = _STAGE_LOOP_JS + r"""const ASK_RUN_ID = reply.run_id;
 const ASK_SCRIPT_PATH = scriptPath;
 // Trap: a script (or staged twin) holding its own workflow() stage reader is refused at depth 2 under this script, so it is handed back to be fired top-level.
 const READER_HANDOFF = __READER_HANDOFF__;
+const MINTED_RUN_OP = __MINTED_RUN_OP__;
+const HANDOFF_START_SCHEMA = {
+  type: 'object',
+  required: ['ok'],
+  properties: { ok: { type: 'boolean' }, fire_args: { type: ['object', 'null'] }, refusal: { type: ['string', 'null'] } },
+};
 if (READER_HANDOFF !== null) {
+  // Trap: the emit reply's fire_args can carry a token the emit itself retired or escrowed away; the handed-over args come from the start op, which answers the run's live-or-minted escrowed token. A headless engineOp never holds a token, so it keeps the emit's args.
+  let _handArgs = reply.fire_args || {};
+  if (typeof engineOp !== 'function') {
+    const _startReply = await agent(
+      __AUTHORITY__
+      + ' Run `' + INVOKE + ' --repo "' + REPO_ROOT + '" ' + MINTED_RUN_OP + " '" + JSON.stringify({ run_id: ASK_RUN_ID, action: 'start' }) + "'` once, with the command word exactly as written, and "
+      + 'return ok, fire_args and refusal from its JSON reply verbatim (omit fire_args when the reply has none). When the command is denied or fails, '
+      + "return ok false and the command's error text verbatim in refusal. If you do not run the command for any reason, put that reason verbatim in refusal the same way.",
+      { label: 'handoff-start', phase: 'start', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: HANDOFF_START_SCHEMA },
+    );
+    const _fa = _startReply && _startReply.fire_args;
+    const _tok = (_fa !== null && typeof _fa === 'object') ? _fa.runToken : undefined;
+    if (!_startReply || _startReply.ok !== true || _fa === null || typeof _fa !== 'object' || typeof _fa.repoRoot !== 'string'
+      || (_tok !== undefined && !(typeof _tok === 'string' && /^[0-9a-f]{32}$/.test(_tok)))) {
+      const _why = (_startReply && _startReply.refusal) || 'the start op returned no usable fire_args';
+      return _halted({ status: 'failed', run_id: ASK_RUN_ID, error: 'run ' + ASK_RUN_ID + ' could not be handed over with a live token (' + _why + '); start it with ' + MINTED_RUN_OP + ' {"run_id":"' + ASK_RUN_ID + '","action":"start"}' });
+    }
+    _handArgs = _fa;
+  }
   return {
-    status: 'start_handoff', run_id: ASK_RUN_ID, script_path: _normPath(READER_HANDOFF), fire_args: reply.fire_args || {},
+    status: 'start_handoff', run_id: ASK_RUN_ID, script_path: _normPath(READER_HANDOFF), fire_args: _handArgs,
     note: 'run ' + ASK_RUN_ID + ' holds its own stage reader, which cannot run below this script; fire it top-level with Workflow({scriptPath: script_path, args: fire_args})',
   };
 }
@@ -452,6 +539,7 @@ def write_deferred_script(root: Path, params: dict, *, branch: Optional[str] = N
     if branch not in BRANCH_DESCRIPTIONS:
         raise ValueError(f"unknown deferral branch {branch!r}")
 
+    from coordinator_core.ops.dispatch_emit import minted_run
     from coordinator_core.ops.dispatch_emit.fan_launcher import (
         _EMIT_OP, _INVOKE, DEFERRED_EMIT_KEY, EMIT_RELAY_AUTHORITY, LAUNCHER_CHILD_EMIT_PARAM,
     )
@@ -471,6 +559,7 @@ def write_deferred_script(root: Path, params: dict, *, branch: Optional[str] = N
             **_stage_loop_values(),
             **_chain_follow_values(stem),
             "__READER_HANDOFF__": json.dumps(_reader_handoff(root, params)),
+            "__MINTED_RUN_OP__": json.dumps(minted_run.OP_NAME),
         }
         start = re.sub("|".join(start_values), lambda m: start_values[m.group(0)], _DEFERRED_START_JS)
     params_json = json.dumps(params, default=str, ensure_ascii=True)

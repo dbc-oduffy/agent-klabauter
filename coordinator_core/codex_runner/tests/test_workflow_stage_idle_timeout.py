@@ -73,16 +73,19 @@ def test_idle_stage_is_killed_by_pid_then_retried_once_and_succeeds(idle_stage: 
     assert _killed(idle_stage / "pids")
 
 
-def test_second_idle_halts_with_the_named_cause_and_does_not_retry_again(
+def test_repeated_idle_keeps_retrying_past_two_and_halts_with_the_named_cause_at_the_deadline(
     idle_stage: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(agents, "_STALL_BACKOFF_BASE_S", 0.01)
+    monkeypatch.setattr(agents, "_STALL_BACKOFF_CEILING_S", 0.02)
     (idle_stage / "always_hang").write_text("")
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", _OPTS, repo_root=idle_stage, artifact_dir=idle_stage / "agent")
-    assert (idle_stage / "count").read_text() == "2"
+        agents.run_agent("x", _OPTS, repo_root=idle_stage, artifact_dir=idle_stage / "agent", timeout_s=6.0)
+    attempts = int((idle_stage / "count").read_text())
+    assert attempts > 2
     assert _killed(idle_stage / "pids")
     cause = json.loads((idle_stage / "agent" / "stage-idle-timeout.json").read_text(encoding="utf-8"))
-    assert cause["cause"] == "stage_idle_timeout" and cause["attempts"] == 2
+    assert cause["cause"] == "stage_idle_timeout" and cause["attempts"] == attempts and cause["held"] is True
 
 
 def test_stage_writing_only_stderr_within_the_window_is_not_killed(idle_stage: Path) -> None:

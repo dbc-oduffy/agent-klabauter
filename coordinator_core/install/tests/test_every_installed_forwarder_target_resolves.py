@@ -84,7 +84,9 @@ def _settings_home_bin() -> "Path | None":
     ladder resolves it — `COORDINATOR_SETTINGS_HOME`, else the default. `None`
     when it does not exist, which is a box with no install, not a failure."""
     raw = os.environ.get("COORDINATOR_SETTINGS_HOME", "").strip()
-    root = Path(raw) if raw else Path.home() / ".coordinator-claude-settings"
+    from coordinator_core._settings_home import default_settings_home
+
+    root = Path(raw) if raw else default_settings_home(Path.home())
     bin_dir = root / "bin"
     return bin_dir if bin_dir.is_dir() else None
 

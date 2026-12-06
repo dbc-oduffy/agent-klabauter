@@ -21,8 +21,10 @@ from coordinator_core.ops._path_guard import safe_id
 LEGACY_TRAIL_DIR = Path("docs/research/trail")
 TRAIL_NAME = "trail.yaml"
 
-_KEYS = ("run_id", "sizing", "value_class", "tier", "destination", "audience", "output_count", "paths")
+_KEYS = ("run_id", "sizing", "value_class", "tier", "destination", "audience",
+         "output_class", "promote_requested", "output_count", "paths")
 AUDIENCES = ("client", "internal")
+OUTPUT_CLASSES = ("working", "permanent")
 
 
 def trail_rel(run_dir_rel: str) -> str:
@@ -77,10 +79,15 @@ def record(
     paths: list[str] | tuple[str, ...] | None,
     output_count: int | None = None,
     audience: str | None = None,
+    output_class: str = "working",
+    promote_requested: bool = False,
 ) -> dict[str, Any]:
     """Build a trail record. ``paths`` is the repo-relative artifact list (repo only);
     ``output_count`` is the caller's count for a local-only run and ignored for repo.
-    ``audience`` is ``client`` or ``internal``; None omits the key, any other value raises."""
+    ``audience`` is ``client`` or ``internal``; None omits the key, any other value raises.
+    ``output_class`` is the class the run asked for (``working`` or ``permanent``, any other value
+    raises); the record always stamps ``output_class: working`` and adds ``promote_requested: true``
+    when ``permanent`` was asked for or ``promote_requested`` is true."""
     if not isinstance(run_id, str) or not safe_id(run_id):
         raise ValueError(f"run_id not a safe id: {run_id!r}")
     if destination not in rc.DESTINATIONS:
@@ -103,6 +110,13 @@ def record(
         if audience not in AUDIENCES:
             raise ValueError(f"audience not in {AUDIENCES}: {audience!r}")
         rec["audience"] = audience
+    if output_class not in OUTPUT_CLASSES:
+        raise ValueError(f"output_class not in {OUTPUT_CLASSES}: {output_class!r}")
+    if not isinstance(promote_requested, bool):
+        raise ValueError(f"promote_requested must be a bool: {promote_requested!r}")
+    rec["output_class"] = "working"
+    if output_class == "permanent" or promote_requested:
+        rec["promote_requested"] = True
     if destination == "local-only":
         if paths:
             raise ValueError("a local-only record carries no paths")

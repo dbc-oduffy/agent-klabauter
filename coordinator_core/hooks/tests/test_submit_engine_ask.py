@@ -586,8 +586,8 @@ def test_sizing_scout_is_denied_with_no_live_run_rerouting_to_the_sizing_skill_n
     out = mod.sizing_scout_deny(_scout_payload(root))
     assert _hso(out)["permissionDecision"] == "allow"
     reason = _hso(out)["additionalContext"]
-    assert "Skill(coordinator:sizing)" in reason
-    assert "Workflow(" not in reason
+    assert "Skill(coordinator:sizing)" not in reason
+    assert 'Workflow({name: "coordinator:engine-ask"' in reason
     bare = _scout_payload(root)
     del bare["session_id"]
     assert _hso(mod.sizing_scout_deny(bare))["permissionDecision"] == "allow"

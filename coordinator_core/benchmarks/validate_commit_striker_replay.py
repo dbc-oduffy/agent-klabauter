@@ -13,7 +13,7 @@ Reads `baselines/validate-commit-machine-a-rows.json`; per pinned row it mints a
 
 `validate_commit_process_ms` is the leg's own thread CPU on a WARM second call (the engine is warm);
 `..._cold_` is the first call, imports included. Process time and spawn count, never wall clock
-(DR-344, DR-356). `sub_phases` comes from a third, instrumented call (inflated by its own brackets; read it as
+`sub_phases` comes from a third, instrumented call (inflated by its own brackets; read it as
 attribution, never as a figure): `checks` is per-`# Check N` region inclusive CPU of `check_validate_commit`'s own
 frame, `functions` the per-function inclusive/exclusive CPU of the guard modules. Brackets live here, in this
 file's monkeypatch layer, never in the guard source.

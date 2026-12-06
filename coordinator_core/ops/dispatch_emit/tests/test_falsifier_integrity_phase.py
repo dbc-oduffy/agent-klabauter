@@ -421,3 +421,55 @@ def test_a_small_plan_that_declares_a_scope_is_still_checked(tmp_path, _real_cov
     _sized(tmp_path, rel, "S")
     inp, _ = _review(tmp_path, rel)
     assert inp.coverage_report["verdict"] == "SCOPE_SMALLER_THAN_REQUIREMENT"
+
+
+def _run_return_js(reply: dict) -> dict:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+    body = "\n".join(fip.reviewer_return_js("'reports/p1/C1.md'"))
+    script = (
+        "const _verdictReports = []; const r = {id: 'C1'};"
+        f"const _v = {json.dumps(reply)};"
+        f"const out = (() => {{ {body} }})();"
+        "console.log(JSON.stringify({out, reports: _verdictReports}));"
+    )
+    done = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=60)
+    return json.loads(done.stdout)
+
+
+_FULL_REPLY = {
+    "verdict": "BROKEN",
+    "tells": [
+        {"tell": "T1", "status": "FIRED", "note": "prose-note"},
+        {"tell": "T2", "status": "CLEAR", "note": "more-prose"},
+    ],
+    "contamination": "contamination-prose",
+    "body": "BODY-PROSE-LONG",
+}
+
+
+def test_reviewer_return_carries_only_structured_fields_and_the_sidecar_marker():
+    result = _run_return_js(_FULL_REPLY)
+    assert result["out"] == 'DONE: C1 verdict BROKEN tells ["T1"]\nSidecar: reports/p1/C1.md'
+    for prose in ("BODY-PROSE-LONG", "contamination-prose", "prose-note", "T2"):
+        assert prose not in result["out"]
+
+
+def test_reviewer_full_reply_is_persisted_engine_side_at_the_sidecar_path():
+    result = _run_return_js(_FULL_REPLY)
+    [report] = result["reports"]
+    assert report["path"] == "reports/p1/C1.md"
+    assert json.loads(report["text"]) == _FULL_REPLY
+
+
+def test_reviewer_return_with_no_tells_array_still_returns_a_verdict_line():
+    result = _run_return_js({"verdict": "UNREVIEWABLE", "contamination": "", "body": "b"})
+    assert result["out"].startswith('DONE: C1 verdict UNREVIEWABLE tells []\nSidecar: ')
+
+
+def test_consumed_fields_are_the_verdict_and_tells_only():
+    assert fip.CALLER_CONSUMED_FIELDS == ("verdict", "tells")

@@ -24,7 +24,6 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _unimatrix.proc import pid_alive  # trap: os.kill(pid, 0) is CTRL_C_EVENT on Windows
 from _unimatrix.pty_bar import paint_row
 
@@ -323,7 +322,7 @@ def compact_threshold(home: Path, model: str | None) -> int | None:
 
 
 def context_pct(calls: list[dict] | None, default_model: str | None, home: Path) -> float | None:
-    """Percent of the pre-compaction budget the newest call's context holds (100 = compaction fires); None when any part is unknown."""
+    """Percent of the compaction threshold used (100 at compaction), from the newest completed call."""
     if not calls:
         return None
     newest = calls[-1]
@@ -331,7 +330,7 @@ def context_pct(calls: list[dict] | None, default_model: str | None, home: Path)
     limit = compact_threshold(home, newest["model"] or default_model)
     if used_in is None or used_out is None or limit is None:
         return None
-    return 100 * (used_in + used_out) / limit
+    return max(0.0, 100.0 * (used_in + used_out) / limit)
 
 
 def usage_usd(usages: tuple) -> tuple[float | None, bool]:
@@ -358,8 +357,8 @@ def usage_usd(usages: tuple) -> tuple[float | None, bool]:
     return (total if priced else None), bool(priced and unpriced)
 
 
-def workflow_token(sid: str, store=None) -> str | None:
-    """`wf <run-id prefix> <outcome or stage>[ exit N]` for the run published to this exact registration; None when idle or unreadable."""
+def workflow_token(sid: str, store=None, *, compact: bool = False) -> str | None:
+    """Project the workflow state for this exact registration."""
     if not _engine_ready():
         return None
     from coordinator_core.tui_status.session_status import SessionStatusStore
@@ -371,7 +370,11 @@ def workflow_token(sid: str, store=None) -> str | None:
     run = status.run if status is not None else None
     if run is None:
         return None
-    token = f"wf {run.run_id[:8]} {run.terminal_outcome or run.stage or 'unknown'}"
+    from coordinator_core.tui_status.fields import footer, run_label
+
+    if compact:
+        return footer(run, compact=True, label=True)
+    token = f"wf {run_label(run.run_id)} {run.terminal_outcome or run.stage or 'unknown'}"
     return token + (f" exit {run.exit_code}" if run.exit_code not in (None, 0) else "")
 
 
@@ -386,8 +389,9 @@ def unread_badge(sid: str) -> str:
     return f"✉{depth} " if isinstance(depth, int) and depth > 0 else ""
 
 
-def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store=None) -> str:
-    """`[✉N ]` then the canonical status line for one session UUID; every unobserved slot is `unknown`.
+def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store=None,
+                compact: bool = False) -> str:
+    """Render one exact native session, using the router's published name in the visible footer.
 
     invariant: the unread badge is computed before the engine check, so an unstamped or absent engine still shows it;
     an unstamped root is named as `(engine root unstamped: <root>)`.
@@ -396,8 +400,10 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     unstamped = _unstamped_root()
     note = f" (engine root unstamped: {unstamped})" if unstamped else ""
     if not _engine_ready():
-        return f"{badge}unknown{note}"
-    from coordinator_core.tui_status.fields import canonical_line, spend_text
+        fields = "unknown · unknown" if compact else "unknown"
+        return f"{badge}{fields}{note}"
+    from coordinator_core.tui_status.fields import resolve_name, terminal_columns
+    from coordinator_core.tui_status.model import StatusModel, render
 
     home = home or vibe_home()
     meta = session_meta(home, sid)
@@ -408,9 +414,31 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     usd, partial = (None, False)
     if calls is not None:
         usd, partial = usage_usd(model_usages(calls, model, rates_from_config(home)))
-    line = canonical_line(routing_name(sid, resolve_owner), model, None, context_pct(calls, model, home),
-                          spend_text(usd, partial), workflow_token(sid, store))
+    run = None
+    try:
+        status = (store or _session_store()).read(sid)
+        run = status.run if status is not None else None
+    except Exception:
+        run = None
+    status_model = StatusModel(
+        name=routing_name(sid, resolve_owner) or resolve_name("mistral", [sid]),
+        context_pct=context_pct(calls, model, home), usd=usd, partial=partial, run=run, model=model)
+    # The relay's marker and the unread badge both occupy terminal columns.
+    line = render(status_model, family="vibe", columns=terminal_columns(), reserve=len(badge) + 1)
     return f"{badge}{line}{note}"
+
+
+def _session_store() -> object:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore()
+
+
+def reference_model() -> object:
+    """The conformance reference status, built the way `status_line` builds a session's model."""
+    from coordinator_core.tui_status.model import REFERENCE, StatusModel
+
+    return StatusModel(**{field: getattr(REFERENCE, field) for field in REFERENCE.__dataclass_fields__})
 
 
 def _spool_rows(sid: str) -> list[dict]:

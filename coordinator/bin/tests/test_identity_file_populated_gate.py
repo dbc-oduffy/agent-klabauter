@@ -243,7 +243,7 @@ class TestMachineLocalIdentityFallback:
 
     All settings-home paths here are `tmp_path`-scoped via
     `COORDINATOR_SETTINGS_HOME` monkeypatch — never the real
-    `~/.coordinator-claude-settings/.percolate-identity`."""
+    `~/.agent-coordinator-settings/.percolate-identity`."""
 
     def test_per_repo_present_wins_over_machine_local(self, tmp_path, monkeypatch):
         setup_dir = tmp_path / "percolate-root" / "setup"

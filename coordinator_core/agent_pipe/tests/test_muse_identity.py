@@ -33,6 +33,17 @@ def muse_em(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(codex_spawn_env, "writeback_codex_auth", lambda env: None)
 
 
+def test_muse_exec_argv_places_the_profile_reduction_before_the_session_and_prompt() -> None:
+    from coordinator_core.agent_pipe.muse import muse_exec_argv
+    from coordinator_core.agent_pipe.start_context import reduction
+
+    cut = list(reduction("muse", "read"))
+    argv = muse_exec_argv("P", "sid", profile="read")
+    assert cut and all(argv.count(t) == 1 for t in cut)
+    assert argv.index(cut[0]) < argv.index("--session-id") and argv[-1] == "P"
+    assert not set(cut) & set(muse_exec_argv("P", "sid"))
+
+
 def _assert_worker(env: dict, provider: str) -> None:
     assert "CODEX_THREAD_ID" not in env
     assert "COORDINATOR_AGENT_SESSION" not in env

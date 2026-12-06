@@ -1848,6 +1848,23 @@ def _op_error_detail(stdout_text: str, _parsed: Optional[dict] = None) -> str:
     return f"  op stdout: {text[:_OP_ERROR_DETAIL_CAP]}"
 
 
+def _plain_follow(text: str, tool: str, cause: str, effect: str, detail: object = None) -> str:
+    """`text` followed by the plain `engine_failure` sentence block; `text` alone if the helper fails."""
+    try:
+        from engine_failure import message
+
+        return f"{text}\n{message(tool, detail, effect=effect, cause=cause)}"
+    except Exception:  # noqa: BLE001 -- wording must never replace the original error
+        return text
+
+
+def _typed_error(text: str, cause: str, exc_type: type = RuntimeError, **kwargs: Any) -> RuntimeError:
+    """`exc_type(text, **kwargs)` carrying `.cause` for `engine_failure.classify`."""
+    err = exc_type(text, **kwargs)
+    err.cause = cause  # type: ignore[attr-defined]
+    return err
+
+
 def _raise_on_process_failure(
     rc: int,
     stdout_text: str,
@@ -1926,7 +1943,21 @@ def _raise_on_process_failure(
                 )
             lines.append(f"    stderr: {stderr_text.strip()}")
             message = "\n".join(lines)
-            return RuntimeError(f"{message}\n{detail}" if detail else message)
+            plain_effect = (
+                "The engine started and the op reported a module error of its own; the work may not have run."
+                if token_origin == "stdout"
+                else "The work did not run."
+            )
+            return _typed_error(
+                _plain_follow(
+                    f"{message}\n{detail}" if detail else message,
+                    op,
+                    "broken_or_old",
+                    plain_effect,
+                    stderr_text.strip(),
+                ),
+                "broken_or_old",
+            )
 
         if any(tok in stderr_text.lower() for tok in _IMPORT_ERROR_TOKENS):
             raise _engine_wont_start("stderr")
@@ -1946,8 +1977,17 @@ def _raise_on_process_failure(
                 "completed. Reconcile against real state before re-running."
             )
             _record_route_unreachable(op, "cold-spawn")
-            raise WarmDispatchIndeterminate(
-                f"{message}\n{detail}" if detail else message, op=op
+            raise _typed_error(
+                _plain_follow(
+                    f"{message}\n{detail}" if detail else message,
+                    op,
+                    "indeterminate",
+                    "may_have_completed",
+                    detail,
+                ),
+                "indeterminate",
+                WarmDispatchIndeterminate,
+                op=op,
             )
         message = (
             f"cc_invoke: invoke process exited {rc} (op={op}) — op or dispatch error\n"
@@ -1956,8 +1996,15 @@ def _raise_on_process_failure(
         raise RuntimeError(f"{message}\n{detail}" if detail else message)
 
     if not stdout_text.strip():
-        raise RuntimeError(
-            f"cc_invoke: empty stdout from invoke (op={op}) — invoke produced no output"
+        raise _typed_error(
+            _plain_follow(
+                f"cc_invoke: empty stdout from invoke (op={op}) — invoke produced no output",
+                op,
+                "indeterminate",
+                "may_have_completed",
+                stderr_text.strip(),
+            ),
+            "indeterminate",
         )
 
 
@@ -2389,6 +2436,14 @@ def _timeout_exceeded_message(op: str, timeout: int) -> str:
     )
 
 
+def _timeout_error(op: str, timeout: int) -> RuntimeError:
+    """The timeout `RuntimeError`: `_timeout_exceeded_message` first (prefix intact), plain sentences after."""
+    return _typed_error(
+        _plain_follow(_timeout_exceeded_message(op, timeout), op, "timed_out", "may_have_completed"),
+        "timed_out",
+    )
+
+
 #: Mirror of `coordinator_core.telemetry.op_latency.ROUTE_ENV` / `WARM_SERVER`.
 #: Spelled here, not imported: this module carries no `coordinator_core` import
 #: at module scope, and every coordinator CLI on the box pays its import cost.
@@ -2673,8 +2728,16 @@ def _apply_warm_envelope(
             WARM_DISPATCH_INDETERMINATE = None
         if WARM_DISPATCH_INDETERMINATE is not None and code == WARM_DISPATCH_INDETERMINATE:
             _record_route_unreachable(op, "warm-hit")
-            raise WarmDispatchIndeterminate(
-                f"cc_invoke: warm dispatch indeterminate (op={op}): {message}",
+            raise _typed_error(
+                _plain_follow(
+                    f"cc_invoke: warm dispatch indeterminate (op={op}): {message}",
+                    op,
+                    "indeterminate",
+                    "may_have_completed",
+                    str(message),
+                ),
+                "indeterminate",
+                WarmDispatchIndeterminate,
                 op=op,
             )
 
@@ -2969,7 +3032,7 @@ def cc_invoke(
             stdout_text = proc.stdout
             stderr_text = proc.stderr
         except subprocess.TimeoutExpired:
-            raise RuntimeError(_timeout_exceeded_message(op, timeout))
+            raise _timeout_error(op, timeout)
     finally:
         try:
             os.unlink(_params_path)
@@ -3123,7 +3186,7 @@ def cc_invoke_bare(
             stdout_text = proc.stdout
             stderr_text = proc.stderr
         except subprocess.TimeoutExpired:
-            raise RuntimeError(_timeout_exceeded_message(op, timeout))
+            raise _timeout_error(op, timeout)
     finally:
         try:
             os.unlink(_params_path)
@@ -3270,10 +3333,14 @@ def route(
         try:
             return legacy_fn()
         except Exception as exc:
-            raise RuntimeError(
+            _state1_cause = "timed_out" if _registry_read_timed_out else (
+                "broken_or_old" if agent_klabauter_root else "not_found"
+            )
+            raise _typed_error(
                 _state1_remediation_message(
                     op, agent_klabauter_root, registry_read_timed_out=_registry_read_timed_out
-                )
+                ),
+                _state1_cause,
             ) from exc
 
     return cc_invoke(op, params, repo_root, _engine_root=agent_klabauter_root, _stderr_sink=_stderr_sink)

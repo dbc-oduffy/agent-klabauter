@@ -181,7 +181,7 @@ def test_machine_local_pin_absent_key_or_unexecutable_value_is_a_defect_naming_t
 def _concern_registry(tmp_path, monkeypatch, *, local_body, registry_local_body="") -> None:
     reg = tmp_path / "machine-local"
     reg.mkdir()
-    (reg / "registry.toml").write_text('concerns = ["project_rag"]\n', encoding="utf-8")
+    (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
     (reg / "registry.local.toml").write_text(registry_local_body, encoding="utf-8")
     (reg / "example_retrieval_repo.local.toml").write_text(local_body, encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))

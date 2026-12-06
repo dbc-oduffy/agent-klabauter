@@ -143,7 +143,7 @@ def test_an_abridged_stdout_with_a_gate_reply_does_not_halt(gate, tmp_path: Path
 @pytest.mark.parametrize(
     "gate, expect",
     [
-        ({"arm": None, "halt": None}, "no arm and no halt; refire to re-run the gate: "),
+        ({"arm": None, "halt": None}, "no arm and no halt; resume to re-run the gate: "),
         ({"arm": None, "halt": {"kind": "room"}}, "the gate halted (room) without a reason"),
         ({"arm": None, "halt": {"kind": "room", "reason": "no room"}}, "no room"),
     ],

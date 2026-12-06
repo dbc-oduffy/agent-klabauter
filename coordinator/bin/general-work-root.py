@@ -67,7 +67,18 @@ def main(argv=None) -> int:
     try:
         general_work = _load_general_work()
     except Exception as exc:
-        print(f"general-work-root: _general_work unloadable: {exc}", file=sys.stderr)
+        lib = str(Path(__file__).resolve().parent / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            print(
+                engine_failure.message("general-work-root", exc, effect="No general-work folder was resolved."),
+                file=sys.stderr,
+            )
+        else:
+            print(f"general-work-root: _general_work unloadable: {exc}", file=sys.stderr)
         return 2
     if general_work is None:
         print(

@@ -28,8 +28,12 @@ def _script(monkeypatch) -> str:
 
 
 def _halt(script: str) -> str:
-    start = script.index("halted: 'ledger-check'")
-    return script[start : script.index("}; }", start)]
+    start = -1
+    while True:
+        start = script.index("halted: 'ledger-check'", start + 1)
+        text = script[start : script.index("}; }", start)]
+        if "late_rows unavailable" not in text:
+            return text
 
 
 def test_the_bare_empty_items_halt_clause_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -67,7 +71,7 @@ def test_an_owed_but_unjudged_empty_verdict_blocks_on_the_owed_ids(monkeypatch: 
 def test_next_action_has_no_unreadable_label_and_gates_the_refire_on_blocking_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     text = _halt(_script(monkeypatch))
     assert "(ledger unreadable)" not in text
-    assert "(_blkIds.length ? ' Re-fire the same sizing" in text
+    assert "(_blkIds.length ? ' Resume the same sizing" in text
 
 
 def test_a_null_ledger_names_the_verify_leg_cause(monkeypatch: pytest.MonkeyPatch) -> None:

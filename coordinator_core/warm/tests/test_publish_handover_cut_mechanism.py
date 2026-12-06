@@ -142,6 +142,7 @@ def engine_root(tmp_path: Path) -> Path:
     (root / "coordinator_core" / "warm").mkdir(parents=True)
     (root / ".git").mkdir()
     (root / "coordinator_core" / "_engine_stamp").write_text("sha:cut-mechanism\n", encoding="utf-8")
+    (root / "coordinator_core" / "_engine_source_head").write_text("sha:cut-mechanism\n", encoding="utf-8")
     return root
 
 
@@ -395,18 +396,19 @@ def _run_handover(engine_root, spawned, state, monkeypatch, *, old_stamp, expect
             run.paused.set()
             _wait(run.idle.is_set, "run loop quiet")
             skew.replace_engine_stamp_bytes(engine_root, NEW_STAMP)
+            skew.replace_engine_source_head_bytes(engine_root, NEW_STAMP)
             if old_stamp is None:
                 run.paused.clear()
-            real_replace = skew.replace_engine_stamp_bytes
+            real_replace = skew.replace_engine_source_head_bytes
 
             def _replace_then_resume(*a, **k) -> None:
                 real_replace(*a, **k)
                 run.paused.clear()
 
-            monkeypatch.setattr(skew, "replace_engine_stamp_bytes", _replace_then_resume)
+            monkeypatch.setattr(skew, "replace_engine_source_head_bytes", _replace_then_resume)
             state.phase = "handover"
             mark = len(state.ops)
-            ok = _round.start_successor_pair_in_hold(engine_root, old_stamp=old_stamp)
+            ok = _round.start_successor_pair_in_hold(engine_root, old_stamp=old_stamp, old_source_head=old_stamp)
             run.paused.clear()
             assert ok
             state.phase = "post-handover"
@@ -430,12 +432,14 @@ def test_swap_keeps_the_old_pair_answering_until_the_successor_answers_with_zero
     from coordinator_core.warm import skew
 
     (engine_root / "coordinator_core" / "_engine_stamp").write_bytes(OLD_STAMP)
+    (engine_root / "coordinator_core" / "_engine_source_head").write_bytes(OLD_STAMP)
     pids = _run_handover(engine_root, spawned, state, monkeypatch, old_stamp=OLD_STAMP)
 
     cls = classify(state.ops)
     assert cls["c_other_cold"] == [] and cls["b_cold_under_swap"] == [] and cls["errors"] == [], census(state) + repr([o for o in state.ops if o.outcome != "served"])
     assert all(o.outcome == "served" for o in state.ops), census(state)
     assert skew.read_engine_stamp_bytes(engine_root) == NEW_STAMP
+    assert skew.read_engine_source_head_bytes(engine_root) == NEW_STAMP
     assert pids["first"]["pid"] not in {p.pid for p in pair_stop.find_pair_processes(engine_root)}
     assert breadcrumb.endpoint_answers_request(pids["successor"]["pipe"], skew.compute_client_token(engine_root))
 
@@ -446,6 +450,7 @@ def test_the_stamp_flip_before_the_successor_answers_does_fail_open(
     """Control: without the pre-copy stamp the holder cannot keep clients on the old token, so guards
     fall open between the copy's stamp write and the successor's first answer."""
     (engine_root / "coordinator_core" / "_engine_stamp").write_bytes(OLD_STAMP)
+    (engine_root / "coordinator_core" / "_engine_source_head").write_bytes(OLD_STAMP)
     _run_handover(engine_root, spawned, state, monkeypatch, old_stamp=None, expect_served=False)
 
     assert any(o.outcome == "cold" for o in state.ops), census(state)

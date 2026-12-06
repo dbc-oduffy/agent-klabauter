@@ -30,22 +30,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"edit-live-hook.sh: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("edit-live-hook.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_TRANSPORT_FAILURE
     except ImportError as exc:
-        print(
-            f"edit-live-hook.sh: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("edit-live-hook.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_TRANSPORT_FAILURE
 
     try:
         code = run_op_main("coordinator_core.ops.edit_live_hook", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"edit-live-hook.sh: coordinator_core.ops.edit_live_hook not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("edit-live-hook.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return EXIT_TRANSPORT_FAILURE
 
     return code

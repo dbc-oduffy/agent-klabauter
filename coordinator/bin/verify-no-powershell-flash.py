@@ -18,27 +18,24 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-no-powershell-flash.sh", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 2
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(f"verify-no-powershell-flash.sh: engine-root resolution failed: {exc}", file=sys.stderr)
-        return 2
-    except ImportError as exc:
-        print(
-            f"verify-no-powershell-flash.sh: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main("coordinator_core.ops.verify_no_powershell_flash", [_SCRIPT_DIR] + (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"verify-no-powershell-flash.sh: coordinator_core.ops.verify_no_powershell_flash not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+        return _engine_failed(exc)
 
     return code
 

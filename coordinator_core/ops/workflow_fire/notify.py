@@ -187,15 +187,18 @@ def notify_terminal(record: dict) -> dict:
         return failed
 
 
-def _halt_commit_owed(record: dict) -> bool:
-    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+def _halt_commit_owed(record: dict, now: float | None = None) -> bool:
+    import time
 
     stamped = record.get("unlanded_halt")
-    return bool(
-        isinstance(stamped, dict) and stamped.get("runs") and record.get("state") == "exited"
-        and not (record.get("halt_commit") or {}).get("committed")
-        and int(record.get("halt_commit_attempts") or 0) < failed_fire_halt.COMMIT_ATTEMPT_CAP
-    )
+    if not (isinstance(stamped, dict) and stamped.get("runs") and record.get("state") == "exited"
+            and not (record.get("halt_commit") or {}).get("committed")):
+        return False
+    try:
+        not_before = float(record.get("halt_commit_not_before") or 0.0)
+    except (TypeError, ValueError):
+        not_before = 0.0
+    return (time.time() if now is None else now) >= not_before
 
 
 def _halt_owed(record: dict) -> bool:
@@ -218,8 +221,25 @@ def _commit_stamper(path: Path) -> Callable[[dict], None]:
         with held_lock(path.resolve(), timeout=10, holder_label="workflow.fire halt commit"):
             current = fire._read_record(path)
             if current is not None:
-                fire._write_record(path, {**current, "halt_commit": summary,
-                                          "halt_commit_attempts": int(current.get("halt_commit_attempts") or 0) + 1})
+                import logging
+                import time
+
+                from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+                attempts = int(current.get("halt_commit_attempts") or 0) + 1
+                now = time.time()
+                extra: dict = {}
+                if isinstance(summary, dict) and summary.get("committed"):
+                    extra["halt_commit_not_before"] = 0.0
+                else:
+                    wait = failed_fire_halt.commit_backoff_secs(attempts)
+                    extra["halt_commit_not_before"] = now + wait
+                    last = float(current.get("halt_commit_notice_at") or 0.0)
+                    if wait > 0 and now - last >= failed_fire_halt.COMMIT_NOTICE_PERIOD_SECS:
+                        extra["halt_commit_notice_at"] = now
+                        logging.getLogger(__name__).warning(
+                            "halt commit held for fire %s after %d attempts; next try in %.0fs", path.stem, attempts, wait)
+                fire._write_record(path, {**current, "halt_commit": summary, "halt_commit_attempts": attempts, **extra})
 
     return stamp
 

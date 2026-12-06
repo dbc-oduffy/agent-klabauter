@@ -132,6 +132,9 @@ class World:
             _write(src / stray, "stray\n")
             _write(src / ".percolate-ignore", f"{stray}\n")
         _commit_all(self.source, "source: seed")
+        self.source_remote = tmp_path / "source-remote.git"
+        _git(tmp_path, "init", "--bare", "-b", "main", str(self.source_remote))
+        _git(self.source, "remote", "add", "origin", str(self.source_remote))
 
         self.engine_dest = self.mirror / "coordinator_core"
         self.bin_dest = self.mirror / "coordinator" / "bin"
@@ -247,6 +250,64 @@ def test_live_round_removes_exactly_the_paths_the_cold_dry_run_listed(tmp_path, 
     assert _would_remove(out, "engine-row", "removing") + _would_remove(out, "bin-row", "removing") == listed
     assert world.head_files().isdisjoint(listed)
     assert not any((world.mirror / rel).exists() for rel in listed)
+
+
+def _outcome_block(out: str) -> str:
+    assert "=== publish outcome ===" in out, out
+    return out.split("=== publish outcome ===", 1)[1]
+
+
+def test_exit_two_outcome_block_names_the_push_gate_and_its_refusal(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch, capsys)
+    _git(world.source, "remote", "set-url", "origin", str(tmp_path / "no-such-remote"))
+
+    rc, out = world.run()
+
+    assert rc == 2, out
+    block = _outcome_block(out)
+    assert "end-of-run gate FAILED: push of stamped source commits --" in block
+    assert "could not be pushed to" in block
+    assert "failing gate(s): push of stamped source commits" in block
+    assert "result: NOT OK (exit 2)" in block
+
+
+def test_exit_two_outcome_block_names_a_gate_that_failed_without_a_reason(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(publish, "dispatch_end_of_run_argv_parity_gate", lambda *a, **k: False)
+
+    rc, out = world.run()
+
+    assert rc == 2, out
+    block = _outcome_block(out)
+    assert f"end-of-run gate FAILED: argv parity gate -- {publish._GATE_FAILED_NO_REASON}" in block
+    assert "failing gate(s): argv parity gate" in block
+    assert "push of stamped source commits" not in block
+
+
+def test_exit_two_outcome_block_carries_the_failing_gates_own_stderr_reason(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch, capsys)
+
+    def _refusing(*_a, **_k):
+        print("Error: argv parity drift in widget.py", file=sys.stderr)
+        return False
+
+    monkeypatch.setattr(publish, "dispatch_end_of_run_argv_parity_gate", _refusing)
+
+    rc, out = world.run()
+
+    assert rc == 2, out
+    block = _outcome_block(out)
+    assert "end-of-run gate FAILED: argv parity gate -- Error: argv parity drift in widget.py" in block
+    assert publish._GATE_FAILED_NO_REASON not in block
+
+
+def test_exit_zero_outcome_block_lists_no_gate_failure(tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, monkeypatch, capsys)
+
+    rc, out = world.run()
+
+    assert rc == 0, out
+    assert "end-of-run gate FAILED" not in out
 
 
 def test_real_round_still_refuses_an_engine_row_whose_staging_lacks_the_ops_registry(tmp_path, monkeypatch, capsys):

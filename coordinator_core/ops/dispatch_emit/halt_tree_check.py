@@ -46,7 +46,7 @@ def _foreign_uncommitted_target(detail: str, own: Sequence[str]) -> bool:
 
 
 def broken_paths(
-    root: Path, own_changed: Sequence[str], write_set: Sequence[str]
+    root: Path, own_changed: Sequence[str], write_set: Sequence[str], *, reuse: bool = True
 ) -> dict[str, str]:
     """Return `{repo-relative posix path: rendered finding}` for every path left unimportable.
 
@@ -55,7 +55,9 @@ def broken_paths(
     never evicts it. An empty dict means the tree is importable.
 
     Fixed point: an own path found broken reads as its HEAD bytes in the next pass, so an importer
-    that only breaks once that path is evicted is reported too.
+    that only breaks once that path is evicted is reported too. `reuse` carries each file's read,
+    parse and findings across passes, recomputing only what an evicted path touches; `reuse=False`
+    recomputes every pass and returns the same result.
     """
     from coordinator_core.authoring_leaks import HeadView, import_closure
 
@@ -67,13 +69,22 @@ def broken_paths(
     view = HeadView(root, import_closure.candidates(gate))
     broken: dict[str, str] = {}
     evicted: set[str] = set()
+    cache = import_closure.DetectCache() if reuse else None
+    reads: dict[str, Optional[str]] = {}
+    parsed: set[str] = set()
 
     def landed(rel: str) -> Optional[str]:
-        return view.head_text(rel) if rel in evicted else _read(root / rel)
+        if rel in evicted:
+            return view.head_text(rel)
+        if not reuse:
+            return _read(root / rel)
+        if rel not in reads:
+            reads[rel] = _read(root / rel)
+        return reads[rel]
 
     for _ in range(len(own) + 1):
         for rel in own:
-            if rel in evicted:
+            if rel in evicted or rel in parsed:
                 continue
             text = landed(rel)
             if text is None:
@@ -83,9 +94,12 @@ def broken_paths(
             except (SyntaxError, ValueError) as exc:
                 broken[rel] = f"{getattr(exc, 'lineno', 0) or 0}: syntax error: {exc}"
                 evicted.add(rel)
+            else:
+                if reuse:
+                    parsed.add(rel)
         live = [p for p in gate if p not in evicted]
         try:
-            found = import_closure.detect(root, live, view, landed_text=landed)
+            found = import_closure.detect(root, live, view, landed_text=landed, cache=cache)
         except Exception as exc:
             return {**broken, "": f"import-closure detector failed: {type(exc).__name__}: {exc}"}
         grew = False

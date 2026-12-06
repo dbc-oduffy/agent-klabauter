@@ -13,6 +13,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ALL_LANDED_HALT_KIND,
     HALTED_RECORD_PARAM,
@@ -43,8 +44,8 @@ _DISK = {
     "test_targets": [], "marker_path": "m", "head_sha": "c" * 40,
 }
 _LANDED = {"committed": True, "sha": "abc1234", "error": None, "refused": None}
-_MET = {"items": [{"id": "R1", "status": "met", "wired": True}]}
-_UNMET = {"items": [{"id": "R1", "status": "not_met", "essential": True, "remaining": ["still red"]}]}
+_MET = {"items": [{"id": "R1", "status": "met", "wired": True}], "late_rows": []}
+_UNMET = {"items": [{"id": "R1", "status": "not_met", "essential": True, "remaining": ["still red"]}], "late_rows": []}
 _NODE_PROGRAM = WORKFLOW_FAKE_JS + r"""
 const src = require('fs').readFileSync(process.env.SRC_FILE, 'utf8').replace(/^export const meta/m, 'const meta');
 const cfg = JSON.parse(process.env.CFG);
@@ -137,5 +138,6 @@ def test_a_not_met_verdict_on_an_all_landed_resume_lands_the_ledger_check_halt_c
     assert labels.index("verify") < labels.index("halt-commit")
     assert "commit" not in labels and "ledger-remaining" not in labels
     halt = next(c for c in out["calls"] if c["label"] == "halt-commit")
-    assert HALTED_RECORD_PARAM in halt["prompt"] and "ledger-check" in halt["prompt"]
+    carried = prompt_params(halt["prompt"])
+    assert carried is not None and carried[HALTED_RECORD_PARAM]["halted"] == "ledger-check"
     assert res["halt_commit"]["committed"] is True

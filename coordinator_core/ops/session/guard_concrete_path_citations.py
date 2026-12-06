@@ -52,7 +52,7 @@ What counts as a violation -- five independent shape rules
                        isn't) involved: the dead machine-local registry rung
                        (`~/.claude/machine-local`, `$HOME/.claude/machine-
                        local` -- the registry actually lives under
-                       `~/.coordinator-claude-settings/machine-local`) and a
+                       `~/.agent-coordinator-settings/machine-local`) and a
                        bare machine-specific plugin-exec path
                        (`~/.claude/plugins/...`, `$HOME/.claude/plugins/...`).
                        See its own section below -- unlike the other four,

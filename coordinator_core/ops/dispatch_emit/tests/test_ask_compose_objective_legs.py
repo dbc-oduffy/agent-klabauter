@@ -12,6 +12,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, objective_contract as oc
 from coordinator_core.ops.dispatch_emit.tests._reacher_leg_probe import compose_cell
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _expand_body_blocks
 from coordinator_core.win_portability import no_console_creationflags
 from pathlib import Path
 
@@ -33,6 +34,7 @@ def test_no_objective_composes_no_objective_leg(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_every_ledger_carrying_prompt_names_the_objective_next_to_the_ledger(script) -> None:
+    script = _expand_body_blocks(script)
     assert len(_LINE.findall(script)) >= 2
     for m in re.finditer(r"Requirements ledger: read ", script):
         assert _LINE.search(script[m.start(): m.start() + 1500])

@@ -89,6 +89,7 @@ _PINS = {
     "new-red": _TESTS + "test_land_run_new_red_gate.py",
     "import-closure": _TESTS + "test_grind_commit_contract.py",
     "ref-lock-held": _THIS,
+    "registry-incomplete": _THIS,
     "index-lock-busy": _THIS,
     "head-unreadable": _THIS,
     "dispatch-abandoned": _THIS,
@@ -267,6 +268,15 @@ def test_ref_lock_held_refuses_without_breaking_the_lock(tmp_path):
     reply = run_landing._ref_lock_error(RefLockHeld("refs/heads/main", lock, 5, "peer", False))
     assert reply["refused"] == "ref-lock-held" and reply["committed"] is False
     assert lock.read_text(encoding="utf-8") == "peer"
+
+
+def test_registry_incomplete_refuses_when_the_registry_cannot_be_read(tmp_path):
+    from coordinator_core.authz import registration_quad_static as rqs
+
+    surface = sorted(rqs.SURFACE_PATHS)[0]
+    reply = run_landing._registry_refusal(tmp_path, None, [surface])
+    assert reply is not None and reply["refused"] == "registry-incomplete"
+    assert run_landing._registry_refusal(tmp_path, None, ["unrelated/file.txt"]) is None
 
 
 def _count_script():

@@ -53,25 +53,28 @@ def _import_run_op_main():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException, *, ran: bool = False) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    effect = (
+        "The config update may or may not have completed; the run continues."
+        if ran
+        else "The config update did not run; the run continues."
+    )
+    return engine_failure.message("learn-lessons-config-update.py", exc, effect=effect)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(f"learn-lessons-config-update.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 0
-    except ImportError as exc:
-        print(
-            f"learn-lessons-config-update.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 0
     try:
         code = run_op_main("coordinator_core.ops.learn_lessons_config_update", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"learn-lessons-config-update.py: coordinator_core.ops.learn_lessons_config_update not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc, ran=True), file=sys.stderr)
         return 0
     return code
 

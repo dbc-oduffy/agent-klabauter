@@ -15,7 +15,7 @@ window — for a blocking guard that is a safety regression, for an advisory it 
 advisory. Neither can be sized without this fraction.
 
 WHY IT MUST BE RUN AGAINST THE STAMPED CLONE. `supervisor.ensure_listener`'s
-`is_engine_root` gate refuses an unstamped tree by design (DR-315 s2, "published engine
+`is_engine_root` gate refuses an unstamped tree by design ("published engine
 or nothing"), so p(listener up) sampled from this dev working tree is structurally 0.0
 and says nothing about production — that is the `n=10, value=0.0` row already in the
 manifest, correct-by-design rather than a finding. `--engine-root` therefore defaults to

@@ -1277,7 +1277,7 @@ _LABELED_INDENT_BLOCK_RE = re.compile(r"[:)]\s*\n\s*\n?((?:[ \t]{2,}\S[^\n]*\n?)
 #: process time. ``_advisory_dedupe.terse_alternative_text`` needs ONLY these
 #: two values, and it runs on the PreToolUse hot path every time an advisory
 #: repeat-fires, so importing this module to reach them charged the entire
-#: registry import to DR-344's budget on the fleet's most-fired guard. Homing
+#: registry import to the 500ms budget on the fleet's most-fired guard. Homing
 #: them in the leaf module lets the hot path read them without ever loading
 #: this one. Do not move them back, and do not add a module-scope import of
 #: anything heavy to ``_advisory_dedupe`` to compensate.
@@ -1605,9 +1605,9 @@ def _resolve_on_path_or_settings_home(name: str) -> Optional[str]:
         found = _posix_twin_of_windows_builtin(name, found) or found
     if found:
         return found
-    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.path.expanduser("~"), ".coordinator-claude-settings"
-    )
+    from coordinator_core._settings_home import settings_home_under
+
+    settings_home = str(settings_home_under(Path(os.path.expanduser("~"))))
     candidate = os.path.join(settings_home, "bin", name)
     if os.name != "nt" and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
         return candidate

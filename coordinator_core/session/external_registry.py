@@ -778,6 +778,67 @@ def host_gone(session_id: str, directory: Path | None = None) -> bool:
         return False
 
 
+def terminal_receipt_dir(directory: Path | None = None) -> Path:
+    """Folder of terminal process receipts; deliberately outside PROVIDERS so no row search reads it."""
+    if directory is not None:
+        return Path(directory)
+    return settings_home() / "host-sessions" / "codex-terminal"
+
+
+def _receipt_values_ok(pid, start_epoch, exit_code) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if isinstance(start_epoch, bool) or not isinstance(start_epoch, (int, float)) or not math.isfinite(start_epoch) or start_epoch <= 0:
+        return False
+    return not isinstance(exit_code, bool) and isinstance(exit_code, int)
+
+
+def record_terminal_receipt(session_id: str, *, pid: int, start_epoch: float, exit_code: int,
+                            directory: Path | None = None) -> bool:
+    """Write the exact worker's terminal receipt for `session_id`; True when written, False (no write) on invalid pid/start_epoch/exit_code."""
+    sid = _sid(session_id)
+    if not _receipt_values_ok(pid, start_epoch, exit_code):
+        return False
+    folder = terminal_receipt_dir(directory)
+    folder.mkdir(parents=True, exist_ok=True)
+    row = {"schema_version": 1, "session_id": sid, "pid": pid, "start_epoch": start_epoch,
+           "exit_code": exit_code, "recorded_at": time.time()}
+    atomic_write_bytes(folder / f"{sid}.json", (json.dumps(row) + "\n").encode("utf-8"))
+    return True
+
+
+def terminal_receipt_dead(session_id: str, directory: Path | None = None, *,
+                          host_directory: Path | None = None) -> bool:
+    """invariant: True only when this sid's receipt records an int exit for a pid+birth that is gone and no un-ended host row for the sid has a live pid+birth; every other case, errors included, is False."""
+    try:
+        from coordinator_core.session import core
+        sid = _sid(session_id)
+        path = terminal_receipt_dir(directory) / f"{sid}.json"
+        if not path.is_file():
+            return False
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("session_id") != sid:
+            return False
+        pid, epoch, code = row.get("pid"), row.get("start_epoch"), row.get("exit_code")
+        if not _receipt_values_ok(pid, epoch, code):
+            return False
+        if core.stable_pid_alive(pid, stored_start_epoch=str(int(epoch))):
+            return False
+        for folder in _search_dirs(host_directory):
+            host_path = folder / f"{sid}.json"
+            if not host_path.is_file():
+                continue
+            host_row = json.loads(_read_row_text(host_path))
+            if not _row_shape_ok(host_row, sid, tuple(PROVIDERS)):
+                continue
+            if core.stable_pid_alive(host_row["pid"], stored_start_epoch=str(int(host_row["start_epoch"]))):
+                return False
+        return True
+    except Exception as exc:
+        print(f"external_registry: terminal_receipt_dead failed open for {session_id}: {exc!r}", file=sys.stderr)
+        return False
+
+
 def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False) -> dict | None:
     try:
         sid = _sid(session_id)

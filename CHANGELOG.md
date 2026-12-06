@@ -130,8 +130,8 @@ watch can be run as a single blocking wait.
 - **terminal_commit's worktree snapshot runs in process.** It no longer spawns `git status`,
   and falls back to it on any gap. Parity with real git is pinned across 23 cases. A full-path
   call drops from 4 processes to 1.
-- **Deleted under the 500ms kill bar:** `session.reap_claims_for_repos` (34s worst case;
-  DR-460) and `/workday-start`'s weekly backfill scan (506ms; DR-461). The complete ceremonies
+- **Deleted under the 500ms kill bar:** `session.reap_claims_for_repos` (34s worst case)
+  and `/workday-start`'s weekly backfill scan (506ms). The complete ceremonies
   no longer emit the reap directive.
 - **Complete-ceremony validate steps are strictly diff-scoped.** They never fall back to the full
   fast tier; unmapped paths are reported instead.
@@ -172,7 +172,7 @@ watch can be run as a single blocking wait.
   sizing-object 1.42.0.
 - **`commit_paths` refuses a path** whose assembled blob or read bytes differ from the
   caller's declaration.
-- **Deleted under the 500ms kill bar:** the `roadmap.plan_gate` op (DR-344). It returns
+- **Deleted under the 500ms kill bar:** the `roadmap.plan_gate` op. It returns
   rebuilt over `gate_v2`.
 - **The terminal commit carry excludes paths claimed by live sibling runs**, and never carries
   a session's `.git/` scratch or a gitignored scratch file.

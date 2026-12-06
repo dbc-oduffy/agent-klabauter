@@ -3740,9 +3740,11 @@ def _evaluate_tokenized(cmd_text: str, depth: int = 0) -> _TokenSurfaces:
         return result
 
     assigns: "dict[str, list]" = {}
+    rm_scope: "Dict[str, Optional[str]]" = {}
     for seg_tokens, pipe_before in _segments_from_tokens(tokens):
         if not seg_tokens:
             continue
+        _scope_apply_segment(seg_tokens, "|" if pipe_before else ";", rm_scope)
 
         if _record_assignment_segment(seg_tokens, assigns):
             continue
@@ -3804,12 +3806,14 @@ def _evaluate_tokenized(cmd_text: str, depth: int = 0) -> _TokenSurfaces:
 
         if norm_head == "rm":
             result.is_rm = True
-            if (
-                _RM_DENY_RE.search(seg_norm_text)
-                and result.deny_kind is None
-                and not _rm_only_regenerable(seg_norm_text)
-            ):
-                result.deny_kind = "rm -r/-f (recursive or force)"
+            if _RM_DENY_RE.search(seg_norm_text) and result.deny_kind is None:
+                vars_token = _RM_VARS.set(dict(rm_scope))
+                try:
+                    regenerable = _rm_only_regenerable(seg_norm_text)
+                finally:
+                    _RM_VARS.reset(vars_token)
+                if not regenerable:
+                    result.deny_kind = "rm -r/-f (recursive or force)"
             after_dashdash = False
             operands: List[str] = []
             for tok in working[1:]:
@@ -4473,10 +4477,117 @@ def _msys_drive_operand(operand: str, windows: Optional[bool] = None) -> str:
     return f"{m.group(1).upper()}:/{m.group(2) or ''}"
 
 
+#: `NAME -> value` for the shell variables a same-command assignment gave a static value, in
+#: command order: a literal path, or `<dir>/mktemp-var` for a `$(mktemp ...)` substitution. `None`
+#: marks a name whose value is unknowable. Seeded by `_evaluate_tokenized` for any rm segment carrying the deny regex.
+_RM_VARS: "contextvars.ContextVar[Optional[Dict[str, Optional[str]]]]" = contextvars.ContextVar(
+    "_subagent_rm_vars", default=None
+)
+_VAR_OPERAND_RE = re.compile(r"^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})(/.*)?$", re.S)
+_ASSIGN_SEGMENT_RE = re.compile(r"^\(*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+_MKTEMP_SUBST_RE = re.compile(r"^(?:\$\(|`)\s*mktemp((?:\s.*)?)\s*(?:\)|`)$", re.S)
+_VAR_REWRITING_WORDS = frozenset(
+    {"read", "export", "declare", "typeset", "local", "readonly", "printf", "mapfile",
+     "readarray", "unset", "eval", "source", ".", "getopts", "for", "select", "env"}
+)
+_UNRESOLVABLE_PATH_CHARS = "$`~*?[]"
+
+
+def _substitute_scope_vars(operand: str, scope: "Dict[str, Optional[str]]") -> str:
+    """`operand` with a leading `$NAME` / `${NAME}` replaced by the value `scope` holds for it;
+    an unknown or unknowable name, or any other operand, comes back unchanged."""
+    m = _VAR_OPERAND_RE.match(operand)
+    if not m:
+        return operand
+    value = scope.get(m.group(1) or m.group(2))
+    return operand if not value else value + (m.group(3) or "")
+
+
+def _mktemp_var_value(args_text: str, scope: "Dict[str, Optional[str]]") -> Optional[str]:
+    """The placeholder path `<dir>/mktemp-var` a `mktemp [-d] [-p DIR|--tmpdir[=DIR]] [TEMPLATE]`
+    substitution stands for, `<dir>` being the OS temp dir when none is named; `None` for any
+    other option, a cwd-relative template, or a directory that is not a static path."""
+    import tempfile
+
+    try:
+        args = shlex.split(args_text)
+    except ValueError:
+        return None
+    directory: Optional[str] = None
+    tmpdir_flag = False
+    template: Optional[str] = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-d", "-q", "--directory"):
+            pass
+        elif a == "-p" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+            directory = args[i + 1]
+            i += 1
+        elif a == "--tmpdir":
+            tmpdir_flag = True
+        elif a.startswith("--tmpdir="):
+            directory = a[len("--tmpdir="):]
+        elif a.startswith("-") or template is not None:
+            return None
+        else:
+            template = a
+        i += 1
+    if directory is not None:
+        directory = _substitute_scope_vars(directory, scope)
+        if not directory or any(c in directory for c in _UNRESOLVABLE_PATH_CHARS):
+            return None
+    base = directory
+    if template is not None:
+        if any(c in template for c in _UNRESOLVABLE_PATH_CHARS):
+            return None
+        if "/" in template:
+            if directory is not None or tmpdir_flag or not os.path.isabs(template):
+                return None
+            base = os.path.dirname(template)
+        elif directory is None and not tmpdir_flag:
+            return None
+    if base is None:
+        base = tempfile.gettempdir()
+    return os.path.join(base, "mktemp-var")
+
+
+def _scope_apply_segment(seg: List[str], sep: str, scope: "Dict[str, Optional[str]]") -> None:
+    """Record into `scope`, in command order, what one command segment does to a shell variable:
+    `NAME=<literal>` and `NAME=$(mktemp ...)` give it a static value; an assignment behind `||`, `|`
+    or `&`, in a subshell, or through a command that rewrites variables (`read`, `export`, `eval`
+    ...), leaves it unknowable. Any other segment changes nothing."""
+    if not seg:
+        return
+    text = " ".join(seg)
+    risky = sep in ("||", "|", "&") or seg[0].startswith("(")
+    m = _ASSIGN_SEGMENT_RE.match(text)
+    sub = _MKTEMP_SUBST_RE.match(m.group(2)) if m else None
+    if m and sub:
+        scope[m.group(1)] = None if risky else _mktemp_var_value(sub.group(1), scope)
+        return
+    if all(_ASSIGN_TOKEN_RE.match(t) for t in seg):
+        for tok in seg:
+            am = _ASSIGN_TOKEN_RE.match(tok)
+            value = am.group(2)
+            ok = bool(value) and not any(c in value for c in _UNRESOLVABLE_PATH_CHARS)
+            scope[am.group(1)] = value if ok and not risky else None
+        return
+    if (
+        any(t in _VAR_REWRITING_WORDS for t in seg)
+        or any(_ASSIGN_TOKEN_RE.match(t) for t in seg)
+        or any(re.match(r"^\(*[A-Za-z_][A-Za-z0-9_]*\+=", t) for t in seg)
+    ):
+        for name in list(scope):
+            if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", text):
+                scope[name] = None
+
+
 def _operand_is_in_repo_scratch(operand: str) -> bool:
     """`operand`, resolved through `..`, symlinks and junctions against the payload cwd, lies
     strictly below a `<repo>/scratch` directory. A glob is accepted in the last component only,
-    judged by the directory it expands in. A `cd`, `$`, backtick or `~` leaves it unresolvable.
+    judged by the directory it expands in. A `cd`, `$`, backtick or `~` leaves it unresolvable
+    (a `$VAR` operand is substituted first by `_rm_operands_all`, from a same-command assignment).
     With no payload cwd only an absolute operand is judged, against the machine scratch root."""
     cwd = _RM_CWD.get()
     if operand.startswith("-") or any(c in operand for c in "$`~"):
@@ -4514,11 +4625,11 @@ def _rm_only_regenerable(cmd: str) -> bool:
         _rm_operands_all(cmd, _operand_is_regenerable)
         or _rm_operands_all(cmd, _operand_is_landing_export)
         or _rm_operands_all(cmd, _operand_is_private_temp_index)
-        or _rm_operands_all(cmd, _operand_is_in_repo_scratch)
+        or _rm_operands_all(cmd, _operand_is_in_repo_scratch, resolve_vars=True)
     )
 
 
-def _rm_operands_all(cmd: str, operand_ok) -> bool:
+def _rm_operands_all(cmd: str, operand_ok, resolve_vars: bool = False) -> bool:
     if _exceeds_tokenizable_ceiling(cmd):
         return False
     try:
@@ -4528,21 +4639,28 @@ def _rm_operands_all(cmd: str, operand_ok) -> bool:
     except ValueError:
         return False
     segments: List[List[str]] = [[]]
+    seps: List[str] = [";"]
     for tok in tokens:
         if tok in _RM_SEGMENT_SPLIT or set(tok) <= set(";&|"):
             segments.append([])
+            seps.append(tok)
         else:
             segments[-1].append(tok)
     seen_rm = False
-    for seg in segments:
+    scope: "Dict[str, Optional[str]]" = dict(_RM_VARS.get() or {}) if resolve_vars else {}
+    for seg, sep in zip(segments, seps):
         if not seg:
             continue
         if seg[0] != "rm":
             if any(re.search(r"(^|[\s/])rm(\s|$)", t) for t in seg):
                 return False
+            if resolve_vars:
+                _scope_apply_segment(seg, sep, scope)
             continue
         seen_rm = True
         operands = [t for t in seg[1:] if t != "--" and not t.startswith("-")]
+        if resolve_vars:
+            operands = [_substitute_scope_vars(o, scope) for o in operands]
         if not operands or not all(operand_ok(o) for o in operands):
             return False
     return seen_rm
@@ -4819,9 +4937,9 @@ def _build_reason(
             "This is the caller-context lock realizing docs/plans/2026-07-13-subagent-\n"
             "destructive-action-em-lock.md: a subagent cannot reason about the shared\n"
             "branch's blast radius.\n\n"
-            "`rm -r`/`rm -f` (recursive or force) is denied OUTRIGHT for subagents —\n"
-            "including against your own session's scratchpad. There is no sandbox-\n"
-            "scoped, path-based, or any other exception this guard will honor.\n\n"
+            "`rm -r`/`rm -f` (recursive or force) is denied for subagents unless every\n"
+            "target resolves under <repo>/scratch, paths.scratch_root or the OS temp\n"
+            "dir (a same-command `T=$(mktemp -d)` variable included). This one did not.\n\n"
             + (_SCRATCH_DELETE_ROUTE_LINE if _rm_operand_under_repo_scratch(cmd) else "")
             + "Safe forward paths:\n"
             "  - Cleaning up your OWN scratchpad? You almost certainly do not need\n"

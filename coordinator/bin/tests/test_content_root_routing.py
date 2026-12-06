@@ -560,8 +560,9 @@ def test_queue_append_cold_warn_to_stderr(tmp_path):
     operator-facing prose (54e4b87c0, 2fd1b988f).
     """
     err = _run_cold_queue(str(tmp_path), meta_repo_cwd=True)
-    assert "warn:" in err, "cold-path must emit 'warn:' to stderr"
-    assert "engine root unresolvable" in err, "cold-path WARN must mention the engine root"
+    assert "engine route:" in err, "cold-path must emit the engine-route message to stderr"
+    assert "the coordinator engine was not found" in err, "cold-path WARN must name the cause"
+    assert "write was skipped" in err, "cold-path WARN must state the effect"
     assert "COORDINATOR_ENGINE_ROOT" in err, "cold-path WARN must name the engine-root env var"
 
 
@@ -708,8 +709,8 @@ def test_queue_append_native_skip_warns_engine_root():
     variable name from operator-facing prose (54e4b87c0, 2fd1b988f).
     """
     err = _run_native_skip_queue()
-    assert "warn:" in err, "must emit 'warn:' to stderr"
-    assert "engine root unresolvable" in err, "WARN must mention the engine root"
+    assert "engine route:" in err, "must emit the engine-route message to stderr"
+    assert "the coordinator engine was not found" in err, "WARN must name the cause"
     assert "COORDINATOR_ENGINE_ROOT" in err, "WARN must name the engine-root env var"
 
 

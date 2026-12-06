@@ -19,16 +19,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"check-competitor-positioning-nudge.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-competitor-positioning-nudge.py", exc, effect="The nudge check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(f"check-competitor-positioning-nudge.py: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-competitor-positioning-nudge.py", exc, effect="The nudge check did not run; the run continues."), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.check_competitor_positioning_nudge", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(f"check-competitor-positioning-nudge.py: coordinator_core.ops.check_competitor_positioning_nudge not importable: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-competitor-positioning-nudge.py", exc, effect="The nudge check did not run; the run continues."), file=sys.stderr)
         return 0
     return code
 

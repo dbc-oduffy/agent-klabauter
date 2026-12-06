@@ -135,7 +135,7 @@ MECHANISM_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("cli-invocation", re.compile(r"python3?\s+-m\s+coordinator_core")),
     ("cli-invocation", re.compile(r"PYTHONPATH=")),
     ("doc-pointer", re.compile(r"docs/(wiki|reference)/\S+\.md")),
-    ("doc-pointer", re.compile(r"coordinator-claude-settings\S*")),
+    ("doc-pointer", re.compile(r"(?:agent-coordinator|coordinator-claude)-settings\S*")),
     ("unlock-exists-statement", re.compile(r"in-session unlock|unlock exists|override exists|bypass", re.IGNORECASE)),
 )
 

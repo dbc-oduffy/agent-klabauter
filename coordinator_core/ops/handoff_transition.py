@@ -279,6 +279,7 @@ from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 import yaml
 
 from coordinator_core import timestamps
+from coordinator_core.claim_state import authoring_session_cannot_claim
 from coordinator_core.dag import _read_meta
 from coordinator_core.frontmatter.primitives import (
     FrontmatterSplit,
@@ -740,6 +741,14 @@ def _claim(
         # Read current field values BEFORE any mutations (control-flow gates).
         status = read_fm_field(split.fm_text, "status")
         deployment = read_fm_field(split.fm_text, "deployment_state")
+        # invariant: the session that wrote the handoff never becomes its claimant.
+        if authoring_session_cannot_claim(
+            read_fm_field(split.fm_text, "authoring_session"), session_id
+        ):
+            raise MutateAbort(
+                "claim refused — the session that authored this handoff cannot "
+                f"claim it ({handoff_path})"
+            )
         # current_holder feeds BOTH the idempotency guard below AND the
         # claimed_by re-stamp further down — read once, before any mutation.
         current_holder = _read_fm_field_new_or_old(split.fm_text, "claimed_by", "consumed_by")
@@ -1113,6 +1122,11 @@ def build_ship_mutate(handoff_path: str) -> "tuple[Any, dict]":
                 "(pickup_ready: false) — no-op"
             )
             return old_text  # byte-identical → locked_rmw skips the write
+
+        if not (read_fm_field(split.fm_text, "shipped_in") or "").strip():
+            from coordinator_core.ops.baton_close_report_decide import no_evidence_detail
+
+            raise MutateAbort(f"ship: {no_evidence_detail(None)} (shipped_in unstamped) — {handoff_path}")
 
         fm = split.fm_text
 

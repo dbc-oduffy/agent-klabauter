@@ -42,6 +42,7 @@ _LIB_DIR = os.path.join(_BIN_DIR, "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
+import engine_failure  # noqa: E402
 import op_trampoline  # noqa: E402
 
 
@@ -148,7 +149,8 @@ class TestResolveAgentKlabauterRootOrExit(unittest.TestCase):
 
         self.assertEqual(result, 1)
         self.assertIn("query-fake-cli", stderr.getvalue())
-        self.assertIn("AGENT_KLABAUTER_ROOT unresolved", stderr.getvalue())
+        self.assertIn(engine_failure.MARKER, stderr.getvalue())
+        self.assertNotIn("AGENT_KLABAUTER_ROOT unresolved", stderr.getvalue())
 
 
 class TestRun(unittest.TestCase):

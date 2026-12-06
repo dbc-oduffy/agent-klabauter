@@ -23,6 +23,7 @@ MODE_MODULES: Final = {
     "grind": "coordinator_core.ops.dispatch_emit.land_run_grind",
     "fanout": "coordinator_core.ops.dispatch_emit.land_run_fanout",
     "joint": "coordinator_core.ops.dispatch_emit.land_run_joint",
+    "closure": "coordinator_core.ops.dispatch_emit.land_run_closure",
 }
 
 #: Keys a caller reads from a landed reply. Refusal replies add their own detail keys (``ledger_failures``,
@@ -57,6 +58,9 @@ REPLY_KEYS: Final = frozenset({
     "merge_parent",
     "merge_artifacts",
     "remedy_step",
+    "parked",
+    "waiting",
+    "refire_futile",
     "awaiting",
 })
 
@@ -105,16 +109,27 @@ def _is_joint(params: dict) -> bool:
     return isinstance(ids, list) and bool(ids) and all(isinstance(i, str) and i for i in ids)
 
 
-def mode_of(params: object) -> str:
-    """The landing mode of a call: ``joint``, ``fanout``, ``halted``, ``grind``, else ``product``.
+def _is_closure(params: dict) -> bool:
+    run_id = params.get("closure_of")
+    return (
+        isinstance(run_id, str) and run_id.isascii() and run_id not in (".", "..")
+        and run_id.replace("-", "").replace("_", "").replace(".", "").isalnum()
+    )
 
-    Raises ``ModeAmbiguous`` when params select more than one of ``halted_by``, ``fanout``, ``grind`` and ``joint``."""
+
+def mode_of(params: object) -> str:
+    """The landing mode of a call: ``closure``, ``joint``, ``fanout``, ``halted``, ``grind``, else ``product``.
+
+    Raises ``ModeAmbiguous`` when params select more than one of ``halted_by``, ``fanout``, ``grind``, ``joint``
+    and ``closure_of``."""
     if not isinstance(params, dict):
         return "product"
     halted, fanout, grind = _is_halted(params), _is_fanout(params), _is_grind(params)
-    joint = _is_joint(params)
-    if halted + fanout + grind + joint > 1:
-        raise ModeAmbiguous("params carry more than one of halted_by, fanout, grind and joint")
+    joint, closure = _is_joint(params), _is_closure(params)
+    if halted + fanout + grind + joint + closure > 1:
+        raise ModeAmbiguous("params carry more than one of halted_by, fanout, grind, joint and closure_of")
+    if closure:
+        return "closure"
     if joint:
         return "joint"
     if fanout:

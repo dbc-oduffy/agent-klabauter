@@ -36,7 +36,7 @@ def test_ledger_halt_names_revise_run_id_and_scope(monkeypatch: pytest.MonkeyPat
     assert "coordinator-invoke workflow.revise" in text
     assert "_runId" in text
     assert "`verbatim` carries the PM words ruling them out, recorded as the ruling and adding no row" in text
-    assert "The re-fire resumes at the ledger check." in text
+    assert "The resume continues at the ledger check." in text
     assert "note stating scope" not in text
     assert "verbatim stating scope" not in text
     assert "_ledgerBlocking(_ledger)" in text
@@ -48,7 +48,7 @@ def test_ledger_halt_names_add_task_when_remaining_paths_are_uncovered(monkeypat
     text = _halt_text(script)
     assert "_gate.resume_ledger?.remaining_leg?.unwritable ?? []" in script
     assert "plan.tasks.mutate verb add-task (params plan_path=' + (_planRel" in script
-    assert text.index("+ _addTaskRemedy") < text.index("Re-fire the same sizing")
+    assert text.index("+ _addTaskRemedy") < text.index("Resume the same sizing")
     assert "_uncoveredPaths.length ?" in script
     assert text.count("_addTaskRemedy") == 1
 

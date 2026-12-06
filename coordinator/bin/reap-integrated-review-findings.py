@@ -593,11 +593,26 @@ def _reap_native(
     try:
         result = cc_invoke.cc_invoke("fleet.reap_integrated_findings", params, repo_root)
     except RuntimeError as exc:
-        print(
-            f"{_PROG}: WARN: fleet.reap_integrated_findings transport error ({exc}) — "
-            "skipping (non-blocking)",
-            file=sys.stderr,
-        )
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+            effect = (
+                engine_failure.EFFECT_MAY_HAVE_COMPLETED
+                if timed_out and not dry_run
+                else engine_failure.EFFECT_NOT_RUN
+            )
+            print(
+                f"{_PROG}: WARN: {engine_failure.message(_PROG, exc, effect=effect)}\n"
+                "Skipping (non-blocking).",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"{_PROG}: WARN: fleet.reap_integrated_findings transport error ({exc}) — "
+                "skipping (non-blocking)",
+                file=sys.stderr,
+            )
         return 0
 
     if not isinstance(result, dict):

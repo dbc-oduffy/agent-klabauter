@@ -1,4 +1,4 @@
-"""unimatrix-send.py against a real unimatrix-peer-router.py process: a cased name delivers, a miss names the nearest, --gem names the holder.
+"""unimatrix-send.py against a real unimatrix-peer-router.py process: a cased name delivers, a miss names the live sessions sharing its stem, --gem names the holder.
 
 Both scripts run as subprocesses, isolated by environment only (test home, sessions dir, a short private
 UNIMATRIX_LOOPBACK_SOCKS dir); the CLI is given only --to/text or --gem. The receiver is a private server
@@ -193,10 +193,11 @@ def test_an_exact_name_still_delivers_once(live):
     assert len(_frames(live, 1)) == 1
 
 
-def test_a_miss_names_the_nearest_live_sessions_and_delivers_nothing(live):
+def test_a_miss_names_the_stem_sharing_live_sessions_and_delivers_nothing(live):
     result = live.send("--to", "worker-alpa", TEXT)
     assert result.returncode == 1
-    assert RECEIVER in result.stderr.partition("nearest live:")[2]
+    assert "no unique" not in result.stderr
+    assert RECEIVER in result.stderr.partition("sharing its stem")[2]
     time.sleep(0.5)
     assert live.receiver.got == []
 

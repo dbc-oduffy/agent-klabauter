@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 @pytest.fixture
 def emitted(monkeypatch, tmp_path, capsys):
     """(script, reply) of the vendored web + notebooklm research emit over eight notebooklm targets."""
-    return _emit(monkeypatch, tmp_path, capsys, VENDORED, ["web", "notebooklm"], _NOTEBOOKS)
+    return _emit(monkeypatch, tmp_path, capsys, VENDORED, ["web", "notebooklm"], _NOTEBOOKS, letter_slots=True)
 
 
 def _workers_agent_site(script: str) -> int:

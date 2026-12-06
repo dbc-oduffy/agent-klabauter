@@ -17,7 +17,7 @@ _ROOT = "C:/repo"
 _FOOTPRINT = ["coordinator_core/ops/x.py", "docs/"]
 _CACHE_POSIX = "/home/u/.claude/plugins/cache/coordinator/hooks/guard.py"
 _CACHE_WIN = "C:\\Users\\u\\.claude\\plugins\\cache\\coordinator\\hooks\\guard.py"
-_SETTINGS_BIN = "~/.coordinator-claude-settings/bin/coordinator-invoke"
+_SETTINGS_BIN = "~/.agent-coordinator-settings/bin/coordinator-invoke"
 
 
 def _slice(sid: str, findings: int, applied: int, demanded=None, verdict: str = "BLOCKED") -> dict:

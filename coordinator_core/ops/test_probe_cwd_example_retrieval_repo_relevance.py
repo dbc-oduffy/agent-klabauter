@@ -107,7 +107,7 @@ def test_no_binding_is_silent(test_home, tmp_path, monkeypatch, capsys):
 #
 # Reproduces the bash oracle's pre-existing quirk: _registry_bound() reads
 # under settings_home()/machine-local (bridged, under COORDINATOR_TEST_HOME,
-# to <home>/.coordinator-claude-settings/machine-local) — NOT
+# to <home>/.agent-coordinator-settings/machine-local) — NOT
 # <home>/.claude/machine-local, where this fixture (matching the bash test's
 # write_registry_with_rag()) writes. The registry path therefore never
 # resolves in this scenario and the probe stays silent — this is the SAME

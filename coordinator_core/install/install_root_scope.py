@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
+
 
 def _canon(p: object) -> str:
     return os.path.normcase(os.path.realpath(str(p)))
@@ -20,20 +22,21 @@ def redirected_install_reason() -> Optional[str]:
     """Return a one-line reason naming the first redirected root var, or None.
 
     A var that is unset, empty, or resolves (realpath + normcase, both sides) to its
-    default under ``Path.home()`` is not a redirect.
+    default under ``Path.home()`` is not a redirect. Either settings-home default name
+    is the real install.
     """
     home = Path.home()
     defaults = (
-        ("COORDINATOR_SETTINGS_HOME", home / ".coordinator-claude-settings"),
-        ("CLAUDE_HOME", home),
-        ("CLAUDE_CONFIG_DIR", home / ".claude"),
+        ("COORDINATOR_SETTINGS_HOME", (home / SETTINGS_DIR_NAME, home / LEGACY_SETTINGS_DIR_NAME)),
+        ("CLAUDE_HOME", (home,)),
+        ("CLAUDE_CONFIG_DIR", (home / ".claude",)),
     )
-    for var, default in defaults:
+    for var, accepted in defaults:
         value = os.environ.get(var)
         if not value:
             continue
-        if _canon(value) != _canon(default):
-            return f"{var}={value} is not the default {default}"
+        if _canon(value) not in {_canon(d) for d in accepted}:
+            return f"{var}={value} is not the default {accepted[0]}"
     return None
 
 

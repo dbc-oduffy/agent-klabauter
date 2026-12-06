@@ -198,7 +198,7 @@ _SESSION_ID_ENV_KEYS: tuple = (
 #
 # - COORDINATOR_SETTINGS_HOME: coordinator-prepare-commit-msg (its content-root resolver)
 #   and the live post-commit hook both read
-#   ${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/machine-local/.coordinator-content-root;
+#   ${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/machine-local/.coordinator-content-root;
 #   without it they silently resolve the wrong content root.
 # - USERPROFILE, HOMEDRIVE, HOMEPATH: on native Windows HOME is normally
 #   unset, so without these git-for-Windows cannot find global .gitconfig

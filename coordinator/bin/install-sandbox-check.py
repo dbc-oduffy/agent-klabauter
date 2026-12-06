@@ -116,17 +116,11 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"install-sandbox-check: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        print(
-            "  Remediation: this is a FAMILY-I (fresh-install) surface — on a cold machine "
-            "COORDINATOR_ENGINE_ROOT may not yet be resolvable. Set COORDINATOR_ENGINE_ROOT explicitly, or seed the "
-            "repos.agent_klabauter machine-local registry key, then re-run.",
-            file=sys.stderr,
-        )
-        return _TRANSPORT_FAILURE_RC
-    except ImportError as exc:
-        print(f"install-sandbox-check: coordinator_core.install.sandbox_check not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("install-sandbox-check", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAILURE_RC
 
     # Resolve the default COORDINATOR_ROOT via read_content_root() (see

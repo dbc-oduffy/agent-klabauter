@@ -126,7 +126,8 @@ def _run_week(argv: "list[str]") -> int:
         from coordinator_core.ops import changelog_ops
         from coordinator_core.session.declared_writes import declare_write
     except (RuntimeError, ImportError) as exc:
-        print(f"backfill-week-changelog-gaps.py: engine import failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("backfill-week-changelog-gaps.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     if not changelog_ops._is_monday(week):
@@ -197,23 +198,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"backfill-week-changelog-gaps.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("backfill-week-changelog-gaps.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(
-            f"backfill-week-changelog-gaps.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("backfill-week-changelog-gaps.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     try:
         code = run_op_main("coordinator_core.ops.changelog_ops", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"backfill-week-changelog-gaps.py: coordinator_core.ops.changelog_ops "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_MAY_HAVE_COMPLETED, message
+        print(message("backfill-week-changelog-gaps.py", exc, effect=EFFECT_MAY_HAVE_COMPLETED), file=sys.stderr)
         return 2
 
     return code

@@ -14,6 +14,7 @@ from coordinator_core.ops._workflow_contract import Severity, run_checks
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import leg_register as lr
 from coordinator_core.ops.dispatch_emit.ask_contract import FANOUT_RECORD_PARAM
+from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose as _compose_raw
 from coordinator_core.ops.dispatch_emit import prompt_fragments, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit.tests.test_ask_roadmap import _compose as _compose_standalone_raw, _put, repo  # noqa: F401
@@ -64,7 +65,7 @@ def test_no_waves_execute_or_workstream_complete_leg(repo, which) -> None:
 def test_exactly_one_haiku_commit_leg_fires_the_fanout(repo, which) -> None:
     script = _script(repo, which)
     commits = [leg for leg in lr.emitted_legs(script) if leg.label == "commit"]
-    assert len(commits) == {"standalone": 1, "in-run": 2}[which], "in-run adds the post-retest recommit leg"
+    assert len(commits) == 1, "one commit stage; the post-retest recommit re-invokes the same stage"
     assert {leg.model for leg in commits} == {"haiku"}
     head = (
         f"{FANOUT_RECORD_PARAM}: {{ plans: _ready.map((r) => r.planPath), "
@@ -74,7 +75,7 @@ def test_exactly_one_haiku_commit_leg_fires_the_fanout(repo, which) -> None:
     spec = script[script.index(head):]
     spec = spec[: spec.index(tail) + len(tail)]
     assert script.count(head) == 1 and spec.count("interaction_mode") <= 1
-    assert "dispatch.land_run --params-file" in script
+    assert "land_run --params-file" in script
     assert "fanout: _commit?.fanout ?? null" in script
 
 
@@ -108,10 +109,10 @@ def test_the_commit_params_block_carries_every_key_the_run_token_hook_requires(r
     from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import REQUIRED_STR_KEYS
 
     script = _script(repo, which)
-    calls = [ln for ln in script.splitlines() if "_terminalCommitParamsBlock({" in ln and "..._nextAction.params" in ln]
-    assert len(calls) == {"standalone": 1, "in-run": 2}[which]
+    calls = [ln for ln in script.splitlines() if "_terminalCommitParamsLine({" in ln and "..._nextAction.params" in ln]
+    assert len(calls) == 1
     for call in calls:
-        block = call[call.index("_terminalCommitParamsBlock({"):]
+        block = call[call.index("_terminalCommitParamsLine({"):]
         assert "script_path: _nextAction.params.script_path ?? ''" in block, "an unknown path is '', never an absent key"
         for key in REQUIRED_STR_KEYS:
             assert f"{key}:" in block, key
@@ -122,7 +123,10 @@ def test_the_commit_params_block_carries_every_key_the_run_token_hook_requires(r
 def test_a_known_script_path_rides_the_next_action_and_the_commit_block(repo, which) -> None:
     script = _script(repo, which, script_path=_SCRIPT_PATH)
     assert f"script_path: '{_SCRIPT_PATH}', {FANOUT_RECORD_PARAM}: {{ plans:" in script
-    assert f"script_path: _nextAction.params.script_path ?? '{_SCRIPT_PATH}', run_id: _runId" in script
+    assert (
+        f"script_path: _nextAction.params.script_path ?? '{_SCRIPT_PATH}', "
+        f"{CONSUMED_RETURNS_PARAM}: _consumedReturns, run_id: _runId"
+    ) in script
 
 
 @pytest.mark.parametrize("which", ["standalone", "in-run"])

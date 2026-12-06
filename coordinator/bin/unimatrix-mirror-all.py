@@ -150,7 +150,10 @@ STABLE_SECONDS = 300  # a client must stay up this long before its death count r
 # `mux_off` latches per-name clients once a far relay answered `usage:` to inbox-mux; `mux` is
 # far box -> {proc, fails, retry_at, up_since, names} for its one mux client.
 _STATE = {"unsupported": False, "fails": {}, "retry_at": {}, "absent": {}, "up_since": {},
-          "rc": {}, "state_sig": None, "mux_off": False, "mux": {}}
+          "rc": {}, "state_sig": None, "mux_off": False, "mux": {}, "far_caps": {}, "far_win": {},
+          "far_probe_at": {}}
+FAR_PROBE_RETRY_SECONDS = 60
+PIPE_VERB = "inbox-pipe"
 
 
 def backoff_seconds(fails):
@@ -212,14 +215,92 @@ def _mux_held(live, clients, m, absent, say):
     return held
 
 
+def _capabilities() -> "ModuleType":
+    path = HERE / "lib" / "unimatrix_capabilities.py"
+    mod = sys.modules.get("unimatrix_capabilities")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("unimatrix_capabilities", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["unimatrix_capabilities"] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def _far_capabilities_probe(cfg) -> list | None:
+    """The far relay's `capabilities` list, or None when it cannot be read (a relay too old to answer included)."""
+    try:
+        r = _send_stale_mark(cfg, "capabilities")
+        info = json.loads(r.stdout)
+    except Exception:  # noqa: BLE001 - an unreadable answer is "could not verify", never a crash of the supervisor
+        return None
+    caps = info.get("capabilities") if isinstance(info, dict) and info.get("ok") is True else None
+    return caps if isinstance(caps, list) else None
+
+
+def far_skew(cfg) -> str:
+    """"" when the far relay advertises inbox-pipe; else the skew line. The answer is read once per supervisor life
+    and kept; an unreadable answer is not kept, reads as a relay lacking the verb, and is re-read no sooner than
+    FAR_PROBE_RETRY_SECONDS."""
+    caps = _STATE["far_caps"].get(cfg.remote)
+    if caps is None:
+        key = f"caps:{cfg.remote}"
+        at = _STATE["far_probe_at"].get(key)
+        if at is not None and _now() - at < FAR_PROBE_RETRY_SECONDS:
+            return _capabilities().skew_reason(None, PIPE_VERB)
+        _STATE["far_probe_at"][key] = _now()
+        caps = _far_capabilities_probe(cfg)
+        if caps is not None:
+            _STATE["far_caps"][cfg.remote] = caps
+    return _capabilities().skew_reason(caps, PIPE_VERB)
+
+
+def _far_roster_rows(cfg) -> list:
+    return _roster().fetch_roster(cfg.remote, cfg.key, getattr(cfg, "tunnel_remote", None))
+
+
+def far_is_windows(cfg) -> bool:
+    """True once a far roster row carries a `win32:` pid domain. Learned once and kept; a roster with no rows,
+    or one that cannot be read, is retried no sooner than FAR_PROBE_RETRY_SECONDS and meanwhile reads False."""
+    known = _STATE["far_win"].get(cfg.remote)
+    if known is not None:
+        return known
+    at = _STATE["far_probe_at"].get(cfg.remote)
+    if at is not None and _now() - at < FAR_PROBE_RETRY_SECONDS:
+        return False
+    _STATE["far_probe_at"][cfg.remote] = _now()
+    try:
+        rows = _far_roster_rows(cfg)
+    except Exception:  # noqa: BLE001 - a far box that does not answer stays "not known to be Windows"
+        return False
+    domains = [str((r.get("entry") or {}).get("pidDomain") or "") for r in rows if isinstance(r, dict)]
+    domains = [d for d in domains if d]
+    if not domains:
+        return False
+    _STATE["far_win"][cfg.remote] = win = any(d.startswith("win32:") for d in domains)
+    return win
+
+
+def _latch_unsupported(cfg, rc, say) -> bool:
+    """Latch `unsupported` for a far box that refused mirror inboxes, unless its relay advertises inbox-pipe.
+
+    A relay that advertises inbox-pipe hosts the mirror, so a refusal is an ordinary client failure (backoff,
+    retry). One that lacks it keeps the latch, and the skew line says why. True when latched."""
+    skew = far_skew(cfg)
+    if not skew:
+        say(f"far box refused the mirror (rc={rc}) though its relay advertises {PIPE_VERB}; retrying under backoff")
+        return False
+    _STATE["unsupported"] = True
+    say(f"far box does not host mirror inboxes (rc={rc}): {skew}; mirroring to it is off, state recorded")
+    return True
+
+
 def _mux_reap(m, clients, live, cfg, log_dir, say) -> bool:
     """Account for a mux client that exited; True when the pass must fall back to per-name clients."""
     rc = m["proc"].poll()
     m["proc"] = None
-    if rc == UNSUPPORTED_HOST_RC or refused_by_far_host(log_dir, f"mux-{_tag(cfg.remote)}"):
-        _STATE["unsupported"] = True
+    if (rc == UNSUPPORTED_HOST_RC or refused_by_far_host(log_dir, f"mux-{_tag(cfg.remote)}")) \
+            and _latch_unsupported(cfg, rc, say):
         _STATE["rc"].update({n: rc for n in set(live) | set(clients)})
-        say(f"far box does not host mirror inboxes (rc={rc}); mirroring to it is off, state recorded")
         return False
     if rc == MUX_UNSUPPORTED_RC:
         _STATE["mux_off"] = True
@@ -259,12 +340,20 @@ def far_owns_mirror(cfg, say) -> bool:
     The far side's own sync starts the one mirror; replies still return down its inbox connection.
     The near side is the owner (or the names tie) in every other case, so a pair always keeps one.
     A Windows near box never defers: it hosts no mirror inboxes, so the far owner's mirror into it is
-    refused and only this side's mirror carries its sessions to the far box."""
+    refused and only this side's mirror carries its sessions to the far box. A far Windows owner whose
+    relay advertises inbox-pipe is the same case mirrored: it mirrors its own sessions here, so this side
+    mirrors its own there; a far Windows relay without the verb still defers, as before."""
     if sys.platform == "win32":
         return False
     box_of = _box_mux_module().box_of
     me, far = box_of(socket.gethostname()), box_of(cfg.remote)
     if me == far or _pair_contract().mirror_owner(me, far) != far:
+        return False
+    if far_is_windows(cfg) and not far_skew(cfg):
+        said_for = _STATE.setdefault("far_pipe_said", set())
+        if cfg.remote not in said_for:
+            said_for.add(cfg.remote)
+            say(f"{far} is a Windows box advertising {PIPE_VERB}; this side mirrors its own sessions there")
         return False
     said_for = _STATE.setdefault("far_owner_said", set())
     if cfg.remote not in said_for:
@@ -338,10 +427,8 @@ def sync_per_name(clients, live, cfg, say) -> None:
                 if _now() - up_since.setdefault(name, _now()) >= STABLE_SECONDS:
                     fails.pop(name, None)  # up for STABLE_SECONDS: the next death starts the backoff over
                 continue
-            if rc == UNSUPPORTED_HOST_RC or refused_by_far_host(log_dir, name):
-                _STATE["unsupported"] = True
+            if (rc == UNSUPPORTED_HOST_RC or refused_by_far_host(log_dir, name)) and _latch_unsupported(cfg, rc, say):
                 _STATE["rc"][name] = rc
-                say(f"far box does not host mirror inboxes (rc={rc}); mirroring to it is off, state recorded")
                 break
             _STATE["rc"][name] = rc
             if name not in retry_at:

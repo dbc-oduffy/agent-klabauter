@@ -20,6 +20,15 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
 
+def _engine_failure_marker() -> str:
+    spec = importlib.util.spec_from_file_location(
+        "_engine_failure_for_test", _BIN_DIR / "lib" / "engine_failure.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.MARKER
+
+
 def _load_cli_module():
     loader = importlib.machinery.SourceFileLoader(
         "claude_md_grant_cli", str(_BIN_DIR / "claude-md-grant-cli.py")
@@ -98,4 +107,4 @@ def test_engine_root_failure_exits_transport_fail(monkeypatch, capsys):
 
     monkeypatch.setattr(_cli, "_import_module", _boom)
     assert _cli.main(["check"]) == 3
-    assert "engine-root resolution failed" in capsys.readouterr().err
+    assert _engine_failure_marker() in capsys.readouterr().err

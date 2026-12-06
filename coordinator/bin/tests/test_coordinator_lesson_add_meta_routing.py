@@ -141,6 +141,6 @@ def test_agent_klabauter_unresolvable_falls_back_to_git_root_with_warning(meta_r
     assert _cli_mod._same_path(result, expected), (
         f"unresolvable agent-klabauter must degrade gracefully to <git-root>/state/lessons, got {result!r}"
     )
-    assert "agent-klabauter root unresolvable" in captured_err.getvalue(), (
+    assert "the coordinator engine was not found" in captured_err.getvalue(), (
         "unresolvable agent-klabauter must emit a warning to stderr"
     )

@@ -602,6 +602,10 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         "coordinator_core.ops.workflow_fire.wait",
         'registers "workflow.fire_wait", "headless.execute"',
     ),
+    ("coordinator_core.ops.workflow_fire.session_runs_op", 'registers "workflow.session_runs"'),
+    ("coordinator_core.ops.dispatch_emit.backfill_run_records", 'registers "dispatch.backfill_run_records"'),
+    ("coordinator_core.ops.dispatch_emit.cli_write_claim", 'registers "dispatch.claim_cli_write"'),
+    ("coordinator_core.ops.research_promote_out", 'registers "research.promote_out"'),
     (
         "coordinator_core.ops.review_stamp",
         'registers "review_stamp.mint", "review_stamp.check"',

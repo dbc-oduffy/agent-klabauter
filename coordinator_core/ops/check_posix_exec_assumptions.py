@@ -187,7 +187,7 @@ Tier B / blocking classes (ratcheted against a frozen baseline):
                             (`/Users/<name>/...`, `/home/<name>/...`, OR
                             `<drive-letter>:\\...`) that does not resolve
                             via `${COORDINATOR_SETTINGS_HOME:-$HOME/
-                            .coordinator-claude-settings}` or the
+                            .agent-coordinator-settings}` or the
                             machine-local `repos.*` registry. A live
                             re-measurement against this tree found that
                             definition DEFECTIVE, not merely unread: 178

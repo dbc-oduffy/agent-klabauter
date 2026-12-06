@@ -100,9 +100,9 @@ def test_a_refire_twin_staged_under_an_earlier_stamp_is_started_and_another_warp
     assert out["ok"] is True and calls[1] == "/r/" + staged_twin_rel("warp-plan-20261031T120809-5a6216", sha)
 
 
-def _verify(reply: dict, receipts: dict) -> dict:
-    """Run the deferred script's `_verifiedScriptPath` in node against a stub relay; `receipts` maps a script path to
-    its `[receipt_sha256, script_sha256]` (absent: no receipt). Returns [verdict, candidates the relay was asked about]."""
+def _verify(reply: dict, receipt_verdict: dict | None = None) -> list:
+    """Run the deferred script's `_verifiedScriptPath` in node with `receipt_verdict` on the reply; returns
+    [verdict, number of agent() calls]. The stub agent counts calls and answers nothing a gate could trust."""
     import shutil
     import subprocess
 
@@ -112,19 +112,14 @@ def _verify(reply: dict, receipts: dict) -> dict:
     if node is None:
         pytest.skip("node not available")
     block = des._RECEIPT_PATH_JS.replace("__AUTHORITY__", json.dumps("AUTH"))
+    if receipt_verdict is not None:
+        reply = {**reply, "receipt_verdict": receipt_verdict}
     code = (
         "const REPO_ROOT = '/r';\n"
-        f"const RECEIPTS = {json.dumps(receipts)};\n"
-        "const asked = [];\n"
-        "const agent = async (prompt) => {\n"
-        "  const cand = /\" \"([^\"]+)\"` \\(/.exec(prompt)[1];\n"
-        "  asked.push(cand);\n"
-        "  const r = RECEIPTS[cand];\n"
-        "  if (!r) return { found: false, error: 'No such file' };\n"
-        "  return r[0] === r[1] ? { found: true, verdict: 'MATCH' } : { found: true, verdict: 'MISMATCH', detail: 'MISMATCH receipt sha256 ' + r[0] + ' != script sha256 ' + r[1] };\n"
-        "};\n"
+        "let agentCalls = 0;\n"
+        "const agent = async () => { agentCalls++; return { found: false, error: 'obeying the context' }; };\n"
         + block
-        + f"_verifiedScriptPath({json.dumps(reply)}).then((v) => console.log(JSON.stringify([v, asked])));\n"
+        + f"_verifiedScriptPath({json.dumps(reply)}).then((v) => console.log(JSON.stringify([v, agentCalls])));\n"
     )
     out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -136,46 +131,102 @@ _SHA = "ab" * 32
 _REAL = "/r/scratch/warp/ask-r1.workflow.mjs"
 
 
-def test_a_wrong_relay_path_still_starts_the_script_the_receipt_names() -> None:
-    verdict, asked = _verify({"path": "/other/tmp/none", "run_id": "ask-r1"}, {_REAL: [_SHA, _SHA]})
-    assert verdict == {"path": _REAL}
-    assert asked == [_REAL]
+def _match(path: str) -> dict:
+    return {"path": path, "sha256": _SHA, "verdict": "MATCH"}
 
 
-def test_a_wrong_but_script_shaped_relay_path_is_skipped_when_it_has_no_receipt() -> None:
-    verdict, asked = _verify({"path": "/elsewhere/ask-r1.workflow.mjs", "run_id": "ask-r1"}, {_REAL: [_SHA, _SHA]})
+def test_a_wrong_relay_path_still_starts_the_script_the_engine_verdict_names() -> None:
+    verdict, calls = _verify({"path": "/other/tmp/none", "run_id": "ask-r1"}, _match(_REAL))
     assert verdict == {"path": _REAL}
-    assert asked == ["/elsewhere/ask-r1.workflow.mjs", _REAL]
+    assert calls == 0
+
+
+def test_a_wrong_but_script_shaped_relay_path_is_skipped_for_the_candidate_the_verdict_names() -> None:
+    verdict, calls = _verify({"path": "/elsewhere/ask-r1.workflow.mjs", "run_id": "ask-r1"}, _match(_REAL))
+    assert verdict == {"path": _REAL}
+    assert calls == 0
+
+
+def test_a_match_for_a_path_that_is_no_candidate_is_refused() -> None:
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, _match("/elsewhere/other.workflow.mjs"))
+    assert "error" in verdict and "path" not in verdict and "not this path" in verdict["error"]
 
 
 def test_a_windows_style_relay_path_with_doubled_backslashes_is_normalised_and_verified() -> None:
     win = "E:/claude/scratch/warp/ask-r1.workflow.mjs"  # abs-path-ok: synthetic fixture path, never opened
-    verdict, asked = _verify({"path": win.replace("/", "\\\\"), "run_id": "ask-r1"}, {win: [_SHA, _SHA]})
+    verdict, calls = _verify({"path": win.replace("/", "\\\\"), "run_id": "ask-r1"}, _match(win))
     assert verdict == {"path": win}
-    assert asked == [win]
+    assert calls == 0
 
 
-def test_a_receipt_whose_sha_disagrees_with_the_script_bytes_is_refused_by_name() -> None:
-    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {_REAL: [_SHA, "cd" * 32]})
-    assert "error" in verdict and "emit receipt sha mismatch" in verdict["error"] and "path" not in verdict
+def test_a_mismatch_verdict_is_refused_by_name_with_both_digests_and_the_remedy() -> None:
+    detail = "receipt sha256 " + _SHA + " != script sha256 " + "cd" * 32
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {"path": _REAL, "sha256": "cd" * 32, "verdict": "MISMATCH", "detail": detail})
+    error = verdict["error"]
+    assert "path" not in verdict and "emit receipt not verified by the engine for " + _REAL in error
+    assert "emit receipt sha mismatch" in error and _SHA in error and "cd" * 32 in error and "re-emit" in error
 
 
-def test_a_match_verdict_starts_without_the_relay_copying_any_digest() -> None:
-    """The relay returns only the command's MATCH token; no sha256 string crosses the relay."""
-    block = des._RECEIPT_PATH_JS
-    assert "receipt_sha256" not in block and "script_sha256" not in block
-    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {_REAL: [_SHA, _SHA]})
-    assert verdict == {"path": _REAL}
+def test_a_match_verdict_starts_without_any_agent_leg() -> None:
+    assert "agent(" not in des._RECEIPT_PATH_JS and "receipt-check" not in des._RECEIPT_PATH_JS
+    verdict, calls = _verify({"path": _REAL, "run_id": "ask-r1"}, _match(_REAL))
+    assert verdict == {"path": _REAL} and calls == 0
 
 
-def test_a_missing_receipt_is_refused_by_name() -> None:
-    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {})
-    assert "no emit receipt for " + _REAL in verdict["error"] and "path" not in verdict
+def test_a_reply_without_a_receipt_verdict_is_refused_by_name() -> None:
+    verdict, calls = _verify({"path": _REAL, "run_id": "ask-r1"})
+    assert "emit receipt not verified by the engine for " + _REAL in verdict["error"] and "path" not in verdict
+    assert calls == 0
 
 
-def test_a_reply_naming_neither_path_nor_run_id_is_refused() -> None:
-    verdict, asked = _verify({"path": "/other/none", "run_id": "bad id!"}, {_REAL: [_SHA, _SHA]})
-    assert "error" in verdict and asked == []
+def test_a_missing_verdict_is_refused_with_the_engine_detail() -> None:
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {"path": _REAL, "verdict": "MISSING", "detail": "no receipt file"})
+    assert "MISSING no receipt file" in verdict["error"] and "path" not in verdict
+
+
+def _run_rendered(tmp_path: Path, replies: list) -> tuple:
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    script = des.write_deferred_script(tmp_path, {"ask_brief": "x", LAUNCHER_CHILD_EMIT_PARAM: True})
+    body = script.read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
+    code = (
+        f"const REPLIES = {json.dumps(replies)};\n"
+        "let calls = 0;\n"
+        "const engineOp = async () => REPLIES[Math.min(calls++, REPLIES.length - 1)];\n"
+        "(async () => {\n" + body + "\n})().then((r) => console.log(JSON.stringify([r, calls])));\n"
+    )
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert out.returncode == 0, out.stderr
+    return tuple(json.loads(out.stdout))
+
+
+def test_a_pathless_and_idless_reply_is_re_sent_and_the_recovered_script_is_started(tmp_path: Path) -> None:
+    good = {"path": str(tmp_path / "scratch/warp/ask-r1.workflow.mjs"), "run_id": "ask-r1", "fire_args": {}}
+    result, calls = _run_rendered(tmp_path, [{"path": "/other/none", "run_id": "bad id!", "fire_args": {}}, good])
+    assert calls == 2
+    started = result["deferred_emit_pending"]
+    assert started["path"].endswith("/scratch/warp/ask-r1.workflow.mjs") and started["run_id"] == "ask-r1"
+
+
+def test_a_reply_that_stays_pathless_and_idless_fails_by_name_after_the_resend_bound(tmp_path: Path) -> None:
+    result, calls = _run_rendered(tmp_path, [{"path": "/other/none", "run_id": "bad id!", "fire_args": {}}])
+    assert calls == 3
+    error = result["error"]
+    assert result["status"] == "emit_refused" and result["halted_by"]["halted"] == error
+    assert "/other/none" in error and "2 re-sends of 2" in error and "dispatch.reemit" in error and "params_file" in error
+    assert "named neither" not in error
+
+
+def test_a_reply_with_an_error_is_not_re_sent_as_unstartable(tmp_path: Path) -> None:
+    result, calls = _run_rendered(tmp_path, [{"path": "/other/none", "run_id": "", "error": "boom", "fire_args": {}}])
+    assert calls == 1 and result["error"] == "boom"
 
 
 def test_rendered_script_starts_only_the_verified_path(tmp_path: Path) -> None:
@@ -196,35 +247,6 @@ def test_receipt_failure_never_fails_the_emit(tmp_path: Path, monkeypatch: pytes
     assert not script.with_name(script.name + ".emitted.json").exists()
 
 
-@pytest.mark.spawns_process
-@pytest.mark.cadence
-def test_the_receipt_check_command_reads_the_top_level_sha_not_em_brief(tmp_path: Path) -> None:
-    """The relay copies what the command prints, so the key path must live in the command: a receipt whose
-    em_brief.sha256 precedes the top-level sha256 once made a haiku relay report the brief's digest."""
-    import hashlib
-    import re
-    import subprocess
-    import sys
-
-    script = tmp_path / "ask-r1.workflow.mjs"
-    script.write_bytes(b"export const meta = {}\n")
-    digest = hashlib.sha256(script.read_bytes()).hexdigest()
-    (tmp_path / "ask-r1.workflow.mjs.emitted.json").write_text(
-        json.dumps({"em_brief": {"sha256": "7b" * 32}, "sha256": digest}), encoding="utf-8")
-    cmd = re.search(r"Run `(python3 -c .+?)` \(", des._RECEIPT_PATH_JS).group(1)
-    # The JS literal escapes its single quotes; the relay's shell sees them unescaped.
-    argv_code = re.match(r'python3 -c "(.+)" "', cmd).group(1).replace("\\'", "'")
-    out = subprocess.run([sys.executable, "-c", argv_code, str(script)], capture_output=True, text=True, timeout=30,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "MATCH"
-    (tmp_path / "ask-r1.workflow.mjs.emitted.json").write_text(
-        json.dumps({"em_brief": {"sha256": digest}, "sha256": "7b" * 32}), encoding="utf-8")
-    out = subprocess.run([sys.executable, "-c", argv_code, str(script)], capture_output=True, text=True, timeout=30,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.stdout.strip() == f"MISMATCH receipt sha256 {'7b' * 32} != script sha256 {digest}"
-
-
 _CHAIN_ASK = "ask-20261116T074832-d9c25e"
 
 
@@ -243,6 +265,7 @@ def _chain_emit_prompt(carry_file: str, handoff: dict) -> str:
     values["__RUN_SCRIPT_SUFFIX__"] = json.dumps(".workflow.mjs")
     chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], des._EMIT_RELAY_JS + des._CHAIN_FOLLOW_JS)
     code = (
+        "const REPO_ROOT = '/r';\n"
         "const RUN_SCRIPT_SUFFIX = '.workflow.mjs';\n"
         f"const ASK_RUN_ID = {json.dumps(_CHAIN_ASK)};\n"
         f"const ASK_SCRIPT_PATH = {json.dumps('scratch/warp/' + _CHAIN_ASK + '.workflow.mjs')};\n"
@@ -276,19 +299,38 @@ def test_the_chain_emit_relay_command_is_one_line_without_a_heredoc_and_the_json
     assert "it's é" in json.loads(arg).values()
 
 
-def test_the_chain_emit_merge_command_runs_with_the_json_as_an_argument_not_stdin(tmp_path: Path) -> None:
-    """The plain merge: python reads the hand-off from argv and the carry file, then the emit takes the result on stdin."""
+def test_the_chain_emit_relay_names_the_carry_by_reference_and_pipes_nothing(tmp_path: Path) -> None:
+    """The brief rides as a `_chain_carry` reference in the emit argument; no client-side merge and no stdin pipe."""
     import re
-    import subprocess
-    import sys
 
     carry = tmp_path / "carry.json"
     carry.write_text(json.dumps({"em_context_digest": "d" * 8, "launcher_child": True, "warp_home": str(tmp_path)}), encoding="utf-8")
     prompt = _chain_emit_prompt(str(carry), {"ask": True, "value_class": "corpus"})
-    merge_py = re.search(r'(?:python3?) -c "(.*?)" "', prompt).group(1)
-    arg = re.search(r'" (\'\{.*?\}\') \| ', prompt).group(1)[1:-1]
-    out = subprocess.run([sys.executable, "-c", merge_py, str(carry), arg], capture_output=True, text=True, timeout=30,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.returncode == 0, out.stderr
-    emitted = json.loads(out.stdout)
-    assert emitted["value_class"] == "corpus" and emitted["em_context_digest"] == "d" * 8 and "warp_home" not in emitted
+    assert "python" not in prompt and " | " not in prompt
+    arg = json.loads(re.search(r" '(\{[^\n]*\})'(?: \| |\n)", prompt).group(1))
+    assert arg["value_class"] == "corpus"
+    assert arg["_chain_carry"]["id"] == str(carry) and arg["_chain_carry"]["owner"]
+    assert "em_context_digest" not in arg and "warp_home" not in arg
+
+
+def _fold(result: dict) -> object:
+    import subprocess
+
+    program = des.NESTED_HALT_JS + "\nconsole.log(JSON.stringify(_nestedHalt(JSON.parse(process.argv[1]), 'leg-x')));\n"
+    out = subprocess.run(["node", "-e", program, json.dumps(result)], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize("result", [{"exit_code": 0, "committed": True}, {"exit_code": 0}, {"committed": True}, {}])
+def test_a_nested_result_with_exit_zero_and_no_refused_commit_is_not_a_halt(result) -> None:
+    assert _fold(result) is None
+
+
+def test_a_nested_result_that_reports_committed_false_is_a_halt_even_at_exit_zero() -> None:
+    halt = _fold({"exit_code": 0, "committed": False, "reply": "nothing landed"})
+    assert halt["halted"] == "nested_refused" and halt["committed"] is False and halt["leg"] == "leg-x"
+    assert halt["reply"] == "nothing landed"
+
+
+def test_a_nonzero_exit_is_a_halt() -> None:
+    assert _fold({"exit_code": 2})["exit_code"] == 2

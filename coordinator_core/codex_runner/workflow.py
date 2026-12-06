@@ -29,9 +29,10 @@ from typing import Any, Callable
 
 import jsonschema
 
-from coordinator_core.agent_pipe.start_context import (depth_reduction, depth_reduction_env, profile_for,
+from coordinator_core.agent_pipe.start_context import (agy_omits_mcp, depth_reduction, depth_reduction_env, profile_for,
                                                        reduction, reduction_env)
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
+from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext, cleanup_agy_child, shape_agy_child
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
 from coordinator_core.codex_runner.usage_index import IndexNeedsPreparation, open_usage_index
@@ -59,7 +60,8 @@ from coordinator_core.agent_pipe.model_tiers import (
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
 from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
-                                                               policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length)
+                                                               policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length,
+                                                               _persona_source, _routed_agent_type)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home, settings_home_basename
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -93,7 +95,8 @@ class StageStalled(AgentFailed):
 
 
 STALL_WINDOW_S = 900.0
-STALL_RETRIES = 1
+_STALL_BACKOFF_BASE_S = 5.0
+_STALL_BACKOFF_CEILING_S = 120.0
 _STALL_POLL_S = 1.0
 _AGY_STARTUP_LOCK = "agy-worker-mcp-cache-startup"
 _AGY_STARTUP_LOCK_WAIT_S = 30.0
@@ -367,6 +370,28 @@ def _private_cli_settings(private_cli, *, repo_root, artifact_dir, parent_sessio
     return dict(env), instruction, audit
 
 
+def _child_birth(pid: int) -> float | None:
+    """Child create_time, or None when it cannot be read (child already gone)."""
+    try:
+        import psutil
+        return psutil.Process(pid).create_time()
+    except Exception:
+        return None
+
+
+def _record_terminal_receipt(receipt: dict, proc, birth: float | None) -> None:
+    """Record the exact codex worker's terminal receipt; never raises, writes nothing without a canonical thread id, birth and int exit."""
+    try:
+        if receipt.get("backend") != "codex" or birth is None or not isinstance(proc.returncode, int):
+            return
+        thread = str(uuid.UUID(str(receipt.get("native_thread_id"))))
+        from coordinator_core.session import external_registry
+        external_registry.record_terminal_receipt(
+            thread, pid=proc.pid, start_epoch=birth, exit_code=proc.returncode)
+    except Exception:
+        return
+
+
 def _native_child_facts(proc, repo_root, parent_session_id, fire_id, request_id, expected_argv) -> dict:
     import psutil
     from coordinator_core.session.agent_role import observed_cli_launch
@@ -575,6 +600,7 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                 **_worker_priority(argv, backend, options.get("agentType")),
             )
             _agy_startup_settle(proc, backend)
+        proc.birth_epoch = _child_birth(proc.pid)
         posted = admission_post.post("START", sid, pids=[proc.pid], run=key,
                                      declared_peak_mb=actual_peak_mb)
         admission_post.record_undelivered(artifact_dir, {"phase": "START", **posted})
@@ -1472,7 +1498,9 @@ def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
         return []
     if not isinstance(op_id, str) or not _OP_ID.fullmatch(op_id):
         raise AgentFailed(f"invalid op_id: {op_id!r}")
-    allow = [flag for word in ("coordinator-invoke", _SETTINGS_HOME_INVOKE)
+    from coordinator_core.ops.dispatch_emit.invoke_form import resolved_launcher_path
+
+    allow = [flag for word in ("coordinator-invoke", _settings_home_invoke(), resolved_launcher_path())
              for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
     for pointer in sorted(set(_STAGED_PROMPT_PTR.findall(prompt or ""))):
         allow += ["--allowedTools", f"Read({pointer})"]
@@ -1818,15 +1846,16 @@ def _grok_cancellation(stdout: Path, stderr: Path) -> str | None:
 
 
 def _save_process(artifact_dir: Path, proc, backend: str, options: dict, requested_model,
-                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False) -> dict:
+                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None) -> dict:
     if broker_root_session_id is None:
         try:
             admission = json.loads((artifact_dir / "admission.json").read_text(encoding="utf-8"))
             broker_root_session_id = admission.get("session_id") if isinstance(admission, dict) else None
         except (OSError, ValueError):
             pass
+    birth = getattr(proc, "birth_epoch", None)
     receipt = {
-        "pid": proc.pid, "exit_code": proc.returncode, "backend": backend,
+        "pid": proc.pid, "exit_code": proc.returncode, "backend": backend, "start_epoch": birth,
         "label": options.get("label"), "requested_model": requested_model,
         "requested_effort": options.get("effort"),
         # Broker lineage is supplied by the caller, never claimed as a native
@@ -1852,7 +1881,14 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
     private_audit = artifact_dir / 'private-cli.json'
     if private_audit.exists():
         receipt['private_cli'] = _private_json(private_audit, 1024*1024)
+    if agy_home_ctx is not None:
+        receipt["agy_worker_home"] = {
+            "status": agy_home_ctx.status,
+            **({"reason": agy_home_ctx.reason} if agy_home_ctx.reason else {}),
+            "omitted_mcp": agy_home_ctx.omitted_mcp,
+        }
     (artifact_dir / "process.json").write_text(json.dumps(receipt), encoding="utf-8")
+    _record_terminal_receipt(receipt, proc, birth)
     return receipt
 
 
@@ -2126,12 +2162,19 @@ def run_agent(
             raise AgentFailed(f"invalid agent schema: {exc}") from exc
     if options.get("agentType") == _COMMIT_AGENT_TYPE:
         _write_commit_params(repo_root, prompt)
-    persona = _persona(options.get("agentType"))
+    agent_type = _routed_agent_type(options.get("agentType"), prompt)
+    persona = _persona(agent_type)
     if os.name == "nt":
         from coordinator_core.ops.dispatch_emit.invoke_form import POWERSHELL, render_invoke_for_shell
 
         prompt = render_invoke_for_shell(prompt, POWERSHELL)
-    full_prompt = (f"Agent definition ({options['agentType']}):\n{persona}\n\n" if persona else "") + prompt
+    else:
+        from coordinator_core.ops.dispatch_emit.invoke_form import GROK, render_invoke_for_shell
+
+        prompt = render_invoke_for_shell(prompt, GROK)
+    source = _persona_source(agent_type) if persona else ""
+    header = f"{agent_type}; {source}" if source else f"{agent_type}"
+    full_prompt = (f"Agent definition ({header}):\n{persona}\n\n" if persona else "") + prompt
     if os.name == 'nt':
         full_prompt = (
             'Native execution platform: Windows. Run supplied commands with PowerShell. '
@@ -2335,10 +2378,21 @@ def run_agent(
         except (TypeError, ValueError) as exc:
             raise AgentFailed(f"stallWindowS must be a number: {exc}") from exc
     started = time.monotonic()
+    agy_home_ctx: AgyHomeContext | None = None
     try:
+        if backend == "agy":
+            agy_profile = profile_for(options.get("agentType"))
+            agy_home_ctx = shape_agy_child(
+                env,
+                repo_root=repo_root,
+                profile=agy_profile,
+                omit_mcp=agy_omits_mcp(agy_profile, has_example_retrieval_repo=(repo_root / ".project-rag").exists()),
+            )
         _record_execution(usage_owner_session_id or parent_session_id or os.environ.get('COORDINATOR_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                           fire_id, request_id, 'started')
-        for attempt in range(STALL_RETRIES + 1):
+        attempt = -1
+        while True:
+            attempt += 1
             with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
                 try:
                     with _provider_stream(env, backend, repo_root, err, fire_id, request_id, attempt, on_spawn) as (
@@ -2355,13 +2409,17 @@ def run_agent(
                         )
                     break
                 except StageStalled as exc:
-                    if attempt >= STALL_RETRIES:
+                    backoff_s = min(_STALL_BACKOFF_BASE_S * (2 ** min(attempt, 16)), _STALL_BACKOFF_CEILING_S)
+                    left_s = timeout_s - (time.monotonic() - started)
+                    held = left_s <= backoff_s + 2 * (stall_window_s or 0.0) + _STALL_POLL_S
+                    if held:
                         # Receipt consumers read this file by name to tell a stall from a wall timeout.
                         (artifact_dir / "stage-idle-timeout.json").write_text(json.dumps({
                             "cause": "stage_idle_timeout", "idle_seconds": stall_window_s,
-                            "attempts": attempt + 1, "detail": str(exc),
+                            "attempts": attempt + 1, "detail": str(exc), "held": held,
                         }), encoding="utf-8")
                         raise
+                    time.sleep(backoff_s)
     except subprocess.TimeoutExpired as exc:
         raise AgentFailed(f"{backend} agent timed out after {timeout_s}s") from exc
     except OSError as exc:
@@ -2369,11 +2427,14 @@ def run_agent(
     finally:
         if backend == "codex":
             writeback_codex_auth(env)
+        if agy_home_ctx is not None:
+            _cleanup(cleanup_agy_child, agy_home_ctx)
     requested_model = (model if backend == "codex" else claude_model if backend == "claude"
                        else family_model if backend in _FAMILY_BACKENDS and family_model is not None else options.get("model"))
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
-                  broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace)
+                  broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace,
+                  agy_home_ctx=agy_home_ctx)
     _record_execution(usage_owner_session_id or receipt.get('broker_root_session_id'), fire_id, request_id, 'completed', receipt=receipt)
     if proc.returncode != 0:
         raise AgentFailed(

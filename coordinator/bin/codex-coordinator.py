@@ -8,21 +8,15 @@ and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the threa
 cap (the caller's `-c agents.max_concurrent_threads_per_session=N` or its default of 8).
 An interactive Windows TUI attaches to the loopback app-server for its launch directory by default.
 Attached launches use the app-server's cap. Embedded and non-terminal launches pass the cap to the client.
-The launcher also owns the EM model
-(`select_model` also sets COORDINATOR_CODEX_EXPECTED_MODEL), the daemon, and the exec: on
-Windows a console-inheriting `subprocess.call` with no timeout, on POSIX the daemon then
-`execv`. On a POSIX terminal a TUI launch (not exec, login or the other launcher non-TUI
-subcommands) runs that launcher as the child of the shared status-bar pty (on Windows the ConPTY
-host `_unimatrix.conpty_bar`), so the launcher's exec and host pid are unchanged; a host that
-returns None and non-terminal launches keep the direct call. This
-file adds no `--model`, holds no inbox, and maps no session id: mail arrives
-through the SessionStart peers.json binding and the footer id through the Stop hook.
+The launcher also owns EM model selection and app-server or embedded routing. It invokes Codex through
+`execv` on POSIX and a console-inheriting `subprocess.call` on Windows.
+Codex draws its native footer on both platforms. Mail arrives through the
+SessionStart peers.json binding and the footer id through the Stop hook.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -89,43 +83,6 @@ def load_launcher() -> ModuleType:
     return mod
 
 
-def shows_tui(launcher: ModuleType, args: list[str]) -> bool:
-    """False for the launcher's own non-TUI subcommands and always-embedded flags; `resume` and `fork` are TUIs."""
-    option_end = args.index("--") if "--" in args else len(args)
-    if any(arg in launcher._ALWAYS_EMBEDDED for arg in args[:option_end]):
-        return False
-    return launcher.first_positional(args) not in launcher._NON_INTERACTIVE
-
-
-def run_under_bar(launcher: ModuleType, args: list[str]) -> int | None:
-    """Run the launcher as the child of the status-bar host: the pty on POSIX, the ConPTY on Windows.
-
-    None means nothing was started and the caller keeps today's path."""
-    if not shows_tui(launcher, args):
-        return None
-    here = Path(__file__).resolve().parent
-    if str(here) not in sys.path:
-        sys.path.insert(0, str(here))
-    try:
-        from _unimatrix import pty_bar, status_bar_line
-        if os.name == "nt":
-            from _unimatrix import conpty_bar as host
-        else:
-            host = pty_bar
-    except ImportError:
-        return None
-    pty_bar.drop_owned()
-    command = [sys.executable, str(here / "unimatrix-codex-launch.py"), *args]
-    return host.run_with_bar(command, lambda pid: status_bar_line.line_for_pid("codex", pid, render=codex_bar_text))
-
-
-def codex_bar_text(session_id: str) -> str:
-    """The session's canonical status line from its cached Codex accounting; never discovers or advances transcripts."""
-    from coordinator_core.codex_status.__main__ import cached_snapshot
-
-    return cached_snapshot(session_id)["text"]
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = strip_coordinator(list(sys.argv[1:] if argv is None else argv))
     if argv in (["--help"], ["-h"]):
@@ -133,8 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     launcher = load_launcher()
     args = interactive_argv("codex", argv, resuming=launcher.is_resume(argv))[1:]
-    code = run_under_bar(launcher, args)
-    return launcher.main(args) if code is None else code
+    return launcher.main(args)
 
 
 if __name__ == "__main__":

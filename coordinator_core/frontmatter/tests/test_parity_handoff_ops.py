@@ -560,6 +560,13 @@ def _ship_golden_to_new_vocab(text: str) -> str:
     )
 
 
+def _with_shipped_in(text: str) -> str:
+    """Stamp the delivery evidence native ``ship`` requires (the JS oracle never did)."""
+    return re.sub(
+        r"^predecessor: none$", "predecessor: none\nshipped_in: deadbeef\nshipped_in_kind: ship-commit", text, count=1, flags=re.MULTILINE
+    )
+
+
 def _supersede_golden_to_new_vocab(text: str, continued_into: str) -> str:
     """Translate a frozen supersede golden (old status:consumed/deployment_state:
     abandoned) to DR-084 vocabulary (status:claimed/deployment_state:continued +
@@ -837,7 +844,7 @@ class TestShipParity:
         py_repo = tmp_path / "py_repo"
         _init_git_repo(py_repo)
         py_file = py_repo / "state" / "handoffs" / "h.md"
-        _write_handoff(py_file, _BASIC_FIXTURE.replace("status: active", "status: open"))
+        _write_handoff(py_file, _with_shipped_in(_BASIC_FIXTURE.replace("status: active", "status: open")))
 
         def _capture() -> str:
             js_repo = tmp_path / "js_repo"
@@ -848,7 +855,9 @@ class TestShipParity:
             assert js_rc == 0, f"JS ship failed: {js_err}"
             return js_file.read_text(encoding="utf-8")
 
-        expected = _ship_golden_to_new_vocab(_mutation_golden_content("ship_basic", _capture))
+        expected = _with_shipped_in(
+            _ship_golden_to_new_vocab(_mutation_golden_content("ship_basic", _capture))
+        )
 
         py_result = _run(_transition_handler(
             {"verb": "ship", "handoff_path": str(py_file)},
@@ -873,7 +882,7 @@ class TestShipParity:
         py_repo = tmp_path / "py_repo"
         _init_git_repo(py_repo)
         py_file = py_repo / "state" / "handoffs" / "h.md"
-        _write_handoff(py_file, _PREAMBLE_FIXTURE.replace("status: active", "status: open"))
+        _write_handoff(py_file, _with_shipped_in(_PREAMBLE_FIXTURE.replace("status: active", "status: open")))
 
         def _capture() -> str:
             js_repo = tmp_path / "js_repo"
@@ -884,7 +893,9 @@ class TestShipParity:
             assert js_rc == 0, f"JS ship (preamble) failed: {js_err}"
             return js_file.read_text(encoding="utf-8")
 
-        expected = _ship_golden_to_new_vocab(_mutation_golden_content("ship_preamble", _capture))
+        expected = _with_shipped_in(
+            _ship_golden_to_new_vocab(_mutation_golden_content("ship_preamble", _capture))
+        )
 
         py_result = _run(_transition_handler(
             {"verb": "ship", "handoff_path": str(py_file)},

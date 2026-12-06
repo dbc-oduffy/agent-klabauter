@@ -419,17 +419,17 @@ def test_ask_run_spawn_count_is_bounded(repo, monkeypatch: pytest.MonkeyPatch) -
     assert len(seen) <= 1, seen
 
 
-def test_a_record_dir_run_commits_its_record_files_with_the_run(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_record_dir_run_commits_only_its_cross_box_record_files_with_the_run(
+    repo, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rel = _into_record_dir(repo)
     _write(repo, f"{RUN_DIR_ROOT}/{RUN}/brief.md", "working file\n")
+    _write(repo, f"{rel}/kept.json", "{}\n")
     seen = _spawns(monkeypatch)
     out = _call(repo)
     assert out["committed"] is True, out
     assert len(seen) <= 2
-    assert _names(repo, out["sha"]) == {
-        "a.py", PLAN, SIZING, f"{rel}/manifest.json", f"{rel}/pm-intent.md", f"{rel}/usage.json",
-        f"{rel}/{rl.RUN_FILE}", f"{rel}/requirements.md",
-    }
+    assert _names(repo, out["sha"]) == {"a.py", PLAN, SIZING, f"{rel}/kept.json"}
 
 
 def test_a_scratch_run_dir_adds_nothing(repo) -> None:
@@ -458,7 +458,7 @@ def _composed_digest(ledger_js: str) -> dict:
         "_reviewIntegration={fixes_applied:0,sidecar_path:'x'}, _reviewReverify=null, _reviewPrep={slices:[1]}, _reviewWave=[], "
         "_deliveryVerdict=null, _deliveryNotRun=null, _waveNotRun=[], _ragDegraded=[], _checkpointFixIds=[], _haltCommit=null, _commitHaltRecord=async () => null, _testResult=null, _halted=null, _splitExit=null, _viaRoadmap=false, _RUN_TOKEN=null, "
         "_sizingRel='s', _planRel=null, _resumeLedger=false, REPO_ROOT='/r', _gate={arm:'xs'}, _runId='r', _heldBy=[], _unansweredBriefs=[], "
-        f"_stoppedBy=[], _rows={{}}, _haltedByHold=false, _consumedReturns={{}}, _alreadyDelivered=null, _blockedChunks=[], _recoveryWithheld=[], _docs=null, _commit=null, _refireNextAction=() => {{}}, _haltNextActionText=() => '', _owedHandback=() => '', _refireCmd=() => '', _terminalCommitParamsBlock=(p) => JSON.stringify(p), _falsifierResult=null, _falsifierSpec=null, _memoCloseOnly=false, _preHaltCredit=false, log=() => {{}}; let _nextAction=null; const _ledger={ledger_js};\n"
+        f"_stoppedBy=[], _rows={{}}, _haltedByHold=false, _consumedReturns={{}}, _alreadyDelivered=null, _blockedChunks=[], _recoveryWithheld=[], _recoveryRecordDoc={{}}, _docs=null, _commit=null, _refireNextAction=() => {{}}, _haltNextActionText=() => '', _owedHandback=() => '', _refireCmd=() => '', _terminalCommitParamsLine=(p) => JSON.stringify(p), _falsifierResult=null, _falsifierSpec=null, _memoCloseOnly=false, _preHaltCredit=false, _emptyStageResume=false, _fhDeferred=null, _runRagUse=null, _ueUncited=null, log=() => {{}}; let _nextAction=null; const _ledger={ledger_js};\n"
     )
     body = script[start:ret] + script[ret:stop].replace("return { arm:", "const _out = { arm:", 1)
     prog = f"(async () => {{\n{stubs}{body}\nconsole.log(JSON.stringify(_out));\n}})();"

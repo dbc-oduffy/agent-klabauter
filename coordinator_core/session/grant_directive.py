@@ -97,6 +97,7 @@ _GROUP_EM_REMEDY = {
     "NOT_GROUP_EM": "only the live verified box Group EM issues this",
     "GROUP_EM_NOT_LIVE": "the box Group EM session is not live; re-enter /group-em",
     "ISSUER_UNRESOLVED": "calling session id unresolvable; run from inside a session",
+    "SELF_ISSUED": "the grantee cannot be the issuing session",
     "GRANTEE_UNRESOLVED": "grantee must be one live session id or a unique registry name (or pass --repo)",
     "GRANTEE_NOT_LIVE": "grantee session is not live; name a live session",
     "TTL_OUT_OF_RANGE": "--ttl-minutes must be 1..720",

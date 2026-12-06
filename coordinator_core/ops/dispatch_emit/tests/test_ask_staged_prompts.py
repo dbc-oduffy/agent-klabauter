@@ -99,7 +99,17 @@ def test_a_run_with_an_undecoded_escape_stays_inline() -> None:
     assert sink == {}
 
 
-def test_a_composed_bare_ask_names_every_staged_pointer(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def named_floor():
+    """A floor above `MIN_STAGE_BYTES`: staging goes through the per-name stager, one full-path pointer per body."""
+    token = ask_compose._STAGE_FLOOR.set(MIN_STAGE_BYTES + 1)
+    try:
+        yield
+    finally:
+        ask_compose._STAGE_FLOOR.reset(token)
+
+
+def test_a_composed_bare_ask_names_every_staged_pointer(named_floor) -> None:
     sink: dict[str, str] = {}
     script = _compose(staged_out=sink)
     for name in _STAGED_NAMES:
@@ -108,11 +118,33 @@ def test_a_composed_bare_ask_names_every_staged_pointer(monkeypatch: pytest.Monk
     assert len(_compose().encode()) > len(script.encode())
 
 
-def test_the_pointer_and_the_ask_text_path_are_anchored_to_the_repo_root() -> None:
+def test_the_pointer_and_the_ask_text_path_are_anchored_to_the_repo_root(named_floor) -> None:
     script = _compose(staged_out={})
     assert f"REPO/{RECORD_DIR_ROOT}/{_RUN}/pm-intent.md" in script
     assert f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/verify.md" in script
     assert f"Read {RECORD_DIR_ROOT}/{_RUN}/prompts/" not in script
+
+
+def test_the_default_compose_stages_through_one_compact_reader_at_the_default_floor() -> None:
+    assert ask_compose._DEFAULT_STAGE_FLOOR < MIN_STAGE_BYTES
+    assert ask_compose._STAGE_FLOOR.get() == ask_compose._DEFAULT_STAGE_FLOOR
+    sink: dict[str, str] = {}
+    script = _compose(staged_out=sink)
+    (declaration,) = _COMPACT_DECL.findall(script)
+    assert f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/" in declaration
+    references = set(_COMPACT_READ.findall(_COMPACT_DECL.sub("", script)))
+    assert references and references <= sink.keys()
+    assert len(_compose().encode()) > len(script.encode())
+
+
+def test_a_run_between_the_default_floor_and_the_old_floor_is_staged_by_default_only() -> None:
+    body = "A static sentence the agent follows. " * 5
+    assert ask_compose._DEFAULT_STAGE_FLOOR <= len(body) < MIN_STAGE_BYTES
+    sink: dict[str, str] = {}
+    stager, _ = ask_staged_prompts.compact_staging(sink, "rec")
+    js = _js_string_literal(body)
+    assert stage_literal_runs(js, "p", stager, floor=ask_compose._DEFAULT_STAGE_FLOOR) != js
+    assert stage_literal_runs(js, "p", stager, floor=MIN_STAGE_BYTES) == js
 
 
 def test_without_staged_out_every_body_stays_inline() -> None:
@@ -122,13 +154,13 @@ def test_without_staged_out_every_body_stays_inline() -> None:
 
 
 _BB_DECL = re.compile(r"^const (_BB\d+) = `((?:[^`\\]|\\.)*)`;\n", re.M | re.S)
-_COMPACT_DECL = re.compile(r"^const _readStagedPrompt = [^\n]+;\n", re.M)
+_COMPACT_DECL = re.compile(r"^const _readStagedPrompt ?= ?[^\n]+;\n", re.M)
 _COMPACT_READ = re.compile(r"_readStagedPrompt\('(p-[0-9a-f]{16})'\)")
 
 
 @pytest.fixture
 def compact_floor():
-    token = ask_compose._STAGE_FLOOR.set(300)
+    token = ask_compose._STAGE_FLOOR.set(150)
     try:
         yield
     finally:
@@ -174,12 +206,16 @@ def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.Monk
         if name.startswith("p-"):
             assert name == "p-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
             pointer = f"_readStagedPrompt('{name}')"
-        else:
-            pointer = _js_string_literal(
-                f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/{name}.md in full and follow it as the rest of this brief.\n"
-            )
+            staged = staged.replace("${" + pointer + "}", ask_staged_prompts._template_encode(text))
+            staged = staged.replace(pointer, _js_string_literal(text))
+            continue
+        pointer = _js_string_literal(
+            f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/{name}.md in full and follow it as the rest of this brief.\n"
+        )
+        assert pointer[1:-1] in staged
+        staged = _BB_DECL.sub(lambda m: m.group(0).replace(pointer[1:-1], ask_compose._body_template(text)), staged)
         staged = staged.replace("${" + pointer + "}", ask_staged_prompts._template_encode(text))
-        staged = staged.replace(pointer, _js_string_literal(text))
+        staged = staged.replace(pointer[1:-1], _js_string_literal(text)[1:-1])
     assert "_readStagedPrompt" not in staged
     assert prompt_fragments.fold_literals(_unshare_precedence(staged)) == prompt_fragments.fold_literals(_unshare_precedence(inline))
 
@@ -191,6 +227,7 @@ def test_emit_writes_each_staged_body_beside_the_ask_text(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: "export const meta = { phases: [] };\n")
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
     staged = {}
     compose = ask_compose.compose_ask_script
 
@@ -212,7 +249,8 @@ def test_emit_writes_each_staged_body_beside_the_ask_text(
     assert all(name == "p-" + hashlib.sha256(body).hexdigest()[:16] for name, body in compact.items())
     references = set(_COMPACT_READ.findall(script_text))
     assert references and references <= compact.keys()
-    assert all(f"/prompts/{name}.md" in script_text for name in written.keys() - compact.keys())
+    named = [n for n in written.keys() - compact.keys() if f"/prompts/{n}.md" in script_text or f"'{n}.'" in script_text]
+    assert named, "no non-compact staged body is named by the script"
     (verify,) = (body for body in written.values() if b"You are the run's one closing agent" in body)
     assert b"\r" not in verify
 
@@ -300,3 +338,45 @@ def test_an_unbalanced_code_fence_line_beside_a_substitution_stays_inline() -> N
     out = stage_literal_runs("`" + _BIG + "\nopen " + fence + "py${a}`", "p", _stager(sink))
     assert sink == {"p": _BIG + "\n"}
     assert out == "`${" + _pointer("p") + "}open " + fence + "py${a}`"
+
+
+def test_the_default_floor_stages_every_static_body_of_200_bytes_or_more() -> None:
+    assert MIN_STAGE_BYTES == 200
+    sink: dict[str, str] = {}
+    body = "x" * MIN_STAGE_BYTES
+    out = stage_literal_runs(_js_string_literal(body), "p", _stager(sink))
+    assert sink == {"p": body} and out == _pointer("p")
+    sink = {}
+    short = _js_string_literal("x" * (MIN_STAGE_BYTES - 1))
+    assert stage_literal_runs(short, "p", _stager(sink)) == short
+    assert sink == {}
+
+
+def test_a_long_line_ending_in_an_open_code_span_is_cut_at_a_sentence_not_the_line() -> None:
+    head = "First sentence of the long line stays staged. " * 8
+    line = head + "Then run `"
+    text = "intro\n" + line
+    sink: dict[str, str] = {}
+    out = stage_literal_runs(_js_string_literal(text) + " + cmd + '`.'", "p", _stager(sink))
+    assert sink["p"] == "intro\n" + head
+    assert out.endswith(_js_string_literal("Then run `") + " + cmd + '`.'")
+
+
+def test_a_long_line_opening_on_a_closing_code_span_is_cut_after_its_sentence() -> None:
+    rest = "Later sentences stay staged and follow the dynamic operand. " * 8
+    text = "tail` closes the span. " + rest
+    sink: dict[str, str] = {}
+    out = stage_literal_runs("cmd + " + _js_string_literal(text), "p", _stager(sink))
+    assert sink["p"] == rest
+    assert out.startswith("cmd + " + _js_string_literal("tail` closes the span. "))
+
+
+@pytest.mark.parametrize("source", ["pm", "relayed"])
+def test_the_scout_prompt_names_the_ask_file_the_emit_wrote_for_its_source(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    script = _compose(staged_out={}, ask_source=source)
+    sentence = script[script.index("recorded ask files"):][:200]
+    wrote = "relayed-ask.md" if source == "relayed" else "ask.md"
+    other = "ask.md" if source == "relayed" else "relayed-ask.md"
+    assert f"(`state/warp/<run>/{wrote}`, `requirements.md`)" in sentence
+    assert f"/{other}`" not in sentence and "pm-intent.md" not in sentence

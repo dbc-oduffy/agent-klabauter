@@ -97,7 +97,7 @@ class TestHomeResolution(unittest.TestCase):
             self.assertEqual(claude_config_path(), self.tmp_path / "custom" / ".claude.json")
             self.assertEqual(
                 machine_local_dir(),
-                self.tmp_path / "custom" / ".coordinator-claude-settings" / "machine-local",
+                self.tmp_path / "custom" / ".agent-coordinator-settings" / "machine-local",
             )
             self.assertEqual(plugins_dir(), self.tmp_path / "custom" / ".claude" / "plugins")
 
@@ -162,6 +162,36 @@ class TestHomeResolution(unittest.TestCase):
             Path, "home", classmethod(lambda cls: fake)
         ):
             self.assertEqual(home_dir(), fake)
+
+
+class TestSettingsHomeDirectory(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_new_legacy_both_neither(self):
+        new = self.tmp_path / ".agent-coordinator-settings"
+        legacy = self.tmp_path / ".coordinator-claude-settings"
+        with _isolated_env(CLAUDE_HOME=str(self.tmp_path)):
+            self.assertEqual(_claude_home.settings_home(), new)
+            legacy.mkdir()
+            self.assertEqual(_claude_home.settings_home(), legacy)
+            self.assertEqual(_claude_home.settings_home_basename(), ".coordinator-claude-settings")
+            new.mkdir()
+            self.assertEqual(_claude_home.settings_home(), new)
+            self.assertEqual(_claude_home.settings_home_basename(), ".agent-coordinator-settings")
+
+    def test_stale_legacy_override_resolves_to_new_other_overrides_untouched(self):
+        legacy = self.tmp_path / ".coordinator-claude-settings"
+        (self.tmp_path / ".agent-coordinator-settings").mkdir()
+        with _isolated_env(CLAUDE_HOME=str(self.tmp_path), COORDINATOR_SETTINGS_HOME=str(legacy)):
+            self.assertEqual(_claude_home.settings_home(), self.tmp_path / ".agent-coordinator-settings")
+        elsewhere = self.tmp_path / "elsewhere" / ".coordinator-claude-settings"
+        with _isolated_env(CLAUDE_HOME=str(self.tmp_path), COORDINATOR_SETTINGS_HOME=str(elsewhere)):
+            self.assertEqual(_claude_home.settings_home(), elsewhere)
 
 
 class TestResolveHomeBase(unittest.TestCase):
@@ -373,9 +403,9 @@ class TestCli(unittest.TestCase):
             ("home", str(self.tmp_path)),
             ("path", str(self.tmp_path / ".claude.json")),
             ("dir", str(self.tmp_path / ".claude")),
-            ("machine-local", str(self.tmp_path / ".coordinator-claude-settings" / "machine-local")),
+            ("machine-local", str(self.tmp_path / ".agent-coordinator-settings" / "machine-local")),
             ("plugins", str(self.tmp_path / ".claude" / "plugins")),
-            ("settings-home", str(self.tmp_path / ".coordinator-claude-settings")),
+            ("settings-home", str(self.tmp_path / ".agent-coordinator-settings")),
         ]
         with _isolated_env(CLAUDE_HOME=str(self.tmp_path)):
             for sub, expected in cases:
@@ -424,7 +454,7 @@ class TestCli(unittest.TestCase):
         both homes exist with distinct realpaths. _check_machine_local_divergence() emits
         a DIVERGENT warning; machine_local_dir() then returns the new (settings-home) path.
         """
-        new = self.tmp_path / ".coordinator-claude-settings" / "machine-local"
+        new = self.tmp_path / ".agent-coordinator-settings" / "machine-local"
         new.mkdir(parents=True)
         (new / "registry.toml").write_text("# seeded by test\n")
         legacy = self.tmp_path / ".claude" / "machine-local"

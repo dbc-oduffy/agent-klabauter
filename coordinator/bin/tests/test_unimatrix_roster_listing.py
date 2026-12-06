@@ -240,3 +240,11 @@ def test_send_to_a_ghost_or_unknown_name_fails_naming_it_and_a_listed_name_resol
     for dead in (ghost["name"], "never-existed"):
         refused = router.resolve_send_target(dead)
         assert refused["ok"] is False and dead in refused["error"]
+
+
+def test_listed_row_refuses_a_stampless_mistral_mirror_and_keeps_other_vendors():
+    ro = load("unimatrix-roster.py", "listing_mistral_roster")
+    base = {"pid": os.getpid(), "name": "m", "unimatrixMirror": True, "unimatrixClient": "far-relay"}
+    assert ro._contract().origin_unverified({**base, "vendor": "mistral"}) is True
+    assert ro._contract().origin_unverified({**base, "vendor": "claude"}) is False
+    assert ro._contract().origin_unverified({**base, "vendor": "mistral", "unimatrixFarLiveAt": time.time()}) is False

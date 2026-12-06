@@ -458,12 +458,19 @@ def test_analyzer_digest_follows_a_source_edit(tmp_path, monkeypatch) -> None:
 @pytest.mark.cadence
 def test_live_scope_copy_cold_and_one_edit_equal_uncached(tmp_path: Path) -> None:
     copy_root = tmp_path / "copy"
+    named = shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.pyc")
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        """trap: a live daemon leaves a unix socket under a scope root, which copytree cannot copy."""
+        special = {
+            name
+            for name in names
+            if not (Path(directory) / name).is_dir() and not (Path(directory) / name).is_file()
+        }
+        return set(named(directory, names)) | special
+
     for scope in gate._GATE_SCOPE_ROOTS:
-        shutil.copytree(
-            gate._REPO_ROOT / scope,
-            copy_root / scope,
-            ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.pyc"),
-        )
+        shutil.copytree(gate._REPO_ROOT / scope, copy_root / scope, ignore=ignore)
     roots = (copy_root,)
     cache = tmp_path / "copy-cache"
     assert not _assert_equal(roots, cache).tree_hit

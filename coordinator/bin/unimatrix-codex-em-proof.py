@@ -36,11 +36,15 @@ def settings_home(env=None):
     """The settings home from COORDINATOR_SETTINGS_HOME, else the conventional default; Refusal naming the key if neither exists."""
     env = os.environ if env is None else env
     explicit = env.get(SETTINGS_KEY)
+    base = Path(env.get("CLAUDE_HOME") or Path.home())
+    default, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     if explicit:
-        return Path(explicit)
-    default = Path(env.get("CLAUDE_HOME") or Path.home()) / ".coordinator-claude-settings"
+        stale = default.exists() and os.path.normcase(os.path.normpath(explicit)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return default if stale else Path(explicit)
     if default.is_dir():
         return default
+    if legacy.is_dir():
+        return legacy
     raise Refusal(f"{SETTINGS_KEY} is unset and {default} does not exist")
 
 

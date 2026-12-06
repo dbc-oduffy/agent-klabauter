@@ -444,7 +444,12 @@ def _validate_target_wiki(
     try:
         valid_targets = _list_central_wiki_targets(wiki_dir)
     except RuntimeError as exc:
-        print(f"error: coordinator-lesson-promote: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, is_engine_failure, message
+
+        if is_engine_failure(exc):
+            print(message("coordinator-lesson-promote", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+        else:
+            print(f"error: coordinator-lesson-promote: {exc}", file=sys.stderr)
         return 1
 
     if normalized_target_wiki in valid_targets:
@@ -696,7 +701,12 @@ def main(argv: list[str] | None = None) -> int:
         _cli_output = _describe_schema_node("lessons-outbox")
         change_kind_values: tuple[str, ...] = tuple(_cli_output["enums"]["change_kind"])
     except RuntimeError as exc:
-        print(f"error: schema load failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, is_engine_failure, message
+
+        if is_engine_failure(exc):
+            print(message("coordinator-lesson-promote", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+        else:
+            print(f"error: schema load failed: {exc}", file=sys.stderr)
         return 1
     except (KeyError, TypeError) as exc:
         print(f"error: unexpected schema structure for 'lessons-outbox': {exc}", file=sys.stderr)
@@ -740,10 +750,16 @@ def main(argv: list[str] | None = None) -> int:
         # standing in a third repo cannot navigate to the bare name, and the
         # key is what they type back (`_codename_classes` pins the family and
         # exempts the `repos.<key>` form for exactly that reason).
+        from engine_failure import NOT_FOUND, REPORTED_ERROR, classify, message
+
+        _cause = classify(exc)
         print(
-            f"warn: coordinator-lesson-promote: engine root unresolvable "
-            f"(repos.agent_klabauter) — skipping central lessons-outbox "
-            f"write: {exc}",
+            message(
+                "coordinator-lesson-promote",
+                exc,
+                effect="The lesson was not written; the central lessons-outbox write was skipped.",
+                cause=NOT_FOUND if _cause == REPORTED_ERROR else _cause,
+            ),
             file=sys.stderr,
         )
         return _EXIT_DOE_UNRESOLVABLE

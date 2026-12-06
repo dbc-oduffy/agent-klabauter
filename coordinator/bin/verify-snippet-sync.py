@@ -187,7 +187,9 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"verify-snippet-sync: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("verify-snippet-sync", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     # LOAD-BEARING, NOT DEAD. Do not delete on an unused-import sweep: this line is
     # what BINDS coordinator_core, and binding it HERE is the whole fix.
@@ -203,10 +205,9 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         from coordinator_core.snippet_sync.verify import run
     except ImportError as exc:
-        print(
-            f"verify-snippet-sync: coordinator_core.snippet_sync.verify not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("verify-snippet-sync", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     from machine_local_resolve import resolve_machine_local_bin

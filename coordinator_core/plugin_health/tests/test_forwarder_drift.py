@@ -137,7 +137,7 @@ def _write_doe_citation(content_root: Path, skill_relpath: str, cli_name: str) -
         "---\nname: fixture\n---\n\n"
         "Run:\n\n"
         "```bash\n"
-        f'"${{COORDINATOR_SETTINGS_HOME:-${{CLAUDE_HOME:-$HOME}}/.coordinator-claude-settings}}/bin/{cli_name}" --root .\n'
+        f'"${{COORDINATOR_SETTINGS_HOME:-${{CLAUDE_HOME:-$HOME}}/.agent-coordinator-settings}}/bin/{cli_name}" --root .\n'
         "```\n"
     )
 

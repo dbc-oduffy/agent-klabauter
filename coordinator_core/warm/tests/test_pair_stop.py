@@ -835,3 +835,70 @@ def test_descendant_scan_classifies_a_snapshot_off_thread_and_join_reraises(tmp_
     failing = pair_stop._DescendantScan({10: [own_worker]}, _Boom(), w)
     with pytest.raises(RuntimeError, match="scan failed"):
         failing.join()
+
+
+def _handover_world(monkeypatch, tmp_path, *, answers, seen, stop_raises=False):
+    """Stub every effect `handover.start_successor_pair_in_hold` has so only the marker is real."""
+    import contextlib
+
+    from coordinator_core.warm import client, front_door, handover, supervisor
+
+    root = tmp_path / "engine"
+    (root / client.SERVER_ENTRY_SCRIPT).parent.mkdir(parents=True)
+    (root / client.SERVER_ENTRY_SCRIPT).write_text("", encoding="utf-8")
+    svc = tmp_path / "svc"
+    marker = svc / handover.RESTART_MARKER_NAME
+    monkeypatch.setattr(breadcrumb, "svc_dir", lambda *_a, **_k: svc)
+    monkeypatch.setattr(breadcrumb, "read_breadcrumb", lambda *_a, **_k: {})
+    monkeypatch.setattr(breadcrumb, "holder_successor_spawn", contextlib.nullcontext)
+    monkeypatch.setattr(
+        breadcrumb,
+        "wait_for_successor_answer",
+        lambda *_a, **_k: {"pid": 4242, "pipe": "p"} if answers else None,
+    )
+    monkeypatch.setattr(client, "spawn_detached", lambda *_a, **_k: None)
+    monkeypatch.setattr(pair_stop, "find_pair_processes", lambda *_a, **_k: [])
+    monkeypatch.setattr(pair_stop, "reap_pairs_outside", lambda *_a, **_k: [])
+    monkeypatch.setattr(supervisor, "ensure_listener", lambda *_a, **_k: None)
+    monkeypatch.setattr(front_door, "ensure_front_door", lambda *_a, **_k: object())
+
+    def _stop(*_a, **_k):
+        seen.append(marker.exists())
+        if stop_raises:
+            raise RuntimeError("stop blew up")
+        return pair_stop.PairStopResult(stopped=(), survivors=())
+
+    monkeypatch.setattr(pair_stop, "stop_warm_pair", _stop)
+    return root, marker, handover
+
+
+def test_restart_marker_is_held_while_the_old_pair_is_stopped_and_gone_after(monkeypatch, tmp_path):
+    seen: list = []
+    root, marker, handover = _handover_world(monkeypatch, tmp_path, answers=True, seen=seen)
+
+    assert handover.start_successor_pair_in_hold(root, new_stamp=b"sha:abc\n") is True
+
+    assert seen == [True]
+    assert marker.parent.is_dir() and not marker.exists()
+
+
+def test_restart_marker_is_never_written_when_the_successor_does_not_answer(monkeypatch, tmp_path):
+    seen: list = []
+    root, marker, handover = _handover_world(monkeypatch, tmp_path, answers=False, seen=seen)
+
+    assert handover.start_successor_pair_in_hold(root, new_stamp=b"sha:abc\n") is False
+
+    assert seen == []
+    assert not marker.exists()
+
+
+def test_restart_marker_is_removed_when_the_stop_raises(monkeypatch, tmp_path):
+    seen: list = []
+    root, marker, handover = _handover_world(
+        monkeypatch, tmp_path, answers=True, seen=seen, stop_raises=True
+    )
+
+    assert handover.start_successor_pair_in_hold(root, new_stamp=b"sha:abc\n") is False
+
+    assert seen == [True]
+    assert not marker.exists()

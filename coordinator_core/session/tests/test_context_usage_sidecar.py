@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.session import context_usage_sidecar as sidecar_module
 from coordinator_core.session.context_usage_sidecar import (
     UsageReading,
@@ -53,7 +54,7 @@ def test_sidecar_path_resolves_the_producers_settings_home(monkeypatch, tmp_path
 def test_sidecar_path_defaults_to_the_conventional_settings_home(monkeypatch):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     result = sidecar_path("abc123")
-    assert result.parent.parent.parent.name == ".coordinator-claude-settings"
+    assert result.parent.parent.parent.name == settings_home_basename()
     assert result.name == "abc123.json"
 
 

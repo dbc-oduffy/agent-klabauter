@@ -104,13 +104,12 @@ def main(argv: "list[str] | None" = None) -> int:
 
     try:
         mod = _import_orientation_module()
-    except RuntimeError as exc:
-        print(f"regenerate-orientation-cache: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"regenerate-orientation-cache: coordinator_core.orientation.regenerate_cache "
-            f"not importable: {exc}",
+            engine_failure.message("regenerate-orientation-cache", exc, effect=engine_failure.EFFECT_NOT_RUN),
             file=sys.stderr,
         )
         return 1

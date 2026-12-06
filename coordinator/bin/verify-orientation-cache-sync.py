@@ -126,20 +126,26 @@ def _import_op_main():
     return _op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-orientation-cache-sync", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 2
+
+
 def main(argv: "list[str] | None" = None) -> int:
     argv = (sys.argv[1:] if argv is None else argv)
 
     try:
         _ensure_engine_bound()
     except RuntimeError as exc:
-        print(f"verify-orientation-cache-sync: engine-root resolution failed: {exc}", file=sys.stderr)
-        return 2
+        return _engine_failed(exc)
 
     try:
         state_root = _resolve_state_root()
     except RuntimeError as exc:
-        print(f"verify-orientation-cache-sync: STATE_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 2
+        return _engine_failed(exc)
 
     cache_file = os.path.join(state_root, "orientation_cache.md")
 
@@ -154,21 +160,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         repo_root = _resolve_repo_root()
     except RuntimeError as exc:
-        print(f"verify-orientation-cache-sync: engine-root resolution failed: {exc}", file=sys.stderr)
-        return 2
+        return _engine_failed(exc)
 
     try:
         op_main = _import_op_main()
-    except RuntimeError as exc:
-        print(f"verify-orientation-cache-sync: engine-root resolution failed: {exc}", file=sys.stderr)
-        return 2
-    except ImportError as exc:
-        print(
-            "verify-orientation-cache-sync: "
-            f"coordinator_core.ops.verify_orientation_cache_sync not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 2
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     return op_main([cache_file, repo_root])
 

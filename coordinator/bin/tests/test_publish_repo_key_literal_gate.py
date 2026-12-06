@@ -299,3 +299,58 @@ def test_allowlist_denial_matches_path_covers_for_every_shape(tmp_path: Path) ->
     assert publish._paths_the_row_allowlist_denies(target, rels) == want
     assert {"pub.py", "docs/a.md", "lib/keep/x.py"}.isdisjoint(want)
     assert {"pub.py.bak", "docs/secret/k.md", "lib/keep/old.py", "lib/other.py", "top.py"} <= want
+
+
+_RENAMING = {"hooks": ["substitute"], "substitute": [{"key": "repos.x", "value": "repos.y"}]}
+
+
+def _nested_row(tmp_path: Path) -> "tuple[SimpleNamespace, SimpleNamespace]":
+    src, repo = tmp_path / "src", tmp_path / "mirror"
+    (repo / ".git").mkdir(parents=True)
+    src.mkdir()
+    (src / "mod.py").write_text(_SOURCE, encoding="utf-8")
+    target = SimpleNamespace(name="row", source_dir=src, dest_dir=repo / "coordinator_core")
+    return target, SimpleNamespace(engine_agent_klabauter=object())
+
+
+def _seed_sweep_memo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, section: dict, keyed_rel: str) -> Path:
+    """Record what the content-transform sweep would have memoized for `_SOURCE` at `keyed_rel`."""
+    from coordinator_core.percolate import engine as pct_engine
+
+    memo_dir = tmp_path / "memo"
+    monkeypatch.setattr(pct_engine, "_transform_memo_dir", lambda: memo_dir)
+    params = pct_engine._resolve_transform_params(section)
+    memo = pct_engine._TransformMemo.load(memo_dir, pct_engine._transform_identity(params))
+    memo.record(keyed_rel, _SOURCE, pct_engine._apply_content_transforms(_SOURCE, params, keyed_rel))
+    memo.save()
+    return memo_dir
+
+
+def test_gate_reads_the_sweep_memo_under_the_published_path_and_never_transforms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A row published into a subdirectory: the sweep keys the memo with `dest_prefix/rel`."""
+    target, ctx = _nested_row(tmp_path)
+    _seed_sweep_memo(monkeypatch, tmp_path, _RENAMING, "coordinator_core/mod.py")
+    _forbid_transform(monkeypatch)
+    assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, _RENAMING)]) is False
+    out = capsys.readouterr()
+    assert "[gate] row repo-key: files=1 transformed=0 memo_hits=1 prefiltered=0" in out.out
+    assert "'repos.x'" in out.err
+
+
+def test_gate_finds_a_renamed_files_memo_entry_under_its_published_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    section = {**_RENAMING, "hooks": ["substitute", "basename-rename"], "basename_rename": [{"src": "mod.py", "dst": "mod2.py"}]}
+    target, ctx = _nested_row(tmp_path)
+    _seed_sweep_memo(monkeypatch, tmp_path, section, "coordinator_core/mod2.py")
+    _forbid_transform(monkeypatch)
+    assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)]) is False
+    assert "transformed=0 memo_hits=1" in capsys.readouterr().out
+
+
+def test_gate_misses_a_memo_entry_keyed_without_the_dest_prefix_and_transforms_without_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A miss yields the same verdict as a hit; the gate computes it and never writes the memo."""
+    target, ctx = _nested_row(tmp_path)
+    memo_dir = _seed_sweep_memo(monkeypatch, tmp_path, _RENAMING, "mod.py")
+    before = sorted(p.name for p in memo_dir.rglob("*"))
+    assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, _RENAMING)]) is False
+    assert "transformed=1 memo_hits=0" in capsys.readouterr().out
+    assert sorted(p.name for p in memo_dir.rglob("*")) == before

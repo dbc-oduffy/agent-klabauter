@@ -290,13 +290,16 @@ def stamp(frame, peer, vendor, target, router_pid, from_box=None):
 def agent_row(entry, local_box_name) -> dict:
     """Roster row {name, box, vendor, this_box} from one session entry.
 
-    leg_mode: carried only when the entry stamps `pending` (a spool-only agy face)."""
+    leg_mode: carried only when the entry stamps `pending` (a spool-only agy face).
+    leg_served: carried with a pending leg_mode when the entry stamps it true (the leg's PreToolUse hook is running)."""
     sid = str(entry.get("sessionId") or "")
     vendor = entry.get(VENDOR_FIELD) or entry.get("vendor") or ("peer" if sid.startswith("peer-") else "claude")
     box = entry.get(BOX_FIELD) or entry.get("box") or local_box_name
     row = {"name": entry.get("name"), "box": box, "vendor": vendor, "this_box": box == local_box_name}
     if entry.get("leg_mode") == "pending":
         row["leg_mode"] = "pending"
+        if entry.get("leg_served") is True:
+            row["leg_served"] = True
     return row
 
 

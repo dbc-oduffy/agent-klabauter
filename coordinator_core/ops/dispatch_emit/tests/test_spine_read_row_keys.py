@@ -142,3 +142,67 @@ def test_a_row_key_the_emitter_consumes_is_not_warned(tmp_path: Path, caplog) ->
     with caplog.at_level(logging.WARNING):
         read_spine(tmp_path / PLAN_REL)
     assert "expect_partial" not in caplog.text
+
+
+def test_scratch_outputs_reach_the_emitter_row_and_stay_out_of_writes(tmp_path: Path, caplog) -> None:
+    assert "scratch_outputs" in KNOWN_ROW_KEYS
+    _plan(tmp_path, "  scratch_outputs:\n    - run_dir:replay/inputs.json\n    - scratch_root:7bda19/m.json\n")
+    with caplog.at_level(logging.WARNING):
+        row = read_spine(tmp_path / PLAN_REL)[0]
+    assert [(o.root, o.rel) for o in row.scratch_outputs] == [
+        ("run_dir", "replay/inputs.json"),
+        ("scratch_root", "7bda19/m.json"),
+    ]
+    assert row.writes == ["pkg/a.py"]
+    assert row.writes_under == ()
+    assert "scratch_outputs" not in caplog.text
+
+
+_ARTIFACT_YAML = (
+    "  artifact_outputs:\n"
+    "    - produce: run_dir:out/r.html\n"
+    "      deliver_to: desktop:r/r.html\n"
+    "      authority:\n"
+    "        sizing: state/sizings/x.yaml\n"
+    "        row: R1\n"
+    "        quote: to my Desktop\n"
+    "        destination: desktop:r/r.html\n"
+)
+
+
+def test_artifact_outputs_reach_the_emitter_row_and_stay_out_of_writes(tmp_path: Path, caplog) -> None:
+    assert "artifact_outputs" in KNOWN_ROW_KEYS
+    _plan(tmp_path, _ARTIFACT_YAML)
+    with caplog.at_level(logging.WARNING):
+        row = read_spine(tmp_path / PLAN_REL)[0]
+    (out,) = row.artifact_outputs
+    assert (out.produce.root, out.produce.rel, out.root, out.rel) == ("run_dir", "out/r.html", "desktop", "r/r.html")
+    assert row.writes == ["pkg/a.py"]
+    assert "artifact_outputs" not in caplog.text
+
+
+def test_artifact_outputs_reach_the_wave_row(tmp_path: Path) -> None:
+    _plan(tmp_path, _ARTIFACT_YAML)
+    from coordinator_core.ops.dispatch_emit.wave_map import build_waves
+
+    waves = build_waves(read_spine(tmp_path / PLAN_REL))
+    assert waves[0][0].artifact_outputs[0].rel == "r/r.html"
+
+
+def test_an_artifact_output_without_authority_is_refused_naming_row(tmp_path: Path) -> None:
+    _plan(tmp_path, "  artifact_outputs:\n    - produce: run_dir:o.html\n      deliver_to: desktop:o.html\n", rid="C7")
+    with pytest.raises(InvalidFieldTypeError) as ei:
+        read_spine(tmp_path / PLAN_REL)
+    assert "C7" in str(ei.value) and "authority-missing" in str(ei.value)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["replay/inputs.json", "run_dir:/abs/x", "run_dir:a/../b", "run_dir:" + "Q" + ":/x","scratch_root:\\\\x", "bogus:x"],
+)
+def test_a_malformed_scratch_output_is_refused_naming_row_and_entry(tmp_path: Path, entry: str) -> None:
+    _plan(tmp_path, f"  scratch_outputs:\n    - '{entry}'\n", rid="C7")
+    with pytest.raises(InvalidFieldTypeError) as ei:
+        read_spine(tmp_path / PLAN_REL)
+    assert "C7" in str(ei.value)
+    assert entry in str(ei.value) or repr(entry) in str(ei.value)

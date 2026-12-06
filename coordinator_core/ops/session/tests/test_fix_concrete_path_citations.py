@@ -110,7 +110,9 @@ def test_discover_families_longest_match_first_and_config_families() -> None:
     ids = [f.id for f in families]
     assert ids.index("repo_demo_tool_ue_addon") < ids.index("repo_demo_tool")
     assert any(f.id == "claude_config_dir" and f.canonical == "${CLAUDE_HOME:-$HOME}/.claude" for f in families)
-    assert any(f.id == "settings_home" for f in families)
+    settings = {f.id: f for f in families if f.id.startswith("settings_home")}
+    assert {f.match_name for f in settings.values()} == {".agent-coordinator-settings", ".coordinator-claude-settings"}
+    assert {f.canonical for f in settings.values()} == {"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}"}
 
 
 _FAMILIES = discover_families(keys=_fake_machine_local)
@@ -546,7 +548,7 @@ def test_idempotency_config_families(tmp_path: Path) -> None:
     subs = [f for f in first.findings if f.outcome == SUBSTITUTE]
     assert {s.replacement for s in subs} == {
         "${CLAUDE_HOME:-$HOME}/.claude",
-        "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}",
+        "${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}",
     }
     after_first = target.read_bytes()
 
@@ -572,7 +574,7 @@ def test_config_family_replacement_keeps_the_trailing_subpath(tmp_path: Path) ->
     subs = [f for f in first.findings if f.outcome == SUBSTITUTE]
     assert {s.replacement for s in subs} == {
         "${CLAUDE_HOME:-$HOME}/.claude/settings.json",
-        "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/machine-local",
+        "${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/machine-local",
     }
     body = target.read_text(encoding="utf-8")
     assert "settings.json" in body

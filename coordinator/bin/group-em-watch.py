@@ -54,11 +54,11 @@ def _import_cli():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         watch_cli = _import_cli()
-    except RuntimeError as exc:
-        print(f"group-em-watch.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 1
-    except ImportError as exc:
-        print(f"group-em-watch.py: coordinator_core.group_em.watch not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("group-em-watch.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     return watch_cli(sys.argv[1:] if argv is None else argv)
 

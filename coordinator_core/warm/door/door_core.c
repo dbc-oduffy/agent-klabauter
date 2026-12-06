@@ -799,6 +799,7 @@ static const char *const door_install_class_basenames[] = {
     "repo-setup-args-and-register",
     "run-platform-localize",
     "seed-marketplace-enabledplugins",
+    "unimatrix-agy-hook-sessionstart",
     "unimatrix-install",
 };
 

@@ -141,7 +141,9 @@ def main(argv: "list[str] | None" = None) -> int:
         from coordinator_core.frontmatter.body_blocks import LocateStatus
         from coordinator_core.ops.plan_tasks_render import load_rows
     except Exception as exc:
-        _err(f"plan-task-brief.py: ERROR — coordinator_core unresolvable: {exc}")
+        import engine_failure
+
+        _err(engine_failure.message("plan-task-brief.py", exc, effect=engine_failure.EFFECT_NOT_RUN))
         return 2
 
     plan_path = Path(args.plan_path)

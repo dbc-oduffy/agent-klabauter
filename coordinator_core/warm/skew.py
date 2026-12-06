@@ -17,7 +17,8 @@ Two independent mismatch axes feed eviction, both compared live, never
 behind a drain-armed idle gate:
 
   1. Primary (GENERATION BINDING, not staleness), `compute_client_token()`:
-     a stat-only fingerprint of `coordinator_core/_engine_stamp`'s bytes,
+     a stat-only fingerprint of `coordinator_core/_engine_source_head`'s bytes
+     (a root with no `_engine_stamp` is still no engine, DR-331),
      so it changes exactly when a publish round ships new engine code and
      at no other time. No subprocess. Called by BOTH the client (per
      dispatch -- see `warm.client.engine_token`, C15's seam this module
@@ -102,6 +103,8 @@ __all__ = [
     "read_engine_stamp_sha",
     "ENGINE_SOURCE_HEAD_FILENAME",
     "read_engine_source_head",
+    "read_engine_source_head_bytes",
+    "replace_engine_source_head_bytes",
     "ENGINE_PUBLISHED_AT_FILENAME",
     "read_engine_published_at",
     "PublishLag",
@@ -270,81 +273,41 @@ def compute_client_token(repo_root: Optional[Path] = None) -> str:
     """Primary version-skew token: a stat-only fingerprint of this engine's
     identity, no subprocess.
 
-    ONE SOURCE, unconditionally (docs/plans/2026-08-19-an-engine-root-is-a-
-    stamped-build.md § C4): a PUBLISHED engine tree carries a build stamp
-    (`coordinator_core/_engine_stamp`). The token fingerprints the stamp's
-    bytes, so it changes exactly when a publish round ships new engine code
-    and at no other time. `repo_root` carrying no stamp is no longer a
-    second, ref-based source -- it is `UnstampedEngineRootError`. "An
-    engine root is a stamped build. No stamp, no engine."
+    ONE SOURCE: the bytes of `coordinator_core/_engine_source_head`, the
+    record the publish round writes with the source commit it was pinned to.
+    The token is embedded in the pipe name (`election.pipe_name`), so it
+    changes exactly when a publish ships a new source head and at no other
+    time; a peer's unrelated commit to the shared branch moves no file here.
+    `_engine_stamp` is no longer read for the token: it is a build label whose
+    bytes can lag the copy, and the handover pins and flips the source-head
+    record instead (`hold_stamp_through_copy`, `start_successor_pair_in_hold`).
 
-    WHY THE STAMP EXISTS -- measured, 2026-08-18. The token is embedded in
-    the pipe name (`election.pipe_name`), so rotating it strands the running
-    server and makes the next client spawn a successor. Keyed on the (now
-    deleted) git-ref fallback, the token rotated **every ~32 seconds** on
-    this box's shared branch, because ANY of the 50-70 concurrent sessions
-    committing ANYTHING -- a doc, a `state/` artifact, a peer's unrelated
-    code -- moves the ref. A server takes ~1s to boot and was stale before a
-    client could reach it: warm served 0/6 with the feature fully enabled
-    and correctly wired. Engine code had not changed once in that window.
+    DR-331, "No stamp, no engine": a root with no `_engine_stamp` raises
+    `UnstampedEngineRootError` even when `_engine_source_head` exists, and a
+    root with a stamp but no `_engine_source_head` raises it too.
 
-    That is the defect this fixes: the token was COARSER than engine-source
-    change in the one direction that matters, firing on commits that touch
-    no engine code. The fleet runs the PUBLISHED mirror, where the stamp
-    makes the generation stable between publishes -- which is precisely
-    when the engine's code actually differs.
-
-    THIS READER'S HALF OF THE CONTRACT WAS ALWAYS HONEST; THE WRITER'S
-    WAS NOT, until 2026-08-21. This function has always changed exactly
-    when the STAMP BYTES change -- that part was never in question. What
-    was aspirational was the sentence above it: `publish.py`'s stamp
-    writer pinned the round's raw toplevel HEAD (`_round_pin_source_sha`),
-    which moves on every commit to the shared branch, not only an
-    engine-touching one -- so in practice the stamp, and therefore this
-    token, rotated on every publish round regardless of content, the
-    exact coarseness this docstring claims was fixed. Measured
-    2026-08-21: skew/superseded server exits ran 55%/33% of all warm
-    generations, at medians of ~7min/~2.5min against a 15min idle
-    deadline, tracking the ~9min publish cadence 1:1. `publish.py` now
-    scopes the stamp's sha to the last commit touching
-    `coordinator_core/`/`coordinator/` at or before the round's pin
-    (`_scoped_engine_stamp_sha`, mirroring this module's own
-    `_ENGINE_TOUCHING_PATHS`/`publish_lag` scoping) before writing it, so
-    the sentence above is now enforced at the write site, not merely
-    asserted at this read site.
-
-    NEGATIVE SPEC -- a stale or absent stamp cannot serve stale code, and
-    this is why keying on it is safe rather than merely cheap. Staleness
-    detection does not rest on this token at all: axis 2
-    (`ServerVersionState`, server-side, source-level) hashes the engine
-    package itself and catches any real code change including an
-    uncommitted editor save. Axis 1's job is GENERATION BINDING -- letting a
-    successor bind a fresh pipe while a predecessor drains -- not
-    staleness. Making axis 1 track engine identity therefore removes false
-    rotations without removing a safety check; the check lives elsewhere
-    and still runs.
-
-    Deliberately NOT a per-call source hash or `git rev-parse`: the client
-    pays this on every dispatch, and paying a subprocess (or a ~200-file
-    walk) per call to avoid a process spawn per call is self-defeating --
-    the same reasoning the module docstring already applies to
-    `resolve_engine_sha()`. One stat is the budget.
+    Staleness detection does not rest on this token: axis 2
+    (`ServerVersionState`) hashes the engine package itself. Axis 1 is
+    GENERATION BINDING, so a successor can bind a fresh pipe while a
+    predecessor drains. Deliberately NOT a per-call `git rev-parse` or source
+    walk: the client pays this on every dispatch, so one stat is the budget.
 
     Raises:
-        UnstampedEngineRootError: `root` carries no valid engine stamp.
+        UnstampedEngineRootError: `root` carries no `_engine_stamp`, or no
+            `_engine_source_head`.
     """
     root = Path(repo_root) if repo_root is not None else _default_engine_clone()
 
-    stamp = _engine_stamp_path(root)
-    try:
-        stamp_bytes = stamp.read_bytes()
-    except OSError:
-        stamp_bytes = None
-    if not stamp_bytes:
+    if not read_engine_stamp_bytes(root):
         raise UnstampedEngineRootError(
             _no_stamp_message(root), root=root, root_exists=root.is_dir()
         )
-    live = stamp_token(stamp_bytes)
+    head_bytes = read_engine_source_head_bytes(root)
+    if not head_bytes:
+        raise UnstampedEngineRootError(
+            _no_stamp_message(root), root=root, root_exists=root.is_dir()
+        )
+    live = stamp_token(head_bytes)
     handover = os.environ.get(HANDOVER_TOKEN_ENV)
     if handover:
         successor_token, _, superseded_token = handover.partition(":")
@@ -354,14 +317,14 @@ def compute_client_token(repo_root: Optional[Path] = None) -> str:
 
 
 def stamp_token(stamp_bytes: bytes) -> str:
-    """The client token a stamp with these bytes yields."""
+    """The client token an identity record (the `_engine_source_head` bytes) with these bytes yields."""
     return _sha1(b"engine-stamp:" + stamp_bytes).hexdigest()[:16]
 
 
 #: Set only on a handover successor's spawn, `"<successor token>:<superseded token>"`. While the
-#: live stamp still yields the superseded token, `compute_client_token` returns the successor's
+#: live source-head record still yields the superseded token, `compute_client_token` returns the successor's
 #: token in that process, so the successor binds and serves its own generation before the stamp
-#: flips. Any other stamp reads as itself: the override expires on the first flip.
+#: flips. Any other record reads as itself: the override expires on the first flip.
 HANDOVER_TOKEN_ENV = "COORDINATOR_WARM_HANDOVER_TOKEN"
 
 
@@ -389,6 +352,30 @@ def replace_engine_stamp_bytes(repo_root: Path, stamp_bytes: bytes) -> None:
         raise
 
 
+def read_engine_source_head_bytes(repo_root: Path) -> Optional[bytes]:
+    """The `_engine_source_head` record's raw bytes, or None when absent or unreadable."""
+    try:
+        return _engine_source_head_path(Path(repo_root)).read_bytes() or None
+    except OSError:
+        return None
+
+
+def replace_engine_source_head_bytes(repo_root: Path, head_bytes: bytes) -> None:
+    """Atomically replace the `_engine_source_head` record with `head_bytes` (no reader sees a partial or empty file)."""
+    head = _engine_source_head_path(Path(repo_root))
+    fd, tmp_name = tempfile.mkstemp(prefix=ENGINE_SOURCE_HEAD_FILENAME + ".", dir=str(head.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(head_bytes)
+        os.replace(tmp_name, head)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def write_engine_stamp(repo_root: Path, identity: str) -> Path:
     """Write the engine build stamp into a PUBLISHED/INSTALLED engine tree,
     making `compute_client_token` stable between publishes for that tree.
@@ -396,7 +383,10 @@ def write_engine_stamp(repo_root: Path, identity: str) -> Path:
     `identity` is whatever uniquely names this shipped engine build -- the
     publish round's pinned source sha is the intended value. It is recorded
     verbatim so the stamp is human-readable when debugging which build a
-    resident server is serving; only its BYTES matter to the token.
+    resident server is serving. It is also written, byte-identical, as the
+    `_engine_source_head` record: that record's bytes are what
+    `compute_client_token` fingerprints, so a tree this helper stamped is a
+    valid engine root. The publish round writes the two records separately.
 
     Callers: the install/publish seam. A live working tree must NOT have one
     (see `compute_client_token`'s two sources) -- writing a stamp into a tree
@@ -422,12 +412,13 @@ def write_engine_stamp(repo_root: Path, identity: str) -> Path:
     # (`session/fleet_delegation.py`, `session/grant.py`) closes the window
     # outright -- os.replace is atomic on Windows and POSIX alike, so no
     # reader can observe a partial or empty stamp at any instant.
+    payload = (identity.strip() + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(
         prefix=ENGINE_STAMP_FILENAME + ".", dir=str(stamp.parent)
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(identity.strip() + "\n")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
         os.replace(tmp_name, stamp)
     except BaseException:
         try:
@@ -435,6 +426,7 @@ def write_engine_stamp(repo_root: Path, identity: str) -> Path:
         except OSError:
             pass
         raise
+    replace_engine_source_head_bytes(repo_root, payload)
     return stamp
 
 
@@ -481,6 +473,10 @@ def read_engine_stamp_sha(engine_root: Path) -> Optional[str]:
 ENGINE_SOURCE_HEAD_FILENAME = "_engine_source_head"
 
 
+def _engine_source_head_path(repo_root: Path) -> Path:
+    return Path(repo_root) / "coordinator_core" / ENGINE_SOURCE_HEAD_FILENAME
+
+
 def read_engine_source_head(engine_root: Path) -> Optional[str]:
     """Source sha the engine's last publish round was pinned to, or `None`
     for a missing/unreadable/malformed record (an older mirror)."""
@@ -494,7 +490,7 @@ def read_engine_source_head(engine_root: Path) -> Optional[str]:
         return None
     if not raw.startswith("sha:"):
         return None
-    return raw[len("sha:"):].strip() or None
+    return raw[len("sha:"):].split("+", 1)[0].strip() or None
 
 
 #: Sibling of `ENGINE_STAMP_FILENAME`: one ISO-8601 UTC line naming when the

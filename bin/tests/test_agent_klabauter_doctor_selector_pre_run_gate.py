@@ -79,6 +79,9 @@ def stubbed(mod, monkeypatch):
         ("_run_probe_warm_route_share", "_WARM_ROUTE_SHARE_PROBE"),
         ("_run_probe_warm_roundtrip", "_WARM_ROUNDTRIP_PROBE"),
         ("_run_probe_machine_profile", "_MACHINE_PROFILE_PROBE"),
+        ("_run_probe_content_root_stale", "_CONTENT_ROOT_STALE_PROBE"),
+        ("_run_probe_cross_session_inbound", "_CROSS_SESSION_INBOUND_PROBE"),
+        ("_run_probe_door_provenance", "_DOOR_PROVENANCE_PROBE"),
     ]
 
     covered = {fn_name for fn_name, _const_name in table} | {"_run_probe_agent_klabauter_root"}

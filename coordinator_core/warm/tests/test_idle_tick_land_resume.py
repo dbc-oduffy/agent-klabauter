@@ -210,23 +210,25 @@ def test_a_saturated_pool_never_expires_the_run_inside_one_busy_spell(ctx, repo,
     clock = [1_000_000.0]
     monkeypatch.setattr(land_resume.time, "time", lambda: clock[0])
     monkeypatch.setattr(server.time, "time", lambda: clock[0])
-    for _ in range(land_resume.MAX_ATTEMPTS + 3):
+    ticks = land_resume.BACKOFF_FREE_ATTEMPTS * 4
+    for _ in range(ticks):
         ctx._idle_tick()
         _drain_thread(ctx)
         clock[0] += 5.0
-    assert len(calls) < land_resume.MAX_ATTEMPTS
+    assert len(calls) < ticks
     assert (land_resume.queue_dir(None) / ("run-i" + land_resume.PENDING_SUFFIX)).exists()
 
 
-def test_waits_are_bounded_by_the_queue_age(ctx, repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_day_old_entry_is_still_landed(ctx, repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _queue(repo, "run-i2")
-    _recorder(ctx, monkeypatch, None)
-    clock = [land_resume.time.time() + land_resume.MAX_AGE_SECS + 1]
+    calls = _recorder(ctx, monkeypatch, {"result": {"committed": True}})
+    clock = [land_resume.time.time() + 3 * 86400.0]
     monkeypatch.setattr(land_resume.time, "time", lambda: clock[0])
     monkeypatch.setattr(server.time, "time", lambda: clock[0])
     ctx._idle_tick()
     _drain_thread(ctx)
-    assert _entry("run-i2", land_resume.DONE_SUFFIX)["outcome"] == land_resume.OUTCOME_EXPIRED
+    assert len(calls) == 1
+    assert _entry("run-i2", land_resume.DONE_SUFFIX)["outcome"] == land_resume.OUTCOME_LANDED
 
 
 def test_repo_resolved_from_halt_record_when_entry_names_none(ctx, repo, monkeypatch: pytest.MonkeyPatch) -> None:

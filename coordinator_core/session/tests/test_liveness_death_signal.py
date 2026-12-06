@@ -149,3 +149,53 @@ def test_verdict_for_sdir_alive_host_keeps_recency_basis(world):
     world["state"]["alive"] = True
     live, basis, elapsed = liveness._verdict_for_sdir(SID, str(world["sdir"]), None, core.now_epoch())
     assert live is True and basis != "host-gone"
+
+
+def _terminal_receipt(world, **over) -> None:
+    row = {"pid": 5151, "start_epoch": 1700000000.0, "exit_code": 0, **over}
+    assert registry.record_terminal_receipt(SID, **row) is True
+
+
+def test_decide_session_live_terminal_receipt_dead_pid_is_dead(world):
+    _terminal_receipt(world)
+    assert liveness._decide_session_live(SID) == (False, "terminal-receipt", None)
+
+
+def test_decide_session_live_terminal_receipt_alive_pid_keeps_recency(world):
+    _terminal_receipt(world)
+    world["state"]["alive"] = True
+    live, basis, _ = liveness._decide_session_live(SID)
+    assert live is True and basis != "terminal-receipt"
+
+
+def test_decide_session_live_no_receipt_keeps_recency(world):
+    assert liveness._decide_session_live(SID)[:2] == (True, "recency-window")
+
+
+def test_decide_session_live_terminal_receipt_ended_row_stays_superseded(world):
+    _terminal_receipt(world)
+    world["write_row"](ended_at=1700000001.0)
+    assert liveness._decide_session_live(SID)[:2] == (False, "harness-registry-superseded")
+
+
+def test_decide_session_live_terminal_receipt_live_host_row_is_held(world, monkeypatch):
+    _terminal_receipt(world)
+    world["write_row"](pid=9999)
+    monkeypatch.setattr(core, "stable_pid_alive", lambda pid, **k: pid == 9999)
+    live, basis, _ = liveness._decide_session_live(SID)
+    assert live is True and basis != "terminal-receipt"
+
+
+def test_verdict_for_sdir_terminal_receipt_both_layer2_arms(world):
+    _terminal_receipt(world)
+    assert liveness._verdict_for_sdir(SID, str(world["sdir"]), None, core.now_epoch()) == (False, "terminal-receipt", None)
+    (world["sdir"] / "meta.json").write_text(
+        json.dumps({"stable_pid": "7", "pid": "1", "last_activity": core.now_iso()}), encoding="utf-8")
+    assert liveness._verdict_for_sdir(SID, str(world["sdir"]), None, core.now_epoch()) == (False, "terminal-receipt", None)
+
+
+def test_verdict_for_sdir_terminal_receipt_alive_keeps_recency(world):
+    _terminal_receipt(world)
+    world["state"]["alive"] = True
+    live, basis, _ = liveness._verdict_for_sdir(SID, str(world["sdir"]), None, core.now_epoch())
+    assert live is True and basis != "terminal-receipt"

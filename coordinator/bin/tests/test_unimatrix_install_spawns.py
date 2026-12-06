@@ -159,6 +159,9 @@ def _stub_src(monkeypatch, tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     _write_stubs(src)
+    engine_bin = tmp_path / "engine" / "coordinator" / "bin"
+    engine_bin.mkdir(parents=True, exist_ok=True)
+    _write_stubs(engine_bin)
     monkeypatch.setattr(ui, "__file__", str(src / "unimatrix-install.py"))
     # A hermetic skills source: the repo's own coordinator/skills need not exist (it is DoE's tree).
     # Trap: resolve_skills_root searches `<SKILLS_ROOT.parent>/skills`, so the dir must be named `skills`.
@@ -846,7 +849,7 @@ def test_pair_windows_admin_far_box_is_not_written(monkeypatch, tmp_path):
             seen.append(kw["input"])
             return done("admin\n")
         bs = chr(92)
-        win_home = bs.join(["C:", "Users", "me", ".coordinator-claude-settings"])
+        win_home = bs.join(["C:", "Users", "me", ".agent-coordinator-settings"])
         return done(f"win32\tC:{bs}Python312{bs}python.exe\t{win_home}\n")
 
     status, line = ui.install_over_link("x", "B", run=run)
@@ -1032,7 +1035,7 @@ class _WinFar:
 
     def __call__(self, argv, **kw):
         self.calls.append((list(argv), kw.get("input")))
-        out = ("win32\tC:\\Py\\python.exe\tC:\\Users\\me\\.coordinator-claude-settings\n"
+        out = ("win32\tC:\\Py\\python.exe\tC:\\Users\\me\\.agent-coordinator-settings\n"
                if "import os, sys" in kw["input"] else self.default_shell + "\n" if "winreg" in kw["input"] else "added\n")
         return type("R", (), {"returncode": 0, "stdout": out, "stderr": ""})()
 
@@ -1047,7 +1050,7 @@ def test_control_record_for_a_windows_far_box_reads_the_openssh_default_shell(mo
     ui.install_over_link("machine-a", "B", run=box, control=True, from_cidrs=["10.0.0.0/8"])
     assert _record(home, "machine-a") == {
         "platform": "win32", "interpreter": "C:\\Py\\python.exe",
-        "script": "C:\\Users\\me\\.coordinator-claude-settings\\unimatrix\\unimatrix-control.py", "shell": shell}
+        "script": "C:\\Users\\me\\.agent-coordinator-settings\\unimatrix\\unimatrix-control.py", "shell": shell}
     assert sum(1 for _, i in box.calls if "winreg" in i) == 1
 
 

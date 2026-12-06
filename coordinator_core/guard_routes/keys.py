@@ -10,11 +10,28 @@ import os
 import re
 from pathlib import Path
 
+from coordinator_core._settings_home import SETTINGS_DIR_NAME, settings_home_basename
+
+
+def _settings_home_leaf() -> str:
+    try:
+        return settings_home_basename()
+    except ValueError:
+        return SETTINGS_DIR_NAME
+
+
 #: Repo-relative resolution form of the generated guard-routes folder.
 ROUTES_DIR = "docs/reference/guard-routes"
 
-#: DR-290 form 2: literal, never expanded into a rendered message.
-ROUTES_DIR_DISPLAY = "~/.coordinator-claude-settings/coordinator-claude/docs/wiki/guard-routes/"
+def routes_dir_display() -> str:
+    """DR-290 form 2: literal ``~/`` folder, never expanded into a rendered message; re-resolved per call."""
+    return "~/" + _settings_home_leaf() + "/coordinator-claude/docs/wiki/guard-routes/"
+
+
+def __getattr__(name: str) -> str:
+    if name == "ROUTES_DIR_DISPLAY":
+        return routes_dir_display()
+    raise AttributeError(name)
 
 ROUTES_INDEX = "README.md"
 
@@ -37,7 +54,7 @@ def route_key(guard_name: str) -> str:
 
 def route_line(guard_name: str) -> str:
     """The single EM-only sentence locating a guard's section; carries no backtick."""
-    return "Route key %s in %s (grep it)." % (route_key(guard_name), ROUTES_DIR_DISPLAY)
+    return "Route key %s in %s (grep it)." % (route_key(guard_name), routes_dir_display())
 
 
 def routes_index_reachable() -> bool:
@@ -52,7 +69,7 @@ def routes_index_reachable() -> bool:
         if override:
             folder = Path(override).expanduser() / "coordinator-claude" / "docs" / "wiki" / "guard-routes"
         else:
-            folder = Path(ROUTES_DIR_DISPLAY).expanduser()
+            folder = Path(routes_dir_display()).expanduser()
         return (folder / ROUTES_INDEX).is_file()
     except Exception:
         return False

@@ -16,6 +16,7 @@ import pytest
 from coordinator_core.codex_runner import workflow as codex_workflow
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import OP_ASK_GATE, compose_ask_script
+from coordinator_core.ops.dispatch_emit.invoke_form import resolved_launcher_path
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
 
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -259,7 +260,8 @@ def test_the_fallback_relay_runs_a_claude_child_scoped_to_the_declared_operation
     codex_workflow.run_agent("p", agent_options, repo_root=tmp_path, artifact_dir=tmp_path / "a", backend="claude")
     argv = seen[0]
     allowed = [argv[i + 1] for i, a in enumerate(argv) if a == "--allowedTools"]
-    assert allowed == [f"Bash(coordinator-invoke {OP_ASK_GATE}:*)", f"Bash({_INVOKE} {OP_ASK_GATE}:*)"]
+    assert allowed == [f"Bash(coordinator-invoke {OP_ASK_GATE}:*)", f"Bash({_INVOKE} {OP_ASK_GATE}:*)",
+                       f"Bash({resolved_launcher_path()} {OP_ASK_GATE}:*)"]
 
 
 def test_a_claude_child_with_no_declared_operation_gets_no_allowed_tools_rule() -> None:
@@ -270,6 +272,7 @@ def test_the_claude_child_for_the_declared_operation_carries_only_its_allowed_to
     assert codex_workflow._operation_allow({"op_id": OP_ASK_GATE}) == [
         "--allowedTools", f"Bash(coordinator-invoke {OP_ASK_GATE}:*)",
         "--allowedTools", f"Bash({_INVOKE} {OP_ASK_GATE}:*)",
+        "--allowedTools", f"Bash({resolved_launcher_path()} {OP_ASK_GATE}:*)",
     ]
     assert codex_workflow._operation_allow({}) == []
     with pytest.raises(codex_workflow.AgentFailed):

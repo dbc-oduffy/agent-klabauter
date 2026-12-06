@@ -25,6 +25,7 @@ def _engine_root(tmp_path: Path) -> Path:
     pkg = tmp_path / "engine" / "coordinator_core"
     pkg.mkdir(parents=True)
     (pkg / skew.ENGINE_STAMP_FILENAME).write_text("sha:old\n", encoding="utf-8")
+    (pkg / skew.ENGINE_SOURCE_HEAD_FILENAME).write_text("sha:old\n", encoding="utf-8")
     return tmp_path / "engine"
 
 
@@ -128,7 +129,7 @@ def test_a_successor_that_never_answers_leaves_no_answer_stamp(monkeypatch) -> N
 
 def test_client_pointed_at_resolves_token_and_endpoint_from_the_live_stamp(tmp_path: Path) -> None:
     root = _engine_root(tmp_path)
-    stamp = root / "coordinator_core" / skew.ENGINE_STAMP_FILENAME
+    stamp = root / "coordinator_core" / skew.ENGINE_SOURCE_HEAD_FILENAME
     before = (client.engine_token, client._endpoint_name, client._engine_clone_root)
 
     with scc.client_pointed_at(root):
@@ -228,7 +229,7 @@ def test_run_wires_caller_phase_clock_and_token_flip_through_the_swap(monkeypatc
             time.sleep(0.05)
             for _ in range(200):  # Windows refuses a replace while the caller has the stamp open
                 try:
-                    skew.replace_engine_stamp_bytes(engine_root, b"sha:new\n")
+                    skew.replace_engine_source_head_bytes(engine_root, b"sha:new\n")
                     break
                 except PermissionError:
                     time.sleep(0.005)

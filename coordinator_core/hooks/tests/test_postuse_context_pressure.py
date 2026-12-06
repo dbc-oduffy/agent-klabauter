@@ -126,6 +126,7 @@ def _write_sidecar(
     *,
     context_window_size: int = 1_000_000,
     now: float | None = None,
+    current_usage: dict | None = None,
 ) -> None:
     block: dict = {
         "used_percentage": used_percentage,
@@ -133,13 +134,9 @@ def _write_sidecar(
             100 - used_percentage if isinstance(used_percentage, int) else None
         ),
         "context_window_size": context_window_size,
-        "current_usage": {
-            "input_tokens": 2,
-            "output_tokens": 400,
-            "cache_creation_input_tokens": 500,
-            "cache_read_input_tokens": 150_000,
-        },
     }
+    if current_usage is not None:
+        block["current_usage"] = current_usage
     write_usage(session_id, block, now=now if now is not None else time.time())
 
 
@@ -692,3 +689,179 @@ def test_override_is_not_clamped_away_when_no_model_window_is_known(monkeypatch:
 def test_a_smaller_tier_gets_its_own_bands(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
     assert pad._auto_compact_threshold_tokens(200_000, None) == 167_000
+
+
+def _settings_env(tmp_path: Path, settings: dict) -> dict:
+    import json
+
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+
+
+def test_model_settings_window_outranks_the_top_level_window_for_the_readings_model(tmp_path: Path) -> None:
+    env = _settings_env(
+        tmp_path,
+        {"autoCompactWindow": 400_000, "modelSettings": {"claude-opus-5": {"autoCompactWindow": 600_000}}},
+    )
+    assert pad._effective_auto_compact_window(1_000_000, env, "claude-opus-5-20261101[1m]") == 600_000
+    assert pad._effective_auto_compact_window(1_000_000, env, "claude-sonnet-5") == 400_000
+
+
+def test_model_settings_auto_is_the_model_window(tmp_path: Path) -> None:
+    env = _settings_env(tmp_path, {"modelSettings": {"claude-opus-5": {"autoCompactWindow": "auto"}}})
+    assert pad._auto_compact_threshold_tokens(1_000_000, env, "claude-opus-5") == 967_000
+
+
+def test_the_env_window_still_outranks_model_settings_and_no_model_reads_no_settings(tmp_path: Path) -> None:
+    env = _settings_env(tmp_path, {"autoCompactWindow": 400_000})
+    assert pad._effective_auto_compact_window(1_000_000, {**env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}, "m") == 300_000
+    assert pad._effective_auto_compact_window(1_000_000, env) == 1_000_000
+
+
+def test_the_sidecar_reading_carries_the_published_model() -> None:
+    session_id = "session-reading-model"
+    path = sidecar_module.sidecar_path(session_id)
+    write_usage(session_id, {"context_window_size": 1_000_000}, now=time.time())
+    import json
+
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["model"] = "claude-opus-5"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    reading = sidecar_module.read_usage(session_id, now=time.time())
+    assert reading is not None and reading.model == "claude-opus-5"
+
+
+def _subagent_threshold(tmp_path: Path, settings: dict, model: str) -> float:
+    import json
+
+    from coordinator_core.hooks import postuse_subagent_compaction_warning as sub
+
+    (tmp_path / ".claude").mkdir(exist_ok=True)
+    (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    return sub._threshold_tokens(1_000_000, {"env": {"CLAUDE_HOME": str(tmp_path)}}, model)
+
+
+def test_subagent_threshold_reads_model_settings_auto_and_numeric_windows(tmp_path: Path) -> None:
+    auto = {"modelSettings": {"claude-opus-5": {"autoCompactWindow": "auto"}}, "autoCompactWindow": 400_000}
+    assert _subagent_threshold(tmp_path, auto, "claude-opus-5-20261101[1m]") == 987_000
+    assert _subagent_threshold(tmp_path, auto, "claude-sonnet-5") == 387_000
+
+
+def test_subagent_zero_model_window_agrees_with_the_advisory_path(tmp_path: Path) -> None:
+    settings = {"modelSettings": {"claude-opus-5": {"autoCompactWindow": 0}}, "autoCompactWindow": 400_000}
+    (tmp_path / "adv").mkdir()
+    env = _settings_env(tmp_path / "adv", settings)
+    advisory = pad._effective_auto_compact_window(1_000_000, env, "claude-opus-5")
+    assert advisory == 1_000_000
+    assert _subagent_threshold(tmp_path, settings, "claude-opus-5") == advisory - 13_000
+
+
+def test_subagent_warning_message_shows_overshoot_above_100(sh_home: Path) -> None:
+    import json
+
+    from coordinator_core.hooks import postuse_subagent_compaction_warning as sub
+
+    transcript = sh_home / "t.jsonl"
+    row = {"message": {"model": "claude-x", "usage": {"input_tokens": 174_000}}}
+    transcript.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    payload = {"agent_id": "agent-overshoot", "agent_transcript_path": str(transcript),
+               "env": {"CLAUDE_HOME": str(sh_home / "nohome"), "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000"}}
+    text = sub._evaluate(payload)
+    assert text is not None and "~200%" in text
+
+
+@pytest.fixture
+def sh_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "settings-home"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    return tmp_path
+
+
+_N1_USAGE = {
+    "input_tokens": 1,
+    "output_tokens": 8,
+    "cache_creation_input_tokens": 1802,
+    "cache_read_input_tokens": 122306,
+}
+
+
+def test_live_tokens_come_from_current_usage_not_percentage_times_window() -> None:
+    block = {"used_percentage": 31, "context_window_size": 1_000_000, "current_usage": _N1_USAGE}
+    used, pct = pad._used_tokens_and_display_pct(block, 1_000_000)
+    assert used == 124_109
+    assert pct == 12
+
+
+def test_percentage_fallback_reads_against_the_auto_compact_window() -> None:
+    block = {"used_percentage": 31, "context_window_size": 1_000_000}
+    assert pad._used_tokens_and_display_pct(block, 400_000) == (124_000.0, 31)
+
+
+def test_zeroed_current_usage_falls_back_to_the_percentage() -> None:
+    zeroed = {k: 0 for k in _N1_USAGE}
+    block = {"used_percentage": 31, "context_window_size": 1_000_000, "current_usage": zeroed}
+    assert pad._used_tokens_and_display_pct(block, 400_000) == (124_000.0, 31)
+
+
+def test_the_n1_payload_is_silent_against_a_400k_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "400000")
+    session_id = "session-n1-post-compaction"
+    _write_sidecar(session_id, 31, current_usage=_N1_USAGE)
+    assert _check(session_id) == ""
+
+
+def test_observed_window_denominates_the_advisory_threshold_when_the_harness_chooses_the_window(tmp_path: Path) -> None:
+    block = {
+        "used_percentage": 31,
+        "current_usage": {"input_tokens": 1_000, "cache_creation_input_tokens": 3_000, "cache_read_input_tokens": 120_000},
+    }
+    env = _settings_env(tmp_path, {})
+    observed = pad._observed_window(block, 1_000_000)
+    assert observed == pytest.approx(400_000)
+    assert pad._effective_auto_compact_window(1_000_000, env, None, observed) == 400_000
+    assert pad._auto_compact_threshold_tokens(1_000_000, env, None, observed) == 367_000
+    # an operator-set number below the model window is never overridden
+    assert pad._effective_auto_compact_window(1_000_000, {**env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}, None, observed) == 300_000
+    # no usage tokens, a low percentage, or a percentage relative to the model window is no observation
+    assert pad._observed_window({"used_percentage": 31}, 1_000_000) is None
+    assert pad._observed_window({**block, "used_percentage": 5}, 1_000_000) is None
+    assert pad._observed_window({**block, "used_percentage": 12.4}, 1_000_000) is None
+    assert pad._effective_auto_compact_window(1_000_000, env, None, None) == 1_000_000
+
+
+_PARITY_N1 = {"input_tokens": 1, "output_tokens": 8, "cache_creation_input_tokens": 1802, "cache_read_input_tokens": 122_306}
+
+
+@pytest.mark.parametrize(
+    "settings, usage, pct, model",
+    [
+        ({}, _PARITY_N1, 31, "claude-opus-5"),
+        ({"autoCompactWindow": "auto"}, _PARITY_N1, 31, "claude-opus-5"),
+        ({"autoCompactWindow": 300_000}, _PARITY_N1, 31, "claude-opus-5"),
+        ({"modelSettings": {"claude-opus-5": {"autoCompactWindow": 600_000}}}, _PARITY_N1, 31, "claude-opus-5-20261101[1m]"),
+        ({"modelSettings": {"claude-opus-5": {"autoCompactWindow": "auto"}}}, _PARITY_N1, 31, "claude-opus-5"),
+        ({}, None, 31, "claude-opus-5"),
+        ({}, _PARITY_N1, 5, "claude-opus-5"),
+    ],
+)
+def test_hook_and_statusline_derive_the_same_compaction_window(tmp_path: Path, monkeypatch, settings, usage, pct, model) -> None:
+    import json
+
+    from coordinator.lib import compaction_defaults as defaults
+
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    context = {"context_window_size": 1_000_000, "used_percentage": pct}
+    if usage is not None:
+        context["current_usage"] = usage
+    hook_observed = pad._observed_window(context, 1_000_000)
+    assert hook_observed == defaults.observed_window(context, 1_000_000)
+    expected, _why = defaults.threshold_tokens(1_000_000, model=model, observed=hook_observed)
+    window = pad._effective_auto_compact_window(
+        1_000_000, {"CLAUDE_CONFIG_DIR": str(tmp_path)}, model, hook_observed
+    )
+    assert window is not None and expected is not None
+    assert window == pytest.approx(expected + defaults.BUFFER_TOKENS, abs=1)

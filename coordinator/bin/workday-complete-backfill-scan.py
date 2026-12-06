@@ -45,16 +45,16 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import message
+
         print(
-            f"workday-complete-backfill-scan: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 0
-    except ImportError as exc:
-        print(
-            "workday-complete-backfill-scan: "
-            f"coordinator_core.ops.workday_complete_backfill_scan not importable: {exc}",
+            message(
+                "workday-complete-backfill-scan",
+                exc,
+                effect="The skipped-workday scan did not run, so no backfill is listed; the ceremony continues.",
+            ),
             file=sys.stderr,
         )
         return 0

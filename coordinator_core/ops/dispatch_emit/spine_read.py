@@ -158,6 +158,8 @@ from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
 from coordinator_core.ops.dispatch_emit import box_requirements, stage_family
+from coordinator_core.ops.dispatch_emit import artifact_outputs as artifact_outputs_mod
+from coordinator_core.ops.dispatch_emit import scratch_outputs as scratch_outputs_mod
 from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON, classify_live_leg
 from coordinator_core.ops.dispatch_emit.em_only_act import (
     code_deliverable,
@@ -253,6 +255,7 @@ KNOWN_ROW_KEYS = frozenset({
     "pm_disposition", "receipt", "blocked_on", "host", "appends", "falsifier_review_of",
     "satisfies", "verification_runs", "done_when", "disjoint_parallel", "premise_close",
     "em_run", "family", "stage_role", "leg", "expect_partial", "box_requires",
+    "scratch_outputs", "artifact_outputs",
 })
 
 def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bool) -> Optional[dict]:
@@ -770,7 +773,9 @@ def memo_draft_fields(raw: dict) -> tuple[Optional[dict], str]:
     return {"slug": slug, "to": to.strip(), "title": title, "kind": kind}, ""
 
 
-def em_discharge_eligible(raw: dict, extra_gates: tuple = (), entry: object = None) -> bool:
+def em_discharge_eligible(
+    raw: dict, extra_gates: tuple = (), entry: object = None, root: Optional[Path] = None
+) -> bool:
     """True when an em-discharge entry would close `raw`: an open, undeferred row that is neither a
     memo-send nor an operator row and carries no uncleared execution gate, and that is em-performed
     (declared, or derived by em_only_act) or whose `entry` cites a commit and evidence
@@ -783,7 +788,7 @@ def em_discharge_eligible(raw: dict, extra_gates: tuple = (), entry: object = No
         and not (raw.get("deferred") is True or bool(raw.get("deferred_until")))
         and not _is_memo_send_row(raw)
         and not _is_operator_row(raw)
-        and not _has_uncleared_execution_gate(raw, extra_gates)
+        and not _has_uncleared_execution_gate(raw, extra_gates, root)
     )
 
 
@@ -801,21 +806,29 @@ def drop_em_discharged(plan, plan_text: str, rows, open_ids: list) -> list:
     if not discharged:
         return open_ids
     gates = _frontmatter_external_gates(plan_text, open_set)
+    root = _repo_root_of(plan)
     closed = {
         r["id"]
         for r in open_rows
         if r["id"] in discharged
-        and em_discharge_eligible(r, tuple(gates.get(r["id"], ())), discharged[r["id"]])
+        and em_discharge_eligible(r, tuple(gates.get(r["id"], ())), discharged[r["id"]], root)
     }
     return [i for i in open_ids if i not in closed]
 
 
-def _has_uncleared_execution_gate(raw: dict, extra_gates: tuple = ()) -> bool:
+def _has_uncleared_execution_gate(
+    raw: dict, extra_gates: tuple = (), root: Optional[Path] = None
+) -> bool:
     """True if `raw`'s row-level ``external_gate`` (plus any ``extra_gates``
     resolved onto this row from plan frontmatter — see
     ``_frontmatter_external_gates``) carries an entry that is both uncleared
     (no explicit ``cleared: true``) and blocks ``execution`` (the default
     when ``blocks`` is absent or None).
+
+    With ``root`` given, an entry whose named receipt slug (``receipt`` /
+    ``receipt_slug`` / ``closure_key``, or a string entry) has its sender-side
+    receipt on disk under ``root`` counts as cleared; the receipt's existence
+    clears, never the text.
 
     Two shapes now count, both from claude-klabauter#43 — a gate declared
     where this reader used to look past it, so the row dispatched as though
@@ -897,12 +910,25 @@ def _has_uncleared_execution_gate(raw: dict, extra_gates: tuple = ()) -> bool:
     entries.extend(extra_gates)
     for entry in entries:
         if not isinstance(entry, dict):
+            if _receipt_clears(entry, root):
+                continue
             return True
         if entry.get(_GATE_CLEARED_KEY) is True:
             continue
         if entry.get("blocks") != _GATE_BLOCKS_AC_CLOSURE:
+            if _receipt_clears(entry, root):
+                continue
             return True
     return False
+
+
+def _receipt_clears(entry: object, root: Optional[Path]) -> bool:
+    """True when `root` is known and the gate's named receipt exists on disk there; the text alone never clears."""
+    if root is None:
+        return False
+    from coordinator_core.ops.dispatch_emit.closure_recovery import gate_cleared_by_receipt
+
+    return gate_cleared_by_receipt(entry, root)
 
 
 class SpineReadError(ValueError):
@@ -1184,6 +1210,8 @@ class EmitterRow(NamedTuple):
     effort: Optional[str] = None
     body: str = ""
     writes_under: tuple = ()
+    scratch_outputs: tuple = ()
+    artifact_outputs: tuple = ()
     verification_runs: Optional[bool] = None
     change_kind: Optional[str] = None
     reads_at_head: tuple = ()
@@ -1680,6 +1708,14 @@ def read_spine(
             writes_under = tuple(prefix.replace("\\", "/") for prefix in writes_under)
             if writes is UNDECLARED:
                 writes = []
+        try:
+            scratch_outputs = scratch_outputs_mod.parse(row_id, raw.get("scratch_outputs"))
+        except scratch_outputs_mod.ScratchOutputError as exc:
+            raise InvalidFieldTypeError(str(exc)) from exc
+        try:
+            artifact_outputs = artifact_outputs_mod.parse(row_id, raw.get("artifact_outputs"))
+        except artifact_outputs_mod.ArtifactOutputError as exc:
+            raise InvalidFieldTypeError(str(exc)) from exc
         declared_reads = raw.get("reads")
         if declared_reads is None:
             declared_reads = []
@@ -1762,6 +1798,8 @@ def read_spine(
                 effort=raw.get("effort"),
                 body=family_brief + (raw.get("body") or ""),
                 writes_under=writes_under,
+                scratch_outputs=scratch_outputs,
+                artifact_outputs=artifact_outputs,
                 verification_runs=(
                     raw["verification_runs"]
                     if isinstance(raw.get("verification_runs"), bool)
@@ -1954,7 +1992,9 @@ def read_spine(
                 _reason = ("disposition", "disposition: %s" % disposition)
             elif own_landed_sha is not None:
                 _reason = ("checkpoint-landed", "landed by checkpoint %s" % str(own_landed_sha)[:10])
-            elif _has_uncleared_execution_gate(raw, tuple(frontmatter_gates.get(raw.get("id"), ()))):
+            elif _has_uncleared_execution_gate(
+                raw, tuple(frontmatter_gates.get(raw.get("id"), ())), _repo_root_of(plan_path)
+            ):
                 # Ahead of deferred/em-performed/operator: a gated row of any
                 # mode must reach the gate ledger (StageManifest.gated).
                 _reason = ("external_gate", "uncleared external_gate blocking execution")
@@ -2093,7 +2133,9 @@ def read_spine(
             deferred_ids.add(raw.get("id"))
             blocked_ids.add(raw.get("id"))
         elif (
-            _has_uncleared_execution_gate(raw, tuple(frontmatter_gates.get(raw.get("id"), ())))
+            _has_uncleared_execution_gate(
+                raw, tuple(frontmatter_gates.get(raw.get("id"), ())), _repo_root_of(plan_path)
+            )
             or _is_operator_row(raw)
             or box_withhold is not None
             or plan_hold is not None

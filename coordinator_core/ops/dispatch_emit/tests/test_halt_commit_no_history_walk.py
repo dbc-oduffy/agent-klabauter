@@ -54,6 +54,17 @@ def halted(tmp_path):
     return tmp_path, marker, halt, after
 
 
+def _proved(sha: str) -> dict:
+    return {"sha": sha, "command": f"grep -c status state/warp/{SOLO}/halted.json", "observed": "1"}
+
+
+@pytest.fixture(autouse=True)
+def _rerun_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    monkeypatch.setattr(requirements_ledger, "WIRED_RERUN_BUDGET_S", 30.0)
+
+
 def _unbounded_path_logs(spawns) -> list:
     return [s.argv for s in spawns if "log" in s.argv and "--" in s.argv]
 
@@ -61,7 +72,7 @@ def _unbounded_path_logs(spawns) -> list:
 def test_met_by_closes_a_halted_run_with_no_path_limited_git_log(halted, monkeypatch: pytest.MonkeyPatch) -> None:
     root, marker, halt, after = halted
     with _count_spawns_attributed(monkeypatch) as spawns:
-        out = op._handler({"run_id": SOLO, "sha": after[-1], "met_by": {"R1": after[0]}}, root)
+        out = op._handler({"run_id": SOLO, "sha": after[-1], "met_by": {"R1": _proved(after[0])}}, root)
     assert out["ok"], out
     assert json.loads(marker.read_text(encoding="utf-8"))["met_by"] == {"R1": after[0]}
     assert _unbounded_path_logs(spawns) == []
@@ -88,7 +99,7 @@ def test_a_batched_halt_subject_names_the_commit_when_halted_json_is_gitignored(
     halt = _git(tmp_path, "rev-parse", "HEAD")
     after = _commit(tmp_path, "after")
     with _count_spawns_attributed(monkeypatch) as spawns:
-        out = op._handler({"run_id": SOLO, "sha": after, "met_by": {"R1": after}}, tmp_path)
+        out = op._handler({"run_id": SOLO, "sha": after, "met_by": {"R1": _proved(after)}}, tmp_path)
     assert out["ok"], out
     assert op._halt_commit(tmp_path, marker.parent) == (halt, None)
     assert _unbounded_path_logs(spawns) == []
@@ -105,5 +116,5 @@ def test_a_halt_commit_past_the_walk_window_reads_as_not_found(halted, monkeypat
 def test_a_met_by_before_the_halt_still_refuses(halted) -> None:
     root, _, halt, after = halted
     before = _git(root, "rev-parse", f"{halt}~1")
-    out = op._handler({"run_id": SOLO, "sha": after[-1], "met_by": {"R1": before}}, root)
+    out = op._handler({"run_id": SOLO, "sha": after[-1], "met_by": {"R1": _proved(before)}}, root)
     assert not out["ok"] and "before the halt" in out["error"]

@@ -45,19 +45,8 @@ def test_group_is_frozen() -> None:
         g.index = 5  # type: ignore[misc]
 
 
-def test_bounded_js_budget_once_and_label() -> None:
-    js = pet.bounded_js("agent('t')", 300, "test leg")
-    assert js.count("300000") == 1
-    assert "test leg" in js
-    assert "verify budget exceeded (300s): test leg" in js
-    assert "setTimeout" in js and "Promise.race" in js
-    assert "_t = setTimeout" in js and ".finally(() => clearTimeout(_t))" in js
-    assert "agent('t')" in js
-    assert "reject" not in js
-
-
-def test_bounded_js_escapes_label() -> None:
-    assert '\\"q\\"' in pet.bounded_js("x", 1, 'a "q"')
+def test_no_fixed_verify_wall_budget_remains() -> None:
+    assert not hasattr(pet, "bounded_js") and not hasattr(pet, "VERIFY_WALL_BUDGET_S")
 
 
 def test_group_slice_prefix_names_the_range_it_freezes() -> None:
@@ -65,11 +54,3 @@ def test_group_slice_prefix_names_the_range_it_freezes() -> None:
     assert pet.group_slice_prefix("k", 0, a) == f"k.g0-{'a' * 12}-prep"
     assert pet.group_slice_prefix("k", 0, a) == pet.group_slice_prefix("k", 0, a)
     assert pet.group_slice_prefix("k", 0, a) != pet.group_slice_prefix("k", 0, b)
-
-
-def test_budget_exceeds_invocation_budget_when_importable() -> None:
-    try:
-        from coordinator_core.ops.hung_test_budget import INVOCATION_BUDGET_S
-    except ImportError:
-        pytest.skip("hung_test_budget not present")
-    assert pet.VERIFY_WALL_BUDGET_S > INVOCATION_BUDGET_S

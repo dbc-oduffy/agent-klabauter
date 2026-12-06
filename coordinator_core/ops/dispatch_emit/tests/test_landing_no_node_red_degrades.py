@@ -6,7 +6,6 @@ from __future__ import annotations
 import pytest
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.landing_refusal_kinds import is_refusal
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_targeted_tests import (  # noqa: F401
     _fire,
@@ -26,7 +25,7 @@ NO_NODE_VERDICTS = [
 
 
 @pytest.mark.parametrize("verdict", NO_NODE_VERDICTS)
-@pytest.mark.parametrize("attempts", [0, MAX_IN_RUN_REMEDY_ATTEMPTS, MAX_IN_RUN_REMEDY_ATTEMPTS + 1])
+@pytest.mark.parametrize("attempts", [0, 1, 2, 7])
 def test_a_red_naming_no_node_lands_with_an_advisory_naming_the_omission(repo, verdict, attempts):
     _write(repo)
 
@@ -64,7 +63,7 @@ def test_a_red_naming_a_node_lands_with_an_advisory_naming_it(repo):
     _write(repo)
     verdict = {"status": "fail", "tests_failed": 1, "baseline": {"caused": [NODE], "pre_existing": [], "unverified": []}}
 
-    out = _fire(repo, "ok.py", targeted_tests=verdict, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _fire(repo, "ok.py", targeted_tests=verdict, retest_attempts=1)
 
     assert out["committed"] is True and not out.get("refused"), out
     assert [a["reason"] for a in out["advisory"]] == [ltt.TARGETED_TESTS_FAILED]
@@ -112,12 +111,12 @@ def test_the_same_review_with_its_finding_carried_in_the_tree_commits(repo):
     assert out["committed"] is True and out.get("refused") != "review-owed", out
 
 
-@pytest.mark.parametrize("done", range(0, MAX_IN_RUN_REMEDY_ATTEMPTS + 4))
-def test_the_remedy_attempt_never_reads_over_max_for_any_no_node_red(done):
+@pytest.mark.parametrize("done", range(0, 8))
+def test_the_remedy_attempt_reads_no_ceiling_for_any_no_node_red(done):
     findings, _ = ltt.failed_targeted_tests(NO_NODE_VERDICTS[0])
 
     step = ltt.retest_step(findings, {ltt.RETEST_ATTEMPTS_PARAM: done})
 
-    assert step["attempt"] <= step["max_attempts"] == MAX_IN_RUN_REMEDY_ATTEMPTS
+    assert "max_attempts" not in step
     assert step["kind"] == "no_targeted_tests" and step["exhausted"] is True
-    assert step["attempt"] == min(max(done, 1), MAX_IN_RUN_REMEDY_ATTEMPTS)
+    assert step["attempt"] == max(done, 1)

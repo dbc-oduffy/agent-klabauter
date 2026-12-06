@@ -460,7 +460,7 @@ def codex_superseded(d, rows) -> bool:
 def listed_row(d, rows=()) -> bool:
     """The one listing predicate: a live peer shown once. `rows` is every session entry the listing covers."""
     return (entry_listed(d) and not transport_row(d) and not mirror_ghost(d, rows)
-            and not codex_superseded(d, rows))
+            and not codex_superseded(d, rows) and not _contract().origin_unverified(d))
 
 
 def _local_router_peer(d, vendor) -> "tuple[Path, dict, str] | None":
@@ -562,6 +562,12 @@ def receive_state(d) -> tuple[bool, str | None]:
 
 def far_seen_fields():
     return {FAR_SEEN_FIELD: int(time.time() * 1000)}
+
+
+def far_live_fields(d) -> dict:
+    """The origin-liveness stamp a roster poll that still sees the far row writes, for a vendor that needs one."""
+    c = _contract()
+    return {c.FAR_LIVE_AT_FIELD: time.time()} if d.get("vendor") in c.ORIGIN_STAMPED_VENDORS else {}
 
 
 def supervisor_fields():
@@ -1053,13 +1059,45 @@ def stable_label(remote):
     return label[:-len(".local")] if label.lower().endswith(".local") and len(label) > len(".local") else label
 
 
+def is_address(label) -> bool:
+    """True for an IPv4 address or an IPv6 literal (colons)."""
+    host = str(label).lower()
+    return ":" in host or bool(re.fullmatch(r"\d+(?:\.\d+){3}", host))
+
+
+_ADDRESS_BOXES = {}
+
+
+def far_box(entry) -> str:
+    """The far row's own box id (its stamp), or '' when it carries none or only an address."""
+    stamp = entry.get(_contract().BOX_FIELD) if isinstance(entry, dict) else None
+    return stamp if isinstance(stamp, str) and stamp and not is_address(stamp) else ""
+
+
+def learn_address_box(remote, entries) -> None:
+    """Remember which box an address alias reaches, from its far rows' stamps.
+
+    Learned only when every stamped row agrees on one box id; a split set forgets what was learned
+    (the address was re-leased), and an empty set teaches nothing."""
+    host = box_label(remote).lower()
+    if not is_address(host):
+        return
+    boxes = {far_box(e) for e in entries}
+    boxes.discard("")
+    if len(boxes) == 1:
+        _ADDRESS_BOXES[host] = boxes.pop().lower()
+    elif boxes:
+        _ADDRESS_BOXES.pop(host, None)
+
+
 def box_key(remote):
     """Identity of the box behind an ssh alias: `box_label` lower-cased, cut at its first dot and
     stripped of a trailing `-lan`, so `machine-b`, `Machine-b.local` and `machine-b-lan` are one box
-    (the same normalisation as the peer contract's `box_id`). An address (IPv4, or IPv6 with colons) stays whole."""
+    (the same normalisation as the peer contract's `box_id`). An address (IPv4, or IPv6 with colons)
+    stays whole until `learn_address_box` has seen the box id its far rows stamp; then it is that id."""
     host = box_label(remote).lower()
-    if ":" in host or re.fullmatch(r"\d+(?:\.\d+){3}", host):
-        return host
+    if is_address(host):
+        return _ADDRESS_BOXES.get(host, host)
     label = host.partition(LABEL_SEP)[0] or host
     return label[:-4] if label.endswith("-lan") and len(label) > 4 else label
 
@@ -1075,11 +1113,17 @@ def alias_duplicate(remote, far_sock, scan):
     return False
 
 
-def labelled(name, remote):
-    """The name, a dot, then the box, for a mirror's session name; idempotent, so a re-mirror never stacks labels."""
+def labelled(name, remote, box=""):
+    """The name, a dot, then the box, for a mirror's session name; idempotent, so a re-mirror never stacks labels.
+
+    The far row's own box id (`box`) wins over an alias that names another box (an address, or an ssh
+    alias reaching the session through a different host); an alias of the same box keeps its spelling."""
     if not isinstance(name, str) or not name:
         return name
-    return f"{bare_name(name)}{LABEL_SEP}{stable_label(remote)}"
+    label = stable_label(remote)
+    if box and (is_address(label) or _contract().box_id(label) != _contract().box_id(box)):
+        label = box
+    return f"{bare_name(name)}{LABEL_SEP}{label}"
 
 
 def mirror_scan_key(remote, far_sock):
@@ -1104,6 +1148,8 @@ def live_sessions():
     """(bare name, box-qualified far socket or None) for every live local or mirrored session."""
     rows = session_entries()
     live = [d for d in rows if entry_listed(d)]
+    for remote in {d.get("unimatrixRemote") for d in live if isinstance(d.get("unimatrixRemote"), str)}:
+        learn_address_box(remote, [d for d in live if d.get("unimatrixRemote") == remote])
     aliases = {}
     for d in live:
         remote, sock = d.get("unimatrixRemote"), d.get(FAR_SOCKET_FIELD)
@@ -1642,6 +1688,12 @@ def reap_stale_sockets(owners, keep, readable, say):
             continue
 
 
+def reap_child_agy_legs(say) -> None:
+    """Remove the agy leg record of every conversation the agy store proves an invoke_subagent child (subagents never register)."""
+    for conv in _core_module("adapters.agy").reap_child_legs(delivery_settings_home() / "unimatrix" / "agy-legs"):
+        say(f"reaped agy child leg {conv}")
+
+
 def reap_unbacked_agy_faces(say) -> None:
     """Remove the local registry rows of agy router faces whose agy process is gone.
 
@@ -1786,7 +1838,7 @@ def mirror_entry_name(entry, remote, far_sock=None, scan=None):
         short = hashlib.sha256(target.lower().encode()).hexdigest()[:10]
         name = f"{vendor.lower()}-{repo}-{short}-on-{box or 'unknown'}"
     name = mirror_name(name, remote, mirror_scan_key(remote, far_sock), scan)
-    return name if aliased else labelled(name, remote)
+    return name if aliased else labelled(name, remote, far_box(entry))
 
 
 REMOTE_IP_FIELD = "unimatrixRemoteIp"
@@ -1844,7 +1896,7 @@ def mirror_record(row, cfg, scan, owner, ip) -> dict:
     if ip:
         d[REMOTE_IP_FIELD] = ip
     d.update(farPid=e["pid"], unimatrixRemote=cfg.remote,
-             **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **engine_fields(row))
+             **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **far_live_fields(d), **engine_fields(row))
     role = _core_module("sender_role")
     if d.get(role.ROLE_FIELD) not in role.ROLES:
         d.pop(role.ROLE_FIELD, None)
@@ -1955,6 +2007,9 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
             updates[field] = value
     if not _liveness().stamp_fresh(d, FAR_SEEN_FIELD, POLL_SECONDS):
         updates.update(far_seen_fields())
+    stamp = d.get(_contract().FAR_LIVE_AT_FIELD)
+    if not isinstance(stamp, (int, float)) or time.time() - stamp > POLL_SECONDS:
+        updates.update(far_live_fields(d))
     crossed = far_identity_crossed(d, row, sock)
     if isinstance(name, str) and name and not crossed:
         want = mirror_entry_name(row["entry"], cfg.remote, sock, scan)
@@ -2072,6 +2127,7 @@ def far_inventory(fetched):
 def mirror_request(rows, cfg, owner, scan, inventory=None):
     """Build one local control request for a far roster, including its hidden reply routes."""
     ip = remote_ip(cfg.remote) if rows else None
+    learn_address_box(cfg.remote, [r["entry"] for r in rows.values()])
     scan = list(scan)
     records = []
     for sock, row in rows.items():
@@ -2184,6 +2240,8 @@ def sync(bridges, rows, cfg, say) -> None:
     router or engine respawn re-registers its sessions within seconds, and one poll landing in that gap
     must not drop a peer's mirror."""
     scan = live_sessions()
+    if rows:
+        learn_address_box(cfg.remote, [r["entry"] for r in rows.values()])
     for sock in rows:
         _ABSENT.pop(sock, None)
     for sock, row in rows.items():
@@ -2386,6 +2444,7 @@ def _serve(cfg) -> None:
                     guarded(say, "reap", reap_orphaned_mirrors, cfg.remote, say, unbacked=True,
                             keep={b.pid for b in bridges.values()})
                     guarded(say, "agy reap", reap_unbacked_agy_faces, say)
+            guarded(say, "agy child reap", reap_child_agy_legs, say)
             if own_start is None:
                 time.sleep(POLL_SECONDS)
             elif wait_or_stop(POLL_SECONDS, own_start):

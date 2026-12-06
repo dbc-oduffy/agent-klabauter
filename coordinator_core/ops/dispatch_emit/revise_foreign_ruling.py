@@ -78,7 +78,7 @@ def parse_revise_ruling(notes: Sequence[Note], failing: Sequence[str]) -> Dict[s
         tokens = _TOKEN.findall(text)
         specific = [t for t in tokens if not t.rstrip(".,;:").endswith(".py")]
         named = [t for t in specific if t.startswith("test_") or "::" in t or len(t) > 1 and t.endswith("*")]
-        pool = specific if named else tokens
+        pool = specific if named else [t for t in tokens if t not in specific]
         hit = {n for n in failing if any(_names(t, n) for t in pool)}
         for node_id in hit:
             ruled[node_id] = owner

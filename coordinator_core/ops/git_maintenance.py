@@ -705,7 +705,10 @@ def _stamp(repo: Path) -> None:
             GIT_MAINTENANCE,
             stamp_liveness,
         )
+        from coordinator_core.percolate.source_preflight import last_mirror_stamp
 
+        if last_mirror_stamp(repo) is not None:
+            return
         stamp_liveness(str(repo), GIT_MAINTENANCE)
     except Exception:  # noqa: BLE001 -- a liveness stamp never fails a real run
         pass

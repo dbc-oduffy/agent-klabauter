@@ -110,3 +110,44 @@ def test_a_second_gate_pass_leaves_one_owed_item_per_gap(run) -> None:
     assert _gate(run, _verdict(), resume) is None
     assert _gate(run, _verdict(), resume) is None
     assert [o["id"] for o in owed_leg_queue.open_owed_legs(run[0])] == ["R1-post-land-1"]
+
+
+def _published_verdict():
+    return {"items": [{"id": "R1", "status": "not_met", "wired": True, "evidence": "needs the published engine",
+                       "remaining": ["published_check"]}]}
+
+
+def test_published_check_lands_without_a_resume_ledger_and_is_owed(run) -> None:
+    assert _gate(run, _published_verdict(), None) is None
+    owed = owed_leg_queue.open_owed_legs(run[0])
+    assert [(o["id"], o["reason"], o["detail"]) for o in owed] == [
+        ("R1-published-check", "published-entry-check", "needs the published engine")
+    ]
+    assert (run[0] / "state" / "owed-legs" / f"{RUN}--R1-published-check.yaml").is_file()
+
+
+def test_published_check_lands_with_a_resume_ledger_and_is_owed(run) -> None:
+    assert _gate(run, _published_verdict(), _resume(run[3])) is None
+    owed = owed_leg_queue.open_owed_legs(run[0])
+    assert [o["id"] for o in owed] == ["R1-published-check"]
+    assert owed[0]["reason"] == "published-entry-check"
+
+
+def test_a_second_gate_pass_leaves_one_owed_published_check(run) -> None:
+    assert _gate(run, _published_verdict(), None) is None
+    assert _gate(run, _published_verdict(), None) is None
+    assert [o["id"] for o in owed_leg_queue.open_owed_legs(run[0])] == ["R1-published-check"]
+
+
+def test_a_failed_published_check_write_is_named_on_stderr(run, monkeypatch, capsys) -> None:
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(owed_leg_queue, "write_owed_legs", boom)
+    assert lr.record_published_checks(run[0], RUN, "", _published_verdict()) == []
+    assert "disk full" in capsys.readouterr().err
+
+
+def test_a_met_item_without_the_act_opens_no_published_check(run) -> None:
+    assert _gate(run, _verdict(), None) is None
+    assert owed_leg_queue.open_owed_legs(run[0]) == []

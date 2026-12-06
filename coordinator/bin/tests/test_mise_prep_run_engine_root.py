@@ -57,7 +57,7 @@ def _engine(tmp: Path) -> Path:
 
 def _env(tmp: Path, engine: Path | None) -> dict:
     home = tmp / "home"
-    pointer_dir = home / ".coordinator-claude-settings" / "machine-local"
+    pointer_dir = home / ".agent-coordinator-settings" / "machine-local"
     pointer_dir.mkdir(parents=True, exist_ok=True)
     if engine is not None:
         (pointer_dir / ".agent-klabauter-root").write_text(str(engine), encoding="utf-8")
@@ -65,7 +65,7 @@ def _env(tmp: Path, engine: Path | None) -> dict:
            if k not in ("COORDINATOR_ENGINE_ROOT", "AGENT_KLABAUTER_ROOT", "PYTHONPATH",
                         "COORDINATOR_SETTINGS_HOME", "CLAUDE_HOME")}
     env.update(HOME=str(home), CLAUDE_HOME=str(home),
-               COORDINATOR_SETTINGS_HOME=str(home / ".coordinator-claude-settings"))
+               COORDINATOR_SETTINGS_HOME=str(home / ".agent-coordinator-settings"))
     return env
 
 
@@ -136,7 +136,8 @@ def test_apply_rulings_unresolvable_engine_still_refuses(tmp_path):
     proc = _run_apply_rulings(bin_dir, repo, payload, _env(tmp_path, None))
 
     assert proc.returncode == 2
-    assert "coordinator_core unresolvable" in proc.stderr
+    assert "engine route: mise-prep-run --apply-rulings did not run" in proc.stderr
+    assert "coordinator_core unresolvable" not in proc.stderr
 
 
 @pytest.mark.spawns_process
@@ -149,5 +150,6 @@ def test_unresolvable_engine_refuses_naming_root_and_remediation(tmp_path):
 
     assert proc.returncode == 2
     assert "could not read the approved-plan set" in proc.stderr
-    assert "engine root unresolved" in proc.stderr
+    assert "engine route: mise-prep-entry did not run because the coordinator engine was not found" in proc.stderr
+    assert "engine root unresolved" not in proc.stderr
     assert "COORDINATOR_ENGINE_ROOT" in proc.stderr

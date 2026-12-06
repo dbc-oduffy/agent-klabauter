@@ -601,8 +601,8 @@ type's ENFORCED Bash ruleset is now resolved exclusively from code
 (`_default_ruleset()` / `_DEFAULT_RULESET_TYPE_OVERRIDES`), never from a
 YAML-supplied `bash_policy:` per-type entry -- see `_resolve_ruleset`'s own
 comment for the full mechanism, the two rejected alternatives (per-process
-cache -- moot under this codebase's documented spawn-per-call architecture,
-DR-215; relocating the policy file -- out of this module's repo/scope), and
+cache -- moot under this codebase's documented spawn-per-call architecture;
+relocating the policy file -- out of this module's repo/scope), and
 the exact threat closed vs. left open. `_is_confined_type`'s YAML-driven
 SET-MEMBERSHIP leg (Divergence 7/AC10) is UNCHANGED and deliberately not
 touched by this divergence -- it is a widen-only lever, not an escape
@@ -1412,8 +1412,8 @@ def _resolve_ruleset(effective_type: str, policy: Any) -> Dict[str, Any]:
     #
     # A per-process cache keyed on `policy_path` (the obvious "resolve once
     # at a trust boundary" fix) was considered and REJECTED: this guard's
-    # own host module documents itself as stateless/spawn-per-call (DR-215,
-    # see `subagent_sandbox.engine`'s module docstring) -- each PreToolUse
+    # own host module documents itself as stateless/spawn-per-call (see
+    # `subagent_sandbox.engine`'s module docstring) -- each PreToolUse
     # invocation is a fresh interpreter process, so a process-lifetime cache
     # would be re-populated, and thus re-defeated, on literally the next
     # Bash call. It buys nothing here; it only would in a resident-daemon

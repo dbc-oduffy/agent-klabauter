@@ -73,7 +73,13 @@ def _resolve_engine_root() -> Path:
 
         root = cc_invoke.require_engine_on_path(__file__)
     except Exception as exc:  # noqa: BLE001 - re-raised as this module's own error type
-        raise GateError(f"coordinator_core unresolvable: {exc}") from exc
+        try:
+            import engine_failure
+
+            text = engine_failure.message("mise-prep-gate.py", exc, effect=engine_failure.EFFECT_NOT_RUN)
+        except ImportError:
+            text = "engine route: mise-prep-gate.py did not run because the engine bootstrap could not be loaded. The work did not run."
+        raise GateError(text) from exc
     return Path(root) if root is not None else Path(__file__).resolve().parents[2]
 
 
@@ -194,7 +200,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         cli = _cli()
     except GateError as exc:
-        print(f"mise-prep-gate.py: ERROR — coordinator_core unresolvable: {exc}", file=sys.stderr)
+        print(str(exc), file=sys.stderr)
         return 3
     return cli.main(list(raw[1:]))
 

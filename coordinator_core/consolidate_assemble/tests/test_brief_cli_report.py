@@ -87,6 +87,42 @@ def test_default_brief_prints_report_with_a_verdict_per_point(stale_repo: Path) 
         ), f"'## {pid}' holds no Recommend:/Missing evidence: line"
 
 
+def test_summary_is_a_compact_json_line_smaller_than_json(stale_repo: Path) -> None:
+    for name in ("fix/stale-three", "feat/stale-four"):
+        _git(stale_repo, "checkout", "-q", "-b", name, "main")
+        (stale_repo / f"{name.replace('/', '_')}.txt").write_text(f"{name}\n", encoding="utf-8", newline="\n")
+        _git(stale_repo, "add", "-A")
+        _git(stale_repo, "commit", "-q", "-m", f"work on {name}",
+             env={"GIT_COMMITTER_DATE": OLD_DATE, "GIT_AUTHOR_DATE": OLD_DATE})
+    _git(stale_repo, "checkout", "-q", "main")
+
+    full = _launch(stale_repo, "brief", "--json")
+    summary = _launch(stale_repo, "brief", "--summary")
+    assert full.returncode == 0, full.stderr
+    assert summary.returncode == 0, summary.stderr
+    assert len(summary.stdout.strip().splitlines()) == 1
+    full_obj = json.loads(full.stdout)
+    obj = json.loads(summary.stdout)
+    assert len(summary.stdout) < len(full.stdout)
+    assert obj["counts"]["branches"] == len(full_obj["gates"]["branches"]) >= 5
+    assert obj["counts"]["judgment_points"] == len(full_obj["judgment_points"])
+    assert [p["id"] for p in obj["judgment_points"]] == [p["id"] for p in full_obj["judgment_points"]]
+    assert "gates" not in obj and "evidence" not in summary.stdout
+    assert obj["next_move"] == full_obj["next_move"]
+    assert any(p["recommendation"] for p in obj["judgment_points"])
+
+
+def test_summary_and_json_together_are_a_usage_error(stale_repo: Path) -> None:
+    proc = _launch(stale_repo, "brief", "--json", "--summary")
+    assert proc.returncode == 2
+    assert "mutually exclusive" in proc.stderr
+
+
+def test_usage_text_names_summary(stale_repo: Path) -> None:
+    proc = _launch(stale_repo, "--help")
+    assert "--summary" in proc.stdout
+
+
 def test_apply_help_through_launcher_names_the_decisions_shape(stale_repo: Path) -> None:
     proc = _launch(stale_repo, "apply", "--help")
     assert proc.returncode == 0, proc.stderr

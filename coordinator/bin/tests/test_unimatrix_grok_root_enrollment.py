@@ -81,6 +81,7 @@ def test_tracked_live_worker_pid_without_summary_is_excluded(tmp_path, monkeypat
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         cwd = str(tmp_path)
+        write_summary(tmp_path, cwd, "root", "headless")
         rows = [{"session_id": "worker", "pid": holder.pid, "cwd": cwd},
                 {"session_id": "root", "pid": os.getpid(), "cwd": cwd}]
         (tmp_path / "active_sessions.json").write_text(json.dumps(rows))

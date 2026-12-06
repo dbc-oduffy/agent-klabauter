@@ -301,3 +301,17 @@ def test_dry_run_engine_unavailable_still_refuses_row(tmp_path, monkeypatch):
     assert "percolate engine unavailable" in err.getvalue()
     leaked_staging = list(dest_dir.parent.glob(f".{dest_dir.name}.publish-staging-*"))
     assert leaked_staging == []
+
+
+def test_engine_import_failure_text_names_what_did_not_run_and_hides_the_raw_exception(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    text = publish._describe_engine_import_failure(None, ImportError("secret-module-detail"))
+    assert text.startswith("engine route: publish did not run because")
+    assert "The work did not run." in text and "secret-module-detail" not in text
+    row = publish._engine_failure_text(ImportError("secret-module-detail"), "The row was refused.", one_line=True)
+    assert "\n" not in row and "The row was refused." in row and "secret-module-detail" not in row
+
+
+def test_a_destination_without_a_percolate_engine_keeps_its_own_explanation(tmp_path):
+    text = publish._describe_engine_import_failure(str(tmp_path), ImportError("x"))
+    assert "publish destination, not a publisher" in text

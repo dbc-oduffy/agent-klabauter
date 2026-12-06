@@ -16,26 +16,26 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.message(
+        "list-week-changelog.py", exc, effect="The changelog was not listed; the run continues."
+    )
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print(f"list-week-changelog.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 0
-    except ImportError as exc:
-        print(
-            f"list-week-changelog.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.list_week_changelog", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"list-week-changelog.py: coordinator_core.ops.list_week_changelog not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc), file=sys.stderr)
         return 0
 
     return code

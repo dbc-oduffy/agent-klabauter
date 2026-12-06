@@ -12,17 +12,19 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit.tests._receipt_check_fake import RECEIPT_MATCH_FAKE_JS
+
 OP_NAME = "dispatch.reemit"
 BAR_S = 0.5
 
-_NODE_HARNESS = """
+_NODE_HARNESS = RECEIPT_MATCH_FAKE_JS + """
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8').replace(/^export const meta[^\\n]*\\n/, '');
 const cfg = JSON.parse(process.argv[3]);
 const calls = [];
 const agent = async (prompt, opts) => {
   calls.push({ agent: prompt });
-  return opts && opts.label === 'receipt-check' ? { found: true, verdict: 'MATCH' } : cfg.replies.shift();
+  return _withReceipt(cfg.replies.shift());
 };
 const workflow = async (o) => { calls.push({ workflow: o }); return cfg.results.shift(); };
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('agent', 'workflow', src);

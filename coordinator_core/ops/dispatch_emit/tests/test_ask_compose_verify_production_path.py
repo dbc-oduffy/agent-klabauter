@@ -89,7 +89,7 @@ def test_overlay_producer_offers_native_powershell_command() -> None:
         head="h", anchor="a", repo_root="C:/Consumer Repo", run_id="run-1",
     )
     windows = call.split("PowerShell (Windows):", 1)[1]
-    assert "& " in windows and " -c " in windows
+    assert "& " in windows and "run_engine_module.py" in windows
     assert "PYTHONPATH=" not in windows
     assert "C:/Consumer Repo" in windows
 

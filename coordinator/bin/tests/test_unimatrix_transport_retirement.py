@@ -35,6 +35,10 @@ async def until(predicate):
 def test_quiet_scan_retires_exact_gone_session_and_keeps_live_return(monkeypatch, exit_kind):
     monkeypatch.setattr(router, "LEG_SCAN_SECONDS", 0.03)
 
+    async def no_prune(self):
+        return None
+    monkeypatch.setattr(router.Router, "_prune_gone_peers", no_prune)
+
     async def run(root):
         sessions = root / "sessions"
         sessions.mkdir()

@@ -5,7 +5,7 @@ from __future__ import annotations
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.emit import _INDETERMINATE_RECONCILE_CLAUSE
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME, RECONCILE_CLAUSE
-from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose, _expand_body_blocks
 from coordinator_core.ops.dispatch_emit.tests.test_invoke_prompts_carry_reconcile_clause import _prompts
 import pytest
 
@@ -13,7 +13,7 @@ _TERMINAL = f"coordinator-invoke {OP_NAME} --params-file"
 
 
 def _commit_prompts(script: str) -> list[str]:
-    return [p for p in _prompts(script) if _TERMINAL in p]
+    return [p for p in _prompts(_expand_body_blocks(script)) if _TERMINAL in p]
 
 
 def _assert_terminal_clause_once(script: str) -> None:

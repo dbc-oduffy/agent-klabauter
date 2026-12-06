@@ -110,7 +110,7 @@ def _land_rows():
 
 def test_landing_withheld_pulls_an_importer_of_an_exhausted_chunk() -> None:
     out = lr.landing_withheld({"C2": "exhausted"}, _land_rows(), [("pkg/live.py", "pkg/producer.py")])
-    assert out == {"C2": lr.CAP_EXHAUSTED, "C1": lr.IMPORT_CLOSURE_OPEN}
+    assert out == {"C2": lr.NO_PROGRESS_HELD, "C1": lr.IMPORT_CLOSURE_OPEN}
 
 
 def test_landing_withheld_follows_recorded_out_of_footprint_paths_and_is_transitive() -> None:
@@ -128,15 +128,15 @@ def test_landing_withheld_leaves_unrelated_and_fixed_chunks_landing() -> None:
 
 def test_landing_withheld_only_considers_py_importers() -> None:
     rows = [{"id": "C1", "writes": ["doc.md"]}, {"id": "C2", "writes": ["pkg/p.py"]}]
-    assert lr.landing_withheld({"C2": "exhausted"}, rows, [("doc.md", "pkg/p.py")]) == {"C2": lr.CAP_EXHAUSTED}
+    assert lr.landing_withheld({"C2": "exhausted"}, rows, [("doc.md", "pkg/p.py")]) == {"C2": lr.NO_PROGRESS_HELD}
 
 
 def test_interface_constants_and_schema() -> None:
-    assert lr.RECOVERY_ATTEMPT_CAP == 2
+    assert not [n for n in dir(lr) if n.endswith("_ATTEMPT_CAP")]
     assert lr.LEDGER_FIX_LABEL == "ledger-fix:" and lr.LEDGER_REVERIFY_LABEL == "ledger-reverify"
     assert lr.LEDGER_REVERIFY_LABEL != "verify"
     assert lr.LEDGER_FIX_SCHEMA["required"] == ["status", "paths", "reason"]
-    assert lr.FIX_BLOCKED != lr.CAP_EXHAUSTED
+    assert lr.FIX_BLOCKED != lr.NO_PROGRESS_HELD
 
 
 def test_fix_prompt_carries_the_negative_specs() -> None:

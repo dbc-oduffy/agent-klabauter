@@ -45,14 +45,12 @@ const waits = [];
 const _st = setTimeout;
 globalThis.setTimeout = (fn, ms) => { waits.push(ms); return _st(fn, cfg.live ? ms : 0); };
 const agent = async (prompt, opts) => {
-  const receipt = _receiptCheckReply(prompt, opts);
-  if (receipt !== undefined) return receipt;
   calls.push({ agent: prompt });
   if (cfg.live) {
     const out = execFileSync(cfg.live.python, ['-c', cfg.live.code, cfg.live.run_id, cfg.live.root], { cwd: cfg.live.cwd, encoding: 'utf8' });
-    return JSON.parse(out);
+    return _withReceipt(JSON.parse(out));
   }
-  return cfg.replies[Math.min(calls.length - 1, cfg.replies.length - 1)];
+  return _withReceipt(cfg.replies[Math.min(calls.length - 1, cfg.replies.length - 1)]);
 };
 const workflow = async (o) => { calls.push({ workflow: o }); return { done: true }; };
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('agent', 'workflow', src);

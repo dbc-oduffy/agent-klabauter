@@ -15,7 +15,8 @@ from coordinator_core.warm import client, sandboxed_spawn as ss
 
 
 @pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
+def _isolate(monkeypatch, tmp_path):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
     spawned = []
     monkeypatch.setattr(client, "_spawn_once", lambda: spawned.append(1))
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
@@ -47,7 +48,11 @@ def test_served_result_returned(monkeypatch):
     assert seen[0]["_origin_worktree"] == "repo-token"
 
 
-def test_miss_refused_names_sandbox_and_reason_and_never_spawns_server(monkeypatch, _isolate):
+def _detail_log(tmp_path) -> str:
+    return (tmp_path / "settings-home" / "state" / "engine-unreachable.log").read_text(encoding="utf-8")
+
+
+def test_miss_refused_names_sandbox_and_reason_and_never_spawns_server(monkeypatch, _isolate, tmp_path):
     def no_server(msg, read_deadline_secs=None, hook_path=False):
         client._warm_attempt.spawn_wanted = True
 
@@ -56,7 +61,13 @@ def test_miss_refused_names_sandbox_and_reason_and_never_spawns_server(monkeypat
     with pytest.raises(ss.SandboxedSpawnRefused) as exc:
         ss.forward_spawn_to_warm("workflow.fire", {}, "r")
     text = str(exc.value)
-    assert "sandbox" in text and "no_server" in text and "publish/restart the warm engine" in text
+    assert text.count("engine route:") == 1
+    assert "workflow.fire did not run" in text and "sandbox denied the connection" in text
+    assert "The work did not run." in text
+    assert "No warm engine is running; publish or restart it." in text
+    assert "<settings-home>/state/engine-unreachable.log" in text
+    assert "no_server" not in text and "warm engine unreachable" not in text
+    assert "no_server" in _detail_log(tmp_path)
     assert _isolate == []
 
 
@@ -71,19 +82,20 @@ def test_dispatching_door_spawns_on_the_same_miss(monkeypatch, _isolate):
 
 
 @pytest.mark.parametrize("reason", ["pipe open denied (winerror 5)", "warm Unix socket connect denied (EPERM)"])
-def test_miss_prefers_permanent_cold_reason(monkeypatch, reason):
+def test_miss_prefers_permanent_cold_reason(monkeypatch, tmp_path, reason):
     monkeypatch.setattr(client, "_cold_reason", reason)
     _dispatch(monkeypatch, None)
     with pytest.raises(ss.SandboxedSpawnRefused) as exc:
         ss.forward_spawn_to_warm("workflow.fire", {}, "r")
-    assert reason in str(exc.value)
+    assert reason in _detail_log(tmp_path)
+    assert reason not in str(exc.value)
     assert "restart" not in str(exc.value)
 
 
 def test_miss_with_warm_disabled_says_so(monkeypatch):
     monkeypatch.setattr(client, "is_warm_enabled", lambda: False)
     _dispatch(monkeypatch, None)
-    with pytest.raises(ss.SandboxedSpawnRefused, match="warm_disabled"):
+    with pytest.raises(ss.SandboxedSpawnRefused, match="Warm serving is switched off"):
         ss.forward_spawn_to_warm("workflow.fire", {}, "r")
 
 

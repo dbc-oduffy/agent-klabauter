@@ -167,5 +167,85 @@ def test_garbage_input_fails_open(roster):
     assert nat.untyped_agent_calls("") == 0
 
 
+_LEAN = ("coordinator:lean-reader", "coordinator:lean-shell", "coordinator:lean-editor", "coordinator:lean-web")
+
+
+@pytest.fixture
+def lean_roster(monkeypatch):
+    return _set_roster(monkeypatch, frozenset({"Explore", "general-purpose", *_LEAN}))
+
+
+def _set_roster(monkeypatch, names):
+    monkeypatch.setattr(roster_mod, "resolve_roster", lambda **kw: (names, None))
+    return names
+
+
+@pytest.mark.parametrize("prompt, target", [
+    ("search the web for the latest pytest release notes", "coordinator:lean-web"),
+    ("fetch https://example.com/doc and summarize", "coordinator:lean-web"),
+    ("read src/a.py and explain it", "coordinator:lean-reader"),
+    ("run pytest on the touched files", "coordinator:lean-shell"),
+    ("edit foo.py to rename the helper", "coordinator:lean-editor"),
+    ("x", "coordinator:lean-editor"),
+    ("", "coordinator:lean-editor"),
+])
+@pytest.mark.parametrize("extra", [{}, {"subagent_type": "general-purpose"}, {"subagent_type": " "}])
+def test_reroute_picks_the_lean_type_by_tool_need(lean_roster, prompt, target, extra):
+    got = nat.reroute_target({"prompt": prompt, **extra})
+    assert got is not None and got[0] == target
+    assert got[1].startswith(f"general-purpose -> {target}")
+
+
+def test_reroute_missing_prompt_defaults_to_editor(lean_roster):
+    assert nat.reroute_target({})[0] == "coordinator:lean-editor"
+    assert nat.reroute_target({"prompt": None})[0] == "coordinator:lean-editor"
+
+
+@pytest.mark.parametrize("name", ["Explore", "coordinator:executor", "coordinator:lean-web"])
+def test_reroute_leaves_a_narrow_type_alone(lean_roster, name):
+    assert nat.reroute_target({"prompt": "edit foo.py", "subagent_type": name}) is None
+
+
+def test_reroute_web_and_edit_maps_to_editor_and_names_dropped_web(lean_roster):
+    target, note = nat.reroute_target({"prompt": "search the web then edit notes.md"})
+    assert target == "coordinator:lean-editor"
+    assert "web tools dropped" in note
+
+
+def test_reroute_web_and_edit_prefers_web_editor_when_on_roster(monkeypatch):
+    _set_roster(monkeypatch, frozenset({"general-purpose", "coordinator:lean-editor", "coordinator:lean-web-editor"}))
+    target, note = nat.reroute_target({"prompt": "search the web then edit notes.md"})
+    assert target == "coordinator:lean-web-editor"
+    assert "dropped" not in note
+
+
+@pytest.mark.parametrize("absent, prompt, target", [
+    ("coordinator:lean-web", "search the web for x", "coordinator:lean-reader"),
+    ("coordinator:lean-reader", "read a.py", "coordinator:lean-shell"),
+    ("coordinator:lean-shell", "run the build", "coordinator:lean-editor"),
+])
+def test_reroute_absent_target_falls_to_the_next(monkeypatch, absent, prompt, target):
+    _set_roster(monkeypatch, frozenset({"general-purpose", *_LEAN} - {absent}))
+    assert nat.reroute_target({"prompt": prompt})[0] == target
+
+
+@pytest.mark.parametrize("result", [(None, "no content root"), (frozenset({"Explore", "general-purpose"}), None)])
+def test_reroute_with_no_lean_type_present_is_none(monkeypatch, result):
+    monkeypatch.setattr(roster_mod, "resolve_roster", lambda **kw: result)
+    assert nat.reroute_target({"prompt": "edit foo.py"}) is None
+
+
+def test_reroute_raising_roster_is_none(monkeypatch):
+    def boom(**kw):
+        raise OSError("gone")
+
+    monkeypatch.setattr(roster_mod, "resolve_roster", boom)
+    assert nat.reroute_target({"prompt": "edit foo.py"}) is None
+
+
+def test_reroute_garbage_input_is_none(lean_roster):
+    assert nat.reroute_target("x") is None
+
+
 def test_engine_op_door_carries_the_advisory(tmp_path, roster):
     _assert_advisory(g._handler(_agent(subagent_type="general-purpose"), repo_root=tmp_path))

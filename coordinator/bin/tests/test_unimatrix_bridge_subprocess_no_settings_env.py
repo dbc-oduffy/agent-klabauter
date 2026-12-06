@@ -57,7 +57,7 @@ def run_driver(tmp_path, mode):
                           env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout.strip().splitlines()[-1])
-    rows = [json.loads(l) for l in (tmp_path / ".coordinator-claude-settings" / "unimatrix" / "deliveries.jsonl")
+    rows = [json.loads(l) for l in (tmp_path / ".agent-coordinator-settings" / "unimatrix" / "deliveries.jsonl")
             .read_text().splitlines()]
     return out, rows
 
@@ -66,7 +66,7 @@ def run_driver(tmp_path, mode):
 @pytest.mark.cadence
 def test_a_far_write_failure_is_a_failed_send_with_the_variable_unset(tmp_path):
     out, rows = run_driver(tmp_path, "far-fail")
-    assert out["home"] == str(tmp_path / ".coordinator-claude-settings")
+    assert out["home"] == str(tmp_path / ".agent-coordinator-settings")
     assert rows and all(r["ok"] is False for r in rows)
     assert "MissingSettingsError" not in json.dumps(rows)
     assert out["notices"] >= 1

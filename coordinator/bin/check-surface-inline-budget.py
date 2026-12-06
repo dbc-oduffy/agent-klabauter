@@ -20,13 +20,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"check-surface-inline-budget.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-surface-inline-budget.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(
-            f"check-surface-inline-budget.sh: coordinator_core.ops.check_surface_inline_budget not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-surface-inline-budget.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return op_main((sys.argv[1:] if argv is None else argv))

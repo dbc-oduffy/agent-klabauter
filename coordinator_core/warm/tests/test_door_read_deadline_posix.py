@@ -52,14 +52,18 @@ again, it moves for both halves at once.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -124,6 +128,144 @@ def runtime_base() -> Path:
     root -- so the budget check is asserted here rather than left to surface
     as a confusing failure inside a test about read deadlines.
     """
+    with runtime_base_scope() as base:
+        yield base
+
+
+_RUNTIME_BASE_ENV = "COORDINATOR_WARM_RUNTIME_BASE"
+_QUIET_SECS = 1.0
+_STOP_BOUND_SECS = 30.0
+_TERM_GRACE_SECS = 1.5
+
+# invariant: the native kill, not `os.kill`. The suite's foreign-kill tripwire (conftest.py) wraps
+# `os.kill` and psutil's signal methods and refuses a pid outside this process's tree; a detached
+# server is reparented out of it by design. Ownership here is the exact private base in the target's
+# environment, which is stronger than ancestry, and every signal re-checks the birth instant first.
+_NATIVE_KILL = (sys.modules.get("posix") or sys.modules["nt"]).kill
+
+
+def _scan_base(base: Path, also_named: "tuple[Path, ...]") -> "tuple[dict[int, float], dict[int, str]]":
+    """`(owned, unreadable)`: owned maps pid to birth instant for every own-user, non-zombie process whose
+    environment holds `base` exactly plus its descendants; unreadable maps pid to command line for a live
+    process whose command line names `base` or an `also_named` path while its environment cannot be read."""
+    import psutil
+
+    me = os.getpid()
+    want = str(base)
+    names = [want, *map(str, also_named)]
+    posix_uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        me_user = psutil.Process(me).username() if posix_uid is None else None
+    except psutil.Error:
+        me_user = None
+    owned: dict[int, float] = {}
+    unreadable: dict[int, str] = {}
+    matched = []
+    for proc in psutil.process_iter():
+        if proc.pid == me:
+            continue
+        try:
+            if posix_uid is not None:
+                if proc.uids().real != posix_uid:
+                    continue
+            elif me_user is not None and proc.username() != me_user:
+                continue
+            if proc.status() == psutil.STATUS_ZOMBIE:
+                continue
+            try:
+                env_value = proc.environ().get(_RUNTIME_BASE_ENV)
+            except (psutil.AccessDenied, OSError):
+                cmdline = " ".join(proc.cmdline())
+                if any(n in cmdline for n in names):
+                    unreadable[proc.pid] = cmdline
+                continue
+            if env_value == want:
+                owned[proc.pid] = proc.create_time()
+                matched.append(proc)
+        except psutil.Error:
+            continue
+    for proc in matched:
+        try:
+            for child in proc.children(recursive=True):
+                if child.pid != me and child.pid not in owned and child.status() != psutil.STATUS_ZOMBIE:
+                    owned[child.pid] = child.create_time()
+        except psutil.Error:
+            continue
+    return owned, unreadable
+
+
+def _signal_owned(owned: "dict[int, float]", sig: int) -> None:
+    import psutil
+
+    for pid, born in owned.items():
+        try:
+            if psutil.Process(pid).create_time() != born:
+                continue
+            _NATIVE_KILL(pid, sig)
+        except (psutil.Error, OSError):
+            continue
+
+
+def _describe(pids: "list[int]") -> str:
+    import psutil
+
+    parts = []
+    for pid in pids:
+        try:
+            parts.append(f"{pid} ({' '.join(psutil.Process(pid).cmdline())[:120]})")
+        except psutil.Error:
+            parts.append(str(pid))
+    return ", ".join(parts)
+
+
+def stop_everything_under_base(
+    base: Path, *, also_named: "tuple[Path, ...]" = (), quiet_secs: float = _QUIET_SECS,
+    bound_secs: float = _STOP_BOUND_SECS,
+) -> None:
+    """Stops every process whose environment holds `COORDINATOR_WARM_RUNTIME_BASE` equal to `base`, and
+    their descendants, then rescans until `quiet_secs` pass with none; raises `AssertionError` naming any
+    survivor, or any live process naming `base` or an `also_named` path whose environment cannot be read.
+
+    Never signals this process, another user's process, or a process of any other base. A detached child
+    may still be about to spawn, so one clean scan is not the end: the quiet interval is.
+    """
+    import psutil
+
+    deadline = time.monotonic() + bound_secs
+    quiet_since: "float | None" = None
+    unreadable: dict[int, str] = {}
+    while True:
+        owned, unreadable = _scan_base(base, also_named)
+        now = time.monotonic()
+        if owned:
+            quiet_since = None
+            _signal_owned(owned, signal.SIGTERM)
+            grace_end = now + _TERM_GRACE_SECS
+            while time.monotonic() < grace_end and any(psutil.pid_exists(p) for p in owned):
+                time.sleep(0.05)
+            _signal_owned(_scan_base(base, also_named)[0], getattr(signal, "SIGKILL", signal.SIGTERM))
+        else:
+            quiet_since = now if quiet_since is None else quiet_since
+            if now - quiet_since >= quiet_secs:
+                if not unreadable:
+                    return
+                break
+        if now >= deadline:
+            break
+        time.sleep(0.1)
+    owned, unreadable = _scan_base(base, also_named)
+    survivors = _describe(sorted(owned))
+    blind = ", ".join(f"{pid} ({cmd[:120]})" for pid, cmd in sorted(unreadable.items()))
+    raise AssertionError(
+        f"processes under runtime base {base} survived: [{survivors}]; environment unreadable: [{blind}]"
+    )
+
+
+@contextlib.contextmanager
+def runtime_base_scope(prefix: str = "dr-", also_named: "tuple[Path, ...]" = ()) -> Iterator[Path]:
+    """`runtime_base`'s body as a context manager: yields the short base, then stops everything under it
+    and only then removes the directory, on pass and on failure alike. A survivor leaves the directory in
+    place and raises."""
     from coordinator_core.warm.election import SUN_PATH_MAX_BYTES
 
     # `$TMPDIR` on macOS IS the long per-user `/var/folders/...` root -- 116
@@ -135,7 +277,7 @@ def runtime_base() -> Path:
     # two spell differently connects to nothing.
     roots = [r for r in ("/tmp", tempfile.gettempdir()) if os.path.isdir(r)]
     roots.sort(key=lambda r: len(os.fsencode(os.path.realpath(r))))
-    base = Path(os.path.realpath(tempfile.mkdtemp(prefix="dr-", dir=roots[0])))
+    base = Path(os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir=roots[0])))
 
     # `<base>/coordinator/warm/<16-hex>/<16-hex>.sock` is what `svc_dir` +
     # `socket_path` append; 60 bytes, spelled as the measurement rather than
@@ -151,6 +293,7 @@ def runtime_base() -> Path:
     try:
         yield base
     finally:
+        stop_everything_under_base(base, also_named=also_named)
         shutil.rmtree(base, ignore_errors=True)
 
 
@@ -164,9 +307,11 @@ def _make_stub_engine_root(tmp_path: Path) -> Path:
     token -- and therefore a socket name -- no other process is using."""
     root = tmp_path / "stub-engine"
     (root / "coordinator_core").mkdir(parents=True)
-    (root / "coordinator_core" / "_engine_stamp").write_text(
-        f"door-read-deadline-test-{os.getpid()}-{time.time_ns()}\n", encoding="utf-8"
-    )
+    # The door hashes `_engine_stamp`, the Python token hashes `_engine_source_head`; identical bytes in
+    # both keep the two derivations on one socket name.
+    identity = f"door-read-deadline-test-{os.getpid()}-{time.time_ns()}\n"
+    (root / "coordinator_core" / "_engine_stamp").write_text(identity, encoding="utf-8")
+    (root / "coordinator_core" / "_engine_source_head").write_text(identity, encoding="utf-8")
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     stub = f"import sys\nprint({_FALLBACK_MARKER!r})\nraise SystemExit({_FALLBACK_EXIT})\n"

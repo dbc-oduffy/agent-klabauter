@@ -31,8 +31,12 @@ _HELP = (
 
 
 def _settings_home() -> Path:
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(override) if override else Path.home() / ".coordinator-claude-settings"
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
+        return Path(override)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def tool_path() -> Path:

@@ -3669,6 +3669,109 @@ class TestSelfClaimUnmistakableAtBriefSurface:
         assert "Already held by you" not in obj["narration"]
 
 
+class TestAuthorDeadHolderAndPmInsist:
+    """PM ruling, 2026-12-05: the author never claims the baton they wrote;
+    a dead holder's stamp does not satisfy d2; a live foreign holder warns
+    once, and j1=proceed on the next pickup takes the baton."""
+
+    def test_author_is_denied_and_proceed_does_not_lift_it(self, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        _init_repo(repo)
+        _seed_handoff_status(
+            repo, "h1.md", "open", "active",
+            extra='authoring_session: "author-sid"\n',
+        )
+        monkeypatch.setattr(pb, "_explicitly_scoped_session_id", lambda: "author-sid")
+
+        result = pb.brief(
+            "state/handoffs/h1.md",
+            decisions={"j1": {"disposition": "proceed"}},
+            repo_root=repo,
+        )
+
+        assert result.exit_code == pa.EXIT_BUSINESS_FAIL
+        obj = result.decision_object
+        assert obj["directives"] == []
+        assert obj["judgment_points"] == []
+        assert obj["gates"]["claim_grant"]["verdict"] == "denied"
+        assert "authored" in obj["gates"]["claim_grant"]["reason"]
+
+    def test_dead_holder_warning_reaches_directives(self, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        _init_repo(repo)
+        _seed_handoff(repo, "h1.md")
+        monkeypatch.setattr(
+            pb, "gates_claim",
+            lambda *a, **k: {"fetch_state": "ok", "holder": "dead-sid"},
+        )
+        monkeypatch.setattr(
+            pb, "compute_claim_grant",
+            lambda *a, **k: {
+                "verdict": "granted-with-warning",
+                "reason": "held by dead-sid; that session is not live",
+                "holder": "dead-sid",
+                "holder_live": False,
+                "held_by_self": False,
+                "unclean_prior_holder": True,
+            },
+        )
+        monkeypatch.setattr(pb, "compute_liveness_signal", lambda *a, **k: False)
+
+        result = pb.brief("state/handoffs/h1.md", repo_root=repo)
+
+        assert result.exit_code == pa.EXIT_OK
+        assert result.decision_object["directives"]
+
+    def test_brief_stage_lock_offers_j1_and_proceed_falls_through(self, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        _init_repo(repo)
+        _seed_handoff(repo, "h1.md")
+        denied = {
+            "verdict": "denied",
+            "reason": "held by peer-sid — live",
+            "holder": "peer-sid",
+            "holder_live": True,
+            "held_by_self": False,
+        }
+        monkeypatch.setattr(
+            pb, "gates_claim",
+            lambda *a, **k: {"fetch_state": "ok", "holder": "peer-sid"},
+        )
+        monkeypatch.setattr(pb, "compute_claim_grant", lambda *a, **k: dict(denied))
+        monkeypatch.setattr(pb, "compute_liveness_signal", lambda *a, **k: False)
+
+        first = pb.brief("state/handoffs/h1.md", repo_root=repo)
+        assert first.exit_code == pa.EXIT_BUSINESS_FAIL
+        assert first.decision_object["directives"] == []
+        assert [jp["id"] for jp in first.decision_object["judgment_points"]] == ["j1"]
+        assert "j1 disposition proceed" in first.decision_object["next_move"]
+
+        second = pb.brief(
+            "state/handoffs/h1.md",
+            decisions={"j1": {"disposition": "proceed"}},
+            repo_root=repo,
+        )
+        assert second.exit_code == pa.EXIT_OK
+        assert second.decision_object["directives"]
+
+    def test_foreign_mirror_does_not_satisfy_d2_for_the_new_holder(self, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        _init_repo(repo)
+        _seed_handoff_status(
+            repo, "h1.md", "claimed", "in_flight",
+            extra='claimed_by: "dead-sid"\nclaimed_at: 2026-01-01T00:00:00Z\n',
+        )
+        _write_claim(repo, "handoff", "h1.md", "live-sid", 1)
+        monkeypatch.setattr(pb._liveness, "claim_held_by_me", lambda *a, **k: True)
+        monkeypatch.setattr(pb, "compute_liveness_signal", lambda *a, **k: False)
+
+        result = pb.brief("state/handoffs/h1.md", repo_root=repo)
+
+        directives = {d["id"]: d for d in result.decision_object["directives"]}
+        assert result.decision_object["gates"]["claim_grant"]["held_by_self"] is True
+        assert directives["d2"]["already_satisfied"] is False
+
+
 class TestExitCodeContractTransportFailure:
     """Finding 11 — `EXIT_TRANSPORT_FAIL` (exit 3) was never exercised.
     Covers both `_TransportFailure` (repo-root unresolvable) and, per

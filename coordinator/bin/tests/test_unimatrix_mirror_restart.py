@@ -38,7 +38,7 @@ def test_existing_bridge_refreshes_far_pid_without_changing_local_identity(tmp_p
     updated = json.loads(path.read_text())
     assert isinstance(updated.pop("unimatrixFarSeen"), int)
     expected = {**local, "farPid": 80954, "box": "macmini", "unimatrixBox": "macmini", "vendor": "unknown", "unimatrixRemote": "macmini",
-                **roster.supervisor_fields()}
+                "canReceive": True, **roster.supervisor_fields()}
     if name is not None:
         expected["unimatrixFarName"] = name
         expected["name"] = roster.labelled(name, cfg.remote)
@@ -46,6 +46,18 @@ def test_existing_bridge_refreshes_far_pid_without_changing_local_identity(tmp_p
     assert bridges[sock] is bridge
     monkeypatch.setattr(roster, "write_json_atomic", lambda *a: pytest.fail("rewrote unchanged mirror"))
     roster.sync(bridges, {sock: row}, cfg, lambda *a: None)
+
+
+def test_a_far_false_receive_mark_with_a_known_reason_passes_through_the_mirror_identity() -> None:
+    assert roster.receive_state({"name": "x"}) == (True, None)
+    far = {"name": "x", "pid": 5, "canReceive": False, "receiveReason": "no_leg_listening"}
+    assert roster.receive_state(far) == (False, "no_leg_listening")
+    ident = roster.mirror_identity(far, "macmini")
+    assert ident["canReceive"] is False
+    assert ident["receiveReason"] == "no_leg_listening"
+    unknown = roster.mirror_identity({**far, "receiveReason": "not-a-reason"}, "macmini")
+    assert unknown["canReceive"] is True
+    assert "receiveReason" not in unknown
 
 
 def test_far_names_never_collapse_onto_one_near_session() -> None:

@@ -193,9 +193,14 @@ def main(env=None) -> int:
         agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid()
     except Exception:
         # invariant: roster may be the import that failed, so its delivery_settings_home rule is inlined
-        key = os.environ.get("COORDINATOR_SETTINGS_HOME")
-        trace_launch(Path(key) if key and key.strip() else Path.home() / ".coordinator-claude-settings",
-                     os.getppid(), env, "import-failed")
+        key, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+        new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+        if key and key.strip():
+            stale = new.exists() and os.path.normcase(os.path.normpath(key)) == os.path.normcase(os.path.normpath(str(legacy)))
+            home = new if stale else Path(key)
+        else:
+            home = legacy if legacy.exists() and not new.exists() else new
+        trace_launch(home, os.getppid(), env, "import-failed")
         return 1
     try:
         home = roster.settings_home()

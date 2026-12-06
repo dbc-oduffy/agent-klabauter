@@ -21,13 +21,15 @@ def main() -> None:
     self_dir = Path(os.path.dirname(os.path.abspath(__file__)))
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"register-discovered-repos.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(0)
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import message
+
         print(
-            f"register-discovered-repos.py: coordinator_core.ops.register_discovered_repos "
-            f"not importable: {exc}",
+            message(
+                "register-discovered-repos.py",
+                exc,
+                effect="No repos were registered; the caller continues without them.",
+            ),
             file=sys.stderr,
         )
         sys.exit(0)

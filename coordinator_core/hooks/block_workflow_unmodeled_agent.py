@@ -559,6 +559,71 @@ def agent_tier_table() -> "dict[str, dict[str, object]]":
     return table
 
 
+_PLUGIN_TYPE_HINT = re.compile(r"agentType:\s*['\"`](?!coordinator:)[^'\"`:]+:")
+
+
+def _frontier_label(alias: str) -> str:
+    return "frontier" if _CLAUDE_ALIAS_TIER.get(alias) == _CLAUDE_ALIAS_TIER["opus"] else "standard"
+
+
+def plugin_role_resolutions(script: str, *, home: object = None) -> "dict[str, dict[str, object]]":
+    """One record per distinct plugin-qualified literal `agentType` in `script`, keyed by agentType.
+
+    A role whose own plugin's definition (via `resolve_plugin_agent`) pins a claude alias gives
+    `{outcome: "resolved", source, version, model, family: "claude", tier, tier_label}`; any other
+    gives `{outcome: "unmodeled", source: None, ...}` and runs the fallback tier. `home` defaults to
+    the resolver's own home. Reads definition files only, never raises.
+    """
+    from coordinator_core.hooks.block_unenumerated_agent_type import resolve_plugin_agent
+
+    out: "dict[str, dict[str, object]]" = {}
+    if not _PLUGIN_TYPE_HINT.search(script):
+        return out
+    try:
+        string_mask, comment_mask = _scan_masks(script)
+        mask = bytearray((int.from_bytes(string_mask, "big") | int.from_bytes(comment_mask, "big")).to_bytes(len(script), "big"))
+        records = _scan_agent_call_options(script, mask)
+    except Exception:
+        return out
+    coordinator = _COORDINATOR_AGENT_TYPE_PREFIX.rstrip(":")
+    for rec in records:
+        agent_type = rec["agent_type"]
+        plugin, sep, _ = (agent_type or "").partition(":")
+        if not sep or plugin == coordinator or agent_type in out:
+            continue
+        resolution = resolve_plugin_agent(agent_type, **({} if home is None else {"home": home}))
+        alias = (resolution.model or "").strip().lower()
+        if alias in _CLAUDE_ALIAS_TIER and resolution.path is not None and resolution.path.is_file():
+            out[agent_type] = {
+                "outcome": "resolved", "source": str(resolution.path), "version": resolution.version,
+                "model": alias, "family": "claude", "tier": _CLAUDE_ALIAS_TIER[alias],
+                "tier_label": _frontier_label(alias),
+            }
+        else:
+            out[agent_type] = {
+                "outcome": "unmodeled", "source": None, "version": None,
+                "model": DEFAULT_AGENT_MODEL, "family": "claude", "tier": DEFAULT_AGENT_TIER,
+                "tier_label": _frontier_label(DEFAULT_AGENT_MODEL),
+            }
+    return out
+
+
+def _plugin_role_context(roles: "dict[str, dict[str, object]]") -> str:
+    lines = [f"{GUARD_NAME}: plugin-qualified roles pinned from their own plugin definition:"]
+    for agent_type, r in sorted(roles.items()):
+        if r["outcome"] == "resolved":
+            lines.append(
+                f"- {agent_type}: resolved source={r['source']} version={r['version']} "
+                f"family={r['family']} model={r['model']} tier={r['tier']} ({r['tier_label']})"
+            )
+        else:
+            lines.append(
+                f"- {agent_type}: unmodeled (no definition pinning a model resolved); "
+                f"runs fallback model={r['model']} tier={r['tier']}"
+            )
+    return "\n".join(lines)
+
+
 def pin_agent_tiers(
     script: str, table: "dict[str, dict[str, object]]", forced: "str | None" = None
 ) -> "tuple[str, int]":
@@ -641,10 +706,15 @@ def _handler(params: dict, repo_root=None) -> dict:
         if not script:
             return no_advisory()
 
-    new_script, _ = pin_agent_tiers(script, agent_tier_table(), forced)
+    table = agent_tier_table()
+    roles = plugin_role_resolutions(script) if forced is None else {}
+    for agent_type, r in roles.items():
+        if r["outcome"] == "resolved":
+            table[agent_type] = {"tier": r["tier"], "model": r["model"]}
+    new_script, _ = pin_agent_tiers(script, table, forced)
     if new_script == script:
         return no_advisory()
 
     new_input = {k: v for k, v in tool_input.items() if k != "scriptPath"}
     new_input["script"] = new_script
-    return rewrite_input("PreToolUse", new_input)
+    return rewrite_input("PreToolUse", new_input, _plugin_role_context(roles) if roles else "")

@@ -862,3 +862,24 @@ def test_workflow_phase_refreshes_while_every_agent_slot_is_busy(tmp_path, monke
     outcome = headless.execute(path, agent_runner=worker, terminal_runner=lambda *args: None)
     assert outcome["outcome"] == "clean", outcome.get("error")
     assert seen == [True]
+
+
+def _owned_record(**extra) -> dict:
+    return {'fire_id': 'f1', 'executor': 'headless', 'caller_session_id': 'sess-1',
+            'registration_generation': 'gen-1', 'run_id': 'run-1', 'state': 'running', 'started_at': 1.0, **extra}
+
+
+def test_save_record_indexes_the_owner_entry(tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire import fire_owner_index
+
+    registry = tmp_path / 'registry'
+    registry.mkdir()
+    headless._save_record(registry / 'f1.json', _owned_record())
+    assert json.loads((registry / 'f1.json').read_text(encoding='utf-8'))['fire_id'] == 'f1'
+    assert fire_owner_index.list_owner_fires(registry, 'sess-1', 'gen-1') == ['f1']
+
+
+def test_save_of_an_artifact_creates_no_owners_entry(tmp_path: Path) -> None:
+    headless._save(tmp_path / 'consumed.json', _owned_record())
+    assert (tmp_path / 'consumed.json').is_file()
+    assert not (tmp_path / 'owners').is_dir()

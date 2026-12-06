@@ -122,6 +122,45 @@ def test_gate_spawns_nothing_and_skips_unrelated_paths_without_reading(repo, mon
     assert out.diagnostics[0].startswith("docs/plans/p.md:1 ")
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "intent: 'quote {p} here\n  and more'\n",
+        "intent: >-\n  quote {p}\n  more\n",
+        "pm_verbatims:\n- 'say {p}'\n- other\n",
+        "pm_verbatims:\n  - text: 'say {p}'\n",
+        "em_analysis:\n  relayed_text: 'a\n    {p} b'\n",
+        "requirement_register:\n  rows:\n  - id: R1\n    source_text: 'x {p}'\n    anchor: relayed\n",
+    ],
+)
+def test_verbatim_quote_fields_in_a_sizing_may_carry_an_absolute_path(repo, body) -> None:
+    _write(repo, "state/sizings/s.yaml", "a: 1\n" + body.format(p=_DRIVE))
+    assert _commit(repo, "state/sizings/s.yaml")["committed"] is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "em_rationale: 'authored {p}'\n",
+        "intent: 'quoted ok'\nem_rationale: 'authored {p}'\n",
+        "pm_verbatims:\n- 'quoted'\nnotes: 'see {p}'\n",
+        "requirement_register:\n  rows:\n  - id: R1\n    source_text: 'q'\n    anchor: {p}\n",
+    ],
+)
+def test_same_path_in_an_authored_sizing_field_still_refuses(repo, body) -> None:
+    _write(repo, "state/sizings/s.yaml", "a: 1\n" + body.format(p=_DRIVE))
+    before = _head(repo)
+    result = _commit(repo, "state/sizings/s.yaml")
+    assert result["committed"] is False, result
+    assert "abs_path_citation_gate" in result["error"]
+    assert _head(repo) == before
+
+
+def test_quote_field_exemption_does_not_apply_to_a_plan(repo) -> None:
+    _write(repo, "docs/plans/p.md", f"intent: 'x {_DRIVE}'\n")
+    assert _commit(repo, "docs/plans/p.md")["committed"] is False
+
+
 def test_url_text_is_not_hot_but_forward_slash_drive_path_is() -> None:
     marked = commit_gates._ABS_PATH_DRIVE_FWD_RE
     assert not marked.search("see https://example.com/x and ftp://h/y")

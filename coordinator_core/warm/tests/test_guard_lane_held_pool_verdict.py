@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import _engine_landing
 from coordinator_core.warm import hook_http, server, telemetry
 from coordinator_core.warm import warm_guard_result
 
@@ -74,6 +75,7 @@ def lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"ran": msg["method"]}}
 
     monkeypatch.setattr(server, "_pool_dispatch_worker_body", _body)
+    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
     monkeypatch.setattr(server, "_journal_landed", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_op_may_mutate", lambda method: method == "memo.send")
     monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _BUDGET_SECS)
@@ -182,6 +184,94 @@ def test_every_worker_held_still_refuses_a_light_mutating_op_determinately(lane)
     reply = _call(ctx, "memo.send", 1000)
     assert "result" not in reply, reply
     assert reply["error"]["message"] == server._POOL_NOT_STARTED_MESSAGE
+
+
+_FAST_VERDICT_SECS = 0.5
+_LONG_BUDGET_SECS = 3.0
+
+
+def _timed_call(ctx, op: str, request_id: int) -> "tuple[dict, float]":
+    t0 = time.monotonic()
+    reply = _call(ctx, op, request_id)
+    return reply, time.monotonic() - t0
+
+
+def test_gate_full_of_not_overdue_holders_answers_the_verdict_at_once(lane, monkeypatch) -> None:
+    ctx, _release, _held = lane
+    monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _LONG_BUDGET_SECS)
+    workers = server._guard_pool_workers()
+    threads = [
+        threading.Thread(target=_call, args=(ctx, _HELD_OP, 2000 + i), daemon=True) for i in range(workers)
+    ]
+    for t in threads:
+        t.start()
+    gate = ctx._guard_gate()
+    assert _wait(lambda: gate._free == 0, 5.0)
+    assert not ctx._guard_overdue_holders()
+
+    reply, took = _timed_call(ctx, _OTHER_OP, 2100)
+    assert took < _FAST_VERDICT_SECS, took
+    assert "every guard worker is held" in _context(reply)
+    assert _HELD_OP in _context(reply)
+    assert "permissionDecision" not in json.dumps(reply)
+
+
+def test_free_gate_slot_but_every_worker_still_held_answers_the_verdict_at_once(lane, monkeypatch) -> None:
+    ctx, release, _held = lane
+    monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _LONG_BUDGET_SECS)
+    pool = ctx._ensure_guard_pool()
+    for i in range(server._guard_pool_workers()):
+        fut = pool.submit(release.wait, 30.0)
+        ctx._track_pool_task(fut, _HELD_OP, f"k{i}", guard=True)
+    assert ctx._guard_gate()._free == server._guard_pool_workers()
+
+    reply, took = _timed_call(ctx, _OTHER_OP, 2200)
+    assert took < _FAST_VERDICT_SECS, took
+    assert "every guard worker is held" in _context(reply)
+    assert _HELD_OP in _context(reply)
+
+
+def test_a_hook_op_is_still_submitted_while_one_guard_worker_is_idle(lane, monkeypatch) -> None:
+    ctx, release, _held = lane
+    monkeypatch.setattr(server, "_HOOK_LANE_BUDGET_SECS", _LONG_BUDGET_SECS)
+    pool = ctx._ensure_guard_pool()
+    for i in range(server._guard_pool_workers() - 1):
+        fut = pool.submit(release.wait, 30.0)
+        ctx._track_pool_task(fut, _HELD_OP, f"k{i}", guard=True)
+
+    reply, took = _timed_call(ctx, _OTHER_OP, 2300)
+    assert reply["result"] == {"ran": _OTHER_OP}
+    assert took < _FAST_VERDICT_SECS, took
+
+
+class _ColdPool:
+    """A guard pool whose workers never come up: every submit returns a future no worker picks up."""
+
+    def __init__(self) -> None:
+        self.futures: list = []
+
+    def submit(self, *_a, **_k):
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        self.futures.append(fut)
+        return fut
+
+    def shutdown(self, *_a, **_k) -> None:
+        pass
+
+
+def test_a_hook_op_on_a_cold_guard_pool_answers_the_verdict_at_its_own_deadline(lane, monkeypatch) -> None:
+    ctx, _release, _held = lane
+    cold = _ColdPool()
+    ctx._guard_pool.shutdown(wait=True, cancel_futures=True)
+    ctx._guard_pool = cold
+
+    reply, took = _timed_call(ctx, _OTHER_OP, 2400)
+    assert "error" not in reply, reply
+    assert "every guard worker is held" in _context(reply) or "allowed, not evaluated" in _context(reply)
+    assert "permissionDecision" not in json.dumps(reply)
+    assert took < _BUDGET_SECS + _FAST_VERDICT_SECS, took
+    assert len(cold.futures) == 1
+    assert cold.futures[0].cancelled()
 
 
 def test_an_invoke_from_argv_hook_frame_gets_the_exit_zero_stderr_notice() -> None:

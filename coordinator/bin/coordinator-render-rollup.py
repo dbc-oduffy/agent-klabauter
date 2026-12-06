@@ -29,26 +29,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _resolve_run_op_main()
     except RuntimeError as exc:
-        print(
-            f"coordinator-render-rollup.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("coordinator-render-rollup.py", exc, effect="The rollup was not rendered; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"coordinator-render-rollup.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("coordinator-render-rollup.py", exc, effect="The rollup was not rendered; the run continues."), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.coordinator_render_rollup", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"coordinator-render-rollup.py: coordinator_core.ops.coordinator_render_rollup "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_MAY_HAVE_COMPLETED, message
+        print(message("coordinator-render-rollup.py", exc, effect=EFFECT_MAY_HAVE_COMPLETED), file=sys.stderr)
         return 0
 
     return code

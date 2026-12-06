@@ -7,6 +7,7 @@ Stdlib-only and inert on import.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -39,10 +40,17 @@ def _lstart(epoch) -> str:
     return time.strftime("%a %b ", t) + f"{t.tm_mday:2d}" + time.strftime(" %H:%M:%S %Y", t)
 
 
-def _darwin_bsdinfo(pid) -> bytes:
+@functools.lru_cache(maxsize=1)
+def _darwin_libproc() -> "ctypes.CDLL":
+    """Load libproc once; find_library re-walks the dyld cache on every call."""
     import ctypes
     import ctypes.util
-    lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib", use_errno=True)
+    return ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib", use_errno=True)
+
+
+def _darwin_bsdinfo(pid) -> bytes:
+    import ctypes
+    lib = _darwin_libproc()
     buf = ctypes.create_string_buffer(_BSDINFO_SIZE)
     got = lib.proc_pidinfo(
         ctypes.c_int(pid), ctypes.c_int(_PROC_PIDTBSDINFO), ctypes.c_uint64(0),
@@ -80,7 +88,11 @@ def claude_worker(d, *, remote=False):
         return False
     worker_roles = ("worker", "reviewer", "workflow-agent")
     if (any(isinstance(d.get(key), str) and d[key].strip() for key in ("agentId", "agent_id"))
-            or d.get("isSidechain") is True or d.get("role") in worker_roles):
+            or d.get("isSidechain") is True or d.get("role") in worker_roles
+            or any(d.get(key) in worker_roles for key in ("agentRole", "coordinatorAgentRole"))):
+        return True
+    kind, entry = d.get("kind"), d.get("entrypoint")
+    if any(isinstance(v, str) and v.startswith("sdk") for v in (kind, entry)):
         return True
     if remote or any(d.get(key) for key in ("macSocketPath", "unimatrixRemote", "unimatrixMirror", "unimatrixRouterPid")):
         return False
@@ -293,7 +305,10 @@ def _safe_conversation(conversation) -> bool:
 def agy_presence_dir() -> Path:
     """Where agy keeps one presence lock per live conversation: next to its brain root (AGY_BRAIN_DIR)."""
     brain = os.environ.get("AGY_BRAIN_DIR")
-    return (Path(brain).parent if brain else Path.home() / ".gemini" / "antigravity-cli") / "presence"
+    if brain:
+        return Path(brain).parent / "presence"
+    env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    return (Path(env) if env else Path.home() / ".gemini" / "antigravity-cli") / "presence"
 
 
 def agy_presence_held(conversation, presence_dir=None) -> bool:
@@ -361,6 +376,28 @@ def agy_pending_owner_state(rec):
     if rec.get("presence_bound") is True and not agy_presence_held(rec.get("conversation")):
         return "dead"
     return "live"
+
+
+_SERVED_TAIL_BYTES = 256 * 1024
+
+
+def agy_pending_served(rec, home=None) -> bool:
+    """True when a spooled pending leg's owner agy session is live and its leg log holds a `hook PreToolUse` line.
+
+    The line proves agy runs the PreToolUse hook, which drains the spool mid-turn; one stat and a bounded
+    tail read, no spawn. `home` is the settings home's `unimatrix` parent as `state_dir` takes it."""
+    if agy_pending_owner_state(rec) != "live":
+        return False
+    conversation = rec.get("conversation")
+    if not _safe_conversation(conversation):
+        return False
+    try:
+        with open(state_dir(home) / "agy-legs" / f"{conversation}.log", "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _SERVED_TAIL_BYTES))
+            return b" hook PreToolUse" in fh.read()
+    except OSError:
+        return False
 
 
 def agy_session_state(conversation, rec, home=None, now=None) -> str:
@@ -564,8 +601,7 @@ def _linux_lock_holders(targets):
 
 def _mac_lock_holders(targets):
     import ctypes
-    import ctypes.util
-    lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib", use_errno=True)
+    lib = _darwin_libproc()
     count = lib.proc_listpids(1, 0, None, 0)  # PROC_ALL_PIDS
     if count <= 0:
         return None

@@ -110,6 +110,35 @@ def _occurrences(text: str, needle: str, lo: int, hi: int) -> Iterator[tuple[int
         pos = text.find(needle, pos + len(needle), hi)
 
 
+_CONCERNS_LIST = re.compile(r'\bconcerns\s*=\s*\[([^\]\n]*)\]')
+_LIST_MEMBER = re.compile(r'"[^"\n]*"|\'[^\'\n]*\'')
+
+
+def embedded_list_member_spans(rel_path: str, text: str) -> list[tuple[int, int]]:
+    """`(start, end)` offsets in `text` of each quoted member of a `concerns = [...]` list that
+    sits inside a larger string literal of a `.py` file (a TOML fixture body). A string constant that is itself the whole quoted value never yields a span; an
+    untokenizable file yields none."""
+    if not rel_path.endswith('.py') or '[' not in text:
+        return []
+    starts = _line_starts(text)
+    pieces = [text[a:b] for a, b in zip(starts, starts[1:] + [len(text)])]
+    try:
+        tokens = list(tokenize.generate_tokens(iter(pieces).__next__))
+    except (tokenize.TokenError, SyntaxError, ValueError, StopIteration):
+        return []
+    spans: list[tuple[int, int]] = []
+    for tok in tokens:
+        if tok.type != tokenize.STRING:
+            continue
+        lo = starts[tok.start[0] - 1] + tok.start[1]
+        hi = starts[tok.end[0] - 1] + tok.end[1]
+        body = text[lo:hi]
+        for lst in _CONCERNS_LIST.finditer(body):
+            base = lo + lst.start(1)
+            spans.extend((base + m.start(), base + m.end()) for m in _LIST_MEMBER.finditer(lst.group(1)))
+    return spans
+
+
 def spans_for(rel_path: str, text: str) -> list[tuple[int, int]]:
     """Sorted, non-overlapping `(start, end)` offsets into `text` of wire literals.
 

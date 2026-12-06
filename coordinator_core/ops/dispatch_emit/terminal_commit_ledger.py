@@ -542,6 +542,57 @@ def _awaiting_operator(open_rows: Sequence[dict]) -> list:
     return [{"id": r["id"], "row": r["row"], "command": r["command"]} for r in open_rows if "command" in r]
 
 
+_OWED_AFTER_PUBLISH_PREFIX = "owed-after-publish "
+
+
+def owed_after_publish_items(open_rows: Sequence[dict]) -> list:
+    """``[{id, row, command}]`` for each open ledger row classified ``owed-after-publish``: the register
+    row, the post-publish spine row that owes it, and that row's command."""
+    return [
+        {"id": r["id"], "row": r["row"], "command": r.get("command", "")}
+        for r in open_rows
+        if str(r.get("reason", "")).startswith(_OWED_AFTER_PUBLISH_PREFIX) and "row" in r
+    ]
+
+
+def post_publish_register_rows(
+    worktree_root: Path, plan_rel: Optional[str], plan_text: Optional[str], landed_ids: Sequence[str],
+    register_open_ids: Sequence[str],
+) -> list:
+    """``[{id, row, command}]`` for each open register row of ``register_open_ids`` whose every claiming
+    spine row is either landed by this commit (``landed_ids``) or a post-publish verification row the EM
+    performs after publish; a row any other open spine row claims, or no such row claims, is not listed.
+    ``[]`` when the plan does not parse."""
+    if not plan_rel or not plan_text or not register_open_ids:
+        return []
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_stage
+        from coordinator_core.ops.dispatch_emit.ask_contract import OwedRow
+        from coordinator_core.ops.dispatch_emit.requirements_ledger import AfterPublishCommand, owed_rows
+
+        parse = ask_stage._parse_plan(worktree_root, worktree_root / plan_rel, plan_text)
+        owed = owed_rows(
+            OwedRow(id=e["id"], reason=e["reason"], detail=e.get("detail") or "")
+            for e in parse.exclusions if e.get("reason") == "em-performed"
+        )
+    except Exception:  # noqa: BLE001 -- an unparsable plan excuses nothing
+        return []
+    post_publish = {k: str(v) for k, v in owed.items() if isinstance(v, AfterPublishCommand)}
+    if not post_publish:
+        return []
+    landed = set(landed_ids)
+    out: list = []
+    for rid in register_open_ids:
+        claimers = [
+            str(raw.get("id")) for raw in parse.raw_by_id.values()
+            if rid in (raw.get("register_rows") or ()) and raw.get("disposition", "open") == "open"
+        ]
+        owing = [c for c in claimers if c in post_publish]
+        if owing and all(c in post_publish or c in landed for c in claimers):
+            out.append({"id": rid, "row": owing[0], "command": post_publish[owing[0]]})
+    return out
+
+
 _DEPARTED_PREFIX = "departed: "
 
 
@@ -582,7 +633,10 @@ def _land_em_blocked_rows(result: dict, verdict: object, gated: Sequence[str], o
         owed = row.get("owed_by") if row is not None else None
         if row is None or row.get("status") != "not_met":
             kept.append(f)
-        elif listed is not None and f["reason"] == listed["reason"] and f["reason"].startswith(_BLOCKED_OPEN_PREFIXES):
+        elif (
+            listed is not None and f["reason"] == listed["reason"] and f["reason"].startswith(_BLOCKED_OPEN_PREFIXES)
+            and f["reason"].split(" ", 1)[1] in blocked
+        ):
             continue
         elif (
             listed is None and str(f["reason"]).startswith("not met") and isinstance(owed, list) and owed
@@ -637,7 +691,8 @@ def _ledger_gate(
     held_refusal = held_revision_refusal(worktree_root, ledger, run_dir)
     if held_refusal is not None:
         return held_refusal, ledger, []
-    gated = [*(gated or ()), *recovery_reasons]
+    manifest_gated = list(gated or ())
+    gated = [*manifest_gated, *recovery_reasons]
     if not isinstance(verdict, dict):
         return _error(
             "the run is ledger-bearing but params.ledger_verdict is absent: the final ledger "
@@ -654,7 +709,7 @@ def _ledger_gate(
         review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
         note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
     )
-    result = _land_em_blocked_rows(result, verdict, gated, operator)
+    result = _land_em_blocked_rows(result, verdict, manifest_gated, operator)
     since_halt: dict = {}
     if resume_ledger is not None:
         resume_ledger = pre_halt_credit.with_notes(resume_ledger, requirements_ledger.read_notes(run_dir))

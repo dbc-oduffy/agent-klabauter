@@ -135,31 +135,24 @@ def _import_run_op_main():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("verify-dist-publish-repo-sync.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return 3
+
+
 def main(argv: "list[str] | None" = None) -> int:
     os.environ.setdefault("CLAUDE_PLUGIN_ROOT", _plugin_root())
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(
-            f"verify-dist-publish-repo-sync.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 3
-    except ImportError as exc:
-        print(
-            f"verify-dist-publish-repo-sync.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 3
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
     try:
         code = run_op_main("coordinator_core.ops.verify_dist_publish_repo_sync", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            "verify-dist-publish-repo-sync.py: "
-            f"coordinator_core.ops.verify_dist_publish_repo_sync not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 3
+        return _engine_failed(exc)
     return code
 
 

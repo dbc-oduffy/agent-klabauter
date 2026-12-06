@@ -21,6 +21,13 @@ def _load(filename, modname):
 
 launch = _load("unimatrix-codex-launch.py", "unimatrix_codex_launch")
 hook = _load("unimatrix-codex-hook-sessionstart.py", "unimatrix_codex_hook")
+
+
+@pytest.fixture(autouse=True)
+def _codex_threads_are_launched_roots(monkeypatch):
+    """The fixture payloads carry no launch source; session_role needs a `cli` one before a thread enrolls."""
+    real = hook._not_em
+    monkeypatch.setattr(hook, "_not_em", lambda payload, launched=False: real({"source": "cli", **payload}, launched))
 contract = _load("unimatrix-peer-contract.py", "unimatrix_peer_contract_t")
 
 

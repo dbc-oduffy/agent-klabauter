@@ -84,10 +84,9 @@ def main() -> None:
     try:
         agent_klabauter_root = _resolve_agent_klabauter_root()
     except RuntimeError as exc:
-        print(
-            f"trusted-root-guard-cli.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("trusted-root-guard-cli.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(2)
 
     try:
@@ -95,11 +94,9 @@ def main() -> None:
             coordinator_trusted_root_guard_or_exit,
         )
     except ImportError as exc:
-        print(
-            f"trusted-root-guard-cli.py: coordinator_core.trusted_root_guard "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("trusted-root-guard-cli.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(2)
 
     try:

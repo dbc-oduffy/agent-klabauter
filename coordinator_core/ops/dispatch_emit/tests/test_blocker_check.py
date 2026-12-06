@@ -277,7 +277,7 @@ def _live_token(root: Path) -> None:
     blocker_check._VERDICTS.clear()
 
 
-@pytest.mark.parametrize("basis", ["stable-pid", "host-gone"])
+@pytest.mark.parametrize("basis", ("stable-pid", "host-gone", "terminal-receipt"))
 def test_run_end_live_token_with_positive_dead_witness_and_no_marker_is_cleared(repo, monkeypatch, basis) -> None:
     _live_token(repo)
     _witness(monkeypatch, (False, basis))
@@ -286,7 +286,7 @@ def test_run_end_live_token_with_positive_dead_witness_and_no_marker_is_cleared(
     assert verdict.payload == {"basis": basis, "session_id": "sess-1"}
 
 
-@pytest.mark.parametrize("basis", ["stable-pid", "host-gone"])
+@pytest.mark.parametrize("basis", ("stable-pid", "host-gone", "terminal-receipt"))
 def test_run_end_live_token_with_dead_witness_and_resumable_halt_is_live_host_gone(repo, monkeypatch, basis) -> None:
     _live_token(repo)
     _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")

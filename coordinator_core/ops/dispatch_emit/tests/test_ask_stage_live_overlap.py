@@ -346,11 +346,12 @@ def test_expired_wait_on_a_dead_blocker_still_refuses_and_consumes(repo) -> None
     assert _waits(repo) == []
 
 
-def test_expired_wait_that_leads_back_to_this_run_surfaces_the_cycle(repo) -> None:
+def test_expired_wait_that_leads_back_to_this_run_surfaces_the_cycle(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _live_peer(repo, "peer", ["pkg/b.py"])
     run_token.mint(repo, "mine", SCRIPT, session_id=None)
     stage_wait.park(repo, "peer", ["mine"], [])
     stage_wait.park(repo, "mine", ["peer"], [], now=1.0)
+    monkeypatch.setattr(stage_wait, "DEAD_POLICY", "surface")
     with pytest.raises(AskStageError, match="co_tenant_cycle.*dispatch.land_run") as err:
         stage(repo, run_id="mine", plan_rel=PLAN_REL)
     assert not isinstance(err.value, StageWaiting)

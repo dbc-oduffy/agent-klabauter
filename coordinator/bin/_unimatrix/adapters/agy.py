@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 import threading
 import time
@@ -15,10 +16,10 @@ from pathlib import Path
 
 from _unimatrix import proc as _proc
 from _unimatrix import transport as _transport
-from _unimatrix import agy_spool, paths
+from _unimatrix import agy_spool, paths, turn_liveness
 
 BRAIN_ENV = "AGY_BRAIN_DIR"
-NO_REPLY = "[unimatrix-peer-agy] no final agy reply within timeout"
+NO_REPLY = "[unimatrix-peer-agy] the agy session ended before a final reply"
 _TRANSCRIPT_TAIL = Path(".system_generated") / "logs" / "transcript_full.jsonl"
 NO_LEG = ("[unimatrix-peer-agy] not delivered: this agy conversation has no leg endpoint. The SessionStart "
           "hook normally starts it; if this session predates the hook, ask the agy user to let it run any "
@@ -33,8 +34,11 @@ def own_session(env=None) -> str | None:
 
 
 def brain_dir() -> Path:
-    """Which transcript root applies: $AGY_BRAIN_DIR else ~/.gemini/antigravity-cli/brain."""
-    return Path(os.environ.get(BRAIN_ENV) or Path.home() / ".gemini" / "antigravity-cli" / "brain")
+    """Which transcript root applies: $AGY_BRAIN_DIR, else <$ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity-cli>/brain."""
+    if os.environ.get(BRAIN_ENV):
+        return Path(os.environ[BRAIN_ENV])
+    env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    return (Path(env) if env else Path.home() / ".gemini" / "antigravity-cli") / "brain"
 
 
 def transcript_path(conversation_id) -> Path:
@@ -92,18 +96,99 @@ def to_leg(leg_sock, text, timeout=40) -> dict:
     return json.loads(buf or b'{"ok":false,"body":"leg closed"}')
 
 
-async def await_reply(path, baseline, timeout=600, interval=1.0):
-    """First final model message (content, no tool calls) appended after `baseline` rows."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while True:
+def _bound_process_alive(pid, birth) -> bool:
+    try:
+        return _proc.proc_start(pid) == birth
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+    except OSError:
+        try:
+            if sys.platform != "win32":
+                return _proc.pid_alive(pid)
+            # The Windows pid_alive probe also returns False on access denial.
+            from psutil import pid_exists
+            return pid_exists(pid)
+        except (ImportError, OSError):
+            return True
+
+
+def _turn_liveness_probe(conversation_id, endpoint):
+    """Capture the host or route that receives this turn before delivery."""
+    if not isinstance(conversation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conversation_id):
+        return lambda: True
+    record_path = paths.state_dir() / "agy-legs" / f"{conversation_id}.json"
+    try:
+        record = json.loads(record_path.read_bytes())
+    except (OSError, ValueError):
+        record = None
+    if isinstance(record, dict) and record.get("conversation", conversation_id) == conversation_id:
+        for pid_key, birth_key in (("agy_pid", "agy_proc_start"), ("pid", "procStart")):
+            pid, birth = record.get(pid_key), record.get(birth_key)
+            if type(pid) is int and pid > 0 and isinstance(birth, str) and birth:
+                return lambda: _bound_process_alive(pid, birth)
+
+    if _transport.is_pipe(endpoint):
+        def pipe_alive():
+            try:
+                from _winapi import WaitNamedPipe
+                WaitNamedPipe(str(endpoint), 1)
+            except FileNotFoundError:
+                return False
+            except (ImportError, OSError):
+                pass  # Busy or inaccessible pipes are indeterminate.
+            return True
+
+        return pipe_alive
+
+    if endpoint:
+        try:
+            route = os.lstat(endpoint)
+        except OSError:
+            pass
+        else:
+            if stat.S_ISSOCK(route.st_mode):
+                def route_alive():
+                    try:
+                        return os.path.samestat(route, os.lstat(endpoint))
+                    except FileNotFoundError:
+                        return False
+                    except OSError:
+                        return True
+
+                return route_alive
+
+    def host_alive():
+        try:
+            lib = str(Path(__file__).resolve().parents[2] / "lib")
+            if lib not in sys.path:
+                sys.path.insert(0, lib)
+            from cc_invoke import ensure_engine_on_path
+
+            ensure_engine_on_path(__file__)
+            from coordinator_core.session.external_registry import host_gone
+            return not host_gone(conversation_id)
+        except Exception:
+            return True
+
+    return host_alive
+
+
+def _conversation_of(tpath) -> str | None:
+    parts = Path(tpath).parts
+    tail = _TRANSCRIPT_TAIL.parts
+    return parts[-len(tail) - 1] if len(parts) > len(tail) and parts[-len(tail):] == tail else None
+
+
+async def await_reply(path, baseline, is_alive, interval=1.0):
+    """First final model message (content, no tool calls) appended after `baseline` rows; NO_REPLY once `is_alive()` is False."""
+    def ready():
         for r in rows(path)[baseline:]:
             if (r.get("source") == "MODEL" and r.get("type") == "PLANNER_RESPONSE"
                     and r.get("content") and not r.get("tool_calls")):
                 return r["content"]
-        if loop.time() >= deadline:
-            return NO_REPLY
-        await asyncio.sleep(interval)
+        return None
+
+    return await turn_liveness.await_until_dead(ready, is_alive, interval) or NO_REPLY
 
 
 def _pending_record(state, target):
@@ -204,13 +289,15 @@ def _queue_for_resume(target, text, source_name, owner=None):
     return {"queued": True, "spooled": True, "msg_id": msg_id, "from": source_name}
 
 
-async def agy_turn(leg_sock, tpath, text, timeout=600, interval=1.0, sender=None, wait_reply=True,
-                   conversation_id=None, source_name=None):
+async def agy_turn(leg_sock, tpath, text, interval=1.0, sender=None, wait_reply=True,
+                   conversation_id=None, source_name=None, is_alive=None):
     """What did agy answer to `text`: baseline the transcript, deliver via the leg, return the reply.
 
     Peer-to-peer sends (`wait_reply=False`) return a receipt without waiting for a model turn.
     """
     baseline = len(rows(tpath)) if wait_reply else 0
+    if wait_reply and is_alive is None:
+        is_alive = _turn_liveness_probe(conversation_id or _conversation_of(tpath), leg_sock)
     try:
         ack = await asyncio.to_thread(sender or to_leg, leg_sock, text)
     except (FileNotFoundError, ConnectionRefusedError):
@@ -225,7 +312,33 @@ async def agy_turn(leg_sock, tpath, text, timeout=600, interval=1.0, sender=None
             return receipt
     elif not wait_reply:
         return {"written": True, "msg_id": str(uuid.uuid4())}
-    return await await_reply(tpath, baseline, timeout, interval)
+    return await await_reply(tpath, baseline, is_alive, interval)
+
+
+def reap_child_legs(state=None, env=None) -> list[str]:
+    """Remove the leg record of every conversation agy's store proves a subagent child; returns the conversation ids reaped.
+
+    A conversation whose store is merely unreadable is not proven a child and keeps its record.
+    Never raises."""
+    from _unimatrix.session_role import evidence_for
+    state = Path(state) if state else paths.state_dir() / "agy-legs"
+    reaped = []
+    try:
+        records = sorted(state.glob("*.json"))
+    except OSError:
+        return reaped
+    for record in records:
+        conv = record.stem
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conv):
+            continue
+        try:
+            child = bool(evidence_for("agy", {"conversationId": conv}, os.environ if env is None else env).get("parent_cascade_id"))
+            if child:
+                record.unlink()
+                reaped.append(conv)
+        except OSError:
+            continue
+    return reaped
 
 
 class AgyAdapter:
@@ -237,7 +350,7 @@ class AgyAdapter:
     def discover_peers(self, **kwargs) -> list[dict]:
         return []
 
-    async def deliver(self, peer: dict, text: str, leg_endpoint_fn=None, timeout=600, interval=1.0, from_=None) -> dict | str:
+    async def deliver(self, peer: dict, text: str, leg_endpoint_fn=None, interval=1.0, from_=None) -> dict | str:
         target = peer["target"]
         if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target):
             return NO_LEG
@@ -262,7 +375,7 @@ class AgyAdapter:
             return await asyncio.to_thread(_queue_for_resume, target, text, from_)
         if promoted:
             await asyncio.to_thread(_await_endpoint, ep)
-        return await agy_turn(ep, transcript_path(target), text, timeout=timeout, interval=interval,
+        return await agy_turn(ep, transcript_path(target), text, interval=interval,
                               conversation_id=target, source_name=from_, wait_reply=not peer.get("deliver_only"))
 
     def owned_endpoints(self, state_root=None) -> set[str]:

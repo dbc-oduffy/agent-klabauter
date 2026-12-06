@@ -1,0 +1,72 @@
+schema: sizing-object
+name: "hair-render-set-measure-r6"
+intent: "Run hair_structure@1 on the published 65-row HairRenderRig render set, return one record per render with measured yaw/pitch/roll plus the photo-median px-per-iris (R6) with n and source set, and name and document the Example-Game-Repo entry point"
+estimate:
+  tshirt: M
+  provisional: true
+route: plan  # dispatch | spec-dispatch | shape | plan | roadmap | pm-decision | goal-setting
+detents: ["premise_unproven"]  # boundary detents crossed while sizing (e.g. appetite_exceeded); [] if none
+fork: null  # cut_to_fit | raise_appetite | null — set ONLY on genuine appetite/estimate divergence; never auto-resolved
+xl_exit: null  # split | shape | roadmap | accept_multi_session | fan_out | null — the PM's pick at a pm-decision route; null means NOT YET CHOSEN, never 'accepted'
+status: routed  # draft | sized | routed | shipped | declined | superseded
+plan: "docs/plans/2026-12/2026-12-02-hnd-hair-render-set-measure-r6-8f8d38.md"
+baton: "state/handoffs/2026-12/2026-12-02-hair-render-set-measure-r6-83277f.md"
+premise:
+  provenance: read
+  evidence: 'Read measure.py: measure_photo takes PhotoInputs+landmarks dict, measure_subject takes subject photos list; no render-set/manifest loader exists and no yaw/pitch/px_per_iris in hair_structure (grep 0 hits); Frame carries roll_rad and iris_px; renders exist at D:/builds/HairRenderRig/run1 (manifest.json plus images). Unknowns: whether landmark pose yields yaw/pitch on synthetic renders, and which photo set R6 aggregates over. Depth moderate, no refactor trigger.'
+deliverable_id: "dlv-run-hair-structure-1-on-the-published-aa6b4a"  # durable spine join key — a --deliverable-id join works on a new record or one whose deliverable_id is empty or equal, never a re-key; never hand-edit it
+provenance:
+  engine_sha: d3d04a075c209f964f28ea64df5cf5f423e7fbd9
+  engine_dirty: null
+  doe_plugin_sha: 0.1.1
+exit_criterion:
+  statement: 'A documented Example-Game-Repo CLI over hair_structure measure takes the render-set manifest and emits one record per render with yaw, pitch, roll, and reports the photo-median px-per-iris R6 with n and source set; tests covering touched files pass; UNWIRED: no entry point or runnable check named; the plan author must name both'
+  accepted:
+    source: engine-size-rule
+    rule: engine-size-rule
+    route: plan
+    tshirt: M
+    'on': '2026-12-02'
+    mode: ceo
+interaction_mode: ceo
+requirement_register:
+  sources:
+  - doc: state/sizings/2026-12/2026-12-02-hair-render-set-measure-r6-83277f.yaml
+    ref: relayed ask
+  rows:
+  - id: R1
+    source_text: Example-Game-Repo runs `hair_structure@1` (same producer and version as the photo path) on each render set we publish with the manifest and pose list in OVERVIEW's Library render rig section (N3 geometry), and returns one record per render carrying its measured yaw/pitch/roll, plus its photo-median px-per-iris target (its R6) so we can replace our >= 25 px-per-iris placeholder.
+    anchor: relayed
+    surface: internal
+    status: open
+    claimed_by: []
+  - id: R2
+    source_text: 'player-preview-3b (relayed): do not read D:/builds/HairRenderRig/run1. A later 5-row subset run overwrote it, so it now holds 5 renders, not 65. The full 65-row set is being re-rendered into D:/builds/HairRenderRig/full; its path and manifest sha come in a later message. Build and test the render-set entry point and the R6 photo-median against our own photos now. Run the per-render records only on D:/builds/HairRenderRig/full, once its manifest sha is confirmed. Never produce 65-row results from run1.'
+    anchor: revision@2026-12-02T02:04:02Z
+    surface: internal
+    status: open
+    claimed_by: []
+  - id: R3
+    source_text: 'player-preview-3b path correction (relayed), superseding the earlier ''full'' path: the full 65-row set re-renders to D:/builds/HairRenderRig/run1, not D:/builds/HairRenderRig/full. Subset runs now go to D:/builds/HairRenderRig/subset (player-preview a22b461). Treat run1 as stale until player-preview-3b sends its manifest sha. Run the per-render records only on D:/builds/HairRenderRig/run1, after that sha is confirmed. Never read ''full'' or ''subset'' for the 65-row records.'
+    anchor: revision@2026-12-02T02:04:41Z
+    surface: internal
+    status: open
+    claimed_by: []
+  - id: R4
+    source_text: 'player-preview-3b (relayed): the full set is written at D:/builds/HairRenderRig/run1. manifest.json sha256 e73a0586fb5160d4b9d0d2e02d130023f0cb19b6b01fa0fa724317f79809b3e1 (EM-verified), 65 rows and 65 PNGs under images/, schema-valid at player-preview a22b461, registration_method none on every row. Run the per-render hair_structure@1 records on this set now. Refuse if the manifest sha differs at read time.'
+    anchor: revision@2026-12-02T02:07:37Z
+    surface: internal
+    status: open
+    claimed_by: []
+  rollup:
+    open: 4
+    partial: 0
+    met: 0
+    deferred: 0
+    waived: 0
+    unclaimed: 4
+    unwired: 0
+    coverage:
+      met: 0
+      total: 4
+    computed_at: '2026-12-02T02:07:37Z'

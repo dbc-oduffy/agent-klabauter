@@ -155,8 +155,9 @@ def test_rm_deny_message_does_not_advise_a_sandbox_scoping_that_does_not_exist()
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "sandbox dir" not in reason
     assert "Scope the op" not in reason
-    assert "denied OUTRIGHT" in reason
-    assert "no sandbox-\nscoped, path-based, or any other exception" in reason
+    assert "denied OUTRIGHT" not in reason
+    assert "any other exception" not in reason
+    assert "paths.scratch_root" in reason
 
 
 def test_rm_bare_path_allows() -> None:
@@ -251,7 +252,7 @@ def test_rm_deny_message_states_shell_surface_not_capability_boundary() -> None:
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "shell surface" in reason
     assert "not a capability boundary" in reason
-    assert "denied OUTRIGHT" in reason
+    assert "denied for subagents unless every" in reason
 
 
 def test_machine_local_write_deny_message_states_shell_surface_not_capability_boundary() -> None:
@@ -2941,6 +2942,37 @@ def test_settings_home_bin_home_prefixed_allows(launcher) -> None:
     ],
 )
 def test_settings_home_bin_home_prefixed_bad_shapes_still_advise(launcher) -> None:
+    result = _enveloped(guard.check)(_payload(f"{launcher} --flag", agent_type="coordinator:executor"))
+    assert result is not None
+    assert "unresolved" in result["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("name", [".agent-coordinator-settings", ".coordinator-claude-settings"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        '"${{COORDINATOR_SETTINGS_HOME:-$HOME/{n}}}/bin/coordinator-doc-new" --type run-report',
+        '"${{COORDINATOR_SETTINGS_HOME:-${{HOME}}/{n}}}/bin/cross-repo-memo" draft foo',
+        "$HOME/{n}/bin/mise-prep-gate --repo-root repo plan.md",
+        "${{CLAUDE_HOME:-$HOME}}/{n}/bin/mise-prep-gate --repo-root repo plan.md",
+    ],
+)
+def test_settings_home_bin_allows_both_directory_names(name, template) -> None:
+    payload = _payload(template.format(n=name), agent_type="coordinator:executor")
+    assert _enveloped(guard.check)(payload) is None
+
+
+@pytest.mark.parametrize(
+    "launcher",
+    [
+        "$HOME/.agent-coordinator-settings/bin/../../evil",
+        "$HOME/.agent-coordinator-settings/bin/$EVIL",
+        "$HOME/.agent-coordinator-settings/bin/x$(true)",
+        "$HOME/.agent-coordinator-settings-evil/bin/mise-prep-gate",
+        "${COORDINATOR_SETTINGS_HOME:-/tmp/.agent-coordinator-settings}/bin/x",
+    ],
+)
+def test_settings_home_bin_new_name_bad_shapes_still_advise(launcher) -> None:
     result = _enveloped(guard.check)(_payload(f"{launcher} --flag", agent_type="coordinator:executor"))
     assert result is not None
     assert "unresolved" in result["hookSpecificOutput"]["additionalContext"]

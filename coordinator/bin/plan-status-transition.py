@@ -48,14 +48,11 @@ def main(argv: list[str]) -> int:
         return 0
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(f"plan-status-transition: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(
-            f"plan-status-transition: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("plan-status-transition", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     return run_op_main("coordinator_core.ops.plan_status_transition", argv)

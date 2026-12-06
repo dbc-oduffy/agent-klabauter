@@ -515,7 +515,7 @@ def test_outer_publish_sync_must_preserve_the_measured_stamp(tmp_path, monkeypat
     assert not breadcrumb.breadcrumb_path(env.repo).exists()
     starts = []
 
-    def start(root, *, old_stamp, new_stamp):
+    def start(root, *, old_stamp, new_stamp, old_source_head=None, new_source_head=None):
         starts.append((old_stamp, new_stamp))
         assert stamp.read_bytes() == old
         return False
@@ -583,7 +583,8 @@ def test_round_checks_expected_manifest_against_assembled_commit(tmp_path, monke
     rc, err = _run(env)
     if mismatch:
         assert rc != 0, err
-        assert "assembled commit tree differs at 1 path(s): sub-a/payload.txt" in err
+        assert "worktree differs from the expected tree; nothing committed" in err
+        assert "! sub-a/payload.txt: expected " + "0" * 40 in err
         assert head_sha(env.repo) == original
         assert not (env.repo / "sub-a" / "payload.txt").exists()
         assert not (env.repo / manifest_path).exists()

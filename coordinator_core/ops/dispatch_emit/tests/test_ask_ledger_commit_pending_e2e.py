@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -40,7 +41,7 @@ let _stoppedBy = [], _verifications = [], _planHeld = {};
 let _reviewIntegration = { fixes_applied: 0, sidecar_path: 'x' }, _reviewReverify = null, _reviewPrep = { slices: [1] };
 const _waveList = () => (Array.isArray(_reviewWave) ? _reviewWave : []);
 let _reviewWave = [], _deliveryVerdict = null, _deliveryNotRun = null, _waveNotRun = [], _testResult = null;
-let _haltCommit = null; const _commitHaltRecord = async () => null; const _terminalCommitParamsBlock = (p) => JSON.stringify(p);
+let _haltCommit = null; const _commitHaltRecord = async () => null; const _terminalCommitParamsLine = (p) => JSON.stringify(p);
 let _ledger = null, _falsifierResult = null, _falsifierSpec = null, _recoveryWithheld = [], _ledgerSc = null;
 const _refireNextAction = () => {}; const _haltNextActionText = () => '';
 const log = () => {};
@@ -49,6 +50,7 @@ const _viaRoadmap = false, _RUN_TOKEN = '%(token)s', _sizingRel = 'state/sizings
 const _gate = { arm: 'xs' }, _runId = 'run-1', _resumeLedger = null, _preHaltCredit = false, _resumeNoDelta = false;
 const _briefPrecedenceTail = '';
 let _splitExit = null;
+const _lateViaOp = true, _lateFold = { ids: null, ran: false }, _lateFoldTake = () => {}, _lateFoldText = () => '', _docsPrompt = () => '';
 let _lateIds = [], _verifyLateIds = [], _lateLeg = null, _lateUnplanned = [];
 let _ragDegraded = []; const _pmVerbatimIds = []; const _checkpointFixIds = []; const _JUDGE_SCHEMA = {};
 const _lateRead = async () => [];
@@ -64,7 +66,7 @@ let %(owner_rows)s = [];
 %(agent_defs)s
 %(helper)s
 %(cap)s
-const _reqText = {}; let _emptyStageResume = false;
+const _reqText = {}; let _emptyStageResume = false, _fhDeferred = null, _fixerRan = false, _runRagUse = null, _ueUncited = null;
 %(unmet_rows)s
 %(commit_ledger)s
 """
@@ -85,7 +87,10 @@ def _segment(in_run_commit: bool = True, judged: bool = False) -> str:
     start = script.index("  if (!_halted && _manifest && !_manifest.error) {\n    phase(", script.index("phase('Review wave')"))
     ret = script.index("  return { arm:", start)
     stop = script.index("};", script.index("get terminal_commit_cli", ret)) + 2
-    return "if (true) {\n" + script[start:stop]
+    hoisted = "".join(
+        m.group(0) + "\n" for m in re.finditer(r"^const (?:_posixRel|_targetedTests|_docPaths|_owedHandback|_refireCmd|_agentHead\d*|_RX\d+|_PF\d+|_BB\d+) = .*;$", script[:start], re.M)
+    )
+    return hoisted + "if (true) {\n" + script[start:stop]
 
 
 def _run(

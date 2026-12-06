@@ -259,12 +259,12 @@ def _cmd_autonomous_sentinel(argv: list[str]) -> int:
 
     try:
         resolve_session_id = _import_resolve_session_id()
-    except RuntimeError as exc:
-        print(f"misc-session-and-guards.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"misc-session-and-guards.py: coordinator_core.session.core not importable: {exc}",
+            engine_failure.message("misc-session-and-guards.py", exc, effect=engine_failure.EFFECT_NOT_RUN),
             file=sys.stderr,
         )
         return _TRANSPORT_FAIL

@@ -51,7 +51,7 @@ def test_default_script_hoists_the_hook_and_the_guard_calls_it() -> None:
 
 def test_landed_close_skips_the_review_floor_halt_and_the_terminal_commit() -> None:
     script = _script()
-    assert "if (!_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0" in script
+    assert "if (!_fhDeferred && !_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0" in script
     assert "if (!_halted && !_alreadyDelivered) {" in script
     assert "if (_alreadyDelivered && _closeable) { _nextAction = { kind: 'none'" in script
     assert "already_delivered: _alreadyDelivered," in script

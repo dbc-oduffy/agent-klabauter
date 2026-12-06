@@ -179,6 +179,22 @@ def _validate_exit(result: dict) -> int:
     return 0
 
 
+def _transport_failure_text(prog: str, op: str, exc: BaseException) -> str:
+    """Plain engine-failure text for an engine cause; any other error keeps the op's own text."""
+    import engine_failure
+
+    if not engine_failure.is_engine_failure(exc):
+        return f"{prog}: {op} failed (transport error): {exc}"
+    reads = op == _VERBS["census"]
+    timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+    effect = (
+        engine_failure.EFFECT_MAY_HAVE_COMPLETED
+        if timed_out and not reads
+        else engine_failure.EFFECT_NOT_RUN
+    )
+    return engine_failure.message(prog, exc, effect=effect)
+
+
 def _run_validate(prog: str, params: dict, repo_root: str, key: str, wait_s: int) -> int:
     """Call app_session.validate, poll its run_dir for result.json, map exit 0/4/5."""
     op = _VERBS["validate"]
@@ -230,7 +246,7 @@ def _run_validate(prog: str, params: dict, repo_root: str, key: str, wait_s: int
         )
         return _VALIDATE_INCOMPLETE
     except RuntimeError as exc:
-        print(f"{prog}: {op} failed (transport error): {exc}", file=sys.stderr)
+        print(_transport_failure_text(prog, op, exc), file=sys.stderr)
         return _TRANSPORT_FAIL
 
 
@@ -319,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = cc_invoke.route(op, params, repo_root, _no_fallback)
     except RuntimeError as exc:
-        print(f"{prog}: {op} failed (transport error): {exc}", file=sys.stderr)
+        print(_transport_failure_text(prog, op, exc), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     print(json.dumps(result, indent=2, sort_keys=True))

@@ -31,7 +31,10 @@ def main(argv: "list[str] | None" = None) -> int:
         require_dispatch_engine_on_path()
         from coordinator_core.cli_entry import run_op_main
     except (RuntimeError, ImportError) as exc:
-        print(f"record-superseding-review.py: engine unreachable: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("record-superseding-review", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     return run_op_main(
         "coordinator_core.ops.review_mint.supersede", sys.argv[1:] if argv is None else argv

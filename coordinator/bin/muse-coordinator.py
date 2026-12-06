@@ -16,14 +16,29 @@ import time
 from pathlib import Path
 from typing import Mapping, NamedTuple, Optional
 
-_BIN_DIR = str(Path(__file__).resolve().parent)
-if _BIN_DIR not in sys.path:
-    sys.path.insert(0, _BIN_DIR)
-try:
-    from _unimatrix import pty_bar, status_bar_line  # noqa: E402
-    from _unimatrix.pty_bar import clear_row, paint_row  # noqa: E402
-except ImportError:
-    pty_bar = status_bar_line = clear_row = paint_row = None
+def _bind_unimatrix() -> None:
+    """Import the sibling `_unimatrix` package on first use (not at import); absent binds None and disables the bar."""
+    g = globals()
+    if "pty_bar" in g:
+        return
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    try:
+        from _unimatrix import pty_bar as _pb, status_bar_line as _sbl
+        from _unimatrix.pty_bar import clear_row as _cr, paint_row as _pr
+    except ImportError:
+        _pb = _sbl = _cr = _pr = None
+    g.update(pty_bar=_pb, status_bar_line=_sbl, clear_row=_cr, paint_row=_pr)
+
+
+def __getattr__(name: str):
+    """Module attribute access (`mc.pty_bar`) binds the lazy `_unimatrix` names on first read."""
+    if name in ("pty_bar", "status_bar_line", "clear_row", "paint_row"):
+        _bind_unimatrix()
+        return globals()[name]
+    raise AttributeError(name)
+
 
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
 CONTRIBUTOR_FLAG = "--contributor-mode"
@@ -265,11 +280,12 @@ def _read_model_events(log: Path):
 
 
 def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, float | None]:
-    """(model, context % of the model's context limit, estimated USD) from Muse's own session log.
+    """Model, compaction headroom, and estimated USD from Muse's session log and model catalog.
 
     Muse publishes no SessionStatus usage for itself, so the follower reads the native log:
-    the newest `model_completed` event's `estimated_prompt_tokens` over the model catalog's
-    `context_limit` is the context gauge, and its summed usage priced by the catalog's `cost`
+    the newest `model_completed` event's `estimated_prompt_tokens` and an observed compaction
+    threshold (the catalog row's `auto_compact_threshold`; a row with only `context_limit` reads
+    as unknown) give the context gauge, and its summed usage priced by the catalog's `cost`
     (when the catalog prices the model at all) is the estimated spend. Unobserved is None.
     """
     try:
@@ -288,8 +304,10 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
                 continue
             for row in rows:
                 if isinstance(row, dict) and row.get("model_id") == model:
-                    limit, cost = row.get("context_limit"), row.get("cost")
-        pct = 100.0 * latest_prompt / limit if latest_prompt is not None and type(limit) is int and limit > 0 else None
+                    limit, cost = row.get("auto_compact_threshold"), row.get("cost")
+        pct = None
+        if latest_prompt is not None and type(limit) is int and limit > 0:
+            pct = max(0.0, 100.0 * latest_prompt / limit)
         # external-constraint: Muse's catalog prices no model, so these are the published API rates (2026-11-30).
         fallback = {"muse-wonder-1.0": (4.0, 20.0, 0.20, 4.0)}
         rates = None
@@ -310,14 +328,17 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
         return None, None, None
 
 
-def _gauge(pct: float) -> str:
-    filled = max(0, min(5, round(pct / 20)))
-    return "█" * filled + "░" * (5 - filled) + f" {pct:.0f}% ctx"
+def status_row(session_id: str, store=None, facts=None, *, compact: bool = False) -> str:
+    """Render one exact native session, using the router's published name in the visible footer.
+
+    Never raises: any render failure yields the all-unknown row."""
+    try:
+        return _status_row(session_id, store, facts, compact=compact)
+    except Exception:
+        return " · ".join((UNKNOWN, UNKNOWN, UNKNOWN))
 
 
-def status_row(session_id: str, store=None, facts=None) -> str:
-    """`address · [model ·] gauge · ~$usd[ · run <engine run id> <stage>]` for one exact native session UUID; any field
-    that is not observed prints `unknown`, and the registry's absence of the UUID prints `unknown` for the address."""
+def _status_row(session_id: str, store=None, facts=None, *, compact: bool = False) -> str:
     status = None
     try:
         if not _safe_id(session_id):
@@ -330,21 +351,31 @@ def status_row(session_id: str, store=None, facts=None) -> str:
         status = store.read(session_id)
     except Exception:
         status = None
-    address = status.owner.alias if status is not None and status.owner.alias else _registered_name(session_id)
-    if address == UNKNOWN:
-        address = _display_name(session_id) or address
     usd = usage_usd(status.usage) if status is not None else None
     model, pct, log_usd = (facts or _muse_session_facts)(session_id) if _safe_id(session_id) else (None, None, None)
     if usd is None:
         usd = log_usd
-    cells = [address]
-    if model:
-        cells.append(model)
-    cells.append(UNKNOWN if pct is None else _gauge(pct))
-    cells.append(UNKNOWN if usd is None else f"~${usd:.2f}")
-    if status is not None and status.run is not None:
-        cells.append(f"run {status.run.run_id} {status.run.terminal_outcome or status.run.stage}")
-    return " · ".join(cells)
+    _engine_root()
+    from coordinator_core.tui_status.fields import resolve_name, terminal_columns
+    from coordinator_core.tui_status.model import StatusModel, render
+
+    name = None
+    if _safe_id(session_id):
+        name = status.owner.alias if status is not None and status.owner.alias else None
+        name = name or _registered_name(session_id)
+        if name == UNKNOWN:
+            name = _display_name(session_id) or resolve_name("muse", [session_id])
+    status_model = StatusModel(name=name, context_pct=pct, usd=usd, run=status.run if status is not None else None,
+                               model=model)
+    # The relay paints a marker in the first terminal column.
+    return render(status_model, family="muse", columns=terminal_columns(), reserve=1)
+
+
+def reference_model() -> object:
+    """The conformance reference status, built the way `_status_row` builds a session's model."""
+    from coordinator_core.tui_status.model import REFERENCE, StatusModel
+
+    return StatusModel(**{field: getattr(REFERENCE, field) for field in REFERENCE.__dataclass_fields__})
 
 
 def _engine_root() -> str:
@@ -397,6 +428,7 @@ def _launched_line(pid: int) -> str:
         import threading
 
         threading.Thread(target=enroll_at_start, args=(pid,), daemon=True, name="muse-enroll").start()
+    _bind_unimatrix()
     return status_bar_line.line_for_pid("muse", pid, render=status_row)
 
 
@@ -614,6 +646,7 @@ def row_follow(session_id: str, fd: int, *, store=None, lookup=None, size=None, 
 
         lookup = external_registry.lookup
     store = _status_store(store)
+    _bind_unimatrix()
     size = size or (lambda: tuple(os.get_terminal_size(fd)))
     started, seen, gone, last, painted_at, rows = now(), False, 0, None, None, 0
     count = 0
@@ -815,13 +848,15 @@ def _open_terminal() -> int:
 
 def start_row(payload: dict, *, directory: Optional[Path] = None, spawn=None, platform: Optional[str] = None,
               alive=None, ancestors=None) -> bool:
-    """SessionStart hook body: start the one persistent row follower for this session; False when one is
-    already running, the payload has no usable session id, or on POSIX the shim's relay owns the row. win32 is built but unqualified on a live console."""
+    """Start the session's follower when no relay or live follower owns the row.
+
+    `platform` is accepted for caller compatibility; the relay-ownership check no longer consults it.
+    """
     session_id = payload.get("session_id")
     if not _safe_id(session_id):
         return False
-    if (sys.platform if platform is None else platform) != "win32" and pty_bar is not None and (
-            os.environ.get(pty_bar.OWNED_ENV) or _under_relay(directory, ancestors)):
+    _bind_unimatrix()
+    if pty_bar is not None and (os.environ.get(pty_bar.OWNED_ENV) or _under_relay(directory, ancestors)):
         return False
     if (alive or _follower_alive)(_row_pidfile(session_id, directory), session_id):
         return False
@@ -856,6 +891,7 @@ def _run_follower(session_id: str, directory: Optional[Path] = None, host_pid: O
 
 def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] = None,
          platform: Optional[str] = None) -> int:
+    _bind_unimatrix()
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == [FOLLOW_RUN_FLAG]:
         if len(raw) != 4 or not all(_safe_id(a) for a in raw[1:]):
@@ -904,19 +940,28 @@ def main(argv: Optional[list[str]] = None, environ: Optional[Mapping[str, str]] 
     notice = untrusted_workspace_line(os.getcwd(), env, plat)
     if notice:
         print(notice, file=sys.stderr)
-    if plat == "win32":
-        return subprocess.call(command)
-    if pty_bar is not None:
+    # The native shim needs the ordinary Windows launch path; ConPTY starts a process image.
+    batch_shim = plat == "win32" and os.path.splitext(command[0])[1].lower() in (".bat", ".cmd")
+    bar_enabled = pty_bar is not None and command[1:2] != ["exec"]
+    if bar_enabled:
         pty_bar.drop_owned()
+    if bar_enabled and not batch_shim:
+        host = pty_bar
+        if plat == "win32":
+            from _unimatrix import conpty_bar
+
+            host = conpty_bar
         started = []
         try:
-            proxied = pty_bar.run_with_bar(command, _launched_line,
-                                           on_start=lambda child: (started.append(child.pid), _mark_relay(child)))
+            proxied = host.run_with_bar(command, _launched_line,
+                                        on_start=lambda child: (started.append(child.pid), _mark_relay(child)))
         finally:
             for pid in started:
                 _unmark_relay(pid)
         if proxied is not None:
             return proxied
+    if plat == "win32":
+        return subprocess.call(command)  # popup-intentional-last-resort: Muse shares the invoking console
     os.execv(command[0], command)
     return 0
 

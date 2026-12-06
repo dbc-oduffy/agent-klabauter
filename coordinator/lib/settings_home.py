@@ -17,7 +17,8 @@ Precedence (most-specific first):
   COORDINATOR_SETTINGS_HOME  — explicit override (sandboxes/CI/XDG users)
   CLAUDE_HOME, falling back to the platform home directory (Path.home() —
     USERPROFILE on Windows, HOME or the passwd entry on POSIX), with
-    `.coordinator-claude-settings` appended — sibling to ~/.claude
+    `.agent-coordinator-settings` appended (the legacy
+    `.coordinator-claude-settings` when only that exists) — sibling to ~/.claude
 
 Both env overrides must name an absolute (rooted) path; a relative value is a
 configuration error and raises ValueError rather than silently anchoring the
@@ -82,17 +83,55 @@ def home_dir() -> str:
     return str(Path.home())
 
 
+SETTINGS_DIR_NAME = ".agent-coordinator-settings"
+LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
+_CUTOVER_CHECK_COMMAND = "python3 -m coordinator_core.install.settings_home_cutover check"
+
+
+def default_settings_home(base: str) -> str:
+    """<base>/.agent-coordinator-settings if it exists, else the legacy directory if it exists, else the new one."""
+    new = os.path.join(base, SETTINGS_DIR_NAME)
+    if os.path.exists(new):
+        return new
+    legacy = os.path.join(base, LEGACY_SETTINGS_DIR_NAME)
+    if os.path.exists(legacy):
+        return legacy
+    return new
+
+
+def settings_home_basename() -> str:
+    """Leaf name of the default settings home on this box."""
+    return os.path.basename(default_settings_home(home_dir()))
+
+
+def _stale_legacy_override(override: str) -> str | None:
+    norm = os.path.normcase(os.path.normpath(override))
+    if os.path.basename(norm) != os.path.normcase(LEGACY_SETTINGS_DIR_NAME):
+        return None
+    try:
+        base = home_dir()
+    except ValueError:
+        return None
+    if norm != os.path.normcase(os.path.normpath(os.path.join(base, LEGACY_SETTINGS_DIR_NAME))):
+        return None
+    new = os.path.join(base, SETTINGS_DIR_NAME)
+    return new if os.path.exists(new) else None
+
+
 def settings_home() -> str:
     """Return the absolute settings-home root path. No side effects.
 
     Precedence:
-      COORDINATOR_SETTINGS_HOME (if non-empty) -> use verbatim
-      else <home_dir()>/.coordinator-claude-settings
+      COORDINATOR_SETTINGS_HOME (if non-empty) -> use verbatim, except an
+        override equal to the legacy default while the new directory exists,
+        which resolves to the new one
+      else default_settings_home(home_dir())
     """
     override = os.environ.get("COORDINATOR_SETTINGS_HOME", "")
     if override:
-        return _require_rooted("COORDINATOR_SETTINGS_HOME", override)
-    return os.path.join(home_dir(), ".coordinator-claude-settings")
+        _require_rooted("COORDINATOR_SETTINGS_HOME", override)
+        return _stale_legacy_override(override) or override
+    return default_settings_home(home_dir())
 
 
 def settings_home_realpath(path: str) -> str:
@@ -106,6 +145,29 @@ def _is_absent_or_empty_husk(path: str) -> bool:
         return not os.listdir(path)
     except OSError:
         return True
+
+
+def warn_legacy_settings_home_beside_new() -> bool:
+    """Print one stderr line when a non-empty legacy settings dir sits beside the new one; return whether it did.
+
+    Reports only: raising would stop coordinator-settings-home on the whole box.
+    """
+    try:
+        base = home_dir()
+        new = os.path.join(base, SETTINGS_DIR_NAME)
+        legacy = os.path.join(base, LEGACY_SETTINGS_DIR_NAME)
+        if _is_absent_or_empty_husk(new) or _is_absent_or_empty_husk(legacy):
+            return False
+        if settings_home_realpath(legacy) == settings_home_realpath(new):
+            return False
+    except (OSError, ValueError):
+        return False
+    print(
+        f"coordinator-settings-home: legacy {legacy} still holds content beside {new}; "
+        f"resolving {new}. Run: {_CUTOVER_CHECK_COMMAND}",
+        file=sys.stderr,
+    )
+    return True
 
 
 def check_machine_local_divergence() -> None:
@@ -123,6 +185,7 @@ def check_machine_local_divergence() -> None:
     layer (C3): a symlink at ~/.claude/machine-local -> <settings-home>/machine-local
     resolves to the same realpath and MUST NOT trigger fail-loud.
     """
+    warn_legacy_settings_home_beside_new()
     legacy = os.path.join(home_dir(), ".claude", "machine-local")
     new = os.path.join(settings_home(), "machine-local")
 

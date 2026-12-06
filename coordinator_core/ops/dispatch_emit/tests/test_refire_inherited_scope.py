@@ -174,6 +174,7 @@ def test_malformed_manifest_inherits_nothing(tmp_path):
 import pytest  # noqa: E402
 
 from coordinator_core.ops.dispatch_emit import land_run  # noqa: E402
+from coordinator_core.write_guards import _doctrine_edit_sentinel  # noqa: E402
 from coordinator_core.ops.dispatch_emit.ask_contract import (  # noqa: E402
     ASK_MANIFEST_MARKER,
     DELIVERY_NOTE_DIR,
@@ -187,7 +188,8 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import repo 
 
 _OWN = "pkg/model.py"
 _FIXED = "pkg/fixed.py"
-_BREACH = "pkg/breach.py"
+_ORDINARY_BREACH = "pkg/breach.py"
+_BREACH = "pkg/" + sorted(_doctrine_edit_sentinel.DOCTRINE_BASENAMES)[0]
 _SIZING = "state/sizings/2026-10-25-inherit.yaml"
 
 
@@ -253,3 +255,58 @@ def test_land_run_refire_still_withholds_a_non_inherited_footprint_breach(repo, 
     assert out["footprint_breach"] == [_BREACH], out
     assert out["stranded"] == {"X1": [_BREACH]}, out
     assert _BREACH not in prod._tree(repo)
+
+
+def test_land_run_refire_lands_an_ordinary_footprint_breach(repo, _live, monkeypatch):  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    _stage_refire(repo, (_ORDINARY_BREACH,))
+    prod._write(
+        repo, _SIZING,
+        "schema: sizing-object\nintent: Test intent.\nestimate:\n  tshirt: S\n  provisional: true\n"
+        "route: spec-dispatch\ndetents: []\nfork: null\nxl_exit: null\nstatus: routed\n"
+        "premise:\n  provenance: read\n  evidence: fixture\npm_verbatims:\n- turn: 1\n  text: ship it\n",
+    )
+    rl.start(repo, prod.RUN, all_of_pm_ask=False)
+    rl.bind(repo, prod.RUN, _SIZING)
+    monkeypatch.setattr(land_run, "_footprint_fence", lambda *a, **k: {"recorded": True, "breach": [_ORDINARY_BREACH]})
+
+    out = prod._land(
+        repo, resume_ledger={"run_id": RUN, "sizing": _SIZING},
+        ledger_verdict={"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "fixture"}]},
+    )
+
+    assert out.get("committed") is True and out.get("refused") is None, out
+    assert "footprint_breach" not in out, out
+    assert _ORDINARY_BREACH in prod._tree(repo, out["sha"])
+
+
+def _adopt(tmp_path: Path, run_id: str, rel: str) -> None:
+    from coordinator_core.ops.dispatch_emit.adopted_draft import record_adoption
+    from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
+
+    git = tmp_path / ".git"
+    (git / "objects").mkdir(parents=True, exist_ok=True)
+    (git / "refs" / "heads").mkdir(parents=True, exist_ok=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    home = tmp_path / "state" / "warp" / run_id
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "run.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / rel).write_bytes(b"draft\n")
+    assert record_adoption(tmp_path, home / "run.json", {rel: fingerprint(tmp_path, rel)})
+
+
+def test_an_adopted_path_is_dropped_from_the_inherited_map_and_a_cotenant_path_stays(tmp_path):
+    _halt(tmp_path, {"a/draft.py": "content-withheld", "a/other.py": "content-withheld"})
+    _adopt(tmp_path, "ask-20261025T000000-bbbbbb", "a/draft.py")
+
+    got = inherited_scope(tmp_path, {"run_id": RUN}, "ask-20261025T000000-bbbbbb")
+
+    assert got == {"a/other.py": ORIGIN_PREDECESSOR_WITHHELD}
+
+
+def test_without_an_adoption_record_every_withheld_path_is_inherited(tmp_path):
+    _halt(tmp_path, {"a/draft.py": "content-withheld"})
+
+    assert inherited_scope(tmp_path, {"run_id": RUN}, "ask-20261025T000000-bbbbbb") == {"a/draft.py": ORIGIN_PREDECESSOR_WITHHELD}

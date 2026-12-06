@@ -81,10 +81,11 @@ def test_doe_shaped_tree_places_through_the_seam(tmp_path, monkeypatch, capsys):
     )
     err = capsys.readouterr().err
     assert rc == 6
-    assert "unresolvable" not in err
+    assert "engine route:" not in err
 
 
-def test_doe_shaped_tree_with_unresolved_engine_exits_2(tmp_path, monkeypatch, capsys):
+def test_doe_shaped_tree_with_unresolved_engine_exits_2(tmp_path, monkeypatch, capsys, tmp_path_factory):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path_factory.mktemp("settings")))
     bin_dir = _doe_shaped_mirror(tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setenv("GTTI_TEST_ENGINE", "")
@@ -93,7 +94,9 @@ def test_doe_shaped_tree_with_unresolved_engine_exits_2(tmp_path, monkeypatch, c
         ["--session-id", "s1", "--repo-root", str(tmp_path), "--turn-ended-at", "1.0", "--outcome", "cleared"]
     )
     assert rc == 2
-    assert "unresolvable" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.startswith("engine route: gem-triage-turn-intent did not run because the coordinator engine was not found")
+    assert "engine root unresolved" not in err
 
 
 def _publish_rewritten(text):

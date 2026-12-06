@@ -20,7 +20,7 @@ from coordinator_core.ops.dispatch_emit import ask_gate, ask_stage
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
+from coordinator_core.ops.dispatch_emit.ask_compose import script_carries_late_leg
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import repo as _bare_repo
 from coordinator_core.ops.dispatch_emit.tests.test_late_revise_row_judged_e2e import (
@@ -63,6 +63,7 @@ def repo(_bare_repo, monkeypatch):
     (_bare_repo / ".git").mkdir()
     monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
     _put(_bare_repo, tshirt="M", route="plan", accepted=ACCEPTED, plan=PLAN_REL)
     rl.start(_bare_repo, RUN)
     rl.bind(_bare_repo, RUN, REL, ask_text="the first ask")
@@ -147,10 +148,7 @@ def test_a_note_revised_into_a_live_briefed_run_is_dispatched_with_its_brief_and
 def test_a_script_without_the_late_leg_refuses_the_revise_with_run_will_not_read(repo):
     _plan(repo)
     _stage(repo)
-    script = _compose()
-    marker = rl._LATE_LEG_MARKER
-    assert marker in script
-    (record_dir(repo, RUN) / COMPOSED_SCRIPT_FILE).write_text(script.replace(marker, "_noLeg = async (_ids) =>"), encoding="utf-8")
+    rl.write_late_leg_witness(record_dir(repo, RUN), False)
     out = rl._handler({"run_id": RUN, "verbatim": NOTE}, repo_root=repo)
     assert out["will_not_read"] is True and out["briefed"] is True
     assert {"input": "verbatim", "reason": "run_will_not_read"} in out["refused"]
@@ -160,6 +158,10 @@ def test_a_script_without_the_late_leg_refuses_the_revise_with_run_will_not_read
 def test_the_composed_script_with_the_late_leg_accepts_the_same_revise(repo):
     _plan(repo)
     _stage(repo)
-    (record_dir(repo, RUN) / COMPOSED_SCRIPT_FILE).write_text(_compose(), encoding="utf-8")
+    rl.write_late_leg_witness(record_dir(repo, RUN), script_carries_late_leg(None))
     out = rl._handler({"run_id": RUN, "verbatim": NOTE}, repo_root=repo)
     assert out["refused"] == [] and "will_not_read" not in out and out["briefed"] is True
+
+
+def test_the_stop_after_script_carries_no_late_leg_and_the_default_one_does():
+    assert script_carries_late_leg(None) is True and script_carries_late_leg("plan") is False

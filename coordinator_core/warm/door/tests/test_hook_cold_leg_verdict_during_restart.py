@@ -35,6 +35,7 @@ from coordinator_core.warm.tests.test_door_read_deadline_posix import (
     _make_stub_engine_root as _make_posix_stub_engine_root,
     _socket_path_for,
     runtime_base,  # noqa: F401 -- fixture
+    runtime_base_scope,
 )
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -208,7 +209,16 @@ def cold_engine(tmp_path_factory):
         settings.mkdir()
         env = isolated_clone.engine_env(clone)
         env.update({"COORDINATOR_ENGINE_ROOT": str(clone), "COORDINATOR_SETTINGS_HOME": str(settings)})
-        yield clone / "coordinator" / "bin" / "hook-run.py", env
+        with runtime_base_scope(prefix="c3rb-", also_named=(clone,)) as warm_base:
+            env["COORDINATOR_WARM_RUNTIME_BASE"] = str(warm_base)
+            # trap: an unrun clone has no bytecode cache; its first door run compiles every module and misses 500 ms.
+            subprocess.run(
+                [sys.executable, str(clone / "coordinator" / "bin" / "hook-run.py"), _OP],
+                input=_payload("echo hi"), capture_output=True, timeout=120, cwd=str(clone),
+                env={**env, "COORDINATOR_DOOR_STDIN_MODE": "hook", "COORDINATOR_WARM_SERVER_AUTOSTART": "0"},
+                **no_console_creationflags(),
+            )
+            yield clone / "coordinator" / "bin" / "hook-run.py", env
     finally:
         isolated_clone.rmtree_or_raise(parent, label="cold_leg_verdict_during_restart")
 
@@ -259,6 +269,37 @@ def test_a_bash_payload_gets_a_guard_verdict_on_every_run_while_warm_is_down(
             if listener is not None:
                 listener.close()
         _assert_a_verdict(proc)
+
+
+_SLOW_ENGINE_BACK_DRIVER = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("hook_run_under_test", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+sys.path.insert(0, sys.argv[2])
+spec.loader.exec_module(mod)
+mod._AS_PROCESS_ENTRY = True
+mod._ask_for_the_engine_back = lambda: (mod._release_the_caller(), time.sleep(6))
+sys.exit(mod.main(["hook-run", "hooks.preuse_bash_dispatch"]))
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the release forks; Windows keeps the work inline")
+def test_the_caller_is_released_before_the_post_verdict_engine_ask_finishes(cold_engine):
+    entry, env = cold_engine
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _SLOW_ENGINE_BACK_DRIVER, str(entry), str(entry.parent)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**env, "COORDINATOR_DOOR_STDIN_MODE": "hook"}, cwd=str(entry.parents[2]),
+    )
+    started = time.perf_counter()
+    try:
+        out = proc.communicate(_payload("echo hi"), timeout=30)[0]
+        eof_s = time.perf_counter() - started
+        assert proc.wait(timeout=5) == 0
+    finally:
+        proc.kill()
+    assert json.loads(out.decode("utf-8", "replace")) == {}
+    assert eof_s < 5, f"stdout closed after {eof_s:.1f}s: the verdict waited on the engine ask"
 
 
 def test_a_cold_guard_that_never_answers_keeps_the_loud_pass_floor_and_the_irreversible_deny(

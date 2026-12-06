@@ -145,17 +145,49 @@ def test_the_emit_record_is_live_inside_the_scope_and_gone_after_any_exit(tmp_pa
     assert not minted_run.emit_live(root, RUN)
 
 
-def test_a_dead_pid_record_reads_gone_and_is_removed(tmp_path):
+def test_a_dead_pid_record_reads_gone_and_is_removed(tmp_path, monkeypatch):
+    from coordinator_core.group_em import session_registry
     from coordinator_core.ops.dispatch_emit import minted_run
 
     root = _git_root(tmp_path)
-    child = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    child.wait()
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: False)
     path = minted_run._emit_record_path(root, RUN)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"pid": child.pid, "tid": 1, "run_id": RUN, "token": "x"}), encoding="utf-8")
+    path.write_text(json.dumps({"pid": 4242, "tid": 1, "run_id": RUN, "token": "x"}), encoding="utf-8")
     assert not minted_run.emit_live(root, RUN)
     assert not path.exists()
+
+
+def test_an_aged_record_reads_gone_even_when_its_pid_is_alive_and_a_young_one_reads_live(tmp_path):
+    import os
+    import time
+
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    root = _git_root(tmp_path)
+    path = minted_run._emit_record_path(root, RUN)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"pid": os.getpid(), "tid": 1, "run_id": RUN, "token": "x"}), encoding="utf-8")
+    assert minted_run.emit_live(root, RUN)
+    old = time.time() - minted_run._EMIT_RECORD_MAX_AGE_SECS - 60
+    os.utime(path, (old, old))
+    assert not minted_run.emit_live(root, RUN)
+    assert not path.exists()
+
+
+def test_a_commit_thread_that_dies_records_its_error_in_the_stamp(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    stamps: list = []
+
+    def boom(repo_root, run_id):
+        raise RuntimeError("commit exploded")
+
+    monkeypatch.setattr(failed_fire_halt, "commit_written_halt", boom)
+    assert failed_fire_halt.start_commit("k-err", tmp_path, ["r1"], stamps.append)
+    failed_fire_halt.join_commits()
+    assert stamps and stamps[-1]["committed"] is False
+    assert "commit exploded" in stamps[-1]["error"]
 
 
 def test_a_nested_or_second_emit_never_removes_the_record_a_live_holder_owns(tmp_path):

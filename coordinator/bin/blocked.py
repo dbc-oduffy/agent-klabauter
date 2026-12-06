@@ -25,22 +25,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"blocked.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("blocked.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
     except ImportError as exc:
-        print(
-            f"blocked.py: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("blocked.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     try:
         code = run_op_main("coordinator_core.ops.blocked", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"blocked.py: coordinator_core.ops.blocked not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("blocked.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     return code

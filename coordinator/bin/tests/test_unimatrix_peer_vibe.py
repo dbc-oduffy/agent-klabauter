@@ -222,10 +222,7 @@ def test_wake_refuses_an_empty_spool_a_bad_id_and_a_missing_vibe(tmp_path, launc
     assert launches == []
 
 
-def test_router_delivery_to_a_live_root_queues_and_a_dead_root_neither_queues_nor_wakes(launches, monkeypatch):
-    # A live root is never woken (697caccfe5): its own pre_agent drain hook empties the
-    # spool at its next turn — or instantly when push_inject reached it. Wake serves
-    # dead roots only.
+def test_router_delivery_to_a_live_root_spools_without_a_resume_and_a_dead_root_neither_queues_nor_wakes(launches, monkeypatch):
     vibe = facade._vibe()
     monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: 99)
     out = asyncio.run(vibe.deliver_root({"target": SID, "source_name": "machine-a"}, "via router"))

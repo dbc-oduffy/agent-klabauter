@@ -32,6 +32,10 @@ VRAM_HELD_MIB = 1024.0
 IDLE_LOAD_PCT = 50.0
 BUSY_LOAD_PCT = 80.0
 IDLE_DWELL_S = 900.0
+LONG_LIVED_MIN_PCPU = 0.1
+SYSTEM_COMM_PREFIXES = ("/system/", "/usr/libexec/", "/usr/sbin/", "/usr/lib/", "/sbin/", "/library/apple/", "c:\\windows\\")
+SYSTEM_DAEMON_NAMES = ("systemd", "dbus-daemon", "dbus-broker", "sshd", "cron", "crond", "atd", "rsyslogd", "udevd", "agetty",
+                       "networkd-dispatcher", "polkitd", "irqbalance", "chronyd", "ntpd", "multipathd", "snapd", "containerd", "dockerd")
 FRESH_S = 300.0
 TICK_GAP_S = 3600.0
 _STATE_OK = "ok"
@@ -115,14 +119,26 @@ def _vram_held(row: dict) -> bool:
     return False
 
 
-def _tree_busy(row: dict) -> bool:
-    """True when a hot unattributed ``top_cpu`` process (session ``?``) sits in a tree at least ``IDLE_DWELL_S`` old."""
+def is_system_daemon(comm: object) -> bool:
+    """True when ``comm`` is an OS-supplied binary path (macOS/Linux/Windows system directories) or, for a bare
+    basename as Linux ``ps -o comm`` yields, a ``SYSTEM_DAEMON_NAMES`` entry or ``systemd-*``; never raises."""
+    if not isinstance(comm, str):
+        return False
+    low = comm.lower().replace("/./", "/")
+    if low.startswith(SYSTEM_COMM_PREFIXES):
+        return True
+    return "/" not in low and "\\" not in low and (low in SYSTEM_DAEMON_NAMES or low.startswith("systemd-"))
+
+
+def _long_lived(row: dict) -> bool:
+    """True when a ``top_cpu`` entry with session ``?`` and ``pcpu`` of at least ``LONG_LIVED_MIN_PCPU`` sits in a tree
+    at least ``IDLE_DWELL_S`` old; a zero-pcpu entry or an OS system binary (``fseventsd``) is a resting daemon, not work."""
     top = row.get("top_cpu")
     for entry in top if isinstance(top, list) else []:
-        if not isinstance(entry, dict) or entry.get("session") != "?":
+        if not isinstance(entry, dict) or entry.get("session") != "?" or is_system_daemon(entry.get("comm")):
             continue
         pcpu, age = _num(entry.get("pcpu")), _num(entry.get("tree_age_s"))
-        if pcpu is not None and age is not None and pcpu >= IDLE_LOAD_PCT and age >= IDLE_DWELL_S:
+        if pcpu is not None and age is not None and pcpu >= LONG_LIVED_MIN_PCPU and age >= IDLE_DWELL_S:
             return True
     return False
 
@@ -132,14 +148,15 @@ def is_idle(row: object, now: Optional[float] = None, grants: object = None) -> 
 
     A heterogeneous row carries ``free_cores_by_class`` and ``cores_by_class`` (``{"p": n, "e": n}``):
     half the P-cores free counts, E-cores never make a box idle. A homogeneous row uses ``load_pct``.
-    A row with live sessions or engine runs, a booking in ``grants``, or VRAM held is never idle.
+    A row with live sessions or engine runs, a booking in ``grants``, VRAM held, or a long-lived
+    unattributed process tree is never idle.
     """
     try:
         if not isinstance(row, dict) or row.get("state") != _STATE_OK:
             return False
         if not _fresh(row, time.time() if now is None else now):
             return False
-        if _live(row) or _rows(grants) or _vram_held(row) or _tree_busy(row):
+        if _live(row) or _rows(grants) or _vram_held(row) or _long_lived(row):
             return False
         if _gpu_idle(row):
             return True
@@ -162,7 +179,7 @@ def has_work(row: object, waits: object, grants: object, now: Optional[float] = 
             return False
         if not _fresh(row, time.time() if now is None else now):
             return False
-        if _live(row):
+        if _live(row) or _long_lived(row):
             return True
         load = load_pct(row)
         return load is not None and load >= BUSY_LOAD_PCT

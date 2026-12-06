@@ -123,7 +123,7 @@ def test_one_repo_target_emits_today_s_unkeyed_script(monkeypatch, tmp_path, cap
 
 def test_an_over_cap_split_names_part_files_by_segment_key(monkeypatch, tmp_path, capsys):
     whole, _ = _emit(monkeypatch, tmp_path / "whole", capsys, FIXTURE)
-    monkeypatch.setattr(pipeline_compose, "WORKFLOW_SCRIPT_CAP_BYTES", len(whole.encode("utf-8")) - 1)
+    monkeypatch.setattr(pipeline_compose, "WORKFLOW_SCRIPT_CAP_BYTES", len(whole.encode("utf-8")) * 3 // 4)
     _, reply = _emit(monkeypatch, tmp_path / "split", capsys, FIXTURE)
     parts = reply["parts"]
     assert len(parts) > 1

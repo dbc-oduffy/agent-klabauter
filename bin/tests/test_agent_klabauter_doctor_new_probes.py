@@ -1,6 +1,6 @@
 """
 bin.tests.test_agent_klabauter_doctor_new_probes — Unit tests for the C1b probes added by the
-DR-215 doctor rebuild.
+command-type doctor rebuild.
 
 Covers four probes introduced in C1b, exercising healthy + fault paths via direct
 function calls (no subprocess) — loads bin/agent-klabauter-doctor-probe.py as a module
@@ -80,7 +80,7 @@ class TestResidentDebrisProbe:
     """_run_probe_resident_debris() — debris present/absent paths.
 
     Key invariant: status must NEVER be DEGRADED (debris is harmless-but-stale
-    per DR-215 negative-spec; INFO class matches version-drift advisory treatment).
+    by design; INFO class matches version-drift advisory treatment).
     """
 
     def test_debris_absent_is_pass(
@@ -126,7 +126,7 @@ class TestResidentDebrisProbe:
         )
         assert result.status != mod._DEGRADED, (
             "agent-klabauter.resident.debris must NEVER emit DEGRADED — "
-            "debris is an INFO advisory per DR-215 negative-spec"
+            "debris is an INFO advisory"
         )
         assert result.status != mod._BROKEN, (
             "agent-klabauter.resident.debris must not emit BROKEN for presence of stale debris"
@@ -156,7 +156,7 @@ class TestResidentDebrisProbe:
             assert result.status != mod._DEGRADED, (
                 f"agent-klabauter.resident.debris MUST NEVER emit DEGRADED "
                 f"(got {result.status!r} for root={root!r}); "
-                "debris is harmless-but-stale per DR-215 negative-spec"
+                "debris is harmless-but-stale"
             )
 
     def test_debris_probe_always_emits_parseable_result(self) -> None:
@@ -365,7 +365,7 @@ class TestInvokeSmokeProbe:
 
         `_REPO_ROOT` carries no engine build stamp, so `ipc.py`'s stamp gate
         and `invoke.__main__`'s no-cold-fallback arm refuse dispatch from it
-        by ruling (DR-331, DR-315 § 2). The probe dispatches from the
+        by ruling (DR-331). The probe dispatches from the
         published mirror instead (PASS/BROKEN on the mirror's real health),
         or reports inconclusive when no mirror is registered on this box.
         Grading the clone's own refusal is the one outcome ruled out, and it

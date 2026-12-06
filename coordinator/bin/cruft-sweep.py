@@ -230,10 +230,9 @@ def _bootstrap_engine() -> None:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as _exc:
-        sys.stderr.write(
-            f"cruft-sweep: cannot resolve the engine root for native coordinator_core "
-            f"import: {_exc}\n"
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        sys.stderr.write(message("cruft-sweep", _exc, effect=EFFECT_NOT_RUN) + "\n")
         sys.exit(1)
 
 

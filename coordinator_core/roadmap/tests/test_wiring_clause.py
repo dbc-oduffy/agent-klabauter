@@ -92,6 +92,14 @@ def test_an_interpreter_running_a_script_at_any_repo_path_is_entry_point_and_che
     assert wiring_clause_refusal(text) is None
 
 
+def test_a_typescript_script_run_by_a_ts_runner_is_entry_point_and_check():
+    text = (
+        "Run `pnpm exec tsx scripts/export-player-preview-appearance.ts` to export the preview; "
+        "the export script is the entry point and the checker passes."
+    )
+    assert wiring_clause_refusal(text) is None
+
+
 MCP_EXIT = (
     "the entry point is the `project_semantic_search` MCP tool; "
     "`python -m pytest tests/test_usage_probe_budget.py` passes"

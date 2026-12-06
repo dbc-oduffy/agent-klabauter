@@ -109,6 +109,16 @@ def test_golden_byte_identical() -> None:
     assert script == golden
 
 
+def test_golden_routes_a_ruled_non_actionable_hand_back_into_bookkeep_after_the_ruled_continuation() -> None:
+    golden = _GOLDEN_PATH.read_text(encoding="utf-8")
+    assert golden.index("await _continueRuled();\n_routeStaleRuled();") < golden.index("const _reviewPaths")
+    routed = golden[golden.index("function _routeStaleRuled()"):golden.index("try {\ntry { await runGrind();")]
+    for gate in ("verdict === 'ruled'", "actionable === false", "pmOnly === false", "STALE_RULED_REASONS.includes(h.reason)"):
+        assert gate in routed
+    assert "_bookkeepIds.add(h.row)" in routed and "_bookkeepReady.set(h.row, [])" in routed
+    assert "'fix outcome NOT_REPRODUCED', 'triage verdict needs-judgment'" in golden
+
+
 def test_review_wave_sizes_reviewers_by_committed_row_count() -> None:
     import copy
 
@@ -443,13 +453,13 @@ def test_agent_call_site_count_independent_of_row_count() -> None:
     assert large_bytes < 206 * 1024  # measured 204.7 KiB at 300 rows
 
 
-def test_prep_empty_retry_loop_is_bounded_by_the_attempt_cap() -> None:
-    """The `_prepEmptyAttempts < N` marker names a real bound: N is the attempt cap."""
+def test_prep_empty_retry_loop_backs_off_and_carries_no_attempt_cap() -> None:
     from coordinator_core.ops.review_mint import execute_review as er
 
     loops = [ln for ln in _compose().splitlines() if "while (_prepEmptyNullError(" in ln]
     assert len(loops) == 1
-    assert f"_prepEmptyAttempts < {er._PREP_EMPTY_ATTEMPTS}" in loops[0]
+    assert "_prepEmptyAttempts <" not in loops[0]
+    assert f"{er._PREP_EMPTY_BACKOFF_CEILING_MS}" in loops[0] and "setTimeout" in loops[0]
     assert "_prepEmptyAttempts++" in loops[0]
 
 
@@ -1378,7 +1388,7 @@ def test_every_while_loop_has_a_progress_guarantee_reference() -> None:
     while_lines = [i for i, line in enumerate(script.splitlines()) if re.search(r"\bwhile\s*\(", line)]
     assert while_lines
     lines = script.splitlines()
-    progress_markers = ("_pendingRow", "_queue.length", "workers.length", "_prepEmptyAttempts < ")
+    progress_markers = ("_pendingRow", "_queue.length", "workers.length", "_prepAgain = await _prepAsk()")
     for idx in while_lines:
         window = "\n".join(lines[max(0, idx - 2): idx + 2])
         assert any(marker in window for marker in progress_markers), lines[idx]

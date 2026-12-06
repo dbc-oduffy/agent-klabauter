@@ -299,12 +299,12 @@ def test_machine_local_dir_is_settings_home_slash_machine_local(monkeypatch):
 
 def test_normalize_native_path_converts_msys_mount_form(monkeypatch):
     monkeypatch.setattr("coordinator_core._settings_home._is_windows", lambda: True)
-    assert normalize_native_path("/x/coordinator-content-repo") == Path("C:/coordinator-content-repo")
+    assert normalize_native_path("/q/coordinator-content-repo") == Path("Q:/coordinator-content-repo")
 
 
 def test_normalize_native_path_converts_cygdrive_mount_form(monkeypatch):
     monkeypatch.setattr("coordinator_core._settings_home._is_windows", lambda: True)
-    assert normalize_native_path("/cygdrive/x/coordinator-content-repo") == Path("C:/coordinator-content-repo")
+    assert normalize_native_path("/cygdrive/q/coordinator-content-repo") == Path("Q:/coordinator-content-repo")
 
 
 def test_normalize_native_path_leaves_native_forward_slash_form_unchanged(monkeypatch):
@@ -334,7 +334,7 @@ def test_normalize_native_path_is_noop_on_posix(monkeypatch):
 
 def test_normalize_native_path_drive_root_no_trailing_path(monkeypatch):
     monkeypatch.setattr("coordinator_core._settings_home._is_windows", lambda: True)
-    assert normalize_native_path("/x") == Path("C:/")
+    assert normalize_native_path("/q") == Path("Q:/")
 
 
 def test_legacy_machine_local_dir_is_claude_home_slash_machine_local(monkeypatch):
@@ -494,12 +494,12 @@ def test_claude_config_divergence_raises_on_genuine_divergence(tmp_path, monkeyp
 
 def test_native_path_form_repairs_msys_mount_form(monkeypatch):
     monkeypatch.setattr("coordinator_core._settings_home._is_windows", lambda: True)
-    assert native_path_form("/x/coordinator-content-repo") == "C:/coordinator-content-repo"
+    assert native_path_form("/q/coordinator-content-repo") == "Q:/coordinator-content-repo"
 
 
 def test_native_path_form_repairs_cygdrive_mount_form(monkeypatch):
     monkeypatch.setattr("coordinator_core._settings_home._is_windows", lambda: True)
-    assert native_path_form("/cygdrive/x/coordinator-content-repo") == "C:/coordinator-content-repo"
+    assert native_path_form("/cygdrive/q/coordinator-content-repo") == "Q:/coordinator-content-repo"
 
 
 def test_native_path_form_preserves_native_backslash_form_byte_identical(monkeypatch):
@@ -630,3 +630,23 @@ def test_settings_home_ignores_an_unset_forbid_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert settings_home() == tmp_path / SETTINGS_DIR_NAME
+
+
+def test_census_and_uninstall_resolvers_map_stale_legacy_override(tmp_path, monkeypatch):
+    from coordinator_core import _settings_home as sh
+    from coordinator_core.install import door_serving_census, forwarder_door_census, uninstall_legs
+    from coordinator_core.testing import registry_sandbox
+
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    new = tmp_path / sh.SETTINGS_DIR_NAME
+    new.mkdir()
+    legacy = tmp_path / sh.LEGACY_SETTINGS_DIR_NAME
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(legacy))
+    assert door_serving_census._settings_home_root() == new
+    assert forwarder_door_census._settings_home_root() == new
+    assert uninstall_legs._settings_home_from(str(tmp_path)) == str(new)
+    assert registry_sandbox.live_registry_dir() == new / "machine-local"
+    other = tmp_path / "elsewhere"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(other))
+    assert door_serving_census._settings_home_root() == other
+    assert uninstall_legs._settings_home_from(str(tmp_path)) == str(other)

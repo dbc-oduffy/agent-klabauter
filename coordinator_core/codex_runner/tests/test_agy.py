@@ -314,14 +314,17 @@ def test_exit_with_exhaustion_stderr_is_limit_exhausted(env) -> None:
     assert res.status == "limit_exhausted" and res.fallback == FALLBACK_REVIEWER
 
 
-def test_timeout_kills_the_process_and_fails(env) -> None:
+def test_turn_ends_by_the_agy_process_exit_never_a_deadline(env) -> None:
+    import inspect
+    assert "timeout_s" not in inspect.signature(agy.AgyConversation.__init__).parameters
+    assert not hasattr(agy, "AGY_TIMEOUT_S")
     _, run_dir, _, mp = env
-    mp.setenv("FAKE_AGY_HANG", "1")
-    conv = agy.AgyConversation(run_dir, FAKE, None, timeout_s=0.5).open()
+    mp.setenv("FAKE_AGY_DIE_AFTER", "0")
+    mp.setenv("FAKE_AGY_EXIT", "3")
+    conv = agy.AgyConversation(run_dir, FAKE, None).open()
     try:
-        with pytest.raises(agy.AgyError, match="timed out"):
+        with pytest.raises(agy.AgyError, match="exited 3"):
             conv.send("hi")
-        assert conv.proc.wait(timeout=5) is not None
     finally:
         conv.close()
 

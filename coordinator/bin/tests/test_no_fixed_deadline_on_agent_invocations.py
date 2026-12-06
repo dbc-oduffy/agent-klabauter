@@ -1,7 +1,7 @@
 """Enumerating pin: no agent-invocation site carries a fixed wall deadline.
 
-Scans the named agent-turn functions (and every adapter `deliver`) by AST, and the door's child-wait
-code textually. Probe and handshake bounds are exempt by name in EXEMPT.
+Scans peer turns, adapter deliveries, agent_pipe and codex_runner by AST, and checks emitted
+Verify waits and the door's child waits.
 """
 import ast
 import re
@@ -21,7 +21,7 @@ SITES = {
     ADAPTERS / "agy.py": ["await_reply", "agy_turn", "AgyAdapter.deliver"],
     BIN / "unimatrix-peer-agy.py": ["agy_turn"],
     BIN / "unimatrix-peer-codex.py": [
-        "WsClient.call", "exec_turn", "queue_turn", "stdio_turn", "codex_turn"],
+        "WsClient.call", "exec_turn", "queue_turn", "stdio_turn", "codex_turn", "_prime_face"],
     CORE / "agent_pipe" / "acp.py": ["AcpDriver.__init__", "AcpDriver.prompt"],
     CORE / "agent_pipe" / "codex_app_server.py": ["deliver", "CodexAppServerDriver.__init__"],
     CORE / "codex_runner" / "grok.py": ["_read_stream", "review_run"],
@@ -31,7 +31,7 @@ SITES = {
 # Named bounds that are not model-turn deadlines: handshake, probe or leg-socket delivery bounds.
 EXEMPT = {
     "to_leg": "leg-socket handshake write, not a model turn",
-    "start_thread": "codex thread-start handshake",
+    "start_thread": "codex initialize and thread/start handshakes",
     "socket probes": "create_connection/settimeout/join bounds on a probe",
 }
 
@@ -256,16 +256,64 @@ def test_new_adapter_deliver_with_deadline_is_red():
 
 # --- full enumeration of coordinator_core/agent_pipe and coordinator_core/codex_runner ------------
 
-FULL_DIRS = [CORE / "agent_pipe", CORE / "codex_runner"]
+FULL_PACKAGES = ("agent_pipe", "codex_runner")
 
-FULL_EXEMPT_FILES = {
-    "workflow.py": "run_agent caller-budgeted deadline (timeout_s=3600, capped at 86400): the separate long "
-                   "fallback, distinct from the 600-second agent-turn incident",
+# An entry identifies one existing handshake, probe, poll or cleanup bound.
+FULL_EXEMPT_BOUNDS = {
+    "agent_pipe/acp.py": {
+        ("AcpDriver.__init__", "handshake_timeout_s", "HANDSHAKE_TIMEOUT_S"),
+        ("AcpDriver.__init__", "request_timeout_s", "REQUEST_TIMEOUT_S"),
+        ("AcpDriver._request", "q.get", "timeout_s"),
+        ("AcpDriver.shutdown", "proc.wait", "5"),
+    },
+    "agent_pipe/bridge.py": {
+        ("Delivery.wait", "self.handle.wait", "timeout"),
+        ("serve", "stop.wait", "poll_s"),
+    },
+    "agent_pipe/codex_app_server.py": {
+        ("_Conn.next_message", "self.inbox.get", "wait"),
+        ("_connect", "timeout", "_HANDSHAKE_TIMEOUT_S"),
+        ("_connect", "conn.upgraded.wait", "0.05"),
+        ("_connect", "proc.wait", "min(5, timeout)"),
+        ("enqueue", "_connect", "0.2"),
+        ("submission_state", "_connect", "0.2"),
+    },
+    "agent_pipe/live.py": {("find_live", "run", "_TIMEOUT_S")},
+    "codex_runner/agy.py": {
+        ("read_api_key", "run", "10"),
+        ("AgyConversation.close", "self.proc.wait", "CLOSE_GRACE_S"),
+        ("AgyConversation.close", "self._reader.join", "CLOSE_GRACE_S"),
+    },
+    "codex_runner/usage_index.py": {("UsageIndex._connect", "sqlite3.connect", "1.0")},
+    "codex_runner/resolve.py": {("login_status_mode", "run", "LOGIN_STATUS_TIMEOUT_S")},
+    "codex_runner/sandbox_preflight.py": {("check_workspace_write", "proc.wait", "PROBE_CAP_S")},
+    "codex_runner/workflow.py": {
+        ("_enter_agy_startup_gate", "held_lock", "_AGY_STARTUP_LOCK_WAIT_S"),
+        ("_agy_startup_settle", "proc.wait", "_AGY_STARTUP_SETTLE_S"),
+        ("_NativeThreadObserver._watch", "self.stop.wait", "0.02"),
+        ("_NativeThreadObserver.finish", "self.thread.join", "2"),
+        ("_run_admitted", "slot_wait.request_and_wait", "min(remaining(), slot_wait.SLOT_WAIT_TIMEOUT_S)"),
+        ("_run_admitted._watch", "watchdog_done.wait", "_STALL_POLL_S"),
+        ("_run_admitted", "observer.thread.join", "2"),
+        ("_provider_stream", "collector.wait", "5"),
+        ("_append_canonical_usage", "held_lock", "0.05"),
+        ("_record_execution", "held_lock", "0.05"),
+        ("_budget_gateway_argv", "http.client.HTTPConnection", "0.5"),
+        # Existing workflow child and retry budgets are outside C7's production writes.
+        ("run_agent", "timeout_s", "3600"),
+        ("run_agent", "_run_admitted", "max(timeout_s - (time.monotonic() - started), 0.001)"),
+        ("run_agent", "_run_admitted", "stall_window_s"),
+        ("run_agent", "run_agent", "remaining"),
+        ("_run_admitted", "proc.communicate", "remaining()"),
+    },
 }
 
 
-def _full_files():
-    return sorted(p for d in FULL_DIRS for p in d.glob("*.py") if p.name not in FULL_EXEMPT_FILES)
+def _full_files(core=CORE):
+    return sorted(
+        path for package in FULL_PACKAGES for path in (core / package).rglob("*.py")
+        if "tests" not in path.relative_to(core / package).parts
+    )
 
 
 def _num_constants(tree):
@@ -280,54 +328,85 @@ def _num_constants(tree):
     return out
 
 
-def _resolve(node, consts):
-    if _is_num(node):
-        return node.value
-    if isinstance(node, ast.Name):
-        return consts.get(node.id)
-    return None
+def _scoped_nodes(node, scopes=()):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        scopes = (*scopes, node)
+    yield node, scopes
+    for child in ast.iter_child_nodes(node):
+        yield from _scoped_nodes(child, scopes)
 
 
-def scan_full_module(tree):
-    """Violations anywhere in a module: a wall bound above the ceiling as constant, default or timeout kwarg."""
-    consts = _num_constants(tree)
+def scan_full_module(tree, module=""):
+    """Find bounded defaults and waits throughout a production module."""
     out = []
-    for name, v in consts.items():
+    exempt = FULL_EXEMPT_BOUNDS.get(module, ())
+    for name, v in _num_constants(tree).items():
         upper = name.upper()
-        if ("TIMEOUT" in upper or upper.endswith("_IDLE_S")) and v > MODULE_CONSTANT_CEILING:
+        if (module, name, v) == ("codex_runner/workflow.py", "STALL_WINDOW_S", 900.0):
+            continue  # Existing workflow watchdog, outside this row's production writes.
+        if ("TIMEOUT" in upper or upper.endswith(("_IDLE_S", "STALL_WINDOW_S"))) and v > MODULE_CONSTANT_CEILING:
             out.append(f"module constant {name} = {v}")
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            a = fn.args
+    for node, scopes in _scoped_nodes(tree):
+        scope = ".".join(n.name for n in scopes)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
             pos = a.posonlyargs + a.args
             defaults = [None] * (len(pos) - len(a.defaults)) + list(a.defaults)
             for arg, d in list(zip(pos, defaults)) + list(zip(a.kwonlyargs, a.kw_defaults)):
-                v = _resolve(d, consts) if d is not None else None
-                if v is not None and "timeout" in arg.arg.lower() and v > MODULE_CONSTANT_CEILING:
-                    out.append(f"{fn.name}: parameter {arg.arg} defaults to {v}")
-        elif isinstance(fn, ast.Call):
-            f = _name(fn.func)
-            cands = [(k.arg, k.value) for k in fn.keywords if k.arg and "timeout" in k.arg.lower()]
-            if f == "wait_for" and len(fn.args) > 1:
-                cands.append(("timeout", fn.args[1]))
+                if d is None or _bound_ok(d, set()) or not _bound_name(arg.arg):
+                    continue
+                value = ast.unparse(d)
+                if (scope, arg.arg, value) not in exempt:
+                    out.append(f"{scope}: parameter {arg.arg} defaults to {value}")
+        elif isinstance(node, ast.Call):
+            pos = {"wait_for": 1, "communicate": 1, "timeout": 0, "timeout_at": 0, "wait": 0}.get(_name(node.func))
+            cands = [(k.arg, k.value) for k in node.keywords if k.arg and _bound_name(k.arg)]
+            if pos is None and not cands:
+                continue
+            callee = ast.unparse(node.func)
+            if callee in {"asyncio.wait", "concurrent.futures.wait"}:
+                pos = 1
+            if pos is not None and len(node.args) > pos:
+                cands.append(("timeout", node.args[pos]))
+            funcs = [n for n in reversed(scopes) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            none_params = _unbounded_param_names(funcs[0], funcs[1:]) if funcs and cands else set()
             for k, val in cands:
-                v = _resolve(val, consts)
-                if v is not None and v > MODULE_CONSTANT_CEILING:
-                    out.append(f"{f}({k}=...) bounded to {v} at line {fn.lineno}")
+                if not _bound_ok(val, none_params) and (scope, callee, ast.unparse(val)) not in exempt:
+                    out.append(f"{scope}: {callee}({k}=...) bounded at line {node.lineno}")
     return out
 
 
-@pytest.mark.parametrize("path", _full_files(), ids=lambda p: f"{p.parent.name}/{p.name}")
+def _bound_name(name):
+    return name != "timeout_cause" and ("timeout" in name or name in {"idle_s", "deadline_s", "stall_window_s"})
+
+
+@pytest.mark.parametrize("path", _full_files(), ids=lambda p: p.relative_to(CORE).as_posix())
 def test_agent_pipe_and_codex_runner_carry_no_fixed_agent_wall_bound(path):
-    assert scan_full_module(_tree(path)) == []
+    assert scan_full_module(_tree(path), path.relative_to(CORE).as_posix()) == []
 
 
 def test_full_enumeration_covers_both_directories_and_the_named_bounds():
     files = {f"{p.parent.name}/{p.name}" for p in _full_files()}
     assert {"agent_pipe/codex_app_server.py", "agent_pipe/reviewer_run.py", "agent_pipe/acp.py",
-            "codex_runner/review.py", "codex_runner/execute.py", "codex_runner/grok.py"} <= files
-    assert set(FULL_EXEMPT_FILES) == {"workflow.py"}
-    assert (CORE / "codex_runner" / "workflow.py").exists()
+            "codex_runner/review.py", "codex_runner/execute.py", "codex_runner/grok.py",
+            "codex_runner/workflow.py"} <= files
+
+
+@pytest.mark.parametrize("package", ["agent_pipe", "codex_runner"])
+def test_discovers_new_nested_production_module_with_a_short_deadline(tmp_path, package):
+    path = tmp_path / package / "nested" / "new_turn.py"
+    path.parent.mkdir(parents=True)
+    path.write_text("async def turn(ws):\n    await asyncio.wait_for(ws.recv(), 30)\n", encoding="utf-8")
+    assert _full_files(tmp_path) == [path]
+    assert scan_full_module(_tree(path))
+
+
+def test_new_fixed_wait_in_workflow_remains_visible():
+    path = CORE / "codex_runner" / "workflow.py"
+    src = path.read_text(encoding="utf-8")
+    extra = "\ndef new_turn(proc):\n    proc.wait(timeout=20)\n"
+    assert scan_full_module(ast.parse(src), "codex_runner/workflow.py") == []
+    assert scan_full_module(ast.parse(src + extra), "codex_runner/workflow.py")
 
 
 def test_full_scanner_turns_red_on_each_named_bound_shape():
@@ -341,11 +420,47 @@ def test_full_scanner_turns_red_on_each_named_bound_shape():
     assert scan_full_module(ast.parse("def f(proc):\n    proc.communicate(timeout=3600)\n"))
 
 
+def test_execute_agent_wait_regaining_fixed_bound_is_red():
+    path = CORE / "codex_runner" / "execute.py"
+    source = path.read_text(encoding="utf-8")
+    original = "stdout_text, _ = proc.communicate()"
+    assert original in source
+    changed = source.replace(original, "stdout_text, _ = proc.communicate(timeout=3600)", 1)
+    assert scan_full_module(ast.parse(changed), "codex_runner/execute.py")
+
+
 def test_full_scanner_leaves_probe_and_reap_bounds_alone():
-    ok = ("HANDSHAKE_TIMEOUT_S = 15.0\n"
-          "def f(proc, timeout=None):\n    proc.wait(timeout=5)\n    proc.communicate(timeout=timeout)\n"
-          "def g(timeout: float = HANDSHAKE_TIMEOUT_S):\n    pass\n")
-    assert scan_full_module(ast.parse(ok)) == []
+    acp = CORE / "agent_pipe" / "acp.py"
+    assert scan_full_module(_tree(acp), "agent_pipe/acp.py") == []
+    assert scan_full_module(ast.parse("def f(proc, timeout=None):\n    proc.communicate(timeout=timeout)\n")) == []
+
+
+def _verify_waits():
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    return {
+        "scoped tests": emit._verify_test_launch_js("agent('scoped tests')"),
+        "criterion judge": emit._verify_judge_block_js("agent('criterion judge')"),
+        "emit wave tests": emit._owed_gates_green_js(None, repo_root=None, owed_scope={"C1": ["test_a.py"]}),
+        "ask wave tests": ask_compose._wave_tests_green_js(None, repo_root=None, run_id="r1"),
+    }
+
+
+def _verify_violations(script):
+    return re.findall(r"\b(?:Promise\s*\.\s*race|setTimeout)\s*\(|return your test_result within", script)
+
+
+@pytest.mark.parametrize("leg", ["scoped tests", "criterion judge", "emit wave tests", "ask wave tests"])
+def test_emitted_verify_agents_carry_no_fixed_wall_bound(leg):
+    assert _verify_violations(_verify_waits()[leg]) == []
+
+
+def test_emitted_verify_agent_regaining_fixed_result_race_is_red():
+    script = _verify_waits()["criterion judge"]
+    original = "await _judgeCall;"
+    assert original in script
+    raced = "await Promise.race([_judgeCall, new Promise((r) => setTimeout(r, 300000))]);"
+    assert _verify_violations(script.replace(original, raced))
 
 
 # --- door: no long watchdog, child watchdog only on the short-running branch ----------------------
@@ -354,15 +469,23 @@ def _door(name):
     return (DOOR / name).read_text(encoding="utf-8")
 
 
+_POSIX_CHILD_ARM = r'door_wd_arm\(door_wd_seconds\("COORDINATOR_DOOR_TEST_CHILD_S"'
+_POSIX_SHORT_ARM = (
+    r"if \(door_cold_route_is_short\(door_entrypoint_basename\(\), argc, argc > 1 \? argv\[1\] : NULL\)\)"
+    r"\s*\{\s*(" + _POSIX_CHILD_ARM + r"[^\n]+)\s*\}"
+)
+
+
 def door_posix_violations(src):
     out = []
     if re.search(r"CHILD_LONG", src):
         out.append("door_posix.c names a CHILD_LONG deadline")
-    for m in re.finditer(r"door_wd_arm\(door_wd_seconds\(\"COORDINATOR_DOOR_TEST_CHILD_S\"", src):
-        if "door_basename_is_short_running(" not in src[max(0, m.start() - 160):m.start()]:
-            out.append("child watchdog armed outside the short-running branch")
-    if not re.search(r"door_wd_arm\(door_wd_seconds\(\"COORDINATOR_DOOR_TEST_CHILD_S\"", src):
-        out.append("short-running child watchdog arm not found: update the test")
+    arms = {m.start() for m in re.finditer(_POSIX_CHILD_ARM, src)}
+    short_arms = {m.start(1) for m in re.finditer(_POSIX_SHORT_ARM, src)}
+    if arms - short_arms:
+        out.append("child watchdog armed outside the short-running route")
+    if not short_arms:
+        out.append("short-running route child watchdog arm not found")
     return out
 
 
@@ -393,10 +516,39 @@ def test_door_windows_waits_infinitely_for_non_short_child():
     assert door_win_violations(_door("door.c")) == []
 
 
+def _short_table():
+    body = re.search(r"door_short_running_basenames\[\]\s*=\s*\{(.*?)\};", _door("door_core.c"), re.DOTALL).group(1)
+    return set(re.findall(r'"([^"]+)"', body))
+
+
+def _short_predicate():
+    return re.search(r"door_cold_route_is_short\(.*?\n\}\n", _door("door_core.h"), re.DOTALL).group(0)
+
+
+def test_only_two_exact_argv_forms_are_short_and_neither_is_a_launcher():
+    assert _short_table() == {"coordinator-invoke", "coordinator-ceremony-hook"}
+    predicate = _short_predicate()
+    assert 'argc == 2 && strcmp(arg, "ping") == 0' in predicate
+    assert 'strcmp(arg, "--check") == 0' in predicate
+    assert len(re.findall(r"strcmp\(arg,", predicate)) == 2
+    agent_names = re.compile(r"grok|codex|claude|agy|muse|mistral|unimatrix|launch|agent|peer", re.I)
+    assert not [n for n in _short_table() if agent_names.search(n)]
+
+
+def test_short_routes_cannot_own_an_agent_child():
+    root = DOOR.parents[2]
+    ping = (root / "coordinator_core" / "ops" / "ping.py").read_text(encoding="utf-8")
+    assert not re.search(r"subprocess|Popen|os\.system|run_forwarding", ping)
+    hook = (root / "coordinator" / "bin" / "coordinator-ceremony-hook.py").read_text(encoding="utf-8")
+    check = hook.index("    if check_mode:\n        try:\n            from coordinator_core.ceremony_config import launchability")
+    spawn = hook.index("run_forwarding(", check)
+    assert "return 1" in hook[check:spawn] and "return 0" in hook[check:spawn]
+    assert not re.search(r"run_forwarding|subprocess|Popen", hook[:check].split("def main", 1)[1])
+
+
 def test_door_scanners_turn_red_on_regression():
     posix = _door("door_posix.c")
-    armed = re.sub(r"if \(door_basename_is_short_running\(door_entrypoint_basename\(\)\)\) \{\n(\s*door_wd_arm\(door_wd_seconds\(\"COORDINATOR_DOOR_TEST_CHILD_S\".*\n)\s*\}",
-                   r"\1", posix, count=1)
+    armed = re.sub(_POSIX_SHORT_ARM, r"\1", posix, count=1)
     assert armed != posix and door_posix_violations(armed)
     assert door_posix_violations(posix + "\ndoor_wd_arm(DOOR_COLD_CHILD_LONG_DEADLINE_S);\n")
     win = _door("door.c")

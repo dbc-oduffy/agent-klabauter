@@ -52,14 +52,10 @@ def _import_main():
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"detect-hardware: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(1)
-    except ImportError as exc:
-        print(
-            f"detect-hardware: coordinator_core.ops.detect_hardware not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("detect-hardware", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(1)
 
     sys.exit(op_main(sys.argv[1:]))

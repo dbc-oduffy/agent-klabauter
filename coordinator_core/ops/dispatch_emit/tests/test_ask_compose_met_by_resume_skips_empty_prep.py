@@ -149,3 +149,18 @@ def test_gate_reads_met_by_from_the_run_marker(tmp_path: Path, monkeypatch: pyte
     assert ask_gate._landed_met_by(tmp_path, "run-1") == {}
     monkeypatch.setattr(halted_run, "_read", lambda _d: None)
     assert ask_gate._landed_met_by(tmp_path, "run-1") == {}
+
+
+def test_gate_reads_met_by_wired_proof_from_the_run_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    proof = {"command": "python ok.py", "output": "reached"}
+    marker = {"status": "halted", "met_by_wired": {
+        "R1": proof, "R2": {"command": "x", "output": " "}, "R3": {"command": "x"}, "R4": "bare",
+    }}
+    monkeypatch.setattr(halted_run, "_read", lambda _d: marker)
+    assert ask_gate._landed_met_by_wired(tmp_path, "run-1") == {"R1": proof}
+    monkeypatch.setattr(halted_run, "_read", lambda _d: {"status": "halted"})
+    assert ask_gate._landed_met_by_wired(tmp_path, "run-1") == {}
+    monkeypatch.setattr(halted_run, "_read", lambda _d: None)
+    assert ask_gate._landed_met_by_wired(tmp_path, "run-1") == {}

@@ -19,22 +19,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"check-atlas-watch-drift: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-atlas-watch-drift", exc, effect="The drift check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"check-atlas-watch-drift: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-atlas-watch-drift", exc, effect="The drift check did not run; the run continues."), file=sys.stderr)
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.check_atlas_watch_drift", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"check-atlas-watch-drift: coordinator_core.ops.check_atlas_watch_drift not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-atlas-watch-drift", exc, effect="The drift check did not run; the run continues."), file=sys.stderr)
         return 0
     return code
 

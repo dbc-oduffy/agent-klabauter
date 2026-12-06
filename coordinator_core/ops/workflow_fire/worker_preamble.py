@@ -37,20 +37,7 @@ _BARE_ARGV0 = re.compile(
 # Trap: a wrapper that leaves COORDINATOR_ENGINE_ROOT unset makes a child's `import coordinator_core` fail.
 # Trap: engine-site belongs on this process's sys.path only; in the child env it shadows a consumer pytest's own
 # third-party versions (tree-sitter cotenant conflict), so PYTHONPATH carries the engine root alone.
-_BOOTSTRAP = (
-    "import os,runpy,sys;"
-    "from pathlib import Path;"
-    "root=sys.argv.pop(1);"
-    "home=Path(sys.argv.pop(1));"
-    "sys.path.insert(0,root);"
-    "from coordinator_core.install.engine_interpreter import engine_site_dir,stamp;"
-    "site=str(engine_site_dir(home));"
-    "paths=[root,site] if stamp(home)==tuple(sys.version_info[:2]) else [root];"
-    "sys.path[:1]=paths;"
-    "os.environ['PYTHONPATH']=root;"
-    "os.environ['COORDINATOR_ENGINE_ROOT']=root;"
-    "runpy.run_module(sys.argv.pop(1),run_name='__main__',alter_sys=True)"
-)
+_RUNNER_REL = ("coordinator_core", "run_engine_module.py")
 
 
 # A bare `pytest` command word (line start, after a backtick, `&&`, `;` or `|`, followed by a flag or a test path)
@@ -109,7 +96,7 @@ def bind_engine_commands(prompt: str) -> str:
     if not needs_binding(prompt):
         return prompt
     python, root = _engine_command_runtime()
-    argv = (python, "-P", "-c", _BOOTSTRAP, str(root), str(settings_home()))
+    argv = (python, str(root.joinpath(*_RUNNER_REL)), str(root), "--home", str(settings_home()))
     if os.name == "nt":
         prefix = "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv)
     else:

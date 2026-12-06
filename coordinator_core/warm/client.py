@@ -1078,11 +1078,14 @@ CONFIGURED_ROOT_ENV = "COORDINATOR_CLONE_ROOT"
 
 
 def _settings_home() -> Path:
+    base = Path(os.environ.get("CLAUDE_HOME", "").strip() or str(Path.home()))
+    new = base / ".agent-coordinator-settings"
+    legacy = base / ".coordinator-claude-settings"
     home = os.environ.get("COORDINATOR_SETTINGS_HOME", "").strip()
     if home:
-        return Path(home)
-    base = os.environ.get("CLAUDE_HOME", "").strip() or str(Path.home())
-    return Path(base) / ".coordinator-claude-settings"
+        stale = os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale and new.exists() else Path(home)
+    return new if new.exists() or not legacy.exists() else legacy
 
 
 def _settings_configured_root() -> str:
@@ -2229,15 +2232,34 @@ def try_warm_dispatch_no_spawn(
     try:
         result = _try_warm_dispatch_inner(msg, read_deadline_secs, hook_path)
     except Exception as exc:  # noqa: BLE001 -- Backstop 2: never fail the op
-        print(
-            f"[warm-client] preamble failed, falling back to cold: {exc!r}",
-            file=sys.stderr,
-        )
+        if hook_path:
+            print(
+                f"[warm-client] preamble failed, falling back to cold: {exc!r}",
+                file=sys.stderr,
+            )
+        else:
+            _print_preamble_notice(msg.get("method"), exc)
         _record_permanent_preamble_failure(exc)
         result = None
     if result is None:
         _record_cold_fallback(msg.get("method"))
     return result
+
+
+def _print_preamble_notice(op: object, exc: BaseException) -> None:
+    """One plain stderr notice that the op runs the slower route; the raw exception goes to the log."""
+    try:
+        from coordinator_core import engine_failure
+
+        text = engine_failure.message(
+            str(op or "command"),
+            exc,
+            effect="The work still runs here, slower.",
+            cause=engine_failure.RAN_SLOWER,
+        )
+        print("[warm-client] " + text, file=sys.stderr)
+    except Exception:  # noqa: BLE001 -- Backstop 2: the notice never fails the op
+        print("[warm-client] the warm engine could not be reached; running the slower route.", file=sys.stderr)
 
 
 def spawn_wanted() -> bool:

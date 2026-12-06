@@ -34,7 +34,9 @@ def main(argv: list[str]) -> int:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as _exc:
-        print(f"{Path(__file__).name}: AGENT_KLABAUTER_ROOT resolution failed: {_exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message(Path(__file__).name, _exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     from coordinator_core.workday_complete.autonomous_verb import main as _sub_main

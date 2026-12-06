@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -86,3 +87,18 @@ def test_malformed_deferral_is_skipped(root):
 def test_unsafe_run_id_refused(root):
     with pytest.raises(ValueError):
         pmh.write_deferral(root, "../x", {})
+
+
+def test_clear_deferral_reports_whether_the_record_is_gone(root, monkeypatch):
+    pmh.write_deferral(root, RUN, {"k": 1})
+    assert pmh.clear_deferral(root, RUN) is True
+    assert pmh.clear_deferral(root, RUN) is True
+
+    pmh.write_deferral(root, RUN, {"k": 1})
+
+    def refuse(self, *a, **k):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert pmh.clear_deferral(root, RUN) is False
+    assert pmh.pending_deferrals(root) == [(RUN, {"k": 1})]

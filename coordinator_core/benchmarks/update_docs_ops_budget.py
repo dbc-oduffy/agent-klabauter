@@ -6,7 +6,7 @@ repo (a stale subagent sidecar, a resolved queue entry, a wiki, a seeded citatio
 door's: `invoke.from_argv` with `entrypoint=<cli>`, exactly what the warm engine runs. An entrypoint the
 allowlist refuses (`-32007`) takes the door's cold fall-through instead (`route: cold`, the CLI's own launcher
 in a child interpreter). Process time is the tree's user+kernel CPU with the harness's own interpreter and
-imports subtracted; spawn count is the Popen audit count; never wall clock (DR-344).
+imports subtracted; spawn count is the Popen audit count; never wall clock.
 
 The door leg boots an isolated warm engine from the source tree and times `coordinator-invoke ping {}` round
 trips through the installed door, idle (sequential) and under N concurrent callers. Round-trip latency is wall
@@ -267,8 +267,9 @@ def measure_op(op: str, source: Path, repo: Path, scratch: Path) -> dict:
 
 
 def installed_door(name: str = "coordinator-invoke") -> Optional[Path]:
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"), ".coordinator-claude-settings")
+    from coordinator_core._settings_home import settings_home_under
+
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
     for candidate in (Path(home) / "bin" / f"{name}.exe", Path(home) / "bin" / name):
         if candidate.is_file():
             return candidate

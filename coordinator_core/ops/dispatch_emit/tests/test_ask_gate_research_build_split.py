@@ -58,6 +58,7 @@ def test_default_split_prepares_a_research_contract_and_keeps_the_product_contra
 ):
     mixed = "Find the supported format, implement the exporter, and pass its integration test."
     questions = ["Which export format is supported?", "Which fields are required?"]
+    (repo / "docs").mkdir(exist_ok=True)
     _put(
         repo, {**RESEARCH, "value_class": value_class, "questions": questions, "then_build": True},
         pm_verbatims=[{"turn": 0, "text": mixed}],

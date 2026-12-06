@@ -2392,28 +2392,27 @@ def main(argv: "list[str] | None" = None) -> int:
             # every OTHER schema sharing this branch keeps the pre-existing
             # graceful-degrade behavior unchanged.
             # Spec backlink: docs/plans/2026-07-08-project-tracker-render-from-queue.md § Substrate
+            import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+            from engine_failure import NOT_FOUND, message
+
             if schema_name in _WORKSTREAM_STORE_SCHEMAS:
                 print(
-                    f"error: coordinator-queue-append: the engine root unresolvable — "
-                    f"cannot write workstream-store record (schema={schema_name}): {exc}",
-                    file=sys.stderr,
-                )
-                print(
-                    "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
-                    "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
-                    "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
+                    message(
+                        "coordinator-queue-append",
+                        exc,
+                        effect=f"The workstream-store record (schema={schema_name}) was not written.",
+                        cause=NOT_FOUND,
+                    ),
                     file=sys.stderr,
                 )
                 return 1
             print(
-                f"warn: coordinator-queue-append: the engine root unresolvable — "
-                f"skipping meta-repo per-project write: {exc}",
-                file=sys.stderr,
-            )
-            print(
-                "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
-                "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
-                "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
+                message(
+                    "coordinator-queue-append",
+                    exc,
+                    effect="The meta-repo per-project write was skipped; the run continues.",
+                    cause=NOT_FOUND,
+                ),
                 file=sys.stderr,
             )
             return  # exits 0 via normal return from legacy_fn()
@@ -2542,7 +2541,15 @@ def main(argv: "list[str] | None" = None) -> int:
             "queue.append", _op_params, repo_root, _run_legacy_with_write_declaration
         )
     except RuntimeError as _exc:
-        print(f"error: coordinator-queue-append: native transport failed: {_exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        if engine_failure.is_engine_failure(_exc):
+            _timed_out = engine_failure.classify(_exc) == engine_failure.TIMED_OUT
+            _effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if _timed_out else engine_failure.EFFECT_NOT_RUN
+            print(engine_failure.message("coordinator-queue-append", _exc, effect=_effect), file=sys.stderr)
+        else:
+            print(f"error: coordinator-queue-append: native transport failed: {_exc}", file=sys.stderr)
         return 1
 
     # Legacy path: legacy_fn() already handled validate, write, and print(out_path).
@@ -2562,15 +2569,17 @@ def main(argv: "list[str] | None" = None) -> int:
         # the message is branched on queue_scope to avoid claiming "central write" for a
         # non-central skip (Review: code-reviewer — Finding 2).
         _skip_kind = "central" if queue_scope == "central" else "meta-repo per-project"
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import NOT_FOUND, message
+
         print(
-            f"warn: coordinator-queue-append: the engine root unresolvable — "
-            f"skipping {_skip_kind} write: {_native_result.get('reason', 'agent-klabauter root unresolvable')}",
-            file=sys.stderr,
-        )
-        print(
-            "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
-            "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
-            "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
+            "warn: "
+            + message(
+                "coordinator-queue-append",
+                _native_result.get("reason"),
+                effect=f"The {_skip_kind} write was skipped; the run continues.",
+                cause=NOT_FOUND,
+            ),
             file=sys.stderr,
         )
         return

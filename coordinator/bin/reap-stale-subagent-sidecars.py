@@ -215,7 +215,13 @@ def main(argv: Optional[list] = None) -> int:
     try:
         session_live = _resolve_session_live()
     except (RuntimeError, ImportError) as exc:
-        print(f"reap-stale-subagent-sidecars.py: session liveness engine not importable: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(
+            engine_failure.message("reap-stale-subagent-sidecars.py", exc, effect=engine_failure.EFFECT_NOT_RUN),
+            file=sys.stderr,
+        )
         return 2
 
     core = _load_reap_core()

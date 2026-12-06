@@ -62,7 +62,6 @@ class Harness:
                "unimatrixBox": box, "vendor": "claude", "sessionId": f"far-{len(self.servers)}",
                **roster.supervisor_fields(), **roster.far_seen_fields()}
         (self.sessions / f"{len(self.servers)}.json").write_text(json.dumps(row))
-        (self.sessions / roster.key_name(os.getpid(), endpoint)).write_text(json.dumps({"peerToken": "0" * 32}))
 
     async def delivered(self):
         await asyncio.sleep(0.1)
@@ -148,14 +147,24 @@ def test_ambiguous_exact_name_is_never_folded_past(tmp_path, monkeypatch):
     run(tmp_path, monkeypatch, body)
 
 
-def test_miss_carries_same_stem_live_names_and_keeps_peers(tmp_path, monkeypatch):
+def test_miss_carries_nearest_live_names_and_keeps_peers(tmp_path, monkeypatch):
     async def body(h):
         await h.local("theta-one")
+        await h.local("theta-three")
         await h.local("iota")
         resp = await h.send("theta-two")
         assert not resp["ok"] and resp["miss"] is True and "peers" in resp
-        assert resp["same_stem"] == ["theta-one"] and "nearest" not in resp
+        assert "no unique" not in resp["error"] and "theta-two" in resp["error"]
+        assert resp["same_stem"] == ["theta-one", "theta-three"]
         assert not await h.delivered()
+    run(tmp_path, monkeypatch, body)
+
+
+def test_miss_with_no_stem_sharing_session_names_none(tmp_path, monkeypatch):
+    async def body(h):
+        await h.local("iota")
+        resp = await h.send("nu-two")
+        assert not resp["ok"] and resp["miss"] is True and resp["same_stem"] == []
     run(tmp_path, monkeypatch, body)
 
 

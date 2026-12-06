@@ -30,6 +30,40 @@ WAIT_BUDGET_S: float = 0.45
 
 _POLL_S = 0.02
 
+_import_identity: "Optional[tuple]" = None
+
+
+class EngineMoved(ImportError):
+    """The engine tree was swapped under this process after it first imported coordinator_core."""
+
+
+def _unit_identity(engine_root: "Path | str") -> "Optional[tuple]":
+    try:
+        st = os.stat(os.path.join(os.fspath(engine_root), "coordinator_core"))
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def record_import_identity(engine_root: "Path | str") -> None:
+    """Remember the (st_dev, st_ino) of <root>/coordinator_core; unrecorded when the stat fails.
+
+    trap: never key on _engine_stamp; an unchanged file is hard-linked into the staged tree and
+    keeps its inode, while swap_root always renames in a fresh directory.
+    """
+    global _import_identity
+    _import_identity = _unit_identity(engine_root)
+
+
+def tree_moved_since_import(engine_root: "Path | str") -> bool:
+    """True when <root>/coordinator_core is absent or no longer the recorded (st_dev, st_ino).
+
+    One os.stat; False when no identity was recorded.
+    """
+    if _import_identity is None:
+        return False
+    return _unit_identity(engine_root) != _import_identity
+
 # One overrun report per process: a hook that polls repeatedly must not repeat the line.
 _reported_overrun = False
 

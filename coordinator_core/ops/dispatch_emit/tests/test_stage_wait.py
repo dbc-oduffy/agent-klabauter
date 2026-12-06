@@ -426,3 +426,174 @@ def test_stale_record_lock_is_stolen_and_fresh_one_is_not_left_behind(repo) -> N
     os.utime(lock, (old, old))
     assert [w["run_id"] for w in stage_wait.wake_on_end(repo, "b1")] == ["waiter"]
     assert not lock.exists()
+
+
+def _halt_marker(repo: Path, run_id: str, sizing: str, status: str = "halted") -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    marker = record_dir(repo, run_id) / "halted.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"status": status, "halted": "parked", "sizing_rel": sizing}), encoding="utf-8")
+
+
+_SIZING = "state/sizings/waiter.yaml"
+
+
+def _waiter_repo(repo: Path, blockers=("b1",), waiter_marker: str = "") -> None:
+    (repo / _SIZING).parent.mkdir(parents=True, exist_ok=True)
+    (repo / _SIZING).write_text("deliverable_id: dlv-waiter\n", encoding="utf-8")
+    if waiter_marker:
+        _halt_marker(repo, "waiter", _SIZING, waiter_marker)
+    stage_wait.park(repo, "waiter", list(blockers), [], session_id="s1", sizing_rel=_SIZING)
+
+
+def _started_marker(repo: Path) -> Path:
+    return stage_wait._path(repo, "waiter").with_suffix(stage_wait._STARTED_SUFFIX)
+
+
+def test_two_halted_blockers_leave_the_waiter_unspooled_and_unstarted(repo) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    _waiter_repo(repo, ("b1", "b2"), waiter_marker="halted")
+    for blocker in ("b1", "b2"):
+        _halt_marker(repo, blocker, _SIZING)
+    run_token._wake_stage_waiters(repo, "b1")
+    run_token._wake_stage_waiters(repo, "b2")
+    record = stage_wait.read(repo, "waiter")
+    spooled = spool.list_pending(str(repo))
+    assert spooled == []
+    assert record["started"] is False and not _started_marker(repo).exists()
+    assert record["blockers"] == ["b2"]
+    assert "resumed_by" not in record
+
+
+def test_wake_then_resume_spools_the_refire_and_stamps_it(repo) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    _waiter_repo(repo)
+    run_token._wake_stage_waiters(repo, "b1")
+    (entry,) = spool.list_pending(str(repo))
+    record = stage_wait.read(repo, "waiter")
+    assert entry
+    assert record["started"] is True and record["resumed_by"] == "engine" and record["action"] == "refire"
+
+
+def test_obstructed_spool_reopens_the_claim_and_a_sweep_retries_without_a_second_notice(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    _waiter_repo(repo)
+    real = spool.spool_ask
+
+    def refuse(*a, **k):
+        raise OSError("spool unwritable")
+
+    monkeypatch.setattr(spool, "spool_ask", refuse)
+    run_token._wake_stage_waiters(repo, "b1")
+    record = stage_wait.read(repo, "waiter")
+    assert record["started"] is False and "resumed_by" not in record
+    assert not _started_marker(repo).exists()
+    assert [(n["status"], n["run_id"]) for n in _notices(repo, "s1")] == [("started", "waiter")]
+    monkeypatch.setattr(spool, "spool_ask", real)
+    assert [w["run_id"] for w in run_token.sweep_terminal_waiters(repo)] == ["waiter"]
+    assert len(spool.list_pending(str(repo))) == 1
+    assert stage_wait.read(repo, "waiter")["resumed_by"] == "engine"
+    assert _notices(repo, "s1") == []
+    assert run_token.sweep_terminal_waiters(repo) == []
+
+
+def test_a_lost_start_claim_after_admission_returns_nothing_and_leaves_the_record_unstarted(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _waiter_repo(repo)
+    path = stage_wait._path(repo, "waiter")
+    record = stage_wait.read(repo, "waiter")
+    admitted: list = []
+    monkeypatch.setattr(stage_wait, "_admit_halted_waiter", lambda root, rec: admitted.append(rec["run_id"]) or True)
+    _started_marker(repo).write_text("", encoding="utf-8")
+    assert stage_wait._start_cleared(repo, path, record) is None
+    assert admitted == ["waiter"]
+    assert stage_wait.read(repo, "waiter").get("started") is not True
+
+
+def test_landed_waiter_is_started_but_never_stamped_resumed(repo) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    _waiter_repo(repo, waiter_marker="landed")
+    run_token._wake_stage_waiters(repo, "b1")
+    record = stage_wait.read(repo, "waiter")
+    assert record["started"] is True and "resumed_by" not in record
+    assert spool.list_pending(str(repo)) == []
+
+
+def test_waiter_without_a_sizing_is_flagged_attention_never_resumed(repo) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    stage_wait.park(repo, "waiter", ["b1"], [], session_id="s1")
+    run_token._wake_stage_waiters(repo, "b1")
+    record = stage_wait.read(repo, "waiter")
+    assert record["status"] == "attention" and record["attention"]["kind"] == "no_sizing"
+    assert "resumed_by" not in record
+    assert spool.list_pending(str(repo)) == []
+
+
+def test_sweep_releases_a_waiter_parked_behind_a_landed_blocker_whose_token_is_still_held(repo) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    run_token.mint(repo, "b1", "scratch/warp/b1.mjs")
+    assert run_token.is_live(repo, "b1")
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    (record_dir(repo, "b1") / "halted.json").parent.mkdir(parents=True, exist_ok=True)
+    (record_dir(repo, "b1") / "halted.json").write_text(json.dumps({"status": "landed", "sha": "c" * 40}), encoding="utf-8")
+    _waiter_repo(repo)
+    assert [w["run_id"] for w in run_token.sweep_terminal_waiters(repo)] == ["waiter"]
+    assert len(spool.list_pending(str(repo))) == 1
+    record = stage_wait.read(repo, "waiter")
+    assert record["started"] is True and record["resumed_by"] == "engine"
+
+
+def test_sweep_keeps_a_waiter_parked_behind_a_held_token_with_no_landed_marker(repo) -> None:
+    run_token.mint(repo, "b1", "scratch/warp/b1.mjs")
+    _waiter_repo(repo)
+    assert run_token.sweep_terminal_waiters(repo) == []
+    assert stage_wait.read(repo, "waiter")["started"] is False
+
+
+def test_escrowed_launcher_child_is_stamped_resumed_with_no_entry(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    _waiter_repo(repo, waiter_marker="halted")
+    monkeypatch.setattr(run_token, "escrowed", lambda root, run_id: {"run_id": run_id})
+    run_token._wake_stage_waiters(repo, "b1")
+    record = stage_wait.read(repo, "waiter")
+    assert record["started"] is True and record["resumed_by"] == "engine"
+    assert spool.list_pending(str(repo)) == []
+
+
+def _rehalt_marker(repo: Path, run_id: str, kind: str) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    marker = record_dir(repo, run_id) / "halted.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"status": "halted", "halted": kind}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("branch", ["no-sizing", "escrowed"])
+def test_staged_recovery_without_a_release_witness_starts_no_wave(repo, monkeypatch, branch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT
+
+    _rehalt_marker(repo, "waiter", SAME_REASON_REHALT)
+    sizing = _SIZING if branch == "escrowed" else None
+    stage_wait.park(repo, "waiter", ["b1"], [], session_id="s1", sizing_rel=sizing)
+    if branch == "escrowed":
+        monkeypatch.setattr(run_token, "escrowed", lambda root, run_id: {"run_id": run_id})
+    assert stage_wait.wake_on_end(repo, "b1") == []
+    record = stage_wait.read(repo, "waiter")
+    assert record["started"] is False and not _started_marker(repo).exists()
+
+
+def test_staged_recovery_with_a_release_witness_starts_its_wave(repo) -> None:
+    from coordinator_core.ask_spool import record as spool
+
+    _waiter_repo(repo, waiter_marker="halted")
+    run_token._wake_stage_waiters(repo, "b1")
+    assert stage_wait.read(repo, "waiter")["started"] is True
+    assert len(spool.list_pending(str(repo))) == 1

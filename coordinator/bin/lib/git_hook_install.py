@@ -102,7 +102,16 @@ GENERATES = []
 
 _MARKETPLACE_SUFFIX = ".claude/plugins/coordinator-claude/coordinator/bin"
 
-_SETTINGS_MACHINE_LOCAL_SH = '${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/machine-local/'
+# invariant: shim bodies emit `_SETTINGS_HOME_SH_DEF` before any `$_ash` use; the rule is
+# override, else `$HOME/.agent-coordinator-settings`, else the legacy directory while only it exists.
+_SETTINGS_HOME_SH_DEF = (
+    '_ash="${COORDINATOR_SETTINGS_HOME:-}"\n'
+    'if [ -z "$_ash" ] || { [ "${_ash%/}" = "$HOME/.coordinator-claude-settings" ] '
+    '&& [ -d "$HOME/.agent-coordinator-settings" ]; }; then '
+    '_ash="$HOME/.agent-coordinator-settings"; '
+    '[ -d "$_ash" ] || ! [ -d "$HOME/.coordinator-claude-settings" ] || _ash="$HOME/.coordinator-claude-settings"; fi\n'
+)
+_SETTINGS_MACHINE_LOCAL_SH = '${_ash}/machine-local/'
 # Shell `cat` chain: the content-root pointer first (settings-home, then home), then the
 # pre-rename pointer an un-migrated box still carries.
 _CONTENT_ROOT_READ_SH = (
@@ -258,7 +267,7 @@ def _resolve_coord_bin(
     Rung 1: `<bin_dir>/machine-local get plugin.mirrors.coordinator-claude.source_path`
             (or `machine-local` on PATH) → `<source_path>/bin/<script_name>`.
     Rung 2: content-root pointer, durable-first — settings-home
-            (`$HOME/.coordinator-claude-settings/machine-local/.coordinator-content-root`, DR-072),
+            (`$HOME/.agent-coordinator-settings/machine-local/.coordinator-content-root`, DR-072),
             falling back to `$HOME/.claude/.coordinator-content-root`, then the
             pre-rename pointer names — → `<content>/coordinator/bin/<script_name>`.
     Rung 3: `machine-local get repos.agent_klabauter` →
@@ -333,9 +342,14 @@ def _resolve_coord_bin(
                 file=sys.stderr,
             )
 
-    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        home, ".coordinator-claude-settings"
-    )
+    _sh_new = os.path.join(home, ".agent-coordinator-settings")
+    _sh_legacy = os.path.join(home, ".coordinator-claude-settings")
+    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not settings_home or (
+        os.path.exists(_sh_new)
+        and os.path.normcase(os.path.normpath(settings_home)) == os.path.normcase(os.path.normpath(_sh_legacy))
+    ):
+        settings_home = _sh_legacy if os.path.exists(_sh_legacy) and not os.path.exists(_sh_new) else _sh_new
     for pointer_path in (
         os.path.join(settings_home, "machine-local", _CONTENT_ROOT_POINTER),
         os.path.join(home, ".claude", _CONTENT_ROOT_POINTER),
@@ -512,7 +526,10 @@ def _resolve_klabauter_bin_sh(script_name: str) -> Optional[str]:
 # Gen 19: a provider/vendor identity without a session id still reaches
 # provider attribution. Native Codex thread ids follow SESSION_ENV_PRECEDENCE;
 # human commits remain untouched and Claude Code still requires its session id.
-_HOOK_GEN_STAMP = 19
+#
+# Gen 20: the settings-home rung resolves through `_SETTINGS_HOME_SH_DEF`
+# (`.agent-coordinator-settings`); a gen-19 body names only the old directory.
+_HOOK_GEN_STAMP = 21
 
 
 def _hook_gen_stamp_line() -> str:
@@ -655,7 +672,7 @@ def _shim_body(
     # generated on. Reordered 2026-08-19 (gen 3) — see `_shim_body`'s own
     # docstring for why the prior baked-first order left this rung dead.
     settings_home_script = (
-        '${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/'
+        '${_ash}/bin/'
         f'{script_name}'
     )
     agent_klabauter_cand = (
@@ -751,7 +768,8 @@ def _shim_body(
         # An installed `.exe` forwarder is the INTENDED post-install artifact.
         # Running it through an interpreter is a category error, so exec it
         # directly and never enter the interpreter chain at all.
-        f'_fwd="{settings_home_script}.exe"\n'
+        + _SETTINGS_HOME_SH_DEF
+        + f'_fwd="{settings_home_script}.exe"\n'
         '[ -f "$_fwd" ] && exec "$_fwd" "$@"\n'
         # name, with no extension to test. See `_NATIVE_PROBE_DEF`.
         + _NATIVE_PROBE_DEF
@@ -830,7 +848,7 @@ def _append_block(
     # correct on any machine a checkout has moved to. Reordered 2026-08-19
     # (gen 3).
     settings_home_script = (
-        '${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/'
+        '${_ash}/bin/'
         f'{script_name}'
     )
     agent_klabauter_cand = (
@@ -863,6 +881,7 @@ def _append_block(
         '{ _have_py() { [ -f "$1" ] && ! [ "$1" -ef "$1.exe" ] && { IFS= read -r _h1 < "$1" 2>/dev/null || return 1; case "$_h1" in "#!"*) return 0 ;; *) return 1 ;; esac; }; }\n'
         # name, with no extension to test. See `_NATIVE_PROBE_DEF`.
         + _NATIVE_PROBE_DEF
+        + _SETTINGS_HOME_SH_DEF
         + f'_fwd="{settings_home_script}.exe"\n'
         f'[ -f "$_fwd" ] || {{ _native "{settings_home_script}" && '
         f'_fwd="{settings_home_script}"; }}\n'

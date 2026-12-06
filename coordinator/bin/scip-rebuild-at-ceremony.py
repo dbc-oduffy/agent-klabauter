@@ -104,6 +104,19 @@ class EngineUnresolved(RuntimeError):
     """Every rung of the engine resolve ladder missed."""
 
 
+def _engine_failure_line(exc: BaseException, effect: str) -> str:
+    """One-line `engine_failure.message`; an engine that resolved to nothing is `not_found` unless its chain says otherwise."""
+    bin_lib = str(_THIS.parent / "lib")
+    if bin_lib not in sys.path:
+        sys.path.insert(0, bin_lib)
+    import engine_failure
+
+    cause = engine_failure.classify(exc)
+    if cause == engine_failure.REPORTED_ERROR and isinstance(exc, EngineUnresolved):
+        cause = engine_failure.NOT_FOUND
+    return " ".join(engine_failure.message("scip-rebuild", exc, effect=effect, cause=cause).split())
+
+
 def available_memory_gb() -> float | None:
     """Physical memory available to a new process, in GB; None when this host can't say.
 
@@ -138,14 +151,16 @@ _LEASE_NAME = "scip-rebuild-lease.json"  # must equal _LEASE_NAME in publish-rep
 
 def _settings_home() -> Path:
     """Same two-rung precedence every settings-home reader in this repo uses:
-    COORDINATOR_SETTINGS_HOME, else ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings.
-    Pure path arithmetic -- never reads a file to resolve this.
+    COORDINATOR_SETTINGS_HOME, else ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings
+    (the legacy .coordinator-claude-settings while only that exists).
+    Pure path arithmetic -- a stat or two, never a file read.
     """
+    base = Path(os.environ.get("CLAUDE_HOME") or str(Path.home()))
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(override)
-    home = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return Path(home) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _resolve_registry_key(key: str) -> tuple[str | None, str | None]:
@@ -363,7 +378,7 @@ def run(ceremony: str, repo_root: Path) -> str:
     try:
         available = available_memory_gb()
     except EngineUnavailable as exc:
-        return f"scip-rebuild: defect -- coordinator engine unavailable, memory gate cannot run: {exc}"
+        return f"scip-rebuild: defect -- {_engine_failure_line(exc, 'The memory gate could not run, so no rebuild was started.')}"
     floor = _min_available_gb()
     if available is not None and available < floor:
         return (
@@ -413,8 +428,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         print(run(args.ceremony, repo_root))
     except EngineUnresolved as exc:
-        reason = next((s for s in (ln.strip() for ln in str(exc).splitlines()) if s), "")
-        print(f"scip-rebuild: engine-unresolved -- {reason or exc}")
+        print(f"scip-rebuild: engine-unresolved -- {_engine_failure_line(exc, 'The rebuild did not run; the ceremony continues.')}")
         return 1
     except Exception as exc:  # best-effort: never fail the ceremony that called this
         print(f"scip-rebuild: skipped -- unexpected error: {exc}")

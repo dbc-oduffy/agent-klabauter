@@ -1,7 +1,7 @@
 """Registry of halt kinds: which may reach the EM (decision) and which the run remedies itself (mechanical).
 
 A mechanical kind's remedy is already computed by the engine; the run performs it through `remedy_or_halt`
-and halts only once the bounded attempts are spent. `tests/test_no_mechanical_halt_reaches_em.py` fails when a
+and halts only when its attempt failed with no clearance witness. `tests/test_no_mechanical_halt_reaches_em.py` fails when a
 mechanical kind still has an emitting site outside `remedy_or_halt`.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ import re
 from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import rag_use as _rag_use
-from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT
+from coordinator_core.ops.dispatch_emit.ask_contract import HALT_SCOUT_NO_SHELL_CALL, SAME_REASON_REHALT
 from coordinator_core.ops.dispatch_emit.bg_isolation import HALT_BG_ISOLATION_REFUSED
 
 HALT_UE_RETRIEVAL_MISSING = _rag_use.HALT_UE_RETRIEVAL_MISSING
@@ -20,9 +20,6 @@ HALT_UE_PHASE_RETRIEVAL_MISSING = _rag_use.HALT_UE_PHASE_RETRIEVAL_MISSING
 
 DECISION = "decision"
 MECHANICAL = "mechanical"
-
-#: In-run tries before a mechanical remedy's failure is a real failure the EM sees.
-MAX_IN_RUN_REMEDY_ATTEMPTS = 2
 
 #: The remedy of a red test or acceptance: a Sonnet fix leg changes the bytes, then the failing set re-runs in place.
 RED_FIX_REMEDY = "red-fix-leg-then-retest"
@@ -69,6 +66,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "indeterminate": (MECHANICAL, "landing-runs-targeted-retest"),
     "test-verdict-names-no-failure": (MECHANICAL, "landing-runs-targeted-retest"),
     "tests_not_run": (MECHANICAL, "landing-runs-targeted-retest"),
+    "test_relay_invalid": (MECHANICAL, "refire-resumes-kept-work"),
     # Mechanical: the remedy is computed into halted_by.next_action, so the run executes it.
     "REGISTER-ROWS-UNCLAIMED": (MECHANICAL, "replan-claim-omitted-rows"),
     "arm-no-replan-leg": (MECHANICAL, "replan-claim-omitted-rows"),
@@ -86,6 +84,8 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "co_tenant_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
     "uncommitted_foreign_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
     "halt-deferred-on-peer-merge": (MECHANICAL, "retry-halt-commit-after-peer-merge"),
+    # The scout leg ended without a shell call; a refire reruns the scout.
+    HALT_SCOUT_NO_SHELL_CALL: (MECHANICAL, "refire-reruns-the-scout"),
     # ask_compose JS halts: the halted record carries the computed revise-and-refire next_action, so the halt
     # commit keeps the run's work and the refire resumes it.
     "not_closeable": (MECHANICAL, "halt-record-carries-refire-next-action"),
@@ -111,7 +111,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "rag_corpus_down": (DECISION, None),
     # DECISION: a bare refire re-halts until the agents use example-retrieval-repo or the corpus serves.
     "project_rag_unused": (DECISION, None),
-    "project_rag_cadence": (DECISION, None),
+    "project_rag_cadence": (MECHANICAL, "emit-reruns-only-halted-agent-labels"),
     "project_rag_not_serving": (DECISION, None),
     "ue_corpus_gap": (DECISION, None),
     HALT_UE_RETRIEVAL_MISSING: (DECISION, None),
@@ -184,7 +184,6 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     # Unverifiable claims: continuing ships docs whose citations were never checked against the corpus.
     "rag_corpus_down": "code-index corpus down: the docs-check cannot back citations; continuing ships them unchecked",
     "project_rag_unused": "gated agents made no project-rag call: the findings skipped the code index; refire after they call it",
-    "project_rag_cadence": "gated agents called project-rag below the UE cadence: UE claims rest on ungrounded knowledge; refire with regular calls",
     "project_rag_not_serving": "project-rag is not serving: agents cannot ground UE work; restore it, then refire",
     "ue_corpus_gap": "the ue-addon corpus answered empty for the run's UE queries: the knowledge is missing; index it, then refire",
     HALT_UE_RETRIEVAL_MISSING: "a UE-declared run made no UE-corpus retrieval: its UE claims rest on ungrounded knowledge; refire with agents that query the corpus",
@@ -268,19 +267,24 @@ def remedy_or_halt(
     kind: str,
     attempt_fn: Callable[[int], Any],
     halt_fn: Callable[[Sequence[str]], Any],
-    attempts: int = MAX_IN_RUN_REMEDY_ATTEMPTS,
+    cleared: Optional[Callable[[Sequence[str]], bool]] = None,
 ) -> Any:
-    """Run `attempt_fn(n)` up to `attempts` times; return its first non-raising result.
+    """Run `attempt_fn(n)`; return its first non-raising result.
 
-    Every halt site of a mechanical `kind` calls this. `halt_fn(failures)` runs only when the bound is spent,
-    with one message per failed attempt, and its result (or exception) is the caller's halt.
+    Every halt site of a mechanical `kind` calls this. A failed attempt is never retried blind: the next attempt
+    runs only while `cleared(failures)` returns True (a verified-clearance witness). With no `cleared`, or once
+    it returns False, `halt_fn(failures)` runs with one message per failed attempt and its result (or
+    exception) is the caller's held halt. No count bounds the attempts.
     """
     if not is_mechanical(kind):
         raise ValueError(f"remedy_or_halt: {kind!r} is not a mechanical halt kind")
     failures: list[str] = []
-    for n in range(1, max(1, attempts) + 1):
+    n = 0
+    while True:
+        n += 1
         try:
             return attempt_fn(n)
         except Exception as exc:  # a failed attempt is data for the halt record, not a crash
             failures.append(f"attempt {n}: {type(exc).__name__}: {exc}")
-    return halt_fn(failures)
+        if cleared is None or not cleared(failures):
+            return halt_fn(failures)

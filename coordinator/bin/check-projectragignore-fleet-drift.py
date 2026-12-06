@@ -95,10 +95,11 @@ def _own_template_path() -> "Path | None":
 
 
 def _settings_home() -> Path:
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
     explicit = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if explicit:
+    if explicit and not (new.exists() and os.path.normcase(os.path.normpath(explicit)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(explicit)
-    return Path.home() / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _registry_paths() -> list[Path]:

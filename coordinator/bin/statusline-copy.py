@@ -14,25 +14,45 @@ if str(BIN_DIR) not in sys.path:
 from _unimatrix import status_bar_line  # noqa: E402
 
 
-def session_lines(pids: set[int] | None = None) -> list[str]:
-    """One full status line per live registry row (deduplicated by provider and pid); `pids` narrows to those host pids.
+def session_lines(pids: set[int] | None = None, session_id: str | None = None) -> list[str]:
+    """One full status line per live session. A PID filter can match multiple sessions.
 
-    Never raises: an unreadable registry yields [].
+    `session_id` selects one thread by a birth-verified row read; an unknown or ended id yields no lines.
+    An unreadable registry yields no lines.
     """
     try:
-        rows = list(status_bar_line._registry().snapshot().values())
+        registry = status_bar_line._registry()
+        if session_id is not None:
+            row = registry.lookup(session_id)
+            rows = [row] if isinstance(row, dict) else []
+        else:
+            rows = registry.snapshot().values()
     except Exception:
         return []
-    seen: set[tuple[str, int]] = set()
+    try:
+        lib = str(BIN_DIR / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(__file__)
+        from coordinator_core.tui_status.fields import resolve_name
+    except ImportError:
+        # An older engine can format workflow IDs before it publishes canonical routes.
+        resolve_name = None
     lines: list[str] = []
     for row in sorted(rows, key=lambda r: (str(r.get("provider")), str(r.get("session_id")))):
-        provider, pid = row.get("provider"), row.get("pid")
-        if not isinstance(provider, str) or type(pid) is not int or (provider, pid) in seen:
+        provider, sid = row.get("provider"), row.get("session_id")
+        if not isinstance(provider, str) or not isinstance(sid, str):
             continue
-        if pids is not None and pid not in pids:
+        if pids is not None and row.get("pid") not in pids:
             continue
-        seen.add((provider, pid))
-        lines.append(status_bar_line.line_for_pid(provider, pid))
+        route = resolve_name(provider, (sid,)) if resolve_name is not None else None
+        name = route or row.get("name")
+        if not isinstance(name, str) or not name:
+            name = f"{status_bar_line.LABELS.get(provider, provider)} · unnamed"
+        token = status_bar_line._workflow_token(sid)
+        lines.append(f"{name} · {token}" if token else name)
     return lines
 
 
@@ -44,9 +64,11 @@ def osc52(text: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="statusline-copy", description=__doc__)
     parser.add_argument("--pid", type=int, action="append", default=None,
-                        help="only the session registered under this host pid (repeatable)")
+                        help="only sessions registered under this host pid (repeatable)")
+    parser.add_argument("--session-id", default=None,
+                        help="only the session with this exact native thread id")
     args = parser.parse_args(argv)
-    lines = session_lines(set(args.pid) if args.pid else None)
+    lines = session_lines(set(args.pid) if args.pid else None, args.session_id)
     text = "\n".join(lines)
     if text:
         print(text)

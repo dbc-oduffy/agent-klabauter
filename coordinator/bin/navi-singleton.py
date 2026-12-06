@@ -329,7 +329,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         atomic_record, session_registry = _resolve_modules()
     except Exception as exc:  # noqa: BLE001
-        print(f"navi-singleton: engine unresolvable — {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("navi-singleton", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     if args.verb == "claim":

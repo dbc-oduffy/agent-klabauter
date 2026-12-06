@@ -436,3 +436,68 @@ def test_gate_corpus_name_is_real_and_not_a_scrubbable_literal():
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings
     ]
     assert not [s for s in literals if REAL in s or PLACEHOLDER in s]
+
+
+def _write_report(repo, text):
+    path = repo / gate.report_sidecar_path(RUN_ID, LABEL)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_report_name_matches_the_compose_side_literal():
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    assert gate.DOCS_CHECK_REPORT_NAME == ask_compose.DOCS_CHECK_REPORT_NAME
+    assert ask_compose.DOCS_CHECK_REPORT_NAME in "".join(ask_compose._docs_gate_clause(LABEL, "."))
+
+
+def test_pointer_only_reply_citations_are_read_from_the_sidecar_report(env):
+    repo, transcript, call = env
+    transcript([
+        _tool_use("m1", RAG, {"name": "AActor"}),
+        _text("m2", "ok. Sidecar: x"),
+    ])
+    _write_report(repo, "AActor exists [rag: project_cpp_symbol AActor] and [live: inspect L_Main].")
+    out = call()
+    assert out["verdict"] == "citation_unbacked"
+    assert out["unbacked"] == ["[live: inspect L_Main]"]
+    assert out["report_sidecar"] == gate.report_sidecar_path(RUN_ID, LABEL)
+
+
+def test_backed_sidecar_citations_are_ok_and_no_report_means_no_field(env):
+    repo, transcript, call = env
+    transcript([_tool_use("m1", RAG, {"name": "AActor"}), _text("m2", "done")])
+    assert "report_sidecar" not in call()
+    _write_report(repo, "[rag: project_cpp_symbol AActor]")
+    out = call()
+    assert out["verdict"] == "ok" and out["unbacked"] == []
+    assert "report_sidecar" in out
+
+
+def test_pointer_only_reply_with_no_report_is_refused_not_ok(env):
+    repo, transcript, call = env
+    transcript([_tool_use("m1", RAG, {"name": "AActor"}), _text("m2", "ok.\nSidecar: x")])
+    out = call()
+    assert out["verdict"] == "citation_unbacked"
+    assert out["unbacked"] == [gate.MISSING_REPORT_MARKER]
+    _write_report(repo, "[rag: project_cpp_symbol AActor]")
+    assert call()["verdict"] == "ok"
+
+
+def test_markerless_reply_with_no_report_is_judged_on_final_text_alone(env):
+    repo, transcript, call = env
+    transcript([_tool_use("m1", RAG, {"name": "AActor"}), _text("m2", "done [live: inspect L_Main]")])
+    out = call()
+    assert out["verdict"] == "citation_unbacked"
+    assert out["unbacked"] == ["[live: inspect L_Main]"]
+    assert gate.MISSING_REPORT_MARKER not in out["unbacked"]
+    transcript([_tool_use("m1", RAG, {"name": "AActor"}), _text("m2", "done [rag: project_cpp_symbol AActor]")])
+    assert call()["verdict"] == "ok"
+
+
+def test_report_path_is_the_agents_own_sidecar_dir():
+    from coordinator_core.ops.dispatch_emit import agent_sidecar
+
+    assert gate.report_sidecar_path(RUN_ID, LABEL) == (
+        agent_sidecar.sidecar_dir("ask", RUN_ID, LABEL) + gate.DOCS_CHECK_REPORT_NAME
+    )

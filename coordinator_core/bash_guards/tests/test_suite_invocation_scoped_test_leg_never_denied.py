@@ -353,11 +353,11 @@ def test_the_export_wrapper_stem_names_the_engine_module():
 @pytest.mark.parametrize("transcript", [_RUN_TRANSCRIPT, _RUN_TRANSCRIPT_WIN])
 @pytest.mark.parametrize("targets", [[TARGET], [TARGET, OTHER], [TARGET + "::test_a", OTHER + "::test_b"]])
 def test_the_command_the_leg_emits_passes_both_guards(tmp_path, targets, transcript):
-    """The emitted export-run wrapper (module name read from the emitter, not retyped) over named
+    """The emitted export-run wrapper (module name read from the baseline_export module, not retyped) over named
     test files or node ids reaches neither guard's deny."""
-    from coordinator_core.ops.dispatch_emit import emit
+    from coordinator_core.testing import baseline_export
 
-    command = "python -m %s --sha abc123 -- python -m pytest %s" % (emit._BASELINE_EXPORT_MODULE, " ".join(targets))
+    command = "python -m %s --sha abc123 -- python -m pytest %s" % (baseline_export.__name__, " ".join(targets))
     payload = _payload(tmp_path, command, agent_type="coordinator:test-runner", transcript=transcript)
     assert not _denied(suite.check(payload))
     assert not _denied(heavy.check(payload))

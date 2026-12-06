@@ -14,30 +14,28 @@ def _import_runner():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import message
+
+    print("unknown-error")
+    print(
+        message("rollup-derive", exc, effect="The rollup was not derived; the calling step continues."),
+        file=sys.stderr,
+    )
+    return 0
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
-    except RuntimeError as exc:
-        print("unknown-error")
-        print(f"rollup-derive: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 0
-    except ImportError as exc:
-        print("unknown-error")
-        print(
-            f"rollup-derive: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 0
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main("coordinator_core.ops.rollup_derive", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print("unknown-error")
-        print(
-            f"rollup-derive: coordinator_core.ops.rollup_derive not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 0
+        return _engine_failed(exc)
 
     return code
 

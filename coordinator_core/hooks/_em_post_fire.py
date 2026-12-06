@@ -46,6 +46,22 @@ def _now() -> float:
     return time.monotonic()
 
 
+def _native_run_ids(session_id: str, root: str) -> list:
+    """Engine run ids a native (non-harness) session fired, from `native_live_run_ids` with the
+    run this session last judged (`last_engine_run_id`) as the prior. Empty without `root` or on
+    any read failure."""
+    if not root:
+        return []
+    try:
+        from coordinator_core.session import em_turn_count as etc
+        from coordinator_core.session.engine_route_state import native_live_run_ids
+
+        prior = (etc.read_state(root, session_id, None) or {}).get("last_engine_run_id")
+        return native_live_run_ids(root, session_id, prior if isinstance(prior, str) else None)
+    except Exception:
+        return []
+
+
 def live_run_ids(session_id: str, root: str) -> list:
     """Engine run ids this session launched that are neither halted nor landed. Empty on an empty
     id, any read failure, or a scan past `SCAN_BUDGET_S`: the record fails open. Each run's
@@ -61,12 +77,19 @@ def live_run_ids(session_id: str, root: str) -> list:
         live = []
         deadline = _now() + SCAN_BUDGET_S
         harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
-        if not harness_ids and root:
-            native = _native_live_run_id(session_id, root, deadline=deadline)
-            return [native] if native else []
         engine_ids = _engine_run_id_map(session_id)
-        for run_id in harness_ids:
-            engine_id = engine_ids.get(run_id, run_id)
+        candidates = [engine_ids.get(r, r) for r in harness_ids]
+        for native_id in _native_run_ids(session_id, root):
+            if native_id not in candidates:
+                candidates.append(native_id)
+        if not harness_ids and root:
+            try:
+                bound = _native_live_run_id(session_id, root, deadline=deadline)
+            except Exception:
+                bound = None
+            if bound and bound not in candidates:
+                candidates.append(bound)
+        for engine_id in candidates:
             if engine_id in live:
                 continue
             if root:
@@ -391,8 +414,15 @@ def _is_em_row_surface(path: str, base: str, session_id: str) -> bool:
 
         root = os.path.abspath(base)
         harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
-        native = None if harness_ids else _native_live_run_id(session_id, root)
-        for run_id in harness_ids or ([native] if native else []):
+        run_ids = list(harness_ids)
+        run_ids += [r for r in _native_run_ids(session_id, root) if r not in run_ids]
+        try:
+            native = None if harness_ids else _native_live_run_id(session_id, root)
+        except Exception:
+            native = None
+        if native and native not in run_ids:
+            run_ids.append(native)
+        for run_id in run_ids:
             plan = _run_plan_file(root, run_id, session_id)
             if not plan:
                 continue

@@ -37,6 +37,23 @@ def test_main_prints_capabilities_and_sha(monkeypatch, capsys):
     assert "capabilities" in reply["capabilities"]
 
 
+def test_capabilities_include_inbox_pipe():
+    assert "inbox-pipe" in R.CAPABILITIES
+
+
+def test_every_roster_row_carries_the_capabilities_beside_relay_sha(monkeypatch, capsys):
+    import types
+    monkeypatch.setattr(R, "engine_fields", lambda: {})
+    monkeypatch.setattr(R, "load_roster", lambda: types.SimpleNamespace(session_identity=lambda d: {}))
+    monkeypatch.setattr(R, "entries", lambda: iter([(1, {"name": "local-1", "pid": 1}, "1.k.key")]))
+    monkeypatch.setattr(R, "codex_export_refused", lambda d, cache: False)
+    monkeypatch.setattr(R, "_daemon_entries", lambda physical: [])
+    monkeypatch.setattr(R, "_attest_rows", lambda rows, inbox_rows, *_: None)
+    R.roster()
+    row = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert row["capabilities"] == R.CAPABILITIES and row["relay_sha"] == R.relay_sha()
+
+
 def test_every_listed_capability_is_a_parse_mode_verb():
     probes = {"roster": "roster", "source": "source", "specs": "specs", "capabilities": "capabilities",
               "send": "send 1", "send-batch": "send-batch 1", "inbox-mux": "inbox-mux",

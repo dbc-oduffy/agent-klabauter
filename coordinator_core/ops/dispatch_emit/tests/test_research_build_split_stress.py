@@ -94,9 +94,10 @@ def _close(repo, tmp_path, split, **extra):
     scratch = tmp_path / "scratch"
     scratch.mkdir(exist_ok=True)
     (scratch / "final.md").write_text("body\n")
+    (scratch / "synthesis.md").write_text("## why?\n\nBecause.\n\nEvidence: outputs/final.md\n")
     params = {
-        "scratch_dir": str(scratch), "tier": "corpus", "run_id": r["run_id"],
-        "topic_slug": "stress", "outputs": ["final.md"], "sizing": r["sizing"],
+        "scratch_dir": str(scratch), "tier": "corpus", "value_class": "scouts", "run_id": r["run_id"],
+        "topic_slug": "stress", "outputs": ["synthesis.md", "final.md"], "sizing": r["sizing"],
     }
     params.update(extra)
     return asyncio.run(close_handler(params, repo / ".git"))
@@ -108,10 +109,9 @@ def test_happy_path_build_held_until_close_then_released(repo, tmp_path):
     assert _status(repo, r["run_id"]) == contract.STATUS_RUNNING and _status(repo, b["run_id"]) == "unbound"
     assert sibling_hold.predecessor_closed(repo, r["run_id"]) is None
     out = _close(repo, tmp_path, s)
-    assert out["exit_code"] == 0 and out["research_block_dropped"] is True, out
+    assert out["exit_code"] == 0 and out["research_credit"]["run_id"] == r["run_id"], out
     assert out["released_runs"] == [b["run_id"]]
     assert sibling_hold.predecessor_closed(repo, r["run_id"])
-    assert "research" not in yaml.safe_load((repo / r["sizing"]).read_text(encoding="utf-8"))
 
 
 def test_research_halted_never_releases_the_build(repo):

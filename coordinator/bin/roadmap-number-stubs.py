@@ -52,20 +52,23 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"roadmap-number-stubs: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 3
-    except ImportError as exc:
-        print(
-            f"roadmap-number-stubs: coordinator_core.roadmap.number_stubs not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("roadmap-number-stubs", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
 
     try:
         return op_main((sys.argv[1:] if argv is None else argv))
     except Exception as exc:  # noqa: BLE001 — last-resort trampoline guard
-        print(f"roadmap-number-stubs: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, is_engine_failure, message
+
+        if is_engine_failure(exc):
+            print(message("roadmap-number-stubs", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+        else:
+            print(f"roadmap-number-stubs: {exc}", file=sys.stderr)
         return 2
 
 

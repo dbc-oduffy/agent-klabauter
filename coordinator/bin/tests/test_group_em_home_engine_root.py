@@ -90,12 +90,15 @@ def test_refused_home_exits_3(tmp_path, monkeypatch, capsys):
 
 
 def test_unresolved_engine_exits_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     mod = _load_mirror(tmp_path, monkeypatch)
     import engine_bootstrap
 
     monkeypatch.setattr(engine_bootstrap, "_resolve_engine_root", lambda caller_file=None: "")
     assert mod.main(["path"]) == 2
-    assert "unresolvable" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.startswith("engine route: group-em-home did not run because the coordinator engine was not found")
+    assert "engine root unresolved" not in err
 
 
 def _stub_home(gem_home, monkeypatch, home, remote):

@@ -110,13 +110,19 @@ def _destructive(command, cwd):
     )
 
 
-@pytest.mark.parametrize("sub", ["add --pathspec-from-file=list.txt", "add -- a.py"])
+@pytest.mark.parametrize("sub", ["add --pathspec-from-file=list.txt", "add -A", "add -- ."])
 def test_subagent_git_c_into_the_real_repo_names_the_route(world, sub) -> None:
     pad, repo = world
     result = _destructive(f"git -C {repo} {sub}", pad)
     assert result is not None
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
     _assert_names_route_only(_reason(result))
+
+
+def test_git_commit_agent_may_add_an_explicit_pathspec_through_git_c(world) -> None:
+    # 56f47f4d26: a scoped `git -C <repo> add -- <path>` is admitted for the committer.
+    pad, repo = world
+    assert _destructive(f"git -C {repo} add -- a.py", pad) is None
 
 
 def test_git_commit_agent_may_commit_its_supplied_pathspec_through_git_c(world) -> None:

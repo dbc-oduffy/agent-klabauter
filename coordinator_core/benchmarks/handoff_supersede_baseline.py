@@ -26,7 +26,7 @@ subtraction then charges the whole of that import to the op.
 
 `procs` is NOT the spawn count. It counts distinct pids in the job including
 the root, and on Windows each `git` child arrives with a `conhost.exe`
-alongside it (DR-373) — calibrated directly here, a python child spawning
+alongside it — calibrated directly here, a python child spawning
 0/1/2 `git --version` calls reports `procs` 1/3/5. One git spawn costs two job
 processes, so the git count is `(procs - 1) / 2`. Reading `procs - 1` as the
 spawn count doubles it.
@@ -44,7 +44,7 @@ fixture has not cleared it in the fleet.
 
 NEGATIVE SPEC: this module never reports wall clock as a result. `wall_ms` is
 carried for context only — on a box running 50+ concurrent sessions it
-measures peer load, and DR-344's brightline is process time and spawn count.
+measures peer load, and the brightline is process time and spawn count.
 """
 from __future__ import annotations
 

@@ -10,16 +10,23 @@ from __future__ import annotations
 import json
 import os
 import sys
-
-_BIN = os.path.dirname(os.path.abspath(__file__))
-if _BIN not in sys.path:
-    sys.path.insert(0, _BIN)
-
-from _unimatrix.adapters.grok import coordinator_worker, grok_home, take_shown  # noqa: E402
+import types
 
 
-def decide(payload, home=None):
+def _boot() -> "types.ModuleType":
+    """`_unimatrix.adapters.grok` with this script's directory on sys.path."""
+    bin_dir = os.path.dirname(os.path.abspath(__file__))
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    from _unimatrix.adapters import grok
+
+    return grok
+
+
+def decide(payload, home=None) -> "dict | None":
     """Block reason for a completed main-session turn, else None."""
+    grok = _boot()
+    coordinator_worker, grok_home, take_shown = grok.coordinator_worker, grok.grok_home, grok.take_shown
     if not isinstance(payload, dict) or coordinator_worker():
         return None
     if payload.get("subagentType") or payload.get("subagent_type"):

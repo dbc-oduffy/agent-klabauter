@@ -83,9 +83,9 @@ def test_the_pre_planning_leg_sends_research_and_no_writes_and_the_end_leg_sends
     )
     script = compose_pipeline_script(*_segment(), rag_root=ue_repo.as_posix(), belts=belts, **KW)
     pre = script.split("_beltLeg('pre-planning'", 1)[1].split(");", 1)[0]
-    assert "research: true" in pre and "writes:" not in pre
+    assert "writes:" not in pre
     end = script.split("_beltLeg('end-of-run'", 1)[1].split(");", 1)[0]
-    assert "research: false" in end and "writes: _changedPaths" in end
+    assert "writes:" not in end and "_changedPaths" in end
     assert 'const _changedPaths = ["state/scratch/y"]' in script
 
 

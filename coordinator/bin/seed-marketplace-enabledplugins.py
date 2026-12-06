@@ -298,15 +298,16 @@ def _settings_home() -> pathlib.Path:
     """Resolve the coordinator settings-home root.
 
     Precedence: COORDINATOR_SETTINGS_HOME (explicit override) ->
-    ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings. Inline mirror of
-    _machine_local.py::_settings_home() — a plain env-var/path computation,
-    not an in-process import (see module docstring negative-spec).
+    ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings (legacy while only it exists).
+    Inline mirror of _machine_local.py::_settings_home() — a plain env-var/path
+    computation, not an in-process import (see module docstring negative-spec).
     """
+    base = pathlib.Path(os.environ.get("CLAUDE_HOME") or str(pathlib.Path.home()))
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return pathlib.Path(override)
-    home = os.environ.get("CLAUDE_HOME") or str(pathlib.Path.home())
-    return pathlib.Path(home) / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _registry_dir(explicit: str | None) -> pathlib.Path:

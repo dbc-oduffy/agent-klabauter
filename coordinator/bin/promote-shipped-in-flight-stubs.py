@@ -85,16 +85,14 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main, recording_declared_writes = _import_main()
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"promote-shipped-in-flight-stubs.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 0
-    except ImportError as exc:
-        print(
-            "promote-shipped-in-flight-stubs.py: "
-            f"coordinator_core.ops.promote_shipped_in_flight_stubs not importable: {exc}",
+            engine_failure.message(
+                "promote-shipped-in-flight-stubs.py", exc, effect="The stub promotion did not run; the run continues."
+            ),
             file=sys.stderr,
         )
         return 0

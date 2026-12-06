@@ -52,16 +52,14 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"probe-cwd-example-retrieval-repo-relevance.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 0
-    except ImportError as exc:
-        print(
-            "probe-cwd-example-retrieval-repo-relevance.sh: "
-            f"coordinator_core.ops.probe_cwd_example_retrieval_repo_relevance not importable: {exc}",
+            engine_failure.message(
+                "probe-cwd-example-retrieval-repo-relevance", exc, effect="The relevance probe did not run; the run continues."
+            ),
             file=sys.stderr,
         )
         return 0

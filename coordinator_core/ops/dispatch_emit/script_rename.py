@@ -1,7 +1,7 @@
 """Shorten script-private underscore identifiers in a composed Workflow script.
 
 `shorten_identifiers` renames a `_name` declared by the script (const, let, var, function, class) to a short
-name that occurs nowhere in the script. A name is renamed only when every occurrence is a plain reference:
+name that occurs nowhere in the script (plain names confined to the plan-blitz stage function qualify too). A name is renamed only when every occurrence is a plain reference:
 one seen as `.name`, an object key, a shorthand or destructured property, a method name, or inside a string,
 template static text, regex or comment keeps its spelling. Identifiers inside `${ }` are code and are renamed.
 
@@ -11,12 +11,15 @@ rule is that scanner's; any ambiguity leaves a name alone.
 
 from __future__ import annotations
 
+import heapq
 import re
 from collections.abc import Iterator
 from itertools import product
 
+from coordinator_core.ops.dispatch_emit.ask_plan_blitz import STAGE_FN
 from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan, string_end
 
+_TOKEN = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*")
 # invariant: checking the boundary after the underscore lets the regex search start on a literal prefix.
 _PRIVATE_TOKEN = r"_(?<![\w$]_)[\w$]*"
 _UNDERSCORE = re.compile(_PRIVATE_TOKEN)
@@ -114,6 +117,17 @@ def _next_sig(text: str, p: int) -> int:
     return p
 
 
+def _opens_block(code: str, brace: int) -> bool:
+    """Whether the `{` at ``brace`` opens a statement block, judged by the token before it (a pattern or object literal follows `=`, `(`, `,`, `:`, `[`, an operator or a declaration word)."""
+    p = _prev_sig(code, brace)
+    if p < 0 or code[p] in ");}{":
+        return True
+    if code[p - 1 : p + 1] == "=>":
+        return True
+    word = _WORD_BEFORE.search(code[max(0, p - 12) : p + 1])
+    return word is not None and word.group() in _KEY_PREV_WORDS + ("try", "finally")
+
+
 def _pool(taken: set[str]) -> Iterator[str]:
     """Yield `_x` names, shortest first, that are not in ``taken``."""
     for width in range(1, 5):
@@ -123,12 +137,43 @@ def _pool(taken: set[str]) -> Iterator[str]:
                 yield name
 
 
-def shorten_identifiers(script: str, reserved: frozenset[str]) -> str:
-    """Return ``script`` with eligible `_` identifiers renamed to shorter names; byte-identical outside code, deterministic."""
+_PLAIN_MIN_LEN = 4
+_BLITZ_SCOPE = f"async function {STAGE_FN}("
+
+
+def _scope_plain_names(script: str, code: str, scope_header: str) -> tuple[frozenset[str], int, int]:
+    """(plain names, block start, block end): the plain (non-`_`) identifiers spelled only inside the brace block after ``scope_header``; no names when the header is absent."""
+    at = script.find(scope_header) if scope_header else -1
+    start = code.find("{", at + len(scope_header) - 1) if at >= 0 else -1
+    if start < 0:
+        return frozenset(), 0, 0
+    depth = 0
+    for m in re.finditer(r"(?<!\$)\{|\}", code[start:]):
+        depth += 1 if m.group() == "{" else -1
+        if depth == 0:
+            end = start + m.end()
+            break
+    else:
+        return frozenset(), 0, 0
+    inside = set(_TOKEN.findall(script[start:end]))
+    outside = set(_TOKEN.findall(script[:start])) | set(_TOKEN.findall(script[end:]))
+    plain = frozenset(t for t in inside - outside if len(t) >= _PLAIN_MIN_LEN and t[0] not in "_$")
+    return plain, start, end
+
+
+def shorten_identifiers(script: str, reserved: frozenset[str], scope_header: str = _BLITZ_SCOPE) -> str:
+    """Return ``script`` with eligible `_` identifiers renamed to shorter names; byte-identical outside code, deterministic.
+
+    Plain identifiers spelled only inside the function block that ``scope_header`` opens are eligible too, under the
+    same plain-reference rules; a script without that header renames `_` identifiers only.
+    """
     if "_" not in script:
         return script
     code, other = _split(script)
+    plain, lo, hi = _scope_plain_names(script, code, scope_header)
     blocked = set(_UNDERSCORE.findall(other)) | set(reserved)
+    if plain:
+        blocked |= plain & set(_TOKEN.findall(other))
     taken = set(_UNDERSCORE.findall(script)) | set(reserved)
 
     occ: list[tuple[int, int, str]] = []
@@ -136,7 +181,11 @@ def shorten_identifiers(script: str, reserved: frozenset[str]) -> str:
     match: dict[int, int] = {}
     opens: list[tuple[str, int]] = []
     inner: dict[int, str] = {}
-    for m in _STRUCT.finditer(code):
+    inner_at: dict[int, int] = {}
+    stream = _STRUCT.finditer(code)
+    if plain:
+        stream = heapq.merge(stream, (m for m in _TOKEN.finditer(code, lo, hi) if m.group() in plain), key=re.Match.start)
+    for m in stream:
         t = m.group()
         if t in "([{":
             opens.append((t, m.start()))
@@ -145,6 +194,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str]) -> str:
                 match[opens.pop()[1]] = m.start()
         else:
             inner[m.start()] = opens[-1][0] if opens else ""
+            inner_at[m.start()] = opens[-1][1] if opens else -1
             occ.append((m.start(), m.end(), t))
 
     for s, e, name in occ:
@@ -165,7 +215,8 @@ def shorten_identifiers(script: str, reserved: frozenset[str]) -> str:
         elif pc == "." and not head.endswith("..."):
             bad = True
         elif inner[s] == "{" and pc in ("{", ",") and (
-            nc in (",", "}") or (nc == "=" and code[nx + 1 : nx + 2] not in ("=", ">"))
+            nc in (",", "}")
+            or (nc == "=" and code[nx + 1 : nx + 2] not in ("=", ">") and not _opens_block(code, inner_at[s]))
         ):
             bad = True
         elif nc == ":" and (pc in ("", "{", ",", ";", "}") or pword in _KEY_PREV_WORDS):

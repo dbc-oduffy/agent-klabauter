@@ -45,6 +45,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from coordinator_core._settings_home import settings_home_under  # noqa: E402
 from coordinator_core.benchmarks import declare_benchmark_origin  # noqa: E402
 from coordinator_core.benchmarks.engine_op_overhead import isolated_warm_engine  # noqa: E402
 from coordinator_core.benchmarks.process_time import (  # noqa: E402
@@ -184,7 +185,7 @@ def _admission_disabled() -> Iterator[None]:
 
 def door_path() -> Path:
     """The settings-home door for `emit-dispatch-workflow`; RuntimeError naming it when absent."""
-    home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+    home = settings_home_under(Path.home())
     door = home / "bin" / (f"{ENTRYPOINT}.exe" if IS_WINDOWS else ENTRYPOINT)
     if not door.is_file():
         raise RuntimeError(f"door not installed: {door}; install the coordinator doors into the settings home")

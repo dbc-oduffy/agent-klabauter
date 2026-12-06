@@ -79,7 +79,7 @@ def find_cli_cmd(
     `sibling_only` skips both PATH probes and resolves only the sibling in
     `caller_dir`. A caller passes it when it needs the child to run in ITS
     OWN process tree, because the PATH name does not lead to a process at
-    all. Every name in `~/.coordinator-claude-settings/bin/` is one shared
+    all. Every name in `~/.agent-coordinator-settings/bin/` is one shared
     generic DOOR binary — measured 2026-09-20: 444 byte-identical copies,
     sha256 711532ed9123…, 53952 bytes each — which dispatches on its own
     image name to `<engine>/coordinator/bin/<name>.py` inside the RESIDENT

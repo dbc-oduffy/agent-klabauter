@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit import deferred_emit_script, minted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX, staged_twin_rel
 from coordinator_core.ops.dispatch_emit.reply_sidecar import READ_STAGE_SIDECAR_JS, VERIFY_REPLY_JS
+from coordinator_core.ops.dispatch_emit.tests._receipt_check_fake import with_receipt
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
 
@@ -111,7 +112,7 @@ def _node(script: Path, tmp_path: Path, cfg: dict) -> dict:
 def _deferred(root: Path, tmp_path: Path) -> dict:
     """The rendered deferred-emit script run under node; its emit relay answers with the run script already on disk."""
     script = deferred_emit_script.write_deferred_script(root, {"ask": "build the thing", "preminted_run_id": RUN_ID})
-    emit = {"path": (root / RUN_REL).as_posix(), "run_id": RUN_ID, "fire_args": {}}
+    emit = with_receipt({"path": (root / RUN_REL).as_posix(), "run_id": RUN_ID, "fire_args": {}})
     return _node(script, tmp_path, {"emitReply": emit})
 
 
@@ -188,6 +189,7 @@ _ADOPTING_TWIN_JS = (
     + READ_STAGE_SIDECAR_JS
     + "const _read = await _readStageSidecar(__HANDLE__, __ROOT__);\n"
     "if (_read.fail) return { halted_by: { halted: 'stage-reply-handle', reason: 'stage reply sidecar does not match its handle: ' + _read.fail } };\n"
+    "if (_read.defer) return { stage_pending: { handle: __HANDLE__, read_deferred: true } };\n"
     "if (!_read.manifest) return { stage_pending: { handle: __HANDLE__ } };\n"
     "return { stage: 'first', rows: _read.manifest.rows.map((r) => r.id) };\n"
 )
@@ -216,7 +218,7 @@ def _deferred_staged_late(root: Path, tmp_path: Path, **twin_kw) -> dict:
     _mint(root, script=False)
     script = deferred_emit_script.write_deferred_script(root, {"ask": "build the thing", "preminted_run_id": RUN_ID})
     _stage_twin_at_runtime(root, **twin_kw)
-    emit = {"path": (root / RUN_REL).as_posix(), "run_id": RUN_ID, "fire_args": {}}
+    emit = with_receipt({"path": (root / RUN_REL).as_posix(), "run_id": RUN_ID, "fire_args": {}})
     return _node(script, tmp_path, {"emitReply": emit})
 
 

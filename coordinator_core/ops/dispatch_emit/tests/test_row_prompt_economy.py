@@ -7,9 +7,14 @@ Plan: docs/plans/2026-10-21-2026-10-21-executor-context-waste-and-wave-revise.md
 from __future__ import annotations
 
 import inspect
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
-from coordinator_core.ops.dispatch_emit import emit
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.emit import (
     _WORKFLOW_SCRIPT_BYTE_CAP,
     _row_prompt,
@@ -177,3 +182,64 @@ def test_emit_script_composes_no_tail_by_default():
 
 def test_benchmark_script_stays_inside_the_byte_cap():
     assert _GOLDEN.stat().st_size < _WORKFLOW_SCRIPT_BYTE_CAP
+
+
+_FAKE_WORKFLOW_JS = """const _fs = require('fs');
+const workflow = async (o) => {
+  const src = _fs.readFileSync(o.scriptPath, 'utf8');
+  return new Function(src.slice(src.indexOf('\\n') + 1))();
+};
+"""
+
+
+def _read_row_in_node(root: Path, ref: dict, row_id: str) -> dict:
+    """Run the script's own plan-reader block under node, its `workflow({scriptPath})` reading the part files on disk."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node unavailable")
+    prog = (
+        "(async () => {\n"
+        + _FAKE_WORKFLOW_JS
+        + f"const _repoRoot = {json.dumps(root.as_posix())};\n"
+        + ask_compose.row_body_reader_js(ref)
+        + f"try {{ console.log(JSON.stringify({{ body: _rowBody({json.dumps(row_id)}) }})); }}\n"
+        + "catch (e) { console.log(JSON.stringify({ threw: String(e && e.message ? e.message : e) })); }\n"
+        + "})();\n"
+    )
+    out = subprocess.run(
+        [node, "-"], input=prog, capture_output=True, text=True, timeout=60, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return json.loads(out.stdout)
+
+
+def _referenced_plan(root: Path, bodies: dict[str, str]) -> dict:
+    plan = root / _PLAN
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text("# plan\n" + "".join(f"- id: {rid}\n  body: |\n    {text}\n" for rid, text in bodies.items()), encoding="utf-8")
+    ref = emit._plan_reference(root, _PLAN, [_row(rid, text) for rid, text in bodies.items()])
+    assert ref is not None and ref["parts"]
+    return ref
+
+
+def test_the_row_reader_returns_each_row_body_verbatim_from_the_plan_reader_parts(tmp_path):
+    bodies = {"C1": "Change `alpha` only. " * 30, "C2": 'Quote "beta" and \\gamma. ' * 30}
+    ref = _referenced_plan(tmp_path, bodies)
+    for rid, text in bodies.items():
+        assert _read_row_in_node(tmp_path, ref, rid) == {"body": text.rstrip("\n")}
+
+
+def test_a_row_reader_whose_text_does_not_match_its_sha_fails_the_row_loudly(tmp_path):
+    ref = _referenced_plan(tmp_path, {"C1": "Change `alpha` only. " * 30})
+    victim = tmp_path / ref["parts"][0]["path"]
+    body = victim.read_text(encoding="ascii")
+    assert "alpha" in body
+    victim.write_text(body.replace("alpha", "alphb", 1), encoding="ascii")
+    threw = _read_row_in_node(tmp_path, ref, "C1")["threw"]
+    assert f"body unreadable from {_PLAN}" in threw and "does not match its handle" in threw
+
+
+def test_a_row_the_plan_readers_do_not_carry_fails_naming_the_plan_and_sha(tmp_path):
+    ref = _referenced_plan(tmp_path, {"C1": "Change `alpha` only."})
+    threw = _read_row_in_node(tmp_path, ref, "C9")["threw"]
+    assert f"row C9 is not in plan {_PLAN} at sha256 {ref['sha256']}" == threw

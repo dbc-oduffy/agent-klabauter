@@ -13,6 +13,7 @@ import json
 from typing import Optional
 
 from coordinator_core.agent_pipe.model_tiers import effort_for_role, model_for_agent
+from coordinator_core.agent_pipe.start_context import reduction
 
 _HEADLESS_FLAGS = ("--output", "streaming", "--auto-approve")
 
@@ -25,13 +26,16 @@ class MistralAdapter:
         self._role = role
         self._model = model
 
-    def spawn_argv(self, prompt: str, conversation: Optional[str] = None) -> list[str]:
-        """Start a headless Vibe conversation or resume the given conversation."""
+    def spawn_argv(self, prompt: str, conversation: Optional[str] = None, *, profile: str = "code") -> list[str]:
+        """Start a headless Vibe conversation with the profile's start_context flags, or resume the given conversation unreduced.
+
+        trap: the profile's VIBE_* environment words (start_context.reduction_env) are not in argv; the spawner sets them.
+        """
         if conversation:
             return self.resume_argv(conversation, prompt)
         model = self._model if self._model is not None else model_for_agent("mistral", self._role)
         effort = effort_for_role("mistral", self._role)
-        return ["vibe", "-p", prompt, *_HEADLESS_FLAGS, "--model", model, "--thinking", effort]
+        return ["vibe", "-p", prompt, *_HEADLESS_FLAGS, *reduction("mistral", profile), "--model", model, "--thinking", effort]
 
     def resume_argv(self, conversation: str, text: str) -> list[str]:
         """Send text to an existing headless Vibe conversation."""

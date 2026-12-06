@@ -76,10 +76,8 @@ def main(argv: "list[str] | None" = None) -> int:
         cc_invoke.require_engine_on_path(__file__)
         from coordinator_core.cli_entry import run_op_main
     except Exception as exc:
-        print(
-            f"emit-dispatch-workflow.py: ERROR — coordinator_core unresolvable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("emit-dispatch-workflow.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return run_op_main(route_module(args), args)

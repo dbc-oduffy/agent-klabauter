@@ -38,7 +38,7 @@ def _make_registry(tmp_path: Path, monkeypatch, repos: dict) -> None:
     MACHINE_LOCAL_REGISTRY_DIR and would silently not redirect this reader.
     """
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     lines = []
@@ -211,7 +211,7 @@ class TestCorruptRegistryPropagates:
         host_root = tmp_path / "host-repo"
         host_root.mkdir(parents=True)
         claude_home = tmp_path / "claude-home"
-        machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+        machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("this is not valid toml [[[", encoding="utf-8")
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))

@@ -51,11 +51,10 @@ def _import_main():
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"setup-fnm-pin.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        sys.exit(1)
-    except ImportError as exc:
-        print(f"setup-fnm-pin.py: coordinator_core.ops.setup_fnm_pin not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("setup-fnm-pin.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(1)
     sys.exit(op_main(sys.argv[1:]))
 

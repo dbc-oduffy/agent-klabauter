@@ -118,6 +118,25 @@ def test_resolve_halted_holder_returns_typed_cause_naming_the_peer_run_and_no_pa
     assert stage_wait.read(repo, WAITER) is None
 
 
+def test_resolve_halted_owner_names_the_closure_of_call_as_its_remedy(repo) -> None:
+    _halt(repo, OWNER)
+    out = co_tenant_owner.resolve(repo, WAITER, _exc())
+    assert out["remedy"] == co_tenant_owner.closure_remedy(WAITER)
+    assert out["remedy"] == "coordinator-invoke dispatch.land_run '" + json.dumps({"closure_of": WAITER}) + "'"
+
+
+def test_resolve_halted_and_live_owner_of_one_path_parks_behind_the_live_one_with_no_closure_remedy(repo) -> None:
+    _halt(repo, KIN)
+    _live(repo, OWNER)
+    out = co_tenant_owner.resolve(repo, WAITER, _exc())
+    assert out["parked"] == "co-tenant-wait" and out["owner"] == OWNER
+    assert "remedy" not in out
+
+
+def test_resolve_with_no_halted_owner_carries_no_remedy(repo) -> None:
+    assert "remedy" not in co_tenant_owner.resolve(repo, WAITER, _exc())
+
+
 def test_resolve_without_owner_refuses_typed_and_parks_nothing(repo) -> None:
     out = co_tenant_owner.resolve(repo, WAITER, _exc())
     assert out["cause"] == "co_tenant_dependency" and out["owner"] is None
@@ -512,3 +531,95 @@ def test_a_path_in_no_own_set_still_resolves_to_the_typed_foreign_cause(repo) ->
     _own_record(repo, WAITER, "evicted.json", {"other/file.py": {"blob": "b" * 40, "head": None}})
     out = co_tenant_owner.resolve(repo, WAITER, _exc())
     assert out["cause"] == "co_tenant_dependency" and out["owner"] is None
+
+
+HELPER = "tests/helpers.py"
+FOREIGN_TEST = "tests/test_foreign.py"
+
+
+def _helper_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, helper_at_head: bool) -> Path:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    root = tmp_path / "helperrepo"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "seed.txt").write_text("s", encoding="utf-8")
+    if helper_at_head:
+        (root / "tests").mkdir()
+        (root / HELPER).write_text("A = 1\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    (root / "tests").mkdir(exist_ok=True)
+    (root / HELPER).write_text("A = 1\nB = 2\n", encoding="utf-8")
+    return root
+
+
+def _helper_exc(peer: str = HELPER, importer: str = "tests/test_mine.py"):
+    return SimpleNamespace(importer=importer, peer=peer, symbol="B", module="tests.helpers", missing="symbol")
+
+
+def test_foreign_uncommitted_test_helper_present_at_head_collects_at_head_and_never_parks(tmp_path, monkeypatch) -> None:
+    root = _helper_repo(tmp_path, monkeypatch, helper_at_head=True)
+    run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
+    _live(root, OWNER, footprint=(HELPER,))
+    out = co_tenant_owner.resolve(root, WAITER, _helper_exc())
+    assert out["cause"] == co_tenant_owner.CAUSE_COLLECT_AT_HEAD and out["owner"] == OWNER and out["collect"] == HELPER
+    assert "parked" not in out
+    assert stage_wait.read(root, WAITER) is None
+
+
+def test_foreign_uncommitted_test_helper_absent_at_head_excludes_the_foreign_importing_test(tmp_path, monkeypatch) -> None:
+    root = _helper_repo(tmp_path, monkeypatch, helper_at_head=False)
+    run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
+    _live(root, OWNER, footprint=(HELPER, FOREIGN_TEST))
+    out = co_tenant_owner.resolve(root, WAITER, _helper_exc(importer=FOREIGN_TEST))
+    assert out["cause"] == co_tenant_owner.CAUSE_EXCLUDE_IMPORTER and out["exclude"] == [FOREIGN_TEST]
+    assert stage_wait.read(root, WAITER) is None
+
+
+def test_test_helper_absent_at_head_with_an_own_importer_still_parks(tmp_path, monkeypatch) -> None:
+    root = _helper_repo(tmp_path, monkeypatch, helper_at_head=False)
+    run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
+    _live(root, OWNER, footprint=(HELPER,))
+    out = co_tenant_owner.resolve(root, WAITER, _helper_exc())
+    assert out["parked"] == "co-tenant-wait" and out["owner"] == OWNER
+
+
+def test_non_test_foreign_path_at_head_still_parks(tmp_path, monkeypatch) -> None:
+    root = _helper_repo(tmp_path, monkeypatch, helper_at_head=True)
+    (root / "lib.py").write_text("x = 1\n", encoding="utf-8")
+    run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
+    _live(root, OWNER, footprint=("lib.py",))
+    out = co_tenant_owner.resolve(root, WAITER, _helper_exc(peer="lib.py"))
+    assert out["parked"] == "co-tenant-wait"
+
+
+def test_is_test_helper_names_tests_dirs_conftest_and_test_files_only() -> None:
+    for path in ("tests/helpers.py", "pkg/tests/util.py", "pkg/conftest.py", "pkg/test_a.py", "pkg/a_test.py"):
+        assert co_tenant_owner._is_test_helper(path), path
+    for path in ("pkg/lib.py", "pkg/contest.py", "lib.py"):
+        assert not co_tenant_owner._is_test_helper(path), path
+
+
+def test_test_helper_with_no_live_owner_keeps_the_typed_cause(tmp_path, monkeypatch) -> None:
+    root = _helper_repo(tmp_path, monkeypatch, helper_at_head=True)
+    out = co_tenant_owner.resolve(root, WAITER, _helper_exc())
+    assert out["cause"] == "co_tenant_dependency" and out["owner"] is None
+
+
+def test_a_waiter_never_parks_behind_a_halted_owner_that_keeps_its_launcher_escrow(repo) -> None:
+    _live(repo, OWNER)
+    _halt(repo, OWNER)
+    out = co_tenant_owner.resolve(repo, WAITER, _exc())
+    assert "parked" not in out and out["cause"] == "co_tenant_dependency"
+    assert stage_wait.read(repo, WAITER) is None
+
+
+def test_park_behind_refuses_any_halted_owner_and_parks_a_live_one(repo, monkeypatch) -> None:
+    run_token.mint(repo, WAITER, "w.mjs", marker=True, session_id="waiter-sess", sizing_rel=SIZING)
+    _live(repo, OWNER)
+    monkeypatch.setattr(co_tenant_owner, "_launcherless_halted", lambda *_a: False)
+    _halt(repo, OWNER)
+    assert co_tenant_owner._park_behind(repo, WAITER, OWNER, _exc()) is False
+    assert stage_wait.read(repo, WAITER) is None
+    (repo / "state" / "warp" / OWNER / "halted.json").unlink()
+    assert co_tenant_owner._park_behind(repo, WAITER, OWNER, _exc()) is True

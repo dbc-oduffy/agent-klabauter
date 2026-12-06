@@ -95,6 +95,12 @@ def caller_is_sandboxed() -> bool:
     return _process_token_is_restricted()
 
 
+_STATE_TEXT = {
+    "no_server": "No warm engine is running; publish or restart it.",
+    "warm_disabled": "Warm serving is switched off.",
+}
+
+
 def _cold_reason(missed: bool) -> str:
     if not client.is_warm_enabled():
         return "warm_disabled"
@@ -115,12 +121,21 @@ def forward_spawn_to_warm(op: str, params: dict, repo: str) -> dict:
     )
     missed = client.spawn_wanted()
     if reply is None:
+        from coordinator_core import engine_failure
+
         reason = _cold_reason(bool(missed))
-        advice = "; publish/restart the warm engine" if reason == "no_server" else ""
-        raise SandboxedSpawnRefused(
-            "child would spawn inside the codex sandbox without network; "
-            f"warm engine unreachable: {reason}{advice}"
+        text = engine_failure.message(
+            op,
+            f"warm engine unreachable: {reason}",
+            effect=engine_failure.EFFECT_NOT_RUN,
+            cause=engine_failure.BLOCKED,
         )
+        state = _STATE_TEXT.get(reason)
+        if state:
+            lines = text.split("\n")
+            lines.insert(1, state)
+            text = "\n".join(lines)
+        raise SandboxedSpawnRefused(text)
     error = reply.get("error")
     if isinstance(error, dict):
         if error.get("code") == client.WARM_DISPATCH_INDETERMINATE:

@@ -11,6 +11,7 @@ isolation.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import itertools
 import json
 import os
@@ -339,9 +340,10 @@ def retain_journal(journal_dir: Any) -> None:
         pass
 
 
-def _write_json(journal_dir: Any, path: str, payload: dict) -> bool:
+def _write_json(journal_dir: Any, path: str, payload: dict, *, exclusive: bool = False) -> bool:
     """Write `payload` to `path` by tmp + `os.replace`, creating its bucket. The write
-    never deletes and never starts retention."""
+    never deletes and never starts retention. `exclusive` publishes by `os.link` instead, so an
+    existing `path` is never replaced; that case returns True (the entry exists)."""
     tmp = f"{path}.{os.getpid()}.tmp"
     bucket = os.path.dirname(path)
     try:
@@ -357,7 +359,14 @@ def _write_json(journal_dir: Any, path: str, payload: dict) -> bool:
                 pass
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, separators=(",", ":"))
-        os.replace(tmp, path)
+        if exclusive:
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                pass
+            os.unlink(tmp)
+        else:
+            os.replace(tmp, path)
     except (OSError, TypeError, ValueError, RecursionError):
         try:
             os.unlink(tmp)
@@ -433,6 +442,284 @@ def read_land_intent(journal_dir: Any, key: str) -> Optional[dict]:
     """The land record written for `key`, or None. Never raises."""
     record = _read_json(journal_dir, key, _LAND_SUFFIX)
     return record if isinstance(record, dict) else None
+
+
+_INTENT_SUFFIX = ".intent.json"
+_RESOLUTION_SUFFIX = ".resolution.json"
+RESOLUTION_LANDED = "landed"
+RESOLUTION_ABORTED = "aborted-before-effect"
+RESOLUTION_NEEDS_RECONCILE = "needs-reconcile"
+RESOLUTIONS = (RESOLUTION_LANDED, RESOLUTION_ABORTED, RESOLUTION_NEEDS_RECONCILE)
+
+
+def git_head_sha(path: Any) -> Optional[str]:
+    """The commit `HEAD` names for the repo containing `path`, read from `.git` files with no
+    subprocess (a plain checkout, a linked worktree, a packed ref). None when it cannot be read.
+    Never raises."""
+    try:
+        cur = os.path.abspath(os.fspath(path))
+        gitdir: Optional[str] = None
+        for _ in range(64):
+            dotgit = os.path.join(cur, ".git")
+            if os.path.isdir(dotgit):
+                gitdir = dotgit
+                break
+            if os.path.isfile(dotgit):
+                with open(dotgit, "r", encoding="utf-8") as handle:
+                    text = handle.read().strip()
+                if text.startswith("gitdir:"):
+                    gitdir = os.path.normpath(os.path.join(cur, text[len("gitdir:"):].strip()))
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+        if gitdir is None:
+            return None
+        common = gitdir
+        try:
+            with open(os.path.join(gitdir, "commondir"), "r", encoding="utf-8") as handle:
+                common = os.path.normpath(os.path.join(gitdir, handle.read().strip()))
+        except OSError:
+            pass
+        with open(os.path.join(gitdir, "HEAD"), "r", encoding="utf-8") as handle:
+            head = handle.read().strip()
+        if not head.startswith("ref:"):
+            return head or None
+        ref = head[len("ref:"):].strip()
+        for base in (gitdir, common):
+            try:
+                with open(os.path.join(base, ref), "r", encoding="utf-8") as handle:
+                    sha = handle.read().strip()
+                if sha:
+                    return sha
+            except OSError:
+                continue
+        try:
+            with open(os.path.join(common, "packed-refs"), "r", encoding="utf-8") as handle:
+                for line in handle:
+                    parts = line.strip().split(" ", 1)
+                    if len(parts) == 2 and parts[1] == ref:
+                        return parts[0]
+        except OSError:
+            pass
+        return None
+    except Exception:  # noqa: BLE001 -- an unreadable head reads as unknown
+        return None
+
+
+def params_digest(params: Any) -> Optional[str]:
+    """SHA-256 of `params` as canonical JSON (unserialisable leaves by `str`), the answer to "is
+    this the same op". None when `params` cannot be digested. Never raises."""
+    try:
+        blob = json.dumps(params, sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    except Exception:  # noqa: BLE001 -- an undigestable payload records no digest
+        return None
+
+
+def record_pool_intent(
+    journal_dir: Any,
+    key: str,
+    method: Optional[str],
+    *,
+    repo_root: Any = None,
+    head: Optional[str] = None,
+    digest: Optional[str] = None,
+    request_id: Any = None,
+    session_id: Optional[str] = None,
+) -> bool:
+    """Durably write `key`'s pool intent (`<key>.intent.json`) BEFORE its op is submitted to the
+    pool, by one exclusive `os.link`: the op's name, params digest, request id, owner session id, the
+    writing engine's pid and start time, the repo root and the repo's `HEAD` then. An existing
+    intent is kept, so a healed re-submit never moves the recorded `head`. Stdlib-only, never
+    raises; True when an intent now exists."""
+    path = _write_path(journal_dir, key, _INTENT_SUFFIX)
+    if path is None:
+        return False
+    if _entry_exists(journal_dir, key, _INTENT_SUFFIX):
+        return True
+    pid = os.getpid()
+    return _write_json(
+        journal_dir,
+        path,
+        {
+            "method": method,
+            "params_digest": digest,
+            "request_id": request_id if isinstance(request_id, (str, int)) and not isinstance(request_id, bool) else None,
+            "session_id": session_id if isinstance(session_id, str) and session_id else None,
+            "pid": pid,
+            "pid_start": pid_start_time(pid),
+            "repo_root": os.fspath(repo_root) if repo_root is not None else None,
+            "head": head,
+            "ts": time.time(),
+        },
+        exclusive=True,
+    )
+
+
+def read_pool_intent(journal_dir: Any, key: str) -> Optional[dict]:
+    """The pool intent written for `key`, or None. Never raises."""
+    record = _read_json(journal_dir, key, _INTENT_SUFFIX)
+    return record if isinstance(record, dict) else None
+
+
+def read_resolution(journal_dir: Any, key: str) -> Optional[dict]:
+    """The terminal verdict a reconcile pass recorded for `key`, or None. Never raises."""
+    record = _read_json(journal_dir, key, _RESOLUTION_SUFFIX)
+    if isinstance(record, dict) and record.get("verdict") in RESOLUTIONS:
+        return record
+    return None
+
+
+def _intent_owner_alive(intent: dict) -> bool:
+    """Whether the engine that wrote `intent` still runs. A pid whose start time differs from the
+    recorded one is another process. When neither psutil nor a safe probe can answer, the owner
+    reads alive: an unresolved intent is retried, a wrong verdict is not undone."""
+    pid = intent.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return False
+    if pid == os.getpid():
+        return True
+    now = pid_start_time(pid)
+    if now is not None:
+        recorded = intent.get("pid_start")
+        if isinstance(recorded, (int, float)):
+            return abs(now - float(recorded)) <= _START_TIME_TOLERANCE_SECS
+        return True
+    if os.name == "nt":
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def reconcile_intent(
+    journal_dir: Any,
+    key: str,
+    *,
+    head_of: Callable[[Any], Optional[str]] = git_head_sha,
+    resolve_land: Optional[Callable[[dict], Optional[dict]]] = None,
+    owner_alive: Callable[[dict], bool] = _intent_owner_alive,
+) -> Optional[dict]:
+    """Resolve `key`'s open pool intent to a typed terminal verdict and record it; return the
+    resolution (an existing one is returned unchanged). None when `key` has no intent or its
+    writing engine still runs.
+
+    A journaled `result` outcome is `landed`. Otherwise a land record `resolve_land` reads as
+    committed is `landed`; a repo `HEAD` equal to the intent's with no land record past "claimed"
+    is `aborted-before-effect`; every other case (no repo to read, `HEAD` moved, an error outcome
+    on a moved `HEAD`, a land record mid-commit) is `needs-reconcile`. Never raises."""
+    try:
+        existing = read_resolution(journal_dir, key)
+        if existing is not None:
+            return existing
+        intent = read_pool_intent(journal_dir, key)
+        if intent is None or owner_alive(intent):
+            return None
+        verdict = RESOLUTION_NEEDS_RECONCILE
+        extra: dict = {}
+        outcome = read_outcome(journal_dir, key)
+        root = intent.get("repo_root")
+        before = intent.get("head")
+        land = read_land_intent(journal_dir, key)
+        if outcome is not None and outcome.get("outcome") == OUTCOME_RESULT:
+            verdict = RESOLUTION_LANDED
+        else:
+            committed = None
+            if land is not None and resolve_land is not None:
+                try:
+                    committed = resolve_land(land)
+                except Exception:  # noqa: BLE001 -- a resolver that cannot answer is unresolved
+                    committed = None
+            if isinstance(committed, dict) and committed.get("verdict") == LAND_VERDICT_COMMITTED:
+                verdict = RESOLUTION_LANDED
+                if committed.get("sha"):
+                    extra["sha"] = committed["sha"]
+            elif root and before:
+                after = head_of(root)
+                phase = land.get("phase") if land is not None else None
+                if after is not None and after == before and phase in (None, "claimed"):
+                    verdict = RESOLUTION_ABORTED
+        resolution = {
+            "verdict": verdict,
+            "method": intent.get("method"),
+            "params_digest": intent.get("params_digest"),
+            "request_id": intent.get("request_id"),
+            "session_id": intent.get("session_id"),
+            "pid": intent.get("pid"),
+            "repo_root": root,
+            "head_before": before,
+            "outcome": outcome.get("outcome") if outcome is not None else None,
+            "reconciled_at": time.time(),
+            **extra,
+        }
+        path = _write_path(journal_dir, key, _RESOLUTION_SUFFIX)
+        if path is None or not _write_json(journal_dir, path, resolution):
+            return None
+        return resolution
+    except Exception:  # noqa: BLE001 -- a reconcile never fails the engine or a poll
+        return None
+
+
+def reconcile_open_intents(journal_dir: Any, **kwargs: Any) -> "list[tuple[str, dict]]":
+    """Run `reconcile_intent` for every pool intent in today's and yesterday's buckets that has
+    no resolution; return the `(key, resolution)` pairs written now. The successor's boot calls
+    this once. Never raises."""
+    resolved: "list[tuple[str, dict]]" = []
+    try:
+        if not journal_dir:
+            return resolved
+        base = os.fspath(journal_dir)
+        now = time.time()
+        for bucket in (_bucket_name(now), _bucket_name(now - _DAY_SECS)):
+            try:
+                names = os.listdir(os.path.join(base, bucket))
+            except OSError:
+                continue
+            for name in sorted(names):
+                if not name.endswith(_INTENT_SUFFIX):
+                    continue
+                key = name[: -len(_INTENT_SUFFIX)]
+                if _entry_exists(journal_dir, key, _RESOLUTION_SUFFIX):
+                    continue
+                resolution = reconcile_intent(journal_dir, key, **kwargs)
+                if resolution is not None:
+                    resolved.append((key, resolution))
+    except Exception:  # noqa: BLE001
+        pass
+    return resolved
+
+
+def resolutions_for_session(journal_dir: Any, session_id: Any) -> "list[tuple[str, dict]]":
+    """The `(key, resolution)` pairs recorded for pool intents `session_id` issued, from today's
+    and yesterday's buckets: the owner session's view of what became of its ops. Reads only; it
+    never re-dispatches. Never raises."""
+    found: "list[tuple[str, dict]]" = []
+    try:
+        if not journal_dir or not isinstance(session_id, str) or not session_id:
+            return found
+        base = os.fspath(journal_dir)
+        now = time.time()
+        for bucket in (_bucket_name(now), _bucket_name(now - _DAY_SECS)):
+            try:
+                names = os.listdir(os.path.join(base, bucket))
+            except OSError:
+                continue
+            for name in sorted(names):
+                if not name.endswith(_RESOLUTION_SUFFIX):
+                    continue
+                key = name[: -len(_RESOLUTION_SUFFIX)]
+                resolution = read_resolution(journal_dir, key)
+                if resolution is not None and resolution.get("session_id") == session_id:
+                    found.append((key, resolution))
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 _IMPORTING_SUFFIX = ".importing"
@@ -613,6 +900,9 @@ class AckStore:
                 bound_secs = float(self._executing_bound(method))
             except Exception:  # noqa: BLE001 -- a bad bound is no bound; admit never refuses on it
                 bound_secs = None
+        if mint_ns is None and self._journal_dir and _entry_exists(self._journal_dir, key, _INTENT_SUFFIX):
+            # trap: a key with no mint time passes the `boot_ns` test, so only its journaled intent marks a replay.
+            return False
         with self._lock:
             if key in self._records:
                 return False
@@ -983,8 +1273,26 @@ class AckStore:
             if journaled is not None:
                 return journaled
             if answer.get("state") == STATE_UNKNOWABLE:
-                return self._with_land_record(key, answer)
+                return self._with_reconciled_intent(key, self._with_land_record(key, answer))
         return answer
+
+    def _with_reconciled_intent(self, key: str, answer: dict) -> dict:
+        """Give a still-unknowable `key` the typed verdict of its pool intent (reconciling it now
+        when no boot pass has), so a poll or a same-key retry never reads an indeterminate result."""
+        resolution = reconcile_intent(self._journal_dir, key, resolve_land=self._land_resolver)
+        if resolution is None:
+            return answer
+        verdict = resolution["verdict"]
+        reconciled = {
+            k: resolution[k]
+            for k in ("verdict", "sha", "outcome", "session_id", "request_id", "params_digest")
+            if resolution.get(k) is not None
+        }
+        if verdict == RESOLUTION_LANDED:
+            return {"state": STATE_FINISHED, "outcome": OUTCOME_RESULT, "reconciled": reconciled}
+        if verdict == RESOLUTION_ABORTED:
+            return {"state": STATE_NOT_RECEIVED, "outcome": OUTCOME_NOT_DISPATCHED, "reconciled": reconciled}
+        return {**answer, "reconciled": reconciled}
 
     def set_land_resolver(self, fn: Optional[Callable[[dict], Optional[dict]]]) -> None:
         """Register `fn(land record) -> {"verdict": "committed"|"never-ran", "sha"?}`, the

@@ -75,7 +75,7 @@ they assert on a path that is absent, and this failure needs a path that exists.
 Every external CLI this op shells out to (the coordinator-content-repo-owned `bin/verify-*`,
 `bin/sync-plugin-wiki`, `bin/reap-stale-subagent-sidecars` scripts) is resolved
 under `--settings-home` (default: `$COORDINATOR_SETTINGS_HOME` or
-`~/.coordinator-claude-settings`) and is READ-ONLY from this op's perspective —
+`~/.agent-coordinator-settings`) and is READ-ONLY from this op's perspective —
 this file never edits a coordinator-content-repo-owned path, it only invokes already-shipped
 CLIs there, exactly as `update-docs-probes.py` already did for
 `check-rag-state.py` / `generate-repomap.py` / `prune-resolved-queue-entries.py`.
@@ -111,6 +111,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.external_tool_budget import bound_for
 from coordinator_core.frontmatter.schema_validate import _lint_is_sidecar_file
 from coordinator_core.git.run import run_git
@@ -490,7 +491,7 @@ def _settings_home(override: Optional[str]) -> Path:
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if env:
         return Path(env)
-    return Path.home() / ".coordinator-claude-settings"
+    return default_settings_home(Path.home())
 
 
 # ---------------------------------------------------------------------------

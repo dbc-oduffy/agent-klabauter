@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core import warp_live
+from coordinator_core.warm import live_runs
 from coordinator_core.ops.dispatch_emit import ask_gate, run_token
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -96,6 +97,7 @@ def test_a_revise_during_m_plus_plan_review_is_applied_not_runner_unproven(repo,
     ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo_root=repo)
     _past_the_grace(monkeypatch)
     assert warp_live.runner_unproven(repo, RUN) is False
+    monkeypatch.setattr(live_runs, "owner_live", lambda sid, memo=None: True)
     out = _revise(repo)
     assert out["run_live"] is True
     assert "runner unproven" not in out.get("note", "") and out.get("next", {}).get("kind") != "recheck"

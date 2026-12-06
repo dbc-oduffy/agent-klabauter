@@ -63,7 +63,7 @@ def _make_mirror_git_repo(tmp_path: pathlib.Path, name: str) -> pathlib.Path:
 
 def _make_claude_home(tmp_path: pathlib.Path, receiver_repos: dict[str, pathlib.Path]) -> pathlib.Path:
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     lines = []
@@ -126,7 +126,7 @@ def test_cli_send_refuses_mirror_via_real_engine_op(
     monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
     # COORDINATOR_SETTINGS_HOME outranks CLAUDE_HOME. Inherited from the operator's shell, it
     # resolves the live registry and this send delivers into a real repo's inbox.
-    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(claude_home / ".coordinator-claude-settings"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(claude_home / ".agent-coordinator-settings"))
     _write_draft(sender_repo, "cli-topic-mirror", to=to_id)
 
     mod = _load_cli_module()

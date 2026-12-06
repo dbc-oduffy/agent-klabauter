@@ -30,15 +30,9 @@ class FakeCodex:
         self.queue = []  # (text, started future)
         self.turns = []  # text of each Codex user turn, in order
         self.enqueues = 0
-        self.strand_first = False  # report the first enqueue of an item as stranded (never started)
 
     async def adapter(self, peer, text):
         self.enqueues += 1
-        if self.strand_first:
-            self.strand_first = False
-            if peer.get("on_queued"):
-                peer["on_queued"]()
-            return pc.STRANDED
         started = asyncio.get_running_loop().create_future()
         self.queue.append((text, started))
         if peer.get("on_queued"):
@@ -136,38 +130,6 @@ def test_a_codex_delivery_carries_the_compact_envelope_not_the_role_prose(tmp_pa
     asyncio.run(go())
 
 
-def test_a_stranded_item_is_enqueued_again_once_and_surfaces_once(tmp_path, monkeypatch):
-    async def go():
-        fake = FakeCodex()
-        fake.strand_first = True
-        r = _router(fake.adapter, tmp_path, monkeypatch)
-        send = asyncio.create_task(_send(r, "stranded-order"))
-        for _ in range(30):
-            await asyncio.sleep(0)
-        await fake.run_turn()
-        assert (await send)["ok"]
-        assert fake.enqueues == 2 and len(fake.turns) == 1 and "stranded-order" in fake.turns[0]
-
-    asyncio.run(go())
-
-
-def test_a_second_strand_is_reported_failed_and_never_silently_dropped(tmp_path, monkeypatch):
-    async def go():
-        async def always_stranded(peer, text):
-            if peer.get("on_queued"):
-                peer["on_queued"]()
-            return pc.STRANDED
-
-        r = _router(always_stranded, tmp_path, monkeypatch)
-        out = await _send(r, "lost-order")
-        assert not out["ok"] and "stranded" in out["error"]
-        failed = (await r._dispatch({"op": "list"}))["codex_pending"][NAME]["failed"]
-        assert len(failed) == 1
-        assert "STRAND-FAILED" in (tmp_path / "unimatrix-peer-router.log").read_text(encoding="utf-8")
-
-    asyncio.run(go())
-
-
 def test_an_adapter_that_never_observes_the_echo_clears_inflight_and_flushes_held(tmp_path, monkeypatch):
     async def go():
         calls, gate = [], asyncio.Event()
@@ -194,8 +156,51 @@ def test_an_adapter_that_never_observes_the_echo_clears_inflight_and_flushes_hel
     asyncio.run(go())
 
 
-def test_the_router_and_adapter_agree_on_the_stranded_marker():
-    assert pr.STRANDED_REPLY == pc.STRANDED
+def test_a_detached_turn_keeps_its_addressed_entry_until_the_reply_is_routed(tmp_path, monkeypatch):
+    async def go():
+        gate, routed = asyncio.Event(), []
+
+        async def adapter(peer, text):
+            peer["on_echoed"]()
+            await gate.wait()
+            return "answer"
+
+        async def on_reply(reply):
+            routed.append(reply)
+
+        r = _router(adapter, tmp_path, monkeypatch)
+        addressed = set()
+        ack = await asyncio.wait_for(r.turn(NAME, "[g-em] hi", addressed, on_reply=on_reply), 2)
+        assert ack["injected"] is True and ack["detached"] is True
+        assert r.addressed[NAME] == [addressed] and routed == []
+        gate.set()
+        await asyncio.gather(*r.tasks)
+        assert routed == ["answer"] and NAME not in r.addressed
+
+    asyncio.run(go())
+
+
+def test_a_detached_turn_that_fails_after_the_echo_routes_the_failure_text(tmp_path, monkeypatch):
+    async def go():
+        gate, routed = asyncio.Event(), []
+
+        async def adapter(peer, text):
+            peer["on_echoed"]()
+            await gate.wait()
+            raise RuntimeError("boom")
+
+        async def on_reply(reply):
+            routed.append(reply)
+
+        r = _router(adapter, tmp_path, monkeypatch)
+        ack = await asyncio.wait_for(r.turn(NAME, "[g-em] hi", on_reply=on_reply), 2)
+        assert ack["injected"] is True
+        gate.set()
+        await asyncio.gather(*r.tasks)
+        assert routed == ["delivery failed: boom"]
+        assert "TURN-FAILED" in (tmp_path / "unimatrix-peer-router.log").read_text(encoding="utf-8")
+
+    asyncio.run(go())
 
 
 # ------------------------------------------------------------------ native send_message_to_thread slot

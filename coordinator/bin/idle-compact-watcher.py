@@ -40,7 +40,9 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--log", type=Path, default=None, help="log the detached watcher appends to")
     args = ap.parse_args(argv)
     if _place_engine_on_path() is None:
-        print("idle-compact-watcher: engine root unresolvable", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, NOT_FOUND, message
+
+        print(message("idle-compact-watcher", None, effect=EFFECT_NOT_RUN, cause=NOT_FOUND), file=sys.stderr)
         return 2
     from coordinator_core.idle_compact import watcher
 

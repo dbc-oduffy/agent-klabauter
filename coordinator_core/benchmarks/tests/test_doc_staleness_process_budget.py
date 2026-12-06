@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.benchmarks import workweek_complete_brief_full_path as brief_fixture
 from coordinator_core.benchmarks.doc_staleness_full_path import (
     ENTRYPOINT,
@@ -65,7 +66,7 @@ _CALL_TIMEOUT_S = 120
 # Resolved at import: the suite root's conftest quarantines HOME for unmarked tests.
 _SETTINGS_HOME = Path(
     os.environ.get("COORDINATOR_SETTINGS_HOME")
-    or Path(os.path.expanduser("~")) / ".coordinator-claude-settings"
+    or default_settings_home(Path(os.path.expanduser("~")))
 )
 _DOOR_DIR = _SETTINGS_HOME / "bin"
 _ENTRY_DOOR = _DOOR_DIR / f"{ENTRYPOINT}.exe"

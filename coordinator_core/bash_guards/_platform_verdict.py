@@ -24,13 +24,12 @@ outlet_example, host_is_windows=None)``
     every shape-guard's advisory text reads as one family (AC-7 — a
     misdescribing message is a release blocker, and a shared template is
     cheaper to keep correct than N independently hand-written ones).
-    ADVISORY-ONLY (DR-280, 2026-08-07): both live callers
+    ADVISORY-ONLY: both live callers
     (``guard_multiprobe_banner``, ``guard_plumbing_and_loops``) fix
     ``host_is_windows=False`` at the call site because the Windows deny leg
     is structurally unreachable through the real dispatch chain — an
     earlier-registered ``ADVISORY_REWRITE`` rewrite sibling for the same
-    shape always wins first (see
-    ``docs/decisions/DR-280-unreachable-deny-legs-retire-rather-than.md``).
+    shape always wins first.
     This function no longer renders a deny message at all; the rendered
     advisory carries the working alternative in the SAME model-visible
     field the harness surfaces to the agent (``additionalContext``) — see
@@ -162,7 +161,7 @@ Negative-spec
     section above is the contract, not the implementation.
   - ``platform_verdict_for_shape`` does NOT render a deny envelope for any
     input, at any ``host_is_windows`` value — that leg was retired as dead
-    code (DR-280, 2026-08-07; see ``platform_verdict_for_shape``'s own
+    code (see ``platform_verdict_for_shape``'s own
     docstring). Only the low-level ``platform_verdict`` still renders a
     deny envelope, and only when a caller explicitly asks for one.
 
@@ -192,7 +191,7 @@ _EVENT_NAME = "PreToolUse"
 #: Windows' bundled MSYS2/Git-Bash environment, which can report
 #: ``os.name == "posix"`` despite the underlying host being Windows. Lives
 #: in the machine-local registry under
-#: ``${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}`` --
+#: ``${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}`` --
 #: always untracked, always local to the one machine it describes, so a
 #: declared value can never travel to (and misclassify) a machine it does
 #: not describe.
@@ -309,14 +308,14 @@ def platform_verdict_for_shape(
     """Render the standard advisory message for a detected bash-spawn shape
     and return the advisory envelope.
 
-    ADVISORY-ONLY (DR-280, 2026-08-07): this function never returns a deny
+    ADVISORY-ONLY: this function never returns a deny
     envelope. It used to platform-condition its verdict via the low-level
     ``platform_verdict`` (DENY on Windows, ADVISE elsewhere); that deny leg
     was retired as dead code because every live caller
     (``guard_multiprobe_banner``, ``guard_plumbing_and_loops``) fixes
     ``host_is_windows=False`` at the call site -- the deny branch could
     never open through the real dispatch chain (see the module docstring's
-    "Negative-spec" section and DR-280 for the reachability evidence).
+    "Negative-spec" section for the reachability evidence).
 
     Args:
         shape_name: the classifier's shape label (e.g. "grep-via-bash"),
@@ -329,7 +328,7 @@ def platform_verdict_for_shape(
             (design-as-offers — the alternative leads, not the violation).
         outlet_example: a concrete equivalent invocation using the
             alternative, shown in the advisory message.
-        host_is_windows: VESTIGIAL as of this function's DR-280 fix --
+        host_is_windows: VESTIGIAL since the deny leg was retired --
             accepted and still threaded because every guard chain entry
             and ``dispatch.py``'s registration lambdas already pass it
             (see module docstring's threading contract), but the value has

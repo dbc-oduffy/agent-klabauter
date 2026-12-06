@@ -18,6 +18,8 @@ import secrets
 from collections.abc import Mapping
 from pathlib import Path
 
+from coordinator_core._settings_home import default_settings_home
+
 #: Name carries the `COORDINATOR_ALLOW_` prefix of `warm.env_forwarding.CALLER_PREFIXES`, so it
 #: reaches the guard's `params["env"]` without wiring; a name outside the prefixes is dropped.
 HEADLESS_EM_TOKEN_ENV = "COORDINATOR_ALLOW_HEADLESS_EM_TOKEN"
@@ -44,7 +46,7 @@ def _settings_home() -> Path:
     if override:
         return Path(override)
     try:
-        return Path.home() / ".coordinator-claude-settings"
+        return default_settings_home(Path.home())
     except (RuntimeError, KeyError) as exc:
         raise HeadlessEmGrantError(
             f"settings home unresolved: set {SETTINGS_HOME_KEY}"

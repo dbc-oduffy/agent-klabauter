@@ -9,8 +9,8 @@ import pytest
 from coordinator_core.codex_runner import workflow
 from coordinator_core.ops.workflow_fire import worker_preamble
 
-_FLAT = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
-_NESTED = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/coordinator-invoke"'
+_FLAT = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/coordinator-invoke"'
+_NESTED = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/coordinator-invoke"'
 
 
 class _PosixOs:

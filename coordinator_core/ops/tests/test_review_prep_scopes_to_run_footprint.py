@@ -94,8 +94,19 @@ def own_session_claims(monkeypatch):
     stub_own_write_claims(monkeypatch, SESSION)
 
 
+def _record_own_touches(repo: Path, *paths: str) -> None:
+    from coordinator_core.session import core, touch_record
+
+    sink = touch_record.sink_path(Path(core.sessions_dir(str(repo))) / SESSION)
+    for rel in paths:
+        touch_record.append_event(
+            sink, session_id=SESSION, agent_id=None, verb=touch_record.VERB_TOUCH, path=rel, kind=touch_record.KIND_WRITE
+        )
+
+
 def test_a_few_stray_edits_are_still_adopted(repo, own_session_claims):
     stray = PEERS[:3]
+    _record_own_touches(repo, *stray)
     for rel in PEERS:
         if rel not in stray:
             (repo / rel).write_text("v1\n", encoding="utf-8")

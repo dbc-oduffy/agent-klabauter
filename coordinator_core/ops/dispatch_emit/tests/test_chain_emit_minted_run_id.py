@@ -74,21 +74,19 @@ def test_a_minted_run_id_equal_to_the_asks_own_is_still_refused() -> None:
     assert "is not a fresh run id" in out["result"]["error"]
 
 
-def _verify_sequence(replies: list) -> dict:
-    """Run `_verifiedScriptPath` in node against a relay whose successive receipt checks answer `replies`."""
+def _verify_verdict(receipt_verdict: dict) -> dict:
+    """Run `_verifiedScriptPath` in node on a reply carrying the engine's `receipt_verdict`."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not available")
     block = des._RECEIPT_PATH_JS.replace("__AUTHORITY__", json.dumps("AUTH"))
-    block = block.replace("const RECEIPT_RETRY_WAIT_MS = 1000", "const RECEIPT_RETRY_WAIT_MS = 0")
+    reply = {"path": "/r/scratch/warp/ask-r1.workflow.mjs", "run_id": "ask-r1", "receipt_verdict": receipt_verdict}
     code = (
         "const REPO_ROOT = '/r';\n"
-        f"const REPLIES = {json.dumps(replies)};\n"
         "let calls = 0;\n"
-        "const agent = async () => REPLIES[Math.min(calls++, REPLIES.length - 1)];\n"
+        "const agent = async () => { calls++; return { found: false }; };\n"
         + block
-        + "_verifiedScriptPath({ path: '/r/scratch/warp/ask-r1.workflow.mjs', run_id: 'ask-r1' })"
-        ".then((v) => console.log(JSON.stringify({ v, calls })));\n"
+        + f"_verifiedScriptPath({json.dumps(reply)}).then((v) => console.log(JSON.stringify({{ v, calls }})));\n"
     )
     out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -96,20 +94,34 @@ def _verify_sequence(replies: list) -> dict:
     return json.loads(out.stdout)
 
 
-_GOOD = {"found": True, "verdict": "MATCH"}
-_TORN = {"found": True, "verdict": "MISMATCH", "detail": "MISMATCH receipt sha256 " + "ab" * 32 + " != script sha256 " + "cd" * 32}
+_VERIFIED_PATH = "/r/scratch/warp/ask-r1.workflow.mjs"
+_GOOD = {"path": _VERIFIED_PATH, "sha256": "ab" * 32, "verdict": "MATCH"}
+_MISMATCH = {"path": _VERIFIED_PATH, "sha256": "cd" * 32, "verdict": "MISMATCH",
+             "detail": "receipt sha256 " + "ab" * 32 + " != script sha256 " + "cd" * 32}
 
 
-def test_a_receipt_read_torn_by_a_retried_emit_is_reread_and_the_run_starts() -> None:
-    out = _verify_sequence([_TORN, _GOOD])
-    assert out["v"] == {"path": "/r/scratch/warp/ask-r1.workflow.mjs"}
-    assert out["calls"] == 2
+def test_a_match_verdict_starts_the_run_with_no_agent_leg() -> None:
+    out = _verify_verdict(_GOOD)
+    assert out["v"] == {"path": _VERIFIED_PATH}
+    assert out["calls"] == 0
 
 
-def test_a_receipt_that_stays_mismatched_is_still_refused() -> None:
-    out = _verify_sequence([_TORN])
+def test_a_mismatch_verdict_is_refused_at_once_without_a_reread() -> None:
+    out = _verify_verdict(_MISMATCH)
     assert "emit receipt sha mismatch" in out["v"]["error"] and "path" not in out["v"]
-    assert out["calls"] == 3
+    assert out["calls"] == 0
+
+
+def test_a_match_verdict_for_another_path_is_refused() -> None:
+    other = {"path": "/r/scratch/warp/other-run.workflow.mjs", "sha256": "ab" * 32, "verdict": "MATCH"}
+    out = _verify_verdict(other)
+    assert "path" not in out["v"] and "MATCH is for /r/scratch/warp/other-run.workflow.mjs" in out["v"]["error"]
+    assert out["calls"] == 0
+
+
+def test_a_reply_without_a_receipt_verdict_is_refused() -> None:
+    out = _verify_verdict(None)
+    assert "path" not in out["v"] and "no receipt_verdict" in out["v"]["error"]
 
 
 _HANDOFF_MD = "/r/state/handoffs/2026-11/2026-11-09-x-ccbb6a.md"

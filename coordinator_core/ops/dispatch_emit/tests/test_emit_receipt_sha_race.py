@@ -12,8 +12,9 @@ import pytest
 
 from coordinator_core import locked_write
 from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.emission_receipt import emission_receipt_path
-from coordinator_core.ops.dispatch_emit.tests.test_chain_emit_minted_run_id import _TORN, _verify_sequence
+from coordinator_core.ops.dispatch_emit.tests.test_chain_emit_minted_run_id import _MISMATCH, _verify_verdict
 from pathlib import Path
 
 pytestmark = pytest.mark.complete
@@ -38,6 +39,7 @@ def _emit(path, script):
 
 def test_overlapping_emits_leave_a_receipt_that_names_the_script_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(locked_write, "_machine_lock_dir", lambda: tmp_path / "locks")
+    monkeypatch.setattr(op_module, "resolve_script_agent_types", lambda script, **k: (script, None))
     monkeypatch.setattr(op_module, "check_agent_types_resolve", lambda *a, **k: None)
     monkeypatch.setattr(op_module, "run_checks", lambda script: [])
     path = tmp_path / "scratch" / "warp" / "ask-r1.workflow.mjs"
@@ -58,7 +60,7 @@ def test_overlapping_emits_leave_a_receipt_that_names_the_script_on_disk(tmp_pat
 
     seen_partial = []
     stop = threading.Event()
-    whole = {_SCRIPT_A.encode("utf-8"), _SCRIPT_B.encode("utf-8")}
+    whole = {deliver_script(_SCRIPT_A).encode("utf-8"), deliver_script(_SCRIPT_B).encode("utf-8")}
 
     def reader() -> None:
         while not stop.is_set():
@@ -98,7 +100,7 @@ def test_overlapping_emits_leave_a_receipt_that_names_the_script_on_disk(tmp_pat
 
 
 def test_a_genuine_mismatch_verdict_names_both_digests_and_the_remedy() -> None:
-    out = _verify_sequence([_TORN])
+    out = _verify_verdict(_MISMATCH)
     error = out["v"]["error"]
     assert "emit receipt sha mismatch" in error
     assert "ab" * 32 in error and "cd" * 32 in error

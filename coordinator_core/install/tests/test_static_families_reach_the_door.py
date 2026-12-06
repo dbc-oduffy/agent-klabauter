@@ -201,20 +201,19 @@ def test_remove_superseded_python_forwarders_still_removes_without_exemption(tmp
         )
 
 
-_FIVE = frozenset({
-    "claude-home", "machine-local", "coordinator-settings-home",
+_FOUR = frozenset({
+    "claude-home", "machine-local",
     "platform-localize", "resolve-coordinator-clone",
 })
 _PRESEEDED = {
     "machine-local": b"ML-SHIM",
     "machine-local.cmd": b"ML-CMD",
-    "coordinator-settings-home.ps1": b"CSH-PS1",
     "claude-home": b"CH-SHIM",
     "claude-home.cmd": b"CH-CMD",
 }
 
 
-def _door_only_rig(monkeypatch, tmp_path, *, windows=True, carries=_FIVE):
+def _door_only_rig(monkeypatch, tmp_path, *, windows=True, carries=_FOUR):
     bin_dst = tmp_path / "bin"
     bin_dst.mkdir()
     for fname, body in _PRESEEDED.items():
@@ -243,10 +242,10 @@ def _run_door_only(bin_dst, tmp_path, check_only=False):
     )
 
 
-def test_door_only_names_are_the_five_reserved_static_family_stems():
+def test_door_only_names_are_the_four_reserved_static_family_stems():
     assert substrate._static_family_door_only_names(
         substrate._static_bin_family_names()
-    ) == _FIVE
+    ) == _FOUR
 
 
 def test_door_only_step_installs_each_name_and_leaves_family_files_untouched(
@@ -254,7 +253,7 @@ def test_door_only_step_installs_each_name_and_leaves_family_files_untouched(
 ):
     bin_dst, calls = _door_only_rig(monkeypatch, tmp_path)
     _run_door_only(bin_dst, tmp_path)
-    assert sorted(n for n, _ in calls) == sorted(_FIVE)
+    assert sorted(n for n, _ in calls) == sorted(_FOUR)
     for fname, body in _PRESEEDED.items():
         assert (bin_dst / fname).read_bytes() == body
 
@@ -270,7 +269,7 @@ def test_door_only_step_is_inert_off_windows(monkeypatch, tmp_path):
 def test_door_only_step_retires_only_the_image_when_engine_lacks_the_entrypoint(
     monkeypatch, tmp_path
 ):
-    bin_dst, calls = _door_only_rig(monkeypatch, tmp_path, carries=_FIVE - {"machine-local"})
+    bin_dst, calls = _door_only_rig(monkeypatch, tmp_path, carries=_FOUR - {"machine-local"})
     (bin_dst / "machine-local.exe").write_bytes(b"EXE")
     _run_door_only(bin_dst, tmp_path)
     assert "machine-local" not in [n for n, _ in calls]
@@ -327,7 +326,7 @@ def test_door_only_oserror_is_raised_after_every_name_was_tried(monkeypatch, tmp
 
 
 def test_door_only_step_check_only_writes_and_removes_nothing(monkeypatch, tmp_path):
-    bin_dst, _calls = _door_only_rig(monkeypatch, tmp_path, carries=_FIVE - {"machine-local"})
+    bin_dst, _calls = _door_only_rig(monkeypatch, tmp_path, carries=_FOUR - {"machine-local"})
     (bin_dst / "machine-local.exe").write_bytes(b"EXE")
     before = sorted(p.name for p in bin_dst.iterdir())
     _run_door_only(bin_dst, tmp_path, check_only=True)

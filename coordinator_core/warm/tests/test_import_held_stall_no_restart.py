@@ -146,13 +146,13 @@ def test_stalled_successor_exemption_does_not_fire_on_an_import_wait_window(tmp_
     assert "reason=backoff" in _log(tmp_path) and "stalled-successor" not in _log(tmp_path)
 
 
-def test_stalled_successor_exemption_still_fires_on_a_genuine_hang_window(tmp_path: Path) -> None:
+def test_a_genuine_hang_window_in_a_successor_is_shielded_by_the_backoff(tmp_path: Path) -> None:
     stall_dir = tmp_path / "stalls"
     _seed_restart(tmp_path, 100, T0)
     _seed(stall_dir, T0 + 5, _HUNG_STACK)
     verdict = hang_restart._disk_decision(stall_dir, 200, T0 + 5, 8, 60.0, hang_restart.RESTART_MIN_INTERVAL_SECS)
-    assert verdict == "restart"
-    assert "pid=200 action=restart reason=stalled-successor" in _log(tmp_path)
+    assert verdict == "suppressed"
+    assert "reason=backoff" in _log(tmp_path) and "stalled-successor" not in _log(tmp_path)
 
 
 def _holder_ctx(tmp_path: Path, leg: dict, monkeypatch: pytest.MonkeyPatch):

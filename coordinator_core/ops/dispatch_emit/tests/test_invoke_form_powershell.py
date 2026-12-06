@@ -10,11 +10,23 @@ import sys
 
 import pytest
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.codex_runner import workflow as agents
 from coordinator_core.ops.dispatch_emit import emit
-from coordinator_core.ops.dispatch_emit.invoke_form import POSIX, POWERSHELL, host_shell, render_invoke_for_shell
+from coordinator_core.ops.dispatch_emit.invoke_form import (
+    POSIX,
+    POWERSHELL,
+    host_shell,
+    render_invoke_for_shell,
+    resolved_launcher_path,
+)
 
-_POSIX_FORM = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+def _resolved_posix_form() -> str:
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
+
+
+_POSIX_FORM = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/coordinator-invoke"'
+_LEGACY_POSIX_FORM = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
 _QUOTED_THEN_WORD = re.compile(r'"[^"\n]*(?:coordinator-invoke|[\w-]+)"\s+[A-Za-z_][\w.]*\.[\w.]+')
 _PARAMS = '\'{"run_id":"r1","failing":["a::b"],"base_red":[]}\''
 
@@ -39,8 +51,8 @@ def test_grok_render_uses_the_absolute_launcher(tmp_path):
 def test_grok_render_rewrites_the_nested_settings_home(tmp_path):
     from coordinator_core.ops.dispatch_emit.invoke_form import GROK
 
-    nested = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/<cli>"'
-    bare = 'ls "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}"'
+    nested = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/<cli>"'
+    bare = 'ls "${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}"'
     out = render_invoke_for_shell(nested + "\n" + bare, GROK, bin_dir=tmp_path)
     assert "${" not in out and "COORDINATOR_SETTINGS_HOME" not in out
     assert (tmp_path / "<cli>").as_posix() in out
@@ -50,8 +62,8 @@ def test_grok_render_rewrites_the_nested_settings_home(tmp_path):
 def test_grok_render_rewrites_both_launcher_spellings_in_one_prompt(tmp_path):
     from coordinator_core.ops.dispatch_emit.invoke_form import GROK
 
-    simple = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke" dispatch.emit'
-    nested = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/coordinator-invoke" dispatch.ask_stage'
+    simple = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/coordinator-invoke" dispatch.emit'
+    nested = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/coordinator-invoke" dispatch.ask_stage'
     out = render_invoke_for_shell(simple + "\n" + nested, GROK, bin_dir=tmp_path)
     absolute = (tmp_path / "coordinator-invoke").as_posix()
     assert "${" not in out and "COORDINATOR_SETTINGS_HOME" not in out and "CLAUDE_HOME" not in out
@@ -61,7 +73,7 @@ def test_grok_render_rewrites_both_launcher_spellings_in_one_prompt(tmp_path):
 
 def test_posix_render_is_byte_identical():
     text = _checkpoint_prompt_text()
-    assert _POSIX_FORM in text
+    assert _resolved_posix_form() in text
     assert render_invoke_for_shell(text, POSIX) == text
 
 
@@ -75,9 +87,18 @@ def test_powershell_checkpoint_prompt_has_no_posix_expansion_or_quoted_word_shap
 
 
 def test_powershell_render_covers_other_clis_and_unquoted_spelling():
-    text = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/sizing-assemble" x ' \
-        "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/backlog-grind-assemble y"
+    text = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/sizing-assemble" x ' \
+        "${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/backlog-grind-assemble y"
     assert render_invoke_for_shell(text, POWERSHELL) == "sizing-assemble x backlog-grind-assemble y"
+
+
+def test_both_settings_directory_spellings_render_the_same(tmp_path):
+    from coordinator_core.ops.dispatch_emit.invoke_form import GROK
+
+    for form in (_POSIX_FORM, _LEGACY_POSIX_FORM):
+        assert render_invoke_for_shell(form + " dispatch.emit", POWERSHELL) == "coordinator-invoke dispatch.emit"
+        assert render_invoke_for_shell(form, GROK, bin_dir=tmp_path) == (tmp_path / "coordinator-invoke").as_posix()
+    assert _POSIX_FORM != _LEGACY_POSIX_FORM
 
 
 def test_host_shell_follows_os():
@@ -124,4 +145,5 @@ def test_run_agent_hands_the_worker_the_host_shell_form(tmp_path, monkeypatch):
         assert "run `coordinator-invoke dispatch.checkpoint_reds '<params>'`" in text
         assert ":-$HOME" not in text.split("Preserve all operation arguments")[1]
     else:
-        assert brief in text
+        assert "${" not in text and brief not in text
+        assert f"{resolved_launcher_path()} dispatch.checkpoint_reds '<params>'" in text

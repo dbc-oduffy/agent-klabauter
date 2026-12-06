@@ -174,6 +174,7 @@ OUTSIDE_SCRATCH_ROOT_WRITERS = frozenset(
         # Operator measurement scripts: fixture trees under scratch/tmp, torn down by the script.
         ("coordinator_core/benchmarks/agent_stop_reap.py", "run"),
         ("coordinator_core/benchmarks/ask_script_bytes_probe.py", "_install_sha_modules"),
+        ("coordinator_core/benchmarks/backfill_run_records_batch.py", "main"),
         ("coordinator_core/benchmarks/backlog_first_pass_tokens.py", "invoke_triage_pass"),
         ("coordinator_core/benchmarks/cold_ask_gate_real_shape_waits.py", "throwaway_run"),
         ("coordinator_core/benchmarks/distill_disposal_large_corpus.py", "run"),

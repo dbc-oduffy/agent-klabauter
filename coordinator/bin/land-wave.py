@@ -374,10 +374,13 @@ def _invoke(repo_root: Path, op: str, params: dict, live_engine_tree: bool = Fal
         import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
         import cc_invoke
     except Exception as exc:
-        raise ValueError(
-            f"{op}: client transport unresolvable: {exc} — set COORDINATOR_ENGINE_ROOT to the "
-            "engine checkout or run the settings-home `land-wave` launcher"
-        )
+        try:
+            import engine_failure
+
+            text = engine_failure.message(op, exc, effect=engine_failure.EFFECT_NOT_RUN)
+        except ImportError:
+            text = f"engine route: {op} did not run because the client transport could not be loaded. The work did not run."
+        raise ValueError(text)
     try:
         result = cc_invoke.cc_invoke(op, params, str(repo_root))
     except Exception as exc:

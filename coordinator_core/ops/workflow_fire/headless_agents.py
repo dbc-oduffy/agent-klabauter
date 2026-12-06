@@ -20,7 +20,6 @@ from typing import Any, Callable
 import jsonschema
 
 from coordinator_core import tenant_priority
-from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
@@ -45,26 +44,39 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
     )
 )
 
-# external-constraint: a headless `claude -p` worker cannot answer an approval prompt, so every
-# `coordinator-invoke` op the engine chains from it (dispatch.land_run, dispatch.emit, ...) needs this one grant.
-CLAUDE_WORKER_INVOKE_TOOLS_POSIX: tuple[str, ...] = ("Bash(coordinator-invoke:*)",)
-CLAUDE_WORKER_INVOKE_TOOLS_NT: tuple[str, ...] = ("PowerShell(coordinator-invoke:*)",)
+
+# external-constraint: PowerShell's permission check refuses a compound command unless every part is granted,
+# and a headless worker cannot answer that prompt; each `coordinator-invoke` call must be one simple command.
+WINDOWS_PROMPT_PREFIX = (
+    'Native execution platform: Windows. Run supplied commands with PowerShell. '
+    'Run every coordinator-invoke op as one simple command that begins with the bare word coordinator-invoke: '
+    'no call operator &, no quoted launcher path, no pipeline, no ; or && chain, no variable assignment or '
+    'subexpression before or after it. Put a JSON payload in a file first and pass it with --params-file. '
+    'For any other quoted executable use the PowerShell call operator &, followed by the quoted path. '
+    'Do not wrap a command in cmd.exe /c, use POSIX parameter expansion, or add literal backslash-escaped quotes. '
+    'Use Python or native PowerShell for file operations. Preserve all operation arguments and JSON payloads.\n\n'
+)
 
 
 def _host_os_name() -> str:
     return os.name
 
 
-def claude_worker_invoke_tools(os_name: str) -> tuple[str, ...]:
-    """The `--allowedTools` entries admitting `coordinator-invoke` and nothing wider, in the host shell's form.
+_EM_PERMISSION_MODES = ("bypassPermissions", "auto", "acceptEdits", "dontAsk")
 
-    POSIX admits the bare command word and the quoted settings-home launcher path; Windows admits the
-    bare word under the PowerShell tool (the form the Windows prompt renders).
+
+def em_permission_mode(env: dict[str, str]) -> str | None:
+    """The EM's approval default for a headless claude worker, or None to leave the CLI default.
+
+    `COORDINATOR_PERMISSION_MODE` names it when the EM's launch exported one; absent that, an author
+    (maker) box runs bypass. An unrecognised value is ignored rather than passed to the CLI.
     """
-    if os_name == "nt":
-        return CLAUDE_WORKER_INVOKE_TOOLS_NT
-    launcher = f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
-    return (*CLAUDE_WORKER_INVOKE_TOOLS_POSIX, f"Bash({launcher}:*)")
+    named = (env.get("COORDINATOR_PERMISSION_MODE") or "").strip()
+    if named:
+        return named if named in _EM_PERMISSION_MODES else None
+    from coordinator_core.machine_profile import machine_profile
+
+    return "bypassPermissions" if machine_profile() == "author" else None
 
 
 class AgentFailed(RuntimeError):
@@ -260,7 +272,7 @@ def _environment() -> dict[str, str]:
     env['COORDINATOR_DOOR_ENGINE_ROOT'] = env['COORDINATOR_ENGINE_ROOT']
     # Native tools/hooks need these Windows and coordinator runtime locations.
     for key in ("TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC",
-                "COORDINATOR_SETTINGS_HOME", "MACHINE_LOCAL_REGISTRY_DIR"):
+                "COORDINATOR_SETTINGS_HOME", "MACHINE_LOCAL_REGISTRY_DIR", "COORDINATOR_PERMISSION_MODE"):
         if source.get(key):
             env[key] = source[key]
     return env
@@ -398,6 +410,16 @@ def _is_refusal_only(value: Any, refused: list[str]) -> bool:
     return False
 
 
+def _routed_agent_type(agent_type: str | None, prompt: str) -> str | None:
+    """The type a call runs as: a blank or general-purpose type maps to the coordinator:lean-* type its prompt needs; None when none is on the roster."""
+    if agent_type and agent_type != "general-purpose":
+        return agent_type
+    from coordinator_core.hooks.support.narrow_agent_type import reroute_target
+
+    routed = reroute_target({"prompt": prompt, "subagent_type": "general-purpose"})
+    return routed[0] if routed else agent_type
+
+
 def _persona(agent_type: str | None) -> str:
     if not agent_type or agent_type == "general-purpose":
         return ""
@@ -422,6 +444,13 @@ def _persona(agent_type: str | None) -> str:
         if path.is_file():
             return path.read_text(encoding="utf-8")
     raise AgentFailed(f"agent definition missing: {agent_type}")
+
+
+def _persona_source(agent_type: str | None) -> str:
+    """`source <path>, version <v>` for an installed plugin persona; empty for a content-root or absent one."""
+    from coordinator_core.hooks.block_unenumerated_agent_type import persona_source_label
+
+    return persona_source_label(agent_type)
 
 
 _REASK_REPLY_LIMIT = 20000
@@ -517,17 +546,15 @@ def run_agent(
             jsonschema.validators.validator_for(schema).check_schema(schema)
         except (jsonschema.SchemaError, TypeError, AttributeError) as exc:
             raise AgentFailed(f"invalid agent schema: {exc}") from exc
-    persona = _persona(options.get("agentType"))
-    full_prompt = (f"Agent definition ({options['agentType']}):\n{persona}\n\n" if persona else "") + prompt
-    if os.name == 'nt':
-        full_prompt = (
-            'Native execution platform: Windows. Run supplied commands with PowerShell. '
-            'For a quoted executable use the PowerShell call operator &, followed by the quoted path. '
-            'Do not wrap a command in cmd.exe /c, use POSIX parameter expansion, or add literal backslash-escaped quotes. '
-            'Use Python or native PowerShell for file operations. Preserve all operation arguments and JSON payloads.\n\n'
-        ) + full_prompt
+    agent_type = _routed_agent_type(options.get("agentType"), prompt)
+    persona = _persona(agent_type)
+    source = _persona_source(agent_type) if persona else ""
+    header = f"{agent_type}; {source}" if source else f"{agent_type}"
+    full_prompt = (f"Agent definition ({header}):\n{persona}\n\n" if persona else "") + prompt
+    if _host_os_name() == 'nt':
+        full_prompt = WINDOWS_PROMPT_PREFIX + full_prompt
     full_prompt = with_worker_preamble(backend, full_prompt)
-    if backend == "grok" and os.name != "nt":
+    if backend == "grok" and _host_os_name() != "nt":
         from coordinator_core._settings_home import settings_home
         from coordinator_core.ops.dispatch_emit.invoke_form import GROK, render_invoke_for_shell
 
@@ -573,7 +600,14 @@ def run_agent(
         if not executable:
             raise AgentFailed("claude executable unavailable")
         argv = [executable, "-p", "--output-format", "json", "--allowedTools",
-                *CLAUDE_WORKER_RAG_TOOLS, *claude_worker_invoke_tools(_host_os_name())]
+                *CLAUDE_WORKER_RAG_TOOLS]
+        mode = em_permission_mode(env)
+        if mode:
+            argv += ["--permission-mode", mode]
+        elif _host_os_name() == "nt":
+            raise AgentFailed(
+                "headless claude worker on Windows has no approval grant: set COORDINATOR_PERMISSION_MODE "
+                f"to one of {', '.join(_EM_PERMISSION_MODES)} or use the native Workflow route")
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         if options.get("model"):

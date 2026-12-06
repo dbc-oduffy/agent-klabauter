@@ -26,6 +26,7 @@ from coordinator_core.ops.baton_close_commit_contract import (
 from coordinator_core.ops.baton_close_report_contract import (
     BatonHeader,
     Evidence,
+    NoEvidenceReason,
     ResidueReason,
     Verdict,
 )
@@ -33,6 +34,8 @@ from coordinator_core.ops.baton_close_report_decide import (
     close_refusal,
     decide,
     evidence_ship_ref,
+    has_delivery_evidence,
+    no_evidence_detail,
 )
 from coordinator_core.ops.deliverable_cascade import (
     _HANDOFF_KIND,
@@ -105,6 +108,8 @@ def recheck(
         if mapped is not None:
             return mapped
         return RefusalReason.EVIDENCE_STALE, f"close_report now reads this baton as residue: {reason}"
+    if kind == Verdict.NO_EVIDENCE.value and fresh_verdict[1:2] == (NoEvidenceReason.NOTHING_CITED.value,):
+        return RefusalReason.NO_EVIDENCE_SHA, no_evidence_detail(NoEvidenceReason.NOTHING_CITED.value)
     return RefusalReason.EVIDENCE_STALE, "close_report now finds no done evidence for this baton"
 
 
@@ -233,6 +238,10 @@ def select(
                 outcome[i] = AlreadyTerminalItem(handoff_path=rel)
             continue
 
+        if not any(isinstance(e, dict) and e.get("done") for e in row_ev):
+            refuse(i, rel, RefusalReason.NO_EVIDENCE_SHA, no_evidence_detail(None), evidence.get(rel, []))
+            continue
+
         fresh_ev = evidence.get(rel, [])
         state_refusal = handoff_state_refusal(fm)
         stale = recheck(row_ev, decide(header, fresh_ev, rel in successors, state_refusal), state_refusal)
@@ -249,7 +258,7 @@ def select(
             continue
 
         ship_ref = evidence_ship_ref(fresh_ev)
-        if not ship_ref:
+        if not has_delivery_evidence(fresh_ev) or ship_ref is None:
             refuse(i, rel, RefusalReason.NO_EVIDENCE_SHA, _NO_SHA_DETAIL, fresh_ev)
             continue
 

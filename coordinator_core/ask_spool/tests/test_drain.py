@@ -1338,3 +1338,81 @@ def test_a_spill_naming_another_run_never_re_emits_this_one_and_it_is_closed_as_
     assert reemit.calls == [] and fire.calls == []
     assert counts["closed"] == 1 and _reemit_notices(tmp_path) == ["unrefirable"]
 
+
+def _refire_engine(root):
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    def evaluate(payload):
+        run_id = "ask-20261104T140001-000001"
+        _write_submission(root, run_id, session_id=payload["session_id"], tool_use_id=payload.get("tool_use_id"))
+        script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("// script " + run_id, encoding="utf-8")
+        return {"hookSpecificOutput": {
+            "permissionDecision": "allow",
+            "updatedInput": {"scriptPath": str(script), "args": {"runToken": "t"}},
+            "permissionDecisionReason": f"Submitted to the engine as run {run_id}.",
+        }}
+
+    return evaluate
+
+
+def _archived_refire(tmp_path, monkeypatch, *, archived):
+    from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle
+
+    root = tmp_path.resolve()
+    (root / ".git").mkdir()
+    sizing = "state/sizings/2026-12/2026-12-03-x.yaml"
+    if archived:
+        shelved = root / "archive" / "sizings" / "2026-12" / "2026-12-03-x.yaml"
+        shelved.parent.mkdir(parents=True)
+        shelved.write_text("deliverable_id: delivery\n", encoding="utf-8")
+    monkeypatch.setattr(blocker_check, "evaluate", lambda r, b: blocker_check.Verdict(blocker_check.CLEARED, {"sha": "a" * 40}))
+    event = {"repo": str(root), "delivery_id": "delivery",
+             "clearing_witness": {"kind": "run_landed", "ref": "ask-20261104T090000-aaaaaa", "sha": "a" * 40}}
+    return root, sizing, pending_oracle, event
+
+
+def test_a_refire_whose_sizing_was_archived_passes_the_fire_step_and_fires(tmp_path, monkeypatch):
+    root, sizing, pending_oracle, event = _archived_refire(tmp_path, monkeypatch, archived=True)
+    predecessor = "ask-20261104T090000-bbbbbb"
+    assert drain.recovery_obstruction(root, predecessor, sizing) is None
+    assert drain._stale_reason(root, "sizing:" + sizing) is None
+    assert pending_oracle.spool_refire(root, predecessor, sizing, 5, prior=4, recovery_event=event)
+    fired = []
+
+    def fire(repo, run_id):
+        fired.append(run_id)
+        return {"fire_id": "fire1", "state": "running", "execution_started": True,
+                "script_path": str(repo / "scratch" / "warp" / f"{run_id}.workflow.mjs")}
+
+    drain.run(str(root), evaluate=_refire_engine(root), fire=fire)
+    assert fired == ["ask-20261104T140001-000001"]
+
+
+def test_a_refire_naming_a_sizing_found_nowhere_is_retired_and_never_fires(tmp_path, monkeypatch):
+    root, sizing, _, _ = _archived_refire(tmp_path, monkeypatch, archived=False)
+    assert drain._stale_reason(root, "sizing:" + sizing) == f"sizing {sizing} is gone"
+    assert drain.recovery_obstruction(root, "ask-20261104T090000-bbbbbb", sizing) == ("terminal", f"sizing {sizing} is gone")
+
+
+@pytest.mark.parametrize("host_pid_alive, expected", [(False, None), (True, ("owner", "ask-20261104T090000-bbbbbb"))])
+def test_a_refire_is_released_by_a_dead_host_owner_and_held_by_a_live_one(tmp_path, monkeypatch, host_pid_alive, expected):
+    from coordinator_core.session import core, liveness
+
+    root, sizing, _, _ = _archived_refire(tmp_path, monkeypatch, archived=True)
+    predecessor = "ask-20261104T090000-bbbbbb"
+    owner = "02a205b1-1111-4222-8333-444455556666"
+    stage = root / "state" / "warp" / predecessor
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"stage": "staged", "session_id": owner}), encoding="utf-8")
+    rows = tmp_path / "settings-home" / "host-sessions" / "mistral"
+    rows.mkdir(parents=True)
+    (rows / f"{owner}.json").write_text(
+        json.dumps({"schema_version": 1, "provider": "mistral", "session_id": owner, "pid": 4242,
+                    "start_epoch": 1700000000.0, "cwd": str(root)}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(core, "stable_pid_alive", lambda pid, **k: host_pid_alive)
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: True)
+    assert drain.recovery_obstruction(root, predecessor, sizing, successor="ask-20261104T140001-000001") == expected

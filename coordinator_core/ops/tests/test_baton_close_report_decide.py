@@ -13,6 +13,8 @@ from coordinator_core.ops.baton_close_report_decide import (
     close_refusal,
     decide,
     evidence_ship_ref,
+    has_delivery_evidence,
+    no_evidence_detail,
 )
 
 
@@ -348,3 +350,20 @@ def test_evidence_ship_ref_none_when_no_done_item_carries_one():
     assert evidence_ship_ref([]) is None
     assert evidence_ship_ref([DONE, _ref("plan", None)]) is None
     assert evidence_ship_ref([_ref("run", "b" * 40, done=False)]) is None
+
+
+def test_has_delivery_evidence_accepts_commit_bearing_plan_ac_list_and_run():
+    for cls in ("plan", "ac_list", "run"):
+        assert has_delivery_evidence([_ref(cls, "a" * 40)]), cls
+
+
+def test_has_delivery_evidence_refuses_empty_not_done_and_commitless():
+    assert not has_delivery_evidence([])
+    assert not has_delivery_evidence([DONE, _ref("plan", None)])
+    assert not has_delivery_evidence([_ref("run", "b" * 40, done=False)])
+
+
+def test_no_evidence_detail_names_the_missing_proof_and_the_reason():
+    text = no_evidence_detail("nothing_cited")
+    assert "no delivery evidence" in text and "nothing_cited" in text
+    assert "(" not in no_evidence_detail(None)

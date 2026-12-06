@@ -51,6 +51,15 @@ def test_a_consistent_note_replies_with_neither_key_and_no_flag(repo) -> None:
     assert "flagged" not in "\n".join(run_notes.render_section(items))
 
 
+def test_note_with_an_unrelated_negator_is_not_flagged(repo) -> None:
+    _with_pm_words(repo)
+    _bound(repo, "run-one", ask="first ask")
+    note = "Connect should open a dismissable connect-accounts modal, and never touch the schema"
+    reply = rl._handler({"run_id": "run-one", "note": note}, repo_root=repo)
+    assert reply["ok"] is True
+    assert "canvas_conflicts" not in reply and "warning" not in reply
+
+
 def _held(repo, monkeypatch, run_id) -> None:
     monkeypatch.setattr(rl, "_parent_lists_run", lambda root, rid: True)
     assert rl.read_run(rl.run_dir(repo, run_id)) is None

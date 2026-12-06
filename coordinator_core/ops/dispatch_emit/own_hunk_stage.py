@@ -66,23 +66,38 @@ def read_diff(root: Path, paths: Iterable[str]) -> dict[str, PathDiff]:
     in-process tree walk, bytes via `git_objects.read_object`, worktree bytes from disk (checkin
     normalised), hunks by `difflib`. A path absent from HEAD is omitted (no HEAD side to split).
     Raises `OwnHunkRefused` on an unreadable HEAD blob or worktree file."""
+    out, refused = read_diff_each(root, paths)
+    if refused:
+        raise OwnHunkRefused("; ".join(refused[p] for p in sorted(refused)))
+    return out
+
+
+def read_diff_each(root: Path, paths: Iterable[str]) -> tuple[dict[str, PathDiff], dict[str, str]]:
+    """`(diffs, refused)`: `read_diff` per path. A path whose HEAD blob or worktree file is
+    unreadable lands in `refused` as `{path: reason}` and the other paths are still diffed, so one
+    unreadable path never withholds its readable siblings."""
     root = Path(root)
     wanted = [_norm(p) for p in paths]
     blobs = head_blobs(root, wanted)
     common = resolve_git_common_dir(root)
     out: dict[str, PathDiff] = {}
+    refused: dict[str, str] = {}
     for path in wanted:
         entry = blobs.get(path)
         if entry is None:
             continue
         sha = entry[1]
-        got = git_objects.read_object(common, sha)
-        if got is None or got[0] != "blob":
-            raise OwnHunkRefused(f"{path}: HEAD blob {sha} unreadable")
-        head_bytes = got[1]
-        hunks = _hunks_of(path, head_bytes.splitlines(keepends=True), _worktree_lines(root, path))
+        try:
+            got = git_objects.read_object(common, sha)
+            if got is None or got[0] != "blob":
+                raise OwnHunkRefused(f"{path}: HEAD blob {sha} unreadable")
+            head_bytes = got[1]
+            hunks = _hunks_of(path, head_bytes.splitlines(keepends=True), _worktree_lines(root, path))
+        except OwnHunkRefused as exc:
+            refused[path] = str(exc)
+            continue
         out[path] = PathDiff(sha, head_bytes, tuple(hunks))
-    return out
+    return out, refused
 
 
 def own_blob(root: Path, path: str, head_bytes: bytes, hunks: Iterable[Hunk]) -> str:

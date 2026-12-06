@@ -234,14 +234,14 @@ def test_the_row_shows_the_registered_address_and_reproducible_dollars(tmp_path,
     store = _store(tmp_path)
     store.publish(registered_session_owner(SID), run=SessionRun("run-77", "running"),
                   usage=(_usage(i=M, o=M),))
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · run run-77 running"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · wf run-77 running"
     assert mc.status_row(SID, store) == mc.status_row(SID, store)
 
 
 def test_the_row_shows_model_context_gauge_and_estimated_cost_from_native_facts(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
     row = mc.status_row(SID, _store(tmp_path), facts=lambda sid: ("muse-wonder-1.0", 54.0, 117.41))
-    assert row == "repo-muse-ab-1 · muse-wonder-1.0 · ███░░ 54% ctx · ~$117.41"
+    assert row == "repo-muse-ab-1 · ▰▰▰▱▱ 54% ctx · ~$117.41 · wf idle · muse-wonder-1.0"
 
 
 def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch):
@@ -252,29 +252,29 @@ def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch)
     store = _store(tmp_path)
     store.publish(registered_session_owner(SID), run=SessionRun("run-77", "done", terminal_outcome="landed"),
                   usage=(_usage(),))
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$0.00 · run run-77 landed"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$0.00 · wf run-77 landed"
 
 
 def test_without_the_muse_provider_the_address_and_dollars_show_unknown(tmp_path, monkeypatch):
     from coordinator_core.session import external_registry
 
     monkeypatch.setattr(external_registry, "PROVIDERS", ("codex", "agy", "grok", "mistral"))
-    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · wf idle"
 
 
 def test_a_registered_session_without_a_status_record_shows_its_registered_name(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
-    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown · wf idle"
 
 
 def test_a_registration_without_a_versioned_address_still_shows_unknown(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: {**_row(), "address_version": 0}})
-    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "unknown · unknown · wf idle"
 
 
 def test_another_uuid_never_borrows_a_registered_address(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
-    assert mc.status_row("01a229a1-22f3-7ae3-9268-af9da81f4449", _store(tmp_path)) == "unknown · unknown · unknown"
+    assert mc.status_row("01a229a1-22f3-7ae3-9268-af9da81f4449", _store(tmp_path)) == "unknown · unknown · wf idle"
 
 
 def test_status_row_flag_prints_the_row_and_never_resolves_a_binary(monkeypatch, capsys):
@@ -322,16 +322,16 @@ def test_the_row_shows_the_registered_address_and_muses_own_name_only_without_on
     _registry(monkeypatch, {SID: _row()})
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     _muse_index(tmp_path, monkeypatch, "swift-auriga")
-    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown · wf idle"
     (tmp_path / "xdg" / "muse" / "session-index.db").unlink()
-    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "repo-muse-ab-1 · unknown · unknown · wf idle"
 
 
 def test_the_row_falls_back_to_muses_own_name_when_nothing_is_registered(tmp_path, monkeypatch):
     _registry(monkeypatch, {})
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     _muse_index(tmp_path, monkeypatch, "swift-auriga")
-    assert mc.status_row(SID, _store(tmp_path)) == "swift-auriga · unknown · unknown"
+    assert mc.status_row(SID, _store(tmp_path)) == "swift-auriga · unknown · unknown · wf idle"
 
 
 def _launched_root(tmp_path, monkeypatch, listed=True):
@@ -450,12 +450,18 @@ def test_the_row_reads_model_context_and_cost_from_the_session_log_and_only_new_
 
     log.write_text("not json\n" + event(100))
     model, pct, usd = mc._muse_session_facts(SID)
-    assert (model, pct) == ("muse-wonder-1.0", 10.0) and usd == pytest.approx(6.1)
+    assert (model, pct) == ("muse-wonder-1.0", None) and usd == pytest.approx(6.1)
     with log.open("a") as handle:
         handle.write(event(400) + event(900)[:-1])
-    assert mc._muse_session_facts(SID)[1:] == (40.0, pytest.approx(12.2))
+    assert mc._muse_session_facts(SID)[1:] == (None, pytest.approx(12.2))
+    catalog.write_text(json.dumps({"rows": [{"model_id": "muse-wonder-1.0",
+                                           "auto_compact_threshold": 500}]}))
+    assert mc._muse_session_facts(SID)[1:] == (80.0, pytest.approx(12.2))
     log.write_text(event(50))
-    assert mc._muse_session_facts(SID)[1:] == (5.0, pytest.approx(6.1))
+    assert mc._muse_session_facts(SID)[1:] == (10.0, pytest.approx(6.1))
+    with log.open("a") as handle:
+        handle.write(event(750))
+    assert mc._muse_session_facts(SID)[1:] == (150.0, pytest.approx(12.2))
 
 
 def test_a_row_for_this_process_birth_shows_its_registered_address(tmp_path, monkeypatch):
@@ -464,7 +470,7 @@ def test_a_row_for_this_process_birth_shows_its_registered_address(tmp_path, mon
     _registry_row(tmp_path, monkeypatch, start_epoch=None)
     store = _store(tmp_path)
     store.publish(registered_session_owner(SID), usage=(_usage(i=M),))
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$3.00"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$3.00 · wf idle"
 
 
 def test_a_stale_address_with_the_wrong_birth_shows_unknown(tmp_path, monkeypatch):
@@ -475,7 +481,7 @@ def test_a_stale_address_with_the_wrong_birth_shows_unknown(tmp_path, monkeypatc
     store.publish(SessionOwner(SID, "gen-1", "repo-muse-ab-1"), usage=(_usage(i=M),))
     path = tmp_path / "settings" / "host-sessions" / "muse" / f"{SID}.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "start_epoch": 1_000_000}))
-    assert mc.status_row(SID, store) == "unknown · unknown · unknown"
+    assert mc.status_row(SID, store) == "unknown · unknown · wf idle"
 
 
 WF_NAME = "coordinator-engine-run"
@@ -592,7 +598,7 @@ def test_an_unsafe_session_id_never_reaches_a_path_or_the_engine(tmp_path, bad):
         assert _hook(event, _hook_payload(session_id=bad), tmp_path, submit,
                      lookup=lambda sid: {"name": "x", "address_version": 1}) is None
     assert submit.calls == [] and not (tmp_path / "corr").exists() and not (tmp_path / "escape").exists()
-    assert mc.status_row(bad, object()) == "unknown · unknown · unknown"
+    assert mc.status_row(bad, object()) == "unknown · unknown · wf idle"
 
 
 def test_a_safe_id_is_matched_in_full_and_a_dot_only_name_is_refused():
@@ -834,7 +840,7 @@ def test_the_follower_renders_the_same_text_as_the_status_row_flag(tmp_path, mon
     os.close(w)
     painted = os.read(r, 65536).decode()
     os.close(r)
-    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · run run-77 staged"
+    assert mc.status_row(SID, store) == "repo-muse-ab-1 · unknown · ~$18.00 · wf run-77 staged"
     assert mc.status_row(SID, store) in painted and "\x1b[7m" not in painted
 
 
@@ -1200,24 +1206,54 @@ def test_the_launch_forgets_an_inherited_bar_ownership_mark(tmp_path, monkeypatc
     assert mc.pty_bar.OWNED_ENV not in os.environ
 
 
-def test_dry_run_and_win32_launches_never_enter_the_relay(tmp_path, monkeypatch):
-    cmd = _touch(tmp_path / "Programs" / "muse" / "muse.cmd")
-    monkeypatch.setattr(mc.pty_bar, "run_with_bar", lambda *a, **k: pytest.fail("entered the relay"))
-    monkeypatch.setattr(mc.subprocess, "call", lambda argv, **k: 0)
-    assert mc.main(["--dry-run"], {"LOCALAPPDATA": str(tmp_path), "PATH": ""}, "win32") == 0
-    assert mc.main([], {"LOCALAPPDATA": str(tmp_path), "PATH": ""}, "win32") == 0
+@pytest.mark.parametrize("result", [None, 0, 7, OSError("relay setup")])
+def test_windows_relay_lifecycle(tmp_path, monkeypatch, result):
+    from _unimatrix import conpty_bar
+
+    binary = _touch(tmp_path / "Programs" / "muse" / "muse.exe")
+    env = {"MUSE_BIN": binary, "PATH": ""}
+    events = []
+
+    def relay(argv, line_for, *, on_start):
+        events.append(("relay", argv[0]))
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    monkeypatch.setattr(mc.pty_bar, "run_with_bar", lambda *a, **k: pytest.fail("POSIX relay"))
+    monkeypatch.setattr(conpty_bar, "run_with_bar", relay)
+    monkeypatch.setattr(mc.subprocess, "call", lambda argv, **k: events.append(("direct", argv[0])) or 4)
+    assert mc.main(["--dry-run"], env, "win32") == 0
+    assert events == []
+    if isinstance(result, OSError):
+        with pytest.raises(OSError, match="relay setup"):
+            mc.main([], env, "win32")
+    else:
+        assert mc.main([], env, "win32") == (4 if result is None else result)
+    assert events == [("relay", binary)] + ([("direct", binary)] if result is None else [])
 
 
-def test_the_follower_is_not_started_under_the_relay_on_posix_but_is_on_win32(tmp_path, monkeypatch):
+def test_windows_batch_shim_keeps_the_session_start_follower_path(tmp_path, monkeypatch):
+    from _unimatrix import conpty_bar
+
+    command = _touch(tmp_path / "Programs" / "muse" / "muse.cmd")
+    monkeypatch.setattr(conpty_bar, "run_with_bar", lambda *a, **k: pytest.fail("batch shim passed to CreateProcessW"))
+    seen = []
+    monkeypatch.setattr(mc.subprocess, "call", lambda argv: seen.append(argv[0]) or 4)
+    assert mc.main([], {"LOCALAPPDATA": str(tmp_path), "PATH": ""}, "win32") == 4
+    assert seen == [command]
+
+
+def test_the_follower_is_suppressed_under_either_relay(tmp_path, monkeypatch):
     monkeypatch.setenv(mc.pty_bar.OWNED_ENV, "1")
     spawned = []
     never = lambda pidfile, sid: False
     assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux", alive=never) is False
     assert spawned == []
-    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32", alive=never) is True
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32", alive=never) is False
     monkeypatch.delenv(mc.pty_bar.OWNED_ENV)
     assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="linux", alive=never) is True
-    assert spawned == [SID, SID]
+    assert spawned == [SID]
 
 
 def test_no_follower_starts_under_the_relay_even_when_the_hook_env_lacks_the_ownership_mark(tmp_path, monkeypatch):
@@ -1233,8 +1269,8 @@ def test_no_follower_starts_under_the_relay_even_when_the_hook_env_lacks_the_own
     assert launch() is True
     mc._relay_marker(parent.pid, tmp_path).write_text(repr(parent.create_time()))
     assert launch() is False
-    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32", alive=never) is True
-    assert spawned == [SID, SID, SID]
+    assert mc.start_row({"session_id": SID}, directory=tmp_path, spawn=spawned.append, platform="win32", alive=never) is False
+    assert spawned == [SID, SID]
 
 
 def test_the_launch_marks_the_relay_child_and_clears_the_mark_on_exit(tmp_path, monkeypatch):
@@ -1286,3 +1322,52 @@ def test_a_missing_unimatrix_package_does_not_stop_the_module_loading(monkeypatc
     fresh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fresh)
     assert fresh.pty_bar is None
+
+
+def _compact(monkeypatch, tmp_path, facts, *, name="muse-ab-1", columns=None):
+    from coordinator_core.tui_status import fields
+
+    monkeypatch.setattr(fields, "resolve_name", lambda vendor, ids: name)
+    monkeypatch.setattr(fields, "terminal_columns", lambda: columns)
+    return mc.status_row(SID, _store(tmp_path), facts=facts, compact=True)
+
+
+def test_compact_row_carries_the_published_name_context_and_spend(tmp_path, monkeypatch):
+    row = _compact(monkeypatch, tmp_path, lambda sid: ("muse-wonder-1.0", 54.0, 117.41))
+    assert row == "muse-ab-1 · ▰▰▰▱▱ 54% ctx · ~$117.41 · wf idle · muse-wonder-1.0"
+
+
+def test_compact_row_keeps_explicit_unknowns_and_omits_an_unpublished_name(tmp_path, monkeypatch):
+    assert _compact(monkeypatch, tmp_path, lambda sid: (None, None, None)) == "muse-ab-1 · unknown · unknown · wf idle"
+    assert _compact(monkeypatch, tmp_path, lambda sid: (None, None, 2.5), name=None) == "unknown · ~$2.50 · wf idle"
+
+
+def test_compact_row_budgets_one_column_for_the_relay_marker(tmp_path, monkeypatch):
+    wide = _compact(monkeypatch, tmp_path, lambda sid: (None, 54.0, 117.41))
+    narrow = _compact(monkeypatch, tmp_path, lambda sid: (None, 54.0, 117.41), columns=len(wide))
+    assert len(narrow) <= len(wide) - 1 and "~$117.41" in narrow and "muse-ab-1" in narrow
+
+
+def test_status_row_never_raises_when_the_render_import_fails(monkeypatch):
+    def boom():
+        raise ImportError("no engine")
+
+    monkeypatch.setattr(mc, "_engine_root", boom)
+    assert mc.status_row(SID, store=None, facts=lambda sid: (None, None, None)) == "unknown · unknown · unknown"
+
+
+def test_the_row_is_the_shared_model_rendered_for_the_muse_family(tmp_path, monkeypatch):
+    from coordinator_core.tui_status.model import StatusModel, render
+
+    facts = lambda sid: ("muse-wonder-1.0", 54.0, 117.41)
+    row = _compact(monkeypatch, tmp_path, facts)
+    expected = render(StatusModel(name="muse-ab-1", context_pct=54.0, usd=117.41, model="muse-wonder-1.0"),
+                      family="muse", reserve=1)
+    assert row == expected
+    assert mc.status_row(SID, _store(tmp_path), facts=facts, compact=False) == row
+
+
+def test_reference_model_equals_the_conformance_reference():
+    from coordinator_core.tui_status.model import REFERENCE
+
+    assert mc.reference_model() == REFERENCE

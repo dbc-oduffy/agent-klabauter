@@ -327,3 +327,63 @@ def test_an_unreadable_own_write_set_leaves_the_declared_seed_and_says_so(tmp_pa
 
     assert cov.run_own_delta(root, RUN, ["src/mod.py"]) == ["src/mod.py"]
     assert "run's own delta not read" in capsys.readouterr().err
+
+
+TU = "tests/test_acceptance_tu_list.py"
+
+
+def _adoption_world(tmp_path, monkeypatch, adopt: bool):
+    """`_world` plus a committed test file the run declares whose worktree carries one pre-existing changed line."""
+    from coordinator_core.ops.dispatch_emit import adopted_draft
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    root = _world(tmp_path, monkeypatch)
+    (root / TU).write_bytes(b"A = 1\nB = 2\n")
+    _git(root, "add", TU)
+    _git(root, "commit", "-q", "-m", "tu")
+    (root / TU).write_bytes(b"A = 1\nB = 3\n")
+    record = cov.measured_rev_record_path(root, RUN).parent
+    (record / "manifest.json").write_text(json.dumps({"review_declared_paths": ["src/mod.py", TU]}), encoding="utf-8")
+    home = record_dir(root, RUN)
+    (home / "run.json").write_text("{}\n", encoding="utf-8")
+    if adopt:
+        from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
+
+        assert adopted_draft.record_adoption(root, home / "run.json", {TU: fingerprint(root, TU)})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _i, paths: {p: b"A = 1\nB = 2\n" for p in paths if p == TU})
+    return root
+
+
+def test_an_adopted_declared_path_keeps_its_worktree_hunk_in_the_overlay(tmp_path, monkeypatch):
+    root = _adoption_world(tmp_path, monkeypatch, adopt=True)
+
+    paths, overrides = cov.own_delta(root, RUN, ["src/mod.py"])
+
+    assert TU in paths and TU not in overrides
+    assert TU in cov.run_own_delta(root, RUN, ["src/mod.py"])
+
+
+def test_an_unadopted_declared_path_still_takes_the_split_bytes(tmp_path, monkeypatch):
+    root = _adoption_world(tmp_path, monkeypatch, adopt=False)
+
+    paths, overrides = cov.own_delta(root, RUN, ["src/mod.py"])
+
+    assert TU in paths and overrides[TU] == b"A = 1\nB = 2\n"
+
+
+def test_an_adopted_path_is_in_the_overlay_without_a_declaration_and_a_cotenant_path_stays_out(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import adopted_draft
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
+
+    root = _world(tmp_path, monkeypatch)
+    monkeypatch.setattr(review_edits, "review_writes", lambda *_a, **_k: {})
+    (root / "src" / "draft.py").write_text("D = 1\n", encoding="utf-8")
+    (root / "src" / "cotenant.py").write_text("X = 1\n", encoding="utf-8")
+    home = record_dir(root, RUN)
+    (home / "run.json").write_text("{}\n", encoding="utf-8")
+    assert adopted_draft.record_adoption(root, home / "run.json", {"src/draft.py": fingerprint(root, "src/draft.py")})
+
+    got = cov.run_own_delta(root, RUN, ["src/mod.py"])
+
+    assert "src/draft.py" in got and "src/cotenant.py" not in got

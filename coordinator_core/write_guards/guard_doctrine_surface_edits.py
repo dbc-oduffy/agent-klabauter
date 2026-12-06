@@ -97,6 +97,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from coordinator_core import machine_profile, machine_resolver
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME
 from coordinator_core.bounded_io import run_bounded
 from coordinator_core.content_root import read_content_root
 from coordinator_core.machine_profile import feature_enabled
@@ -756,7 +757,11 @@ def _registry_weakening(before: str, after: str) -> "str | None":
 
 def _settings_dirs() -> "set[str]":
     home = os.path.expanduser("~")
-    dirs = {os.path.join(home, ".claude"), os.path.join(home, ".coordinator-claude-settings")}
+    dirs = {
+        os.path.join(home, ".claude"),
+        os.path.join(home, SETTINGS_DIR_NAME),
+        os.path.join(home, LEGACY_SETTINGS_DIR_NAME),
+    }
     for var in ("COORDINATOR_SETTINGS_HOME", "CLAUDE_HOME", "CLAUDE_CONFIG_DIR"):
         if os.environ.get(var):
             dirs.add(os.environ[var])

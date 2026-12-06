@@ -93,10 +93,9 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         from coordinator_core.snippet_sync import registry as reg
     except ImportError as exc:
-        print(
-            f"snippet-registry: coordinator_core.snippet_sync.registry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("snippet-registry", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 1
 
     script_dir = Path(os.path.dirname(os.path.abspath(__file__)))

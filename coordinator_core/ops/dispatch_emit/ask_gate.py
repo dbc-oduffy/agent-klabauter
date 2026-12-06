@@ -20,12 +20,13 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from coordinator_core.frontmatter.yaml_load import safe_load as _yaml_safe_load
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.warp_fire import fire_command
+from coordinator_core.ops.dispatch_emit import closure_recovery as _closure_recovery
 from coordinator_core.ops.dispatch_emit import design_route
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit.ask_exclusions import excluded_paths
@@ -92,7 +93,7 @@ from coordinator_core.ops.dispatch_emit.ask_stage import (
     stamp_plan_executing,
 )
 from coordinator_core.ops.dispatch_emit import ask_stage_receipt, reply_sidecar
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS, remedy_or_halt
+from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.dispatch_emit.sizing_fire import (
     ARM_S,
@@ -180,9 +181,26 @@ def unresolved_writes(root: Path, writes: Sequence[str]) -> list[str]:
         if any(ch in rel for ch in "*?[") or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
             continue
         target = Path(root) / rel.rstrip("/")
-        if not (target.exists() or target.parent.is_dir()):
+        if not (target.exists() or target.parent.is_dir() or _new_descendant_resolves(Path(root), target)):
             missing.append(entry)
     return missing
+
+
+def _new_descendant_resolves(root: Path, target: Path) -> bool:
+    """True when `target`'s nearest existing ancestor is a directory strictly below `root` that resolves inside it.
+
+    Stats only; creates nothing. A `..` segment or a symlink leaving the root never resolves."""
+    if ".." in target.relative_to(root).parts:
+        return False
+    ancestor = target.parent
+    while not ancestor.exists() and ancestor != root:
+        ancestor = ancestor.parent
+    if ancestor == root or not ancestor.is_dir():
+        return False
+    try:
+        return ancestor.resolve().is_relative_to(root.resolve()) and ancestor.resolve() != root.resolve()
+    except OSError:
+        return False
 
 
 def _halt(kind: str, reason: str, **extra: object) -> GateVerdict:
@@ -264,29 +282,7 @@ def _research_build_split_verdict(
     )
 
 
-def _run_landed_sha(root: Path, run_id: str) -> Optional[str]:
-    """The sha `run_id` landed at per its halt marker or sibling status, else None."""
-    from coordinator_core.ops._path_guard import safe_id
-    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
-    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
-
-    if not safe_id(run_id):
-        return None
-    try:
-        marker = halted_run.read_strict_run(ask_contract.record_dir(root, run_id))
-    except (ValueError, halted_run.UnreadableHaltRecord):
-        marker = None
-    if marker is not None and marker.get("status") == halted_run.STATUS_LANDED:
-        sha = marker.get("sha")
-        return sha if isinstance(sha, str) and sha else None
-    try:
-        status = json.loads((root / contract.status_rel(run_id)).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if isinstance(status, dict) and status.get("status") == contract.STATUS_LANDED:
-        sha = status.get("sha")
-        return sha if isinstance(sha, str) and sha else None
-    return None
+_run_landed_sha = _closure_recovery.run_landed_sha
 
 
 def _landed_run_stop(root: Path, run_id: str) -> Optional[GateVerdict]:
@@ -359,6 +355,41 @@ def _credit_split_predecessors(root: Path, sizing_rel: str) -> list[str]:
     return credited
 
 
+def _credit_evidenced_predecessors(root: Path, run_id: Optional[str]) -> list[str]:
+    """Close the sibling status of each chain predecessor of `run_id` that is positively landed, without refiring it.
+
+    A predecessor whose landed marker names an ancestor of HEAD (`closure_recovery.predecessor_landed`) but whose
+    sibling status is not `landed` is recorded landed through `run_close.sibling_release`, the one release path,
+    which frees the successors held `after` it. Returns the credited run ids; an unreadable record credits nothing."""
+    if not run_id:
+        return []
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract
+    from coordinator_core.ops.dispatch_emit import run_close
+    from coordinator_core.session import claimed_write
+
+    evidence = _closure_recovery.closure_evidence(root, run_id)
+    if not evidence.landed_predecessors:
+        return []
+    parent = run_close._read_json(record_dir(root, run_id) / "parent.json")
+    parent_id = parent.get("parent_id") if isinstance(parent, dict) else None
+    credited: list[str] = []
+    for pred_id in evidence.landed_predecessors:
+        sha = _closure_recovery.predecessor_landed(root, pred_id)
+        if sha is None:
+            continue
+        own = root / contract.status_rel(pred_id)
+        status = run_close._read_json(own) if own.exists() else None
+        if isinstance(status, dict) and status.get("status") == contract.STATUS_LANDED:
+            continue
+        if not own.exists():
+            claimed_write.replace_text(
+                own, json.dumps({"status": contract.STATUS_RUNNING, "parent_id": parent_id}, sort_keys=True) + "\n",
+            )
+        run_close.sibling_release(root, pred_id, sha)
+        credited.append(pred_id)
+    return credited
+
+
 class _NoInRunRemedy(Exception):
     """A refusal whose cause the gate cannot repair in-run: the halt then names it."""
 
@@ -372,9 +403,9 @@ def no_research_block_message(sizing_rel: str) -> str:
 
 
 def _refuse(reason: str, **extra: object) -> GateVerdict:
-    """The `refusal` verdict for `reason`, after the bounded in-run tries; every gate refusal goes through here.
+    """The `refusal` verdict for `reason`, after the in-run remedy found no clearance; every gate refusal goes through here.
 
-    A refusal naming a defect in the sizing's own fields has no engine repair: both tries fail and the verdict
+    A refusal naming a defect in the sizing's own fields has no engine repair: the try fails and the verdict
     carries `reason` unchanged. A transient cause (a held lock) is cleared by `_clear_held_lock`.
     """
     def attempt(n: int) -> GateVerdict:
@@ -389,17 +420,23 @@ def _clear_held_lock(root: Path, target: Path) -> Optional[GateVerdict]:
     if held is None:
         return None
 
+    deadline = time.monotonic() + GATE_LOCK_WAIT_SECS
+
     def attempt(n: int) -> None:
-        time.sleep(GATE_LOCK_WAIT_SECS / MAX_IN_RUN_REMEDY_ATTEMPTS)
+        time.sleep(GATE_LOCK_POLL_SECS)
         again = _held_lock_refusal(root, target)
         if again is not None:
             raise _NoInRunRemedy(again)
 
-    return remedy_or_halt(HALT_REFUSAL, attempt, lambda failures: _halt(HALT_REFUSAL, held))
+    return remedy_or_halt(
+        HALT_REFUSAL, attempt, lambda failures: _halt(HALT_REFUSAL, held),
+        cleared=lambda failures: time.monotonic() < deadline,
+    )
 
 
 #: Longest the gate waits on any file lock it takes itself; the gate's whole budget is 500ms.
 GATE_LOCK_WAIT_SECS = 0.2
+GATE_LOCK_POLL_SECS = 0.05
 
 
 def _held_lock_refusal(root: Path, target: Path) -> Optional[str]:
@@ -818,7 +855,7 @@ def _bounded_orphan_lookup(
 
 def _orphan_pending_halt(repo_root: Path, sizing_rel: str, run_id: Optional[str]) -> Optional[GateVerdict]:
     """None when no orphan binds the sizing, or when the gate adopted it in-run (the fire then resumes from
-    the run's disk evidence); the `orphan_pending` halt naming the adopt call only when both adopt tries fail."""
+    the run's disk evidence); the `orphan_pending` halt naming the adopt call only when the adopt fails."""
     from coordinator_core.ops.dispatch_emit import halt_refire
     from coordinator_core.ops.dispatch_emit import orphan_adopt as oa
     from coordinator_core.session.core import resolve_session_id
@@ -894,6 +931,55 @@ def _nothing_executable_halt(repo_root: Path, plan_rel: str, incomplete: Sequenc
         plan=plan_rel,
         rows=[{"id": e["id"], "reason": e.get("reason"), "detail": e.get("detail") or ""} for e in dropped],
     )
+
+
+def _memo_lifecycle_ids(repo_root: Path, plan_rel: str, incomplete: Sequence[str]) -> frozenset:
+    """Ids of `incomplete` rows the spine excludes as memo-lifecycle; empty when the plan is unreadable."""
+    from coordinator_core.ops._path_guard import contained_path
+    from coordinator_core.ops.dispatch_emit.spine_read import read_spine
+
+    root = Path(repo_root)
+    plan = contained_path(root / plan_rel, [root])
+    if plan is None or not plan.is_file():
+        return frozenset()
+    try:
+        exclusions: list = []
+        read_spine(plan, exclusions=exclusions, keep_coded=frozenset(incomplete))
+    except Exception:  # noqa: BLE001 -- an unreadable spine is the stage's refusal to name
+        return frozenset()
+    return frozenset(e["id"] for e in exclusions if e.get("reason") == "memo-lifecycle" and isinstance(e.get("id"), str))
+
+
+def _closure_scoped_resume(repo_root: Path, resume: Any, run_id: Optional[str]) -> "tuple[Any, Optional[GateVerdict]]":
+    """`(resume, landed exit halt)`: the row resume scoped to the rows still owed per the bound run's closure evidence.
+
+    Rows evidenced landed leave `resume.incomplete`, EM notes naming rows narrow it, and memo-close rows
+    stay out. Every incomplete row landed or memo-close replies a `landed` exit halt instead of a resume."""
+    if not run_id or not resume.incomplete:
+        return resume, None
+    evidence = _closure_recovery.closure_evidence(Path(repo_root), run_id)
+    if not evidence.landed_rows and not evidence.em_notes:
+        return resume, None
+    memo = _memo_lifecycle_ids(repo_root, resume.plan_rel, resume.incomplete)
+    owed = tuple(r for r in _closure_recovery.owed_rows(evidence, resume.incomplete) if r not in memo)
+    if not owed and evidence.landed_rows:
+        from coordinator_core.ops.dispatch_emit import halt_refire
+
+        sha = evidence.landed_rows[0][1]
+        reason = (
+            f"every incomplete row of {resume.plan_rel} is evidenced landed ({', '.join(r for r, _ in evidence.landed_rows)}) "
+            f"or a delivered memo close: a refire has nothing to run"
+        )
+        return resume, _halt(
+            HALT_REFUSAL, reason, landed_sha=sha,
+            next_action=halt_refire.exit_next_action(
+                reason=reason, route=halt_refire.ROUTE_LANDED,
+                call=f"dispatch.record_halted_run_landed {{run_id: {run_id}, sha: {sha}}}",
+            ),
+        )
+    if not owed or owed == tuple(resume.incomplete):
+        return resume, None
+    return resume._replace(incomplete=owed), None
 
 
 _FAMILY_DIRECTIVE = re.compile(
@@ -1184,6 +1270,9 @@ def _arm_verdict(
     if refusals:
         return _refuse("; ".join(refusals))
     if resume is not None and resume.ledger is None:
+        resume, landed_exit = _closure_scoped_resume(repo_root, resume, run_id)
+        if landed_exit is not None:
+            return landed_exit
         idle = _nothing_executable_halt(repo_root, resume.plan_rel, resume.incomplete)
         if idle is not None:
             return idle
@@ -1405,14 +1494,23 @@ def _plan_gate_resume_ready(repo_root: Path, sizing_rel: str, plan_rel: str) -> 
 PRE_HALT_CREDIT_DEMOTION_STEP = "met_by: the commit sha that carries the credited work"
 
 
-def _without_gate_verdicts(row_id: str, record):
+_ACCEPTANCE_EXIT_VERDICT = re.compile(r"(?:\S+: )?acceptance exit \S+: \S")
+
+
+def _without_gate_verdicts(row_id: str, record: Any) -> Any:
     """`record` with the commit gate's own verdicts removed from its `remaining` steps: the
     unchanged-since-halt refusal (bare or `<id>: `-prefixed) and the pre-halt-credit demotion are
     verdicts the verify leg re-judges, not owed work, so a row carrying only them owes no re-plan."""
     if not isinstance(record, dict) or not isinstance(record.get("remaining"), list):
         return record
     verdicts = {UNCHANGED_SINCE_HALT_REASON, f"{row_id}: {UNCHANGED_SINCE_HALT_REASON}", PRE_HALT_CREDIT_DEMOTION_STEP}
-    return {**record, "remaining": [s for s in record["remaining"] if not (isinstance(s, str) and s.strip() in verdicts)]}
+    return {
+        **record,
+        "remaining": [
+            s for s in record["remaining"]
+            if not (isinstance(s, str) and (s.strip() in verdicts or _ACCEPTANCE_EXIT_VERDICT.match(s.strip())))
+        ],
+    }
 
 
 def _discharged_em_items(blocking: Sequence[str], discharged: Mapping, plan_path: Path) -> set[str]:
@@ -1551,17 +1649,20 @@ def _ledger_kept_rows(repo_root: Path, resume_ledger: Mapping) -> tuple[list[str
     return [r for r in kept if not named(r)], kept_run
 
 
-def _credited_landed(blocking: Sequence[str], halt, repo_root: Path) -> list[str]:
+def _credited_landed(
+    blocking: Sequence[str], halt, repo_root: Path, evidenced_rows: frozenset = frozenset()
+) -> list[str]:
     """Blocking items whose serving plan rows all landed, one at least after the halt commit.
 
-    Reads only `halt.landed_since_halt` and `halt.unlanded`; an item with an unlanded or no
+    Reads only `halt.landed_since_halt` and `halt.unlanded`, plus `evidenced_rows` (rows the closure
+    evidence shows landed, counted landed after the halt); an item with an unlanded or no
     serving row, or an unreadable plan, is never credited."""
-    since = set(halt.landed_since_halt or ())
+    since = set(halt.landed_since_halt or ()) | set(evidenced_rows)
     if not since or not blocking:
         return []
     from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import PlanRowsUnreadable, serving_rows
 
-    unlanded = set(halt.unlanded)
+    unlanded = set(halt.unlanded) - set(evidenced_rows)
     credited: list[str] = []
     for item in blocking:
         try:
@@ -1688,15 +1789,20 @@ def _resume_ledger(
         *(b for b in halt.blocking if b not in out),
         *(r for r in rulable if r not in halt.blocking and r not in carried),
     ]
-    credited = _credited_landed(blocking, halt, repo_root)
+    evidence = _closure_recovery.closure_evidence(Path(repo_root), run_id) if run_id else _closure_recovery.ClosureEvidence()
+    evidenced_rows = frozenset(rid for rid, _sha in evidence.landed_rows)
+    credited = _credited_landed(blocking, halt, repo_root, evidenced_rows)
     blocking = [b for b in blocking if b not in credited]
+    unlanded_rows = [r for r in halt.unlanded if r not in evidenced_rows]
     all_landed = halt.halted == ALL_LANDED_HALT_KIND
     notes = (
         [] if halt.halted in (ALL_LANDED_HALT_KIND, UNCLAIMED_ROWS_HALT_KIND) and halt.run_id == ALL_LANDED_NO_RUN
         else [e["note"] for e in run_notes.live(run_notes.entries(run_dir(Path(repo_root), halt.run_id) / NOTES_FILE, halt.run_id))]
     )
     if run_id:
-        notes = list(dict.fromkeys([*notes, *(n["note"] for n in run_notes.live(carried_notes(Path(repo_root), run_id)))]))
+        notes = list(dict.fromkeys([
+            *notes, *(n["note"] for n in run_notes.live(carried_notes(Path(repo_root), run_id))), *evidence.em_notes,
+        ]))
     revision_ids = {
         str(r.get("id")) for r in rows
         if isinstance(r, dict) and _origin(r.get("anchor"))[0] == ORIGIN_REVISION
@@ -1728,7 +1834,7 @@ def _resume_ledger(
             k: _carried_remaining(k, v)
             for k, v in halt.remaining.items() if k in blocking
         },
-        RESUME_LEDGER_UNLANDED_FIELD: list(halt.unlanded),
+        RESUME_LEDGER_UNLANDED_FIELD: unlanded_rows,
         RESUME_LEDGER_NOTES_FIELD: notes,
         RESUME_EXCLUDE_FIELD: list(excluded_paths(sizing)),
         CHAIN_KEPT_DIFFERS_KEY: _chain_kept_differs(Path(repo_root), halt.run_id),
@@ -1925,7 +2031,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 held = _peer_merge_held_reply(params, Path(root))
                 if held is not None:
                     return held
-                drained = _drain_one_deferred_halt(Path(root), Path(repo_root))
+                drained = _drain_one_deferred_halt(Path(root), Path(repo_root), _main_root(repo_root))
             else:
                 drained = {}
             return {**_close_gate_leg(params, _gate_body(params, root), root), **drained}
@@ -1942,7 +2048,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 PACK_READ_STALL_HALT_KIND, reason,
                 next_action=f"refire the ask once the drive recovers: {fire_command(sizing_rel)}",
             ),
-            attempts=1,
         )
         return verdict.to_json()
 
@@ -1975,25 +2080,60 @@ def _peer_merge_held_reply(params: dict, root: Path) -> Optional[dict]:
     }
 
 
-def _drain_one_deferred_halt(root: Path, repo_root: Path) -> dict:
+def _main_root(repo_root: Optional[Path]) -> Optional[Path]:
+    """The main checkout beside `repo_root`, or None when it cannot be resolved."""
+    if repo_root is None:
+        return None
+    try:
+        return Path(main_worktree_root(Path(repo_root)))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _stored_root(stored: dict, key: str, fallback: Path) -> Path:
+    """The root a deferral recorded under `key` when it is an existing directory, else `fallback`."""
+    value = stored.get(key)
+    if isinstance(value, str) and value and Path(value).is_dir():
+        return Path(value)
+    return fallback
+
+
+def _drain_one_deferred_halt(root: Path, repo_root: Path, main_root: Optional[Path] = None) -> dict:
     """Land at most one deferred halt commit; the reply keys to attach to the gate reply (empty when none).
 
-    The deferral record stays on disk until the land commits a sha or finds nothing to commit, so a kill
-    mid-land loses nothing; the halt commit excludes the record itself. A failure is reported under
+    Deferrals are read from `root` and `main_root`, so a halt deferred in one checkout drains from another,
+    and land with the roots the deferral stored. The record stays on disk until the land commits a sha or
+    finds nothing to commit, so a kill mid-land loses nothing; the halt commit excludes the record itself.
+    A deferral whose own checkout still has a peer merge open stays pending and does not block later ones. A failure is reported under
     `deferred_halt_error`, never raised.
     """
     from coordinator_core.ops.dispatch_emit import land_run_halt
     from coordinator_core.ops.dispatch_emit import peer_merge_hold as pmh
 
-    pending = pmh.pending_deferrals(root)
+    roots = [root] + ([main_root] if main_root is not None and main_root != root else [])
+    pending = pmh.pending_deferral_sites(roots)
     if not pending:
         return {}
-    run_id, stored = pending[0]
     out: dict = {}
-    if len(pending) > 1:
-        out["deferred_halts_pending"] = [rid for rid, _ in pending[1:]]
+    held_ids: list = []
+    chosen = None
+    for record_root, run_id, stored in pending:
+        land_root = _stored_root(stored, "worktree_root", record_root)
+        if pmh.peer_merge_open(land_root, run_id) is not None:
+            held_ids.append(run_id)
+            continue
+        if chosen is None:
+            chosen = (record_root, run_id, stored, land_root)
+        else:
+            held_ids.append(run_id)
+    if held_ids:
+        out["deferred_halts_pending"] = held_ids
+    if chosen is None:
+        return out
+    record_root, run_id, stored, land_root = chosen
+    land_repo = _stored_root(stored, "repo_root", repo_root)
     try:
-        landed = land_run_halt.land(root, repo_root, stored)
+        landed = land_run_halt.land(land_root, land_repo, stored)
     except Exception as exc:  # noqa: BLE001 -- a drain failure is reported, never blocks the gate
         landed = {"error": f"{type(exc).__name__}: {exc}"}
     sha = landed.get("sha") if isinstance(landed, dict) else None
@@ -2006,7 +2146,7 @@ def _drain_one_deferred_halt(root: Path, repo_root: Path) -> dict:
             "error": landed.get("error") or landed.get("refused") or "land committed no sha",
         }
         return out
-    if not pmh.clear_deferral(root, run_id):
+    if not pmh.clear_deferral(record_root, run_id):
         out["deferred_halt_error"] = {"run_id": run_id, "error": "landed but the deferral record could not be removed"}
     if isinstance(sha, str):
         out["deferred_halts_landed"] = [{"run_id": run_id, "sha": sha}]
@@ -2229,6 +2369,10 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
         except (ValueError, OSError):
             pass
     _credit_split_predecessors(root, sizing_rel)
+    try:
+        _credit_evidenced_predecessors(root, params.get("run_id"))
+    except (OSError, ValueError):
+        pass  # best-effort credit: an unreadable record credits nothing and the gate verdict below stands
     recorded = _write_record(root, sizing_rel, record) if record is not None else None
     landed: list = []
     kept: list = []

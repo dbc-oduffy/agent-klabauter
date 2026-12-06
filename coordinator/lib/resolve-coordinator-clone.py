@@ -159,12 +159,18 @@ def _claude_home_dir() -> str:
 
 def _settings_home_dir() -> str:
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return override
     home = os.environ.get("CLAUDE_HOME") or os.environ.get("HOME") or os.environ.get("USERPROFILE")
+    new = Path(home) / ".agent-coordinator-settings" if home else None
+    legacy = Path(home) / ".coordinator-claude-settings" if home else None
+    if override:
+        if legacy and new and new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(
+            os.path.normpath(str(legacy))
+        ):
+            return str(new)
+        return override
     if not home:
         return ""
-    return str(Path(home) / ".coordinator-claude-settings")
+    return str(legacy if not new.exists() and legacy.exists() else new)
 
 
 # ---------------------------------------------------------------------------

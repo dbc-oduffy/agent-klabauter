@@ -1,4 +1,4 @@
-"""A send to an idle Codex peer returns at the adapter's echo; the turn's reply arrives later as a [reply] frame."""
+"""A send to an idle Codex peer returns at the adapter's echo; the turn's final answer is never forwarded to the sender."""
 import asyncio
 import importlib.util
 import json
@@ -89,7 +89,7 @@ def test_an_idle_send_returns_injected_at_the_echo_while_the_adapter_reply_is_pe
     asyncio.run(go())
 
 
-def test_the_detached_reply_is_delivered_to_the_sender_as_a_reply_frame(tmp_path, monkeypatch):
+def test_the_detached_final_answer_is_not_delivered_to_the_sender(tmp_path, monkeypatch):
     async def go():
         gate = asyncio.Event()
 
@@ -105,10 +105,8 @@ def test_the_detached_reply_is_delivered_to_the_sender_as_a_reply_frame(tmp_path
         assert r.delivered == []
         gate.set()
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
-        assert len(r.delivered) == 1
-        peer, endpoint, frame = r.delivered[0]
-        assert peer == NAME and endpoint == CLAUDE_EP
-        assert f"[reply] {NAME}: the answer" in frame
+        assert r.delivered == []
+        assert "FINAL-ANSWER-NOT-FORWARDED" in _log(tmp_path)
 
     asyncio.run(go())
 
@@ -156,7 +154,7 @@ def test_a_second_send_after_the_first_echo_returns_within_the_bound_not_held_on
         for g in gates:
             g.set()
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
-        assert [d[2].count("[reply]") for d in r.delivered] == [1, 1]
+        assert r.delivered == []
 
     asyncio.run(go())
 
@@ -199,6 +197,90 @@ def test_a_no_reply_marker_after_the_echo_is_logged_and_never_routed_to_the_send
         gate.set()
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
         assert r.delivered == []
-        assert "NO-REPLY-YET" in _log(tmp_path)
+        assert "FINAL-ANSWER-NOT-FORWARDED" in _log(tmp_path)
 
     asyncio.run(go())
+
+
+def test_an_inbound_frame_to_an_idle_codex_peer_routes_no_reply_after_the_gate(tmp_path, monkeypatch):
+    async def go():
+        gate = asyncio.Event()
+
+        async def adapter(peer, text):
+            peer["on_echoed"]()
+            await gate.wait()
+            return "the answer"
+
+        r = _router(adapter, tmp_path, monkeypatch)
+        frame = pr._contract().build_frame(CLAUDE_EP, CLAUDE, "probe")
+        await asyncio.wait_for(r.handle_inbound(NAME, frame), BOUND_S)
+        await _spin()
+        assert r.delivered == []
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        assert r.delivered == []
+
+    asyncio.run(go())
+
+
+def test_a_late_reply_with_no_resolvable_sender_endpoint_is_logged_as_not_forwarded(tmp_path, monkeypatch):
+    async def go():
+        gate = asyncio.Event()
+
+        async def adapter(peer, text):
+            peer["on_echoed"]()
+            await gate.wait()
+            return "the answer"
+
+        r = _router(adapter, tmp_path, monkeypatch)
+        out = await asyncio.wait_for(_send(r, "probe", sender="cli"), BOUND_S)
+        assert out["injected"] is True
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        assert r.delivered == []
+        assert "FINAL-ANSWER-NOT-FORWARDED" in _log(tmp_path)
+
+    asyncio.run(go())
+
+
+def test_an_on_reply_that_raises_is_logged_and_closes_the_addressed_entry(tmp_path, monkeypatch):
+    async def go():
+        gate = asyncio.Event()
+
+        async def adapter(peer, text):
+            peer["on_echoed"]()
+            await gate.wait()
+            return "the answer"
+
+        r = _router(adapter, tmp_path, monkeypatch)
+
+        async def boom(late):
+            raise RuntimeError("route exploded")
+
+        addressed = set()
+        out = await asyncio.wait_for(
+            r.turn(NAME, "hi", addressed, source_name=CLAUDE, on_reply=boom), BOUND_S)
+        assert isinstance(out, dict) and out["injected"] is True
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        assert "TURN-FAILED" in _log(tmp_path) and "route exploded" in _log(tmp_path)
+        assert NAME not in r.addressed
+
+    asyncio.run(go())
+
+
+def test_the_cli_prints_injected_for_the_peer_and_msg_id(monkeypatch, capsys):
+    us = _load("unimatrix-send.py", "unimatrix_send_injected")
+
+    class Fake:
+        ROUTER_ENDPOINT_SEED = "x"
+
+        def endpoint_path(self, seed, d=None):
+            return "ctl"
+
+        def request_line(self, ctl, req):
+            return {"ok": True, "injected": True, "msg_id": "abc123abc123"}
+
+    monkeypatch.setattr(us, "_router", lambda: Fake())
+    assert us.main(["--to", "cx", "hi"]) == 0
+    assert capsys.readouterr().out.strip() == "injected for cx: abc123abc123"

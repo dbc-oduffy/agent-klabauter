@@ -2,6 +2,7 @@
 
 import json
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.idle_compact import contract as c
 from coordinator_core.session import context_usage_sidecar as cus
 from coordinator_core.session_hub_path import session_dir_for
@@ -23,7 +24,27 @@ def test_settings_home_matches_sidecar_resolver(tmp_path: Path, monkeypatch: pyt
 
 def test_default_settings_home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
-    assert c.settings_home().name == ".coordinator-claude-settings"
+    assert c.settings_home().name == settings_home_basename()
+
+
+@pytest.mark.parametrize(
+    ("dirs", "expected"),
+    [
+        ((".agent-coordinator-settings",), ".agent-coordinator-settings"),
+        ((".coordinator-claude-settings",), ".coordinator-claude-settings"),
+        ((".agent-coordinator-settings", ".coordinator-claude-settings"), ".agent-coordinator-settings"),
+        ((), ".agent-coordinator-settings"),
+    ],
+)
+def test_default_settings_home_follows_the_resolver_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dirs: tuple, expected: str
+) -> None:
+    for d in dirs:
+        (tmp_path / d).mkdir()
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    assert c.settings_home() == tmp_path / expected
+    assert cus.sidecar_path("s1").parents[2] == tmp_path / expected
 
 
 def test_marker_paths_in_hub(tmp_path: Path) -> None:

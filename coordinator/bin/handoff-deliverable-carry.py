@@ -206,11 +206,11 @@ def main(argv: list[str]) -> int:
 
     try:
         read_frontmatter_field, mint = _import_ops()
-    except RuntimeError as exc:
-        print(f"handoff-deliverable-carry.py: engine-root resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(f"handoff-deliverable-carry.py: coordinator_core ops not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("handoff-deliverable-carry.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if args.subcommand == "resolve":

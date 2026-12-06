@@ -60,6 +60,13 @@ def test_named_forwarder_refuses_live_bin_even_with_a_source(tmp_path, live_home
     assert not (live_home / "bin").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="account-home database is POSIX-only")
+def test_real_settings_homes_name_both_default_leaves(monkeypatch):
+    monkeypatch.delenv(door_install._FORBID_REAL_SETTINGS_HOME_ENV, raising=False)
+    leaves = {Path(h).name for h in door_install._real_settings_homes()}
+    assert {".agent-coordinator-settings", ".coordinator-claude-settings"} <= leaves
+
+
 def test_scratch_bin_is_not_refused(tmp_path, live_home):
     # The other side of the decision: a bin outside the live home passes the guard.
     door_install._refuse_live_bin_under_test(tmp_path / "scratch" / "bin")

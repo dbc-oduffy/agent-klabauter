@@ -955,7 +955,9 @@ def compose(
             }
         )
 
-    return {"slices": slices_out}
+    from coordinator_core.agent_types import lean_agents_available
+
+    return {"slices": slices_out, "leanAgentsAvailable": lean_agents_available(session_id)}
 
 
 def main(argv: Optional[list[str]] = None) -> int:

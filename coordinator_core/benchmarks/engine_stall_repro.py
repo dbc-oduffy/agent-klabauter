@@ -42,7 +42,7 @@ from coordinator_core.temp_layout import make_managed_temp_dir  # noqa: E402
 
 #: The per-scenario caller-hold bar (plan acceptance 1).
 BAR_MS = 300.0
-#: The guard-under-load bar: the brightline end-to-end budget (DR-344).
+#: The guard-under-load bar: the brightline end-to-end budget.
 GUARD_BAR_MS = 500.0
 #: The stalled-sink scenario never waits past this, so the probe itself cannot hang.
 GUARD_SECS = 5.0

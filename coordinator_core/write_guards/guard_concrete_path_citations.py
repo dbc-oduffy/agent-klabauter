@@ -136,6 +136,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from coordinator_core._settings_home import SETTINGS_DIR_NAME, settings_home_basename
 from coordinator_core.lifecycle import find_repo_root, git_common_dir
 from coordinator_core.ops.session.abs_path_carve_outs import load_carve_outs
 from coordinator_core.session_hub_path import hub_for_common
@@ -156,10 +157,12 @@ MATCHERS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
 #: commit-time sweep will otherwise raise much later.
 PRIORITY = 111
 
-_FIX_COMMAND = (
-    "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/"
-    "fix-concrete-path-citations"
-)
+def _fix_command() -> str:
+    try:
+        leaf = settings_home_basename()
+    except ValueError:
+        leaf = SETTINGS_DIR_NAME
+    return "${COORDINATOR_SETTINGS_HOME:-$HOME/" + leaf + "}/bin/fix-concrete-path-citations"
 
 # ---------------------------------------------------------------------------
 # Surface tiers -- LOUD (warn every write) vs QUIET (warn once per session).
@@ -483,7 +486,7 @@ def _fix_hint(target: str, *, committable: bool, key: str = _DEFAULT_ROOT_KEY) -
     return (
         f"Resolve through the settings-home key: `machine-local get {key}` "
         "(`docs/reference/settings-home-key-resolution.md`), run "
-        f"`{_FIX_COMMAND} --apply {target}`, or mark the line "
+        f"`{_fix_command()} --apply {target}`, or mark the line "
         f"`abs-path-ok: key={key}` / `abs-path-ok: carve-out=<id>` "
         f"(listed in `.abs-path-carve-outs.toml`). {consequence[0].upper()}{consequence[1:]}"
     )

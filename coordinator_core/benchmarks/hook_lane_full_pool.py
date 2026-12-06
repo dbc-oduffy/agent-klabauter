@@ -5,7 +5,7 @@ Drives the real `_ServerContext._pool_dispatch` admission path over real `Proces
 Heavy holders are ops whose worker blocks in a kernel file-handle wait (POSIX: FIFO `open`; Windows:
 `ConnectNamedPipe`), the shape of the N1 open/mkstemp stall. Hooks run their real handlers in the
 guard pool. Reported per op: process ms (worker CPU), spawns, p95 reply ms; wall clock alone
-never carries a verdict (DR-344). A second rig forces one `_recycle_stalled_pool` and records
+never carries a verdict. A second rig forces one `_recycle_stalled_pool` and records
 what each waiting caller got.
 
     python -m coordinator_core.benchmarks.hook_lane_full_pool [--heavy-holders auto|N]

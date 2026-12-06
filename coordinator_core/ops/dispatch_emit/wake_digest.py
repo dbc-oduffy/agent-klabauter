@@ -76,6 +76,38 @@ CAP_HELPER_JS = (
     "}"
 )
 
+#: trap: splice `STRUCTURED_REPLY_FAILURE_HELPER_JS` beside `RECOVERED_COMMIT_HELPER_JS`, never inside it; the
+#: composer drops that helper from a script that never recovers a reply, and `_testRelayRecord` still calls this one.
+STRUCTURED_REPLY_FAILURE_RE_JS = r"/StructuredReplyInvalid|structured reply|schema|JSON|Expecting|Unexpected token|column \d+/i"
+#: `_rpcRefusal(e)`: the JSON-RPC error envelope (`jsonrpc` plus an `error` object) a thrown reply carries, as
+#: `{ code, message, remedy }` (`remedy` from `error.data` remedy/reconcile/next_action text, else null), or null.
+#: An envelope is an engine refusal, never a malformed reviewer reply, so `_isStructuredReplyFailure` is false for it.
+JSONRPC_REFUSAL_HELPER_JS = (
+    "  function _rpcRefusal(e) {\n"
+    "    for (const v of [e, e?.message, e?.raw, e?.rawReply, e?.reply, e?.text, e?.output]) {\n"
+    "      let o = null;\n"
+    "      if (v && typeof v === 'object') o = v;\n"
+    "      else if (typeof v === 'string') {\n"
+    "        const k = v.indexOf('\"jsonrpc\"'); const a = k < 0 ? -1 : v.lastIndexOf('{', k); const z = v.lastIndexOf('}');\n"
+    "        if (a >= 0 && z > a) { try { o = JSON.parse(v.slice(a, z + 1)); } catch (x) {} }\n"
+    "      }\n"
+    "      if (!o || o.jsonrpc == null || !o.error || typeof o.error !== 'object') continue;\n"
+    "      const d = o.error.data;\n"
+    "      const r = (d && typeof d === 'object') ? (d.remedy ?? d.reconcile ?? d.next_action ?? null) : (typeof d === 'string' ? d : null);\n"
+    "      return { code: o.error.code ?? null, message: String(o.error.message ?? ''), "
+    "remedy: r == null ? null : (typeof r === 'string' ? r : JSON.stringify(r)) };\n"
+    "    }\n"
+    "    return null;\n"
+    "  }\n"
+)
+STRUCTURED_REPLY_FAILURE_HELPER_JS = JSONRPC_REFUSAL_HELPER_JS + (
+    "  function _isStructuredReplyFailure(e) {\n"
+    "    if (_rpcRefusal(e)) return false;\n"
+    "    const msg = String(e?.name ? e.name + ': ' : '') + String(e?.message ?? e ?? '');\n"
+    f"    return !_USAGE_LIMIT_RE.test(msg) && {STRUCTURED_REPLY_FAILURE_RE_JS}.test(msg);\n"
+    "  }\n"
+)
+
 #: `_recordedCommit(e)`: the commit a schema-invalid reply's raw text already records (`committed`
 #: true plus a hex `sha`), or null. `_recoverStructuredReply(e, redo)`: that commit, else one re-ask
 #: through `redo` (a non-function `redo` re-asks nothing) when `e` is a reply-parse failure (a
@@ -99,8 +131,7 @@ RECOVERED_COMMIT_HELPER_JS = (
     "  async function _recoverStructuredReply(e, redo) {\n"
     "    const rc = _recordedCommit(e);\n"
     "    if (rc) return rc;\n"
-    "    const msg = String(e?.name ? e.name + ': ' : '') + String(e?.message ?? e ?? '');\n"
-    "    if (_USAGE_LIMIT_RE.test(msg) || !/StructuredReplyInvalid|structured reply|schema|JSON|Expecting|Unexpected token|column \\d+/i.test(msg)) throw e;\n"
+    "    if (!_isStructuredReplyFailure(e)) throw e;\n"
     "    if (typeof redo !== 'function') throw e;\n"
     "    try { return await redo(); } catch (e2) { const rc2 = _recordedCommit(e2); if (rc2) return rc2; throw e2; }\n"
     "  }"
@@ -313,6 +344,21 @@ def _criterion_status_expr(falsifier_var: Optional[str]) -> str:
     )
 
 
+def _unmet_met_on_final_tree_js(integration_var: str, falsifier_var: Optional[str], criterion_status_expr: str) -> str:
+    """JS boolean: the closing criterion judge (run on the final tree) is `met` and names every
+    integration `brief_conformance.unmet` row `met` in its `register_rows`. A test re-verify or
+    a missing judge never satisfies it; an unmet entry that is not a string id keeps the hold."""
+    if falsifier_var is None:
+        return "false"
+    unmet = f"{integration_var}.brief_conformance.unmet"
+    return (
+        f"({criterion_status_expr} === 'met' && Array.isArray({unmet}) && {unmet}.length > 0 "
+        f"&& Array.isArray({falsifier_var}.register_rows) "
+        f"&& {unmet}.every(u => typeof u === 'string' && "
+        f"{falsifier_var}.register_rows.some(r => r && r.id === u && r.status === 'met')))"
+    )
+
+
 def _verified_conformance_js(integration_var: str, session_id: str, stem_expr: str) -> str:
     unmet = f"{integration_var}?.brief_conformance?.unmet"
     return (
@@ -507,6 +553,9 @@ def next_action_parts(
                     f"pre_existing: {rv}.pre_existing ?? [], {FOREIGN_FIELD}: {rv}.{FOREIGN_FIELD} ?? [], "
                     f"reverted: ({rv}.reverted ?? []).map(v => ({{ path: v.path, tests: v.tests ?? [] }})) }} : null)"
                 )
+        shared_record = bool(review_vars and review_vars.get("integration") and review_vars.get("bookkeeping_stem") and record_fields_expr)
+        record_spread = ", ..._irRec()" if shared_record else record_fields_expr
+
         def bookkeeping_form() -> str:
             # review-stage 1.3.0: the prep agent returns its own sidecar path. Absent on an
             # older prep agent, it is null and bookkeeping resolves the real file itself.
@@ -516,7 +565,7 @@ def next_action_parts(
                 "slices: " + wave_var + ".length, "
                 "fixes: " + wave_var + ".reduce((n, r) => n + ((r && r.applied) || 0), 0), "
                 "prep_sidecar: " + prep_sidecar_expr
-                + record_fields_expr
+                + record_spread
                 + " } : null)"
             )
 
@@ -541,12 +590,14 @@ def next_action_parts(
             inline_review_expr = (
                 "(" + integration_var + " ? { integration_stem: " + integration_stem_expr + ", "
                 "slices: " + slices_count_expr + ", fixes: " + integration_var + ".fixes_applied"
-                + record_fields_expr
+                + record_spread
                 + ", integration: { sidecar: " + integration_var + ".sidecar_path ?? null, "
                 "unresolved: " + integration_var + ".unresolved ?? [], "
                 "confinement_violations: " + integration_var + ".confinement_violations ?? 0 }"
                 " } : " + not_run_fallback + ")"
             )
+            if shared_record:
+                inline_review_expr = f"((_irRec) => {inline_review_expr})(() => ({{ {record_fields_expr[2:]} }}))"
         elif review_vars and review_vars.get("bookkeeping_stem"):
             # Zero-stage `inline_review` carries everything
             # `review_mint.wave_bookkeeping.bookkeep_wave` needs (PM
@@ -735,7 +786,11 @@ def completion_return_js(
         + (f"({integration_var} && {integration_var}.rebuild_decision ? 'rebuild decision raised' : " if review_vars else "(")
         + (
             f"({integration_var} && {integration_var}.brief_conformance && {integration_var}.brief_conformance.unmet "
-            + conformance_guard
+            + (
+                conformance_guard
+                if conformance_check
+                else f"&& !{_unmet_met_on_final_tree_js(integration_var, falsifier_var, criterion_status_expr)} "
+            )
             + "? 'brief items unmet' : "
             if review_vars
             else "("

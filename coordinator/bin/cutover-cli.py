@@ -233,12 +233,14 @@ def _cmd_confirm_consumer(rest: list[str]) -> int:
 
         agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"cutover-cli: confirm-consumer: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("cutover-cli confirm-consumer", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
     try:
         from coordinator_core.frontmatter import split_frontmatter, rebuild
     except ImportError as exc:
-        print(f"cutover-cli: confirm-consumer: coordinator_core.frontmatter not importable: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("cutover-cli confirm-consumer", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     import yaml

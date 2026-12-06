@@ -24,6 +24,24 @@ def test_six_small_units_group_two_per_agent_in_order():
     assert groups == (("u0", "u1"), ("u2", "u3"), ("u4", "u5"))
 
 
+def test_per_agent_grows_past_two_only_for_small_units():
+    small = _units(6, size=f.ASK_SMALL_UNIT_BYTES)
+    assert f.propose_groups(small, per_agent=f.ASK_UNITS_PER_AGENT) == (("u0", "u1", "u2", "u3"), ("u4", "u5"))
+    assert f.propose_groups(small) == (("u0", "u1"), ("u2", "u3"), ("u4", "u5"))
+    mid = _units(6, size=f.ASK_SMALL_UNIT_BYTES + 1)
+    assert f.propose_groups(mid, per_agent=f.ASK_UNITS_PER_AGENT) == (("u0", "u1"), ("u2", "u3"), ("u4", "u5"))
+
+
+def test_per_agent_refuses_a_mid_size_member_joining_a_pair_and_keeps_context_cap():
+    units = _units(2) + [f.Unit("m", "k", f.ASK_SMALL_UNIT_BYTES + 1)] + _units(2, size=100)
+    assert f.propose_groups(units, per_agent=4)[0] == ("u0", "u1")
+    big = f.GROUP_CONTEXT_CAP_BYTES // 4
+    capped = [f.Unit(f"c{i}", "k", min(big + 1, f.ASK_SMALL_UNIT_BYTES)) for i in range(6)]
+    flat = [m for g in f.propose_groups(capped, per_agent=6) for m in g]
+    assert flat == [u.id for u in capped]
+    assert all(len(g) * f.ASK_SMALL_UNIT_BYTES <= f.GROUP_CONTEXT_CAP_BYTES for g in f.propose_groups(capped, per_agent=6))
+
+
 def test_odd_count_leaves_a_trailing_solo():
     assert f.propose_groups(_units(5))[-1] == ("u4",)
 

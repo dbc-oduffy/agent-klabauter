@@ -113,13 +113,36 @@ def test_registered_key_lands_as_its_path(repo: Path, registered: str, ref: str)
 def test_unregistered_bare_token_is_refused_with_the_key_list(
     repo: Path, registered: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    import re
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESEARCH_TARGET_REFUSAL_RE
+
     code, doc = _run(repo, "--research-class", "corpus", "--research-target", "repo=nope")
     assert code == sa.EXIT_USAGE
     assert "research" not in doc
+    err = capsys.readouterr().err
     assert (
         "--research-target repo=nope: not a registered research target; "
-        "pass a path or one of: research_glean"
-    ) in capsys.readouterr().err
+        "pass a path, one of: research_glean, or a repo registered in the repos registry"
+    ) in err
+    assert re.search(RESEARCH_TARGET_REFUSAL_RE[1:-2], err, re.IGNORECASE)
+
+
+def test_bare_registered_repo_name_resolves_through_repos_registry(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    reg = tmp_path / "reg"
+    reg.mkdir()
+    clone = (tmp_path / "example-game-repo").as_posix()
+    (reg / "registry.toml").write_text(f'[repos]\nclaude-unreal-example-game-repo = "{clone}"\n', encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+    code, doc = _run(
+        repo, "--research-class", "corpus", "--research-target", "repo=example-game-workbench-repo"
+    )
+    assert code == sa.EXIT_OK
+    assert doc["research"]["targets"] == [{"source": "repo", "ref": clone}]
+    code, _ = _run(repo, "--research-class", "corpus", "--research-target", "repo=not-registered")
+    assert code == sa.EXIT_USAGE
 
 
 def test_unregistered_bare_token_with_empty_registry_says_none_registered(
@@ -131,7 +154,7 @@ def test_unregistered_bare_token_with_empty_registry_says_none_registered(
     monkeypatch.setattr(mr, "resolve_research_target", lambda name: None)
     code, _ = _run(repo, "--research-class", "corpus", "--research-target", "repo=nope")
     assert code == sa.EXIT_USAGE
-    assert "pass a path or one of: none registered" in capsys.readouterr().err
+    assert "pass a path, one of: none registered, or a repo registered" in capsys.readouterr().err
 
 
 def test_bare_existing_directory_passes_through(repo: Path, registered: str) -> None:
@@ -425,6 +448,59 @@ def test_question_target_bad_values_are_refused(mode, targets, fragment) -> None
     block, errors = _block(mode, targets)
     assert block is None
     assert len(errors) == 1 and fragment in errors[0]
+
+
+def test_question_target_unreal_and_need_suffix_build_the_block() -> None:
+    block, errors = _block(None, ["2=unreal@optional", "3=repo:drive:sub/x@required", "1=web@optional", "2=local:p"])
+    assert errors == []
+    assert block["question_targets"] == [
+        {"question": 2, "source": "unreal", "need": "optional"},
+        {"question": 3, "source": "repo", "ref": "drive:sub/x", "need": "required"},
+        {"question": 1, "source": "web", "need": "optional"},
+        {"question": 2, "source": "local", "ref": "p"},
+    ]
+
+
+def test_question_target_unreal_without_need_has_no_need_key() -> None:
+    block, errors = _block(None, ["1=unreal"])
+    assert errors == []
+    assert block["question_targets"] == [{"question": 1, "source": "unreal"}]
+
+
+@pytest.mark.parametrize(
+    "target,fragment",
+    [
+        ("1=unreal:Foo", "takes no ref"),
+        ("1=unreal@maybe", "need must be one of"),
+        ("1=repo@optional", "needs a ref"),
+    ],
+)
+def test_question_target_need_and_unreal_bad_values_are_refused(target, fragment) -> None:
+    block, errors = _block(None, [target])
+    assert block is None
+    assert len(errors) == 1 and fragment in errors[0]
+
+
+def test_amend_question_target_carries_need_back_to_flag_spelling(repo: Path, monkeypatch) -> None:
+    import coordinator_core.sizing_assemble as mod
+
+    captured = {}
+    real = mod.build_research_block
+
+    def spy(*args):
+        captured["args"] = args
+        return real(*args)
+
+    monkeypatch.setattr(mod, "build_research_block", spy)
+    path = Path(record_homes.record_path(str(repo), "sizings", _NAME))
+    path.write_text(
+        _DRAFT
+        + "research:\n  value_class: scouts\n  questions: ['a?', 'b?']\n  question_mode: split\n"
+        "  question_targets:\n    - {question: 2, source: unreal, need: optional}\n",
+        encoding="utf-8",
+    )
+    sa.main(["--amend-research", _rel(repo), "--research-question-mode", "combine"])
+    assert captured["args"][8] == ["2=unreal@optional"]
 
 
 def test_question_target_without_questions_is_refused() -> None:

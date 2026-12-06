@@ -57,6 +57,55 @@ def test_threshold_pct_override_lowers_budget():
     assert cd.PCT_ENV in why
 
 
+MODEL = "claude-opus-5-5"
+
+
+def test_model_numeric_window_overrides_top_level():
+    settings = {cd.WINDOW_KEY: 400000, cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: 600000}}}
+    tokens, why = cd.threshold_tokens(1_000_000, settings, model=MODEL)
+    assert tokens == 600000 - cd.BUFFER_TOKENS
+    assert f"modelSettings.{MODEL}.{cd.WINDOW_KEY}" in why
+    tokens, why = cd.threshold_tokens(1_000_000, settings, model="claude-other-1")
+    assert tokens == 400000 - cd.BUFFER_TOKENS
+    assert "modelSettings" not in why
+
+
+def test_model_auto_is_model_window():
+    settings = {cd.WINDOW_KEY: 400000, cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: "auto"}}}
+    tokens, why = cd.threshold_tokens(1_000_000, settings, model=MODEL)
+    assert tokens == 1_000_000 - cd.BUFFER_TOKENS
+    assert "auto" in why
+    tokens, _ = cd.threshold_tokens(200000, settings, model=MODEL)
+    assert tokens == 200000 - cd.BUFFER_TOKENS
+
+
+@pytest.mark.parametrize("spelled", [MODEL, MODEL + "-20261101", MODEL + "[1m]", MODEL + "-20261101[1m]", "Claude-Opus-5-5"])
+def test_model_spellings_match_canonical_key(spelled):
+    settings = {cd.WINDOW_KEY: 400000, cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: 500000}}}
+    tokens, _ = cd.threshold_tokens(1_000_000, settings, model=spelled)
+    assert tokens == 500000 - cd.BUFFER_TOKENS
+
+
+def test_env_window_beats_model_settings(monkeypatch):
+    settings = {cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: 600000}}}
+    monkeypatch.setenv(cd.WINDOW_ENV, "300000")
+    tokens, why = cd.threshold_tokens(1_000_000, settings, model=MODEL)
+    assert tokens == 300000 - cd.BUFFER_TOKENS
+    assert cd.WINDOW_ENV in why
+
+
+def test_no_model_arg_ignores_model_settings():
+    settings = {cd.WINDOW_KEY: 400000, cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: 600000}}}
+    tokens, _ = cd.threshold_tokens(1_000_000, settings)
+    assert tokens == 400000 - cd.BUFFER_TOKENS
+
+
+def test_model_settings_garbage_falls_back_to_top_level():
+    settings = {cd.WINDOW_KEY: 400000, cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: "bogus"}}}
+    tokens, _ = cd.threshold_tokens(1_000_000, settings, model=MODEL)
+    assert tokens == 400000 - cd.BUFFER_TOKENS
+
+
 def test_threshold_unknown_window():
     assert cd.threshold_tokens(None, {}) == (None, "window size unknown")
 
@@ -96,3 +145,82 @@ def test_apply_default_to_file_keeps_other_keys(tmp_path):
     assert cd.apply_default_to_file(target) is True
     data = json.loads(target.read_text(encoding="utf-8"))
     assert data == {"env": {"X": "1"}, cd.WINDOW_KEY: 400000}
+
+
+CONTEXT_2_1_336 = {
+    "context_window_size": 1_000_000,
+    "used_percentage": 31,
+    "current_usage": {
+        "input_tokens": 1,
+        "output_tokens": 8,
+        "cache_creation_input_tokens": 1802,
+        "cache_read_input_tokens": 122306,
+    },
+}
+AUTO_SETTINGS = {cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: "auto"}}}
+
+
+def test_observed_window_recovers_autocompact_window_from_payload():
+    window = cd.observed_window(CONTEXT_2_1_336, 1_000_000)
+    assert window == pytest.approx(400377, rel=0.001)
+
+
+def test_observed_window_none_when_percentage_is_of_model_window():
+    context = {
+        "used_percentage": 18,
+        "current_usage": {"input_tokens": 2, "cache_creation_input_tokens": 1632, "cache_read_input_tokens": 180491},
+    }
+    assert cd.observed_window(context, 1_000_000) is None
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"used_percentage": 5, "current_usage": {"cache_read_input_tokens": 20000}},
+        {"used_percentage": 31},
+        {"used_percentage": 31, "current_usage": {"input_tokens": 0}},
+        {"used_percentage": None, "current_usage": {"input_tokens": 5}},
+        "not a dict",
+    ],
+)
+def test_observed_window_none_without_usable_reading(context):
+    assert cd.observed_window(context, 1_000_000) is None
+
+
+def test_auto_window_without_observation_is_model_window():
+    tokens, _ = cd.threshold_tokens(1_000_000, AUTO_SETTINGS, model=MODEL)
+    assert tokens == 1_000_000 - cd.BUFFER_TOKENS
+
+
+@pytest.mark.parametrize("settings", [AUTO_SETTINGS, {}, {cd.WINDOW_KEY: "auto"}])
+def test_auto_or_absent_window_uses_observed_harness_window(settings):
+    observed = cd.observed_window(CONTEXT_2_1_336, 1_000_000)
+    tokens, why = cd.threshold_tokens(1_000_000, settings, model=MODEL, observed=observed)
+    assert tokens == pytest.approx(observed - cd.BUFFER_TOKENS)
+    assert 380_000 < tokens < 395_000
+    assert "used_percentage" in why
+    tokens_used = 124117
+    assert 29 <= tokens_used / tokens * 100 <= 33
+
+
+def test_observed_window_never_overrides_operator_number(monkeypatch):
+    observed = 400_000.0
+    tokens, _ = cd.threshold_tokens(1_000_000, {cd.WINDOW_KEY: 600000}, model=MODEL, observed=observed)
+    assert tokens == 600000 - cd.BUFFER_TOKENS
+    settings = {cd.MODEL_SETTINGS_KEY: {MODEL: {cd.WINDOW_KEY: 700000}}}
+    tokens, _ = cd.threshold_tokens(1_000_000, settings, model=MODEL, observed=observed)
+    assert tokens == 700000 - cd.BUFFER_TOKENS
+    monkeypatch.setenv(cd.WINDOW_ENV, "500000")
+    tokens, _ = cd.threshold_tokens(1_000_000, AUTO_SETTINGS, model=MODEL, observed=observed)
+    assert tokens == 500000 - cd.BUFFER_TOKENS
+
+
+def test_observed_window_above_model_window_is_ignored():
+    tokens, _ = cd.threshold_tokens(200000, AUTO_SETTINGS, model=MODEL, observed=900_000.0)
+    assert tokens == 200000 - cd.BUFFER_TOKENS
+
+
+def test_pct_override_still_applies_to_observed_window():
+    settings = {"env": {cd.PCT_ENV: "50"}}
+    tokens, _ = cd.threshold_tokens(1_000_000, settings, model=MODEL, observed=400_000.0)
+    assert tokens == 200000

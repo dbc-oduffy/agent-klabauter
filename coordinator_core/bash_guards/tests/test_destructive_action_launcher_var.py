@@ -1,6 +1,7 @@
 """A `$VAR` in command position resolves statically only to a literal coordinator-invoke launcher."""
 import pytest
 
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.bash_guards import block_subagent_destructive_action as g
 
 _DENY = "unresolved $VAR"
@@ -45,7 +46,7 @@ _NESTED = "bash -c 'B=/x/bin; \"$B/coordinator-invoke\" a'"
 def test_hoisted_dir_var_names_inline_rewrite_and_no_escalation(cmd) -> None:
     text = _reason(cmd)
     assert text is not None
-    assert '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/<cli>"' in text
+    assert '"${COORDINATOR_SETTINGS_HOME:-$HOME/' + settings_home_basename() + '}/bin/<cli>"' in text
     assert "Report" not in text
     assert "authoriz" not in text
     assert "Route: the engine op" not in text

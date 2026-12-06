@@ -433,6 +433,7 @@ Sending a mid-run revision to a warp run:
   run owns); credit_chunks ([{chunk, evidence}]); build_only (bool);
   pre_existing ([{nodeid, reason}]: failing tests ruled red at base, not this run's);
   base_ref (git ref every premise check of the run's plan evaluates against);
+  bind_plan (str: repo-relative path of an approved plan under docs/plans; takes only run_id and from);
   stop_after ("plan": park the run after planning); retract_note ({note_id, reason});
   retract_row ({row_id, reason}: withdraws one open, unclaimed revision row); claim (bool, records the ruling as work; needs verbatim).
   accept_partial ([{chunk, reason}]: rules PARTIAL chunks good enough to release their dependents);
@@ -866,14 +867,15 @@ def _in_band_failure_line(response: dict, method: object, prior_stderr: str) -> 
         return f"[invoke] {method} REFUSED ({refused}) with process exit 1. Reason (result.reason): {text}"
     code = result.get("exit_code")
     has_error = _result_error_text(result) is not None
+    found_status = _is_fire_status_found(method, result)
     if isinstance(code, bool) or not isinstance(code, int) or code == 0:
         if has_error:
             return (
                 f"[invoke] {method} FAILED in-band: result carries an error with "
-                f"process exit 1. Reason (result.error): {_result_error_text(result)}"
+                f"process exit {0 if found_status else 1}. Reason (result.error): {_result_error_text(result)}"
             )
         return None
-    proc = 1 if has_error or method in _IN_BAND_EXIT_FAILS_PROCESS else 0
+    proc = 0 if found_status else (1 if has_error or method in _IN_BAND_EXIT_FAILS_PROCESS else 0)
     for field in ("error", "message", "reason"):
         value = result.get(field)
         if isinstance(value, str) and value.strip():
@@ -890,12 +892,14 @@ def _in_band_failure_line(response: dict, method: object, prior_stderr: str) -> 
 
 
 #: Ops whose nonzero in-band `result.exit_code` (a refusal or a partial
-#: delivery) is a process failure; every other op keeps exit 0 on a JSON-RPC success.
+#: delivery) is a process failure; for every other op that alone keeps exit 0
+#: on a JSON-RPC success, unless the result carries a non-empty top-level `error`.
 _IN_BAND_EXIT_FAILS_PROCESS = frozenset({"memo.send", "workflow.fire_wait"})
 
 
 #: Ops whose gate refusal (`{"refused": code, "reason": ...}`, no `exit_code`) is a
-#: process failure; every other op keeps exit 0 on a JSON-RPC success.
+#: process failure; for every other op a refusal alone keeps exit 0, unless the
+#: result carries a non-empty top-level `error`.
 _REFUSAL_FAILS_PROCESS = frozenset({"engine_ask.submit"})
 
 
@@ -913,6 +917,7 @@ def _result_error_text(result: object) -> Optional[str]:
         return json.dumps(error, ensure_ascii=False, default=str)
     return None
 
+
 def _is_fire_status_lookup_failure(method: object, result: object) -> bool:
     """True for a `workflow.fire_status` reply naming no fire (`found: false`).
 
@@ -920,6 +925,15 @@ def _is_fire_status_lookup_failure(method: object, result: object) -> bool:
     `exit_code` and outcome in the payload and an in-band FAILED line on stderr.
     """
     return method == "workflow.fire_status" and isinstance(result, dict) and result.get("found") is False
+
+
+def _is_fire_status_found(method: object, result: object) -> bool:
+    """True for a `workflow.fire_status` reply naming a found fire (`found: true`).
+
+    A found fire's status read is a successful read and exits 0 whatever the
+    fire's own outcome, with or without a top-level `result.error`.
+    """
+    return method == "workflow.fire_status" and isinstance(result, dict) and result.get("found") is True
 
 
 def _submit_fire_error(method: object, result: object) -> Optional[str]:
@@ -961,6 +975,8 @@ def _exit_code_for_response(
     error = response.get("error")
     if error is None:
         result = response.get("result")
+        if _is_fire_status_found(method, result):
+            return 0
         if _result_error_text(result) is not None:
             return 1
         if _submit_fire_error(method, result):
@@ -1059,7 +1075,7 @@ def _stage_line_and_title(repo_cwd: str, stage_stream: TextIO | None = None) -> 
 
             binding = SessionStatusStore().bound_run(sid, Path(repo_cwd))
             if binding and binding[2] and binding[1:] == (event.get("run_id"), event.get("fire_id")):
-                hook.handle({"session_id": sid, "cwd": repo_cwd}, hook.WORKFLOW_PROGRESS)
+                hook.refresh_on_change(event, repo_cwd)
         except Exception:  # noqa: BLE001 -- a title failure never fails the wait
             pass
 

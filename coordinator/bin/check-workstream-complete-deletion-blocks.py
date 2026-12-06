@@ -20,27 +20,19 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(
-            f"check-workstream-complete-deletion-blocks.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-workstream-complete-deletion-blocks.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
     except ImportError as exc:
-        print(
-            "check-workstream-complete-deletion-blocks.py: "
-            f"coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-workstream-complete-deletion-blocks.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     try:
         code = run_op_main("coordinator_core.ops.ceremony.commit_gates", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            "check-workstream-complete-deletion-blocks.py: "
-            f"coordinator_core.ops.ceremony.commit_gates not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("check-workstream-complete-deletion-blocks.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return code

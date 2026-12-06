@@ -6,7 +6,7 @@ pm-step-gets-an-artifact-to-check.md, chunk C5).
 Isolation: every functional test monkeypatches
 ``fleet_delegation.settings_home`` to a per-test ``tmp_path`` (same
 discipline as ``coordinator_core/session/tests/test_fleet_delegation.py``)
-so the real ``<home>/.coordinator-claude-settings`` tree is never touched,
+so the real ``<home>/.agent-coordinator-settings`` tree is never touched,
 and monkeypatches ``fleet_delegation.authorship_verdict`` to a fixed HUMAN
 verdict so the writer's own authorship gate is satisfied without a real
 ancestry walk.

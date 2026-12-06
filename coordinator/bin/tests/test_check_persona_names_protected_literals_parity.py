@@ -49,4 +49,5 @@ def test_scrub_keeps_the_ue_rag_mandate():
     store = yaml.safe_load(_STORE_PATH.read_text(encoding="utf-8"))
     masked, restore_map = mask_protected_literals(RAG_MANDATE, store["base"]["protected_literals"])
     scrubbed = masked.replace("project-rag", "example-retrieval-repo")
-    assert "MUST use project-rag" in restore_protected_literals(scrubbed, restore_map)
+    assert scrubbed == masked
+    assert restore_protected_literals(scrubbed, restore_map) == RAG_MANDATE

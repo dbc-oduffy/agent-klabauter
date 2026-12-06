@@ -444,3 +444,42 @@ def test_the_fingerprint_engine_sha_still_reads_a_foreign_record_stale(tmp_path:
     hrr.write(rd, record)
     _roll_to(monkeypatch, "b" * 40)
     assert not hrr.matches(record, hrr.fingerprint_for_run(tmp_path, rd, "sizing.yaml", "plan.md"))
+
+
+def _provider_plugin(tmp_path: Path, agent_text: str) -> Path:
+    plugin = tmp_path / "plug"
+    (plugin / "agents").mkdir(parents=True, exist_ok=True)
+    (plugin / "pre-planning-stage.json").write_text(json.dumps({"selects": "plug:belt"}), encoding="utf-8")
+    (plugin / "agents" / "belt.md").write_text(agent_text, encoding="utf-8")
+    return plugin
+
+
+def test_provider_prompt_hash_changes_with_the_selected_agent_file_and_the_declaration(tmp_path: Path) -> None:
+    plugin = _provider_plugin(tmp_path, "old role")
+    first = hrr.provider_prompt_sha256(roots=[plugin])
+    assert first == hrr.provider_prompt_sha256(roots=[plugin])
+    (plugin / "agents" / "belt.md").write_text("new role", encoding="utf-8")
+    second = hrr.provider_prompt_sha256(roots=[plugin])
+    assert second != first
+    (plugin / "pre-planning-stage.json").write_text(json.dumps({"selects": "plug:belt", "model": "opus"}), encoding="utf-8")
+    assert hrr.provider_prompt_sha256(roots=[plugin]) != second
+
+
+def test_provider_prompt_hash_reads_an_unresolved_agent_unequal_to_a_resolved_one(tmp_path: Path) -> None:
+    plugin = _provider_plugin(tmp_path, "role")
+    resolved = hrr.provider_prompt_sha256(roots=[plugin])
+    (plugin / "agents" / "belt.md").unlink()
+    assert hrr.provider_prompt_sha256(roots=[plugin]) != resolved
+
+
+def test_fingerprint_stores_provider_hash_and_a_record_without_it_is_stale(tmp_path: Path) -> None:
+    rd = tmp_path / "run"
+    rd.mkdir()
+    fp = hrr.fingerprint_for_run(tmp_path, rd, "sizing.yaml", "plan.md", provider_text="p" * 64)
+    assert fp["provider_prompt_sha256"] == "p" * 64
+    fp["halt_head"] = "h" * 40
+    rec = {**_record({**fp}), "resume_plan_rel": "plan.md"}
+    assert hrr.matches(rec, dict(fp))
+    assert not hrr.matches(rec, {**fp, "provider_prompt_sha256": "q" * 64})
+    legacy = {k: v for k, v in fp.items() if k != "provider_prompt_sha256"}
+    assert not hrr.matches({**_record(legacy), "resume_plan_rel": "plan.md"}, dict(fp))

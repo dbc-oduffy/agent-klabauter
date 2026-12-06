@@ -87,6 +87,9 @@ def build(root, run_id: str) -> Optional[dict]:
     session_id = hrr.recorded_session_id(root, run_id)
     stop_after = hrr.inherited_stop_after(root, rd)
 
+    # invariant: hashed before compose_ask_script, so a source changed mid-compose reads stale.
+    workflow_text = hrr.workflow_text_sha256()
+    provider_text = hrr.provider_prompt_sha256()
     verdict: dict = {}
     script_rel: Optional[str] = None
     fragments: dict = {}
@@ -135,6 +138,10 @@ def build(root, run_id: str) -> Optional[dict]:
                 _write_staged_prompt(staged_dir / f"{name}.md", text.encode("utf-8"))
         target = rd / COMPOSED_SCRIPT_FILE
         atomic_write_bytes(target, deliver_script(script).encode("utf-8"))
+        from coordinator_core.ops.dispatch_emit.ask_compose import script_carries_late_leg
+        from coordinator_core.ops.dispatch_emit.requirements_ledger import write_late_leg_witness
+
+        write_late_leg_witness(rd, script_carries_late_leg(stop_after))
         from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
 
         _write_emission_receipt(target, resume_plan_rel or plan_rel, {}, {"session_id": session_id})
@@ -148,7 +155,7 @@ def build(root, run_id: str) -> Optional[dict]:
 
     landed = _landed_state_sha(root, resume_plan_rel or plan_rel)
     effective_plan = hrr.resolve_fingerprint_plan(root, rd, sizing_rel)
-    fingerprint = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed)
+    fingerprint = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed, workflow_text, provider_text)
     # invariant: fingerprint the ID captured before composition, even if the stage changed meanwhile.
     fingerprint["session_id"] = session_id
     record = hrr.build_record(
@@ -165,15 +172,20 @@ def build(root, run_id: str) -> Optional[dict]:
     return record
 
 
-def _stored_script_is_current(root: Path, rd: Path) -> bool:
+def _composed_by_running_engine(rd: Path, root: Path) -> bool:
+    """True when `rd`'s resume record stamps the running engine's sha, the recorded session ID and the current embedded
+    workflow text and installed provider prompt hashes; no record, a stalled read, another engine's stamp, or a
+    missing or differing `session_id`, `workflow_text_sha256` or `provider_prompt_sha256` is False (the kept script is then stale)."""
     record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
     if not isinstance(record, dict):
         return False
     stored = record.get("fingerprint")
-    if not isinstance(stored, dict) or not stored.get("engine_sha"):
+    if not isinstance(stored, dict) or not stored.get("engine_sha") or not stored.get("workflow_text_sha256") or not stored.get("provider_prompt_sha256"):
         return False
     return (
         stored["engine_sha"] == hrr.engine_sha()
+        and stored["workflow_text_sha256"] == hrr.workflow_text_sha256()
+        and stored["provider_prompt_sha256"] == hrr.provider_prompt_sha256()
         and stored.get("session_id") == hrr.recorded_session_id(root, rd.name)
     )
 
@@ -191,7 +203,7 @@ def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     try:
         rd = record_dir(root, run_id)
         kept = rd / COMPOSED_SCRIPT_FILE
-        if kept.is_file() and _stored_script_is_current(root, rd):
+        if kept.is_file() and _composed_by_running_engine(rd, root):
             return kept.read_text(encoding="utf-8"), ""
     except (OSError, UnicodeDecodeError):
         pass  # an unreadable kept script falls through to a fresh build
@@ -216,10 +228,15 @@ def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: halt_resume_build.py <root> <run_id>", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("usage: halt_resume_build.py <root> <run_id> [<slot_file>]", file=sys.stderr)
         return 2
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    slot = Path(argv[2]) if len(argv) == 3 and halted_run.is_build_slot(argv[2]) else None
     try:
+        if slot is not None:
+            halted_run.stamp_build_slot(slot, os.getpid())
         build(argv[0], argv[1])
         hrr.release_recompose(record_dir(Path(argv[0]), argv[1]))
     except Exception as exc:  # noqa: BLE001 -- a detached child reports through the shared failures log
@@ -227,6 +244,12 @@ def main(argv: list[str]) -> int:
 
         record_child_failure(argv[0], __file__, exc=exc)
         return 1
+    finally:
+        if slot is not None:
+            try:
+                slot.unlink()
+            except OSError:
+                pass
     return 0
 
 

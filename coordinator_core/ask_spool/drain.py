@@ -39,6 +39,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Optional
 
 from coordinator_core.ask_spool import notice, record
+from coordinator_core.ops.workflow_fire import native_route
 
 STALE_CLAIM_S = 300.0
 NOTICES_DIR = notice.NOTICES_DIRNAME
@@ -79,6 +80,7 @@ _SESSION_REPO_NAMED = re.compile(r"(this session's repo )\S.*?( nor a registered
 #: Engine-written refire entries (`pending_oracle.spool_refire`, `stranded_wait.SOURCE`) carry their source label as the
 #: session id, so no session reads their notices.
 _REFIRE_SESSIONS = frozenset({"stranded-wait", "pending-oracle"})
+_HANDOFF_DELIVERED = frozenset({"delivered", "already-delivered", "handed-off", "queued"})
 _LEGACY_RECOVERY_SOURCES = ("pending-oracle", "stranded-wait", "stage-wait-holder", "unlanded-ask")
 #: trap: a launcher or deferred submission names a run whose `scratch/warp` dir only the launcher Workflow writes, which a
 #: headless drain never runs, so each retry re-mints a fresh script and still finds no dir. The entry stays pending on the
@@ -406,7 +408,12 @@ def _stale_reason(root: Path, key: str) -> Optional[str]:
             return None
         sizing_path = root / rel
         if not sizing_path.is_file():
-            return f"sizing {target} is gone"
+            from coordinator_core.ops._sizing_citation import resolve_sizing_citation
+
+            archived = resolve_sizing_citation(root, target)
+            if archived is None or not archived.is_file():
+                return f"sizing {target} is gone"
+            sizing_path = archived
         import yaml
 
         doc = yaml.safe_load(sizing_path.read_text(encoding="utf-8"))
@@ -1125,12 +1132,18 @@ def _retire_held_deadline(root: Path, sid: str, path: str, header: dict, payload
     _notify(str(root), header, {"status": "withdrawn", "run_id": header.get("run_id"), "reason": refusal})
 
 
-def _settle_held_fire(root: Path, sid: str, path: str, header: dict, payload: bytes, now: float) -> bool:
+def _route_stamps(handle: Any) -> dict:
+    return {k: handle[k] for k in ("native_handoff", "no_native_path") if isinstance(handle, dict) and handle.get(k)}
+
+
+def _settle_held_fire(
+    root: Path, sid: str, path: str, header: dict, payload: bytes, now: float, stamps: Optional[dict] = None
+) -> bool:
     found = _held_reservation(root, header, payload)
     if found is None:
         return False
     if found.get("execution_started") is True:
-        bound = {**header, "fired": found["fire_id"], "follow_notice": "pending"}
+        bound = {**header, **(stamps or {}), "fired": found["fire_id"], "follow_notice": "pending"}
         for key in (
             "fire_failed", "next_attempt_at", "fire_indeterminate", "fire_refused_id", "fire_indeterminate_notified",
         ):
@@ -1226,7 +1239,7 @@ def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, s
             header["fire_indeterminate"] = claimed = True
 
         try:
-            _fire_entry(root, header, header["run_id"], do_fire, payload, before_launch=claim)
+            handle = _fire_entry(root, header, header["run_id"], do_fire, payload, before_launch=claim)
         except Exception as exc:  # noqa: BLE001 - after the claim, only the reservation can settle startup
             if not claimed or isinstance(exc, ConcurrencyCapExceededError):
                 header.pop("fire_indeterminate", None)
@@ -1238,7 +1251,15 @@ def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, s
                     f"fire_indeterminate: {type(exc).__name__}: {str(exc)[:200]}",
                 )
         else:
-            _settle_held_fire(root, sid, path, header, payload, now)
+            stamps = _route_stamps(handle)
+            if "native_handoff" in stamps:
+                handed = {**header, **stamps, "fired": handle["fire_id"], "follow_notice": "pending"}
+                for key in ("fire_failed", "next_attempt_at", "fire_indeterminate"):
+                    handed.pop(key, None)
+                _rewrite(path, handed, payload)
+                _deliver_held_follow(str(root), sid, path, handed, payload)
+                return
+            _settle_held_fire(root, sid, path, header, payload, now, stamps)
 
 
 def _fire_minted(
@@ -1315,6 +1336,9 @@ def _fire_minted(
                 if queued and not (isinstance(fire_id, str) and fire_id.strip()):
                     raise RuntimeError("the fire returned no fire_id")
                 header = {**header, "fired": fire_id or True, "fire_attempts": attempts}
+                for stamp in ("native_handoff", "no_native_path"):
+                    if isinstance(handle, dict) and handle.get(stamp):
+                        header[stamp] = handle[stamp]
                 for key in ("fire_failed", "next_attempt_at", "fire_indeterminate"):
                     header.pop(key, None)
             except Exception as exc:  # noqa: BLE001 - typed onto the entry; the next drain retries, the sweep quotes it
@@ -1634,7 +1658,7 @@ def _fire_entry(
     mint (`queue_grant.verify`); a mismatch raises and nothing launches."""
     spec = header.get("fire")
     if not isinstance(spec, dict):
-        return do_fire(root, run_id)
+        return _annotate_route(do_fire(root, run_id), None)
     import hashlib
 
     from coordinator_core.ops.workflow_fire import authority, op
@@ -1644,6 +1668,9 @@ def _fire_entry(
         raise ValueError("the held entry recorded no principal to fire as")
     if not _verified_mint(root, header, run_id, payload):
         raise ValueError("the held entry's queue grant does not verify: its principal, spec, payload or mint changed")
+    route, notify_to = _spec_route(spec)
+    if route.kind == native_route.NATIVE:
+        return _native_handoff(root, header, run_id, notify_to)
     principal = authority.Principal(
         str(recorded["session_id"]), str(recorded.get("role") or "unknown"), {}, bool(recorded.get("grant_verified"))
     )
@@ -1669,7 +1696,46 @@ def _fire_entry(
     if before_launch is not None:
         before_launch()
     with bind_issued_deadline(bound):
-        return op._fire_authorized(params, root, principal)
+        return _annotate_route(op._fire_authorized(params, root, principal), route)
+
+
+def _spec_route(spec: dict) -> tuple[native_route.NativeRoute, Optional[str]]:
+    """`(route, notify_to)` from the spec's recorded principal: the first of `notify_to`, `caller_session_id` and the
+    principal session the roster resolves to a host. A non-Claude `backend` is the submitter's own headless choice."""
+    backend = spec.get("backend")
+    if isinstance(backend, str) and backend and backend != native_route.KIND_CLAUDE:
+        return native_route.NativeRoute(native_route.HEADLESS, backend, f"{native_route.NO_NATIVE_PATH}: {backend}"), None
+    recorded = spec.get("principal") if isinstance(spec.get("principal"), dict) else {}
+    seen = native_route.resolve("")
+    for name in (spec.get("notify_to"), spec.get("caller_session_id"), recorded.get("session_id")):
+        if isinstance(name, str) and name.strip():
+            route = native_route.resolve(name)
+            if route.kind == native_route.NATIVE:
+                return route, name
+            if route.host is not None:
+                return route, None
+    return seen, None
+
+
+def _annotate_route(handle: Any, route: Optional[native_route.NativeRoute]) -> Any:
+    reason = route.reason if route is not None else f"{native_route.NO_NATIVE_PATH}: {native_route.UNRESOLVED_HOST}"
+    return {**handle, "no_native_path": reason} if isinstance(handle, dict) else handle
+
+
+def _native_handoff(root: Path, header: dict, run_id: str, notify_to: Optional[str]) -> dict:
+    """Hand the minted run to the Claude EM `notify_to` as one native `Workflow(...)` call; returns a fire-shaped handle.
+
+    invariant: an undelivered notice raises so the entry stays owed; it never falls to a headless fire."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    script = header.get("script_path") or str(root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
+    delivery = native_route.handoff_notice(run_id, str(script), header.get("fire_args") or {}, str(notify_to))
+    if delivery.status not in _HANDOFF_DELIVERED:
+        raise RuntimeError(f"native handoff to {notify_to} undelivered ({delivery.status}: {delivery.reason})")
+    return {
+        "fire_id": f"native-handoff:{run_id}", "state": "handed-off",
+        "native_handoff": {"at": time.time(), "notify_to": notify_to},
+    }
 
 
 def _reconciled_fire(root: Path, header: dict, *, strict: bool = False, include_failed: bool = False) -> Optional[dict]:
@@ -1700,7 +1766,7 @@ def _reconciled_fire(root: Path, header: dict, *, strict: bool = False, include_
     return None
 
 
-def _halt_minted_without_dispatch(
+def halt_minted_without_dispatch(
     root: Path, run_id: str, session: object, age: float, *, cause: Optional[str] = None, halted: str = MINTED_WITHOUT_DISPATCH
 ) -> bool:
     """Halt `run_id` with the typed cause `halted` (default `minted_without_dispatch`) and notice `session`; False when the marker could not be written.
@@ -1735,6 +1801,9 @@ def _halt_minted_without_dispatch(
     if isinstance(session, str) and session:
         notice.append_halt_notice(str(root), session, run_id, halted, reason)
     return True
+
+
+_halt_minted_without_dispatch = halt_minted_without_dispatch
 
 
 def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:

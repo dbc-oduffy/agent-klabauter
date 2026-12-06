@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -33,6 +34,7 @@ _WORKFLOW_ONLY_PROMPT = (
     "Then call the Workflow tool exactly once with scriptPath {path}. "
     "Your final answer is its return value as compact JSON, verbatim. Call no other tool."
 )
+HEADLESS_REASON = "each child's digest is awaited in-process by this cold driver; a native Workflow run cannot return it here"
 _USAGE_LIMIT = re.compile(r"usage[ _]limit", re.IGNORECASE)
 
 
@@ -105,8 +107,14 @@ def _result_from_record(record: Mapping[str, Any], session_id: str, script_path:
 
 def _default_runner(repo_root: str) -> WorkflowRunner:
     def runner(script_path: Path, *, session_id: str) -> WorkflowResult:
-        from coordinator_core.ops.workflow_fire import fire
+        from coordinator_core.ops.workflow_fire import fire, native_route
 
+        route = native_route.resolve()
+        print(
+            f"plan-chain: {native_route.NO_NATIVE_PATH}: {route.host or native_route.UNRESOLVED_HOST} "
+            f"({HEADLESS_REASON})",
+            file=sys.stderr,
+        )
         record = fire.fire_workflow(
             str(script_path),
             cwd=repo_root,

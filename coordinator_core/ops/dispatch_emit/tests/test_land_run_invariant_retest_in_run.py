@@ -14,7 +14,6 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose, land_run, landing_retest
 from coordinator_core.ops.dispatch_emit import invariant_measured_paths as imp
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_landing_remedies import (  # noqa: F401
     RUN,
     _author,
@@ -120,7 +119,7 @@ def test_a_fresh_record_for_every_owed_node_launches_nothing(owed, spawned):
 
 
 def test_a_spent_budget_never_launches_a_retest(owed, spawned):
-    out = _land(owed, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, retest_attempts=1)
 
     assert out["refused"] == "invariant-unmeasured" and spawned == [], out
 
@@ -152,14 +151,14 @@ def test_a_fresh_passing_retest_lets_the_reinvoked_landing_commit(owed):
     assert "a.py" in _git(["show", "--name-only", "--format=", "HEAD"], owed).split()
 
 
-def test_a_failed_retest_past_the_attempt_budget_refuses_naming_the_invariant(owed):
+def test_a_failed_retest_that_repeats_its_witness_refuses_naming_the_invariant(owed):
     _record(
         owed, "fail", tests_failed=1, failed_tests=[INV],
         baseline={"caused": [INV], "pre_existing": [], "unverified": []},
     )
     head = _git(["rev-parse", "HEAD"], owed).strip()
 
-    out = _land(owed, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, retest_attempts=1, retest_witness=INV)
 
     assert out["committed"] is False and out["refused"] == "targeted-tests-failed", out
     assert out["remedy_step"]["exhausted"] is True
@@ -175,7 +174,7 @@ def test_no_retest_verdict_past_the_budget_refuses_naming_the_retest_remedy_and_
     monkeypatch.setattr(ltt, "owed_check_cleared", measured)
     head = _git(["rev-parse", "HEAD"], owed).strip()
 
-    out = _land(owed, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, retest_attempts=1)
 
     assert out["committed"] is False and out["refused"] == "invariant-unmeasured", out
     details = [f["detail"] for f in out["integrity"] if INV in f["detail"]]
@@ -186,7 +185,7 @@ def test_no_retest_verdict_past_the_budget_refuses_naming_the_retest_remedy_and_
 def test_an_errored_retest_past_the_budget_names_its_status_not_a_failure(owed):
     _record(owed, "error")
 
-    out = _land(owed, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, retest_attempts=1)
 
     assert out["committed"] is False, out
     details = [f["detail"] for f in out["integrity"] if INV in f["detail"]]
@@ -231,7 +230,7 @@ def _base_red_record(root, **extra):
 def test_an_invariant_red_at_base_lands_as_pre_existing_not_a_refusal(owed):
     _base_red_record(owed)
 
-    out = _land(owed, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, retest_attempts=1)
 
     assert out["committed"] is True, out
     assert "a.py" in _git(["show", "--name-only", "--format=", "HEAD"], owed).split()
@@ -244,7 +243,7 @@ def test_an_invariant_red_in_the_export_only_still_refuses(owed):
                   "foreign": [], "evidence": []},
     )
 
-    out = _land(owed, retest_attempts=MAX_IN_RUN_REMEDY_ATTEMPTS)
+    out = _land(owed, retest_attempts=1)
 
     assert out["committed"] is False and out["refused"] == "targeted-tests-failed", out
 

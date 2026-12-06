@@ -21,11 +21,12 @@ GROK_EM_EFFORT = "medium"
 GROK_EXECUTE_EFFORT = "medium"
 # Canonical `agy --effort` levels (`agy --help`: low|medium|high|xhigh|max).
 AGY_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
-AGY_EM_EFFORT = "high"
+# PM: the Agy EM defaults to medium effort; a named --effort overrides it.
+AGY_EM_EFFORT = "medium"
 # external-constraint: `claude --help` lists --effort levels low, medium, high, xhigh, max.
 CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
-# level the model lists). Headless EM plans at high, matching agy and grok.
+# level the model lists). Headless EM plans at high.
 MISTRAL_EM_EFFORT = "high"
 # PM ruling 2026-12-02: mistral-family roles all run the current zai-glm; only effort
 # differs. scout=low (haiku-equivalent), em=high, planner=reviewer=max (highest).
@@ -72,7 +73,7 @@ DEPRECATED_MODELS = {
 _EXPLICIT_STANDARD = frozenset({
     ("codex", "gpt-6.1-sol"),
     ("codex", "gpt-6-sol"), ("codex", "gpt-5.6-sol"), ("codex", "gpt-5.6-luna"),
-    ("agy", "gemini-3.8-flash"), ("agy", "gemini-3.8-flash-medium"),
+    ("agy", "gemini-3.8-flash"), ("agy", "gemini-3.8-flash-medium"), ("agy", "gemini-4-neon"),
     # Previous generation. Selectable, not a routing tier.
     ("grok", "grok-4.6"),
     ("muse", "muse-wonder-1.0"),

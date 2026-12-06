@@ -5,8 +5,10 @@ Section porter — WorkflowRun (envelope key: ``workflow_runs``).
 One row per run record directory under ``state/warp/`` (or, for an in-flight run, ``scratch/warp/``) that carries ``run-stage.json`` and is
 either non-terminal (``minted``/``staged``) or active within the last 7 days. ``sizing_rel``
 comes from the run's ``run.json``; a run without ``run-stage.json`` (legacy) is skipped.
-``outcome`` is always null. Emits nothing while the vendored schema pin lacks
+``outcome`` is the run's newest fire record outcome (``failed``/``clean``/``unknown``) once that fire exited, else null.
+Emits nothing while the vendored schema pin lacks
 ``workflow-run.schema.json``, so emit never fails validation before the pin is re-vendored.
+Ceremony runs under ``settings_home()/ceremony-runs`` follow the warp rows, ``outcome`` led by ``ceremony_verdict``.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,11 +24,14 @@ from pydantic import ValidationError
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.contract.cockpit_schema.entities.workflow_run import WorkflowRun
+from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, RUN_STAGE_FILE
 from coordinator_core.ops.emit.context import EmitContext
 from coordinator_core.ops.emit.validate import _entity_schema_path
 
 ENTITY = "workflow-run"
+# invariant: a cached row carries these as unverified claims; only ``_fill_receipts`` output is a verified identity.
+_CLAIMED = ("fire_id", "parent_run_id")
 _RECENT = timedelta(days=7)
 _LIVE_STAGES = frozenset({"minted", "staged"})
 _STATUS_BY_STAGE = {"landed": "closed", "halted": "halted"}
@@ -76,6 +82,10 @@ def _project(
         "steps_planned": stage_rec.get("steps_planned"),
         "outcome": None,
     }
+    for name in _CLAIMED:
+        claim = stage_rec.get(name)
+        if isinstance(claim, str) and safe_id(claim):
+            row[name] = claim
     try:
         WorkflowRun.model_validate(row)
     except ValidationError as exc:
@@ -108,10 +118,11 @@ class _Entry:
 
 
 class _RootMemo:
-    __slots__ = ("entries", "absent", "snap", "dirty", "persisted_at")
+    __slots__ = ("entries", "absent", "snap", "dirty", "persisted_at", "ceremony")
 
     def __init__(self) -> None:
         self.entries: dict[str, _Entry] = {}
+        self.ceremony: dict[str, tuple] = {}
         self.absent: dict[str, int] = {}
         self.snap: dict = {}
         self.dirty = False
@@ -121,7 +132,7 @@ class _RootMemo:
 _MEMO: dict[str, _RootMemo] = {}
 _MEMO_MAX_ROOTS = 8
 _SNAP_REL = (".coordinator-local", "workflow-runs-index.json")
-_SNAP_VERSION = 1
+_SNAP_VERSION = 2
 _PERSIST_EVERY_S = 5.0
 
 
@@ -166,6 +177,180 @@ def _from_snapshot(snap_row: list, dm: int) -> _Entry:
     ent.built = ent.row is not None or ent.bad is not None
     ent.pending = True
     return ent
+
+
+_ROSTERS: dict[str, tuple[tuple[int, int] | None, tuple[str, str | None] | None]] = {}
+_ROSTERS_MAX = 256
+
+
+def _canonical_uuid(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return value if str(uuid.UUID(value)) == value else None
+    except ValueError:
+        return None
+
+
+def _roster_worker(path: str, fire_id: str) -> tuple[str, str | None] | None:
+    """``(parent_session_id, worker_uuid)`` from one fire's worker-bindings.json, memoised on its (mtime_ns, size).
+
+    ``worker_uuid`` is None unless exactly one ready or ended worker carries a canonical native UUID distinct from the
+    broker parent; ``None`` overall when the roster is absent or not this fire's."""
+    sig = _sig(path)
+    hit = _ROSTERS.get(path)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    result: tuple[str, str | None] | None = None
+    roster = _read_json(path) if sig is not None else None
+    parent = _canonical_uuid((roster or {}).get("parent_session_id"))
+    workers = (roster or {}).get("workers")
+    if roster and roster.get("schema_version") == 1 and roster.get("fire_id") == fire_id and parent and isinstance(workers, list):
+        found = [
+            _canonical_uuid(w.get("native_uuid"))
+            for w in workers
+            if isinstance(w, dict) and w.get("state") in ("ready", "ended")
+        ]
+        worker = found[0] if len(found) == 1 and found[0] and found[0] != parent else None
+        result = (parent, worker)
+    _ROSTERS.pop(path, None)
+    _ROSTERS[path] = (sig, result)
+    while len(_ROSTERS) > _ROSTERS_MAX:
+        del _ROSTERS[next(iter(_ROSTERS))]
+    return result
+
+
+def _fill_receipts(root: Path, records: list[dict]) -> None:
+    """Set each row's ``outcome`` and verified execution identity from the fire index and worker roster.
+
+    Runs after the memo so a fire exit or a late roster never stales a cached row. ``fire_id`` stays only when the
+    run's fire record names it; ``worker_session_id`` only when that fire's roster holds exactly one worker, owned by
+    the fire's caller; ``parent_run_id`` only for a verified fire whose roster is not ambiguous."""
+    if not records:
+        return
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.workflow_fire.session_runs import fire_outcome, fire_records_by_run
+
+    index = fire_records_by_run(root)
+    try:
+        registry = fire._registry_dir(str(root))
+    except (OSError, RuntimeError):
+        registry = None
+    for row in records:
+        fire_record = index.get(row["run_id"])
+        row["outcome"] = fire_outcome(fire_record) if fire_record else None
+        claimed_fire, parent_run = row.pop("fire_id", None), row.pop("parent_run_id", None)
+        fire_id = (fire_record or {}).get("fire_id")
+        if not isinstance(fire_id, str) or not safe_id(fire_id) or claimed_fire not in (None, fire_id):
+            continue
+        row["fire_id"] = fire_id
+        roster = _roster_worker(str(registry / "headless" / fire_id / "worker-bindings.json"), fire_id) if registry else None
+        caller = fire_record.get("caller_session_id", row["session_id"])
+        owned = roster is not None and roster[0] == caller
+        if roster is not None and not owned:
+            continue
+        if owned and roster[1] is not None and roster[1] != row["session_id"]:
+            row["worker_session_id"] = roster[1]
+        if parent_run is None:
+            parent_run = fire_record.get("parent_run_id")
+        if isinstance(parent_run, str) and safe_id(parent_run) and (roster is None or roster[1] is not None):
+            row["parent_run_id"] = parent_run
+
+
+_CEREMONY_STAGE = {"completed": ("landed", "closed"), "failed": ("halted", "halted")}
+
+
+def _iso(ns: int) -> str:
+    return datetime.fromtimestamp(ns / 1e9, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ceremony_row(run_id: str, run_dir: str, res_sig: tuple[int, int] | None, req_sig: tuple[int, int]) -> dict | None:
+    """One validated WorkflowRun row for a ceremony run dir, its outcome led by the ceremony verdict."""
+    from coordinator_core.ops.session_ceremonies import ceremony_verdict
+
+    request = _read_json(run_dir + os.sep + "request.json") or {}
+    result = _read_json(run_dir + os.sep + "result.json") if res_sig is not None else None
+    verdict, pending = ceremony_verdict(result or {"state": "running"})
+    stage, status = _CEREMONY_STAGE.get(verdict, ("staged", "live"))
+    last = res_sig[0] if res_sig is not None else req_sig[0]
+    sid = request.get("session_id")
+    row = {
+        "run_id": run_id,
+        "stage": stage,
+        "status": status,
+        "sizing_rel": None,
+        "session_id": sid if isinstance(sid, str) and sid else None,
+        "started_at": _iso(req_sig[0]),
+        "last_activity_at": _iso(last),
+        "steps_planned": None,
+        "outcome": f"ceremony {request.get('ceremony')}/{request.get('phase')}: {verdict}"
+        + (f" ({pending} pending)" if pending else ""),
+    }
+    try:
+        WorkflowRun.model_validate(row)
+    except ValidationError:
+        return None
+    return row
+
+
+def _ceremony_rows(memo: _RootMemo, now: datetime) -> list[dict]:
+    """Rows for ceremony runs under ``settings_home()/ceremony-runs``, memoised on the (mtime_ns, size) of result.json and request.json."""
+    from coordinator_core.ops.session_ceremonies import _runs
+
+    prev, fresh, rows = memo.ceremony, {}, []
+    try:
+        entries = list(os.scandir(_runs()))
+    except OSError:
+        memo.ceremony = fresh
+        return rows
+    for e in entries:
+        run_dir = e.path
+        res_sig = _sig(run_dir + os.sep + "result.json")
+        req_sig = _sig(run_dir + os.sep + "request.json")
+        if req_sig is None and res_sig is None:
+            continue
+        hit = prev.get(run_dir)
+        if hit is not None and hit[0] == res_sig and hit[1] == req_sig:
+            row = hit[2]
+        else:
+            newest = (res_sig or req_sig)[0]
+            row = None if now - datetime.fromtimestamp(newest / 1e9, timezone.utc) > _RECENT else _ceremony_row(e.name, run_dir, res_sig, req_sig or res_sig)
+        fresh[run_dir] = (res_sig, req_sig, row)
+        last = _parse_ts(row["last_activity_at"]) if row else None
+        if row is not None and last is not None and now - last <= _RECENT:
+            rows.append(dict(row))
+    memo.ceremony = fresh
+    return rows
+
+
+def _unclaimed(row: dict | None) -> dict | None:
+    return None if row is None else {k: v for k, v in row.items() if k not in _CLAIMED}
+
+
+def run_snapshot(root: Path, run_id: str) -> tuple[dict | None, dict | None]:
+    """``(row, stage_record)`` of one run through the warm memo; ``(None, None)`` with no readable run-stage.json.
+
+    ``row`` is None when the run fails WorkflowRun validation; ``outcome`` and the execution identity are not filled here.
+    """
+    if not isinstance(run_id, str) or not safe_id(run_id):
+        return None, None
+    memo = _MEMO.get(str(root))
+    for rel in (RECORD_DIR_ROOT, RUN_DIR_ROOT):
+        run_dir = str(Path(root) / rel / run_id)
+        stage_path = run_dir + os.sep + RUN_STAGE_FILE
+        sig = _sig(stage_path)
+        if sig is None:
+            continue
+        run_sig = _sig(run_dir + os.sep + "run.json")
+        ent = memo.entries.get(stage_path) if memo is not None else None
+        if ent is not None and not ent.pending and ent.built and ent.sig == sig and ent.run_sig == run_sig:
+            return _unclaimed(ent.row), ent.stage_rec
+        stage_rec = _read_json(stage_path)
+        if stage_rec is None:
+            return None, None
+        row, _ = _project(run_id, run_dir, Path(root), stage_rec, run_sig)
+        return _unclaimed(row), stage_rec
+    return None, None
 
 
 def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
@@ -259,6 +444,8 @@ def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
             malformed.append(dict(ent.bad))
         elif ent.row is not None:
             records.append(dict(ent.row))
+    _fill_receipts(Path(root), records)
+    records.extend(_ceremony_rows(memo, now))
     memo.entries, memo.absent, memo.snap = fresh, absent, {}
     memo.dirty = memo.dirty or changed or len(fresh) + len(absent) != len(prev) + len(prev_absent)
     if memo.dirty and ctx.subprocess_root is None and time.monotonic() - memo.persisted_at >= _PERSIST_EVERY_S:

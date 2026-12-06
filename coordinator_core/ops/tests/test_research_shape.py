@@ -170,6 +170,31 @@ def test_depth_deep_runs_sonnet_scouts_on_the_repo_pipeline_only():
     assert shape({"value_class": "corpus", "sources": ["web"], "depth": "deep"})["flags"] == {}
 
 
+@pytest.mark.parametrize("ap", ["small", "medium", "large"])
+def test_spike_is_tier_spike_with_the_spike_pipeline(ap):
+    out = shape({"value_class": "spike", "appetite": ap})
+    assert out["tier"] == "spike"
+    assert out["pipelines"] == ["spike"]
+    assert out["flags"] == {}
+
+
+def test_spike_ignores_sources_and_seeds():
+    out = shape({"value_class": "spike", "sources": ["repo", "notebooklm"], "seeds": [{"kind": "video", "url": "u"}]})
+    assert out["tier"] == "spike" and out["pipelines"] == ["spike"]
+
+
+@pytest.mark.parametrize("depth", ["standard", "deep", "deepest"])
+def test_spike_ignores_depth(depth):
+    out = shape({"value_class": "spike", "depth": depth, "sources": ["repo"]})
+    assert out["tier"] == "spike" and out["pipelines"] == ["spike"]
+    assert out["flags"] == {}
+
+
+def test_spike_still_refuses_a_bad_appetite():
+    with pytest.raises(ValueError):
+        shape({"value_class": "spike", "appetite": "huge"})
+
+
 def test_value_class_deep_is_refused():
     with pytest.raises(ValueError):
         shape({"value_class": "deep"})

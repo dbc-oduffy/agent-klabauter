@@ -80,9 +80,7 @@ def test_a_present_path_is_not_declared_deleted_from_a_subdirectory(
 
     assert present == ["pkg/kept.py"]
     assert deleted == []
-    with pytest.raises(SystemExit) as exc:
-        safe_commit._split_paths_for_commit_v2(os.getcwd(), ["pkg/kept.py"])
-    assert exc.value.code == 1
+    assert safe_commit._split_paths_for_commit_v2(os.getcwd(), ["pkg/kept.py"]) == ([], [])
 
 
 def test_a_genuinely_absent_path_is_still_a_deletion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

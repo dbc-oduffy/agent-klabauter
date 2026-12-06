@@ -71,6 +71,47 @@ def test_no_pin_stages_unchanged(s_repo):
     assert "interpreter_pin_defect" not in reply, reply
 
 
+def _target_repo(tmp_path, value):
+    target = tmp_path.parent / f"{tmp_path.name}-target"
+    target.mkdir()
+    if value is not None:
+        _declare(target, value)
+    return target
+
+
+def test_a_target_repos_unresolved_pin_is_reported_by_root_and_the_stage_proceeds(s_repo, monkeypatch):
+    target = _target_repo(s_repo, f"machine-local:{UNSET_KEY}")
+    monkeypatch.setattr(
+        ask_stage, "_engine_rows", lambda *a, **k: ({"id": "A1", "owner_repo": "doe", "owner_root": target.as_posix()},)
+    )
+    report: dict = {}
+
+    ask_stage.stage(s_repo, run_id="r-target", plan_rel=PLAN_REL, writes=["a.py"], family_report=report)
+
+    assert "interpreter_pin_defect" not in report
+    assert UNSET_KEY in report["interpreter_pin_defects"][target.as_posix()]
+    assert str(target / "coordinator.local.md") in report["interpreter_pin_defects"][target.as_posix()]
+    assert any(target.as_posix() in w and interpreter_pin.DEFECT_PREFIX in w for w in report["warnings"]), report
+
+
+def test_a_resolvable_target_pin_and_a_repeated_root_add_nothing(s_repo):
+    good = _target_repo(s_repo, sys.executable)
+    report: dict = {}
+
+    ask_stage._report_interpreter_pin_defect(s_repo, report, [str(good), str(s_repo)])
+
+    assert report == {}
+
+
+def test_a_repeated_target_root_is_reported_once(s_repo):
+    target = _target_repo(s_repo, f"machine-local:{UNSET_KEY}")
+    report: dict = {}
+
+    ask_stage._report_interpreter_pin_defect(s_repo, report, [str(target), str(target)])
+
+    assert len(report["warnings"]) == 1 and len(report["interpreter_pin_defects"]) == 1
+
+
 def test_the_preflight_spawns_no_process(s_repo, monkeypatch):
     import subprocess
 

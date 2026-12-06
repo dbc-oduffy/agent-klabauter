@@ -30,10 +30,12 @@ CLAIMED_SUFFIX = ".claimed"
 DONE_SUFFIX = ".done"
 TMP_SUFFIX = ".tmp"
 
-#: An entry whose `attempts` exceeds this has used its resume budget.
-MAX_ATTEMPTS = 5
-#: Seconds after `enqueued_at` an entry stops being resumed.
-MAX_AGE_SECS = 3600.0
+#: Bumps past this many attempts wait `BACKOFF_BASE_SECS * 2**(extra)` (capped) before the next try; no count retires an entry.
+BACKOFF_FREE_ATTEMPTS = 2
+BACKOFF_BASE_SECS = 15.0
+BACKOFF_MAX_SECS = 900.0
+#: Minimum seconds between two `held` log notices for one entry.
+NOTICE_PERIOD_SECS = 900.0
 #: A claim older than this whose claimer pid is provably dead is returned to pending.
 CLAIM_STALE_SECS = 300.0
 
@@ -149,9 +151,11 @@ def enqueue(
 
     A second call for a live run_id bumps `attempts` and sets `last_leg` on that entry. A positive
     `delay_secs` is a wait on a running child, not a failed attempt: it sets `not_before` (`next_due`
-    skips the entry until then) and leaves `attempts` unbumped; `MAX_AGE_SECS` still bounds it. False
+    skips the entry until then) and leaves `attempts` unbumped. A failed-attempt bump past
+    `BACKOFF_FREE_ATTEMPTS` sets `not_before` by exponential backoff and logs a `held` notice once per
+    `NOTICE_PERIOD_SECS`; an entry is never retired by attempt count or age. False
     when the run already finished, `run_id` is unsafe, or the queue could not be written. The caller
-    reads `load` + `expired` afterwards: an enqueue past its bounds is still recorded.
+    reads `load` + `expired` afterwards.
 
     `completed_legs` (leg name -> JSON-able record of a finished leg's result) is persisted on the
     entry; a bump merges it over what the entry holds, so a resumed land can start at the parked leg."""
@@ -171,6 +175,12 @@ def enqueue(
             else:
                 entry["attempts"] = int(entry.get("attempts", 0)) + 1
                 entry.pop("not_before", None)
+                extra = entry["attempts"] - BACKOFF_FREE_ATTEMPTS
+                if extra > 0:
+                    entry["not_before"] = now + min(BACKOFF_BASE_SECS * (2.0 ** min(extra - 1, 20)), BACKOFF_MAX_SECS)
+                    if now - float(entry.get("last_notice_at", 0.0)) >= NOTICE_PERIOD_SECS:
+                        entry["last_notice_at"] = now
+                        _log(root, run_id, "held", entry, "backoff-until=%d" % int(entry["not_before"]))
             entry["last_leg"] = leg
             _merge_legs(entry, completed_legs)
             if suffix == CLAIMED_SUFFIX:
@@ -199,11 +209,13 @@ def enqueue(
 
 
 def expired(entry: dict, now: float) -> bool:
-    """True when `entry` has more than `MAX_ATTEMPTS` attempts or is older than `MAX_AGE_SECS`."""
+    """True only when `entry` is unreadable (non-numeric `attempts` or `enqueued_at`).
+
+    Neither attempt count nor age retires an entry."""
     try:
-        if int(entry.get("attempts", 0)) > MAX_ATTEMPTS:
-            return True
-        return now - float(entry.get("enqueued_at", now)) > MAX_AGE_SECS
+        int(entry.get("attempts", 0))
+        float(entry.get("enqueued_at", now))
+        return False
     except (TypeError, ValueError):
         return True
 

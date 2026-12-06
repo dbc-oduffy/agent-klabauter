@@ -57,8 +57,53 @@ def _record(tdir, run_dir, *, session=SID, task: str = "t1", run: str = "wf_1", 
         "fired_at": fired_at, "session_id": session, "task_id": task,
         "tool_use_id": "tu1", "transcript_dir": str(run_dir),
     }
+    script = tdir / rec["scriptPath"]
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("", encoding="utf-8")
     _rec_path(tdir, session, task).write_text(json.dumps(rec), encoding="utf-8")
     return rec
+
+
+def _warp_record(tdir, run_dir, root: Path, *, stage: "str | None", script_exists: bool = True):
+    run = "warp-x-20261130T155632-d844ef"
+    script = root / "scratch" / "warp" / f"{run}.workflow.mjs"
+    rec = _record(tdir, run_dir)
+    rec["scriptPath"] = str(script)
+    if script_exists:
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("", encoding="utf-8")
+    if stage:
+        stage_dir = root / "state" / "warp" / run
+        stage_dir.mkdir(parents=True)
+        (stage_dir / "run-stage.json").write_text(json.dumps({"stage": stage}), encoding="utf-8")
+    _rec_path(tdir, SID, "t1").write_text(json.dumps(rec), encoding="utf-8")
+    return rec
+
+
+def test_missing_script_yields_nothing_and_drops_record(tmp_path: Path, tdir) -> None:
+    _warp_record(tdir, _run(tmp_path, "r1"), tmp_path / "repo", stage=None, script_exists=False)
+    assert mod.workflow_stall_resume_text(SID, "", NOW) == ""
+    assert not _rec_path(tdir, SID, "t1").exists()
+
+
+@pytest.mark.parametrize("stage", ["landed", "halted", "complete"])
+def test_terminal_run_stage_yields_nothing_and_drops_record(tmp_path: Path, tdir, stage) -> None:
+    _warp_record(tdir, _run(tmp_path, "r1"), tmp_path / "repo", stage=stage)
+    assert mod.workflow_stall_resume_text(SID, "", NOW) == ""
+    assert not _rec_path(tdir, SID, "t1").exists()
+
+
+def test_gone_task_of_landed_run_yields_nothing_and_drops_record(tmp_path: Path, tdir) -> None:
+    _warp_record(tdir, _run(tmp_path, "r1"), tmp_path / "repo", stage="landed")
+    gone = _transcript(tmp_path, json.dumps({"content": "Error: No task found with ID: t1"}))
+    assert mod.workflow_stall_resume_text(SID, gone, NOW) == ""
+    assert not _rec_path(tdir, SID, "t1").exists()
+
+
+def test_live_script_non_terminal_stage_still_advised(tmp_path: Path, tdir) -> None:
+    _warp_record(tdir, _run(tmp_path, "r1"), tmp_path / "repo", stage="executing")
+    assert "stalled" in mod.workflow_stall_resume_text(SID, "", NOW)
+    assert _rec_path(tdir, SID, "t1").exists()
 
 
 def test_stalled_run_names_original_call(tmp_path: Path, tdir) -> None:
@@ -254,6 +299,72 @@ def test_twenty_records_one_stalled_within_budget_no_subprocess(tmp_path: Path, 
     elapsed = time.process_time() - start
     assert "wf_stuck" in text
     assert elapsed < 0.05
+
+
+_NO_PROOF = "a missing harness task id is not evidence of foreign ownership"
+
+
+def _scripted_record(tdir, tmp_path, run_dir, receipt: "dict | None") -> None:
+    script = tmp_path / "x.workflow.mjs"
+    script.write_text("", encoding="utf-8")
+    if receipt is not None:
+        pathlib.Path(str(script) + ".emitted.json").write_text(json.dumps(receipt), encoding="utf-8")
+    rec = _record(tdir, run_dir)
+    rec["scriptPath"] = str(script)
+    _rec_path(tdir, SID, "t1").write_text(json.dumps(rec), encoding="utf-8")
+
+
+def _gone(tmp_path) -> str:
+    return _transcript(tmp_path, json.dumps({"content": "Error: No task found with ID: t1"}))
+
+
+_RECEIPT = {"session_id": SID, "sizing_path": "state/sizings/s.yaml",
+            "serves": {"ask_rows": ["R1", "R2"], "pm_turn": 7}}
+
+
+def test_stalled_notice_carries_ownership_proof_sizing_and_served_ask(tmp_path: Path, tdir) -> None:
+    _scripted_record(tdir, tmp_path, _run(tmp_path, "r1"), _RECEIPT)
+    text = mod.workflow_stall_resume_text(SID, "", NOW)
+    assert f"Owned by this session ({SID})" in text
+    assert "sizing: state/sizings/s.yaml" in text
+    assert "serves PM ask: R1 turn 7" in text
+    assert _NO_PROOF in text
+
+
+def test_abandoned_notice_carries_the_same_and_drops_or_ignore(tmp_path: Path, tdir) -> None:
+    _scripted_record(tdir, tmp_path, _run(tmp_path, "r1"), _RECEIPT)
+    text = mod.workflow_stall_resume_text(SID, _gone(tmp_path), NOW)
+    assert "abandoned" in text
+    assert f"Owned by this session ({SID})" in text
+    assert "sizing: state/sizings/s.yaml" in text and "serves PM ask: R1 turn 7" in text
+    assert _NO_PROOF in text
+    assert "or ignore" not in text
+
+
+def test_no_sidecar_says_sizing_unknown_and_still_names_the_owner(tmp_path: Path, tdir) -> None:
+    _scripted_record(tdir, tmp_path, _run(tmp_path, "r1"), None)
+    for tp in ("", _gone(tmp_path)):
+        text = mod.workflow_stall_resume_text(SID, tp, NOW)
+        assert f"Owned by this session ({SID})" in text
+        assert "sizing: unknown" in text and "serves PM ask: unknown" in text
+        assert _NO_PROOF in text
+        for m in tdir.glob("workflow-stall-told-*"):
+            m.unlink()
+        for m in tdir.glob("*stopped*"):
+            m.unlink()
+
+
+def test_emitter_differing_from_firer_names_both_ids(tmp_path: Path, tdir) -> None:
+    _scripted_record(tdir, tmp_path, _run(tmp_path, "r1"), {**_RECEIPT, "session_id": "sess-emit"})
+    text = mod.workflow_stall_resume_text(SID, "", NOW)
+    assert f"Owned by this session ({SID}; script emitted by sess-emit)" in text
+
+
+def test_ask_row_without_turn_names_the_row_only(tmp_path: Path, tdir) -> None:
+    _scripted_record(tdir, tmp_path, _run(tmp_path, "r1"),
+                     {"session_id": SID, "sizing_path": "s.yaml", "serves": {"ask_rows": ["R1"], "pm_turn": None}})
+    text = mod.workflow_stall_resume_text(SID, "", NOW)
+    assert "serves PM ask: R1;" in text and "turn" not in text.split("serves PM ask:")[1].split(";")[0]
 
 
 def test_workflow_stall_resume_text_contract_for_doe_stop_shim() -> None:

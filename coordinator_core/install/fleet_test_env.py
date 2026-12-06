@@ -14,6 +14,7 @@ Traps:
 from __future__ import annotations
 
 import configparser
+import json
 import re
 import subprocess
 import time
@@ -228,6 +229,49 @@ def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> lis
     return items
 
 
+class FleetBaselineError(RuntimeError):
+    """The fleet-test-env baseline path cannot be resolved because the settings home is unresolved."""
+
+
+def baseline_path() -> Path:
+    """`<settings-home>/fleet-test-env-baseline.json`; an unresolved settings home raises `FleetBaselineError` naming it."""
+    from coordinator_core._settings_home import settings_home
+
+    try:
+        return settings_home() / "fleet-test-env-baseline.json"
+    except Exception as exc:
+        raise FleetBaselineError(f"settings home unresolved, cannot place fleet-test-env baseline: {exc}") from exc
+
+
+def load_baseline(path: Optional[Path] = None) -> set:
+    """Names of the baselined failing items; empty when the file is absent or unreadable."""
+    target = path if path is not None else baseline_path()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return set()
+    names = data.get("failing") if isinstance(data, dict) else None
+    return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
+
+
+def record_baseline(items: list, path: Optional[Path] = None) -> list:
+    """Writes the names of the currently failing `items` to the baseline file; returns the sorted names."""
+    target = path if path is not None else baseline_path()
+    names = sorted(i.name for i in items if not i.ok)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"failing": names}, indent=2) + "\n", encoding="utf-8")
+    return names
+
+
+def apply_baseline(items: list, names) -> list:
+    """A failing item whose name is in `names` becomes ok with detail `baselined: <detail>`; others pass through."""
+    known = set(names)
+    return [
+        CheckItem(i.name, True, f"baselined: {i.detail}") if (not i.ok and i.name in known) else i
+        for i in items
+    ]
+
+
 WRITE_SURFACE = WriteSurfaceDeclaration(
     writer_id="fleet-test-env",
     source_module="coordinator_core.install.fleet_test_env",
@@ -244,6 +288,15 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                         "--collect-only. Everything lands inside the target "
                         "repo's own venv."
                     ),
+                ),
+            ),
+        ),
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings-home>/fleet-test-env-baseline.json",
+                    reason="record_baseline(): `setup.py --check --record-fleet-test-env-baseline` writes the failing item names.",
                 ),
             ),
         ),

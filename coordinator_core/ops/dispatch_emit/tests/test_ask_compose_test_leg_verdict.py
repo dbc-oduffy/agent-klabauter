@@ -9,6 +9,7 @@ from pathlib import PurePath
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.acceptance_gate import _ACCEPT_HELPERS_JS
 from coordinator_core.ops.dispatch_emit.ask_compose import (
     STALL_ONLY_COERCE_JS,
     _test_verdict_empty_halt_js,
@@ -123,9 +124,9 @@ def test_import_error_halt_detail_names_the_dirty_path_and_owning_run(run_id, na
 def test_foreign_dependency_halt_names_the_source_to_land_not_a_bare_refire():
     extra = f", import_error: {{ path: '{_DIRTY}', run_id: null, symbol: 'select', source_path: '{_DIRTY}' }}"
     halted = _run(_ZERO % ("uncommitted-foreign-dependency", extra), owed=True)
-    assert halted["next_action"].startswith(f"Land the uncommitted {_DIRTY} first, then refire: ")
+    assert halted["next_action"].startswith(f"Land the uncommitted {_DIRTY} first, then resume: ")
     plain = _run(_ZERO % ("collection-failure", ""), owed=True)
-    assert plain["next_action"].startswith("Refire to re-run the test leg: ")
+    assert plain["next_action"].startswith("Resume to re-run the test leg: ")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
@@ -194,7 +195,7 @@ def test_failed_or_absent_reverify_still_halts_on_an_empty_test_verdict(reverify
 
 _AT_BASE_PROGRAM = """
 const _TEST_GUARD = true;
-let _halted = null, _runId = 'r', _testResult = %s;
+let _halted = null, _runId = 'r', _testResult = %s, _recoveryRecordDoc = {};
 let _reviewReverify = %s;
 %s
 console.log(JSON.stringify(_halted));
@@ -281,7 +282,7 @@ def test_unrelated_zero_run_cause_still_halts_the_empty_verdict_kind():
     )
     # A zero-run no co-tenant caused is a test-infra failure; only the co-tenant causes keep their own halt kinds.
     assert halted["halted"] == "test_infra_failure"
-    assert halted["next_action"].startswith("Refire to re-run the test leg")
+    assert halted["next_action"].startswith("Resume to re-run the test leg")
 
 
 _GUARD_DENIAL = "guard-doctrine-surface-bash-write denied the dispatch.measured_rev command"
@@ -353,7 +354,7 @@ def test_leg_budget_timeout_halts_test_leg_over_budget_naming_its_measurements()
                   "tests_run 155 / tests_failed 0"):
         assert named in detail
     assert "errored without a failing id" not in detail
-    assert halted["next_action"].startswith("Refire to re-run the test leg")
+    assert halted["next_action"].startswith("Resume to re-run the test leg")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
@@ -472,8 +473,8 @@ def test_a_zero_test_infra_verdict_halts_test_infra_failure_naming_its_cause_and
     for named in ("ran zero tests (test_infra_failure)", "NameError: name contextmanager is not defined",
                   "tests/semantic/test_symbol_name_index.py", "cwd the-tree", "interpreter the-python", "exit_code 4"):
         assert named in halted["detail"]
-    assert halted["next_action"].startswith("Fix the cause named in detail first")
-    assert fire_command(_SIZING) in halted["next_action"].replace('\\"', '"')
+    assert halted["next_action"].startswith("Fix the cause named in detail; the engine re-runs the leg and resumes this paused run itself (")
+    assert "dispatch.paused_runs" in halted["next_action"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
@@ -629,10 +630,11 @@ def _coerce(items, *, test_result, targets, exit_code=120, row=_PYTEST_ROW, halt
     node = shutil.which("node")
     results = [{"row_id": row["row_id"], "register_rows": row["register_rows"], "command": row["command"], "exit": exit_code}]
     program = (
-        f"let _ledger = {{ items: {json.dumps(items)} }}; let _halted = {halted}; const _runId = 'r';\n"
+        f"let _ledger = {{ items: {json.dumps(items)} }}; let _halted = {halted}; let _recoveryRecordDoc = {{}}; const _runId = 'r';\n"
         f"const _manifest = {{ test_targets: {json.dumps(targets)} }}; const _testResult = {test_result};\n"
         f"const _ACCEPT_ROWS = {json.dumps([row])}; let _acceptResults = {json.dumps(results)};\n"
         + item_script
+        + _ACCEPT_HELPERS_JS
         + ask_compose.TEST_INFRA_COERCE_JS.replace("REFIRE_EXPR", "'REFIRE'")
         + "\nconsole.log(JSON.stringify({ items: _ledger.items, halted: _halted }));"
     )

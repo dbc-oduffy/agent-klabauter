@@ -114,6 +114,53 @@ def _drop_unmeasurable(root: Path, run_id: str, rels: Sequence[str], spine: Dict
     return [r for r in kept if r not in ignored]
 
 
+def _refuse_changed_declared_excluded(
+    root: Path, run_id: str, declared: Sequence[str], kept: Sequence[str], spine: Dict[str, Any],
+) -> None:
+    """Invariant backstop: a declared path the measure dropped, that is neither withheld nor an untracked
+    gitignored file, and whose worktree differs from HEAD (edited, untracked or deleted), raises
+    `MeasuredRevRefused` naming it."""
+    kept_set = set(kept)
+    withheld = _withheld_paths(root, run_id)
+    dropped = [r for r in dict.fromkeys(declared) if r not in kept_set and r not in withheld]
+    changed: list[str] = []
+    for rel in dropped:
+        parent, _, leaf = rel.rpartition("/")
+        head_entry = spine.get(parent, {}).get(leaf)
+        target = root / rel
+        if target.is_symlink() or target.is_dir():
+            continue
+        if not target.exists():
+            if head_entry is not None:
+                changed.append(rel)
+            continue
+        if head_entry is None:
+            changed.append(rel)
+            continue
+        try:
+            if head_entry[1] != _blob_sha(target.read_bytes()):
+                changed.append(rel)
+        except OSError:
+            changed.append(rel)
+    untracked = [r for r in changed if r.rpartition("/")[2] not in spine.get(r.rpartition("/")[0], {})]
+    if untracked:
+        from coordinator_core.git.git_state import read_index_paths
+        from coordinator_core.git.ignore_match import IgnoreMatcher
+
+        try:
+            indexed = read_index_paths(root)
+        except ValueError:
+            indexed = None
+        if indexed is not None:
+            matcher = IgnoreMatcher(root)
+            ignored = {r for r in untracked if r not in indexed and matcher.ignored(r, False) is True}
+            changed = [r for r in changed if r not in ignored]
+    if changed:
+        raise MeasuredRevRefused(
+            "declared path changed but excluded from the measured image: " + ", ".join(sorted(changed))
+        )
+
+
 def touched_record_path(repo_root: Path, run_id: str) -> Path:
     """The run's measured-paths file, beside its `measured-rev.json`."""
     return measured_rev_record_path(repo_root, run_id).with_name("measured-touched.json")
@@ -171,7 +218,8 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     base = head_sha(root, fresh=True)
     if base is None:
         raise MeasuredRevRefused("no HEAD commit to measure against")
-    rels = sorted({_normalise(p) for p in paths} | set(_run_landing_paths(root, run_id)))
+    declared = _run_landing_paths(root, run_id)
+    rels = sorted({_normalise(p) for p in paths} | set(declared))
     from coordinator_core.ops.dispatch_emit import land_deadline
     from coordinator_core.ops.dispatch_emit.landing_integrity import _cached_parse_finding
 
@@ -179,6 +227,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     if spine is None:
         raise MeasuredRevRefused("HEAD's tree spine could not be read")
     rels = _drop_unmeasurable(root, run_id, rels, spine)
+    _refuse_changed_declared_excluded(root, run_id, declared, rels, spine)
 
     gitdir = resolve_git_dir(root)
     assembled: Dict[str, object] = {}

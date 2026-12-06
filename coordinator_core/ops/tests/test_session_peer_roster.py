@@ -179,6 +179,32 @@ def test_joined_fields_on_every_wire_row(monkeypatch: pytest.MonkeyPatch, tmp_pa
         None, "other-12", False)
 
 
+def test_foreign_box_selector_is_refused_not_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ipc import CallerFacingValidationError
+
+    monkeypatch.setattr(hr, "snapshot", lambda: {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")})
+    monkeypatch.setattr(hr, "self_record", lambda: None)
+    with pytest.raises(CallerFacingValidationError, match="box"):
+        _session_peer_roster({"box": "machine-a", "repo_root": "/repo/agent-klabauter"})
+
+
+def test_result_states_its_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hr, "snapshot", lambda: {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")})
+    monkeypatch.setattr(hr, "self_record", lambda: None)
+    result = _session_peer_roster({})
+    assert result["scope"] == "this box, local sessions only"
+    assert result["rows"]
+
+
+def test_registered_schema_accepts_only_repo_root() -> None:
+    from coordinator_core import ipc
+    from coordinator_core.ops import session_peer_roster  # noqa: F401  (registers the op)
+
+    schema = ipc._PARAMS_SCHEMA["session.peer_roster"]
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {"repo_root"}
+
+
 def test_empty_registry_yields_empty_rows_no_raise() -> None:
     result = _session_peer_roster({"repo_root": "/repo/agent-klabauter"})
     assert result == {"rows": []} or result["rows"] == []

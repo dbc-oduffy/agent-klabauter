@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.ops.dispatch_emit import ask_compose, op
 from coordinator_core.ops.dispatch_emit.tests.test_sizing_fire_wiring import env  # noqa: F401
 from coordinator_core.ops.dispatch_emit.nested_run_contract import (
@@ -10,6 +12,7 @@ from coordinator_core.ops.dispatch_emit.nested_run_contract import (
     staged_twin_rel,
 )
 from coordinator_core.ops.dispatch_emit.reply_sidecar import READ_STAGE_SIDECAR_JS
+from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_twin_calls_no_workflow
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from pathlib import Path
 
@@ -32,7 +35,7 @@ def test_chained_child_script_holds_no_workflow_reader() -> None:
     assert _READER_CALL in READ_STAGE_SIDECAR_JS
     child = _compose(launcher_child=True, in_run_commit=True)
     assert _READER_CALL not in child
-    assert "workflow(" not in child
+    assert_twin_calls_no_workflow(child)
 
 
 def test_every_child_render_variant_is_reader_free_and_the_top_level_keeps_its_reader() -> None:
@@ -44,7 +47,7 @@ def test_every_child_render_variant_is_reader_free_and_the_top_level_keeps_its_r
                     repo_root="REPO", prompt=prompt, sizing_rel=sizing_rel, run_id="run-1", session_id=None,
                     wrap_stage=lambda text: ("", []), plan_blitz_text="stub", **REVIEW_KW, **kw,
                 )
-                assert "workflow(" not in child, kw
+                assert_twin_calls_no_workflow(child)
     assert _READER_CALL in _compose()
 
 
@@ -57,7 +60,7 @@ def test_default_emit_renders_a_child_script_reader_free_and_a_standalone_one_wi
         rendered = _REAL_COMPOSE(**kw)
         assert (_READER_CALL in rendered) is reader
         if not reader:
-            assert "workflow(" not in rendered
+            assert_twin_calls_no_workflow(rendered)
 
 
 def test_child_script_sources_pass_launcher_child_to_the_emit(tmp_path: Path) -> None:
@@ -69,8 +72,14 @@ def test_child_script_sources_pass_launcher_child_to_the_emit(tmp_path: Path) ->
     assert f"{LAUNCHER_CHILD_EMIT_PARAM}: true" in ask_compose._CHAIN_EMIT_PARAMS_JS
 
 
+def _unshare_regex_consts(script: str) -> str:
+    """The script with each shared `_RXn` regex const read back as its literal."""
+    consts = dict(re.findall(r"^const (_RX\d+) = (/.*/[a-z]*);$", script, re.M))
+    return re.sub(r"\b_RX\d+\b(?!\s*=)", lambda m: consts.get(m.group(0), m.group(0)), script)
+
+
 def test_chain_leg_starts_the_staged_twin_on_stage_pending() -> None:
-    parent = _compose()
+    parent = _unshare_regex_consts(_compose())
     chain = ask_compose._chain_stage_loop_js()
     assert chain in parent
     assert "workflow({ scriptPath: _chainPath })" in parent

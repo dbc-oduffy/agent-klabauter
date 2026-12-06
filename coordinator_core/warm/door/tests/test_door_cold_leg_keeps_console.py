@@ -17,7 +17,7 @@ DOOR_C = DOOR_DIR / "door.c"
 
 def _cold_fall_through_body() -> str:
     src = DOOR_C.read_text(encoding="utf-8")
-    end = src.index("could not launch the fallback")
+    end = src.index("did not run because the Python interpreter could not be started")
     start = src.rindex("build_fallback_cmdline(", 0, end)
     return src[start:end]
 

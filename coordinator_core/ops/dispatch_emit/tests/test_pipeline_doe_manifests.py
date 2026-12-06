@@ -341,6 +341,7 @@ def test_doe_manifest_emits(pipeline, monkeypatch, tmp_path):
         pytest.skip("coordinator-content-repo tree not present")
     script = _emit(monkeypatch, tmp_path, root, pipeline, **_DOE_CASES[pipeline])
     assert agent_graph(script)
+    assert all(g["agentType"] != "general-purpose" for g in agent_graph(script))
     assert re.search(r"phases: \['[^']+'", script)
 
 

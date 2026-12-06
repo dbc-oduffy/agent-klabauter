@@ -17,7 +17,11 @@ inside the klabauter clone stops THAT clone's pair:
 
     python3 <klabauter-clone-root>/coordinator/bin/warm-engine-stop.py
 
-IDENTIFICATION AND MECHANISM live in `coordinator_core.warm.pair_stop.
+DEFAULT IS A HANDOVER: `pair_stop.restart_warm_pair` boots a successor, waits until it answers,
+then stops the old pair ("restarted"); `--stop-only` keeps the plain stop below.
+A successor that never answers leaves the old pair up and exits `_EXIT_SUCCESSOR_NOT_ANSWERING` (6).
+
+IDENTIFICATION AND MECHANISM of the plain stop live in `coordinator_core.warm.pair_stop.
 stop_warm_pair`: the supervisor is stopped first, then the front door, then the server (graceful
 ask, then a direct signal), and a final exact-argv command-line sweep under
 the engine root decides success.
@@ -91,6 +95,7 @@ def __getattr__(name: str):
 _EXIT_OK = 0
 _EXIT_COULD_NOT_STOP = 4
 _EXIT_PSUTIL_MISSING = 5
+_EXIT_SUCCESSOR_NOT_ANSWERING = 6
 
 
 #: Twin of `coordinator_core.warm.server.DUMP_REQUEST_FILENAME` (pinned equal by test).
@@ -162,6 +167,26 @@ def _stop_other_root_servers(others) -> int:
     return rc
 
 
+def _stop_other_roots_if_asked(args, *, list_only: bool = False) -> int:
+    """After a handover: stop other roots' servers under `--stop-other-roots`; with `list_only`
+    (nothing was running here) name them and the flag instead. Exit code as `main`."""
+    others = (
+        pair_stop.find_servers_under_other_roots(_REPO_ROOT)
+        if args.stop_other_roots or list_only
+        else []
+    )
+    if args.stop_other_roots and others:
+        for pid, root in others:
+            print(f"  warm server pid={pid} is running from {root}", file=sys.stderr)
+        return _stop_other_root_servers(others)
+    if list_only:
+        for pid, root in others:
+            print(f"  warm server pid={pid} is running from {root}", file=sys.stderr)
+        if others:
+            print("  stop them: warm-engine-stop.py --stop-other-roots", file=sys.stderr)
+    return _EXIT_OK
+
+
 def main(argv=None) -> int:
     _bootstrap_engine()
     parser = argparse.ArgumentParser(
@@ -177,6 +202,11 @@ def main(argv=None) -> int:
             "Also stop warm servers running from any other root (a publish clone, a moved "
             "tree), each identified by its exact server.py command line and its breadcrumb."
         ),
+    )
+    parser.add_argument(
+        "--stop-only",
+        action="store_true",
+        help="Plain stop with no successor (supervisor, front door, server); the default hands over.",
     )
     args = parser.parse_args(argv)
 
@@ -194,6 +224,26 @@ def main(argv=None) -> int:
         )
         return _EXIT_PSUTIL_MISSING
 
+    if not args.stop_only:
+        outcome = pair_stop.restart_warm_pair(_REPO_ROOT).outcome
+        if outcome == pair_stop.RESTART_RESTARTED:
+            print("restarted", file=sys.stderr)
+            return _stop_other_roots_if_asked(args)
+        if outcome == pair_stop.RESTART_NO_ENGINE:
+            print(f"no warm engine running for {_REPO_ROOT}", file=sys.stderr)
+            return _stop_other_roots_if_asked(args, list_only=True)
+        if outcome == pair_stop.RESTART_NOT_ANSWERING:
+            print(
+                f"warm-engine-stop: the successor under {_REPO_ROOT} did not answer; "
+                "the old pair is still running and was not stopped",
+                file=sys.stderr,
+            )
+            return _EXIT_SUCCESSOR_NOT_ANSWERING
+        print(
+            f"warm-engine-stop: {_REPO_ROOT} carries no engine stamp, so no successor can "
+            "start; falling back to the plain stop",
+            file=sys.stderr,
+        )
     _request_server_dump()
     result = pair_stop.stop_warm_pair(_REPO_ROOT)
     if result.ok():

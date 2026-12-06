@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.op import (
     _dispatch_emit,
     emission_receipt_path,
 )
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_em_brief import raw_ask_repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_op import _write_fixture_plan
 from coordinator_core.session.core import (
     SESSION_ENV_PRECEDENCE,
@@ -289,6 +290,61 @@ def test_force_overwrite_restamps_the_receipt_to_the_new_bytes(tmp_path):
     assert receipt["sha256"] == hashlib.sha256(output_path.read_bytes()).hexdigest()
     assert receipt["session_id"] == "sess-ours"
     assert set(receipt) == _RECEIPT_KEYS
+
+
+# ---------------------------------------------------------------------------
+# sizing_path and serves
+# ---------------------------------------------------------------------------
+
+_SIZING = {
+    "requirement_register": {
+        "rows": [
+            {"id": "R1", "anchor": "relayed", "status": "open"},
+            {"id": "R2", "origin": "ask", "status": "open", "pm_turn": 7},
+            {"id": "R3", "anchor": "relayed", "status": "met"},
+            {"id": "R4", "anchor": "plan-row:C1", "status": "open"},
+        ]
+    }
+}
+
+
+def test_a_sizing_receipt_lists_unmet_ask_and_relayed_rows_and_not_met_or_plan_rows():
+    extras = op_module._served_ask_receipt_extras("state/sizings/2026-12/x.yaml", _SIZING, None)
+
+    assert extras["sizing_path"] == "state/sizings/2026-12/x.yaml"
+    assert extras["serves"]["ask_rows"] == ["R1", "R2"]
+
+
+def test_a_relayed_first_row_records_a_null_pm_turn_not_a_later_rows_turn():
+    assert op_module._served_ask_receipt_extras("s.yaml", _SIZING, None)["serves"]["pm_turn"] is None
+
+
+def test_the_first_served_rows_pm_turn_is_recorded():
+    doc = {"requirement_register": {"rows": [{"id": "R9", "origin": "ask", "status": "open", "pm_turn": 4}]}}
+
+    assert op_module._served_ask_receipt_extras("s.yaml", doc, None)["serves"] == {"ask_rows": ["R9"], "pm_turn": 4}
+
+
+def test_a_sizing_with_no_register_serves_nothing_but_still_names_the_path():
+    extras = op_module._served_ask_receipt_extras("s.yaml", {}, None)
+
+    assert extras == {"sizing_path": "s.yaml", "serves": {"ask_rows": [], "pm_turn": None}}
+
+
+def test_a_raw_ask_omits_sizing_path_and_records_the_recorded_pm_turn():
+    extras = op_module._served_ask_receipt_extras(None, None, 12)
+
+    assert extras == {"serves": {"ask_rows": [], "pm_turn": 12}}
+
+
+def test_a_raw_ask_emit_writes_serves_without_sizing_path_into_the_receipt(raw_ask_repo):
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_em_brief import _emit as _emit_ask
+
+    result = _emit_ask(raw_ask_repo)
+
+    receipt = json.loads(open(result["receipt"], encoding="utf-8").read())
+    assert "sizing_path" not in receipt
+    assert receipt["serves"] == {"ask_rows": [], "pm_turn": None}
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -41,6 +42,9 @@ class RegistryRow(NamedTuple):
     cwd: str
     status: str
     path: Optional[Path] = None
+    peer_protocol: Optional[int] = None
+    vendor: str = ""
+    record: Optional[dict] = None
 
 
 def registry_dir() -> Path:
@@ -66,6 +70,7 @@ def parse_row(path: Path) -> Optional[RegistryRow]:
         pid = int(data.get("pid") or 0)
     except (TypeError, ValueError):
         pid = 0
+    protocol = data.get("peerProtocol")
     return RegistryRow(
         session_id=str(session_id),
         name=str(data.get("name") or ""),
@@ -73,6 +78,9 @@ def parse_row(path: Path) -> Optional[RegistryRow]:
         cwd=str(data.get("cwd") or ""),
         status=str(data.get("status") or ""),
         path=path,
+        peer_protocol=protocol if isinstance(protocol, int) and not isinstance(protocol, bool) else None,
+        vendor=str(data.get("vendor") or ""),
+        record=data,
     )
 
 
@@ -145,7 +153,64 @@ def is_live(
     row = find_registry_row(session_id, registry_dir)
     if row is None:
         return False, None
+    if row.peer_protocol is not None and row.record is not None:
+        verdict = _router_record_peer_gone(row, registry_dir)
+        if verdict is not None:
+            return not verdict, row
     return pid_alive(row.pid), row
+
+
+def _router_record_peer_gone(row: RegistryRow, directory: Optional[Path]) -> Optional[bool]:
+    """peer_gone verdict for a router-written record; None when the record is not router-written
+    or the liveness module is unavailable (the caller falls back to the pid check)."""
+    try:
+        bin_dir = str(Path(__file__).resolve().parents[1])
+        if bin_dir not in sys.path:
+            sys.path.insert(0, bin_dir)
+        from _unimatrix import registry_liveness
+    except ImportError:
+        return None
+    if not registry_liveness.router_owned(row.record):
+        return None
+    return registry_liveness.peer_gone(row.record, live_router_pids=live_router_pids())
+
+
+def live_router_pids() -> set[int]:
+    """Pids of the running router: the box singleton holder record of `peer-router` (found whatever
+    `--state-dir` the router runs with) and router.pid.json under the default state dir; each pid must be
+    alive with a matching procStart. Two small file reads, no process enumeration."""
+    try:
+        from _unimatrix import paths, proc
+    except ImportError:
+        return set()
+    sources = [paths.state_dir() / "router" / "router.pid.json"]
+    try:
+        from _unimatrix import singleton
+
+        lock = singleton.lock_path("peer-router", paths.local_box())
+        sources.insert(0, Path(lock).with_suffix(".holder.json"))
+    except (ImportError, OSError):
+        pass
+    pids: set[int] = set()
+    for source in sources:
+        try:
+            rec = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        pid = rec.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or not pid_alive(pid):
+            continue
+        recorded = rec.get("procStart")
+        if isinstance(recorded, str) and recorded:
+            try:
+                if proc.proc_start(pid) != recorded:
+                    continue
+            except OSError:
+                pass
+        pids.add(pid)
+    return pids
 
 
 def liveness_annotation(

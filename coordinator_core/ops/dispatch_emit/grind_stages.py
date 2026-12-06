@@ -54,6 +54,8 @@ import re
 import sys
 from typing import Mapping, Optional, Sequence
 
+from coordinator_core._settings_home import settings_home_basename
+
 from coordinator_core.bug_blitz.contract import (
     CLI_NAME as RUNNER_CLI_NAME,
     OUTCOME_FOREIGN_UNCOMMITTED,
@@ -371,7 +373,8 @@ def _evidence_path_parts(
     return [("lit", head), run_id_part, ("lit", mid), row_id_part, ("lit", tail)]
 
 
-RUNNER_CMD = f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}}/bin/{RUNNER_CLI_NAME}"'
+def _runner_cmd() -> str:
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/{RUNNER_CLI_NAME}"'
 
 _FOREIGN_UNCOMMITTED_CLAUSE = (
     f"`{OUTCOME_FOREIGN_UNCOMMITTED}` means the pass ran over another "
@@ -417,7 +420,7 @@ def _runner_invocation_parts(
     so it never trips the suite guards. Never a bare test command. ``committed_head``
     appends ``--committed-head``: judge committed HEAD with no uncommitted overlay."""
     return [
-        ("lit", "`" + RUNNER_CMD + " --repo "),
+        ("lit", "`" + _runner_cmd() + " --repo "),
         _shq_part(repo_root_js),
         ("lit", " --row "),
         row_path_part,
@@ -458,7 +461,18 @@ def _join_prompt_parts(parts: Sequence[tuple[str, str]]) -> str:
 
 
 #: The bare name is not on an agent's PATH; name the settings-home shim.
-ASSEMBLE_CMD = "${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/backlog-grind-assemble"
+def _assemble_cmd() -> str:
+    return f"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/backlog-grind-assemble"
+
+
+def __getattr__(name: str) -> str:
+    if name == "ASSEMBLE_CMD":
+        return _assemble_cmd()
+    if name == "RUNNER_CMD":
+        return _runner_cmd()
+    if name == "SIZE_ASSEMBLE_JS":
+        return _size_assemble_js()
+    raise AttributeError(name)
 
 #: A dispatched agent inherits the firing session's cwd, which need not be the
 #: emitted repo. `REPO_ROOT` is the script's fire-time `args.repo_root`.
@@ -528,7 +542,7 @@ def compose_triage_call(
         *_preamble_parts(preamble_expr, repo_root_js),
         ("lit", "You are the triage stage. Your rows (row_id/path/digest) are: "),
         rows_part,
-        ("lit", ". Run `" + ASSEMBLE_CMD + " grind-row check --manifest "),
+        ("lit", ". Run `" + _assemble_cmd() + " grind-row check --manifest "),
         _shq_part(script_path_js) if script_path_js else ("lit", "<script>"),
         ("lit", " --batch "),
         batch_id_part,
@@ -567,7 +581,7 @@ def compose_triage_call(
             "several independent failures; leave it out otherwise. Failures that "
             "share one root cause stay one row: leave `items` out, and size the "
             "row by the depth of the fix, never by how many tests fail. As you finish "
-            "each row, run `" + ASSEMBLE_CMD + " grind-row append --profile "
+            "each row, run `" + _assemble_cmd() + " grind-row append --profile "
             f"{profile} --row-id <its row_id> --digest <its digest> --stage "
             "triage --verdict <its verdict> --outcome <its verdict> "
             "--evidence-file ",
@@ -693,7 +707,7 @@ def compose_refute_close_call(
             "lit",
             ". For each one, actively try to refute it -- look for evidence the "
             "row is not actually resolved. For every proposal that survives "
-            "that attempt, run `" + ASSEMBLE_CMD + " grind-row close --profile-dir ",
+            "that attempt, run `" + _assemble_cmd() + " grind-row close --profile-dir ",
         ),
         profile_dir_part,
         (
@@ -857,9 +871,10 @@ def compose_size_call(
 #: the integration test lifts them by pattern. The chain is one `grind-row size-chain` command: the
 #: superseded-predecessor skip, the assemble/baton/mark steps and the fixed sizing-assemble flags live
 #: in the verb, so the prompt carries no shell construct.
-SIZE_ASSEMBLE_JS = (
+def _size_assemble_js() -> str:
+    return (
     "const _sizeChainCmd = (scouted, row, sizingPath) => "
-    + _js_string_literal(ASSEMBLE_CMD + " grind-row size-chain")
+    + _js_string_literal(_assemble_cmd() + " grind-row size-chain")
     + " + ' --profile ' + _shq(PROFILE_NAME) + ' --row-id ' + _shq(row.row_id)"
     " + ' --digest ' + _shq(row.digest) + ' --sizing ' + _shq(sizingPath)"
     " + ' --run-stamp ' + _shq(RUN_ID) + ' --repo-root ' + _shq(REPO_ROOT) + ' --'"
@@ -869,7 +884,7 @@ SIZE_ASSEMBLE_JS = (
     " premise_evidence: '<premise_evidence>', exit_criterion: '<exit_criterion>' };\n"
     "const _sizeChainTemplate = (row) => _sizeChainCmd(_SIZE_SLOTS, row, _sizingPathFor('<name>', row.row_id));\n"
     "const _sizeFailTemplate = (row) => "
-    + _js_string_literal(ASSEMBLE_CMD + " grind-row size-fail")
+    + _js_string_literal(_assemble_cmd() + " grind-row size-fail")
     + " + ' --profile ' + _shq(PROFILE_NAME) + ' --row-id ' + _shq(row.row_id)"
     " + ' --digest ' + _shq(row.digest) + ' --run-stamp ' + _shq(RUN_ID)"
     " + ' --repo-root ' + _shq(REPO_ROOT) + ' --reason ' + \"'<why>'\";\n"
@@ -888,7 +903,7 @@ def _image_command_parts(
 ) -> list[tuple[str, str]]:
     """The fenced `grind-row image` command recording a row's `phase` blobs over the JS array `paths_expr`."""
     return [
-        ("lit", f"```\n{ASSEMBLE_CMD} grind-row {IMAGE_VERB} --phase {phase} --run-id "),
+        ("lit", f"```\n{_assemble_cmd()} grind-row {IMAGE_VERB} --phase {phase} --run-id "),
         run_id_part,
         ("lit", " --row-id "),
         row_id_part,
@@ -1030,7 +1045,7 @@ def compose_fix_call(
             "before any close, run the same image command with `--phase post` and one "
             "`--path <file>` per locked file (edited or not) and per file you created, in place of "
             "`--paths-urlenc`; a pre image with no post image drops that path; "
-            "when they pass and `has_tradeoff` is false run `" + ASSEMBLE_CMD + " grind-row close --profile-dir ",
+            "when they pass and `has_tradeoff` is false run `" + _assemble_cmd() + " grind-row close --profile-dir ",
         )
     )
     _manifest_stale_note = (
@@ -1203,7 +1218,7 @@ def compose_verify_agent_call(
                 "lit",
                 " When your outcome is fail, write the failing check, what it expected and what you saw "
                 "to the evidence file below (append a section if it exists), return that text as `reason`, "
-                "and run `" + ASSEMBLE_CMD + f" grind-row append --profile {profile} --row-id ",
+                "and run `" + _assemble_cmd() + f" grind-row append --profile {profile} --row-id ",
             ),
             row_id_part_fr,
             ("lit", " --digest "),
@@ -1388,7 +1403,7 @@ def compose_verify_routing_batch_call(
                 "lit",
                 " For each row whose outcome is fail, write the failing check, what it expected and what you saw "
                 "to that row's evidence file below (append a section if it exists), return that text as its "
-                "`reason`, and run `" + ASSEMBLE_CMD + f" grind-row append --profile {profile} --row-id <row_id> "
+                "`reason`, and run `" + _assemble_cmd() + f" grind-row append --profile {profile} --row-id <row_id> "
                 "--digest <digest> --stage verify --verdict fail --outcome fail --evidence-file ",
             ),
             *_evidence_path_parts(profile, run_id_part, ("lit", "<row_id>"), "verify"),
@@ -1443,7 +1458,7 @@ def _verify_op_record_parts(
         ("lit", "` nor `"),
         ("expr", row_path_js),
         ("lit", "`; else it fails. Write the output JSON verbatim to the --evidence-file path, then run `"
-                + ASSEMBLE_CMD + f" grind-row append --profile {profile} --row-id "),
+                + _assemble_cmd() + f" grind-row append --profile {profile} --row-id "),
         row_id_part,
         ("lit", " --digest "),
         ("expr", digest_js),
@@ -1589,10 +1604,11 @@ _COMMIT_SCHEMA = {
 #: The committer's sanctioned route (agents/git-commit-agent.md, shape 1). `--repo` is
 #: the only anchor `ceremony.commit_v2` honours; omitted, the commit resolves the
 #: dispatching session's cwd -- a sibling repo when that session has hopped.
-_COMMIT_TAIL_PARTS: tuple[tuple[str, str], ...] = (
+def _commit_tail_parts() -> tuple[tuple[str, str], ...]:
+    return (
     (
         "lit",
-        " Then commit via `\"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}"
+        f" Then commit via `\"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}"
         "/bin/coordinator-invoke\" ceremony.commit_v2 --repo ",
     ),
     _shq_part("REPO_ROOT"),
@@ -1723,7 +1739,7 @@ def compose_grind_terminal_commit_call(
             f"either. `{OP_NAME}` derives the paths from the grind's finished rows, so no "
             "`paths` array is owed.\n\n"
             "Command 1, which records the rows' fix-path files (the engine already wrote the params file):\n```\n"
-            f"{ASSEMBLE_CMD} grind-row prewrite-commit-params --repo-root ",
+            f"{_assemble_cmd()} grind-row prewrite-commit-params --repo-root ",
         ),
         _shq_part(repo_root_js),
         ("lit", " --run-id "),
@@ -1788,7 +1804,7 @@ def compose_review_fix_commit_call(
                 "(JSON-quoted list): " + json.dumps(list(trailers)) + ".",
             )
         )
-    parts.extend(_COMMIT_TAIL_PARTS)
+    parts.extend(_commit_tail_parts())
     return _compose_commit_agent_call(
         parts, label=label, phase_title=phase_title, agent_type_host=agent_type_host, models=models,
         run_key=run_key,
@@ -1874,7 +1890,7 @@ def compose_ledger_sweep_call(
         *dec_file,
         ("lit", "\n```\n"),
         _piece_blocks_part("_decEnc", dec_file_js),
-        ("lit", f"```\n{ASSEMBLE_CMD} grind-row run-record{sweep_flags}"),
+        ("lit", f"```\n{_assemble_cmd()} grind-row run-record{sweep_flags}"),
     ]
     if queue_dirs:
         parts.append(_shq_part(profile_dir_js))
@@ -1951,7 +1967,7 @@ def _undo_command_parts(paths_expr: str, repo_root_js: str) -> list[tuple[str, s
     must stay the twin of ``grind_vocab.encode_undo_paths``."""
     return [
         ("lit", "```\n"),
-        ("lit", f"{ASSEMBLE_CMD} grind-row undo --paths-urlenc '"),
+        ("lit", f"{_assemble_cmd()} grind-row undo --paths-urlenc '"),
         ("expr", f"encodeURIComponent(JSON.stringify({{paths: {paths_expr}}})).replace(/'/g, '%27')"),
         ("lit", "' --repo-root "),
         _shq_part(repo_root_js),

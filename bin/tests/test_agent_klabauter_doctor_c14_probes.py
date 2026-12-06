@@ -877,3 +877,102 @@ class TestRootResolveEngineRung:
 # ---------------------------------------------------------------------------
 # settings-home rename and legacy-home note
 # ---------------------------------------------------------------------------
+
+
+class TestResolveSettingsHome:
+    def _env(self, monkeypatch: pytest.MonkeyPatch, home: Path, override: Optional[Path]) -> None:
+        monkeypatch.setenv("CLAUDE_HOME", str(home))
+        if override is None:
+            monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+        else:
+            monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(override))
+
+    def test_new_directory_is_the_default(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        mod = _require_module()
+        self._env(monkeypatch, tmp_path, None)
+        assert mod._resolve_settings_home() == tmp_path / ".agent-coordinator-settings"
+
+    def test_legacy_directory_serves_while_only_it_exists(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mod = _require_module()
+        (tmp_path / ".coordinator-claude-settings").mkdir()
+        self._env(monkeypatch, tmp_path, None)
+        assert mod._resolve_settings_home() == tmp_path / ".coordinator-claude-settings"
+        (tmp_path / ".agent-coordinator-settings").mkdir()
+        assert mod._resolve_settings_home() == tmp_path / ".agent-coordinator-settings"
+
+    def test_stale_override_equal_to_legacy_maps_to_new_when_it_exists(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mod = _require_module()
+        legacy = tmp_path / ".coordinator-claude-settings"
+        new = tmp_path / ".agent-coordinator-settings"
+        self._env(monkeypatch, tmp_path, legacy)
+        assert mod._resolve_settings_home() == legacy
+        new.mkdir()
+        assert mod._resolve_settings_home() == new
+
+    def test_unrelated_override_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        mod = _require_module()
+        (tmp_path / ".agent-coordinator-settings").mkdir()
+        other = tmp_path / "elsewhere"
+        self._env(monkeypatch, tmp_path, other)
+        assert mod._resolve_settings_home() == other
+
+
+class TestUnmovedSettingsHomeNote:
+    def test_clean_box_yields_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import coordinator_core.install.settings_home_report as shr
+
+        mod = _require_module()
+        monkeypatch.setattr(shr, "legacy_home_report", lambda **k: None)
+        assert mod._unmoved_settings_home_note(tmp_path) == (None, "")
+
+    def test_unmoved_box_reports_data_and_one_sentence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import coordinator_core.install.settings_home_report as shr
+
+        mod = _require_module()
+        report = shr.LegacyHomeReport(
+            state="unmoved",
+            legacy=tmp_path / "old",
+            new=tmp_path / "new",
+            check_command="check-cmd",
+            apply_command="apply-cmd",
+        )
+        monkeypatch.setattr(shr, "legacy_home_report", lambda **k: report)
+
+        data, text = mod._unmoved_settings_home_note(tmp_path)
+
+        assert data["state"] == "unmoved" and data["apply_command"] == "apply-cmd"
+        assert "\n" not in text and "not moved" in text and "check-cmd" in text
+
+    def test_unreadable_report_is_swallowed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import coordinator_core.install.settings_home_report as shr
+
+        mod = _require_module()
+
+        def boom(**k):
+            raise OSError("unreadable")
+
+        monkeypatch.setattr(shr, "legacy_home_report", boom)
+        assert mod._unmoved_settings_home_note(tmp_path) == (None, "")
+
+
+class TestSkippedProbeDetail:
+    def test_one_line_and_hides_the_raw_exception(self) -> None:
+        mod = _require_module()
+        text = mod._skipped_probe_detail(ImportError("secret-module-xyz"), "the widget check")
+        assert "\n" not in text
+        assert "secret-module-xyz" not in text
+
+    def test_plain_words_when_the_helper_is_unimportable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mod = _require_module()
+        import coordinator_core
+
+        monkeypatch.setitem(sys.modules, "coordinator_core.engine_failure", None)
+        monkeypatch.delattr(coordinator_core, "engine_failure", raising=False)
+        text = mod._skipped_probe_detail(ImportError("x"), "the widget check", "Custom effect.")
+        assert "did not run the widget check" in text and text.endswith("Custom effect.")

@@ -1,4 +1,5 @@
-"""Recovery consumes only terminal receipts from the headless driver it owns."""
+"""Recovery consumes only terminal receipts from the headless driver it owns, and a default refire takes over
+a run whose recorded driver has such a receipt and a dead pid."""
 
 import json
 import os
@@ -6,9 +7,23 @@ import os
 import pytest
 
 from coordinator_core import session_hub_path
-from coordinator_core.ops.dispatch_emit import ask_contract, resume_gate
+from coordinator_core.hooks.tests.test_submit_engine_ask_resume_gate import (  # noqa: F401
+    dead_pid,
+    iso_liveness,
+)
+from coordinator_core.ops.dispatch_emit import ask_contract, op, resume_gate
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.resume_gate import TAKEOVER_LOG, TERMINAL_RECEIPT_BASIS
+from coordinator_core.ops.dispatch_emit.tests.test_refire_inherits_halted_base import (  # noqa: F401
+    REL,
+    WARP,
+    _halt,
+    composed,
+    repo,
+)
 from coordinator_core.ops.workflow_fire import fire, headless
 from coordinator_core.session import liveness
+from coordinator_core.session_hub_path import hub_for_common
 
 
 RUN = "run-a"
@@ -116,3 +131,103 @@ def test_old_terminal_receipt_does_not_override_newest_fire(checkpoint):
     newest = fire_path.stat().st_mtime + 2
     os.utime(latest, (newest, newest))
     assert not resume_gate.driver_verdict(root, FIRE, RUN)["dead"]
+
+
+DRIVER = "01a24055"
+
+
+def _integration(test):
+    return pytest.mark.complete(pytest.mark.usefixtures("iso_liveness")(test))
+
+
+def _drive(repo):
+    return op._dispatch_emit({"ask": True, "sizing_path": REL, "session_id": "s1"}, repo_root=repo)
+
+
+def _stage(repo):
+    (record_dir(repo, WARP) / "run-stage.json").write_text(
+        json.dumps({"stage": "commit", "session_id": DRIVER}), encoding="utf-8")
+
+
+def _fire(repo, receipt, run_id=WARP, pid=None):
+    registry = hub_for_common(repo / ".git") / "workflow-fires"
+    home = registry / "headless" / DRIVER
+    home.mkdir(parents=True, exist_ok=True)
+    if receipt is not None:
+        (home / "process.json").write_text(
+            receipt if isinstance(receipt, str) else json.dumps(receipt), encoding="utf-8")
+    (registry / f"{DRIVER}.json").write_text(json.dumps({
+        "fire_id": DRIVER, "run_id": run_id, "executor": "headless", "state": "exited",
+        "pid": pid if pid is not None else dead_pid(), "driver_receipt_path": str(home / "process.json"),
+    }), encoding="utf-8")
+
+
+def _rows(repo) -> list:
+    path = record_dir(repo, WARP) / TAKEOVER_LOG
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _halted(repo):
+    _halt(repo, WARP, "a" * 40)
+    _stage(repo)
+
+
+@_integration
+def test_a_terminal_receipt_with_a_dead_pid_is_taken_over_by_a_default_refire(repo, composed):
+    _halted(repo)
+    pid = dead_pid()
+    _fire(repo, {"pid": pid, "exit_code": 1}, pid=pid)
+    assert _drive(repo)["run_id"] == WARP
+    (row,) = _rows(repo)
+    assert (row["from_session"], row["to_session"], row["automatic"]) == (DRIVER, "s1", True)
+    assert row["liveness_basis"] == TERMINAL_RECEIPT_BASIS
+    assert row["evidence"]["pid"] == pid and row["evidence"]["exit_code"] == 1
+    assert row["evidence"]["receipt"].endswith("process.json")
+
+
+@_integration
+def test_a_live_pid_in_a_terminal_receipt_is_refused(repo, composed):
+    _halted(repo)
+    _fire(repo, {"pid": os.getpid(), "exit_code": 0}, pid=os.getpid())
+    with pytest.raises(ValueError, match="takeover"):
+        _drive(repo)
+    assert _rows(repo) == []
+
+
+@_integration
+@pytest.mark.parametrize("receipt", [
+    {"pid": 0, "exit_code": None},
+    {"pid": 0},
+    "not json",
+    {"exit_code": 0},
+    None,
+])
+def test_a_non_terminal_or_unreadable_receipt_is_refused(repo, composed, receipt):
+    _halted(repo)
+    pid = dead_pid()
+    if isinstance(receipt, dict) and "pid" in receipt:
+        receipt = {**receipt, "pid": pid}
+    _fire(repo, receipt, pid=pid)
+    with pytest.raises(ValueError, match="could not be proven dead.*takeover"):
+        _drive(repo)
+    assert _rows(repo) == []
+
+
+@_integration
+def test_a_receipt_of_another_run_is_not_evidence(repo, composed):
+    _halted(repo)
+    pid = dead_pid()
+    _fire(repo, {"pid": pid, "exit_code": 1}, run_id="warp-other", pid=pid)
+    with pytest.raises(ValueError, match="could not be proven dead"):
+        _drive(repo)
+    assert _rows(repo) == []
+
+
+@_integration
+def test_driver_verdict_without_a_run_id_never_reads_a_receipt(repo, composed):
+    _halted(repo)
+    pid = dead_pid()
+    _fire(repo, {"pid": pid, "exit_code": 1}, pid=pid)
+    assert resume_gate.driver_verdict(repo, DRIVER)["dead"] is False
+    verdict = resume_gate.driver_verdict(repo, DRIVER, WARP)
+    assert verdict["dead"] is True and verdict["basis"] == TERMINAL_RECEIPT_BASIS

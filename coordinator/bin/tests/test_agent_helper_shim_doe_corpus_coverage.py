@@ -30,7 +30,7 @@ ground truth for "what the installer would produce" is obtained by actually
 RUNNING the real installer (`_install_bin_resolvers`) — but always into a
 FRESH `tmp_path` scratch directory, never the real machine's settings home.
 `tmp_path` is pytest's own directory under the OS temp root; nothing here
-ever reads `~/.coordinator-claude-settings/bin/` as ground truth — a test
+ever reads `~/.agent-coordinator-settings/bin/` as ground truth — a test
 that passed only because THIS machine happens to have already run an
 installer would be a local fix wearing a test costume, and would not catch
 the drift this gate exists for on a fresh machine or in CI. Because it's a
@@ -44,7 +44,7 @@ name set, when one is discoverable — but it SKIPS CLEANLY (never fails)
 when no settings home is installed or its bin dir is empty, which is the
 normal state for persona 1 and for CI. Resolution order for the real
 settings-home directory mirrors the corpus's own
-`${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}`
+`${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}`
 ladder: explicit `COORDINATOR_SETTINGS_HOME` env var, then `CLAUDE_HOME`-
 relative default, then `$HOME`/`Path.home()`-relative default. No hardcoded
 `/Users/...`, no assumption coordinator-content-repo and agent-klabauter are siblings, no
@@ -62,7 +62,7 @@ the corpus for new `="${COORDINATOR_SETTINGS_HOME...}/bin"`-style assignments
 and add the new alias name to `_BIN_ALIAS_VARS`.
 
   1. Direct inline expansion, no intermediate variable:
-       ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}/bin/<cli>
+       ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}/bin/<cli>
   2. `CC_BIN="${COORDINATOR_SETTINGS_HOME...}/bin"` assignment, then `"$CC_BIN/<cli>"`.
   3. `_wsc_scc="${COORDINATOR_SETTINGS_HOME...}/bin"` assignment (workstream-complete's
      own alias name), then `"${_wsc_scc}/<cli>"`.
@@ -337,7 +337,7 @@ def test_every_referenced_cli_is_in_generator_installed_forwarder_set(_content_r
 # SKIPS CLEANLY (never fails) when no settings home is installed or its bin
 # dir is empty — the normal state for an OSS consumer persona and for CI.
 # Resolution order mirrors the corpus's own
-# ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}
+# ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}
 # ladder: explicit env var, then CLAUDE_HOME-relative default, then
 # Path.home()-relative default (cross-platform: resolves %USERPROFILE% on
 # Windows, $HOME on macOS/Linux).
@@ -349,7 +349,8 @@ def _resolve_settings_home_bin() -> Path:
         return Path(env) / "bin"
     claude_home = os.environ.get("CLAUDE_HOME", "").strip()
     base = Path(claude_home) if claude_home else Path.home()
-    return base / ".coordinator-claude-settings" / "bin"
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    return (legacy if legacy.exists() and not new.exists() else new) / "bin"
 
 
 def test_real_installed_settings_home_matches_generated_set_when_present() -> None:

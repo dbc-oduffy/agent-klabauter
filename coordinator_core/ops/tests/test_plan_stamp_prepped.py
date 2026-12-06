@@ -47,7 +47,7 @@ def _repo(tmp_path: Path) -> Path:
 _FM = """census: []
 capabilities: []
 prime_exit_criterion:
-  statement: the four fields land and validate
+  statement: "`coordinator-invoke plan_stamp_prepped` lands the four fields; `python -m pytest coordinator_core/ops/tests/test_plan_stamp_prepped.py` passes"
   derived_from: state/sizings/2026-09-07-fixture.yaml
 """
 

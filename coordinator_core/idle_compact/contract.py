@@ -2,22 +2,20 @@
 
 Every other idle_compact module builds on these names. Negative-spec: the settings
 home is resolved exactly as ``session.context_usage_sidecar.sidecar_path`` does
-(``COORDINATOR_SETTINGS_HOME`` else ``~/.coordinator-claude-settings``) — never a tempdir.
+(``COORDINATOR_SETTINGS_HOME`` else ``~/.agent-coordinator-settings``) — never a tempdir.
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional, Protocol, runtime_checkable
 
+from coordinator_core._settings_home import settings_home
+
 IDLE_SECONDS = 300
 CONTEXT_PCT = 18.0
 TICK_SECONDS = 30
-
-_SETTINGS_HOME_ENV = "COORDINATOR_SETTINGS_HOME"
-_DEFAULT_SETTINGS_HOME = ".coordinator-claude-settings"
 
 OPTOUT_MARKER_NAME = "idle-compact-optout"
 COMPACT_HOLD_MARKER_NAME = "compact-hold"
@@ -52,10 +50,6 @@ class LogRecord:
     def to_dict(self) -> dict:
         return asdict(self)
 
-
-def settings_home() -> Path:
-    home = os.environ.get(_SETTINGS_HOME_ENV)
-    return Path(home) if home else Path.home() / _DEFAULT_SETTINGS_HOME
 
 
 def injection_log_path() -> Path:

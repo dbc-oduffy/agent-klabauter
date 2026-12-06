@@ -65,16 +65,15 @@ def _import_main():
 def main() -> None:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
+        from engine_failure import message
+
         print(
-            f"detect-onboarding-offer.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        sys.exit(0)
-    except ImportError as exc:
-        print(
-            f"detect-onboarding-offer.py: coordinator_core.ops.detect_onboarding_offer "
-            f"not importable: {exc}",
+            message(
+                "detect-onboarding-offer.py",
+                exc,
+                effect="The check did not run; the caller continues without an onboarding offer.",
+            ),
             file=sys.stderr,
         )
         sys.exit(0)

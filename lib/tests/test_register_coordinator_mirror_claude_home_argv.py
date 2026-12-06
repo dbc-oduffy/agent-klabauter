@@ -17,7 +17,7 @@ _spec.loader.exec_module(register_coordinator_mirror)
 def test_windows_prefers_settings_home_candidate_when_both_present(tmp_path, monkeypatch):
     monkeypatch.setattr(register_coordinator_mirror.os, "name", "nt")
     monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
-    settings_home_cand = tmp_path / ".coordinator-claude-settings" / "bin" / "claude-home.cmd"
+    settings_home_cand = tmp_path / ".agent-coordinator-settings" / "bin" / "claude-home.cmd"
     mirror_cand = tmp_path / ".claude" / "bin" / "claude-home.cmd"
     for cand in (settings_home_cand, mirror_cand):
         cand.parent.mkdir(parents=True, exist_ok=True)
@@ -66,11 +66,27 @@ def test_posix_prefers_settings_home_explicit_path(tmp_path, monkeypatch):
     monkeypatch.setattr(register_coordinator_mirror.os, "name", "posix")
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    cand = tmp_path / ".coordinator-claude-settings" / "bin" / "claude-home"
+    cand = tmp_path / ".agent-coordinator-settings" / "bin" / "claude-home"
     cand.parent.mkdir(parents=True, exist_ok=True)
     cand.write_text("", encoding="utf-8")
     monkeypatch.setattr(register_coordinator_mirror.shutil, "which", lambda name: None)
     assert register_coordinator_mirror._claude_home_argv("plugins") == [str(cand), "plugins"]
+
+
+def test_posix_legacy_settings_home_is_used_while_only_it_exists(tmp_path, monkeypatch):
+    monkeypatch.setattr(register_coordinator_mirror.os, "name", "posix")
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    legacy_cand = tmp_path / ".coordinator-claude-settings" / "bin" / "claude-home"
+    legacy_cand.parent.mkdir(parents=True)
+    legacy_cand.write_text("", encoding="utf-8")
+    monkeypatch.setattr(register_coordinator_mirror.shutil, "which", lambda name: None)
+    assert register_coordinator_mirror._claude_home_argv("plugins") == [str(legacy_cand), "plugins"]
+
+    new_cand = tmp_path / ".agent-coordinator-settings" / "bin" / "claude-home"
+    new_cand.parent.mkdir(parents=True)
+    new_cand.write_text("", encoding="utf-8")
+    assert register_coordinator_mirror._claude_home_argv("plugins") == [str(new_cand), "plugins"]
 
 
 def test_posix_falls_back_to_mirror_explicit_path(tmp_path, monkeypatch):
@@ -102,7 +118,7 @@ def test_posix_both_candidates_present_settings_home_wins(tmp_path, monkeypatch)
     monkeypatch.setattr(register_coordinator_mirror.os, "name", "posix")
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    settings_home_cand = tmp_path / ".coordinator-claude-settings" / "bin" / "claude-home"
+    settings_home_cand = tmp_path / ".agent-coordinator-settings" / "bin" / "claude-home"
     mirror_cand = tmp_path / ".claude" / "bin" / "claude-home"
     for cand in (settings_home_cand, mirror_cand):
         cand.parent.mkdir(parents=True, exist_ok=True)

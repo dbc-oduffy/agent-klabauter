@@ -3,15 +3,21 @@
 ``params["joint"]`` names the cycle's run ids. The call refuses unless ``co_tenant_cycle`` confirms the ids
 form one cycle. The union is each run's halted-withheld-index entry (withheld plus declared paths) and the
 dirty files under its record dir. A path a run withholds lands as HEAD plus each run's own delta
-(``withheld-own-delta.json`` blob, else its ``withheld-prints.json`` or parked blob, 3-way applied in turn over
+(its ``withheld-own-delta.json`` blob, 3-way applied in turn over
 its baseline or its base commit's blob), never a worktree or ``kept.json`` blob; a withheld path with no own
 blob refuses, and a ``{kind: co_tenant}`` print is the owner's path and contributes nothing. An overlapping hunk
-refuses before any export. One ``clean_export`` over the union runs the test leg over
-``landing_reach.seeds_for_landing`` (a red whose failing ids all fail at HEAD is ``pre_existing``). The union is
+refuses before any export. The test leg (``run_leg``: one ``clean_export`` over the union, pytest over
+``landing_reach.seeds_for_landing``; a red whose failing ids all fail at HEAD is ``pre_existing``) never runs in
+the op: ``land`` reads the verdict ``joint_leg_verdict`` recorded under the union's key, launches the detached
+leg and replies ``awaiting: joint-test-leg`` when none is fresh. The union is
 then staged into a private index seeded from HEAD and committed once through ``combined_landing.land_combined``
 (its ``_commit_index`` and crediting), with a ``Joint-Land: <run_id>`` trailer per run; a run it leaves
 ``partial`` fails the landing. The repo's own index keeps every peer entry; only landed paths it still held at
 the old HEAD blob move to the new one.
+
+``land`` (the mode entry) only confirms the cycle and replies with the landing's ``joint_land_receipt``
+(``joint-land-started``, ``joint-land-running``, ``landed`` or ``refused``); the detached
+``joint_land_background`` worker runs ``land_now``, the synchronous landing described above.
 
 Trap: the test leg exports the worktree bytes of every union path; a composed path is committed as HEAD plus
 the runs' own deltas, so a foreign hunk riding in the worktree is tested but not committed.
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,11 +44,13 @@ REFUSED_NOT_CYCLE = "joint-not-a-cycle"
 REFUSED_RUN = "joint-run"
 REFUSED_COMPOSE = "joint-compose-unavailable"
 REFUSED_OVERLAP = "joint-overlap"
+REFUSED_TOO_LARGE = "joint-too-large"
 REFUSED_LEG_RED = "joint-red"
 REFUSED_LEG_INCONCLUSIVE = "joint-inconclusive"
 REFUSED_EXPORT = "joint-export"
 REFUSED_INDEX = "joint-index"
 REFUSED_COMMIT = "joint-commit"
+REFUSED_LAND_WORKER = "joint-land-worker"
 
 _ACCEPTED = ("green", "pre_existing")
 
@@ -109,11 +118,23 @@ def _blob(common: Path, sha: Optional[str]) -> Optional[bytes]:
     return got[1] if got is not None and got[0] == "blob" else None
 
 
+class _Why(str):
+    """A compose refusal message carrying its refusal ``kind``."""
+
+    kind: str = REFUSED_COMPOSE
+
+    def __new__(cls, text: str, kind: str) -> "_Why":
+        obj = super().__new__(cls, text)
+        obj.kind = kind
+        return obj
+
+
 def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple:
     """``(bytes, None)`` of `path` as HEAD plus each of `runs` (``[(run_id, baseline sha | None, own-delta blob)]``,
     optionally a fourth ``base pre-image sha | None`` used only when the baseline's delta overlaps) own delta
-    applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply."""
-    from coordinator_core.git.own_delta_merge import apply_own_delta
+    applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply, or whose own delta
+    is too large to merge."""
+    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta, too_large
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
     head_raw = head.head_bytes(path) if head.in_head(path) else b""
@@ -134,8 +155,16 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
             base = _image_form(root, path, base_raw, head_raw) if base_raw is not None else None
             if base is not None and base != pre:
                 nxt = post if base == tip else apply_own_delta(base, post, tip)
+        if nxt is None and too_large(pre, post, tip):
+            return None, _Why(
+                f"{path}: {run_id}'s own delta is too large to merge (over MAX_MERGE_LINES={MAX_MERGE_LINES} lines)",
+                REFUSED_TOO_LARGE,
+            )
         if nxt is None:
-            return None, f"{path}: {run_id}'s hunk overlaps {', '.join(applied) if applied else 'a change already at HEAD'}"
+            return None, _Why(
+                f"{path}: {run_id}'s hunk overlaps {', '.join(applied) if applied else 'a change already at HEAD'}",
+                REFUSED_OVERLAP,
+            )
         built = nxt
         applied.append(run_id)
     return built, None
@@ -158,19 +187,14 @@ def _run_prints(root: Path, run_id: str) -> dict:
 
 def _own_blob(root: Path, run_id: str, path: str, prints: dict, deltas: dict) -> tuple:
     """``(kind, blob sha | None)``: ``("typed", None)`` for a ``{kind: co_tenant}`` print, ``("blob", sha)`` for
-    the run's recorded post-image of `path` (own delta, else print, else parked blob), ``("none", None)`` otherwise."""
-    from coordinator_core.ops.dispatch_emit import halt_tree_evict
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
+    the run's own-delta post-image of `path`, ``("none", None)`` otherwise (a withheld print or parked blob is a
+    worktree snapshot carrying peers' hunks and is never an own blob)."""
     printed = prints.get(path)
     if isinstance(printed, dict) and printed.get("kind") == CO_TENANT_KIND:
         return "typed", None
     if deltas.get(path):
         return "blob", deltas[path]
-    if isinstance(printed, str) and printed:
-        return "blob", printed
-    parked = halt_tree_evict._load(record_dir(root, run_id)).get(path)
-    return ("blob", parked["blob"]) if parked is not None else ("none", None)
+    return "none", None
 
 
 def _materialise(common: Path, run_id: str, root: Path, blob: str) -> None:
@@ -232,6 +256,11 @@ def _unchanged_base_blob(root: Path, common: Path, run_id: str, path: str, head)
 _RUN_RECORD_PREFIXES = ("state/warp/", "scratch/warp/")
 
 
+def _is_record_path(path: str) -> bool:
+    """True for a path under a run-record prefix and for the bare prefix directory itself (``state/warp``)."""
+    return (path.rstrip("/") + "/").startswith(_RUN_RECORD_PREFIXES)
+
+
 def _ignored(root: Path, paths: set) -> set:
     """The untracked `paths` git ignores, one spawn; a tracked path is never reported ignored.
 
@@ -262,7 +291,7 @@ def _plan(root: Path, ids: list) -> tuple:
             return None, _refuse(f"{run_id} has no halted-withheld index entry", REFUSED_RUN, run_id=run_id)
         withheld[run_id] = {_norm(p) for p in entry.paths}
         union |= withheld[run_id] | {_norm(p) for p in entry.declared}
-    dropped = {p for p in union if p.startswith(_RUN_RECORD_PREFIXES)} | _ignored(root, union)
+    dropped = {p for p in union if _is_record_path(p)} | _ignored(root, union)
     if dropped:
         union -= dropped
         withheld = {run_id: paths - dropped for run_id, paths in withheld.items()}
@@ -307,7 +336,8 @@ def _plan(root: Path, ids: list) -> tuple:
         if data is None:
             return None, _refuse(
                 f"{why} (path {path}, runs {', '.join(r[0] for r in runs)})",
-                REFUSED_OVERLAP if "overlaps" in why else REFUSED_COMPOSE, path=path, runs=[r[0] for r in runs],
+                getattr(why, "kind", REFUSED_COMPOSE),
+                path=path, runs=[r[0] for r in runs],
             )
         composed[path] = data
     return {"union": union, "composed": composed, "head": head, "exempt": exempt}, None
@@ -335,6 +365,36 @@ def _judge(ran: subprocess.CompletedProcess) -> tuple:
     return "red", cov.failing_ids(out), tail
 
 
+LEG_CO_TENANT = "co_tenant_dependency"
+
+
+def _leg(root: Path, label: str, union: list, seeds: list, members: list) -> tuple:
+    """``(verdict, failing ids, tail)`` of one clean export over `union` crediting the `members` run ids and one
+    pytest over `seeds`. A red whose failing ids all fail in a plain HEAD export is ``pre_existing``. An export that
+    imports a peer path only in an uncommitted edit is its own ``co_tenant_dependency`` verdict whose second field
+    is ``(peer path,)``, never folded into ``inconclusive``. Never raises: a setup failure is ``inconclusive``."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    argv = ["pytest", *seeds]
+    try:
+        with cov.clean_export(root, label, union, argv=argv, members=members) as dest:
+            verdict, failing, tail = _judge(_pytest_in(root, dest, label, seeds))
+        if verdict == "green":
+            return "green", (), tail
+        if failing:
+            with cov.clean_export(root, f"{label}-base", (), argv=argv, members=members) as base:
+                _, at_base, _ = _judge(_pytest_in(root, base, f"{label}-base", list(failing)))
+            if set(failing) <= set(at_base):
+                return "pre_existing", failing, f"every failing test also fails at HEAD: {', '.join(failing)}"
+        return "red", failing, tail
+    except cov.CoTenantDependency as exc:
+        return LEG_CO_TENANT, (_norm(exc.peer),), str(exc)
+    except cov.ExportError as exc:
+        return "inconclusive", (), str(exc)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "inconclusive", (), f"joint test leg did not complete: {type(exc).__name__}: {exc}"
+
+
 def _pytest_in(root: Path, dest: Path, slug: str, seeds: list) -> subprocess.CompletedProcess:
     import shutil
 
@@ -348,22 +408,26 @@ def _pytest_in(root: Path, dest: Path, slug: str, seeds: list) -> subprocess.Com
         shutil.rmtree(holder, ignore_errors=True)
 
 
-def run_leg(root: Path, run_id: str, union: list, seeds: list) -> tuple:
+def run_leg(root: Path, run_id: str, union: list, seeds: list, ids: Optional[list] = None) -> tuple:
     """``(verdict, detail)`` of one clean export over `union` and one pytest over `seeds`; a red whose failing
-    ids all fail in a plain HEAD export is ``pre_existing``. Never raises: a setup failure is ``inconclusive``."""
+    ids all fail in a plain HEAD export is ``pre_existing``. `run_id` is the joint label (``A+B``); the member
+    run ids `ids` (default: the label split on ``+``) are the only record keys the export credits. Never raises:
+    a setup failure is ``inconclusive``."""
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     argv = ["pytest", *seeds]
+    members = list(ids) if ids else [m for m in run_id.split("+") if m]
+    label = re.sub(r"[^A-Za-z0-9_.-]", "-", run_id)
     try:
-        with cov.clean_export(root, run_id, union, argv=argv) as dest:
-            verdict, ids, tail = _judge(_pytest_in(root, dest, run_id, seeds))
+        with cov.clean_export(root, label, union, argv=argv, members=members) as dest:
+            verdict, failing, tail = _judge(_pytest_in(root, dest, label, seeds))
         if verdict == "green":
             return "green", tail
-        if ids:
-            with cov.clean_export(root, f"{run_id}-base", (), argv=argv) as base:
-                _, at_base, _ = _judge(_pytest_in(root, base, f"{run_id}-base", list(ids)))
-            if set(ids) <= set(at_base):
-                return "pre_existing", f"every failing test also fails at HEAD: {', '.join(ids)}"
+        if failing:
+            with cov.clean_export(root, f"{label}-base", (), argv=argv, members=members) as base:
+                _, at_base, _ = _judge(_pytest_in(root, base, f"{label}-base", list(failing)))
+            if set(failing) <= set(at_base):
+                return "pre_existing", f"every failing test also fails at HEAD: {', '.join(failing)}"
         return "red", tail
     except cov.ExportError as exc:
         return "inconclusive", str(exc)
@@ -394,7 +458,9 @@ def _stage(root: Path, plan: dict, paths: list, index_file: str) -> Optional[str
         )
         if not done.ok:
             return f"git update-index failed: {done.stderr.strip() or done.returncode}"
-    rest = [p for p in paths if p not in plan["composed"] and ((root / p).exists() or head.in_head(p))]
+    wanted = [p for p in paths if p not in plan["composed"] and ((root / p).exists() or head.in_head(p))]
+    barred = {p for p in wanted if _is_record_path(p)} | _ignored(root, set(wanted))
+    rest = [p for p in wanted if p not in barred]
     if rest:
         done = _git(root, "--literal-pathspecs", "add", "-A", "--", *rest, index_file=index_file)
         if not done.ok:
@@ -435,37 +501,201 @@ def _refresh_real_index(root: Path, plan: dict, paths: list, sha: str) -> Option
     return None if done.ok else f"git update-index failed: {done.stderr.strip() or done.returncode}"
 
 
+def _ctx_for(root: Path, ids: list) -> tuple:
+    """``(ctx, None)`` with ``ctx = {ids, plan, union, seeds}``, or ``(None, refusal reply)``: the compose plan,
+    union and test seeds of landing `ids` together, computed before any test leg."""
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.ops.dispatch_emit import combined_landing, landing_reach
+
+    plan, refusal = _plan(root, ids)
+    if refusal is not None:
+        return None, refusal
+    union = sorted(plan["union"] | set(_record_dirty(root, ids)))
+    plan["head"] = HeadView(root, union)
+    for run_id in ids:
+        problem, _missing = combined_landing.classify(root, run_id, set(union))
+        if problem:
+            return None, _refuse(problem, REFUSED_RUN, run_id=run_id)
+    return {"ids": ids, "plan": plan, "union": union, "seeds": landing_reach.seeds_for_landing(root, union)}, None
+
+
+def land_ids(worktree_root: Path, repo_root: Path, ids: list, *, leg: Optional[tuple] = None) -> dict:
+    """Land the runs `ids` as one commit with a ``Joint-Land`` trailer per run and no cycle check: compose each
+    path as HEAD plus the runs' own deltas, run the test leg (or take `leg`, an already-run ``(verdict, detail)``),
+    stage into a private index and commit through ``combined_landing.land_combined``. A set of one run lands its
+    own delta alone."""
+    from coordinator_core.ops.dispatch_emit import combined_landing
+
+    root = Path(worktree_root)
+    ctx, refusal = _ctx_for(root, ids)
+    if refusal is not None:
+        return refusal
+    plan, union, seeds = ctx["plan"], ctx["union"], ctx["seeds"]
+    if leg is not None:
+        verdict, detail = leg
+    elif seeds:
+        verdict, detail = run_leg(root, "+".join(ids), union, seeds)
+    else:
+        verdict, detail = "green", "no test seeds in the union"
+    if verdict not in _ACCEPTED:
+        kind = REFUSED_LEG_RED if verdict == "red" else REFUSED_LEG_INCONCLUSIVE
+        return _refuse(f"joint test leg {verdict}: {detail}", kind, verdict=verdict, seeds=seeds)
+
+    with tempfile.TemporaryDirectory(prefix="joint-land-") as scratch:
+        index_file = os.path.join(scratch, "index")
+        problem = _stage(root, plan, union, index_file)
+        if problem:
+            return _refuse(problem, REFUSED_INDEX)
+        now = _git(root, "diff", "--cached", "--name-only", "-z", index_file=index_file)
+        declared = sorted({_norm(n) for n in now.stdout.split("\0") if n}) if now.ok else []
+        if not declared:
+            return {"committed": False, "sha": None, "nothing_to_commit": True, "joint": ids}
+        reply = combined_landing.land_combined(
+            {"paths": declared, "run_ids": ids, "message": _message(ids)}, repo_root, index_file, plan["exempt"],
+        )
+    if not reply.get("ok"):
+        return _refuse(str(reply.get("error")), REFUSED_COMMIT)
+    out = {
+        "committed": True, "sha": reply["sha"], "joint": ids, "landed": reply["landed"], "partial": reply["partial"],
+        "paths": reply["committed"], "composed": sorted(plan["composed"]),
+    }
+    problem = _refresh_real_index(root, plan, declared, reply["sha"])
+    if problem:
+        out["advisory"] = [f"real index not refreshed after the landing: {problem}"]
+    if verdict != "green":
+        out["advisory"] = [*out.get("advisory", []), f"joint test leg {verdict}: {detail}"]
+    if reply["partial"]:
+        out["error"] = "joint landing left a run partial: " + ", ".join(p["run_id"] for p in reply["partial"])
+        out["incomplete_reasons"] = [f"{p['run_id']}: {', '.join(p['missing'][:5])}" for p in reply["partial"]]
+    return out
+
+
 def _message(ids: list) -> str:
     head = f"joint land: {' + '.join(ids)}"
     return head + "\n\n" + "\n".join(f"{JOINT_TRAILER}: {run_id}" for run_id in ids)
 
 
-def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
-    """Mode entry ``land_run`` imports: land the cycle named by ``params["joint"]`` as one commit."""
+def prepare(root: Path, raw_ids: object) -> tuple:
+    """``(ctx, None)`` with ``ctx = {ids, plan, union, seeds}``, or ``(None, refusal reply)``: the ids, compose plan,
+    union and test seeds of a joint landing, computed before its test leg."""
     from coordinator_core.authoring_leaks import HeadView
     from coordinator_core.ops.dispatch_emit import combined_landing, co_tenant_cycle, landing_reach
+
+    ids = _ids(raw_ids)
+    if ids is None:
+        return None, _refuse(f"params.joint needs at least {MIN_RUNS} distinct safe run ids", REFUSED_IDS)
+    if not confirm_cycle(root, ids):
+        return None, _refuse(
+            f"{', '.join(ids)} do not form one co-tenant need cycle; nothing landed",
+            REFUSED_NOT_CYCLE, joint=ids, cause=co_tenant_cycle.CAUSE_CYCLE,
+        )
+    plan, refusal = _plan(root, ids)
+    if refusal is not None:
+        return None, refusal
+    union = sorted(plan["union"] | set(_record_dirty(root, ids)))
+    plan["head"] = HeadView(root, union)
+    for run_id in ids:
+        problem, _missing = combined_landing.classify(root, run_id, set(union))
+        if problem:
+            return None, _refuse(problem, REFUSED_RUN, run_id=run_id)
+    return {"ids": ids, "plan": plan, "union": union, "seeds": landing_reach.seeds_for_landing(root, union)}, None
+
+
+def current_leg_key(root: Path, ids: list) -> tuple:
+    """``(key, None)`` with the joint test leg's content key of the cycle `ids` at the current HEAD, or
+    ``(None, refusal reply)`` when ``prepare`` refuses; the key is computed whether or not the union has seeds."""
+    from coordinator_core.git import git_state
+    from coordinator_core.ops.dispatch_emit import joint_leg_verdict
+
+    ctx, refusal = prepare(root, ids)
+    if refusal is not None:
+        return None, refusal
+    key = joint_leg_verdict.leg_key(
+        git_state.head_sha(root), ctx["ids"], ctx["union"], ctx["plan"]["composed"], root, ctx["seeds"],
+    )
+    return key, None
+
+
+def _receipt_reply(receipt: dict, ids: list) -> dict:
+    """The ``land_run`` reply for a joint-land receipt: ``status`` is ``joint-land-started``, ``joint-land-running``,
+    ``landed`` or ``refused``; ``receipt`` is the receipt file's path."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_cycle, joint_land_receipt as jlr
+
+    status = receipt.get("status")
+    base = {"joint": ids, "receipt": receipt.get("receipt")}
+    if status == jlr.LANDED:
+        reply = {**base, "status": "landed", "committed": bool(receipt.get("sha")), "sha": receipt.get("sha")}
+        for key in ("landed", "partial", "paths", "composed", "advisory", "error", "incomplete_reasons", "nothing_to_commit"):
+            if receipt.get(key):
+                reply[key] = receipt[key]
+        return reply
+    if status == jlr.REFUSED:
+        reason = str(receipt.get("reason") or "joint land refused")
+        return {
+            **base, "status": "refused", "committed": False, "sha": None, "error": reason,
+            "refused": receipt.get("refused") or REFUSED_LAND_WORKER,
+        }
+    name = "joint-land-running" if status == jlr.RUNNING else "joint-land-started"
+    return {**base, "status": name, "committed": False, "remedy": co_tenant_cycle.joint_remedy(ids)}
+
+
+def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
+    """Mode entry ``land_run`` imports: reply at once for the cycle named by ``params["joint"]``. Refuses typed on
+    unsafe ids or a set that is not one cycle; otherwise returns the landing's receipt through
+    ``joint_land_receipt.start``, which spawns one detached worker (``joint_land_background``) running ``land_now``
+    when none is running or done. A repeat call reads the receipt; a refused receipt is retried once the cycle's
+    leg key has changed."""
+    from coordinator_core.ops.dispatch_emit import joint_land_receipt as jlr
 
     root = Path(worktree_root)
     ids = _ids(params.get("joint"))
     if ids is None:
         return _refuse(f"params.joint needs at least {MIN_RUNS} distinct safe run ids", REFUSED_IDS)
     if not confirm_cycle(root, ids):
+        from coordinator_core.ops.dispatch_emit import co_tenant_cycle
+
         return _refuse(
             f"{', '.join(ids)} do not form one co-tenant need cycle; nothing landed",
             REFUSED_NOT_CYCLE, joint=ids, cause=co_tenant_cycle.CAUSE_CYCLE,
         )
-    plan, refusal = _plan(root, ids)
+    prior = jlr.read(root, ids)
+    leg_key = None
+    if prior is not None and prior["status"] == jlr.REFUSED:
+        leg_key, refusal = current_leg_key(root, ids)
+        if refusal is not None:
+            return refusal
+    return _receipt_reply(jlr.start(root, ids, leg_key=leg_key), ids)
+
+
+def land_now(worktree_root: Path, repo_root: Path, params: dict) -> dict:
+    """Land the cycle named by ``params["joint"]`` as one commit, in this process (the detached worker's body)."""
+    from coordinator_core.ops.dispatch_emit import combined_landing
+
+    root = Path(worktree_root)
+    ctx, refusal = prepare(root, params.get("joint"))
     if refusal is not None:
         return refusal
+    ids, plan, union, seeds = ctx["ids"], ctx["plan"], ctx["union"], ctx["seeds"]
     exempt = plan["exempt"]
-    union = sorted(plan["union"] | set(_record_dirty(root, ids)))
-    plan["head"] = HeadView(root, union)
-    for run_id in ids:
-        problem, _missing = combined_landing.classify(root, run_id, set(union))
-        if problem:
-            return _refuse(problem, REFUSED_RUN, run_id=run_id)
-    seeds = landing_reach.seeds_for_landing(root, union)
-    verdict, detail = run_leg(root, "+".join(ids), union, seeds) if seeds else ("green", "no test seeds in the union")
+    leg_key = None
+    if seeds:
+        from coordinator_core.git import git_state
+        from coordinator_core.ops.dispatch_emit import co_tenant_cycle, joint_leg_verdict
+
+        leg_key = joint_leg_verdict.leg_key(git_state.head_sha(root), ids, union, plan["composed"], root, seeds)
+        rec = joint_leg_verdict.read_fresh(root, ids, leg_key)
+        if rec is None:
+            if not joint_leg_verdict.launch(root, ids, leg_key):
+                return _refuse("joint test leg launch failed", REFUSED_LEG_INCONCLUSIVE, seeds=seeds)
+            return {
+                "committed": False, "awaiting": "joint-test-leg", "joint": ids, "key": leg_key,
+                "remedy": co_tenant_cycle.joint_remedy(ids),
+            }
+        verdict, detail = rec["verdict"], str(rec.get("detail", ""))
+        if verdict not in ("green", "pre_existing", "red"):
+            joint_leg_verdict.clear(root, ids)
+    else:
+        verdict, detail = "green", "no test seeds in the union"
     if verdict not in _ACCEPTED:
         kind = REFUSED_LEG_RED if verdict == "red" else REFUSED_LEG_INCONCLUSIVE
         return _refuse(f"joint test leg {verdict}: {detail}", kind, verdict=verdict, seeds=seeds)
@@ -488,6 +718,8 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
         "committed": True, "sha": reply["sha"], "joint": ids, "landed": reply["landed"], "partial": reply["partial"],
         "paths": reply["committed"], "composed": sorted(plan["composed"]),
     }
+    if leg_key:
+        out["leg_key"] = leg_key
     problem = _refresh_real_index(root, plan, declared, reply["sha"])
     if problem:
         out["advisory"] = [f"real index not refreshed after the landing: {problem}"]

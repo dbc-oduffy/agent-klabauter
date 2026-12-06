@@ -31,7 +31,7 @@ def bare_home(tmp_path, monkeypatch):
     monkeypatch.delenv("UNIMATRIX_TEST_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    return tmp_path / ".coordinator-claude-settings"
+    return tmp_path / ".agent-coordinator-settings"
 
 
 def test_supervisor_paths_resolve_the_default_home(bare_home):

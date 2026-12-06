@@ -122,7 +122,19 @@ def _commit(repo_root: Path, run_id: str, prior: dict, reason: str, halted: str 
 
 
 UNLANDED_OUTCOMES = ("not_landed", "failed", "denied", "truncated")
-COMMIT_ATTEMPT_CAP = 5
+COMMIT_FREE_ATTEMPTS = 2
+COMMIT_BACKOFF_BASE_SECS = 30.0
+COMMIT_BACKOFF_MAX_SECS = 900.0
+COMMIT_NOTICE_PERIOD_SECS = 900.0
+
+
+def commit_backoff_secs(attempts: int) -> float:
+    """Seconds a failed halt commit waits before its next try: none for the first `COMMIT_FREE_ATTEMPTS`, then doubling to `COMMIT_BACKOFF_MAX_SECS`; never a stop."""
+    extra = int(attempts) - COMMIT_FREE_ATTEMPTS
+    if extra <= 0:
+        return 0.0
+    return min(COMMIT_BACKOFF_BASE_SECS * (2.0 ** min(extra - 1, 20)), COMMIT_BACKOFF_MAX_SECS)
+
 _ENGINE_SESSIONS = frozenset({"pending-oracle", "stranded-wait", "unlanded-ask"})
 _SAFE_SESSION = re.compile(r"^[A-Za-z0-9._-]+$")
 _HALTED_TOKEN = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
@@ -187,8 +199,52 @@ def driver_cause(record: dict) -> tuple:
     return halted, (reason.strip() if isinstance(reason, str) and reason.strip() else None)
 
 
-def _skip_reason(repo_root: Path, run_id: str) -> Optional[str]:
-    """Why a fire's run owes no halt record, else None: no record dir, already ended or closed out, parked or in a stage wait, or still live."""
+SUPERSEDED_BY_FIRE = "superseded-by-fire"
+
+
+def _run_has_landed_products(repo_root: Path, run_id: str) -> bool:
+    """True when the run's run-stage reads landed or complete, or a commit carries its `Run-Id:` trailer."""
+    from coordinator_core.git.run import run_git
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    if (read_run_stage(repo_root, run_id) or {}).get("stage") in ("landed", "complete"):
+        return True
+    proc = run_git(["log", "-1", "--format=%H", "--fixed-strings", f"--grep=Run-Id: {run_id}"], cwd=str(repo_root))
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def superseding_fire(repo_root: Path, record: dict) -> Optional[str]:
+    """The id of a sibling fire of the same run that exited clean while the run shows landed products, else None.
+
+    One fire record is one driver attempt; the run is the parent request. A failed attempt's halt is
+    superseded by a clean sibling attempt only when the run's durable products landed.
+    """
+    from coordinator_core.ops.workflow_fire import fire
+
+    run_id, own = record.get("run_id"), record.get("fire_id")
+    if not run_id:
+        return None
+    siblings = [r for r in fire._list_records(fire._registry_dir(str(repo_root)))
+                if r.get("run_id") == run_id and r.get("fire_id") != own and r.get("state") == "exited"
+                and r.get("outcome") == "clean"]
+    if not siblings or not _run_has_landed_products(repo_root, run_id):
+        return None
+    return str(sorted(siblings, key=lambda r: str(r.get("fire_id")))[0].get("fire_id"))
+
+
+def _reconcile_superseded(rd: Path, marker: dict, fire_id: str) -> None:
+    """Rewrite a `run_failed` halt through `halted_run.mark_superseded`, recording the sibling fire that landed the run."""
+    from datetime import datetime, timezone
+
+    evidence = {"kind": SUPERSEDED_BY_FIRE, "fire_id": fire_id, "at": datetime.now(timezone.utc).isoformat(), "kept_credit": False}
+    halted_run.mark_superseded(rd, marker, evidence)
+
+
+_SUPERSEDED_PREFIX = "superseded by fire "
+
+
+def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None) -> Optional[str]:
+    """Why a fire's run owes no halt record, else None (a pure query; the caller reconciles a superseded marker): no record dir, already ended or closed out, parked or in a stage wait, still live, chained to a live or minted-unfired child run, or landed by a clean sibling fire (*record* names the failed fire)."""
     from coordinator_core.ops.dispatch_emit import minted_run, stage_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.warm.live_runs import run_stage_live
@@ -196,7 +252,12 @@ def _skip_reason(repo_root: Path, run_id: str) -> Optional[str]:
     rd = record_dir(repo_root, run_id)
     if not rd.is_dir():
         return "no record dir"
-    status = (halted_run._read(rd) or {}).get("status")
+    marker = halted_run._read(rd) or {}
+    status = marker.get("status")
+    if record is not None and (status is None or (status == halted_run.STATUS_HALTED and marker.get("halted") == HALT_RUN_FAILED)):
+        sibling = superseding_fire(repo_root, record)
+        if sibling:
+            return f"{_SUPERSEDED_PREFIX}{sibling}"
     if status in _KEEP_STATUSES:
         return f"marker already {status}"
     if (read_run_stage(repo_root, run_id) or {}).get("stage") in ("landed", "complete"):
@@ -205,9 +266,9 @@ def _skip_reason(repo_root: Path, run_id: str) -> Optional[str]:
         return "recorded stage wait"
     if run_stage_live(repo_root, run_id):
         return "run-stage live"
-    child = minted_run.live_chained_child(repo_root, run_id)
+    child = minted_run.pending_chained_child(repo_root, run_id)
     if child:
-        return f"chained child {child} live"
+        return f"chained child {child}"
     return None
 
 
@@ -222,9 +283,14 @@ def halt_unlanded_fire(record: dict) -> dict:
     stamp: dict = {"at": datetime.now(timezone.utc).isoformat(), "runs": []}
     try:
         root, run_id = Path(record["repo_root"]), record["run_id"]
-        skip = _skip_reason(root, run_id)
+        skip = _skip_reason(root, run_id, record)
         if skip:
             stamp["skipped"] = skip
+            if skip.startswith(_SUPERSEDED_PREFIX):
+                rd = record_dir(root, run_id)
+                marker = halted_run._read(rd) or {}
+                if marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == HALT_RUN_FAILED:
+                    _reconcile_superseded(rd, marker, skip[len(_SUPERSEDED_PREFIX):])
             return stamp
         halted, said = driver_cause(record)
         halted = halted or HALT_RUN_FAILED
@@ -267,8 +333,11 @@ def start_commit(key: str, repo_root: Path, run_ids: list, stamp: Callable[[dict
                     "error": next((r.get("error") for r in replies.values() if r.get("error")), None),
                 }
                 stamp(summary)
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    stamp({"committed": False, "runs": {}, "error": f"{type(exc).__name__}: {exc}"})
+                except Exception:
+                    pass
             finally:
                 with _inflight_lock:
                     _inflight.pop(key, None)

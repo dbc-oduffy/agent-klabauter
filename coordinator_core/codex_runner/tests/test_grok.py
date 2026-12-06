@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -70,6 +69,15 @@ def test_build_argv_never_contains_auto_approve_and_refuses_it():
         grok.build_argv(["grok", "--always-approve"], "p")
 
 
+def test_build_argv_carries_the_read_reduction_and_loses_it_when_the_entry_is_removed(monkeypatch):
+    from coordinator_core.agent_pipe import start_context
+
+    argv = grok.build_argv(["grok"], "p", session_id="s")
+    assert "--disable-web-search" in argv and "--rules" not in argv
+    monkeypatch.setitem(start_context._ARGV, ("grok", "read"), ())
+    assert "--disable-web-search" not in grok.build_argv(["grok"], "p", session_id="s")
+
+
 def test_quota_event_is_limit_exhausted_with_cause(env):
     res = _run(env, "grok_quota_exhausted.jsonl")
     assert res.status == "limit_exhausted" and res.fallback == FALLBACK_REVIEWER
@@ -100,19 +108,27 @@ def test_quota_text_in_a_message_event_is_not_a_cause(env, tmp_path):
     assert res.status == "ok" and res.verdict == "OK"
 
 
-@pytest.mark.deliberate_wall_clock(reason="bounds the idle-timeout deadline on a silent agent, a wait CPU time cannot see")
-def test_silent_agent_fails_turn_timeout_within_deadline(env):
-    env[3].setenv("FAKE_GROK_HANG", "1")
-    t0 = time.monotonic()
-    res = _run(env, idle_s=0.5, timeout_s=30)
-    assert time.monotonic() - t0 < 15
-    assert res.status == "failed" and res.error.startswith("turn_timeout:")
+def test_review_run_carries_no_wall_or_idle_deadline():
+    import inspect
+    params = inspect.signature(grok.review_run).parameters
+    assert "timeout_s" not in params and "idle_s" not in params
+    assert not hasattr(grok, "GROK_TIMEOUT_S") and not hasattr(grok, "GROK_IDLE_S")
 
 
-def test_total_deadline_also_fires(env):
-    env[3].setenv("FAKE_GROK_HANG", "1")
-    res = _run(env, idle_s=30, timeout_s=0.5)
-    assert res.status == "failed" and "turn_timeout" in res.error and "0.5s" in res.error
+def test_agent_exit_ends_the_turn_without_a_bounded_reap(env, monkeypatch):
+    wait = grok.subprocess.Popen.wait
+    explicit_waits = []
+
+    def record_wait(proc, timeout=None):
+        if proc.stdout is not None and proc.args[:len(FAKE)] == FAKE:
+            explicit_waits.append(timeout)
+        return wait(proc, timeout)
+
+    monkeypatch.setattr(grok.subprocess.Popen, "wait", record_wait)
+    env[3].setenv("FAKE_GROK_EXIT", "9")
+    res = _run(env)
+    assert res.status == "failed" and "grok exited 9" in res.error
+    assert explicit_waits == [None]
 
 
 def test_empty_exit_without_result_is_failed(env):
@@ -290,3 +306,38 @@ def test_a_text_free_reply_with_a_stray_object_elsewhere_is_still_refused(grok_s
     stream = _stage_stream({"type": "end", "stopReason": "end_turn", "extra": {"tshirt": "XS"}})
     with pytest.raises(Exception, match="no final text"):
         run(stream)
+
+
+def test_build_argv_is_exactly_the_kept_flags_plus_the_table_entry_in_order():
+    from coordinator_core.agent_pipe.start_context import reduction
+
+    table = reduction("grok", "read")
+    assert table
+    expected = [
+        "grok", "-p", "p", "--output-format", "streaming-json", "--tools", "Read,Grep",
+        "--no-subagents", "--no-plan", "--no-auto-update", *table,
+        "--max-turns", str(grok.GROK_MAX_TURNS), "-s", "s", "--model", "m",
+        *[tok for rule in grok.DENY_RULES for tok in ("--deny", rule)],
+    ]
+    assert grok.build_argv(["grok"], "p", session_id="s", model="m") == expected
+
+
+def test_402_is_limit_exhausted_with_reviewer_fallback_and_marks_grok(env, tmp_path):
+    from coordinator_core.ops.dispatch_emit import family_availability as fa
+
+    env[3].setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    fx = tmp_path / "402.jsonl"
+    fx.write_text(json.dumps({"type": "error", "error": {"status": 402, "message": "HTTP 402 payment required"}}) + "\n", encoding="utf-8")
+    env[3].setenv("FAKE_GROK_JSONL", str(fx))
+    res = _run(env)
+    assert res.status == "limit_exhausted" and res.fallback == FALLBACK_REVIEWER
+    assert res.error.startswith("quota_exhausted:") and "402" in res.error
+    assert fa.is_unavailable("grok")
+
+
+def test_a_429_quota_does_not_mark_grok(env, tmp_path):
+    from coordinator_core.ops.dispatch_emit import family_availability as fa
+
+    env[3].setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    assert _run(env, "grok_quota_exhausted.jsonl").status == "limit_exhausted"
+    assert not fa.is_unavailable("grok")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +62,54 @@ def test_own_line_renders_model_effort_and_gauge(tmp_path):
     assert result.returncode == 0
     line = result.stdout.decode("utf-8")
     assert "Opus 5" in line and "high" in line and "%" in line
+
+
+_N1_USAGE = {"input_tokens": 1, "output_tokens": 8,
+             "cache_creation_input_tokens": 1802, "cache_read_input_tokens": 122306}
+
+
+def _n1_payload(current_usage) -> bytes:
+    window = {"used_percentage": 31, "context_window_size": 1000000}
+    if current_usage is not None:
+        window["current_usage"] = current_usage
+    return json.dumps({"session_id": "sl-n1", "model": {"id": "claude-opus-5-5", "display_name": "Opus 5"},
+                       "effort": {"level": "high"}, "context_window": window}).encode("utf-8")
+
+
+def _gauge_figure(result) -> int:
+    import re
+    assert result.returncode == 0
+    match = re.search(r"(\d+)%", result.stdout.decode("utf-8"))
+    assert match, result.stdout
+    return int(match.group(1))
+
+
+@pytest.mark.parametrize("usage", [_N1_USAGE, None, {"input_tokens": 0, "cache_read_input_tokens": 0}])
+def test_the_gauge_after_compaction_reads_against_the_autocompact_window(tmp_path, monkeypatch, usage):
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "400000")
+    figure = _gauge_figure(_run(_n1_payload(usage), tmp_path))
+    assert 30 <= figure <= 34
+
+
+@pytest.mark.parametrize("tokens, expected", [(387_000, 100), (193_500, 50), (300_000, 78), (400_000, 103)])
+def test_the_gauge_reads_100_at_the_compaction_barrier(tmp_path, monkeypatch, tokens, expected):
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "400000")
+    usage = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": tokens}
+    assert _gauge_figure(_run(_n1_payload(usage), tmp_path)) == expected
+
+
+def test_a_percentage_only_payload_is_never_scaled_by_the_model_window(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "400000")
+    payload = json.loads(_n1_payload(None))
+    payload["context_window"]["used_percentage"] = 80
+    figure = _gauge_figure(_run(json.dumps(payload).encode("utf-8"), tmp_path))
+    assert 80 <= figure <= 85
+
+
+def test_a_payload_with_no_model_and_no_gauge_prints_nothing(tmp_path):
+    result = _run(json.dumps({"session_id": "sl-empty"}).encode("utf-8"), tmp_path)
+    assert result.returncode == 0
+    assert result.stdout == b""
 
 
 def test_a_long_id_like_label_is_printed_whole(tmp_path):
@@ -116,16 +165,26 @@ def _cost_payload(transcript: Path, session_id: str = "sess1") -> bytes:
     return json.dumps(body).encode("utf-8")
 
 
-def test_cost_segment_is_last_and_equals_the_fixture_total(tmp_path):
+@pytest.mark.parametrize("columns", [60, 80])
+def test_shared_footer_has_the_published_route_context_and_cost(tmp_path, monkeypatch, columns):
     main, total = _fixture_session(tmp_path / "proj")
-    line = _run(_cost_payload(main), tmp_path / "home",
-                engine_root=_real_engine_root()).stdout.decode("utf-8").strip()
-    assert line.split(" · ")[-1] == f"~${total:.2f}"
+    home = tmp_path / "home"
+    router = home / "unimatrix" / "router"
+    router.mkdir(parents=True)
+    alias = "claude-a-complete-routable-name"
+    (router / "footer-routes.json").write_text(json.dumps({"claude": {"sess1": alias}}))
+    monkeypatch.setenv("COLUMNS", str(columns))
+    line = _run(_cost_payload(main), home, engine_root=str(_SCRIPT.parents[2])).stdout.decode("utf-8").strip()
+    name, context, spend, *extras = line.split(" · ")
+    assert name == alias and context.endswith("% ctx") and "left" not in context and spend == f"~${total:.2f}"
+    assert len(line) <= columns and len(line.splitlines()) == 1
+    if columns == 80:
+        assert extras[:2] == ["wf idle", "Opus 5"]
 
 
 def test_cost_segment_absent_without_transcript_path(tmp_path):
     line = _run(_payload(), tmp_path).stdout.decode("utf-8").strip()
-    assert "~$" not in line and line.endswith("% · unknown")
+    assert "~$" not in line and "%" in line
 
 
 def test_cost_segment_absent_not_zero_when_session_is_unreadable(tmp_path):
@@ -251,6 +310,103 @@ def test_piped_stdout_survives_a_cp1252_default(tmp_path):
     assert "\u25b1" in result.stdout.decode("utf-8", "strict")
 
 
+def test_reference_model_equals_the_shared_reference_and_renders_the_claude_line():
+    from coordinator_core.tui_status import model
+
+    statusline = _load_statusline()
+    assert statusline.reference_model() == model.REFERENCE
+    line = model.render(statusline.reference_model(), family="claude")
+    assert line.split(" · ")[0] == "unimatrix-one" and "wf" in line and line.endswith("opus · high · repo")
+
+
+def test_claude_is_conformant_in_the_styled_cross_family_check():
+    from coordinator_core.tui_status import model
+
+    rows = {family: ok for family, _line, ok in model.conformance()}
+    assert rows["claude"] is True
+
+
+def test_main_paints_the_gauge_through_the_shared_model_palette(tmp_path):
+    from coordinator_core.tui_status import model
+
+    env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+    env.update(COORDINATOR_SETTINGS_HOME=str(tmp_path), CLAUDE_CONFIG_DIR=str(tmp_path / "no-claude-config"))
+    payload = json.dumps({
+        "session_id": "sl-palette", "cwd": str(tmp_path), "model": {"display_name": "Opus 5"},
+        "context_window": {"used_percentage": 95, "context_window_size": 200000},
+    }).encode("utf-8")
+    result = subprocess.run([sys.executable, str(_SCRIPT)], input=payload, capture_output=True, env=env,
+                            timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = result.stdout.decode("utf-8")
+    assert result.returncode == 0 and out.endswith("\n")
+    assert model.RED in out
+    assert out.count("\n") == 1
+
+
+def test_reference_model_raises_when_the_status_model_is_unavailable(monkeypatch):
+    statusline = _load_statusline()
+    monkeypatch.setattr(statusline, "_model_module", lambda: None)
+    with pytest.raises(ImportError):
+        statusline.reference_model()
+
+
+def test_an_unconfigured_window_is_recovered_from_the_harness_percentage(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty-config"))
+    figure = _gauge_figure(_run(_n1_payload(_N1_USAGE), tmp_path))
+    assert 30 <= figure <= 34
+
+
+def test_an_operator_window_still_wins_over_the_harness_percentage(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "800000")
+    figure = _gauge_figure(_run(_n1_payload(_N1_USAGE), tmp_path))
+    assert 15 <= figure <= 17
+
+
+def test_an_overshoot_past_the_threshold_reads_above_100(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "400000")
+    payload = json.loads(_n1_payload({"input_tokens": 500000}))
+    payload["context_window"]["used_percentage"] = 100
+    figure = _gauge_figure(_run(json.dumps(payload).encode("utf-8"), tmp_path))
+    assert figure > 100
+
+
+def _subagent_module(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("subagent_statusline_under_test", _SCRIPT.parent / "subagent-statusline.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
+    monkeypatch.setattr(module, "_SETTINGS", {})
+    return module
+
+
+def _write_sidecar(tmp_path, window_size=1000000):
+    directory = tmp_path / "state" / "context-window"
+    directory.mkdir(parents=True)
+    block = {"used_percentage": 31, "context_window_size": window_size, "current_usage": _N1_USAGE}
+    (directory / "sl-n1.json").write_text(json.dumps({"session_id": "sl-n1", "context_window": block}))
+
+
+def test_the_subagent_row_reads_against_the_sessions_observed_compaction_window(tmp_path, monkeypatch):
+    module = _subagent_module(tmp_path, monkeypatch)
+    _write_sidecar(tmp_path)
+    task = {"id": "a", "tokenCount": 124117, "contextWindowSize": 1000000}
+    figure = int(module._render_row(task, None, "sl-n1").rsplit("(", 1)[1].rstrip("%)"))
+    assert 30 <= figure <= 34
+
+
+def test_the_subagent_row_without_a_matching_session_window_keeps_the_model_window_basis(tmp_path, monkeypatch):
+    module = _subagent_module(tmp_path, monkeypatch)
+    task = {"id": "a", "tokenCount": 124117, "contextWindowSize": 1000000}
+    assert module._render_row(task, None, "sl-n1").endswith("(13%)")
+    _write_sidecar(tmp_path, window_size=200000)
+    assert module._render_row(task, None, "sl-n1").endswith("(13%)")
+
+
 def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(tmp_path):
     payload = json.loads(_payload("sl-gauge"))
     payload["context_window"] = {
@@ -258,11 +414,10 @@ def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(
         "current_usage": {"input_tokens": 4, "output_tokens": 364,
                           "cache_creation_input_tokens": 530, "cache_read_input_tokens": 298120}}
     line = _run(json.dumps(payload).encode("utf-8"), tmp_path).stdout.decode("utf-8")
-    assert "30%" in line  # 298654 / (1000000 - 13000); the percentage route reads 76%
+    assert "78%" in line  # 298654 tokens against the auto-compact threshold; the observed window is 298654 / 75%, about 398k
 
 
-
-def test_an_unknown_host_argument_prints_an_unknown_line_not_the_claude_path(capsys):
+def test_an_unknown_host_argument_prints_the_blank_line_not_the_claude_path(capsys):
     mod = _load_statusline()
     assert mod.main(["grk"]) == 0
-    assert capsys.readouterr().out.strip() == mod.canonical_line(None, None, None, None, None)
+    assert capsys.readouterr().out.strip() == mod._blank_line()

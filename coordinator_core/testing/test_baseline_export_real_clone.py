@@ -99,3 +99,51 @@ def test_a_git_less_tree_exits_3_and_never_spawns_the_runner(repo, monkeypatch, 
     assert code == be.EXIT_EXPORT_FAILED
     assert res["export"] == "failed" and ".git" in res["why"]
     assert not marker.exists()
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def shallow_source(repo, tmp_path):
+    _git(repo, "checkout", "-q", "-b", "cand")
+    (repo / "cand.txt").write_text("candidate\n", encoding="utf-8")
+    _git(repo, "add", "cand.txt")
+    _git(repo, "commit", "-q", "-m", "candidate")
+    cand = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    src = tmp_path / "shallow-src"
+    _git(tmp_path, "clone", "-q", "--depth=1", "--no-tags", "--branch", "main", repo.as_uri(), str(src))
+    _git(src, "fetch", "-q", "--depth=1", "--no-tags", "origin", "+refs/heads/cand:refs/remotes/origin/cand")
+    _git(src, "config", "user.email", "t@agent-klabauter.test")
+    _git(src, "config", "user.name", "t")
+    return Path(os.path.realpath(src)), cand
+
+
+def test_a_shallow_source_exports_a_sha_only_on_a_remote_tracking_ref(shallow_source, monkeypatch, capsys, tmp_path):
+    src, cand = shallow_source
+    out = tmp_path / "probe.txt"
+    probe = "import sys, pathlib; open(sys.argv[1], 'w').write(str(pathlib.Path('cand.txt').read_text()))"
+    code, res = _run(src, monkeypatch, capsys, ["--sha", cand, "--", sys.executable, "-c", probe, str(out)])
+    assert code == be.EXIT_OK and res["export"] == "ok" and res["runner_exit"] == 0
+    assert out.read_text(encoding="utf-8") == "candidate\n"
+
+
+def test_an_unfetchable_sha_raises_export_error_naming_it(shallow_source, tmp_path):
+    src, _ = shallow_source
+    missing = "f" * 40
+    root = tmp_path / "export"
+    root.mkdir()
+    with pytest.raises(be.ExportError, match=f"fetch of {missing}"):
+        be.clone_tree(str(src), missing, root)
+
+
+def test_a_present_object_spawns_only_clone_and_checkout(repo, monkeypatch, tmp_path):
+    calls = []
+    real = be._git_checked
+    monkeypatch.setattr(be, "_git_checked", lambda args, cwd, what: (calls.append(args[0]), real(args, cwd, what))[1])
+    root = tmp_path / "export"
+    root.mkdir()
+    be.clone_tree(str(repo), _sha(repo), root)
+    assert calls == ["clone", "checkout"]

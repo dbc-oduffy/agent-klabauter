@@ -237,13 +237,16 @@ def test_a_start_of_a_refire_closed_run_whose_successor_started_stays_past_minte
     assert hr._read(d)["status"] == hr.STATUS_SUPERSEDED
 
 
-def test_a_refused_start_of_a_prior_run_that_staged_leaves_its_close_untouched(tmp_path: Path) -> None:
+def test_a_start_of_a_prior_run_that_staged_voids_its_close_and_names_the_refire(tmp_path: Path) -> None:
     d = _minted_refire_closed(tmp_path)
     _successor(tmp_path, SUCCESSOR)
     (d / "run-stage.json").write_text(json.dumps({"stage": "commit", "staged_at": "t"}), encoding="utf-8")
 
-    assert "run-past-minted" in _start(tmp_path, d.name)["refusal"]
-    assert hr._read(d)["status"] == hr.STATUS_SUPERSEDED
+    out = _start(tmp_path, d.name)
+
+    assert out["refusal"] is None
+    assert out["next_action"]["kind"] == "engine-ask-refire"
+    assert hr._read(d)["status"] == hr.STATUS_HALTED
 
 
 def test_a_start_never_voids_a_close_that_is_not_a_refire_close(tmp_path: Path) -> None:
@@ -263,6 +266,59 @@ def test_a_refire_close_with_no_successor_or_no_successor_record_stays_supersede
     assert hr.stamp_refire_successor(d, SUCCESSOR) is True
     assert hr.stamp_refire_successor(d, "ask-other") is False  # stamp-once
     assert hr.halted_run_to_resume(tmp_path, SIZING) is None  # the named successor has no run-stage record
+    assert hr._read(d)["status"] == hr.STATUS_SUPERSEDED
+
+
+def _staged_successorless(root: Path, prior: str = "halted") -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    d = _refire_closed(root, prior, successor=None)
+    write_run_stage_at(d, "staged")
+    assert "staged_at" in json.loads((d / "run-stage.json").read_text())
+    return d
+
+
+@pytest.mark.parametrize("prior", ["halted", "resumed"])
+def test_a_successorless_refire_close_of_a_staged_run_is_voided_and_resumed(tmp_path: Path, prior) -> None:
+    d = _staged_successorless(tmp_path, prior)
+    assert hr.halted_run_for(tmp_path, SIZING) is None
+
+    assert hr.halted_run_to_resume(tmp_path, SIZING) == d.name
+
+    data = json.loads((d / hr.HALTED_FILE).read_text())
+    assert data["status"] == hr.STATUS_HALTED and hr.SUPERSEDED_EVIDENCE_FIELD not in data
+    assert data[hr.VOIDED_SUPERSEDE_FIELD]["kind"] == hr.SUPERSEDED_BY_REFIRE
+    assert hr.revive_unstarted_supersede(tmp_path, d.name) is False
+
+
+def test_revive_unstarted_supersede_restores_a_staged_successorless_close(tmp_path: Path) -> None:
+    d = _staged_successorless(tmp_path)
+
+    assert hr.revive_unstarted_supersede(tmp_path, d.name) is True
+    assert hr._read(d)["status"] == hr.STATUS_HALTED
+
+
+@pytest.mark.parametrize("how", ["halted", "resumed", "landed", "resumes"])
+def test_a_newer_run_holding_work_blocks_the_successorless_void(tmp_path: Path, how: str) -> None:
+    d = _staged_successorless(tmp_path)
+    newer = _dir(tmp_path, "20261016T020000-bbbbbb")
+    hr.write_halt_marker(newer, halted="x", sizing_rel=SIZING)
+    if how == "resumed":
+        assert hr.mark_resumed(newer)
+    elif how == "landed":
+        assert hr.mark_landed(newer, "a" * 40)
+    elif how == "resumes":
+        assert hr.mark_superseded(newer, hr._read(newer), {"e": 1})
+        (newer / "run.json").write_text(json.dumps({"resumed_from": d.name}), encoding="utf-8")
+
+    assert hr.void_unstarted_supersede(tmp_path, SIZING, d.name) is None
+    assert hr._read(d)["status"] == hr.STATUS_SUPERSEDED
+
+
+def test_a_successorless_close_of_a_never_staged_run_stays_superseded(tmp_path: Path) -> None:
+    d = _refire_closed(tmp_path, "halted", successor=None)
+
+    assert hr.void_unstarted_supersede(tmp_path, SIZING, d.name) is None
     assert hr._read(d)["status"] == hr.STATUS_SUPERSEDED
 
 
@@ -1090,3 +1146,116 @@ def test_a_non_parked_halt_carries_neither_waits_on_nor_a_synthesized_next_actio
     written = json.loads(hr.write_halt_marker(d, halted="criterion_not_met", sizing_rel=SIZING).read_text())
     assert hr.HALT_WAITS_ON_FIELD not in written
     assert "next_action" not in written
+
+
+def _repo(parent: Path, name: str) -> Path:
+    repo = parent / name
+    (repo / ".git").mkdir(parents=True)
+    return repo
+
+
+def _spawns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The real scheduling path with the spawn recorded: `canon` is the enrolled repo, no seam, no pytest guard.
+
+    Call it inside the test: pytest re-sets `PYTEST_CURRENT_TEST` when the call phase starts."""
+    import coordinator_core.ops.ceremony.detached_spawn as ds
+
+    canon = _repo(tmp_path, "canon")
+    calls: list = []
+    monkeypatch.setattr(hr, "_RESUME_SPAWNER", None)
+    monkeypatch.setattr(hr, "_enrolled_roots", lambda: [canon])
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(ds, "spawn_detached", lambda *a, **k: calls.append(a) or True)
+    return canon, calls
+
+
+def test_a_burst_of_halts_spawns_at_most_the_cap_of_resume_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    canon, calls = _spawns(tmp_path, monkeypatch)
+    for n in range(25):
+        hr.write_halt_marker(_dir(canon, f"20261016T0100{n:02d}-aaaa{n:02d}"), halted="x", sizing_rel=SIZING)
+    assert len(calls) == hr.MAX_CONCURRENT_RESUME_BUILDS
+
+
+def test_a_finished_build_frees_its_slot_for_the_next_halt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb
+
+    canon, calls = _spawns(tmp_path, monkeypatch)
+    for n in range(hr.MAX_CONCURRENT_RESUME_BUILDS + 1):
+        hr.write_halt_marker(_dir(canon, f"20261016T0100{n:02d}-aaaa{n:02d}"), halted="x", sizing_rel=SIZING)
+    assert len(calls) == hr.MAX_CONCURRENT_RESUME_BUILDS
+    root, run_id, slot = calls[0][2]
+    monkeypatch.setattr(hrb, "build", lambda *a, **k: None)
+    assert hrb.main([root, run_id, slot]) == 0
+    assert not Path(slot).exists()
+    hr.write_halt_marker(_dir(canon, "20261016T020000-bbbbbb"), halted="x", sizing_rel=SIZING)
+    assert len(calls) == hr.MAX_CONCURRENT_RESUME_BUILDS + 1
+
+
+def test_a_slot_whose_child_lives_is_held_past_the_ttl_and_a_dead_childs_slot_is_taken_over(tmp_path: Path) -> None:
+    import os
+
+    root = _repo(tmp_path, "canon")
+    first = hr._claim_build_slot(root, 0.0, 300.0)
+    second = hr._claim_build_slot(root, 0.0, 300.0)
+    assert first and second and hr._claim_build_slot(root, 10_000.0, 300.0) is not None  # unstamped and past TTL: taken over
+    hr.stamp_build_slot(first, os.getpid())
+    hr.stamp_build_slot(second, os.getpid())
+    assert hr._claim_build_slot(root, 10_000.0, 300.0) is None  # live pid holds past the TTL
+    first.write_text("0.0 99999999", encoding="utf-8")
+    assert hr._claim_build_slot(root, 10_000.0, 300.0) == first  # dead pid: taken over
+
+
+def test_a_build_child_unlinks_only_a_file_in_the_slots_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb
+
+    monkeypatch.setattr(hrb, "build", lambda *a, **k: None)
+    stray = tmp_path / "stray.txt"
+    stray.write_text("keep", encoding="utf-8")
+    assert hrb.main([str(tmp_path), "20261016T010000-aaaaaa", str(stray)]) == 0
+    assert stray.exists()
+
+
+def test_a_second_halt_of_a_run_already_being_built_spawns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    canon, calls = _spawns(tmp_path, monkeypatch)
+    d = _dir(canon, "20261016T010000-aaaaaa")
+    hr.write_halt_marker(d, halted="x", sizing_rel=SIZING)
+    hr.write_halt_marker(d, halted="y", sizing_rel=SIZING)
+    assert len(calls) == 1
+
+
+def test_a_halt_over_the_cap_releases_its_run_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    canon, calls = _spawns(tmp_path, monkeypatch)
+    for n in range(hr.MAX_CONCURRENT_RESUME_BUILDS):
+        hr.write_halt_marker(_dir(canon, f"20261016T0100{n:02d}-aaaa{n:02d}"), halted="x", sizing_rel=SIZING)
+    over = _dir(canon, "20261016T020000-bbbbbb")
+    hr.write_halt_marker(over, halted="x", sizing_rel=SIZING)
+    assert len(calls) == hr.MAX_CONCURRENT_RESUME_BUILDS
+    assert not (over / "resume.building").exists()
+
+
+def test_a_halt_under_a_root_that_is_not_the_enrolled_repo_spawns_and_alerts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_split_tree as hst
+
+    canon, calls = _spawns(tmp_path, monkeypatch)
+    fixture = _repo(tmp_path, "scratch-sibling-clone")
+    alerts: list = []
+    monkeypatch.setattr(hst, "_ALERT_SENDER", None)
+    monkeypatch.setattr(hr, "alert_live_gem", lambda *a: alerts.append(a))
+    _split_fixture(fixture)
+    for n in range(25):
+        hr.write_halt_marker(_dir(fixture, f"20261016T0100{n:02d}-aaaa{n:02d}"), halted="x", sizing_rel=SIZING)
+    assert calls == [] and alerts == []
+    assert not list(fixture.rglob("halt-resume-slots"))
+
+    _split_fixture(canon)
+    hr.write_halt_marker(_dir(canon, "20261016T030000-cccccc"), halted="x", sizing_rel=SIZING)
+    assert len(calls) == 1 and len(alerts) == 1
+
+
+def test_own_repo_matches_only_a_checkout_sharing_an_enrolled_common_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    canon = _repo(tmp_path, "canon")
+    other = _repo(tmp_path, "other")
+    monkeypatch.setattr(hr, "_enrolled_roots", lambda: [canon])
+    assert hr.own_repo(canon) is True
+    assert hr.own_repo(other) is False
+    assert hr.own_repo(tmp_path / "missing") is False

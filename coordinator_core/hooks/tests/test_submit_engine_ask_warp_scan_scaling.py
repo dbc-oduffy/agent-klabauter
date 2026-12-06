@@ -51,8 +51,17 @@ def _stage(root: Path, run_id: str, stage: str) -> None:
     (d / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
 
 
-def _mint_token(root: Path, run_id: str) -> None:
-    run_token.mint(root, run_id, f"scratch/warp/{run_id}.workflow.mjs", session_id=SESSION, sizing_rel=SIZING)
+def _mint_token(root: Path, run_id: str, gate: "run_token.WriteGate | None" = None) -> None:
+    """Mint `run_id`'s token record, through `gate` when given (the call that published it)."""
+    reset = run_token.WRITE_GATE.set(gate)
+    try:
+        run_token.mint(root, run_id, f"scratch/warp/{run_id}.workflow.mjs", session_id=SESSION, sizing_rel=SIZING)
+    finally:
+        run_token.WRITE_GATE.reset(reset)
+
+
+def _call(root: Path, wall0: float, gate: "run_token.WriteGate") -> dict:
+    return {"t0": time.monotonic(), "wall0": wall0, "roots": [root], "minted": [], "session": SESSION, "gate": gate, "gates": []}
 
 
 def _forbid_listing(monkeypatch, base: Path) -> list:
@@ -85,17 +94,20 @@ def _forbid_listing(monkeypatch, base: Path) -> list:
 
 
 @pytest.mark.parametrize("count", SIZES)
-def test_minted_since_start_names_the_sessions_run_without_listing_state_warp(repo, monkeypatch, count):
+def test_minted_since_start_names_the_runs_the_calls_gate_published_without_listing_state_warp(repo, monkeypatch, count):
     _retained(repo, count)
+    call = _call(repo, time.time() - 5, run_token.WriteGate())
     _stage(repo, MINTED_RUN, "minted")
-    _mint_token(repo, MINTED_RUN)
+    _mint_token(repo, MINTED_RUN, call["gate"])
     peer = "warp-2026-11-13-scan-scaling-20261113T040404-dddddd"
     _stage(repo, peer, "minted")
     run_token.mint(repo, peer, f"scratch/warp/{peer}.workflow.mjs", session_id="sess-peer", sizing_rel=SIZING)
+    sibling = "warp-2026-11-13-scan-scaling-20261113T050505-eeeeee"
+    _stage(repo, sibling, "minted")
+    _mint_token(repo, sibling, run_token.WriteGate())  # this session's other submission: its own gate, not this call's
     seen = _forbid_listing(monkeypatch, repo / RECORD_DIR_ROOT)
-    call = {"t0": time.monotonic(), "wall0": time.time() - 5, "roots": [repo], "minted": [], "session": SESSION}
 
-    assert mod._minted_since_start(call) == [MINTED_RUN]  # the peer's run is not this call's
+    assert mod._minted_since_start(call) == [MINTED_RUN]  # neither the peer's nor the same session's sibling run
     assert seen == []
 
 
@@ -103,8 +115,8 @@ def test_minted_since_start_names_the_sessions_run_without_listing_state_warp(re
 def test_a_run_staged_before_the_call_began_is_not_minted_since_start(repo, count):
     _retained(repo, count)
     _stage(repo, MINTED_RUN, "minted")
-    _mint_token(repo, MINTED_RUN)
-    call = {"t0": time.monotonic(), "wall0": time.time() + 60, "roots": [repo], "minted": [], "session": SESSION}
+    call = _call(repo, time.time() + 60, run_token.WriteGate())
+    _mint_token(repo, MINTED_RUN, call["gate"])
 
     assert mod._minted_since_start(call) == []
 
@@ -167,11 +179,11 @@ def test_the_answer_does_not_depend_on_how_many_run_dirs_state_warp_retains(tmp_
             (root / rel).mkdir(parents=True)
         (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         _retained(root, count)
+        call = _call(root, time.time() - 5, run_token.WriteGate())
         _stage(root, MINTED_RUN, "minted")
-        _mint_token(root, MINTED_RUN)
+        _mint_token(root, MINTED_RUN, call["gate"])
         _stage(root, TOKEN_RUN, "staged")
-        _mint_token(root, TOKEN_RUN)
-        call = {"t0": time.monotonic(), "wall0": time.time() - 5, "roots": [root], "minted": [], "session": SESSION}
+        _mint_token(root, TOKEN_RUN, call["gate"])
         answers.append((
             mod._minted_since_start(call),
             sorted(mod._run_dirs(root, [MINTED_RUN, TOKEN_RUN])),

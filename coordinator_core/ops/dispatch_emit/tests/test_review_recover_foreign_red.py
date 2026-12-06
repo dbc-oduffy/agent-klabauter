@@ -1,4 +1,4 @@
-"""A re-verify red listed in the record's foreign_red is foreign: no fix leg, no review_blocked halt."""
+"""A re-verify red listed in the record's foreign_red is foreign: it gets a fix leg and never a review_blocked halt."""
 
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ _PEER = "coordinator_core/tests/test_no_unbatched_per_item_git_spawn.py::test_bu
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_foreign_red_only_runs_no_fix_leg_and_no_halt():
+def test_foreign_red_only_runs_a_fix_leg_and_no_halt():
     rec = _red(_PEER, foreign_red={_PEER: ["coordinator_core/benchmarks/submit_ask_hook_to_reply_legs.py"]})
     out = _drive(reverify=rec, replies={})
-    assert _labels(out) == []
+    assert HALT_FIX_LABEL in _labels(out)
     assert out["halted"] is None
     assert out["foreign"] == [_PEER]
 

@@ -32,6 +32,7 @@ QUEUE_FIRE_KEY = "queue_fire"
 
 
 EXISTING_RUN_KEY = "existingRunId"
+SUCCESSOR_RUN_KEY = "successorRunId"
 NEAR_TEXT_MIN = 0.8
 NEAR_PATHS_MIN = 0.5
 RECENT_LANDED_SECS = 24 * 3600.0
@@ -99,6 +100,12 @@ def _args(
     return args
 
 
+def successor_run(hso: Any) -> Optional[str]:
+    """The run id an allow envelope's `hookSpecificOutput` names under SUCCESSOR_RUN_KEY, else None."""
+    value = hso.get(SUCCESSOR_RUN_KEY) if isinstance(hso, Mapping) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def _reply_of(envelope: Any) -> dict:
     """The result dict for the hook's answer envelope; a deny and an empty answer are named refusals."""
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
@@ -124,8 +131,11 @@ def _reply_of(envelope: Any) -> dict:
     except OSError as exc:
         return _refused("no-run", f"The emitted script {script} is unreadable: {type(exc).__name__}: {exc}.")
     context = str(hso.get("additionalContext") or "")
-    found = _RUN_ID.search(context) or _DEFERRED_RUN_ID.search(str(hso.get("permissionDecisionReason") or ""))
-    reply: dict = {"run_id": found.group(1) if found else None, "script_path": str(path), "sha256": sha}
+    run_id = successor_run(hso)
+    if run_id is None:
+        found = _RUN_ID.search(context) or _DEFERRED_RUN_ID.search(str(hso.get("permissionDecisionReason") or ""))
+        run_id = found.group(1) if found else None
+    reply: dict = {"run_id": run_id, "script_path": str(path), "sha256": sha}
     if updated.get("args"):
         reply["fire_args"] = updated["args"]
     if hso.get("detached"):
@@ -235,4 +245,4 @@ def submit_ask(
     return _reply_of(envelope)
 
 
-__all__ = ["EXISTING_RUN_KEY", "REFUSAL_CODES", "ask_paths", "near_duplicate", "submit_ask"]
+__all__ = ["EXISTING_RUN_KEY", "REFUSAL_CODES", "SUCCESSOR_RUN_KEY", "ask_paths", "near_duplicate", "submit_ask", "successor_run"]

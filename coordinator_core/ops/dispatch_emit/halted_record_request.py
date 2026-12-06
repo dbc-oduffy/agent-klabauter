@@ -82,7 +82,8 @@ def _run_request(worktree_root: Path, script_path: object):
 def done_chunks(worktree_root: Path, params: dict, parsed_request=None) -> list:
     """The chunks a halted run finished. With ``params.incomplete_chunks`` the rest are done, as in
     the DAG mode; without it a chunk is done only when its own report reads DONE and not
-    PARTIAL/BLOCKED. A manifest-withheld chunk and an unreadable request are never done."""
+    PARTIAL/BLOCKED. A manifest-withheld chunk and an unreadable request are never done. A chunk with
+    no report file whose in-band reply (``params[CONSUMED_RETURNS_PARAM]``) status head reads DONE is done."""
     from coordinator_core.ops.dispatch_emit.terminal_commit import _read_rel
     from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _DELIVERED_REPORT_RE, _UNDELIVERED_REPORT_RE
 
@@ -100,7 +101,10 @@ def done_chunks(worktree_root: Path, params: dict, parsed_request=None) -> list:
             if text is None or not _DELIVERED_REPORT_RE.search(text) or _UNDELIVERED_REPORT_RE.search(text):
                 continue
         out.append(chunk)
-    return out
+    from coordinator_core.ops.dispatch_emit import row_returns
+
+    skip = withheld | (incomplete or set()) | {c.id for c in out}
+    return out + row_returns.inband_done_chunks(worktree_root, request.chunks, params, skip)
 
 
 def _held_reason(halted: dict) -> Optional[str]:

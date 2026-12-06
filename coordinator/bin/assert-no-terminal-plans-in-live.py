@@ -39,7 +39,9 @@ def _coordinator_state_root() -> str | None:
     try:
         _resolve_agent_klabauter_root()
     except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("assert-no-terminal-plans-in-live", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return None
 
     ensure_engine_on_path(__file__)

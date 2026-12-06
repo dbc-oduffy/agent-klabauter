@@ -4,7 +4,7 @@ coordinator_core.session.fleet_delegation (docs/plans/2026-08-28-the-ask-
 the-pm-step-gets-an-artifact-to-check.md, chunk C2).
 
 Isolation: every test monkeypatches ``fleet_delegation.settings_home`` to a
-per-test ``tmp_path`` so the real ``<home>/.coordinator-claude-settings``
+per-test ``tmp_path`` so the real ``<home>/.agent-coordinator-settings``
 tree is never touched, and monkeypatches ``fleet_delegation.authorship_verdict``
 to a fixed HUMAN/AGENT/UNRESOLVED verdict so the writer's own authorship gate
 is exercised without a real ancestry walk (that walk is C1's own test

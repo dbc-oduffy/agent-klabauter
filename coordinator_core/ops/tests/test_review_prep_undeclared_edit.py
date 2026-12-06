@@ -75,10 +75,21 @@ def _own_session_claims(monkeypatch):
     stub_own_write_claims(monkeypatch, SESSION)
 
 
+def _record_touches(repo: Path, *paths: str) -> None:
+    from coordinator_core.session import core, touch_record
+
+    sink = touch_record.sink_path(Path(core.sessions_dir(str(repo))) / SESSION)
+    for rel in paths:
+        touch_record.append_event(
+            sink, session_id=SESSION, agent_id=None, verb=touch_record.VERB_TOUCH, path=rel, kind=touch_record.KIND_WRITE
+        )
+
+
 def _run_work(repo: Path) -> None:
     (repo / "a").mkdir(exist_ok=True)
     (repo / "a" / "one.py").write_text("x = 1\n", encoding="utf-8")
     (repo / SHRUNK).write_text("extraction line\n" * 8, encoding="utf-8")
+    _record_touches(repo, "a/one.py", SHRUNK)
 
 
 def test_stage_snapshot_records_the_file_clock_marker_write_once(repo):
@@ -117,6 +128,7 @@ def test_pre_stage_dirty_file_edited_after_stage_is_picked_up(repo):
     snap.write_snapshot(repo, record_dir(repo, RUN))
     _run_work(repo)
     (repo / PEER).write_text("peer v3, edited after stage\n", encoding="utf-8")
+    _record_touches(repo, PEER)
     assert _prep(repo)["undeclared_edits"] == sorted([PEER, SHRUNK])
 
 
@@ -205,3 +217,47 @@ def test_declared_path_is_not_marked_undeclared(repo):
     reply = _prep(repo)
     assert reply["undeclared_edits"] == []
     assert SHRUNK in reply["reviewed_sha256"]
+
+
+def test_a_dirty_file_with_no_recorded_touch_is_not_examined(repo):
+    snap.write_snapshot(repo, record_dir(repo, RUN))
+    (repo / "a").mkdir(exist_ok=True)
+    (repo / "a" / "one.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / SHRUNK).write_text("extraction line\n" * 8, encoding="utf-8")
+    assert rp.undeclared_edits_for_run(repo, RUN, ["a/one.py"], SESSION) == []
+    _record_touches(repo, SHRUNK)
+    assert rp.undeclared_edits_for_run(repo, RUN, ["a/one.py"], SESSION) == [SHRUNK]
+
+
+def test_an_in_place_rewrite_of_a_touched_file_under_an_unmodified_directory_is_undeclared(repo):
+    snap.write_snapshot(repo, record_dir(repo, RUN))
+    marker = snap.read_snapshot(record_dir(repo, RUN))
+    old_dir = marker - 10**9
+    (repo / SHRUNK).write_text("extraction line\n" * 8, encoding="utf-8")
+    os.utime(repo / Path(SHRUNK).parent, ns=(old_dir, old_dir))
+    _record_touches(repo, SHRUNK)
+    assert (repo / Path(SHRUNK).parent).stat().st_mtime_ns < marker
+    assert rp.undeclared_edits_for_run(repo, RUN, ["a/one.py"], SESSION) == [SHRUNK]
+
+
+def test_measured_touched_record_joins_the_changed_set(repo):
+    from coordinator_core.ops.dispatch_emit import measured_rev
+
+    snap.write_snapshot(repo, record_dir(repo, RUN))
+    (repo / SHRUNK).write_text("extraction line\n" * 8, encoding="utf-8")
+    path = measured_rev.touched_record_path(repo, RUN)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([SHRUNK]), encoding="utf-8")
+    marker = snap.read_snapshot(record_dir(repo, RUN))
+    assert rp.run_touched_paths(repo, RUN, SESSION, marker) == [SHRUNK]
+    assert rp.undeclared_edits_for_run(repo, RUN, ["a/one.py"], SESSION) == [SHRUNK]
+
+
+def test_declared_provably_clean_stats_only_the_declared_paths(repo, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("the declared-clean proof must not scan every tracked path")
+
+    monkeypatch.setattr(snap, "_stat_dirty", boom)
+    assert rp._declared_provably_clean(repo, [PEER]) is False
+    assert rp._declared_provably_clean(repo, ["docs/plans/p.md"]) is True
+    assert rp._declared_provably_clean(repo, ["docs/plans/p.md", "nope.py"]) is False

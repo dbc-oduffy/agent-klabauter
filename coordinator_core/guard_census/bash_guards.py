@@ -37,6 +37,7 @@ _REDIRECT = {
     "block-editor-kill-by-name": "close the editor by pid",
     "deny-kill-by-port-or-tree": "close the process by a pid you started, or by its owner's own stop command",
     "block-drive-root-new-dir-bash-write": "create the directory under the repo or scratch",
+    "block-symlink-escape-bash-write": "copy the binary; never write through a symlink",
     "guard-doctrine-surface-bash-write": "route the doctrine change to the EM, who edits it or sends the owning repo a memo",
     "blanket-git-add": "ceremony.commit_v2 with literal paths",
     "stale-temp-index-base": "rebuild the temp index from current HEAD, or ceremony.commit_v2 with literal paths",
@@ -44,6 +45,9 @@ _REDIRECT = {
     "guard-subagent-heavy-ue-launch": "return the launch to the EM as a slot leg",
     "block-subagent-destructive-action": "the trash-then-prune op",
     "guard-uncapped-pytest-plugin": "scoped-pytest --allow <target> -- <pytest args>",
+    "deploy-dirty-tree": "commit the tree through ceremony.commit_v2, then deploy from the clean commit",
+    "validate-commit": "ceremony.commit_v2 with literal paths",
+    "stale-write": "Read the file first, then Edit or Write it",
 }
 
 #: Deny-only bodies executed away. The sentinel and grant guards policed a door now owned by the

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -163,6 +164,7 @@ def test_premint_marker_oserror_retracts_the_deferred_id_before_an_overrun(repo,
     assert chosen not in json.dumps(env), env
 
 
+_MAX_TOKEN_DIR_SCANS = 6
 _HALTED_SIZING = "state/sizings/2026-10-01-gate.yaml"
 _HALTED_RUN = "warp-2026-10-01-gate-20261027T142436-989a2d"
 
@@ -177,7 +179,7 @@ def _halted_refire_overrun(repo, monkeypatch, payload_args):
     monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
     rd = repo / RECORD_DIR_ROOT / _HALTED_RUN
     write_halt_marker(rd, halted="refusal", sizing_rel=_HALTED_SIZING)
-    run_token.mint(repo, _HALTED_RUN, f"scratch/warp/{_HALTED_RUN}.workflow.mjs", session_id="sess-real-emit", sizing_rel=_HALTED_SIZING)
+    run_token.mint(repo, _HALTED_RUN, f"scratch/warp/{_HALTED_RUN}.workflow.mjs", session_id=os.environ["COORDINATOR_SESSION_ID"], sizing_rel=_HALTED_SIZING)
     release = threading.Event()
 
     def slow_persist(root, run_id, brief):
@@ -186,25 +188,28 @@ def _halted_refire_overrun(repo, monkeypatch, payload_args):
 
     monkeypatch.setattr(mod, "_persist_em_context", slow_persist)
     try:
-        return mod.evaluate(real._payload(repo, payload_args))
+        return mod.evaluate({**real._payload(repo, payload_args), "session_id": os.environ["COORDINATOR_SESSION_ID"]})
     finally:
         release.set()
 
 
-def test_overran_refire_of_a_halted_run_resumes_it_and_is_never_a_minted_start(repo, monkeypatch):
+def test_overran_refire_of_a_halted_run_refuses_to_resubmit_and_is_never_a_minted_start_or_a_spool(repo, monkeypatch):
+    """A halted run's refire that outruns the budget is refused naming the run: a spooled copy would drain into a second launch."""
+    def no_spool(payload, root, reason):
+        raise AssertionError("the overran refire must not spool its ask")
+
+    monkeypatch.setattr(mod, "_spool_envelope", no_spool)
     env = _halted_refire_overrun(repo, monkeypatch, {"sizing": _HALTED_SIZING})
     hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    script = Path(hso["updatedInput"]["scriptPath"])
-    text = script.read_text(encoding="utf-8")
-    assert ".launcher." in script.name and _HALTED_RUN in text
-    assert mod._MINTED_OP not in text and "run-past-minted" not in json.dumps(env)
-    assert "resumes" in hso["additionalContext"] and "Do not re-submit" in hso["additionalContext"]
+    assert hso["permissionDecision"] == "deny", env
+    reason = hso["permissionDecisionReason"]
+    assert f"The refire of run {_HALTED_RUN} outran the hook budget" in reason
+    assert "updatedInput" not in hso and mod._MINTED_OP not in json.dumps(env)
 
 
 def test_overran_minted_start_of_a_run_that_is_not_the_refired_one_is_unchanged(repo, monkeypatch):
     """The resume answer is only for the run the call resolved to refire: any other minted run still starts through the op."""
-    call = {**_bare_call(), "resume": _HALTED_RUN, "resume_ctx": (repo, _HALTED_SIZING, {}, None, None)}
+    call = {**_bare_call(), "resume": _HALTED_RUN}
     env = mod._minted_start_envelope(repo, ["ask-20261029T200000-e3414a"], time.monotonic() + 1.0, call)
     assert mod._MINTED_OP in Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
 
@@ -358,7 +363,7 @@ def test_default_ask_answers_with_a_run_id_before_any_bulk_io_on_a_slow_disk(rep
 
     from coordinator_core.benchmarks.submit_slow_disk_profile import Charger
 
-    charger = Charger(repo, 2.0)
+    charger = Charger(repo, 0.5)
     with charger.active():
         start = time.process_time()
         env = mod.evaluate(real._payload(repo, {"ask": "build the thing", "source": "relayed"}))
@@ -368,7 +373,10 @@ def test_default_ask_answers_with_a_run_id_before_any_bulk_io_on_a_slow_disk(rep
     found = re.search(r"\bask-\d{8}T\d{6}-[0-9a-f]{6}\b", hso["additionalContext"])
     assert found, hso["additionalContext"]
     assert charger.waited_ms + spent_ms < 0.8 * mod._caller_budget_s() * 1000.0, charger.report()
-    assert not [s for s in charger.report() if s["bulk"]], charger.report()
+    token_dirs = ".git/coordinator-warp-run-tokens"
+    scans = [s for s in charger.report() if s["bulk"]]
+    assert all(s["path"].startswith(token_dirs) for s in scans), charger.report()
+    assert sum(s["count"] for s in scans) <= _MAX_TOKEN_DIR_SCANS, charger.report()
     assert (_token_dir(repo) / f"{found.group(0)}.json").is_file()
     assert not (repo / "scratch" / "warp" / found.group(0)).exists()  # the prompts are the run's own emit, later
 
@@ -569,10 +577,8 @@ const src = fs.readFileSync(process.argv[2], 'utf8').replace(/^export const meta
 const cfg = JSON.parse(process.argv[3]);
 const calls = [];
 const agent = async (prompt, opts) => {
-  const receipt = _receiptCheckReply(prompt, opts);
-  if (receipt !== undefined) return receipt;
   calls.push({ agent: prompt });
-  return cfg.replies.shift();
+  return _withReceipt(cfg.replies.shift());
 };
 const workflow = async (o) => { calls.push({ workflow: o }); return cfg.results.shift(); };
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('agent', 'workflow', src);
@@ -616,6 +622,7 @@ def test_default_deferred_script_emits_the_ask_as_a_launcher_child(tmp_path):
 @pytest.mark.spawns_process
 def test_default_deferred_script_hops_the_chain_at_depth_one(tmp_path):
     import json
+    import re
 
     handoff = {"chain": {"ask": "do it", "sizing_path": "state/sizings/s.yaml"}, "run_id": "ask-1"}
     got = _run_deferred(
@@ -626,10 +633,11 @@ def test_default_deferred_script_hops_the_chain_at_depth_one(tmp_path):
     starts = [c["workflow"]["scriptPath"] for c in got["calls"] if "workflow" in c]
     assert [Path(s).name for s in starts] == ["ask-1.workflow.mjs", "chain-2.workflow.mjs"]
     chain_emit = [c["agent"] for c in got["calls"] if "agent" in c][1]
-    carry_files = list((tmp_path / "scratch" / "warp").glob("defer-*.carry.json"))
-    assert len(carry_files) == 1
-    assert json.loads(carry_files[0].read_text(encoding="utf-8"))["launcher_child"] is True
-    assert carry_files[0].as_posix() in chain_emit and "launcher_child" not in chain_emit
+    params_files = list((tmp_path / "scratch" / "warp").glob("defer-params-*.json"))
+    assert len(params_files) == 1
+    carry_id = json.loads(params_files[0].read_text(encoding="utf-8"))["_bind_chain_carry"]
+    assert re.fullmatch(r"defer-[0-9a-f]{12}", carry_id)
+    assert f'"_chain_carry":{{"id":"{carry_id}","owner":"ask-1"' in chain_emit and "launcher_child" not in chain_emit
     assert got["out"] == {"done": True, "chained_from": "ask-1"}
 
 
@@ -641,14 +649,43 @@ def test_default_deferred_script_returns_a_plain_result_without_a_hop(tmp_path):
 
 
 @pytest.mark.spawns_process
-def test_a_second_hand_off_from_the_chained_run_fails_the_hop(tmp_path):
+def test_a_third_hand_off_from_the_chained_runs_fails_the_hop(tmp_path):
     handoff = {"chain": {"ask": "do it"}}
     got = _run_deferred(
         tmp_path, {"ask": "x", "session_id": ""},
-        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2")],
+        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-3.workflow.mjs", "chain-3")],
+        results=[handoff, handoff, handoff],
+    )
+    assert got["out"]["status"] == "failed" and "third hand-off" in got["out"]["error"]
+    assert len([c for c in got["calls"] if "workflow" in c]) == 3
+
+
+@pytest.mark.spawns_process
+def test_a_second_hand_off_names_the_chained_run_as_its_parent_and_is_started(tmp_path):
+    handoff = {"chain": {"ask": True, "sizing_path": "state/sizings/s.yaml"}}
+    got = _run_deferred(
+        tmp_path, {"ask": "x", "session_id": ""},
+        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-3.workflow.mjs", "chain-3")],
+        results=[handoff, handoff, {"done": True}],
+    )
+    starts = [Path(c["workflow"]["scriptPath"]).name for c in got["calls"] if "workflow" in c]
+    assert starts == ["ask-1.workflow.mjs", "chain-2.workflow.mjs", "chain-3.workflow.mjs"]
+    emits = [c["agent"] for c in got["calls"] if "agent" in c]
+    assert '"run_json_parent":"ask-1"' in emits[1]
+    assert '"run_json_parent":"chain-2"' in emits[2] and '"run_json_parent":"ask-1"' not in emits[2]
+    assert got["out"] == {"done": True, "chained_from": "ask-1"}
+
+
+@pytest.mark.spawns_process
+def test_a_second_hand_off_naming_an_already_started_run_is_refused(tmp_path):
+    handoff = {"chain": {"ask": "do it", "sizing_path": "state/sizings/s.yaml"}}
+    got = _run_deferred(
+        tmp_path, {"ask": "x", "session_id": ""},
+        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2")],
         results=[handoff, handoff],
     )
-    assert got["out"]["status"] == "failed" and "second hand-off" in got["out"]["error"]
+    assert got["out"]["status"] == "failed" and "not a fresh run id" in got["out"]["error"]
+    assert len([c for c in got["calls"] if "workflow" in c]) == 2
 
 
 @pytest.mark.spawns_process

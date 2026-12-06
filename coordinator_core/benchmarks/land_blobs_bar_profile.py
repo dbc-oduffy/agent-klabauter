@@ -496,7 +496,7 @@ def main(argv: list) -> int:
         rmtree_or_raise(workdir, label="land-blobs-bar")
     print(json.dumps([asdict(row)], indent=1) if args.json else render(row))
     if not passed(row):
-        print(f"BAR: {WHOLE_OP} not under {BAR_MS:.0f}ms process time on a clean, ledgered, committed landing (DR-344)",
+        print(f"BAR: {WHOLE_OP} not under {BAR_MS:.0f}ms process time on a clean, ledgered, committed landing",
               file=sys.stderr)
         return 2
     return 0

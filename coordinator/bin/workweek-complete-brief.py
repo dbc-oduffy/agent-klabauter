@@ -55,7 +55,9 @@ def main(argv: list[str]) -> int:
     try:
         require_colocated_engine_on_path(__file__)
     except RuntimeError as exc:
-        print(f"{Path(__file__).name}: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("workweek-complete-brief", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 3
 
     from coordinator_core.workweek_complete.brief import main as _brief_main

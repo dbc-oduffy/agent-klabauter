@@ -947,7 +947,7 @@ def _common_dir_cf_from_gitdir(private_gitdir: Optional[Path]) -> Optional[str]:
 
 
 def _cross_repo_memo_executable_path(env: Optional[dict] = None) -> str:
-    """`${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/cross-repo-memo`,
+    """`${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/cross-repo-memo`,
     resolved via the package's own shared settings-home helper (never a
     hand-rolled env read -- see `_settings_home_dir_from_env`'s own
     docstring for the `COORDINATOR_SETTINGS_HOME` -> `CLAUDE_HOME`/`HOME`

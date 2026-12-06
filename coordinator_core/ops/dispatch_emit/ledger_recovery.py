@@ -1,4 +1,4 @@
-"""Ledger-recovery interface: attempt cap, fix-leg label/schema/prompt, reopen attribution and landing-withheld rule.
+"""Ledger-recovery interface: fix-leg label/schema/prompt, reopen attribution and landing-withheld rule.
 
 No git, no subprocess. Pure at import and for every function except `remnant_breach` (a `Path.resolve()` when
 a `root` is given) and the `main` CLI (`snap_before`/`snap_after`, which hash live files and write
@@ -15,9 +15,6 @@ from typing import Any, Iterable, Mapping
 
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_GAP_RULE
 
-#: One attempt is one `ledger-fix` leg per reopened chunk followed by one re-verify.
-RECOVERY_ATTEMPT_CAP = 2
-
 LEDGER_FIX_LABEL = "ledger-fix:"
 LEDGER_FIX_PHASE = "ledger-fix"
 #: Never `verify`: the ask script composes exactly one `verify` leg.
@@ -29,14 +26,11 @@ REMNANT_PHASE = "remnant-complete"
 REMNANT_REVERIFY_LABEL = "remnant-reverify"
 #: One read-only leg per remnant pass over the capped rows the re-verify left not_met; never `verify`.
 REMNANT_REJUDGE_LABEL = "remnant-rejudge"
-#: One remnant leg plus one re-verify; a gap still open after it halts as before.
-REMNANT_ATTEMPT_CAP = 1
-
 RECOVERY_RECORD_FILE = "recovery.json"
 RECOVERY_WITHHELD_PARAM = "recovery_withheld"
 RECOVERY_RECORD_PARAM = "recovery_record"
 
-CAP_EXHAUSTED = "recovery-cap-exhausted"
+NO_PROGRESS_HELD = "recovery-no-progress-held"
 FIX_BLOCKED = "recovery-fix-blocked"
 HELD = "recovery-held"
 UNATTRIBUTED = "recovery-unattributed"
@@ -49,7 +43,7 @@ STATUS_BLOCKED = "blocked"
 
 #: `recovery.json` status -> withhold reason. `fixed` is verified and lands.
 STATUS_REASON = {
-    STATUS_EXHAUSTED: CAP_EXHAUSTED,
+    STATUS_EXHAUSTED: NO_PROGRESS_HELD,
     STATUS_BLOCKED: FIX_BLOCKED,
     STATUS_HELD: HELD,
 }
@@ -89,8 +83,7 @@ def ledger_fix_prompt(
     """
     notes = ""
     if notes_path:
-        from coordinator_core.ops.dispatch_emit.self_correction import notes_sentence  # deferred: self_correction imports RECOVERY_ATTEMPT_CAP from this module
-
+        from coordinator_core.ops.dispatch_emit.self_correction import notes_sentence
         notes = notes_sentence(notes_path) + " "
     return (
         "A requirement row is not met. Gaps to close (each is still true; make it false): ${"
@@ -501,6 +494,10 @@ def persist_engine_record(run_dir: Path, withheld: Iterable[str], record: Any) -
     Writes only an id in `withheld` that the engine record holds as exhausted, blocked or held and that the file
     has no entry for; an entry already on disk is never overwritten. Returns the ids written. A `withheld` id
     with no engine entry stays unbacked, so the commit gate still refuses it.
+
+    A full record `{"chunks": {...}, "remnant": {...}}` (a `chunks` mapping marks it) merges every chunk
+    entry the file lacks whatever `withheld` holds and whose `status` is `fixed` or one of `STATUS_REASON`, sets `remnant` when the record carries a mapping one, and keeps
+    every other key of the file. No `cap` key is written; a legacy `cap` on a record or file is ignored.
     """
     if not isinstance(record, Mapping):
         return []
@@ -514,16 +511,28 @@ def persist_engine_record(run_dir: Path, withheld: Iterable[str], record: Any) -
     chunks = doc.get("chunks")
     if not isinstance(chunks, dict):
         chunks = {}
-    added = [
-        c for c in dict.fromkeys(withheld)
-        if c not in chunks and isinstance(record.get(c), Mapping) and record[c].get("status") in STATUS_REASON
-    ]
-    if not added:
+    full = isinstance(record.get("chunks"), Mapping)
+    remnant = record.get("remnant") if full else None
+    remnant_new = isinstance(remnant, Mapping) and doc.get("remnant") != dict(remnant)
+    if full:
+        added = [
+            str(c) for c, e in record["chunks"].items()
+            if str(c) not in chunks and isinstance(e, Mapping) and (e.get("status") in STATUS_REASON or e.get("status") == STATUS_FIXED)
+        ]
+        entries = {str(c): e for c, e in record["chunks"].items()}
+    else:
+        added = [
+            c for c in dict.fromkeys(withheld)
+            if c not in chunks and isinstance(record.get(c), Mapping) and record[c].get("status") in STATUS_REASON
+        ]
+        entries = record
+    if not added and not remnant_new:
         return []
     for c in added:
-        chunks[c] = dict(record[c])
+        chunks[c] = dict(entries[c])
     doc["chunks"] = chunks
-    doc.setdefault("cap", RECOVERY_ATTEMPT_CAP)
+    if remnant_new:
+        doc["remnant"] = dict(remnant)
     run_dir.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(doc), encoding="utf-8")

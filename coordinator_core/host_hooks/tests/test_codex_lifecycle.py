@@ -150,6 +150,14 @@ def test_registered_codex_session_takes_the_full_role_rule_and_worker_marker_win
     assert life._codex_role({'COORDINATOR_AGENT_WORKER':'1'},SID)=='worker'
 
 
+def test_codex_role_reports_the_explicit_role_classify_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session.agent_role import classify
+    monkeypatch.setattr(life.external_registry, 'lookup', lambda *args: None)
+    for role in ('reviewer', 'workflow-agent', 'worker'):
+        env = {'COORDINATOR_AGENT_ROLE': role}
+        assert life._codex_role(env, SID) == classify({'hook_event_name': 'SessionStart', 'session_id': SID}, env)
+
+
 def test_precompact_never_spawns_a_status_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     spawned=_capture_popen(monkeypatch)
     monkeypatch.setattr(life,'role_for_caller',lambda *args:'unknown')
@@ -274,17 +282,14 @@ def test_refresh_op_is_registered_in_the_cold_map_and_classified() -> None:
     assert OP_CLASSIFICATION['codex_status.refresh'] is OpClass.MUTATING
 
 
-def test_refresh_worker_failure_is_recorded_and_releases_its_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_refresh_one_failure_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.codex_status import hook
     from coordinator_core.ops import codex_status as op
     seen = []
     monkeypatch.setattr(hook, 'handle', lambda payload, event: (_ for _ in ()).throw(RuntimeError('boom')))
     monkeypatch.setattr(hook, 'record_result', lambda sid, event, result: seen.append((sid, event, result)))
-    assert op._refresh_slots.acquire(blocking=False)
-    op._refresh_worker({'session_id': SID}, 'Stop')
+    op._apply_refresh({'session_id': SID}, 'Stop')
     assert seen == [(SID, 'Stop', {'updated': False, 'reason': 'RuntimeError: boom'})]
-    assert op._refresh_slots.acquire(blocking=False)
-    op._refresh_slots.release()
 
 
 def test_registry_row_for_another_session_is_unknown_without_role_rule(monkeypatch: pytest.MonkeyPatch) -> None:

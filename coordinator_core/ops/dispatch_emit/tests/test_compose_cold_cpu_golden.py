@@ -49,3 +49,17 @@ def test_unset_scratch_root_is_a_typed_refusal_naming_the_key(monkeypatch):
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
     with pytest.raises(probe.ProbeRefused, match=r"paths\.scratch_root"):
         probe.scratch_root()
+
+
+def test_carried_scan_equals_a_fresh_scan_across_the_fixture_compose(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe, "AMBIENT_ENV", {**probe.AMBIENT_ENV, "COMPOSE_PROBE_VERIFY_SCAN": "1"})
+    assert _composed(tmp_path / "verify") == (GOLDEN_BYTES, GOLDEN_SHA256)
+
+
+def test_a_drifted_carried_scan_is_refused_under_verify(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import prompt_fragments
+
+    monkeypatch.setattr(prompt_fragments, "_VERIFY_SCAN", True)
+    script = "const a = 'xx';\n"
+    with pytest.raises(AssertionError, match="carried scan drifted"):
+        prompt_fragments._carried(script, ([], []))

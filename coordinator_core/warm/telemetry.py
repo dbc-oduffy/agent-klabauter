@@ -1014,6 +1014,8 @@ def record_degrade(
     kind: str,
     cause: str,
     engine_root: Optional[Path] = None,
+    session_id: Optional[str] = None,
+    op: Optional[str] = None,
 ) -> None:
     """Append one attributable, durable row recording a cold run or a
     hook-budget overrun -- the sink `transports.json`'s `degrade_signal`
@@ -1030,6 +1032,9 @@ def record_degrade(
     is exactly the escape clause AC15 exists to close for the schema, and
     this recorder does not reopen it for its own payload.
 
+    `session_id` and `op`, when given and non-empty, are written as row
+    fields so a degrade row can be matched to its caller; absent otherwise.
+
     Best-effort: never raises past the point `kind` is validated, mirroring
     every other recorder in this module -- an instrument may not be the
     reason the request it is describing also fails.
@@ -1041,6 +1046,10 @@ def record_degrade(
         "kind": kind,
         "cause": cause,
     }
+    if session_id:
+        record["session_id"] = session_id
+    if op:
+        record["op"] = op
     path = degrade_path(engine_root)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

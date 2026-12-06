@@ -12,7 +12,7 @@ at a throwaway engine whose socket answers the guard after N ms; `--dead-engine`
 no listener. The throwaway engines run under a private settings home and runtime base, so nothing lands in the
 live fail-open log.
 
-`measure()` is the entry the pin test drives. POSIX only. The bar is the 500ms brightline (DR-344).
+`measure()` is the entry the pin test drives. POSIX only. The bar is the 500ms brightline.
 
 Run: `python3 coordinator_core/benchmarks/door_hook_read_latency.py [--runs N] [--door PATH]
 [--guard-delay-ms N] [--dead-engine] [--enforce-bar]`.
@@ -36,6 +36,7 @@ from typing import Optional
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from coordinator_core._settings_home import settings_home_under
 from coordinator_core.benchmarks import declare_benchmark_origin
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -62,8 +63,7 @@ _ALLOW_REPLY = (
 
 def installed_door() -> Optional[Path]:
     """The installed `coordinator-invoke` under the settings home, or None when absent."""
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.environ.get("CLAUDE_HOME") or os.path.expanduser("~"), ".coordinator-claude-settings")
+    home = settings_home_under(Path(os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")))
     door = Path(home) / "bin" / "coordinator-invoke"
     return door if door.is_file() else None
 

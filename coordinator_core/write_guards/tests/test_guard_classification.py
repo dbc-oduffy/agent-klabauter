@@ -217,6 +217,7 @@ ADVISORY_NAMES = [
     "nudge_unattributed_process_time_figure",
     "nudge_unmarked_spawning_test",
     "nudge_windows_subprocess_popup",
+    "record_run_own_edit",
     "validate_frontmatter_schema_advisory",
     "wiki_changelog_prose_advisory",
 ]

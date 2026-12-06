@@ -1,6 +1,6 @@
 """One renderer from the engine's POSIX-spelled launcher command to the worker host shell's spelling.
 
-Prompt sites spell the launcher ``"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/<cli>"``.
+Prompt sites spell the launcher ``"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/<cli>"``.
 PowerShell parses neither the ``${VAR:-default}`` expansion nor a quoted string followed by a bare word
 (``ParserError: Unexpected token``), and the Grok allow gate denies the ``&`` call operator, so the Windows
 form is the bare command name -- the stage's PATH carries the settings-home bin (see the Windows preamble in
@@ -13,18 +13,22 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from pathlib import Path
+
+from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME, default_settings_home
 
 POSIX = "posix"
 POWERSHELL = "powershell"
 GROK = "grok"
 
 # Canonical POSIX spelling nests the default:
-# ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}
+# ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}
 # The flat $HOME default is the older prompt-site form. Both reach /bin/<cli>.
 _SETTINGS_DEFAULT = r"(?:\$HOME|\$\{CLAUDE_HOME:-\$HOME\})"
+_SETTINGS_DIR_ALT = "(?:" + "|".join(re.escape(n) for n in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)) + ")"
 _SETTINGS_HOME = re.compile(
-    rf"\$\{{COORDINATOR_SETTINGS_HOME:-{_SETTINGS_DEFAULT}/\.coordinator-claude-settings\}}"
+    rf"\$\{{COORDINATOR_SETTINGS_HOME:-{_SETTINGS_DEFAULT}/{_SETTINGS_DIR_ALT}\}}"
 )
 _LAUNCHER = re.compile(
     rf'"?{_SETTINGS_HOME.pattern}/bin/([A-Za-z0-9._-]+|<[A-Za-z0-9._-]+>)"?'
@@ -33,6 +37,12 @@ _LAUNCHER = re.compile(
 
 def host_shell(os_name: str | None = None) -> str:
     return POWERSHELL if (os_name or os.name) == "nt" else POSIX
+
+
+def resolved_launcher_path(cli: str = "coordinator-invoke") -> str:
+    """The absolute POSIX-style path of ``cli`` in the settings-home bin on this host (one env read, no scan)."""
+    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or default_settings_home(Path.home())
+    return (Path(home) / "bin" / cli).as_posix()
 
 
 def render_invoke_for_shell(prompt: str, shell: str, bin_dir: Path | None = None) -> str:
@@ -44,12 +54,12 @@ def render_invoke_for_shell(prompt: str, shell: str, bin_dir: Path | None = None
     """
     if shell == GROK:
         root = bin_dir if bin_dir is not None else Path(
-            os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings"
+            os.environ.get("COORDINATOR_SETTINGS_HOME") or default_settings_home(Path.home())
         ) / "bin"
         root = Path(root)
 
         def _absolute_launcher(match: re.Match[str]) -> str:
-            return (root / match.group(1)).as_posix()
+            return shlex.quote((root / match.group(1)).as_posix())
 
         rewritten = _LAUNCHER.sub(_absolute_launcher, prompt)
         # A bare expansion (ls of the settings home, no /bin/<cli>) still has to

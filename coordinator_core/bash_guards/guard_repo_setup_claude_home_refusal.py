@@ -30,7 +30,7 @@ SEAM CHOICE. The actual scaffold-writing mechanism
 (``coordinator_core.install.scaffold_structure``, invoked via
 ``python3 -m coordinator_core.install.scaffold_structure``) and the
 target-root resolver it depends on
-(``"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/
+(``"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/
 repo-setup-args-and-register" resolve-target-root``) are BOTH engine-plane
 code living in THIS repo -- unlike DoE's own copy (authored DoE-resident
 because DoE holds no cross-repo commit grant over engine code), this port

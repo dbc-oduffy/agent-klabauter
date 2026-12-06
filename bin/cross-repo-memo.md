@@ -6,13 +6,13 @@ The executable is `cross-repo-memo`, on PATH, with a `.cmd` sibling for native
 Windows shells. Its source sits in this repo at `coordinator/bin/cross-repo-memo.py`,
 and klabauter carries the published twin downstream of it.
 
-Do not read that location as ownership. DR-210 assigns the CLI shell, the memo
-contract and the receiver-resolution loader to coordinator-content-repo, and gives agent-klabauter only
-the authoritative work-state-mutation ops, which then strangle the verbs one at a
+Do not read that location as ownership. Coordinator-content-repo owns the CLI shell, the memo
+contract and the receiver-resolution loader; agent-klabauter owns only the authoritative
+work-state-mutation ops, which then strangle the verbs one at a
 time underneath a stable command name. `send` is the verb that has reached its
 native op; it REFUSES outright when the klabauter engine is unreachable, with no
-direct-write fallback. DR-210 names "agent-klabauter owns cross-repo-memo" as the premise it
-was written to retire, so do not cite it for the opposite.
+direct-write fallback. "agent-klabauter owns cross-repo-memo" is a retired premise; do not
+cite it.
 
 ## Draft, then send
 
@@ -87,7 +87,7 @@ second home.
 
 Delivered memos are **committed in the receiver repo on landing** — a
 committed-but-unpushed fact, with all receiver hooks neutralized for that one commit
-via `core.hooksPath` (no foreign trailer, no auto-push), per DR-214 Amendment A1.
+via `core.hooksPath` (no foreign trailer, no auto-push).
 Propagation is the receiver's own next push; the receiver actions the memo in place
 from there. (The delivery-commit is a deliberate, sanctioned exception to "don't touch
 others' repos"; the commit mechanism lives in the CLI, so the observable contract is

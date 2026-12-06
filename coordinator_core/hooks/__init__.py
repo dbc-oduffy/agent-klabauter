@@ -139,6 +139,7 @@ from __future__ import annotations
 
 import importlib
 import sys as _sys
+import time as _time
 import traceback as _traceback
 from typing import Dict
 
@@ -313,12 +314,13 @@ def _eager_import_all(deadline: "float | None" = None) -> None:
       3. Recorded in _POISONED_MODULES so a later lookup of one of that
          module's ops can raise the real cause.
 
-    An optional monotonic deadline leaves later imports to targeted dispatch.
-    """
-    from time import monotonic
+    `deadline` (a `time.monotonic()` instant) stops the loop once passed; the modules left stay
+    unimported and register on their first targeted per-op import. None imports them all.
 
+    Signature pinned for C2 (later wave): zero arguments is valid, returns None.
+    """
     for module_path in _EAGER_HOOK_MODULES:
-        if deadline is not None and monotonic() >= deadline:
+        if deadline is not None and _time.monotonic() >= deadline:
             break
         try:
             importlib.import_module(module_path)

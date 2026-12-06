@@ -68,32 +68,25 @@ def _import_run_op_main():
     return run_op_main
 
 
+def _engine_failed(exc: BaseException, ran: bool = False) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_MAY_HAVE_COMPLETED, EFFECT_NOT_RUN, message
+
+    effect = EFFECT_MAY_HAVE_COMPLETED if ran else EFFECT_NOT_RUN
+    print(message("workday-start-step0-reconcile", exc, effect=effect), file=sys.stderr)
+    return 1
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(
-            f"workday-start-step0-reconcile.py: engine-root resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    except ImportError as exc:
-        print(
-            "workday-start-step0-reconcile.py: "
-            f"coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     try:
         code = run_op_main("coordinator_core.ops.workday_start_step0_reconcile", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            "workday-start-step0-reconcile.py: "
-            f"coordinator_core.ops.workday_start_step0_reconcile not importable: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+        return _engine_failed(exc, ran=True)
 
     return code
 

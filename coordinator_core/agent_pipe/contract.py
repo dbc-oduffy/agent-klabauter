@@ -122,8 +122,15 @@ CAUSE_TURN_TIMEOUT = "turn_timeout"
 CAUSE_HANDSHAKE_TIMEOUT = "handshake_timeout"
 CAUSE_LOGIN_REQUIRED = "login_required"
 
+PAYMENT_PATTERN = (
+    r"(?<![\w.])HTTP[\s/.\d]*402(?![\w.])"
+    r"|(?:status|code)[\"']?\s*[=:]\s*402(?![\w.])"
+    r"|payment[\s_-]+required"
+)
+
 _QUOTA_RE = re.compile(
-    r"usage[ _-]?limit|quota|rate[ _-]?limit|too many requests|resource[ _-]?exhausted|\b429\b|out of credits|insufficient[ _-]credit",
+    r"usage[ _-]?limit|quota|rate[ _-]?limit|too many requests|resource[ _-]?exhausted|\b429\b|out of credits|insufficient[ _-]credit"
+    r"|" + PAYMENT_PATTERN,
     re.IGNORECASE,
 )
 _LOGIN_RE = re.compile(r"not logged in|login required|unauthenticated|\b401\b", re.IGNORECASE)

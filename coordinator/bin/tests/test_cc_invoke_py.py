@@ -1947,7 +1947,7 @@ class TestSpawnSeamSettingsHomePropagation(unittest.TestCase):
         settings-home root when the parent's own os.environ lacks it."""
         claude_home = self._mkdtemp()
         os.environ["CLAUDE_HOME"] = claude_home
-        expected = str(Path(claude_home) / ".coordinator-claude-settings")
+        expected = str(Path(claude_home) / ".agent-coordinator-settings")
 
         self.assertNotIn(
             "COORDINATOR_SETTINGS_HOME", os.environ,
@@ -1967,7 +1967,7 @@ class TestSpawnSeamSettingsHomePropagation(unittest.TestCase):
         must fill COORDINATOR_SETTINGS_HOME the same way child_env() does."""
         claude_home = self._mkdtemp()
         os.environ["CLAUDE_HOME"] = claude_home
-        expected = str(Path(claude_home) / ".coordinator-claude-settings")
+        expected = str(Path(claude_home) / ".agent-coordinator-settings")
 
         result = _mod._build_subprocess_env("/fake/agent-klabauter/root")
 
@@ -1997,7 +1997,7 @@ class TestSpawnSeamSettingsHomePropagation(unittest.TestCase):
         sites being removed from cc_invoke.py -- a plain `dict(os.environ)`
         copy would carry no such key across to the child."""
         claude_home = self._mkdtemp()
-        expected = str(Path(claude_home) / ".coordinator-claude-settings")
+        expected = str(Path(claude_home) / ".agent-coordinator-settings")
         env = os.environ.copy()
         env.pop("COORDINATOR_SETTINGS_HOME", None)
         env["CLAUDE_HOME"] = claude_home

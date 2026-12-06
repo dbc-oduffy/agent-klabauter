@@ -270,6 +270,7 @@ Negative-spec:
 from __future__ import annotations
 
 import ast
+import contextvars
 import functools
 import contextvars
 import json
@@ -377,6 +378,8 @@ from coordinator_core.ops.dispatch_emit.gate_owed import (
     KIND_GUARD_DENIED,
     KIND_NEEDS_DEPENDENT,
     KIND_OUTSIDE_FOOTPRINT,
+    LATER_OWNER_JS,
+    owner_seed,
     report_line,
 )
 from coordinator_core.ops.dispatch_emit.wake_digest import (
@@ -431,11 +434,7 @@ from coordinator_core.ops.review_mint.execute_review import (
     compose_execute_review,
     unbound_clause_text,
 )
-from coordinator_core.ops.review_mint.post_exec_tail import (
-    VERIFY_WALL_BUDGET_S,
-    bounded_js as _bounded_js,
-    review_groups as _review_groups,
-)
+from coordinator_core.ops.review_mint.post_exec_tail import review_groups as _review_groups
 from coordinator_core.ops.review_mint.roster import (
     NAMED_SIGNAL_LABEL,
     RosterFragmentError,
@@ -574,8 +573,12 @@ _AGENT_MODELS = {
     "coordinator:docs-checker": "haiku",
     "coordinator:exit-criterion-judge": "sonnet",
     "coordinator:research-scout": "haiku",
+    "coordinator:research-specialist": "sonnet",
     "coordinator:family-stage-runner": "sonnet",
 }
+
+
+_UNCHECKED_FAMILY_REPORTED: list = []
 
 
 def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
@@ -589,10 +592,20 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
 
     The result is then held to the invoking EM's model family (``em_family``): a
     pin or override outside that family is replaced by the family's model for the
-    type, never honoured. With no EM session the pin stands as read.
+    type, never honoured. With no EM session the host family (Claude on the Claude
+    Code host) holds it; with no host either, the pin stands as read, reported on stderr.
     """
     pinned = _AGENT_MODELS.get(agent_type)
-    family = _em_family.em_family(_REPO_ROOT)
+    em = _em_family.em_family(_REPO_ROOT)
+    family = em or _em_family.host_family()
+    if em is None and family is not None:
+        family = _HostFallback(family)
+    if family is None and not _UNCHECKED_FAMILY_REPORTED:
+        _UNCHECKED_FAMILY_REPORTED.append(True)
+        print(
+            "emit: no EM family and no single host family resolved; pins stand unchecked",
+            file=sys.stderr,
+        )
     if pinned is None:
         if override:
             return _in_family(family, agent_type, override)
@@ -616,10 +629,20 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
     return resolved
 
 
+class _HostFallback(str):
+    """A family taken from the host markers alone, with no EM session resolved."""
+
 
 def _in_family(family: Optional[str], agent_type: str, model: str) -> str:
-    """``model`` when no EM family resolves, else ``family_model`` for it (an off-family pin never survives)."""
-    return model if family is None else _em_family.family_model(family, agent_type, model)
+    """``model`` when no EM family resolves, else ``family_model`` for it (an off-family pin never survives).
+
+    A host-fallback family leaves a model that no family's table names untouched; only a named
+    off-family model is replaced."""
+    if family is None:
+        return model
+    if isinstance(family, _HostFallback) and not _em_family.is_known_model(model):
+        return model
+    return _em_family.family_model(str(family), agent_type, model)
 
 
 def effective_agent_model(agent_type: str, agent_model: Optional[str]) -> tuple[Optional[str], Optional[str]]:
@@ -718,11 +741,15 @@ _REVIEW_PHASE_TITLE = "Review"
 # this module does not control. Checked once, against the fully composed
 # script text, right before `compose_script` returns.
 _WORKFLOW_SCRIPT_BYTE_CAP = 524288
-_HEADLESS_RUNNER: contextvars.ContextVar[bool] = contextvars.ContextVar("emit_headless_runner", default=False)
+
+#: external-constraint: only the Workflow tool's runner enforces the cap; `workflow_fire/runtime.mjs` (headless) has none.
+_HEADLESS_RUNNER: "contextvars.ContextVar[bool]" = contextvars.ContextVar("emit_headless_runner", default=False)
 
 
 def runner_byte_cap() -> Optional[int]:
+    """The byte cap the script's runner enforces: `_WORKFLOW_SCRIPT_BYTE_CAP` for the Workflow tool, None for a headless fire."""
     return None if _HEADLESS_RUNNER.get() else _WORKFLOW_SCRIPT_BYTE_CAP
+
 
 # (c) The mise-en-place ceremony's <=5 write-capable-executor barrier
 # (cross-repo memo archive/2026-09-11-coordinator-content-repo-em-mise-concurrency-cap-
@@ -2019,8 +2046,9 @@ _BRIEF_PRECEDENCE_CLAUSE = (
     "another chunk owns. That bound is on authority, not correctness -- an "
     "addressed message wrong on the merits is still refused on the merits, "
     "the same as any other instruction. "
-    "The run's own ask is the recorded one: `state/warp/<run>/pm-intent.md`, "
-    "`state/warp/<run>/relayed-ask.md` and `state/warp/<run>/requirements.md`. "
+    "The run's own ask is the recorded one: `state/warp/<run>/ask.md` (a relayed ask: "
+    "`state/warp/<run>/relayed-ask.md`), `state/warp/<run>/pm-intent.md` once the run is staged, "
+    "and `state/warp/<run>/requirements.md`. "
     "The newest PM chat turn (or newest `baton.pm_turns` entry) is never that ask. "
     "When none of those files is found, say so in your report; never "
     "substitute the newest PM turn."
@@ -2721,7 +2749,11 @@ def _example_retrieval_repo_brief_line(repo_root) -> Optional[str]:
         return None
     if not served:
         return None
-    return f"{_EXAMPLE_RETRIEVAL_REPO_LINE_MARK} {_example_retrieval_repo_first_line()} {_EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE}"
+    line = f"{_EXAMPLE_RETRIEVAL_REPO_LINE_MARK} {_example_retrieval_repo_first_line()} {_EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE}"
+    from coordinator_core.ops.dispatch_emit.rag_use import ue_cadence_clause
+
+    clause = ue_cadence_clause(repo_root)
+    return f"{line} {clause}" if clause else line
 
 
 def _with_example_retrieval_repo_line(preamble: Optional[str], repo_root) -> Optional[str]:
@@ -3036,7 +3068,29 @@ def _row_source_plan(row: WaveRow) -> Optional[str]:
     return match.group(1) if match else None
 
 
-def _declared_scope_block(row: WaveRow) -> str:
+def _scratch_evidence_list(row: WaveRow, plan_path: Optional[str]) -> list:
+    """Absolute paths of the row's `scratch_outputs:`; a ScratchOutputError propagates as the emit's refusal."""
+    entries = getattr(row, "scratch_outputs", ()) or ()
+    if not entries:
+        return []
+    from coordinator_core.ops.dispatch_emit import scratch_outputs as _so
+
+    run_dir = Path(_sidecar_dir_memo(_SIDECAR_WORKFLOW, _sidecar_run_key(plan_path), row.id))
+    return [str(_so.resolve(e, run_dir=run_dir)) for e in entries]
+
+
+def _artifact_evidence_list(row: WaveRow, plan_path: Optional[str]) -> list:
+    """Absolute run-dir produce paths of the row's `artifact_outputs:`; a ScratchOutputError propagates as the emit's refusal."""
+    entries = getattr(row, "artifact_outputs", ()) or ()
+    if not entries:
+        return []
+    from coordinator_core.ops.dispatch_emit import scratch_outputs as _so
+
+    run_dir = Path(_sidecar_dir_memo(_SIDECAR_WORKFLOW, _sidecar_run_key(plan_path), row.id))
+    return [str(_so.resolve(e.produce, run_dir=run_dir)) for e in entries]
+
+
+def _declared_scope_block(row: WaveRow, *, plan_path: Optional[str] = None) -> str:
     """Render the row's declared ``writes:`` scope as an explicit block,
     ported from coordinator-content-repo's ``emit-dispatch-workflow.py ::
     _append_declared_scope`` (plan `2026-09-21-bug-blitz-emitter-engine-
@@ -3078,7 +3132,40 @@ def _declared_scope_block(row: WaveRow) -> str:
     else:
         paths = _declared_paths(row)
         prefixes = list(row.writes_under)
-        if not paths and not prefixes:
+        scratch = _scratch_evidence_list(row, plan_path)
+        scratch_listed = "\n".join(f"- `{p}`" for p in scratch)
+        artifacts = _artifact_evidence_list(row, plan_path)
+        artifact_listed = "\n".join(f"- `{p}`" for p in artifacts)
+        artifact_note = (
+            "\n\nProduce these artifact files (untracked, never part of the commit "
+            "pathspec or the footprint). The landing delivers each to its "
+            "authorised destination; you never write the destination:\n\n"
+            f"{artifact_listed}"
+            if artifacts
+            else ""
+        )
+        if not paths and not prefixes and artifacts:
+            block = (
+                "This chunk declares `writes: []` -- it writes NO tracked file."
+                f"{artifact_note}"
+                + (
+                    f"\n\nYou MAY also create these scratch evidence paths:\n\n{scratch_listed}"
+                    if scratch
+                    else ""
+                )
+                + "\n\nA tracked path is still BLOCKED: if your work requires writing "
+                f"one, stop and report {_ROW_LOCAL_BLOCK_TOKEN} naming it."
+            )
+        elif not paths and not prefixes and scratch:
+            block = (
+                "This chunk declares `writes: []` -- it writes NO tracked file.\n\n"
+                "You MAY create these scratch evidence paths and nothing else "
+                "(they are untracked evidence outputs, never part of the commit "
+                f"pathspec or the footprint):\n\n{scratch_listed}\n\n"
+                "A tracked path is still BLOCKED: if your work requires writing "
+                f"one, stop and report {_ROW_LOCAL_BLOCK_TOKEN} naming it."
+            )
+        elif not paths and not prefixes:
             block = (
                 "This chunk declares `writes: []` -- a positive claim that it "
                 "creates or modifies NO files.\n\nIf your work requires writing "
@@ -3111,6 +3198,14 @@ def _declared_scope_block(row: WaveRow) -> str:
                 "changed 3* and *examined 3, skipped 57* are the same "
                 "sentence when collapsed, and the second one passes as DONE."
             )
+            if scratch:
+                block += (
+                    "\n\nBeneath those tracked paths you MAY also create these "
+                    "scratch evidence paths (untracked, never part of the commit "
+                    f"pathspec or the footprint):\n\n{scratch_listed}"
+                )
+            if artifacts:
+                block += artifact_note
     return f"## Files you may write (declared `writes:` scope)\n\n{block}"
 
 
@@ -3206,8 +3301,9 @@ def _row_return_contract(
             checkpoint_path_template=_checkpoint_path_for(plan_path, row.id, 1),
         )
     )
+    parts.append(_OPTIONAL_MEASUREMENT_CLAUSE)
     parts.append(_row_independent_tail())
-    parts.append(_declared_scope_block(row))
+    parts.append(_declared_scope_block(row, plan_path=plan_path))
     return "\n\n".join(parts)
 
 
@@ -4065,11 +4161,16 @@ _SCOPED_CHANGED_FILES_CLAUSE = (
 _FALSIFIER_RESULT_VAR = "_falsifierResult"
 
 
+#: invariant: matches the "<backend> agent exited <code>" wording of codex_runner/workflow.py
+#: and ops/workflow_fire/headless_agents.py; a reword there silently turns harness-loss into error.
+_AGENT_EXIT_JS = r"/\bagent exited -?\d+\b/i"
+
 #: Names WHY a criterion leg threw, so an unresolvable agentType, an API
 #: status and a schema refusal never read alike in the digest.
 _UNJUDGED_CAUSE_JS = (
     "((m) => { const s = (m.match(/\\b([45]\\d\\d)\\b/) || [])[1]; "
-    "return /agent ?type|unknown agent|no such agent|not (found|registered)/i.test(m) "
+    f"return {_AGENT_EXIT_JS}.test(m) ? 'harness-loss' : "
+    "/agent ?type|unknown agent|no such agent|not (found|registered)/i.test(m) "
     "? 'unresolved-agent-type' : /schema/i.test(m) ? 'schema-reject' + (s ? ' ' + s : '') "
     ": s ? 'api-error ' + s : 'error'; })(String(e && e.message || e))"
 )
@@ -4177,23 +4278,6 @@ _VERIFY_LABEL = "verify"
 _VERIFY_PHASE_TITLE = "Verify"
 
 _VERIFY_TEST_RUN_VAR = "_verifyTestRun"
-_VERIFY_TEST_LABEL = "scoped tests"
-_VERIFY_JUDGE_LABEL = "criterion judge"
-
-#: Names the agent a budget race abandoned. The runtime `agent()` call takes no cancel or wall option,
-#: so the scoped-tests agent is bounded by a prompt deadline below the budget and the emitter cannot
-#: observe its exit; the judge call carries no bound. The test-leg result keeps `tests.status` inside
-#: the digest enum (`error`) and carries the text in `summary` (-> `tests.note`); the judge result
-#: stays `indeterminate` and carries it in `reason`.
-_VERIFY_ORPHANED_JS = (
-    "  const _orphaned = (r, label, asTest) => {\n"
-    "    if (!(r && r.status === 'indeterminate' && String(r.reason ?? '').startsWith('verify budget exceeded ('))) return r;\n"
-    "    const why = r.reason + (asTest ? '; agent deadline-bounded, exit not observed: ' : '; agent unbounded, exit not observed: ') + label;\n"
-    "    return asTest\n"
-    "      ? { status: 'error', tests_run: 0, tests_failed: 0, summary: why, reason: r.reason }\n"
-    "      : { status: 'indeterminate', differs_from_baseline: null, observation: null, reason: why, sidecar_path: null };\n"
-    "  };"
-)
 
 #: Appended to the judge prompt at run time: the test leg started before review landed, so its
 #: failures on a review-edited file are stale and re-verify's run on the final bytes governs them.
@@ -4220,19 +4304,17 @@ VERIFY_RETEST_CLAUSE = (
 
 
 def _verify_test_launch_js(test_call: str) -> str:
-    """The Verify test leg started as a promise right after the all-rows barrier, so it runs beside
-    whole-diff review and re-verify. A stop-rule halt before launch starts no agent; a later halt
-    leaves the promise un-awaited and its result unbound. The race abandons the call on overrun; the
-    losing agent is never awaited, so the call's prompt bounds the agent itself."""
-    race = _bounded_js("_testCall", VERIFY_WALL_BUDGET_S, _VERIFY_TEST_LABEL)
+    """Start scoped tests beside review and keep that invocation's promise for closeout."""
     return (
-        f"{_VERIFY_ORPHANED_JS}\n"
         f"  let {_VERIFY_TEST_RUN_VAR} = null;\n"
         "  if (!_halted) {\n"
-        "    const _testCall = (async () => { try { return await "
-        + test_call
-        + "; } catch (e) { log('scoped test leg threw: ' + String(e && e.message || e)); return null; } })();\n"
-        f"    {_VERIFY_TEST_RUN_VAR} = {race}.then((r) => _orphaned(r, {_js_string_literal(_VERIFY_TEST_LABEL)}, true));\n"
+        f"    {_VERIFY_TEST_RUN_VAR} = (async () => {{ try {{ return await {test_call}; }} catch (e) {{\n"
+        "      const reason = String(e && e.message || e);\n"
+        "      log('scoped test leg threw: ' + reason);\n"
+        f"      if ({_AGENT_EXIT_JS}.test(reason)) return {{ status: 'error', tests_run: 0, tests_failed: 0, "
+        "summary: 'harness-loss: ' + reason.slice(0, 200) };\n"
+        "      return null;\n"
+        "    } })();\n"
         "  }"
     )
 
@@ -4253,9 +4335,11 @@ def _zero_run_halt_js() -> str:
         f"  if ({r} && typeof {r} === 'object' && {r}.tests_run === 0) {{\n"
         f"    const _zrSetup = typeof {r}.first_setup_error === 'string' ? {r}.first_setup_error.trim().slice(0, 1500) : '';\n"
         f"    const _zrRef = typeof {r}.guard_refusal === 'string' ? {r}.guard_refusal.trim().slice(0, 1500) : '';\n"
+        f"    const _zrSummary = typeof {r}.summary === 'string' ? {r}.summary.trim().slice(0, 1500) : '';\n"
         f"    _halted = {{ halted: {infra}, run_id: typeof _runId === 'string' ? _runId : null, "
         "detail: 'the test leg ran zero tests; the run did not pass its tests' + (_zrSetup ? '; first setup error: ' + _zrSetup : '')"
-        " + (_zrRef ? '; guard refusal: ' + _zrRef : ''), "
+        " + (_zrRef ? '; guard refusal: ' + _zrRef : '')"
+        " + (!_zrSetup && !_zrRef && _zrSummary ? '; ' + _zrSummary : ''), "
         "next_action: 'Fix the cause named in detail first (a rerun repeats it), then refire the run.' };\n"
         f"    if ({r}.zero_run_cause === {cause}) {{\n"
         f"      _halted = {{ ..._halted, halted: {refused}, "
@@ -4266,16 +4350,14 @@ def _zero_run_halt_js() -> str:
 
 
 def _verify_judge_block_js(judge_call: str) -> str:
-    """The closing Verify block, run inside the `!_halted` guard after re-verify: await the test leg,
-    then race the judge, which reads both results."""
-    race = _bounded_js("_judgeCall", VERIFY_WALL_BUDGET_S, _VERIFY_JUDGE_LABEL)
+    """Await the test leg and then the judge, whose prompt includes both test results."""
     return (
         f"  phase({_js_string_literal(_VERIFY_PHASE_TITLE)});\n"
         f"  {_TEST_RESULT_VAR} = await {_VERIFY_TEST_RUN_VAR};\n"
         f"{_zero_run_halt_js()}\n"
         "  if (!_halted) {\n"
         f"  const _judgeCall = {judge_call};\n"
-        f"  {_FALSIFIER_RESULT_VAR} = await {race}.then((r) => _orphaned(r, {_js_string_literal(_VERIFY_JUDGE_LABEL)}, false));\n"
+        f"  {_FALSIFIER_RESULT_VAR} = await _judgeCall;\n"
         "  }"
     )
 
@@ -4377,22 +4459,19 @@ def _scoped_test_steps(
     )
 
 
-def _verify_deadline_clause() -> str:
-    """The self-bound on the verify scoped-tests agent: a deadline at 80% of VERIFY_WALL_BUDGET_S, the
-    Bash tool timeout set to it, and a test_result returned by it, since a lost `agent()` call is never cancelled."""
-    deadline_s = max(1, VERIFY_WALL_BUDGET_S * 4 // 5)
-    return (
-        f"Deadline: return your test_result within {deadline_s}s of starting, never later. "
-        f"Run every pytest command with your Bash tool timeout set to {deadline_s * 1000} ms or less; "
-        "a run the timeout kills is status: error, reported at once, not retried. "
-    )
+_VERIFY_PYTEST_TIMEOUT_MS = 240_000
+
+_VERIFY_PYTEST_TIMEOUT_CLAUSE = (
+    f"Run every pytest command with your Bash tool timeout set to {_VERIFY_PYTEST_TIMEOUT_MS} ms or less; "
+    "a run the timeout kills is status: error, reported at once, not retried. "
+)
 
 
 def _wave_verify_bound_clause() -> str:
-    """The bound on a `verify:wave-<n>` runner, appended to the runner clause: the verify deadline plus a no-investigate hang report."""
+    """Bound each wave pytest command and tell the worker how to report a hang."""
     return (
         " "
-        + _verify_deadline_clause()
+        + _VERIFY_PYTEST_TIMEOUT_CLAUSE
         + "On a hang or timeout, report status: error with summary starting 'timeout:' and the hanging "
         "test node id, at once; never investigate, re-run, isolate or probe. "
     )
@@ -4427,7 +4506,7 @@ def _verify_test_call_expr(
             scope, repo_root, typecheck, review_edits_base, owed_gates, surface, review_terminal,
             box_terms, slot_rows,
         )
-        + _verify_deadline_clause()
+        + _VERIFY_PYTEST_TIMEOUT_CLAUSE
         + "Report raw evidence; do not gate. You have no Write tool: omit sidecar_path."
         + (f" The plan is {_spec_path_for_prompt(Path(plan_path), repo_root).as_posix()}." if plan_path else "")
         + _emit_sidecar_clause(plan_path, _VERIFY_LABEL)
@@ -5490,6 +5569,7 @@ def _held_halt_record_js() -> str:
         "+ '; then re-fire (a re-fire before the holder changes is refused)' "
         f": _heldReason + '; to start them over a PARTIAL holder: ' + {form} + ', then re-fire', "
         f"...(Object.keys(_holderRec.fingerprints).length ? {{ {HOLDER_FINGERPRINT_FIELD}: _holderRec.fingerprints }} : {{}}), "
+        f"...(Object.keys(_owedMeasurements).length ? {{ owed_measurements: {{ ..._owedMeasurements }} }} : {{}}), "
         "toString() { return this.reason; } };\n"
         "  }"
     )
@@ -5531,6 +5611,7 @@ def _run_row_helper_js(
     accepted_seed: Optional[Mapping[str, str]] = None,
     satisfied_seed: Optional[Mapping[str, str]] = None,
     holder_seed: Optional[Mapping[str, Mapping[str, str]]] = None,
+    owner_rows: Optional[Mapping[str, Mapping[str, object]]] = None,
 ) -> str:
     """The ONE shared ``_runRow`` async function every DAG node's own
     ``_rows[id] = _runRow(...)`` registration calls (§ Design D4).
@@ -5625,6 +5706,7 @@ def _run_row_helper_js(
         f"  const _acceptPartial = {json.dumps(dict(accepted_seed or {}))};\n"
         f"  const _satisfiedSeed = {json.dumps(dict(satisfied_seed or {}))};\n"
         f"  const _holderOwed = {json.dumps({k: dict(v) for k, v in (holder_seed or {}).items()})};\n"
+        f"  const _rowOwn = {json.dumps({k: dict(v) for k, v in (owner_rows or {}).items()})};\n"
         f"  const _SAT_CLAIM_RE = {_satisfied_js[0]};\n"
         f"  const _SAT_REFUSAL_RE = {_satisfied_js[1]};\n"
         "  const _satisfiedReply = (r) => {\n"
@@ -5662,11 +5744,15 @@ def _run_row_helper_js(
         "    const l = String(t).split(/\\\\n|\\n/).map((x) => x.replace(/^[\\s\\\"]+/, '')).find((x) => _PREEXIST_RED_RE.test(x));\n"
         "    return l ? 'gate-blocker: outside-footprint: pre-existing red routed to the fixer leg: ' + l.replace(/[\\s\\\"}\\]\\\\]+$/, '').slice(0, 300) : null;\n"
         "  }\n"
-        "  function _gateOwedOrPytestOf(t) {\n"
+        + LATER_OWNER_JS
+        + "  function _gateOwedOrPytestOf(t) {\n"
         "    const m = _gateOwedOf(t);\n"
         "    if (m || _DEP_BLOCKED_RE.test(t)) return m;\n"
         "    if (_pytestLegOwed(t)) return 'gate-blocker: guard-denied: pytest owed to coordinator:test-runner';\n"
         "    return _preexistingRedOf(t);\n"
+        "  }\n"
+        "  function _gateOwedBookedOf(t, selfId) {\n"
+        "    return _laterOwned(_gateOwedOrPytestOf(t), selfId) || _laterOwnedRedOf(t, selfId);\n"
         "  }\n"
         # One line of why a row did not finish: the status line's own text, else
         # the first other non-status line; '' when the reply has neither.
@@ -5717,6 +5803,20 @@ def _run_row_helper_js(
         "    return m ? (m[1] || m[2]).toLowerCase() : null;\n"
         "  }\n"
         f"  const _ABSTAIN_LINE_RE = {_ABSTAIN_LINE_JS_RE};\n"
+        # invariant: a BLOCKED reply carrying the line is a required gap and stays held.
+        f"  const _OWED_MEASUREMENT_RE = {_OWED_MEASUREMENT_JS_RE};\n"
+        "  const _owedMeasurements = {};\n"
+        "  function _owedMeasurementOf(t) {\n"
+        "    if (_DEP_BLOCKED_RE.test(t)) return null;\n"
+        "    for (const l of String(t).split(/\\\\n|\\n/)) {\n"
+        "      const m = _OWED_MEASUREMENT_RE.exec(l.trim());\n"
+        "      if (m) {\n"
+        "        const w = m[1].replace(/[\\s*_`\\\"}\\]\\\\]+$/, '').replace(/\\s+/g, ' ').trim().slice(0, 300);\n"
+        "        if (w) return w;\n"
+        "      }\n"
+        "    }\n"
+        "    return null;\n"
+        "  }\n"
         "  function _abstainOf(t) {\n"
         "    for (const l of t.split(_REASON_SPLIT_RE)) {\n"
         "      const m = _ABSTAIN_LINE_RE.exec(l.trim());\n"
@@ -5778,7 +5878,8 @@ def _run_row_helper_js(
         "      const r = results[i];\n"
         "      const t = _headOf(JSON.stringify(r ?? null));\n"
         "      const settled = typeof r === 'string' && r.startsWith('ROUTED-OUT:');\n"
-        "      const _o = r != null ? _gateOwedOrPytestOf(t) : null;\n"
+        "      const _o = r != null ? _gateOwedBookedOf(t, _rowIdOf.get(deps[i])) : null;\n"
+        "      if (r != null && _owedMeasurementOf(t)) continue;\n"
         "      if (_o && _owedReleases(_o, id)) continue;\n"
         "      if (_o && await _owedDischarged(_o, id, _rowIdOf.get(deps[i]))) continue;\n"
         "      if (r != null && Object.hasOwn(_acceptPartial, _rowIdOf.get(deps[i])) && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t)) continue;\n"
@@ -5904,6 +6005,12 @@ def _run_row_helper_js(
         "      result = _familyStatusLine(id, result);\n"
         "      _text = JSON.stringify(result);\n"
         "    }\n"
+        f"    if (typeof result === 'string' && {_AT_HEAD_DONE_JS_RE}.test(_text) && !{_ANY_STATUS_JS_RE}.test(_text) "
+        f"&& !_RAN_FAIL_RE.test(result) && _trVerdictOf(_text) !== 'fail' && _trVerdictOf(_text) !== 'not_run' "
+        f"&& (_trVerdictOf(_text) === 'pass' || {_AT_HEAD_GREEN_JS_RE}.test(result))) {{\n"
+        "      result = 'DONE: ' + result.trim().replace(/^DONE\\s*/, '');\n"
+        "      _text = JSON.stringify(result);\n"
+        "    }\n"
         # The re-ask agent did no work of its own: it is shown the finished report and told that
         # work counts, and a BLOCKED answer to it is dropped so the empty turn is never graded.
         "    let _noStatusHead = '';\n"
@@ -5932,9 +6039,12 @@ def _run_row_helper_js(
         "    }\n"
         "    let incomplete = false;\n"
         "    const _hd = _headOf(_text);\n"
+        "    const _owedMeas = _owedMeasurementOf(_hd);\n"
+        "    if (_owedMeas) { _owedMeasurements[id] = _owedMeas; log(id + ': owed measurement recorded: ' + _owedMeas); }\n"
         f"    if ({_NON_DONE_STATUS_JS_RE}.test(_hd) || (_pytestLegOwed(_hd) && !{_BLOCKED_STATUS_JS_RE}.test(_hd))) {{\n"
-        "      const _owed = _gateOwedOrPytestOf(_hd);\n"
+        "      const _owed = _gateOwedBookedOf(_hd, id);\n"
         f"      if (_owed) {{ {GATE_OWED_VAR}[id] = _owed; }}\n"
+        "      else if (_owedMeas) { }\n"
         f"      else if (_reaskPartial) {{ {CHUNK_REASON_VAR}[id] = _reasonOf(result); }}\n"
         "      else {\n"
         f"        {CHUNK_REASON_VAR}[id] = _reasonOf(result);\n"
@@ -7402,14 +7512,76 @@ def _belt_run_id(script_path: Optional[str], plan_path: Optional[str]) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", stem).strip(".") or "plan-run"
 
 
+_BELT_REFUSAL_STATUSES = frozenset({"halted", "resumed"})
+_BELT_END_OF_RUN_SLOT = "end-of-run"
+
+
+def _prior_pre_planning_belt_halt(repo_root: str | Path, run_id: Optional[str]) -> bool:
+    """Whether `state/warp/<run_id>/` records a prior pre-planning or research-belt refusal halt
+    (`halted.json` at status `halted`/`resumed`, or pipeline `halted.md` without `finished.md`) that
+    invalidates cached `research-found-material.json` on refire."""
+    if not repo_root or not isinstance(run_id, str) or not run_id.strip():
+        return False
+    from coordinator_core.ops.dispatch_emit import ask_contract as _ac
+    from coordinator_core.ops.dispatch_emit import pipeline_run as _pr
+
+    pre_causes = frozenset(c for c in _ac.BELT_CAUSES if c != _ac.BELT_CAUSE_ALIGNMENT_FINDING)
+    cause_re = re.compile(
+        r"\b(?:" + "|".join(re.escape(c) for c in sorted(pre_causes)) + r"|research[_ ]belt)\b",
+        re.IGNORECASE,
+    )
+    run_dir = Path(repo_root) / "state" / "warp" / run_id
+    try:
+        raw_json = (run_dir / "halted.json").read_text(encoding="utf-8")
+    except OSError:
+        raw_json = None
+    if raw_json is not None:
+        try:
+            doc = json.loads(raw_json)
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict):
+            status = str(doc.get("status") or "").strip().lower()
+            if status not in _BELT_REFUSAL_STATUSES:
+                return False
+            halted = str(doc.get("halted") or "").strip().lower()
+            slot = str(doc.get("slot") or "").strip().lower()
+            cause = str(doc.get("cause") or "").strip().lower()
+            reason = str(doc.get("reason") or "")
+            reason_lower = reason.lower()
+            if (
+                slot == _BELT_END_OF_RUN_SLOT
+                or cause == _ac.BELT_CAUSE_ALIGNMENT_FINDING
+                or _ac.BELT_CAUSE_ALIGNMENT_FINDING in reason_lower
+                or reason_lower.lstrip().startswith("end-of-run research belt:")
+            ):
+                return False
+            if halted == _ac.HALT_RESEARCH_BELT:
+                return True
+            if halted == _ac.HALT_REFUSAL:
+                return cause in pre_causes or cause_re.search(reason) is not None
+            return False
+    if (run_dir / _pr.FINISHED_REL).is_file():
+        return False
+    try:
+        raw_md = (run_dir / _pr.HALTED_REL).read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return False
+    if not raw_md or raw_md == _ac.BELT_CAUSE_ALIGNMENT_FINDING or _BELT_END_OF_RUN_SLOT in raw_md:
+        return False
+    return raw_md == _ac.HALT_RESEARCH_BELT or raw_md in pre_causes or cause_re.search(raw_md) is not None
+
+
 def _found_material_present(repo_root: Path, run_id: str) -> bool:
     """Whether the run dir already holds a parseable `research-found-material.json` carrying a `findings` or `thin_corpus` list: a completed
-    pre-planning pass, even one whose lists are both empty (a degraded index)."""
+    pre-planning pass, even one whose lists are both empty (a degraded index), not invalidated by a prior pre-planning research-belt refusal halt."""
     try:
         doc = json.loads((repo_root / "state" / "warp" / run_id / "research-found-material.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(doc, dict) and any(isinstance(doc.get(k), list) for k in ("findings", "thin_corpus"))
+    if not (isinstance(doc, dict) and any(isinstance(doc.get(k), list) for k in ("findings", "thin_corpus"))):
+        return False
+    return not _prior_pre_planning_belt_halt(repo_root, run_id)
 
 
 def _sizing_tshirt(repo_root: Path, sizing_rel: str) -> Optional[str]:
@@ -7486,7 +7658,7 @@ def resolve_plan_belts(
     pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
     end, end_issues = pick(_belts.SLOT_END_OF_RUN)
     mandatory = bool(owed)
-    if not (pre or end or mandatory):
+    if not (pre or end):
         return None
     run_id = _belt_run_id(script_path, plan_path)
     return ResearchBelts(
@@ -7861,6 +8033,7 @@ def compose_script(
                 },
                 satisfied_seed=_satisfied_seed(widen_run_dir, repo_root, absorb_run_id, plan_text),
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
+                owner_rows=owner_seed(flat_rows, _row_plans),
             )
         )
 
@@ -7884,8 +8057,7 @@ def compose_script(
         belt_run_id = _belt_run_id(script_path, plan_path)
         belt_pre = _belt_legs.pre_planning_leg_js(
             belts.pre, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_PRE_PHASE,
-            research=False, spawn=belts.pre_mode == _pc.PRE_RUN,
-            mandatory=belts.mandatory, tshirt_js=belts.tshirt_js,
+            spawn=belts.pre_mode == _pc.PRE_RUN,
         )
         belt_agents = (len(belts.pre) if belt_pre and belts.pre_mode == _pc.PRE_RUN else 0) + (
             len(belts.end) if terminal_commit else 0
@@ -7896,7 +8068,7 @@ def compose_script(
                     f"  const _runId = {_js_string_literal(belt_run_id)};",
                     f"  const _sizingRel = {_js_string_literal(belts.sizing_rel)};",
                     f"  const REPO_ROOT = {_js_string_literal(belts.repo_root)};",
-                    *_belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues, mandatory=belts.mandatory),
+                    *_belt_legs.prelude_js(belts.pre, belts.end, issues=belts.issues),
                     *(["  " + line if line else line for line in belt_pre]),
                     "  if (_halted && typeof _halted === 'object') Object.defineProperty(_halted, 'toString', "
                     "{ value: () => String(_halted.reason ?? _halted.halted), enumerable: false, configurable: true });",
@@ -8182,11 +8354,10 @@ def compose_script(
         marker_rows, marker_pathspecs, marker_prefixes = _widen_marker_scope(
             flat_rows, row_pathspecs, row_prefixes, commit_scope, repo_root
         )
-    if belts_on and (belts.end or belts.mandatory) and terminal_commit:
+    if belts_on and belts.end and terminal_commit:
         belt_changed = list(dict.fromkeys(p for paths in marker_pathspecs.values() for p in paths))
         belt_end = _belt_legs.end_of_run_leg_js(
             belts.end, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_END_PHASE,
-            mandatory=belts.mandatory, tshirt_js=belts.tshirt_js,
         )
         phase_titles.append(_pc.BELT_END_PHASE)
         body_blocks.append(
@@ -8547,7 +8718,7 @@ def compose_script(
                 falsifier_var = _FALSIFIER_RESULT_VAR
         elif verify_merge:
             # The scoped tests start beside review and re-verify; the judge runs after re-verify and
-            # reads both results. Each call is raced against the verify wall-time budget.
+            # reads both results.
             phase_titles.remove(CRITERION_JUDGE_PHASE_TITLE)
             phase_titles.append(_VERIFY_PHASE_TITLE)
             verify_launch_block = _verify_test_launch_js(
@@ -8600,6 +8771,7 @@ def compose_script(
             body_blocks[row_helper_index] = _run_row_helper_js(
                 agent_type_host, plan_path if seam_leg else None, "false", repo_root=repo_root,
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
+                owner_rows=owner_seed(flat_rows, _row_plans),
             )
         body_blocks.append(
             "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) { _halted = _r; _haltedByHold = true; } }"
@@ -8749,6 +8921,14 @@ _BG_PATH_JS_RE = r'/' + _bg_isolation.REFUSED_TOKEN + r':[ \t]*((?:[^\s"\\]|\\\\
 #: ``N failed`` count. Such a reply is never re-routed.
 _RAN_FAIL_JS_RE = r'/\bFAIL(?:ED)?\b|\b[1-9]\d* (?:tests? )?failed\b/'
 
+#: A colon-less `DONE (work already at HEAD ...)` / `DONE (nothing changed ...)` reply line, the at-HEAD note
+#: spelling of ask_compose's ``_AT_HEAD_NO_SHA_RE``; the leading `work ` is the executor's own phrasing.
+_AT_HEAD_DONE_JS_RE = r'/(?:^"?|\n|\\n)\s*DONE \((?:work )?(?:already at HEAD|nothing changed)\b/i'
+
+#: Green acceptance stated in prose on an at-HEAD DONE reply: a pass word not preceded by a negation
+#: (`not `, `n't `, `cannot `) or a zero count (`0 `).
+_AT_HEAD_GREEN_JS_RE = r"/(?<!not )(?<!n't )(?<!cannot )(?<!\b0 )\bpass(?:ed|es)?\b/i"
+
 #: A ``CHECKPOINT: <path>`` status line leading the reply or any line of it; group 1 is the path.
 _CHECKPOINT_JS_RE = (
     rf'/{_LINE_START_JS}\s*[*_`]{{0,2}}{CHECKPOINT_STATUS}[*_`]{{0,2}}:\s*`?([^\s`"*\\]+)/'
@@ -8761,6 +8941,16 @@ _BLOCKED_STATUS_JS_RE = (
     rf'/{_LINE_START_JS}\s*[*_`]{{0,2}}BLOCKED[*_`]{{0,2}}:'
     rf'|{_LINE_START_JS}{_STATUS_FIELD_JS}BLOCKED\b'
     r'|<exit-status>BLOCKED<\/exit-status>/'
+)
+
+#: An `Owed measurement: <what>` line of an executor reply (one already trimmed line); group 1 is the measurement.
+_OWED_MEASUREMENT_JS_RE = r'/^"?\s*[*_`]{0,2}Owed measurement[*_`]{0,2}:\s*(.+)$/i'
+
+#: Return-contract clause: an optional measurement the row could not take is reported, never a BLOCKED.
+_OPTIONAL_MEASUREMENT_CLAUSE = (
+    "An optional measurement you could not take (a full benchmark, a slot-only run) is reported on its own line "
+    "`Owed measurement: <what>` with your status DONE; it is never BLOCKED, and dependents proceed. "
+    "A measurement the row's acceptance requires stays a BLOCKED."
 )
 
 #: One non-DONE status line, tested and stripped per line by ``_reasonOf``:

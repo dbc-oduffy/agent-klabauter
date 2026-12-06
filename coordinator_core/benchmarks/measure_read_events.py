@@ -1,6 +1,6 @@
 """
 coordinator_core.benchmarks.measure_read_events -- C5 cold-start read_events
-measurement against the DR-215 per-op budget (AC3).
+measurement against the per-op budget (AC3).
 
 Purpose: measures `coordinator_core.tracker_store.read_events`'s cold-start
 (interpreter-spawn-to-exit) latency across ALL shards under a synthetic
@@ -12,7 +12,7 @@ fixture tree, and produces the numbers AC3 requires:
      transcribed into a commit message.
   1. A measured figure at a STATED (events_per_shard, shard_count) pair.
   2. The extrapolated total-event count at which that figure would breach the
-     DR-215 per-op budget, at the SAME stated shard count -- linear
+     per-op budget, at the SAME stated shard count -- linear
      extrapolation from two measured points (see `_extrapolate_breach`),
      flagged as noise-dominated when the delta is not large relative to the
      combined sample stdev, and returning an explicit sentinel rather than a
@@ -29,7 +29,7 @@ See docs/plans/2026-07-28-sat-01-sovereign-tracker-substrate.md § C5 / AC3.
 
 Uses the EXISTING harness building blocks rather than a parallel measurement
 path: `coordinator_core.benchmarks.budget.resolve_budget` resolves the
-DR-215 COMPUTE_ONLY tier budget from `budget-manifest.json` (`read_events`
+COMPUTE_ONLY tier budget from `budget-manifest.json` (`read_events`
 has no per-op override, so it resolves via the tier default -- see
 `_read_events_probe.py`'s docstring for why it is not a registered op in the
 first place), and the subprocess-timing shape mirrors

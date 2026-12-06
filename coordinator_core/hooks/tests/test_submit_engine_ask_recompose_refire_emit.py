@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.emission_receipt import emission_receipt_path
 from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM
+from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_twin_calls_no_workflow
 from coordinator_core.ops.dispatch_emit.tests.test_refire_inherits_halted_base import (  # noqa: F401
     ASK,
     REL,
@@ -88,7 +89,7 @@ def test_the_recompose_refire_emits_the_run_the_hook_resolved_when_the_lookup_mo
     reply = op._dispatch_emit({**child.emit_params, LAUNCHER_CHILD_EMIT_PARAM: True}, repo_root=repo)
 
     assert reply["run_id"] == WARP
-    assert "workflow(" not in Path(reply["path"]).read_text(encoding="utf-8")
+    assert_twin_calls_no_workflow(Path(reply["path"]).read_text(encoding="utf-8"))
 
 
 def test_the_recompose_refire_emits_when_the_lookup_did_not_move(repo, composed, monkeypatch):

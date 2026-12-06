@@ -65,8 +65,9 @@ script in this directory.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Callable, Optional
+
+from coordinator_core._settings_home import settings_home
 
 from .story import STRICTEST_STORY, Story, resolve_environment_story
 
@@ -108,25 +109,8 @@ _SENTINEL_FILENAME = "environment-sentinel"
 
 
 def _resolve_settings_home() -> str:
-    """Resolve the coordinator-claude settings-home root as a plain string
-    path, built entirely with `os.path.join` (Windows-safe, no literal
-    `/`).
-
-    Precedence, bit-for-bit the same as every other self-contained hook
-    script in this directory that resolves settings-home on its own (see
-    `session-start-announce-job-mode.py::resolve_settings_home`,
-    `pickup-autofire.py`, `mise-autofire.py`): an explicit
-    `COORDINATOR_SETTINGS_HOME` override is used AS-IS; otherwise
-    `CLAUDE_HOME` (or `HOME`) joined with the fixed
-    `.coordinator-claude-settings` suffix. Each hook script in this
-    directory carries its own copy of this precedence rather than sharing
-    one import, matching this directory's own stated single-file-module
-    convention -- this module's copy is no exception."""
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return override
-    base = os.environ.get("CLAUDE_HOME") or str(Path.home())
-    return os.path.join(base, ".coordinator-claude-settings")
+    """The settings-home root as a plain string path."""
+    return str(settings_home())
 
 
 def default_registry_path() -> str:
@@ -155,10 +139,13 @@ def resolve_selected_story(
     NEVER raises and NEVER returns `None`, by the same guarantee the
     delegated call already carries: every failure mode terminates at
     `STRICTEST_STORY`."""
-    if registry_path is None:
-        registry_path = default_registry_path()
-    if sentinel_path is None:
-        sentinel_path = default_sentinel_path()
+    try:
+        if registry_path is None:
+            registry_path = default_registry_path()
+        if sentinel_path is None:
+            sentinel_path = default_sentinel_path()
+    except Exception:
+        return STRICTEST_STORY
     return resolve_environment_story(
         registry_path=registry_path,
         sentinel_path=sentinel_path,

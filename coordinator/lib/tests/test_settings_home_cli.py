@@ -32,6 +32,8 @@ CLAUDE_HOME_PY = _REPO_ROOT / "coordinator" / "lib" / "claude-home" / "_claude_h
 # sibling checkout is unavailable on this machine.
 _CLI_REL = "coordinator/templates/bin/coordinator-settings-home"
 
+_SETTINGS_DIR_NAMES = {".agent-coordinator-settings", ".coordinator-claude-settings"}
+
 
 def _resolve_cli() -> Path | None:
     from coordinator_core.content_root import read_content_root
@@ -135,15 +137,14 @@ def test_t9_python_coordinator_settings_home_wins(tmp_path):
 
 def test_t10_python_claude_home_relative_fallback(tmp_path):
     claude_home = tmp_path / "t10-ch"
-    expected = claude_home / ".coordinator-claude-settings"
     rc, out = _run_py(tmp_path / "fakehome", "settings-home", {"CLAUDE_HOME": str(claude_home)})
     assert rc == 0
-    assert out == str(expected)
+    assert Path(out).parent == claude_home
+    assert Path(out).name in _SETTINGS_DIR_NAMES
 
 
 def test_t11_python_sandbox_redirect_via_claude_home(tmp_path):
     sandbox = tmp_path / "t11-sandbox"
-    expected = sandbox / ".coordinator-claude-settings"
     env = dict(os.environ)
     env.pop("COORDINATOR_SETTINGS_HOME", None)
     env["HOME"] = str(sandbox)
@@ -156,7 +157,8 @@ def test_t11_python_sandbox_redirect_via_claude_home(tmp_path):
         creationflags=_CREATIONFLAGS,
     )
     assert result.returncode == 0
-    assert result.stdout.strip() == str(expected)
+    assert Path(result.stdout.strip()).parent == sandbox
+    assert Path(result.stdout.strip()).name in _SETTINGS_DIR_NAMES
 
 
 def test_t12_python_machine_local_delegates_to_settings_home(tmp_path):

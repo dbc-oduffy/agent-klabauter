@@ -132,6 +132,15 @@ def _load_entry():
 _OP_CALLS = 0
 
 
+def _engine_failure_text(tool: str, exc: BaseException) -> str:
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+    except ImportError:
+        return f"engine route: {tool} did not run because the client transport could not be loaded. The work did not run."
+    return engine_failure.message(tool, exc, effect=engine_failure.EFFECT_NOT_RUN)
+
+
 def _invoke(repo_root: Path, op: str, params: dict) -> dict:
     """One op call over the warm client transport — a bounded op under its own budget, never a
     `coordinator-invoke.py` subprocess and never an in-process dispatch.
@@ -147,10 +156,7 @@ def _invoke(repo_root: Path, op: str, params: dict) -> dict:
         import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
         import cc_invoke
     except Exception as exc:
-        raise ValueError(
-            f"{op}: client transport unresolvable: {exc} — set COORDINATOR_ENGINE_ROOT to the "
-            "engine checkout or run the settings-home `mise-prep-run` launcher"
-        )
+        raise ValueError(_engine_failure_text(op, exc))
     try:
         result = cc_invoke.cc_invoke(op, params, str(repo_root))
     except Exception as exc:
@@ -265,7 +271,7 @@ def _emit_residue(repo_root: Path, rows: list[dict], seam_fix: dict) -> tuple[li
         cc_invoke.require_engine_on_path(__file__)
         from coordinator_core.cli_entry import recording_declared_writes
     except Exception as exc:
-        raise ValueError(f"residue workflow: coordinator_core unresolvable: {exc}")
+        raise ValueError(_engine_failure_text("mise-prep-run residue workflow", exc))
     with recording_declared_writes(cwd=str(repo_root)):
         return _write_residue(repo_root, rows, seam_fix)
 
@@ -292,7 +298,7 @@ def _write_residue(repo_root: Path, rows: list[dict], seam_fix: dict) -> tuple[l
         from coordinator_core.session.declared_writes import declare_write
         from coordinator_core.roadmap import mise_residue
     except Exception as exc:
-        raise ValueError(f"residue workflow: coordinator_core unresolvable: {exc}")
+        raise ValueError(_engine_failure_text("mise-prep-run residue workflow", exc))
 
     run_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
@@ -702,7 +708,7 @@ def _apply_rulings(repo_root: Path, source: str, refuse) -> int:
         cc_invoke.require_engine_on_path(__file__)
         from coordinator_core.roadmap import mise_residue
     except Exception as exc:  # noqa: BLE001
-        return refuse(f"coordinator_core unresolvable: {exc}")
+        return refuse(_engine_failure_text("mise-prep-run --apply-rulings", exc))
     params = {
         "run_id": payload.get("run_id", ""),
         "on": datetime.now(timezone.utc).strftime("%Y-%m-%d"),

@@ -1124,7 +1124,16 @@ def _sweep_memo_push_pending(
         except Exception:  # noqa: BLE001 -- sweep_repos promises never to raise
             continue
         for record in records:
-            if _memo_push_pending.is_exhausted(record):
+            if not _memo_push_pending.is_due(record, time.time()):
+                try:
+                    if _memo_push_pending.claim_held_notice(record, time.time()):
+                        log_failure(
+                            str(sender), head_branch(sender) or "<unknown>", "cadence-sweep",
+                            "memo-push-held", int(record.get("attempts", 0)),
+                            str(record.get("last_error", ""))[:500], "", unconfirmed=False,
+                        )
+                except Exception:  # noqa: BLE001 -- a held notice must never raise
+                    pass
                 continue
             try:
                 ceiling = resolve_push_ceiling(
@@ -1309,6 +1318,28 @@ def sweep_repos(
     )
 
 
+_REALPATH_TTL_SECS = 120.0
+_REALPATH_MEMO_MAX = 512
+_realpath_memo: "dict[str, tuple[float, Path]]" = {}
+
+
+def _resolved(path: Path) -> Path:
+    """`path.resolve()`, memoised per path string for `_REALPATH_TTL_SECS` (a realpath is a filesystem walk)."""
+    key = str(path)
+    now = time.monotonic()
+    hit = _realpath_memo.get(key)
+    if hit is not None and now - hit[0] < _REALPATH_TTL_SECS:
+        return hit[1]
+    resolved = path.resolve()
+    if len(_realpath_memo) >= _REALPATH_MEMO_MAX:
+        for stale in [k for k, (t, _p) in _realpath_memo.items() if now - t >= _REALPATH_TTL_SECS]:
+            _realpath_memo.pop(stale, None)
+        if len(_realpath_memo) >= _REALPATH_MEMO_MAX:
+            _realpath_memo.clear()
+    _realpath_memo[key] = (now, resolved)
+    return resolved
+
+
 def registry_sweep_repos(served: Iterable[Union[str, Path]]) -> list:
     """Served repos first, then the machine registry's repos: existing
     directories only, deduplicated by resolved path. An unreadable registry
@@ -1322,7 +1353,7 @@ def registry_sweep_repos(served: Iterable[Union[str, Path]]) -> list:
         path = Path(raw)
         try:
             if path.is_dir():
-                seen.setdefault(path.resolve(), path)
+                seen.setdefault(_resolved(path), path)
         except OSError:
             continue
     return list(seen.values())

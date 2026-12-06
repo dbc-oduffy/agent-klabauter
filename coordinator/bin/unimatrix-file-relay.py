@@ -5,7 +5,7 @@ refuses put/get, and this one refuses every message mode.
 
 authorized_keys line (restrict = no pty, no forwarding; key body elided; absolute interpreter and script
 paths, `--peer` pinning the calling member's box). `unimatrix-install.py --install` prints the exact form:
-  restrict,command="/usr/bin/python3 /home/me/.coordinator-claude-settings/unimatrix/unimatrix-file-relay.py --peer <box>" ssh-ed25519 <key-body> unimatrix
+  restrict,command="/usr/bin/python3 /home/me/.agent-coordinator-settings/unimatrix/unimatrix-file-relay.py --peer <box>" ssh-ed25519 <key-body> unimatrix
 
 Modes, read from SSH_ORIGINAL_COMMAND:
   put <name>   read one uncompressed tar on stdin (first member MANIFEST.sha256, one "<sha256>  <relpath>"

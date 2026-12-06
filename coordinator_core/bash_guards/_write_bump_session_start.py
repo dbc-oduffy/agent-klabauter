@@ -207,7 +207,7 @@ def _ensure_initialised_session_dir(
     measured 65.3% capture miss (`init`'s Guard-1 leg (b), `2a4f8b918`) reads the
     harness parent, which is exactly what this hook has. `init` is also
     spawn-free (both `head_at_start` and `branch` are in-process `.git/HEAD`
-    reads — see its own docstring's DR-344 note), so hosting it here costs the
+    reads — see its own docstring), so hosting it here costs the
     SessionStart fan-in no process creations; `sessions_base` is handed over
     PRE-RESOLVED from the caller's own `sessions_dir(launch_cwd)` so it is not
     resolved a second time.

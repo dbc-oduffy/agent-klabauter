@@ -32,7 +32,7 @@ REL = "docs/plans/2026-09-07-fixture.md"
 _PREPPED_FM = """census: []
 capabilities: []
 prime_exit_criterion:
-  statement: the op reports per class
+  statement: "`coordinator-invoke plan_prep_gate` reports per class; `python -m pytest coordinator_core/ops/tests/test_plan_prep_gate.py` passes"
   derived_from: state/sizings/2026-09-07-fixture.yaml
 """
 
@@ -385,7 +385,7 @@ _SLOW_CENSUS_FM = """census:
     result: "1"
 capabilities: []
 prime_exit_criterion:
-  statement: the op reports per class
+  statement: "`coordinator-invoke plan_prep_gate` reports per class; `python -m pytest coordinator_core/ops/tests/test_plan_prep_gate.py` passes"
   derived_from: state/sizings/2026-09-07-fixture.yaml
 """
 

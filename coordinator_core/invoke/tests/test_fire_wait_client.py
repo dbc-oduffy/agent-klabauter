@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from io import StringIO
 import time
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -92,9 +93,9 @@ def test_headless_views_stream_on_the_requested_channel_and_refresh_the_owned_ti
 
     session_id = "test-codex-session"
     monkeypatch.setenv("CODEX_SESSION_ID", session_id)
-    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda _self, _sid, _cwd: (None, "run-1", FIRE_ID))
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda _self, _sid, _cwd: (None, "run-1", FIRE_ID), raising=False)
     refreshes = []
-    monkeypatch.setattr(hook, "handle", lambda payload, event: refreshes.append((payload, event)))
+    monkeypatch.setattr(hook, "refresh_on_change", lambda event, cwd: refreshes.append((event["run_id"], cwd)))
     identity = {"fire_id": FIRE_ID, "run_id": "run-1"}
     working = dict(_reply("running"), run_view={**identity, "stage": "staged", "phase": "review"})
     failed = dict(
@@ -118,7 +119,7 @@ def test_headless_views_stream_on_the_requested_channel_and_refresh_the_owned_ti
         assert stderr_events == []
     else:
         assert stdout_rows == [failed]
-    assert refreshes == [({"session_id": session_id, "cwd": REPO}, hook.WORKFLOW_PROGRESS)] * 2
+    assert refreshes == [("run-1", REPO)] * 2
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -284,3 +285,129 @@ def test_other_ops_on_the_warm_server_leg_are_still_served(tmp_path, monkeypatch
 
     assert code == 0
     assert stdout.strip()
+
+
+def _view(stage, freshness="live", terminal_outcome=None):
+    return {
+        "run_id": "run-1", "fire_id": FIRE_ID, "stage": stage, "phase": None,
+        "freshness": freshness, "terminal_outcome": terminal_outcome,
+        "next_action": f"after {stage}", "observed_at": None,
+    }
+
+
+def _stage_events(stderr):
+    return [json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"')]
+
+
+def test_stage_sequence_writes_one_stderr_line_per_transition_then_one_final_reply(monkeypatch):
+    stages = ["sizing", "scouting", "scouting", "review"]
+    replies = [dict(_reply("running"), run_view=_view(s)) for s in stages] + [
+        dict(_reply("exited"), run_view=_view("landed", "terminal", "landed"))
+    ]
+    _install_fake_engine(monkeypatch, replies)
+
+    stdout, stderr, code = _run({"fire_id": FIRE_ID})
+
+    assert code == 0
+    assert [e["stage"] for e in _stage_events(stderr)] == ["sizing", "scouting", "review", "landed"]
+    assert len(stdout.strip().splitlines()) == 1 and "event" not in json.loads(stdout)
+
+
+def test_restarted_wait_names_the_current_stage_first(monkeypatch):
+    _install_fake_engine(monkeypatch, [dict(_reply("running"), run_view=_view("review")), _reply("exited")])
+
+    _stdout, stderr, _code = _run({"fire_id": FIRE_ID})
+
+    assert _stage_events(stderr)[0]["stage"] == "review"
+
+
+def test_stream_puts_stage_lines_and_the_final_reply_on_stdout_in_order(monkeypatch):
+    _install_fake_engine(
+        monkeypatch,
+        [dict(_reply("running"), run_view=_view("review")),
+         dict(_reply("exited"), run_view=_view("landed", "terminal", "landed"))],
+    )
+
+    stdout, stderr, code = _run({"fire_id": FIRE_ID}, stream=True)
+
+    assert code == 0
+    rows = [json.loads(line) for line in stdout.splitlines()]
+    assert [r.get("event") for r in rows] == ["stage", "stage", None]
+    assert rows[-1]["state"] == "exited"
+    assert _stage_events(stderr) == []
+
+
+def test_on_transition_callback_replaces_the_default_stage_writer():
+    seen = []
+    ticks = iter([
+        {"result": dict(_reply("running"), run_view=_view("sizing"))},
+        {"result": dict(_reply("exited"), run_view=_view("landed", "terminal", "landed"))},
+    ])
+
+    invoke_main._wait_for_fire(
+        {"id": 1, "params": {"fire_id": FIRE_ID}},
+        dispatch_tick=lambda _m: next(ticks),
+        sleep=lambda _s: None,
+        on_transition=seen.append,
+    )
+
+    assert [e["stage"] for e in seen] == ["sizing", "landed"]
+
+
+def test_failed_fire_stage_line_is_lookup_ok_with_failed_outcome_and_final_exit_one(monkeypatch):
+    failed = dict(
+        _reply("exited"), outcome="failed", exit_code=1, commit_sha=None, reason="boom",
+        run_view=_view("review", "terminal", "failed"),
+    )
+    _install_fake_engine(monkeypatch, [failed])
+
+    stdout, stderr, code = _run({"fire_id": FIRE_ID})
+
+    stage_line, = _stage_events(stderr)
+    assert code == 1
+    assert stage_line["lookup"] == "ok" and stage_line["terminal_outcome"] == "failed"
+    assert json.loads(stdout)["exit_code"] == 1
+
+
+@pytest.mark.parametrize(("binding", "event_fire", "event_run", "refreshes"), [
+    ((None, "run-1", FIRE_ID), FIRE_ID, "run-1", 1),
+    ((None, "run-other", "fire-other"), FIRE_ID, "run-1", 0),
+    ((None, "run-1", "fire-other"), FIRE_ID, "run-1", 0),
+    ((None, "run-other", FIRE_ID), FIRE_ID, "run-1", 0),
+    ((None, "run-1", FIRE_ID), None, "run-1", 0),
+    (None, FIRE_ID, "run-1", 0),
+], ids=["owned", "foreign-pair", "same-run-other-fire", "other-run-same-fire", "no-fire", "unbound"])
+def test_title_repaints_only_for_the_bound_run_and_fire_and_the_stage_line_always_lands(
+    monkeypatch, binding, event_fire, event_run, refreshes
+):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    monkeypatch.setenv("CODEX_SESSION_ID", "test-codex-session")
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda _self, _sid, _cwd: binding, raising=False)
+    painted = []
+    monkeypatch.setattr(hook, "refresh_on_change", lambda event, cwd: painted.append(event))
+    sink = StringIO()
+    event = {"event": "stage", "lookup": "ok", "fire_id": event_fire, "run_id": event_run, "stage": "review"}
+
+    invoke_main._stage_line_and_title(REPO, sink)(event)
+
+    assert json.loads(sink.getvalue()) == event
+    assert len(painted) == refreshes
+
+
+class _BrokenStream:
+    def write(self, _text):
+        raise BrokenPipeError("stage stream closed")
+
+    def flush(self):
+        raise BrokenPipeError("stage stream closed")
+
+
+def test_broken_stage_stream_drops_the_stage_line_and_the_final_receipt_still_prints(monkeypatch):
+    _install_fake_engine(monkeypatch, [_reply("running"), _reply("exited")])
+    monkeypatch.setattr(invoke_main.sys, "stderr", _BrokenStream())
+    invoke_main._write_stage_line({"event": "stage"})
+    stdout, _stderr, code = _run({"fire_id": FIRE_ID})
+    lines = stdout.strip().splitlines()
+    assert code == 0 and len(lines) == 1 and json.loads(lines[0])["fire_id"] == FIRE_ID

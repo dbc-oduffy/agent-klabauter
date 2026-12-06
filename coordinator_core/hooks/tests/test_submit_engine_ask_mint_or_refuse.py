@@ -80,7 +80,7 @@ def test_overrun_after_mint_without_the_script_rides_a_deferred_start_through_th
     script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
     text = script.read_text(encoding="utf-8")
     assert script.parent == repo / "scratch" / "warp" and "dispatch.minted_run" in text and RUN_ID in text
-    assert "dispatch.emit" not in text  # the minted run is started, never re-emitted into a duplicate
+    assert "PARAMS_FILE" not in text and "preminted_run_id" not in text
 
 
 def test_overrun_before_mint_mints_nothing(repo, monkeypatch):
@@ -164,6 +164,7 @@ def test_marker_published_as_the_budget_runs_out_still_rides_an_allow_with_the_c
 
 
 PEER_RUN = "ask-20261102T200001-c84894"
+SIBLING_RUN = "ask-20261102T200002-a1b2c3"
 
 
 def test_a_peer_sessions_run_minted_during_the_overrun_is_never_named_or_started(repo, monkeypatch):
@@ -172,8 +173,16 @@ def test_a_peer_sessions_run_minted_during_the_overrun_is_never_named_or_started
     monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
     release = threading.Event()
 
+    def peer() -> None:
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        run_token.WRITE_GATE.set(None)  # another submission's thread: it publishes through no gate of this call
+        _mint(repo, script=True, run_id=PEER_RUN, session_id="sess-peer")
+
     def emit(params, r):
-        _mint(r, script=True, run_id=PEER_RUN, session_id="sess-peer")
+        thread = threading.Thread(target=peer)
+        thread.start()
+        thread.join()
         release.wait(30)
         return {}
 
@@ -186,10 +195,21 @@ def test_a_peer_sessions_run_minted_during_the_overrun_is_never_named_or_started
         assert PEER_RUN not in Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
 
 
-def test_answer_deadline_names_only_this_sessions_runs(repo):
-    _mint(repo, script=True)
+def test_answer_deadline_names_only_the_runs_this_calls_gate_published(repo):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    gate = run_token.WriteGate()
+    reset = run_token.WRITE_GATE.set(gate)
+    try:
+        _mint(repo, script=True)
+    finally:
+        run_token.WRITE_GATE.reset(reset)
     _mint(repo, script=True, run_id=PEER_RUN, session_id="sess-peer")
-    call = {"t0": time.monotonic(), "wall0": time.time() - 5, "roots": [repo], "minted": [], "session": "sess-real-emit"}
+    _mint(repo, script=True, run_id=SIBLING_RUN)  # this call's session, published by another call
+    call = {
+        "t0": time.monotonic(), "wall0": time.time() - 5, "roots": [repo], "minted": [], "session": "sess-real-emit",
+        "gate": gate, "gates": [],
+    }
     assert mod._minted_since_start(call) == [RUN_ID]
     assert mod._token_run_ids_since(call, time.monotonic() + 1.0) == [RUN_ID]
 

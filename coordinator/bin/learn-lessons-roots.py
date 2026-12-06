@@ -79,28 +79,27 @@ def _fallback_claude_home() -> str:
     return os.path.join(base, ".claude")
 
 
+def _engine_failure_text(exc: BaseException) -> str:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    import engine_failure
+
+    return engine_failure.message(
+        "learn-lessons-roots", exc, effect="Only the default $CLAUDE_HOME root was listed; the run continues."
+    )
+
+
 def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
-    except RuntimeError as exc:
-        print(f"learn-lessons-roots.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        print(_fallback_claude_home())
-        return 0
-    except ImportError as exc:
-        print(
-            f"learn-lessons-roots.sh: coordinator_core.cli_entry not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text(exc), file=sys.stderr)
         print(_fallback_claude_home())
         return 0
 
     try:
         code = run_op_main("coordinator_core.ops.learn_lessons_roots", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(
-            f"learn-lessons-roots.sh: coordinator_core.ops.learn_lessons_roots not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(exc), file=sys.stderr)
         print(_fallback_claude_home())
         return 0
 

@@ -3572,7 +3572,7 @@ def _apply_takeover(
 #: ``liveness.session_live_with_basis`` bases that are a POSITIVE dead verdict
 #: (a witness proved the holder gone), as opposed to a bare not-live read on
 #: recency, ``unknown`` or a missing record.
-_POSITIVE_DEAD_BASES = frozenset({"host-gone", "harness-registry-superseded"})
+_POSITIVE_DEAD_BASES = frozenset({"host-gone", "harness-registry-superseded", "terminal-receipt"})
 
 
 def _handoff_takeover_ground(
@@ -3606,7 +3606,7 @@ def take_over_handoff_claim(
 
     Grants only over a holder with relinquishment evidence, or whose recorded
     ``session_id`` reads not-live on a positive dead basis (``host-gone``,
-    ``harness-registry-superseded``). Never grants over a live holder, a bare
+    ``harness-registry-superseded``, ``terminal-receipt``). Never grants over a live holder, a bare
     not-live verdict (recency, ``unknown``, missing record) or a pid-only
     claim (DR-205's pid-only inversion); ``justification`` is the PM
     authorisation record, required, and is not a liveness override.

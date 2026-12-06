@@ -61,6 +61,7 @@ import pytest
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
+from coordinator_core._settings_home import default_settings_home
 from coordinator_core.benchmarks.process_time import IS_WINDOWS, LiveTreeAccountant
 from coordinator_core.benchmarks.isolated_clone import (
     close_clone_job,
@@ -87,8 +88,7 @@ WINDOWS = 3
 window's figure is a point estimate with no way to see its own noise."""
 
 _INSTALLED_DOOR_EXE = (
-    Path(os.path.expanduser("~"))
-    / ".coordinator-claude-settings"
+    default_settings_home(Path(os.path.expanduser("~")))
     / "bin"
     / "coordinator-invoke.exe"
 )

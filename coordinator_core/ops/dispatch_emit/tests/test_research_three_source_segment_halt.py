@@ -147,7 +147,7 @@ def _close(repo: Path, params: dict) -> dict:
     sizing = params.get("sizing")
     if sizing:
         (repo / sizing).parent.mkdir(parents=True, exist_ok=True)
-        (repo / sizing).write_text("sizing\n", encoding="utf-8")
+        (repo / sizing).write_text("sizing: stub\n", encoding="utf-8")
     return asyncio.run(_handler(params, repo / ".git"))
 
 

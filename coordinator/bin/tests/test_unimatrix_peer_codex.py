@@ -249,7 +249,8 @@ async def read_client_frame(reader):
     return b0 & 0x0F, data
 
 
-def make_server(thread_id, calls, big=False, fail_resume=False, hang=False, queue_result='ok'):
+def make_server(thread_id, calls, big=False, fail_resume=False, hang=False, queue_result='ok', disconnect=False,
+                turn_status="inProgress", steer_result="ok"):
     async def handle(reader, writer):
         head = (await reader.readuntil(b"\r\n\r\n")).decode()
         key = [l.split(": ", 1)[1] for l in head.split("\r\n") if l.lower().startswith("sec-websocket-key")][0]
@@ -265,6 +266,8 @@ def make_server(thread_id, calls, big=False, fail_resume=False, hang=False, queu
                 op, data = await read_client_frame(reader)
                 if op == 0x8:
                     break
+                if op == 0xA:  # pong answering the mid-turn ping
+                    continue
                 msg = json.loads(data)
                 calls.append(msg)
                 m = msg.get("method")
@@ -279,6 +282,16 @@ def make_server(thread_id, calls, big=False, fail_resume=False, hang=False, queu
                         capture = msg["params"]["clientUserMessageId"] if queue_result == "ok" else "other"
                         send({"id": msg["id"], "result": {
                             "queuedSubmission": {"id": "submission", "clientUserMessageId": capture}}})
+                elif m == "thread/turns/list":
+                    turns = [] if turn_status is None else [{"id": "turn-live", "status": turn_status}]
+                    send({"id": msg["id"], "result": {"data": turns, "nextCursor": None}})
+                elif m == "turn/steer":
+                    if steer_result == "unsupported":
+                        send({"id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
+                    elif steer_result == "mismatch":
+                        send({"id": msg["id"], "error": {"code": -32600, "message": "expectedTurnId mismatch"}})
+                    else:
+                        send({"id": msg["id"], "result": {"turnId": msg["params"]["expectedTurnId"]}})
                 elif m == "thread/resume":
                     if fail_resume:
                         send({"id": msg["id"], "error": {"message": "no such thread"}})
@@ -289,6 +302,9 @@ def make_server(thread_id, calls, big=False, fail_resume=False, hang=False, queu
                     turn = {"id": "requested-turn", "status": "completed"}
                     scope = {"threadId": thread_id, "turnId": turn["id"]}
                     send({"id": msg["id"], "result": {"turn": turn}})
+                    if disconnect:
+                        await writer.drain()
+                        return
                     if hang:
                         await writer.drain()
                         continue
@@ -453,6 +469,29 @@ def test_silent_server_times_out(tmp_path):
         run_against(tmp_path, lambda s: pcx.codex_turn(s, "thr-1", "x", timeout=0.3), hang=True)
 
 
+@posix_only
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_peer_cli_waits_on_the_established_socket(tmp_path, monkeypatch, capsys, disconnect):
+    async def unexpected_wait_for(coro, *args, **kwargs):
+        coro.close()
+        pytest.fail("the established model turn should await the socket directly")
+
+    monkeypatch.setattr(pcx.asyncio, "wait_for", unexpected_wait_for)
+
+    async def invoke(sock):
+        monkeypatch.setenv("CODEX_APP_SERVER_SOCK", sock)
+        return await asyncio.to_thread(pcx.main, ["thr-1", "hello"])
+
+    if disconnect:
+        with pytest.raises(ConnectionError, match="websocket closed"):
+            run_against(tmp_path, invoke, disconnect=True)
+    else:
+        result, calls = run_against(tmp_path, invoke)
+        assert result == 0
+        assert capsys.readouterr().out == "pong:hello\n"
+        assert [msg["method"] for msg in calls] == ["initialize", "initialized", "thread/resume", "turn/start"]
+
+
 def fake_codex(tmp_path, monkeypatch, exit_code=0, reply="queued-reply", phase="final_answer",
                prior_turn=None, echo=True):
     """CODEX_HOME in tmp_path with a rollout holding one old reply, and a fake `codex` that logs argv
@@ -545,7 +584,7 @@ def test_tui_held_thread_queues_even_when_the_socket_connects(tmp_path, monkeypa
 
 
 def stub_codex_run(monkeypatch, tmp_path, queue_rc=1, exec_rc=0, reply="exec-reply", with_rollout=False):
-    """Replace subprocess.run: `codex queue` exits queue_rc; `codex exec` writes `reply` to its -o file."""
+    """Stub the queue command and the headless exec child."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("CODEX_BIN", "fake-codex")
     if with_rollout:
@@ -563,6 +602,29 @@ def stub_codex_run(monkeypatch, tmp_path, queue_rc=1, exec_rc=0, reply="exec-rep
         return subprocess.CompletedProcess(argv, exec_rc, "", "boom" if exec_rc else "")
 
     monkeypatch.setattr(pcx.subprocess, "run", fake_run)
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            assert "exec" in argv
+            self.argv, self.kw = argv, kw
+            self.returncode = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def communicate(self, input=None, **kw):
+            result = fake_run(self.argv, input=input, **self.kw, **kw)
+            self.returncode = result.returncode
+            self.kw["stderr"].write(result.stderr)
+            return None, None
+
+        def kill(self):
+            self.returncode = -1
+
+    monkeypatch.setattr(pcx.subprocess, "Popen", FakePopen)
     return calls
 
 
@@ -605,10 +667,14 @@ def test_headless_exec_failure_raises_and_timeout_yields_no_reply(tmp_path, monk
     with pytest.raises(RuntimeError, match=r"codex exec failed \(3\): boom"):
         asyncio.run(pcx.exec_turn("thr-1", "x"))
 
-    def timing_out(argv, **kw):
-        raise subprocess.TimeoutExpired(argv, 1)
+    class TimingOut(pcx.subprocess.Popen):
+        def communicate(self, input=None, **kw):
+            if "timeout" in kw:
+                raise subprocess.TimeoutExpired(self.argv, kw["timeout"])
+            assert self.returncode == -1
+            return "", ""
 
-    monkeypatch.setattr(pcx.subprocess, "run", timing_out)
+    monkeypatch.setattr(pcx.subprocess, "Popen", TimingOut)
     assert asyncio.run(pcx.exec_turn("thr-1", "x", timeout=1)) == pcx.NO_REPLY
 
 
@@ -817,7 +883,9 @@ class FakeDaemon:
         d.proc = types.SimpleNamespace(pid=4242)
         return d
 
-    async def call(self, method, params, timeout=0):
+    async def call(self, method, params, timeout=None):
+        if method == "turn/start":
+            assert timeout is None
         self.calls.append((method, params))
         if method == "turn/start":
             return {"turn": {"id": "requested-turn"}}
@@ -973,6 +1041,16 @@ def test_stdio_client_frames_newline_delimited_json_and_closes_the_child():
     asyncio.run(run())
 
 
+def test_stdio_receive_ends_on_child_exit_even_if_stdout_stays_open():
+    async def run():
+        client = pcx.StdioClient(asyncio.StreamReader(), None)
+        client.proc = types.SimpleNamespace(returncode=1)
+        with pytest.raises(ConnectionError, match="child exited"):
+            await asyncio.wait_for(client.recv(), 1)
+
+    asyncio.run(run())
+
+
 UUID = "0d6c7a52-2f0e-4c53-9f8d-3a1b5e7c9d10"
 
 
@@ -1054,12 +1132,12 @@ def test_queue_turn_signals_on_echoed_once_when_the_queued_text_starts(monkeypat
     assert out == "done" and echoed == [1]
 
 
-def test_queue_turn_reports_stranded_when_a_turn_ended_and_the_item_never_started(monkeypatch):
-    monkeypatch.setattr(pcx, "STRAND_GRACE_SECONDS", 0)
-    _scripted_tail(monkeypatch, [[_event("turn_aborted")], []])
+def test_legacy_queue_keeps_waiting_after_an_unrelated_turn_ends(monkeypatch):
+    _scripted_tail(monkeypatch, [[_event("turn_aborted")], [], [_user("m"), _final("done")]])
     echoed = []
-    out = asyncio.run(pcx.queue_turn("thr-1", "m", interval=0, on_echoed=lambda: echoed.append(1)))
-    assert out == pcx.STRANDED and not echoed
+    out = asyncio.run(asyncio.wait_for(
+        pcx.queue_turn("thr-1", "m", interval=0, on_echoed=lambda: echoed.append(1)), 1))
+    assert out == "done" and echoed == [1]
 
 
 def test_acknowledged_native_enqueue_is_never_retried_on_an_unrelated_turn_boundary(monkeypatch):
@@ -1067,20 +1145,17 @@ def test_acknowledged_native_enqueue_is_never_retried_on_an_unrelated_turn_bound
         return "accepted-id"
 
     monkeypatch.setattr(pcx, "enqueue_native", enqueue)
-    monkeypatch.setattr(pcx, "STRAND_GRACE_SECONDS", 0)
     _scripted_tail(monkeypatch, [[_event("turn_aborted")]])
     assert asyncio.run(pcx.queue_turn("thread", "m", timeout=.01, interval=.001)) == pcx.NO_REPLY
 
 
 def test_queue_turn_behind_a_long_turn_is_not_stranded(monkeypatch):
-    monkeypatch.setattr(pcx, "STRAND_GRACE_SECONDS", 0)
     _scripted_tail(monkeypatch, [[_final("working")], [], []])  # no turn boundary: still queued behind the turn
     out = asyncio.run(pcx.queue_turn("thr-1", "m", timeout=0.05, interval=0.01))
     assert out == pcx.NO_REPLY
 
 
 def test_a_foreign_turn_after_the_boundary_defers_the_strand_verdict(monkeypatch):
-    monkeypatch.setattr(pcx, "STRAND_GRACE_SECONDS", 0)
     _scripted_tail(monkeypatch, [[_event("task_complete"), _user("pm typed this")], [], []])
     out = asyncio.run(pcx.queue_turn("thr-1", "m", timeout=0.05, interval=0.01))
     assert out == pcx.NO_REPLY
@@ -1213,3 +1288,171 @@ def test_missing_file_without_a_connect_failure_starts_no_daemon(tmp_path, monke
     with pytest.raises(RuntimeError, match="delivery is uncertain"):
         asyncio.run(pcx.queue_turn("thr-1", "hi"))
     assert len(calls) == 1 and not any("app-server" in c for c in calls)
+
+
+def test_no_turn_path_carries_a_wall_deadline_by_default():
+    import inspect
+
+    assert not hasattr(pcx, "TURN_TIMEOUT")
+    for fn in (pcx.codex_turn, pcx.queue_turn, pcx.exec_turn, pcx.stdio_turn, pcx.WsClient.call):
+        assert inspect.signature(fn).parameters["timeout"].default is None, fn.__name__
+
+
+def test_headless_exec_runs_without_a_wall_timeout(tmp_path, monkeypatch):
+    calls = stub_codex_run(monkeypatch, tmp_path)
+    assert asyncio.run(pcx.exec_turn("thr-1", "hi")) == "exec-reply"
+    assert "timeout" not in calls[0][1]
+
+
+def test_a_slow_reply_is_awaited_without_a_deadline():
+    class Slow(pcx.WsClient):
+        async def send(self, text):
+            pass
+
+        async def recv(self):
+            await asyncio.sleep(0.2)
+            return json.dumps({"id": 1, "result": {"ok": True}})
+
+    assert asyncio.run(Slow(None, None).call("m", {})) == {"ok": True}
+
+
+def test_queue_turn_ends_when_the_enqueued_app_server_stops_listening(monkeypatch):
+    async def enqueue(*args):
+        return "accepted-id"
+
+    async def gone(endpoint):
+        return True
+
+    monkeypatch.setattr(pcx, "enqueue_native", enqueue)
+    monkeypatch.setattr(pcx, "_endpoint_gone", gone)
+    monkeypatch.setattr(pcx, "ENDPOINT_PROBE_SECONDS", 0)
+    _scripted_tail(monkeypatch, [])
+    assert asyncio.run(asyncio.wait_for(pcx.queue_turn("thr-1", "m", interval=0.001), 5)) == pcx.NO_REPLY
+
+
+def test_queue_turn_keeps_waiting_while_the_app_server_listens(monkeypatch):
+    async def enqueue(*args):
+        return "accepted-id"
+
+    async def alive(endpoint):
+        return False
+
+    monkeypatch.setattr(pcx, "enqueue_native", enqueue)
+    monkeypatch.setattr(pcx, "_endpoint_gone", alive)
+    monkeypatch.setattr(pcx, "ENDPOINT_PROBE_SECONDS", 0)
+    echo = {"type": "event_msg", "payload": {
+        "type": "item_completed", "thread_id": "thr-1", "turn_id": "t1",
+        "item": {"type": "UserMessage", "client_id": "accepted-id"}}}
+    final = _final("done")
+    final["payload"]["turn_id"] = "t1"
+    _scripted_tail(monkeypatch, [[]] * 20 + [[echo, final]])
+    assert asyncio.run(asyncio.wait_for(pcx.queue_turn("thr-1", "m", interval=0.001), 5)) == "done"
+
+
+@pytest.mark.parametrize("reply_at_exit", [False, True])
+def test_legacy_queue_waits_for_an_observed_host_to_go_away(monkeypatch, reply_at_exit):
+    async def legacy(*args):
+        return None
+
+    probes = iter([True, None, False, True])
+
+    async def gone(endpoint):
+        return next(probes)
+
+    monkeypatch.setattr(pcx, "enqueue_native", legacy)
+    monkeypatch.setattr(pcx, "_endpoint_gone", gone)
+    monkeypatch.setattr(pcx, "ENDPOINT_PROBE_SECONDS", 0)
+    final_poll = [_user("m"), _final("done")] if reply_at_exit else []
+    _scripted_tail(monkeypatch, [[], [], [], [], final_poll])
+    reply = asyncio.run(asyncio.wait_for(pcx.queue_turn("thr-1", "m", interval=0), 1))
+    assert reply == ("done" if reply_at_exit else pcx.NO_REPLY)
+    assert next(probes, "exhausted") == "exhausted"
+
+
+def test_legacy_queue_with_inconclusive_probes_waits_unbounded_until_the_reply(monkeypatch):
+    async def legacy(*args):
+        return None
+
+    async def inconclusive(endpoint):
+        return None
+
+    monkeypatch.setattr(pcx, "enqueue_native", legacy)
+    monkeypatch.setattr(pcx, "_endpoint_gone", inconclusive)
+    monkeypatch.setattr(pcx, "ENDPOINT_PROBE_SECONDS", 0)
+    _scripted_tail(monkeypatch, [[]] * 50 + [[_user("m"), _final("late")]])
+    assert asyncio.run(asyncio.wait_for(pcx.queue_turn("thr-1", "m", interval=0), 5)) == "late"
+
+
+def test_legacy_queue_with_inconclusive_probes_never_self_terminates(monkeypatch):
+    async def legacy(*args):
+        return None
+
+    async def inconclusive(endpoint):
+        return None
+
+    monkeypatch.setattr(pcx, "enqueue_native", legacy)
+    monkeypatch.setattr(pcx, "_endpoint_gone", inconclusive)
+    monkeypatch.setattr(pcx, "ENDPOINT_PROBE_SECONDS", 0)
+    _scripted_tail(monkeypatch, [])
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(asyncio.wait_for(pcx.queue_turn("thr-1", "m", interval=0.001), 0.3))
+
+
+@posix_only
+def test_endpoint_gone_distinguishes_a_missing_socket_from_a_listening_one():
+    async def go():
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="cx") as d:
+            sock = d + "/s.sock"
+            assert await pcx._endpoint_gone(sock) is True
+            server = await asyncio.start_unix_server(lambda r, w: w.close(), path=sock)
+            try:
+                assert await pcx._endpoint_gone(sock) is False
+            finally:
+                server.close()
+                await server.wait_closed()
+
+    asyncio.run(go())
+
+
+STEER_THREAD = "021a1241-4543-7400-bcb3-f2cd11345670"
+
+
+@posix_only
+def test_steer_native_sends_turn_steer_with_the_running_turn_id(tmp_path):
+    async def go(sock):
+        return await pcx.steer_native(sock, STEER_THREAD, "mid-turn text")
+
+    turn_id, calls = run_against(tmp_path, go)
+    assert turn_id == "turn-live"
+    assert [row["method"] for row in calls] == ["initialize", "initialized", "thread/turns/list", "turn/steer"]
+    assert calls[2]["params"]["threadId"] == STEER_THREAD
+    params = calls[-1]["params"]
+    assert params["threadId"] == STEER_THREAD and params["expectedTurnId"] == "turn-live"
+    assert params["input"] == [{"type": "text", "text": "mid-turn text", "text_elements": []}]
+    assert pcx.uuid.UUID(params["clientUserMessageId"])
+
+
+@posix_only
+@pytest.mark.parametrize("server_kw,steers", [
+    ({"turn_status": None}, False),
+    ({"turn_status": "completed"}, False),
+    ({"steer_result": "unsupported"}, True),
+    ({"steer_result": "mismatch"}, True),
+])
+def test_steer_native_refusal_returns_none_instead_of_raising(tmp_path, server_kw, steers):
+    async def go(sock):
+        return await pcx.steer_native(sock, STEER_THREAD, "text")
+
+    result, calls = run_against(tmp_path, go, **server_kw)
+    assert result is None
+    assert any(row.get("method") == "turn/steer" for row in calls) is steers
+
+
+@posix_only
+def test_steer_native_without_a_socket_or_with_a_bad_thread_id_returns_none(tmp_path):
+    async def go(_sock):
+        assert await pcx.steer_native(str(tmp_path / "missing.sock"), STEER_THREAD, "t") is None
+        assert await pcx.steer_native(_sock, "not-a-uuid", "t") is None
+
+    _, calls = run_against(tmp_path, go)
+    assert calls == []

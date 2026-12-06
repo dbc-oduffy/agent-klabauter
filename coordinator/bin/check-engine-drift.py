@@ -134,9 +134,14 @@ def _door_sidecar_drift_line() -> str:
     import time
     import tomllib
 
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME") or os.path.join(
-        os.path.expanduser("~"), ".coordinator-claude-settings"
-    )
+    new = os.path.join(os.path.expanduser("~"), ".agent-coordinator-settings")
+    legacy = os.path.join(os.path.expanduser("~"), ".coordinator-claude-settings")
+    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if not home or (
+        os.path.exists(new)
+        and os.path.normcase(os.path.normpath(home)) == os.path.normcase(os.path.normpath(legacy))
+    ):
+        home = legacy if os.path.exists(legacy) and not os.path.exists(new) else new
     sidecar = os.path.join(home, "bin", "door.engine-root.txt")
     try:
         with open(sidecar, encoding="utf-8") as fh:

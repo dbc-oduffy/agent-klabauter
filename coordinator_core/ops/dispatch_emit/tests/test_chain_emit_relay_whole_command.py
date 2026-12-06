@@ -6,7 +6,6 @@ Run: python -m pytest coordinator_core/ops/dispatch_emit/tests/test_chain_emit_r
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import shutil
@@ -197,23 +196,12 @@ def test_no_carry_relay_sends_only_the_handoff_and_launcher_flag():
 
 
 def _run_deferred_relay(script, initial, handoff, chained):
-    receipts = {}
-    for reply in (initial, chained):
-        if reply.get("receipt"):
-            payload = Path(reply["path"]).read_bytes()
-            receipt = json.loads(Path(reply["receipt"]).read_text(encoding="utf-8"))
-            receipts[reply["path"]] = hashlib.sha256(payload).hexdigest() == receipt["sha256"]
     body = script.read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
     code = (
         f"const replies = {json.dumps([initial, chained])};\n"
         f"const handoff = {json.dumps({CHAIN_HANDOFF_KEY: handoff})};\n"
         "const prompts = [], starts = [];\n"
-        f"const receipts = {json.dumps(receipts)};\n"
-        "const agent = async (prompt, opts) => { "
-        "if (opts.label === 'receipt-check') { "
-        "const path = Object.keys(receipts).find((p) => prompt.includes(p)); "
-        "return path ? {found: true, verdict: receipts[path] ? 'MATCH' : 'MISMATCH'} : {found: false}; "
-        "} prompts.push([opts.label, prompt]); return replies.shift(); };\n"
+        "const agent = async (prompt, opts) => { prompts.push([opts.label, prompt]); return replies.shift(); };\n"
         "const workflow = async ({ scriptPath }) => { starts.push(scriptPath); "
         "return starts.length === 1 ? handoff : { started: true }; };\n"
         "(async () => {\n" + body + "\n})().then((result) => console.log(JSON.stringify({ result, prompts, starts })));\n"
@@ -243,6 +231,7 @@ def test_deferred_relay_starts_the_script_written_by_the_registered_emit(ask_rep
     emit = _REGISTRY["dispatch.emit"]
     initial = emit(json.loads(params_path.read_text(encoding="utf-8")))
     assert initial["ok"], initial
+    assert initial["receipt_verdict"]["verdict"] == "MATCH"
     handoff = {"chain_parent": initial["run_id"], "session_id": "stale", "target_root": "/stale"}
     if research:
         handoff["from_sizing"] = sizing
@@ -258,13 +247,13 @@ def test_deferred_relay_starts_the_script_written_by_the_registered_emit(ask_rep
     chained = emit(params)
     assert chained["ok"], chained
     assert chained["run_id"] != initial["run_id"]
+    assert chained["receipt_verdict"]["verdict"] == "MATCH"
     assert chained["fire_args"]["repoRoot"] == ask_repo.as_posix()
     receipt = json.loads(Path(chained["receipt"]).read_text(encoding="utf-8"))
     if research:
         assert receipt["tier"] == "corpus"
     else:
-        record = json.loads((op.record_dir(ask_repo, chained["run_id"]) / "run.json").read_text())
-        assert record["sizing_rel"] == sizing
+        assert receipt["sizing_path"] == sizing
         assert receipt["em_brief"] == json.loads(Path(initial["receipt"]).read_text(encoding="utf-8"))["em_brief"]
     started = _run_deferred_relay(script, initial, handoff, chained)
     assert started["prompts"] == captured["prompts"]

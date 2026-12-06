@@ -135,3 +135,48 @@ def test_run_unresolved_when_two_token_less_sizing_runs_match(tmp_path: Path) ->
     _live_run(tmp_path, "ask-1", "state/sizings/a.yaml", PLAN, in_token=False)
     _live_run(tmp_path, "ask-2", "state/sizings/b.yaml", PLAN, in_token=True)
     assert ch.checkpoint_run_id(tmp_path, MSG, "s1") is None
+
+
+def _verify_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, green: bool, declared: list, adopted: list = ()):
+    import json
+    import os
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit import adopted_draft, run_hunk_claims
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    def git(*args: str) -> None:
+        env = {**_ENV, "PATH": os.environ["PATH"]}
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, env=env)
+
+    git("init", "-q")
+    for name in ("a.py", "b.py", "c.py"):
+        (tmp_path / name).write_text("one\ntwo\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    for name in ("a.py", "b.py", "c.py"):
+        (tmp_path / name).write_text("one\ntwo\nthree\n", encoding="utf-8")
+    base = record_dir(tmp_path, "run1")
+    base.mkdir(parents=True)
+    (base / "manifest.json").write_text(json.dumps({"review_declared_paths": declared}), encoding="utf-8")
+    leg = {"status": "pass" if green else "fail", "tests_run": 3, "failing": [] if green else ["t"]}
+    (base / "test-leg.json").write_text(json.dumps(leg), encoding="utf-8")
+    monkeypatch.setattr(adopted_draft, "adopted_paths", lambda root, run_id: frozenset(adopted))
+    monkeypatch.setattr(
+        run_hunk_claims, "own_hunks",
+        lambda root, run_id, path, hunks, holders, **kw: run_hunk_claims.HunkSplit(own=list(hunks), overlapping={}, unattributed=[]),
+    )
+
+
+def test_green_verify_without_print_credits_declared_and_adopted_not_cotenant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _verify_repo(tmp_path, monkeypatch, green=True, declared=["a.py"], adopted=["b.py"])
+    why: dict = {}
+    _blobs, withheld = ch.checkpoint_own_blobs(tmp_path, "run1", ["a.py", "b.py", "c.py"], MSG, why)
+    assert withheld == ["c.py"]
+    assert why["c.py"] == ch.NO_PRINT_REASON
+
+
+def test_red_verify_without_print_withholds_declared_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _verify_repo(tmp_path, monkeypatch, green=False, declared=["a.py", "b.py"])
+    _blobs, withheld = ch.checkpoint_own_blobs(tmp_path, "run1", ["a.py", "b.py", "c.py"], MSG, {})
+    assert withheld == ["a.py", "b.py", "c.py"]

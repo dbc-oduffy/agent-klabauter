@@ -377,9 +377,14 @@ def _resolve_content_root() -> str:
         or os.environ.get("USERPROFILE")
         or str(Path.home())
     )
-    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME", "").strip() or os.path.join(
-        home, ".coordinator-claude-settings"
-    )
+    new = os.path.join(home, ".agent-coordinator-settings")
+    legacy = os.path.join(home, ".coordinator-claude-settings")
+    settings_home = os.environ.get("COORDINATOR_SETTINGS_HOME", "").strip()
+    if not settings_home or (
+        os.path.exists(new)
+        and os.path.normcase(os.path.normpath(settings_home)) == os.path.normcase(os.path.normpath(legacy))
+    ):
+        settings_home = legacy if os.path.exists(legacy) and not os.path.exists(new) else new
     for candidate in (
         os.path.join(settings_home, "machine-local", ".coordinator-content-root"),
         os.path.join(home, ".claude", ".coordinator-content-root"),

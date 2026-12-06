@@ -40,7 +40,7 @@ method.md): this module also reads `ambient-load.jsonl` (written by
 `coordinator_core.benchmarks.ambient_sampler`, NOT reused here beyond its
 sink path — that module produces the corpus and exposes no join surface) and
 joins each timing row's `t_start` to the nearest ambient sample by timestamp.
-This join is CONTEXT ONLY (DR-344's 2026-08-21 amendment: process time and
+This join is CONTEXT ONLY (process time and
 spawn count are the axis; ambient load is never what a figure is adjudicated
 or gated against) and is kept under its own field
 (`RenderedReport.ambient_context`) so a downstream reader — C3, and anyone

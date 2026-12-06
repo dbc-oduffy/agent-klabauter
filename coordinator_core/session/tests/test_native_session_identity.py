@@ -100,3 +100,14 @@ def test_external_baton_bootstrap_then_verbatim_pm_ledger(tmp_path: Path, monkey
 def test_bootstrap_rejects_session_path_escape(tmp_path: Path, sid) -> None:
     result = session_baton_mint._handler({"session_id": sid, "cwd": str(tmp_path), "initialize": True})
     assert result["exit_code"] == 1
+
+
+def test_muse_session_env_is_native_and_canonicalizes_with_muse_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "MUSE_SESSION_ID" in core.NATIVE_SESSION_ENV_PRECEDENCE
+    monkeypatch.setenv("COORDINATOR_AGENT_VENDOR", "grok")
+    opaque = core.canonical_session_env_value("MUSE_SESSION_ID", "conversation-7")
+    assert opaque == str(uuid.uuid5(uuid.NAMESPACE_URL, "klabauter:session:muse:conversation-7"))
+    assert core.canonical_session_env_value("MUSE_SESSION_ID", SID) == SID
+    assert core.canonical_session_env_value("GROK_SESSION_ID", "conversation-7") != opaque
+    monkeypatch.setenv("MUSE_SESSION_ID", "conversation-7")
+    assert core.resolve_session_id() == opaque

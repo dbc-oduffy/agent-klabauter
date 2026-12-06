@@ -3,7 +3,7 @@
 The prompt is the reviewer's own agent-definition body plus the brief plus a return-shape instruction.
 The provider CLI is spawned from an argv list (no shell) with its model flag; its final message must
 carry a JSON object `{"verdict": ..., "findings": [...]}`. Any provider failure -- missing CLI,
-non-zero exit, timeout, no reply, unparseable reply -- returns verdict FAILED with the stderr tail,
+non-zero exit, no reply, unparseable reply -- returns verdict FAILED with the stderr tail,
 never a silent pass. An externally run reviewer returns findings only; it cannot apply them in place.
 
 CLI: `python -m coordinator_core.agent_pipe.reviewer_run <agent_type> <provider> <model> [<verdicts>]`
@@ -13,6 +13,7 @@ the verdicts the reviewer's schema allows; a reply outside it is FAILED.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,10 +26,11 @@ from coordinator_core.agent_pipe.mistral import MistralAdapter
 from coordinator_core.agent_pipe.muse import MuseAdapter, muse_exec_argv
 from coordinator_core.agent_pipe.codex import CodexAdapter
 from coordinator_core.agent_pipe.reviewer_provider import ProviderChoice
-from coordinator_core.hooks.block_unenumerated_agent_type import plugin_agent_model
+from coordinator_core.agent_pipe import codex as _codex
+from coordinator_core.agent_pipe.start_context import reduction, reduction_env
+from coordinator_core.hooks.block_unenumerated_agent_type import resolve_plugin_agent
 
 FAILED = "FAILED"
-DEFAULT_TIMEOUT_S = 1800.0
 _STDERR_TAIL_CHARS = 2000
 
 RETURN_INSTRUCTION = (
@@ -37,16 +39,20 @@ RETURN_INSTRUCTION = (
     '[{"severity": "...", "location": "...", "finding": "..."}]}.'
 )
 
+_PROFILE = "read"
+
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.DOTALL)
 
 
 def _codex_argv(prompt: str, model: str) -> list[str]:
-    argv = CodexAdapter().spawn_argv(prompt)
-    return [*argv[:-1], "--sandbox", "read-only", "--ephemeral", "-m", model, argv[-1]]
+    return [
+        *_codex.resolve_codex(), "exec", *_codex._BASE_FLAGS, *reduction("codex", _PROFILE),
+        "--sandbox", "read-only", "--ephemeral", "-m", model, prompt,
+    ]
 
 
 def _agy_argv(prompt: str, model: str) -> list[str]:
-    return [*AgyAdapter().spawn_argv(prompt), "--mode", "plan", "--sandbox", "--model", model]
+    return [*AgyAdapter().spawn_argv(prompt), *reduction("agy", _PROFILE), "--mode", "plan", "--sandbox", "--model", model]
 
 
 def _grok_argv(prompt: str, model: str) -> list[str]:
@@ -56,13 +62,15 @@ def _grok_argv(prompt: str, model: str) -> list[str]:
 
 
 def _mistral_argv(prompt: str, model: str) -> list[str]:
-    # Vibe has no read-only sandbox flag; the reviewer relies on the brief's read-only instruction.
-    return MistralAdapter(role="reviewer", model=model).spawn_argv(prompt)
+    # external-constraint: vibe has no read-only flag; the read reduction's --enabled-tools allowlist
+    # (headless: every other tool off) is the confinement, with --auto-approve kept. The streaming
+    # NDJSON lines are what the adapter's parse_line consumes below.
+    return MistralAdapter(role="reviewer", model=model).spawn_argv(prompt, profile=_PROFILE)
 
 
 def _muse_argv(prompt: str, model: str) -> list[str]:
     argv = muse_exec_argv(prompt)
-    return [*argv[:-1], "--disable-write", "--disable-shell", "--model", model, argv[-1]]
+    return [*argv[:-1], *reduction("muse", _PROFILE), "--disable-write", "--disable-shell", "--model", model, argv[-1]]
 
 
 class _AgyMessages:
@@ -117,14 +125,16 @@ def _failed(choice: ProviderChoice, error: str) -> dict:
 
 def _definition_body(agent_type: str, home: Any) -> Optional[str]:
     kwargs = {} if home is None else {"home": home}
-    _, path = plugin_agent_model(agent_type, **kwargs)
+    resolution = resolve_plugin_agent(agent_type, **kwargs)
+    path = resolution.path
     if path is None:
         return None
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError:
         return None
-    return _FRONTMATTER_RE.sub("", text, count=1).strip()
+    body = _FRONTMATTER_RE.sub("", text, count=1).strip()
+    return f"<!-- definition source {Path(path).as_posix()}, version {resolution.version or 'unknown'} -->\n{body}"
 
 
 def _verdict_from(text: str) -> Optional[dict]:
@@ -170,7 +180,9 @@ def _provider_env(provider: str) -> Optional[dict[str, str]]:
     if provider == "grok":
         from coordinator_core.codex_runner.grok import _build_env
         return _build_env()
-    # mistral and muse authenticate from their own config; no runner env shaping exists.
+    if provider == "mistral":
+        return {**os.environ, **dict(reduction_env("mistral", _PROFILE))}
+    # muse authenticates from its own config; no runner env shaping exists.
     return None
 
 
@@ -180,7 +192,6 @@ def run_reviewer(
     choice: ProviderChoice,
     *,
     home: Any = None,
-    timeout: float = DEFAULT_TIMEOUT_S,
     verdicts: Optional[Sequence[str]] = None,
     on_spawn: Optional[Callable[[int], None]] = None,
     cwd: Optional[str] = None,
@@ -189,7 +200,7 @@ def run_reviewer(
 
     Failure returns `{verdict: "FAILED", findings: [], provider, model, error}`; `error` is the
     provider's stderr tail, or the reason no provider process produced a verdict. When `verdicts` is
-    given, a verdict outside it is FAILED.
+    given, a verdict outside it is FAILED. Both output pipes are drained while the provider runs.
     """
     spec = _PROVIDERS.get(choice.provider)
     if spec is None:
@@ -222,13 +233,11 @@ def run_reviewer(
         try:
             if on_spawn is not None:
                 on_spawn(proc.pid)
-            stdout, stderr = proc.communicate(timeout=timeout)
+            stdout, stderr = proc.communicate()
         except BaseException:
             proc.kill()
             proc.communicate()
             raise
-    except subprocess.TimeoutExpired:
-        return _failed(choice, f"provider timed out after {timeout:g}s")
     except Exception as exc:  # CLI missing (CodexUnavailable, FileNotFoundError) or unspawnable
         return _failed(choice, f"provider could not be started: {exc}")
     tail = (stderr or "")[-_STDERR_TAIL_CHARS:]

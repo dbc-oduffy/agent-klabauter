@@ -1,8 +1,4 @@
-"""The plan-path script overlaps review and verify, pipelines review per executor group and bounds verify.
-
-AC1-AC3, AC6 and AC7 read the re-captured byte-parity golden (the door's output) and a fresh compose;
-the budget race runs under node with a never-resolving agent.
-"""
+"""The plan-path script pipelines review and awaits the original Verify invocations."""
 
 from __future__ import annotations
 
@@ -17,9 +13,11 @@ import pytest
 from coordinator_core.ops.dispatch_emit import emit
 from coordinator_core.ops.dispatch_emit.pathspec import terminal_test_scope
 from coordinator_core.ops.dispatch_emit.wave_map import WaveRow
-from coordinator_core.ops.review_mint.post_exec_tail import VERIFY_WALL_BUDGET_S, group_slice_prefix
+from coordinator_core.ops.review_mint.post_exec_tail import group_slice_prefix
 
 pytestmark = pytest.mark.complete
+
+_PAST_FORMER_WINDOW_S = 301
 
 _ROOT = Path(__file__).resolve().parents[4]
 _GOLDEN = _ROOT / "coordinator_core" / "benchmarks" / "fixtures" / "emit_full_path_plan.expected.script.mjs"
@@ -65,28 +63,25 @@ def _ac2(text: str) -> None:
 
 
 def _ac3(text: str) -> None:
-    ms = str(VERIFY_WALL_BUDGET_S * 1000)
-    assert text.count("Promise.race([") >= 2 and text.count(f"setTimeout(() => _res({{status: 'indeterminate'") == 2
-    assert text.count(f"}}), {ms}); }})]).finally(() => clearTimeout(_t)))()") == 2
-    assert "verify budget exceeded (300s): scoped tests" in text
-    assert "verify budget exceeded (300s): criterion judge" in text
-    assert "agent deadline-bounded, exit not observed: " in text
-    assert "orphaned, not stopped" not in text
-    assert "await _testCall" not in text and "await _judgeCall" not in text
+    assert "verify budget exceeded" not in text
+    assert "_falsifierResult = await _judgeCall;" in text
     guard = text.index("  if (!_halted) {\n  phase('Verify');")
     assert text.index("_testResult = await _verifyTestRun;") > guard
     assert "_testResult = await _verifyTestRun;" not in text[:guard]
-    assert text.index("    const _testCall = ") > text.index("let _verifyTestRun = null;\n  if (!_halted) {")
+    assert text.index("    _verifyTestRun = ") > text.index("let _verifyTestRun = null;\n  if (!_halted) {")
 
 
-def test_the_golden_pipelines_review_overlaps_verify_and_bounds_it():
+def test_the_golden_pipelines_review_and_overlaps_verify():
     text = _golden()
     _ac1(text)
     _ac2(text)
-    _ac3(text)
 
 
-@pytest.mark.parametrize("check", [_ac1, _ac2, _ac3])
+def test_fresh_compose_awaits_verify_agents_without_an_observer_deadline():
+    _ac3(_compose())
+
+
+@pytest.mark.parametrize("check", [_ac1, _ac2])
 def test_each_assertion_reads_red_on_the_serial_tail(check):
     with pytest.raises((AssertionError, ValueError)):
         check(_SERIAL_TAIL)
@@ -209,19 +204,38 @@ def _node() -> str:
     return node
 
 
-def _run_tail(monkeypatch, *, halted: str, test_agent: str, judge_agent: str) -> dict:
-    monkeypatch.setattr(emit, "VERIFY_WALL_BUDGET_S", 1)
+def _run_tail(*, halted: str = "null", lose: str = "") -> dict:
     script = (
         "(async () => {\n"
         f"let _halted = {halted}; let _reviewReverify = null; let _testResult = null; let _falsifierResult = null;\n"
-        "const calls = []; const log = () => {}; const phase = () => {};\n"
-        "const agent = (p, o) => { calls.push(o.label); return o.label === 'test:terminal' ? "
-        f"{test_agent} : {judge_agent}; }};\n"
+        "const calls = []; const logs = []; const log = (s) => logs.push(s); const phase = () => {};\n"
+        "const pending = {}; let closed = false; let now = 0; const timers = new Map();\n"
+        "const setTimeout = (fn, delay) => { const id = Symbol(); timers.set(id, [fn, now + delay]); return id; };\n"
+        "const clearTimeout = (id) => timers.delete(id);\n"
+        f"const advance = async () => {{ now += {1000 * _PAST_FORMER_WINDOW_S}; "
+        "for (const [id, [fn, at]] of timers) if (at <= now) { timers.delete(id); fn(); } "
+        "await new Promise(resolve => setImmediate(resolve)); };\n"
+        "const agent = (p, o) => { calls.push(o.label); return new Promise((resolve, reject) => { "
+        "pending[o.label] = { resolve, reject }; }); };\n"
+        f"const lose = {json.dumps(lose)}; "
+        "const reply = (label, result) => { if (lose === label) pending[label].reject(new Error('codex agent exited 1')); "
+        "else pending[label].resolve(result); };\n"
+        "const close = (async () => {\n"
         + emit._verify_test_launch_js("agent('t', { label: 'test:terminal' })")
         + "\n  if (!_halted) {\n"
-        + emit._verify_judge_block_js("agent('j', { label: 'judge' })")
+        + emit._verify_judge_block_js(emit._never_stranding_criterion("agent('j', { label: 'judge' })"))
         + "\n  }\n"
-        "console.log(JSON.stringify({ calls, test: _testResult, judge: _falsifierResult }));\n"
+        "closed = true; })();\n"
+        "let testPending = false, judgePending = false;\n"
+        "if (!_halted) {\n"
+        "  await advance(); testPending = !closed && calls.length === 1;\n"
+        "  reply('test:terminal', { status: 'pass', tests_run: 3, tests_failed: 0 });\n"
+        "  await advance(); judgePending = !closed && calls.length === 2;\n"
+        "  if (pending.judge) reply('judge', { status: 'met', differs_from_baseline: true });\n"
+        "}\n"
+        "await close;\n"
+        "console.log(JSON.stringify({ calls, logs, testPending, judgePending, halted: _halted, "
+        "test: _testResult, judge: _falsifierResult }));\n"
         "})();"
     )
     out = subprocess.run(
@@ -233,33 +247,36 @@ def _run_tail(monkeypatch, *, halted: str, test_agent: str, judge_agent: str) ->
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_an_overrunning_test_leg_resolves_to_a_recorded_orphan_and_nothing_awaits_it(monkeypatch):
-    got = _run_tail(
-        monkeypatch, halted="null", test_agent="new Promise(() => {})",
-        judge_agent="Promise.resolve({ status: 'met', differs_from_baseline: true })",
-    )
-    assert got["test"]["status"] == "error"
-    assert "verify budget exceeded (1s): scoped tests" in got["test"]["summary"]
-    assert "agent deadline-bounded, exit not observed: scoped tests" in got["test"]["summary"]
-    assert "orphaned" not in got["test"]["summary"]
+def test_closeout_awaits_the_same_scoped_test_and_judge_past_the_old_budget():
+    got = _run_tail()
+    assert got["testPending"] and got["judgePending"]
+    assert got["calls"] == ["test:terminal", "judge"]
+    assert got["test"]["status"] == "pass" and got["test"]["tests_run"] == 3
     assert got["judge"]["status"] == "met"
 
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_an_overrunning_judge_stays_indeterminate_and_names_the_orphan(monkeypatch):
-    got = _run_tail(
-        monkeypatch, halted="null", test_agent="Promise.resolve({ status: 'pass', tests_run: 3, tests_failed: 0 })",
-        judge_agent="new Promise(() => {})",
-    )
+def test_judge_harness_loss_is_indeterminate():
+    got = _run_tail(lose="judge")
     assert got["test"]["status"] == "pass"
     assert got["judge"]["status"] == "indeterminate" and got["judge"]["differs_from_baseline"] is None
-    assert "agent unbounded, exit not observed: criterion judge" in got["judge"]["reason"]
-    assert "orphaned" not in got["judge"]["reason"]
+    assert got["judge"]["observation"] == "unjudged: harness-loss"
+    assert "codex agent exited 1" in got["judge"]["reason"]
+
+
+@pytest.mark.spawns_process
+def test_scoped_test_harness_loss_is_reported_before_judging():
+    got = _run_tail(lose="test:terminal")
+    assert got["calls"] == ["test:terminal"]
+    assert got["test"]["status"] == "error" and got["test"]["tests_run"] == 0
+    assert "harness-loss" in got["test"]["summary"] and "codex agent exited 1" in got["test"]["summary"]
+    assert got["test"]["summary"] in got["halted"]["detail"]
+    assert got["judge"] is None
 
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_a_stop_rule_halt_before_launch_starts_no_verify_agent_and_binds_nothing(monkeypatch):
-    got = _run_tail(monkeypatch, halted="'C2'", test_agent="Promise.resolve({})", judge_agent="Promise.resolve({})")
+def test_a_stop_rule_halt_before_launch_starts_no_verify_agent_and_binds_nothing():
+    got = _run_tail(halted="'C2'")
     assert got["calls"] == [] and got["test"] is None and got["judge"] is None

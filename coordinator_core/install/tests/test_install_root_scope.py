@@ -47,6 +47,18 @@ def test_override_equal_to_default_is_none(home, monkeypatch):
     assert redirected_install_reason() is None
 
 
+@pytest.mark.parametrize("leaf", [".agent-coordinator-settings", ".coordinator-claude-settings"])
+def test_either_default_settings_home_name_is_the_real_install(home, monkeypatch, leaf):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / leaf))
+    assert redirected_install_reason() is None
+
+
+def test_a_third_settings_home_name_is_a_redirect(home, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / ".other-settings"))
+    reason = redirected_install_reason()
+    assert reason is not None and "COORDINATOR_SETTINGS_HOME" in reason
+
+
 def test_trailing_sep_and_dotdot_equal_default(home, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude") + os.sep)
     monkeypatch.setenv("CLAUDE_HOME", str(home / ".claude" / ".."))

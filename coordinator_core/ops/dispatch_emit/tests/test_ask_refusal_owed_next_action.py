@@ -42,7 +42,7 @@ def test_helper_renders_each_next_action_shape():
     assert "if (!_halted || typeof _halted !== 'object') return '';" in helper
     assert "if (typeof _na === 'string') return _na;" in helper
     assert "'kind: '" in helper and "_na.input.revise.call" in helper and "'refire: '" in helper
-    assert f"_halted.halted === {ask_compose._lit('refusal')}) return 'Refire: ' + " + ask_compose._refire_js("state/sizings/x.yaml") in helper
+    assert f"_halted.halted === {ask_compose._lit('refusal')}) return 'Resume: ' + " + ask_compose._refire_js("state/sizings/x.yaml") in helper
 
 
 def test_pull_rulings_fall_back_to_blocking_findings(m_plus_known_arm):

@@ -64,7 +64,18 @@ _SPAWNS = _SpawnCounter()
 
 def _copy_scoped_sources(dest: pathlib.Path) -> tuple[pathlib.Path, ...]:
     """Copies the non-test sources of the gate's scope roots under `dest`, keeping the repo-relative layout."""
-    ignore = shutil.ignore_patterns("tests", "test_*", "__pycache__", "*.pyc")
+    named = shutil.ignore_patterns("tests", "test_*", "__pycache__", "*.pyc")
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        """trap: a live daemon leaves a unix socket under a scope root, which copytree cannot copy."""
+        special = {
+            name
+            for name in names
+            if not (pathlib.Path(directory) / name).is_dir()
+            and not (pathlib.Path(directory) / name).is_file()
+        }
+        return set(named(directory, names)) | special
+
     for root in _GATE_SCOPE_ROOTS:
         shutil.copytree(_REPO_ROOT / root, dest / root, ignore=ignore)
     return (dest,)
@@ -194,3 +205,63 @@ def test_walk_after_a_served_comment_edit_parses_no_scope_file(
     assert stats.tree_hit and stats.summarised == () and stats.parsed == (), stats
     walked, _ = _walk_parse_count(monkeypatch, corpus)
     assert walked == 0, f"a walk in the scan after a served edit parsed {walked} scope file(s)"
+
+
+def test_parse_classes_separate_the_harness_floor_from_a_scope_file_parse() -> None:
+    from coordinator_core.benchmarks import amp_corpus_setup as setup
+
+    roots = _GATE_SCOPE_ROOTS
+    classify = setup.classify_parse
+    assert classify("/site-packages/_pytest/_code/source.py::getstatementrange_ast", "source", roots) == setup.HARNESS_FLOOR
+    assert classify("coordinator_core/tests/x.py::f", "/var/folders/t/coordinator_core/h.py", roots) == setup.FIXTURE_PARSE
+    assert classify("coordinator_core/tests/x.py::f", "<source string>", roots) == setup.SOURCE_STRING_PARSE
+    assert classify("coordinator_core/tests/x.py::f", "coordinator_core/ops/a.py", roots) == setup.SCOPE_FILE_PARSE
+    assert classify("coordinator_core/tests/x.py::f", "coordinator/bin/a.py", roots) == setup.SCOPE_FILE_PARSE
+    assert classify("coordinator_core/tests/x.py::f", "docs/a.py", roots) == setup.FIXTURE_PARSE
+
+
+def test_spawn_caller_names_the_frame_behind_a_counting_popen_wrapper() -> None:
+    from coordinator_core.benchmarks import amp_corpus_setup as setup
+    from coordinator_core.benchmarks.spawn_counter import _count_spawns_attributed
+
+    seen: list[str] = []
+    mp = pytest.MonkeyPatch()
+    try:
+        with _count_spawns_attributed(mp):
+            import subprocess
+
+            real_init = subprocess.Popen.__init__
+
+            def probe(self, *a, **kw):
+                seen.append(setup._spawn_caller())
+
+            subprocess.Popen.__init__ = probe  # type: ignore[method-assign]
+            try:
+                subprocess.Popen(["true"])
+            finally:
+                subprocess.Popen.__init__ = real_init  # type: ignore[method-assign]
+    finally:
+        mp.undo()
+    assert seen and "test_amp_corpus_warm_process_time.py::test_spawn_caller" in seen[0], seen
+
+
+def test_is_top_level_function_serves_a_scope_file_from_the_index_and_parses_a_fixture(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    scope_rel = "coordinator_core/atomic_replace.py"
+    fixture = tmp_path / "outside.py"
+    fixture.write_text("def only_here():\n    return 1\n", encoding="utf-8")
+    fake_index = type("I", (), {"func_defs": {(scope_rel, "atomic_replace"): object()}})()
+    corpus = (fake_index, {}, {scope_rel: {}}, {}, {}, {}, {})
+    monkeypatch.setattr(budgeted, "_build_corpus", lambda: corpus)
+    monkeypatch.setattr(budgeted, "_REPO_ROOT", tmp_path)
+
+    parses: list[int] = []
+    real_parse = ast.parse
+    monkeypatch.setattr(ast, "parse", lambda *a, **k: (parses.append(1), real_parse(*a, **k))[1])
+
+    assert budgeted._is_top_level_function(scope_rel, "atomic_replace") is True
+    assert budgeted._is_top_level_function(scope_rel, "absent") is False
+    assert parses == [], "a scope file in the corpus must be answered from the index, never parsed"
+    assert budgeted._is_top_level_function("outside.py", "only_here") is True
+    assert parses == [1], "a file outside the corpus keeps its own parse"

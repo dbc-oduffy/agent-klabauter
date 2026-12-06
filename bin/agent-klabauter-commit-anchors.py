@@ -22,7 +22,7 @@ Inputs:
   AGENT_KLABAUTER_COMMIT_NATURE       — optional nature string (e.g. "infra", "fix", "roadmap")
   --nature <str>             — CLI alternative to AGENT_KLABAUTER_COMMIT_NATURE (env wins if both set)
 
-Wire: subprocess command entrypoint (DR-215, C5b — UDS daemon retired)
+Wire: subprocess command entrypoint (UDS daemon retired)
   Command:  python3 -m coordinator_core.invoke commit.anchors '<params-json>' --repo <repo-root>
   Params:   {"session_id": "<id>", "nature": <null|str>}
   Result:   stdout JSON envelope → result.trailers (same shape as former UDS reply)
@@ -43,7 +43,7 @@ Negative-spec (hard-won):
   - NEVER prints to stdout on any error path (no partial/error text).
   - NEVER blocks — invoke subprocess capped at _INVOKE_TIMEOUT_SECS; git subprocesses at 3 s.
   - stdlib-only direct imports — coordinator_core is spawned as a subprocess, not imported.
-  - Does NOT open any UDS/AF_UNIX socket — the daemon and socket path are retired (DR-215).
+  - Does NOT open any UDS/AF_UNIX socket — the daemon and socket path are retired.
   - Does NOT read or require any auth token — the command path bypasses IPC auth.
   - Does NOT write any files or sentinel state.
 """
@@ -129,7 +129,7 @@ def _invoke_commit_anchors(
 ) -> Optional[str]:
     """Call commit.anchors via python3 -m coordinator_core.invoke and return trailers.
 
-    Transport: subprocess to the command entrypoint (DR-215, C5b) — no socket, no daemon.
+    Transport: subprocess to the command entrypoint — no socket, no daemon.
     The invoke module injects _origin_worktree automatically for worktree-scoped ops
     (commit.anchors has scope=common_dir; ipc dispatch resolves git_common_dir internally).
 

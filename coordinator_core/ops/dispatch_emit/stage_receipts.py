@@ -90,6 +90,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     run_id = params.get("run_id")
     if not isinstance(run_id, str) or not run_id or "/" in run_id or "\\" in run_id or run_id.startswith("."):
         return {"ok": False, "error": "run_id must be a plain run id"}
+    from coordinator_core.lifecycle import main_worktree_root
+
+    # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`.
+    try:
+        repo_root = main_worktree_root(Path(repo_root))
+    except ValueError as exc:
+        return {"ok": False, "error": f"{OP_NAME}: {exc}"}
     try:
         path = write_receipt(
             Path(record_homes.home_dir(str(repo_root), "warp")) / run_id,

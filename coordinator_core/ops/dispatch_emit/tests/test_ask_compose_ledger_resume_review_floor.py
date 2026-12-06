@@ -46,7 +46,7 @@ _MANIFEST = {
     "review_code_paths": [_LANDED_CODE],
 }
 _LANDED = {"committed": True, "sha": "abc1234", "error": None, "refused": None}
-_MET = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+_MET = {"items": [{"id": "R1", "status": "met", "wired": True}], "late_rows": []}
 _CARRIED = {
     "slice_id": "s1", "verdict": "PASS", "findings": 0, "applied": 0, "sidecar_path": REVIEW_SIDECAR,
 }
@@ -80,7 +80,7 @@ def _script(monkeypatch) -> str:
     )
 
 
-def _run(script: str, *, manifest=_MANIFEST, resume_phases=None, replies=None) -> dict:
+def _run(script: str, *, manifest=_MANIFEST, resume_phases=None, replies=None, verify=None) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
@@ -90,7 +90,7 @@ def _run(script: str, *, manifest=_MANIFEST, resume_phases=None, replies=None) -
         **({"resume_phases": resume_phases} if resume_phases is not None else {}),
     }
     cfg = {
-        "token": _TOKEN, "verify": _MET, "commit": _LANDED, **readers_cfg(),
+        "token": _TOKEN, "verify": verify if verify is not None else _MET, "commit": _LANDED, **readers_cfg(),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, **(replies or {})},
     }
     proc = subprocess.run(
@@ -170,12 +170,14 @@ _SINCE = "a" * 40
 
 
 def _no_delta_resume(monkeypatch, changed, *, prep_reply=None):
+    """The delta probe rides the verify agent: `changed` is merged into its reply."""
     monkeypatch.setitem(_RESUME, "since_sha", _SINCE)
-    out = _resumed(
-        _script(monkeypatch), prep_reply=prep_reply or _prep(0),
-        replies_extra={"first-halt-changed": changed},
-    )
-    return out
+    return _resumed(_script(monkeypatch), prep_reply=prep_reply or _prep(0), verify={**_MET, **(changed or {})})
+
+
+def test_no_composed_leg_is_a_first_halt_changed_relay(monkeypatch):
+    script = _script(monkeypatch)
+    assert "label: 'first-halt-changed'" not in script
 
 
 def test_resume_whose_code_paths_all_lack_a_delta_since_the_first_halt_reports_not_done_instead_of_halting(monkeypatch):
@@ -185,7 +187,8 @@ def test_resume_whose_code_paths_all_lack_a_delta_since_the_first_halt_reports_n
     item = next(i for i in res["ledger"]["items"] if i["id"] == "R1")
     assert item["status"] == "not_met"
     assert _LANDED_CODE in item["remaining"][0]
-    leg = next(c for c in out["calls"] if c["label"] == "first-halt-changed")
+    assert "first-halt-changed" not in [c["label"] for c in out["calls"]]
+    leg = next(c for c in out["calls"] if c["label"] == "verify")
     assert _SINCE in leg["prompt"] and _LANDED_CODE in leg["prompt"]
 
 
@@ -204,7 +207,7 @@ def test_resume_whose_delta_probe_is_unanswered_still_halts(monkeypatch, reply):
 
 def test_resume_without_a_since_sha_never_runs_the_probe_and_still_halts(monkeypatch):
     out = _resumed(_script(monkeypatch), prep_reply=_prep(0))
-    assert "first-halt-changed" not in [c["label"] for c in out["calls"]]
+    assert not any("--literal-pathspecs" in c["prompt"] for c in out["calls"])
     assert out["result"]["halted_by"]["halted"] == HALT_REVIEW_FLOOR
 
 
@@ -215,3 +218,33 @@ def test_zero_verdicts_with_a_zero_product_files_prep_still_halts(monkeypatch):
     res = out["result"]
     assert res["halted_by"] is not None, "ledger resume committed with zero review verdicts over landed code"
     assert res["commit"] is None
+
+
+def _landed_resume(monkeypatch, landed, *, prep_reply=None, changed=("docs/other.md",)):
+    """The landed probe rides the verify agent beside `changed`."""
+    extra = {"changed": list(changed)}
+    if landed is not None:
+        extra["landed"] = landed
+    return _no_delta_resume(monkeypatch, extra, prep_reply=prep_reply)
+
+
+def test_a_refire_whose_declared_code_landed_and_whose_prep_holds_no_product_closes_already_delivered(monkeypatch):
+    out = _landed_resume(monkeypatch, [_LANDED_CODE], changed=[_LANDED_CODE])
+    res = out["result"]
+    assert res["halted_by"] is None, res["halted_by"]
+    assert res["already_delivered"]["landed_paths"] == [_LANDED_CODE]
+    assert "first-halt-changed" not in [c["label"] for c in out["calls"]]
+    leg = next(c for c in out["calls"] if c["label"] == "verify")
+    assert _SINCE + " HEAD" in leg["prompt"]
+
+
+@pytest.mark.parametrize("landed", [[], ["docs/other.md"], None, "pkg/landed_c1.py"])
+def test_a_refire_whose_declared_code_did_not_land_still_halts(monkeypatch, landed):
+    out = _landed_resume(monkeypatch, landed, changed=[_LANDED_CODE])
+    assert out["result"]["halted_by"]["halted"] == HALT_REVIEW_FLOOR
+
+
+def test_a_refire_with_a_real_product_diff_and_no_verdicts_still_halts_though_the_code_landed(monkeypatch):
+    out = _landed_resume(monkeypatch, [_LANDED_CODE], prep_reply=_prep(2), changed=[_LANDED_CODE])
+    assert out["result"]["halted_by"]["halted"] == HALT_REVIEW_FLOOR
+    assert out["result"]["commit"] is None

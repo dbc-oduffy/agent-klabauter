@@ -28,6 +28,11 @@ def _load_module():
     return module
 
 
+@pytest.fixture(autouse=True)
+def _settings_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+
+
 def test_resolution_failure_exits_2_and_names_a_runnable_fix(monkeypatch, capsys):
     module = _load_module()
     monkeypatch.setattr(
@@ -43,6 +48,8 @@ def test_resolution_failure_exits_2_and_names_a_runnable_fix(monkeypatch, capsys
     assert "scripts/cloud_setup.py" in err
     assert "scripts/setup.py" in err
     assert "/coordinator:" not in err, "cold-path remediation must never name a slash command"
+    assert "coordinator-invoke did not run" in err and "was not found" in err
+    assert "every rung missed" not in err
 
 
 def test_import_error_still_exits_1_distinct_from_resolution_failure(monkeypatch, capsys):
@@ -57,7 +64,8 @@ def test_import_error_still_exits_1_distinct_from_resolution_failure(monkeypatch
 
     assert rc == 1
     err = capsys.readouterr().err
-    assert "not importable" in err
+    assert "coordinator-invoke did not run" in err and "broken or too old" in err
+    assert "coordinator_core.invoke.__main__ missing" not in err
 
 
 def test_unrelated_exception_from_import_main_is_not_silently_coerced(monkeypatch):

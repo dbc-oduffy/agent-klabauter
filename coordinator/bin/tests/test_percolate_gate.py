@@ -359,7 +359,7 @@ def test_scan_secrets_identity_machine_local_rung_present_no_note(tmp_path, monk
     absent but the machine-local rung resolves and is populated -- the
     UNCONFIGURED NOTE must NOT fire. `COORDINATOR_SETTINGS_HOME` is pointed
     at an isolated tmp_path fixture so this never depends on the real
-    ~/.coordinator-claude-settings/.percolate-identity on the running
+    ~/.agent-coordinator-settings/.percolate-identity on the running
     machine."""
     settings_home = tmp_path / "settings-home"
     settings_home.mkdir()

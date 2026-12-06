@@ -57,7 +57,11 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"check-arch-audit-staleness.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(
+            message("check-arch-audit-staleness.py", exc, effect="The staleness check did not run; the run continues."),
+            file=sys.stderr,
+        )
         print("UNKNOWN")
         return 0
 
@@ -66,8 +70,9 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         code = run_op_main("coordinator_core.ops.check_arch_audit_staleness", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
+        from engine_failure import message
         print(
-            f"check-arch-audit-staleness.py: coordinator_core.ops.check_arch_audit_staleness not importable: {exc}",
+            message("check-arch-audit-staleness.py", exc, effect="The staleness check did not run; the run continues."),
             file=sys.stderr,
         )
         print("UNKNOWN")

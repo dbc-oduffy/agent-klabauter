@@ -104,7 +104,7 @@ WORKER_ARGV: Mapping[str, tuple[str, ...]] = _WorkerArgv()
 WORKER_ARGV_SOURCE: dict[str, str] = {
     "codex": "verified: `codex --help` on codex-cli 0.167.0 (-s/--sandbox, -a/--ask-for-approval never, -m/--model, --add-dir <DIR> additional writable directory)",
     "grok": "grok --help and grok models 2026-11-23: --always-approve, --model, --reasoning-effort; execute role is grok-4.7-build-fast at medium",
-    "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-neon)",
+    "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-hydrogen)",
     "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"; execute role is zai-glm-5-3 at thinking high (PM ruling 2026-12-02: zai-glm levels are low/high/max, never -flash)",
     "muse": "verified: `muse --help` (muse 1.4.25): --model, --reasoning-effort; execute role is muse-wonder-1.0 at medium",
 }

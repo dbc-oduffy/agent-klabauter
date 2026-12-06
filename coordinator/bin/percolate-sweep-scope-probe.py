@@ -81,7 +81,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         agent_klabauter_pct = publish._import_agent_klabauter_percolate()
     except publish.EngineUnavailableError as exc:
-        print(f"percolate-sweep-scope-probe: FATAL — percolate engine unavailable: {exc}", file=sys.stderr)
+        print(
+            "percolate-sweep-scope-probe: FATAL — percolate engine unavailable. No counts were produced "
+            f"and nothing was changed.\n{exc}",
+            file=sys.stderr,
+        )
         return 1
 
     percolate_store_path = publish.locate_percolate_store(setup_dir)

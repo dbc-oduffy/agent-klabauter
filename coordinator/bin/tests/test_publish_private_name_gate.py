@@ -468,14 +468,14 @@ def test_the_repo_key_gate_scans_only_the_changed_paths_under_a_clean_full_pass_
     state, run = _repo_key_env(tmp_path, monkeypatch, {"a.py": "x = 1\n", "b.py": "y = 2\n"})
 
     assert run(None) is True
-    assert "repo-key: mode=full files=2" in capsys.readouterr().out
+    assert "mode=full" in (o := capsys.readouterr().out) and "repo-key: files=2" in o
     assert (state / "repo-key-row.stamp").is_file()
 
     assert run({"a.py"}) is True
-    assert "repo-key: mode=paths files=1" in capsys.readouterr().out
+    assert "mode=paths" in (o := capsys.readouterr().out) and "repo-key: files=1" in o
 
     assert run({"a.py", "gone.py"}) is True
-    assert "repo-key: mode=full files=2" in capsys.readouterr().out
+    assert "mode=full" in (o := capsys.readouterr().out) and "repo-key: files=2" in o
 
 
 def test_the_private_name_rule_version_is_the_same_in_every_process():

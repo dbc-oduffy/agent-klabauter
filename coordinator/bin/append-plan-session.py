@@ -61,7 +61,7 @@ Negative-spec (retired transport patterns — DO NOT reintroduce):
       legacy_append_plan_session() below only ever raises.
     - Does NOT assume `coordinator_core` is ambiently importable. Only `bin/lib`
       lands on sys.path from the script dir, so a box without an editable install
-      of the engine (and the `~/.coordinator-claude-settings/bin` trampoline, which
+      of the engine (and the `~/.agent-coordinator-settings/bin` trampoline, which
       `runpy.run_path`s this file without touching sys.path) died at import time on
       `ModuleNotFoundError: coordinator_core` — advisory-only at the call site, so
       plan<->session links silently stopped being recorded. The engine root is now

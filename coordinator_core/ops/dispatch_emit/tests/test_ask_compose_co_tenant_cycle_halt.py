@@ -90,6 +90,18 @@ def test_ownerless_dependency_verdict_halts_with_the_land_or_drop_next_action() 
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+def test_dependency_verdict_with_a_remedy_renders_it_as_next_action() -> None:
+    remedy = co_tenant_owner.closure_remedy(A)
+    co_tenant = json.dumps({
+        "owner": None, "module": "coordinator_core.ops.run_order", "symbol": "run_order", "importer": "a.py", "remedy": remedy,
+    })
+    halted = _run(_verdict("co_tenant_dependency", co_tenant))
+    assert halted["halted"] == "co_tenant_dependency"
+    assert remedy in halted["next_action"] and "drop the import" not in halted["next_action"]
+    assert "undefined" not in halted["next_action"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
 def test_cycle_verdict_errored_over_budget_still_halts_the_cycle() -> None:
     halted = _run(
         "{ status: 'error', sidecar_path: 'a.md', tests_run: 0, over_budget: true, zero_run_cause: 'co_tenant_cycle', "

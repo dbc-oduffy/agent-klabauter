@@ -16,7 +16,7 @@ def _make_registry(tmp_path: Path, monkeypatch, repos: dict) -> None:
     CLAUDE_HOME-pointing pattern; MACHINE_LOCAL_REGISTRY_DIR is out of scope
     for `_memo_resolver.read_registry_repos()`)."""
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     lines = []
@@ -262,7 +262,7 @@ class TestOpHandlerWiring:
 class TestRegistryReadErrorPropagates:
     def test_corrupt_registry_file_raises_not_swallowed(self, tmp_path, monkeypatch) -> None:
         claude_home = tmp_path / "claude-home-corrupt"
-        machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+        machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
         machine_local.mkdir(parents=True)
         (machine_local / "registry.toml").write_text("not [ valid toml", encoding="utf-8")
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))

@@ -24,7 +24,6 @@ from coordinator_core.ops.dispatch_emit.self_correction import (
     HALT_FIX_LABEL,
     HALT_REVERIFY_LABEL,
     NO_PROGRESS,
-    SELF_CORRECTION_CAP,
     SELF_CORRECTION_FIELD,
 )
 from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_ledger_recovery_loop as loop
@@ -45,6 +44,11 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 if shutil.which("node") is None:
     pytest.skip("node not on PATH", allow_module_level=True)
+
+@pytest.fixture(autouse=True)
+def _no_runner_byte_cap(monkeypatch):
+    monkeypatch.setattr(ask_compose._emit, "runner_byte_cap", lambda: None)
+
 
 @pytest.fixture(autouse=True)
 def _land_temp_under_tmp_path(monkeypatch, tmp_path_factory):
@@ -211,18 +215,21 @@ def test_f1d188_an_owned_red_fixed_on_attempt_one_runs_no_review_blocked_halt_an
     assert {_A, _A_TEST, _B} <= base._names(repo, landed["sha"])
 
 
-def test_f1d188_a_fix_that_swaps_the_red_each_leg_stops_at_the_cap_and_halts_exhausted(monkeypatch):
+def test_f1d188_a_fix_that_swaps_the_red_each_leg_continues_while_progressing_and_holds_on_no_progress(monkeypatch):
     blocked = _wave("BLOCKED", 2, 0, [_A, _A_TEST])
-    swap = [{"test": _record([_OWNED_Y]), "slices": []}, {"test": _record([_OWNED_Z]), "slices": []}]
+    swap = [
+        {"test": _record([_OWNED_Y]), "slices": []}, {"test": _record([_OWNED_Z]), "slices": []},
+        {"test": _record([_OWNED_Z]), "slices": []},
+    ]
     out = _fresh_run(monkeypatch, {
         _REVIEW_LABEL: blocked, _REVERIFY_LABEL: _record([_OWNED]), HALT_FIX_LABEL: _DONE, HALT_REVERIFY_LABEL: swap,
     })
 
-    assert _count(out, HALT_FIX_LABEL) == SELF_CORRECTION_CAP == 2
+    assert _count(out, HALT_FIX_LABEL) == 3
     halted = out["result"]["halted_by"]
     assert halted["halted"] == ask_compose.HALT_REVIEW_BLOCKED
     sc = halted[SELF_CORRECTION_FIELD]
-    assert sc["attempts"] == SELF_CORRECTION_CAP and sc["status"] == "exhausted"
+    assert sc["attempts"] == 3 and sc["status"] == "no-progress"
     labels = _labels(out)
     assert "halt-commit" in labels and "commit" not in labels and "verify" not in labels
 
@@ -353,7 +360,7 @@ def test_b4dcfa_a_row_with_progress_but_work_left_gets_both_attempts(monkeypatch
         lr.LEDGER_REVERIFY_LABEL: {"items": [_T41_LEFT, _row_met("R2")]},
     })
 
-    assert loop._fix_labels(out).count("ledger-fix:C1") == SELF_CORRECTION_CAP
+    assert loop._fix_labels(out).count("ledger-fix:C1") == 2
     assert loop._record(out)["chunks"]["C1"]["status"] == "exhausted"
 
 

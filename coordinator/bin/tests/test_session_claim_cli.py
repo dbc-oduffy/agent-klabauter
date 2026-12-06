@@ -593,6 +593,66 @@ def test_import_error_exits_3(stub_import_module):
     assert rc == 3
 
 
+def test_engine_root_failure_states_what_did_not_run_and_hides_the_raw_detail(stub_import_module, capsys):
+    class _NotFound(RuntimeError):
+        cause = "not_found"
+
+    def _raise_runtime_error():
+        raise _NotFound("engine root unresolvable raw-detail-xyz")
+
+    _cli._import_module = _raise_runtime_error
+    rc = _cli.main(["claim-artifact", "handoff", "some-basename"])
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert "engine route:" in err
+    assert "session-claim-cli did not run" in err
+    assert "The work did not run." in err
+    assert "raw-detail-xyz" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
+
+
+def test_engine_import_failure_states_what_did_not_run_and_hides_the_raw_detail(stub_import_module, capsys):
+    def _raise_import_error():
+        raise ImportError("No module named 'coordinator_core.session.claims' raw-detail-xyz", name="coordinator_core.session.claims")
+
+    _cli._import_module = _raise_import_error
+    rc = _cli.main(["release-artifact", "handoff", "some-basename"])
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert "engine route:" in err
+    assert "raw-detail-xyz" not in err
+
+
+def test_backstop_with_an_engine_cause_says_the_work_may_have_completed(monkeypatch, capsys):
+    class _Timeout(RuntimeError):
+        cause = "timed_out"
+        may_have_completed = True
+
+    def _boom(argv):
+        raise _Timeout("invoke timed out raw-detail-xyz")
+
+    monkeypatch.setattr(_cli, "_dispatch", _boom)
+    rc = _cli.main(["claim-artifact", "handoff", "b"])
+    assert rc == 3
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "indeterminate"
+    assert "engine route:" in captured.err
+    assert "may have completed" in captured.err
+    assert "raw-detail-xyz" not in captured.err
+
+
+def test_backstop_with_no_engine_cause_keeps_its_own_text(monkeypatch, capsys):
+    def _boom(argv):
+        raise ValueError("op refused: bad thing")
+
+    monkeypatch.setattr(_cli, "_dispatch", _boom)
+    rc = _cli.main(["claim-artifact", "handoff", "b"])
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert "op refused: bad thing" in err
+    assert "engine route:" not in err
+
+
 def test_transport_failure_precedes_subcommand_dispatch_for_claim_plan(stub_import_module):
     def _raise_runtime_error():
         raise RuntimeError("engine root unresolvable in test")
@@ -871,6 +931,49 @@ def test_who_claims_path_session_live_raise_exits_transport_fail(
     assert rc == 3
     out_lines = capsys.readouterr().out.splitlines()
     assert out_lines == ["indeterminate"]
+
+
+def _real_liveness_world(tmp_path, monkeypatch, sid):
+    import json
+
+    from coordinator_core.session import core, harness_registry, liveness
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    sdir = tmp_path / "sessions" / sid
+    sdir.mkdir(parents=True)
+    (sdir / "meta.json").write_text(
+        json.dumps({"pid": "1", "last_activity": core.now_iso()}), encoding="utf-8")
+    monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(tmp_path / "sessions" / s))
+    monkeypatch.setattr(harness_registry, "registry_dir", lambda: tmp_path / "no-harness")
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache", None, raising=False)
+    monkeypatch.setattr(core, "stable_pid_alive", lambda pid, **k: False)
+    return liveness
+
+
+def test_is_session_live_terminal_receipt_reports_dead_with_typed_basis(
+    stub_import_liveness_module, capsys, tmp_path, monkeypatch
+):
+    from coordinator_core.session import external_registry
+
+    sid = "01a233f1-2520-73c1-b6c8-030ae61642db"
+    liveness = _real_liveness_world(tmp_path, monkeypatch, sid)
+    stub_import_liveness_module(liveness)
+    assert external_registry.record_terminal_receipt(
+        sid, pid=5151, start_epoch=1700000000.0, exit_code=0) is True
+    rc = _cli.main(["is-session-live", sid])
+    assert rc == _cli._NOT_LIVE
+    assert capsys.readouterr().out.splitlines()[:2] == ["dead", "liveness_basis:terminal-receipt"]
+
+
+def test_is_session_live_without_receipt_keeps_recency_basis(
+    stub_import_liveness_module, capsys, tmp_path, monkeypatch
+):
+    sid = "01a233f1-2520-73c1-b6c8-030ae61642dc"
+    liveness = _real_liveness_world(tmp_path, monkeypatch, sid)
+    stub_import_liveness_module(liveness)
+    rc = _cli.main(["is-session-live", sid])
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines()[:2] == ["live", "liveness_basis:recency-window"]
 
 
 @pytest.mark.parametrize(

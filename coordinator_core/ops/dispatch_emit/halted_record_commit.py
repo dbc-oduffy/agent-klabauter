@@ -259,6 +259,9 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
         from coordinator_core.ops.dispatch_emit import in_run_widen
 
         in_run_widen.record_widens(worktree_root / record_dir_rel, halted["widened"])
+    from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_RECORD_PARAM, persist_engine_record
+
+    persist_engine_record(worktree_root / record_dir_rel, [], params.get(RECOVERY_RECORD_PARAM))
     hold_sid = params.get("session_id")
     if landing_hold.is_held(str(worktree_root), hold_sid):
         landing_hold.defer(str(worktree_root), hold_sid, "halted_record", params)
@@ -494,6 +497,7 @@ def _reland_late_writes(
                 "paths": present + gone,
                 "message": f"halted: re-land late run-artifact writes of {run_id}",
                 "carry_stopped_runs": False,
+                "drop_ignored": True,
                 "ignored_untracked": snap.ignored_among(present + gone),
             }
             if gone:
@@ -1553,7 +1557,7 @@ def _land(
         extra_evicted = {"evicted": eviction.evicted, **({"unimportable": eviction.unimportable} if eviction.unimportable else {})}
     else:
         extra_evicted = {}
-    commit_params: dict = {"paths": paths, "message": message, "carry_stopped_runs": False}
+    commit_params: dict = {"paths": paths, "message": message, "carry_stopped_runs": False, "drop_ignored": True}
     if deleted:
         commit_params["deleted_paths"] = deleted
         commit_params["declared_reverts"] = deleted
@@ -1676,30 +1680,62 @@ def _land(
     return {**reply, "paths": paths + deleted, **extra, **code_writes, **base}  # paths: everything the commit names
 
 
-def _own_delta_image(root: Path, common_dir: Path, head, path: str, pre_sha: Optional[str]) -> Optional[bytes]:
-    """HEAD's LF bytes of `path` plus only the run's pre->post change; None when the run's pre blob is
-    unreadable, an image has no LF form, the worktree holds no file, or a peer hunk collides."""
+def _journal_own_delta(root: Path, head, path: str, journaled: list, post_raw: bytes) -> Optional[bytes]:
+    """HEAD's LF bytes of `path` replayed with the run's journaled edits whose new text the worktree holds."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    worktree = post_raw.replace(b"\r\n", b"\n")
+
+    def _held(e: dict) -> bool:
+        new = e.get("new", "").encode("utf-8").replace(b"\r\n", b"\n")
+        if new:
+            return new in worktree
+        old = e.get("old", "").encode("utf-8").replace(b"\r\n", b"\n")
+        return not old or old not in worktree  # a deletion is held once its old text is gone
+
+    applied = [e for e in journaled if _held(e)]
+    head_raw = head.head_bytes(path) if head.entry(path) is not None else None
+    if head.entry(path) is not None and head_raw is None:
+        return None
+    return own_edit_journal.replay(head_raw, applied, root=root, path=path)
+
+
+def _own_delta_image(
+    root: Path, common_dir: Path, head, path: str, pre_sha: Optional[str], journal: Optional[dict] = None,
+) -> Optional[bytes]:
+    """HEAD's LF bytes of `path` plus only the run's own change; None when no own delta can be named.
+
+    The run's journal entries for `path` win: they replay onto HEAD, dropping an entry whose new text the
+    worktree lacks. With no journal entry the pre->post merge stands when pre differs from HEAD; a pre equal
+    to HEAD names no own hunk (the worktree print holds peers' hunks), so only a new file's whole post image
+    is its own. None too when the pre blob is unreadable, an image has no LF form, the worktree holds no
+    file, or a peer hunk collides."""
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.git.own_delta_merge import apply_own_delta
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
+    try:
+        post_raw = (root / path).read_bytes()
+    except OSError:
+        return None
+    journaled = (journal or {}).get(path)
+    if journaled:
+        return _journal_own_delta(root, head, path, journaled, post_raw)
     pre_raw = b""
     if pre_sha is not None:
         got = read_object(common_dir, pre_sha)
         if got is None or got[0] != "blob":
             return None
         pre_raw = got[1]
-    try:
-        post_raw = (root / path).read_bytes()
-    except OSError:
-        return None
     head_raw = head.head_bytes(path) if head.entry(path) is not None else b""
     if head_raw is None:
         return None
     pre, post, tip = (_image_form(root, path, raw, head_raw) for raw in (pre_raw, post_raw, head_raw))
     if pre is None or post is None or tip is None:
         return None
-    return post if pre == tip else apply_own_delta(pre, post, tip)
+    if pre == tip:
+        return post if head.entry(path) is None else None
+    return apply_own_delta(pre, post, tip)
 
 
 def _kept_paths(root: Path, record_dir_rel: str) -> list:
@@ -1725,10 +1761,11 @@ def _record_withheld_own_delta(
     from coordinator_core.git import kept_pin
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import write_object
-    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution
+    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, own_edit_journal
     from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 
     baseline = halted_hunk_attribution._baseline(root, run_id) or {}
+    journal = own_edit_journal.entries(root / record_dir_rel)
     wanted = run_artifacts.split_run_state(
         [p for p in sorted({*withheld, *kept}) if isinstance(p, str)]
     )[0]
@@ -1742,10 +1779,10 @@ def _record_withheld_own_delta(
         try:
             # Trap: a path off the run baseline has no recorded pre image; absent from HEAD it is a new
             # file whose whole post image is the run's own, present in HEAD its own change is unknowable.
-            if p not in baseline and head.entry(p) is not None:
+            if p not in baseline and head.entry(p) is not None and not journal.get(p):
                 unlandable.append(p)
                 continue
-            image = _own_delta_image(root, common, head, p, baseline.get(p))
+            image = _own_delta_image(root, common, head, p, baseline.get(p), journal)
             if image is None:
                 unlandable.append(p)
             elif head.entry(p) is None or image != head.head_bytes(p):

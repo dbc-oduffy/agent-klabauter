@@ -164,27 +164,39 @@ def write_admitted(path: Union[str, Path]) -> bool:
 
 
 def bounded_write(
-    path: Union[str, Path], data: bytes, deadline_ms: float, *, preserve_mode: bool = True
+    path: Union[str, Path], data: bytes, deadline_ms: float, *, preserve_mode: bool = True, sweep: bool = True, inline: bool = False
 ) -> Optional[_Sentinel]:
     """Atomically write `data` to `path`: `None` on success, `STALLED` when the write outlives
     `deadline_ms` (or the enclosing `write_budget`'s remainder); an `OSError` on the worker is re-raised here. The write keeps running on a daemon
     thread after a stall (it may still land). At most one write per path is in flight, so a second
-    call while one is outstanding returns `STALLED` at once, as does any call past `MAX_OUTSTANDING_WRITES` in flight."""
+    call while one is outstanding returns `STALLED` at once, as does any call past `MAX_OUTSTANDING_WRITES` in flight.
+    With `inline` the write runs on the calling thread (no worker, no wake), unbounded by `deadline_ms`, and an
+    `OSError` propagates; only the outstanding-write and cap refusals still return `STALLED`."""
     budget = _write_budget.get()
     if budget is not None:
         deadline_ms = min(deadline_ms, budget[0])
     waited_from = time.monotonic()
     key = str(path)
+    write_kw: dict = {"preserve_mode": preserve_mode}
+    if not sweep:
+        write_kw["sweep"] = False
     with _write_inflight_lock:
         if key in _write_inflight or len(_write_inflight) >= MAX_OUTSTANDING_WRITES:
             return STALLED
         _write_inflight.add(key)
+    if inline:
+        try:
+            atomic_write_bytes(Path(key), data, **write_kw)
+        finally:
+            with _write_inflight_lock:
+                _write_inflight.discard(key)
+        return None
     box: list = []
     done = threading.Event()
 
     def work() -> None:
         try:
-            atomic_write_bytes(Path(key), data, preserve_mode=preserve_mode)
+            atomic_write_bytes(Path(key), data, **write_kw)
         except BaseException as exc:
             box.append(exc)
         finally:
@@ -242,10 +254,13 @@ def _sha256_file(path: Path) -> Optional[str]:
 
 def fingerprint_of(root: Union[str, Path], plan_rel: Optional[str], sizing_rel: Optional[str], halt_head: Optional[str]) -> dict:
     """The record's validity key: sha256 of the plan and sizing file bytes (None for an absent or
-    unnamed file) and the HEAD at halt. Hashes bytes; spawns nothing."""
+    unnamed file), the plan's `.evidence.yaml` sidecar (its premise verdicts decide which rows dispatch) and the
+    HEAD at halt. Hashes bytes; spawns nothing."""
     root = Path(root)
+    sidecar = (root / plan_rel).with_suffix(".evidence.yaml") if plan_rel else None
     return {
         "plan_sha256": _sha256_file(root / plan_rel) if plan_rel else None,
+        "premise_sidecar_sha256": _sha256_file(sidecar) if sidecar else None,
         "sizing_sha256": _sha256_file(root / sizing_rel) if sizing_rel else None,
         "halt_head": halt_head,
     }
@@ -289,6 +304,72 @@ def engine_sha() -> Optional[str]:
     return _running_identity()["sha"]
 
 
+def workflow_text_sha256() -> str:
+    """sha256 over the plan-blitz and roadmap-blitz source texts a composed resume script embeds, each read
+    through its own loader (plugin root via `resolve_caller_context`). A source that does not resolve
+    contributes a fixed per-source sentinel, never the empty string, so it reads unequal to a resolved one.
+    Spawns nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_plan_blitz import AskPlanBlitzRefused, load_plan_blitz_text
+    from coordinator_core.ops.dispatch_emit.ask_roadmap import load_roadmap_blitz_text
+
+    parts = []
+    for name, load in (("plan-blitz", load_plan_blitz_text), ("roadmap-blitz", load_roadmap_blitz_text)):
+        try:
+            text = load()
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        except (AskPlanBlitzRefused, OSError, UnicodeDecodeError):
+            digest = f"unresolved:{name}"
+        parts.append(f"{name}={digest}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def selected_agent_rel(selects: object) -> Optional[str]:
+    """Plugin-relative agent file a declaration's `selects` (`<plugin>:<agent>`) names, else None."""
+    if isinstance(selects, str) and ":" in selects:
+        return f"agents/{selects.partition(':')[2]}.md"
+    return None
+
+
+def provider_prompt_sha256(roots: Optional[list] = None) -> str:
+    """sha256 over the sorted (plugin, slot, declaration bytes, selected agent-file bytes) of every installed
+    research-belt declaration for both slots, read directly over `installed_plugin_roots()` (or `roots`).
+    Declarations are not filtered by write triggers, so an edit to any installed provider file changes the
+    hash. A file that cannot be read contributes `unresolved:<plugin>`. Spawns nothing."""
+    from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_name, installed_plugin_roots
+    from coordinator_core.ops.dispatch_emit.research_belts import DECLARATION_FILE
+
+    parts = []
+    try:
+        root_list = list(installed_plugin_roots() if roots is None else roots)
+    except Exception:
+        root_list = []
+        parts.append("discovery-failed")
+    for plugin_root in root_list:
+        plugin_root = Path(plugin_root)
+        plugin = _plugin_name(plugin_root)
+        for slot in sorted(DECLARATION_FILE):
+            decl = plugin_root / DECLARATION_FILE[slot]
+            if not decl.is_file():
+                continue
+            try:
+                raw = decl.read_bytes()
+                decl_digest = hashlib.sha256(raw).hexdigest()
+            except OSError:
+                parts.append(f"{plugin}|{slot}|unresolved:{plugin}")
+                continue
+            agent_digest = f"unresolved:{plugin}"
+            try:
+                selects = json.loads(raw.decode("utf-8")).get("selects")
+                agent_rel = selected_agent_rel(selects)
+                if agent_rel:
+                    agent_file = plugin_root / agent_rel
+                    agent_digest = hashlib.sha256(agent_file.read_bytes()).hexdigest()
+            except (OSError, ValueError, AttributeError, UnicodeDecodeError):
+                pass
+            parts.append(f"{plugin}|{slot}|{decl_digest}|{agent_digest}")
+    return hashlib.sha256("\n".join(sorted(parts)).encode("utf-8")).hexdigest()
+
+
 def recorded_session_id(root: Path, run_id: str) -> str:
     from coordinator_core.git.commit_trailers import _UUID_RE
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
@@ -303,13 +384,17 @@ def fingerprint_for_run(
     sizing_rel: Optional[str],
     plan_rel: Optional[str],
     landed_state_sha: Union[str, None, _Sentinel] = MISSING,
+    workflow_text: Optional[str] = None,
+    provider_text: Optional[str] = None,
 ) -> dict:
     """The one fingerprint both sides compute: `plan_rel` is the resolved resume plan (the producer
     derives it, the record stores it as `resume_plan_rel`, the reader passes the resolution it
     wants served) and the halt HEAD is `halted_run_base(record_dir)`, stable across peer commits.
     `landed_state_sha` joins the key only when given (the reader never computes it: that costs a
     git spawn). `engine_sha` names the engine that composes or reads, so a record composed by another
-    engine reads stale. Spawns nothing."""
+    engine reads stale. `workflow_text_sha256` (a producer passes the value it hashed before composing as
+    `workflow_text`) keys the embedded workflow source text the same way, and `provider_prompt_sha256` (passed as
+    `provider_text`) keys the installed research-belt provider prompt files. Spawns nothing."""
     from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base, revised_halt
 
     fp = fingerprint_of(root, plan_rel, sizing_rel, halted_run_base(Path(record_dir)))
@@ -317,6 +402,8 @@ def fingerprint_for_run(
     fp["revised_at"] = revised_halt(Path(record_dir))
     fp["stop_after"] = inherited_stop_after(root, record_dir)
     fp["engine_sha"] = engine_sha()
+    fp["workflow_text_sha256"] = workflow_text if workflow_text is not None else workflow_text_sha256()
+    fp["provider_prompt_sha256"] = provider_text if provider_text is not None else provider_prompt_sha256()
     fp["session_id"] = recorded_session_id(Path(root), Path(record_dir).name)
     if landed_state_sha is not MISSING:
         fp["landed_state_sha"] = landed_state_sha
@@ -528,15 +615,19 @@ def read(record_dir: Union[str, Path], deadline_ms: float) -> Union[dict, _Senti
 def matches(record: dict, fingerprint: dict) -> bool:
     """True when the record's fingerprint equals `fingerprint` on plan sha, sizing sha, halt HEAD and
     `revised_at` (a revise after the record was built leaves it stale), and also on
-    `resume_plan_rel`, `landed_state_sha`, `stop_after`, `engine_sha` and `session_id` when `fingerprint` carries
-    them (a record with no stored `engine_sha` is stale against any engine). A None
+    `resume_plan_rel`, `landed_state_sha`, `stop_after`, `engine_sha`, `workflow_text_sha256`, `provider_prompt_sha256` and
+    `session_id` when `fingerprint` carries them (a record with no stored one of these is stale). A None
     halt HEAD never matches (nothing pins the record to a halt), and the record's own plan and
     landed-state fields must agree with its stored fingerprint."""
     stored = record.get("fingerprint") or {}
     if stored.get("halt_head") is None or fingerprint.get("halt_head") is None:
         return False
     keys = ["plan_sha256", "sizing_sha256", "halt_head", "revised_at"]
-    keys += [k for k in ("resume_plan_rel", "landed_state_sha", "stop_after", "engine_sha", "session_id") if k in fingerprint]
+    keys += [
+        k
+        for k in ("resume_plan_rel", "landed_state_sha", "stop_after", "engine_sha", "workflow_text_sha256", "provider_prompt_sha256", "premise_sidecar_sha256", "session_id")
+        if k in fingerprint
+    ]
     if not all(stored.get(k) == fingerprint.get(k) for k in keys):
         return False
     if "resume_plan_rel" in stored and stored["resume_plan_rel"] != record.get("resume_plan_rel"):

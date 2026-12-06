@@ -178,3 +178,29 @@ def test_relayed_beside_a_sizing_path_is_still_refused(repo) -> None:
         op._dispatch_emit(
             {"ask": True, "sizing_path": "state/sizings/x.yaml", "ask_source": "relayed"}, repo_root=repo
         )
+
+
+def test_a_submit_omitting_ask_source_reads_as_relayed_through_the_resend_reply(repo, monkeypatch) -> None:
+    _held_run(repo, monkeypatch, "pm")
+    assert op._resent_live_emit({}, repo, None, "add a thing") is None
+
+
+def test_a_submit_omitting_ask_source_still_folds_into_a_relayed_holder(repo, monkeypatch) -> None:
+    run_id = _held_run(repo, monkeypatch, "relayed")
+    seen: list = []
+    monkeypatch.setattr(op, "_resend_holder", lambda *a, **k: seen.append(a[5]) or run_id)
+    try:
+        op._resent_live_emit({}, repo, None, "add a thing")
+    except Exception:
+        pass
+    assert seen == ["relayed"]
+
+
+def test_an_unreadable_record_dir_reads_as_unstamped_so_the_holder_folds(repo, monkeypatch) -> None:
+    run_id = _held_run(repo, monkeypatch, "relayed")
+
+    def boom(*a, **k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(op, "record_dir", boom)
+    assert op._holder_source(repo, run_id) is None

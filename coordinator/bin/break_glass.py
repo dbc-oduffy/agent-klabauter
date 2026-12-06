@@ -87,6 +87,16 @@ def _bootstrap_engine() -> None:
         pass  # engine-less: each deferred coordinator_core import degrades to UNKNOWN
     _BOOTSTRAP_DONE = True
 
+def _engine_failure_line(exc: BaseException, effect: str) -> str:
+    """One-line `engine_failure.message` for a Finding or RepairOutcome field."""
+    lib = str(_BIN_DIR / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import engine_failure
+
+    return " ".join(engine_failure.message("break_glass.py", exc, effect=effect).split())
+
+
 STATUS_OK = "OK"
 STATUS_WARN = "WARN"
 STATUS_BROKEN = "BROKEN"
@@ -226,7 +236,8 @@ def check_settings_json(
     except Exception as exc:  # noqa: BLE001 — defensive, see module docstring
         return Finding(
             "settings.json", STATUS_UNKNOWN,
-            f"parsed OK but foreign-platform-path classifier unimportable: {exc}",
+            "parsed OK but the foreign-platform-path check could not run. "
+            + _engine_failure_line(exc, "The settings.json foreign-platform-path check did not run; the file is otherwise valid."),
             None,
         )
 
@@ -269,7 +280,8 @@ def repair_settings_json(
     except Exception as exc:  # noqa: BLE001
         return RepairOutcome(
             "settings.json", applied=False,
-            detail="repair unavailable", error=f"gen_settings_hooks unimportable: {exc}",
+            detail="repair unavailable",
+            error=_engine_failure_line(exc, "settings.json was not repaired and is unchanged."),
         )
 
     try:
@@ -567,7 +579,11 @@ def check_registry_pollution() -> Finding:
     try:
         from coordinator_core.machine_resolver import registry_dir, load_flat_registry_file
     except Exception as exc:  # noqa: BLE001
-        return Finding("registry-pollution", STATUS_UNKNOWN, f"machine_resolver unimportable: {exc}", None)
+        return Finding(
+            "registry-pollution", STATUS_UNKNOWN,
+            _engine_failure_line(exc, "The registry pollution check did not run; the registry was not inspected."),
+            None,
+        )
 
     reg_dir = registry_dir()
     polluted = []
@@ -603,7 +619,10 @@ def repair_registry_pollution(diagnose: Optional[Finding] = None) -> RepairOutco
     try:
         from coordinator_core.machine_resolver import registry_dir
     except Exception as exc:  # noqa: BLE001
-        return RepairOutcome("registry-pollution", applied=False, detail="repair unavailable", error=str(exc))
+        return RepairOutcome(
+            "registry-pollution", applied=False, detail="repair unavailable",
+            error=_engine_failure_line(exc, "The registry was not repaired and is unchanged."),
+        )
 
     local_path = registry_dir() / "registry.local.toml"
     if not local_path.is_file():

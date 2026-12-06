@@ -172,10 +172,23 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+class _EngineRouteError(RuntimeError):
+    """The engine could not be resolved or imported; the original is `__cause__`. An op's own error stays a plain RuntimeError."""
+
+
+def _print_engine_failure(exc: BaseException) -> None:
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("append-goal-event.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+
+
 def _cc_invoke_bare(op: str, params: dict[str, object], repo_root: str) -> dict[str, object]:
     _bootstrap_age()
 
-    agent_klabauter_root = _resolve_agent_klabauter_root()
+    try:
+        agent_klabauter_root = _resolve_agent_klabauter_root()
+    except RuntimeError as exc:
+        raise _EngineRouteError(str(exc)) from exc
     # `sys.path`, not the child-env PYTHONPATH the spawn form used: this call
     # is in-process now, so coordinator_core must resolve from agent_klabauter_root
     # for the interpreter already running this file, not a future child's.
@@ -187,7 +200,7 @@ def _cc_invoke_bare(op: str, params: dict[str, object], repo_root: str) -> dict[
     try:
         from coordinator_core.invoke.__main__ import _dispatch_argv
     except ImportError as exc:
-        raise RuntimeError(
+        raise _EngineRouteError(
             f"cc_invoke: engine will not import/start (op={op}): {exc}"
         ) from exc
 
@@ -355,8 +368,16 @@ def _main_batch(parsed: dict[str, object]) -> int:
     }
     try:
         envelope = _cc_invoke_bare("goal.append", params, repo_root)
+    except _EngineRouteError as exc:
+        _print_engine_failure(exc)
+        return 2
     except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
+        from engine_failure import is_engine_failure
+
+        if is_engine_failure(exc):
+            _print_engine_failure(exc)
+        else:
+            print(str(exc), file=sys.stderr)
         return 2
 
     outcomes = envelope.get("events")
@@ -412,14 +433,22 @@ def main(argv: list[str]) -> int:
     try:
         params = _build_params(parsed)
     except ImportError as exc:
-        print(f"cc_invoke: engine will not import/start (op=goal.append): {exc}", file=sys.stderr)
+        _print_engine_failure(exc)
         return 2
     repo_root = _resolve_repo_root()
 
     try:
         result = _cc_invoke_bare("goal.append", params, repo_root)
+    except _EngineRouteError as exc:
+        _print_engine_failure(exc)
+        return 2
     except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
+        from engine_failure import is_engine_failure
+
+        if is_engine_failure(exc):
+            _print_engine_failure(exc)
+        else:
+            print(str(exc), file=sys.stderr)
         return 2
 
     print(json.dumps(result, ensure_ascii=False))

@@ -19,13 +19,13 @@ from pathlib import Path
 import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
 from cc_invoke import require_colocated_engine_on_path  # noqa: E402
 
-require_colocated_engine_on_path(__file__)
-
-from coordinator_core.git.git_state import diff_commit_trees, head_sha, read_commit  # noqa: E402
-from coordinator_core.git.index_sync import IndexSyncRefused, sync_shared_index  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
+    require_colocated_engine_on_path(__file__)
+    from coordinator_core.git.git_state import diff_commit_trees, head_sha, read_commit
+    from coordinator_core.git.index_sync import IndexSyncRefused, sync_shared_index
+
     ap = argparse.ArgumentParser(
         prog="sync-shared-index",
         description="Sync the shared git index to a landed commit for exactly the named paths.",

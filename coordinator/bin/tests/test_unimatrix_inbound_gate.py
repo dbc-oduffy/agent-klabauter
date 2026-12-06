@@ -208,6 +208,54 @@ def test_the_default_target_prefers_a_claude_session_over_an_external_vendor_leg
     assert gate.local_target(rows[:2]) == ("grok-y", "b")
 
 
+def _clear_own_session_env(monkeypatch):
+    for var in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+                "COORDINATOR_SESSION_ID", "CODEX_SESSION_ID"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_local_target_excludes_transport_bridge_entries(monkeypatch):
+    _clear_own_session_env(monkeypatch)
+    transport_flag = {"name": "group-em-bridge", "sessionId": "t1", "unimatrixTransport": True}
+    transport_vendor = {"name": "group-em-relay", "sessionId": "t2", "vendor": "transport"}
+    live = {"name": "agy-agent-klabauter", "sessionId": "s1", "vendor": "agy", "unimatrixTransport": False}
+    assert gate.local_target([transport_flag, transport_vendor]) is None
+    assert gate.local_target([transport_flag, transport_vendor], name="group-em-bridge") is None
+    assert gate.local_target([transport_flag, transport_vendor], name="group-em-relay") is None
+    assert gate.local_target([transport_flag, transport_vendor, live]) == ("agy-agent-klabauter", "s1")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "t1")
+    assert gate.local_target([transport_flag, transport_vendor, live]) == ("agy-agent-klabauter", "s1")
+
+
+@pytest.mark.parametrize("env_var,vendor", [
+    ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
+    ("COORDINATOR_SESSION_ID", "grok"),
+    ("CODEX_SESSION_ID", "codex"),
+])
+@pytest.mark.parametrize("match_field", ["sessionId", "target"])
+def test_local_target_recognizes_non_claude_publishing_session_env_vars(monkeypatch, env_var, vendor, match_field):
+    _clear_own_session_env(monkeypatch)
+    own_val = f"own-{vendor}-{match_field}"
+    own_row = {"name": f"{vendor}-em", "sessionId": own_val if match_field == "sessionId" else "sid-own", "vendor": vendor}
+    if match_field == "target":
+        own_row["target"] = own_val
+    rows = [
+        {"name": "group-em-bridge", "sessionId": "t1", "unimatrixTransport": True},
+        {"name": "group-em-3d", "sessionId": "g"},
+        {"name": "claude-peer", "sessionId": "c1", "vendor": "claude"},
+        {"name": "other-peer", "sessionId": "o1", "vendor": vendor, "target": ""},
+        own_row,
+    ]
+    monkeypatch.setenv(env_var, own_val)
+    assert gate.local_target(rows) == (own_row["name"], own_row["sessionId"])
+    # No local Claude session running: still selects the publishing non-Claude EM over peers and skips transport.
+    no_claude = [rows[0], rows[3], own_row]
+    assert gate.local_target(no_claude) == (own_row["name"], own_row["sessionId"])
+    # Empty env var does not match empty target; clearing falls back to group-em.
+    monkeypatch.setenv(env_var, "")
+    assert gate.local_target(rows) == ("group-em-3d", "g")
+
+
 def test_the_far_snippet_runs_a_native_launcher_directly(tmp_path):
     import shutil
     bash = shutil.which("bash")

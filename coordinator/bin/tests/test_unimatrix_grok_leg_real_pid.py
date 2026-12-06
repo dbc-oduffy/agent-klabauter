@@ -12,6 +12,14 @@ import pytest
 pytestmark = pytest.mark.complete
 
 BIN = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _live_grok_rows_are_roots(monkeypatch):
+    """grok's summary.json names each fixture session a root, which session_role requires before a row enrolls."""
+    sys.path.insert(0, str(BIN))
+    from _unimatrix.adapters import grok
+    monkeypatch.setattr(grok, "native_session_kind", lambda *a, **k: "headless")
 SID = "01a1c000-0000-7000-8000-00000000c0c0"
 GROK_PID = 89415
 

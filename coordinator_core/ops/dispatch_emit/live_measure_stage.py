@@ -40,13 +40,11 @@ _TAIL_CHARS = 600
 
 
 def worst_case_leg_s() -> float:
-    """The most one `run` leg can take: every slot-wait attempt spent, then one restart and one measure step.
+    """The most one `run` leg can take: one slot wait, then one restart and one measure step.
 
     The agent leg runs backgrounded with no Bash timeout, so this sum is the stage's only bound.
     """
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS
-
-    return MAX_IN_RUN_REMEDY_ATTEMPTS * SLOT_WAIT_TIMEOUT_S + 2 * STEP_TIMEOUT_S
+    return SLOT_WAIT_TIMEOUT_S + 2 * STEP_TIMEOUT_S
 _AGENT_KLABAUTER_MARKER = ("coordinator_core", "warm", "pair_stop.py")
 
 
@@ -151,8 +149,8 @@ def wait_for_slot(
 ) -> Optional[dict]:
     """Post and poll for the slot with this stage's own timer; None once admitted, else the `live-leg-slot-wait` halt.
 
-    Each attempt re-posts the REQUEST and polls until `timeout_s`; the halt returns through
-    `remedy_or_halt` once its bounded attempts are spent, with `next_action` a refire after the grant.
+    The attempt posts the REQUEST and polls until `timeout_s`; with no grant the halt returns through
+    `remedy_or_halt` as the held notice, with `next_action` a refire after the grant.
     """
 
     def attempt(_n: int) -> None:

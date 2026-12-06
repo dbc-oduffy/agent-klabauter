@@ -139,7 +139,17 @@ def cmd_check_cross_machine(arguments: str) -> int:
     try:
         cur_machine = _current_machine()
     except (RuntimeError, ImportError) as exc:
-        _err(f"ERROR: cannot resolve current machine for cross-machine check: {exc}")
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            _err(
+                engine_failure.message(
+                    "workday-complete-args-and-validate", exc, effect="The cross-machine check did not run."
+                )
+            )
+        else:
+            _err(f"ERROR: cannot resolve current machine for cross-machine check: {exc}")
         return 1
 
     if arg_machine != cur_machine:

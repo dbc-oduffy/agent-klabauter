@@ -117,6 +117,16 @@ def test_a_remaining_line_naming_no_owed_row_still_refuses(repo):
     assert refusal is not None and refusal["refused"] == "ledger-unmet"
 
 
+def test_a_row_served_by_code_and_the_proof_row_is_not_owed_by_the_proof_gate(repo):
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    verdict = {"items": [{"id": "R1", "status": "not_met", "remaining": ["add the missing handler"]}]}
+    refusal, _ledger, _open = land_run._ledger_gate(
+        repo, rl.run_dir(repo, RUN), verdict, None, (), {}, PLAN_TEXT, {}, None, PLAN,
+    )
+    assert refusal is not None and refusal["refused"] == "ledger-unmet"
+
+
 def test_a_remaining_line_naming_an_owed_row_without_an_em_mark_still_refuses(repo):
     verdict = {"items": [{"id": "R1", "status": "not_met", "remaining": ["C9 handler is missing"]}]}
     refusal, _ledger, _open = _gate(repo, verdict)

@@ -131,13 +131,67 @@ def test_ps_timeout_is_unsupported(tmp_path: Path) -> None:
     assert "ps" in live.find_live(run=run, home=tmp_path)["unsupported"]
 
 
-def test_windows_is_unsupported_without_spawning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_spawn(*a, **k):
+    raise AssertionError("spawned")
+
+
+def _win_session(root: Path, conv: str, rec: dict | None) -> None:
+    (root / "presence").mkdir(parents=True, exist_ok=True)
+    (root / "presence" / f"{conv}.lock").write_text("")
+    if rec is not None:
+        (root / "agy-legs").mkdir(parents=True, exist_ok=True)
+        (root / "agy-legs" / f"{conv}.json").write_text(json.dumps(rec), encoding="utf-8")
+
+
+@pytest.fixture
+def win(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(live.sys, "platform", "win32")
+    root = tmp_path / "appdata"
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(root))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    return root
 
-    def run(*a, **k):
-        raise AssertionError("spawned")
 
-    assert live.find_live(pid=1, run=run, home=tmp_path)["unsupported"]
+def test_windows_lists_agy_from_presence_and_legs_without_spawning(tmp_path: Path, win: Path) -> None:
+    _win_session(win, AGY_CONV, {"conversation": AGY_CONV, "agy_pid": 4242, "cwd": "/w/proj"})
+    out = live.find_live(run=_no_spawn, home=tmp_path, held=lambda p: True)
+    assert out == {"sessions": [{"agent": "antigravity", "pid": 4242, "cwd": "/w/proj", "conversation": AGY_CONV}]}
+    assert "unsupported" not in out
+    assert live.find_live(pid=4242, run=_no_spawn, home=tmp_path, held=lambda p: True) == out
+    assert live.find_live(pid=1, run=_no_spawn, home=tmp_path, held=lambda p: True) == {"sessions": []}
+    assert live.find_live(cwd="/w/proj", run=_no_spawn, home=tmp_path, held=lambda p: True) == out
+    assert live.find_live(cwd="/w/else", run=_no_spawn, home=tmp_path, held=lambda p: True) == {"sessions": []}
+
+
+def test_windows_unheld_lock_is_not_live(tmp_path: Path, win: Path) -> None:
+    _win_session(win, AGY_CONV, {"agy_pid": 4242, "cwd": "/w/proj"})
+    assert live.find_live(run=_no_spawn, home=tmp_path, held=lambda p: False) == {"sessions": []}
+
+
+def test_windows_missing_dir_yields_no_sessions(tmp_path: Path, win: Path) -> None:
+    assert live.find_live(run=_no_spawn, home=tmp_path) == {"sessions": []}
+
+
+def test_windows_lock_without_leg_record_lists_pidless_row(tmp_path: Path, win: Path) -> None:
+    _win_session(win, AGY_CONV, None)
+    out = live.find_live(run=_no_spawn, home=tmp_path, held=lambda p: True)
+    assert out == {"sessions": [{"agent": "antigravity", "pid": None, "cwd": None, "conversation": AGY_CONV}]}
+
+
+def test_windows_root_defaults_to_home_antigravity_cli(tmp_path: Path, win: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR")
+    _win_session(tmp_path / ".gemini" / "antigravity-cli", AGY_CONV, {"pid": 7, "cwd": "/w/p"})
+    out = live.find_live(run=_no_spawn, home=tmp_path, held=lambda p: True)
+    assert [(s["pid"], s["conversation"]) for s in out["sessions"]] == [(7, AGY_CONV)]
+
+
+def test_windows_reads_legs_from_settings_home_unimatrix(tmp_path: Path, win: Path) -> None:
+    _win_session(win, AGY_CONV, None)
+    legs = tmp_path / "settings" / "unimatrix" / "agy-legs"
+    legs.mkdir(parents=True)
+    (legs / f"{AGY_CONV}.json").write_text(json.dumps({"agy_pid": 9, "cwd": "/w/s"}), encoding="utf-8")
+    out = live.find_live(run=_no_spawn, home=tmp_path, held=lambda p: True)
+    assert (out["sessions"][0]["pid"], out["sessions"][0]["cwd"]) == (9, "/w/s")
 
 
 def test_agy_two_brain_ids_picks_newest(tmp_path: Path) -> None:
@@ -151,3 +205,34 @@ def test_agy_two_brain_ids_picks_newest(tmp_path: Path) -> None:
     text = "p100\nfcwd\nn/w\nf5\nn%s/%s\nf6\nn%s/%s\n" % (brain.as_posix(), old, brain.as_posix(), new)
     out = live.find_live(pid=100, run=Runner(text), home=tmp_path)
     assert out["sessions"][0]["conversation"] == new
+
+
+def _fake_msvcrt(monkeypatch, locking):
+    import sys
+    mod = SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking)
+    monkeypatch.setitem(sys.modules, "msvcrt", mod)
+
+
+def test_lock_held_true_when_byte_range_lock_refused(tmp_path, monkeypatch):
+    lock = tmp_path / "presence.lock"
+    lock.write_bytes(b"x")
+
+    def refuse(fd, mode, n):
+        raise PermissionError("locked")
+
+    _fake_msvcrt(monkeypatch, refuse)
+    assert live._lock_held(lock) is True
+
+
+def test_lock_held_false_when_lock_acquired_and_released(tmp_path, monkeypatch):
+    lock = tmp_path / "presence.lock"
+    lock.write_bytes(b"x")
+    calls = []
+    _fake_msvcrt(monkeypatch, lambda fd, mode, n: calls.append(mode))
+    assert live._lock_held(lock) is False
+    assert calls == [2, 0]
+
+
+def test_lock_held_false_when_lock_file_missing(tmp_path, monkeypatch):
+    _fake_msvcrt(monkeypatch, lambda fd, mode, n: None)
+    assert live._lock_held(tmp_path / "absent.lock") is False

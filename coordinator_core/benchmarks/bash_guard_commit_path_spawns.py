@@ -19,7 +19,7 @@ git commit -m x -- docs/research/x.md`, cwd the clone -- and prints one JSON obj
     rewritten         whether the chain's first-wins envelope carried an updatedInput (a rewrite
                       ends the chain: legs after it never run)
 
-Process time, never wall clock (DR-344, DR-368). Interpreter boot is outside the bracket;
+Process time, never wall clock. Interpreter boot is outside the bracket;
 engine imports are inside it. Per-leg `process_ms` is the leg's own thread CPU
 (`leg_attribution`), so a leg's child-process time shows only in `children_ms`.
 """

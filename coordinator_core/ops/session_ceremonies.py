@@ -33,6 +33,49 @@ def _runs() -> Path:
     return Path(settings_home()) / "ceremony-runs"
 
 
+def ceremony_verdict(result: dict) -> tuple[str, int]:
+    """Classify one ceremony result dict as (verdict, pending).
+
+    Verdicts: running, awaiting-workflow, failed, completed, pending-judgement,
+    incomplete. pending counts open judgment points plus unresolved directives
+    (the predicate session_ceremonies._completed uses). Only a true
+    ceremony_completed yields completed; phase-done alone never does.
+    """
+    actions = result.get("pending_actions")
+    actions = actions if isinstance(actions, dict) else {}
+    pending = len(actions.get("judgment_points") or []) + sum(
+        1 for d in actions.get("directives") or []
+        if isinstance(d, dict) and not d.get("already_satisfied") and not d.get("discharged_by"))
+    state = result.get("state")
+    if state in ("phase-failed", "held"):
+        return "failed", pending
+    if state in ("running", "indeterminate", "accepted"):
+        return "running", pending
+    if state in ("workflow-dispatched", "awaiting-workflow") or result.get("workflow_fires") or result.get("pending_workflows"):
+        return "awaiting-workflow", pending
+    if result.get("ceremony_completed") is True:
+        return "completed", pending
+    if pending > 0:
+        return "pending-judgement", pending
+    return "incomplete", pending
+
+
+def verdict_notice_text(run_id: str, result: dict) -> str:
+    """Verdict-led bridge notice text for one ceremony result."""
+    verdict, pending = ceremony_verdict(result)
+    if verdict == "pending-judgement":
+        return f"ceremony PENDING JUDGEMENT ({pending} open): run_id={run_id}; resolve, then read ceremony.result"
+    if verdict == "completed":
+        return f"ceremony COMPLETED: run_id={run_id}; read ceremony.result"
+    if verdict == "awaiting-workflow":
+        return f"ceremony AWAITING WORKFLOW: run_id={run_id}; not complete, read ceremony.result"
+    if verdict == "failed":
+        return f"ceremony FAILED: run_id={run_id} state={result.get('state')}; read ceremony.result"
+    if verdict == "running":
+        return f"ceremony RUNNING: run_id={run_id}; read ceremony.result"
+    return f"ceremony INCOMPLETE (phase done, ceremony not complete, nothing pending): run_id={run_id}; read ceremony.result"
+
+
 def _run_dir(run_id: str) -> Path:
     if not isinstance(run_id, str) or len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id):
         raise CallerFacingValidationError("ceremony.result: invalid run_id")

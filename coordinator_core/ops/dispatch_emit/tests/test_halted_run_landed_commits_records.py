@@ -50,11 +50,11 @@ def test_landed_flip_is_committed_in_one_scoped_commit_naming_the_run(halted_rep
     assert RUN in _git(root, "log", "-1", "--format=%B")
     rel = rd.relative_to(root).as_posix()
     changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
-    assert {f"{rel}/halted.json", f"{rel}/run-stage.json"} <= changed
-    assert _git(root, "status", "--porcelain", "--", rel) == ""
+    assert changed == {f"{rel}/halted.json"}
+    assert _git(root, "status", "--porcelain", "--", f"{rel}/halted.json") == ""
 
 
-def test_landed_commit_takes_prompts_and_a_rewritten_resume_json(halted_repo):
+def test_landed_commit_leaves_prompts_and_a_rewritten_resume_json_local(halted_repo):
     root, first, rd = halted_repo
     rel = rd.relative_to(root).as_posix()
     (rd / "resume.json").write_text("{}", encoding="utf-8")
@@ -66,8 +66,10 @@ def test_landed_commit_takes_prompts_and_a_rewritten_resume_json(halted_repo):
     out = op._handler({"run_id": RUN, "sha": first}, root)
     assert out["ok"] and out["records_commit"] == _git(root, "rev-parse", "HEAD")
     changed = set(_git(root, "show", "--name-only", "--format=", "HEAD").split())
-    assert {f"{rel}/resume.json", f"{rel}/prompts/sub/p.md"} <= changed
-    assert _git(root, "status", "--porcelain", "--", rel) == ""
+    assert changed == {f"{rel}/halted.json"}
+    assert _git(root, "status", "--porcelain", "--", f"{rel}/halted.json") == ""
+    left = _git(root, "status", "--porcelain", "-uall", "--", rel)
+    assert f"{rel}/resume.json" in left and f"{rel}/prompts/sub/p.md" in left
 
 
 def test_sibling_run_dirty_paths_are_not_taken(halted_repo):

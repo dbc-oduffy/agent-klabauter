@@ -96,3 +96,50 @@ def test_corrupt_marker_reads_clear(tmp_path: Path) -> None:
 
 def test_budgets_stay_under_load_norm() -> None:
     assert el.SWAP_GRACE_S < el.WAIT_BUDGET_S <= 2.0
+
+
+def test_engine_moved_is_an_import_error() -> None:
+    assert issubclass(el.EngineMoved, ImportError)
+
+
+def test_moved_is_false_when_nothing_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(el, "_import_identity", None)
+    (tmp_path / "coordinator_core").mkdir()
+    assert el.tree_moved_since_import(tmp_path) is False
+
+
+def test_moved_tracks_the_unit_directory_inode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(el, "_import_identity", None)
+    unit = tmp_path / "coordinator_core"
+    unit.mkdir()
+    (unit / "_engine_stamp").write_bytes(b"s\n")
+    el.record_import_identity(tmp_path)
+    assert el.tree_moved_since_import(tmp_path) is False
+
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "coordinator_core").mkdir()
+    os.link(unit / "_engine_stamp", staged / "coordinator_core" / "_engine_stamp")
+    os.rename(unit, tmp_path / "old")
+    os.rename(staged / "coordinator_core", unit)
+    assert os.stat(unit / "_engine_stamp").st_ino == os.stat(tmp_path / "old" / "_engine_stamp").st_ino
+    assert el.tree_moved_since_import(tmp_path) is True
+
+
+def test_moved_when_unit_directory_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(el, "_import_identity", None)
+    (tmp_path / "coordinator_core").mkdir()
+    el.record_import_identity(tmp_path)
+    os.rename(tmp_path / "coordinator_core", tmp_path / "gone")
+    assert el.tree_moved_since_import(tmp_path) is True
+
+
+def test_moved_check_is_one_stat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(el, "_import_identity", None)
+    (tmp_path / "coordinator_core").mkdir()
+    el.record_import_identity(tmp_path)
+    calls = []
+    real = os.stat
+    monkeypatch.setattr(os, "stat", lambda *a, **k: (calls.append(a), real(*a, **k))[1])
+    el.tree_moved_since_import(tmp_path)
+    assert len(calls) == 1

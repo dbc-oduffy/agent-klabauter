@@ -94,6 +94,49 @@ def test_write_file_Content_reaches_the_guards_as_lowercase_content_and_edit_fil
     assert "content" not in ev.tool_input
 
 
+def test_single_target_replacement_maps_to_edit_old_new_string_beside_the_original_args() -> None:
+    args = {"Path": "/work/repo/a.py", "Target": "a", "Replacement": "b"}
+    ev = AgyAdapter().adapt_event(_edit_call("edit_file", args))
+    assert ev.tool_name == "Edit"
+    assert (ev.tool_input["old_string"], ev.tool_input["new_string"]) == ("a", "b")
+    assert (ev.tool_input["Target"], ev.tool_input["Replacement"]) == ("a", "b")
+    ev = AgyAdapter().adapt_event(_edit_call("replace_file_content", {"Path": "/x", "TargetContent": "c", "ReplacementContent": "d"}))
+    assert (ev.tool_input["old_string"], ev.tool_input["new_string"]) == ("c", "d")
+    ev = AgyAdapter().adapt_event(_edit_call("edit_file", {"Path": "/x", "Target": "a"}))
+    assert "old_string" not in ev.tool_input
+
+
+def test_edits_list_maps_to_multiedit_and_projects_while_unprojectable_list_stays_edit(tmp_path: Path) -> None:
+    from coordinator_core.session import xs_lane_budget
+
+    target = tmp_path / "a.py"
+    target.write_text("one\ntwo\nthree\n", encoding="utf-8")
+    edits = [{"Target": "one", "Replacement": "1"}, {"target": "three", "replacement": "3"}]
+    ev = AgyAdapter().adapt_event(_edit_call("edit_file", {"Path": str(target), "Edits": edits}))
+    assert ev.tool_name == "MultiEdit"
+    assert ev.tool_input["edits"] == [
+        {"old_string": "one", "new_string": "1"}, {"old_string": "three", "new_string": "3"},
+    ]
+    assert xs_lane_budget.project(ev.tool_input["file_path"], ev.tool_input) == "1\ntwo\n3\n"
+    ev = AgyAdapter().adapt_event(_edit_call("edit_file", {"Path": str(target), "Edits": [{"Other": "x"}, "bad"]}))
+    assert ev.tool_name == "Edit"
+    assert "edits" not in ev.tool_input and "old_string" not in ev.tool_input
+    ev = AgyAdapter().adapt_event(_edit_call("write_file", {"Path": str(target), "Content": "x", "Target": "a", "Replacement": "b"}))
+    assert ev.tool_name == "Write" and "old_string" not in ev.tool_input
+
+
+def test_write_to_file_CodeContent_maps_to_content_and_projects(tmp_path: Path) -> None:
+    from coordinator_core.session import xs_lane_budget
+
+    target = tmp_path / "new.py"
+    ev = AgyAdapter().adapt_event(_edit_call("write_to_file", {"TargetFile": str(target), "CodeContent": "print(1)\n"}))
+    assert ev.tool_name == "Write"
+    assert ev.tool_input["content"] == "print(1)\n"
+    assert xs_lane_budget.project(ev.tool_input["file_path"], ev.tool_input) == "print(1)\n"
+    ev = AgyAdapter().adapt_event(_edit_call("edit_file", {"Path": str(target), "CodeContent": "x"}))
+    assert "content" not in ev.tool_input
+
+
 @pytest.mark.parametrize("path_key", ["TargetFile", "Path"])
 def test_agy_edit_file_event_reaches_write_guards_engine(monkeypatch: pytest.MonkeyPatch, path_key) -> None:
     from coordinator_core.host_hooks import tool_policy

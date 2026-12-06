@@ -200,7 +200,7 @@ def test_a_pin_held_only_in_a_machine_local_concern_file_reaches_a_verdict(tmp_p
     root, head = _repo(tmp_path)
     reg = tmp_path / "machine-local"
     reg.mkdir()
-    (reg / "registry.toml").write_text('concerns = ["project_rag"]\n', encoding="utf-8")
+    (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
     (reg / "example_retrieval_repo.local.toml").write_text(
         f"[example_retrieval_repo]\npython = '{sys.executable}'\n", encoding="utf-8"
     )
@@ -219,7 +219,7 @@ def test_a_machine_local_pin_missing_from_every_layer_stays_an_environment_defec
     root, head = _repo(tmp_path)
     reg = tmp_path / "machine-local"
     reg.mkdir()
-    (reg / "registry.toml").write_text('concerns = ["project_rag"]\n', encoding="utf-8")
+    (reg / "registry.toml").write_text('concerns = ["example_retrieval_repo"]\n', encoding="utf-8")
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
     (root / "coordinator.local.md").write_text(
         '---\ntargeted_test_python: "machine-local:example_retrieval_repo.python"\n---\n', encoding="utf-8"

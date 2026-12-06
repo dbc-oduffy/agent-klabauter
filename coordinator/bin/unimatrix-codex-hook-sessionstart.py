@@ -25,7 +25,7 @@ import re
 import sys
 import time
 import socket
-from functools import cache
+import functools
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,7 +50,7 @@ def load_sibling(name) -> "ModuleType":
     return mod
 
 
-@cache
+@functools.lru_cache(maxsize=None)
 def _peer_contract():
     return load_sibling("unimatrix-peer-contract")
 
@@ -343,7 +343,7 @@ def allocate_engine_address(payload, engine_root) -> dict | None:
     """
     try:
         root = Path(engine_root)
-        if payload.get("agent_id") or not root.is_absolute():
+        if payload.get("agent_id") or not root.is_absolute() or _not_em(payload):
             return
         if not (root / "coordinator_core" / "_engine_stamp").read_bytes():
             return
@@ -429,12 +429,26 @@ def _retained_worker(sid, registry_dir):
     return _worker_binding(row, sid)
 
 
-def _is_child(payload, registry_dir=None, pointer=None) -> bool:
+def _is_child(payload, registry_dir=None, pointer=None, launched=False) -> bool:
     """True for a worker, subagent or retained-worker session, which never registers."""
     sid = payload.get("session_id")
     return bool(pointer or payload.get("agent_id") or payload.get("agent_transcript_path")
                 or payload.get("parent_session_id") or os.environ.get("COORDINATOR_PARENT_SESSION_ID")
-                or os.environ.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES or _retained_worker(sid, registry_dir))
+                or os.environ.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES or _retained_worker(sid, registry_dir)
+                or _not_em(payload, launched))
+
+
+def _not_em(payload, launched=False) -> bool:
+    """True unless session_role proves the thread an EM (a root thread the human launched); no evidence is not an EM.
+
+    `launched` is the launcher's own word that it started this thread, which stands in for the launch source."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.session_role import may_enroll
+        return not may_enroll("codex", payload, **({"thread_source": "cli"} if launched else {}))
+    except Exception:
+        return True
 
 
 def _publish_session_record(sid) -> None:
@@ -480,10 +494,10 @@ def bind_thread(payload, holder, engine_root=None, peers_file=None, registry_dir
     Applies run()'s child and worker exclusion; engine_root defaults to the registry's engine."""
     if engine_root is None:
         engine_root, _ = resolve_engine_root(None)
-    if _is_child(payload, registry_dir, worker_pointer()):
+    if _is_child(payload, registry_dir, worker_pointer(), launched=True):
         return None
     sid = payload.get("session_id")
-    binding = allocate_engine_address(payload, engine_root) if engine_root else None
+    binding = allocate_engine_address({**payload, "thread_source": "cli"}, engine_root) if engine_root else None
     if _worker_binding(binding, sid):
         return None
     return _register(payload, peers_file, registry_dir, binding=binding, holder=holder)

@@ -4,7 +4,7 @@ and the coordinator settings home.
 
 Single access point for every coordinator-side script and peer-repo install
 script that needs to know where ~/.claude.json, ~/.claude/, and
-~/.coordinator-claude-settings/ live. Honours CLAUDE_HOME as the $HOME
+~/.agent-coordinator-settings/ live. Honours CLAUDE_HOME as the $HOME
 substitute and COORDINATOR_SETTINGS_HOME as the settings-home override so
 test sandboxes, CI runners, and per-user-on-shared-machine setups can point
 the entire resolution at an alternate root without polluting the operator's
@@ -16,7 +16,7 @@ Filesystem layout (the resolved truth, not a target):
       .claude/            <-- Claude Central directory (Anthropic-owned)
         plugins/
         bin/
-      .coordinator-claude-settings/   <-- coordinator settings home (durable substrate)
+      .agent-coordinator-settings/    <-- coordinator settings home (durable substrate)
         machine-local/
         coordinator-whoami/
         .coordinator-venv/
@@ -28,7 +28,7 @@ CLAUDE_HOME is a $HOME *substitute*, not a .claude/ substitute. Setting
 CLAUDE_HOME=/tmp/sandbox redirects:
     .claude.json   -> /tmp/sandbox/.claude.json
     .claude/       -> /tmp/sandbox/.claude/
-    settings-home  -> /tmp/sandbox/.coordinator-claude-settings/
+    settings-home  -> /tmp/sandbox/.agent-coordinator-settings/
 
 COORDINATOR_SETTINGS_HOME is a direct settings-home override (does not affect
 .claude/ or .claude.json resolution).
@@ -44,7 +44,7 @@ Env-var precedence (most-specific first, matching machine-local-registry.md §4a
 
 Settings-home precedence:
   1. COORDINATOR_SETTINGS_HOME — direct settings-home override.
-  2. ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings — sibling to ~/.claude.
+  2. ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings — sibling to ~/.claude.
 
 Note: MACHINE_LOCAL_REGISTRY_DIR is a DEEPER registry-dir override handled by
 _machine_local.py::_registry_dir() (rung-1). settings_home() resolves the
@@ -181,6 +181,39 @@ def claude_config_path() -> Path:
     return home_dir() / ".claude.json"
 
 
+SETTINGS_DIR_NAME = ".agent-coordinator-settings"
+LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
+
+
+def default_settings_home(base: Path) -> Path:
+    """`<base>/.agent-coordinator-settings` if it exists, else the legacy directory if it exists, else the new one."""
+    new = base / SETTINGS_DIR_NAME
+    if new.exists():
+        return new
+    legacy = base / LEGACY_SETTINGS_DIR_NAME
+    return legacy if legacy.exists() else new
+
+
+def settings_home_basename() -> str:
+    """Leaf name of the default settings home on this box."""
+    return default_settings_home(home_dir()).name
+
+
+def _stale_legacy_override(override: str) -> Path | None:
+    """The new default when *override* lexically equals `<base>/<legacy>` and `<base>/<new>` exists, else None."""
+    norm = os.path.normcase(os.path.normpath(override))
+    if os.path.basename(norm) != os.path.normcase(LEGACY_SETTINGS_DIR_NAME):
+        return None
+    try:
+        base = home_dir()
+    except ValueError:
+        return None
+    if norm != os.path.normcase(os.path.normpath(str(base / LEGACY_SETTINGS_DIR_NAME))):
+        return None
+    new = base / SETTINGS_DIR_NAME
+    return new if new.exists() else None
+
+
 def settings_home() -> Path:
     """Return the resolved coordinator settings home directory.
 
@@ -193,7 +226,10 @@ def settings_home() -> Path:
     Precedence (most-specific first):
       1. COORDINATOR_SETTINGS_HOME — explicit override (sandboxes/CI/XDG users).
          Must be non-empty and absolute; raises ValueError otherwise.
-      2. ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings — sibling to ~/.claude.
+      2. ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings (the legacy
+         .coordinator-claude-settings when only that exists) — sibling to ~/.claude.
+         An override equal to the legacy default while the new directory exists
+         resolves to the new one.
 
     Note: MACHINE_LOCAL_REGISTRY_DIR is a DEEPER registry-dir override handled
     by _machine_local.py::_registry_dir() (rung-1). This function resolves the
@@ -218,8 +254,8 @@ def settings_home() -> Path:
             raise ValueError(
                 f"COORDINATOR_SETTINGS_HOME must be an absolute path; got {override!r}."
             )
-        return p
-    return home_dir() / ".coordinator-claude-settings"
+        return _stale_legacy_override(override) or p
+    return default_settings_home(home_dir())
 
 
 def machine_local_dir() -> Path:
@@ -397,7 +433,7 @@ _USAGE = (
     "                   For full precedence including registry/cache, use:\n"
     "                   resolve-coordinator-clone.sh --for-content\n"
     "  settings-home    Absolute path to the coordinator settings home\n"
-    "                   (COORDINATOR_SETTINGS_HOME > ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings)\n"
+    "                   (COORDINATOR_SETTINGS_HOME > ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings)\n"
 )
 
 

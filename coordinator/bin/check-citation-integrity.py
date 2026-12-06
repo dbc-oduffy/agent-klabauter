@@ -58,8 +58,7 @@ does not resolve inside the target file (`citation_graph.scan_anchors`). It
 is an evidentiary figure only: reported as `anchor_missing_count` and listed
 by identity (`citation_identity` form plus `#<anchor>`), never added to
 `ALL_CLASSES`, never baselined, never able to move the exit code -- the same
-treatment as `absent_count`. `docs/decisions/` is not scanned: decision
-records are historical and do-not-repoint.
+treatment as `absent_count`. `docs/decisions/` is not scanned.
 
 A later chunk introducing a new violation CLASS adds only that class's own
 partition to the baseline, in the same commit that introduces the gate
@@ -581,7 +580,7 @@ def _human_report(
     for identity in anchor_missing:
         lines.append(f"    {identity}")
     lines.append(
-        "  docs/decisions/ is not scanned: decision records are historical and do-not-repoint."
+        "  docs/decisions/ is not scanned."
     )
     if not diffs:
         lines.append("PASS -- no violation is new against the committed baseline.")

@@ -75,14 +75,11 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
-    except RuntimeError as exc:
-        print(f"refresh-queries.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return 3
-    except ImportError as exc:
-        print(
-            f"refresh-queries.py: coordinator_core.text.refresh_queries not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        print(engine_failure.message("refresh-queries.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 3
     return op_main((sys.argv[1:] if argv is None else argv))
 

@@ -15,6 +15,7 @@ import pytest
 
 from coordinator_core import warp_fire
 from coordinator_core.hooks import submit_engine_ask as mod
+from coordinator_core.ops.dispatch_emit.tests._receipt_check_fake import RECEIPT_MATCH_FAKE_JS
 
 pytestmark = [pytest.mark.skipif(shutil.which("node") is None, reason="node is required to run the rendered script"), pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -44,12 +45,13 @@ def _render(tmp_path: Path, monkeypatch) -> str:
 
 
 def _run(text: str, replies: list, tmp_path: Path) -> dict:
-    """Run the script with the deferred-emit `agent` answering `replies` in order (receipt-check calls answer found false); returns its result, the emit call count and the waits."""
+    """Run the script with the deferred-emit `agent` answering `replies` in order (each path-bearing reply carries a MATCH `receipt_verdict`); returns its result, the emit call count and the waits."""
     body = text.replace("export const meta", "const meta", 1)
     harness = (
-        "const replies = " + json.dumps(replies) + ";\n"
+        RECEIPT_MATCH_FAKE_JS
+        + "const replies = " + json.dumps(replies) + ";\n"
         "const calls = []; const waits = [];\n"
-        "const agent = async (prompt, opts) => { if (opts.label !== 'deferred-emit') return { found: false, error: 'stub' }; calls.push(opts.label); return replies[Math.min(calls.length - 1, replies.length - 1)]; };\n"
+        "const agent = async (prompt, opts) => { if (opts.label !== 'deferred-emit') return { found: false, error: 'stub' }; calls.push(opts.label); return _withReceipt(replies[Math.min(calls.length - 1, replies.length - 1)]); };\n"
         "const workflow = async (o) => ({ started: o.scriptPath });\n"
         "const _st = setTimeout;\n"
         "globalThis.setTimeout = (fn, ms) => { waits.push(ms); return _st(fn, 0); };\n"

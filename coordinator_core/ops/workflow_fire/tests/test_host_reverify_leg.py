@@ -127,9 +127,10 @@ def test_review_reverify_batches_prefixes_into_one_reply(tmp_path):
         {"base": "a" * 40, "slice_prefixes": ["p0", "p1"], "session_id": "s"}, tmp_path,
     )
     assert reply["error"] is None
-    assert [r["error"] for r in reply["inventories"]] == [
+    assert [r["snapshot_missing"] for r in reply["inventories"]] == [
         "no pre-review snapshot for p0", "no pre-review snapshot for p1",
     ]
+    assert [r["error"] for r in reply["inventories"]] == [None, None]
     assert review_reverify._handler({"slice_prefixes": "p0"}, tmp_path)["error"]
 
 
@@ -480,3 +481,77 @@ def test_a_zero_ran_main_test_leg_is_fixed_and_rerun_in_run_until_it_collects():
 def test_an_unfixable_zero_ran_main_test_leg_gets_no_fix_leg():
     out = _rerun_test_leg([{"tests_run": 0, "zero_run_cause": "something-else"}])
     assert out["calls"] == []
+
+
+def _lineage_reverify(tmp_path, monkeypatch, run_key):
+    ask, staged = "ask-20261203T161019-08a3dc", "warp-2026-12-03-resumed-08a3dc"
+    run_dir = tmp_path / "state" / "warp" / staged
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (run_dir / "run.json").write_text(json.dumps({"resumed_from": ask}), encoding="utf-8")
+    (tmp_path / "test_x.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    inventory = {"inventories": [{"edited": ["module.py"], "owned": ["test_x.py"]}]}
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_a: inventory)
+    monkeypatch.setattr(headless, "_check_run_base", lambda *_a: None)
+    monkeypatch.setattr(headless, "_record_measured_rev", lambda *_a: ("a" * 40, None))
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", lambda *_a, **_k: (0, {
+        "tests_run": 1, "status_after": "pass", "own_tree": {"at": "a" * 40}}))
+    return headless._reverify_test_leg(
+        {"run_key": run_key, "slice_prefixes": ["prep"], "base": "b" * 40, "verify_scope_targets": {}},
+        str(tmp_path), tmp_path / "ops", 30, run_id=staged,
+    ), ask, staged
+
+
+def test_reverify_accepts_the_inventory_run_key_of_a_resume_ancestor(tmp_path, monkeypatch):
+    for key in ("ask-20261203T161019-08a3dc", "warp-2026-12-03-resumed-08a3dc"):
+        result, _, _ = _lineage_reverify(tmp_path, monkeypatch, key)
+        assert result["tests_run"] == 1 and result["status_before"] == "pass", result
+
+
+def test_reverify_still_refuses_a_run_key_outside_the_resume_lineage(tmp_path, monkeypatch):
+    result, _, _ = _lineage_reverify(tmp_path, monkeypatch, "ask-20261203T000000-ffffff")
+    assert result["tests_run"] == 0
+    assert "review inventory belongs to a different run" in result["reverify_error"]
+
+
+def test_a_findings_record_stamped_with_the_ancestor_id_is_a_stored_reply_of_the_resumed_run(tmp_path):
+    from coordinator_core.ops import review_prep
+
+    ask, staged = "ask-20261203T161019-08a3dc", "warp-2026-12-03-resumed-08a3dc"
+    run_dir = tmp_path / "state" / "warp" / staged
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"resumed_from": ask}), encoding="utf-8")
+    assert review_prep.run_lineage(tmp_path, staged) == {staged, ask}
+    assert review_prep.run_lineage(tmp_path, ask) == {ask}
+
+
+def _freeze_sidecar(tmp_path, staged, base, stamped):
+    from pathlib import Path
+
+    import yaml
+
+    from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+    from coordinator_core.session.machinery_paths import share_dir
+
+    share = Path(share_dir(str(tmp_path), "sess-lineage"))
+    share.mkdir(parents=True, exist_ok=True)
+    fm = {k: None for k in ("plan_id", "share_dir", "verdict", "basis", "whole_diff_path", "product_files",
+                            "foreign_claims", "slices", "whole_diff_sidecars", "sidecar_path", "excluded",
+                            "review_skip")}
+    fm.update(agent_type="engine:prep-freeze", run_base_sha=base, run_id=stamped, paths=[])
+    (share / f"{run_prep_slice_prefix(staged, base)}.review-prep.md").write_text(
+        "---\n" + yaml.safe_dump(fm) + "---\n", encoding="utf-8")
+
+
+def test_stored_reply_for_run_follows_the_resume_lineage_and_refuses_an_unrelated_stamp(tmp_path):
+    from coordinator_core.ops import review_prep
+
+    ask, staged, base = "ask-20261203T161019-08a3dc", "warp-2026-12-03-resumed-08a3dc", "b" * 40
+    run_dir = tmp_path / "state" / "warp" / staged
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"resumed_from": ask}), encoding="utf-8")
+    _freeze_sidecar(tmp_path, staged, base, ask)
+    got = review_prep.stored_reply_for_run(tmp_path, "sess-lineage", base, run_key=staged)
+    assert got is not None and got["run_base_sha"] == base
+    _freeze_sidecar(tmp_path, staged, base, "ask-20261203T000000-ffffff")
+    assert review_prep.stored_reply_for_run(tmp_path, "sess-lineage", base, run_key=staged) is None

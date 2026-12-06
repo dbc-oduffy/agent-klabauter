@@ -649,6 +649,16 @@ def _spine(
     # Zero rows with rows owed by the EM is what `ask.stage` refuses at fire time. Roots held
     # only by an unlanded `depends_on_plan`, and EM rows behind them, are dispatchable-later:
     # `em_owned_rows` drops an owed row whose own predecessors are still blocked.
+    from coordinator_core.roadmap.post_publish_coupling import KIND as _COUPLING_KIND
+    from coordinator_core.roadmap.post_publish_coupling import coupling_findings
+
+    coupled = coupling_findings(load_rows_memo(text).rows)
+    if coupled:
+        return _defect(
+            _COUPLING_KIND,
+            " | ".join(f["message"] for f in coupled)[:600],
+            withheld=sorted({f["row"] for f in coupled}),
+        )
     owed = em_owned_rows(excluded)
     if not rows and owed:
         return _defect(
@@ -706,6 +716,9 @@ def _spine(
     shape_defect = _writes_shape_refused_at_emit(rows, repo_root)
     if shape_defect is not None:
         return shape_defect
+    scratch_defect = _scratch_outputs_undeclared(rows, text)
+    if scratch_defect is not None:
+        return scratch_defect
     dr_defect = _new_dr_number_pinned(rows, repo_root)
     if dr_defect is not None:
         return dr_defect
@@ -875,6 +888,44 @@ def _archive_writes_refused_in_wave(rows: List[Any]) -> Optional[Dict[str, Any]]
         "out of archive/. A value tagged `writes_under` names a PREFIX, so the guard's "
         "file-shaped carve-outs cannot be checked against it — concretize into `writes:` "
         "if the row only ever writes carve-out-shaped names.",
+    )
+
+
+SCRATCH_OUTPUTS_UNDECLARED_KIND = "scratch-outputs-undeclared"
+
+_EVIDENCE_ASK_RE = re.compile(
+    r"\b(retain|keep|save|record|capture|persist|dump)\b[^.\n]{0,60}\b(replay inputs?|metrics|measurements?|evidence(?! ledger))",
+    re.IGNORECASE,
+)
+
+
+def _scratch_outputs_undeclared(rows: List[Any], text: str) -> Optional[Dict[str, Any]]:
+    """SPINE defect for a ``writes: []`` row asking to retain replay inputs or metrics with no scratch_outputs."""
+    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED, load_rows_memo
+
+    raw_by_id = {
+        str(raw.get("id")): raw
+        for raw in load_rows_memo(text).rows
+        if isinstance(raw, dict)
+    }
+    flagged: List[str] = []
+    for row in rows:
+        if row.writes is UNDECLARED or row.writes or row.writes_under or getattr(row, "scratch_outputs", ()):
+            continue
+        raw = raw_by_id.get(str(row.id), {})
+        haystack = f"{row.body or ''}\n{raw.get('acceptance') or ''}"
+        if _EVIDENCE_ASK_RE.search(haystack):
+            flagged.append(str(row.id))
+    if not flagged:
+        return None
+    return _defect(
+        SCRATCH_OUTPUTS_UNDECLARED_KIND,
+        "; ".join(
+            f"row {rid} asks for replay inputs or metrics but declares no scratch_outputs; "
+            f"add scratch_outputs: [run_dir:evidence/evidence.json]"
+            for rid in flagged
+        ),
+        withheld=flagged,
     )
 
 

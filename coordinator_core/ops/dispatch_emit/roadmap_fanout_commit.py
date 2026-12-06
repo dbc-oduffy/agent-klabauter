@@ -312,7 +312,7 @@ def _land_and_fan_out(worktree_root: Path, repo_root: Path, params: dict, run_id
             item[ITEM_IDS_KEY] = ids
             item[ITEM_BLOCKED_BY_KEY] = blocked_by
         items.append(item)
-    fan_params: dict = {"sizings": items}
+    fan_params: dict = {"sizings": items, ask_fanout.FIRE_RUN_ID_PARAM: run_id}
     if by_blocked_by:
         fan_params[EDGES_FROM_PARAM] = EDGES_FROM_BLOCKED_BY
     if inherited:

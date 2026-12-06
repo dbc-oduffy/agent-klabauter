@@ -20,14 +20,12 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"check-auto-memory-drained: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-auto-memory-drained", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"check-auto-memory-drained: coordinator_core.ops.check_auto_memory_drained "
-            f"not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-auto-memory-drained", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
 
     return op_main((sys.argv[1:] if argv is None else argv))

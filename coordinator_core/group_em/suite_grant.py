@@ -70,6 +70,7 @@ AUDIT_FILE = "suite-grant-relay-audit.jsonl"
 NOT_GROUP_EM = "NOT_GROUP_EM"
 GROUP_EM_NOT_LIVE = "GROUP_EM_NOT_LIVE"
 ISSUER_UNRESOLVED = "ISSUER_UNRESOLVED"
+SELF_ISSUED = "SELF_ISSUED"
 RELAY_ISSUER_ENV = "COORDINATOR_GROUP_EM_RELAY_ISSUER_SID"
 GRANTEE_UNRESOLVED = "GRANTEE_UNRESOLVED"
 #: Detail on a refused bare grantee: a name resolves only against this box's own session registry, so a session on
@@ -456,6 +457,8 @@ def _receive_relayed_grant(
             or not _safe_sid(envelope.get("issuer_session_id"))
         ):
             return {"ok": False, "reason": "bad_record"}
+        if envelope.get("issuer_session_id") == grantee_sid:
+            return {"ok": False, "reason": SELF_ISSUED}
         if not names_this_box(envelope.get("grantee_box_id"), home):
             return {"ok": False, "reason": "wrong_grantee_box"}
         issued, expires = _parse_iso(envelope.get("issued_at")), _parse_iso(envelope.get("expires_at"))
@@ -486,6 +489,21 @@ def _receive_relayed_grant(
 
 
 _HARNESS_WALK_DEPTH = 8
+
+
+def _with_fleet_route(reason: str, directory: Optional[Path], now: Optional[float]) -> str:
+    """``reason`` plus, when the live fleet Group EM is on another box, the route that grants from there.
+    Snapshot reads only; any failure leaves the bare reason."""
+    try:
+        fleet = nomination.fleet_holder(directory, now)
+    except Exception:  # noqa: BLE001 -- a refusal never fails on its own hint
+        return reason
+    if not fleet or not fleet.get("remote") or not fleet.get("box_id"):
+        return reason
+    return (
+        f"{reason}:run on box {fleet['box_id']} from the Group EM session as "
+        "group-em-grant <this box_id>:<grantee sid>"
+    )
 
 
 def harness_issuer_sid(
@@ -541,10 +559,10 @@ def issue_suite_grant(
     if not _safe_sid(sid) and remote and _safe_sid(relay_issuer_sid):
         sid = relay_issuer_sid
     if not _safe_sid(sid):
-        return IssueResult(False, ISSUER_UNRESOLVED, None)
+        return IssueResult(False, _with_fleet_route(ISSUER_UNRESOLVED, directory, now), None)
     holder = nomination.box_holder(directory, now)
     if holder is None or str(holder.get("session_id") or "") != sid:
-        return IssueResult(False, NOT_GROUP_EM, None)
+        return IssueResult(False, _with_fleet_route(NOT_GROUP_EM, directory, now), None)
     if not holder.get("live"):
         return IssueResult(False, GROUP_EM_NOT_LIVE, None)
     if not isinstance(note, str) or not note.strip():
@@ -560,6 +578,8 @@ def issue_suite_grant(
         grantee = _member_host_key(grantee, home)
     grantee_box, remote_sid = remote_identity.parse_key(grantee, box_registry.local_box_id(home))
     if not _is_local_target(grantee_box, directory, home):
+        if remote_sid == sid:
+            return IssueResult(False, SELF_ISSUED, None)
         return _relay_grant(
             sid, holder, grantee_box, remote_sid, note, ttl_minutes, repo, directory, home, now
         )
@@ -727,6 +747,7 @@ def _check_relayed(sid, cwd, repo_root, directory, now) -> tuple[bool, Optional[
         envelope.get("schema_version") == SCHEMA_VERSION
         and envelope.get("kind") == KIND
         and envelope.get("grantee_session_id") == sid
+        and envelope.get("issuer_session_id") != sid
         and names_this_box(envelope.get("grantee_box_id"), home)
         and issued is not None
         and expires is not None

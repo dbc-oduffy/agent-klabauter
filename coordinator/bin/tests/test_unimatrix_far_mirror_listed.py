@@ -1,0 +1,191 @@
+"""Characterization of far Claude and Muse mirror rows: roster listing, router reachable set, `--list` ALIVE cell.
+
+Each case builds one mirror entry in a tmp sessions registry and asks the three surfaces about it:
+`roster.entry_listed`, the router's `roster_rows` reachable set, and `unimatrix-send.py :: _alive_cell`
+over the router's own row. No spawn, no network, no real settings home.
+"""
+import importlib.util
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parents[1]
+
+
+def _load(filename, modname):
+    spec = importlib.util.spec_from_file_location(modname, BIN / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+router = _load("unimatrix-peer-router.py", "far_mirror_listed_router")
+roster = _load("unimatrix-roster.py", "far_mirror_listed_roster")
+send = _load("unimatrix-send.py", "far_mirror_listed_send")
+
+FAR_SOCK = "/tmp/cc-socks/cc-msg-086bf13a2ac11a310327603bcc2288c5.sock"
+REMOTE = "example-operator@192.168.0.174"
+FAR_BOX = "mac-mini"
+STALE_SEEN_MS = int((time.time() - 10 * roster.FAR_SEEN_MAX_AGE_SECONDS) * 1000)
+VENDORS = ("claude", "muse")
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(router._contract(), "local_box", lambda: "machine-a")
+    monkeypatch.setattr(router._transport(), "endpoint_exists", lambda ep: True)
+
+
+def _base(vendor: str, name: str) -> dict:
+    return {"pid": os.getpid(), "name": name, "vendor": vendor, "sessionId": f"sid-{name}", "startedAt": 1,
+            "unimatrixBox": FAR_BOX, "box": FAR_BOX, "messagingSocketPath": f"/tmp/cc-socks/mirror-{name}.sock"}
+
+
+def bridge_relayed(vendor, name="far-bridge", *, seen=True, live_at=None) -> dict:
+    """A roster-made bridge mirror: far-socket field, host, roster supervisor, and a far-seen stamp."""
+    row = {**_base(vendor, name), "macSocketPath": FAR_SOCK, "unimatrixRemote": REMOTE, **roster.supervisor_fields()}
+    row.update(roster.far_seen_fields() if seen else {})
+    if live_at is not None:
+        row["unimatrixFarLiveAt"] = live_at
+    return row
+
+
+def hand_started(vendor, name="far-hand", *, seen=True) -> dict:
+    """A hand-started relay row: names its host but carries no far-socket field."""
+    row = {**_base(vendor, name), "unimatrixRemote": REMOTE}
+    row.update(roster.far_seen_fields() if seen else {})
+    return row
+
+
+def push_only(vendor, name="far-push", *, live_at=None) -> dict:
+    """A relay-pushed mirror: `unimatrixMirror`, no host and no far-socket field."""
+    row = {**_base(vendor, name), "unimatrixMirror": True, "unimatrixClient": "far-relay"}
+    if live_at is not None:
+        row["unimatrixFarLiveAt"] = live_at
+    return row
+
+
+def surfaces(tmp_path: Path, row: dict) -> dict:
+    """What the roster, the router and `--list` say about `row`: {listed, reachable, mirror_only, alive}."""
+    sessions = tmp_path / "sessions"
+    sessions.mkdir(exist_ok=True)
+    (sessions / f"{row['name']}.json").write_text(json.dumps(row), encoding="utf-8")
+    r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=tmp_path / "eps")
+    reachable, rows = r.roster_rows()
+    agent = next((x for x in rows if x["name"] == row["name"]), None)
+    return {"listed": roster.entry_listed(row), "reachable": row["name"] in reachable,
+            "mirror_only": bool(agent and agent.get("mirror_only")),
+            "alive": send._alive_cell(agent) if agent else None}
+
+
+def _fresh() -> float:
+    return time.time()
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_bridge_mirror_with_a_fresh_far_seen_stamp_is_listed_and_reachable(tmp_path, vendor):
+    got = surfaces(tmp_path, bridge_relayed(vendor))
+    assert got["listed"] is True and got["reachable"] is True
+    assert got["mirror_only"] is False
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+@pytest.mark.xfail(strict=True, reason="protocol.far_liveness_fresh: a bridge mirror's fresh unimatrixFarSeen never "
+                   "reaches unimatrixFarLiveAt, so unimatrix-send._far_alive prints unknown for a live far session")
+def test_a_live_bridge_mirror_prints_alive_yes(tmp_path, vendor):
+    assert surfaces(tmp_path, bridge_relayed(vendor))["alive"] == "yes"
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_bridge_mirror_with_a_fresh_far_live_stamp_prints_alive_yes(tmp_path, vendor):
+    assert surfaces(tmp_path, bridge_relayed(vendor, live_at=_fresh()))["alive"] == "yes"
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_bridge_mirror_without_a_fresh_far_seen_stamp_is_hidden_everywhere(tmp_path, vendor):
+    row = bridge_relayed(vendor, seen=False)
+    assert surfaces(tmp_path, row) == {"listed": False, "reachable": False, "mirror_only": False, "alive": None}
+    row = {**bridge_relayed(vendor, name="far-stale"), "unimatrixFarSeen": STALE_SEEN_MS}
+    assert surfaces(tmp_path, row) == {"listed": False, "reachable": False, "mirror_only": False, "alive": None}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_bridge_mirror_whose_roster_supervisor_is_gone_is_hidden_everywhere(tmp_path, vendor):
+    row = {**bridge_relayed(vendor), "unimatrixRosterPid": 2 ** 22 + 7}
+    got = surfaces(tmp_path, row)
+    assert got["listed"] is False and got["reachable"] is False
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_hand_started_relay_row_with_a_fresh_far_seen_stamp_is_listed_and_reachable(tmp_path, vendor):
+    got = surfaces(tmp_path, hand_started(vendor))
+    assert got["listed"] is True and got["reachable"] is True
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+@pytest.mark.xfail(strict=True, reason="protocol.far_liveness_fresh: a hand-started relay row's fresh unimatrixFarSeen "
+                   "never reaches unimatrixFarLiveAt, so unimatrix-send._far_alive prints unknown for a live far session")
+def test_a_live_hand_started_relay_row_prints_alive_yes(tmp_path, vendor):
+    assert surfaces(tmp_path, hand_started(vendor))["alive"] == "yes"
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_hand_started_relay_row_without_a_far_seen_stamp_is_hidden_everywhere(tmp_path, vendor):
+    got = surfaces(tmp_path, hand_started(vendor, seen=False))
+    assert got == {"listed": False, "reachable": False, "mirror_only": False, "alive": None}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_push_only_mirror_with_a_fresh_far_live_stamp_is_listed_reachable_and_alive(tmp_path, vendor):
+    got = surfaces(tmp_path, push_only(vendor, live_at=_fresh()))
+    assert got == {"listed": True, "reachable": True, "mirror_only": False, "alive": "yes"}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_push_only_mirror_without_a_far_live_stamp_is_listed_mirror_only_and_unknown(tmp_path, vendor):
+    got = surfaces(tmp_path, push_only(vendor))
+    assert got == {"listed": True, "reachable": True, "mirror_only": True, "alive": "unknown"}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_push_only_mirror_with_an_expired_far_live_stamp_is_mirror_only_and_unknown(tmp_path, vendor):
+    expired = _fresh() - router._contract().FAR_LIVE_TTL_S - 60
+    got = surfaces(tmp_path, push_only(vendor, live_at=expired))
+    assert got == {"listed": True, "reachable": True, "mirror_only": True, "alive": "unknown"}
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_push_only_mirror_whose_pid_is_dead_is_hidden_everywhere(tmp_path, vendor):
+    row = {**push_only(vendor, live_at=_fresh()), "pid": 2 ** 22 + 11}
+    got = surfaces(tmp_path, row)
+    assert got["listed"] is False and got["reachable"] is False
+
+
+def _mistral(row: dict) -> dict:
+    return {**row, "vendor": "mistral"}
+
+
+@pytest.mark.parametrize("make", [bridge_relayed, hand_started])
+def test_a_far_mistral_row_without_a_live_stamp_is_not_listed(tmp_path, make):
+    assert surfaces(tmp_path, _mistral(make("mistral")))["reachable"] is False
+
+
+@pytest.mark.parametrize("make", [bridge_relayed, hand_started])
+def test_a_far_mistral_row_with_a_fresh_live_stamp_is_listed(tmp_path, make):
+    row = {**_mistral(make("mistral")), "unimatrixFarLiveAt": _fresh()}
+    assert surfaces(tmp_path, row)["reachable"] is True
+
+
+def test_a_far_mistral_row_with_an_expired_live_stamp_is_not_listed(tmp_path):
+    expired = _fresh() - router._contract().FAR_LIVE_TTL_S - 60
+    assert surfaces(tmp_path, _mistral(bridge_relayed("mistral", live_at=expired)))["reachable"] is False
+
+
+def test_a_roster_poll_stamps_origin_liveness_only_for_mistral():
+    assert "unimatrixFarLiveAt" in roster.far_live_fields({"vendor": "mistral"})
+    assert roster.far_live_fields({"vendor": "claude"}) == {}

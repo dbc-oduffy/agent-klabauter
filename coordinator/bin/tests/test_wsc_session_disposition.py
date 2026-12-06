@@ -1450,7 +1450,7 @@ class TestFindSessionClaimCli(unittest.TestCase):
             userprofile_home = tmp_path / "winhome"
             cli = (
                 userprofile_home
-                / ".coordinator-claude-settings"
+                / ".agent-coordinator-settings"
                 / "bin"
                 / "session-claim-cli"
             )

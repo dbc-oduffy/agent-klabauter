@@ -711,6 +711,19 @@ def _guard_wanted(cmd: str) -> "Callable[[str], bool]":
     return lambda name: _guard_table.trigger_wanted(name, variants)
 
 
+def _carries_no_identity(payload: Any) -> bool:
+    """True when `payload` holds no subagent signal at all (no `agent_id`, `agent_type`, `subagent_type`,
+    nor a transcript under a `subagents` directory): the identity-keyed guards return None for it.
+
+    invariant: stricter than each guard's own early return, never looser."""
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("agent_id") or payload.get("agent_type") or payload.get("subagent_type"):
+        return False
+    transcript = payload.get("transcript_path")
+    return not (transcript and (not isinstance(transcript, str) or "subagents" in transcript))
+
+
 def _crash_deny(guard_name: str, exc: BaseException, resolution_class: Optional[str] = None) -> Dict[str, Any]:
     """Dispatcher-authored generic deny -- mirrors bash
     ``_dispatch_crash_deny``. Fails closed so a buggy hard-deny guard never
@@ -854,6 +867,7 @@ def _crash_deny(guard_name: str, exc: BaseException, resolution_class: Optional[
 
 _PINNED_DICT_RETURNS: Dict[str, str] = {
     "block-drive-root-new-dir-bash-write": "box-degrading deny: returns the deny envelope dict",
+    "block-symlink-escape-bash-write": "box-degrading deny: returns the deny envelope dict",
     "block-home-root-bash-write": "returns apply_guard_level's warn advisory below strict",
     "block-worktree-sentinel-creation": "returns apply_guard_level's warn advisory below strict",
     "block-approval-sentinel-creation": "returns apply_guard_level's warn advisory below strict",
@@ -1228,7 +1242,7 @@ def resolve_wiki_citation(text: str, plugin_root: Optional[str]) -> str:
 
     Called ONLY from each caller's own deny path: the overwhelming majority
     of Bash/PowerShell calls never deny, so this substitution never runs for
-    them -- placing it here rather than on every call keeps the DR-344
+    them -- placing it here rather than on every call keeps the
     hot-path budget unaffected by a guard that almost never fires.
 
     Fails open to ``text`` UNCHANGED (never raises, never emits a broken
@@ -2345,14 +2359,25 @@ def _build_guard_chain(
 
     _wants = _guard_wanted(cmd) if prune else (lambda _name: True)
 
-    from coordinator_core.bash_guards.block_subagent_plan_body_bash_write import (
-        check as _check_plan_body_bash_write,
-        MATCHERS as _matchers_plan_body_bash_write,
-    )
-    from coordinator_core.bash_guards.block_reviewer_bash_outside_allowlist import (
-        check as _check_reviewer_bash_outside_allowlist,
-        MATCHERS as _matchers_reviewer_bash_outside_allowlist,
-    )
+    _no_identity = prune and _carries_no_identity(payload)
+    _rows = _guard_table.ROWS
+
+    if _no_identity:
+        _check_plan_body_bash_write = _pruned_check
+        _matchers_plan_body_bash_write = _rows["block-subagent-plan-body-bash-write"].matchers
+    else:
+        from coordinator_core.bash_guards.block_subagent_plan_body_bash_write import (
+            check as _check_plan_body_bash_write,
+            MATCHERS as _matchers_plan_body_bash_write,
+        )
+    if _no_identity:
+        _check_reviewer_bash_outside_allowlist = _pruned_check
+        _matchers_reviewer_bash_outside_allowlist = _rows["block-reviewer-bash-outside-allowlist"].matchers
+    else:
+        from coordinator_core.bash_guards.block_reviewer_bash_outside_allowlist import (
+            check as _check_reviewer_bash_outside_allowlist,
+            MATCHERS as _matchers_reviewer_bash_outside_allowlist,
+        )
     from coordinator_core.bash_guards.block_subagent_destructive_action import (
         check as _check_subagent_destructive_action,
         MATCHERS as _matchers_subagent_destructive_action,
@@ -2365,22 +2390,38 @@ def _build_guard_chain(
         check as _check_test_suite_invocation,
         MATCHERS as _matchers_test_suite_invocation,
     )
-    from coordinator_core.bash_guards.block_subagent_commit import (
-        check as _check_subagent_commit,
-        MATCHERS as _matchers_subagent_commit,
-    )
-    from coordinator_core.bash_guards.guard_host_subagent_bash_ban import (
-        check as _check_host_subagent_bash_ban,
-        MATCHERS as _matchers_host_subagent_bash_ban,
-    )
-    from coordinator_core.bash_guards.guard_host_subagent_bash_spawn_shapes import (
-        check as _check_host_subagent_bash_spawn_shapes,
-        MATCHERS as _matchers_host_subagent_bash_spawn_shapes,
-    )
-    from coordinator_core.bash_guards.guard_subagent_heavy_ue_launch import (
-        check as _check_subagent_heavy_ue_launch,
-        MATCHERS as _matchers_subagent_heavy_ue_launch,
-    )
+    if _no_identity:
+        _check_subagent_commit = _pruned_check
+        _matchers_subagent_commit = _rows["block-subagent-commit"].matchers
+    else:
+        from coordinator_core.bash_guards.block_subagent_commit import (
+            check as _check_subagent_commit,
+            MATCHERS as _matchers_subagent_commit,
+        )
+    if _no_identity:
+        _check_host_subagent_bash_ban = _pruned_check
+        _matchers_host_subagent_bash_ban = _rows["guard-host-subagent-bash-ban"].matchers
+    else:
+        from coordinator_core.bash_guards.guard_host_subagent_bash_ban import (
+            check as _check_host_subagent_bash_ban,
+            MATCHERS as _matchers_host_subagent_bash_ban,
+        )
+    if _no_identity:
+        _check_host_subagent_bash_spawn_shapes = _pruned_check
+        _matchers_host_subagent_bash_spawn_shapes = _rows["guard-host-subagent-bash-spawn-shapes"].matchers
+    else:
+        from coordinator_core.bash_guards.guard_host_subagent_bash_spawn_shapes import (
+            check as _check_host_subagent_bash_spawn_shapes,
+            MATCHERS as _matchers_host_subagent_bash_spawn_shapes,
+        )
+    if _no_identity:
+        _check_subagent_heavy_ue_launch = _pruned_check
+        _matchers_subagent_heavy_ue_launch = _rows["guard-subagent-heavy-ue-launch"].matchers
+    else:
+        from coordinator_core.bash_guards.guard_subagent_heavy_ue_launch import (
+            check as _check_subagent_heavy_ue_launch,
+            MATCHERS as _matchers_subagent_heavy_ue_launch,
+        )
     from coordinator_core.bash_guards.guard_heavy_command_admission import (
         check as _check_heavy_command_admission,
         MATCHERS as _matchers_heavy_command_admission,
@@ -2400,10 +2441,13 @@ def _build_guard_chain(
         )
     else:
         _check_worktree_creation, _matchers_worktree_creation = _pruned_check, ()
-    from coordinator_core.bash_guards.p4_verb_fence import (
-        check as _check_p4_verb_fence,
-        MATCHERS as _matchers_p4_verb_fence,
-    )
+    if _wants("p4-verb-fence"):
+        from coordinator_core.bash_guards.p4_verb_fence import (
+            check as _check_p4_verb_fence,
+            MATCHERS as _matchers_p4_verb_fence,
+        )
+    else:
+        _check_p4_verb_fence, _matchers_p4_verb_fence = _pruned_check, ()
     if _wants("block-approval-sentinel-creation"):
         from coordinator_core.bash_guards.block_approval_sentinel_creation import (
             check as _check_approval_sentinel_creation,
@@ -2425,6 +2469,10 @@ def _build_guard_chain(
     from coordinator_core.bash_guards.block_drive_root_new_dir_bash_write import (
         check as _check_drive_root_new_dir_bash_write,
         MATCHERS as _matchers_drive_root_new_dir_bash_write,
+    )
+    from coordinator_core.bash_guards.block_symlink_escape_bash_write import (
+        check as _check_symlink_escape_bash_write,
+        MATCHERS as _matchers_symlink_escape_bash_write,
     )
     # block_dev_repo_sentinel_removal.py DOES declare a module-level MATCHERS,
     # but on the module whose registered leg here is `check_advisory` -- the
@@ -2564,9 +2612,13 @@ def _build_guard_chain(
         check as _check_rewrite_repo_root_search,
         MATCHERS as _matchers_rewrite_repo_root_search,
     )
-    from coordinator_core.bash_guards.guard_background_publish import (
-        check_background_publish as _check_background_publish,
-    )
+    if _wants("background-publish"):
+        from coordinator_core.bash_guards.guard_background_publish import (
+            check_background_publish as _check_background_publish,
+        )
+        _matchers_background_publish = COMMAND_TOOL_NAMES
+    else:
+        _check_background_publish, _matchers_background_publish = _pruned_check, ()
     from coordinator_core.bash_guards.guard_reap_stale_git_lock import (
         check_reap_stale_git_lock as _check_reap_stale_git_lock,
     )
@@ -2605,9 +2657,13 @@ def _build_guard_chain(
         check as _check_multiprobe_banner,
         MATCHERS as _matchers_multiprobe_banner,
     )
-    from coordinator_core.bash_guards.guard_offer_invoke_params_stdin import (
-        check_offer_invoke_params_stdin as _check_offer_invoke_params_stdin,
-    )
+    if _wants("offer-invoke-params-stdin"):
+        from coordinator_core.bash_guards.guard_offer_invoke_params_stdin import (
+            check_offer_invoke_params_stdin as _check_offer_invoke_params_stdin,
+        )
+        _matchers_offer_invoke_params_stdin = ("Bash",)
+    else:
+        _check_offer_invoke_params_stdin, _matchers_offer_invoke_params_stdin = _pruned_check, ()
     from coordinator_core.bash_guards.guard_plumbing_and_loops import (
         check as _check_plumbing_and_loops,
         MATCHERS as _matchers_plumbing_and_loops,
@@ -2662,7 +2718,7 @@ def _build_guard_chain(
         (`resolve_wiki_citation` bound to this call's
         `plugin_root`) -- `check()` only invokes it from its own deny path
         (`_compose_deny_message`), so the regex substitution never runs for
-        the overwhelming majority of calls that allow (DR-344 hot-path
+        the overwhelming majority of calls that allow (hot-path
         budget; see `resolve_wiki_citation`'s own
         docstring)."""
         plugin_root = resolve_plugin_root_loud(payload, session_id, cwd)
@@ -2789,6 +2845,14 @@ def _build_guard_chain(
             GuardBand.CONFINEMENT_DENY,
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_drive_root_new_dir_bash_write),
+        ),
+        GuardEntry(
+            "block-symlink-escape-bash-write",
+            lambda: _check_symlink_escape_bash_write(payload),
+            False,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_symlink_escape_bash_write),
         ),
         # Deny leg of `block-dev-repo-sentinel-removal` (direct match); its
         # advisory leg (indirection) is registered in ADVISORY_REWRITE below.
@@ -3375,7 +3439,7 @@ def _build_guard_chain(
         # dialect-specific form), so this is a foreign-binary-argv case per
         # C1's audit rule: correct without a `_dialect` reference. No
         # detection change; only the chain-entry gate moves.
-        GuardEntry("background-publish", lambda: _check_background_publish(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=COMMAND_TOOL_NAMES),
+        GuardEntry("background-publish", lambda: _check_background_publish(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_background_publish)),
         GuardEntry("reap-stale-git-lock", lambda: _check_reap_stale_git_lock(cmd, cwd, session_id), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),
         # Widened from ("Bash",) to COMMAND_TOOL_NAMES (C4, same plan/Bucket
         GuardEntry("git-no-optional-locks", lambda: _check_git_no_optional_locks(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),
@@ -3481,7 +3545,7 @@ def _build_guard_chain(
         # own.
         # Bash-only is correct by construction, not unconverted -- reason:
         # docs/reference/guard-tool-name-membership.md §8.
-        GuardEntry("offer-invoke-params-stdin", lambda: _check_offer_invoke_params_stdin(cmd, session_id), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=("Bash",)),
+        GuardEntry("offer-invoke-params-stdin", lambda: _check_offer_invoke_params_stdin(cmd, session_id), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=tuple(_matchers_offer_invoke_params_stdin)),
         # `grep-via-bash-guard` moved from PLATFORM_CONDITIONED_DENY to
         # ADVISORY_REWRITE (H11(a), 2026-07-30, docs/plans/2026-07-30-os-
         # aware-guard-advisory-defaults.md) -- its own substitutable/deny
@@ -3567,7 +3631,7 @@ def _build_guard_chain(
         #
         # Each of these two is CLASS="hard-deny"/`fail_closed=True` (a crash
         # inside either still fails closed), but NEITHER GUARD CAN ITSELF
-        # PRODUCE A DENY VERDICT ANY MORE (DR-280, 2026-08-07): each guard's
+        # PRODUCE A DENY VERDICT ANY MORE: each guard's
         # own platform-conditioned deny branch gated on
         # `_seam_confirmed_rewrite` against the SAME seam an
         # earlier-registered `ADVISORY_REWRITE` chain entry (e.g.

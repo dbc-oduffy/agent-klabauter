@@ -888,12 +888,13 @@ def test_a_settings_home_write_is_not_an_undeclared_cross_repo_dependency(tmp_pa
   title: Settings-home write
   change_kind: config-edit
   surface: settings home
-  writes: [~/.coordinator-claude-settings/machine-local/example_retrieval_repo.toml]
+  writes: [{path}/machine-local/example_retrieval_repo.toml]
   queue_scope: project
   disposition: open
 """
-    report = _gate(tmp_path, _write_plan(tmp_path, frontmatter=_CLEAN_FM, spine=spine))
-    assert report["classes"]["EXTERNAL_DEPS"]["status"] == "PASS"
+    for home in ("~/.agent-coordinator-settings", "~/.coordinator-claude-settings"):
+        report = _gate(tmp_path, _write_plan(tmp_path, frontmatter=_CLEAN_FM, spine=spine.replace("{path}", home)))
+        assert report["classes"]["EXTERNAL_DEPS"]["status"] == "PASS"
 
 
 def test_the_repo_s_own_name_is_never_a_sibling(tmp_path):

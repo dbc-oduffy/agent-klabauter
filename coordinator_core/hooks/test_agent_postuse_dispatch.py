@@ -122,3 +122,165 @@ def test_the_folded_legs_stay_registered_for_direct_callers():
 
     assert ipc.get_op_handler("hooks.agent_completion_log") is not None
     assert ipc.get_op_handler("hooks.track_dispatched_agents") is not None
+
+
+# --- terse-reply shaping seam (PostToolUse(Agent) updatedToolOutput) ---------
+
+LONG_BODY = "## Findings\n" + "\n".join(f"detail line {i} " * 8 for i in range(30))
+STRUCTURED = "<exit-status>DONE</exit-status>"
+SIDECAR_REL = "state/subagent-share/s1/report-a.md"
+
+
+@pytest.fixture
+def shaping_env(legs, monkeypatch, tmp_path):
+    from coordinator_core import lifecycle
+    from coordinator_core.subagent_sandbox import provision_report
+
+    legs(("quiet", no_advisory()))
+    (tmp_path / "state/subagent-share/s1").mkdir(parents=True)
+    sidecar = tmp_path / SIDECAR_REL
+    sidecar.write_text("---\nverdict: \n---\n", encoding="utf-8")
+    monkeypatch.setattr(lifecycle, "git_common_dir", lambda _r: tmp_path)
+    monkeypatch.setattr(lifecycle, "main_worktree_root", lambda _c: tmp_path)
+    monkeypatch.setattr(provision_report, "_read_sidecar_pointer", lambda *_a, **_k: SIDECAR_REL)
+    return tmp_path, sidecar
+
+
+def _agent_payload(text, agent_id="agent-a"):
+    return {
+        "session_id": "s1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "coordinator:executor"},
+        "tool_response": {
+            "agentId": agent_id,
+            "status": "completed",
+            "content": [{"type": "text", "text": text}],
+        },
+    }
+
+
+def _set_shaping(monkeypatch, value):
+    from coordinator_core.subagent_sandbox import terse_reply
+
+    monkeypatch.setattr(terse_reply, "SHAPING_ENABLED", value)
+
+
+def test_long_reply_advisory_only_when_shaping_off(shaping_env, monkeypatch):
+    from coordinator_core.subagent_sandbox import terse_reply
+
+    tmp_path, sidecar = shaping_env
+    _set_shaping(monkeypatch, False)
+
+    result = asyncio.run(apd._handler(_agent_payload(LONG_BODY + "\n" + STRUCTURED), str(tmp_path)))
+
+    hso = result["hookSpecificOutput"]
+    assert "updatedToolOutput" not in hso
+    assert "decision" not in result
+    assert "We want your opinions and feedback" in hso["additionalContext"]
+    assert "easy to share and act on" in hso["additionalContext"]
+    assert "the full text is in your sidecar at " + SIDECAR_REL in hso["additionalContext"]
+    assert SIDECAR_REL in hso["additionalContext"]
+    assert "detail line 3" in sidecar.read_text(encoding="utf-8")
+    assert terse_reply.ADVISORY_TEXT.split("{")[0] in hso["additionalContext"]
+
+
+def test_long_reply_is_shaped_when_shaping_on(shaping_env, monkeypatch):
+    tmp_path, _sidecar = shaping_env
+    _set_shaping(monkeypatch, True)
+    payload = _agent_payload(LONG_BODY + "\n" + STRUCTURED)
+
+    result = asyncio.run(apd._handler(payload, str(tmp_path)))
+
+    hso = result["hookSpecificOutput"]
+    shaped = hso["updatedToolOutput"]
+    assert "decision" not in result
+    assert shaped["agentId"] == "agent-a" and shaped["status"] == "completed"
+    (block,) = shaped["content"]
+    assert block["type"] == "text"
+    assert f"Sidecar: {SIDECAR_REL}" in block["text"]
+    assert STRUCTURED in block["text"]
+    assert "detail line 5" not in block["text"]
+    assert len(block["text"]) < len(LONG_BODY) // 2
+    assert "sidecar verdict: blank" in block["text"]
+    assert "We want your opinions and feedback" in block["text"]
+    assert "easy to share and act on" in block["text"]
+    assert "Reply shortened" in block["text"]
+    assert f"your sidecar at {SIDECAR_REL}" in block["text"]
+    assert payload["tool_response"]["content"][0]["text"].startswith("## Findings")
+
+
+def test_short_reply_is_untouched_with_shaping_on(shaping_env, monkeypatch):
+    tmp_path, sidecar = shaping_env
+    _set_shaping(monkeypatch, True)
+    before = sidecar.read_text(encoding="utf-8")
+
+    result = asyncio.run(
+        apd._handler(_agent_payload(f"Done.\nSidecar: {SIDECAR_REL}\n{STRUCTURED}"), str(tmp_path))
+    )
+
+    assert result == no_advisory()
+    assert sidecar.read_text(encoding="utf-8") == before
+
+
+def test_no_known_sidecar_never_drops_the_reply(legs, monkeypatch, tmp_path):
+    from coordinator_core import lifecycle
+    from coordinator_core.subagent_sandbox import provision_report
+
+    legs(("quiet", no_advisory()))
+    monkeypatch.setattr(lifecycle, "git_common_dir", lambda _r: tmp_path)
+    monkeypatch.setattr(lifecycle, "main_worktree_root", lambda _c: tmp_path)
+    monkeypatch.setattr(provision_report, "_read_sidecar_pointer", lambda *_a, **_k: None)
+    _set_shaping(monkeypatch, True)
+
+    result = asyncio.run(apd._handler(_agent_payload(LONG_BODY), str(tmp_path)))
+
+    assert "updatedToolOutput" not in result["hookSpecificOutput"]
+    assert "(none provisioned)" in result["hookSpecificOutput"]["additionalContext"]
+
+
+def test_shaping_cases_fail_with_the_leg_removed(shaping_env, monkeypatch):
+    tmp_path, _sidecar = shaping_env
+    _set_shaping(monkeypatch, True)
+    monkeypatch.setattr(apd, "_shape_agent_reply", lambda *_a, **_k: None)
+
+    result = asyncio.run(apd._handler(_agent_payload(LONG_BODY), str(tmp_path)))
+
+    assert result == no_advisory()
+
+
+def test_string_shaped_tool_response_keeps_its_shape(shaping_env, monkeypatch):
+    tmp_path, _sidecar = shaping_env
+    _set_shaping(monkeypatch, True)
+    payload = _agent_payload("x")
+    payload["tool_response"] = {"agentId": "agent-a", "result": LONG_BODY}
+
+    result = asyncio.run(apd._handler(payload, str(tmp_path)))
+
+    shaped = result["hookSpecificOutput"]["updatedToolOutput"]
+    assert set(shaped) == {"agentId", "result"}
+    assert f"Sidecar: {SIDECAR_REL}" in shaped["result"]
+
+
+def test_failed_persist_never_drops_the_reply(shaping_env, monkeypatch):
+    from coordinator_core.hooks import subagent_zero_tool_use as szt
+
+    tmp_path, _sidecar = shaping_env
+    _set_shaping(monkeypatch, True)
+    monkeypatch.setattr(szt, "_persist_final_report_sync", lambda *_a, **_k: None)
+
+    result = asyncio.run(apd._handler(_agent_payload(LONG_BODY + "\n" + STRUCTURED), str(tmp_path)))
+
+    assert "updatedToolOutput" not in result["hookSpecificOutput"]
+    assert "We want your opinions and feedback" in result["hookSpecificOutput"]["additionalContext"]
+
+
+def test_response_without_a_text_field_is_left_alone(shaping_env, monkeypatch):
+    tmp_path, _sidecar = shaping_env
+    _set_shaping(monkeypatch, True)
+    payload = _agent_payload("x")
+    payload["tool_response"] = {"agentId": "agent-a", "content": [{"type": "image", "source": "x"}]}
+
+    result = asyncio.run(apd._handler(payload, str(tmp_path)))
+
+    assert result == no_advisory()
+    assert apd._response_with_text({"agentId": "a"}, "t") is None

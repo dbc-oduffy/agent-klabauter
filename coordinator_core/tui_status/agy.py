@@ -1,9 +1,11 @@
-"""agy statusLine fields: name from the registry, pre-compaction budget used, spend from cost or priced lifetime tokens."""
+"""Agy statusLine renderer for session name, context used toward compaction, and estimated spend."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from math import isfinite
+from typing import TYPE_CHECKING, Any
 
-from coordinator_core.tui_status.fields import canonical_line, payload_effort, payload_model, resolve_name, spend_text
+from coordinator_core.tui_status.fields import resolve_name, terminal_columns
+from coordinator_core.tui_status.model import REFERENCE, StatusModel, render
 from coordinator_core.usage.price_table import estimate_usd
 
 if TYPE_CHECKING:
@@ -16,29 +18,54 @@ def _pct(raw: object) -> float | None:
     return None if isinstance(raw, bool) or not isinstance(raw, (int, float)) else float(raw)
 
 
-def context_pct(payload: dict) -> float | None:
-    """Percent of the pre-compaction budget used, rising to 100 at compaction; None unless agy reports a threshold.
+def context_pct(payload: dict) -> tuple[float | None, str]:
+    """`(percent, basis)`: percent used toward compaction when a threshold is observed, else percent of the window used.
 
-    invariant: a window percentage without the compaction threshold is not a before-compact figure, so it renders unknown.
+    The percent is None when no usage was observed.
     """
     window = payload.get("context_window")
     window = window if isinstance(window, dict) else payload
     remaining = _pct(window.get("remaining_percentage"))
     if remaining is None:
         used = _pct(window.get("used_percentage"))
-        if used is not None:
+        if used is not None and isfinite(used):
             remaining = max(0.0, min(100.0, 100.0 - used))
     threshold = window.get("auto_compact_threshold_percent")
     if threshold is None:
         threshold = payload.get("auto_compact_threshold_percent")
-    from coordinator_core.tui_status.grok import budget_used
-    return budget_used(remaining, threshold)
+    from coordinator_core.tui_status.grok import budget_used, tokens_budget_used, window_used
+
+    used_budget = tokens_budget_used(window, threshold)
+    if used_budget is None:
+        used_budget = budget_used(remaining, threshold)
+    if used_budget is not None:
+        return used_budget, "compaction"
+    return window_used(remaining), "window"
+
+
+def _token_total_label(payload: dict) -> str | None:
+    window = payload.get("context_window")
+    if not isinstance(window, dict):
+        return None
+    inp = window.get("total_input_tokens")
+    out = window.get("total_output_tokens")
+    total = 0.0
+    for v in (inp, out):
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            total += float(v)
+    if total <= 0:
+        return None
+    if total >= 1_000_000:
+        return f"{total / 1_000_000:.1f}M tok"
+    if total >= 1_000:
+        return f"{total / 1_000:.1f}k tok"
+    return f"{int(total)} tok"
 
 
 def usd_or_none(raw: object) -> float | None:
-    """A finite cost at or above MIN_VISIBLE_USD, else None; a dict contributes `total_cost_usd`."""
+    """A finite cost at or above MIN_VISIBLE_USD, else None; a dict contributes `total_usd`, else `total_cost_usd`."""
     if isinstance(raw, dict):
-        raw = raw.get("total_cost_usd")
+        raw = raw.get("total_usd") if "total_usd" in raw else raw.get("total_cost_usd")
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return None
     return float(raw) if raw >= MIN_VISIBLE_USD and raw != float("inf") else None
@@ -83,11 +110,11 @@ def _status_store() -> "SessionStatusStore":
     return SessionStatusStore()
 
 
-def workflow_token(payload: dict) -> str | None:
-    """`wf idle` or `wf <run-id prefix> <outcome or stage>` for exactly this native session's current registration.
+def workflow_run(payload: dict) -> Any:
+    """The run published to exactly this native session's current registration.
 
-    None when the payload names no native UUID, the UUID is unregistered, or the read fails: a
-    failed read never prints another session's run.
+    None when the payload names no native UUID, the UUID is unregistered, no run is published, or the
+    read fails: a failed read never yields another session's run.
     """
     sid = native_session_id(payload)
     if sid is None:
@@ -96,25 +123,43 @@ def workflow_token(payload: dict) -> str | None:
         status = _status_store().read(sid)
     except Exception:  # noqa: BLE001
         return None
-    if status is None:
-        return None
-    from coordinator_core.tui_status.fields import footer
-
-    return footer(status.run)
+    return status.run if status is not None else None
 
 
-def status_fields(payload: dict) -> dict:
-    """The canonical status fields of one agy statusLine payload.
+_UNSET: Any = object()
 
-    Spend is the payload `cost`, else lifetime tokens priced from the engine price table (marked partial).
+
+def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tuple[str, ...] = ()) -> StatusModel:
+    """Build the `StatusModel` for one agy statusLine payload.
+
+    `name` and `run` default to the router-published name and the session store's run for this
+    payload; a caller may pass them to supply facts the native payload cannot carry.
     """
+    if name is _UNSET:
+        name = resolve_name("agy", [payload.get("session_id"), payload.get("conversation_id")])
+    if run is _UNSET:
+        run = workflow_run(payload)
+    ctx, basis = context_pct(payload)
     cost = usd_or_none(payload.get("cost"))
-    spend = spend_text(cost) if cost is not None else spend_text(priced_lifetime_usd(payload), partial=True)
-    return {"name": resolve_name("agy", [payload.get("session_id"), payload.get("conversation_id")]),
-            "model": payload_model(payload), "effort": payload_effort(payload),
-            "context_pct": context_pct(payload), "spend": spend, "workflow": workflow_token(payload)}
+    priced = priced_lifetime_usd(payload) if cost is None else None
+    if cost is None and priced is None and (tok := _token_total_label(payload)) is not None:
+        extras = (*extras, tok)
+    raw_model = payload.get("model")
+    effort = payload.get("effort") or (raw_model.get("effort") if isinstance(raw_model, dict) else None)
+    return StatusModel(name=name, context_pct=ctx, context_basis=basis,
+                       usd=cost if cost is not None else priced, partial=priced is not None, run=run,
+                       model=_model_id(payload), effort=effort if isinstance(effort, str) and effort else None,
+                       extras=extras)
 
 
 def line(payload: dict) -> str:
-    """The status line for one agy statusLine payload, through the one canonical formatter."""
-    return canonical_line(**status_fields(payload))
+    """The status line for one agy statusLine payload."""
+    return render(to_model(payload), family="agy", columns=terminal_columns())
+
+
+def reference_model() -> StatusModel:
+    """`model.REFERENCE` carried through a native payload and back through `to_model`."""
+    ctx = REFERENCE.context_pct
+    payload = {"context_window": {"remaining_percentage": 100 - ctx, "auto_compact_threshold_percent": 100},
+               "cost": REFERENCE.usd, "model": REFERENCE.model, "effort": REFERENCE.effort}
+    return to_model(payload, name=REFERENCE.name, run=REFERENCE.run, extras=REFERENCE.extras)

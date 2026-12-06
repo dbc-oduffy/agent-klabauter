@@ -23,11 +23,16 @@ def main(argv: "list[str] | None" = None) -> int:
         # AGENT_KLABAUTER_ROOT resolution failed. This is an advisory check that must
         # never block the calling ceremony, so this is a loud stderr note, not
         # a nonzero exit.
-        print(f"audit-enabled-plugins.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(
+            message("audit-enabled-plugins.py", exc, effect="The audit did not run; the calling ceremony continues."),
+            file=sys.stderr,
+        )
         return 0
     except ImportError as exc:
+        from engine_failure import message
         print(
-            f"audit-enabled-plugins.py: coordinator_core.ops.audit_enabled_plugins not importable: {exc}",
+            message("audit-enabled-plugins.py", exc, effect="The audit did not run; the calling ceremony continues."),
             file=sys.stderr,
         )
         return 0

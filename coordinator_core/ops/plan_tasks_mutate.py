@@ -904,7 +904,25 @@ def _add_task(
     except MutateAbort as exc:
         return _err(exc.args[0] if exc.args else "add-task: mutation aborted")
 
+    if _state["applied"] and isinstance(admit_run_id, str) and admit_run_id:
+        _record_admitted_writes(worktree, admit_run_id, task)
+
     return _ok(_state["applied"], _state["message"], warnings=_state["warnings"])
+
+
+def _record_admitted_writes(worktree: Path, admit_run_id: str, task: dict) -> None:
+    """Persist an admitted task's `writes` to the run's widen record so the measured and landing
+    image read them. An unsafe run id records nothing."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, in_run_widen
+
+    writes = task.get("writes")
+    if not isinstance(writes, list):
+        return
+    try:
+        home = ask_contract.record_dir(worktree, admit_run_id)
+    except ValueError:
+        return
+    in_run_widen.record_widens(home, [{"row": task["id"], "path": p} for p in writes if isinstance(p, str)])
 
 
 def _remove_tasks(plan_path: str, ids: list, worktree: Path, repo_root: Path, *, refuse) -> dict:

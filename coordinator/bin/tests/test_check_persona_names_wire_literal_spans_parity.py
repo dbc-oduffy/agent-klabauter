@@ -20,9 +20,9 @@ from coordinator_core.percolate import wire_literals
 # unresolvable inside a test body; resolve the real bare server names at import.
 _REAL_SERVER_NAMES = wire_literals._server_needles.__wrapped__()[1]
 
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 _CHECKER_PATH = (
-    pathlib.Path(__file__).resolve().parents[3]
-    / "dist" / "mirror-native" / "agent-klabauter" / ".github" / "scripts"
+    _REPO_ROOT / "dist" / "mirror-native" / "agent-klabauter" / ".github" / "scripts"
     / "check-persona-names.py"
 )
 
@@ -52,6 +52,12 @@ def _run(checker, monkeypatch, capsys, tmp_path, files: dict[str, str]):
 
 def test_carried_sites_equal_upstream(checker):
     assert checker.WIRE_CONSTANT_SITES == oss.WIRE_CONSTANT_SITES
+
+
+def test_ue_belt_wire_literal_passes_at_its_production_site(checker, monkeypatch, capsys, tmp_path):
+    body = (_REPO_ROOT / _BELT).read_text(encoding="utf-8")
+    code, out = _run(checker, monkeypatch, capsys, tmp_path, {_BELT: body})
+    assert code == 0, out
 
 
 @pytest.mark.parametrize("name", _REAL_SERVER_NAMES)

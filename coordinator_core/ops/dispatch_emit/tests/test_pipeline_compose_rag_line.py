@@ -25,7 +25,7 @@ def test_served_repo_worker_prompts_carry_the_line_through_revisions(tmp_path, m
     script = _script(tmp_path, monkeypatch, True, tmp_path.as_posix())
     assert script.count(_MARK) == 1
     assert script.count("const REVISIONS = ") == 1 and _MARK in script.split("const REVISIONS = ", 1)[1].split("\n", 1)[0]
-    assert script.count(_PROMPT_HEAD) == len(agent_graph(script)) == 2
+    assert script.count(_PROMPT_HEAD) == len(agent_graph(script)) == 3  # rag-prefetch + stages a, b
 
 
 def test_unserved_repo_carries_no_line(tmp_path, monkeypatch):
@@ -45,3 +45,43 @@ def test_chain_close_agent_prompt_does_not_carry_the_line(tmp_path, monkeypatch)
     )
     relay = script.split("const closeInRun", 1)[1]
     assert _MARK not in relay
+
+
+def test_ue_tier_revisions_state_the_cadence_once_and_other_tiers_do_not(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import rag_use
+
+    monkeypatch.setattr(rag_use, "load_gated_roles", lambda *a, **k: {"ue_cadence": {"window_tool_calls": 9, "min_rag_calls": 2}})
+    monkeypatch.setattr(rag_use, "rag_tier", lambda root, **kw: "ue")
+    script = _script(tmp_path, monkeypatch, True, tmp_path.as_posix())
+    assert script.count("every window of 9 tool calls") == 1
+    assert "every window of 9 tool calls" in script.split("const REVISIONS = ", 1)[1].split("\n", 1)[0]
+    monkeypatch.setattr(rag_use, "rag_tier", lambda root, **kw: "rag")
+    assert "every window of" not in _script(tmp_path, monkeypatch, True, tmp_path.as_posix())
+
+
+def _bound(reply: str) -> str:
+    import json
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import _RAG_BOUND_JS
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    prog = (
+        "const _RAG_MARK = 'RAG-MARK'; const _RAG_CAP = 4000; const log = () => {};\n"
+        + _RAG_BOUND_JS
+        + f"\nprocess.stdout.write(JSON.stringify(_ragBound({json.dumps(reply)})));"
+    )
+    return json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True).stdout)
+
+
+@pytest.mark.parametrize("reply", ["BLOCKED: the corpus is down", "e.g. nothing found. end.Next steps follow."])
+def test_rag_bound_drops_a_blocked_or_citation_less_reply(reply):
+    assert _bound(reply) == ""
+
+
+@pytest.mark.parametrize("reply", ["pipeline_compose.py:168 - the bound", "coordinator_core/ops/x - the bound"])
+def test_rag_bound_keeps_a_cited_reply(reply):
+    assert _bound(reply).endswith(reply)

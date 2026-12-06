@@ -18,7 +18,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ledger_recovery import (
     LEDGER_FIX_LABEL,
     LEDGER_REVERIFY_LABEL,
-    RECOVERY_ATTEMPT_CAP,
+    RECOVERY_RECORD_PARAM,
     RECOVERY_WITHHELD_PARAM,
 )
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -71,6 +71,7 @@ const agent = async (prompt, opts) => {
   if (label === 'halt-commit' || label === 'commit') return cfg.commit;
   if (label === 'verify') return cfg.verify;
   const r = cfg.replies[label];
+  if (label === 'late-rows-read' && r === undefined) return { late_rows: [] };
   if (Array.isArray(r)) return r[Math.min(counts[label] - 1, r.length - 1)];
   if (r !== undefined) return r;
   return {};
@@ -102,7 +103,7 @@ def _run(script: str, *, items, replies=None, manifest=None, test=None) -> dict:
         "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": _RESUME, "tshirt": "M",
         "route": "spec-dispatch", "stage_reply": stage_reply(disk),
     }
-    verify = {"items": items, **({"test": test} if test else {})}
+    verify = {"items": items, "late_rows": [], **({"test": test} if test else {})}
     cfg = {
         "token": _TOKEN, "verify": verify, "commit": _LANDED, **readers_cfg(),
         "replies": {"gate": gate, "gate-stage": gate, **(replies or {})},
@@ -127,21 +128,35 @@ def _commit_prompt(out: dict) -> str:
     return next(c for c in out["calls"] if c["label"] == "commit")["prompt"]
 
 
+def _params(prompt: str) -> dict:
+    """The land params the commit or halt-commit prompt carries."""
+    from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
+
+    return prompt_params(prompt) or {}
+
+
+def _carried_record(commit_prompt: str) -> dict:
+    return _params(commit_prompt)[RECOVERY_RECORD_PARAM]
+
+
 def _record(out: dict) -> dict:
-    prompt = next(c for c in out["calls"] if c["label"] == "ledger-recovery-record")["prompt"]
-    text = prompt.split("holding exactly this JSON text and nothing else: ", 1)[1].split(". Edit nothing else", 1)[0]
-    return json.loads(text)
+    """The `recovery_record` param the run handed its landing op (the commit or the halt record commit)."""
+    prompt = next(
+        c["prompt"] for c in reversed(out["calls"])
+        if c["label"] in ("commit", "halt-commit") and RECOVERY_RECORD_PARAM in _params(c["prompt"])
+    )
+    return _carried_record(prompt)
 
 
 _FIXED = {"status": "DONE", "paths": ["pkg/a.py"], "reason": "fixed"}
 _NAMED = _unmet(["C1: fix pkg/a.py"])
 
 
-def test_the_loop_composes_once_with_the_cap_rendered_from_the_constant(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_loop_composes_once_with_no_attempt_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
     assert script.count("const _ledgerRecover = async") == 1
     assert script.count("await _ledgerRecover()") == 1
-    assert f"const _recoveryCap = {RECOVERY_ATTEMPT_CAP};" in script
+    assert "_recoveryCap" not in script
     assert script.count(f"label: '{LEDGER_FIX_LABEL}' + _cid") == 1
     assert script.count(f"label: '{LEDGER_REVERIFY_LABEL}'") == 1
     assert script.index("const _ledgerRecover = async") < script.index("const _rulable = ")
@@ -171,24 +186,27 @@ def test_a_named_chunk_is_fixed_and_the_run_commits_with_no_halt(monkeypatch: py
     rec = _record(out)
     assert rec["chunks"]["C1"]["status"] == "fixed" and rec["chunks"]["C1"]["attempts"] == 1
     assert "C2" not in rec["chunks"]
-    assert RECOVERY_WITHHELD_PARAM not in _commit_prompt(out)
+    assert RECOVERY_WITHHELD_PARAM not in _params(_commit_prompt(out))
 
 
-def test_a_fix_that_progresses_but_never_finishes_stops_at_the_cap_and_withholds_the_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_fix_that_progresses_then_stalls_holds_the_chunk_when_a_pass_closes_no_gap(monkeypatch: pytest.MonkeyPatch) -> None:
     two = _unmet(["C1: part one", "C1: part two"])
     one = _unmet(["C1: part two"])
     out = _run(
         _script(monkeypatch), items=[two],
         replies={"ledger-fix:C1": _FIXED, LEDGER_REVERIFY_LABEL: {"items": [one]}},
     )
-    assert _fix_labels(out) == ["ledger-fix:C1"] * RECOVERY_ATTEMPT_CAP
-    assert _labels(out).count(LEDGER_REVERIFY_LABEL) == RECOVERY_ATTEMPT_CAP
+    assert _fix_labels(out) == ["ledger-fix:C1"] * 2
+    assert _labels(out).count(LEDGER_REVERIFY_LABEL) == 2
     rec = _record(out)["chunks"]["C1"]
-    assert rec["status"] == "exhausted" and rec["attempts"] == RECOVERY_ATTEMPT_CAP
+    assert rec["status"] == "exhausted" and rec["attempts"] == 2
     res = out["result"]
     assert res["halted_by"] is None
     assert "C1" in res["incomplete"]
-    assert f'"{RECOVERY_WITHHELD_PARAM}":["C1"]' in _commit_prompt(out)
+    assert _params(_commit_prompt(out))[RECOVERY_WITHHELD_PARAM] == ["C1"]
+    carried = _carried_record(_commit_prompt(out))
+    assert set(carried["chunks"]) == {"C1"} and "cap" not in carried
+    assert carried["chunks"]["C1"]["status"] == "exhausted" and carried["chunks"]["C1"]["attempts"] == 2
 
 
 def test_a_fix_whose_reverify_returns_the_same_remaining_is_one_attempt_then_no_progress(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,6 +231,18 @@ def test_a_ledger_halt_after_recovery_carries_the_self_correction_record(monkeyp
     assert sc["phase"] == "ledger" and sc["attempts"] == 1 and sc["status"] == "blocked"
 
 
+def test_a_halted_run_hands_its_attempt_counts_to_the_halt_record_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = {**_DISK, "rulable_ids": ["R1"]}
+    out = _run(
+        _script(monkeypatch), items=[_NAMED, _unmet(["no owner"], rid="R2")], manifest=manifest,
+        replies={"ledger-fix:C1": {"status": "BLOCKED", "paths": [], "reason": "no"}},
+    )
+    assert out["result"]["halted_by"]["halted"] == "ledger-check"
+    carried = _carried_record(next(c["prompt"] for c in out["calls"] if c["label"] == "halt-commit"))
+    assert "cap" not in carried and carried["chunks"]["C1"]["attempts"] == 1
+    assert "ledger-recovery-record" not in _labels(out) and "remnant-record" not in _labels(out)
+
+
 def test_the_fix_leg_is_told_where_the_revise_notes_are(monkeypatch: pytest.MonkeyPatch) -> None:
     out = _run(
         _script(monkeypatch), items=[_NAMED],
@@ -229,7 +259,7 @@ def test_a_blocked_fix_spends_no_more_attempts(monkeypatch: pytest.MonkeyPatch) 
     assert LEDGER_REVERIFY_LABEL not in _labels(out)
     rec = _record(out)["chunks"]["C1"]
     assert rec["status"] == "blocked" and rec["attempts"] == 1
-    assert f'"{RECOVERY_WITHHELD_PARAM}":["C1"]' in _commit_prompt(out)
+    assert _params(_commit_prompt(out))[RECOVERY_WITHHELD_PARAM] == ["C1"]
 
 
 _PIN = "pkg/a_pin.json"
@@ -402,9 +432,7 @@ def _snap(leg, *writes, cid: str = "C1", ok: bool = True, truncated: bool = Fals
 
 
 def _remnant_record(out: dict) -> dict:
-    prompt = next(c for c in out["calls"] if c["label"] == "remnant-record")["prompt"]
-    text = prompt.split("exactly this JSON text: ", 1)[1].split(". Edit nothing else", 1)[0]
-    return json.loads(text)
+    return _record(out)["remnant"]
 
 
 def test_a_fix_leg_that_reports_no_change_while_a_live_blob_changed_has_the_path_listed(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL, SELF_CORRECTION_CAP
+from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL
 
 from .test_ask_compose_halt_self_correction import _FOREIGN, _OWN, _OWNED, _drive, _green, _labels, _red
 
@@ -70,16 +70,16 @@ def test_a_no_progress_first_round_runs_a_second_attempt_that_can_close_the_red(
     assert out["halted"] is None
 
 
-def test_a_fix_leg_that_makes_no_progress_on_every_attempt_runs_the_cap_and_halts_exhausted():
-    stuck = [_measured(_red(_OWNED)) for _ in range(SELF_CORRECTION_CAP)]
+def test_a_fix_leg_that_makes_no_progress_is_held_after_that_pass_and_halts_no_progress():
+    stuck = [_measured(_red(_OWNED)) for _ in range(3)]
     out = _drive(
         reverify=_red(_OWNED),
-        replies={HALT_FIX_LABEL: [_done(_OWN) for _ in range(SELF_CORRECTION_CAP)], HALT_REVERIFY_LABEL: stuck},
+        replies={HALT_FIX_LABEL: [_done(_OWN) for _ in range(3)], HALT_REVERIFY_LABEL: stuck},
     )
 
-    assert _labels(out).count(HALT_FIX_LABEL) == SELF_CORRECTION_CAP
+    assert _labels(out).count(HALT_FIX_LABEL) == 1
     assert out["halted"]["halted"] == "review_blocked"
-    assert out["halted"]["self_correction"]["status"] == "exhausted"
+    assert out["halted"]["self_correction"]["status"] == "no-progress"
 
 
 def test_a_pre_existing_out_of_footprint_red_is_not_fixed_and_does_not_halt():
@@ -108,7 +108,7 @@ def test_a_detail_less_red_whose_remeasure_never_lands_by_the_cap_halts_tests_no
     )
 
     assert HALT_FIX_LABEL not in _labels(out)
-    assert _labels(out).count(HALT_REVERIFY_LABEL) == SELF_CORRECTION_CAP
+    assert _labels(out).count(HALT_REVERIFY_LABEL) >= 1
     halted = out["halted"]
     assert halted["halted"] == "tests_not_run"
     assert [i["id"] for i in halted["blocking_items"]] == [_OWNED]

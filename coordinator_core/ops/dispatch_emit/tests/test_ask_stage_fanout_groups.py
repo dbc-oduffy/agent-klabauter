@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
 from pathlib import Path
 
@@ -30,28 +28,34 @@ def _stage(tmp_path, rows):
     return stage(tmp_path, run_id="r1", plan_rel=PLAN_REL)
 
 
-def test_six_small_same_wave_rows_fall_into_three_groups(tmp_path: Path) -> None:
+def test_six_small_same_wave_rows_fall_into_two_groups(tmp_path: Path) -> None:
     m = _stage(tmp_path, [_row(f"C{i}") for i in range(1, 7)])
     groups = {r.group for r in m.rows}
-    assert len(groups) == 3 and "" not in groups
-    assert all(sum(1 for r in m.rows if r.group == g) == 2 for g in groups)
-    assert m.fanout["expectedAgents"] == 3
+    assert len(groups) == 2 and "" not in groups
+    assert sorted(sum(1 for r in m.rows if r.group == g) for g in groups) == [2, 4]
+    assert m.fanout["expectedAgents"] == 2
     assert m.fanout["units"] == 6
     assert m.fanout["basis"] == "exact"
-    assert sorted(len(g) for g in m.fanout["groups"]) == [2, 2, 2]
+    assert sorted(len(g) for g in m.fanout["groups"]) == [2, 4]
 
 
 def test_group_id_is_wave_and_first_member(tmp_path: Path) -> None:
     m = _stage(tmp_path, [_row(f"C{i}") for i in range(1, 7)])
-    first = next(r for r in m.rows if r.id == "C1")
-    assert first.group == "g0-C1"
-    assert next(r for r in m.rows if r.id == "C2").group == "g0-C1"
+    by_id = {r.id: r for r in m.rows}
+    assert {by_id[i].group for i in ("C1", "C2", "C3", "C4")} == {"g0-C1"}
+    assert {by_id[i].group for i in ("C5", "C6")} == {"g0-C5"}
+
+
+def test_members_past_the_small_byte_limit_stay_in_pairs(tmp_path: Path) -> None:
+    rows = [_row("C1")] + [_row(f"C{i}").replace(f"title: row C{i}", "title: " + "w " * 1500) for i in range(2, 7)]
+    m = _stage(tmp_path, rows)
+    assert sorted(len(g) for g in m.fanout["groups"]) == [2, 2, 2]
 
 
 def test_needs_slot_and_large_rows_stay_solo(tmp_path: Path) -> None:
     rows = [
         _row("C1", "  needs_slot: true\n"),
-        _row("C2").replace("title: row C2", "title: " + "w " * 6000),
+        _row("C2").replace("title: row C2", "title: " + "w " * 8000),
         _row("C3"),
         _row("C4"),
         _row("C5"),
@@ -59,9 +63,8 @@ def test_needs_slot_and_large_rows_stay_solo(tmp_path: Path) -> None:
     m = _stage(tmp_path, rows)
     by_id = {r.id: r for r in m.rows}
     assert by_id["C1"].group == "" and by_id["C2"].group == ""
-    assert by_id["C3"].group == by_id["C4"].group != ""
-    assert by_id["C5"].group == ""
-    assert m.fanout["expectedAgents"] == 4
+    assert by_id["C3"].group == by_id["C4"].group == by_id["C5"].group != ""
+    assert m.fanout["expectedAgents"] == 3
 
 
 def test_rows_with_different_deps_or_waves_never_share_a_group(tmp_path: Path) -> None:

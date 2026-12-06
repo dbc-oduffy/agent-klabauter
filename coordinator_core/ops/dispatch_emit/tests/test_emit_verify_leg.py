@@ -1,5 +1,4 @@
-"""The judge arm's closing verify: a scoped test leg started beside review and a criterion judge on the
-roster judge's type that runs after re-verify, each raced against the verify wall-time budget."""
+"""The judge arm's closing Verify overlaps scoped tests with review and awaits both agent replies."""
 
 from __future__ import annotations
 
@@ -125,10 +124,10 @@ def test_the_test_leg_starts_at_launch_and_the_judge_reads_both_results_after_re
 
     assert script.index("phase('Review re-verify')") < judge
     assert launch < script.index("phase('Review prep')") < judge
-    assert "if (!_halted) {\n    const _testCall = " in script
+    assert "if (!_halted) {\n    _verifyTestRun = " in script
     assert "_testResult = await _verifyTestRun;" in script
     assert "JSON.stringify(_testResult)" in script and "JSON.stringify(_reviewReverify)" in script
-    assert "_falsifierResult = await ((_t) => Promise.race([_judgeCall," in script
+    assert "_falsifierResult = await _judgeCall;" in script
 
 
 def test_the_test_binding_and_judge_stay_inside_the_halted_guard():
@@ -230,19 +229,16 @@ def test_the_judge_arm_leg_does_not_carry_the_ask_only_retest():
     assert "retest_targeted" not in _compose()
 
 
-def test_the_scoped_tests_call_states_a_deadline_below_the_budget_and_a_bash_timeout():
-    from coordinator_core.ops.review_mint.post_exec_tail import VERIFY_WALL_BUDGET_S
-
+def test_the_scoped_tests_call_bounds_pytest_only():
     script = _compose()
-    deadline = VERIFY_WALL_BUDGET_S * 4 // 5
-    assert deadline < VERIFY_WALL_BUDGET_S
-    assert f"return your test_result within {deadline}s" in script
-    assert f"Bash tool timeout set to {deadline * 1000} ms or less" in script
+    test_prompt = script[script.index("Run the scoped test targets:") :].split(", { label: 'verify'", 1)[0]
+    assert "Deadline:" not in test_prompt
+    assert "Run every pytest command with your Bash tool timeout set to 240000 ms or less" in test_prompt
 
 
 def test_the_composed_script_never_carries_the_retired_orphaned_wording():
     script = _compose()
-    assert "verify budget exceeded (" in script
+    assert "verify budget exceeded (" not in script
     assert "orphaned, not stopped" not in script
 
 
@@ -281,7 +277,9 @@ def test_the_ask_scoped_tests_run_on_a_haiku_test_runner_leg_awaited_before_the_
     script = _ask_verify_script()
     tests_at, verify_at = script.index("label: 'verify-tests'"), script.index("label: 'verify'")
     assert script.count("label: 'verify-tests'") == 1 and script.count("label: 'verify'") == 1
-    assert script.rindex("_verifyTest = await agent(", 0, tests_at) < tests_at < verify_at
+    assert script.rindex("_verifyTest = await ", 0, tests_at) < tests_at
+    assert script.rindex("const _vAsk = () => ", 0, verify_at) < verify_at
+    assert _run_verify(script).index("await _runTests()") < _run_verify(script).index("await _vAsk()")
     tests, verify = _call_at(script, "verify-tests"), _call_at(script, "verify")
     assert "agentType: 'coordinator:test-runner'" in tests and "model: 'haiku'" in tests
     assert "agentType: 'coordinator:executor'" in verify and "model: 'sonnet'" in verify
@@ -317,9 +315,23 @@ def test_the_tests_leg_prompt_carries_the_detached_run_and_the_measured_rev_inst
 
 
 def test_a_non_usage_limit_throw_in_the_tests_leg_leaves_the_result_null_and_the_verify_agent_still_runs():
-    run = _run_verify(_ask_verify_script())
-    assert "if (_USAGE_LIMIT_RE.test(String((e && e.message) ?? e))) throw e; log('verify-tests leg threw: '" in run
-    assert run.index("verify-tests leg threw") < run.index("_verify = await agent(")
+    script = _ask_verify_script()
+    tests = next(line for line in script.splitlines() if "const _runTests = " in line)
+    assert (
+        "if (_errLimitText(e) !== null) throw e; _testRelayRecord('verify-tests', e); log('verify-tests leg threw: '"
+        in tests
+    )
+    assert "_verifyTest = null" in tests
+    assert _run_verify(script).index("await _runTests()") < _run_verify(script).index("await _vAsk()")
+
+
+def test_the_relay_halt_precedes_the_verify_empty_retry_and_the_tests_prompt_names_the_unreadable_receipt_reply():
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    script = _ask_verify_script()
+    assert script.index('halted: "test_relay_invalid"') < script.index(ask_compose.VERIFY_EMPTY_RETRY_JS.strip())
+    assert 'zero_run_cause "receipt_unreadable"' in script
+    assert "_testRelayRecord('review-reverify-join', e)" in ask_compose._JOIN_REVERIFY_JS
 
 
 def _run_verify(script: str) -> str:

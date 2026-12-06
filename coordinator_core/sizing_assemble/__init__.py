@@ -345,7 +345,7 @@ def _derive_register_cli(
         {"sizing": write_path, "register": register, "supersede": supersede}, repo_root=root
     )
     print(json.dumps(result, indent=2, sort_keys=True))
-    return EXIT_OK if result["exit_code"] == 0 else EXIT_BUSINESS_FAIL
+    return _op_exit_code(prog, result)
 
 
 def _read_path_or_stdin(path: str) -> str:
@@ -2848,20 +2848,30 @@ def build_research_block(
         if n < 1:
             errors.append(f"{flag} {raw!r}: question number must be a positive integer")
             continue
+        need = None
+        head, at, tail = rest.rpartition("@")
+        if at and tail.strip() in rc.TARGET_NEEDS:
+            rest, need = head, tail.strip()
+        elif at and head.strip() in ("web", rc.UE_SOURCE):
+            errors.append(f"{flag} {raw!r}: need must be one of {rc.TARGET_NEEDS}, got {tail.strip()!r}")
+            continue
         source, colon, ref = rest.partition(":")
         source, ref = source.strip(), ref.strip()
+        refless = (source == "web", source == rc.UE_SOURCE)
         if source not in rc.SCOUT_TARGETS:
             errors.append(f"{flag} {raw!r}: source must be one of {rc.SCOUT_TARGETS}, got {source!r}")
-        elif source == "web" and colon and ref:
-            errors.append(f"{flag} {raw!r}: a web target takes no ref")
-        elif source != "web" and not ref:
+        elif any(refless) and colon and ref:
+            errors.append(f"{flag} {raw!r}: a {source} target takes no ref")
+        elif not any(refless) and not ref:
             errors.append(f"{flag} {raw!r}: a {source} target needs a ref (<n>={source}:<ref>)")
         elif questions and n > len(questions):
             errors.append(f"{flag} {raw!r}: question {n} exceeds the {len(questions)} --research-question values")
         else:
             entry: dict[str, Any] = {"question": n, "source": source}
-            if source != "web":
+            if not any(refless):
                 entry["ref"] = ref
+            if need is not None:
+                entry[rc.QUESTION_TARGET_NEED_KEY] = need
             parsed_question_targets.append(entry)
     if question_targets and not questions:
         errors.append("--research-question-target needs --research-question")
@@ -2982,6 +2992,7 @@ def amend_research(root: Path, sizing: str, given: dict[str, Any]) -> dict[str, 
                 "question_targets",
                 [
                     f"{t['question']}={t['source']}" + (f":{t['ref']}" if t.get("ref") else "")
+                    + (f"@{t['need']}" if t.get("need") else "")
                     for t in prior.get("question_targets") or []
                 ],
             ),
@@ -3172,6 +3183,17 @@ EXIT_USAGE = 2
 EXIT_TRANSPORT_FAIL = 3
 
 
+def _op_exit_code(prog: str, result: dict[str, Any]) -> int:
+    """Exit code for a record-op result; a non-zero exit also writes the op's reason to stderr."""
+    import sys
+
+    if result.get("exit_code") == 0:
+        return EXIT_OK
+    reason = result.get("error") or result.get("message") or f"op returned exit_code {result.get('exit_code')}"
+    print(f"{prog}: {reason}", file=sys.stderr)
+    return EXIT_BUSINESS_FAIL
+
+
 def _parse_turn_range(raw: str) -> Optional[tuple[int, int]]:
     """`A-B` with ints 0 <= A <= B, else None."""
     lo, sep, hi = raw.partition("-")
@@ -3213,7 +3235,7 @@ def _usage(prog: str, stream=None) -> int:
         "    [--research-seed <video|doc|repo|paper>=<url> ... (a URL to study; routed to its kind's pipeline)]\n"
         "    [--research-question <text> ...]\n"
         "    [--research-question-mode split|combine]\n"
-        "    [--research-question-target <n>=<source>[:<ref>] ... (source web|repo|local; ref for repo/local)]\n"
+        "    [--research-question-target <n>=<source>[:<ref>][@optional|@required] ... (source web|repo|local|unreal; ref for repo/local only)]\n"
         "    [--research-destination repo|local-only]\n"
         "    [--design-route canvas|reviewer|none (records design_route; requires --write)]\n"
         "    [--initiatives '[{\"label\":..,\"rows\":[..]}]' (2+ with disjoint rows at XL sets the bundle detent)]\n"
@@ -3874,7 +3896,7 @@ def main(argv: list[str]) -> int:
             repo_root=_cli_repo_root(write_path),
         )
         print(json.dumps(result, indent=2, sort_keys=True))
-        return EXIT_OK if result["exit_code"] == 0 else EXIT_BUSINESS_FAIL
+        return _op_exit_code(prog, result)
 
     if pm_resolution_key is not None:
         if xl_exit_pick is not None:
@@ -3901,7 +3923,7 @@ def main(argv: list[str]) -> int:
             repo_root=_cli_repo_root(write_path),
         )
         print(json.dumps(result, indent=2, sort_keys=True))
-        return EXIT_OK if result["exit_code"] == 0 else EXIT_BUSINESS_FAIL
+        return _op_exit_code(prog, result)
 
     if xl_exit_pick is not None:
         if write_path is None:
@@ -3919,7 +3941,7 @@ def main(argv: list[str]) -> int:
             repo_root=_cli_repo_root(write_path),
         )
         print(json.dumps(result, indent=2, sort_keys=True))
-        return EXIT_OK if result["exit_code"] == 0 else EXIT_BUSINESS_FAIL
+        return _op_exit_code(prog, result)
 
     if amend_exit_path is not None:
         if not exit_criterion or not ruling_path or tshirt is not None or write_path is not None:

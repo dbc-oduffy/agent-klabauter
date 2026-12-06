@@ -191,20 +191,11 @@ class RunInvariants:
         (HEAD plus only that run's change). An unreadable record contributes nothing."""
 
         def build() -> dict:
-            import json
-            from pathlib import PurePosixPath
-
-            from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-            from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
-
             out: dict = {}
             for pred in self.own_artifacts().predecessors:
                 try:
-                    doc = json.loads((record_dir(self.root, pred) / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
-                    for rel, entry in (doc.get("paths") or {}).items():
-                        blob = entry.get("blob") if isinstance(entry, dict) else None
-                        if isinstance(rel, str) and isinstance(blob, str) and blob:
-                            out.setdefault(PurePosixPath(rel.replace("\\", "/")).as_posix(), set()).add(blob)
+                    for rel, blob in recorded_own_delta(self.root, pred).items():
+                        out.setdefault(rel, set()).add(blob)
                 except Exception:  # noqa: BLE001 -- unreadable evidence is none
                     continue
             return {k: frozenset(v) for k, v in out.items()}
@@ -239,6 +230,74 @@ class RunInvariants:
                 return frozenset()
 
         return self._once("own_touched", build)
+
+
+def recorded_own_delta(root: Path, run_id: str) -> dict:
+    """`{posix path: blob sha}` from `run_id`'s `withheld-own-delta.json` (HEAD plus only that run's
+    change). Empty when the record is absent or unreadable; never raises."""
+    try:
+        import json
+        from pathlib import PurePosixPath
+
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+
+        doc = json.loads((record_dir(Path(root), run_id) / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
+        out: dict = {}
+        for rel, entry in (doc.get("paths") or {}).items():
+            blob = entry.get("blob") if isinstance(entry, dict) else None
+            if isinstance(rel, str) and isinstance(blob, str) and blob:
+                out[PurePosixPath(rel.replace("\\", "/")).as_posix()] = blob
+        return out
+    except Exception:  # noqa: BLE001 -- unreadable evidence is none
+        return {}
+
+
+def delta_attributed(root: Path, owner: str, path: str) -> Optional[tuple]:
+    """`(blob, lines)` for `path` when `owner`'s recorded own delta names it and every block of that delta
+    (HEAD against the delta blob) appears as a worktree hunk: `lines` the owner's worktree-side spans,
+    `blob` the sha of HEAD plus every worktree hunk outside the owner's delta. None when no delta is
+    recorded for the path, a block is not found whole in the worktree, or any read fails; never raises."""
+    try:
+        from coordinator_core.git import git_objects
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.ops.dispatch_emit import kept_work, own_hunk_candidate
+
+        delta_blob = recorded_own_delta(root, owner).get(path)
+        if not delta_blob:
+            return None
+        common = resolve_git_common_dir(root)
+        entry = _head_blob_sha(root, path)
+        head_obj = git_objects.read_object(common, entry) if entry else None
+        delta_obj = git_objects.read_object(common, delta_blob)
+        form = kept_work.checkin_form(root, path, (root / path).read_bytes())
+        delta_form = kept_work.checkin_form(root, path, delta_obj[1]) if delta_obj is not None else None
+        if head_obj is None or head_obj[0] != "blob" or form is None or delta_form is None:
+            return None
+        head = head_obj[1].splitlines(keepends=True)
+        delta = delta_form.splitlines(keepends=True)
+        theirs = {
+            (tuple(head[i1:i2]), tuple(delta[j1:j2]))
+            for _tag, i1, i2, j1, j2 in own_hunk_candidate.split_opcodes(head, delta)
+        }
+        if not theirs:
+            return None
+        committed = form.splitlines(keepends=True)
+        own: list = []
+        ranges: list = []
+        found: set = set()
+        for _tag, i1, i2, j1, j2 in _hunk_ops(head, committed):
+            block = (tuple(head[i1:i2]), tuple(committed[j1:j2]))
+            if block in theirs:
+                found.add(block)
+                ranges.append(f"{j1 + 1}-{j2}" if j2 > j1 + 1 else str(j1 + 1))
+            else:
+                own.append((i1, i2, j1, j2))
+        if found != theirs:
+            return None
+        return _settled_blob(Path(root), path, head_obj[1], own), _line_spans(", ".join(ranges))
+    except Exception:  # noqa: BLE001 -- unreadable evidence is none
+        return None
 
 
 _ACTIVE: ContextVar[Optional[RunInvariants]] = ContextVar("hunk_provenance_invariants", default=None)
@@ -330,7 +389,10 @@ def _unproduced_hunks(
                     advisories.append({"path": path, "detail": detail})
                     continue
                 head_sha = _head_blob_sha(Path(root), path) if settled is not None else None
-                if head_sha:
+                attributed = delta_attributed(Path(root), holder, path) if head_sha else None
+                if attributed is not None:
+                    settled[path] = {"blob": attributed[0], "owner": holder, "lines": attributed[1]}
+                elif head_sha:
                     settled[path] = {"blob": head_sha, "owner": holder, "lines": UNATTRIBUTABLE_LINES}
                 else:
                     out.append(Finding(path, FOREIGN_HUNK_UNPRODUCED, f"{detail}; run {holder} withholds the path"))
@@ -438,8 +500,11 @@ def _own_hunk_evidence(root: Path, common: Path, run_id: str, path: str, head: l
     and withheld-own-delta blobs. Never raises: unreadable evidence is empty."""
     try:
         inv = _inv(root, run_id)
+        delta = recorded_own_delta(root, run_id).get(path)
+        # a kept blob is the staged worktree image, peer hunks included: a recorded own delta replaces it
+        kept = {delta} if delta else set(inv.own_kept().get(path, ()))
         blobs = (
-            set(inv.own_kept().get(path, ()))
+            kept
             | set(inv.predecessor_withheld_prints().get(path, ()))
             | set(inv.predecessor_own_delta_blobs().get(path, ()))
         )
@@ -586,7 +651,11 @@ def _peer_split_paths(
         except Exception:  # noqa: BLE001 -- unreadable provenance names a peer only when one co-declares the path
             owner = _peer_owner(root, run_id, own_plan, path)
             if owner is not None and not _own_chain(root, run_id, owner):
-                unsettled[path] = {"owner": owner, "lines": UNATTRIBUTABLE_LINES}
+                attributed = delta_attributed(root, owner, path)
+                if attributed is not None:
+                    split[path] = {"blob": attributed[0], "owner": owner, "lines": attributed[1]}
+                else:
+                    unsettled[path] = {"owner": owner, "lines": UNATTRIBUTABLE_LINES}
             continue
         if not bad:
             continue
@@ -733,6 +802,24 @@ def _run_produced(root: Path, run_id: str, path: str) -> bool:
         return False
 
 
+def _wider_than_own_delta(root: Path, common: Path, run_id: str, path: str, committed_sha: str) -> bool:
+    """`run_id` recorded an own delta for `path` and the committed bytes differ from it: a kept blob equal to the
+    committed bytes is the whole staged image, peer hunks included, so it proves nothing. False when no delta
+    is recorded or any read fails; never raises."""
+    try:
+        from coordinator_core.git import git_objects
+        from coordinator_core.ops.dispatch_emit import kept_work
+
+        blob = recorded_own_delta(root, run_id).get(path)
+        obj = git_objects.read_object(common, blob) if blob else None
+        if obj is None or obj[0] != "blob":
+            return False
+        form = kept_work.checkin_form(root, path, obj[1])
+        return form is not None and kept_work.blob_sha(form) != committed_sha
+    except Exception:  # noqa: BLE001 -- unreadable evidence is none
+        return False
+
+
 def _unproduced(root: Path, run_id: str, path: str) -> tuple:
     """`(ranges, own, head_bytes)`: committed-side line ranges ("3-4, 9") of hunks no row produced
     ("" when all are produced); the produced hunks as `(i1, i2, j1, j2)` opcodes; the HEAD blob bytes
@@ -764,14 +851,18 @@ def _unproduced(root: Path, run_id: str, path: str) -> tuple:
             raise ValueError(f"HEAD blob {entry[1]} unreadable")
         head_bytes = obj[1]
         head = head_bytes.splitlines(keepends=True)
+    shared = _is_registry_surface(path)
     hunks = _hunk_ops(head, committed)
+    if shared:
+        hunks = _row_hunks(hunks)
     if not hunks:
         return "", [], head_bytes
 
     committed_sha = kept_work.blob_sha(form)
     inv = _inv(root, run_id)
     foreign_sha = inv.foreign_at_baseline().get(path)
-    if foreign_sha is None:  # a blob holding dirt that predates the run's first baseline proves nothing
+    if not shared and foreign_sha is None and not _wider_than_own_delta(root, common, run_id, path, committed_sha):
+        # a blob holding dirt that predates the run's first baseline proves nothing
         for kept in inv.own_kept().get(path, ()):
             if kept_work.matches_committed(root, path, kept, committed_sha):
                 return "", [], head_bytes
@@ -780,6 +871,8 @@ def _unproduced(root: Path, run_id: str, path: str) -> tuple:
     if base is None or path not in base:
         if _is_run_own_artifact(root, run_id, path):
             return "", [], head_bytes
+        if shared:
+            return _registry_unbaselined(root, run_id, path, head, committed, hunks, head_bytes)
         raise NoWriteBaseline(entry[1] if entry is not None else None)
     old: list = []
     if base[path] is not None:
@@ -806,10 +899,98 @@ def _unproduced(root: Path, run_id: str, path: str) -> tuple:
     for hunk in hunks:
         _tag, i1, i2, j1, j2 = hunk
         block = (tuple(head[i1:i2]), tuple(committed[j1:j2]))
-        if hunk not in outside or block in mine:
+        if (hunk not in outside or block in mine) and not (
+            shared and _names_absent_module(root, run_id, committed[j1:j2])
+        ):
             own.append((i1, i2, j1, j2))
         else:
             ranges.append(f"{j1 + 1}-{j2}" if j2 > j1 + 1 else str(j1 + 1))
+    return ", ".join(ranges), own, head_bytes
+
+
+import re as _re
+
+_MODULE_REF = _re.compile(r"coordinator_core(?:\.[A-Za-z_]\w*)+")
+
+
+def _is_registry_surface(path: str) -> bool:
+    """`path` is one of the registration surface files every run's rows share
+    (`registration_quad_static.SURFACE_PATHS`). False when the set cannot be read."""
+    try:
+        from coordinator_core.authz.registration_quad_static import SURFACE_PATHS
+
+        return path in SURFACE_PATHS
+    except Exception:  # noqa: BLE001 -- an unreadable surface set marks nothing shared
+        return False
+
+
+def _row_hunks(hunks: list) -> list:
+    """`hunks` with each pure insertion split into one hunk per inserted row, so adjacent rows of two
+    runs are attributed apart."""
+    out: list = []
+    for tag, i1, i2, j1, j2 in hunks:
+        if i1 == i2 and j2 - j1 > 1:
+            out.extend((tag, i1, i2, j, j + 1) for j in range(j1, j2))
+        else:
+            out.append((tag, i1, i2, j1, j2))
+    return out
+
+
+def _module_refs(lines: Sequence[str]) -> list:
+    """Dotted `coordinator_core...` names the `lines` mention, in order, deduped."""
+    seen: dict = {}
+    for line in lines:
+        text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+        for name in _MODULE_REF.findall(text):
+            seen.setdefault(name, None)
+    return list(seen)
+
+
+def _module_resolves(root: Path, name: str, owned: frozenset) -> bool:
+    """`name` is a module file (or package) tracked at HEAD or a path the run owns. Never a shorter
+    prefix: `coordinator_core` itself is always tracked."""
+    from coordinator_core.git.git_state import head_blobs
+
+    stem = name.replace(".", "/")
+    candidates = [f"{stem}.py", f"{stem}/__init__.py"]
+    if owned.intersection(candidates):
+        return True
+    return any(entry is not None for entry in head_blobs(root, candidates).values())
+
+
+def _names_absent_module(root: Path, run_id: str, added: Sequence[str]) -> bool:
+    """A registry hunk's added lines name a module neither tracked at HEAD nor declared, baselined or
+    written by `run_id`: another run's row, whose module is not this landing's. False when nothing is
+    named or the evidence is unreadable."""
+    try:
+        refs = _module_refs(added)
+        if not refs:
+            return False
+        inv = _inv(root, run_id)
+        owned = set(inv.declared()) | set(inv.baseline() or ()) | set(inv.own_touched())
+        owned = frozenset(owned)
+        return any(not _module_resolves(root, name, owned) for name in refs)
+    except Exception:  # noqa: BLE001 -- unreadable evidence attributes nothing foreign
+        return False
+
+
+def _registry_unbaselined(
+    root: Path, run_id: str, path: str, head: list, committed: list, hunks: list, head_bytes: Optional[bytes],
+) -> tuple:
+    """`_unproduced` for a registry surface path the run has no write_baseline blob for: a hunk is the
+    run's only when it names a module the run declares or HEAD tracks; a hunk naming an absent module is
+    foreign, and one naming no module cannot be attributed, so the whole path is held (`NoWriteBaseline`)."""
+    ranges: list = []
+    own: list = []
+    for hunk in hunks:
+        _tag, i1, i2, j1, j2 = hunk
+        added = committed[j1:j2]
+        if not _module_refs(added):
+            raise NoWriteBaseline(_head_blob_sha(root, path))
+        if _names_absent_module(root, run_id, added):
+            ranges.append(f"{j1 + 1}-{j2}" if j2 > j1 + 1 else str(j1 + 1))
+        else:
+            own.append((i1, i2, j1, j2))
     return ", ".join(ranges), own, head_bytes
 
 

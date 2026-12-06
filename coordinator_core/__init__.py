@@ -87,8 +87,37 @@ _hide_child_consoles()
 try:
     from coordinator_core import _engine_landing
 
-    _engine_landing.wait_until_clear(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+    _engine_root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    _engine_landing.wait_until_clear(_engine_root)
 except Exception:  # noqa: BLE001 - the gate must not become a new way to fail every hook
+    pass
+
+
+class _MovedTreeFinder:
+    """meta_path[0] finder: raises EngineMoved for a coordinator_core.* load from a moved tree; never loads."""
+
+    def __init__(self, engine_root: str, landing) -> None:
+        self._engine_root = engine_root
+        self._landing = landing
+
+    def find_spec(self, fullname, path=None, target=None) -> None:
+        if not fullname.startswith("coordinator_core."):
+            return None
+        try:
+            moved = self._landing.tree_moved_since_import(self._engine_root)
+        except Exception:  # noqa: BLE001
+            return None
+        if moved:
+            raise self._landing.EngineMoved(f"engine landed mid-process at {self._engine_root}; rerun")
+        return None
+
+
+try:
+    import sys as _sys
+
+    _engine_landing.record_import_identity(_engine_root)
+    _sys.meta_path.insert(0, _MovedTreeFinder(_engine_root, _engine_landing))
+except Exception:  # noqa: BLE001 - same fail-open contract as the gate above
     pass
 
 # Op-scope parity surface — re-exported for cross-repo contract consumers (e.g. DoE shim).

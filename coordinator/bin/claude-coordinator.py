@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Coordinator launcher for a Claude EM session: claude-author plus `--dangerously-skip-permissions`.
 
-`claude-coordinator` drops a leading `--coordinator`, adds the permission-skip flag once,
-and returns claude-author's `main`. Claude-author owns plugin-dir resolution, `--dry-run`
+`claude-coordinator` drops a leading `--coordinator`, adds the permission-skip flag once
+unless the caller passed `--permission-mode`, and returns claude-author's `main`. Claude-author owns plugin-dir resolution, `--dry-run`
 and the launch (exec on POSIX, waited child on Windows), so claude stays a direct child
 of the shell. Claude receives Unimatrix mail natively; no inbox parent is held here.
 """
@@ -18,17 +18,31 @@ SKIP_PERMISSIONS = "--dangerously-skip-permissions"
 _AUTHOR = Path(__file__).resolve().parent / "claude-author.py"
 
 
+def _split_terminator(argv: list[str]) -> tuple[list[str], list[str]]:
+    """Options before the first `--`, and `--` plus the positional tail (empty when absent)."""
+    if "--" in argv:
+        i = argv.index("--")
+        return argv[:i], argv[i:]
+    return argv, []
+
+
 def strip_coordinator(argv: list[str]) -> list[str]:
-    """Drop `--coordinator`. The real claude binary does not know that flag."""
-    return [arg for arg in argv if arg != "--coordinator"]
+    """Drop `--coordinator` from the options. The real claude binary does not know that flag; after `--` it is prompt text."""
+    opts, tail = _split_terminator(argv)
+    return [arg for arg in opts if arg != "--coordinator"] + tail
 
 
 def coordinator_argv(argv: list[str]) -> list[str]:
-    """Caller argv without `--coordinator`, carrying `--dangerously-skip-permissions` exactly once."""
-    out = strip_coordinator(argv)
-    if SKIP_PERMISSIONS not in out:
-        out.append(SKIP_PERMISSIONS)
-    return out
+    """Caller argv without `--coordinator`; the default skip flag is added once, before any `--`, unless the caller chose a permission mode."""
+    opts, tail = _split_terminator(strip_coordinator(argv))
+    if not _explicit_permission(opts):
+        opts.append(SKIP_PERMISSIONS)
+    return opts + tail
+
+
+def _explicit_permission(args: list[str]) -> bool:
+    """True when the caller passed `--permission-mode` (either form) or the skip flag itself."""
+    return any(a in ("--permission-mode", SKIP_PERMISSIONS) or a.startswith("--permission-mode=") for a in args)
 
 
 def _load_author() -> ModuleType:

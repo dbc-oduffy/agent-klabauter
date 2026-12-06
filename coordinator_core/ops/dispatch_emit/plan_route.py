@@ -42,6 +42,7 @@ from coordinator_core.ops.dispatch_emit.emit import (
     check_agent_types_resolve,
     emit_script,
     resolve_agent_type_host,
+    resolve_script_agent_types,
 )
 from coordinator_core.ops.dispatch_emit.pathspec import _declared_paths
 from coordinator_core.ops.dispatch_emit.sibling_split import WidthOverCapError
@@ -355,10 +356,18 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 raise NoWavesError(f"{empty}; read_spine excluded: {dropped}") from empty
             raise
 
+        script, loaded = resolve_script_agent_types(
+            script,
+            session_id=session_id,
+            claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT") or _installed_plugin_root(),
+            agent_type_host=agent_type_host,
+        )
         check_agent_types_resolve(
             script,
             claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT"),
             agent_type_host=agent_type_host,
+            loaded=loaded,
+            session_id=session_id,
         )
         findings = [*run_checks(script), *plan_findings]
         error_count = sum(1 for f in findings if f.severity is Severity.ERROR)

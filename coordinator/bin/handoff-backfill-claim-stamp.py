@@ -181,11 +181,17 @@ def cmd_backfill_claim_stamp(
         print(f"{PROG}: {_OP} refused for {handoff_path!r} — {exc}", file=sys.stderr)
         return 1
     except RuntimeError as exc:
-        print(
-            f"{PROG}: {_OP} failed for {handoff_path!r} — transport/engine "
-            f"failure: {exc}",
-            file=sys.stderr,
-        )
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            timed_out = engine_failure.classify(exc) == engine_failure.TIMED_OUT
+            effect = engine_failure.EFFECT_MAY_HAVE_COMPLETED if timed_out else engine_failure.EFFECT_NOT_RUN
+            print(engine_failure.message(PROG, exc, effect=effect), file=sys.stderr)
+        else:
+            print(
+                f"{PROG}: {_OP} failed for {handoff_path!r} — transport/engine failure: {exc}",
+                file=sys.stderr,
+            )
         return 1
 
     if not isinstance(result, dict):

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
@@ -15,6 +14,8 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
+
+from coordinator_core._settings_home import settings_home
 
 MARK_FILE = ".owner.json"
 SCRATCH = "scratch"
@@ -41,9 +42,7 @@ def _registry_dir() -> Path:
     override = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
     if override:
         return Path(override)
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    base = Path(home) if home else Path.home() / ".coordinator-claude-settings"
-    return base / "machine-local"
+    return settings_home() / "machine-local"
 
 
 def _toml_get(key: str) -> str | None:
@@ -414,6 +413,8 @@ def _emit(payload: dict) -> int:
 
 
 def main(argv=None) -> int:
+    import argparse
+
     parser = argparse.ArgumentParser(prog="python -m coordinator_core.run_scratch")
     sub = parser.add_subparsers(dest="verb", required=True)
     sub.add_parser("root")

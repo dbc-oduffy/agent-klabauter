@@ -262,7 +262,7 @@ def test_checkpoint_own_blobs_names_the_unchanged_declared_path(tmp_path: Path, 
         hunks = ["h"]
         head_bytes = b""
 
-    monkeypatch.setattr(own_hunk_stage, "read_diff", lambda root, paths: {p: _Diff() for p in paths})
+    monkeypatch.setattr(own_hunk_stage, "read_diff_each", lambda root, paths: ({p: _Diff() for p in paths}, {}))
     monkeypatch.setattr(run_write_prints, "read", lambda root, run_id: {})
     monkeypatch.setattr(run_credit, "credited_writes", lambda root, run_id: frozenset())
     monkeypatch.setattr(family_credit, "credit", lambda root, run_id, paths, message: (frozenset(), {OTHER: "named by family credit"}))

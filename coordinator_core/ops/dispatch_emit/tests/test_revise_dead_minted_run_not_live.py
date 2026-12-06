@@ -33,6 +33,7 @@ def _repo(tmp_path):
 
 
 def _tokens(monkeypatch, *, own: bool, sibling: bool) -> None:
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda _r, _id: True)
     monkeypatch.setattr(run_token, "is_live", lambda _r, run_id: own and run_id == RUN)
     records = [{"run_id": SIBLING, "sizing_rel": REL}] if sibling else []
     monkeypatch.setattr(run_token, "live_records", lambda _r: iter(records))
@@ -151,6 +152,7 @@ def test_a_real_own_token_past_the_grace_with_no_launch_is_not_live(tmp_path: Pa
     monkeypatch.setattr(warp_live, "managed_tempdir", lambda: managed)
     monkeypatch.setattr(warp_live, "legacy_top_level_path", lambda name: managed / name)
     root = _repo(tmp_path)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda _r, _id: True)
     run_token.mint(root, RUN, "s.mjs", session_id="sess-real")
     assert _revise(root)["run_live"] is True
     token = run_token._record_path(root, RUN)

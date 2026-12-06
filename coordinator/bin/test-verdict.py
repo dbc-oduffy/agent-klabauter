@@ -24,10 +24,10 @@ def main(argv: "list[str] | None" = None) -> int:
         cc_invoke.require_engine_on_path(__file__)
         from coordinator_core.cli_entry import run_op_main
     except Exception as exc:
-        print(
-            f"test-verdict.py: ERROR — coordinator_core unresolvable: {exc}",
-            file=sys.stderr,
-        )
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import EFFECT_NOT_RUN, message
+
+        print(message("test-verdict.py", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return run_op_main("coordinator_core.ops.verdict_record_op", args)

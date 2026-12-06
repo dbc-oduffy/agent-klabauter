@@ -21,6 +21,9 @@ from bisect import bisect_right, insort
 from collections import Counter
 from functools import lru_cache
 from itertools import accumulate
+from operator import itemgetter
+
+from coordinator_core.ops.dispatch_emit.gil_yield import maybe_yield
 
 #: Module switch: False leaves the script untouched (the baseline the equality pin compares against).
 HOIST_ENABLED = True
@@ -28,9 +31,15 @@ HOIST_ENABLED = True
 MIN_CHUNK = 40
 
 _PREV_OPENERS = set("(,=:[!&|?{};+-*%<>~^")
+_ESC_UNIT = re.compile(r"\\.|[^\\]", re.S)
 _REF_NAME = "_PF{}"
+_CHUNK = re.compile(r"(?:\\[^n]|[^\\.]|\.(?! ))*(?:\\n|\. )|(?:\\.|[^\\])+", re.S)
+_QUOTE_FIX = re.compile(r"\\.|'", re.S)
+_QUOTE_SWAP = {'\\"': '"', "'": "\\'"}
 #: A run of code characters (whitespace included) no scanner branch acts on: consumed in one match.
 _PLAIN_RUN = re.compile(r"[^'\"`/{}]+")
+_YIELD_MASK = 63
+_COUNT = itemgetter(1)
 
 
 def _before(src: str, i: int) -> str:
@@ -61,7 +70,11 @@ def _scan(src: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     def code(i: int, in_template_expr: bool) -> int:
         prev = ""
         depth = 0
+        tick = 0
         while i < n:
+            tick += 1
+            if not tick & _YIELD_MASK:
+                maybe_yield()
             c = src[i]
             if c == "'" or c == '"':
                 j = string_end(src, i + 1, c)
@@ -114,7 +127,11 @@ def _scan(src: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
         return i
 
     def template(i: int) -> int:
+        tick = 0
         while i < n:
+            tick += 1
+            if not tick & _YIELD_MASK:
+                maybe_yield()
             i = _TEMPLATE_PLAIN.match(src, i).end()
             if i >= n:
                 break
@@ -143,9 +160,6 @@ def string_end(src: str, i: int, quote: str) -> int:
     return len(src) + 1 if j < len(src) and src[j] != quote else j
 
 
-_CHUNK_BOUNDARY = re.compile(r"\\n|\\.|\. |\\\Z", re.S)
-
-
 @lru_cache(maxsize=8192)
 def _chunks(content: str) -> tuple[str, ...]:
     """Split escaped literal content after each '. ' or escaped newline, never inside an escape."""
@@ -153,18 +167,7 @@ def _chunks(content: str) -> tuple[str, ...]:
         return ()
     if "\\" not in content and ". " not in content:
         return (content,)
-    out: list[str] = []
-    start, end = 0, len(content)
-    for match in _CHUNK_BOUNDARY.finditer(content):
-        token = match.group()
-        if token in (". ", "\\n"):
-            out.append(content[start:match.end()])
-            start = match.end()
-        elif token == "\\":
-            end = match.start()
-    if start < end:
-        out.append(content[start:end])
-    return tuple(out)
+    return tuple(_CHUNK.findall(content))
 
 
 _LINE_TERMINATOR = re.compile("[\r\n  ]")
@@ -176,29 +179,33 @@ def _escape_terminators(content: str) -> str:
     return _LINE_TERMINATOR.sub(lambda m: _TERMINATOR_ESCAPE[m.group()], content)
 
 
-def _escape_and_scan_literals(script: str) -> tuple[str, list[tuple[int, int]]]:
-    """Escape raw line terminators and return the quoted-literal spans of the result."""
-    spans = _scan_literals(script)
+def _escape_literal_terminators(script: str) -> str:
+    """``script`` with every raw line terminator inside a quoted literal spelled as its escape (the value is unchanged)."""
+    return _escape_with_scan(script, _scan(script))[0]
+
+
+def _escape_with_scan(
+    script: str, scan: tuple[list[tuple[int, int]], list[tuple[int, int]]]
+) -> tuple[str, tuple[list[tuple[int, int]], list[tuple[int, int]]]]:
+    """``_escape_literal_terminators(script)`` and its scan, given ``scan`` of ``script``."""
     if not _LINE_TERMINATOR.search(script):
-        return script, spans
+        return script, scan
     out: list[str] = []
+    edits: list[tuple[int, int, str]] = []
     last = 0
-    for s, e in spans:
+    for s, e in scan[0]:
         body = script[s:e]
         fixed = _escape_terminators(body)
         if fixed != body:
             out.append(script[last:s])
             out.append(fixed)
+            edits.append((s, e, fixed))
             last = e
-    if not out:
-        return script, spans
+    if not edits:
+        return script, scan
     out.append(script[last:])
-    escaped = "".join(out)
-    return escaped, _scan_literals(escaped)
-
-
-_DOUBLE_QUOTED_REWRITE = re.compile(r"""\\.|'|\\\Z""", re.S)
-_SINGLE_QUOTED_UNIT = {'\\"': '"', "'": "\\'", "\\": ""}
+    edited = "".join(out)
+    return edited, _remap_scan(scan, edits, _FAR, "", [[(0, len(t))] for _, _, t in edits])
 
 
 def _single_quoted_content(src: str, s: int, e: int) -> str:
@@ -206,7 +213,7 @@ def _single_quoted_content(src: str, s: int, e: int) -> str:
     content = _escape_terminators(src[s + 1 : e - 1])
     if src[s] == "'":
         return content
-    return _DOUBLE_QUOTED_REWRITE.sub(lambda match: _SINGLE_QUOTED_UNIT.get(match[0], match[0]), content)
+    return _QUOTE_FIX.sub(lambda m: _QUOTE_SWAP.get(m.group(), m.group()), content)
 
 
 _OPERAND_START_OK = set("(,=:[{;?+")
@@ -223,9 +230,12 @@ class _Tok:
         self.start, self.end, self.text, self.ident, self.composite = start, end, text, ident, composite
 
 
-def _constant_chains(body: str, ids: dict[str, int]) -> list[list[_Tok]]:
-    """Maximal ` + `-joined runs of `_PFn` refs and single-quoted literals, trimmed so no operand binds tighter than `+`."""
-    lits = [(s, e) for s, e in _scan_literals(body) if body[s] == "'"]
+def _constant_chains(body: str, ids: dict[str, int], literals: list[tuple[int, int]]) -> list[list[_Tok]]:
+    """Maximal ` + `-joined runs of `_PFn` refs and single-quoted literals, trimmed so no operand binds tighter than `+`.
+
+    ``literals`` is the literal spans of ``body``.
+    """
+    lits = [(s, e) for s, e in literals if body[s] == "'"]
     toks = [(s, e) for s, e in lits]
     for m in re.finditer(r"\b_PF\d+\b", body):
         toks.append((m.start(), m.end()))
@@ -318,10 +328,14 @@ def _best_composite(chains: list[list[_Tok]], ref: str) -> tuple[tuple[int, ...]
     return best
 
 
-def _hoist_constant_runs(body: str) -> tuple[str, list[str]]:
-    """Replace recurring runs of constant operands with `_PFCn` refs; returns the body and the const lines."""
+def _hoist_constant_runs(
+    body: str, scan: tuple[list, list] | None = None
+) -> tuple[str, list[str], tuple[list, list]]:
+    """Replace recurring runs of constant operands with `_PFCn` refs; returns the body, the const lines and the scan of the new body (``scan`` is the scan of ``body``)."""
+    if scan is None:
+        scan = _scan(body)
     ids: dict[str, int] = {}
-    chains = _constant_chains(body, ids)
+    chains = _constant_chains(body, ids, scan[0])
     defs: list[tuple[str, str]] = []
     for _ in range(_COMPOSITE_ROUNDS):
         ref = f"_PFC{len(defs)}"
@@ -336,8 +350,9 @@ def _hoist_constant_runs(body: str) -> tuple[str, list[str]]:
             ch = chains[ci]
             ch[i : i + len(key)] = [_Tok(ch[i].start, ch[i + len(key) - 1].end, ref, ident, True)]
     if not defs:
-        return body, []
+        return body, [], scan
     edits = sorted((t.start, t.end, t.text) for ch in chains for t in ch if t.composite)
+    scan = _remap_scan(scan, edits, _FAR, "")
     out: list[str] = []
     last = 0
     for s, e, ref in edits:
@@ -352,7 +367,7 @@ def _hoist_constant_runs(body: str) -> tuple[str, list[str]]:
     for k in range(len(defs) - 1, -1, -1):
         ref = defs[k][0]
         live[k] = ref in in_body or any(live[m] and ref in in_defs[m] for m in range(k + 1, len(defs)))
-    return body, [f"const {ref} = {expr};\n" for (ref, expr), keep in zip(defs, live) if keep]
+    return body, [f"const {ref} = {expr};\n" for (ref, expr), keep in zip(defs, live) if keep], scan
 
 
 _HOIST_MEMO: dict[tuple, str] = {}
@@ -381,20 +396,26 @@ def hoist_repeated_fragments(script: str, *, anchor: str) -> str:
 
 
 def _hoist_repeated_fragments(script: str, *, anchor: str) -> str:
-    script, spans = _escape_and_scan_literals(script)
-    per_literal = [_chunks(_single_quoted_content(script, s, e)) for s, e in spans]
+    scan = _scan(script)
+    script, scan = _escape_with_scan(script, scan)
+    spans = scan[0]
+    per_literal = []
+    for s, e in spans:
+        maybe_yield()
+        per_literal.append(_chunks(_single_quoted_content(script, s, e)))
     counts = Counter(c for chunks in per_literal for c in chunks if len(c) >= MIN_CHUNK)
     names: dict[str, str] = {}
-    for chunk, cnt in counts.most_common():
-        if cnt < 2:
-            continue
+    for chunk, cnt in sorted(((c, n) for c, n in counts.items() if n >= 2), key=_COUNT, reverse=True):
         ref = _REF_NAME.format(len(names))
         # Saving: (cnt-1) copies gone minus a ~10-byte reference per use and the const line.
         if (cnt - 1) * len(chunk) - cnt * (len(ref) + 6) - len(ref) - 16 > 0:
             names[chunk] = ref
     out: list[str] = []
+    edits: list[tuple[int, int, str]] = []
+    kept: list[list[tuple[int, int]]] = []
     last = 0
     for (s, e), chunks in zip(spans, per_literal):
+        maybe_yield()
         if not any(c in names for c in chunks):
             continue
         pieces: list[str] = []
@@ -411,21 +432,40 @@ def _hoist_repeated_fragments(script: str, *, anchor: str) -> str:
             pieces.append("'" + "".join(buf) + "'")
         expr = " + ".join(pieces)
         after = script[e : e + 3].lstrip()
-        if after[:1] in (".", "[", "(") or after[:2] == "?.":
+        wrap = after[:1] in (".", "[", "(") or after[:2] == "?."
+        if wrap:
             expr = "(" + expr + ")"
+        rel: list[tuple[int, int]] = []
+        off = 1 if wrap else 0
+        for piece in pieces:
+            if piece[0] == "'":
+                rel.append((off, off + len(piece)))
+            off += len(piece) + 3
         out.append(script[last:s])
         out.append(expr)
+        edits.append((s, e, expr))
+        kept.append(rel)
         last = e
     out.append(script[last:])
-    body, composite_defs = _hoist_constant_runs("".join(out))
+    scan = _remap_scan(scan, edits, _FAR, "", kept)
+    body = "".join(out)
+    _carried(body, scan)
+    body, composite_defs, scan = _hoist_constant_runs(body, scan)
+    _carried(body, scan)
     defs = "".join(f"const {ref} = '{chunk}';\n" for chunk, ref in names.items()) + "".join(composite_defs)
-    body, run_defs, count = _hoist_runs(body, len(names))
+    body, run_defs, count, scan = _hoist_runs(body, len(names), scan)
+    _carried(body, scan)
     defs += run_defs
     script = body
     if defs:
         eol = body.index("\n", body.index(anchor)) + 1
         script = body[:eol] + defs + body[eol:]
-    return _renumber_high_refs(_hoist_substrings(_hoist_json_values(script, anchor=anchor, first=count), anchor=anchor))
+        scan = _remap_scan(scan, [], eol, defs)
+        _carried(script, scan)
+    script, scan = _hoist_json_values(script, anchor=anchor, first=count, scan=scan)
+    if scan is not None:
+        _carried(script, scan)
+    return _renumber_high_refs(_hoist_substrings(script, anchor=anchor, scan=scan))
 
 
 #: A double-quoted string, a lone `"` (unterminated), a char that ends a JSON literal, or a bracket.
@@ -511,18 +551,21 @@ def _remap_scan(
     edits: list[tuple[int, int, str]],
     at: int,
     defs_text: str,
+    kept: list[list[tuple[int, int]]] | None = None,
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """``_scan`` of a script after ``edits`` (sorted, non-overlapping literal replacements) and the insert of ``defs_text`` at ``at``, without rescanning it.
+    """``_scan`` of a script after ``edits`` (sorted, non-overlapping replacements) and the insert of ``defs_text`` at ``at``, without rescanning it.
 
-    Spans inside a replaced literal vanish with it; spans after an edit shift by its length change; the inserted
+    Spans starting inside a replaced range vanish with it; spans after an edit shift by its length change; the inserted
     defs are the only text scanned fresh. ``at`` is in post-edit coordinates and is a line start outside any span.
+    ``kept[k]`` lists the literal spans, relative to the start of edit ``k``'s text, that the replacement itself holds.
+    The literal spans come back in start order.
     """
     starts = [s for s, _, _ in edits]
     cum = [0]
     for s, e, name in edits:
         cum.append(cum[-1] + len(name) - (e - s))
     shift = len(defs_text)
-    new_lits, new_dead = _scan(defs_text)
+    new_lits, new_dead = _scan(defs_text) if defs_text else ([], [])
 
     def move(spans: list[tuple[int, int]], fresh: list[tuple[int, int]]) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
@@ -531,28 +574,56 @@ def _remap_scan(
             if k >= 0 and a < edits[k][1]:
                 continue
             d = cum[k + 1]
-            a, b = a + d, b + d
+            if k + 1 == len(starts) or b <= starts[k + 1]:
+                a, b = a + d, b + d
+            else:
+                a, b = a + d, b + cum[bisect_right(starts, b - 1)]
             out.append((a + shift, b + shift) if a >= at else (a, b))
         out.extend((a + at, b + at) for a, b in fresh)
         return out
 
-    return move(scan[0], new_lits), move(scan[1], new_dead)
+    lits = move(scan[0], new_lits)
+    if kept:
+        for k, rel in enumerate(kept):
+            base = starts[k] + cum[k]
+            if base >= at:
+                base += shift
+            lits.extend((base + a, base + b) for a, b in rel)
+    lits.sort()
+    return lits, move(scan[1], new_dead)
 
 
-def _hoist_json_values(script: str, *, anchor: str, first: int) -> str:
+_VERIFY_SCAN = False
+
+
+def _carried(
+    script: str, scan: tuple[list[tuple[int, int]], list[tuple[int, int]]]
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """``scan`` unchanged; under ``_VERIFY_SCAN`` it must equal ``_scan(script)``."""
+    if _VERIFY_SCAN:
+        fresh = _scan(script)
+        assert sorted(scan[0]) == sorted(fresh[0]) and sorted(scan[1]) == sorted(fresh[1]), "carried scan drifted"
+    return scan
+
+
+def _hoist_json_values(
+    script: str, *, anchor: str, first: int, scan: tuple[list, list] | None = None
+) -> tuple[str, tuple[list, list] | None]:
     """Replace each repeated JSON literal (schemas) with a `_PFn` const reference, largest first, until none pays.
+
+    ``scan`` is ``_scan(script)`` when the caller holds it. Returns the script and its scan (None when never computed or dropped).
 
     Trap: a reference shares one object across its uses; nothing the script composes mutates a schema.
     """
     n = first
-    script = _resolve_aliases(script)
+    script, scan = _resolve_aliases_scanned(script, scan)
     # A schema may now name string consts the chunk hoist declared, so its defs land below that block.
     block = 0
     at0 = script.index("\n", script.index(anchor)) + 1
     while script.startswith("const _PF", at0):
         at0 = script.index("\n", at0) + 1
         block += 1
-    scan: list = [None]
+    scan = [scan]
     for _round in range(_JSON_ROUNDS):
         cands = _json_candidates(script, repeated_only=True, allow_refs=True, scan=scan)
         edits: list[tuple[int, int, str]] = []
@@ -572,7 +643,7 @@ def _hoist_json_values(script: str, *, anchor: str, first: int) -> str:
             for p in pos:
                 insort(taken, (p, p + len(text)))
         if not defs:
-            return _resolve_aliases(script)
+            return _resolve_aliases_scanned(script, scan[0])
         n += len(defs)
         pieces: list[str] = []
         last = 0
@@ -590,24 +661,30 @@ def _hoist_json_values(script: str, *, anchor: str, first: int) -> str:
         defs_text = "".join(defs)
         script = script[:at] + defs_text + script[at:]
         scan[0] = _remap_scan(scan[0], edits, at, defs_text) if scan[0] is not None else None
-    return _resolve_aliases(script)
+        if scan[0] is not None:
+            _carried(script, scan[0])
+    return _resolve_aliases_scanned(script, scan[0])
 
 
 _TOKEN_RE = re.compile(r"\b_PF\d+\b")
 _RUN_PREV = set("(,=:?[{&|;+}>")
 
 
-def _hoist_runs(body: str, first: int) -> tuple[str, str, int]:
+def _hoist_runs(
+    body: str, first: int, scan: tuple[list, list] | None = None
+) -> tuple[str, str, int, tuple[list, list]]:
     """Merge adjacent ``A + B`` string terms that repeat into `const _PFn = A + B;` lines (pair merging, repeated).
 
     Terms are `_PFn` references and single-quoted literals outside templates, comments and regexes;
     only terms joined by exactly ` + ` form a run. Names count up from ``first``. Returns the rewritten
-    body, the const lines and the next free name index.
+    body, the const lines, the next free name index and the scan of the rewritten body (``scan`` is the scan of ``body``).
 
     Trap: each merge recounts every pair, so cost grows with const count x term count; the composed-script
     size-budget test runs this on every shape but asserts bytes, not time.
     """
-    lits, dead = _scan(body)
+    if scan is None:
+        scan = _scan(body)
+    lits, dead = scan
     inside = bytearray(len(body) + 1)
     for s, e in lits + dead:
         inside[s:e] = b"\x01" * (min(e, len(inside)) - s)
@@ -632,10 +709,12 @@ def _hoist_runs(body: str, first: int) -> tuple[str, str, int]:
     while True:
         where: dict[tuple[str, str], list[tuple[int, int]]] = {}
         for si, seq in enumerate(seqs):
+            maybe_yield()
             for k in range(len(seq) - 1):
                 where.setdefault((seq[k], seq[k + 1]), []).append((si, k))
         best, gain = None, 0
         for (a, b), occ in where.items():
+            maybe_yield()
             if len(occ) < 2:
                 continue
             ext = [a, b]
@@ -661,15 +740,28 @@ def _hoist_runs(body: str, first: int) -> tuple[str, str, int]:
                 else:
                     k += 1
     if not defs:
-        return body, "", first
+        return body, "", first, scan
     out: list[str] = []
+    edits: list[tuple[int, int, str]] = []
+    kept: list[list[tuple[int, int]]] = []
     last = 0
     for (s, e), seq in zip(spans, seqs):
+        text = " + ".join(seq)
+        if text == body[s:e]:
+            continue
         out.append(body[last:s])
-        out.append(" + ".join(seq))
+        out.append(text)
         last = e
+        edits.append((s, e, text))
+        rel: list[tuple[int, int]] = []
+        off = 0
+        for term in seq:
+            if term[0] in "'\"":
+                rel.append((off, off + len(term)))
+            off += len(term) + 3
+        kept.append(rel)
     out.append(body[last:])
-    return "".join(out), "".join(defs), first + len(defs)
+    return "".join(out), "".join(defs), first + len(defs), _remap_scan(scan, edits, _FAR, "", kept)
 
 
 #: One const line of any hoist kind: a literal chunk, a `+` run of references and literals, or a JSON literal.
@@ -732,7 +824,7 @@ _WORD_START = re.compile(r"(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])|(?<=[\x00-\x02])")
 _MARKED = re.compile("\x01(\\d+)\x02")
 
 
-def _hoist_substrings(script: str, *, anchor: str) -> str:
+def _hoist_substrings(script: str, *, anchor: str, scan: tuple[list, list] | None = None) -> str:
     """Hoist stretches of single-quoted literal text that two or more literals share, whatever the sentence boundaries.
 
     The sentence-chunk hoist misses a repeat whose neighbours differ (a shell command embedded in prose, a
@@ -746,7 +838,7 @@ def _hoist_substrings(script: str, *, anchor: str) -> str:
     first = script.index("\n", script.index(anchor)) + 1
     spans = [
         (a, b)
-        for a, b in _scan_literals(script)
+        for a, b in (_scan_literals(script) if scan is None else scan[0])
         if a >= first and script[a] == "'" and script[b : b + 4].lstrip()[:1] != ":"
     ]
     text = _LIT_SEP.join(_single_quoted_content(script, a, b) for a, b in spans)
@@ -756,6 +848,7 @@ def _hoist_substrings(script: str, *, anchor: str) -> str:
     for _ in range(_SUBSTRING_ROUNDS):
         banned = bytearray(len(text) + 1)
         for m in _ESCAPE_SPAN.finditer(text):
+            maybe_yield()
             for k in range(m.start() + 1, m.end()):
                 banned[k] = 1
         # A window is usable when it starts on an escape boundary and holds no marker or literal separator.
@@ -767,11 +860,13 @@ def _hoist_substrings(script: str, *, anchor: str) -> str:
         index: dict[str, list[int]] = {}
         # Windows start at a word boundary: a repeat is found from its first word, and the other starts only re-find it.
         for m in _WORD_START.finditer(text, 0, len(text) - MIN_SUBSTRING):
+            maybe_yield()
             i = m.start()
             if usable[i] and not banned[i]:
                 index.setdefault(text[i : i + MIN_SUBSTRING], []).append(i)
         stretches: dict[str, int] = {}
         for w, at in index.items():
+            maybe_yield()
             # A periodic window (a run of one character, a rule of dashes) is filler, not shared text.
             if len(at) < 2 or (w + w).find(w, 1) <= MIN_SUBSTRING // 2:
                 continue
@@ -786,6 +881,7 @@ def _hoist_substrings(script: str, *, anchor: str) -> str:
         for sub in sorted(stretches, key=lambda t: -(stretches[t] - 1) * len(t)):
             if (stretches[sub] - 1) * len(sub) < 2 * _SUBSTRING_MIN_SAVING:
                 break
+            maybe_yield()
             count = text.count(sub)
             while nxt in used:
                 nxt += 1
@@ -862,9 +958,17 @@ def _resolve_aliases(script: str) -> str:
     An alias is a second name for a const declared above it, so every use after it sees the same value; the rename
     also lets two values that differed only by alias name compare equal to the hoists that run after.
     """
-    target = {m.group(1): m.group(2) for m in _ALIAS_DEF.finditer(script)}
-    if not target:
-        return script
+    return _resolve_aliases_scanned(script, None)[0]
+
+
+def _resolve_aliases_scanned(
+    script: str, scan: tuple[list, list] | None
+) -> tuple[str, tuple[list, list] | None]:
+    """``_resolve_aliases(script)`` and its scan, given ``scan`` of ``script`` (None stays None)."""
+    found = list(_ALIAS_DEF.finditer(script))
+    if not found:
+        return script, scan
+    target = {m.group(1): m.group(2) for m in found}
 
     def final(name: str) -> str:
         while name in target:
@@ -872,4 +976,18 @@ def _resolve_aliases(script: str) -> str:
         return name
 
     names = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, target), key=len, reverse=True)) + r")\b")
-    return names.sub(lambda m: final(m.group(0)), _ALIAS_DEF.sub("", script))
+    edits = [(m.start(), m.end(), "") for m in found]
+    starts = [s for s, _, _ in edits]
+    for m in names.finditer(script):
+        k = bisect_right(starts, m.start()) - 1
+        if k < 0 or m.start() >= edits[k][1]:
+            edits.append((m.start(), m.end(), final(m.group(0))))
+    edits.sort()
+    out: list[str] = []
+    last = 0
+    for s, e, text in edits:
+        out.append(script[last:s])
+        out.append(text)
+        last = e
+    out.append(script[last:])
+    return "".join(out), None if scan is None else _remap_scan(scan, edits, _FAR, "")

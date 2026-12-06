@@ -143,20 +143,32 @@ def test_fresh_claim_is_not_reclaimed(root, monkeypatch: pytest.MonkeyPatch) -> 
     assert lr.next_due(root, time.time()) is None
 
 
-def test_expired_by_attempts_and_age() -> None:
+def test_neither_attempts_nor_age_expire_an_entry_but_an_unreadable_one_is() -> None:
     now = 10_000.0
-    assert lr.expired({"attempts": lr.MAX_ATTEMPTS, "enqueued_at": now}, now) is False
-    assert lr.expired({"attempts": lr.MAX_ATTEMPTS + 1, "enqueued_at": now}, now) is True
-    assert lr.expired({"attempts": 1, "enqueued_at": now - lr.MAX_AGE_SECS + 1}, now) is False
-    assert lr.expired({"attempts": 1, "enqueued_at": now - lr.MAX_AGE_SECS - 1}, now) is True
+    assert lr.expired({"attempts": 500, "enqueued_at": now}, now) is False
+    assert lr.expired({"attempts": 1, "enqueued_at": now - 30 * 86400.0}, now) is False
+    assert lr.expired({"attempts": "x", "enqueued_at": now}, now) is True
 
 
-def test_next_due_finishes_expired_entry_and_skips_it(root) -> None:
-    lr.enqueue(root, "old", PARAMS, "x")
-    lr.enqueue(root, "fresh", PARAMS, "x")
-    assert lr.next_due(root, time.time() + lr.MAX_AGE_SECS + 5) is None
-    assert (lr.queue_dir(root) / "old.done").exists()
-    assert (lr.queue_dir(root) / "fresh.done").exists()
+def test_an_entry_is_resumed_past_the_old_attempt_count_and_age(root) -> None:
+    for _ in range(12):
+        lr.enqueue(root, "old", PARAMS, "x")
+    assert lr.load(root, "old")["attempts"] == 12
+    later = time.time() + 30 * 86400.0
+    claimed = lr.next_due(root, later)
+    assert claimed is not None and claimed.stem == "old"
+    assert not (lr.queue_dir(root) / "old.done").exists()
+
+
+def test_bumps_past_the_free_attempts_back_off_and_log_one_held_notice(root) -> None:
+    for _ in range(lr.BACKOFF_FREE_ATTEMPTS + 4):
+        lr.enqueue(root, "run-1", PARAMS, "x")
+    entry = lr.load(root, "run-1")
+    assert entry["not_before"] > time.time()
+    assert lr.next_due(root, time.time()) is None
+    assert lr.next_due(root, entry["not_before"] + 1.0) is not None
+    lines = (lr.queue_dir(root) / lr.LOG_FILENAME).read_text().splitlines()
+    assert sum(1 for ln in lines if "state=held" in ln) == 1
 
 
 def test_log_line_per_state_change(root) -> None:
@@ -192,10 +204,10 @@ def test_undelayed_enqueue_still_bumps_and_is_due_at_once(root) -> None:
     assert lr.next_due(root, time.time()) is not None
 
 
-def test_a_waiting_entry_still_expires_by_age(root) -> None:
+def test_a_waiting_entry_never_expires_by_age(root) -> None:
     lr.enqueue(root, "run-1", PARAMS, "step", delay_secs=30.0)
-    assert lr.next_due(root, time.time() + lr.MAX_AGE_SECS + 5) is None
-    assert (lr.queue_dir(root) / "run-1.done").exists()
+    assert lr.next_due(root, time.time() + 30 * 86400.0) is not None
+    assert not (lr.queue_dir(root) / "run-1.done").exists()
 
 
 def test_completed_legs_persist_and_a_bump_merges_them(root) -> None:

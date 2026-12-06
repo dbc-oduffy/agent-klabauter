@@ -25,7 +25,6 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     FANOUT_RECORD_PARAM,
     HALT_PLAN_FIELD,
     HALT_REFUSAL,
-    OP_ASK_GATE,
     RUN_DIR_ROOT,
 )
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import (
@@ -255,6 +254,44 @@ def _staged_from_disk_lines(repo_root: str, run_id: str, trail_dir: str) -> list
     ]
 
 
+_REVIEW_RECORDS_SCHEMA = {
+    "type": "object",
+    "properties": {"records": {"type": "array", "items": {"type": "string"}}},
+}
+
+
+SIDECAR_ADVISORY_KEY = "sidecar_advisory"
+
+
+def _sidecar_only_advisory_lines(repo_root: str, run_id: str, trail_dir: str) -> list[str]:
+    """A roadmap-blitz reply with no `gate_report_path`, a `review-blocked` incident and review
+    records on disk under the trail was blocked by a reviewer's sidecar, not by its review: no
+    re-run; `_rb` carries `sidecar_advisory` naming the on-disk records and the no-gate-report halt
+    stands down. A reply with no review record, or any other refusal, is left untouched and the halt
+    that follows stands."""
+    from coordinator_core.ops.dispatch_emit import ask_compose as ac
+
+    prompt = ac._cat(
+        f"{_emit._BRIEF_PRECEDENCE_CLAUSE}\n\n{ac._ANCHOR_CLAUSE.format(root=repo_root)}\n\n",
+        f"List the files matching `{trail_dir}/review-*.md` (read-only, `ls`), keep only those whose "
+        "file name or text names roadmap id ",
+        "js:_rb.roadmapId",
+        ' (a record of another roadmap or an earlier attempt is not this review\'s) and return '
+        '{"records": [<each kept repo-relative path>]} (an empty list when none qualify). Commit nothing.',
+    )
+    call = ac._stage_read_agent(prompt, schema=_REVIEW_RECORDS_SCHEMA, phase="roadmap-blitz", run_id=run_id, arm="reviews")
+    return [
+        "  if (_rb && !_rb.gate_report_path && (_rb.incidents ?? []).some((i) => i?.kind === 'review-blocked')) {",
+        f"    const _rv = await {call};",
+        "    if ((_rv?.records ?? []).length) {",
+        f"      _rb = {{ ..._rb, {SIDECAR_ADVISORY_KEY}: {{ kind: 'review-blocked', records: _rv.records, "
+        "note: 'review blocked only on the reviewer sidecar; the review records on disk stand' } };",
+        f"      log('advisory: ' + _rb.{SIDECAR_ADVISORY_KEY}.note + ' (' + _rv.records.length + ' record(s))');",
+        "    }",
+        "  }",
+    ]
+
+
 def roadmap_stage_lines(
     *,
     repo_root: str,
@@ -286,16 +323,28 @@ def roadmap_stage_lines(
             f"chatty: true, chattyReview: {json.dumps(plan_blitz_args['chattyReview'], sort_keys=True)}, "
         )
 
+    lean_key = (
+        f"leanAgentsAvailable: {json.dumps(bool(plan_blitz_args.get('leanAgentsAvailable')))}, "
+        if plan_blitz_args and "leanAgentsAvailable" in plan_blitz_args
+        else ""
+    )
+    sidecar_cli = plan_blitz_args.get("provisionSidecarCli") if plan_blitz_args else None
+    sidecar_key = f"provisionSidecarCli: {lit(sidecar_cli)}, " if isinstance(sidecar_cli, str) and sidecar_cli else ""
+    rb_call = (
+        f"{ROADMAP_STAGE_FN}({{ repoRoot: REPO_ROOT, sizing: _sizingRel, "
+        f"interactionMode: {lit(str(interaction_mode))}, approver: {lit(approver)}, {sidecar_key}{lean_key}{chatty_keys}"
+        f"trailDir: {lit(run_dir + '/roadmap-blitz')} }})"
+    )
     return [
         "  if (!_halted) {",
         "  phase('roadmap-blitz');",
-        f"  _rb = await {ROADMAP_STAGE_FN}({{ repoRoot: REPO_ROOT, sizing: _sizingRel, "
-        f"interactionMode: {lit(str(interaction_mode))}, approver: {lit(approver)}, {chatty_keys}"
-        f"trailDir: {lit(run_dir + '/roadmap-blitz')} }});",
+        f"  _rb = await {rb_call};",
         *_staged_from_disk_lines(repo_root, run_id, run_dir + '/roadmap-blitz'),
-        f"  if (!_rb || !_rb.gate_report_path) {{ {halt(chr(39) + 'roadmap-blitz returned no gate_report_path' + chr(39))} }}",
+        *_sidecar_only_advisory_lines(repo_root, run_id, run_dir + '/roadmap-blitz'),
+        f"  if (!_rb || (!_rb.gate_report_path && !_rb.{SIDECAR_ADVISORY_KEY})) "
+        f"{{ {halt(chr(39) + 'roadmap-blitz returned no gate_report_path' + chr(39))} }}",
         "  }",
-        "  if (!_halted) {",
+        f"  if (!_halted && !(_rb.{SIDECAR_ADVISORY_KEY} && !_rb.gate_report_path)) {{",
         "  let _waves = [...(_rb?.stage?.waves ?? [])].sort((a, c) => a.index - c.index);",
         *_frozen_waves_lines(repo_root, run_id),
         "  if (!_waves.length) { " + halt("'roadmap-blitz stage reply carries no waves'") + " }",
@@ -353,6 +402,7 @@ def compose_roadmap_script(
     wrap_roadmap: Optional[Callable[[str], tuple[str, list[str]]]] = None,
     script_path: Optional[str] = None,
     session_id: Optional[str] = None,
+    gate_reply: Optional[dict] = None,
 ) -> str:
     from coordinator_core.ops.dispatch_emit import ask_compose as ac
 
@@ -361,40 +411,35 @@ def compose_roadmap_script(
     if f"async function {ROADMAP_STAGE_FN}(" not in rb_fn:
         raise ac.AskComposeRefused(f"wrapped roadmap-blitz stage does not define async function {ROADMAP_STAGE_FN}")
 
-    lit, agent, cat = ac._lit, ac._agent, ac._cat
-    gate_type, gate_model = ac.gate_agent_for_session(session_id)
+    lit = ac._lit
+    # The verdict is frozen at compose time: a peer-merge hold that clears before the run starts is not seen.
+    gate_verdict = gate_reply if gate_reply is not None else ac.compose_time_gate_reply(
+        repo_root, {"sizing_path": sizing_rel, "writes": []}, sizing_rel=sizing_rel,
+    )
     anchor = ac._ANCHOR_CLAUSE.format(root=repo_root)
     head = _emit._BRIEF_PRECEDENCE_CLAUSE
     halt = lambda reason: (  # noqa: E731
         f"_halted = {{ halted: {lit(HALT_REFUSAL)}, reason: {reason}, sizing: _sizingRel, run_id: _runId }};"
     )
-    gate_prompt = cat(
-        f"{head}\n\n{anchor}\n\n",
-        f"Run `{ac._INVOKE} {OP_ASK_GATE} '",
-        "js:JSON.stringify({ sizing_path: _sizingRel, writes: [] })",
-        f"'{ac._repo_flag(repo_root)}` and return its JSON reply verbatim as arm, halt and baton. Also read the sizing at ",
-        "js:_sizingRel",
-        " and return its estimate.tshirt as tshirt and its route as route.",
-    )
-
     from coordinator_core.ops.dispatch_emit import research_belt_legs as belt_legs
-    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
 
     belt_pre, belt_end, belt_issues = ac._resolve_belts(repo_root, [], sizing_rel)
-    belt_mandatory = bool(ue_mandatory_belt.mandatory_slots(repo_root, None))
-    belt = bool(belt_pre or belt_end or belt_mandatory)
-    belt_args = dict(repo_root=repo_root, ask_text="roadmap-blitz run", mandatory=belt_mandatory)
+    belt = bool(belt_pre or belt_end)
+    belt_args = dict(repo_root=repo_root, ask_text="roadmap-blitz run")
     belt_decls = (
-        [*belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory), ac._BELT_PICK_JS]
+        [*belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues), ac._BELT_PICK_JS]
         if belt else []
     )
     belt_pre_lines = (
-        ["  " + l for l in ac._belt_leg_lines(belt_legs.pre_planning_leg_js(belt_pre, phase="gate", **belt_args), belt_pre)]
+        ["  " + l for l in ac._belt_leg_lines(
+            belt_legs.pre_planning_leg_js(belt_pre, phase="gate", **belt_args), belt_pre,
+            ac.belt_slot_owed(repo_root, belt_legs._belts.SLOT_PRE_PLANNING))]
         if belt else []
     )
     belt_end_lines = (
         ["  " + l for l in ac._belt_leg_lines(
-            belt_legs.end_of_run_leg_js(belt_end, changed_paths_js="[]", phase="commit", **belt_args), belt_end)]
+            belt_legs.end_of_run_leg_js(belt_end, changed_paths_js="[]", phase="commit", **belt_args), belt_end,
+            ac.belt_slot_owed(repo_root, belt_legs._belts.SLOT_END_OF_RUN))]
         if belt else []
     )
 
@@ -424,7 +469,7 @@ def compose_roadmap_script(
         *_shadowed_stage(ROADMAP_STAGE_FN, rb_fn),
         *(_shadowed_stage(PLAN_BLITZ_STAGE_FN, plan_blitz_fn) if plan_blitz_fn else []),
         "  phase('gate');",
-        f"  const _gate = await {agent(gate_prompt, label='gate', phase='gate', agent_type=gate_type, agent_model=gate_model, effort=ac._MECHANICAL_EFFORT, schema=ac._GATE_SCHEMA, run_id=run_id)};",
+        f"  const _gate = {json.dumps(gate_verdict, sort_keys=True)};",
         "  if (_gate.halt || !_gate.arm) { _halted = { halted: (_gate.halt && _gate.halt.kind) || "
         f"{lit(HALT_REFUSAL)}, ..._gate.halt, reason: String((_gate.halt && _gate.halt.reason) || "
         "(_gate.halt ? 'the gate halted (' + _gate.halt.kind + ') without a reason' : "

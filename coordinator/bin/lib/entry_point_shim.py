@@ -265,6 +265,16 @@ def _cc_invoke_resolve_agent_klabauter_root():
 _cc_invoke_resolve_agent_klabauter_root = _cc_invoke_resolve_agent_klabauter_root
 
 
+def _engine_failure_text(tool: str, exc: BaseException) -> str:
+    """Plain failure text for a route that could not reach the engine; the detail goes to the log."""
+    lib_dir = str(BIN_DIR / "lib")
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    return message(tool, exc, effect=EFFECT_NOT_RUN)
+
+
 def _place_engine_root(root: str) -> None:
     """Pin the engine root at `sys.path[0]`; call after `_cc_invoke_resolve_agent_klabauter_root`."""
     from cc_invoke import place_engine_root_on_path
@@ -284,11 +294,8 @@ def _simple_entry(name: str, dotted: str) -> Callable[[List[str]], int]:
     def _entry(argv: List[str]) -> int:
         try:
             mod = _import_engine_module(dotted)
-        except RuntimeError as exc:
-            print(f"{name}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-            return _TRANSPORT_FAIL
-        except ImportError as exc:
-            print(f"{name}: {dotted} not importable: {exc}", file=sys.stderr)
+        except (RuntimeError, ImportError) as exc:
+            print(_engine_failure_text(name, exc), file=sys.stderr)
             return _TRANSPORT_FAIL
         return mod.main(argv)
 
@@ -616,14 +623,8 @@ def _backlog_grind_assemble_entry(argv: List[str]) -> int:
         import coordinator_core.backlog_grind_assemble as brief_mod
         import coordinator_core.backlog_grind_assemble.apply as apply_mod
         import coordinator_core.backlog_grind_assemble.grind_rows as grind_rows_mod
-    except RuntimeError as exc:
-        print(f"backlog-grind-assemble: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(
-            f"backlog-grind-assemble: coordinator_core.backlog_grind_assemble not importable: {exc}",
-            file=sys.stderr,
-        )
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text("backlog-grind-assemble", exc), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     if subcommand in ("brief", "mint-run-id"):
@@ -668,7 +669,7 @@ def _workday_complete_assemble_entry(argv: List[str]) -> int:
 
         require_colocated_engine_on_path(str(BIN_DIR / "workday-complete-assemble.py"))
     except RuntimeError as exc:
-        print(f"{prog}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(_engine_failure_text(prog, exc), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     try:
@@ -677,10 +678,7 @@ def _workday_complete_assemble_entry(argv: List[str]) -> int:
         else:
             from coordinator_core.workday_complete.apply import main as sub_main
     except ImportError as exc:
-        print(
-            f"{prog}: coordinator_core.workday_complete.{subcmd} not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text(prog, exc), file=sys.stderr)
         return _TRANSPORT_FAIL
 
     return sub_main(rest)
@@ -846,16 +844,13 @@ def _run_op_main_entry(name: str, dotted: str, fail_exit: int = 1) -> Callable[[
             agent_klabauter_root = resolve_agent_klabauter_root()
             _place_engine_root(agent_klabauter_root)
             from coordinator_core.cli_entry import run_op_main
-        except RuntimeError as exc:
-            print(f"{name}.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-            return fail_exit
-        except ImportError as exc:
-            print(f"{name}.py: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
+        except (RuntimeError, ImportError) as exc:
+            print(_engine_failure_text(f"{name}.py", exc), file=sys.stderr)
             return fail_exit
         try:
             return run_op_main(dotted, list(argv))
         except ImportError as exc:
-            print(f"{name}.py: {dotted} not importable: {exc}", file=sys.stderr)
+            print(_engine_failure_text(f"{name}.py", exc), file=sys.stderr)
             return fail_exit
 
     return _entry
@@ -881,20 +876,14 @@ def _check_pcli_drift_gate_entry(argv: List[str]) -> int:
         agent_klabauter_root = resolve_agent_klabauter_root()
         _place_engine_root(agent_klabauter_root)
         from coordinator_core.cli_entry import run_op_main
-    except RuntimeError as exc:
-        print(f"check-pcli-drift-gate.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _EXIT_ERROR
-    except ImportError as exc:
-        print(f"check-pcli-drift-gate.py: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
+    except (RuntimeError, ImportError) as exc:
+        print(_engine_failure_text("check-pcli-drift-gate.py", exc), file=sys.stderr)
         return _EXIT_ERROR
 
     try:
         importlib.import_module("coordinator_core.ops.check_pcli_drift_gate")
     except ImportError as exc:
-        print(
-            f"check-pcli-drift-gate.py: coordinator_core.ops.check_pcli_drift_gate not importable: {exc}",
-            file=sys.stderr,
-        )
+        print(_engine_failure_text("check-pcli-drift-gate.py", exc), file=sys.stderr)
         return _EXIT_ERROR
 
     return run_op_main("coordinator_core.ops.check_pcli_drift_gate", [])

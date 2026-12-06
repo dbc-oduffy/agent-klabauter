@@ -119,10 +119,9 @@ def test_main_hands_the_launcher_no_concurrency_cap_for_it_to_apply(monkeypatch)
     mod = cc.load_launcher()
     monkeypatch.setattr(cc, "load_launcher", lambda: mod)
     seen = {}
-    monkeypatch.setattr(cc, "run_under_bar", lambda launcher, args: seen.setdefault("args", args) and None)
     monkeypatch.setattr(mod, "main", lambda args: seen.setdefault("launcher_args", args) and 0)
     cc.main([])
-    assert "-c" not in seen["args"] and CONCURRENCY not in seen["args"]
+    assert seen["launcher_args"] == [BYPASS]
 
 
 def test_strip_coordinator_drops_only_that_flag():
@@ -176,6 +175,14 @@ def test_main_on_windows_with_a_policy_and_a_subcommand_puts_the_model_before_it
     assert argv[argv.index("-s") + 1] == "read-only"
 
 
+def test_windows_headless_exec_waits_for_the_child_without_a_timeout(monkeypatch):
+    calls = _launcher(monkeypatch, nt=True)
+    assert cc.main(["exec", "hi"]) == 7
+    (argv, kw), = calls["call"]
+    assert argv[-2:] == ["exec", "hi"]
+    assert "timeout" not in kw
+
+
 def test_main_on_posix_execs_codex_with_one_model_and_the_env_set(monkeypatch):
     from coordinator_core.agent_pipe.model_tiers import resolve
 
@@ -197,90 +204,27 @@ def test_a_callers_own_model_is_not_doubled_and_clears_the_verifier_env(monkeypa
     assert EXPECTED_ENV not in os.environ
 
 
-def _bar(monkeypatch, *, nt: bool, result=5):
-    """The real launcher module, with the shared pty helper recording what it is asked to run."""
-    mod = cc.load_launcher()
-    from _unimatrix import pty_bar
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+@pytest.mark.parametrize(("argv", "launcher_args"), [
+    ([], [BYPASS]),
+    (["resume", "--last"], ["resume", "--last"]),
+    (["fork", "abc"], [BYPASS, "fork", "abc"]),
+    (["exec", "hi"], [BYPASS, "exec", "hi"]),
+])
+def test_main_uses_direct_launcher_without_a_second_status_surface(monkeypatch, platform, argv, launcher_args):
+    launcher = cc.load_launcher()
+    from _unimatrix import conpty_bar, pty_bar
 
-    monkeypatch.setattr(cc, "load_launcher", lambda: mod)
-    runs = []
     launched = []
-    monkeypatch.setattr(mod, "main", lambda args: launched.append(args) or 9)
-    monkeypatch.setattr(pty_bar, "run_with_bar",
-                        lambda command, line_for, **kw: runs.append((command, line_for)) or result)
-    monkeypatch.setattr(cc, "os", types.SimpleNamespace(name="nt" if nt else "posix"))
-    return runs, launched
-
-
-def test_a_posix_tui_launch_runs_the_launcher_script_as_the_proxied_child(monkeypatch):
-    runs, launched = _bar(monkeypatch, nt=False)
-    assert cc.main(["--cd", "/w"]) == 5
-    (command, line_for), = runs
-    assert command[:2] == [cc.sys.executable, str(BIN_DIR / "unimatrix-codex-launch.py")]
-    assert command[2:] == cc.interactive_argv("codex", ["--cd", "/w"])[1:]
-    assert launched == []
-    assert callable(line_for)
-
-
-def test_none_from_run_with_bar_keeps_the_plain_launch_with_the_mark_dropped(monkeypatch):
-    runs, launched = _bar(monkeypatch, nt=False, result=None)
-    monkeypatch.setenv("COORDINATOR_STATUS_BAR_OWNED", "1")
-    assert cc.main(["--cd", "/w"]) == 9
-    assert len(runs) == 1 and len(launched) == 1
-    assert "COORDINATOR_STATUS_BAR_OWNED" not in os.environ
-
-
-@pytest.mark.parametrize("argv", [["resume"], ["fork", "abc"], ["resume", "--last"]])
-def test_resume_and_fork_get_the_bar(monkeypatch, argv):
-    runs, launched = _bar(monkeypatch, nt=False)
-    assert cc.main(argv) == 5
-    assert len(runs) == 1 and launched == []
-
-
-@pytest.mark.parametrize("argv", [["exec", "hi"], ["login"], ["-s", "read-only", "exec", "hi"], ["--version"], ["mcp", "list"]])
-def test_non_tui_subcommands_never_get_the_bar(monkeypatch, argv):
-    runs, launched = _bar(monkeypatch, nt=False)
-    assert cc.main(argv) == 9
-    assert runs == [] and len(launched) == 1
-
-
-def test_a_none_result_keeps_the_launchers_own_path(monkeypatch):
-    runs, launched = _bar(monkeypatch, nt=False, result=None)
-    assert cc.main(["--cd", "/w"]) == 9
-    assert len(runs) == 1 and len(launched) == 1
-
-
-def test_windows_tui_launch_runs_under_the_conpty_host_with_the_codex_line(monkeypatch):
-    runs, launched = _bar(monkeypatch, nt=True)
-    from _unimatrix import conpty_bar, status_bar_line
-
-    conpty_runs = []
-    monkeypatch.setattr(conpty_bar, "run_with_bar",
-                        lambda command, line_for, **kw: conpty_runs.append((command, line_for)) or 6)
-    monkeypatch.setattr(status_bar_line, "line_for_pid", lambda kind, pid: f"{kind}:{pid}")
-    assert cc.main(["--cd", "/w"]) == 6
-    (command, line_for), = conpty_runs
-    assert command[:2] == [cc.sys.executable, str(BIN_DIR / "unimatrix-codex-launch.py")]
-    assert line_for(42) == "codex:42"
-    assert runs == [] and launched == []
-
-
-def test_windows_none_from_the_conpty_host_keeps_the_plain_launch(monkeypatch):
-    runs, launched = _bar(monkeypatch, nt=True)
-    from _unimatrix import conpty_bar
-
-    monkeypatch.setattr(conpty_bar, "run_with_bar", lambda command, line_for, **kw: None)
-    assert cc.main(["--cd", "/w"]) == 9
-    assert runs == [] and len(launched) == 1
-
-
-def test_windows_non_tui_subcommand_never_reaches_the_conpty_host(monkeypatch):
-    runs, launched = _bar(monkeypatch, nt=True)
-    from _unimatrix import conpty_bar
-
-    monkeypatch.setattr(conpty_bar, "run_with_bar", lambda *a, **k: pytest.fail("exec is not a TUI"))
-    assert cc.main(["exec", "hi"]) == 9
-    assert runs == [] and len(launched) == 1
+    monkeypatch.setattr(cc, "load_launcher", lambda: launcher)
+    monkeypatch.setattr(launcher, "main", lambda args: launched.append(args) or 9)
+    for bar in (pty_bar, conpty_bar):
+        monkeypatch.setattr(bar, "run_with_bar", lambda *a, **kw: pytest.fail("Codex already has a native footer"))
+    with monkeypatch.context() as platform_patch:
+        platform_patch.setattr(os, "name", platform)
+        result = cc.main(argv)
+    assert result == 9
+    assert launched == [launcher_args]
 
 
 def test_alias_delegates_to_codex_coordinator_through_runpy():

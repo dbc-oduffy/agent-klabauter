@@ -1,7 +1,8 @@
 """Accounting uses actual exec event fields, keeping broker lineage separate."""
+import hashlib
 import json
 import os
-import hashlib
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -278,6 +279,25 @@ def test_conflicting_legacy_aggregate_does_not_append_duplicate_spend(tmp_path):
     second = workflow._append_canonical_usage(receipt)
     assert second['status'] == 'failed' and 'different counters' in second['reason']
     assert len(Path(first['path']).read_text().splitlines()) == 1
+
+
+def test_ledger_past_four_mi_chars_still_appends_and_detects_replay_conflict(tmp_path):
+    receipt = complete_receipt()
+    first = workflow._append_canonical_usage(receipt)
+    ledger = Path(first['path'])
+    filler = {'type': 'coordinator_execution', 'padding': 'x' * 1024}
+    with ledger.open('a', encoding='utf-8', newline='\n') as stream:
+        for _ in range(4200):
+            stream.write(json.dumps(filler) + '\n')
+    assert ledger.stat().st_size > 4 * 1024 * 1024
+    receipt['broker_request_id'] = 2
+    assert workflow._append_canonical_usage(receipt)['needs_index_preparation']
+    second = workflow._publish_canonical_usage(receipt)
+    assert second['status'] == 'appended', second
+    assert workflow._publish_canonical_usage(receipt)['status'] == 'duplicate'
+    receipt['usage_events'][0]['input_tokens'] += 10
+    conflict = workflow._publish_canonical_usage(receipt)
+    assert conflict['status'] == 'failed' and 'different counters' in conflict['reason']
 
 
 def test_save_process_twice_produces_one_usage_event(tmp_path: Path) -> None:
@@ -1335,6 +1355,55 @@ def test_worker_inherits_verifier_priority(monkeypatch, backend, role, restricte
     assert int(result) == expected
 
 
+_TERMINAL_THREAD = "01a1b826-0012-72a0-a4d0-eae0ae828f4c"
+
+
+def _thread_stdout(folder: Path, thread: str = _TERMINAL_THREAD) -> None:
+    (folder / "stdout.jsonl").write_text(json.dumps({"type": "thread.started", "thread_id": thread}), encoding="utf-8")
+
+
+def _terminal_row(thread: str = _TERMINAL_THREAD) -> Path:
+    return Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "host-sessions" / "codex-terminal" / f"{thread}.json"
+
+
+def test_codex_exit_stamps_birth_and_records_terminal_receipt(tmp_path: Path) -> None:
+    _thread_stdout(tmp_path)
+    proc = SimpleNamespace(pid=4321, returncode=0, birth_epoch=1700000000.5)
+    workflow._save_process(tmp_path, proc, "codex", {}, "requested")
+    assert json.loads((tmp_path / "process.json").read_text())["start_epoch"] == 1700000000.5
+    row = json.loads(_terminal_row().read_text())
+    assert (row["pid"], row["start_epoch"], row["exit_code"], row["session_id"]) == (
+        4321, 1700000000.5, 0, _TERMINAL_THREAD)
+
+
+@pytest.mark.parametrize("case", ["no-birth", "no-exit", "no-thread", "other-backend"])
+def test_terminal_receipt_not_written_without_full_identity(tmp_path: Path, case: str) -> None:
+    _thread_stdout(tmp_path, "not-a-uuid" if case == "no-thread" else _TERMINAL_THREAD)
+    proc = SimpleNamespace(pid=4321, returncode=None if case == "no-exit" else 0,
+                           birth_epoch=None if case == "no-birth" else 1700000000.5)
+    workflow._save_process(tmp_path, proc, "claude" if case == "other-backend" else "codex", {}, "requested")
+    assert not _terminal_row().exists()
+    assert (tmp_path / "process.json").exists()
+
+
+def test_terminal_receipt_write_failure_never_fails_the_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import external_registry
+    _thread_stdout(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise OSError("disk")
+    monkeypatch.setattr(external_registry, "record_terminal_receipt", boom)
+    receipt = workflow._save_process(tmp_path, SimpleNamespace(pid=4321, returncode=0, birth_epoch=1700000000.5),
+                                     "codex", {}, "requested")
+    assert receipt["start_epoch"] == 1700000000.5
+
+
+def test_child_birth_reads_live_pid_and_is_none_for_a_missing_one() -> None:
+    import psutil
+    assert workflow._child_birth(os.getpid()) == psutil.Process(os.getpid()).create_time()
+    assert workflow._child_birth(2 ** 22 + 12345678) is None
+
+
 @pytest.mark.parametrize(("resolved", "observed", "expected"), [
     ("gemini-4-neon", "Gemini 4 Neon (Medium)", True),
     ("gemini-4-carbon", "Gemini 4 Carbon (High)", True),
@@ -1403,3 +1472,247 @@ def test_agy_worker_records_uuid_effort_and_transcript_canonical_usage(tmp_path:
     assert all(r["provider"] == "agy" and r["effort"] == "medium" for r in usage_rows)
     costs = [price_table.estimate_usd(r["model"], r["usage"]) for r in usage_rows]
     assert all(c is not None and c > 0 for c in costs)
+
+
+def _seed_agy_real_home(tmp_path: Path, pretool_script: Path) -> Path:
+    home = tmp_path / "real-home"
+    gemini = home / ".gemini"
+    (gemini / "antigravity-cli" / "brain").mkdir(parents=True)
+    (gemini / "GEMINI.md").write_text("# global em doctrine\n", encoding="utf-8")
+    cfg = gemini / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "hooks.json").write_text(
+        json.dumps({"PreToolUse": [{"command": [sys.executable, str(pretool_script)]}]}),
+        encoding="utf-8",
+    )
+    (cfg / "config.json").write_text('{"hooks": true}', encoding="utf-8")
+    (cfg / "mcp_config.json").write_text('{"mcpServers": {"project-rag": {}}}', encoding="utf-8")
+    plugin = cfg / "plugins" / "coordinator"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"name": "coordinator"}', encoding="utf-8")
+    (plugin / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    for sub in ("hooks", "bin", "scripts"):
+        (plugin / sub).mkdir()
+        (plugin / sub / f"{sub}.txt").write_text(sub, encoding="utf-8")
+    for omitted in ("skills", "agents", "rules"):
+        (plugin / omitted).mkdir()
+        (plugin / omitted / f"{omitted}.md").write_text(omitted, encoding="utf-8")
+    return home
+
+
+@pytest.mark.parametrize(
+    ("agent_type", "has_example_retrieval_repo", "expected_omit_mcp"),
+    [
+        ("coordinator:op-relay", True, True),
+        ("coordinator:executor", False, True),
+        ("coordinator:executor", True, False),
+    ],
+)
+def test_agy_worker_home_end_to_end_layout_transcript_hooks_and_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent_type: str,
+    has_example_retrieval_repo: bool,
+    expected_omit_mcp: bool,
+) -> None:
+    from coordinator_core.codex_runner import agy_spawn_env
+
+    scratch = tmp_path / "scratch-root"
+    monkeypatch.setattr(agy_spawn_env.temp_layout, "scratch_root", lambda _repo=None: scratch)
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
+
+    settings = tmp_path / "real-settings-home"
+    settings.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+
+    pretool_hook = tmp_path / "pretool_hook.py"
+    pretool_hook.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "sh = Path(os.environ['COORDINATOR_SETTINGS_HOME'])\n"
+        "(sh / 'pretool-fired.txt').write_text(payload['tool'], encoding='utf-8')\n"
+        "print(json.dumps({'decision': 'allow'}))\n",
+        encoding="utf-8",
+    )
+
+    real_home = _seed_agy_real_home(tmp_path, pretool_hook)
+    monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.setenv("USERPROFILE", str(real_home))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if has_example_retrieval_repo:
+        (repo / ".project-rag").mkdir()
+
+    conv_id = "11111111-2222-4333-8444-555555555555"
+    probe_out = tmp_path / "probe.json"
+    fake_agy = tmp_path / "fake_agy.py"
+    fake_agy.write_text(
+        "import json, os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "sys.stdin.read()\n"
+        "home = Path(os.environ['HOME'])\n"
+        "gemini = home / '.gemini'\n"
+        "hooks_cfg = json.loads((gemini / 'config' / 'hooks.json').read_text(encoding='utf-8'))\n"
+        "hook_cmd = hooks_cfg['PreToolUse'][0]['command']\n"
+        "hook_res = subprocess.run(hook_cmd, input=json.dumps({'tool': 'run_command'}), text=True, capture_output=True, check=True)\n"
+        f"conv_id = {conv_id!r}\n"
+        "transcript = gemini / 'antigravity-cli' / 'brain' / conv_id / '.system_generated' / 'logs' / 'transcript.jsonl'\n"
+        "transcript.parent.mkdir(parents=True, exist_ok=True)\n"
+        "transcript.write_text(json.dumps({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'model': 'gemini-4-hydrogen-low', 'input_tokens': 9971, 'output_tokens': 123, 'cache_read_tokens': 0}) + '\\n', encoding='utf-8')\n"
+        "snapshot = {\n"
+        "    'home': str(home),\n"
+        "    'settings_home': os.environ.get('COORDINATOR_SETTINGS_HOME'),\n"
+        "    'has_antigravity_cli': (gemini / 'antigravity-cli').exists(),\n"
+        "    'has_hooks_json': (gemini / 'config' / 'hooks.json').exists(),\n"
+        "    'has_plugin_files': all((gemini / 'config' / 'plugins' / 'coordinator' / p).exists() for p in ('plugin.json', 'hooks.json', 'hooks', 'bin', 'scripts')),\n"
+        "    'has_gemini_md': (gemini / 'GEMINI.md').exists(),\n"
+        "    'has_skills': (gemini / 'config' / 'plugins' / 'coordinator' / 'skills').exists(),\n"
+        "    'has_agents': (gemini / 'config' / 'plugins' / 'coordinator' / 'agents').exists(),\n"
+        "    'has_mcp': (gemini / 'config' / 'mcp_config.json').exists(),\n"
+        "    'hook_stdout': json.loads(hook_res.stdout),\n"
+        "}\n"
+        f"Path({str(probe_out)!r}).write_text(json.dumps(snapshot), encoding='utf-8')\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': conv_id, 'init': {'cwd': os.getcwd()}}))\n"
+        "print(json.dumps({'event': 'result', 'conversation_id': conv_id, 'result': {'status': 'SUCCESS', 'conversation_id': conv_id, 'response': '{\"a\": 7}'}}))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
+    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-4-hydrogen"))
+    monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
+
+    out = workflow.run_agent(
+        "do it",
+        {"schema": _SCHEMA, "agentType": agent_type, "label": "e2e"},
+        repo_root=repo,
+        artifact_dir=tmp_path / "art",
+        backend="agy",
+        parent_session_id="parent-sid",
+    )
+    assert out == {"a": 7}
+
+    snap = json.loads(probe_out.read_text(encoding="utf-8"))
+    observed_home = Path(snap["home"])
+    assert observed_home != real_home
+    assert observed_home.is_relative_to(scratch)
+    assert snap["settings_home"] == str(settings)
+    assert snap["has_antigravity_cli"] is True
+    assert snap["has_hooks_json"] is True
+    assert snap["has_plugin_files"] is True
+    assert snap["has_gemini_md"] is False
+    assert snap["has_skills"] is False
+    assert snap["has_agents"] is False
+    assert snap["has_mcp"] is (not expected_omit_mcp)
+    assert snap["hook_stdout"] == {"decision": "allow"}
+    assert (settings / "pretool-fired.txt").read_text(encoding="utf-8") == "run_command"
+
+    # Scratch HOME removed on exit, real home transcript preserved and read back by run_agent.
+    assert not observed_home.exists()
+    real_transcript = real_home / ".gemini" / "antigravity-cli" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    assert real_transcript.is_file()
+    proc_json = json.loads((tmp_path / "art" / "process.json").read_text(encoding="utf-8"))
+    assert proc_json["agy_worker_home"] == {"status": "shaped", "omitted_mcp": expected_omit_mcp}
+    assert proc_json["usage"]["input_tokens"] == 9971
+    assert proc_json["usage"]["output_tokens"] == 123
+
+
+def test_agy_worker_home_cleaned_up_on_nonzero_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.codex_runner import agy_spawn_env
+
+    scratch = tmp_path / "scratch-root"
+    monkeypatch.setattr(agy_spawn_env.temp_layout, "scratch_root", lambda _repo=None: scratch)
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "real-settings"))
+
+    pretool_hook = tmp_path / "noop.py"
+    pretool_hook.write_text("print('{}')\n", encoding="utf-8")
+    real_home = _seed_agy_real_home(tmp_path, pretool_hook)
+    monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.setenv("USERPROFILE", str(real_home))
+
+    home_record = tmp_path / "recorded-home.txt"
+    fake_agy = tmp_path / "fail_agy.py"
+    fake_agy.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(home_record)!r}).write_text(os.environ['HOME'], encoding='utf-8')\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(workflow.AgentFailed, match="exited 2"):
+        workflow.run_agent(
+            "do it",
+            {"schema": _SCHEMA},
+            repo_root=repo,
+            artifact_dir=tmp_path / "art",
+            backend="agy",
+            parent_session_id="parent-sid",
+        )
+
+    observed_home = Path(home_record.read_text(encoding="utf-8"))
+    assert observed_home.is_relative_to(scratch)
+    assert not observed_home.exists()
+    assert (real_home / ".gemini" / "antigravity-cli" / "brain").is_dir()
+
+
+def test_agy_worker_home_skipped_records_reason_and_keeps_real_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext
+
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    monkeypatch.setenv("HOME", str(real_home))
+    monkeypatch.setenv("USERPROFILE", str(real_home))
+
+    monkeypatch.setattr(
+        workflow,
+        "shape_agy_child",
+        lambda env, **kw: AgyHomeContext(
+            status="skipped",
+            scratch_home=None,
+            real_home=real_home,
+            reason="win32 symlink privilege unavailable",
+            omitted_mcp=False,
+        ),
+    )
+
+    seen_home = tmp_path / "seen-home.txt"
+    fake_agy = tmp_path / "ok_agy.py"
+    fake_agy.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.stdin.read()\n"
+        f"Path({str(seen_home)!r}).write_text(os.environ['HOME'], encoding='utf-8')\n"
+        "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{\"a\": 9}'}}))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    out = workflow.run_agent(
+        "do it",
+        {"schema": _SCHEMA},
+        repo_root=repo,
+        artifact_dir=tmp_path / "art",
+        backend="agy",
+        parent_session_id="parent-sid",
+    )
+    assert out == {"a": 9}
+    assert Path(seen_home.read_text(encoding="utf-8")) == real_home
+    proc_json = json.loads((tmp_path / "art" / "process.json").read_text(encoding="utf-8"))
+    assert proc_json["agy_worker_home"] == {
+        "status": "skipped",
+        "reason": "win32 symlink privilege unavailable",
+        "omitted_mcp": False,
+    }

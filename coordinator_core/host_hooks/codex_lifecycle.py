@@ -124,6 +124,10 @@ def _codex_role(env: dict, session_id) -> str:
     """
     here = sys.modules[__name__]
     if here.explicit_worker_marker(env):
+        explicit = env.get("COORDINATOR_AGENT_ROLE")
+        marker = str(env.get("COORDINATOR_AGENT_WORKER", "")).lower()
+        if explicit in ("reviewer", "workflow-agent") and marker not in ("1", "true", "yes"):
+            return explicit
         return "worker"
     row = here.external_registry.lookup(session_id) if isinstance(session_id, str) else None
     if isinstance(row, dict) and row.get("session_id") == session_id:

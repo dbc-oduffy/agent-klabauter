@@ -208,7 +208,9 @@ def _engine_grant_check() -> "tuple[bool, str]":
         require_dispatch_engine_on_path()
         import coordinator_core.session.grant_directive as directive
     except (ImportError, RuntimeError) as exc:
-        return False, f"engine unreachable: {exc}"
+        from engine_failure import message
+
+        return False, " ".join(message("suite-verdict", exc, effect="No verdict was written.").split())
     code, message = directive.run_grant_directive(["check"])
     return code == 0, message
 
@@ -227,7 +229,8 @@ def main(argv: list[str], grant_check: Optional[GrantCheck] = None) -> int:
 
     granted, ref = (grant_check or _engine_grant_check)()
     if not granted:
-        print(f"suite-verdict: refused, no live tier-u grant ({ref})", file=sys.stderr)
+        reason = ref if ref.startswith("engine route:") else f"refused, no live tier-u grant ({ref})"
+        print(f"suite-verdict: {reason}", file=sys.stderr)
         return _REFUSED
 
     repo = Path(args.repo).resolve()

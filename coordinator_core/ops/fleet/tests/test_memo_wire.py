@@ -38,7 +38,7 @@ def _make_repo(tmp_path: Path, name: str) -> Path:
 
 def _make_claude_home(tmp_path: Path, repos: dict[str, Path], local_text: str | None = None) -> Path:
     claude_home = tmp_path / "claude-home"
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     machine_local.mkdir(parents=True)
     (machine_local / "registry.toml").write_text("schema = 1\n", encoding="utf-8")
     if local_text is None:
@@ -284,7 +284,7 @@ def _mirror_only_box(
     gem = home_root if home_root is not None else _make_repo(tmp_path, "gem-box")
     repos = {"agent_klabauter": mirror, **(extra_repos or {})}
     claude_home = _make_claude_home(tmp_path, repos)
-    machine_local = claude_home / ".coordinator-claude-settings" / "machine-local"
+    machine_local = claude_home / ".agent-coordinator-settings" / "machine-local"
     local = machine_local / "registry.local.toml"
     local.write_text(
         local.read_text(encoding="utf-8")

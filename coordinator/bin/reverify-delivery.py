@@ -28,10 +28,9 @@ def main(argv: "list[str] | None" = None) -> int:
         cc_invoke.require_engine_on_path(__file__)
         from coordinator_core.cli_entry import run_op_main
     except Exception as exc:
-        print(
-            f"reverify-delivery.py: ERROR — coordinator_core unresolvable: {exc}",
-            file=sys.stderr,
-        )
+        import engine_failure
+
+        print(engine_failure.message("reverify-delivery.py", exc, effect=engine_failure.EFFECT_NOT_RUN), file=sys.stderr)
         return 2
 
     return run_op_main("coordinator_core.ops.dispatch_emit.reverify_delivery", args)

@@ -144,8 +144,7 @@ def _run_incident(subcmd: str, rest: list[str]) -> int:
     try:
         core, ic = _import_incident()
     except (RuntimeError, ImportError) as exc:
-        print(f"session-liveness-cli: incident_claims not importable: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
+        return _engine_failed(exc)
     if subcmd == "incident-claim":
         from coordinator_core.argv_fidelity import ArgvFidelityError, refuse_newline_argv
 
@@ -212,8 +211,7 @@ def _run_pid_present(rest: list[str]) -> int:
     try:
         core = _import_core()
     except (RuntimeError, ImportError) as exc:
-        print(f"session-liveness-cli: pid-present: engine not importable: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
+        return _engine_failed(exc)
 
     try:
         return _bool_to_exit(core.pid_present(pid, cmd_match))
@@ -223,6 +221,14 @@ def _run_pid_present(rest: list[str]) -> int:
     except core.MissingPsutilError as exc:
         print(f"session-liveness-cli: pid-present: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
+
+
+def _engine_failed(exc: BaseException) -> int:
+    import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+    from engine_failure import EFFECT_NOT_RUN, message
+
+    print(message("session-liveness-cli", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    return _TRANSPORT_FAIL
 
 
 def _usage(prog: str) -> int:
@@ -248,12 +254,8 @@ def main(argv: list[str]) -> int:
 
     try:
         mod = _import_module()
-    except RuntimeError as exc:
-        print(f"session-liveness-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(f"session-liveness-cli: coordinator_core.session.liveness not importable: {exc}", file=sys.stderr)
-        return _TRANSPORT_FAIL
+    except (RuntimeError, ImportError) as exc:
+        return _engine_failed(exc)
 
     if subcmd == "is-session-live":
         if len(rest) != 2:

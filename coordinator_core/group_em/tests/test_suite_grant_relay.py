@@ -683,3 +683,49 @@ def test_check_still_grants_a_valid_relayed_grant_and_stays_spawn_free(two_boxes
     two_boxes["mp"].setattr(subprocess, "Popen", _no_spawn)
     assert _load_cli().main(["check"]) == 0
     assert "basis: group-em-grant" in capsys.readouterr().out
+
+
+def test_remote_grant_to_the_issuers_own_sid_is_refused_self_issued_and_delivers_nothing(two_boxes):
+    assert _pin_a_on_b(two_boxes)["pinned"] is True
+    dir_a = two_boxes["home_a"] / "state" / "group-em"
+    _as_box(two_boxes, "a", HOLDER)
+    result = suite_grant.issue_suite_grant(f"{two_boxes['idb']}:{HOLDER}", "ruling", directory=dir_a)
+    assert (result.ok, result.reason) == (False, suite_grant.SELF_ISSUED)
+    assert not _relayed_file(two_boxes).exists()
+    other = suite_grant.issue_suite_grant(f"{two_boxes['idb']}:{PEER}", "ruling", directory=dir_a)
+    assert other.ok is True
+
+
+def test_receive_refuses_a_self_issued_envelope_and_check_denies_a_planted_one(two_boxes, capsys):
+    assert _pin_a_on_b(two_boxes)["pinned"] is True
+    envelope = _signed(two_boxes, issuer_session_id=PEER)
+    _as_box(two_boxes, "b", PEER)
+    reply = op._groupem_suite_grant_receive({"envelope": envelope})
+    assert reply == {"ok": False, "reason": suite_grant.SELF_ISSUED}
+    assert not _relayed_file(two_boxes).exists()
+    _plant(two_boxes, envelope)
+    assert "basis:" not in _denied_reason_on_b(two_boxes, capsys)
+
+
+def test_not_group_em_on_a_box_with_a_remote_fleet_holder_names_that_box_and_the_route(two_boxes):
+    dir_a = two_boxes["home_a"] / "state" / "group-em"
+    fleet = {"session_id": "sid-gem", "peer_name": "group-em-1f", "live": True, "box_id": "machine-a", "remote": True}
+    two_boxes["mp"].setattr(nomination, "fleet_holder", lambda directory=None, now=None, local_id=None: fleet)
+    target = f"{two_boxes['idb']}:{PEER}"
+    _as_box(two_boxes, "a", PEER)
+    refused = suite_grant.issue_suite_grant(target, "ruling", directory=dir_a)
+    assert refused.ok is False
+    assert refused.reason.startswith(suite_grant.NOT_GROUP_EM)
+    assert "machine-a" in refused.reason and "<this box_id>:<grantee sid>" in refused.reason
+    two_boxes["mp"].delenv("COORDINATOR_SESSION_ID", raising=False)
+    for var in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        two_boxes["mp"].delenv(var, raising=False)
+    unresolved = suite_grant.issue_suite_grant(target, "ruling", directory=dir_a)
+    assert unresolved.reason.startswith(suite_grant.ISSUER_UNRESOLVED) and "machine-a" in unresolved.reason
+
+
+def test_not_group_em_with_a_local_fleet_holder_stays_bare(two_boxes):
+    dir_a = two_boxes["home_a"] / "state" / "group-em"
+    _as_box(two_boxes, "a", PEER)
+    refused = suite_grant.issue_suite_grant(f"{two_boxes['idb']}:{PEER}", "ruling", directory=dir_a)
+    assert refused.reason == suite_grant.NOT_GROUP_EM

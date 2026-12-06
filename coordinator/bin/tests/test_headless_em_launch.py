@@ -35,6 +35,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for fam in ("CODEX", "AGY", "GROK"):
         monkeypatch.delenv(f"COORDINATOR_{fam}_CLI", raising=False)
     (tmp_path / "settings" / "unimatrix" / "agy-plugin" / "skills").mkdir(parents=True)  # agy_grant_guard grants an existing dir only
+    (tmp_path / "settings" / "bin").mkdir()
     return tmp_path / "settings"
 
 
@@ -49,7 +50,7 @@ _GROK_OPS = ("engine_ask.submit", "workflow.fire", "workflow.fire_status", "work
 
 
 def _grok_head(platform="linux", settings_home=None, *, model=True, effort=True) -> list[str]:
-    exe = Path(settings_home or Path.home() / ".coordinator-claude-settings") / "bin" / (
+    exe = Path(settings_home or Path.home() / ".agent-coordinator-settings") / "bin" / (
         "coordinator-invoke.exe" if platform == "win32" else "coordinator-invoke")
     bin_dir = exe.parent
     suffix = ".exe" if platform == "win32" else ""
@@ -69,21 +70,32 @@ def _grok_head(platform="linux", settings_home=None, *, model=True, effort=True)
 def test_grok_workers_may_run_only_named_engine_executables() -> None:
     args = hel._grok_launch_args([], {}, "linux")
     allows = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--allow"]
-    bin_dir = Path.home() / ".coordinator-claude-settings" / "bin"
+    bin_dir = Path.home() / ".agent-coordinator-settings" / "bin"
     assert f"Bash({bin_dir / 'sizing-assemble'}:*)" in allows
     assert f"Bash({bin_dir / 'coordinator-doc-new'}:*)" in allows
     assert not any(r in ("Bash(*)", "Bash") or r.startswith("Bash(*") for r in allows)
     assert all(str(bin_dir) in r for r in allows)
 
 
-def _agy_skills(settings_home=None) -> str:
-    return str(Path(settings_home or os.environ[g.SETTINGS_HOME_KEY])
-               / "unimatrix" / "agy-plugin" / "skills")
+def _agy_unimatrix(settings_home=None) -> str:
+    return str(Path(settings_home or os.environ[g.SETTINGS_HOME_KEY]) / "unimatrix")
 
 
-def _agy_head(cwd=None, settings_home=None) -> list[str]:
-    return ["--add-dir", cwd or os.getcwd(), "--add-dir", str(Path.home() / ".coordinator"),
-            "--add-dir", _agy_skills(settings_home), "--dangerously-skip-permissions"]
+def _agy_bin(settings_home=None) -> str:
+    return str(Path(settings_home or os.environ[g.SETTINGS_HOME_KEY]) / "bin")
+
+
+def _agy_head(cwd=None, settings_home=None, *, model=True, effort=True) -> list[str]:
+    from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
+
+    head = ["--add-dir", cwd or os.getcwd(), "--add-dir", str(Path.home() / ".coordinator"),
+            "--add-dir", _agy_bin(settings_home), "--add-dir", _agy_unimatrix(settings_home),
+            "--dangerously-skip-permissions"]
+    if model:
+        head += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
+    if effort:
+        head += ["--effort", AGY_EM_EFFORT]
+    return head
 
 
 def _run(family="codex", env=None, **kw):
@@ -120,7 +132,7 @@ _CLI_NAME = {"mistral": "vibe"}
 def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.MonkeyPatch) -> None:
     rc, calls, env = _run(family, extra=["-m", "x"])
     assert rc == 0
-    head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(),
+    head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(model=False),
             "mistral": ["--thinking", "high"], "muse": ["exec", "--contributor-mode", "off", "--reasoning-effort", "high"]}.get(family, [])
     cli = f"/bin/{_CLI_NAME.get(family, family)}"
     assert calls == [(cli, [cli, *head, "-m", "x"])]
@@ -320,7 +332,7 @@ def test_windows_grok_never_gets_a_path(tmp_path: Path, capsys: pytest.CaptureFi
 
 def _fake_invoke(home):
     bin_dir = home / "bin"
-    bin_dir.mkdir(parents=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
     exe = bin_dir / ("coordinator-invoke.exe" if os.name == "nt" else "coordinator-invoke")
     exe.write_text("")
     exe.chmod(0o755)
@@ -356,7 +368,19 @@ def test_agy_bin_dir_falls_back_to_default_settings_home_under_home(tmp_path: Pa
     monkeypatch.delenv(g.SETTINGS_HOME_KEY, raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     child = _prepare({"PATH": "x"}, capsys, family="agy", platform="linux")
-    assert str(tmp_path / ".coordinator-claude-settings" / "bin") in child["PATH"].split(os.pathsep)
+    assert str(tmp_path / ".agent-coordinator-settings" / "bin") in child["PATH"].split(os.pathsep)
+
+
+def test_settings_bin_dir_redirects_explicit_legacy_home_to_new_when_new_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    legacy = tmp_path / ".coordinator-claude-settings"
+    legacy.mkdir()
+    env = {g.SETTINGS_HOME_KEY: str(legacy)}
+    assert hel._settings_bin_dir(env) == str(legacy / "bin")
+    (tmp_path / ".agent-coordinator-settings").mkdir()
+    assert hel._settings_bin_dir(env) == str(tmp_path / ".agent-coordinator-settings" / "bin")
+    other = tmp_path / "custom"
+    assert hel._settings_bin_dir({g.SETTINGS_HOME_KEY: str(other)}) == str(other / "bin")
 
 
 @pytest.mark.parametrize("family", ["codex", "grok", "claude"])
@@ -572,17 +596,18 @@ def _skills(tmp_path):
     return skills
 
 
-def test_agy_grants_only_the_plugin_skills_never_the_settings_home_or_engine_root(tmp_path, capsys) -> None:
-    """The measured read set is <settings home>/unimatrix/agy-plugin/skills; the roots themselves stay out."""
+def test_agy_grants_bin_and_unimatrix_never_the_settings_home_or_engine_root(tmp_path, capsys) -> None:
+    """The grant is <settings home>/bin and <settings home>/unimatrix; the roots themselves stay out."""
     skills = _skills(tmp_path)
+    (tmp_path / "sh" / "bin").mkdir()
     env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(tmp_path / "sh"), "COORDINATOR_ENGINE_ROOT": str(tmp_path / "eng")}
     hel.launch("agy", ["-p", "hi"], which=lambda n: None, environ=env, platform="linux",
                prepare_only=True, native_executable="agy", session_id="s1", cwd="w")
     argv = json.loads(capsys.readouterr().out)["argv"]
     granted = [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
-    assert str(skills) in granted
+    assert str(tmp_path / "sh" / "bin") in granted and str(tmp_path / "sh" / "unimatrix") in granted
+    assert str(skills) not in granted
     assert str(tmp_path / "sh") not in granted and str(tmp_path / "eng") not in granted
-    assert str(tmp_path / "sh" / "bin") not in granted
 
 
 def _guarded_launch(tmp_path, stage):
@@ -615,6 +640,42 @@ def test_an_untouched_grant_releases_the_stage_output(tmp_path, capsysbinary) ->
     assert rc == 0 and b"STAGE-RESULT" in capsysbinary.readouterr().out
 
 
+def test_agy_prepare_adds_the_em_model_and_effort_defaults(capsys) -> None:
+    argv = _agy_prepare(capsys, ["-p", "hi"], cwd="w")
+    assert argv.count("--model") == 1 and argv.count("--effort") == 1
+    assert argv[argv.index("--effort") + 1] == "medium"
+    assert argv == ["agy", *_agy_head("w"), "-p", "hi"]
+
+
+@pytest.mark.parametrize("given,absent", [
+    (["--model", "m1"], "--model"), (["-m", "m1"], "--model"), (["--model=m1"], "--model"),
+    (["--effort", "low"], "--effort"), (["--effort=low"], "--effort")])
+def test_agy_callers_model_or_effort_is_never_stacked(capsys, given, absent) -> None:
+    argv = _agy_prepare(capsys, [*given, "-p", "hi"], cwd="w")
+    assert all(a in argv for a in given)
+    forms = ("--model", "-m") if absent == "--model" else ("--effort",)
+    assert sum(a in forms or a.startswith(absent + "=") for a in argv) == 1
+    other = "--effort" if absent == "--model" else "--model"
+    assert argv.count(other) == 1
+    assert "--dangerously-skip-permissions" in argv
+
+
+def test_windows_agy_prepare_path_is_pwsh_shaped_and_keeps_the_settings_bin(tmp_path: Path, home, capsys: pytest.CaptureFixture[str]) -> None:
+    env, inherited, alias, real_dir, bin_dir = _pwsh_env(tmp_path)
+    settings_bin, _ = _fake_invoke(home)
+    env[g.SETTINGS_HOME_KEY] = str(home)
+    entries = _prepare(env, capsys, family="agy")["PATH"].split(os.pathsep)
+    assert entries == [str(bin_dir), str(real_dir), str(settings_bin)]
+    assert str(alias) not in entries
+
+
+def test_windows_agy_prepare_without_real_pwsh_keeps_the_caller_path_plus_settings_bin(tmp_path: Path, home, capsys: pytest.CaptureFixture[str]) -> None:
+    env, inherited, *_ = _pwsh_env(tmp_path, real=False)
+    settings_bin, _ = _fake_invoke(home)
+    env[g.SETTINGS_HOME_KEY] = str(home)
+    assert _prepare(env, capsys, family="agy")["PATH"] == os.pathsep.join([inherited, str(settings_bin)])
+
+
 def test_agy_prepare_without_cwd_grants_the_launchers_cwd(capsys) -> None:
     argv = _agy_prepare(capsys, ["-p", "hi"])
     assert argv[1:3] == ["--add-dir", os.getcwd()]
@@ -636,29 +697,31 @@ def test_agy_callers_explicit_mode_is_kept_without_the_bypass_flag(capsys, mode)
 
 def test_agy_dirs_already_passed_are_not_doubled(capsys) -> None:
     mine = str(Path.home() / ".coordinator")
-    skills = _agy_skills()
-    argv = _agy_prepare(capsys, ["--add-dir", mine, "--add-dir", "w", "--add-dir", skills], cwd="w")
-    assert argv.count("--add-dir") == 3 and argv.count(mine) == 1 and argv.count("w") == 1
-    assert argv.count(skills) == 1
+    uni = _agy_unimatrix()
+    argv = _agy_prepare(capsys, ["--add-dir", mine, "--add-dir", "w", "--add-dir", uni], cwd="w")
+    assert argv.count("--add-dir") == 4 and argv.count(mine) == 1 and argv.count("w") == 1
+    assert argv.count(uni) == 1 and argv.count(_agy_bin()) == 1
 
 
-def test_agy_grants_the_generated_plugin_skills_dir_and_nothing_wider(home, capsys) -> None:
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_agy_grants_settings_home_bin_and_unimatrix_and_nothing_wider(home, capsys, platform) -> None:
     env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(home)}
-    rc = hel.launch("agy", [], which=lambda n: None, environ=env, platform="linux", prepare_only=True,
-                    native_executable="agy", session_id="s1", cwd="w")
+    rc = hel.launch("agy", [], which=lambda n: None, environ=env, platform=platform, prepare_only=True,
+                    native_executable="agy.exe" if platform == "win32" else "agy", session_id="s1", cwd="w")
     assert rc == 0
     argv = json.loads(capsys.readouterr().out)["argv"]
     granted = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--add-dir"]
     skills = home / "unimatrix" / "agy-plugin" / "skills"
-    assert granted.count(str(skills)) == 1
-    for wider in (home, home / "unimatrix", home / "unimatrix" / "agy-plugin"):
-        assert str(wider) not in granted
+    assert granted.count(str(home / "bin")) == 1 and granted.count(str(home / "unimatrix")) == 1
+    assert str(home) not in granted and str(home / "unimatrix" / "agy-plugin") not in granted
 
     def covered(path: Path) -> bool:
         return any(path == Path(d) or Path(d) in path.parents for d in granted)
 
     assert covered(skills / "sizing" / "SKILL.md")
-    assert not covered(home / "unimatrix" / "agy-plugin" / "other.txt")
+    assert covered(home / "bin" / "coordinator-invoke")
+    assert covered(home / "unimatrix" / "unimatrix-send.py")
+    assert not covered(home / "settings.json")
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])

@@ -87,9 +87,9 @@ def test_every_judge_dispatch_carries_the_recorded_pm_verbatim_not_the_lever_tex
     _register_with_pm_verbatim(monkeypatch)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
     script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", prior_run_ids=prior_run_ids, **_JUDGE_KW)
-    _verify_leg(script)
+    verify = _verify_leg(script)
     assert f"PM verbatim (R1):\\n{_PM_WORDS}" in script
-    assert "a lever the plan wrote" not in script
+    assert "a lever the plan wrote" not in verify
     assert "pm-intent.md" in script and "relayed-ask.md" in script and "requirements.md" in script
 
 

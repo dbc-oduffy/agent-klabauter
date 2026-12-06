@@ -1598,7 +1598,7 @@ def test_the_canonical_settings_home_spelling_of_prep_gate_is_not_flagged(home):
     from coordinator_core.bash_guards import block_subagent_destructive_action as guard
 
     command = (
-        f'"${{COORDINATOR_SETTINGS_HOME:-{home}/.coordinator-claude-settings}}/bin/coordinator-invoke" '
+        f'"${{COORDINATOR_SETTINGS_HOME:-{home}/.agent-coordinator-settings}}/bin/coordinator-invoke" '
         "plan.prep_gate '{\"repo_root\":\"/r\",\"plan\":\"docs/plans/p.md\"}'"
     )
     assert guard.check(_blitz_em_bash(command)) is None
@@ -1607,7 +1607,7 @@ def test_the_canonical_settings_home_spelling_of_prep_gate_is_not_flagged(home):
 def test_a_claude_home_fallback_outside_the_documented_default_is_still_flagged():
     from coordinator_core.bash_guards import block_subagent_destructive_action as guard
 
-    command = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-/tmp/evil}/.coordinator-claude-settings}/bin/x" a'
+    command = '"${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-/tmp/evil}/.agent-coordinator-settings}/bin/x" a'
     result = envelope_of(guard.check(_blitz_em_bash(command)), "em")
     assert result is not None
     assert "unresolved" in result["hookSpecificOutput"]["additionalContext"]

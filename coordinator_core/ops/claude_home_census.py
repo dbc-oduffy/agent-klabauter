@@ -43,6 +43,7 @@ if __name__ == "__main__":  # direct `python coordinator_core/ops/claude_home_ce
     if _repo not in sys.path:
         sys.path.insert(0, _repo)
 
+from coordinator_core._settings_home import default_settings_home  # noqa: E402 - after the direct-run sys.path bootstrap
 from coordinator_core.temp_layout import managed_temp_dir  # noqa: E402 - after the direct-run sys.path bootstrap
 
 GENERATES = []
@@ -266,7 +267,7 @@ def census(home: Optional[Path] = None, temp_root: Optional[Path] = None,
             from coordinator_core._settings_home import settings_home
             settings = settings_home()
         except Exception:  # noqa: BLE001
-            settings = Path.home() / ".coordinator-claude-settings"
+            settings = default_settings_home(Path.home())
     folders = []
     for rel in CLAUDE_HOME_FOLDERS:
         if rel == "projects":

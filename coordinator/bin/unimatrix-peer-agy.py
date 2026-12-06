@@ -43,12 +43,12 @@ def leg_endpoint(conversation_id, platform=None):
     return _roster().local_endpoint(f"agy-leg-{conversation_id}", platform)
 
 
-async def agy_turn(leg_sock, tpath, text, timeout=600, interval=1.0, wait_reply=True):
+async def agy_turn(leg_sock, tpath, text, interval=1.0, wait_reply=True, conversation_id=None, is_alive=None):
     """What did agy answer to `text`: baseline the transcript, deliver via the leg, return the reply."""
     mod = _agy()
     sender = globals().get("to_leg") or mod.to_leg
-    return await mod.agy_turn(leg_sock, tpath, text, timeout=timeout, interval=interval, sender=sender,
-                             wait_reply=wait_reply)
+    return await mod.agy_turn(leg_sock, tpath, text, interval=interval, sender=sender,
+                             wait_reply=wait_reply, conversation_id=conversation_id, is_alive=is_alive)
 
 
 def main(argv=None):
@@ -58,7 +58,7 @@ def main(argv=None):
         sys.exit("usage: unimatrix-peer-agy.py <conversation-id> <text>")
     conv, text = argv
     tpath_fn = globals().get("transcript_path") or _agy().transcript_path
-    print(asyncio.run(agy_turn(leg_endpoint(conv), tpath_fn(conv), text)))
+    print(asyncio.run(agy_turn(leg_endpoint(conv), tpath_fn(conv), text, conversation_id=conv)))
     return 0
 
 

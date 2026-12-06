@@ -1221,6 +1221,10 @@ static void door_fail_note_fill(door_fail_note_t *note, const char *detail) {
     note->repeat = door_hook_failure_repeats(tail, (size_t)got, session, kind, g_fail_logged[kind]);
 }
 
+/* Set by a caller that is about to DENY an irreversible-shaped payload: the fail-open line is
+ * still classed irreversible, but the "allowed UNCHECKED" stderr warning would be false. */
+static int g_fail_open_denied;
+
 static void door_log_fail_open(const char *cause) {
     char home[PATH_MAX];
     if (!settings_home_path(home, sizeof home)) return;
@@ -1257,6 +1261,12 @@ static void door_log_fail_open(const char *cause) {
     else session[0] = '\0';
     int kind = door_hook_failure_kind(cause);
     g_fail_logged[kind]++;
+    /* class= is irreversible when the payload is an irreversible-shaped Bash/PowerShell call. */
+    char irr_command[240];
+    irr_command[0] = '\0';
+    int irreversible = g_hook_payload &&
+                       door_payload_irreversible_command(g_hook_payload, g_hook_payload_len,
+                                                         irr_command, sizeof irr_command);
     /* detail= carries the whole cause when cause= clips it at 160. */
     char whole[DOOR_SERVER_ERROR_DETAIL_CAP * 2 + 16];
     char detail_field[sizeof whole + 16] = "";
@@ -1264,17 +1274,24 @@ static void door_log_fail_open(const char *cause) {
     if (strlen(whole) > 160) snprintf(detail_field, sizeof detail_field, "detail=%s ", whole);
     char line[sizeof detail_field + 1200];
     int n = snprintf(line, sizeof line,
-                     "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
+                     "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld class=%s leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
                      ts, session[0] ? session : "-", door_hook_failure_kind_name(kind),
                      !g_door_hook_mode ? DOOR_READ_DEADLINE_MS
                          : g_hook_read_total_ms ? g_hook_read_total_ms : door_hook_read_deadline_ms(),
                      elapsed, g_hook_op[0] ? g_hook_op : "-", (long)getpid(),
-                     g_leg, leg_ms, detail_field, whole, stall_dir);
+                     irreversible ? "irreversible" : "recoverable", g_leg, leg_ms,
+                     detail_field, whole, stall_dir);
     if (n > 0) {
         if ((size_t)n >= sizeof line) { n = (int)sizeof line - 1; line[n - 1] = '\n'; }
         write_all_fd(fd, line, (size_t)n);
     }
     close(fd);
+    if (irreversible && !g_fail_open_denied) {
+        char warning[640];
+        door_irreversible_unchecked_reason(warning, sizeof warning, whole,
+                                           irr_command[0] ? irr_command : NULL);
+        fprintf(stderr, "%s\n", warning);
+    }
 }
 
 static char g_svc_dir[PATH_MAX];
@@ -1517,6 +1534,8 @@ hook_fall_through(int argc, char **argv, const char *engine_root,
 /* Every post-delivery failure of the warm read; the twin of door.c's. */
 static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
                                       const char *engine_root) {
+    g_fail_open_denied = g_door_hook_mode && g_hook_payload &&
+                         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len);
     door_log_fail_open(detail);
     if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
     if (g_door_hook_mode && g_hook_payload &&
@@ -1710,6 +1729,15 @@ static int resolve_fallback_script(const char *engine_root, char *script_path) {
 #define DOOR_DRAIN_WAIT_MS 500
 #define DOOR_DRAIN_POLL_MS 20
 
+/* RESTART GATE -- `<svc_dir>/restart.marker` (`warm/handover.py ::
+ * RESTART_MARKER_NAME`), a zero-byte file the handover holds across the pair
+ * swap. Fresh (mtime within `DOOR_RESTART_MARKER_MAX_AGE_SECS`) means a
+ * successor is about to listen: a missing-socket caller queues for at most
+ * `DOOR_RESTART_WAIT_MS` (clamped by `door_hook_clamp_to_total`), spawns
+ * nothing meanwhile, and retries the socket once on release. */
+#define DOOR_RESTART_MARKER_MAX_AGE_SECS 10.0
+#define DOOR_RESTART_WAIT_MS 10000
+
 /* DEAD-ENGINE NON-HOOK COLD LEG. After RESPAWN ON MISS the cold child is
  * handed `DOOR_COLD_BOOT_WAIT_ENV=DOOR_COLD_BOOT_WAIT_SECS`: it answers the
  * op at once, loudly, instead of sleeping for the booting server. Billed
@@ -1718,25 +1746,35 @@ static int resolve_fallback_script(const char *engine_root, char *script_path) {
 #define DOOR_COLD_BOOT_WAIT_ENV "COORDINATOR_WARM_BOOT_WAIT_SECS"
 #define DOOR_COLD_BOOT_WAIT_SECS "0"
 
-static int door_publish_marker_held(const char *svc_dir) {
+static int door_marker_fresh(const char *svc_dir, const char *name, double max_age) {
     char marker[PATH_MAX];
-    int n = snprintf(marker, sizeof(marker), "%s/publish.marker", svc_dir);
+    int n = snprintf(marker, sizeof(marker), "%s/%s", svc_dir, name);
     if (n < 0 || (size_t)n >= sizeof(marker)) return 0;
     struct stat st;
     if (stat(marker, &st) != 0) return 0;
     double age = difftime(time(NULL), st.st_mtime);
-    return age > -DOOR_PUBLISH_MARKER_MAX_AGE_SECS && age < DOOR_PUBLISH_MARKER_MAX_AGE_SECS;
+    return age > -max_age && age < max_age;
 }
 
-/* 1 iff the marker was held on entry and released within the wait budget (the
- * caller retries the socket once); 0 if not held or still held at deadline. */
+static int door_publish_marker_held(const char *svc_dir) {
+    return door_marker_fresh(svc_dir, "publish.marker", DOOR_PUBLISH_MARKER_MAX_AGE_SECS);
+}
+
+static int door_restart_marker_held(const char *svc_dir) {
+    return door_marker_fresh(svc_dir, "restart.marker", DOOR_RESTART_MARKER_MAX_AGE_SECS);
+}
+
+/* 1 iff publish.marker or restart.marker was held on entry and both released within the wait
+ * budget (the caller retries the socket once); 0 if neither held or still held at deadline. */
 static int door_drain_publish_hold(const char *svc_dir) {
-    if (!door_publish_marker_held(svc_dir)) return 0;
+    int publish = door_publish_marker_held(svc_dir);
+    int restart = door_restart_marker_held(svc_dir);
+    if (!publish && !restart) return 0;
     long long started = monotonic_ms();
-    int wait_ms = door_hook_clamp_to_total(DOOR_DRAIN_WAIT_MS);
+    int wait_ms = door_hook_clamp_to_total(restart ? DOOR_RESTART_WAIT_MS : DOOR_DRAIN_WAIT_MS);
     for (;;) {
         (void)poll(NULL, 0, DOOR_DRAIN_POLL_MS);
-        if (!door_publish_marker_held(svc_dir)) return 1;
+        if (!door_publish_marker_held(svc_dir) && !door_restart_marker_held(svc_dir)) return 1;
         if (monotonic_ms() - started >= wait_ms) return 0;
     }
 }
@@ -1760,7 +1798,7 @@ static void door_maybe_spawn_server(const char *engine_root, const char *svc_dir
  * A stamp that cannot be written (svc dir or lock file unavailable) returns spawn_if_unstampable: the
  * server spawn goes ahead unstamped, since a dead engine left dead is worse than a debounce miss. */
 static int door_claim_spawn_stamp(const char *svc_dir, int spawn_if_unstampable) {
-    if (door_publish_marker_held(svc_dir)) return 0;
+    if (door_publish_marker_held(svc_dir) || door_restart_marker_held(svc_dir)) return 0;
     char lock_path[PATH_MAX];
     if (snprintf(lock_path, sizeof(lock_path), "%s/warm.json.boot.lock", svc_dir) < 0) {
         return 0;
@@ -2018,6 +2056,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
         door_log_cold_leg_kill(irreversible);
         door_restart_engine_async(engine_root);
         if (irreversible) {
+            g_fail_open_denied = 1;
             door_log_fail_open("cold guard gave no verdict within the hook deadline");
             return emit_hook_irreversible_unchecked("cold guard gave no verdict within the hook deadline");
         }

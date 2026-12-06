@@ -294,7 +294,7 @@ def _rmtree(path: Path) -> None:
 
 
 def resolve_sha(repo: Path, ref: str) -> str:
-    """A full sha passes through. Any other ref costs one `git rev-parse` spawn (DR-344 per-use:
+    """A full sha passes through. Any other ref costs one `git rev-parse` spawn (per-use:
     ref resolution has no in-process reader for abbreviations, and it runs once, outside the
     measured window)."""
     if _FULL_SHA.match(ref):
@@ -345,7 +345,7 @@ def _extract_via_git_objects(repo: Path, sha: str, dest: Path) -> None:
 
 def _extract_via_git_archive(repo: Path, sha: str, dest: Path) -> None:
     """Fallback when the object readers cannot walk the tree (e.g. a pack form they do not read).
-    One `git archive` spawn (DR-344 per-use: no in-process equivalent exists for this case),
+    One `git archive` spawn (per-use: no in-process equivalent exists for this case),
     outside the measured window; extracted with `tarfile`."""
     done = run_git(["archive", "--format=tar", sha, TREE_ROOT], cwd=str(repo), binary=True)
     if not done.ok:

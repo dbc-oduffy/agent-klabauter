@@ -328,10 +328,21 @@ def ue_route_for(root: Path) -> Optional[dict]:
     Raises PipelineEmitRefused when the repo is UE but the route cannot resolve: research never
     falls back to the web there.
     """
-    route = _ue_route.route_for(root)
-    if isinstance(route, str):
-        raise PipelineEmitRefused([route])
+    route, refusal = ue_route_state(root)
+    if refusal:
+        raise PipelineEmitRefused([_unroutable_text(refusal)])
     return route
+
+
+def ue_route_state(root: Path) -> tuple[Optional[dict], Optional[str]]:
+    """`(route, refusal)` for `root`: `(None, None)` for a non-UE repo, `(route, None)` when UE research routes,
+    `(None, reason)` when the repo is UE and the route cannot resolve. Never raises; never a web fallback."""
+    route = _ue_route.route_for(root)
+    return (None, route) if isinstance(route, str) else (route, None)
+
+
+def _unroutable_text(refusal: str) -> str:
+    return f"{refusal}; {rc.UE_SKIP_REMEDY}"
 
 
 def _split_entry(entry: object) -> tuple[object, object]:
@@ -363,18 +374,23 @@ def _local_ref_refusal(ref: str, allowlist: Mapping[str, "bool | tuple[str, ...]
 
 
 def _normalize_target(
-    root: Path, entry: object, allowlist: Mapping[str, bool] | None, ue: Optional[Mapping] = None
+    root: Path,
+    entry: object,
+    allowlist: Mapping[str, bool] | None,
+    ue: Optional[Mapping] = None,
+    ue_unroutable: bool = False,
 ) -> tuple[rc.ScoutTarget | None, str]:
     """One target entry as a `ScoutTarget` and "", or None and the refusal.
 
     With `ue` (a UE repo's route) a web target is the UE target; the UE target is refused without it.
+    With `ue_unroutable` (a UE repo whose route cannot resolve) the UE target is admitted and a web target stays web.
     """
     target, ref = _split_entry(entry)
     if not isinstance(target, str) or not isinstance(ref, str):
         return None, "target entry must be a string or a {target, ref} mapping"
     if target not in rc.SCOUT_TARGETS:
         return None, f"target {target!r} is not one of {', '.join(rc.SCOUT_TARGETS)}"
-    if target == rc.UE_SOURCE and not ue:
+    if target == rc.UE_SOURCE and not (ue or ue_unroutable):
         return None, f"target {target!r} is only admitted in a UE-declared repo"
     if target in ("web", rc.UE_SOURCE):
         if ref:
@@ -394,9 +410,17 @@ def _normalize_target(
 
 
 def normalize_scout_questions(
-    root: Path, questions: Sequence[str | Mapping], allowlist: Mapping[str, bool] | None = None
+    root: Path,
+    questions: Sequence[str | Mapping],
+    allowlist: Mapping[str, bool] | None = None,
+    skipped: list[rc.SkippedTarget] | None = None,
 ) -> list[rc.ScoutQuestion]:
     """Each question as a `ScoutQuestion`: a str is one web target; a mapping is validated.
+
+    In a UE repo whose route cannot resolve (`ue_route_state`) each UE target (a bare question's, or an
+    explicit `unreal` one) is dropped and appended to `skipped` (question number, target, reason, remedy),
+    a question left with no target going whole; the call refuses when a UE target has `need: required`
+    or no routable target remains. A target's `need` is validated and never kept in the result.
 
     A mapping carries `text` and either the single `target`/`ref` or a `targets` list (not both),
     each entry `web | repo:<ref> | local:<probe>[:<arg>]` or `{target, ref}`. A repo ref must exist
@@ -407,12 +431,16 @@ def normalize_scout_questions(
     """
     out: list[rc.ScoutQuestion] = []
     reasons: list[str] = []
-    ue = ue_route_for(root)
-    default_target = rc.UE_SOURCE if ue else rc.DEFAULT_SCOUT_TARGET
+    ue, unroutable = ue_route_state(root)
+    default_target = rc.UE_SOURCE if ue or unroutable else rc.DEFAULT_SCOUT_TARGET
+    pending: list[rc.SkippedTarget] = []
     for index, raw in enumerate(questions):
         label = f"scout question {index + 1}"
         if isinstance(raw, str):
-            out.append({"text": raw, "targets": [{"target": default_target, "ref": ""}]})
+            if unroutable:
+                pending.append(_skipped(index, rc.UE_SOURCE, unroutable))
+            else:
+                out.append({"text": raw, "targets": [{"target": default_target, "ref": ""}]})
             continue
         if not isinstance(raw, Mapping):
             reasons.append(f"{label} must be a string or a mapping")
@@ -424,14 +452,22 @@ def normalize_scout_questions(
         if "targets" in raw and ("target" in raw or "ref" in raw):
             reasons.append(f"{label} gives both target/ref and targets; use one")
             continue
-        entries = raw["targets"] if "targets" in raw else [{"target": raw.get("target"), "ref": raw.get("ref")}]
+        entries = raw["targets"] if "targets" in raw else [
+            {"target": raw.get("target"), "ref": raw.get("ref"), rc.QUESTION_TARGET_NEED_KEY: raw.get(rc.QUESTION_TARGET_NEED_KEY)}
+        ]
         if not isinstance(entries, (list, tuple)) or not entries:
             reasons.append(f"{label} targets must be a non-empty list")
             continue
         targets: list[rc.ScoutTarget] = []
+        needs: list[object] = []
         bad = False
         for entry in entries:
-            normal, reason = _normalize_target(root, entry, allowlist, ue)
+            need = entry.get(rc.QUESTION_TARGET_NEED_KEY) if isinstance(entry, Mapping) else None
+            if need is not None and need not in rc.TARGET_NEEDS:
+                reasons.append(f"{label} need {need!r} is not one of {', '.join(rc.TARGET_NEEDS)}")
+                bad = True
+                continue
+            normal, reason = _normalize_target(root, entry, allowlist, ue, bool(unroutable))
             if normal is None:
                 reasons.append(f"{label} {reason}")
                 bad = True
@@ -440,11 +476,39 @@ def normalize_scout_questions(
                 bad = True
             else:
                 targets.append(normal)
-        if not bad:
-            out.append({"text": text, "targets": targets})
+                needs.append(need)
+        if bad:
+            continue
+        if unroutable and any(t["target"] == rc.UE_SOURCE for t in targets):
+            if any(t["target"] == rc.UE_SOURCE and n == "required" for t, n in zip(targets, needs)):
+                reasons.append(f"{label} requires the UE target: {_unroutable_text(unroutable)}")
+                continue
+            pending.append(_skipped(index, rc.UE_SOURCE, unroutable))
+            targets = [t for t in targets if t["target"] != rc.UE_SOURCE]
+            if not targets:
+                continue
+        out.append({"text": text, "targets": targets})
+    if unroutable and not reasons and not out:
+        reasons.append(_unroutable_text(unroutable))
     if reasons:
         raise PipelineEmitRefused(reasons)
+    if skipped is not None:
+        skipped.extend(pending)
     return out
+
+
+def _skipped(index: int, target: str, reason: str) -> rc.SkippedTarget:
+    return {"question": index + 1, "target": target, "reason": reason, "remedy": rc.UE_SKIP_REMEDY}
+
+
+def not_researched_block(skipped: Sequence[rc.SkippedTarget], questions: Sequence[str | Mapping]) -> str:
+    """A `## Not researched` section naming each skipped question (by its text in `questions`) and why; "" when none."""
+    lines = []
+    for item in skipped:
+        raw = questions[item["question"] - 1]
+        text = (raw if isinstance(raw, str) else str(raw.get("text") or "")).strip()
+        lines.append(f"- {text} (not researched: UE leg skipped: {item['reason']})")
+    return "## Not researched\n\n" + "\n".join(lines) + "\n" if lines else ""
 
 
 def multi_ask_preamble(questions: Sequence[rc.ScoutQuestion | str]) -> str:
@@ -509,8 +573,11 @@ def write_ask(
     allowlist: Mapping[str, bool] | None = None,
     research: Mapping | None = None,
     intent: str = "",
+    not_researched: str = "",
 ) -> str:
     """Write `<root>/<scratch_rel>/ask.md` and return its repo-relative POSIX path.
+
+    A non-blank `not_researched` (`not_researched_block`) is appended as the file's last section.
 
     A non-blank `intent` (the slice sizing's own) replaces `ask`, so the file carries the slice's
     intent and questions, never a parent run's ask.
@@ -552,6 +619,8 @@ def write_ask(
                 lines = _target_lines(q)
                 sections.append(f"\n\n## {slug}\n\n" + "".join(f"{line}\n" for line in lines) + ("\n" if lines else "") + q["text"].strip())
             text = head + "".join(sections) + "\n"
+    if not_researched:
+        text = text.rstrip("\n") + "\n\n" + not_researched
     rel = f"{scratch_rel.rstrip('/')}/{ASK_FILE}"
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -869,7 +938,7 @@ def _ref_slug(ref: str) -> str:
 
 
 def _write_brief(root: Path, rel: str, text: str) -> None:
-    if ue_route_for(root) and _ue_route.brief_sends_ue_to_web(text):
+    if any(ue_route_state(root)) and _ue_route.brief_sends_ue_to_web(text):
         raise PipelineEmitRefused([
             f"brief {rel} would send Unreal Engine research to the web; UE research routes to the ue-addon, never the web"
         ])

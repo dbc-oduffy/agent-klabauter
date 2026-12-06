@@ -186,21 +186,21 @@ def test_read_commit_matches_git(repo: Path):
 def test_trailer_round_trip():
     block = format_publish_trailers(round_id="r1", source_head=SHA_A, signature=SHA_B)
     assert block.startswith("\n\n")
-    assert parse_publish_trailers("publish\n" + block) == ("r1", SHA_A, SHA_B, None)
+    assert parse_publish_trailers("publish\n" + block) == ("r1", SHA_A, SHA_B, None, None)
 
 
 def test_trailer_omits_falsy_and_parse_defaults_none():
     block = format_publish_trailers(round_id="r1", source_head=None, signature=None)
-    assert parse_publish_trailers("s" + block) == ("r1", None, None, None)
-    assert parse_publish_trailers("just a subject") == (None, None, None, None)
+    assert parse_publish_trailers("s" + block) == ("r1", None, None, None, None)
+    assert parse_publish_trailers("just a subject") == (None, None, None, None, None)
 
 
 def test_parse_tolerates_trailing_session_id():
     msg = "publish" + format_publish_trailers(round_id="r1", source_head=SHA_A, signature=SHA_B)
     msg += "\n\nSession-Id: abc-123\n"
-    assert parse_publish_trailers(msg) == ("r1", SHA_A, SHA_B, None)
+    assert parse_publish_trailers(msg) == ("r1", SHA_A, SHA_B, None, None)
     joined = msg.replace("\n\nSession-Id", "\nSession-Id")
-    assert parse_publish_trailers(joined) == ("r1", SHA_A, SHA_B, None)
+    assert parse_publish_trailers(joined) == ("r1", SHA_A, SHA_B, None, None)
 
 
 def test_shipped_head_round_trips_and_is_omitted_when_equal_or_falsy():
@@ -208,7 +208,7 @@ def test_shipped_head_round_trips_and_is_omitted_when_equal_or_falsy():
         round_id="r1", source_head=SHA_A, signature=SHA_B, shipped_head=SHA_C
     )
     assert f"Percolate-Shipped-Head: {SHA_C}" in block
-    assert parse_publish_trailers("s" + block) == ("r1", SHA_A, SHA_B, SHA_C)
+    assert parse_publish_trailers("s" + block) == ("r1", SHA_A, SHA_B, SHA_C, None)
     for shipped in (SHA_A, None, ""):
         plain = format_publish_trailers(
             round_id="r1", source_head=SHA_A, signature=SHA_B, shipped_head=shipped

@@ -114,8 +114,9 @@ export async function executeWorkflow(source, requestAgent, emit = () => {}, arg
     work.then(() => active.delete(work), () => active.delete(work));
     return work;
   } : undefined;
-  if (engineOp) Object.defineProperty(engineOp, 'directRun', { value: depth === 0 });
-  if (engineOp && depth === 1 && stagedDigests.get(context.scriptPath) === binding.script_sha256) {
+  const isStagedTwin = depth === 1 && stagedDigests.get(context.scriptPath) === binding.script_sha256;
+  if (engineOp) Object.defineProperty(engineOp, 'directRun', { value: depth === 0 || isStagedTwin });
+  if (engineOp && isStagedTwin) {
     Object.defineProperty(engineOp, 'stagedLateRows', { value: true });
   }
   if (engineOp) Object.defineProperty(engineOp, 'hostGateOwned', { value: depth === 0 && context.hostGateOwned === true });

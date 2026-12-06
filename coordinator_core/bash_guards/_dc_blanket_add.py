@@ -605,7 +605,7 @@ def check_blanket_git_add(
             # a token that is genuinely an existing directory -- a literal
             # file token never reaches this branch, so the common single-
             # file `git add path/to/file` case costs nothing extra, per
-            # DR-344) and refuse if it reaches a path this session did not
+            # the budget) and refuse if it reaches a path this session did not
             # write. Does NOT reuse `_bt_commit_own_pathspec`/its WHETHER-
             # scoped boolean (that function's own docstring: never reuse a
             # WHETHER-scoped boolean as a WHICH-paths answer) -- this is a
@@ -783,7 +783,7 @@ def _bt_add_resolve_subtree_dir_token(
     ``None`` for a root-anchor token (already handled by the caller's
     earlier branches), a literal file token, or a nonexistent path, so the
     per-add ``git`` spawn in `_bt_add_subtree_foreign_paths` only ever
-    fires for the directory shape this chunk targets (DR-344: the common
+    fires for the directory shape this chunk targets (the common
     single-file `git add path/to/file` case must cost nothing extra)."""
     if tok in (".", "./", ":/", ":/.") or tok.startswith(":"):
         return None

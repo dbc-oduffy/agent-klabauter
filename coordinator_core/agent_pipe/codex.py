@@ -9,6 +9,7 @@ import json
 from typing import Optional
 
 from coordinator_core.agent_pipe.contract import classify_exit
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.resolve import resolve_codex
 
 # The run dir is not a git repo; without this codex refuses to start.
@@ -22,11 +23,11 @@ class CodexAdapter:
         self.thread_id: Optional[str] = None
         self.cause: Optional[str] = None
 
-    def spawn_argv(self, prompt: str, conversation: Optional[str] = None) -> list[str]:
-        """`<node> <codex.js> exec --json <prompt>`; a given `conversation` resumes it instead."""
+    def spawn_argv(self, prompt: str, conversation: Optional[str] = None, *, profile: str = "code") -> list[str]:
+        """`<node> <codex.js> exec --json <start_context flags for profile> <prompt>`; a given `conversation` resumes it instead, unreduced."""
         if conversation:
             return self.resume_argv(conversation, prompt)
-        return [*resolve_codex(), "exec", *_BASE_FLAGS, prompt]
+        return [*resolve_codex(), "exec", *_BASE_FLAGS, *reduction("codex", profile), prompt]
 
     def resume_argv(self, conversation: str, text: str) -> list[str]:
         """`<node> <codex.js> exec resume <id> --json <text>`."""

@@ -1334,6 +1334,106 @@ def _is_abs_path_gated(path: str) -> bool:
     return "/briefs/" in p and p.endswith(".md")
 
 
+_VERBATIM_QUOTE_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)(intent|pm_verbatims|relayed_text|source_text)\s*:(.*)$")
+
+
+def _is_sizing_yaml(path: str) -> bool:
+    p = _norm(path)
+    return p.startswith(record_homes.home_rel("sizings") + "/") and p.endswith((".yaml", ".yml"))
+
+
+def _mask_verbatim_quote_fields(text: str) -> str:
+    """`text` with every line of a verbatim PM quote field (intent, pm_verbatims, relayed_text, source_text) blanked.
+
+    Line count is preserved so reported line numbers stay true. A field spans its key line plus the
+    following blank or deeper-indented lines, and, for a block-list value, same-indent `- ` items."""
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        m = _VERBATIM_QUOTE_KEY_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        key_col = len(m.group(1))
+        list_value = not m.group(3).strip()
+        lines[i] = ""
+        j = i + 1
+        while j < len(lines):
+            line = lines[j]
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if stripped and not (indent > key_col or (list_value and indent == key_col and stripped.startswith("- "))):
+                break
+            lines[j] = ""
+            j += 1
+        i = j
+    return "\n".join(lines)
+
+
+_SOURCE_ROOT_TOKEN = "DECLARED_SOURCE_ROOT"
+_SOURCE_ROOT_MIN_SEGMENTS = 2
+_HOME_PARENT_SEGMENTS = frozenset({"users", "home"})
+
+
+def _declared_source_roots(text: str) -> List[str]:
+    """The `local_source_identity.root` value of a plan's frontmatter or a sizing's top level; [] on any parse failure."""
+    if "local_source_identity" not in text:
+        return []
+    try:
+        import yaml
+
+        body = text
+        if text.lstrip().startswith("---"):
+            parts = text.lstrip().split("---", 2)
+            if len(parts) < 3:
+                return []
+            body = parts[1]
+        data = yaml.safe_load(body)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    ident = data.get("local_source_identity")
+    root = ident.get("root") if isinstance(ident, dict) else None
+    return [root.strip()] if isinstance(root, str) and root.strip() else []
+
+
+def _source_root_pattern(root: str) -> Optional["re.Pattern[str]"]:
+    """A regex matching `root` in either separator spelling plus the path tail it prefixes; None for a root too shallow to honour."""
+    lead = len(root) - len(root.lstrip("\\/"))
+    segments = [s for s in re.split(r"[\\/]+", root) if s]
+    named = segments[1:] if re.fullmatch(r"[A-Za-z]:", segments[0] if segments else "") else segments
+    floor = _SOURCE_ROOT_MIN_SEGMENTS + (1 if named and named[0].lower() in _HOME_PARENT_SEGMENTS else 0)
+    if len(segments) < _SOURCE_ROOT_MIN_SEGMENTS or len(named) < floor:
+        return None
+    first = re.escape(segments[0])
+    if re.fullmatch(r"[A-Za-z]:", segments[0]):
+        first = f"[{segments[0][0].lower()}{segments[0][0].upper()}]:"
+    body = r"[\\/]+".join([first] + [re.escape(s) for s in segments[1:]])
+    prefix = r"(?<![A-Za-z0-9_.\-\\/:])" + (r"[\\/]{%d}" % lead if lead else "")
+    return re.compile(
+        prefix + body + r"(?![A-Za-z0-9_\-])(?!\.[A-Za-z0-9])(?P<tail>(?:[\\/][^\s\"'`)\]>,;]*)?)"
+    )
+
+
+def _mask_declared_source_roots(text: str, roots: Sequence[str]) -> str:
+    """`text` with each declared root and the path tail under it replaced by a neutral token; line count is preserved.
+
+    A tail carrying a `..` segment is left unmasked so it still refuses."""
+    for root in roots:
+        pattern = _source_root_pattern(root)
+        if pattern is None:
+            continue
+
+        def _sub(m: "re.Match[str]") -> str:
+            if ".." in re.split(r"[\\/]+", m.group("tail")):
+                return m.group(0)
+            return _SOURCE_ROOT_TOKEN
+
+        text = pattern.sub(_sub, text)
+    return text
+
+
 def abs_path_citation_gate(
     worktree_root: Union[str, Path],
     gate_paths: Sequence[str],
@@ -1352,6 +1452,8 @@ def abs_path_citation_gate(
         if data is None or b"\0" in data:
             continue
         after = data.decode("utf-8", errors="replace")
+        if _is_sizing_yaml(rel):
+            after = _mask_verbatim_quote_fields(after)
         if any(m in after for m in _ABS_PATH_CHEAP_MARKERS):
             hot.append((rel, after))
     if not hot:
@@ -1369,6 +1471,12 @@ def abs_path_citation_gate(
         if rel == CARVE_OUTS_FILENAME:
             continue
         before = _head_text(spine, common_dir, rel) or ""
+        if _is_sizing_yaml(rel):
+            before = _mask_verbatim_quote_fields(before)
+        roots = _declared_source_roots(after)
+        if roots:
+            after = _mask_declared_source_roots(after, roots)
+            before = _mask_declared_source_roots(before, roots)
         for f in new_violations(before, after, rel, carve_outs):
             diagnostics.append(f"{f.file}:{f.line} {f.rule} {f.matched} -- {_ABS_PATH_FIX}")
     if not diagnostics:

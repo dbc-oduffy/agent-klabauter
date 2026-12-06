@@ -3582,6 +3582,18 @@ def test_remote_headless_marked_note_in_ended_list_emits_no_gone() -> None:
     assert "boxB:s9" not in notes
 
 
+def test_remote_unmarked_note_departing_with_a_headless_ended_entry_emits_no_gone() -> None:
+    snap = _ended_snapshot("s9")
+    snap["boxB"]["ended"][0]["headless"] = True
+    (_p, _d, notes, _io), emitted = _xbox_poll(
+        {"peer-1": False, "boxB:s9": False},
+        snap,
+        prev_names={"boxB:s9": {"name": "n-s9", "last_seen": _XBOX_NOW.timestamp() - 60}},
+    )
+    assert emitted == []
+    assert not notes.get("boxB:s9", {}).get("gone_reported")
+
+
 def test_remote_headless_row_is_never_a_peer_and_unmarked_row_is() -> None:
     snap = _xbox_snapshot(boxB=(True, [("s9", 11), ("s8", 12)]))
     snap["boxB"]["sessions"][0]["headless"] = True

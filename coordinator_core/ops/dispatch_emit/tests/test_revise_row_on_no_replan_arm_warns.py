@@ -30,6 +30,7 @@ def _live(repo, run_id, tshirt, monkeypatch):  # noqa: F811
     rl.start(repo, run_id)
     rl.bind(repo, run_id, SIZING_REL)
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
 
 
 @pytest.mark.parametrize("tshirt", ["XS", "S"])

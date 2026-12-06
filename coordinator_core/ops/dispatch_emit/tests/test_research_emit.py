@@ -134,9 +134,9 @@ def test_deep_yields_the_roster_roles_plus_a_specialist_per_source():
     assert [p for p, _ in segs] == ["unblock"]
     roster = segs[0][1].lists["roster"]
     assert roster == (
-        {"slug": "diagnose", "agent_type": "general-purpose"},
-        {"slug": "decompose", "agent_type": "general-purpose"},
-        {"slug": "challenge", "agent_type": "general-purpose"},
+        {"slug": "diagnose", "agent_type": "coordinator:spike-worker"},
+        {"slug": "decompose", "agent_type": "coordinator:spike-worker"},
+        {"slug": "challenge", "agent_type": "coordinator:spike-worker"},
         {"slug": "web", "agent_type": "coordinator:research-specialist"},
         {"slug": "repo", "agent_type": "coordinator:repo-specialist"},
     )

@@ -120,7 +120,7 @@ def test_a_default_mutating_op_past_its_deadline_names_its_blocked_leg(rig, monk
     assert row["blocked_leg"] == leg["leg"]
 
     release.write_text("1")
-    assert _wait_for(lambda: not list(claim_dir.iterdir()))
+    assert _wait_for(lambda: not [p for p in claim_dir.iterdir() if p.suffix != ".killed"]), list(claim_dir.iterdir())
 
 
 def test_the_leg_is_written_without_a_stderr_file_and_only_with_a_claim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

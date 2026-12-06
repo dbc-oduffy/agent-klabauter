@@ -58,7 +58,7 @@ Axes compared:
     /plan-doc shaped, and the citation itself must be NAMESPACE-QUALIFIED
     — a literal `coordinator/bin/<name>` or `templates/bin/<name>` prose
     form, or the settings-home-forwarder-seam expansion (`${COORDINATOR_
-    SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/<name>`) — see
+    SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/<name>`) — see
     `_DOE_BIN_TOKEN_RE`. A bare `bin/<name>` with no namespace qualifier is
     deliberately NOT treated as demand (see `_is_namespace_qualified_
     citation`'s own docstring for why: it is structurally indistinguishable
@@ -264,7 +264,7 @@ def _is_namespace_qualified_citation(text: str, bin_start: int) -> bool:
     boundary before that segment, so `othercoordinator/bin/` cannot
     masquerade as a `coordinator/` citation), or by the settings-home
     -forwarder-seam expansion's closing `}/` (e.g. `${COORDINATOR_SETTINGS_
-    HOME:-$HOME/.coordinator-claude-settings}/bin/<name>`).
+    HOME:-$HOME/.agent-coordinator-settings}/bin/<name>`).
 
     Callers MUST still apply `_is_system_path_citation` as a separate
     exclusion -- `${HOME}/bin/<name>` (a recognized non-oracle marker) ends

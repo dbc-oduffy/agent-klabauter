@@ -33,7 +33,7 @@ _CHECK_HEADS = r"(?:python3?|py|pytest|node|pwsh|powershell|bash|sh)\b"
 _BACKTICKED_COMMAND = re.compile(r"`(?!" + _CHECK_HEADS + r")[A-Za-z_][\w\-]*(?:\s+[^\s`/\\]+)+`")
 # An interpreter running a script at any repo path (`python Tools/verify_prebuild.py`) is both.
 _SCRIPT_RUN = re.compile(
-    r"\b(?:python3?|py|node|pwsh|powershell|bash|sh)(?:\s+-[\w\-]+)*\s+[\w.\-/\\]+\.(?:py|mjs|js|ps1|sh)\b",
+    r"\b(?:python3?|py|node|tsx|ts-node|bun|deno|pwsh|powershell|bash|sh)(?:\s+-[\w\-]+)*\s+[\w.\-/\\]+\.(?:py|mjs|js|ts|ps1|sh)\b",
     re.IGNORECASE,
 )
 

@@ -300,7 +300,7 @@ def test_fire_carries_a_backend_equal_to_the_callers_family(params, seen, monkey
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
         lambda p, repo_root=None: calls.append(p) or {"fire_id": "f1"},
     )
-    _dispatch({**params, "caller": f"{backend}-em", "fire": True, "backend": backend})
+    _dispatch({**params, "caller": f"{backend}-em", "fire": True, "backend": backend, "executor": "headless"})
     assert [c["backend"] for c in calls] == [backend]
 
 
@@ -315,7 +315,7 @@ def test_omitted_backend_follows_the_callers_family(params, seen, monkeypatch: p
         lambda p, repo_root=None: calls.append(p) or {"fire_id": "f1"},
     )
     assert "backend" not in params
-    _dispatch({**params, "caller": caller})
+    _dispatch({**params, "caller": caller, "executor": "headless"})
     assert [c["backend"] for c in calls] == [expected]
 
 
@@ -336,7 +336,7 @@ def test_session_family_beats_the_callers_named_family(params, seen, session_fam
         lambda p, repo_root=None: calls.append(p) or {"fire_id": "f1"},
     )
     session_family["family"] = "claude"
-    _dispatch({**params, "caller": "grok-em"})
+    _dispatch({**params, "caller": "grok-em", "executor": "headless"})
     assert [c["backend"] for c in calls] == ["claude"]
 
 
@@ -853,6 +853,24 @@ def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(pa
     }
 
 
+def test_a_native_route_queued_submission_is_not_a_headless_runner(params, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire import native_route
+
+    payloads: list[dict] = []
+    monkeypatch.setattr(op, "_start_route", lambda *a: native_route.NativeRoute(native_route.NATIVE, "claude", "claude-code-env"))
+    def evaluate(payload):
+        payloads.append(payload)
+        envelope = rewrite_input("PreToolUse", {"scriptPath": "/x/spooled.mjs"}, "QUEUED as sp1 behind run-live")
+        envelope["hookSpecificOutput"]["permissionDecision"] = "allow"
+        envelope["hookSpecificOutput"]["queued"] = {"spool_id": "sp1", "blockers": []}
+        return envelope
+
+    monkeypatch.setattr(hook, "evaluate", evaluate)
+    result = _dispatch({**params, "after_run": {"run_id": "run-live"}})
+    assert result["queued"] is True
+    assert payloads[0]["queue_fire"]["headless_runner"] is False
+
+
 MUSE_SID = "11111111-2222-3333-4444-555555555555"
 
 
@@ -1102,6 +1120,96 @@ def test_claude_em_naming_another_session_or_not_an_em_stays_unresolved(tmp_path
     child = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
     assert child["refused"] == "bad-request" and "caller" in child["reason"]
     assert seen == []
+
+
+def _git(root: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                   check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+@pytest.fixture
+def dirty_repo(tmp_path: Path) -> Path:
+    """A git repo whose worktree holds a dirty draft, a dirty co-tenant file, a clean file, and a minted run.json."""
+    _git(tmp_path, "init", "-q")
+    for rel in ("src/draft.py", "src/cotenant.py", "src/clean.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("base\n", encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    (tmp_path / "src/draft.py").write_text("base\ndraft line\n", encoding="utf-8")
+    (tmp_path / "src/cotenant.py").write_text("base\nother session\n", encoding="utf-8")
+    run_json = tmp_path / "state/warp/run-abc123/run.json"
+    run_json.parent.mkdir(parents=True)
+    run_json.write_text("{}\n", encoding="utf-8")
+    return tmp_path
+
+
+def _adopted(root: Path) -> dict:
+    return json.loads((root / "state/warp/run-abc123/run.json").read_text(encoding="utf-8")).get("adopted_draft", {})
+
+
+def test_an_ask_naming_an_existing_draft_records_only_that_dirty_path(dirty_repo, params, seen) -> None:
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    params["ask"] = "preserve and complete the existing draft in src/draft.py"
+    result = _dispatch({**params, "fire": False})
+    assert result["run_id"] == "run-abc123"
+    assert _adopted(dirty_repo) == {"src/draft.py": blob_sha((dirty_repo / "src/draft.py").read_bytes())}
+
+
+def test_an_ask_naming_a_clean_file_or_no_path_records_nothing(dirty_repo, params, seen) -> None:
+    params["ask"] = "tidy src/clean.py and the rest"
+    _dispatch({**params, "fire": False})
+    assert _adopted(dirty_repo) == {}
+    params["ask"] = "preserve and complete the existing draft"
+    _dispatch({**params, "fire": False})
+    assert _adopted(dirty_repo) == {}
+
+
+def test_an_ask_naming_a_plan_adopts_the_dirty_paths_of_its_writes(dirty_repo, params, seen) -> None:
+    plan = dirty_repo / "docs/plans/p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("- id: C1\n  writes: [src/draft.py, src/clean.py]\n", encoding="utf-8")
+    params["ask"] = "continue docs/plans/p.md"
+    _dispatch({**params, "fire": False})
+    assert set(_adopted(dirty_repo)) == {"src/draft.py", "docs/plans/p.md"}
+
+
+def test_a_missing_run_record_leaves_the_submit_whole(dirty_repo, params, seen) -> None:
+    (dirty_repo / "state/warp/run-abc123/run.json").unlink()
+    params["ask"] = "finish src/draft.py"
+    result = _dispatch({**params, "fire": False})
+    assert result["run_id"] == "run-abc123" and "refused" not in result
+    assert not (dirty_repo / "state/warp/run-abc123/run.json").exists()
+
+
+def test_the_adoption_costs_one_batched_status_not_one_spawn_per_path(dirty_repo, params, seen, monkeypatch) -> None:
+    from coordinator_core.git import run as git_run
+
+    calls: list = []
+    real = git_run.run_git
+    monkeypatch.setattr(git_run, "run_git", lambda args, **kw: (calls.append(list(args)), real(args, **kw))[1])
+    params["ask"] = "finish src/draft.py src/cotenant.py src/clean.py"
+    _dispatch({**params, "fire": False})
+    assert set(_adopted(dirty_repo)) == {"src/draft.py", "src/cotenant.py"}
+    assert [c for c in calls if "hash-object" in c] == []
+    assert len([c for c in calls if "status" in c]) <= 1
+
+
+def test_a_failed_adoption_record_warns_on_stderr_and_leaves_the_submit_whole(dirty_repo, params, seen, monkeypatch, capsys) -> None:
+    from coordinator_core.ops.dispatch_emit import adopted_draft
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(adopted_draft, "record_adoption", boom)
+    params["ask"] = "finish src/draft.py"
+    result = _dispatch({**params, "fire": False})
+    assert result["run_id"] == "run-abc123" and "refused" not in result
+    assert "adopted-draft record skipped: RuntimeError: disk full" in capsys.readouterr().err
+    assert _adopted(dirty_repo) == {}
 
 
 AGY_SID = "bbbbbbbb-1111-2222-3333-444444444444"

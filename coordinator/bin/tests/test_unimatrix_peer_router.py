@@ -1534,6 +1534,16 @@ def grok_root_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
+def _grok_root_rows(home, rows):
+    """Write grok's registry plus, per live row, the summary.json an interactive root writes (no `session_kind`)."""
+    from _unimatrix.adapters import grok as grok_adapter
+    for row in rows:
+        path = grok_adapter.session_updates_path(home, row["cwd"], row["session_id"]).with_name("summary.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"info": {"cwd": row["cwd"], "id": row["session_id"]}}), encoding="utf-8")
+    (home / "active_sessions.json").write_text(json.dumps(rows), encoding="utf-8")
+
+
 def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box, grok_root_env):
     async def go():
         home = box / "grok"
@@ -1543,7 +1553,7 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box, grok_
         sid = "0123abcd-1111-2222-3333-444455556666"
         rows = [{"session_id": sid, "cwd": str(repo), "pid": os.getpid()},
                 {"session_id": "dead0000-1111", "cwd": str(repo), "pid": _dead_pid()}]
-        (home / "active_sessions.json").write_text(json.dumps(rows), encoding="utf-8")
+        _grok_root_rows(home, rows)
         r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
                       endpoint_dir=box / "eps", adapters=echo_adapters(), grok_home=home)
         await r.start()
@@ -1567,7 +1577,7 @@ def test_live_discovered_scans_grok_registry(tmp_path, grok_root_env):
     sid = "feedbeef-1111-2222-3333-444455556666"
     rows = [{"session_id": sid, "cwd": str(tmp_path / "proj"), "pid": os.getpid()},
             {"session_id": "dead0000-1111", "cwd": str(tmp_path / "proj"), "pid": _dead_pid()}]
-    (home / "active_sessions.json").write_text(json.dumps(rows), encoding="utf-8")
+    _grok_root_rows(home, rows)
 
     async def go():
         return pr.Router([], sessions_dir=tmp_path / "s", state_dir=tmp_path / "st",
@@ -1617,6 +1627,101 @@ def test_grok_alias_refresh_projects_onto_held_peer_and_free_name_drops_taken_al
     assert got["name"] == "grok-myrepo-2" and got["aliases"] == ["free"]
 
 
+def test_footer_snapshot_matches_routes_before_and_after_sibling_exit(box, grok_root_env, monkeypatch):
+    from coordinator_core.tui_status import fields
+
+    home = box / "grok"
+    repo = box / "proj"
+    home.mkdir()
+    repo.mkdir()
+    state_dir = box / "router"
+    monkeypatch.setattr(fields, "peers_path", lambda: box / "peers.json")
+    registry = home / "active_sessions.json"
+    old, survivor = "01a1c000-sibling", "01a1c001-sibling"
+    live_pids = {900001: 1, 900002: 2}
+    _grok_root_rows(home, [
+        {"session_id": sid, "cwd": str(repo), "pid": pid}
+        for sid, pid in zip((old, survivor), live_pids)
+    ])
+    roster = pr._roster()
+    real_alive = roster.pid_alive
+    fake_pids = set(live_pids)
+    monkeypatch.setattr(roster, "pid_alive", lambda pid: pid in live_pids if pid in fake_pids else real_alive(pid))
+    grok = pr._sibling("unimatrix-peer-grok.py", "unimatrix_peer_grok")
+    real_start = grok._proc().proc_start
+    monkeypatch.setattr(grok._proc(), "proc_start",
+                        lambda pid, *args: str(live_pids[pid]) if pid in fake_pids else real_start(pid, *args))
+
+    def read():
+        return tuple(fields.resolve_name("grok", [sid]) for sid in (old, survivor))
+
+    assert read() == (None, None)
+    real_write = roster.write_json_atomic
+    previous = []
+
+    def write(path, data):
+        if Path(path) == state_dir / "footer-routes.json":
+            reader = threading.Thread(target=lambda: previous.append(read()))
+            reader.start()
+            reader.join(timeout=2)
+            assert not reader.is_alive()
+        real_write(path, data)
+
+    monkeypatch.setattr(roster, "write_json_atomic", write)
+
+    async def go():
+        received = []
+
+        async def deliver(peer, body):
+            received.append((peer["target"], body))
+            return "received"
+
+        async def cli(*args):
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, str(BIN / "unimatrix-send.py"), "--endpoint-dir", str(box / "eps"), *args,
+                env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(box / "settings"),
+                     "CLAUDE_CONFIG_DIR": str(box / "claude"), "CODEX_HOME": str(box / "codex"),
+                     "GROK_HOME": str(home), "CODEX_THREAD_ID": THR_1},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            output, error = await process.communicate()
+            assert process.returncode == 0, error.decode()
+            return output.decode()
+
+        def router():
+            sender = {"name": "codex-fixture", "vendor": "codex", "target": THR_1, "codexPid": os.getpid()}
+            return pr.Router([sender], sessions_dir=box / "sessions", state_dir=state_dir, endpoint_dir=box / "eps",
+                             grok_home=home, adapters={**echo_adapters(), "grok": deliver})
+
+        r = router()
+        await r.start()
+        try:
+            assert read() == ("grok-proj", "grok-proj-2")
+            listing = await cli("--list")
+            assert "grok-proj\t" in listing and "grok-proj-2\t" in listing
+            for address in ("grok-proj-2", r.peers["grok-proj-2"]["aliases"][0]):
+                assert "received" in await cli("--to", address, "proof-nonce")
+            assert len(received) == 2 and all(sid == survivor and "proof-nonce" in body for sid, body in received)
+            del live_pids[900001]
+            await r.refresh_discovered()
+            assert read() == (None, "grok-proj-2")
+        finally:
+            await r.stop()
+
+        replacement = router()
+        await replacement.start()
+        try:
+            assert read() == (None, "grok-proj-2")
+            listing = await replacement._dispatch({"op": "list"})
+            assert "grok-proj-2" in listing["reachable"]
+            assert "grok-proj" not in listing["reachable"]
+        finally:
+            await replacement.stop()
+
+    run(go())
+    assert previous == [(None, None), ("grok-proj", "grok-proj-2"), (None, "grok-proj-2")]
+
+
 def test_grok_send_keeps_the_pre_change_receipt_shape(box):
     async def go():
         home = box / "grok"
@@ -1624,8 +1729,7 @@ def test_grok_send_keeps_the_pre_change_receipt_shape(box):
         repo = box / "myrepo"
         (repo / ".git").mkdir(parents=True)
         sid = "0123abcd-1111-2222-3333-444455556666"
-        (home / "active_sessions.json").write_text(
-            json.dumps([{"session_id": sid, "cwd": str(repo), "pid": os.getpid()}]), encoding="utf-8")
+        _grok_root_rows(home, [{"session_id": sid, "cwd": str(repo), "pid": os.getpid()}])
 
         async def grok(peer, text):
             return "grok heard"
@@ -1977,6 +2081,43 @@ def test_transport_return_drops_a_body_already_relayed_by_its_destination(dirs, 
     assert len(sent) == 1
 
 
+def _reply_via_peer(r, em_sock, text):
+    r.peers["codex-a"] = {"name": "codex-a", "vendor": "codex", "target": THR_1}
+    origin_id = r._transport_identity("em")
+    run(r._route_peer_reply("codex-a", text, em_sock, "em", "em", None, origin_id, set()))
+
+
+@portable
+def test_a_reply_delivered_directly_is_not_forwarded_again_by_the_transport_face(dirs, monkeypatch):
+    r, sent, em_sock = _transport_router(dirs, monkeypatch)
+    other = str(dirs / "other.sock")
+    _reply_via_peer(r, em_sock, "answer")
+    assert [e for e, _ in sent] == [em_sock]
+    body = "[reply] codex-a: answer"
+    run(r.handle_transport_inbound("t", pr._contract().build_frame(other, "other", body)))
+    assert len(sent) == 1
+    run(r.handle_transport_inbound("t", pr._contract().build_frame(other, "other", body)))
+    assert len(sent) == 2, "a repeat of the reply is a new delivery, not the already-delivered one"
+
+
+@portable
+def test_a_direct_reply_noted_with_surrounding_whitespace_still_matches_its_transport_copy(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    r._note_direct_reply("  [reply] codex-a: answer \n", "ep")
+    assert r._seen_direct_reply("[reply] codex-a: answer", "ep") is True
+    assert r._seen_direct_reply("[reply] codex-a: answer", "ep") is False
+
+
+@portable
+def test_a_transport_reply_never_delivered_directly_and_a_plain_message_still_forward(dirs, monkeypatch):
+    r, sent, em_sock = _transport_router(dirs, monkeypatch)
+    other = str(dirs / "other.sock")
+    _reply_via_peer(r, em_sock, "answer")
+    run(r.handle_transport_inbound("t", pr._contract().build_frame(other, "other", "[reply] codex-a: different")))
+    run(r.handle_transport_inbound("t", pr._contract().build_frame(other, "other", "hello")))
+    assert len(sent) == 3
+
+
 @portable
 def test_hop_chain_names_the_leading_relays_outermost_first():
     assert pr.hop_chain("[forwarded message from a] [b via Unimatrix transport] x") == ["a", "b"]
@@ -2053,10 +2194,15 @@ def test_physical_and_named_transport_returns_survive_restart_at_capacity(box, m
             assert first["ok"], first
             face = first["sender"]
             endpoint = r.endpoint_of(face)
-            old_token = pr._roster().recipient_token(endpoint, r.sessions_dir)
+            assert face not in r.transport_servers and face in r.transport_origins
             before = await send("beta", face, "first return")
             assert before["ok"] and before["sender"] == face
             await until(lambda: len(a.frames) == 1)
+            await r.stop()
+            r = make_router(box, {}, peers=[])
+            await r.start()
+            assert set(r.transport_servers) == {face}
+            old_token = pr._roster().recipient_token(endpoint, r.sessions_dir)
             await r.stop()
             r = make_router(box, {}, peers=[])
             await r.start()
@@ -2081,7 +2227,7 @@ def test_physical_and_named_transport_returns_survive_restart_at_capacity(box, m
             assert not (await send("alpha", face, "wrong receiver"))["ok"]
             await r.handle_transport_inbound(face, frame)
             assert len(a.frames) == len(b.frames) == 2
-            assert set(r.transport_servers) == {face}
+            assert not r.transport_servers and face in r.transport_released and face in r.transport_origins
         finally:
             await r.stop()
             a.close()
@@ -2288,6 +2434,33 @@ def test_list_op_names_peers_and_live_sessions_but_not_the_router_faces(box, mon
         finally:
             s.close()
             await r.stop()
+    run(go())
+
+
+def test_footer_snapshot_uses_the_listed_local_codex_route_with_a_native_session_id(box, monkeypatch):
+    from coordinator_core.tui_status import fields
+
+    r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "router", endpoint_dir=box / "eps",
+                  adapters=echo_adapters())
+    monkeypatch.setattr(fields, "peers_path", lambda: box / "peers.json")
+    monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda endpoint: endpoint == "live-endpoint")
+    rows = [{"name": "codex-native", "vendor": "codex", "session_id": THR_1,
+             "pid": os.getpid(), "messagingSocketPath": "live-endpoint"},
+            {"name": "codex-unreachable", "vendor": "codex", "session_id": THR_2,
+             "pid": os.getpid(), "messagingSocketPath": "closed-endpoint"}]
+    monkeypatch.setattr(r, "_session_rows", lambda: rows)
+
+    async def go():
+        assert fields.resolve_name("codex", [THR_1]) is None
+        await r.start()
+        try:
+            listing = await r._dispatch({"op": "list"})
+            assert listing["reachable"] == ["codex-native"]
+            assert fields.resolve_name("codex", [THR_1]) == "codex-native"
+            assert fields.resolve_name("codex", [THR_2]) is None
+        finally:
+            await r.stop()
+
     run(go())
 
 
@@ -2645,8 +2818,7 @@ def test_grok_explicit_send_is_stamped_with_its_roster_name_and_replies_route_ba
         repo = box / "myrepo"
         (repo / ".git").mkdir(parents=True)
         sid = "0123abcd-1111-2222-3333-444455556666"
-        (home / "active_sessions.json").write_text(
-            json.dumps([{"session_id": sid, "cwd": str(repo), "pid": os.getpid()}]), encoding="utf-8")
+        _grok_root_rows(home, [{"session_id": sid, "cwd": str(repo), "pid": os.getpid()}])
         seen = []
 
         async def grok(peer, text):
@@ -2912,6 +3084,97 @@ def test_router_send_cli_carries_claude_session_binding(monkeypatch):
                         (requests.append(request) or {"ok": True, "reply": "delivered"}))
     assert pr.cmd_send(["agy-a", "nonce"]) == 0
     assert requests[0]["as_target"] == "native-session"
+
+
+def test_duplicate_rows_of_one_live_session_bind_the_endpoint_that_exists(box):
+    async def go():
+        receiver = FakeSender(str(box / "claude.sock"))
+        row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
+        (box / "sessions" / "live.json").write_text(json.dumps({**row, "messagingSocketPath": receiver.path}))
+        (box / "sessions" / "old.json").write_text(json.dumps({**row, "messagingSocketPath": str(box / "gone.sock")}))
+        seen = []
+        r = make_router(box, echo_adapters(seen))
+        await r.start()
+        try:
+            result = await r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                                        "to": "agy-a", "text": "nonce-dup"})
+            assert result["ok"] and "--to example-game-repo-92" in seen[0][1]
+        finally:
+            receiver.close()
+            await r.stop()
+    run(go())
+
+
+def test_ambiguous_sender_refusal_names_every_candidate_and_the_fix(dirs):
+    row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
+    (dirs / "sessions" / "one.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/a.sock"}))
+    (dirs / "sessions" / "two.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/b.sock"}))
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"] and seen == []
+    assert "example-game-repo-92@/s/a.sock" in result["error"] and "example-game-repo-92@/s/b.sock" in result["error"]
+    assert "SendMessage" in result["error"] and result["error"] != "no unique live sender binding; use native SendMessage"
+
+
+def test_unmatched_sender_refusal_names_live_sessions_and_the_fix(dirs):
+    other = {"name": "claude-em", "sessionId": "someone-else", "pid": os.getpid(),
+             "messagingSocketPath": "/s/em.sock", "vendor": "claude"}
+    (dirs / "sessions" / "em.json").write_text(json.dumps(other))
+    r = make_router(dirs, echo_adapters([]))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"]
+    assert "native-session" in result["error"] and "claude-em" in result["error"]
+    assert "restart the session" in result["error"]
+
+
+def test_unmatched_sender_refusal_caps_the_live_session_names(dirs):
+    for i in range(11):
+        row = {"name": f"claude-{i:02d}", "sessionId": f"other-{i}", "pid": os.getpid(),
+               "messagingSocketPath": f"/s/{i}.sock", "vendor": "claude"}
+        (dirs / "sessions" / f"s{i:02d}.json").write_text(json.dumps(row))
+    r = make_router(dirs, echo_adapters([]))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"]
+    assert "claude-09" in result["error"] and "claude-10" not in result["error"]
+
+
+def test_detached_codex_turn_acks_at_the_echo_and_delivers_the_late_reply(box):
+    async def go():
+        echoed, finish = asyncio.Event(), asyncio.Event()
+
+        async def codex(peer, text):
+            peer["on_echoed"]()
+            echoed.set()
+            await finish.wait()
+            return "late reply"
+
+        r = make_router(box, {**echo_adapters(), "codex": codex})
+        await r.start()
+        try:
+            late, addressed = [], {}
+            r.addressed["codex-a"] = [addressed]
+            item = {"msgs": [{"id": "m1", "received": time.time(), "sender": "s", "text": "t"}],
+                    "text": "t", "echoed": False}
+            r.outbox.setdefault("codex-a", {"inflight": None, "held": [], "failed": [], "p": r.peers["codex-a"]})
+            r.outbox["codex-a"]["inflight"] = item
+
+            async def on_reply(reply):
+                late.append(reply)
+
+            ack = await r._run_detached("codex-a", item, lambda: None, on_reply, addressed)
+            assert ack == {"injected": True, "msg_id": "m1", "detached": True}
+            assert late == [] and r.addressed.get("codex-a") == [addressed]
+            finish.set()
+            await until(lambda: late)
+            assert late == ["late reply"]
+            await until(lambda: "codex-a" not in r.addressed)
+        finally:
+            await r.stop()
+    run(go())
 
 
 def test_codex_timeout_marker_is_not_forwarded_as_a_reply(box):
@@ -3247,8 +3510,10 @@ def test_serve_retains_its_peers_registry_for_holder_refresh(tmp_path, monkeypat
     registry.write_text("[]", encoding="utf-8")
     monkeypatch.setattr(pr, "default_peers_file", lambda: registry)
     seen = []
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(pr._core_module("singleton"), "_held", [])
 
-    async def serve(router):
+    async def serve(router, box_lock=None):
         seen.append(Path(router.peers_file))
 
     monkeypatch.setattr(pr, "serve", serve)
@@ -3610,17 +3875,29 @@ def test_short_machine_a_alias_resolves_current_mirror_and_refuses_collision(dir
 
 @portable
 def test_name_dot_box_id_resolves_a_mirror_labelled_by_address_and_stays_ambiguous_on_collision(dirs):
-    row = {"name": "agent-a.192-168-0-192", "unimatrixBox": "Machine-a", "unimatrixRemote": "192.168.0.192",
+    row = {"name": "agent-a.machine-a", "unimatrixBox": "Machine-a", "unimatrixRemote": "machine-a.local",
            "pid": os.getpid(), "messagingSocketPath": "/s/machine-a.sock", "sessionId": "first"}
     (dirs / "sessions" / "far.json").write_text(json.dumps(row))
     router = pr.Router([], sessions_dir=dirs / "sessions", state_dir=dirs / "state", endpoint_dir=dirs / "eps", adapters={})
     assert router.resolve_sender("agent-a.machine-a") == "/s/machine-a.sock"
-    assert router.resolve_sender("agent-a.192-168-0-192") == "/s/machine-a.sock"
+    assert router.resolve_sender("agent-a.Machine-a") == "/s/machine-a.sock"
     assert router.resolve_sender("agent-a.otherbox") == ""
-    second = {**row, "name": "agent-a.192-168-0-192", "messagingSocketPath": "/s/other.sock", "sessionId": "second"}
+    second = {**row, "name": "agent-a.machine-a", "messagingSocketPath": "/s/other.sock", "sessionId": "second"}
     (dirs / "sessions" / "far2.json").write_text(json.dumps(second))
     assert router.resolve_sender("agent-a.machine-a") == ""
     assert "ambiguous" in router.last_refusal
+
+
+@portable
+def test_name_dot_box_name_resolves_an_ip_keyed_row_exactly_and_leaves_a_cased_spelling_to_the_fold(dirs):
+    row = {"name": "agent-a.192-168-0-144", "unimatrixBox": "gipsy", "unimatrixRemote": "192.168.0.144",
+           "pid": os.getpid(), "messagingSocketPath": "/s/gipsy.sock", "sessionId": "first"}
+    (dirs / "sessions" / "far.json").write_text(json.dumps(row))
+    router = pr.Router([], sessions_dir=dirs / "sessions", state_dir=dirs / "state", endpoint_dir=dirs / "eps", adapters={})
+    assert router.resolve_sender("agent-a.gipsy") == "/s/gipsy.sock"
+    for spelled in ("agent-a.Gipsy", "agent-a.GIPSY"):
+        assert router.resolve_sender(spelled) == ""
+    assert router.resolve_sender("agent-a.machine-a") == ""
 
 
 @portable
@@ -4390,61 +4667,220 @@ def test_a_remote_muse_session_row_is_listed_and_addressable_on_this_box(box, fa
     run(go())
 
 
-def test_duplicate_rows_of_one_live_session_bind_the_endpoint_that_exists(box):
+@pytest.fixture(scope="module")
+def dead_pid():
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _grok_peer(name, host_pid):
+    return {"name": name, "vendor": "grok", "target": f"{name}-t", "pid": host_pid, "cwd": "/tmp"}
+
+
+@pytest.fixture
+def host_process():
+    children = []
+
+    def spawn():
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        children.append(child)
+        return child
+    yield spawn
+    for child in children:
+        child.kill()
+        child.wait()
+
+
+def test_gone_peer_face_is_retired_and_its_record_unlinked_in_one_scan(box, host_process, monkeypatch):
+    monkeypatch.setattr(pr, "LEG_SCAN_SECONDS", 0.05)
+
     async def go():
-        receiver = FakeSender(str(box / "claude.sock"))
-        row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
-        (box / "sessions" / "live.json").write_text(json.dumps({**row, "messagingSocketPath": receiver.path}))
-        (box / "sessions" / "old.json").write_text(json.dumps({**row, "messagingSocketPath": str(box / "gone.sock")}))
-        seen = []
-        r = make_router(box, echo_adapters(seen))
+        r = make_router(box, {}, peers=[])
+        doomed = host_process()
+        gone, live = _grok_peer("grok-gone", doomed.pid), _grok_peer("grok-live", os.getpid())
+        r._live_discovered = lambda: {p["name"]: p for p in (gone, live)}
         await r.start()
         try:
-            result = await r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
-                                        "to": "agy-a", "text": "nonce-dup"})
-            assert result["ok"] and "--to example-game-repo-92" in seen[0][1]
+            await until(lambda: "grok-gone" in r.faces and "grok-live" in r.faces)
+            entry = r.faces["grok-gone"].reg.entry
+            assert os.path.exists(entry)
+            doomed.kill()
+            doomed.wait()
+            await until(lambda: "grok-gone" not in r.faces)
+            assert not os.path.exists(entry)
+            assert "grok-gone" in r.pruned and "grok-gone" not in r.peers and "grok-gone" not in r.discovered
+            assert os.path.exists(r.faces["grok-live"].reg.entry)
+            await asyncio.sleep(0.3)
+            assert "grok-gone" not in r.faces and "grok-live" in r.faces
         finally:
-            receiver.close()
             await r.stop()
     run(go())
 
 
+def test_pruned_peer_is_adopted_again_once_discovery_drops_and_relists_it(box, host_process):
+    async def go():
+        r = make_router(box, {}, peers=[])
+        doomed = host_process()
+        peer = _grok_peer("grok-gone", doomed.pid)
+        listed = {peer["name"]: peer}
+        r._live_discovered = lambda: dict(listed)
+        await r.start()
+        try:
+            await r.refresh_discovered()
+            assert "grok-gone" in r.faces, open(r.log_path).read()
+            await r._prune_gone_peers()
+            assert "grok-gone" in r.faces and "grok-gone" not in r.pruned
+            doomed.kill()
+            doomed.wait()
+            await r._prune_gone_peers()
+            assert "grok-gone" not in r.faces and "grok-gone" in r.pruned
+            await r.refresh_discovered()
+            assert "grok-gone" not in r.faces
+            listed.clear()
+            await r.refresh_discovered()
+            assert "grok-gone" not in r.pruned
+            listed[peer["name"]] = _grok_peer("grok-gone", os.getpid())
+            await r.refresh_discovered()
+            assert "grok-gone" in r.faces
+        finally:
+            await r.stop()
+    run(go())
 
-def test_ambiguous_sender_refusal_names_every_candidate_and_the_fix(dirs):
-    row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
-    (dirs / "sessions" / "one.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/a.sock"}))
-    (dirs / "sessions" / "two.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/b.sock"}))
-    seen = []
-    r = make_router(dirs, echo_adapters(seen))
-    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
-                              "to": "codex-a", "text": "nonce"}))
-    assert not result["ok"] and seen == []
-    assert "example-game-repo-92@/s/a.sock" in result["error"] and "example-game-repo-92@/s/b.sock" in result["error"]
-    assert "SendMessage" in result["error"] and result["error"] != "no unique live sender binding; use native SendMessage"
+
+def test_transport_face_is_released_after_delivery_and_rebinds_on_the_reply(box):
+    async def go():
+        a, b = FakeSender(str(box / "a.sock")), FakeSender(str(box / "b.sock"))
+        register_session(box, "alpha", a.path)
+        register_session(box, "beta", b.path)
+        r = make_router(box, {}, peers=[])
+
+        async def send(source, destination, text):
+            return await asyncio.to_thread(pr.request_line, r.ctl,
+                                           {"op": "send", "as": source, "to": destination, "text": text})
+        try:
+            await r.start()
+            first = await send("alpha", "beta", "question")
+            assert first["ok"], first
+            face = first["sender"]
+            await until(lambda: len(b.frames) == 1)
+            assert not r.transport_sending
+            assert face not in r.transport_servers and face not in r.transport_sources
+            assert face in r.transport_origins and face in r.transport_released
+            assert not [p for p in (box / "sessions").glob("*.json") if json.loads(p.read_text()).get("unimatrixTransport")]
+            await r._reconcile_transports()
+            assert face not in r.transport_servers
+            reply = await send("beta", "alpha", "answer")
+            assert reply["ok"] and reply["sender"] == face
+            assert face not in r.transport_servers and face in r.transport_released
+        finally:
+            a.close()
+            b.close()
+            await r.stop()
+    run(go())
 
 
+def test_transport_face_with_an_unfinished_send_is_not_released(box):
+    async def go():
+        r = make_router(box, {}, peers=[])
+        await r.start()
+        try:
+            name = "unimatrix-transport-held-on-box"
+            r.transport_sources[name] = "alpha"
+            r.transport_targets[name] = "beta"
+            await r._bind_transport_face(name)
+            r._transport_started(name)
+            r._transport_started(name)
+            r._transport_done(name)
+            assert name in r.transport_servers
+            r._transport_done(name)
+            assert name not in r.transport_servers and name in r.transport_released
+        finally:
+            await r.stop()
+    run(go())
 
-def test_unmatched_sender_refusal_names_live_sessions_and_the_fix(dirs):
-    other = {"name": "claude-em", "sessionId": "someone-else", "pid": os.getpid(),
-             "messagingSocketPath": "/s/em.sock", "vendor": "claude"}
-    (dirs / "sessions" / "em.json").write_text(json.dumps(other))
-    r = make_router(dirs, echo_adapters([]))
-    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
-                              "to": "codex-a", "text": "nonce"}))
-    assert not result["ok"]
-    assert "native-session" in result["error"] and "claude-em" in result["error"]
-    assert "restart the session" in result["error"]
+
+def test_transport_face_of_a_gone_peer_is_released_and_its_origin_forgotten(box):
+    async def go():
+        a, b = FakeSender(str(box / "a.sock")), FakeSender(str(box / "b.sock"))
+        register_session(box, "alpha", a.path)
+        register_session(box, "beta", b.path)
+        r = make_router(box, {}, peers=[])
+        try:
+            await r.start()
+            first = await asyncio.to_thread(pr.request_line, r.ctl,
+                                            {"op": "send", "as": "alpha", "to": "beta", "text": "question"})
+            face = first["sender"]
+            await r._bind_transport_face(face)
+            r.transport_sources[face], r.transport_targets[face] = "alpha", "beta"
+            await r._prune_gone_peers()
+            assert face in r.transport_servers
+            (box / "sessions" / "beta.json").write_text(json.dumps(
+                {"name": "beta", "pid": 2 ** 22 + 1, "messagingSocketPath": b.path, "startedAt": 1}))
+            await r._prune_gone_peers()
+            assert face not in r.transport_servers and face not in r.transport_origins
+        finally:
+            a.close()
+            b.close()
+            await r.stop()
+    run(go())
 
 
+def test_start_reaps_records_of_a_dead_router_whatever_its_endpoint_dir(box, dead_pid):
+    tag = pr.hashlib.sha256(b"ghost").hexdigest()[:16]
+    entry = box / "sessions" / f"{dead_pid}.{tag}.json"
+    foreign = str(box / "other-eps" / "ghost.sock")
+    entry.write_text(json.dumps({
+        "pid": dead_pid, "sessionId": f"peer-ghost-{dead_pid}", "name": "ghost", "vendor": "grok",
+        "messagingSocketPath": foreign, "pidDomain": pr._roster().pid_domain(), "procStart": "s",
+        "unimatrixRouterPid": dead_pid, "unimatrixRouterStart": "s"}))
+    live = box / "sessions" / f"{os.getpid()}.json"
+    live.write_text(json.dumps({"pid": os.getpid(), "name": "real", "messagingSocketPath": foreign}))
 
-def test_unmatched_sender_refusal_caps_the_live_session_names(dirs):
-    for i in range(11):
-        row = {"name": f"claude-{i:02d}", "sessionId": f"other-{i}", "pid": os.getpid(),
-               "messagingSocketPath": f"/s/{i}.sock", "vendor": "claude"}
-        (dirs / "sessions" / f"s{i:02d}.json").write_text(json.dumps(row))
-    r = make_router(dirs, echo_adapters([]))
-    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
-                              "to": "codex-a", "text": "nonce"}))
-    assert not result["ok"]
-    assert "claude-09" in result["error"] and "claude-10" not in result["error"]
+    async def go():
+        r = make_router(box, {}, peers=[])
+        await r.start()
+        await r.stop()
+    run(go())
+    assert not entry.exists() and live.exists()
 
+
+def test_serve_releases_the_box_lock_before_the_router_lease():
+    order = []
+
+    class Lock:
+        def close(self):
+            order.append("box-lock")
+
+    class StubRouter:
+        def __init__(self):
+            self.stop_requested = asyncio.Event()
+
+        async def start(self):
+            self.stop_requested.set()
+
+        async def drain(self):
+            order.append("drain")
+
+        async def stop(self):
+            order.append("lease")
+
+    run(pr.serve(StubRouter(), Lock()))
+    assert order == ["drain", "box-lock", "lease"]
+
+
+def test_second_router_with_another_state_dir_exits_held_rc_already_running(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    singleton = pr._core_module("singleton")
+    monkeypatch.setattr(singleton, "_held", [])
+    handle = singleton.hold("peer-router", pr._contract().local_box())
+    try:
+        res = subprocess.run(
+            [sys.executable, str(BIN / "unimatrix-peer-router.py"), "--state-dir", str(tmp_path / "other-state"),
+             "--peers", str(tmp_path / "missing-peers.json")],
+            capture_output=True, text=True, timeout=60, env=dict(os.environ, COORDINATOR_SETTINGS_HOME=str(tmp_path)))
+    finally:
+        handle.close()
+    assert res.returncode == singleton.HELD_RC == 75
+    assert "already running" in res.stderr
+    assert not (tmp_path / "other-state").exists()

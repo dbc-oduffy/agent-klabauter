@@ -91,7 +91,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
-from functools import lru_cache
+import functools
 from pathlib import Path
 
 SESS = "~/.claude/sessions"
@@ -472,6 +472,7 @@ _SEAT_FACE_FIELDS = ("name", "sessionId", "pid", "messagingSocketPath", "unimatr
 
 
 def _codex_seat_proof(session_id) -> dict:
+    """The router's registration record for the one face it owns for the native Codex `session_id`, or {} when no router proves it."""
     try:
         result = _router_request({"op": "codex-seat-face", "session_id": session_id}, 0.15)
     except (OSError, ValueError, ImportError):
@@ -667,7 +668,7 @@ def _name_matches(name, digest):
     return digest in (name_digest(name), name_digest(shown_ref(name) or name))
 
 
-@lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=1)
 def _peer_router():
     return _load_sibling("unimatrix-peer-router.py", "unimatrix_relay_peer_router")
 
@@ -1511,14 +1512,52 @@ def release_on_sigterm():
         pass  # not the main thread
 
 
+def _nonlocal_bind_enabled(version) -> bool:
+    """True when the Linux `ip_nonlocal_bind` sysctl for this IP version is set, making a bind probe prove nothing."""
+    name = "ipv6" if version == 6 else "ipv4"
+    try:
+        with open(f"/proc/sys/net/{name}/ip_nonlocal_bind") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def _is_own_address(client) -> bool:
+    """True when the IP literal `client` binds locally (a bind probe; no name resolution). Trap: a Linux `ip_nonlocal_bind` sysctl lets a foreign IP bind, so with it set only loopback and this host's own resolved addresses count."""
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(str(client).split("%")[0])
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    if _nonlocal_bind_enabled(ip.version):
+        try:
+            own = {a[4][0].split("%")[0] for a in socket.getaddrinfo(socket.gethostname(), None)}
+        except OSError:
+            return False
+        return str(ip) in own
+    family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.bind((str(client), 0))
+        return True
+    except OSError:
+        return False
+
+
 def client_box(client) -> "tuple[str | None, str | None]":
     """(box id, label) of the far box the authenticated ssh `client` address belongs to, or (None, None).
 
     Read from this box's own roster rows that name `client` as their far box; never from the pushed
-    payload, which any client can write. With no such row the label is the sanitized client address
-    (box unknown), so a push never registers under a bare name another box's session could share."""
+    payload, which any client can write. A client that is one of this box's own addresses is this box.
+    With no such row the label is the sanitized client address (box unknown), so a push never
+    registers under a bare name another box's session could share."""
     if not client:
         return None, None
+    if _is_own_address(client):
+        own = local_box()
+        return own, own
     for _, d, _ in entries():
         if d.get("unimatrixMirror") or not _row_is_from(d, client):
             continue

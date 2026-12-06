@@ -1,0 +1,113 @@
+"""record_run_own_edit: a subagent's edit for a live run is journaled at PreToolUse; the verdict stays no_advisory."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import own_edit_journal, run_token
+from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.write_guards import _repo_root, engine, record_run_own_edit
+
+RUN = "runA"
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(_repo_root, "resolve_repo_root", lambda cwd=None: str(tmp_path))
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": "S1"}]))
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    return tmp_path
+
+
+def _payload(repo: Path, tool: str, tool_input: dict, **extra) -> dict:
+    base = {"tool_name": tool, "tool_input": tool_input, "session_id": "S1", "agent_id": "agent1", "cwd": str(repo)}
+    base.update(extra)
+    return base
+
+
+def _journal(repo: Path) -> dict:
+    return own_edit_journal.entries(record_dir(repo, RUN))
+
+
+def test_edit_appends_one_entry_to_the_runs_journal(repo: Path) -> None:
+    out = record_run_own_edit.check(
+        _payload(repo, "Edit", {"file_path": str(repo / "a.py"), "old_string": "x = 1", "new_string": "x = 2"})
+    )
+
+    assert out is None
+    assert _journal(repo) == {
+        "a.py": [{"path": "a.py", "kind": "edit", "old": "x = 1", "new": "x = 2", "replace_all": False}]
+    }
+
+
+def test_write_and_multiedit_journal_in_order(repo: Path) -> None:
+    record_run_own_edit.check(
+        _payload(repo, "Write", {"file_path": str(repo / "n.py"), "content": "whole\n"})
+    )
+    record_run_own_edit.check(
+        _payload(
+            repo,
+            "MultiEdit",
+            {
+                "file_path": "a.py",
+                "edits": [
+                    {"old_string": "x", "new_string": "y"},
+                    {"old_string": "1", "new_string": "2", "replace_all": True},
+                ],
+            },
+        )
+    )
+
+    journal = _journal(repo)
+    assert [(e["kind"], e["new"]) for e in journal["n.py"]] == [("write", "whole\n")]
+    assert [(e["old"], e["new"], e["replace_all"]) for e in journal["a.py"]] == [("x", "y", False), ("1", "2", True)]
+
+
+def test_a_session_with_no_run_appends_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": "OTHER"}]))
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input)) is None
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([{"run_id": RUN, "session_id": "S1"}]))
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, agent_id="")) is None
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, session_id="")) is None
+    assert _journal(repo) == {}
+
+
+def test_a_path_outside_the_repo_appends_nothing(repo: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    outside = tmp_path_factory.mktemp("elsewhere") / "z.py"
+    record_run_own_edit.check(_payload(repo, "Edit", {"file_path": str(outside), "old_string": "a", "new_string": "b"}))
+    assert _journal(repo) == {}
+
+
+def test_a_failing_journal_never_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*args, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(own_edit_journal, "append", boom)
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input)) is None
+
+
+def test_engine_verdict_is_no_advisory_and_the_edit_is_journaled(repo: Path) -> None:
+    payload = _payload(
+        repo, "Edit", {"file_path": str(repo / "a.py"), "old_string": "x = 1", "new_string": "x = 2"}
+    )
+    guards, _ = engine._discover_guards()
+    mine = [g for g in guards if g.name == "record_run_own_edit"]
+
+    assert mine and mine[0].cls == "advisory"
+    assert all(g.priority >= mine[0].priority for g in guards if g.cls == "advisory")
+    assert mine[0].check(payload) is None
+    assert len(_journal(repo)["a.py"]) == 1
+
+
+def test_a_call_costs_under_five_ms_of_process_time(repo: Path) -> None:
+    payload = _payload(repo, "Edit", {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"})
+    record_run_own_edit.check(payload)
+    start = time.process_time()
+    for _ in range(20):
+        record_run_own_edit.check(payload)
+    assert (time.process_time() - start) / 20 < 0.005

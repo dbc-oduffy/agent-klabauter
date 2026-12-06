@@ -16,6 +16,11 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolated_config_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-config")))
+
+
 def test_fast_path_writes_fresh_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No existing settings.json: writes it fresh with every bootstrap key true."""
     monkeypatch.setattr(subprocess, "run", _forbid_subprocess)

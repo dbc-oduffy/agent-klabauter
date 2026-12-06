@@ -154,7 +154,7 @@ def real_claude_with_statusline(tmp_path, monkeypatch):
     home = tmp_path / "real-home"
     settings = home / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True)
-    settings.write_text('{"statusLine": {"type": "command", "command": "~/.coordinator-claude-settings/bin/statusline"}}', encoding="utf-8")
+    settings.write_text('{"statusLine": {"type": "command", "command": "~/.agent-coordinator-settings/bin/statusline"}}', encoding="utf-8")
     monkeypatch.setattr(uth, "real_claude_dir_files", lambda: (settings,))
     monkeypatch.setattr(uth, "real_host_home_files", lambda: ())
     monkeypatch.setenv("CLAUDE_HOME", str(home))

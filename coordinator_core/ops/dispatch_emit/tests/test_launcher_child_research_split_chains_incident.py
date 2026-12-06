@@ -12,6 +12,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import fan_launcher as fl
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
+from coordinator_core.ops.dispatch_emit.tests._child_script_reads import assert_twin_calls_no_workflow
 from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import repo  # noqa: F401
 
 _SIZING = "state/sizings/s.yaml"
@@ -40,7 +41,8 @@ def _drive(script: str, workflow_results: list, chain_emit: dict, workflow_throw
         f"const THROW_AT = {json.dumps(workflow_throws_at)};\n"
         "const calls = []; const emits = [];\n"
         "const agent = async (p, o) => { emits.push({ label: o.label, prompt: p });\n"
-        "  if (o.label.startsWith('chain-emit-')) { if (CHAIN_EMIT.__throw) throw new Error('boom'); return CHAIN_EMIT; }\n"
+        "  if (o.label.startsWith('chain-emit-')) { const ce = Array.isArray(CHAIN_EMIT) ? CHAIN_EMIT[emits.filter((e) => e.label.startsWith('chain-emit-')).length - 1] : CHAIN_EMIT;"
+        " if (ce.__throw) throw new Error('boom'); return ce; }\n"
         f"  return {{ path: {root} + '/scratch/warp/ask-r1/s.mjs', run_id: 'ask-r1', fire_args: {{}} }}; }};\n"
         "const workflow = async (o) => { calls.push(o); if (THROW_AT === calls.length - 1) throw new Error('start boom');"
         " return RESULTS[calls.length - 1]; };\n"
@@ -81,10 +83,11 @@ def test_an_emit_throw_fails_naming_the_research_sibling_refire(tmp_path):
 
 @pytest.mark.spawns_process
 def test_a_research_sibling_that_hands_off_again_is_refused(tmp_path):
-    out = _drive(_script(tmp_path), [_CHILD_SPLIT, _CHILD_SPLIT], _good_chain(tmp_path))
+    chains = [_good_chain(tmp_path), _good_chain(tmp_path, "ask-res2")]
+    out = _drive(_script(tmp_path), [_CHILD_SPLIT, _CHILD_SPLIT, _CHILD_SPLIT], chains)
     assert out["r"]["status"] == "failed"
-    assert "the chained run returned a second hand-off" in out["r"]["error"]
-    assert len(out["calls"]) == 2
+    assert "the chained run returned a third hand-off" in out["r"]["error"]
+    assert len(out["calls"]) == 3
 
 
 def test_the_launcher_child_flag_does_not_move_the_research_route(repo):  # noqa: F811
@@ -97,4 +100,4 @@ def test_the_launcher_child_flag_does_not_move_the_research_route(repo):  # noqa
     )
     assert reply["path"] and "research" in reply["run_id"]
     script = Path(reply["path"]).read_text(encoding="utf-8")
-    assert "workflow(" not in script
+    assert_twin_calls_no_workflow(script)

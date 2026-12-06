@@ -8,6 +8,7 @@ import pytest
 
 from coordinator_core.bash_guards import _rag_serving
 from coordinator_core.ops.dispatch_emit import ask_compose, pipeline_compose
+from coordinator_core.ops.dispatch_emit import emit as _emit
 from coordinator_core.ops.dispatch_emit import rag_prefetch as rp
 from coordinator_core.ops.dispatch_emit.ask_plan_blitz import AskPlanBlitzRefused
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -28,6 +29,7 @@ _HEADED_WITH_SPLICE = re.compile(r"_agentHead\(\) \+ " + _HEAD_OPERAND + r" \+ "
 def _compose(monkeypatch: pytest.MonkeyPatch, *, served: bool) -> str:
     monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: served)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(_emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
     kw = dict(repo_root="REPO", prompt="do a big thing", sizing_rel=None, run_id="run-1", session_id=None, script_path="x.mjs")
     try:
         return ask_compose.compose_ask_script(**kw)

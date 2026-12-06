@@ -295,7 +295,18 @@ def main(argv: list[str]) -> int:
     try:
         sid = _resolve_session_id(os.getcwd())
     except RuntimeError as exc:
-        print(f"ERROR: could not resolve the engine root: {exc}", file=sys.stderr)
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
+        if engine_failure.is_engine_failure(exc):
+            print(
+                engine_failure.message(
+                    "coordinator-tasks-mirror", exc, effect="The task mirror was not written."
+                ),
+                file=sys.stderr,
+            )
+        else:
+            print(f"ERROR: could not resolve the engine root: {exc}", file=sys.stderr)
         return 1
 
     if not sid:

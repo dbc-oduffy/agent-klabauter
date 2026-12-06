@@ -13,12 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from types import ModuleType
 
-
-def settings_home() -> Path:
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        return Path(override)
-    return Path.home() / ".coordinator-claude-settings"
+from coordinator_core._settings_home import settings_home
 
 
 def _safe_stem(text: str) -> str:

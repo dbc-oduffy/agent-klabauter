@@ -2148,7 +2148,7 @@ def _classify_node_test(args: Sequence[str], testpaths: Sequence[str],
     infer without also denying a genuinely single-file ``node --test
     foo.test.js``. The reporting repo's two ceremony surfaces claim this
     guard denies that invocation; they overclaim, and the correction is
-    theirs. See ``docs/decisions/DR-395-...`` for the split: the classifier
+    theirs. The split: the classifier
     was wrong about the shapes it could not see, the prose is wrong about
     the one it can."""
     if "--test" not in args:
@@ -5063,7 +5063,7 @@ def _cue_is_clause_head(clause: str) -> bool:
     whether the caller (``classify_text``) may report the strongest
     ``"imperative"`` position for an already-included match, or must fall
     back to ``"descriptive"`` (see ``SuiteMatch``'s ``position`` docstring).
-    Widening the label set is in charter under DR-230; narrowing the match
+    Widening the label set is in charter; narrowing the match
     set is not, and this function must never grow into doing so.
 
     Returns ``True`` when no cue is found at all: the caller only reaches

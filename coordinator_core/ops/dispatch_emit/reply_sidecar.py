@@ -51,7 +51,8 @@ STAGE_REPLY_SCHEMA = {
         "owed_em_ids": {"type": "array", "items": {"type": "string"}},
         "owed_plan": {"type": ["string", "null"]},
         # Literals ask_contract.STOP_AFTER_PLAN / ask_stage.STAGE_WAIT_PARKED, pinned equal by test_reply_sidecar.
-        "parked": {"enum": ["plan", "stage-wait"]},
+        # Trap: every member names its `type`; a typeless member is dropped by a strict structured-output slot.
+        "parked": {"type": "string", "enum": ["plan", "stage-wait"]},
         "plan_path": {"type": ["string", "null"]},
         "plan_executing_stamp": {
             "type": "object",
@@ -59,7 +60,7 @@ STAGE_REPLY_SCHEMA = {
             "additionalProperties": False,
             "properties": {
                 "plan": {"type": "string"},
-                "outcome": {"enum": ["stamped", "refused"]},
+                "outcome": {"type": "string", "enum": ["stamped", "refused"]},
                 "error": {"type": "string"},
             },
         },
@@ -73,7 +74,7 @@ STAGE_REPLY_SCHEMA = {
             },
         },
         # Literals ask_stage_receipt.ALREADY_STAGED_KEY / STAGE_IN_FLIGHT_KEY, pinned equal by test_reply_sidecar.
-        "already_staged": {"const": True},
+        "already_staged": {"type": "boolean", "const": True},
         "stage_in_flight": {"type": "object"},
         # ask_stage._family_routing_report / _interpreter_pin_report keys. Trap: absent here, every
         # family-routed stage reply is refused, first-time and already-staged alike.
@@ -224,8 +225,9 @@ def _reader_body(raw: bytes) -> bytes:
 def _reader_body_for(rel: str, raw: bytes) -> bytes | None:
     """``_reader_body(raw)``, or None for a run manifest over ``READER_MAX_BYTES``.
 
-    Trap: a run manifest over the cap has no stage reader; its consumer is the staged twin (``_ensure_twin``,
-    packed or slimmed under the same cap), and ``read_text``/``read_reply`` read the on-disk manifest by handle.
+    Trap: a run manifest over the cap has no whole-manifest stage reader; its consumer is the staged twin
+    (``_ensure_twin``, packed or split into sha-named part readers under the same cap), and
+    ``read_text``/``read_reply`` read the on-disk manifest by handle.
     Any other sidecar keeps the refusal."""
     try:
         return _reader_body(raw)
@@ -255,7 +257,7 @@ def _ensure_reader(root: Path, raw: bytes, body: bytes) -> None:
 def _ensure_twin(root: Path, rel: str, raw: bytes, source_receipt: dict | None = None) -> str | None:
     # Trap: the twin inlines the run's escrowed token while its record is live; once the token is claimed or
     # expired the next call rewrites the twin tokenless (the bytes differ); the running copy is unaffected.
-    return _twin.ensure_twin(root, rel, raw, _handle(rel, raw), max_bytes=READER_MAX_BYTES, refuse=_refuse, refuse_over_cap=_refuse_over_cap, source_receipt=source_receipt)
+    return _twin.ensure_twin(root, rel, raw, _handle(rel, raw), max_bytes=READER_MAX_BYTES, refuse=_refuse, refuse_over_cap=_refuse_over_cap, source_receipt=source_receipt, reader_script=reader_script, reader_max_bytes=READER_MAX_BYTES)
 
 
 def write_reply(root: Path, path: Path, payload: Mapping) -> dict:

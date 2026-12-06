@@ -168,6 +168,10 @@ _RAG_SPLICE = "(_ragBlock ? '\\n\\n' + _ragBlock : '')"
 _RAG_BOUND_JS = """const _ragBound = (text) => {
   const body = String(text ?? '').split(_RAG_MARK).join('').trim();
   if (!body) return '';
+  if (/^BLOCKED\\b/.test(body) || !/[\\w.-]+[\\/\\\\][\\w.-]+|\\b[\\w-]+\\.(?:py|ts|tsx|js|md|json|toml|ya?ml|cpp|hpp|h|cs|rs|sh|ps1)\\b/.test(body)) {
+    log('rag-prefetch reply dropped, a blocked or citation-less lookup: ' + body.slice(0, 120));
+    return '';
+  }
   const room = _RAG_CAP - _RAG_MARK.length - 2;
   if (room <= 0) return '';
   let out = body;
@@ -597,11 +601,34 @@ def _member_prompt_chain(prompt: str, sizes: Sequence[int]) -> str:
     return expr
 
 
-def _check_rerun_labels(rerun_labels: tuple[str, ...], fan_out_counts: Mapping[str, int | None]) -> None:
-    """Refuse a rerun label that no fan-out agent of the script can carry (`<stage>:<n>` or `<subject>:<stage>:<n>`); a stage whose item count is known at compose time (None = unknown) also bounds `<n>`."""
+def _split_rerun_label(label: str, nested: frozenset[str]) -> tuple[str, str]:
+    """`(segment, bare label)` of a rerun label: `<segment>/<label>` names a nested segment, any other label is the root segment's (`""`)."""
+    head, sep, rest = label.partition("/")
+    return (head, rest) if sep and head in nested else ("", label)
+
+
+def _segment_rerun_labels(rerun_labels: tuple[str, ...], name: str, nested: frozenset[str]) -> tuple[str, ...]:
+    """The bare labels of `rerun_labels` that belong to the segment `name` (nested segments carry their own prefix, the root segment none)."""
+    want = name if name in nested else ""
+    return tuple(bare for prefix, bare in (_split_rerun_label(x, nested) for x in rerun_labels) if prefix == want)
+
+
+def _check_rerun_labels(
+    rerun_labels: tuple[str, ...], counts_by_segment: Mapping[str, Mapping[str, int | None]],
+    nested: frozenset[str] = frozenset(),
+) -> None:
+    """Refuse a rerun label that no fan-out agent of the script can carry (`[<segment>/]<stage>:<n>` or `[<segment>/]<subject>:<stage>:<n>`); a stage whose item count is known at compose time (None = unknown) also bounds `<n>`.
+
+    `counts_by_segment` maps a segment (`""` for the root) to its fan-out stage counts; a label whose segment is not
+    in this script (it sits in another part of a split chain) is checked by that part.
+    """
     bad = []
     for label in rerun_labels:
-        parts = label.split(":")
+        prefix, bare = _split_rerun_label(label, nested)
+        fan_out_counts = counts_by_segment.get(prefix)
+        if fan_out_counts is None:
+            continue
+        parts = bare.split(":")
         ok = len(parts) >= 2 and parts[-1].isdigit() and int(parts[-1]) >= 1 and parts[-2] in fan_out_counts
         if ok:
             limit = fan_out_counts[parts[-2]]
@@ -609,9 +636,8 @@ def _check_rerun_labels(rerun_labels: tuple[str, ...], fan_out_counts: Mapping[s
         if not ok:
             bad.append(label)
     if bad:
-        raise PipelineEmitRefused([
-            f"labels {bad!r} match no fan-out agent; fan-out stages: {sorted(fan_out_counts)}"
-        ])
+        stages = sorted({stage for counts in counts_by_segment.values() for stage in counts})
+        raise PipelineEmitRefused([f"labels {bad!r} match no fan-out agent; fan-out stages: {stages}"])
 
 
 def _fan_out_counts(parts) -> dict[str, int | None]:
@@ -1454,6 +1480,7 @@ def compose_chain_script(
     agent_types: AgentTypes | None = None,
     belts: ResearchBelts | None = None,
     rerun_labels: tuple[str, ...] | None = None,
+    rerun_nested: frozenset[str] | None = None,
 ) -> str:
     """One Workflow script running `segments` in order; each segment keeps its own stores in its own block, and every segment after the first, and every keyed segment, writes under `{{scratch_dir}}/<segment name>/`.
 
@@ -1470,6 +1497,9 @@ def compose_chain_script(
     `belts` carries the resolved research-belt providers: the pre-planning leg runs before the first stage
     and its blocks ride every stage prompt, the end-of-run leg runs before the close, and a halt returns
     its typed cause without closing. Omitted or provider-less, the script is unchanged.
+    `rerun_labels` (None = every agent runs) spawns only the listed fan-out agents; in a chain a label
+    names its segment as `<segment>/<label>` and a bare label is the root segment's. `rerun_nested` names the
+    segments that sit under their own `<scratch>/<name>/` dir when the caller split the chain (default: by chain position).
     """
     if not segments:
         raise PipelineEmitRefused(["a chain needs at least one segment"])
@@ -1485,17 +1515,28 @@ def compose_chain_script(
     errors: list[str] = []
     parts = []
     tally: list = []
+    nested_names = rerun_nested if rerun_nested is not None else frozenset(
+        segment_name(m, i) for index, (m, i, _) in enumerate(segments)
+        if nest_scratch and ((chained and index > 0) or i.segment_key)
+    )
     for index, (manifest, inputs, schedule) in enumerate(segments):
         manifest, inputs = _narrow_segment(manifest, inputs, agent_types)
         if nest_scratch and ((chained and index > 0) or inputs.segment_key):
             inputs = replace(inputs, scratch_dir=f"{inputs.scratch_dir.rstrip('/')}/{segment_name(manifest, inputs)}")
         label = (f"segment{index + 1}", leg_of[index]) if scoped else None
-        parts.append((manifest, inputs, _segment(
+        segment_rerun = (
+            _segment_rerun_labels(rerun_labels, segment_name(manifest, inputs), nested_names)
+            if rerun_labels is not None and scoped else rerun_labels
+        )
+        data, body, act = _segment(
             manifest, inputs, schedule, agent_type_host, errors, chained=scoped,
             segment=label, skip_guard=scoped and leg_of[index] in leg_of[:index],
             fanout_group=fanout_group, tally=tally, final=index == len(segments) - 1,
-            stage_families=stage_families, rag_block=splice or False, rerun_labels=rerun_labels,
-        )))
+            stage_families=stage_families, rag_block=splice or False, rerun_labels=segment_rerun,
+        )
+        if scoped and segment_rerun is not None:
+            data = [f"const RERUN_LABELS = {json.dumps(list(segment_rerun))};", *data]
+        parts.append((manifest, inputs, (data, body, act)))
     if errors:
         raise PipelineEmitRefused(sorted(set(errors)))
 
@@ -1503,7 +1544,10 @@ def compose_chain_script(
     name = run_name(manifest.pipeline, run_id)
     active = [stage for _, _, (_, _, act) in parts for stage in act]
     if rerun_labels is not None:
-        _check_rerun_labels(rerun_labels, _fan_out_counts(parts))
+        _check_rerun_labels(rerun_labels, {
+            (segment_name(m, i) if segment_name(m, i) in nested_names else ""): _fan_out_counts([(m, i, act)])
+            for m, i, act in parts
+        }, nested_names)
     belt_pre_runs = belts is not None and bool(belts.pre)
     belt_end_runs = belts is not None and bool(belts.end) and belts.run_end
     titles = (
@@ -1535,7 +1579,7 @@ def compose_chain_script(
         _revisions_decl(name, repo_root, rag_root),
         _finish_decl(name, repo_root),
     ]
-    if rerun_labels is not None:
+    if rerun_labels is not None and not scoped:
         out.append(f"const RERUN_LABELS = {json.dumps(list(rerun_labels))};")
     if belts is not None:
         out += _belt_head(belts, run_id, [i.scratch_dir for _, i, _ in parts], scoped)
@@ -1685,6 +1729,7 @@ def compose_chain_parts(
     rag_root: str | None = None,
     agent_types: AgentTypes | None = None,
     belts: ResearchBelts | None = None,
+    rerun_labels: tuple[str, ...] | None = None,
 ) -> tuple[ChainPart, ...]:
     """The chain as one script when it fits the cap, else one script per leg, ordered by each leg's first segment.
 
@@ -1693,13 +1738,14 @@ def compose_chain_parts(
     a part returns `segment_halts`. Only the last part carries `next_action`. A part still over the
     cap raises PipelineEmitRefused. With `belts`, the first split part runs the pre-planning leg, later
     parts call the gate alone to rebuild the blocks, and the last part runs the end-of-run leg.
+    `rerun_labels` spawns only the listed fan-out agents (`<segment>/<label>`; a bare label is the root segment's).
     """
     _check_fanout_group(fanout_group)
     try:
         script = compose_chain_script(
             segments, run_id=run_id, agent_type_host=agent_type_host, next_action=next_action, legs=legs,
             fanout_group=fanout_group, stage_families=stage_families, repo_root=repo_root,
-            rag_root=rag_root, agent_types=agent_types, belts=belts,
+            rag_root=rag_root, agent_types=agent_types, belts=belts, rerun_labels=rerun_labels,
         )
     except _ScriptCapRefused:
         if len(segments) < 2:
@@ -1716,6 +1762,9 @@ def compose_chain_parts(
         name = segment_name(segment[0], segment[1])
         by_leg.setdefault((legs or {}).get(name, name), []).append(segment)
     groups = list(by_leg.values())
+    split_nested = frozenset(
+        segment_name(m, i) for index, (m, i, _) in enumerate(segments) if index > 0 or i.segment_key
+    )
 
     def part_belts(index: int) -> ResearchBelts | None:
         if belts is None:
@@ -1730,6 +1779,7 @@ def compose_chain_parts(
             next_action=next_action if index == len(groups) - 1 else None,
             legs=legs or {}, nest_scratch=False, fanout_group=fanout_group, stage_families=stage_families,
             repo_root=repo_root, rag_root=rag_root, agent_types=agent_types, belts=part_belts(index),
+            rerun_labels=rerun_labels, rerun_nested=split_nested,
         ))
         for index, group in enumerate(groups)
     )

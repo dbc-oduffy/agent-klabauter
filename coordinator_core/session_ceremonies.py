@@ -317,8 +317,9 @@ def _notify_claimed(run_dir: Path, target: str, marker: Path) -> None:
         return
     if _recipient_ended(target):
         return
-    text = (f"ceremony phase finished: run_id={run_dir.name} state={result['state']}; "
-            f"ceremony_completed={result.get('ceremony_completed', False)}; read ceremony.result.")
+    from coordinator_core.ops.session_ceremonies import ceremony_verdict, verdict_notice_text
+    result["verdict"] = ceremony_verdict(result)[0]
+    text = verdict_notice_text(run_dir.name, result)
     try:
         delivery = notice_ledger.deliver(run_dir.name, "ceremony.run", target, text)
         result["notify_status"] = delivery.status

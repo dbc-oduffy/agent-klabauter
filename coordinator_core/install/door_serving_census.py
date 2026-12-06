@@ -122,10 +122,13 @@ def _settings_home_root() -> Path:
     `COORDINATOR_SETTINGS_HOME`, falling back to the documented default.
     Not a new resolver: mirrors `forwarder_door_census._settings_home_root`
     (private to that module, so duplicated here rather than imported)."""
+    from coordinator_core._settings_home import stale_legacy_override, default_settings_home
+
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if env:
-        return Path(env)
-    return Path.home() / ".coordinator-claude-settings"
+        return stale_legacy_override(env) or Path(env)
+
+    return default_settings_home(Path.home())
 
 
 def _resolves_two_candidate(bin_dir: Path, name: str) -> bool:

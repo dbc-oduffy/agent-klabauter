@@ -48,7 +48,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 #: The door's hook-total readiness budget (`submit_engine_ask._DOOR_HOOK_TOTAL_S`) in process ms.
 READINESS_BUDGET_MS = 10_000.0
-#: DR-344: no single engine op leg passes this.
+#: No single engine op leg passes this.
 BAR_MS = 500.0
 LEGS = ("spool_write", "trigger_wait", "drain_start", "evaluate", "run_started", "fire")
 DEFAULT_IDLE_PROBE_S = 2.0

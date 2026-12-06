@@ -30,15 +30,15 @@ Three tripwires:
     "The architecture never attributes Bash writes at write time and does not
     need to."
 
-  - AC6 — the DR-258 matcher in `coordinator_core.hooks.track_touched_files
+  - AC6 — the claim matcher in `coordinator_core.hooks.track_touched_files
     ._handler` is unchanged: a claim is recorded ONLY for Write/Edit/
     MultiEdit/NotebookEdit. Made BEHAVIOURAL (dispatches a Bash-tool-shaped
     payload and a Write-shaped payload at the real `_handler` and asserts on
     the resulting touched.txt), not source-text-grep-only — a grep alone
     passes on a semantically-equivalent rewrite and fails on a harmless
     comment reflow. The source-text grep is kept as a SECOND layer, per the
-    plan's own instruction. Pinned against
-    docs/decisions/DR-258-bash-mediated-writes-are-a-named-permanent-limit.md.
+    plan's own instruction. Pinned against `_handler`'s NAMED LIMIT docstring
+    section.
 
 Negative-spec: this module asserts nothing about the REFUSED design (AC1-3,
 AC7, AC10) — those rows are dead. It asserts only that the two surviving
@@ -77,19 +77,13 @@ from coordinator_core.win_portability import no_console_passthrough_kwargs
 # § C7 retired the legacy record for the self-describing T-event log. Both
 # tripwires below still named the retired file, which cost the Bash one its
 # teeth entirely: `assert not touched.txt.exists()` holds for every tool name
-# once nothing writes that file, so the DR-258 widening it exists to catch
+# once nothing writes that file, so the Bash widening it exists to catch
 # would have gone green.
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CLAIMS_PATH = _REPO_ROOT / "coordinator_core" / "session" / "claims.py"
 _TRACK_TOUCHED_FILES_PATH = _REPO_ROOT / "coordinator_core" / "hooks" / "track_touched_files.py"
-_DR_258_PATH = (
-    _REPO_ROOT
-    / "docs"
-    / "decisions"
-    / "DR-258-bash-mediated-writes-are-a-named-permanent-limit.md"
-)
 
 # ---------------------------------------------------------------------------
 # AC11 — self_claim's enumerated, exact caller set.
@@ -178,7 +172,7 @@ class TestAC11NoWriteTimeAttributionNewCallers:
 
 
 # ---------------------------------------------------------------------------
-# AC6 — DR-258 matcher unchanged (behavioural, source-grep as second layer).
+# AC6 — claim matcher unchanged (behavioural, source-grep as second layer).
 # ---------------------------------------------------------------------------
 
 
@@ -220,17 +214,7 @@ class TestAC6DR258MatcherBehavioural:
     semantically-equivalent rewrite of the tool-name check and fails on a
     harmless comment reflow — the plan is explicit this must not be the whole
     tripwire.
-
-    Pinned against docs/decisions/DR-258-bash-mediated-writes-are-a-named-
-    permanent-limit.md (verified present at that path, § below).
     """
-
-    def test_dr_258_decision_record_exists(self) -> None:
-        assert _DR_258_PATH.is_file(), (
-            f"DR-258 decision record missing at {_DR_258_PATH} — the plan "
-            "cites this path as existing; if it moved, update this pin "
-            "deliberately, do not silently skip"
-        )
 
     def test_bash_tool_shaped_payload_records_no_claim(self, tmp_path: Path) -> None:
         repo = _make_repo(tmp_path)
@@ -246,13 +230,13 @@ class TestAC6DR258MatcherBehavioural:
         }
         asyncio.run(ttf._handler(params, repo_root=common_dir))
 
-        # DR-258: a Bash-tool-shaped call records NO claim at all — the
+        # A Bash-tool-shaped call records NO claim at all — the
         # matcher fast-exits before even the session-dir bootstrap runs, so
         # the sink is never created.
         assert _touch_record_entries(common_dir, params["session_id"]) == [], (
-            "a Bash-tool-shaped payload recorded a claim — the DR-258 matcher "
-            "widened to include Bash, which is the doctrine reversal DR-258 "
-            "forecloses without a decision record + memo to coordinator-content-repo"
+            "a Bash-tool-shaped payload recorded a claim — the matcher "
+            "widened to include Bash, a doctrine reversal that needs a "
+            "decision record + memo to coordinator-content-repo"
         )
 
     @pytest.mark.parametrize("tool_name", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
@@ -272,7 +256,7 @@ class TestAC6DR258MatcherBehavioural:
 
         entries = _touch_record_entries(common_dir, params["session_id"])
         assert entries, (
-            f"a {tool_name}-shaped payload recorded no claim — the DR-258 "
+            f"a {tool_name}-shaped payload recorded no claim — the "
             "matcher narrowed to exclude a tool it must cover"
         )
         assert f"src/{tool_name.lower()}_written.py" in entries
@@ -286,7 +270,7 @@ class TestAC6DR258MatcherSourceGrepSecondLayer:
     def test_handler_matcher_tuple_unchanged(self) -> None:
         text = _TRACK_TOUCHED_FILES_PATH.read_text(encoding="utf-8")
         assert 'if tool_name not in ("Write", "Edit", "MultiEdit", "NotebookEdit"):' in text, (
-            "track_touched_files._handler's DR-258 matcher tuple changed — "
+            "track_touched_files._handler's matcher tuple changed — "
             "widening/narrowing this matcher needs a decision record and a "
             "memo to coordinator-content-repo BEFORE any code (see _handler's own "
             "NAMED LIMIT docstring section)"
@@ -879,7 +863,7 @@ class TestClaimIndexLookupCallSitesDoNotWiden:
     check, reached from a different sink) fails loudly and names itself.
 
     The gate this was written against, `ops/ceremony/scoped_git_commit.py`,
-    no longer exists — DR-344's kill bar deleted it, and its successor gate
+    no longer exists — it was deleted, and its successor gate
     (`ops/session/scope_report.py`) answers through `commit_set`/
     `classify_paths`, so it is the sibling ANSWER pin below that guards the
     gate now. This pin's own subject narrowed accordingly: it enumerates the
@@ -928,7 +912,7 @@ class TestClaimIndexLookupCallSitesDoNotWiden:
 
     # test_source_grep_confirms_the_single_production_caller lived here. It
     # read the ceremony scoped-commit module and asserted that file still
-    # called claim_index.lookup(...). DR-344's kill bar deleted that module
+    # called claim_index.lookup(...). That module was deleted
     # outright, so the test raised FileNotFoundError on every run and no edit
     # to it could pass. Deleted rather than repointed: its subject is gone,
     # and the successor gate answers through commit_set/classify_paths,

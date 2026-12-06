@@ -676,7 +676,7 @@ def test_doe_template_forwarder_is_self_supplied_not_a_demand(tmp_path: Path):
     agent_bin.mkdir()
     content_root = tmp_path / "doe"
     _write_doe_fence(
-        content_root, "commands", "install.md", "Run `${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/machine-local`."
+        content_root, "commands", "install.md", "Run `${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/machine-local`."
     )
     templates_bin = content_root / "coordinator" / "templates" / "bin"
     templates_bin.mkdir(parents=True)

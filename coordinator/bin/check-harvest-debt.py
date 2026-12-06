@@ -55,13 +55,12 @@ def main(argv: "list[str] | None" = None) -> int:
     except RuntimeError as exc:
         # AGENT_KLABAUTER_ROOT resolution failed. This is an orientation nudge, not a
         # gate -- never block the caller on a transport failure.
-        print(f"check-harvest-debt.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("check-harvest-debt.py", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(
-            f"check-harvest-debt.sh: coordinator_core.ops.check_harvest_debt not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import message
+        print(message("check-harvest-debt.py", exc, effect="The check did not run; the run continues."), file=sys.stderr)
         return 0
 
     return op_main((sys.argv[1:] if argv is None else argv))

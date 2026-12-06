@@ -208,7 +208,8 @@ def isolated_settings_home(tmp_path_factory):
     import pytest  # noqa: PLC0415 (only a pytest caller reaches this)
 
     mp = pytest.MonkeyPatch()
-    live = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    live = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or (legacy if legacy.exists() and not new.exists() else new))
     iso = tmp_path_factory.mktemp("settings-home")
     # The engine-root pointer is the only rung that resolves the engine for a test's subprocess in a mirror
     # (no coordinator_core beside it, so self-location misses); without it cc_invoke reports every rung missed.

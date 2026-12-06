@@ -248,3 +248,42 @@ def test_enclosing_checkout_without_publish_driver_is_not_a_clone(tmp_path):
     (other / ".git").mkdir(parents=True)
     clone = _driver_clone(_run_dirty(repo, other, tmp_path))
     assert clone.name == _git(repo, "rev-parse", "HEAD")
+
+
+def _target_source(tmp_path: Path, repo: Path) -> tuple[Path, str]:
+    """A second repo holding one commit `repo` lacks, and a gate stub in `repo` naming it as the target's source."""
+    source = tmp_path / "target-source"
+    source.mkdir()
+    (source / "f.txt").write_text("target\n", encoding="utf-8")
+    _git(source, "init", "-q")
+    _git(source, "add", ".")
+    _git(source, "commit", "-qm", "target only")
+    (repo / "coordinator" / "bin" / "percolate-gate.py").write_text(
+        f"print('CONFIGURED:' + {str(source)!r})\n", encoding="utf-8"
+    )
+    return source, _git(source, "rev-parse", "HEAD")
+
+
+def test_a_commit_held_only_by_the_target_source_repo_runs_a_clone_at_checkout_head(tmp_path):
+    repo = _real_repo(tmp_path / "repo")
+    head = _git(repo, "rev-parse", "HEAD")
+    _source, target_sha = _target_source(tmp_path, repo)
+    proc = _run_dirty(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", target_sha)
+    assert _driver_clone(proc).name == head != target_sha
+
+
+def test_a_commit_absent_from_checkout_and_target_source_repo_refuses_naming_that_repo(tmp_path):
+    repo = _real_repo(tmp_path / "repo")
+    source, _target_sha = _target_source(tmp_path, repo)
+    proc = _run_dirty(repo, tmp_path, tmp_path, "agent-coordinator", "--percolate-root", "x", "--commit", "d" * 40)
+    assert proc.returncode == 1
+    assert "does not resolve to a commit" in proc.stderr and str(source) in proc.stderr
+    assert "DRIVER=" not in proc.stdout
+
+
+def test_a_target_commit_without_a_target_still_refuses(tmp_path):
+    repo = _real_repo(tmp_path / "repo")
+    _source, target_sha = _target_source(tmp_path, repo)
+    proc = _run_dirty(repo, tmp_path, tmp_path, "--commit", target_sha)
+    assert proc.returncode == 1
+    assert "does not resolve to a commit" in proc.stderr

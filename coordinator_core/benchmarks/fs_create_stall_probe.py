@@ -11,7 +11,7 @@ Three read-only-to-the-box measurements (no Defender or filesystem configuration
 3. Defender state (`Get-MpComputerStatus`, read-only; exclusions need admin and are reported as unreadable),
    the ScheduledDefrag last-run time, and open-handle holders of each probe dir (psutil, time-boxed).
 
-Wall ms is an I/O-block signal here (CPU ~0 while wall is large); the DR-344 bar is read off CPU ms.
+Wall ms is an I/O-block signal here (CPU ~0 while wall is large); the bar is read off CPU ms.
 Run: `python -m coordinator_core.benchmarks.fs_create_stall_probe [--creates N] [--reads N] [--path DIR ...]`.
 Probe files live in a managed dir under each location and are removed on exit.
 """

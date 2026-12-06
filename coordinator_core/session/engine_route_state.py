@@ -31,6 +31,35 @@ class RoutePhase(str):
         return obj
 
 
+def native_live_run_ids(repo_root, session_id: str, prior_run_id: Optional[str] = None) -> list:
+    """Engine run ids a native (non-harness) session fired that are still live: the run whose
+    ``warp_live`` token names ``session_id``, else ``prior_run_id`` when the fire registry holds a
+    record for it with ``execution_started`` true and a state other than ``exited`` after
+    ``fire._refresh_record_state`` (a ``running`` record whose driver is gone reads ``exited``).
+    The registry is read only on that fallback (no token, a prior id given, no stage-indexed fire or
+    session run token for that run). Zero spawns; any
+    exception returns ``[]``."""
+    try:
+        from coordinator_core import warp_live
+
+        root = Path(repo_root)
+        live = warp_live.live_run_for_session(root, session_id)
+        if live is not None:
+            return [live]
+        if not prior_run_id or not _no_native_receipt_evidence(root, session_id, prior_run_id):
+            return []
+        from coordinator_core.ops.workflow_fire import fire
+
+        for record in fire._list_records(fire._registry_dir(str(root))):
+            if record.get("run_id") != prior_run_id or record.get("execution_started") is not True:
+                continue
+            if fire._refresh_record_state(record).get("state") != "exited":
+                return [prior_run_id]
+        return []
+    except Exception:
+        return []
+
+
 def native_session_route_phase(repo_root: Path, session_id: str) -> RoutePhase | None:
     """Read one generation-bound headless receipt for this session and repository."""
     from coordinator_core.ops._path_guard import safe_id
@@ -196,12 +225,28 @@ def unbound_native_route_phase(
     return RoutePhase(PHASE_UNFIRED)
 
 
+def _no_native_receipt_evidence(repo_root: Path, session_id: str, engine_run_id: str | None) -> bool:
+    """True when the remembered run has no stage-indexed fire and this session holds no run token,
+    so the fire registry is the only remaining evidence."""
+    if not engine_run_id:
+        return True
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    if (read_run_stage(repo_root, engine_run_id) or {}).get("fire_id"):
+        return False
+    return not any(t.get("session_id") == session_id for t in run_token.live_records(repo_root))
+
+
 def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str] = None) -> RoutePhase:
     """The session's engine-ask phase: ``unfired``, ``in_flight``, ``landed_green``, ``halted``, or
     ``unknown`` (silent: callers treat it as no signal). ``.run_id`` is the engine run judged.
 
     Join: ``session_workflow_run_ids`` yields harness Workflow run ids, which do not index the engine
-    record dir. Liveness comes from ``warp_live.live_run_for_session`` (the engine run id). An ended
+    record dir. Liveness comes from ``warp_live.live_run_for_session`` (the engine run id). A native
+    Codex session writes no harness run id: with none, ``native_live_run_ids`` (token record, else the
+    remembered run's live fire) makes ``in_flight``, a ``halted`` marker on the remembered run makes
+    ``halted``, and only then ``unfired``. An ended
     run is judged from ``engine_run_id``, the id the caller remembered while the run was live; with
     none remembered the phase is ``unknown``, never a directory scan. A clean landing writes no
     ``halted.json``, so only a ``halted`` marker makes ``halted``; no marker or any other status is
@@ -218,7 +263,15 @@ def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str]
         if native is not None:
             return native
         if not session_workflow_run_ids(session_id):
-            return unbound_native_route_phase(Path(repo_root), session_id, engine_run_id)
+            phase = unbound_native_route_phase(Path(repo_root), session_id, engine_run_id)
+            if phase in (PHASE_UNFIRED, PHASE_UNKNOWN):
+                native = native_live_run_ids(repo_root, session_id, engine_run_id)
+                if native:
+                    return RoutePhase(PHASE_IN_FLIGHT, native[0])
+                if (phase == PHASE_UNKNOWN and engine_run_id
+                        and _no_native_receipt_evidence(Path(repo_root), session_id, engine_run_id)):
+                    return RoutePhase(PHASE_UNFIRED)
+            return phase
         live = warp_live.live_run_for_session(Path(repo_root), session_id)
         if live is not None:
             return RoutePhase(PHASE_IN_FLIGHT, live)

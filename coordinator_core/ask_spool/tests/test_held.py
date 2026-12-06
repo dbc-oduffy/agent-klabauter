@@ -143,7 +143,7 @@ def test_resubmission_after_a_withdrawn_or_minted_twin_queues_a_new_entry(repo) 
 
 
 def test_evaluate_held_ready_and_dead_surface_then_flag_removal_releases(repo, _no_gem_notice) -> None:
-    sid = held.hold(repo, _payload(), [OWNER], session_id="s1")
+    sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
     _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
     assert _state(repo, sid) == held.HELD
     _marker(repo, status="halted", sizing_rel=SIZING, halted=DEAD_HALT)
@@ -160,7 +160,7 @@ def test_evaluate_held_ready_and_dead_surface_then_flag_removal_releases(repo, _
 
 
 def test_a_closed_flag_releases_like_a_removed_one(repo) -> None:
-    sid = held.hold(repo, _payload(), [OWNER], session_id="s1")
+    sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
     _marker(repo, status="halted", sizing_rel=SIZING, halted=DEAD_HALT)
     assert _state(repo, sid) == held.DEAD
     flag = pending_oracle.flag_path(repo, sid, held.FLAG_ROW)
@@ -409,3 +409,46 @@ def test_commit_landed_refs_are_validated_at_hold(repo) -> None:
         with pytest.raises(ValueError):
             held.hold(repo, _payload(), [{"kind": "commit_landed", "ref": ref}], session_id="s")
     assert record.list_pending(str(repo)) == []
+
+
+def _run_json(root: Path, run_id: str, sizing_rel: str, base: str = "state/warp") -> None:
+    run_dir = root / base / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text(json.dumps({"sizing_rel": sizing_rel}), encoding="utf-8")
+
+
+def test_waiting_runs_maps_a_held_entry_to_every_run_of_its_sizing(repo) -> None:
+    held.hold(repo, _payload("./state/sizings/a.yaml"), [OWNER, {"kind": "commit_landed", "ref": "x.py"}], session_id="s1")
+    _run_json(repo, "ask-1", "state/sizings/a.yaml")
+    _run_json(repo, "ask-2", str(repo / "state" / "sizings" / "a.yaml"), base="scratch/warp")
+    _run_json(repo, "ask-3", "state/sizings/other.yaml")
+    assert held.waiting_runs(repo) == {"ask-1": (OWNER,), "ask-2": (OWNER,)}
+
+
+def test_waiting_runs_ignores_unheld_and_unresolvable_entries(repo) -> None:
+    from coordinator_core.ask_spool import record as rec
+
+    rec.spool_ask(str(repo), json.dumps(_payload()).encode(), session_id="s", tool_use_id="t", reason="r", spooled_at=1.0)
+    held.hold(repo, _payload("state/sizings/b.yaml"), [OWNER], session_id="s1")
+    held.hold(repo, _payload("state/sizings/c.yaml", "tu2"), [{"kind": "commit_landed", "ref": "x.py"}], session_id="s1")
+    _run_json(repo, "ask-1", "state/sizings/a.yaml")
+    _run_json(repo, "ask-3", "state/sizings/c.yaml")
+    assert held.waiting_runs(repo) == {}
+
+
+def test_an_entry_held_behind_a_halted_run_releases_on_the_halt_not_only_on_landing(repo) -> None:
+    sid = held.hold(repo, _payload(), [OWNER], session_id="s1")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
+    assert _state(repo, sid) == held.READY
+
+
+def test_an_entry_held_behind_a_resumed_run_stays_held(repo) -> None:
+    sid = held.hold(repo, _payload(), [OWNER], session_id="s1")
+    _marker(repo, status="resumed", sizing_rel=SIZING, halted="some_other_halt")
+    assert _state(repo, sid) == held.HELD
+
+
+def test_a_halted_run_does_not_release_a_run_landed_blocker(repo) -> None:
+    sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
+    assert _state(repo, sid) == held.HELD

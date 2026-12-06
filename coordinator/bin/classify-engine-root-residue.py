@@ -17,8 +17,9 @@ The classes, in precedence order:
     An actual environment read or write, or a test monkeypatching one. C11 owns this
     axis; C12's prose sweep is explicitly forbidden from touching it.
 ``error-string-marker``
-    The ``AGENT_KLABAUTER_ROOT resolution failed`` transport marker, asserted verbatim by test
-    suites across the repo. Rewriting it turns a green suite into a false one.
+    The legacy ``AGENT_KLABAUTER_ROOT resolution failed`` transport marker, still emitted by CLIs not yet
+    moved to ``engine_failure`` (whose marker is ``engine route:``) and accepted beside it by test
+    suites that match a transport failure. Rewriting it can turn a green suite into a false one.
 ``retained-prose``
     Prose a C12 slice examined and deliberately kept -- typically because it names a
     probe id, a module path, or an identifier that is genuinely still spelled that way.
@@ -250,8 +251,9 @@ REASONS = {
         "are in that slice's sidecar under `state/subagent-share/`."
     ),
     "error-string-marker": (
-        "Carries the `AGENT_KLABAUTER_ROOT resolution failed` transport marker, asserted "
-        "verbatim by suites across the repo. Rewriting it makes a green suite lie."
+        "Carries the legacy `AGENT_KLABAUTER_ROOT resolution failed` transport marker, accepted "
+        "beside `engine route:` by suites that match a transport failure. "
+        "Rewriting it can make a green suite lie."
     ),
     "env-read-or-write": (
         "A real environment read or write, or a test pinning one. C11 owns this axis; "

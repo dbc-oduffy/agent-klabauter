@@ -50,15 +50,18 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"central-run-due: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("central-run-due", exc, effect="The due check did not run; the run continues."), file=sys.stderr)
         return 0
     except ImportError as exc:
-        print(f"central-run-due: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("central-run-due", exc, effect="The due check did not run; the run continues."), file=sys.stderr)
         return 0
     try:
         code = run_op_main("coordinator_core.ops.central_run_due", (sys.argv[1:] if argv is None else argv))
     except ImportError as exc:
-        print(f"central-run-due: coordinator_core.ops.central_run_due not importable: {exc}", file=sys.stderr)
+        from engine_failure import message
+        print(message("central-run-due", exc, effect="The due check did not run; the run continues."), file=sys.stderr)
         return 0
     return code
 

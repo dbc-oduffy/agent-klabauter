@@ -141,4 +141,4 @@ def test_neither_a_sidecar_nor_the_launcher_still_refuses_with_exit_127(tmp_path
     )
 
     assert proc.returncode == 127
-    assert b"could not launch the fallback" in proc.stderr
+    assert b"did not run because the Python interpreter could not be started" in proc.stderr

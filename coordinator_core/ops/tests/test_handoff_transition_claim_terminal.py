@@ -152,6 +152,29 @@ def _field(path: Path, key: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+def test_authoring_session_cannot_claim(repo: Path) -> None:
+    handoff = _seed(
+        repo, "20260101-author-refusal.md", deployment_state="active", status="open", holder=None,
+    )
+    text = handoff.read_text(encoding="utf-8")
+    text = text.replace(
+        'predecessor: "none"\n',
+        f'predecessor: "none"\nauthoring_session: "{_CLAIMANT_SID}"\n',
+    )
+    handoff.write_text(text, encoding="utf-8")
+    before = handoff.read_text(encoding="utf-8")
+
+    result = _claim(handoff, repo, sid=_CLAIMANT_SID)
+
+    assert result["exit_code"] == 1
+    assert "authored" in result["error"]
+    assert handoff.read_text(encoding="utf-8") == before
+
+    other = _claim(handoff, repo, sid=_HOLDER_SID)
+    assert other["exit_code"] == 0
+    assert _field(handoff, "claimed_by") == _HOLDER_SID
+
+
 @pytest.mark.parametrize("deployment_state", sorted(HANDOFF_TERMINAL_DEPLOYMENT))
 def test_terminal_baton_refuses_claim(repo: Path, deployment_state: str) -> None:
     handoff = _seed(

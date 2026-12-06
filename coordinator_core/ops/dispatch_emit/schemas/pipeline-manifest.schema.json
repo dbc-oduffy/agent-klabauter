@@ -180,7 +180,7 @@
         "agent_type": {
           "type": "string",
           "pattern": "^([a-z][a-z0-9-]*:)?[a-z][a-z0-9-]*$",
-          "description": "coordinator:<agent>, or a harness type such as general-purpose."
+          "description": "coordinator:<agent>. A legacy general-purpose is narrowed at emission (coordinator:research-worker for a notebooklm pipeline, else coordinator:spike-worker); a coordinator:lean-* type the emitting session has not loaded is replaced by a loaded one, never enricher."
         },
         "agent_type_from": {
           "x-status": "proposed",

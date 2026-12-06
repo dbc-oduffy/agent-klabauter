@@ -91,6 +91,19 @@ def test_ended_keys_are_the_reachable_boxes_own_ended_entries_only() -> None:
     assert read_pass.ended_keys(snap) == frozenset({"boxB:s1"})
 
 
+def test_ended_worker_keys_are_only_the_headless_marked_ended_entries() -> None:
+    snap = {
+        "boxB": {
+            "reachable": True,
+            "sessions": [],
+            "ended": [{"session_id": "w1", "headless": True}, {"session_id": "e1"}, {"session_id": "e2", "headless": "yes"}],
+        },
+        "boxC": {"reachable": False, "sessions": [], "ended": [{"session_id": "c1", "headless": True}]},
+    }
+    assert read_pass.ended_worker_keys(snap) == frozenset({"boxB:w1"})
+    assert read_pass.ended_keys(snap) == frozenset({"boxB:w1", "boxB:e1", "boxB:e2"})
+
+
 def test_same_name_on_two_boxes_gets_distinct_box_labelled_names() -> None:
     snap = {
         box: {

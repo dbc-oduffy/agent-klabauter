@@ -1,0 +1,185 @@
+"""dispatch.minted_run recompose: the existing token re-composes with the recorded EM context, run id kept."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import em_context_record as rec
+from coordinator_core.ops.dispatch_emit import minted_run, run_token
+from coordinator_core.ops import sizing_intake_contract as contract
+from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+from coordinator_core.ops.dispatch_emit.tests.test_deferred_em_context_arrival import (  # noqa: F401 -- fixtures
+    SENTINEL,
+    SID,
+    _deferred_params,
+    repo,
+)
+
+pytestmark = pytest.mark.complete
+
+ARGS = {"ask": "build it", "source": "relayed", "em_context": SENTINEL}
+DIGEST = contract.em_context_digest(SENTINEL)
+
+
+def _inline_params(root, args, monkeypatch) -> dict:
+    """The deferred mint's params with the spilled brief read back inline."""
+    params = _deferred_params(root, args, monkeypatch)
+    spill = params.pop("ask_brief_file")
+    return {**params, "ask_brief": (root / spill).read_text(encoding="utf-8")}
+
+
+def _mint(root, params) -> str:
+    result = _dispatch_emit({**params, "target_root": root.as_posix(), "session_id": SID}, repo_root=root)
+    assert result.get("ok", True) is not False, result
+    return result["run_id"]
+
+
+def _run_dirs(root) -> set:
+    return {p.name for p in (root / "state" / "warp").iterdir()}
+
+
+def _lost(repo, run_id: str) -> str:
+    """Overwrite the run script with one that lost the brief; the relative path."""
+    rel = f"scratch/warp/{run_id}.workflow.mjs"
+    (repo / rel).write_text("// brief lost\n", encoding="utf-8")
+    return rel
+
+
+def _call(repo, run_id: str, **extra):
+    return minted_run._handler({"run_id": run_id, "action": rec.RECOMPOSE_ACTION, **extra}, repo)
+
+
+def test_recompose_is_a_listed_action_named_by_the_record_module():
+    assert minted_run.ACTION_RECOMPOSE == rec.RECOMPOSE_ACTION == "recompose"
+    assert rec.RECOMPOSE_ACTION in minted_run.ACTIONS
+
+
+def test_recompose_carries_the_recorded_block_keeps_the_run_id_and_rebinds_the_token(repo, monkeypatch):
+    params = _inline_params(repo, ARGS, monkeypatch)
+    run_id = _mint(repo, params)
+    rec.record(repo, SENTINEL)
+    script_rel = _lost(repo, run_id)
+    stale = run_token.escrowed(repo, run_id)
+    before = _run_dirs(repo)
+    out = _call(repo, run_id)
+    assert out["ok"] is True and out["run_id"] == run_id and out["action"] == "recompose", out
+    assert _run_dirs(repo) == before
+    assert SENTINEL in (repo / script_rel).read_text(encoding="utf-8")
+    fresh = run_token.escrowed(repo, run_id)
+    assert fresh and fresh != stale
+    assert run_token.admits(repo, run_id, fresh, script_rel)
+
+
+def test_recompose_recomposes_from_the_deferred_params_file_naming_the_run(repo, monkeypatch):
+    params = _inline_params(repo, ARGS, monkeypatch)
+    run_id = _mint(repo, params)
+    rec.record(repo, SENTINEL)
+    for carry in (repo / "state" / "warp" / run_id).glob("*.carry.json"):
+        carry.unlink()
+    spill = {**{k: v for k, v in params.items() if k not in ("ask_brief", "_bind_chain_carry")}, "session_id": SID}
+    (repo / "scratch" / "warp" / "defer-params-aaaaaaaaaaaa.json").write_text(
+        json.dumps({**spill, "preminted_run_id": run_id}), encoding="utf-8")
+    script_rel = _lost(repo, run_id)
+    out = _call(repo, run_id)
+    assert out["ok"] is True and out["run_id"] == run_id, out.get("refusal")
+    assert SENTINEL in (repo / script_rel).read_text(encoding="utf-8")
+
+
+def test_recompose_refuses_a_claimed_token_naming_started_and_abandon(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    script_rel = _lost(repo, run_id)
+    token = run_token.escrowed(repo, run_id)
+    assert run_token.redeem(repo, run_id, token, script_rel)
+    out = _call(repo, run_id)
+    assert out["ok"] is False and out["refusal"].startswith("run-started")
+    assert '"action":"abandon"' in out["refusal"]
+    assert (repo / script_rel).read_text(encoding="utf-8") == "// brief lost\n"
+
+
+def test_recompose_refuses_a_spent_token(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    script_rel = _lost(repo, run_id)
+    token = run_token.escrowed(repo, run_id)
+    assert run_token.redeem(repo, run_id, token, script_rel)
+    run_token.consume(repo, run_id, landed={"sha": "abc123", "rows": [], "paths": []})
+    out = _call(repo, run_id)
+    assert out["ok"] is False and out["refusal"].startswith("run-started")
+
+
+def test_recompose_with_no_recorded_body_refuses_naming_the_digest_and_record_missing(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec._record_path(repo, DIGEST).unlink(missing_ok=True)
+    script_rel = _lost(repo, run_id)
+    out = _call(repo, run_id)
+    assert out["ok"] is False
+    assert out["refusal"].startswith("record-missing") and DIGEST[:12] in out["refusal"]
+    assert (repo / script_rel).read_text(encoding="utf-8") == "// brief lost\n"
+
+
+def test_recompose_with_no_recorded_params_refuses(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    for carry in (repo / "state" / "warp" / run_id).glob("*.carry.json"):
+        carry.unlink()
+    out = _call(repo, run_id)
+    assert out["ok"] is False and out["refusal"].startswith("params-unrecorded")
+
+
+def test_recompose_dry_run_re_emits_nothing(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    script_rel = _lost(repo, run_id)
+    out = _call(repo, run_id, dry_run=True)
+    assert out["ok"] is True and out["run_id"] == run_id and "dry-run" in out["note"]
+    assert (repo / script_rel).read_text(encoding="utf-8") == "// brief lost\n"
+
+
+def test_recompose_reads_a_crlf_ask_brief_file_by_its_raw_bytes(repo):
+    run_id = "warp-2026-12-04-crlf-recompose-aaaaaa-20261204T000000-bbbbbb"
+    rec.record(repo, SENTINEL)
+    brief = b"line one\r\nline two\r\n"
+    (repo / "scratch" / "warp").mkdir(parents=True, exist_ok=True)
+    (repo / "scratch" / "warp" / "brief.md").write_bytes(brief)
+    (repo / "scratch" / "warp" / "defer-params-cccccccccccc.json").write_text(
+        json.dumps({"preminted_run_id": run_id, "em_context_digest": DIGEST,
+                    "ask_brief_file": "scratch/warp/brief.md"}), encoding="utf-8")
+    params, refusal = minted_run._recomposed_params(repo, run_id)
+    assert refusal is None, refusal
+    assert params["ask_brief"].startswith("line one\r\nline two")
+
+
+def test_recompose_emit_exception_restores_the_prior_token_and_mints_none_over_the_stale_script(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    script_rel = _lost(repo, run_id)
+    prior = run_token.escrowed(repo, run_id)
+    assert prior and run_token._present(repo, run_id)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("emit exploded")
+
+    monkeypatch.setattr("coordinator_core.ops.dispatch_emit.op._dispatch_emit", _boom)
+    out = _call(repo, run_id)
+    assert out["ok"] is False and out["refusal"].startswith("recompose-failed")
+    assert "prior token is restored" in out["refusal"] and '"action":"recompose"' in out["refusal"]
+    assert run_token._present(repo, run_id)
+    assert run_token.escrowed(repo, run_id) == prior
+    assert run_token.admits(repo, run_id, prior, script_rel)
+    assert (repo / script_rel).read_text(encoding="utf-8") == "// brief lost\n"
+
+
+def test_recompose_emit_error_reply_restores_the_prior_token(repo, monkeypatch):
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    rec.record(repo, SENTINEL)
+    script_rel = _lost(repo, run_id)
+    prior = run_token.escrowed(repo, run_id)
+    monkeypatch.setattr("coordinator_core.ops.dispatch_emit.op._dispatch_emit",
+                        lambda *_a, **_k: {"error": "emit-refused"})
+    out = _call(repo, run_id)
+    assert out["ok"] is False and out["refusal"].startswith("recompose-failed")
+    assert run_token.escrowed(repo, run_id) == prior
+    assert run_token.admits(repo, run_id, prior, script_rel)

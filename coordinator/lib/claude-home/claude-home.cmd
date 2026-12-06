@@ -19,9 +19,8 @@ REM
 REM PYTHON-DIRECT RESOLUTION: this shim carries its own interpreter ladder —
 REM it CANNOT defer to lib/resolve-python.sh (that is bash). Order:
 REM install-time-baked absolute path (__PYTHON_BIN__), else the host-local
-REM %LOCALAPPDATA% resolution cache (DR-303 / windows-interpreter-bake-is-
-REM empty -- docs/decisions/DR-303-windows-spawn-economics-is-a-fix-not-a-
-REM desig.md), else `where python.exe` skipping WindowsApps aliases, else the
+REM %LOCALAPPDATA% resolution cache (windows-interpreter-bake-is-empty),
+REM else `where python.exe` skipping WindowsApps aliases, else the
 REM `py -3` launcher. Parity with templates/bin/python3.cmd and
 REM coordinator/bin/coordinator-lesson-add.cmd.
 setlocal enableextensions

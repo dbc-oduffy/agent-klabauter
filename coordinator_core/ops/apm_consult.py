@@ -8,8 +8,7 @@ Verbs:
 
 The worker composes `codex_runner.workflow.run_agent(backend=<family>)` with the pinned agent type, a verdict
 schema and the `read_only` option, so the turn carries no write-capable tool. The family is the calling EM's when
-it has a read-only mode (claude, codex). Other known families use the first installed read-only family.
-An unresolved caller is refused. The model is
+it has a read-only mode (claude, codex), else the first installed of those; never mistral; an unresolved family is refused. The model is
 `family_model(family, "coordinator:apm")`. On a verdict the worker writes the ruling memo
 `state/apm-rulings/<consult_id>.md` under the repo root; `ruling_ref` is its repo-relative path, the value
 `plan.signoff` and `sizing.accept_exit_criterion` take with the verdict as `apm_ruling`. Self-registration:
@@ -99,13 +98,16 @@ def _installed(family: str) -> bool:
 def _apm_family(repo_root: Optional[Path]) -> str:
     """The family that runs this EM's APM: the calling EM's when it has a read-only mode, else the first installed one.
 
-    A mistral, grok, agy or muse EM gets the first installed of READ_ONLY_FAMILIES. An unresolved caller
-    or an unavailable read-only fallback gets a typed refusal."""
+    A mistral, grok, agy or muse EM gets the first installed of READ_ONLY_FAMILIES; none installed is a typed
+    refusal. An unresolved caller (no family) is a typed refusal and never falls back to a default family."""
     from coordinator_core.ops.dispatch_emit.em_family import em_family
 
     family = em_family(repo_root)
     if family is None:
-        raise CallerFacingValidationError("apm.consult: caller model family is unresolved")
+        raise CallerFacingValidationError(
+            "apm.consult: caller model family is unresolved (no registered EM session identifies a backend family); "
+            "refusing rather than defaulting to a family"
+        )
     if family in READ_ONLY_FAMILIES:
         return family
     for candidate in READ_ONLY_FAMILIES:
@@ -143,6 +145,7 @@ def _submit(params: dict, repo_root: Optional[Path]) -> dict:
 
     if not spawn_detached(str(root), str(Path(__file__).resolve()), [str(request)],
                           stderr_path=directory / f"{consult_id}.stderr.txt"):
+        request.unlink(missing_ok=True)
         raise RuntimeError(f"apm.consult: worker spawn failed for {consult_id}")
     return {"consult_id": consult_id}
 

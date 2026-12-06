@@ -61,7 +61,7 @@ Usage:
   python3 scripts/setup.py [--i-am-agent] [--skip-dep-check --accept-missing-deps-risk]
                             [--agent-klabauter-live-root <path>] [--coordinator-root <path>]
                             [--with-test-deps]
-                            [--register-only] [--deps-only] [--check [--skip-fleet-test-env]] [--host codex,agy,grok,muse,mistral]
+                            [--register-only] [--deps-only] [--check [--skip-fleet-test-env | --record-fleet-test-env-baseline]] [--host codex,agy,grok,muse,mistral]
                             [--skip-hosts a,b] [--warm on|off] [--repair forwarders|doctrine] [--help]
 
 Negative-spec:
@@ -359,6 +359,8 @@ Options:
   --check                            Verify the install, one PASS/FAIL line per item (forwarders, door,
                                       guards, repos.* pointers, statusline); exits 1 on any FAIL
   --skip-fleet-test-env              With --check only: skip the fleet test-env collection walk
+  --record-fleet-test-env-baseline   With --check only: record the currently failing fleet test-env items
+                                      as the baseline; a later --check reports them "baselined" and passes
   --host <csv>                       Host-only install for Codex / agy / Grok (codex, agy, grok): writes the
                                       example-retrieval-repo MCP entry and the host's global-doctrine slot; no root
                                       registration, warm opt-in or seeding. Advisory: one [host:<id>] report each, never
@@ -511,6 +513,7 @@ class Args:
         self.deps_only = False
         self.check = False
         self.skip_fleet_test_env = False
+        self.record_fleet_test_env_baseline = False
         self.preflight = False
         self.uninstall_pruner = False
         self.uninstall = False
@@ -558,6 +561,8 @@ def parse_args(argv: list[str]) -> Args:
             args.check = True
         elif tok == "--skip-fleet-test-env":
             args.skip_fleet_test_env = True
+        elif tok == "--record-fleet-test-env-baseline":
+            args.record_fleet_test_env_baseline = True
         elif tok == "--preflight":
             args.preflight = True
         elif tok == "--uninstall-pruner":
@@ -630,6 +635,10 @@ def parse_args(argv: list[str]) -> Args:
         raise ArgError("ERROR: --deps-only cannot be combined with --check or --register-only.")
     if args.skip_fleet_test_env and not args.check:
         raise ArgError("ERROR: --skip-fleet-test-env requires --check.")
+    if args.record_fleet_test_env_baseline and not args.check:
+        raise ArgError("ERROR: --record-fleet-test-env-baseline requires --check.")
+    if args.record_fleet_test_env_baseline and args.skip_fleet_test_env:
+        raise ArgError("ERROR: --record-fleet-test-env-baseline cannot be combined with --skip-fleet-test-env.")
     if not args.agent_mode and not _stdin_can_answer():
         # A prompt written to a stdin nobody is reading is not a question, it is
         # a hang. The prompt sites already handle a CLOSED stdin (EOFError /
@@ -4401,6 +4410,29 @@ def install_global_git_config(args: Args) -> list[tuple[str, str]]:
     return written
 
 
+def _rebuild_stale_door(door_install, bin_dst: Path, engine_root: Path) -> None:
+    """Rebuilds the installed door once when its bytes are stale or its
+    provenance engine stamp differs from `engine_root`'s; a stamp still
+    drifted after that one rebuild prints one ADVISORY naming the replace
+    command and never rebuilds again. Never raises."""
+    try:
+        stale = door_install.verify_installed_provenance(bin_dst)
+        drift = door_install.launcher_engine_stamp_drift(bin_dst, engine_root)
+        if stale.status != "stale" and not drift:
+            return
+        print(f"[door-install] {drift or stale.detail} -- rebuilding")
+        door_install.install_door(bin_dst, engine_root, check_only=False)
+        still = door_install.launcher_engine_stamp_drift(bin_dst, engine_root)
+        if still:
+            print(
+                f"[ADVISORY] door still {still} after one rebuild -- replace with: "
+                f"{sys.executable} {Path(engine_root) / 'scripts' / 'setup.py'}",
+                file=sys.stderr,
+            )
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- a failed compile exits via SystemExit
+        print(f"[ADVISORY] stale door rebuild failed ({exc!r}) -- the installed door stays a build behind.", file=sys.stderr)
+
+
 def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> None:
     """Best-effort install-chain step: VERIFIES the native warm-engine door
     (`coordinator-invoke`) at `settings_home() / "bin"` — the same
@@ -4557,6 +4589,12 @@ def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args
     # precondition (coordinator-claude root/plugin resolution) before its
     # subprocess ever reached the door-eligible loop.
     if not door_install.is_door_installed(bin_dst):
+        print(f"[door-install] staged door artifacts missing at {bin_dst} -- rebuilding")
+        try:
+            door_install.install_door(bin_dst, engine_root, check_only=False)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 -- a failed compile exits via SystemExit
+            print(f"[ADVISORY] missing door rebuild failed ({exc!r}).", file=sys.stderr)
+    if not door_install.is_door_installed(bin_dst):
         build_failure = door_install.latest_door_build_failure()
         if build_failure:
             print(f"[FAILED] {build_failure}", file=sys.stderr)
@@ -4573,13 +4611,7 @@ def install_warm_door(repo_root: Path, agent_klabauter_root_resolved: Path, args
         return
     dest = bin_dst / door_install.DOOR_INSTALLED_NAME
 
-    try:
-        stale = door_install.verify_installed_provenance(bin_dst)
-        if stale.status == "stale":
-            print(f"[door-install] {stale.detail} -- rebuilding")
-            door_install.install_door(bin_dst, engine_root, check_only=False)
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- a failed compile exits via SystemExit
-        print(f"[ADVISORY] stale door rebuild failed ({exc!r}) -- the installed door stays a build behind.", file=sys.stderr)
+    _rebuild_stale_door(door_install, bin_dst, engine_root)
 
     # Best-effort: a failure here must never un-succeed a door install that
     # already landed (mirrors every other step in this function).
@@ -5557,9 +5589,12 @@ def fleet_test_env_lines(agent_klabauter_root: Path, engine_py: str, *, install:
     )
 
 
-def run_check(agent_klabauter_root: Path, *, skip_fleet_test_env: bool = False) -> int:
+def run_check(
+    agent_klabauter_root: Path, *, skip_fleet_test_env: bool = False, record_fleet_test_env_baseline: bool = False
+) -> int:
     """`--check`: verify the install and print one PASS/FAIL line per item; exit 1 on any FAIL.
-    `skip_fleet_test_env` omits the author-box fleet collection walk."""
+    `skip_fleet_test_env` omits the author-box fleet collection walk; a failing fleet item named in the
+    settings-home baseline reports ok "baselined"; `record_fleet_test_env_baseline` rewrites that baseline."""
     if str(agent_klabauter_root) not in sys.path:
         sys.path.insert(0, str(agent_klabauter_root))
     from coordinator_core._settings_home import claude_config_dir, settings_home
@@ -5578,7 +5613,18 @@ def run_check(agent_klabauter_root: Path, *, skip_fleet_test_env: bool = False) 
     )
     items.append(check_installed_exec_bit_parity(Path(__file__).resolve().parent.parent, settings_home()))
     if not skip_fleet_test_env:
-        items.extend(fleet_test_env_lines(agent_klabauter_root, sys.executable, install=False))
+        fleet_items = fleet_test_env_lines(agent_klabauter_root, sys.executable, install=False)
+        if fleet_items:
+            from coordinator_core.install import fleet_test_env
+
+            try:
+                if record_fleet_test_env_baseline:
+                    recorded = fleet_test_env.record_baseline(fleet_items)
+                    print(f"fleet-test-env baseline recorded: {len(recorded)} failing item(s) -> {fleet_test_env.baseline_path()}")
+                fleet_items = fleet_test_env.apply_baseline(fleet_items, fleet_test_env.load_baseline())
+            except (fleet_test_env.FleetBaselineError, OSError) as exc:
+                print(f"fleet-test-env baseline unavailable: {exc}")
+        items.extend(fleet_items)
     for item in items:
         print(item.line())
     code = setup_check.exit_code(items)
@@ -6281,7 +6327,10 @@ def main(argv: list[str]) -> int:
         return 1
     agent_klabauter_root_resolved, agent_klabauter_root_source = resolve_agent_klabauter_root(repo_root, args)
     if args.check:
-        check_rc = run_check(agent_klabauter_root_resolved, skip_fleet_test_env=args.skip_fleet_test_env)
+        check_kwargs = {"skip_fleet_test_env": args.skip_fleet_test_env}
+        if args.record_fleet_test_env_baseline:
+            check_kwargs["record_fleet_test_env_baseline"] = True
+        check_rc = run_check(agent_klabauter_root_resolved, **check_kwargs)
         host_rc = install_foreign_hosts(agent_klabauter_root_resolved, args, check=True)
         if not args.enroll_runtime:
             install_host_doctrine_slots(

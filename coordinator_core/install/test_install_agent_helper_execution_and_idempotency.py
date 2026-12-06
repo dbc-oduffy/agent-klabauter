@@ -4,7 +4,7 @@ forwarder, a sample of them actually EXECUTE and resolve to their real
 `coordinator/bin/` target (not just get written to disk), and a second
 install pass over the same root is genuinely idempotent.
 
-Never touches the operator's real `~/.coordinator-claude-settings` or
+Never touches the operator's real `~/.agent-coordinator-settings` or
 `~/.claude` — every write lands under `tmp_path`. Does not call
 `substrate.run()`/`_c10a_steps`, `first_run.py`, `maximalist.py`, or
 `uninstall_legs.py` — those are in a sibling session's concurrency-audit

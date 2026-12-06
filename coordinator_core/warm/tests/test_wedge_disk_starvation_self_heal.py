@@ -71,7 +71,7 @@ def _starved_server_generation(disk: _StarvedDisk) -> threading.Thread:
     return t
 
 
-def test_wedged_server_and_stalled_successor_are_both_killed_inside_the_backoff(tmp_path: Path) -> None:
+def test_stalled_successor_is_shielded_by_the_backoff_of_the_wedged_server_kill(tmp_path: Path) -> None:
     svc = tmp_path / "svc"
     stall_dir = svc / "stalls"
     killed: list = []
@@ -92,12 +92,11 @@ def test_wedged_server_and_stalled_successor_are_both_killed_inside_the_backoff(
     finally:
         disk.release.set()
 
-    assert second == "restart"
-    assert killed == [FIRST_PID, SUCCESSOR_PID]
+    assert second == "suppressed"
+    assert killed == [FIRST_PID]
     log = _log(svc)
     assert f"pid={FIRST_PID} action=restart " in log
-    assert f"pid={SUCCESSOR_PID} action=restart reason={hang_restart.STALLED_SUCCESSOR_REASON}" in log
-    assert 20 < hang_restart.RESTART_MIN_INTERVAL_SECS  # the second kill (T0+30) landed inside the backoff of the first (T0+10)
+    assert "reason=backoff" in log
 
 
 def test_a_successor_that_progressed_still_honours_the_backoff(tmp_path: Path) -> None:

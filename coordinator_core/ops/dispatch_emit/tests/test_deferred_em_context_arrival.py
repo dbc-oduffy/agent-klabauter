@@ -95,7 +95,13 @@ def _emit_script(root: Path, params: dict) -> str:
     params = {**params, "target_root": root.as_posix(), "session_id": SID}
     result = _dispatch_emit(params, repo_root=root)
     assert result.get("ok", True) is not False, result
-    return Path(result["path"] if Path(result["path"]).is_absolute() else root / result["path"]).read_text(encoding="utf-8")
+    script = Path(result["path"] if Path(result["path"]).is_absolute() else root / result["path"])
+    return with_staged_prompts(root, script.read_text(encoding="utf-8"))
+
+
+def with_staged_prompts(root: Path, script: str) -> str:
+    """``script`` followed by every body staged beside the run's ask text: a long literal rides a pointer to its staged file, and the block reaches the run through either."""
+    return script + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in sorted(root.rglob("prompts/*.md")))
 
 
 def _assert_scout_carries(script: str) -> None:
@@ -203,8 +209,11 @@ def test_deferred_chain_hop_carries_the_brief_and_digest(repo, monkeypatch):
     """The M+ hand-off names the sizing and no brief; the deferred script's hop adds the params' brief keys to the chained emit."""
     params = _deferred_params(repo, {"ask": "build it", "source": "relayed", "em_context": SENTINEL}, monkeypatch)
     (script,) = (repo / "scratch" / "warp").glob("defer-*.workflow.mjs")
-    carry_file = json.loads(re.search(r"^const _carryFile = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1))
-    carry = json.loads(Path(carry_file).read_text(encoding="utf-8"))
+    stem = script.name.removesuffix(".workflow.mjs")
+    assert re.search(rf"^const _carryId = {re.escape(json.dumps(stem))};$", script.read_text(encoding="utf-8"), re.M)
+    (params_file,) = (repo / "scratch" / "warp").glob("defer-params-*.json")
+    carry = json.loads(params_file.read_text(encoding="utf-8"))
+    assert carry["_bind_chain_carry"] == stem
     assert carry["ask_brief_file"] == params["ask_brief_file"]
     assert carry[contract.EM_CONTEXT_DIGEST_PARAM] == contract.em_context_digest(SENTINEL)
 

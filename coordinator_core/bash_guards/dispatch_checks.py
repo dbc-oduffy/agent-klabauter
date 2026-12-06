@@ -25,7 +25,6 @@ code reads the name.
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import json
 import os
 import posixpath
@@ -51,9 +50,9 @@ from coordinator_core.bash_guards._dialect import (
 )
 from coordinator_core.bash_guards._helpers import operator_override_note
 from coordinator_core.bash_guards._merge_incoming import merge_incoming_paths
-from coordinator_core.bash_guards.block_subagent_commit import (
-    _literal_pathspec_inner_path as literal_pathspec_inner_path,
-    _bracket_candidate_exists_literally as bracket_candidate_exists_literally,
+from coordinator_core.bash_guards._dc_commit import (
+    bracket_candidate_exists_literally,
+    literal_pathspec_inner_path,
 )
 from coordinator_core.bash_guards.block_subagent_destructive_action import (
     _PS_REMOVE_VERBS,
@@ -346,3 +345,12 @@ from coordinator_core.bash_guards._dc_commit import (
     check_git_commit_safe_commit_advise,
     check_validate_commit,
 )
+
+
+def __getattr__(name: str) -> Any:
+    """invariant: `hashlib` stays gettable on the facade (its contract fixture names it) without a module-top import."""
+    if name == "hashlib":
+        import hashlib
+
+        return hashlib
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

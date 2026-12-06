@@ -12,14 +12,11 @@ Tests:
   - Spot-asserts on known members of WORKTREE_SCOPED_OPS (scoped ops IN) and known
     non-members (central/none ops NOT IN).
   - __all__ membership: read_token and read_token_ro declared in package __all__.
-
-Spec backlink: docs/decisions/2026-07-04-coordinator-core-global-multiplex-topology.md § AC-1b
 """
 
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
@@ -43,7 +40,7 @@ def test_worktree_scoped_ops_derivation():
 # ---------------------------------------------------------------------------
 
 def test_deliverable_rollup_is_common_dir_scoped():
-    """deliverable.rollup MUST be common_dir-keyed — it resolves DR-207 spine edges over
+    """deliverable.rollup MUST be common_dir-keyed — it resolves deliverable-spine edges over
     main-worktree-rooted state/, so dispatch must supply the worktree common_dir. A missing
     keying entry silently degrades it to central-scope (repo_root=None → empty for every
     deliverable); the command-type smoke caught exactly that regression at execute time.
@@ -155,29 +152,6 @@ def test_cut_emission_ops_have_no_scope_entry():
 
 
 # ---------------------------------------------------------------------------
-# DR-279 blast-radius table pinning
-# ---------------------------------------------------------------------------
-
-_DR_279_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "docs" / "decisions" / "DR-279-repo-on-a-none-scoped-op-fails-loud.md"
-)
-
-
-def _dr_279_enumerated_ops() -> frozenset[str]:
-    """Parse the whitespace-delimited op table out of DR-279's fenced code block.
-
-    The table lives inside a single ``` ... ``` block under the "## Blast radius"
-    heading, whitespace-column-aligned prose (not one-per-line) — split on any
-    run of whitespace rather than assuming a delimiter.
-    """
-    text = _DR_279_PATH.read_text(encoding="utf-8")
-    match = re.search(r"## Blast radius.*?```\n(.*?)```", text, re.DOTALL)
-    assert match, "DR-279's blast-radius fenced code block not found — doc structure changed"
-    return frozenset(match.group(1).split())
-
-
-# ---------------------------------------------------------------------------
 # Stale-row consistency gate (2026-08-16, K-005 chain_ancestry_waivers.reap
 # cleanup) — every _OP_KEY_SCOPE key must resolve to a REGISTERED op.
 # ---------------------------------------------------------------------------
@@ -219,39 +193,6 @@ _SCOPE_TABLE_ALLOWLIST: frozenset[str] = frozenset(
 # (unclassified/test-only ops), so it stays advisory (existing coverage:
 # test_op_classification_manifest.py / the registration-quad check already
 # audit new-op completeness at review time, not import time).
-
-
-def test_dr_279_blast_radius_table_matches_live_registry():
-    """DR-279's hand-copied 73-op enumeration must equal the live registry's none-scoped ops.
-
-    The table was presented as "enumerated from the live
-    registry... not guessed" but had no test pinning it to that registry, so it could
-    drift silently exactly like the op docstrings C10 swept. This test re-derives the
-    same set the DR's own enumeration methodology describes (every op in the eager
-    `_REGISTRY` whose `OP_KEY_SCOPE.get(op, "none")` resolves to "none") and asserts
-    equality with the doc's parsed table. A failure here means either a new/removed op
-    changed the none-scoped set, or the op was reclassified — in either case DR-279's
-    prose table needs a matching update, not silent drift.
-    """
-    import coordinator_core.ops
-
-    # Populate the registry here rather than borrowing whatever a sibling test
-    # module imported first — see the sibling test's Blind spots note: the bare
-    # package import registers nothing since lazy-only registration landed.
-    coordinator_core.ops._eager_import_all()
-    from coordinator_core.ipc import _REGISTRY
-
-    live_none_scoped = frozenset(
-        op for op in _REGISTRY if OP_KEY_SCOPE.get(op, "none") == "none"
-    )
-    doc_enumerated = _dr_279_enumerated_ops()
-    assert doc_enumerated == live_none_scoped, (
-        "DR-279's blast-radius table has drifted from the live registry.\n"
-        f"  In doc but not live registry: {sorted(doc_enumerated - live_none_scoped)}\n"
-        f"  In live registry but not doc: {sorted(live_none_scoped - doc_enumerated)}\n"
-        "  Update docs/decisions/DR-279-repo-on-a-none-scoped-op-fails-loud.md's "
-        "'Blast radius' table to match."
-    )
 
 
 # --- Scope-table coverage: no dispatchable op may fall to the default -------

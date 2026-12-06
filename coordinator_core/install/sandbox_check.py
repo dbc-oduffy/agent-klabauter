@@ -120,7 +120,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from coordinator_core import machine_resolver, resolve_coordinator_clone
-from coordinator_core._settings_home import native_path_form
+from coordinator_core._settings_home import SETTINGS_DIR_NAME, native_path_form
 from coordinator_core.temp_layout import create_managed_temp_dir
 from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, migrate_legacy_config
 from coordinator_core.install import gen_settings_hooks
@@ -551,7 +551,7 @@ def _tier1_filesystem_shape(
         env = {
             **os.environ,
             "CLAUDE_HOME": sandbox,
-            "COORDINATOR_SETTINGS_HOME": os.path.join(sandbox, ".coordinator-claude-settings"),
+            "COORDINATOR_SETTINGS_HOME": os.path.join(sandbox, SETTINGS_DIR_NAME),
             "REPO_CONTENT_ROOT": doe_clone,
         }
         rc, err, status = _call_gen_settings_hooks(sandbox_settings, env)

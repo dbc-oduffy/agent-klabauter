@@ -7,7 +7,7 @@ One JSON-able row per scanner: `{axis, process_time_ms, spawns, reads, candidate
 `spawns` counts `subprocess.Popen` audit events and `reads` counts `open` audit events inside
 the measured call. `digest` is the sha256 of the scanner's canonical JSON output, so a changed
 read strategy proves unchanged results by equal digests. `process_time_ms` is the median of
-`--repeat` runs. A row over `BAR_MS` is the DR-344 kill gate.
+`--repeat` runs. A row over `BAR_MS` is the kill gate.
 
     python coordinator_core/benchmarks/review_tripwires_scan_profile.py [--repo PATH]
         [--named N] [--created N] [--repeat N] [--json]
