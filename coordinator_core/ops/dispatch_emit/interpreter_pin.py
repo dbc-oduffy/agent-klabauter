@@ -257,29 +257,216 @@ def _identity(command: str) -> Optional[str]:
     return f"{real}|{st.st_mtime_ns}|{st.st_size}"
 
 
-def _probe_pytest(command: str) -> bool:
-    if os.path.realpath(command) == os.path.realpath(sys.executable):
-        import importlib.util
+_VER_MARKER_VARS = frozenset({"python_version", "python_full_version", "implementation_version"})
+_PY_MARKER_VARS = _VER_MARKER_VARS | frozenset({"implementation_name", "platform_python_implementation"})
+_DIST_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
-        return importlib.util.find_spec("pytest") is not None
+_DIST_PROBE_SCRIPT = (
+    "import ast, importlib.metadata as m, json, os, platform as p, sys\n"
+    "env = {'os_name': os.name, 'sys_platform': sys.platform, 'platform_machine': p.machine(), "
+    "'platform_python_implementation': p.python_implementation(), 'platform_release': p.release(), "
+    "'platform_system': p.system(), 'platform_version': p.version(), "
+    "'python_version': f'{sys.version_info[0]}.{sys.version_info[1]}', "
+    "'python_full_version': p.python_version(), 'implementation_name': sys.implementation.name, "
+    "'implementation_version': f'{sys.implementation.version[0]}.{sys.implementation.version[1]}.{sys.implementation.version[2]}', "
+    "'extra': ''}\n"
+    "ver = {'python_version', 'python_full_version', 'implementation_version'}\n"
+    "tv = lambda s: tuple(int(x) for x in str(s).split('.') if x.isdigit())\n"
+    "def val(n):\n"
+    "    if isinstance(n, ast.Constant) and isinstance(n.value, str): return n.value\n"
+    "    if isinstance(n, ast.Name) and n.id in env: return env[n.id]\n"
+    "    raise ValueError\n"
+    "def ev(n):\n"
+    "    if isinstance(n, ast.Expression): return ev(n.body)\n"
+    "    if isinstance(n, ast.BoolOp):\n"
+    "        vs = [ev(x) for x in n.values]\n"
+    "        return all(vs) if isinstance(n.op, ast.And) else any(vs)\n"
+    "    if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not): return not ev(n.operand)\n"
+    "    if isinstance(n, ast.Compare) and len(n.ops) == 1 and len(n.comparators) == 1:\n"
+    "        l, o, r = n.left, n.ops[0], n.comparators[0]\n"
+    "        lv, rv = val(l), val(r)\n"
+    "        if isinstance(o, ast.In): return lv in rv\n"
+    "        if isinstance(o, ast.NotIn): return lv not in rv\n"
+    "        iv = (isinstance(l, ast.Name) and l.id in ver) or (isinstance(r, ast.Name) and r.id in ver)\n"
+    "        a, b = (tv(lv), tv(rv)) if iv else (lv, rv)\n"
+    "        if isinstance(o, ast.Eq): return a == b\n"
+    "        if isinstance(o, ast.NotEq): return a != b\n"
+    "        if isinstance(o, ast.Lt): return a < b\n"
+    "        if isinstance(o, ast.LtE): return a <= b\n"
+    "        if isinstance(o, ast.Gt): return a > b\n"
+    "        if isinstance(o, ast.GtE): return a >= b\n"
+    "    raise ValueError\n"
+    "for d, mk in json.loads(sys.argv[1]):\n"
+    "    if mk:\n"
+    "        try:\n"
+    "            if not ev(ast.parse(mk, mode='eval')): continue\n"
+    "        except Exception: continue\n"
+    "    m.distribution(d)\n"
+)
+
+
+def _host_marker_env() -> dict[str, str]:
+    import platform
+
+    iv = sys.implementation.version
+    return {
+        "os_name": os.name,
+        "sys_platform": sys.platform,
+        "platform_machine": platform.machine(),
+        "platform_python_implementation": platform.python_implementation(),
+        "platform_release": platform.release(),
+        "platform_system": platform.system(),
+        "platform_version": platform.version(),
+        "python_version": f"{sys.version_info[0]}.{sys.version_info[1]}",
+        "python_full_version": platform.python_version(),
+        "implementation_name": sys.implementation.name,
+        "implementation_version": f"{iv[0]}.{iv[1]}.{iv[2]}",
+        "extra": "",
+    }
+
+
+def _eval_pep508_marker(marker: str, env: dict[str, str]) -> bool:
+    import ast
+
+    def _ver(v: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in v.split(".") if x.isdigit())
+
+    def _val(node: ast.AST) -> str:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in env:
+            return env[node.id]
+        raise ValueError(marker)
+
+    def _ok(node: ast.AST) -> bool:
+        if isinstance(node, ast.Expression):
+            return _ok(node.body)
+        if isinstance(node, ast.BoolOp):
+            vals = [_ok(v) for v in node.values]
+            return all(vals) if isinstance(node.op, ast.And) else any(vals)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not _ok(node.operand)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            lhs_node, op, rhs_node = node.left, node.ops[0], node.comparators[0]
+            lhs, rhs = _val(lhs_node), _val(rhs_node)
+            if isinstance(op, ast.In):
+                return lhs in rhs
+            if isinstance(op, ast.NotIn):
+                return lhs not in rhs
+            is_ver = (isinstance(lhs_node, ast.Name) and lhs_node.id in _VER_MARKER_VARS) or (
+                isinstance(rhs_node, ast.Name) and rhs_node.id in _VER_MARKER_VARS
+            )
+            a, b = (_ver(lhs), _ver(rhs)) if is_ver else (lhs, rhs)
+            if isinstance(op, ast.Eq):
+                return a == b
+            if isinstance(op, ast.NotEq):
+                return a != b
+            if isinstance(op, ast.Lt):
+                return a < b
+            if isinstance(op, ast.LtE):
+                return a <= b
+            if isinstance(op, ast.Gt):
+                return a > b
+            if isinstance(op, ast.GtE):
+                return a >= b
+        raise ValueError(marker)
+
+    try:
+        return _ok(ast.parse(marker, mode="eval"))
+    except (SyntaxError, ValueError):
+        return False
+
+
+def _marker_uses_python_vars(marker: str) -> bool:
+    import ast
+
+    try:
+        tree = ast.parse(marker, mode="eval")
+    except SyntaxError:
+        return False
+    return any(isinstance(n, ast.Name) and n.id in _PY_MARKER_VARS for n in ast.walk(tree))
+
+
+def _declared_pyproject_deps(pyproject: Path) -> tuple[tuple[str, str], ...]:
+    """`(base_distribution_name, candidate_marker)` pairs from `[project].dependencies` in `pyproject.toml`."""
+    import tomllib
+
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    project = data.get("project") if isinstance(data, dict) else None
+    raw_deps = project.get("dependencies") if isinstance(project, dict) else None
+    if not isinstance(raw_deps, list):
+        return ()
+    env = _host_marker_env()
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_deps:
+        if not isinstance(item, str):
+            continue
+        spec, sep, marker = item.partition(";")
+        match = _DIST_NAME_RE.match(spec.strip())
+        if not match:
+            continue
+        dist = match.group(0)
+        cand_marker = ""
+        if sep:
+            marker = marker.strip()
+            if marker:
+                if _marker_uses_python_vars(marker):
+                    cand_marker = marker
+                elif not _eval_pep508_marker(marker, env):
+                    continue
+        key = (re.sub(r"[-_.]+", "-", dist).lower(), cand_marker)
+        if key not in seen:
+            seen.add(key)
+            out.append((dist, cand_marker))
+    return tuple(out)
+
+
+def _in_process_distributions_ok(payload: str) -> bool:
+    import importlib.metadata
+    import json
+
+    env = _host_marker_env()
+    try:
+        for dist, mk in json.loads(payload):
+            if mk and not _eval_pep508_marker(mk, env):
+                continue
+            importlib.metadata.distribution(dist)
+        return True
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return False
+
+
+def _probe_pytest(command: str, extra_args: tuple[str, ...] = ()) -> bool:
+    if os.path.realpath(command) == os.path.realpath(sys.executable):
+        if not extra_args:
+            import importlib.util
+
+            return importlib.util.find_spec("pytest") is not None
+        return _in_process_distributions_ok(extra_args[-1])
     import subprocess
 
     from coordinator_core.win_portability import no_console_creationflags
 
+    argv = [command, "-c", *extra_args] if extra_args else [command, "-c", "import pytest"]
     try:
-        done = subprocess.run([command, "-c", "import pytest"], capture_output=True, timeout=_PROBE_TIMEOUT_S,
+        done = subprocess.run(argv, capture_output=True, timeout=_PROBE_TIMEOUT_S,
                               **no_console_creationflags())
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
 
 
-@functools.lru_cache(maxsize=64)
-def _imports_pytest(command: str) -> bool:
-    """True when `command` imports pytest: in-process memo, then the per-box file cache, then one probe."""
-    ident = _identity(command)
-    if ident is None:
-        return False
+def _probe_distributions(command: str, deps: tuple[tuple[str, str], ...]) -> bool:
+    import json
+
+    return _probe_pytest(command, (_DIST_PROBE_SCRIPT, json.dumps(deps)))
+
+
+def _cache_bool(key: str, compute) -> bool:
     import json
 
     try:
@@ -292,17 +479,38 @@ def _imports_pytest(command: str) -> bool:
             table = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             table = {}
-    if isinstance(table, dict) and ident in table:
-        return bool(table[ident])
-    ok = _probe_pytest(command)
+    if isinstance(table, dict) and key in table:
+        return bool(table[key])
+    ok = bool(compute())
     if path is not None and isinstance(table, dict):
-        table[ident] = ok
+        table[key] = ok
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(table), encoding="utf-8")
         except OSError:
             pass
     return ok
+
+
+@functools.lru_cache(maxsize=64)
+def _imports_pytest(command: str) -> bool:
+    """True when `command` imports pytest: in-process memo, then the per-box file cache, then one probe."""
+    ident = _identity(command)
+    if ident is None:
+        return False
+    return _cache_bool(ident, lambda: _probe_pytest(command))
+
+
+@functools.lru_cache(maxsize=64)
+def _has_declared_deps(command: str, pyproject_ident: str, deps: tuple[tuple[str, str], ...]) -> bool:
+    """True when `command` has all declared distributions in `deps`, cached per interpreter + pyproject.toml stat."""
+    import json
+
+    ident = _identity(command)
+    if ident is None:
+        return False
+    key = f"deps|{ident}|{pyproject_ident}|{json.dumps(deps)}"
+    return _cache_bool(key, lambda: _probe_distributions(command, deps))
 
 
 def _fallback_candidates() -> list:
@@ -353,13 +561,62 @@ def _leading_python(repo_root: Union[str, Path]) -> Optional[str]:
     return path if _unresolved(path) is None else None
 
 
+def _path_pythons(name: str) -> list[str]:
+    """Every `name` on PATH across non-WindowsApps entries, in PATH order."""
+    from coordinator_core.codex_runner.sandbox_preflight import is_windowsapps_path
+
+    out: list[str] = []
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        if not entry or is_windowsapps_path(entry):
+            continue
+        hit = shutil.which(name, path=entry)
+        if hit:
+            out.append(hit)
+    return out
+
+
+def _unpinned_candidates(repo_root: Union[str, Path]) -> list[str]:
+    """All non-WindowsApps candidate interpreters for an unpinned foreign repo, deduped by realpath in order."""
+    tokens = read_local_md_key(str(repo_root), SOURCE_FAST_CMD).split()
+    token = tokens[0].strip("\"'") if tokens else ""
+    raw: list[str] = []
+    if token in ("python", "python3"):
+        raw.extend(_path_pythons(token))
+    else:
+        lead = _leading_python(repo_root)
+        if lead:
+            raw.append(lead)
+    raw.extend(_path_pythons("python3"))
+    raw.extend(_path_pythons("python"))
+    out: list[str] = []
+    seen: set[str] = set()
+    for cand in raw:
+        try:
+            key = os.path.normcase(os.path.realpath(cand))
+        except OSError:
+            key = os.path.normcase(cand)
+        if key not in seen:
+            seen.add(key)
+            out.append(cand)
+    return out
+
+
 def _unpinned_foreign(repo_root: Union[str, Path]) -> Optional[TargetedPython]:
-    """The Python an unpinned foreign repo's tests run under, or None: the one leading its `fast_test_cmd`, then PATH's
-    python3 and python; the first that imports pytest. `sys.executable` is not a candidate."""
-    for cand in (_leading_python(repo_root), _path_python("python3"), _path_python("python")):
-        if cand and _imports_pytest(cand):
+    """The Python an unpinned foreign repo's tests run under, or None: candidates from its `fast_test_cmd` and all
+    non-WindowsApps PATH entries (deduped by realpath) that import pytest, preferring the first with all `[project].dependencies`
+    installed when `pyproject.toml` declares any, and falling back to the first pytest-capable candidate."""
+    pyproject = Path(repo_root) / "pyproject.toml"
+    deps = _declared_pyproject_deps(pyproject) if pyproject.is_file() else ()
+    pyproj_ident = (_identity(str(pyproject)) or str(pyproject)) if deps else ""
+    first_pytest: Optional[str] = None
+    for cand in _unpinned_candidates(repo_root):
+        if not _imports_pytest(cand):
+            continue
+        if first_pytest is None:
+            first_pytest = cand
+        if not deps or _has_declared_deps(cand, pyproj_ident, deps):
             return TargetedPython(cand, SOURCE_PATH, None)
-    return None
+    return TargetedPython(first_pytest, SOURCE_PATH, None) if first_pytest else None
 
 
 def resolve_test_runner_python(repo_root: Union[str, Path]) -> TargetedPython:

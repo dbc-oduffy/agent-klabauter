@@ -306,32 +306,35 @@ def _agy_launch_args(extra, cwd, environ=None) -> list[str]:
 
     Then the EM `--model` and `--effort` defaults, each only when the caller passed neither form of it.
 
-    agy's workspace is its add-dirs, not `--cwd`, and a `read_file` outside it is auto-denied headless.
-    Roots: the launch cwd, `~/.coordinator`, `<machine lock root>`, and `agy_grant_guard.grant_dirs`
-    (the settings home's `bin/` and `unimatrix/`, each only when it exists). Never the settings home or engine root whole.
+    trap: `agy` sorts `--add-dir` paths alphabetically and sets `Command Working Directory` to `Active Workspaces[0]`,
+    so `--add-dir ~/.coordinator` hijacks `Command Working Directory` away from `<cwd>`. When unsandboxed
+    (`--dangerously-skip-permissions`), grant only `cwd or os.getcwd()`; grant `~/.coordinator`, `<machine lock root>`,
+    and `agy_grant_guard.grant_dirs` (the settings home's `bin/` and `unimatrix/`, each only when it exists) only when
+    sandboxed (`--mode`/`--sandbox`). Never the settings home or engine root whole.
     A caller's own `--mode`/`--sandbox` is kept and no bypass flag is stacked on it; any dir it already granted are kept, never doubled.
 
     Trap: agy has no read-only grant, so each add-dir is writable; `launch` hashes the granted dirs around
     the stage (`agy_grant_tamper`). When agy ships read-only grants, switch to them and drop the hash guard.
     """
-    from coordinator_core import agy_grant_guard
-    from coordinator_core.locked_write import _machine_lock_dir
-
     rest = [a for a in extra if a != "--dangerously-skip-permissions"]
     head = []
     granted = {rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--add-dir"}
-    roots = [
-        cwd or os.getcwd(),
-        str(Path.home() / ".coordinator"),
-        str(_machine_lock_dir().parent),
-        *map(str, agy_grant_guard.grant_dirs(environ)),
-    ]
+    sandboxed = any(a in ("--mode", "--sandbox") or a.startswith("--mode=") for a in rest)
+    roots = [cwd or os.getcwd()]
+    if sandboxed:
+        from coordinator_core import agy_grant_guard
+        from coordinator_core.locked_write import _machine_lock_dir
+
+        roots += [
+            str(Path.home() / ".coordinator"),
+            str(_machine_lock_dir().parent),
+            *map(str, agy_grant_guard.grant_dirs(environ)),
+        ]
     for d in roots:
         if d not in granted:
             granted.add(d)
             head += ["--add-dir", d]
-            granted.add(d)
-    if not any(a in ("--mode", "--sandbox") or a.startswith("--mode=") for a in rest):
+    if not sandboxed:
         head.append("--dangerously-skip-permissions")
     from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
 
@@ -469,7 +472,7 @@ def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None):
     return code or failure
 
 
-def _spawn(cmd, env, *, codex_events=False):
+def _spawn(cmd, env, *, codex_events=False, cwd=None):
     """Run the CLI with inherited stdio and return its exit code (a signal death as 128+signum).
 
     SIGINT gets a no-op handler, not SIG_IGN: an ignored signal stays ignored across exec, a handler
@@ -480,19 +483,21 @@ def _spawn(cmd, env, *, codex_events=False):
         if codex_events:
             code = _spawn_codex_events(cmd, env)
         else:
-            code = subprocess.run(cmd, env=env).returncode
+            run_kw = {"cwd": cwd} if cwd else {}
+            code = subprocess.run(cmd, env=env, **run_kw).returncode
     finally:
         signal.signal(signal.SIGINT, prior)
     return 128 - code if code < 0 else code
 
 
-def _spawn_captured(cmd, env):
+def _spawn_captured(cmd, env, *, cwd=None):
     """Run the CLI with captured output: (exit code, stdout bytes, stderr bytes)."""
-    done = subprocess.run(cmd, env=env, capture_output=True)
+    run_kw = {"cwd": cwd} if cwd else {}
+    done = subprocess.run(cmd, env=env, capture_output=True, **run_kw)
     return done.returncode, done.stdout, done.stderr
 
 
-def _run_agy_guarded(cmd, env, spawn_captured):
+def _run_agy_guarded(cmd, env, spawn_captured, *, cwd=None):
     """Run an agy stage over hash-watched grant dirs; (code, refusal paths).
 
     The stage's output is held and released only when no granted file changed; a changed file discards
@@ -503,7 +508,10 @@ def _run_agy_guarded(cmd, env, spawn_captured):
     dirs = [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == "--add-dir"]
     watched = [Path(d) for d in dirs if Path(d) in set(agy_grant_guard.grant_dirs(env))]
     before = agy_grant_guard.snapshot(watched)
-    code, out, err = spawn_captured(cmd, env)
+    if cwd and spawn_captured is _spawn_captured:
+        code, out, err = spawn_captured(cmd, env, cwd=cwd)
+    else:
+        code, out, err = spawn_captured(cmd, env)
     changed = agy_grant_guard.changed_paths(before, agy_grant_guard.snapshot(watched))
     if changed:
         agy_grant_guard.write_marker(changed)
@@ -765,7 +773,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             platform=platform,
         )
         try:
-            code, tampered = _run_agy_guarded(cmd, agy_env, spawn_captured)
+            code, tampered = _run_agy_guarded(cmd, agy_env, spawn_captured, cwd=cwd)
         finally:
             cleanup_agy_child(agy_ctx)
         if tampered:
@@ -779,6 +787,8 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             return REFUSED
     elif family == "codex" and extra and extra[0] in _CODEX_SUBCOMMANDS and "--json" in extra and spawn is _spawn:
         code = _spawn(cmd, {**environ, **child}, codex_events=True)
+    elif family == "agy" and cwd and spawn is _spawn:
+        code = _spawn(cmd, {**environ, **child}, cwd=cwd)
     else:
         code = spawn(cmd, {**environ, **child})
     gate = exit_check(sid, cwd, open_runs=open_runs)

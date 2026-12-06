@@ -85,12 +85,16 @@ def _agy_bin(settings_home=None) -> str:
     return str(Path(settings_home or os.environ[g.SETTINGS_HOME_KEY]) / "bin")
 
 
-def _agy_head(cwd=None, settings_home=None, *, model=True, effort=True, print_mode: bool = False) -> list[str]:
+def _agy_head(cwd=None, settings_home=None, *, model=True, effort=True, print_mode: bool = False,
+              sandboxed: bool = False) -> list[str]:
     from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
 
-    head = ["--add-dir", cwd or os.getcwd(), "--add-dir", str(Path.home() / ".coordinator"),
-            "--add-dir", _agy_bin(settings_home), "--add-dir", _agy_unimatrix(settings_home),
-            "--dangerously-skip-permissions"]
+    head = ["--add-dir", cwd or os.getcwd()]
+    if sandboxed:
+        head += ["--add-dir", str(Path.home() / ".coordinator"),
+                 "--add-dir", _agy_bin(settings_home), "--add-dir", _agy_unimatrix(settings_home)]
+    else:
+        head.append("--dangerously-skip-permissions")
     if model:
         head += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
     if effort:
@@ -598,13 +602,18 @@ def _skills(tmp_path):
     return skills
 
 
-def test_agy_grants_bin_and_unimatrix_never_the_settings_home_or_engine_root(tmp_path, capsys) -> None:
-    """The grant is <settings home>/bin and <settings home>/unimatrix; the roots themselves stay out."""
+def test_agy_grants_bin_and_unimatrix_only_when_sandboxed_never_the_settings_home_or_engine_root(tmp_path, capsys) -> None:
+    """Unsandboxed grants only cwd; sandboxed adds <settings home>/bin and <settings home>/unimatrix, never the roots."""
     skills = _skills(tmp_path)
     (tmp_path / "sh" / "bin").mkdir()
     env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(tmp_path / "sh"), "COORDINATOR_ENGINE_ROOT": str(tmp_path / "eng")}
     hel.launch("agy", ["-p", "hi"], which=lambda n: None, environ=env, platform="linux",
                prepare_only=True, native_executable="agy", session_id="s1", cwd="w")
+    unsandboxed_argv = json.loads(capsys.readouterr().out)["argv"]
+    assert [unsandboxed_argv[i + 1] for i, a in enumerate(unsandboxed_argv) if a == "--add-dir"] == ["w"]
+
+    hel.launch("agy", ["--mode", "accept-edits", "-p", "hi"], which=lambda n: None, environ=env, platform="linux",
+               prepare_only=True, native_executable="agy", session_id="s2", cwd="w")
     argv = json.loads(capsys.readouterr().out)["argv"]
     granted = [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
     assert str(tmp_path / "sh" / "bin") in granted and str(tmp_path / "sh" / "unimatrix") in granted
@@ -615,7 +624,7 @@ def test_agy_grants_bin_and_unimatrix_never_the_settings_home_or_engine_root(tmp
 def _guarded_launch(tmp_path, stage):
     _skills(tmp_path)
     env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(tmp_path / "sh")}
-    return hel.launch("agy", ["-p", "hi"], which=lambda n: None, environ=env, platform="linux",
+    return hel.launch("agy", ["--mode", "accept-edits", "-p", "hi"], which=lambda n: None, environ=env, platform="linux",
                       native_executable="agy", session_id="s1", cwd=str(tmp_path),
                       spawn_captured=stage, open_runs=lambda *a: [])
 
@@ -698,9 +707,11 @@ def test_agy_callers_explicit_mode_is_kept_without_the_bypass_flag(capsys, mode)
 
 
 def test_agy_dirs_already_passed_are_not_doubled(capsys) -> None:
+    unsandboxed = _agy_prepare(capsys, ["--add-dir", "w"], cwd="w")
+    assert unsandboxed.count("--add-dir") == 1 and unsandboxed.count("w") == 1
     mine = str(Path.home() / ".coordinator")
     uni = _agy_unimatrix()
-    argv = _agy_prepare(capsys, ["--add-dir", mine, "--add-dir", "w", "--add-dir", uni], cwd="w")
+    argv = _agy_prepare(capsys, ["--mode", "accept-edits", "--add-dir", mine, "--add-dir", "w", "--add-dir", uni], cwd="w")
     assert argv.count("--add-dir") == 4 and argv.count(mine) == 1 and argv.count("w") == 1
     assert argv.count(uni) == 1 and argv.count(_agy_bin()) == 1
 
@@ -708,8 +719,15 @@ def test_agy_dirs_already_passed_are_not_doubled(capsys) -> None:
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
 def test_agy_grants_settings_home_bin_and_unimatrix_and_nothing_wider(home, capsys, platform) -> None:
     env = {"PATH": "x", g.SETTINGS_HOME_KEY: str(home)}
+    exe = "agy.exe" if platform == "win32" else "agy"
     rc = hel.launch("agy", [], which=lambda n: None, environ=env, platform=platform, prepare_only=True,
-                    native_executable="agy.exe" if platform == "win32" else "agy", session_id="s1", cwd="w")
+                    native_executable=exe, session_id="s0", cwd="w")
+    assert rc == 0
+    unsandboxed = json.loads(capsys.readouterr().out)["argv"]
+    assert [unsandboxed[i + 1] for i, a in enumerate(unsandboxed[:-1]) if a == "--add-dir"] == ["w"]
+
+    rc = hel.launch("agy", ["--sandbox"], which=lambda n: None, environ=env, platform=platform, prepare_only=True,
+                    native_executable=exe, session_id="s1", cwd="w")
     assert rc == 0
     argv = json.loads(capsys.readouterr().out)["argv"]
     granted = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--add-dir"]
@@ -724,6 +742,26 @@ def test_agy_grants_settings_home_bin_and_unimatrix_and_nothing_wider(home, caps
     assert covered(home / "bin" / "coordinator-invoke")
     assert covered(home / "unimatrix" / "unimatrix-send.py")
     assert not covered(home / "settings.json")
+
+
+def test_agy_print_and_interactive_default_spawns_forward_cwd_to_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen_cwds = []
+
+    def fake_run(cmd, **kw):
+        seen_cwds.append(kw.get("cwd"))
+        return _Done(stdout=b"", returncode=0, stderr=b"")
+
+    monkeypatch.setattr(hel.subprocess, "run", fake_run)
+    rc_print = hel.launch(
+        "agy", ["-p", "hi"], cwd=str(tmp_path), which=lambda n: f"/bin/{n}",
+        open_runs=lambda root, sid: [], environ={}, platform="linux",
+    )
+    rc_interactive = hel.launch(
+        "agy", [], cwd=str(tmp_path), which=lambda n: f"/bin/{n}",
+        open_runs=lambda root, sid: [], environ={}, platform="linux",
+    )
+    assert rc_print == 0 and rc_interactive == 0
+    assert seen_cwds == [str(tmp_path), str(tmp_path)]
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
