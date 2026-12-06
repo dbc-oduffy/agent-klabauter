@@ -1480,7 +1480,74 @@ _OP_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
 _STAGED_PROMPT_PTR = re.compile(
-    r"(?<![/\w])((?:/[\w.@+-]+)+/(?:state|scratch)/warp/[A-Za-z0-9][A-Za-z0-9._-]*/prompts/[A-Za-z0-9._-]+\.md)")
+    r"(?<![/\w])((?:[A-Za-z]:)?(?:/[\w.@+-]+)+/(?:state|scratch)/warp/[A-Za-z0-9][A-Za-z0-9._-]*/prompts/[A-Za-z0-9._-]+\.md)")
+_MAX_STAGED_PROMPT_BYTES = 256 * 1024
+_MAX_STAGED_PROMPT_DEPTH = 3
+_MAX_TOTAL_INLINED_PROMPT_BYTES = 512 * 1024
+
+
+def _inline_staged_prompts(prompt: str, repo_root: Path, max_depth: int = _MAX_STAGED_PROMPT_DEPTH) -> str:
+    """Append bounded regular-file bodies for staged prompt pointers under `repo_root` up to `max_depth`."""
+    root_resolved = repo_root.resolve()
+    seen: set[Path] = set()
+    frontier = list(dict.fromkeys(_STAGED_PROMPT_PTR.findall(prompt)))
+    total_bytes = 0
+    for _ in range(max(0, max_depth)):
+        if not frontier:
+            break
+        next_frontier: list[str] = []
+        for ptr in frontier:
+            header = f"[Inlined staged prompt ({ptr}) — already inlined below; do not call read_file on this path]"
+            if header in prompt:
+                continue
+            cand = Path(ptr)
+            try:
+                if stat.S_ISLNK(cand.lstat().st_mode):
+                    continue
+                cand_resolved = cand.resolve()
+                if cand_resolved in seen:
+                    continue
+                rel = cand_resolved.relative_to(root_resolved)
+                if not rel.parts:
+                    continue
+                cur = root_resolved
+                st = None
+                rejected = False
+                for part in rel.parts:
+                    cur = cur / part
+                    st = cur.lstat()
+                    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400):
+                        rejected = True
+                        break
+                if rejected or st is None or not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_STAGED_PROMPT_BYTES:
+                    continue
+                if total_bytes + st.st_size > _MAX_TOTAL_INLINED_PROMPT_BYTES:
+                    continue
+                body = cand_resolved.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                continue
+            seen.add(cand_resolved)
+            total_bytes += st.st_size
+            prompt += f"\n\n{header}\n{body}"
+            for nested in dict.fromkeys(_STAGED_PROMPT_PTR.findall(body)):
+                if nested not in next_frontier:
+                    next_frontier.append(nested)
+        frontier = next_frontier
+    return prompt
+
+
+def _stderr_tail(stderr_path: Path, limit: int = 600) -> str:
+    """Return up to `limit` stripped trailing characters from the last 8 KiB of `stderr_path`, else `""`."""
+    try:
+        with stderr_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            end = fh.tell()
+            fh.seek(max(0, end - 8192), os.SEEK_SET)
+            raw = fh.read()
+    except OSError:
+        return ""
+    text = raw.decode("utf-8", errors="replace").strip()
+    return text[-limit:].strip() if text else ""
 
 
 def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
@@ -2162,6 +2229,8 @@ def run_agent(
             raise AgentFailed(f"invalid agent schema: {exc}") from exc
     if options.get("agentType") == _COMMIT_AGENT_TYPE:
         _write_commit_params(repo_root, prompt)
+    if backend in ("agy", "codex") and not _gate_reask:
+        prompt = _inline_staged_prompts(prompt, repo_root)
     agent_type = _routed_agent_type(options.get("agentType"), prompt)
     persona = _persona(agent_type)
     if os.name == "nt":
@@ -2437,10 +2506,14 @@ def run_agent(
                   agy_home_ctx=agy_home_ctx)
     _record_execution(usage_owner_session_id or receipt.get('broker_root_session_id'), fire_id, request_id, 'completed', receipt=receipt)
     if proc.returncode != 0:
-        raise AgentFailed(
+        msg = (
             f"{backend} agent exited {proc.returncode}; see {artifact_dir / 'stderr.txt'} "
             f"and {artifact_dir / 'stdout.jsonl'}"
         )
+        tail = _stderr_tail(artifact_dir / "stderr.txt")
+        if tail:
+            msg = f"{msg}: {tail}"
+        raise AgentFailed(msg)
     _halt_on_model_mismatch(receipt)
     text = None
     try:

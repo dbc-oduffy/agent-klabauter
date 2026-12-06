@@ -783,11 +783,22 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
     store.bind_run(owner, tmp_path, "run-a", fire_id="test")
     monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
     seen = []
+    journal_path = Path(data["journal_path"])
+    journal_writers = []
+    original_open = type(journal_path).open
+
+    def observe_open(path, mode="r", *args, **kwargs):
+        stream = original_open(path, mode, *args, **kwargs)
+        if path == journal_path and mode == "a":
+            journal_writers.append(stream)
+        return stream
+
+    monkeypatch.setattr(type(journal_path), "open", observe_open)
     started, observed, release, followup = Event(), Event(), Event(), Event()
 
     def refresh(payload, event):
         state = json.loads(path.read_bytes())["state"]
-        journal = [json.loads(line) for line in Path(data["journal_path"]).read_text().splitlines()]
+        journal = [json.loads(line) for line in journal_path.read_text().splitlines()]
         latest = headless.journal_phase_event(journal[-1]) or journal[-1]["type"]
         seen.append((payload, event, state, latest))
         if latest == "started":
@@ -819,6 +830,7 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
                     (payload,"WorkflowProgress","running","review"),
                     (payload,"WorkflowProgress","running","research-leg"),
                     (payload,"WorkflowProgress","exited","completed")]
+    assert len(journal_writers) == 1 and journal_writers[0].closed
     store.bind_run(owner, tmp_path, "run-a", fire_id="another-fire")
     headless._refresh_owner_workflow(data)
     assert len(seen) == 4

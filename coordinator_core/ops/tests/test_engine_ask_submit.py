@@ -1240,3 +1240,71 @@ def test_agy_em_resolves_caller_and_backend_from_authenticated_session(
     assert calls and calls[0]["backend"] == "agy"
     scaffold = op._prepared_scaffold(tmp_path)
     assert scaffold["session_id"] == AGY_SID and scaffold["caller"] == "agy-em"
+
+
+def test_headless_em_grant_binds_identity_when_child_session_id_passed_without_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen, session_family
+) -> None:
+    from coordinator_core.ops.workflow_fire import headless_em_grant as grant
+
+    env_sid = "aaaaaaaa-1111-4222-8333-444444444444"
+    child_sid = "bbbbbbbb-2222-4333-8444-555555555555"
+    monkeypatch.setenv(grant.SETTINGS_HOME_KEY, str(tmp_path / "settings"))
+    token = grant.write_headless_em_grant(env_sid, "agy")
+    env = {"COORDINATOR_SESSION_ID": env_sid, grant.HEADLESS_EM_TOKEN_ENV: token}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a, **kw: authority.Principal(env_sid, "unknown", env))
+    session_family["family"] = "agy"
+
+    result = op._engine_ask_submit(
+        {"ask": "ship agy fix", "ask_source": "pm", "session_id": child_sid, "fire": False},
+        repo_root=tmp_path,
+    )
+    assert "refused" not in result, result
+    assert result["fire_params"]["backend"] == "agy"
+    assert result["fire_params"]["caller_session_id"] == env_sid
+    assert seen[0]["session_id"] == env_sid
+    assert seen[0]["cwd"] == str(tmp_path)
+
+
+def test_explicit_caller_with_child_session_id_is_not_replaced_by_headless_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.workflow_fire import headless_em_grant as grant
+
+    env_sid = "aaaaaaaa-1111-4222-8333-444444444444"
+    monkeypatch.setenv(grant.SETTINGS_HOME_KEY, str(tmp_path / "settings"))
+    token = grant.write_headless_em_grant(env_sid, "agy")
+    env = {"COORDINATOR_SESSION_ID": env_sid, grant.HEADLESS_EM_TOKEN_ENV: token}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
+
+    bound = op._with_bound_identity({"session_id": "child-conv-uuid", "caller": "me"}, tmp_path)
+    assert bound["session_id"] == "child-conv-uuid"
+    assert bound["caller"] == "me"
+
+
+@pytest.mark.parametrize("token", [None, "tampered-token"])
+def test_child_session_id_without_caller_and_invalid_headless_grant_still_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen, token
+) -> None:
+    from coordinator_core.ops.workflow_fire import headless_em_grant as grant
+
+    env_sid = "aaaaaaaa-1111-4222-8333-444444444444"
+    monkeypatch.setenv(grant.SETTINGS_HOME_KEY, str(tmp_path / "settings"))
+    grant.write_headless_em_grant(env_sid, "agy")
+    env = {"COORDINATOR_SESSION_ID": env_sid}
+    if token is not None:
+        env[grant.HEADLESS_EM_TOKEN_ENV] = token
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a, **kw: authority.Principal(env_sid, "unknown", env))
+
+    bound = op._with_bound_identity({"session_id": "child-conv-uuid"}, tmp_path)
+    assert bound["session_id"] == "child-conv-uuid"
+    assert "caller" not in bound
+
+    result = op._engine_ask_submit(
+        {"ask": "ship agy fix", "ask_source": "pm", "session_id": "child-conv-uuid", "fire": False},
+        repo_root=tmp_path,
+    )
+    assert result["refused"] == "bad-request" and "caller" in result["reason"]
+    assert seen == []

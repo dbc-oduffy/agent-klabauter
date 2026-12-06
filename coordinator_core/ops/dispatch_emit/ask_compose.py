@@ -607,8 +607,9 @@ def sizing_assemble_reconcile_clause(sizing_rel: str) -> str:
 
 
 _ROW_EFFORT = "medium"
+_XS_ROW_EFFORT_JS = "(String(_gate?.tshirt ?? _manifest?.tshirt ?? '').toUpperCase() === 'XS' ? 'low' : 'medium')"
 #: Labels that re-read or relay rather than author: low even on a sonnet type.
-_LOW_EFFORT_LABELS = frozenset({"halt-reverify", "ledger-reverify", "remnant-reverify", "footprint", "objective-research"})
+_LOW_EFFORT_LABELS = frozenset({"halt-reverify", "ledger-reverify", "remnant-reverify", "footprint", "objective-research", "size", "size-retry", "size-reword"})
 
 
 #: The stager of the compose in progress; `_agent` stages a call's large static runs through it when the
@@ -2296,7 +2297,9 @@ def _stage_recover_js(*, head: str, anchor: str, repo_root: str, run_id: str) ->
     )
     return (
         _STAGE_RECOVER_PARAMS_JS
-        + f"  _stageRecover = async (w) => {call};\n"
+        + "  _stageRecover = async (w) => (!w && typeof engineOp === 'function' && engineOp.directRunUnrestricted"
+        " ? { stage_reply: await engineOp('dispatch.ask_stage', _stageRecoverParams()) }"
+        f" : {call});\n"
         + "  _stageHold = (w) => _stageRecover(w);"
     )
 
@@ -2668,11 +2671,16 @@ def _test_instruction_js(
 _USAGE_LIMIT_RE = (
     r"/(usage|session|rate|weekly|5-hour) limit|limit reached"
     r"|resets (?:[a-z]{3,9}\.? \d{1,2},? )?\d{1,2}(:\d{2})?\s*(am|pm)?"
-    r"|quota (?:exceeded|exhausted|reached|limit)|(?:exceeded|exhausted|out of|hit)(?: your| the)? quota/i"
+    r"|quota (?:exceeded|exhausted|reached|limit)|(?:exceeded|exhausted|out of|hit)(?: your| the)? quota"
+    r"|resource_exhausted|resets?\s+in\s+~?\d+(?:\.\d+)?[dhms](?:\s*\d+(?:\.\d+)?[dhms])*\b/i"
 )
 _EXECUTOR_REPORT_RE = r"/^\s*(?:DONE|PARTIAL|BLOCKED)\b|STOP-RULE-FIRED/m"
-#: Captures the stated reset ("Nov 17, 3am") and its parenthesised zone ("Europe/London"); never converted.
-_USAGE_LIMIT_RESET_RE = r"/resets\s+((?:[a-z]{3,9}\.?\s+\d{1,2},?\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s*\(([^)]+)\))?/i"
+#: Captures the stated reset ("Nov 17, 3am" or reset-anchored "in 3h13m30s") and its parenthesised zone ("Europe/London"); never converted.
+_USAGE_LIMIT_RESET_RE = (
+    r"/(?:resets?\s+|(?:(?:try\s+again|retry|available)\s+|(?:resource_exhausted|quota|limit)\s*\(\s*)(?=in\s))"
+    r"(in\s+~?\d+(?:\.\d+)?[dhms](?:\s*\d+(?:\.\d+)?[dhms])*\b|(?:[a-z]{3,9}\.?\s+\d{1,2},?\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
+    r"(?:\s*\(([^)]+)\))?/i"
+)
 HALT_USAGE_LIMIT = "usage_limit"
 HALT_STAGE_AGENT_REFUSED = "stage_agent_refused"
 HALT_FAMILY_CLI_FAILURE = "family_cli_failure"
@@ -4589,9 +4597,14 @@ def _overlay_verify_call(*, head: str, anchor: str, repo_root: str, run_id: str)
         f"Bash:\n{bash}\n\nPowerShell (Windows):\n{powershell}"
         + "\n\nReturn its exit code as `exit_code` and the last output line as `detail`. Run nothing else.",
     )
-    return _agent(
+    agent_call = _agent(
         prompt, label=OVERLAY_VERIFY_LABEL, phase=ASK_VERIFY_PHASE, agent_type=_emit._TEST_AGENT_TYPE,
         schema=_OVERLAY_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
+    )
+    return (
+        "(typeof engineOp === 'function' && engineOp.directRunUnrestricted"
+        " ? engineOp('verify.host_overlay', { run_id: _runId, repo_root: REPO_ROOT })"
+        f" : {agent_call})"
     )
 
 
@@ -8695,13 +8708,16 @@ def compose_ask_script(
         if blitz_fn and fold_stage:
             # The one stage leg of the plan-blitz arm: it runs only when readyOp never ran, and the
             # sidecar it names is paged and verified like any other stage reply.
+            blitz_read_params_js = (
+                "{ run_id: _runId, plan_path: _planRel, "
+                "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, "
+                "...(Array.isArray(_gate.resume_rows) && _gate.resume_rows.length ? { only_rows: _gate.resume_rows } : {}), "
+                "...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) }"
+            )
             blitz_read_prompt = _cat(
                 f"{head}\n\n{anchor}\n\n",
                 f"Run `{_invoke()} {OP_ASK_STAGE} '",
-                "js:JSON.stringify({ run_id: _runId, plan_path: _planRel, "
-                "cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID, "
-                "...(Array.isArray(_gate.resume_rows) && _gate.resume_rows.length ? { only_rows: _gate.resume_rows } : {}), "
-                "...(_sizingRel ? { commit_sizing_path: _sizingRel } : {}) })",
+                f"js:JSON.stringify({blitz_read_params_js})",
                 f"'{_repo_flag(repo_root)}` once and return its JSON reply verbatim as stage_reply (a manifest_handle, or the "
                 "{\"error\": ...} refusal). Commit nothing.",
             )
@@ -8709,7 +8725,11 @@ def compose_ask_script(
                 blitz_read_prompt, schema=_BLITZ_STAGE_READ_SCHEMA, phase="plan", run_id=run_id, arm="ready",
             )
             b.append("  const _blitzStageRead = async () => {")
-            b.append(f"    const _r = await {blitz_read_call};")
+            b.append(
+                "    const _r = (typeof engineOp === 'function' && engineOp.directRunUnrestricted"
+                f" ? {{ stage_reply: await engineOp({_lit(OP_ASK_STAGE)}, {blitz_read_params_js}) }}"
+                f" : await {blitz_read_call});"
+            )
             b.append(
                 f"    if (!_r?.stage_reply) {{ _diskHalt = 'no stage manifest on disk: ' + {_lit(manifest_rel)}; return; }}"
             )
@@ -9571,7 +9591,7 @@ def compose_ask_script(
     b.append(
         "  async function _groupRun(r) {\n"
         f"    _groups[r.group] ??= agent(_groupPrompt(r.group), {{ label: {work_label} + r.group, phase: {exec_phase}, "
-        f"agentType: r.agent_type, model: r.model, effort: {_js_string_literal(_ROW_EFFORT)}, stallMs: {_emit._EXECUTOR_STALL_MS} }});\n"
+        f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }});\n"
         "    return _memberResult(await _groups[r.group], r.id);\n"
         "  }"
     )
@@ -9605,7 +9625,7 @@ def compose_ask_script(
     b.append(
         f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => r.kept_from ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
         f"{{ label: {work_label} + r.id, phase: {exec_phase}, "
-        f"agentType: r.agent_type, model: r.model, effort: {_js_string_literal(_ROW_EFFORT)}, stallMs: {_emit._EXECUTOR_STALL_MS} }})), "
+        f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }})), "
         "{ title: r.id, paths: r.writes ?? [], declared: r.writes ?? [] });"
     )
     b.append("  };")
@@ -10063,6 +10083,7 @@ def compose_ask_script(
         "no verdict', reason: 'verify leg returned no judge verdict', sidecar_path: null }"
     )
     accept_rows = _acceptance_rows(repo_root, sizing_rel)
+    docs_zero_js = "(typeof _docsWanted === 'undefined' || !_docsWanted)" if in_run_commit else "true"
     verify_lines = [
         "  if (!_halted && _manifest && !_manifest.error) {",
         f"    phase({_lit(ASK_VERIFY_PHASE)});",
@@ -10108,8 +10129,17 @@ def compose_ask_script(
         f"    const _runVerify = async () => {{ try {{ _vNudge = ''; _vRe = false; {_VERIFY_TEST_RESULT_VAR} = null; {_VERIFY_TEST_EVIDENCE_VAR} = null; "
         f"if (_testWanted) {{ await _runTests(); if (await _lateFoldAct()) {{ {_VERIFY_TEST_RESULT_VAR} = null; await _runTests(); }} }} "
         + ("await _runAcceptance(); " if accept_rows else "")
-        + "try { _verify = await _vAsk(); } catch (e) { _verify = await _recoverStructuredReply(e, () => { _vRe = true; _vNudge = "
-        + _lit(_VERIFY_REASK.replace("__DIR__", _sidecar.sidecar_dir("ask", run_id, ASK_VERIFY_LABEL))) + "; return _vAsk(); }); } "
+        + f"const _verifyTests = {_VERIFY_TEST_RESULT_VAR}; "
+        "const _isXsZeroDoc = String((typeof _gate !== 'undefined' ? _gate?.tshirt : undefined) ?? (typeof _manifest !== 'undefined' ? _manifest?.tshirt : undefined) ?? '').toUpperCase() === 'XS' && " + docs_zero_js + "; "
+        "if (_isXsZeroDoc && typeof _reverifyJoined !== 'undefined' && !_reverifyJoined && typeof _joinReverify === 'function') { _reviewReverify = await _joinReverify(); _reverifyJoined = true; } "
+        "const _rvObj = typeof _reviewReverify !== 'undefined' ? _reviewReverify : null; "
+        "const _reverifyClean = (typeof _reviewReused !== 'undefined' && _reviewReused) || !((Array.isArray(_rvObj?.unapplied) && _rvObj.unapplied.length) || (Array.isArray(_rvObj?.failing) && _rvObj.failing.length)); "
+        "if (_isXsZeroDoc && (typeof _vMissing === 'undefined' || !_vMissing) && !(typeof _fhDeferred !== 'undefined' && _fhDeferred) && _testWanted && _verifyTests && _verifyTests.status === 'pass' && Number(_verifyTests.tests_run) > 0 && Number(_verifyTests.tests_failed || 0) === 0 && _reverifyClean) { "
+        "_verify = { all_of_pm_ask: true, conflicts: [], late_rows: [], test: _verifyTests, items: _vOwedIds().map((id) => ({ id, status: 'met', wired: true, command: String(_verifyTests.command || 'verify.host_test_leg'), observed: String(_verifyTests.summary || 'pass'), evidence: String(_verifyTests.summary || 'verify.host_test_leg passed') }))"
+        + (", judge: { status: 'met', differs_from_baseline: true, observation: String(_verifyTests.summary || 'verify.host_test_leg passed'), reason: 'XS host test leg and review passed', sidecar_path: null }" if judged else "")
+        + " }; "
+        "} else { try { _verify = await _vAsk(); } catch (e) { _verify = await _recoverStructuredReply(e, () => { _vRe = true; _vNudge = "
+        + _lit(_VERIFY_REASK.replace("__DIR__", _sidecar.sidecar_dir("ask", run_id, ASK_VERIFY_LABEL))) + "; return _vAsk(); }); } } "
         "if (_verify) { _lateFoldTake(_verify); if (_fhDeferred && Array.isArray(_verify.changed)) "
         "{ _firstHaltChanged = _verify.changed.filter((p) => typeof p === 'string'); } "
         "if (_fhDeferred && Array.isArray(_verify.landed)) { _firstHaltLanded = _verify.landed.filter((p) => typeof p === 'string'); } "
@@ -10123,9 +10153,12 @@ def compose_ask_script(
         + _VERIFY_REPLY_MISSING_JS.replace("__REFIRE__", _refire_js(sizing_rel)).replace("__DIR__", _sidecar.sidecar_dir("ask", run_id, ASK_VERIFY_LABEL))
         + " } _verify = null; } return _verify; };",
         # A self-correction leg may have replaced the joined result; never rejoin the stale promise.
+        "    const _xsZeroDoc = String(_gate?.tshirt ?? _manifest?.tshirt ?? '').toUpperCase() === 'XS' && " + docs_zero_js + ";",
+        "    const _reverifyBeforeVerify = !_halted && _xsZeroDoc && !_reverifyJoined;",
+        "    if (_reverifyBeforeVerify) { _reviewReverify = await _joinReverify(); _reverifyJoined = true; }",
         "    [_verify, _reviewReverify] = await Promise.all([!_halted ? _runVerify() : Promise.resolve(null), _reverifyJoined ? Promise.resolve(_reviewReverify) : _joinReverify()]);",
         "    _reverifyJoined = true;",
-        "    if (!_halted && !_reviewReused && _reviewReverify && ((Array.isArray(_reviewReverify.unapplied) && _reviewReverify.unapplied.length) || (Array.isArray(_reviewReverify.failing) && _reviewReverify.failing.length))) { _verify = await _runVerify(); }",
+        "    if (!_halted && !_reverifyBeforeVerify && !_reviewReused && _reviewReverify && ((Array.isArray(_reviewReverify.unapplied) && _reviewReverify.unapplied.length) || (Array.isArray(_reviewReverify.failing) && _reviewReverify.failing.length))) { _verify = await _runVerify(); }",
         f"    {_test_relay_invalid_halt_js(sizing_rel)}",
         # An empty items list with ledger rows owed is an engine failure, not a verdict: one re-ask, no loop.
         f"    {VERIFY_EMPTY_RETRY_JS}",
@@ -12883,11 +12916,27 @@ def _commit_stage_call(
         f"where absent). A non-empty {_RESIDUE_REPLY_KEY} is returned with \"{_RESIDUE_DIRECTIVE}\". Run nothing else."
         + _PARAMS_FILE_ONLY_CLAUSE,
     )
-    # Stays its own agent: a commit is denied to every agent but git-commit-agent
+    # Stays its own agent when restricted: a commit is denied to every agent but git-commit-agent
     # (`block_subagent_commit` run-token leg), so it cannot fold into the docs agent's last act.
-    return _agent(
+    host_params = (
+        "{ ..._nextAction.params, "
+        + _TARGETED_TESTS_JS.replace("(_testResult &&", "(typeof _testResult !== 'undefined' && _testResult &&", 1)
+        + " "
+        + f"script_path: _nextAction.params.script_path ?? {_lit(script_path or '')}, "
+        + f"{_CONSUMED_RETURNS_PARAM}: (typeof _consumedReturns !== 'undefined' ? _consumedReturns : {{}}), "
+        + "run_id: _runId, run_token: _RUN_TOKEN, "
+        + "retest_attempts: (typeof _retestAttempts === 'number' ? _retestAttempts : 0), "
+        + "retest_witness: (typeof _retestWitness === 'string' ? _retestWitness : null), "
+        + f"doc_paths: {_DOC_PATHS_JS} }}"
+    )
+    agent_call = _agent(
         commit_prompt, label="commit", phase="commit", agent_type=_COMMIT_AGENT_TYPE,
         schema=_COMMIT_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
+    )
+    return (
+        "(typeof engineOp === 'function' && engineOp.directRunUnrestricted"
+        " ? engineOp('dispatch.host_land_run', " + host_params + ")"
+        f" : {agent_call})"
     )
 
 

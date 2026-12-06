@@ -3,7 +3,8 @@ caller with no Workflow tool (Codex).
 
 Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `ask`); `session_id`,
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
-launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
+launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent
+(or when `caller` is omitted and a passed child `session_id` resolves no interactive/vendor EM),
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
 from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. A registered interactive Claude EM (role `em`, `CLAUDECODE` set) is filled in with `claude-em`. Any other session passes `caller`. An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
@@ -128,7 +129,12 @@ def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = No
 
 
 def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
-    """Resolve an omitted identity from a bound launch grant, native Codex or an interactive EM."""
+    """Resolve an omitted identity from a bound launch grant, native Codex or an interactive EM.
+
+    When `caller` is omitted and a passed child `session_id` resolves no interactive/vendor EM,
+    a valid `HEADLESS_EM_TOKEN_ENV` grant for `COORDINATOR_SESSION_ID` binds `session_id=env_sid`
+    and `caller=f"{family}-em"`.
+    """
     from coordinator_core.session.caller_env import effective_caller_env
 
     sid = params.get("session_id")
@@ -146,6 +152,19 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
                 binding = _interactive_vibe_binding(repo_root, raw_sid)
                 if binding is not None and sid.strip() == binding[0]:
                     params = dict(params, caller="mistral-em")
+        if not _present(params.get("caller")):
+            from coordinator_core.ops.workflow_fire.headless_em_grant import (
+                HEADLESS_EM_FAMILIES, HEADLESS_EM_TOKEN_ENV, headless_em_grant_matches,
+            )
+
+            env = effective_caller_env()
+            token = env.get(HEADLESS_EM_TOKEN_ENV)
+            env_sid = env.get("COORDINATOR_SESSION_ID")
+            if isinstance(token, str) and token.strip() and isinstance(env_sid, str) and env_sid.strip():
+                clean_sid = env_sid.strip()
+                family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, clean_sid, f)), None)
+                if family is not None:
+                    params = dict(params, session_id=clean_sid, caller=f"{family}-em")
         if repo_root is not None and not _present(params.get("cwd")):
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))

@@ -407,10 +407,11 @@ def summary(state: dict, alias: str | None = None) -> dict:
     untracked = [key for key in requests if json.loads(key)[0] in included and key not in covered]
     coverage = dict(state["coverage"])
     registered = state.get("registered_inventory", {})
-    expected = registered.get("expected", {})
-    workflow_sessions = {e.get("session_id") for e in executions
-                         if e["request_id"] not in missing_usage}
     if registered:
+        expected = registered.get("expected", {})
+        missing_usage_ids = set(missing_usage)
+        workflow_sessions = {e.get("session_id") for e in executions
+                             if e["request_id"] not in missing_usage_ids}
         coverage["subagents"] = bool(registered.get("complete") and state.get("backlog_complete")
             and included <= set(expected) | workflow_sessions
             and all(sid in included and thread(state, sid).get("observations")

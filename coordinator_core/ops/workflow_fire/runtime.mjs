@@ -116,6 +116,9 @@ export async function executeWorkflow(source, requestAgent, emit = () => {}, arg
   } : undefined;
   const isStagedTwin = depth === 1 && stagedDigests.get(context.scriptPath) === binding.script_sha256;
   if (engineOp) Object.defineProperty(engineOp, 'directRun', { value: depth === 0 || isStagedTwin });
+  if (engineOp) Object.defineProperty(engineOp, 'directRunUnrestricted', {
+    value: Boolean((depth === 0 || isStagedTwin) && !process.env.COORDINATOR_CODEX_WORKER_POLICY_FILE && !context.privateCli),
+  });
   if (engineOp && isStagedTwin) {
     Object.defineProperty(engineOp, 'stagedLateRows', { value: true });
   }
@@ -174,10 +177,12 @@ export async function executeWorkflow(source, requestAgent, emit = () => {}, arg
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  const privateCli = argv.includes('--private-cli');
+  if (privateCli) argv = argv.filter(arg => arg !== '--private-cli');
   const flag = argv.indexOf('--staged-sha');
   const stagedSha = flag < 0 ? null : argv[flag + 1];
   if (flag >= 0) argv = argv.filter((_, i) => i !== flag && i !== flag + 1);
-  if (argv.length < 1 || argv.length > 2) throw new Error('usage: node runtime.mjs SCRIPT [ARGS_JSON_FILE] [--staged-sha SHA256]');
+  if (argv.length < 1 || argv.length > 2) throw new Error('usage: node runtime.mjs SCRIPT [ARGS_JSON_FILE] [--staged-sha SHA256] [--private-cli]');
   const target = resolve(argv[0]);
   const stagedDigests = new Map();
   let source = readFileSync(argv[0], 'utf8');
@@ -235,6 +240,7 @@ export async function main(argv = process.argv.slice(2)) {
     const result = await executeWorkflow(source, requestAgent, event => write({ type: 'event', ...event }), args,
       { scriptPath: target, cwd: process.cwd(), stagedDigests,
         hostWorkflow: true,
+        privateCli,
         engineOp: (op, params, binding) => request('invoke', { op, params, binding }) });
     if (protocolError) throw protocolError;
     write({ type: 'result', result: result === undefined ? null : result });

@@ -1,0 +1,450 @@
+"""Tests for XS effort emission and zero-doc verify fast path in ask_compose."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit.ask_compose import (
+    _LOW_EFFORT_LABELS,
+    _usage_limit_helper_js,
+    compose_ask_script,
+)
+from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_halt_commits_record import _compose
+from coordinator_core.win_portability import no_console_creationflags
+
+
+def _run_node(prog: str) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    out = subprocess.run(
+        [node, "-e", prog],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        **no_console_creationflags(),
+    )
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_sizing_labels_in_low_effort_labels_and_emitted_low():
+    for lbl in ("size", "size-retry", "size-reword"):
+        assert lbl in _LOW_EFFORT_LABELS
+    script = compose_ask_script(
+        repo_root=".",
+        prompt="Fix typo in foo.py",
+        sizing_rel=None,
+        run_id="check",
+        session_id=None,
+    )
+    for lbl in ("size", "size-retry", "size-reword"):
+        m = re.search(r"label:\s*'" + re.escape(lbl) + r"'[^}]*?effort:\s*'([^']+)'", script)
+        assert m is not None, f"missing agent call for {lbl}"
+        assert m.group(1) == "low", f"expected low effort for {lbl}, got {m.group(1)}"
+
+
+def _extract_group_and_launch_row(script: str) -> str:
+    start = script.index("  async function _groupRun(r) {")
+    end = script.index("  const _checkpointWaves =", start)
+    return script[start:end]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "gate_tshirt,manifest_tshirt,expected",
+    [
+        ("XS", None, "low"),
+        ("xs", None, "low"),
+        (None, "XS", "low"),
+        (None, "xs", "low"),
+        ("S", "XS", "medium"),
+        (None, "M", "medium"),
+        ("S", None, "medium"),
+    ],
+)
+def test_group_run_and_launch_row_effort_by_tshirt(monkeypatch, gate_tshirt, manifest_tshirt, expected):
+    script = _compose(monkeypatch, in_run_commit=True)
+    region = _extract_group_and_launch_row(script)
+    prog = (
+        "const _calls = [];\n"
+        "const agent = (prompt, opts) => { _calls.push(opts); return Promise.resolve('DONE: ok'); };\n"
+        f"const _gate = {json.dumps({'tshirt': gate_tshirt} if gate_tshirt is not None else {})};\n"
+        f"const _manifest = {{ tshirt: {json.dumps(manifest_tshirt)}, rows: [{{ id: 'R1', group: 'G1', writes: ['a.py'] }}] }};\n"
+        "const _groups = {}; const _rows = {}; let _execLaunched = 0;\n"
+        "const _rowPrompt = (r) => 'prompt ' + r.id;\n"
+        "function _groupPrompt(g) { return 'group ' + g; }\n"
+        "const _memberResult = (res, id) => res;\n"
+        "const _runRow = (_id, _deps, _b, fn) => fn();\n"
+        + region
+        + "\n(async () => {\n"
+        "  _launchRow({ id: 'R1', agent_type: 'coordinator:executor', model: 'sonnet', writes: ['a.py'] });\n"
+        "  await _rows['R1'];\n"
+        "  _launchRow({ id: 'R2', group: 'G1', agent_type: 'coordinator:executor', model: 'sonnet', writes: ['b.py'] });\n"
+        "  await _rows['R2'];\n"
+        "  console.log(JSON.stringify({ efforts: _calls.map((c) => c.effort) }));\n"
+        "})();\n"
+    )
+    out = _run_node(prog)
+    assert out["efforts"] == [expected, expected]
+
+
+def _drive_verify(
+    script: str,
+    *,
+    tshirt: str = "XS",
+    docs_wanted: bool = False,
+    v_missing: str = "",
+    test_wanted: bool = True,
+    test_result: dict | None = None,
+    review_reverify: dict | None = None,
+    review_reused: bool = False,
+    fh_deferred: bool = False,
+    owed_ids: list[str] | None = None,
+    judged: bool = True,
+) -> dict:
+    if test_result is None:
+        test_result = {
+            "status": "pass",
+            "tests_run": 3,
+            "tests_failed": 0,
+            "command": "pytest tests/test_foo.py",
+            "summary": "3 passed in 0.2s",
+        }
+    if review_reverify is None:
+        review_reverify = {"unapplied": [], "failing": []}
+    if owed_ids is None:
+        owed_ids = ["R1"]
+
+    # Extract _runVerify through the reverify-rerun line and drive it under Node.
+    prog = (
+        "const _logs = []; const log = (m) => _logs.push(m);\n"
+        "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/x.yaml'; const _planRel = 'docs/plans/x.md';\n"
+        f"const _gate = {{ tshirt: {json.dumps(tshirt)} }};\n"
+        f"const _manifest = {{ tshirt: {json.dumps(tshirt)}, ledger_item_ids: {json.dumps(owed_ids)} }};\n"
+        "const _lateViaOp = false;\n"
+        "const _lateFold = { ids: null, ran: false };\n"
+        "const _lateFoldTake = (_x) => {\n"
+        "  const _ids = _x?.late_rows;\n"
+        "  if (_x && typeof _x === 'object') delete _x.late_rows;\n"
+        "  if (Array.isArray(_ids) && _ids.every((id) => typeof id === 'string' && id.trim())) _lateFold.ids = _ids;\n"
+        "};\n"
+        f"const _vOwedIds = () => {json.dumps(owed_ids)};\n"
+        "const _verifyItemsSchema = (s) => s;\n"
+        "const _lateFoldAct = async () => false;\n"
+        "const _runAcceptance = async () => {};\n"
+        "const _verdictReports = [];\n"
+        "const _testRelayRecord = () => {};\n"
+        "let _testRelayFailure = null;\n"
+        "const _overlayVerify = async () => null;\n"
+        + _usage_limit_helper_js()
+        + f"\nlet _fhDeferred = {json.dumps(fh_deferred)};\n"
+        "let _firstHaltChanged = null; let _firstHaltLanded = null;\n"
+        f"const _reviewReused = {json.dumps(review_reused)};\n"
+        "let _reverifyJoined = false;\n"
+        "let _reviewReverify = null;\n"
+        "const _events = [];\n"
+        f"const _joinReverify = async () => {{ _events.push('joinReverify'); return {json.dumps(review_reverify)}; }};\n"
+        "let _vAskCalls = 0;\n"
+        "const _vAskFn = async () => { _events.push('vAsk'); _vAskCalls++; return { all_of_pm_ask: true, conflicts: [], late_rows: [], items: _vOwedIds().map((id) => ({ id, status: 'met' })), judge: { status: 'met', differs_from_baseline: true } }; };\n"
+        "let _testResult = null; let _falsifierResult = null; let _ledger = null; let _docs = null;\n"
+        "const _judgeRules = (j, _g) => j;\n"
+        "const _testInfraFix = async () => {};\n"
+        "const _resolveVerifyEvidence = async () => {};\n"
+        "let _verifyLateIds = [];\n"
+        "const _lateLeg = null;\n"
+        "const _verifications = [];\n"
+        "const _GATED_LIST = [];\n"
+    )
+    run_verify_start = script.index("    const _runVerify = async")
+    prog += (
+        f"const _testOwed = () => {json.dumps(test_wanted)};\n"
+        f"const _testWanted = {json.dumps(test_wanted)};\n"
+        "const _testRan = () => !!(_verifyTest && typeof _verifyTest.status === 'string');\n"
+        f"const _docsWanted = {json.dumps(docs_wanted)};\n"
+        "let _verify = null; let _verifyTest = null; let _verifyEvidence = null;\n"
+        f"let _vNudge = ''; let _vMissing = {json.dumps(v_missing)}; let _vRe = false;\n"
+        "const _vAsk = () => _vAskFn();\n"
+        f"const _runTests = async () => {{ _events.push('runTests'); _verifyTest = {json.dumps(test_result)}; _lateFoldTake(_verifyTest); }};\n"
+    )
+    # Extract just `_runVerify` through the `if (!_halted && ... _reviewReverify.unapplied...)` line, plus `_testResult`, `_falsifierResult`, `_ledger`
+    reverify_rerun_end = script.index("\n", script.index("_reviewReverify.failing.length))) { _verify = await _runVerify(); }")) + 1
+    core_verify = script[run_verify_start:reverify_rerun_end]
+    prog += core_verify + "\n"
+    prog += (
+        "async function _main() {\n"
+        "  if (_testWanted && _verify && _verify.test) { _testResult = _verify.test; }\n"
+    )
+    if judged:
+        prog += "  _falsifierResult = (_verify && _verify.judge) ? _judgeRules(_verify.judge, []) : null;\n"
+    prog += (
+        "  _ledger = (_verify && Array.isArray(_verify.items)) ? { all_of_pm_ask: _verify.all_of_pm_ask === true, items: _verify.items, conflicts: Array.isArray(_verify.conflicts) ? _verify.conflicts : [] } : null;\n"
+        "  console.log(JSON.stringify({\n"
+        "    vAskCalls: _vAskCalls,\n"
+        "    events: _events,\n"
+        "    verify: _verify,\n"
+        "    ledger: _ledger,\n"
+        "    testResult: _testResult,\n"
+        "    falsifierResult: _falsifierResult,\n"
+        "    lateFoldIds: _lateFold.ids,\n"
+        "    halted: _halted,\n"
+        "  }));\n"
+        "}\n"
+        "_main();\n"
+    )
+    return _run_node(prog)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("judged", [True, False])
+def test_xs_zero_doc_verify_fast_path_skips_vask(monkeypatch, judged):
+    if judged:
+        monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: ("judge prompt", {"type": "object"}))
+    else:
+        monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: None)
+    script = _compose(monkeypatch, in_run_commit=True)
+    out = _drive_verify(script, judged=judged)
+    assert out["halted"] is None
+    assert out["vAskCalls"] == 0
+    assert out["events"] == ["joinReverify", "runTests"]
+    assert out["lateFoldIds"] == []
+    assert out["testResult"]["status"] == "pass"
+    assert out["ledger"] == {
+        "all_of_pm_ask": True,
+        "conflicts": [],
+        "items": [
+            {
+                "id": "R1",
+                "status": "met",
+                "wired": True,
+                "command": "pytest tests/test_foo.py",
+                "observed": "3 passed in 0.2s",
+                "evidence": "3 passed in 0.2s",
+            }
+        ],
+    }
+    if judged:
+        assert out["falsifierResult"] == {
+            "status": "met",
+            "differs_from_baseline": True,
+            "observation": "3 passed in 0.2s",
+            "reason": "XS host test leg and review passed",
+            "sidecar_path": None,
+        }
+    else:
+        assert "judge" not in out["verify"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"tshirt": "S"},
+        {"docs_wanted": True},
+        {"v_missing": "missing artifact"},
+        {"test_wanted": False},
+        {"test_result": {"status": "fail", "tests_run": 3, "tests_failed": 1}},
+        {"test_result": {"status": "pass", "tests_run": 0, "tests_failed": 0}},
+        {"test_result": {"status": "pass", "tests_run": 3, "tests_failed": 1}},
+        {"review_reverify": {"unapplied": ["x"], "failing": []}},
+        {"review_reverify": {"unapplied": [], "failing": ["t"]}},
+        {"fh_deferred": True},
+    ],
+)
+def test_xs_verify_falls_back_to_vask_when_any_condition_unmet(monkeypatch, overrides):
+    script = _compose(monkeypatch, in_run_commit=True)
+    out = _drive_verify(script, **overrides)
+    assert out["vAskCalls"] == 1
+    assert "vAsk" in out["events"]
+
+
+def test_size_work_and_code_reviewer_remain_agent_calls(monkeypatch):
+    sizing_script = compose_ask_script(
+        repo_root=".",
+        prompt="Fix typo in foo.py",
+        sizing_rel=None,
+        run_id="check",
+        session_id=None,
+    )
+    for lbl in ("size", "size-retry", "size-reword"):
+        m = re.search(r"label:\s*'" + re.escape(lbl) + r"'", sizing_script)
+        assert m is not None, lbl
+        line_start = sizing_script.rfind("\n", 0, m.start()) + 1
+        ctx = sizing_script[line_start : m.start()]
+        assert "agent(" in ctx and "engineOp(" not in ctx[ctx.rfind("agent(") :], lbl
+    script = _compose(monkeypatch, in_run_commit=True)
+    group_and_launch = _extract_group_and_launch_row(script)
+    assert "await agent(" in group_and_launch
+    assert "engineOp(" not in group_and_launch
+    m_rev = re.search(r"label:\s*'review:coordinator:code-reviewer'", script)
+    assert m_rev is not None
+    rev_start = script.rfind("\n", 0, m_rev.start()) + 1
+    ctx_rev = script[rev_start : m_rev.start()]
+    assert "agent(" in ctx_rev and "engineOp(" not in ctx_rev[ctx_rev.rfind("agent(") :]
+
+
+def _node_gate_harness(mode: str) -> str:
+    if mode == "unrestricted":
+        engine_setup = (
+            "const engineOp = async (op, params) => { _engineCalls.push({ op, params }); "
+            "return { ok: true, op, params }; };\n"
+            "engineOp.directRunUnrestricted = true;\n"
+        )
+    elif mode == "restricted":
+        engine_setup = (
+            "const engineOp = async (op, params) => { _engineCalls.push({ op, params }); "
+            "return { ok: true, op, params }; };\n"
+            "engineOp.directRunUnrestricted = false;\n"
+        )
+    else:
+        engine_setup = "const engineOp = undefined;\n"
+    return (
+        "const _agentCalls = []; const _engineCalls = [];\n"
+        "const agent = async (prompt, opts) => { _agentCalls.push({ prompt, opts }); "
+        "return { stage_reply: { via: 'agent', label: opts.label }, exit_code: 0, detail: 'ok', committed: true }; };\n"
+        + engine_setup
+    )
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("mode", ["unrestricted", "restricted", "no_engine_op"])
+def test_stage_recover_gates_non_wait_on_direct_run_unrestricted(mode):
+    js = ask_compose._stage_recover_js(head="H", anchor="A", repo_root="/r", run_id="r1")
+    prog = (
+        _node_gate_harness(mode)
+        + "const _runId = 'r1'; const _sizingRel = 'state/sizings/x.yaml'; const _planRel = 'docs/plans/x.md';\n"
+        "const _crossRepoApproved = false; const _SESSION_ID = 's1'; const _writes = ['a.py']; const _gated = false;\n"
+        "const _gate = {}; let _stageReadSeq = 0; let _stageRecover; let _stageHold;\n"
+        + js
+        + "\n(async () => {\n"
+        "  const nonWait = await _stageRecover(null);\n"
+        "  const waitHold = await _stageHold({ blockers: ['b1'], deadline: 9999999999 });\n"
+        "  console.log(JSON.stringify({ agentCalls: _agentCalls, engineCalls: _engineCalls, nonWait, waitHold }));\n"
+        "})();\n"
+    )
+    out = _run_node(prog)
+    if mode == "unrestricted":
+        assert [c["op"] for c in out["engineCalls"]] == ["dispatch.ask_stage"]
+        assert out["nonWait"]["stage_reply"]["ok"] is True
+        assert len(out["agentCalls"]) == 1
+        assert out["agentCalls"][0]["opts"]["label"] == "blitz-stage-read"
+        assert "blitz-stage-read-hold-" in out["agentCalls"][0]["prompt"]
+    else:
+        assert out["engineCalls"] == []
+        assert len(out["agentCalls"]) == 2
+        assert "blitz-stage-read-recover-" in out["agentCalls"][0]["prompt"]
+        assert "blitz-stage-read-hold-" in out["agentCalls"][1]["prompt"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("mode", ["unrestricted", "restricted", "no_engine_op"])
+def test_blitz_stage_read_gates_on_direct_run_unrestricted(monkeypatch, mode):
+    script = _compose(
+        monkeypatch,
+        in_run_commit=True,
+        wrap_stage=lambda text, agent_prefix_var=None: ("  async function planBlitz(args) { return {}; }", ["Size"]),
+    )
+    m = re.search(r"  const _blitzStageRead = async \(\) => \{.*?\n  \};", script, re.S)
+    assert m is not None
+    prog = (
+        _node_gate_harness(mode)
+        + "const _runId = 'r1'; const _planRel = 'docs/plans/p.md'; const _sizingRel = 'state/sizings/s.yaml';\n"
+        "const _crossRepoApproved = true; const _SESSION_ID = 's1'; const _gate = { resume_rows: ['C1'] };\n"
+        "let _diskHalt = null; let _stageRecovered = false; const _adopted = [];\n"
+        "const _agentHead = () => 'HEAD'; const _BB0 = ''; const _BB3 = ''; const _BB5 = ''; const _SJ3 = {};\n"
+        "const _adoptStageReply = async (sr) => { _adopted.push(sr); };\n"
+        + m.group(0)
+        + "\n(async () => {\n"
+        "  await _blitzStageRead();\n"
+        "  console.log(JSON.stringify({ agentCalls: _agentCalls, engineCalls: _engineCalls, stageRecovered: _stageRecovered, adopted: _adopted, diskHalt: _diskHalt }));\n"
+        "})();\n"
+    )
+    out = _run_node(prog)
+    assert out["diskHalt"] is None
+    assert out["stageRecovered"] is True
+    assert len(out["adopted"]) == 1
+    if mode == "unrestricted":
+        assert [c["op"] for c in out["engineCalls"]] == ["dispatch.ask_stage"]
+        assert out["engineCalls"][0]["params"] == {
+            "run_id": "r1",
+            "plan_path": "docs/plans/p.md",
+            "cross_repo_approved": True,
+            "session_id": "s1",
+            "only_rows": ["C1"],
+            "commit_sizing_path": "state/sizings/s.yaml",
+        }
+        assert out["agentCalls"] == []
+    else:
+        assert out["engineCalls"] == []
+        assert len(out["agentCalls"]) == 1
+        assert out["agentCalls"][0]["opts"]["label"] == "blitz-stage-read"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("mode", ["unrestricted", "restricted", "no_engine_op"])
+def test_overlay_verify_call_gates_on_direct_run_unrestricted(tmp_path, mode):
+    call = ask_compose._overlay_verify_call(head="H", anchor="A", repo_root=tmp_path.as_posix(), run_id="r1")
+    prog = (
+        _node_gate_harness(mode)
+        + f"const _runId = 'r1'; const REPO_ROOT = {json.dumps(tmp_path.as_posix())};\n"
+        "(async () => {\n"
+        f"  const res = await {call};\n"
+        "  console.log(JSON.stringify({ agentCalls: _agentCalls, engineCalls: _engineCalls, res }));\n"
+        "})();\n"
+    )
+    out = _run_node(prog)
+    if mode == "unrestricted":
+        assert out["engineCalls"] == [{"op": "verify.host_overlay", "params": {"run_id": "r1", "repo_root": tmp_path.as_posix()}}]
+        assert out["agentCalls"] == []
+    else:
+        assert out["engineCalls"] == []
+        assert len(out["agentCalls"]) == 1
+        assert out["agentCalls"][0]["opts"]["label"] == "overlay-verify"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("mode", ["unrestricted", "restricted", "no_engine_op"])
+@pytest.mark.parametrize("roadmap_scope", [False, True])
+def test_commit_stage_call_gates_on_direct_run_unrestricted(monkeypatch, tmp_path, mode, roadmap_scope):
+    monkeypatch.setattr(ask_compose, "params_writer_bound", lambda *a, **kw: True)
+    call = ask_compose._commit_stage_call(
+        head="H", anchor="A", repo_root=tmp_path.as_posix(), run_id="r1", script_path="s.mjs",
+    )
+    scope_vars = (
+        ""
+        if roadmap_scope and mode == "unrestricted"
+        else "let _testResult = { status: 'pass', tests_run: 2, tests_failed: 0, baseline: null };\n"
+        "let _consumedReturns = { C1: { ok: true } };\n"
+        "let _retestAttempts = 1; let _retestWitness = 'w1'; let _docs = { doc_paths: ['docs/a.md'] };\n"
+    )
+    prog = (
+        _node_gate_harness(mode)
+        + "const _runId = 'r1'; const _RUN_TOKEN = '0123456789abcdef0123456789abcdef';\n"
+        "const _nextAction = { params: { extra: 'v' } };\n"
+        "const _terminalCommitParamsLine = (p) => JSON.stringify(p);\n"
+        + scope_vars
+        + "(async () => {\n"
+        f"  const res = await {call};\n"
+        "  console.log(JSON.stringify({ agentCalls: _agentCalls, engineCalls: _engineCalls, res }));\n"
+        "})();\n"
+    )
+    out = _run_node(prog)
+    if mode == "unrestricted":
+        assert len(out["engineCalls"]) == 1
+        assert out["engineCalls"][0]["op"] == "dispatch.host_land_run"
+        p = out["engineCalls"][0]["params"]
+        assert p["extra"] == "v"
+        assert p["run_id"] == "r1"
+        assert p["run_token"] == "0123456789abcdef0123456789abcdef"
+        assert p["script_path"] == "s.mjs"
+        assert out["agentCalls"] == []
+    else:
+        assert out["engineCalls"] == []
+        assert len(out["agentCalls"]) == 1
+        assert out["agentCalls"][0]["opts"]["label"] == "commit"

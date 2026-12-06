@@ -92,6 +92,7 @@ def _export_fixture(tmp_path: Path):
         "coordinator_core/gone.py": "bye\n",
         "coordinator_core/sub/b.py": "B\n",
         "coordinator/lib/c.py": "C1\n",
+        "coordinator/bin/lib/f.py": "F\n",
         "outside.txt": "not exported\n",
     }, "one")
     sha2 = _commit(repo, {
@@ -164,6 +165,7 @@ def _engine_repo(tmp_path: Path) -> tuple[Path, str, str]:
         "coordinator_core/__init__.py": "",
         "coordinator/lib/percolate/__init__.py": "P1\n",
         "coordinator/lib/other.py": "O\n",
+        "coordinator/bin/lib/f.py": "F\n",
     }, "one")
     sha2 = _commit(repo, {"coordinator/lib/other.py": "O2\n"}, "two")
     return repo, sha1, sha2
@@ -285,7 +287,7 @@ def test_shadow_seeded_from_the_store_matches_a_full_archive(tmp_path: Path, mon
     repo = tmp_path / "repo"
     repo.mkdir()
     _run(repo, "init", "-q")
-    sha1 = _commit(repo, {"coordinator_core/a.py": "A1\n", "coordinator_core/gone.py": "x\n", "coordinator/lib/c.py": "C\n"}, "one")
+    sha1 = _commit(repo, {"coordinator_core/a.py": "A1\n", "coordinator_core/gone.py": "x\n", "coordinator/lib/c.py": "C\n", "coordinator/bin/lib/f.py": "F\n"}, "one")
     sha2 = _commit(repo, {"coordinator_core/a.py": "A2\n", "coordinator_core/gone.py": None, "coordinator_core/n.py": "N\n"}, "two")
     pathspec = list(publish._SOURCE_REF_IMPORTED_PATHS)
 
@@ -327,7 +329,7 @@ def _shadow_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     _run(repo, "init", "-q")
-    sha1 = _commit(repo, {"coordinator_core/a.py": "A1\n", "coordinator_core/sub/gone.py": "x\n", "coordinator/lib/c.py": "C\n"}, "one")
+    sha1 = _commit(repo, {"coordinator_core/a.py": "A1\n", "coordinator_core/sub/gone.py": "x\n", "coordinator/lib/c.py": "C\n", "coordinator/bin/lib/f.py": "F\n"}, "one")
     sha2 = _commit(repo, {"coordinator_core/a.py": "A2\n", "coordinator_core/sub/gone.py": None, "coordinator_core/n.py": "N\n"}, "two")
     pathspec = list(publish._SOURCE_REF_IMPORTED_PATHS)
     store_root = tmp_path / "store"
@@ -463,3 +465,19 @@ def test_the_adopted_seed_is_the_next_rounds_seed_source(tmp_path: Path, monkeyp
 
 def test_the_link_pool_is_gone() -> None:
     assert not hasattr(publish, "_SHADOW_SEED_LINK_WORKERS")
+
+
+def test_export_includes_bin_lib_and_rejects_v1_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    publish._bootstrap_engine()
+    repo, sha1, _ = _engine_repo(tmp_path)
+    sha_bin = _commit(repo, {"coordinator/bin/lib/git_fetch_failure.py": "F = 1\n"}, "bin-lib")
+    base = _managed(monkeypatch, tmp_path)
+    dest = publish._export_engine_at_ref(repo, sha_bin)
+    assert (dest / "coordinator" / "bin" / "lib" / "git_fetch_failure.py").is_file()
+    (dest / publish._EXPORT_MARKER_NAME).write_text(
+        publish.json.dumps({"sha": sha_bin, "paths": ["coordinator_core"]}),
+        encoding="utf-8",
+    )
+    assert not publish._export_is_complete(dest, sha_bin)
+    rebuilt = publish._export_engine_at_ref(repo, sha1)
+    assert publish._export_is_complete(rebuilt, sha1)

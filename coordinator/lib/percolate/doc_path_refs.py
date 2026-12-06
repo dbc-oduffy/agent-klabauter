@@ -284,6 +284,16 @@ def _resolves_in(d: str, name: str) -> bool:
     return os.path.isdir(d) and any(f.startswith(name + ".") and f.endswith((".so", ".pyd")) for f in os.listdir(d))
 
 
+def _package_parent(f: Path, root: Path) -> str | None:
+    """Parent dir of the top-most `__init__.py` package enclosing `f` within `root`, or None."""
+    pkg = f.parent
+    if not (pkg / "__init__.py").is_file():
+        return None
+    while pkg != root and pkg.parent != root and (pkg.parent / "__init__.py").is_file():
+        pkg = pkg.parent
+    return str(pkg.parent)
+
+
 def find_unresolved_imports(
     payload_root: Path, pyproject: Path | None = None, third_party: set[str] | None = None
 ) -> list[tuple[str, str]]:
@@ -291,8 +301,9 @@ def find_unresolved_imports(
 
     Only files that put a dir named `lib` (inside the payload) on sys.path, statically, are graded.
     A name resolves if it is stdlib, declared third-party, or present as `X.py`/`X/` in the file's
-    own dir or any dir the file statically adds to sys.path. Imports in a `try` that tolerates
-    ImportError, relative imports, and `__future__` are not graded.
+    own dir, any dir the file statically adds to sys.path, or (when the file is inside a Python
+    package) the parent dir of its top-most `__init__.py` package within `payload_root`. Imports in
+    a `try` that tolerates ImportError, relative imports, and `__future__` are not graded.
     """
     root = Path(payload_root).resolve()
     tp = (declared_third_party(pyproject) if third_party is None else set(third_party)) | EXTERNAL_PACKAGES
@@ -311,7 +322,8 @@ def find_unresolved_imports(
             dirs = _sys_path_inserts(tree, _PathEval(tree, f))
             if not any(os.path.basename(d) == "lib" and d.startswith(str(root) + os.sep) for d in dirs):
                 continue
-            search = [str(f.parent), *dirs]
+            pkg_parent = _package_parent(f, root)
+            search = [str(f.parent), *([pkg_parent] if pkg_parent else ()), *dirs]
             guarded = _guarded_import_nodes(tree)
             # `import lib  # bootstraps coordinator/bin/lib onto sys.path`: a package whose
             # __init__.py inserts dirs on sys.path extends this file's search path.

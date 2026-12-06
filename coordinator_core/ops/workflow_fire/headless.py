@@ -1168,6 +1168,35 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
     return result
 
 
+def _host_overlay(params: dict, repo: str, timeout: float, *, run_id: str | None) -> dict:
+    """Run deterministic clean-overlay verification directly on the unrestricted host."""
+    if not isinstance(params, dict):
+        raise ValueError('verify.host_overlay requires object params')
+    req_run_id = params.get('run_id')
+    if not isinstance(req_run_id, str) or not req_run_id or req_run_id != run_id:
+        raise ValueError('verify.host_overlay run_id differs from the active workflow run')
+    record_root = Path(repo).resolve()
+    target_root = Path(params.get('repo_root') or repo).resolve()
+    if not target_root.is_relative_to(record_root):
+        raise ValueError('verify.host_overlay repo_root must be within record repo_root')
+    from coordinator_core.ops.dispatch_emit.engine_command import OVERLAY_VERIFY_MODULE
+    from coordinator_core.win_portability import no_console_creationflags
+
+    proc = subprocess.run(
+        [sys.executable, '-m', OVERLAY_VERIFY_MODULE, '--run-id', req_run_id, '--repo-root', str(target_root)],
+        cwd=str(target_root),
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=timeout,
+        creationflags=no_console_creationflags(),
+    )
+    combined = '\n'.join(part for part in (proc.stdout, proc.stderr) if part)
+    lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
+    return {'exit_code': proc.returncode, 'detail': lines[-1] if lines else None}
+
+
 _PYTEST_USAGE, _PYTEST_NO_TESTS = 4, 5
 
 
@@ -1556,12 +1585,6 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
     bound = parse_issued_deadline(record['issued_deadline']) if record.get('issued_deadline') is not None else None
     deadline = time.monotonic() + record.get('timeout_s', DEFAULT_TIMEOUT_S)
 
-    def _remaining_work() -> float:
-        rem = deadline - time.monotonic()
-        if bound is not None:
-            rem = min(rem, bound.work_remaining_s())
-        return rem
-
     try:
         while not (artifacts / 'start').exists():
             if bound is not None:
@@ -1577,14 +1600,34 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             bound.remaining_ns()
         record['execution_started'] = True
         _save_record(record_path, record)
+        journal_stream = (artifacts / 'journal.jsonl').open('a', encoding='utf-8', buffering=1)
     except Exception as exc:
         return _preflight_failed(record_path, record, exc, driver_exit=(os.getpid(), 1))
+    with journal_stream:
+        return _drive_workflow(record_path, record, artifacts, deadline, journal_stream,
+                               bound=bound, bind_issued_deadline=bind_issued_deadline,
+                               runner=runner, terminal_runner=terminal_runner,
+                               private_engine_factory=private_engine_factory)
+
+
+def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: float, journal_stream,
+                    *, bound=None, bind_issued_deadline=None,
+                    runner, terminal_runner, private_engine_factory) -> dict:
+    if bind_issued_deadline is None:
+        from coordinator_core.ops.workflow_fire.issued_deadline import bind_issued_deadline
+
+    def _remaining_work() -> float:
+        rem = deadline - time.monotonic()
+        if bound is not None:
+            rem = min(rem, bound.work_remaining_s())
+        return rem
+
     checkpoint = _driver_checkpoint(record_path, record)
     journal_lock, input_lock = threading.Lock(), threading.Lock()
     quota_lock = threading.Lock()
     def journal(event) -> None:
-        with journal_lock, (artifacts / 'journal.jsonl').open('a', encoding='utf-8') as stream:
-            stream.write(json.dumps({'at': time.time(), **_journal_event(event)}) + '\n')
+        with journal_lock:
+            journal_stream.write(json.dumps({'at': time.time(), **_journal_event(event)}) + '\n')
     process = None
     timer = None
     cancelled: list = []
@@ -1621,11 +1664,12 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
         if bound is not None:
             bound.remaining_ns()
+        private_flag = ['--private-cli'] if private is not None else []
         kwargs = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt' else {}
         args_path = artifacts / 'args.json'
         args_path.write_text(json.dumps(record.get('args', {})), encoding='utf-8')
         with (artifacts / 'runtime.stderr').open('w', encoding='utf-8') as stderr:
-            process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path)],
+            process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path), *private_flag],
                                        cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=stderr, text=True, encoding='utf-8', **kwargs)
             timer_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
@@ -1726,6 +1770,47 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                         elif event['op'] == 'verify.host_test_leg':
                             reply['result'] = _verify_test_leg(event['params'], record['repo_root'],
                                                                operation_dir, remaining, run_id=record.get('run_id'))
+                        elif event['op'] == 'verify.host_overlay':
+                            if private is not None or 'COORDINATOR_CODEX_WORKER_POLICY_FILE' in os.environ:
+                                raise ValueError('verify.host_overlay requires unrestricted host execution')
+                            reply['result'] = _host_overlay(
+                                event['params'], record['repo_root'], remaining,
+                                run_id=owner.get('run_id') or record.get('run_id'),
+                            )
+                        elif event['op'] == 'dispatch.host_land_run':
+                            if private is not None or 'COORDINATOR_CODEX_WORKER_POLICY_FILE' in os.environ:
+                                raise ValueError('dispatch.host_land_run requires unrestricted host execution')
+                            params = event['params']
+                            if not isinstance(params, dict):
+                                raise ValueError('dispatch.host_land_run requires object params')
+                            if staged_binding is not None:
+                                parent = {key: record[key] for key in ('script_path', 'script_sha256')}
+                                if not _is_staged_commit_binding(event.get('binding'), staged_binding, parent):
+                                    raise ValueError('commit worker differs from host-issued staged workflow')
+                                if staged_contract is None:
+                                    raise ValueError('missing host-issued terminal contract')
+                                from coordinator_core.ops.workflow_fire import finalizer
+                                finalizer.verify_contract(record['repo_root'], staged_contract)
+                            else:
+                                check_binding(event, owner)
+                            from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+                            canonical = chan.params_path(record['repo_root'], params.get('run_id'))
+                            if canonical is None:
+                                raise ValueError('dispatch.host_land_run requires a valid run_id')
+                            if not chan.materialize(canonical, params):
+                                raise RuntimeError(f'failed to materialize terminal commit params at {canonical}')
+                            chan.clear_refusal(str(canonical))
+                            leg_start = time.time()
+                            land_result = _invoke_source('dispatch.land_run', params, record['repo_root'],
+                                                         operation_dir, remaining)
+                            leg_end = time.time()
+                            reply['result'] = land_result
+                            if (isinstance(land_result, dict) and land_result.get('committed') is False
+                                    and isinstance(params.get('run_token'), str)):
+                                from coordinator_core.ops.dispatch_emit.run_token import _digest
+                                product_request = True
+                                product_refusal = (event.get('binding'), _digest(params['run_token']),
+                                                   leg_start, leg_end)
                         else:
                             if event['op'] == 'dispatch.emit':
                                 hint = _emit_run_hint(event['params'], record['repo_root'])
@@ -2001,7 +2086,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                 terminal, error = False, None
                 process = subprocess.Popen(
                     [shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')),
-                     staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha],
+                     staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha, *private_flag],
                     cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=stderr, text=True, encoding='utf-8', **kwargs)
                 stage_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())

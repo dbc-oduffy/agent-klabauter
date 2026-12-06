@@ -688,3 +688,320 @@ return await workflow({scriptPath:args.child});"""
             "depth": depth, "script_path": str(path),
             "script_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
+
+
+def _headless_record(tmp_path: Path, script_text: str, *, run_id: str = "ask-20261206T000000-abcdef",
+                     extra: dict | None = None) -> tuple[Path, Path]:
+    source = tmp_path / "run.mjs"
+    source.write_text(
+        script_text if script_text.startswith("export") else "export const meta = {};\n" + script_text,
+        encoding="utf-8",
+    )
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    (artifacts / "start").touch()
+    record_data = {
+        "fire_id": "test-fire",
+        "run_id": run_id,
+        "script_path": str(source),
+        "script_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "repo_root": str(tmp_path),
+        "artifact_dir": str(artifacts),
+        "backend": "codex",
+        "journal_path": str(artifacts / "journal.jsonl"),
+        "timeout_s": 10,
+    }
+    if extra:
+        record_data.update(extra)
+    record_path = tmp_path / "record.json"
+    record_path.write_text(json.dumps(record_data), encoding="utf-8")
+    return record_path, source
+
+
+def test_direct_run_unrestricted_flag_across_root_twin_nested_and_restrictions(tmp_path, monkeypatch):
+    grandchild = tmp_path / "grandchild.mjs"
+    grandchild.write_text("export const meta = {}; return engineOp.directRunUnrestricted;", encoding="utf-8")
+    twin = tmp_path / "twin.staged-twin.workflow.mjs"
+    twin.write_text(
+        "export const meta = {};\n"
+        f"const nested = await workflow({json.dumps({'scriptPath': str(grandchild)})});\n"
+        "return { twin: engineOp.directRunUnrestricted, nested };\n",
+        encoding="utf-8",
+    )
+    twin_sha = hashlib.sha256(twin.read_bytes()).hexdigest()
+    root_source = (
+        "export const meta = {};\n"
+        "await engineOp('gate.host_run', {});\n"
+        f"const staged = await workflow({json.dumps({'scriptPath': str(twin)})});\n"
+        "return { root: engineOp.directRunUnrestricted, staged };\n"
+    )
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+    code, events, stderr = run_script(
+        tmp_path,
+        root_source,
+        answer=lambda req: {"stage_reply": {"twin_path": str(twin), "twin_sha256": twin_sha}},
+    )
+    assert code == 0, (events, stderr)
+    assert events[-1]["result"] == {"root": True, "staged": {"twin": True, "nested": False}}
+
+    # Restricted by COORDINATOR_CODEX_WORKER_POLICY_FILE
+    monkeypatch.setenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", str(tmp_path / "policy.json"))
+    code_policy, events_policy, stderr_policy = run_script(
+        tmp_path,
+        root_source,
+        answer=lambda req: {"stage_reply": {"twin_path": str(twin), "twin_sha256": twin_sha}},
+    )
+    assert code_policy == 0, (events_policy, stderr_policy)
+    assert events_policy[-1]["result"] == {"root": False, "staged": {"twin": False, "nested": False}}
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+
+    # Restricted by --private-cli on CLI and context.privateCli in executeWorkflow (including hostWorkflow)
+    cli_script = tmp_path / "cli-private.mjs"
+    cli_script.write_text(
+        f"export const meta = {{}}; return {{ flag: engineOp.directRunUnrestricted, nested: await workflow({json.dumps({'scriptPath': str(grandchild)})}) }};",
+        encoding="utf-8",
+    )
+    cli = subprocess.run(
+        [NODE, str(RUNTIME), str(cli_script), "--private-cli"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert cli.returncode == 0, cli.stderr
+    cli_events = [json.loads(line) for line in cli.stdout.splitlines()]
+    assert cli_events[-1]["result"] == {"flag": False, "nested": False}
+
+    probe = tmp_path / "probe-private-ctx.mjs"
+    probe.write_text(
+        f"import {{executeWorkflow}} from {json.dumps(RUNTIME.as_uri())};\n"
+        "const rootSrc = 'export const meta = {}; const h = await engineOp.hostWorkflow(\"emitted.mjs\"); return { root: engineOp.directRunUnrestricted, h };';\n"
+        "const emittedSrc = 'export const meta = {}; return engineOp.directRunUnrestricted;';\n"
+        "const result = await executeWorkflow(\n"
+        "  rootSrc,\n"
+        "  () => { throw new Error('agent must not be used'); },\n"
+        "  () => {},\n"
+        "  {},\n"
+        "  {\n"
+        "    depth: 0,\n"
+        "    hostWorkflow: true,\n"
+        "    privateCli: true,\n"
+        "    engineOp: async (op) => {\n"
+        "      if (op === 'workflow.host_start') {\n"
+        "        const { createHash } = await import('node:crypto');\n"
+        "        return { source: emittedSrc, script_path: 'emitted.mjs', script_sha256: createHash('sha256').update(emittedSrc).digest('hex'), args: {} };\n"
+        "      }\n"
+        "      return {};\n"
+        "    },\n"
+        "  }\n"
+        ");\n"
+        "console.log(JSON.stringify(result));\n",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [NODE, str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == {"root": False, "h": False}
+
+
+def test_headless_verify_host_overlay_unrestricted_and_restricted(tmp_path, monkeypatch):
+    import sys
+    from coordinator_core.ops.dispatch_emit.engine_command import OVERLAY_VERIFY_MODULE
+    from coordinator_core.ops.workflow_fire import headless
+    from coordinator_core.win_portability import no_console_creationflags
+
+    run_id = "ask-20261206T000001-abcdef"
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+
+    recorded_calls = []
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if isinstance(cmd, list) and len(cmd) >= 3 and cmd[1] == "-m" and cmd[2] == OVERLAY_VERIFY_MODULE:
+            recorded_calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, stdout="\noverlay verdict: green\n\n", stderr="")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(headless.subprocess, "run", fake_run)
+
+    record_path, _ = _headless_record(
+        tmp_path,
+        f"const res = await engineOp('verify.host_overlay', {{ run_id: {json.dumps(run_id)}, repo_root: {json.dumps(str(tmp_path))} }});\nreturn res;",
+        run_id=run_id,
+    )
+    outcome = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert outcome["exit_code"] == 0, outcome.get("error")
+    assert outcome["result"] == {"exit_code": 0, "detail": "overlay verdict: green"}
+    assert len(recorded_calls) == 1
+    cmd, kwargs = recorded_calls[0]
+    assert cmd == [sys.executable, "-m", OVERLAY_VERIFY_MODULE, "--run-id", run_id, "--repo-root", str(tmp_path.resolve())]
+    assert kwargs["creationflags"] == no_console_creationflags()
+    assert kwargs["timeout"] > 0
+
+    # Wrong run_id is refused
+    (tmp_path / "bad_run").mkdir()
+    bad_run_record, _ = _headless_record(
+        tmp_path / "bad_run",
+        "return await engineOp('verify.host_overlay', { run_id: 'ask-20261206T000001-999999', repo_root: '.' });",
+        run_id=run_id,
+    )
+    bad_outcome = headless.execute(bad_run_record, terminal_runner=lambda *a: None)
+    assert bad_outcome["exit_code"] == 1
+    assert "verify.host_overlay run_id differs" in bad_outcome["error"]
+
+    # Policy file env refuses verify.host_overlay
+    monkeypatch.setenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", str(tmp_path / "policy.json"))
+    (tmp_path / "policy_run").mkdir()
+    policy_record, _ = _headless_record(
+        tmp_path / "policy_run",
+        f"return await engineOp('verify.host_overlay', {{ run_id: {json.dumps(run_id)}, repo_root: '.' }});",
+        run_id=run_id,
+    )
+    policy_outcome = headless.execute(policy_record, terminal_runner=lambda *a: None)
+    assert policy_outcome["exit_code"] == 1
+    assert "verify.host_overlay requires unrestricted host execution" in policy_outcome["error"]
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+
+    # Private engine refuses verify.host_overlay and sets directRunUnrestricted to False
+    class FakePrivate:
+        def __init__(self, *a, **kw):
+            self.roster = {}
+            self.private_bin = tmp_path / "pbin"
+            self.bindings_path = tmp_path / "pbind.json"
+            self.allowed_cli = []
+
+        def resource_plan(self):
+            return {}
+
+        def start(self, timeout_s):
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(headless, "validate_private_engine_config", lambda value, backend="codex": value)
+    (tmp_path / "priv_run").mkdir()
+    priv_record, priv_script = _headless_record(
+        tmp_path / "priv_run",
+        f"const flag = engineOp.directRunUnrestricted;\ntry {{ await engineOp('verify.host_overlay', {{ run_id: {json.dumps(run_id)} }}); return {{ flag, denial: null }}; }} catch (e) {{ return {{ flag, denial: e.message }}; }}",
+        run_id=run_id,
+        extra={
+            "private_engine": {"door_image": "x", "door_provenance": "y", "shared_engine_root": "z"},
+            "terminal_contract": {"script_path": "run.mjs"},
+        },
+    )
+    from coordinator_core.ops.workflow_fire import finalizer
+    monkeypatch.setattr(finalizer, "verify_contract", lambda *a, **kw: None)
+    priv_outcome = headless.execute(priv_record, terminal_runner=lambda *a: None, private_engine_factory=FakePrivate)
+    assert priv_outcome["exit_code"] == 0, priv_outcome.get("error")
+    assert priv_outcome["result"]["flag"] is False
+    assert "verify.host_overlay requires unrestricted host execution" in priv_outcome["result"]["denial"]
+
+
+def test_headless_dispatch_host_land_run_unrestricted_and_refusals(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+    from coordinator_core.ops.dispatch_emit.run_token import _digest
+    from coordinator_core.ops.workflow_fire import finalizer, headless
+
+    run_id = "ask-20261206T000002-abcdef"
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+
+    # Seed a refusal file beside canonical params path to verify clear_refusal
+    canonical = chan.params_path(tmp_path, run_id)
+    assert canonical is not None
+    canonical.parent.mkdir(parents=True, exist_ok=True)
+    refusal_file = canonical.with_name(chan.REFUSAL_FILE_NAME)
+    refusal_file.write_text("prior-refusal", encoding="utf-8")
+
+    invoked = []
+
+    def fake_invoke(op, params, repo, artifacts, timeout, **kwargs):
+        invoked.append((op, params, repo))
+        params_file = chan.params_path(repo, params["run_id"])
+        assert params_file is not None and params_file.is_file()
+        assert json.loads(params_file.read_text(encoding="utf-8")) == params
+        assert not Path(params_file).with_name(chan.REFUSAL_FILE_NAME).exists()
+        return {"committed": False, "sha": None, "refused": "dirty-tree"}
+
+    monkeypatch.setattr(headless, "_invoke_source", fake_invoke)
+
+    land_params = {
+        "run_id": run_id,
+        "run_token": "tok-secret-123",
+        "script_path": "run.mjs",
+        "inline_review": {"verdict": "pass"},
+    }
+    record_path, _ = _headless_record(
+        tmp_path,
+        f"const res = await engineOp('dispatch.host_land_run', {json.dumps(land_params)});\nreturn {{ land_reply: res }};",
+        run_id=run_id,
+    )
+    outcome = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert outcome["exit_code"] == 0, outcome.get("error")
+    assert outcome["result"] == {"land_reply": {"committed": False, "sha": None, "refused": "dirty-tree"}}
+    assert len(invoked) == 1 and invoked[0][0] == "dispatch.land_run"
+    assert not refusal_file.exists()
+
+    # Policy file env refuses dispatch.host_land_run
+    monkeypatch.setenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", str(tmp_path / "policy.json"))
+    (tmp_path / "policy_land").mkdir()
+    policy_record, _ = _headless_record(
+        tmp_path / "policy_land",
+        f"return await engineOp('dispatch.host_land_run', {json.dumps(land_params)});",
+        run_id=run_id,
+    )
+    policy_outcome = headless.execute(policy_record, terminal_runner=lambda *a: None)
+    assert policy_outcome["exit_code"] == 1
+    assert "dispatch.host_land_run requires unrestricted host execution" in policy_outcome["error"]
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+
+    # Staged workflow: verify_contract is called and committed=False records refused_product
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import staged_twin_rel
+
+    staged_run = tmp_path / "staged_run"
+    staged_run.mkdir()
+    manifest_digest = "a" * 64
+    twin_rel = staged_twin_rel(run_id, manifest_digest)
+    twin = staged_run / twin_rel
+    twin.parent.mkdir(parents=True, exist_ok=True)
+    twin.write_text(
+        f"export const meta = {{}}; const res = await engineOp('dispatch.host_land_run', {json.dumps(land_params)}); return {{ land_reply: res }};",
+        encoding="utf-8",
+    )
+    twin_sha = hashlib.sha256(twin.read_bytes()).hexdigest()
+    verified_contracts = []
+    monkeypatch.setattr(finalizer, "verify_contract", lambda repo, contract, **kw: verified_contracts.append(contract))
+
+    staged_record, _ = _headless_record(
+        staged_run,
+        f"await engineOp('gate.host_run', {{}}); return await workflow({json.dumps({'scriptPath': str(twin)})});",
+        run_id=run_id,
+    )
+    # Test via _host_gate mock so staged_binding and staged_contract are populated
+    monkeypatch.setattr(
+        headless,
+        "_host_gate",
+        lambda params, owner, op_dir, rem: (
+            {"stage_reply": {
+                "twin_path": twin_rel,
+                "twin_sha256": twin_sha,
+                "manifest_handle": {"path": "manifest.json", "sha256": manifest_digest},
+            }},
+            "gate-digest",
+        ),
+    )
+    monkeypatch.setattr(
+        finalizer,
+        "snapshot_contract",
+        lambda repo, script: {"files": {twin_rel: twin_sha, "manifest.json": manifest_digest}},
+    )
+    staged_outcome = headless.execute(staged_record, terminal_runner=lambda *a: None)
+    assert staged_outcome["exit_code"] == 0, staged_outcome.get("error")
+    assert len(verified_contracts) == 1
+    assert _digest("tok-secret-123")  # ensure digest helper imported cleanly

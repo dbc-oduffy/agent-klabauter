@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from coordinator_core.codex_runner import workflow
 from coordinator_core.ops.dispatch_emit import ask_compose
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -69,6 +73,85 @@ def test_weekly_limit_halt_carries_parsed_reset_and_refire_after_it():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
 @pytest.mark.spawns_process
 @pytest.mark.cadence
+@pytest.mark.parametrize(
+    ("msg", "expected_reset"),
+    [
+        (
+            'AGY_ERROR: {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota resets in 3h13m30s"}',
+            "in 3h13m30s",
+        ),
+        (
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached, resets in ~56h",
+            "in ~56h",
+        ),
+        (
+            "RESOURCE_EXHAUSTED (in 45m)",
+            "in 45m",
+        ),
+    ],
+)
+def test_usage_limit_helper_halts_on_resource_exhausted_and_relative_reset(msg: str, expected_reset: str):
+    js = (
+        "let _halted = null; const _runId = 'run-1';\n"
+        + ask_compose._usage_limit_helper_js()
+        + "\n"
+        + f"_haltOnUsageLimit(new Error({msg!r}));\n"
+        + f"if (!_halted || _halted.halted !== 'usage_limit') throw new Error('halted ' + JSON.stringify(_halted));\n"
+        + f"if (_halted.reset !== {expected_reset!r}) throw new Error('reset ' + _halted.reset);\n"
+        + "if (_halted.reset_zone !== null) throw new Error('zone ' + _halted.reset_zone);\n"
+        + f"const expectedPrefix = 'After the limit resets ({expected_reset}),';\n"
+        + "if (!_halted.next_action.startsWith(expectedPrefix)) throw new Error('next_action ' + _halted.next_action);\n"
+    )
+    r = _node(js)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_run_agent_agy_429_stderr_tail_halts_as_usage_limit_in_ask_compose(tmp_path: Path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    art_dir = tmp_path / "art"
+    fake_agy = tmp_path / "fake_agy.py"
+    fake_agy.write_text(
+        "import sys\n"
+        "sys.stderr.write('step took in 2s\\n' + ('X' * 650) + '\\n')\n"
+        "sys.stderr.write('AGY_ERROR: 429 RESOURCE_EXHAUSTED: model quota resets in 3h13m30s\\n')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(workflow, "resolve_agy", lambda: [sys.executable, str(fake_agy)])
+    monkeypatch.setattr(workflow, "shape_agy_child", lambda *a, **kw: None)
+    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-4-hydrogen"))
+    monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
+
+    with pytest.raises(workflow.AgentFailed) as exc_info:
+        workflow.run_agent(
+            "do it",
+            {},
+            repo_root=repo,
+            artifact_dir=art_dir,
+            backend="agy",
+            parent_session_id="parent-sid",
+        )
+
+    err_msg = str(exc_info.value)
+    js = (
+        "let _halted = null; const _runId = 'run-1';\n"
+        + ask_compose._usage_limit_helper_js()
+        + "\n"
+        + f"_haltOnStageAgentError(new Error({err_msg!r}));\n"
+        + "if (!_halted || _halted.halted !== 'usage_limit') throw new Error('halted ' + JSON.stringify(_halted));\n"
+        + "if (_halted.reset !== 'in 3h13m30s') throw new Error('reset ' + _halted.reset);\n"
+    )
+    r = _node(js)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+@pytest.mark.cadence
 def test_empty_test_verdict_with_limit_text_halts_usage_limit_and_plain_empty_still_does_not():
     helper = ask_compose._usage_limit_helper_js()
     block = (
@@ -108,6 +191,7 @@ def _verify_tests_throw_run(throw_js: str) -> subprocess.CompletedProcess:
     ).replace("TEST_GUARD", "true")
     return _node(
         "let _halted = null; const _runId = 'run-1'; let _testResult = null;\n"
+        f"const {ask_compose._TEST_RAN_FN} = () => {ask_compose._TEST_RAN_JS};\n"
         "const _refire = () => 'refire'; const _sizingRel = 's.yaml';\n"
         + script + "\n" + catch_js
         + "(async () => { await _runVerify();\nfunction _t() {\n" + block + "\n}\n_t();\n"

@@ -1716,3 +1716,227 @@ def test_agy_worker_home_skipped_records_reason_and_keeps_real_home(
         "reason": "win32 symlink privilege unavailable",
         "omitted_mcp": False,
     }
+
+
+def _stub_run_agent_popen(monkeypatch: pytest.MonkeyPatch, backend: str, *, returncode: int = 0, stderr_bytes: bytes = b"", stdout_bytes: bytes = b"") -> list[str]:
+    captured_stdin: list[str] = []
+
+    class _FakeProc:
+        pid = 12345
+
+        def __init__(self, rc: int, out: bytes, err: bytes) -> None:
+            self.returncode = rc
+            self._out = out
+            self._err = err
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            return None
+
+        def communicate(self, input=None, timeout=None):
+            if input is not None:
+                captured_stdin.append(input.decode("utf-8", errors="replace") if isinstance(input, bytes) else input)
+            return self._out, self._err
+
+    def _fake_popen(argv, **kwargs):
+        if kwargs.get("stdout") is not None and hasattr(kwargs["stdout"], "write"):
+            if backend == "codex":
+                Path(kwargs["stdout"].name).with_name("last.txt").write_text("done", encoding="utf-8")
+            kwargs["stdout"].write(stdout_bytes)
+            kwargs["stdout"].flush()
+        if kwargs.get("stderr") is not None and hasattr(kwargs["stderr"], "write"):
+            kwargs["stderr"].write(stderr_bytes)
+            kwargs["stderr"].flush()
+        return _FakeProc(returncode, stdout_bytes, stderr_bytes)
+
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ADMISSION_DISABLE", "1")
+    monkeypatch.setattr(workflow.subprocess, "Popen", _fake_popen)
+    if backend == "agy":
+        from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext
+
+        monkeypatch.setattr(workflow, "resolve_agy", lambda: ["/bin/agy-fake"])
+        monkeypatch.setattr(
+            workflow,
+            "shape_agy_child",
+            lambda env, **kw: AgyHomeContext(
+                status="skipped", scratch_home=None, real_home=Path("/tmp"), reason="test", omitted_mcp=False
+            ),
+        )
+    elif backend == "codex":
+        monkeypatch.setattr(workflow, "resolve_codex", lambda **kw: ["/bin/codex-fake"])
+        monkeypatch.setattr(workflow, "shape_codex_child", lambda env, **kw: env)
+        monkeypatch.setattr(workflow, "writeback_codex_auth", lambda *a, **kw: None)
+    elif backend == "grok":
+        monkeypatch.setattr(workflow, "resolve_grok", lambda: ["/bin/grok-fake"])
+    elif backend == "claude":
+        monkeypatch.setattr(workflow, "resolve_native_cli", lambda *a, **kw: ["/bin/claude-fake"])
+    return captured_stdin
+
+
+@pytest.mark.parametrize("backend", ["agy", "codex"])
+def test_run_agent_inlines_staged_prompt_for_agy_and_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    repo = tmp_path / "repo"
+    staged = repo / "state" / "warp" / "run-1" / "prompts" / "p-abc123.md"
+    staged.parent.mkdir(parents=True)
+    staged_body = "Stage instructions.\noutput_path: scratch/out.md\n"
+    staged.write_text(staged_body, encoding="utf-8")
+    if backend == "agy":
+        out_file = repo / "scratch" / "out.md"
+        out_file.parent.mkdir(parents=True)
+        out_file.write_text("artifact-content", encoding="utf-8")
+
+    ptr = staged.resolve().as_posix()
+    prompt = f"Read {ptr} in full and follow it."
+    stdout = (
+        b'{"event": "result", "result": {"status": "SUCCESS", "response": "done"}}\n'
+        if backend == "agy"
+        else b'{"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}\n'
+    )
+    captured = _stub_run_agent_popen(monkeypatch, backend, stdout_bytes=stdout)
+    art_dir = tmp_path / f"art-{backend}"
+
+    result = workflow.run_agent(
+        prompt, {}, repo_root=repo, artifact_dir=art_dir, backend=backend, parent_session_id="parent-sid"
+    )
+    prompt_txt = (art_dir / "prompt.txt").read_text(encoding="utf-8")
+    assert ptr in prompt_txt
+    assert "Stage instructions." in prompt_txt
+    assert "output_path: scratch/out.md" in prompt_txt
+    if captured:
+        assert ptr in captured[0] and "Stage instructions." in captured[0]
+    assert result == "done"
+
+    inlined_once = workflow._inline_staged_prompts(prompt, repo)
+    assert workflow._inline_staged_prompts(inlined_once, repo) == inlined_once
+    if backend == "agy":
+        assert workflow._declared_artifacts(inlined_once, repo) == [repo / "scratch" / "out.md"]
+
+
+@pytest.mark.parametrize("backend", ["claude", "grok"])
+def test_run_agent_does_not_inline_staged_prompt_for_claude_or_grok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    repo = tmp_path / "repo"
+    staged = repo / "state" / "warp" / "run-1" / "prompts" / "p-abc123.md"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("SECRET_STAGED_BODY\n", encoding="utf-8")
+
+    ptr = staged.resolve().as_posix()
+    prompt = f"Read {ptr} in full."
+    stdout = (
+        b'{"is_error": false, "result": "ok"}\n'
+        if backend == "claude"
+        else b'{"type": "text", "data": "ok"}\n{"type": "end", "stopReason": "end_turn"}\n'
+    )
+    _stub_run_agent_popen(monkeypatch, backend, stdout_bytes=stdout)
+    art_dir = tmp_path / f"art-{backend}"
+    workflow.run_agent(prompt, {}, repo_root=repo, artifact_dir=art_dir, backend=backend, parent_session_id="parent-sid")
+    prompt_txt = (art_dir / "prompt.txt").read_text(encoding="utf-8")
+    assert ptr in prompt_txt
+    assert "SECRET_STAGED_BODY" not in prompt_txt
+
+
+def test_inline_staged_prompts_safety_guards_and_commit_params_isolation(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "sibling" / "state" / "warp" / "run-1" / "prompts" / "p-out.md"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("OUTSIDE_BODY", encoding="utf-8")
+
+    prompts_dir = repo / "state" / "warp" / "run-1" / "prompts"
+    prompts_dir.mkdir(parents=True)
+    oversize = prompts_dir / "p-big.md"
+    oversize.write_bytes(b"x" * (256 * 1024 + 1))
+    dir_ptr = prompts_dir / "p-dir.md"
+    dir_ptr.mkdir()
+    missing = prompts_dir / "p-missing.md"
+
+    sym_file = prompts_dir / "p-sym.md"
+    sym_file.symlink_to(outside)
+
+    sym_dir_target = tmp_path / "sym-target"
+    sym_dir_target.mkdir()
+    (sym_dir_target / "p-in-symdir.md").write_text("SYMDIR_BODY", encoding="utf-8")
+    sym_prompts = repo / "state" / "warp" / "run-sym" / "prompts"
+    sym_prompts.parent.mkdir(parents=True)
+    sym_prompts.symlink_to(sym_dir_target)
+    in_symdir = sym_prompts / "p-in-symdir.md"
+
+    ptrs = [
+        outside.resolve().as_posix(),
+        oversize.resolve().as_posix(),
+        dir_ptr.resolve().as_posix(),
+        missing.resolve().as_posix(),
+        (prompts_dir / "p-sym.md").as_posix(),
+        in_symdir.as_posix(),
+    ]
+    prompt = "\n".join(f"Read {p} in full." for p in ptrs)
+    assert workflow._inline_staged_prompts(prompt, repo) == prompt
+
+    real_staged = prompts_dir / "p-commit.md"
+    real_staged.write_text("COMMIT_PARAMS: {\"run_id\": \"fake\"}\n", encoding="utf-8")
+    commit_prompt = f"Read {real_staged.resolve().as_posix()} in full."
+    workflow._write_commit_params(repo, commit_prompt)
+    assert not (repo / ".coordinator-local" / "commit-params.json").exists()
+
+
+def test_run_agent_nonzero_exit_appends_bounded_stderr_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    suffix = "AGY_ERROR: 429 RESOURCE_EXHAUSTED: quota resets in 3h13m30s\n\n"
+    stderr_payload = ("A" * 800 + suffix).encode("utf-8")
+
+    _stub_run_agent_popen(monkeypatch, "agy", returncode=1, stderr_bytes=stderr_payload)
+    art_dir = tmp_path / "art-err"
+    with pytest.raises(workflow.AgentFailed) as exc_info:
+        workflow.run_agent("do it", {}, repo_root=repo, artifact_dir=art_dir, backend="agy", parent_session_id="parent-sid")
+    msg = str(exc_info.value)
+    expected_prefix = f"agy agent exited 1; see {art_dir / 'stderr.txt'} and {art_dir / 'stdout.jsonl'}"
+    assert msg.startswith(expected_prefix + ": ")
+    tail = msg[len(expected_prefix + ": "):]
+    assert len(tail) <= 600
+    assert msg.endswith(suffix.strip())
+
+    _stub_run_agent_popen(monkeypatch, "agy", returncode=1, stderr_bytes=b"   \n")
+    art_empty = tmp_path / "art-empty"
+    with pytest.raises(workflow.AgentFailed) as empty_exc:
+        workflow.run_agent("do it", {}, repo_root=repo, artifact_dir=art_empty, backend="agy", parent_session_id="parent-sid")
+    assert str(empty_exc.value) == (
+        f"agy agent exited 1; see {art_empty / 'stderr.txt'} and {art_empty / 'stdout.jsonl'}"
+    )
+
+
+def test_inline_staged_prompts_expands_nested_pointers_up_to_depth_3_with_cycle_guard(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    prompts_dir = repo / "state" / "warp" / "run-nested" / "prompts"
+    prompts_dir.mkdir(parents=True)
+    p1 = prompts_dir / "p-1.md"
+    p2 = prompts_dir / "p-2.md"
+    p3 = prompts_dir / "p-3.md"
+    p4 = prompts_dir / "p-4.md"
+    p4.write_text("DEPTH_4_LEAF", encoding="utf-8")
+    p3.write_text(
+        f"DEPTH_3_BODY\nRead {p1.resolve().as_posix()} and {p4.resolve().as_posix()} in full.",
+        encoding="utf-8",
+    )
+    p2.write_text(f"DEPTH_2_BODY\nRead {p3.resolve().as_posix()} in full.", encoding="utf-8")
+    p1.write_text(f"DEPTH_1_BODY\nRead {p2.resolve().as_posix()} in full.", encoding="utf-8")
+
+    expanded = workflow._inline_staged_prompts(f"Read {p1.resolve().as_posix()} in full.", repo)
+    assert "DEPTH_1_BODY" in expanded
+    assert "DEPTH_2_BODY" in expanded
+    assert "DEPTH_3_BODY" in expanded
+    assert "DEPTH_4_LEAF" not in expanded
+    assert expanded.count("DEPTH_1_BODY") == 1
+
