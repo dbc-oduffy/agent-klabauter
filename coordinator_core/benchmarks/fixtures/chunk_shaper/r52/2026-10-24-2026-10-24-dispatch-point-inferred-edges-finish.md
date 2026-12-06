@@ -15,8 +15,8 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     - example_retrieval_repo_mcp/tools/symbol_references.py
     - tests/test_symbol_references_dispatch_impl.py
   reads_at_head:
-    - example_retrieval_repo_core/dispatch_points.py
-    - example_retrieval_repo_core/structural.py
+    - project_rag_core/dispatch_points.py
+    - project_rag_core/structural.py
     - example_retrieval_repo_priming/producers/dispatch_point_producer.py
     - tests/test_symbol_references.py
     - tests/test_symbol_authority_union.py
@@ -71,7 +71,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     F1 does not reverse it: that invariant governs `calls` edges reached through
     `project_symbol_callers`, while this row adds a second `references` read for dispatch kinds
     only and leaves `resolved_ids` untouched. Read that docstring before editing, and do NOT edit
-    `example_retrieval_repo_core/structural.py` — the helper is shared with `symbol_callers.py:462` and
+    `project_rag_core/structural.py` — the helper is shared with `symbol_callers.py:462` and
     `coverage_lookup.py:286`, and `tests/acl/test_authority.py` names it as an authority surface.
 
     Disclosure, all of it preserved: `ambiguous` stays `true` and `candidate_symbols` stays as
@@ -212,17 +212,17 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
         claim is TRUE of this site — do not invent a category, and do not pick
         `container_gate_site` unless this file literally calls
         `assert_container_open_permitted(`, which a sibling test re-verifies off disk).
-      - `example_retrieval_repo_core/repo_bundle/nav_layer.py` — **pre-existing and not ours.** It is not in
+      - `project_rag_core/repo_bundle/nav_layer.py` — **pre-existing and not ours.** It is not in
         the landed diff (`git status` does not list it), and neither is this test; both are
         present at the pre-diff tree `3e5b7e2` (`git ls-tree 3e5b7e2` lists
-        `example_retrieval_repo_core/repo_bundle/nav_layer.py` and
+        `project_rag_core/repo_bundle/nav_layer.py` and
         `tests/acl/test_read_surface_completeness.py`), so the tripwire was already red for that
         site before any of this work — verified here, not deferred to F7. Classify it too — one entry, janitorial — and say in close-out that it was
         pre-existing, so nobody later reads it as collateral from this work.
 
     **`tests/acl/test_dispatch_query_modules_no_container_open.py` does NOT apply here — settled,
     not left to the executor.** Its stated rule (read at HEAD) scopes to modules hosting a
-    function registered in `example_retrieval_repo_core.workstate_store.read_api._DISPATCH`, and its
+    function registered in `project_rag_core.workstate_store.read_api._DISPATCH`, and its
     primitives are `get_backend`, `resolve_band_reader`, `deposit_vault_chunks` and
     `principal_scoped_bands` — not `sqlite3.connect(`.
     `example_retrieval_repo_mcp/tools/dispatch_trace.py` registers nothing in that table and calls none of
@@ -372,7 +372,7 @@ plan_id: "pln-finish-the-dispatch-point-infe-2c5cdf"
     result obtained that way cannot distinguish pre-existing from regression at all. Run from
     INSIDE `scratch/baseline-check` (its own `pyproject.toml` is then rootdir), and record, as part
     of the verbatim evidence, the resolved module paths:
-    `python -c "import example_retrieval_repo_mcp, example_retrieval_repo_core; print(example_retrieval_repo_mcp.__file__, example_retrieval_repo_core.__file__)"`.
+    `python -c "import example_retrieval_repo_mcp, example_retrieval_repo_core; print(example_retrieval_repo_mcp.__file__, project_rag_core.__file__)"`.
     If either resolves outside `scratch/baseline-check` (an editable install of the live tree will
     do exactly that), the run is not evidence — say so and report the measurement as
     UNSETTLED rather than reading its colour. The variable under test is the landed diff and

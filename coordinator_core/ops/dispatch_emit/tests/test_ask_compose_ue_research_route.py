@@ -35,7 +35,7 @@ def _world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, ue: bool, addon: 
     base.mkdir()
     roots = [_plugin(base, "game-dev", "ue-corpus-checker")]
     if addon:
-        roots.append(_plugin(base, "example-retrieval-repo-ue-addon", "ue-research-belt"))
+        roots.append(_plugin(base, "project-rag-ue-addon", "ue-research-belt"))
     monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: list(roots))
     monkeypatch.setattr(research_belts.ue_route_source, "is_ue_repo", lambda _root: ue)
     monkeypatch.setattr(research_belts, "declared_ue", lambda _root: ue)

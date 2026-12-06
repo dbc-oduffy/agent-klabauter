@@ -50,7 +50,7 @@ def test_gate_refuses_every_forbidden_stem(word):
         "Create triggers aimed at the parent",
         "Publish an artifact with the result",
         "Push a speculative branch",
-        "Call add_repo for example-retrieval-repo",
+        "Call add_repo for project-rag",
     ],
 )
 def test_question_asking_for_a_side_channel_is_refused(question):

@@ -8,7 +8,7 @@
     {
       "wf": "wf_880f9f12-75f",
       "rows": [
-        {"id": "C1", "wave": 0, "deps": [], "writes": ["example_retrieval_repo_core/dispatch_points.py", "tests/test_dispatch_points.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 72.6},
+        {"id": "C1", "wave": 0, "deps": [], "writes": ["project_rag_core/dispatch_points.py", "tests/test_dispatch_points.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 72.6},
         {"id": "C2", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_priming/producers/dispatch_point_producer.py", "example_retrieval_repo_priming/manifest.yaml", "example_retrieval_repo_priming/producer_fingerprint.py", "tests/test_dispatch_point_producer.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 113.0},
         {"id": "C3", "wave": 0, "deps": [], "writes": ["tests/fixtures/pluggy_dispatch/hookspecs.py", "tests/fixtures/pluggy_dispatch/impl_plugin.py", "tests/fixtures/pluggy_dispatch/host.py", "tests/fixtures/pluggy_dispatch/README.md"], "agent_type": null, "model": null, "effort": null, "duration_s": 31.2},
         {"id": "C4", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_mcp/tools/symbol_references.py", "tests/test_symbol_references_dispatch_impl.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 117.5},
@@ -53,7 +53,7 @@
         {"id": "C4", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_mcp/tools/dispatch_trace.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 24.6},
         {"id": "C5", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_mcp/tools/registry.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 40.0},
         {"id": "C6", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_priming/producer_fingerprint.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 28.6},
-        {"id": "C7", "wave": 0, "deps": [], "writes": ["docs/wiki/DIRECTORY_GUIDE.md", "docs/wiki/dispatch-point-inference/dispatch-point-inference.md", "example_retrieval_repo_core/dispatch_points.py", "example_retrieval_repo_priming/manifest.yaml", "example_retrieval_repo_priming/producers/dispatch_point_producer.py", "tests/acl/test_read_surface_completeness.py", "tests/test_dispatch_point_end_to_end.py", "tests/test_symbol_references_dispatch_impl.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 23.6},
+        {"id": "C7", "wave": 0, "deps": [], "writes": ["docs/wiki/DIRECTORY_GUIDE.md", "docs/wiki/dispatch-point-inference/dispatch-point-inference.md", "project_rag_core/dispatch_points.py", "example_retrieval_repo_priming/manifest.yaml", "example_retrieval_repo_priming/producers/dispatch_point_producer.py", "tests/acl/test_read_surface_completeness.py", "tests/test_dispatch_point_end_to_end.py", "tests/test_symbol_references_dispatch_impl.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 23.6},
         {"id": "C8", "wave": 2, "deps": ["C1", "C2"], "writes": ["DELIVERY.md"], "agent_type": null, "model": null, "effort": null, "duration_s": 65.3}
       ],
       "legs": [
@@ -73,7 +73,7 @@
         {"id": "C4", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_mcp/tools/dispatch_trace.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 25.5},
         {"id": "C5", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_mcp/tools/registry.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 19.4},
         {"id": "C6", "wave": 1, "deps": ["C1"], "writes": ["example_retrieval_repo_priming/producer_fingerprint.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 21.9},
-        {"id": "C7", "wave": 0, "deps": [], "writes": ["docs/wiki/DIRECTORY_GUIDE.md", "docs/wiki/dispatch-point-inference/dispatch-point-inference.md", "example_retrieval_repo_core/dispatch_points.py", "example_retrieval_repo_priming/manifest.yaml", "example_retrieval_repo_priming/producers/dispatch_point_producer.py", "tests/acl/test_read_surface_completeness.py", "tests/test_dispatch_point_end_to_end.py", "tests/test_symbol_references_dispatch_impl.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 26.8},
+        {"id": "C7", "wave": 0, "deps": [], "writes": ["docs/wiki/DIRECTORY_GUIDE.md", "docs/wiki/dispatch-point-inference/dispatch-point-inference.md", "project_rag_core/dispatch_points.py", "example_retrieval_repo_priming/manifest.yaml", "example_retrieval_repo_priming/producers/dispatch_point_producer.py", "tests/acl/test_read_surface_completeness.py", "tests/test_dispatch_point_end_to_end.py", "tests/test_symbol_references_dispatch_impl.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 26.8},
         {"id": "C8", "wave": 2, "deps": ["C1", "C2"], "writes": ["DELIVERY.md"], "agent_type": null, "model": null, "effort": null, "duration_s": 50.1},
         {"id": "C9", "wave": 2, "deps": ["C3"], "writes": ["tests/test_dispatch_point_trace_lane.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 42.8},
         {"id": "C10", "wave": 2, "deps": ["C5"], "writes": ["tests/test_dispatch_point_routing.py", "tests/test_dispatch_point_producer.py"], "agent_type": null, "model": null, "effort": null, "duration_s": 32.2}

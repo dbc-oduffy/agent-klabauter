@@ -61,18 +61,18 @@ _BOOTSTRAP_KEYS = (
     "holodeck@claude-unreal-holodeck",
     "game-dev@claude-unreal-holodeck",
     "game-dev@coordinator-claude",
-    "example-retrieval-repo@example-retrieval-repo",
-    "example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon",
+    "project-rag@project-rag",
+    "project-rag-ue-addon@project-rag-ue-addon",
 )
 
 
 _RAG_PLUGIN = "project-rag"
-_RAG_ADDON_PLUGIN = "example-retrieval-repo-ue-addon"
+_RAG_ADDON_PLUGIN = "project-rag-ue-addon"
 
 _RAG_LOOKUP_SENTENCE = (
     " Before using any UE type, macro or function, look it up via "
     "project_symbol_source or validate_ue_api (example-retrieval-repo; "
-    "example_retrieval_repo_instructions() lists the rest). Report a corpus gap, "
+    "project_rag_instructions() lists the rest). Report a corpus gap, "
     "never guess."
 )
 

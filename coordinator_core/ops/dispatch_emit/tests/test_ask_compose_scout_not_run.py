@@ -46,6 +46,7 @@ def _run(lines: list[str], setup: str, tmp_path, sizing_present: bool = False) -
         pytest.skip("node not installed")
     stub = (
         f"const agent = async () => ({{ present: {json.dumps(sizing_present)} }}); "
+        "const _hostGateOwner = () => false; "
         "const _PFC1 = ''; const _sizingPath = 'REPO/state/sizings/x.yaml'; "
         "const _refireCmd = () => 'Workflow({name: \"coordinator:engine-ask\", args: {\"sizing\": \"s.yaml\"}})';"
     )

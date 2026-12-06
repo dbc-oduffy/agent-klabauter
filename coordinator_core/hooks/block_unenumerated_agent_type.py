@@ -592,7 +592,7 @@ def _manifest_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]"
     each carrying `installPath`, a plugin ROOT (not always the `agents/`
     parent -- measured live on the reporting machine (illustrative example
     only, never read at runtime -- abs-path-ok: docstring example, not a
-    live path): `example-retrieval-repo@example-retrieval-repo`'s `installPath` was an absolute
+    live path): `project-rag@project-rag`'s `installPath` was an absolute
     drive-lettered path outside `.claude/plugins`, and its agents lived
     under `<installPath>/plugin/agents/`, one level deeper than
     `<installPath>/agents/`). Namespace = the part of the manifest key

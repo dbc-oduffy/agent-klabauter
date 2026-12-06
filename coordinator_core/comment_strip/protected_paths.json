@@ -1,23 +1,23 @@
 {
   "sources": [
     {
-      "repo": "example-retrieval-repo-ue-addon",
+      "repo": "project-rag-ue-addon",
       "commit": "c72f601",
       "files": {
-        "example_retrieval_repo_ue_addon/embed_constants.py": "fc0495aa0143de2774df10102f0eff25d6cbf0afa18603d5e96c66ad8cb936dc",
-        "example_retrieval_repo_ue_addon/lsp/install_phases.py": "5fcad8abf58feeba2b7d170188a734a92a7ab0d4b7c6c4030f86b57164d9eab1",
-        "example_retrieval_repo_ue_addon/lsp/proxy.py": "9099b3cd65a84d8a776fcca9a6850624d6ee027913f7c69a1804ed6cd85ece98",
-        "example_retrieval_repo_ue_addon_scripts/build_engine_structural_index.sh": "c43eb68ebe073e8626a898e9ad2ed1b1a65a544b3cf197efab2470f53f806008",
-        "example_retrieval_repo_ue_addon_scripts/lib/_phases_generated.sh": "3262d3bfe7563cd837e9dee8c7c024c82c77f9250cfeeda0167cb0253aec3741",
-        "example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/manifest_reader.py": "83eb0cde46de8c07778a24d82f719adf926347d486a472c8c1f8e654063cfc21",
-        "example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/manifest_reader.sh": "84ac57d5c959539acce1cff4b44192eed319e3b97aff7b222adc6a5a6dd2c5d9",
-        "example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/prereq_probe.py": "6530fc327f8944060dcc613774576e9c055ba5ab938ccb97e7980bcc5d604987",
-        "example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/prereq_probe.sh": "d45f88541b4601bffbcbf46c0803ba552b259eba97e13464c341986aaa99d571",
-        "example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/step_zero_emit.py": "0a96f1a56e4a7bfbf97227883c7bf9644b09b35fb1b1b02078638f89d8e123d0",
-        "example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/step_zero_emit.sh": "9b5b791bcbfc4a1546f9823664b1559d648201f7a38352fed68518931ad89fed",
-        "example_retrieval_repo_ue_addon_scripts/lib/dep_check.sh": "498bc129fb4091a3f5a6e32e879e976e5bb1e8fb5238c2b7a88cd9c07ad99572",
-        "example_retrieval_repo_ue_addon_scripts/migrate_paths_to_relative.py": "fd5cb7c11916a757571572b4f2f068c246994232c31c0bbd1f1aa41c62dd4690",
-        "example_retrieval_repo_ue_addon_scripts/run_ue_check_on_project.py": "3ad61360be653081254d6a868f8554f3abc9fc1fd34f85e8d412e930d1845930"
+        "project_rag_ue_addon/embed_constants.py": "fc0495aa0143de2774df10102f0eff25d6cbf0afa18603d5e96c66ad8cb936dc",
+        "project_rag_ue_addon/lsp/install_phases.py": "5fcad8abf58feeba2b7d170188a734a92a7ab0d4b7c6c4030f86b57164d9eab1",
+        "project_rag_ue_addon/lsp/proxy.py": "9099b3cd65a84d8a776fcca9a6850624d6ee027913f7c69a1804ed6cd85ece98",
+        "project_rag_ue_addon_scripts/build_engine_structural_index.sh": "c43eb68ebe073e8626a898e9ad2ed1b1a65a544b3cf197efab2470f53f806008",
+        "project_rag_ue_addon_scripts/lib/_phases_generated.sh": "3262d3bfe7563cd837e9dee8c7c024c82c77f9250cfeeda0167cb0253aec3741",
+        "project_rag_ue_addon_scripts/lib/coordinator_prereq/manifest_reader.py": "83eb0cde46de8c07778a24d82f719adf926347d486a472c8c1f8e654063cfc21",
+        "project_rag_ue_addon_scripts/lib/coordinator_prereq/manifest_reader.sh": "84ac57d5c959539acce1cff4b44192eed319e3b97aff7b222adc6a5a6dd2c5d9",
+        "project_rag_ue_addon_scripts/lib/coordinator_prereq/prereq_probe.py": "6530fc327f8944060dcc613774576e9c055ba5ab938ccb97e7980bcc5d604987",
+        "project_rag_ue_addon_scripts/lib/coordinator_prereq/prereq_probe.sh": "d45f88541b4601bffbcbf46c0803ba552b259eba97e13464c341986aaa99d571",
+        "project_rag_ue_addon_scripts/lib/coordinator_prereq/step_zero_emit.py": "0a96f1a56e4a7bfbf97227883c7bf9644b09b35fb1b1b02078638f89d8e123d0",
+        "project_rag_ue_addon_scripts/lib/coordinator_prereq/step_zero_emit.sh": "9b5b791bcbfc4a1546f9823664b1559d648201f7a38352fed68518931ad89fed",
+        "project_rag_ue_addon_scripts/lib/dep_check.sh": "498bc129fb4091a3f5a6e32e879e976e5bb1e8fb5238c2b7a88cd9c07ad99572",
+        "project_rag_ue_addon_scripts/migrate_paths_to_relative.py": "fd5cb7c11916a757571572b4f2f068c246994232c31c0bbd1f1aa41c62dd4690",
+        "project_rag_ue_addon_scripts/run_ue_check_on_project.py": "3ad61360be653081254d6a868f8554f3abc9fc1fd34f85e8d412e930d1845930"
       }
     },
     {
@@ -61,7 +61,7 @@
       "commit": "589b8c60e",
       "files": {
         "docs/research/2026-07-10-epistemology-temporality-web/spike-temporal-relevance-eval/run_ablation.py": "d7ff6278102a2a612ca5c3d1e28d3fa30f01f457c97eae416d110d7ac3239941",
-        "example_retrieval_repo_core/storage_backend.py": "22a5a7d0ffdf9d99dc977b004d55df84c48986519ab05399bc39ecd5d971eef6",
+        "project_rag_core/storage_backend.py": "22a5a7d0ffdf9d99dc977b004d55df84c48986519ab05399bc39ecd5d971eef6",
         "project_rag_scripts/build_fixture_engine_addon.py": "378289e4717a008a71e756bb62d91ed420de82d1bfa330216ccd5545322e6fc7"
       }
     }

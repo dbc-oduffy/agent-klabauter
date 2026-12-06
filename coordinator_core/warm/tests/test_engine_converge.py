@@ -115,3 +115,38 @@ def test_idle_tick_survives_a_scheduler_failure(monkeypatch):
 
     monkeypatch.setattr(engine_converge, "schedule_convergence", boom)
     assert push_cadence.on_idle_tick(served_repos=lambda: [], sweep_fn=lambda *a, **k: None) is False
+
+
+def test_a_pinned_back_source_head_does_not_block_the_fast_forward(tmp_path):
+    import shutil
+    import subprocess
+
+    from coordinator_core.warm import engine_converge
+
+    def git(cwd, *args):
+        subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+    upstream, clone = tmp_path / "upstream", tmp_path / "clone"
+    core = upstream / "coordinator_core"
+    core.mkdir(parents=True)
+    git(upstream, "init", "-q", "-b", "main")
+    git(upstream, "config", "user.email", "t@t")
+    git(upstream, "config", "user.name", "t")
+    for name in ("_engine_stamp", "_engine_source_head", "_engine_published_at"):
+        (core / name).write_text("sha:old\n")
+    git(upstream, "add", "-A")
+    git(upstream, "commit", "-qm", "one")
+    git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    shutil.copytree(Path(engine_converge.__file__).resolve().parents[2] / "coordinator" / "lib" / "percolate",
+                    clone / "coordinator" / "lib" / "percolate")
+    (clone / ".git" / "info" / "exclude").write_text("coordinator/\n")
+    for name in ("_engine_stamp", "_engine_source_head", "_engine_published_at"):
+        (core / name).write_text("sha:new\n")
+    git(upstream, "commit", "-qam", "two")
+    (clone / "coordinator_core" / "_engine_source_head").write_text("sha:older-pinned-back\n")
+    (clone / "coordinator_core" / "_engine_published_at").write_text("then\n")
+
+    result = engine_converge._default_fast_forward(clone)
+
+    assert result.ok and result.fast_forwarded, result
+    assert (clone / "coordinator_core" / "_engine_source_head").read_text() == "sha:new\n"

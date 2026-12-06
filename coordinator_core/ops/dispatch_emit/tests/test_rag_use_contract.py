@@ -230,10 +230,10 @@ def test_tier_rag_when_installed_by_mcp_settings_dir_or_plugin(tmp_path):
     assert _tier(tmp_path, plugins=[plug]) == "rag"
 
 
-_UE_BOX = ["project-rag", "example-retrieval-repo-ue-addon", "holodeck-control"]
+_UE_BOX = ["project-rag", "project-rag-ue-addon", "holodeck-control"]
 
 
-@pytest.mark.parametrize("mcp", [_UE_BOX, ["example-retrieval-repo-ue-addon"], ["holodeck-control"]])
+@pytest.mark.parametrize("mcp", [_UE_BOX, ["project-rag-ue-addon"], ["holodeck-control"]])
 def test_a_non_ue_repo_on_a_ue_box_grades_rag(tmp_path, mcp):
     assert _tier(tmp_path, mcp=mcp) == "rag"
 

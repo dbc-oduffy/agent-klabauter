@@ -457,7 +457,7 @@ def _example_retrieval_repo_advisory(
         em_text=_em_stamped(hint),
         members=(
             AdaptableOffer(
-                template="search via example-retrieval-repo",
+                template="search via project-rag",
                 what_to_adapt="the query",
             ),
         ),

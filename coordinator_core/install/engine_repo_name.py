@@ -6,7 +6,8 @@ from __future__ import annotations
 
 ENGINE_REPO_NAME = "agent-klabauter"
 
-_UPSTREAM_OWNER = "dbc-example-operator"
+# invariant: the handle appears only inside this owner/repo slug; the publish scrub keeps a slug and rewrites a bare handle.
+_UPSTREAM_SLUG = "dbc-oduffy/agent-klabauter"
 
 
 def pointer_file_name() -> str:
@@ -21,4 +22,4 @@ def registry_key() -> str:
 
 def upstream_url() -> str:
     """HTTPS clone URL of the engine repo."""
-    return f"https://github.com/{_UPSTREAM_OWNER}/{ENGINE_REPO_NAME}"
+    return f"https://github.com/{_UPSTREAM_SLUG}"

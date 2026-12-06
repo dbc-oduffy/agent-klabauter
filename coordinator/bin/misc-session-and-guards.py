@@ -170,7 +170,7 @@ def _cmd_rag_freshness_gate(argv: list[str]) -> int:
     return subprocess.run(cmd, check=False, **no_console_passthrough_kwargs()).returncode
 
 
-def _resolve_example_retrieval_repo_cli_and_root() -> tuple[str | None, str | None]:
+def _resolve_project_rag_cli_and_root() -> tuple[str | None, str | None]:
     claude_json = Path(os.path.expanduser("~/.claude.json"))
     try:
         with claude_json.open("r", encoding="utf-8") as fh:
@@ -186,7 +186,7 @@ def _resolve_example_retrieval_repo_cli_and_root() -> tuple[str | None, str | No
 
 def _cmd_rag_staleness_survey(argv: list[str]) -> int:
     del argv
-    cli, root = _resolve_example_retrieval_repo_cli_and_root()
+    cli, root = _resolve_project_rag_cli_and_root()
     if not cli or not root:
         return 0
 

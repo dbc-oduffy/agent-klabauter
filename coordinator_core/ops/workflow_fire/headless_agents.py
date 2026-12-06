@@ -40,7 +40,7 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
         "project_subsystem_profile", "project_staleness_check",
         "project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
         "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol",
-        "example_retrieval_repo_blended_query", "example_retrieval_repo_instructions", "project_lsp_definition", "project_lsp_hover",
+        "project_rag_blended_query", "project_rag_instructions", "project_lsp_definition", "project_lsp_hover",
     )
 )
 

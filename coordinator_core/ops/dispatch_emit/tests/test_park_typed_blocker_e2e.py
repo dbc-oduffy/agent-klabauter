@@ -94,6 +94,15 @@ def _marker(root: Path, run_id: str, **fields: object) -> None:
     (rdir / "halted.json").write_text(json.dumps(fields), encoding="utf-8")
 
 
+def _engine_resumed(root: Path, run_id: str) -> dict:
+    """The wait record reads engine-started at once; the status op reports `resumed` only once the refired run runs."""
+    record = stage_wait.read(root, run_id)
+    assert (record["started"], record["resumed_by"], record["action"], record["session"]) == (True, "engine", "refire", None)
+    assert _status(root, run_id)["status"] == "waiting"
+    _marker(root, run_id, status="running")
+    return _status(root, run_id)
+
+
 def _park(root: Path, blockers: list, **kw: object) -> None:
     run_token.mint(root, A, "a.mjs", session_id="a-sess", sizing_rel=SIZING_A)
     stage_wait.park(root, A, blockers, ["pkg/a.py"], session_id="a-sess", sizing_rel=SIZING_A, **kw)
@@ -108,8 +117,9 @@ def test_run_end_blocker_consumed_reports_an_engine_refire_the_gate_admits(repo:
     run_token.consume(repo, B)
     assert stranded_wait.on_idle_tick([repo]) is False
 
-    reply = _status(repo, A)
-    assert (reply["status"], reply["resumed_by"], reply["session"], reply["action"]) == ("resumed", "engine", None, "refire")
+    record = stage_wait.read(repo, A)
+    assert (record["started"], record["resumed_by"], record["action"], record["session"]) == (True, "engine", "refire", None)
+    assert _status(repo, A)["status"] == "waiting"
     (args,) = _spooled(repo)
     assert args[RESUME_RUN_ID_ARG] == A and args["sizing"] == SIZING_A
 
@@ -119,12 +129,14 @@ def test_run_end_blocker_consumed_reports_an_engine_refire_the_gate_admits(repo:
     assert "spent or gone" in json.dumps(ask_gate._handler(gate_params, repo))
     run_token.mint(repo, A, f"{RUN_DIR_ROOT}/{A}.workflow.mjs", session_id="a-sess", sizing_rel=SIZING_A, carry_prior=True)
     assert "spent or gone" not in json.dumps(ask_gate._handler(gate_params, repo))
+    reply = _status(repo, A)
+    assert (reply["status"], reply["resumed_by"], reply["session"], reply["action"]) == ("resumed", "engine", None, "refire")
 
 
 def test_run_end_blocker_that_ended_without_a_consume_is_resumed_by_the_idle_tick(repo: Path) -> None:
     _park(repo, [B])
     assert stranded_wait.on_idle_tick([repo]) is True
-    reply = _status(repo, A)
+    reply = _engine_resumed(repo, A)
     assert (reply["status"], reply["resumed_by"], reply["action"]) == ("resumed", "engine", "refire")
     assert len(_spooled(repo)) == 1
     assert stranded_wait.on_idle_tick([repo]) is False and len(_spooled(repo)) == 1
@@ -222,7 +234,7 @@ def test_remote_run_blocker_resumes_from_the_cached_far_result_and_never_asks_in
 
     assert _far_check(repo, "ended", now=1000.0 + background.REMOTE_CHECK_INTERVAL_S) == 1
     stranded_wait.on_idle_tick([repo])
-    reply = _status(repo, A)
+    reply = _engine_resumed(repo, A)
     assert (reply["status"], reply["resumed_by"], reply["session"], reply["action"]) == ("resumed", "engine", None, "refire")
     assert len(_spooled(repo)) == 1
 
@@ -237,7 +249,7 @@ def test_remote_run_blocker_whose_far_run_halted_is_proceeded_past_with_no_pm_fl
     spaced = stranded_wait.REFIRE_COOLDOWN_S + 1
     for n in range(6):
         stranded_wait.sweep(repo, now=moment + n * spaced)
-    assert _status(repo, A)["status"] == "resumed" and {a[RESUME_RUN_ID_ARG] for a in _spooled(repo)} <= {A}
+    assert _engine_resumed(repo, A)["status"] == "resumed" and {a[RESUME_RUN_ID_ARG] for a in _spooled(repo)} <= {A}
     assert stage_wait.read(repo, A)["proceeded_without"] == [B]
     assert _pm_flags(repo) == []
 
@@ -288,7 +300,7 @@ def test_a_chain_of_submissions_unblocks_itself_one_per_blocker_kind(submission_
     refired = {a[RESUME_RUN_ID_ARG] for a in _spooled(root)}
     assert refired == {run_of["b"], run_of["c"]}
     for label in ("b", "c"):
-        reply = _status(root, run_of[label])
+        reply = _engine_resumed(root, run_of[label])
         assert (reply["status"], reply["resumed_by"], reply["session"], reply["action"]) == ("resumed", "engine", None, "refire")
 
 

@@ -675,7 +675,7 @@ def test_class_without_path_globs_keeps_keyword_routing_for_any_writes(env) -> N
     assert out[0].agent_type == UE and routes["C1"].work_class == "ue-editor"
 
 
-_C2_WRITES = ("example_retrieval_repo_ue_addon_scripts/tag_references.py", "tests/addons/test_tag_references.py")
+_C2_WRITES = ("project_rag_ue_addon_scripts/tag_references.py", "tests/addons/test_tag_references.py")
 
 
 _C2_TEXT = dict(title="Blueprint tag reader", body="offline blueprint reference reader")

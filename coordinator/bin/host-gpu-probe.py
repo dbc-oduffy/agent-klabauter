@@ -25,7 +25,7 @@ and read one JSON object off stdout, shaped `{"gpu": {...}}` — the same twelve
 cuda_driver, vram_total_mib, name, compute_capability, driver_model, device_count, integrated,
 unified_memory_bytes, mps_capable).
 
-Known example-retrieval-repo consumers: install_example_retrieval_repo_plugin.py:2045 (torch/CUDA wheel selection),
+Known example-retrieval-repo consumers: install_project_rag_plugin.py:2045 (torch/CUDA wheel selection),
 probe_text_embed_producibility.py:41.
 Known example-game-repo consumers: preflight_checks.py:406,416,487; diagnose_gpu.py:73,123,316,322;
 gpu_sidecar/app.py:905; gpu_sidecar/lifecycle.py:870,902,923 (WDDM sysmem-fallback warning).

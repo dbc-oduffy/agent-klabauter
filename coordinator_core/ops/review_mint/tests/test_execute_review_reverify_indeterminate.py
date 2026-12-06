@@ -352,3 +352,51 @@ def test_schema_status_fields_carry_the_prompt_vocabulary():
     props = er._REVERIFY_SCHEMA["properties"]
     assert props["status_before"]["enum"] == ["not_run", "indeterminate", "pass", "fail"]
     assert set(props["status_after"]["enum"]) == {"not_run", "indeterminate", "pass", "fail", None}
+
+
+def test_worker_failing_and_failing_detail_win_over_host_reverify():
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable")
+    block = _phase()
+    script = (
+        "async function run(host, workerResult, rejectWorker = false) {"
+        " const phase = () => {}; const _verifyOnly = false;"
+        " const _reviewWave = []; const _reviewPrep = null;"
+        " const engineOp = async () => host;"
+        " const agent = () => rejectWorker ? Promise.reject(new Error('worker boom')) : Promise.resolve(workerResult);"
+        + block
+        + " return _reviewReverify; }"
+        " const host = {"
+        " edited: ['a.py'], tests_run: 2, status_before: 'fail', reverted: [],"
+        " failing: ['t1', 't2'],"
+        " failing_detail: [{ node_id: 't1', message: 'host1' }, { node_id: 't2', message: 'host2' }] };"
+        " const partial = await run(host, {"
+        " edited: [], tests_run: 0, status_before: 'pass', status_after: 'fail',"
+        " reverted: [{ path: 'a.py', tests: ['t1'] }],"
+        " failing: ['t2'], failing_detail: [{ node_id: 't2', message: 'worker2' }] });"
+        " const cleared = await run(host, {"
+        " edited: [], tests_run: 0, status_before: 'fail', status_after: 'pass',"
+        " reverted: [{ path: 'a.py', tests: ['t1', 't2'] }],"
+        " failing: [], failing_detail: [] });"
+        " const rejected = await run(host, null, true);"
+        " console.log(JSON.stringify([partial, cleared, rejected]));"
+    )
+    proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    partial, cleared, rejected = json.loads(proc.stdout)
+    assert partial["status_before"] == "fail" and partial["status_after"] == "fail"
+    assert partial["failing"] == ["t2"]
+    assert partial["failing_detail"] == [{"node_id": "t2", "message": "worker2"}]
+    assert cleared["failing"] == [] and cleared["failing_detail"] == [] and cleared["status_after"] == "pass"
+    assert rejected["failing"] == ["t1", "t2"]
+    assert rejected["failing_detail"] == [
+        {"node_id": "t1", "message": "host1"},
+        {"node_id": "t2", "message": "host2"},
+    ]

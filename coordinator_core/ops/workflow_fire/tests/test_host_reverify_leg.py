@@ -555,3 +555,32 @@ def test_stored_reply_for_run_follows_the_resume_lineage_and_refuses_an_unrelate
     assert got is not None and got["run_base_sha"] == base
     _freeze_sidecar(tmp_path, staged, base, "ask-20261203T000000-ffffff")
     assert review_prep.stored_reply_for_run(tmp_path, "sess-lineage", base, run_key=staged) is None
+
+
+@pytest.mark.parametrize("failing,expected_status,expected_failing", [
+    (["test_x.py::test_a"], "pass", []),
+    (["test_x.py::test_a", "test_x.py::test_b"], "fail", ["test_x.py::test_a", "test_x.py::test_b"]),
+])
+def test_reverify_clears_failing_only_when_all_failing_are_pre_existing(
+    tmp_path, monkeypatch, failing, expected_status, expected_failing,
+):
+    (tmp_path / "test_x.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_a: {
+        "inventories": [{"edited": ["module.py"], "owned": ["test_x.py"]}],
+    })
+    detail = [{"node_id": nid, "message": "boom"} for nid in failing]
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", lambda *_a, **_k: (0, {
+        "tests_run": 2,
+        "status_after": "fail",
+        "failing": list(failing),
+        "failing_detail": detail,
+        "pre_existing": ["test_x.py::test_a"],
+    }))
+    result = headless._reverify_test_leg(
+        {"run_key": "run", "slice_prefixes": ["prep"], "base": "b" * 40, "verify_scope_targets": {}},
+        str(tmp_path), tmp_path / "ops", 30,
+    )
+    assert result["status_before"] == expected_status
+    assert result["failing"] == expected_failing
+    assert result["failing_detail"] == ([] if not expected_failing else detail)
+    assert result["pre_existing"] == ["test_x.py::test_a"]

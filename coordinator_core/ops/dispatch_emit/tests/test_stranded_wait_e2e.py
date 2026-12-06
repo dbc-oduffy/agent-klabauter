@@ -245,6 +245,8 @@ def test_host_dead_owner_token_with_no_marker_wakes_the_waiter_through_the_idle_
     from coordinator_core.ops.dispatch_emit import stage_wait_status
 
     assert stage_wait.read(repo, WAITER)["started"] is True
+    assert stage_wait_status.stage_wait_status({"run_id": WAITER}, repo)["status"] == "waiting"
+    _marker(repo, WAITER, status="running")
     woke = stage_wait_status.stage_wait_status({"run_id": WAITER}, repo)
     assert (woke["status"], woke["resumed_by"], woke["session"]) == ("resumed", "engine", None)
     assert len(_refires_of(repo, WAITER)) == 1 and _refires_of(repo, OWNER) == []

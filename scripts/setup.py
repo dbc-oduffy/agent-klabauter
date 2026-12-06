@@ -3619,7 +3619,8 @@ def _relaunch_under_provisioned_pin(argv: list[str], *, target_script: Path | No
             supports_skip = False
         if not supports_skip:
             forward_argv = [a for a in forward_argv if a != "--skip-fleet-test-env"]
-    print(f"Relaunching setup under the example-retrieval-repo pin: {pin}")
+    print(f"Relaunching setup under {pin}, not the invoking {sys.executable}: the engine and its hooks run under "
+          f"the interpreter example-retrieval-repo pinned for this box, so setup provisions and checks that one.")
     env = dict(os.environ, **{_PIN_RELAUNCH_ENV: "1"})
     # The child is the real setup run: its PASS/FAIL output must reach the operator,
     # which CREATE_NO_WINDOW alone loses on Windows (no inherited std handles).
@@ -4136,7 +4137,22 @@ def repair_status_lines(agent_klabauter_root_resolved: Path) -> None:
         command = current.get("command") if isinstance(current, dict) else None
         if not isinstance(command, str) or not module._is_coordinator_status_line(command):
             return
+        claude_home = settings.parent
+        snapshot = {
+            path: (path.read_bytes() if path.is_file() else None)
+            for path in (settings, claude_home / "statusline-launch.py")
+        }
         result = module.step_status_lines(module.Ctx(answers={"status_lines": "wire"}))
+        if result.status == module.RAN:
+            from coordinator_core.install import setup_check
+
+            verdict = setup_check.check_statusline(claude_home)
+            if not verdict.ok:
+                for path, raw in snapshot.items():
+                    if raw is not None:
+                        path.write_bytes(raw)
+                print(f"WARN [statusline] new wiring did not verify ({verdict.detail}); previous statusLine and launcher restored")
+                return
     except Exception as exc:  # advisory phase -- never fails the install
         print(f"WARN [statusline] repair skipped ({type(exc).__name__}: {exc})")
         return
@@ -6050,7 +6066,11 @@ def install_foreign_hosts(
             for note in result.notes:
                 print(f"  note: {note}")
             for item in hp.unreachable:
-                print(f"  unreachable: {item}")
+                if "wiring is DoE's" in item:
+                    wirer = agent_klabauter_root_resolved / "coordinator" / "bin" / "unimatrix-install.py"
+                    print(f"  next: python3 {wirer} --install --hosts {host}  (writes {item.split(':')[0]})")
+                else:
+                    print(f"  unreachable: {item}")
             if hp.binary is None:
                 print(f"  deferred: {host} CLI not on PATH; staged, replayed at login once it appears")
         except Exception as exc:  # noqa: BLE001 - advisory step never fails the install

@@ -9,9 +9,11 @@ owns the doctrine, skills and artifact-shape contract it controls.
 
 **The counterpart is [agent-coordinator](https://github.com/dbc-oduffy/agent-coordinator), and it
 is a hard prerequisite: most mutating coordinator operations fail without this engine, and this
-engine has nothing to control without it.** The two install as one chain. From a Claude Code
-session with agent-coordinator present, its setup flow walks the chain and delegates here for this
-leg.
+engine has nothing to control without it.** The two install as one chain. From a session of any
+supported agent family (`claude`, `codex`, `agy`, `grok`, `muse`, `vibe`) with agent-coordinator
+present, its install playbook walks the chain and delegates here for this leg. agent-coordinator's
+`INSTALL.md` (§ Pick your agent) holds one playbook per family and an all-hosts path that wires
+every CLI on the box in one pass.
 
 ## Release channels
 
@@ -51,16 +53,19 @@ Without it the dependency check fails loud. The documented degraded path is the 
 
 **Cloning is not installing, and the order matters.** agent-coordinator's repo ships
 `bin/machine-local` as a forwarder; the real resolver is deposited only once its own
-`/coordinator:install` has run, which includes a restart. Until then the forwarder exits 127 with
+install has run, which includes a restart. Until then the forwarder exits 127 with
 `resolver not installed`. That is not circular: one side needs the other's clone, the other needs
 its install. On a fresh machine:
 
 1. **Clone both repos**, side by side. Clone only; neither installer runs yet.
 2. **Register `repos.agent_klabauter`** at this clone — `machine-local set repos.agent_klabauter
-   <path>`. Never auto-discovered; agent-coordinator's `commands/install.md` § Requirements gives
-   the exact invocation.
-3. **Run agent-coordinator's `/coordinator:install`**, restart, and confirm `machine-local`
-   resolves. Operator identity and engagement posture are captured here, once.
+   <path>`. Never auto-discovered; the Requirements section of agent-coordinator's playbook for your
+   host gives the exact invocation.
+3. **Run agent-coordinator's install** from its `INSTALL.md`: follow the playbook for the agent
+   you are running as (Claude Code, Codex, agy, Grok, Muse Code or Mistral Vibe), or its all-hosts
+   path. Claude Code's `/coordinator:install` is that playbook's Claude form, not the only
+   entry. Restart, and confirm `machine-local` resolves. Operator identity and engagement posture
+   are captured here, once.
 4. **Run this repo's installer.**
 
 Running step 4 before step 3 produces the 127 above. If this installer asks for your name or

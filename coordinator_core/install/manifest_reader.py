@@ -9,7 +9,7 @@ place; this module is a parallel Python-native implementation for
 Python-side consumers, NOT a trampoline over the bash file.
 Example-retrieval-repo-ue-addon vendors THIS module (not the bash) since its
 2026-07-28 de-bash re-vendor — see that repo's
-example_retrieval_repo_ue_addon_scripts/lib/coordinator_prereq/VENDOR.md, which pins
+project_rag_ue_addon_scripts/lib/coordinator_prereq/VENDOR.md, which pins
 a SHA of this file; changing this module's Step Zero contract obligates a
 cross-repo memo so they can re-pin.)
 

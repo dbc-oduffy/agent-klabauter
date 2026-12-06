@@ -363,15 +363,15 @@ def test_src_layout_untracked_module_is_found(bare) -> None:
 
 
 def test_a33de71574_shape_namespace_package_untracked_module(bare) -> None:
-    _write(bare, "example_retrieval_repo_core/x.py", "z = 1\n")
+    _write(bare, "project_rag_core/x.py", "z = 1\n")
     _git(bare, "add", "-A")
     _git(bare, "commit", "-q", "-m", "x")
-    _write(bare, "example_retrieval_repo_core/response_tokens.py", "def count():\n    pass\n")
-    _write(bare, "example_retrieval_repo_core/x.py", "z = 1\nfrom example_retrieval_repo_core.response_tokens import count\n")
-    out = _gate(bare, ["example_retrieval_repo_core/x.py"])
+    _write(bare, "project_rag_core/response_tokens.py", "def count():\n    pass\n")
+    _write(bare, "project_rag_core/x.py", "z = 1\nfrom project_rag_core.response_tokens import count\n")
+    out = _gate(bare, ["project_rag_core/x.py"])
     assert not out.passed
-    assert "example_retrieval_repo_core/response_tokens.py is uncommitted in the worktree" in out.diagnostics[0]
-    assert "example_retrieval_repo_core/x.py:2" in out.diagnostics[0]
+    assert "project_rag_core/response_tokens.py is uncommitted in the worktree" in out.diagnostics[0]
+    assert "project_rag_core/x.py:2" in out.diagnostics[0]
 
 
 def test_stdlib_and_third_party_yield_no_finding_in_flat_layout(bare) -> None:

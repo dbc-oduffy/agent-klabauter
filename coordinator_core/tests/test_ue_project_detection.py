@@ -106,7 +106,7 @@ def _answers(root: Path, monkeypatch) -> dict:
     spec = importlib.util.spec_from_file_location("ue_review_signal_shapes", lib)
     signal = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(signal)
-    box = {"mcp_names": ["project-rag", "example-retrieval-repo-ue-addon"], "plugin_roots": [],
+    box = {"mcp_names": ["project-rag", "project-rag-ue-addon"], "plugin_roots": [],
            "settings": root / "no-settings"}
     return {
         "is_ue_repo": is_ue_repo(root),

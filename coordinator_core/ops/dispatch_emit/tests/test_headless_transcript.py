@@ -44,7 +44,7 @@ def _codex_call(item_id, *, server="project-rag", failure=None):
     return [{"type": "item.started", "item": item}, {"type": "item.completed", "item": done}]
 
 
-def _vibe_call(status="completed", name="mcp_example_retrieval_repo.project_symbol"):
+def _vibe_call(status="completed", name="mcp_project_rag.project_symbol"):
     state = {
         "completed": {"status": "completed", "output": {"type": "success", "content": []}},
         "failed": {"status": "failed", "error": {"message": "connection refused"}},

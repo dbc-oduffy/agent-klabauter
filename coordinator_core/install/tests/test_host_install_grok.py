@@ -228,6 +228,13 @@ class FakeGrok:
             return 1, f'Error: Plugin "{args[2]}" not found.'
         if args[:2] == ["plugin", "install"]:
             return self._install(Path(args[2]))
+        if args[:3] == ["plugin", "marketplace", "remove"]:
+            repos = self._repos()
+            for key in [k for k in repos if k.startswith(args[3])]:
+                shutil.rmtree(Path(repos[key]["path"]))
+                del repos[key]
+            self._save(repos)
+            return 0, f"Removed marketplace {args[3]}"
         return 2, "unknown"
 
     def _install(self, src: Path):
@@ -522,3 +529,37 @@ def test_tree_digest_tracks_bytes_and_paths_and_skips_git(tmp_path: Path) -> Non
     (b / "skills" / "demo" / "SKILL.md").write_text("other")
     assert hig.tree_digest(a) != hig.tree_digest(b)
     assert hig.tree_digest(tmp_path / "missing") is None
+
+
+def test_stale_pre_rename_registration_is_migrated_and_its_marketplace_removed(tmp_path: Path) -> None:
+    fake, new = FakeGrok(tmp_path), _plugin(tmp_path / "agent-coordinator")
+    _personal(fake)
+    dead = fake.dir / "installed-plugins" / "coordinator-claude-032a4ba1"
+    shutil.copytree(new, dead)
+    fake._save({"coordinator-claude-032a4ba1": {
+        "kind": {"type": "Local", "source_path": str(tmp_path / "gone" / "coordinator-claude")},
+        "path": str(dead), "plugins": {"coord-demo": {"version": "1.0.0"}}}})
+    r = _reconcile(tmp_path, fake, new)
+    assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
+    assert ["plugin", "marketplace", "remove", "coordinator-claude"] in fake.calls
+    (entry,) = fake._repos().values()
+    assert entry["kind"]["source_path"] == str(new)
+
+
+def test_a_moved_non_legacy_source_does_not_touch_marketplaces(tmp_path: Path) -> None:
+    fake, old = FakeGrok(tmp_path), _plugin(tmp_path / "old")
+    _reconcile(tmp_path, fake, old)
+    new = tmp_path / "new"
+    shutil.move(str(old), str(new))
+    _reconcile(tmp_path, fake, new)
+    assert not [c for c in fake.calls if c[:2] == ["plugin", "marketplace"]]
+
+
+def test_digest_ignores_the_local_settings_file(tmp_path: Path) -> None:
+    src = _plugin(tmp_path / "src")
+    before = hig.tree_digest(src)
+    (src / ".claude").mkdir()
+    (src / ".claude" / "settings.local.json").write_text("{}")
+    assert hig.tree_digest(src) == before
+    (src / ".claude" / "settings.json").write_text("{}")
+    assert hig.tree_digest(src) != before

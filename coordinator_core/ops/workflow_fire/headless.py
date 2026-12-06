@@ -746,6 +746,20 @@ def _staged_worker_binding(result, owner):
     return {"depth": 1, "script_path": str(Path(owner["repo_root"]) / path), "script_sha256": digest}
 
 
+def _capture_staged_contract(stage: dict, owner: dict) -> tuple[dict, dict]:
+    """Bind a host-issued staged twin and snapshot its terminal contract."""
+    from coordinator_core.ops.workflow_fire import finalizer
+
+    staged_binding = _staged_worker_binding({"stage_reply": stage}, owner)
+    contract = finalizer.snapshot_contract(owner["repo_root"], Path(staged_binding["script_path"]))
+    files = contract["files"]
+    manifest = stage["manifest_handle"]
+    if (files.get(stage["twin_path"]) != staged_binding["script_sha256"]
+            or files.get(manifest["path"]) != manifest["sha256"]):
+        raise ValueError("terminal contract differs from host-issued workflow or manifest")
+    return staged_binding, contract
+
+
 def _pending_staged_twin(result, staged_binding, repo_root: Path, run_id: str) -> str | None:
     """The host-issued twin digest a `stage_pending` result hands to, else None (unbound: the fire halts)."""
     from coordinator_core.ops.dispatch_emit.nested_run_contract import staged_twin_rel
@@ -1351,7 +1365,13 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
         + measured.get("not_a_test", [])
     ))
     if not exit_code and receipt["tests_run"] and measured.get("status") != "error":
-        receipt["status_before"] = "pass" if measured.get("status_after") == "pass" else "fail"
+        pre = set(receipt.get("pre_existing") or ())
+        if receipt.get("failing") and all(f in pre for f in receipt["failing"]):
+            receipt["failing"] = []
+            receipt["failing_detail"] = []
+            receipt["status_before"] = "pass"
+        else:
+            receipt["status_before"] = "pass" if measured.get("status_after") == "pass" else "fail"
     elif receipt["status_before"] == "indeterminate":
         receipt["reverify_error"] = f"host test leg returned no verified verdict (exit {exit_code})"
     receipt["sidecar_path"] = output_path
@@ -1750,18 +1770,11 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                 gate_started = True
                             result, digest = _host_gate(event['params'], owner, operation_dir, remaining)
                             with gate_lock:
-                                staged_binding = _staged_worker_binding(result, owner)
-                                if staged_binding is not None:
-                                    from coordinator_core.ops.workflow_fire import finalizer
-                                    stage = result['stage_reply']
-                                    contract = finalizer.snapshot_contract(
-                                        owner['repo_root'], Path(staged_binding['script_path']))
-                                    files = contract['files']
-                                    manifest = stage['manifest_handle']
-                                    if (files.get(stage['twin_path']) != staged_binding['script_sha256']
-                                            or files.get(manifest['path']) != manifest['sha256']):
-                                        raise ValueError('terminal contract differs from host-issued workflow or manifest')
-                                    staged_contract = contract
+                                stage = result.get('stage_reply')
+                                if isinstance(stage, dict) and 'twin_sha256' in stage:
+                                    staged_binding, staged_contract = _capture_staged_contract(stage, owner)
+                                else:
+                                    staged_binding = None
                                 gate_receipt = operation_dir / "consumed.json", digest
                             reply['result'] = result
                         elif event['op'] == 'gate.host_receipt':
@@ -1780,7 +1793,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             reply['result'] = _reverify_test_leg(event['params'], record['repo_root'], operation_dir, remaining, run_id=owner.get('run_id'))
                         elif event['op'] == 'verify.host_test_leg':
                             reply['result'] = _verify_test_leg(event['params'], record['repo_root'],
-                                                               operation_dir, remaining, run_id=record.get('run_id'))
+                                                               operation_dir, remaining,
+                                                               run_id=owner.get('run_id') or record.get('run_id'))
                         elif event['op'] == 'verify.host_overlay':
                             if private is not None or 'COORDINATOR_CODEX_WORKER_POLICY_FILE' in os.environ:
                                 raise ValueError('verify.host_overlay requires unrestricted host execution')
@@ -1830,6 +1844,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                 product_refusal = (event.get('binding'), _digest(params['run_token']),
                                                    leg_start, leg_end)
                         else:
+                            if event['op'] == 'dispatch.ask_stage' and event.get('binding', {}).get('depth') == 0:
+                                check_binding(event, owner)
                             if event['op'] == 'dispatch.emit':
                                 hint = _emit_run_hint(event['params'], record['repo_root'])
                                 if hint and hint not in driven_runs:
@@ -1848,6 +1864,11 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                     emitted_root = _emitted_host_root(result, record)
                                     reply['result'] = {**result, 'fire_args': {
                                         k: v for k, v in result.get('fire_args', {}).items() if k != 'runToken'}}
+                            elif event['op'] == 'dispatch.ask_stage' and event.get('binding', {}).get('depth') == 0:
+                                result = reply.get('result')
+                                if isinstance(result, dict) and 'twin_sha256' in result and isinstance(result.get('manifest_handle'), dict):
+                                    with gate_lock:
+                                        staged_binding, staged_contract = _capture_staged_contract(result, owner)
                     else:
                         refusal = _cancelled_run_refusal(record)
                         if refusal:

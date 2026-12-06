@@ -22,7 +22,7 @@ _WORKER_LIMIT = 64
 _FILE_BYTES = 2 * 1024**2
 _FIRE_BYTES = 8 * 1024**2
 _VIBE_EVENTS = frozenset({"effect", "message", "notice", "reasoning"})
-_VIBE_RAG_TOOL = re.compile(r"mcp_example_retrieval_repo\.(project_[a-zA-Z0-9_]+)")
+_VIBE_RAG_TOOL = re.compile(r"mcp_project_rag\.(project_[a-zA-Z0-9_]+)")
 _CODEX_TOOL_ITEMS = frozenset({
     "command_execution", "file_change", "mcp_tool_call", "dynamic_tool_call", "web_search",
     "collab_tool_call", "image_view", "image_generation",
@@ -299,7 +299,7 @@ def _vibe(events) -> dict:
         if match:
             failure = _failure_kind(state.get("error")) if status != "completed" else None
             rag[key] = (match[1], arguments, failure)
-        elif name.startswith("mcp_example_retrieval_repo"):
+        elif name.startswith("mcp_project_rag"):
             raise _Unreadable("unverified Vibe example-retrieval-repo tool group")
     if not rag:
         return {"final_text": final_text, "tool_evidence": tuple(evidence),

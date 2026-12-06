@@ -287,7 +287,7 @@ def _repo_root_walk_reason(toks: List[str], target: str, path: str, eff: Optiona
     names = ", ".join(uncovered)
     return _record(
         f"BLOCKED: `{toks[0]}` over repo root {target} walks {names}; --include narrows the files read, not the tree walked.",
-        " Use project_semantic_search or example-retrieval-repo, scan a source subdir, or add --exclude-dir for " + names + ".",
+        " Use project_semantic_search or project-rag, scan a source subdir, or add --exclude-dir for " + names + ".",
         AdaptableOffer(template="scan a source subdir, or exclude the heavy trees", what_to_adapt="the subdir or exclude list"),
     )
 

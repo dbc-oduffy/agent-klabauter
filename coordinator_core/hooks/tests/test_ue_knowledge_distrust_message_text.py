@@ -68,7 +68,7 @@ def _ue_repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-_BOTH = ("example-retrieval-repo@example-retrieval-repo", "example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon")
+_BOTH = ("project-rag@project-rag", "project-rag-ue-addon@project-rag-ue-addon")
 
 
 def test_banner_names_rag_lookup_tools_when_both_installed(tmp_path: Path, _isolated_config_dir: Path) -> None:
@@ -79,11 +79,11 @@ def test_banner_names_rag_lookup_tools_when_both_installed(tmp_path: Path, _isol
     assert "UE PROJECT DETECTED" in banner
     assert "project_symbol_source" in banner
     assert "validate_ue_api" in banner
-    assert "example_retrieval_repo_instructions" in banner
+    assert "project_rag_instructions" in banner
     _assert_clean(banner)
 
 
-@pytest.mark.parametrize("present", [("example-retrieval-repo@example-retrieval-repo",), ("example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon",), ()])
+@pytest.mark.parametrize("present", [("project-rag@project-rag",), ("project-rag-ue-addon@project-rag-ue-addon",), ()])
 def test_banner_omits_rag_tools_when_either_missing(tmp_path: Path, _isolated_config_dir: Path, present: tuple) -> None:
     _install(_isolated_config_dir, *present)
 
@@ -127,7 +127,7 @@ def test_project_settings_disabling_addon_drops_rag_tools(tmp_path: Path, _isola
             {
                 "enabledPlugins": {
                     "holodeck-control@claude-unreal-holodeck": False,
-                    "example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon": False,
+                    "project-rag-ue-addon@project-rag-ue-addon": False,
                 }
             }
         ),

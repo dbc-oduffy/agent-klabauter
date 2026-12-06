@@ -113,6 +113,15 @@ def test_statusline_resolves_a_leading_tilde_head(tmp_path, monkeypatch):
     assert setup_check.check_statusline(claude).ok
 
 
+def test_statusline_resolves_an_env_var_head(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    claude = tmp_path / "claude"
+    _write_settings(claude, {"statusLine": {"type": "command", "command": "$HOME/sh/bin/statusline"}})
+    assert not setup_check.check_statusline(claude).ok
+    target.write_text("")
+    assert setup_check.check_statusline(claude).ok
+
+
 def test_guards_resolve_a_leading_tilde_hook_head(tmp_path, monkeypatch):
     target = _tilde_home(tmp_path, monkeypatch)
     root = tmp_path / "root"

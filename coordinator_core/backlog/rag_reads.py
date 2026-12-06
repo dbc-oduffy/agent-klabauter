@@ -1,4 +1,4 @@
-"""Read-contract adapter for example-retrieval-repo's `changelog_resolve` and `doc_outline` forms.
+"""Read-contract adapter for project-rag's `changelog_resolve` and `doc_outline` forms.
 
 The forms are looked up in-process on example-retrieval-repo's read-contract module; no subprocess is spawned.
 A form that is absent, an import that fails, or a call that raises yields `fallback=True` plus a gap
@@ -22,7 +22,7 @@ from coordinator_core.backlog.record_schema import FlaggedChange
 
 __all__ = ["RagRead", "READ_CONTRACT_MODULE", "changelog_resolve", "doc_outline"]
 
-READ_CONTRACT_MODULE = "example_retrieval_repo_core.read_contract"
+READ_CONTRACT_MODULE = "project_rag_core.read_contract"
 
 Loader = Callable[[], Any]
 

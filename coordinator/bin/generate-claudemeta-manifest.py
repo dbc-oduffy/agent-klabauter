@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the `--file-list` manifest for example-retrieval-repo's `claudemeta` band.
+"""Generate the `--file-list` manifest for project-rag's `claudemeta` band.
 
 Implements both axes of `state/reference/state-subtree-retrieval-priority-index.md` —
 the subtree tier (P0-P2 keep set, default-deny) and the lifecycle predicate over each

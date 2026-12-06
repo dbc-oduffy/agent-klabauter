@@ -176,7 +176,6 @@ def render_prompt() -> str:
         lines.append(f"  satisfy: {c.satisfy}")
         if c.declared_empty_form is not None:
             lines.append(f"  if none: {c.declared_empty_form}")
-        lines.append(f"  source: {c.source}")
         if not c.waivable:
             lines.append("  not waivable")
     waivable = ", ".join(c.id for c in CONSTRAINTS if c.waivable)

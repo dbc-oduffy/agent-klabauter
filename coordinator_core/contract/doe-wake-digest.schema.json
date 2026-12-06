@@ -168,7 +168,7 @@
       "properties": {
         "halted": {
           "type": "string",
-          "enum": ["example_retrieval_repo_unused", "example_retrieval_repo_cadence", "example_retrieval_repo_not_serving", "ue_corpus_gap", "ue_retrieval_missing", "ue_retrieval_check_failed", "example_retrieval_repo_outage_reported", "ue_phase_retrieval_missing"]
+          "enum": ["project_rag_unused", "project_rag_cadence", "project_rag_not_serving", "ue_corpus_gap", "ue_retrieval_missing", "ue_retrieval_check_failed", "project_rag_outage_reported", "ue_phase_retrieval_missing"]
         },
         "cause": { "type": "string", "maxLength": 100 },
         "friction_count": { "type": "integer", "minimum": 0 },
@@ -200,7 +200,7 @@
         "layer": { "type": "string", "maxLength": 100 },
         "queries": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 300 } }
       },
-      "if": { "properties": { "halted": { "enum": ["example_retrieval_repo_not_serving", "ue_corpus_gap"] } }, "required": ["halted"] },
+      "if": { "properties": { "halted": { "enum": ["project_rag_not_serving", "ue_corpus_gap"] } }, "required": ["halted"] },
       "then": { "required": ["layer", "queries"] }
     },
     "next_action": {

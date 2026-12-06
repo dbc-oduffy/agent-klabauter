@@ -414,7 +414,7 @@ class TestOpHandlerParamValidation:
 
 # ---------------------------------------------------------------------------
 # Real-fixture / real-exemplar tests — pinned behind skip-if-absent guards per
-# the dispatch brief ("Tests must not depend on DoE or example-retrieval-repo being
+# the dispatch brief ("Tests must not depend on DoE or project-rag being
 # present at a hardcoded absolute path in CI").
 # ---------------------------------------------------------------------------
 

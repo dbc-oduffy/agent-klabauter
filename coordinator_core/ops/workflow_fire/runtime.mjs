@@ -103,8 +103,9 @@ export async function executeWorkflow(source, requestAgent, emit = () => {}, arg
       throw new Error('Nested workflows do not own host operations');
     }
     const work = Promise.resolve().then(() => context.engineOp(op, encoded, binding)).then(result => {
-      if (op === 'gate.host_run' && result?.stage_reply?.twin_sha256) {
-        const stage = result.stage_reply;
+      const stage = op === 'gate.host_run' ? result?.stage_reply
+        : op === 'dispatch.ask_stage' && depth === 0 ? result : null;
+      if (stage?.twin_sha256 && stage?.twin_path) {
         stagedDigests.set(resolve(context.cwd ?? process.cwd(), stage.twin_path), stage.twin_sha256);
       }
       emit({ event: 'invoke-complete', op });

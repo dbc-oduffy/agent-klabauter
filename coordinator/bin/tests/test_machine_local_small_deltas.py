@@ -76,7 +76,7 @@ def _sandbox(tmp_path: Path, local: str = "", tracked: str = "") -> str:
 def _unprovisioned_sandbox(tmp_path: Path) -> str:
     reg = tmp_path / "reg"
     _write(reg / "registry.toml", 'schema = 1\nconcerns = ["ghost"]\n')
-    _write(reg / "registry.local.toml", 'schema = 1\n[repos]\nfoo = "x"\n')
+    _write(reg / "registry.local.toml", 'schema = 1\n[repos]\nfoo = "' + _fwd(str(tmp_path)) + '"\n')
     return str(reg)
 
 
@@ -107,7 +107,7 @@ def test_set_local_repos_and_global_non_repos_still_proceed(tmp_path):
 def test_get_and_set_of_repos_keys_do_not_warn_unprovisioned(tmp_path):
     sandbox = _unprovisioned_sandbox(tmp_path)
     r = _run_ml(sandbox, ["get", "repos.foo"])
-    assert r.returncode == 0 and r.stdout.strip() == "x"
+    assert r.returncode == 0 and r.stdout.strip() == _fwd(str(tmp_path))
     assert _UNPROVISIONED not in r.stderr
     other = tmp_path / "other"
     other.mkdir()
@@ -181,3 +181,21 @@ def test_future_import_precedes_other_imports():
 @pytest.mark.skipif(os.name == "nt", reason="the working-tree exec bit is not tracked on Windows")
 def test_file_is_executable_on_posix():
     assert _IMPL.stat().st_mode & stat.S_IXUSR
+
+
+def test_get_and_require_of_a_repos_key_naming_a_non_directory_exit_nonzero_with_a_message(tmp_path):
+    dead = _fwd(str(tmp_path / "renamed-away"))
+    sandbox = _sandbox(tmp_path, local=f'[repos]\nold = "{dead}"\n')
+    got = _run_ml(sandbox, ["get", "repos.old"])
+    assert got.returncode == 1 and got.stdout == ""
+    assert "not a directory" in got.stderr and "machine-local set repos.old" in got.stderr
+    req = _run_ml(sandbox, ["require", "repos.old"])
+    assert req.returncode != 0 and req.stdout == "" and "not a directory" in req.stderr
+    assert _run_ml(sandbox, ["get", "repos.old", "--default", "fallback"]).stdout.strip() == "fallback"
+
+
+def test_get_of_a_repos_key_naming_a_directory_and_of_non_repos_keys_is_unchanged(tmp_path):
+    live = _fwd(str(tmp_path))
+    sandbox = _sandbox(tmp_path, local=f'[repos]\nlive = "{live}"\n[demo]\nfile = "{live}/missing"\n')
+    assert _run_ml(sandbox, ["get", "repos.live"]).stdout.strip() == live
+    assert _run_ml(sandbox, ["get", "demo.file"]).returncode == 0

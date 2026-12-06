@@ -99,7 +99,7 @@ def plugin_home(tmp_path: Path) -> Path:
             {
                 "version": 2,
                 "plugins": {
-                    "example-retrieval-repo@example-retrieval-repo": [
+                    "project-rag@project-rag": [
                         {"scope": "user", "installPath": str(manifest_install_root), "version": "0.1.0"}
                     ]
                 },
@@ -274,7 +274,7 @@ def test_manifest_style_plugin_leg_with_plugin_subdir_nesting(tmp_path: Path) ->
             {
                 "version": 2,
                 "plugins": {
-                    "example-retrieval-repo@example-retrieval-repo": [{"scope": "user", "installPath": str(install_root)}]
+                    "project-rag@project-rag": [{"scope": "user", "installPath": str(install_root)}]
                 },
             }
         ),

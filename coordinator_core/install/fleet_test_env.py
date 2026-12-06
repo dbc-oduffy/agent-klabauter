@@ -36,6 +36,7 @@ _SCRATCH_DIRS = ("scratch", "scratchpad")
 _VANISHED = re.compile(r"FileNotFoundError[^\n]*(?:" + "|".join(_SCRATCH_DIRS) + ")")
 _NO_MODULE = re.compile(r"No module named ['\"]([^'\"]+)['\"]")
 _COLLECTED = re.compile(r"(?:(\d+)/)?(\d+) tests? collected")
+_NO_PYTEST = re.compile(r"No module named ['\"]?pytest['\"]?\s*$", re.MULTILINE)
 _ERROR_LINE = re.compile(r"^(?:E\s+)?(\w*(?:Error|Exception)\b.*)$", re.MULTILINE)
 
 
@@ -170,6 +171,8 @@ def _collect(key: str, py: str, root: Path, timeout: float) -> CheckItem:
         if count > 0:
             return CheckItem(name, True, f"collected {count}")
         return CheckItem(name, False, "collected 0 tests")
+    if _NO_PYTEST.search(output):
+        return CheckItem(name, True, f"advisory: pytest not installed in {py}; suite not collected", warn=True)
     modules = list(dict.fromkeys(_NO_MODULE.findall(output)))
     if modules:
         return CheckItem(name, False, _cap("missing: " + ", ".join(modules)))

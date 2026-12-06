@@ -135,7 +135,7 @@ class RagFreshnessGateTests(unittest.TestCase):
 class RagStalenessSurveyTests(unittest.TestCase):
     def test_unresolvable_paths_silent_skip(self):
         with mock.patch.object(
-            _cli, "_resolve_example_retrieval_repo_cli_and_root", return_value=(None, None)
+            _cli, "_resolve_project_rag_cli_and_root", return_value=(None, None)
         ):
             stdout = io.StringIO()
             with redirect_stdout(stdout):
@@ -148,7 +148,7 @@ class RagStalenessSurveyTests(unittest.TestCase):
             returncode=0, stdout=json.dumps({"verdict": "current"})
         )
         with mock.patch.object(
-            _cli, "_resolve_example_retrieval_repo_cli_and_root", return_value=("/rag/cli.py", "/proj")
+            _cli, "_resolve_project_rag_cli_and_root", return_value=("/rag/cli.py", "/proj")
         ), mock.patch.object(_cli.subprocess, "run", return_value=fake_proc):
             stdout = io.StringIO()
             with redirect_stdout(stdout):
@@ -164,7 +164,7 @@ class RagStalenessSurveyTests(unittest.TestCase):
             ),
         )
         with mock.patch.object(
-            _cli, "_resolve_example_retrieval_repo_cli_and_root", return_value=("/rag/cli.py", "/proj")
+            _cli, "_resolve_project_rag_cli_and_root", return_value=("/rag/cli.py", "/proj")
         ), mock.patch.object(_cli.subprocess, "run", return_value=fake_proc):
             stdout = io.StringIO()
             with redirect_stdout(stdout):
@@ -175,7 +175,7 @@ class RagStalenessSurveyTests(unittest.TestCase):
         self.assertIn("stale", out)
         self.assertIn("/refresh-rag", out)
 
-    def test_resolve_example_retrieval_repo_cli_and_root_reads_claude_json(self):
+    def test_resolve_project_rag_cli_and_root_reads_claude_json(self):
         fake_config = {
             "mcpServers": {
                 "project-rag": {
@@ -185,11 +185,11 @@ class RagStalenessSurveyTests(unittest.TestCase):
         }
         m = mock.mock_open(read_data=json.dumps(fake_config))
         with mock.patch.object(Path, "open", m):
-            cli, root = _cli._resolve_example_retrieval_repo_cli_and_root()
+            cli, root = _cli._resolve_project_rag_cli_and_root()
         self.assertEqual(cli, "example_retrieval_repo.cli")
         self.assertEqual(root, "/some/project/root")
 
-    def test_resolve_example_retrieval_repo_cli_and_root_finds_py_arg(self):
+    def test_resolve_project_rag_cli_and_root_finds_py_arg(self):
         fake_config = {
             "mcpServers": {
                 "project-rag": {
@@ -199,13 +199,13 @@ class RagStalenessSurveyTests(unittest.TestCase):
         }
         m = mock.mock_open(read_data=json.dumps(fake_config))
         with mock.patch.object(Path, "open", m):
-            cli, root = _cli._resolve_example_retrieval_repo_cli_and_root()
+            cli, root = _cli._resolve_project_rag_cli_and_root()
         self.assertEqual(cli, "/opt/rag/server.py")
         self.assertEqual(root, "/some/project/root")
 
-    def test_resolve_example_retrieval_repo_cli_and_root_missing_file(self):
+    def test_resolve_project_rag_cli_and_root_missing_file(self):
         with mock.patch.object(Path, "open", side_effect=OSError("no such file")):
-            cli, root = _cli._resolve_example_retrieval_repo_cli_and_root()
+            cli, root = _cli._resolve_project_rag_cli_and_root()
         self.assertIsNone(cli)
         self.assertIsNone(root)
 

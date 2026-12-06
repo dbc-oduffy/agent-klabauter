@@ -167,7 +167,7 @@ def test_begin_marker_without_end_is_malformed_and_untouched(tmp_path: Path) -> 
 
 _DEAD = (
     'model = "x"\n\n[mcp_servers."project-rag"]\n'
-    'command = "/nonexistent/old-home/example-retrieval-repo-mcp"\nargs = []\ntool_timeout_sec = 120\n\n[other]\nk = 1\n'
+    'command = "/nonexistent/old-home/project-rag-mcp"\nargs = []\ntool_timeout_sec = 120\n\n[other]\nk = 1\n'
 )
 
 

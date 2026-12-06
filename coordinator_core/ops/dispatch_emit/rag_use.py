@@ -1,4 +1,4 @@
-"""Pinned interface and host-CLI adapter for example-retrieval-repo usage and reachability.
+"""Pinned interface and host-CLI adapter for project-rag usage and reachability.
 
 Reads `example-retrieval-repo usage --session <id> --since <iso> --until <iso> --json` and
 `example-retrieval-repo probe-reachability --json`. Every reader returns None when the CLI is
@@ -213,7 +213,7 @@ def rag_tier(
     """Enforcement tier for `repo_root`: "none" (example-retrieval-repo not installed), "rag", or "ue".
 
     Installed means an in-repo or settings-home index/dir, an installed plugin or a registered MCP
-    server named for example-retrieval-repo, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
+    server named for project-rag, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
     such a box: what the box has installed never makes a repo UE. Staleness or a broken layer never
     lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
     """

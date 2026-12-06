@@ -28,7 +28,7 @@ def _assert_rag_advisory(out) -> None:
     assert out is not None and out.verdict_kind == "advisory"
     assert out.updated_input is None
     assert _EXAMPLE_RETRIEVAL_REPO_HINT in out.em_text
-    assert out.members[0].template.startswith("example-retrieval-repo project_semantic_search")
+    assert out.members[0].template.startswith("project-rag project_semantic_search")
 
 
 @pytest.mark.parametrize("cmd", ["grep -rn foo .", "rg foo", "grep -rn foo -- ."])

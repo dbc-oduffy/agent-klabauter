@@ -482,7 +482,7 @@ def _gipsy_codex_config(old):
         '\n'
         '# launchers\n'
         '[mcp_servers."project-rag"]\n'
-        f'command = "/home/example-operator/{OLD_NAME}/example-retrieval-repo/mcp-launcher/example-retrieval-repo-mcp"\n'
+        f'command = "/home/example-operator/{OLD_NAME}/example-retrieval-repo/mcp-launcher/project-rag-mcp"\n'
         'args = []\n'
         'tool_timeout_sec = 120\n'
         '\n'

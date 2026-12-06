@@ -31,7 +31,7 @@ _REDIRECT = {
     "block-clone-shaped-cruft":"work in the real working tree, or a per-round publish dir deleted after use",
     "block-whole-filesystem-scan": "a scoped search under the repo",
     "guard-disk-fill": "write under the repo or scratch on a drive with headroom",
-    "runaway-find": "a find rooted under the repo with -maxdepth, or example-retrieval-repo",
+    "runaway-find": "a find rooted under the repo with -maxdepth, or project-rag",
     "guard-heavy-command-admission": "the engine's heavy-run admission",
     "block-external-workspace-vcs-write": "the workspace's own owner",
     "block-editor-kill-by-name": "close the editor by pid",

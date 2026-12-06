@@ -228,7 +228,7 @@ FLEET_REPOS = (
     "example-cockpit-repo",
     "example-market-data-repo",
     "DoE-claude",
-    "example-retrieval-repo-ue-addon",
+    "project-rag-ue-addon",
 )
 
 #: Keys every ``census[]`` entry declares. Presence-and-non-blank, never a value

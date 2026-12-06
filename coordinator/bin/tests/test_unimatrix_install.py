@@ -1283,7 +1283,7 @@ def test_runtime_enrollment_converges_stale_hook_and_dead_mcp_with_backups_and_k
     data["hooks"]["PreToolUse"] = [foreign, stale]
     hp.write_text(json.dumps(data), encoding="utf-8")
     config = hp.with_name("config.toml")
-    dead = str(root / "gone" / "example-retrieval-repo-mcp")
+    dead = str(root / "gone" / "project-rag-mcp")
     config.write_text(f'[mcp_servers."project-rag"]\ncommand = {json.dumps(dead)}\nargs = []\ntool_timeout_sec = 120\n', encoding="utf-8")
 
     out = io.StringIO()
@@ -1297,7 +1297,7 @@ def test_runtime_enrollment_converges_stale_hook_and_dead_mcp_with_backups_and_k
     after = json.loads(hp.read_text())["hooks"]["PreToolUse"]
     assert foreign in after and stale not in after
     assert len([g for g in after if ui._codex_ours(g, dest)]) == 1
-    assert "example-retrieval-repo-mcp" not in config.read_text() and "url =" in config.read_text()
+    assert "project-rag-mcp" not in config.read_text() and "url =" in config.read_text()
 
 
 def test_runtime_enrollment_leaves_unprovable_foreign_hook_and_live_foreign_mcp_untouched(runtime_box):
@@ -5615,7 +5615,7 @@ def test_plain_install_agy_seeds_bare_and_mcp_rules_under_both_sac_branches(monk
     rc, out, gdir = _plain_main(tmp_path, ["--install", "--hosts", "agy"], sac_blocked=lambda: sac)
     assert "agy allow rule granted" in out and "allow rule skipped" not in out
     allow = json.loads((gdir / "agy-settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
-    for needed in ("mcp(example-retrieval-repo/*)", "command(coordinator-safe-commit *)", "command(coordinator-invoke engine_ask.submit)"):
+    for needed in ("mcp(project-rag/*)", "command(coordinator-safe-commit *)", "command(coordinator-invoke engine_ask.submit)"):
         assert needed in allow
     assert any("unimatrix-send.py" in r for r in allow)
     assert any("coordinator-safe-commit.cmd)" in r for r in allow) is sac
@@ -5637,7 +5637,7 @@ def test_host_runtime_agy_seeds_allow_rules_under_sac(agy_box):
     root, _ = agy_box
     assert ui.enroll_agy_runtime(root, consent=True) == 0
     allow = json.loads(ui.agy_settings_path().read_text(encoding="utf-8"))["permissions"]["allow"]
-    assert "mcp(example-retrieval-repo/*)" in allow and "command(coordinator-safe-commit *)" in allow
+    assert "mcp(project-rag/*)" in allow and "command(coordinator-safe-commit *)" in allow
 
 
 @pytest.mark.parametrize("hosts", ["codex", "agy", "grok", "codex,agy,grok"])
@@ -7035,6 +7035,44 @@ def test_enroll_hosts_enrols_present_skips_recorded_stages_absent_and_one_failur
     assert sorted(staged) == ["agy", "muse"] and all(v["actions"] == ["runtime-enroll"] for v in staged.values())
 
 
+def test_enroll_hosts_prints_a_machine_readable_per_host_verdict(tmp_path):
+    out = io.StringIO()
+    original = ui.host_present
+    ui.host_present = lambda host: host != "muse"
+    try:
+        ui._enroll_hosts(out, "/engine", tmp_path / "dest", None, {"mistral"}, lambda host, root: 7 if host == "grok" else 0)
+    finally:
+        ui.host_present = original
+    (line,) = [ln for ln in out.getvalue().splitlines() if ln.startswith("HOSTS ")]
+    verdict = json.loads(line[len("HOSTS "):])
+    assert verdict == {"enrolled": ["codex", "agy"], "failed": ["grok"], "staged": ["muse"], "skipped": ["mistral"]}
+
+
+def test_orphan_daemons_selects_missing_script_and_legacy_home_only(tmp_path):
+    live = tmp_path / "unimatrix-roster.py"
+    live.write_text("")
+    legacy = tmp_path / ".coordinator-claude-settings" / "unimatrix" / "unimatrix-roster.py"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("")
+    rows = [
+        (1, 0, 0, f"/py/python3 {live} a.log"),
+        (2, 0, 0, "/py/python3 /gone/claude-klabauter/coordinator_core/warm/supervisor.py"),
+        (3, 0, 0, f"/py/python3 {legacy}"),
+        (4, 0, 0, "/py/python3 /gone/unimatrix-peer-router.py"),
+        (5, 0, 0, "/py/python3 /elsewhere/other.py"),
+        (6, 0, 0, "/py/python3 /gone/unimatrix-roster.py"),
+    ]
+    assert ui.select_orphan_daemons(rows, keep_pids=(6,)) == [2, 3, 4]
+
+
+def test_reap_orphan_daemons_terms_then_kills_only_stragglers():
+    text = "  PID  PPID NICE COMMAND\n 7 1 0 /py/python3 /gone/unimatrix-roster.py x\n 8 1 0 /py/python3 /gone/unimatrix-peer-router.py\n"
+    termed, killed, up = [], [], {7, 8}
+    got = ui.reap_orphan_daemons(lambda: text, termed.append, killed.append, alive=lambda p: p in up and p != 8,
+                                 sleep=lambda s: None, drain_seconds=0)
+    assert got == ([7, 8], [7]) and termed == [7, 8] and killed == [7]
+
+
 def test_enroll_device_runs_the_strict_enrolment_for_every_detected_host_and_persists_skips(monkeypatch, tmp_path):
     _device_box(monkeypatch, tmp_path)
     seen = []
@@ -7258,7 +7296,7 @@ def _codex_config(runtime_box_home, body):
 
 def test_codex_enrollment_replaces_dead_foreign_example_retrieval_repo_entry(runtime_box):
     root, _ = runtime_box
-    cfg = _codex_config(root.parent, '[mcp_servers."project-rag"]\ncommand = "/nonexistent/old/example-retrieval-repo-mcp"\nargs = []\ntool_timeout_sec = 120\n')
+    cfg = _codex_config(root.parent, '[mcp_servers."project-rag"]\ncommand = "/nonexistent/old/project-rag-mcp"\nargs = []\ntool_timeout_sec = 120\n')
     out = io.StringIO()
     assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
     text = out.getvalue()

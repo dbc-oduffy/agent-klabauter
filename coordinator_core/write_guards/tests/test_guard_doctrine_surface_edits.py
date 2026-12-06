@@ -270,7 +270,7 @@ def test_content_root_is_resolved_once_per_process(two_roots, monkeypatch: pytes
 @pytest.fixture
 def foreign_third_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     session_repo = tmp_path / "project-rag"
-    third_repo = tmp_path / "example-retrieval-repo-ue-addon"
+    third_repo = tmp_path / "project-rag-ue-addon"
     _make_repo(session_repo)
     _make_repo(third_repo)
 

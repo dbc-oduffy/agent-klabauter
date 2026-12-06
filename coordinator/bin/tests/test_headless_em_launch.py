@@ -1207,3 +1207,24 @@ def test_agy_print_launch_shapes_and_cleans_up_scratch_home(monkeypatch: pytest.
     assert shaped_calls[0]["profile"] == "code"
     assert shaped_calls[0]["repo_root"] == tmp_path
     assert len(cleaned_ctx) == 1
+
+
+def test_agy_print_unsandboxed_streams_via_spawn_when_unwatched(tmp_path) -> None:
+    streamed = []
+
+    def fake_spawn(cmd, env):
+        streamed.append((list(cmd), dict(env)))
+        return 0
+
+    rc = hel.launch(
+        "agy",
+        ["-p", "hi"],
+        cwd=str(tmp_path),
+        which=lambda n: f"/bin/{n}",
+        spawn=fake_spawn,
+        open_runs=lambda root, sid: [],
+        environ={},
+        platform="linux",
+    )
+    assert rc == 0
+    assert len(streamed) == 1

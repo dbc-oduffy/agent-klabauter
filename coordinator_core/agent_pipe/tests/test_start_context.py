@@ -32,10 +32,10 @@ CODEX_BASE = (
     "--disable", "tool_suggest", "--disable", "browser_use", "--disable", "computer_use", "--disable", "goals",
     "-c", 'web_search="disabled"',
 )
-VIBE_READ = ("--enabled-tools", "read_file", "--enabled-tools", "re:^example_retrieval_repo.*")
+VIBE_READ = ("--enabled-tools", "read_file", "--enabled-tools", "re:^project_rag.*")
 VIBE_CODE = ("--enabled-tools", "bash", "--enabled-tools", "read_file",
              "--enabled-tools", "write_file", "--enabled-tools", "edit",
-             "--enabled-tools", "search_replace", "--enabled-tools", "re:^example_retrieval_repo.*")
+             "--enabled-tools", "search_replace", "--enabled-tools", "re:^project_rag.*")
 VIBE_RELAY = ("--enabled-tools", "bash", "--enabled-tools", "read_file")
 VIBE_DEPTH_ENV = (
     ("VIBE_ENABLE_BACKGROUND_PROCESSES", "false"), ("VIBE_INCLUDE_COMMIT_SIGNATURE", "false"),
@@ -108,8 +108,8 @@ def test_vibe_argv_per_profile(profile, argv):
 
 def test_vibe_read_and_code_keep_the_example_retrieval_repo_tools_the_stage_calls():
     for profile in ("read", "code"):
-        assert "re:^example_retrieval_repo.*" in reduction("vibe", profile)
-    assert "re:^example_retrieval_repo.*" not in reduction("vibe", "relay")
+        assert "re:^project_rag.*" in reduction("vibe", profile)
+    assert "re:^project_rag.*" not in reduction("vibe", "relay")
 
 
 def test_vibe_env_per_profile():

@@ -565,8 +565,8 @@ def test_an_invalid_answer_counts_as_unanswered(tmp_path, over):
 
 def test_a_bare_id_answer_in_the_commissions_own_file_is_accepted_at_default_arguments(tmp_path):
     basis = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
-    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(), basis=basis)
-    prov = _provider("example-retrieval-repo-ue-addon")
+    _put(tmp_path, "project-rag-ue-addon", found=_found(), basis=basis)
+    prov = _provider("project-rag-ue-addon")
     _answer(tmp_path, "example-retrieval-repo-ue-addon/G1", commission_id="G1")
     out = _run(tmp_path, [prov], answers=True)
     assert out["verdict"] == "ok" and out["cause"] is None
@@ -616,8 +616,8 @@ def test_a_research_run_with_a_low_id_and_no_commission_row_is_ok_and_synthesize
 
 
 def test_building_run_without_any_basis_halts_but_research_run_does_not(tmp_path):
-    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON))
-    prov = [_provider("example-retrieval-repo-ue-addon", ADDON)]
+    _put(tmp_path, "project-rag-ue-addon", found=_found(agent=ADDON))
+    prov = [_provider("project-rag-ue-addon", ADDON)]
     out = _run(tmp_path, prov)
     assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
     ok = _run(tmp_path, prov, research=True)
@@ -627,8 +627,8 @@ def test_building_run_without_any_basis_halts_but_research_run_does_not(tmp_path
 
 
 def test_a_json_only_provider_with_a_stray_free_form_basis_is_ok_and_basis_owing_one_still_halts(tmp_path):
-    only = {**_provider("example-retrieval-repo-ue-addon", ADDON), "output_contract": "json-only"}
-    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON), basis="# gap report\nverdict: free-form\n")
+    only = {**_provider("project-rag-ue-addon", ADDON), "output_contract": "json-only"}
+    _put(tmp_path, "project-rag-ue-addon", found=_found(agent=ADDON), basis="# gap report\nverdict: free-form\n")
     out = _run(tmp_path, [only])
     assert out["verdict"] == "ok" and out["cause"] is None
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
@@ -637,13 +637,13 @@ def test_a_json_only_provider_with_a_stray_free_form_basis_is_ok_and_basis_owing
     bad = _run(tmp_path, [owing])
     assert bad["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
     assert "corpus-basis.md" in bad["message"]
-    default = _run(tmp_path, [_provider("example-retrieval-repo-ue-addon", ADDON)])
+    default = _run(tmp_path, [_provider("project-rag-ue-addon", ADDON)])
     assert default["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
 
 
 def test_a_json_only_provider_beside_a_basis_owing_one_leaves_the_basis_to_the_owing_one(tmp_path):
-    only = {**_provider("example-retrieval-repo-ue-addon", ADDON), "output_contract": "json-only"}
-    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON), basis="free form")
+    only = {**_provider("project-rag-ue-addon", ADDON), "output_contract": "json-only"}
+    _put(tmp_path, "project-rag-ue-addon", found=_found(agent=ADDON), basis="free form")
     _put(tmp_path, "game-dev", found=_found(), basis=_basis())
     out = _run(tmp_path, [_provider(), only])
     assert out["verdict"] == "ok" and out["decision_ids"] == ["game-dev/D1"]
@@ -656,8 +656,8 @@ def test_a_json_only_provider_beside_a_basis_owing_one_leaves_the_basis_to_the_o
 
 def test_two_providers_one_basis_merges_json_and_copies_basis(tmp_path):
     _put(tmp_path, "game-dev", found=_found(), basis=_basis())
-    _put(tmp_path, "example-retrieval-repo-ue-addon", found=_found(agent=ADDON, findings=False, thin=True))
-    out = _run(tmp_path, [_provider("example-retrieval-repo-ue-addon", ADDON), _provider()])
+    _put(tmp_path, "project-rag-ue-addon", found=_found(agent=ADDON, findings=False, thin=True))
+    out = _run(tmp_path, [_provider("project-rag-ue-addon", ADDON), _provider()])
     assert out["verdict"] == "ok"
     merged = json.loads((_run_dir(tmp_path) / "research-found-material.json").read_text())
     assert merged["producer"] == gate.MERGE_PRODUCER and merged["sizing"] == SIZING
@@ -1297,7 +1297,7 @@ def test_a_present_found_file_still_passes_the_gate_with_no_diagnostic(tmp_path)
 
 
 _PROOF = {"source": "unreal", "bands": ["engine-source"], "queries": 3}
-_ADDON_PLUGIN = "example-retrieval-repo-ue-addon"
+_ADDON_PLUGIN = "project-rag-ue-addon"
 
 
 def _ue_repo(monkeypatch, ue=True):

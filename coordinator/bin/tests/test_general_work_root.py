@@ -95,7 +95,23 @@ def test_unresolvable_implementation_exits_2(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
     assert mod.main(["path"]) == 2
-    assert "unresolvable" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "unresolvable" in err and "repos.agent_coordinator" in err and "agent-coordinator checkout" in err
+
+
+@pytest.mark.parametrize("key", ["repos.agent_coordinator", "repos.coordinator_claude"])
+def test_current_and_legacy_keys_both_supply_the_implementation(tmp_path, monkeypatch, capsys, key):
+    mod = _mirror(tmp_path / "mirror", monkeypatch, with_seam=False)
+    coord = tmp_path / "coord"
+    (coord / "hooks" / "scripts").mkdir(parents=True)
+    (coord / "hooks" / "scripts" / "_general_work.py").write_text(
+        _STUB.replace("__ROOT__", str(tmp_path / "gw3")).replace("__MODE__", "ok"), encoding="utf-8"
+    )
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda k: str(coord) if k == key else None)
+    assert mod.main(["path"]) == 0
+    assert capsys.readouterr().out.strip() == str(tmp_path / "gw3")
 
 
 def test_registered_coordinator_claude_root_supplies_the_implementation(tmp_path, monkeypatch, capsys):

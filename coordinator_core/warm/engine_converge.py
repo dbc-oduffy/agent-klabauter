@@ -65,11 +65,12 @@ def _default_fast_forward(clone: Path):
     if lib not in sys.path:
         sys.path.insert(0, lib)
     from percolate.dest_refresh import fast_forward_consumer
+    from percolate.round_derived import REGENERATED_BASENAMES
 
-    from coordinator_core.warm import skew
-
+    # trap: a warm handover that times out pins the OLD `_engine_source_head` back on disk; ignoring
+    # only `_engine_stamp` left that record as dirt and the clone never fast-forwarded again.
     return fast_forward_consumer(
-        clone, ignore_dirty=("coordinator_core/" + skew.ENGINE_STAMP_FILENAME,)
+        clone, ignore_dirty=tuple(sorted("coordinator_core/" + name for name in REGENERATED_BASENAMES))
     )
 
 

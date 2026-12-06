@@ -1932,7 +1932,7 @@ def register_live_plugin_record() -> None:
     The SHAPE is not invented here. `coordinator_core/install/live_plugin_
     registration.py` already established it for the desktop path — installPath
     at the clone, no ``gitCommitSha``, so nothing is copied and nothing can go
-    stale — and this box's `example-retrieval-repo@example-retrieval-repo` record has exactly that
+    stale — and this box's `project-rag@project-rag` record has exactly that
     shape and resolved correctly through the same launch that invented the
     broken coordinator one. What that module CANNOT do is help here: it repairs
     an existing record and reports ``absent`` when there is none, and at
@@ -3806,7 +3806,7 @@ def arm_retrieval_connect_helper(report: Report) -> None:
     """Rewrite the headersHelper with the argv that starts the daemon.
 
     The argv is example-retrieval-repo's own idempotent ensure path
-    (``ensure_example_retrieval_repo_server.py``: O_EXCL supervisor lock, reap, crash-loop
+    (``ensure_project_rag_server.py``: O_EXCL supervisor lock, reap, crash-loop
     breaker), run against the project the install used, so a helper racing
     example-retrieval-repo's SessionStart hook cannot double-start the daemon. The
     helper's port is re-derived from the checkout's truth source, like

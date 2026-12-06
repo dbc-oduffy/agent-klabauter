@@ -35,6 +35,7 @@ def _stamp(root: Path) -> Path:
 def _commit_stamp(root: Path, sha: str) -> None:
     _stamp(root).parent.mkdir(parents=True, exist_ok=True)
     _stamp(root).write_text(f"sha:{sha}\n", encoding="utf-8")
+    (_stamp(root).parent / "_engine_source_head").write_text(f"sha:{sha}\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", f"stamp {sha}")
 

@@ -44,7 +44,12 @@ def make_repo(tmp_path: Path, name: str, *, ue: str | None = None) -> Path:
     return root
 
 
-def kw(box, repos):
+def kw(box, repos, *, ue_peer=True):
+    if ue_peer:
+        peer = box["tmp"] / "_ue_peer"
+        if not peer.exists():
+            peer = make_repo(box["tmp"], "_ue_peer", ue="marker")
+        repos = {**repos, "_ue_peer": peer}
     return {"repos": repos, "config_dir": box["config"], "ledger": box["ledger"]}
 
 
@@ -190,7 +195,7 @@ def test_check_fails_on_a_missing_key_and_passes_after_apply(box):
     assert not ok and any("missing" in ln for ln in lines)
     ntt.apply(**kw(box, {"plain": root}))
     ok, lines = ntt.check(**kw(box, {"plain": root}))
-    assert ok and len(lines) == 2
+    assert ok and len(lines) == 3
 
 
 def test_revert_restores_original_parsed_content_and_removes_created_files(box):
@@ -355,3 +360,24 @@ def test_apply_journals_the_files_it_wrote(box, _no_journal):
     ntt.apply(**kw(box, {"plain": root}))
     assert {row[0] for row in _no_journal} == {"need-to-have-tools"}
     assert {row[1] for row in _no_journal} == {0, 1, 2}
+
+
+def test_plugin_source_and_publish_mirror_clones_are_never_written(box):
+    plugin = make_repo(box["tmp"], "plugin")
+    (plugin / ".claude-plugin").mkdir()
+    mirror = make_repo(box["tmp"], "mirror")
+    (mirror / "PUBLISH_MIRROR").write_text("x", encoding="utf-8")
+    lines = ntt.apply(**kw(box, {"plugin": plugin, "mirror": mirror}))
+    assert not (plugin / ".claude" / "settings.local.json").exists()
+    assert not (mirror / ".claude" / "settings.local.json").exists()
+    assert any("skipped plugin" in ln for ln in lines) and any("skipped mirror" in ln for ln in lines)
+
+
+def test_box_without_a_ue_repo_gets_no_example_game_repo_entries(box):
+    root = make_repo(box["tmp"], "plain")
+    ntt.apply(**kw(box, {"plain": root}, ue_peer=False))
+    doc = local(root)
+    assert doc["disableClaudeAiConnectors"] is True
+    assert "enabledPlugins" not in doc and "deniedMcpServers" not in doc
+    ok, _ = ntt.check(**kw(box, {"plain": root}, ue_peer=False))
+    assert ok

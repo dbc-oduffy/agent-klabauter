@@ -163,7 +163,7 @@ def _log_probe_failure(msg: str) -> None:
 
 def detect_kind(rag_root: str, root: str) -> str:
     """example-retrieval-repo's own kind detection for `root`; `index --non-interactive` refuses any other."""
-    probe = "import sys;from pathlib import Path;from example_retrieval_repo_core.project_type import detect;print(detect(Path(sys.argv[1])))"
+    probe = "import sys;from pathlib import Path;from project_rag_core.project_type import detect;print(detect(Path(sys.argv[1])))"
     try:
         out = subprocess.run([sys.executable, "-c", probe, root], cwd=rag_root, capture_output=True, text=True, timeout=PROBE_TIMEOUT_S)  # popup-intentional-last-resort: cloud-only script
     except subprocess.TimeoutExpired:

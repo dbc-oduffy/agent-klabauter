@@ -9,7 +9,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.workflow_fire import headless
 
 RUN = "warp-witness-run"
-DECLARED = ["example_retrieval_repo_core/metadata_backfill.py", "tests/test_metadata_backfill_cli.py"]
+DECLARED = ["project_rag_core/metadata_backfill.py", "tests/test_metadata_backfill_cli.py"]
 
 
 def _manifest(repo, **fields):

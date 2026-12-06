@@ -1482,8 +1482,8 @@ def test_a_done_disposition_reads_as_coded(tmp_path):
 
 
 def test_the_ue_addon_is_a_fleet_name_distinct_from_example_retrieval_repo():
-    assert "example-retrieval-repo-ue-addon" in pg.FLEET_REPOS
-    assert pg._matched_sibling("example-retrieval-repo-ue-addon/x.py", pg.FLEET_REPOS) == "example-retrieval-repo-ue-addon"
+    assert "project-rag-ue-addon" in pg.FLEET_REPOS
+    assert pg._matched_sibling("example-retrieval-repo-ue-addon/x.py", pg.FLEET_REPOS) == "project-rag-ue-addon"
 
 
 @pytest.mark.parametrize(

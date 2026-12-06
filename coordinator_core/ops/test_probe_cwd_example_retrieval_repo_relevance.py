@@ -34,7 +34,7 @@ def test_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".claude" / "machine-local").mkdir(parents=True)
     (home / ".claude" / "plugins" / "coordinator-claude" / "data").mkdir(parents=True)
-    (home / ".claude" / "plugins" / "example-retrieval-repo-ue-addon" / "data").mkdir(parents=True)
+    (home / ".claude" / "plugins" / "project-rag-ue-addon" / "data").mkdir(parents=True)
     monkeypatch.setenv("COORDINATOR_TEST_HOME", str(home))
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     return home
@@ -81,10 +81,10 @@ def _write_ue_addon_sentinel(home: Path, present: bool):
             "ran_at": "2026-05-21T10:00:00Z",
             "verdict": "RED",
             "red_probes": ["engine-corpus"],
-            "hint": "run /example-retrieval-repo-ue-addon:doctor to bootstrap",
+            "hint": "run /project-rag-ue-addon:doctor to bootstrap",
         }
     (
-        home / ".claude" / "plugins" / "example-retrieval-repo-ue-addon" / "data" / "doctor-last-run.json"
+        home / ".claude" / "plugins" / "project-rag-ue-addon" / "data" / "doctor-last-run.json"
     ).write_text(json.dumps(payload))
 
 
@@ -264,7 +264,7 @@ def test_malformed_ue_addon_sentinel_treated_as_missing(test_home, tmp_path, mon
     _write_claude_json(test_home, with_rag=True)
     _write_mcp_sentinel(test_home, red=False)
     (
-        test_home / ".claude" / "plugins" / "example-retrieval-repo-ue-addon" / "data" / "doctor-last-run.json"
+        test_home / ".claude" / "plugins" / "project-rag-ue-addon" / "data" / "doctor-last-run.json"
     ).write_text("{not valid json")
 
     pwd = _fake_pwd(tmp_path)

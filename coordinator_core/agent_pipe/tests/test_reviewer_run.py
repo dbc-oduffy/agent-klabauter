@@ -121,7 +121,7 @@ def test_mistral_review_carries_the_read_reduction_once():
 def test_mistral_review_enables_only_read_tools():
     argv = reviewer_run._mistral_argv("P", "mistral-large-4")
     enabled = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--enabled-tools"]
-    assert enabled == ["read_file", "re:^example_retrieval_repo.*"]
+    assert enabled == ["read_file", "re:^project_rag.*"]
     assert not {"bash", "write_file", "edit", "search_replace"} & set(enabled)
     assert "--auto-approve" in argv
 

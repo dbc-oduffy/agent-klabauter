@@ -69,6 +69,16 @@ def test_missing_module_fails_naming_key_and_modules(tmp_path, fake):
     assert item.line() == "FAIL [fleet-test-env:doe] missing: yaml, foo.bar"
 
 
+@pytest.mark.parametrize("line", ["/opt/homebrew/bin/python3: No module named pytest", "E   ModuleNotFoundError: No module named 'pytest'"])
+def test_missing_pytest_is_an_advisory_not_a_failure(tmp_path, fake, line):
+    root = _repo(tmp_path, "r")
+    fake["set_walk"](("worktree", "doe", str(root)))
+    fake["responder"] = lambda *a: _proc(1, "", line + "\n")
+    (item,) = fte.fleet_test_env_items(tmp_path, "engine-py", install=False)
+    assert item.ok and item.warn
+    assert item.line().startswith("WARN [fleet-test-env:doe] advisory: pytest not installed")
+
+
 def test_missing_module_detail_stays_under_100_chars_keeping_first_modules(tmp_path, fake):
     root = _repo(tmp_path, "r")
     fake["set_walk"](("worktree", "doe", str(root)))

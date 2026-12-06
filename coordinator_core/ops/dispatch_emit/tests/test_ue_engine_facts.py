@@ -49,7 +49,7 @@ def test_clause_text_pins_owner_line_and_enumeration_routing():
     assert "project_engine_list_modules" in enum
     assert "not semantic search" in enum
     assert "project_semantic_search" not in enum
-    assert "example_retrieval_repo_instructions" in enum
+    assert "project_rag_instructions" in enum
     assert uef.CLAUSE == uef.CLAUSE_STALE_LINE + "\n" + enum + "\n" + uef.CLAUSE_DEGRADE_LINE
 
 

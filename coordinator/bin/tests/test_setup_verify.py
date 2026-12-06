@@ -424,7 +424,7 @@ def _write_known_marketplaces(path: Path, names: list[str]) -> None:
 def test_plugin_registered_pass_when_in_both(tmp_path: Path, capsys) -> None:
     installed = tmp_path / "installed_plugins.json"
     known = tmp_path / "known_marketplaces.json"
-    _write_installed_plugins(installed, ["example-retrieval-repo@example-retrieval-repo"])
+    _write_installed_plugins(installed, ["project-rag@project-rag"])
     _write_known_marketplaces(known, ["project-rag"])
 
     ns = _mod.build_parser().parse_args([
@@ -458,13 +458,13 @@ def test_plugin_registered_fails_when_missing_from_installed_plugins(tmp_path: P
     assert rc == 1
     assert "FAIL" in err
     assert "claude plugin marketplace add example-retrieval-repo" in err
-    assert "claude plugin install example-retrieval-repo@example-retrieval-repo" in err
+    assert "claude plugin install project-rag@project-rag" in err
 
 
 def test_plugin_registered_fails_when_missing_from_known_marketplaces(tmp_path: Path, capsys) -> None:
     installed = tmp_path / "installed_plugins.json"
     known = tmp_path / "known_marketplaces.json"
-    _write_installed_plugins(installed, ["example-retrieval-repo@example-retrieval-repo"])
+    _write_installed_plugins(installed, ["project-rag@project-rag"])
     _write_known_marketplaces(known, ["some-other-marketplace"])
 
     ns = _mod.build_parser().parse_args([
@@ -534,7 +534,7 @@ def test_plugin_registered_missing_installed_plugins_file_fails(tmp_path: Path, 
 def test_plugin_registered_missing_known_marketplaces_file_fails(tmp_path: Path, capsys) -> None:
     installed = tmp_path / "installed_plugins.json"
     known = tmp_path / "does-not-exist.json"
-    _write_installed_plugins(installed, ["example-retrieval-repo@example-retrieval-repo"])
+    _write_installed_plugins(installed, ["project-rag@project-rag"])
 
     ns = _mod.build_parser().parse_args([
         "check-plugin-registered",
@@ -573,10 +573,10 @@ def test_plugin_registered_malformed_installed_plugins_fails(tmp_path: Path, cap
 def test_plugin_registered_weaker_enabledplugins_signal_reported(tmp_path: Path, capsys) -> None:
     installed = tmp_path / "installed_plugins.json"
     known = tmp_path / "known_marketplaces.json"
-    _write_installed_plugins(installed, ["example-retrieval-repo@example-retrieval-repo"])
+    _write_installed_plugins(installed, ["project-rag@project-rag"])
     _write_known_marketplaces(known, ["project-rag"])
     settings = tmp_path / "settings.json"
-    settings.write_text(json.dumps({"enabledPlugins": {"example-retrieval-repo@example-retrieval-repo": True}}))
+    settings.write_text(json.dumps({"enabledPlugins": {"project-rag@project-rag": True}}))
 
     ns = _mod.build_parser().parse_args([
         "check-plugin-registered",

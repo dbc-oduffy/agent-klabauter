@@ -275,7 +275,7 @@ def check_grep_via_bash_rewrite(
         return _alt_record(
             "advisory", "grep-via-bash-rewrite",
             rag_hint,
-            (_offer("example-retrieval-repo project_semantic_search ...", "the query"),),
+            (_offer("project-rag project_semantic_search ...", "the query"),),
             em_text=rag_hint,
         )
     parsed = _bt_grep_flags_and_operands(tokens)

@@ -1082,3 +1082,125 @@ def test_headless_dispatch_host_land_run_unrestricted_and_refusals(tmp_path, mon
     assert retest_outcome["exit_code"] == 0, retest_outcome.get("error")
     assert len(durable_calls) == 2
     assert retest_outcome["landing"] == {"committed": True, "sha": "b" * 40}
+
+
+def test_headless_verify_host_test_leg_uses_owner_run_id(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire import headless
+
+    emitted_run_id = "ask-20261206T000003-abcdef"
+    seen_run_ids = []
+    monkeypatch.setattr(
+        headless,
+        "_verify_test_leg",
+        lambda params, repo, op_dir, rem, *, run_id: seen_run_ids.append(run_id) or {"status": "pass", "run_id": run_id},
+    )
+    record_path, _ = _headless_record(
+        tmp_path,
+        f"return await engineOp('verify.host_test_leg', {{ targets: ['test_a.py'], out_path: 'state/warp/{emitted_run_id}/test-leg.json' }});",
+        extra={"run_id": None, "emitted_root": {"run_id": emitted_run_id}},
+    )
+    outcome = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert outcome["exit_code"] == 0, outcome.get("error")
+    assert seen_run_ids == [emitted_run_id]
+    assert outcome["result"] == {"status": "pass", "run_id": emitted_run_id}
+
+
+def test_ask_stage_at_depth_zero_registers_staged_digests_and_binding(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import staged_twin_rel
+    from coordinator_core.ops.workflow_fire import finalizer, headless
+
+    # Runtime JS: depth-0 dispatch.ask_stage populates stagedDigests; depth-1 does not.
+    js_dir = tmp_path / "js"
+    js_dir.mkdir()
+    twin_js = js_dir / "twin.staged-twin.workflow.mjs"
+    twin_js.write_text(
+        "export const meta = {};\n"
+        "return { directRun: engineOp.directRun, stagedLateRows: engineOp.stagedLateRows === true };\n",
+        encoding="utf-8",
+    )
+    twin_js_sha = hashlib.sha256(twin_js.read_bytes()).hexdigest()
+    code, events, stderr = run_script(
+        js_dir,
+        (
+            "export const meta = {};\n"
+            "await engineOp('dispatch.ask_stage', {});\n"
+            f"return await workflow({json.dumps({'scriptPath': str(twin_js)})});\n"
+        ),
+        answer=lambda req: {"twin_path": str(twin_js), "twin_sha256": twin_js_sha},
+    )
+    assert code == 0, (events, stderr)
+    assert events[-1]["result"] == {"directRun": True, "stagedLateRows": True}
+
+    nested_dir = tmp_path / "js_nested"
+    nested_dir.mkdir()
+    grandchild = nested_dir / "grandchild.staged-twin.workflow.mjs"
+    grandchild.write_text(
+        "export const meta = {};\n"
+        "return { directRun: engineOp.directRun, stagedLateRows: engineOp.stagedLateRows === true };\n",
+        encoding="utf-8",
+    )
+    grandchild_sha = hashlib.sha256(grandchild.read_bytes()).hexdigest()
+    mid = nested_dir / "mid.mjs"
+    mid.write_text(
+        "export const meta = {};\n"
+        "await engineOp('dispatch.ask_stage', {});\n"
+        f"return await workflow({json.dumps({'scriptPath': str(grandchild)})});\n",
+        encoding="utf-8",
+    )
+    code_nested, events_nested, stderr_nested = run_script(
+        nested_dir,
+        f"export const meta = {{}};\nreturn await workflow({json.dumps({'scriptPath': str(mid)})});\n",
+        answer=lambda req: {"twin_path": str(grandchild), "twin_sha256": grandchild_sha},
+    )
+    assert code_nested == 0, (events_nested, stderr_nested)
+    assert events_nested[-1]["result"] == {"directRun": False, "stagedLateRows": False}
+
+    # Headless Python: depth-0 dispatch.ask_stage populates staged_binding and staged_contract.
+    run_id = "ask-20261206T000004-abcdef"
+    manifest_digest = "c" * 64
+    twin_rel = staged_twin_rel(run_id, manifest_digest)
+    py_dir = tmp_path / "py"
+    py_dir.mkdir()
+    twin_py = py_dir / twin_rel
+    twin_py.parent.mkdir(parents=True, exist_ok=True)
+    land_params = {"run_id": run_id, "run_token": "tok-secret-456", "plan_path": "docs/plans/p.md"}
+    twin_py.write_text(
+        f"export const meta = {{}};\nconst res = await engineOp('dispatch.host_land_run', {json.dumps(land_params)});\nreturn {{ land_reply: res }};\n",
+        encoding="utf-8",
+    )
+    twin_py_sha = hashlib.sha256(twin_py.read_bytes()).hexdigest()
+
+    verified_contracts = []
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+    monkeypatch.setattr(chan, "materialize", lambda canonical, p: True)
+    monkeypatch.setattr(chan, "clear_refusal", lambda path: None)
+    monkeypatch.setattr(
+        headless,
+        "_invoke_source",
+        lambda op, params, repo, op_dir, rem, **kw: (
+            {
+                "twin_path": twin_rel,
+                "twin_sha256": twin_py_sha,
+                "manifest_handle": {"path": "manifest.json", "sha256": manifest_digest},
+            }
+            if op == "dispatch.ask_stage"
+            else {"committed": True, "sha": "d" * 40}
+        ),
+    )
+    monkeypatch.setattr(
+        finalizer,
+        "snapshot_contract",
+        lambda repo, script: {"files": {twin_rel: twin_py_sha, "manifest.json": manifest_digest}, "has_request": True},
+    )
+    monkeypatch.setattr(finalizer, "verify_contract", lambda repo, contract, **kw: verified_contracts.append(contract))
+
+    record_path, _ = _headless_record(
+        py_dir,
+        f"await engineOp('dispatch.ask_stage', {{ run_id: {json.dumps(run_id)} }});\nreturn await workflow({json.dumps({'scriptPath': str(twin_py)})});",
+        run_id=run_id,
+    )
+    outcome = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert outcome["exit_code"] == 0, outcome.get("error")
+    assert len(verified_contracts) == 1
+    assert outcome["result"] == {"land_reply": {"committed": True, "sha": "d" * 40}}

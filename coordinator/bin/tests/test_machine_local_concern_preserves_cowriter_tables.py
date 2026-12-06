@@ -37,7 +37,7 @@ EXAMPLE_RETRIEVAL_REPO_STRUCTURAL_INDEX = {source = "addon", at = "2026-10-30"}
 EXAMPLE_RETRIEVAL_REPO_UE_ADDON_SERVED_VERSIONS = {source = "addon", at = "2026-10-30"}
 
 [bin]
-example_retrieval_repo_cli = "C:/bin/example-retrieval-repo-cli.exe"
+project_rag_cli = "C:/bin/example-retrieval-repo-cli.exe"
 recorded_at = "2026-10-30T00:00:00Z"
 """
 

@@ -14,7 +14,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
-REQUIRED_TOOLS = frozenset({"example_retrieval_repo_instructions", "engine_domain_status", "project_engine_member_signature", "check_cpp_structure_live"})
+REQUIRED_TOOLS = frozenset({"project_rag_instructions", "engine_domain_status", "project_engine_member_signature", "check_cpp_structure_live"})
 
 
 class _ProbeFailure(ValueError):
@@ -113,9 +113,9 @@ def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.mon
             raise _ProbeFailure("required_tools_missing")
         status = _object(rpc("tools/call", {"name": "engine_domain_status", "arguments": {}}, 3, label="engine_domain_status"))
         source = str(status.get("source_root_path", ""))
-        if status.get("engine_queryable") is not True or "example-retrieval-repo-ue-addon" not in source:
+        if status.get("engine_queryable") is not True or "project-rag-ue-addon" not in source:
             raise _ProbeFailure("addon_serving_unverified")
-        return {"ready": True, "addon": "example-retrieval-repo-ue-addon", **evidence(),
+        return {"ready": True, "addon": "project-rag-ue-addon", **evidence(),
                 "engine_versions": status.get("engine_versions", []), "source_root": _source_hint(source)}
     except Exception as exc:
         if isinstance(exc, _ProbeFailure):

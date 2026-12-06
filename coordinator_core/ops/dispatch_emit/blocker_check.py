@@ -78,7 +78,10 @@ def _with_undriven(verdict: Verdict) -> Verdict:
     return Verdict(LIVE, {**verdict.payload, "undriven_s": max(0.0, time.time() - mtime)})
 
 
-def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
+_FOLLOW_MAX = 4
+
+
+def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 0) -> Verdict:
     """The owner's end state; a halted, token-less run keeps its verdict while its token record and `halted.json` keep their stat signature."""
     key = (str(root), owner)
     live_path = run_token._record_path(root, owner, home=home)
@@ -102,9 +105,12 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
             return Verdict(CLEARED, {"basis": gone[1], "session_id": gone[0]})
         return Verdict(CLEARED, {})
     status = marker.get("status")
-    if status == halted_run.STATUS_RESUMED:
-        return Verdict(PENDING, {})
     sizing_rel = marker.get("sizing_rel")
+    if status == halted_run.STATUS_RESUMED:
+        # trap: a resume that minted a new run id leaves this marker `resumed` forever; the hold follows
+        # the newest later run of the sizing, else an entry behind it never wakes.
+        later = [] if token_live or _depth >= _FOLLOW_MAX else co_tenant_owner._later_runs(root, owner, sizing_rel)
+        return _run_end(root, later[-1], home, _depth + 1) if later else Verdict(PENDING, {})
     if status == halted_run.STATUS_SUPERSEDED and co_tenant_owner._landed_successor(root, owner, sizing_rel):
         return Verdict(CLEARED, {})
     if status not in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED):

@@ -67,12 +67,12 @@ def _is_windows() -> bool:
 def resolves_command_head(head: str, *, windows: Optional[bool] = None, pathext: Optional[str] = None) -> bool:
     """True when a command head names an existing launcher the way the harness resolves it.
 
-    Order: the `~`-expanded path, then (Windows only) that path plus each PATHEXT suffix, then a PATH lookup.
+    Order: the `~`- and env-var-expanded path, then (Windows only) that path plus each PATHEXT suffix, then a PATH lookup.
     `windows` and `pathext` override the platform and `PATHEXT` for tests; the installer's statusLine writer
     judges the wired launcher with this same function."""
     on_windows = _is_windows() if windows is None else windows
     try:
-        base = Path(os.path.expanduser(head))
+        base = Path(os.path.expanduser(os.path.expandvars(head)))
         if base.exists():
             return True
         if on_windows:

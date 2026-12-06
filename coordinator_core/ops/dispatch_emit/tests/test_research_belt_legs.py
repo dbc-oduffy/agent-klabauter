@@ -101,7 +101,7 @@ def test_two_providers_both_run_natively_and_the_basis_points_at_the_files_ask_s
 @needs_node
 def test_research_belt_runs_with_the_dotted_codex_model(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(legs._emit._em_family, "em_family", lambda _root: "codex")
-    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt", model="gpt-6.2-sol")]
+    provs = [_prov("project-rag-ue-addon", "ue-research-belt", model="gpt-6.2-sol")]
     out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
     assert out["halted"] is None
     assert out["calls"][0]["opts"]["model"] == "gpt-6.2-sol"
@@ -109,14 +109,14 @@ def test_research_belt_runs_with_the_dotted_codex_model(tmp_path: Path, monkeypa
 
 @pytest.mark.parametrize("model", ["gpt-6..2-sol", "gpt-6.2-sol.", "gpt-6.2-sol\n", "gpt-6.2-sol';"])
 def test_research_belt_refuses_malformed_model_tokens(model: str) -> None:
-    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt", model=model)]
+    provs = [_prov("project-rag-ue-addon", "ue-research-belt", model=model)]
     with pytest.raises(legs._emit.MalformedAgentOverrideError):
         _pre(provs)
 
 
 @needs_node
 def test_the_provider_prompt_instructs_rag_degraded_and_a_thin_row_and_keeps_the_not_low_rule(tmp_path: Path) -> None:
-    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    provs = [_prov("project-rag-ue-addon", "ue-research-belt")]
     out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
     prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
     assert '"rag_degraded": "<the health line>"' in prompt
@@ -127,7 +127,7 @@ def test_the_provider_prompt_instructs_rag_degraded_and_a_thin_row_and_keeps_the
 
 @needs_node
 def test_the_prompt_names_output_path_dir_sizing_root_and_ask(tmp_path: Path) -> None:
-    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    provs = [_prov("project-rag-ue-addon", "ue-research-belt")]
     out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
     prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
     run_dir = f"{REPO}/state/warp/r1"
@@ -321,7 +321,7 @@ def test_the_prompt_names_the_exact_found_file_the_gate_reads_so_a_provider_that
 
 @needs_node
 def test_the_provider_prompt_asks_for_sha_pinned_cites_and_a_bearing_mark(tmp_path: Path) -> None:
-    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    provs = [_prov("project-rag-ue-addon", "ue-research-belt")]
     out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
     prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")
     assert "@<sha>" in prompt and '"bearing": false' in prompt
@@ -333,7 +333,7 @@ def test_a_declared_ue_repo_pre_planning_prompt_orders_a_example_retrieval_repo_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ask: str
 ) -> None:
     monkeypatch.setattr("coordinator_core.ue_project_detection.declared_ue", lambda _root: True)
-    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt")]
+    provs = [_prov("project-rag-ue-addon", "ue-research-belt")]
     body = legs.pre_planning_leg_js(provs, repo_root=REPO, ask_text=ask)
     prompt = next(c["prompt"] for c in _run(tmp_path, body, _stubs(), pre=provs)["calls"] if c["kind"] == "agent")
     assert legs.SPRAY_CLAUSE in prompt

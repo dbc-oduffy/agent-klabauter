@@ -220,7 +220,7 @@ def test_plugin_gating_drift_silent_on_shipped_default(tmp_path):
             "game-dev@claude-unreal-holodeck": False,
             "holodeck@claude-unreal-holodeck": False,
             "holodeck-control@claude-unreal-holodeck": False,
-            "example-retrieval-repo@example-retrieval-repo": True,
+            "project-rag@project-rag": True,
         },
     )
 

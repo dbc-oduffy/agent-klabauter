@@ -107,7 +107,7 @@ def test_gate_dependency_only_gate_keeps_unresolved(repo, registry):
 
 def test_gate_notes_naming_a_registered_sibling_is_external(repo, tmp_path, registry):
     registry(agent_klabauter=repo, example_retrieval_repo=tmp_path / "rag")
-    _seed(repo, 'gate_notes: "Waiting for example-retrieval-repo to land the index fix."\n')
+    _seed(repo, 'gate_notes: "Waiting for project-rag to land the index fix."\n')
 
     clearer = _brief(repo)["gates"]["gate_check"]["clearer"]
 

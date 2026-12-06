@@ -21,7 +21,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
 )
 
 _READER_REL = Path("project_rag_scripts") / "lib" / "read_claude_pin.py"
-_INSTALLER_REL = Path("project_rag_scripts") / "install_example_retrieval_repo_plugin.py"
+_INSTALLER_REL = Path("project_rag_scripts") / "install_project_rag_plugin.py"
 _AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
 
 

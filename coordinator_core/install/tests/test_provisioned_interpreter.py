@@ -50,10 +50,10 @@ def test_reader_failure_yields_no_path(tmp_path: Path) -> None:
 def test_no_pin_exit_names_the_installer_and_stale_pin_does_not(tmp_path: Path) -> None:
     root = _fake_rag(tmp_path / "a", "def read_pin(root):\n    raise SystemExit(3)\n")
     never = resolve_provisioned_interpreter(root)
-    assert "install_example_retrieval_repo_plugin.py" in never.reason
-    assert "install_example_retrieval_repo_plugin.py" in never.install_command
+    assert "install_project_rag_plugin.py" in never.reason
+    assert "install_project_rag_plugin.py" in never.install_command
     stale = _fake_rag(tmp_path / "b", "def read_pin(root):\n    raise SystemExit(2)\n")
-    assert "install_example_retrieval_repo_plugin.py" not in resolve_provisioned_interpreter(stale).reason
+    assert "install_project_rag_plugin.py" not in resolve_provisioned_interpreter(stale).reason
 
 
 def test_never_installed_flag_only_on_exit_3(tmp_path: Path) -> None:

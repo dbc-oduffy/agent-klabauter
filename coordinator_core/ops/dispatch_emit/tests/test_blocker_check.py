@@ -109,6 +109,16 @@ def test_run_end_resumed_is_pending_and_corrupt_marker_is_live(repo) -> None:
     assert _eval(repo, "run_end", other).state == "live"
 
 
+def test_run_end_resumed_into_a_new_run_id_follows_the_successor(repo) -> None:
+    old = "warp-owner-20261206T214909-7b66ab"
+    new = "warp-owner-20261206T221458-f838bb"
+    _marker(repo, old, status="resumed", sizing_rel=SIZING)
+    _marker(repo, new, status="halted", halted="commit", sizing_rel=SIZING)
+    assert _eval(repo, "run_end", old).state == "live"
+    _marker(repo, new, status="landed", sha=SHA)
+    assert _eval(repo, "run_end", old).state == "cleared"
+
+
 def test_run_landed_clears_only_with_status_landed_and_a_40_hex_sha(repo) -> None:
     _marker(repo, status="landed", sha=SHA)
     verdict = _eval(repo, "run_landed")

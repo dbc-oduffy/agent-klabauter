@@ -643,7 +643,7 @@ def _load_plugin_gating_contract() -> dict:
     itself become a false-alarm source.
 
     Deliberately does NOT cover every key in `enabledPlugins` -- only the
-    ones the contract names. `example-retrieval-repo@example-retrieval-repo` (currently `true`)
+    ones the contract names. `project-rag@project-rag` (currently `true`)
     is a known open PM question (state/improvement-queue/2026-08-14-
     example-retrieval-repo-s-11-3kb-agent-skill-payload-9795e0c6bfd3.yaml) and is
     deliberately absent from the contract: asserting a value the PM has not

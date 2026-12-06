@@ -11,8 +11,8 @@ ENABLED_PLUGINS = {
     "holodeck@claude-unreal-holodeck": True,
     "game-dev@claude-unreal-holodeck": True,
     "game-dev@coordinator-claude": True,
-    "example-retrieval-repo@example-retrieval-repo": True,
-    "example-retrieval-repo-ue-addon@example-retrieval-repo-ue-addon": True,
+    "project-rag@project-rag": True,
+    "project-rag-ue-addon@project-rag-ue-addon": True,
 }
 
 

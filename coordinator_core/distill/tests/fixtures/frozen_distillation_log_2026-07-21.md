@@ -277,7 +277,7 @@
 - cross-repo/archive/2026-05-27-stable-marker-allowlist-guards.md -> EPHEMERAL, allowlist guards memo; knowledge already actioned as Rule §52 in test-design-discipline.md per memo decision field (run: 2026-05-28)
 - cross-repo/archive/2026-05-28-frontmatter-hook-comment-false-positives.md -> EPHEMERAL, bug-report memo for frontmatter hook false-positives; fix shipped 80ec11a4; routine bug-fix coordination record (run: 2026-05-28)
 - cross-repo/archive/2026-05-28-git-root-marker-writer.md -> EPHEMERAL, coordination memo for git-root marker-writer; knowledge extracted as DR-134/135 and session-marker-writer wiki; routine coordination (run: 2026-05-28)
-- cross-repo/archive/2026-05-28-host-takedown-l8-followup.md -> EPHEMERAL, L8 A/B root-cause update memo for example-retrieval-repo daemon OOM; knowledge in DR-141 and memory pointer updated; routine coordination (run: 2026-05-28)
+- cross-repo/archive/2026-05-28-host-takedown-l8-followup.md -> EPHEMERAL, L8 A/B root-cause update memo for project-rag daemon OOM; knowledge in DR-141 and memory pointer updated; routine coordination (run: 2026-05-28)
 - cross-repo/archive/2026-05-28-windows-pytest-popup-doctrine-fix.md -> EPHEMERAL, Windows pytest popup fix memo; coordinator central grep clean; example-game-repo seeded via cross-repo memo; routine coordination record (run: 2026-05-28)
 - cross-repo/archive/2026-05-28-workday-complete-step1-fast-test-resolution.md -> EPHEMERAL, source memo for fast-test resolver plan; knowledge in DR-138 and coordinator-tripwires FAST-TEST-CMD-MISSING-CHECK; plan implemented (run: 2026-05-28)
 ## Run 2026-07-08

@@ -1074,7 +1074,12 @@ def _load_record(record: Path) -> dict:
 
 
 _BASE_EXIT_OK = (0, 1, 4)
-_RED_LINE = re.compile(r"^(?:FAILED|ERROR)\s+(\S.*?)(?:\s+-\s.*)?$")
+# trap: reject Python logging (`ERROR    logger:file:line ...`) and require no whitespace before `[` unless `collecting `.
+_RED_LINE = re.compile(
+    r"^(?:FAILED|ERROR(?!\s{2,}\S+:\S+:\d+\b))\s+"
+    r"(collecting\s+\S.*?|\S+?\[(?:[^\[\]]|\[[^\[\]]*\])*\](?=\s+-\s|$)|\S+)"
+    r"(?:\s+-\s.*)?$"
+)
 
 
 def _read_base_export(repo_root: Path, raw: str) -> Optional[Set[str]]:

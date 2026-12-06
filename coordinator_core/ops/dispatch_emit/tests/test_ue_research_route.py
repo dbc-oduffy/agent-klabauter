@@ -11,7 +11,7 @@ from coordinator_core.ops.dispatch_emit import ask_contract as ac
 from coordinator_core.ops.dispatch_emit import ue_research_route as urr
 
 
-ADDON = "example-retrieval-repo-ue-addon"
+ADDON = "project-rag-ue-addon"
 
 
 class _Defs:

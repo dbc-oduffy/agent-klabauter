@@ -105,9 +105,9 @@
     "mirror_blob": "a183990022326257d097937542e790a2751a8937"
   },
   "percolate-store.schema.json": {
-    "blob": "012b7b73862514d4411b206331c05615a7a50f40",
-    "doe_commit": "a2e7507029bdc97c3c03619bd65724efc3f0f4b0",
-    "mirror_blob": "3cf850e9c4081ad97ba353574c429e385556682c"
+    "blob": "4a937fece0065fb6f937766d0921b11ba16fde5b",
+    "doe_commit": "c1caca4ebc53e15b8073b9b0cc9dcdbd3d06887a",
+    "mirror_blob": "b519f59983cd9d0ea371d84e808d71996dbe5b90"
   },
   "plan-coverage-check.schema.json": {
     "blob": "9f4a4b3f0de7218dd0ea47bf7c422b0fc7290d0d",

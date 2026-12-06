@@ -1666,7 +1666,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
 def _halt_next_action(run_id: str, halted_by: dict, rerun_emit: object = None) -> "str | dict":
     """The halt's ``next_action``: a ``dispatch.emit`` call with ``labels`` for a cadence halt carrying ``rerun_emit`` (original pipeline-route params), else prose."""
     halted = halted_by.get("halted")
-    if halted == "example_retrieval_repo_cadence" and isinstance(rerun_emit, dict) and (
+    if halted == "project_rag_cadence" and isinstance(rerun_emit, dict) and (
         rerun_emit.get("pipeline") or rerun_emit.get("research") is True or rerun_emit.get("from_sizing")
     ):
         chained = not rerun_emit.get("pipeline")

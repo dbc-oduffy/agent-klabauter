@@ -243,7 +243,7 @@ def _whoami_project_kind() -> str:
     script = (
         "import json\n"
         "try:\n"
-        "    m = __import__('coordinator_whoami.example_retrieval_repo', fromlist=[''])\n"
+        "    m = __import__('coordinator_whoami.project_rag', fromlist=[''])\n"
         "    d = json.loads(m.get_whoami_json())\n"
         "    print(d.get('project_kind', ''))\n"
         "except Exception:\n"
@@ -356,7 +356,7 @@ def main(argv: List[str]) -> int:
     engine_corpus_ok = False
     if is_ue:
         ue_addon_sentinel = os.path.join(
-            home_base, ".claude", "plugins", "example-retrieval-repo-ue-addon", "data",
+            home_base, ".claude", "plugins", "project-rag-ue-addon", "data",
             "doctor-last-run.json",
         )
         engine_corpus_ok = _engine_corpus_ok(ue_addon_sentinel)
@@ -367,7 +367,7 @@ def main(argv: List[str]) -> int:
         else:
             print(
                 "[example-retrieval-repo-relevance] broken: example-retrieval-repo MCP not responding "
-                "for this cwd. Run /example-retrieval-repo:doctor to restore."
+                "for this cwd. Run /project-rag:doctor to restore."
             )
     else:
         if not mcp_healthy:
@@ -377,7 +377,7 @@ def main(argv: List[str]) -> int:
             )
             print(
                 "[example-retrieval-repo-relevance] p0-broken-ue: > Restore it first — "
-                "/example-retrieval-repo:doctor. Without it you're grepping a 100K-file "
+                "/project-rag:doctor. Without it you're grepping a 100K-file "
                 "engine source by hand."
             )
         else:
@@ -392,7 +392,7 @@ def main(argv: List[str]) -> int:
             if not engine_corpus_ok:
                 print(
                     "[example-retrieval-repo-relevance] suggest-engine-corpus: Engine "
-                    "corpus not loaded. Run /example-retrieval-repo-ue-addon:doctor to bootstrap."
+                    "corpus not loaded. Run /project-rag-ue-addon:doctor to bootstrap."
                 )
 
     return 0

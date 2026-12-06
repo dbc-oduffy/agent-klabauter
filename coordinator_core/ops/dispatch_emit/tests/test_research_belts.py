@@ -70,9 +70,9 @@ def test_two_plugins_both_run_ordered_by_plugin_name(tmp_path: Path) -> None:
 
 
 def test_every_declaring_plugin_runs_in_each_slot_and_none_replaces_another(tmp_path: Path) -> None:
-    addon = _plugin(tmp_path, "example-retrieval-repo-ue-addon", {
-        "pre-planning-stage.json": _pre("example-retrieval-repo-ue-addon", "ue-research-belt"),
-        "end-of-run-research-check.json": _end("example-retrieval-repo-ue-addon", "ue-research-aligner"),
+    addon = _plugin(tmp_path, "project-rag-ue-addon", {
+        "pre-planning-stage.json": _pre("project-rag-ue-addon", "ue-research-belt"),
+        "end-of-run-research-check.json": _end("project-rag-ue-addon", "ue-research-aligner"),
     })
     gamedev = _plugin(tmp_path, "game-dev", {"end-of-run-research-check.json": _end("game-dev", "ue-corpus-checker")})
     defs = _Defs({

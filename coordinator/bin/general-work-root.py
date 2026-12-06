@@ -15,11 +15,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
-_REGISTRY_KEY = "repos.coordinator_claude"
-# repos.content_root is the canonical coordinator-claude anchor; a box that never set the
-# legacy key (the machine-local CLI may still answer it from a publish-mirror path the
-# direct registry reader does not see) resolves through it.
-_REGISTRY_KEYS = (_REGISTRY_KEY, "repos.content_root")
+_REGISTRY_KEY = "repos.agent_coordinator"
+# trap: repos.coordinator_claude is the retired name of the agent-coordinator key; it stays a fallback
+# for a box that never re-registered. repos.content_root answers where the machine-local CLI knows a
+# path the direct registry reader does not see.
+_REGISTRY_KEYS = (_REGISTRY_KEY, "repos.content_root", "repos.coordinator_claude")
 
 
 def _scripts_dirs() -> "Iterator[Path]":
@@ -82,7 +82,7 @@ def main(argv=None) -> int:
         return 2
     if general_work is None:
         print(
-            f"general-work-root: _general_work unresolvable; register {_REGISTRY_KEY} to a coordinator-claude checkout",
+            f"general-work-root: _general_work unresolvable; register {_REGISTRY_KEY} to an agent-coordinator checkout",
             file=sys.stderr,
         )
         return 2

@@ -4041,7 +4041,8 @@ _FALSIFIER_SUFFIX_JS = (
     "When its how cannot run as written (a missing name, an engine that predates the change, a refused fixture), "
     "report falsifier verdict error with the cause in output_anchor; fail is only for a how that ran and still shows the baseline. "
     "Judge the criterion from your own observation: ' "
-    "+ JSON.stringify(_falsifierSpec) : '')"
+    "+ JSON.stringify(_falsifierSpec) "
+    ": '\\n\\nNo pre-change falsifier: set falsifier {present:false,ran:false,verdict:\\'not_present\\',output_anchor:<observed>}.')"
 )
 
 
@@ -7488,7 +7489,12 @@ def compose_ask_script(
         b.append(f"  let {name} = {'[]' if name == WAVE_NOT_RUN_VAR else 'false' if name == INTEGRATION_NOT_RUN_VAR else 'null'};")
     if judged:
         b.append(f"  let {_emit._FALSIFIER_RESULT_VAR} = null;")
-        b.append(f"  const _judgeRules = {_emit._JUDGE_VERDICT_RULES_JS};")
+        b.append(
+            f"  const _rawJR = {_emit._JUDGE_VERDICT_RULES_JS};\n"
+            "  const _judgeRules = (j, g, v) => { if (j?.status === 'met' && j?.falsifier?.verdict === 'not_present' && !String(j.falsifier.output_anchor ?? '').trim()) { "
+            "const _a = [].concat(j.observed ?? []).map((e) => typeof e === 'string' ? e : [e?.result, e?.output, e?.output_anchor, e?.observed, e?.summary, e?.ref].find((x) => typeof x === 'string' && x.trim()) || '').map((s) => s.trim()).find(Boolean) || String(v?.test?.summary ?? '').trim(); "
+            "if (_a) j.falsifier.output_anchor = _a; } return _rawJR(j, g); };"
+        )
 
     def _gate_params(record_js: str = "", sizing_js: str = "_sizingRel", extra_js: str = "", *, host: bool = False) -> str:
         """The gate's params object as a JS object-literal expression: one source for the relay command and the host call."""
@@ -7701,6 +7707,7 @@ def compose_ask_script(
             "On a non-zero exit_code run no gate command and return no arm or halt. "
             "When the gate reply carries neither arm nor halt, run the same gate command once more and return "
             "that second reply in its place."
+            " Include in writes every new deliverable/summary file the ask requests (e.g. DELIVERY.md), not just code/tests."
         )
         if _declared:
             scout_closing_tail += (
@@ -10122,10 +10129,11 @@ def compose_ask_script(
         f"if (_testWanted) {{ await _runTests(); if (await _lateFoldAct()) {{ {_VERIFY_TEST_RESULT_VAR} = null; await _runTests(); }} }} "
         + ("await _runAcceptance(); " if accept_rows else "")
         + f"const _verifyTests = {_VERIFY_TEST_RESULT_VAR}; "
-        "const _isXsZeroDoc = String((typeof _gate !== 'undefined' ? _gate?.tshirt : undefined) ?? (typeof _manifest !== 'undefined' ? _manifest?.tshirt : undefined) ?? '').toUpperCase() === 'XS' && " + docs_zero_js + "; "
+        "const _isXsZeroDoc = String((typeof _gate !== 'undefined' ? (_gate?.tshirt ?? _gate?.arm) : undefined) ?? (typeof _manifest !== 'undefined' ? _manifest?.tshirt : undefined) ?? '').toUpperCase() === 'XS' && " + docs_zero_js + "; "
         "if (_isXsZeroDoc && typeof _reverifyJoined !== 'undefined' && !_reverifyJoined && typeof _joinReverify === 'function') { _reviewReverify = await _joinReverify(); _reverifyJoined = true; } "
         "const _rvObj = typeof _reviewReverify !== 'undefined' ? _reviewReverify : null; "
-        "const _reverifyClean = (typeof _reviewReused !== 'undefined' && _reviewReused) || !((Array.isArray(_rvObj?.unapplied) && _rvObj.unapplied.length) || (Array.isArray(_rvObj?.failing) && _rvObj.failing.length)); "
+        "const _rvPreSet = new Set((Array.isArray(_rvObj?.pre_existing) ? _rvObj.pre_existing : []).map(String)); "
+        "const _reverifyClean = (typeof _reviewReused !== 'undefined' && _reviewReused) || !((Array.isArray(_rvObj?.unapplied) && _rvObj.unapplied.length) || (Array.isArray(_rvObj?.failing) && _rvObj.failing.some((_f) => !_rvPreSet.has(String(_f))))); "
         "if (_isXsZeroDoc && (typeof _vMissing === 'undefined' || !_vMissing) && !(typeof _fhDeferred !== 'undefined' && _fhDeferred) && _testWanted && _verifyTests && _verifyTests.status === 'pass' && Number(_verifyTests.tests_run) > 0 && Number(_verifyTests.tests_failed || 0) === 0 && _reverifyClean) { "
         "_verify = { all_of_pm_ask: true, conflicts: [], late_rows: [], test: _verifyTests, items: _vOwedIds().map((id) => ({ id, status: 'met', wired: true, command: String(_verifyTests.command || 'verify.host_test_leg'), observed: String(_verifyTests.summary || 'pass'), evidence: String(_verifyTests.summary || 'verify.host_test_leg passed') }))"
         + (", judge: { status: 'met', differs_from_baseline: true, observation: String(_verifyTests.summary || 'verify.host_test_leg passed'), reason: 'XS host test leg and review passed', sidecar_path: null, observed: [{ kind: 'command', ref: String(_verifyTests.command || 'verify.host_test_leg'), result: String(_verifyTests.summary || 'pass') }], falsifier: { present: true, ran: true, verdict: 'pass', output: String(_verifyTests.summary || 'verify.host_test_leg passed'), output_anchor: String(_verifyTests.summary || 'verify.host_test_leg passed') } }" if judged else "")
@@ -10145,7 +10153,7 @@ def compose_ask_script(
         + _VERIFY_REPLY_MISSING_JS.replace("__REFIRE__", _refire_js(sizing_rel)).replace("__DIR__", _sidecar.sidecar_dir("ask", run_id, ASK_VERIFY_LABEL))
         + " } _verify = null; } return _verify; };",
         # A self-correction leg may have replaced the joined result; never rejoin the stale promise.
-        "    const _xsZeroDoc = String(_gate?.tshirt ?? _manifest?.tshirt ?? '').toUpperCase() === 'XS' && " + docs_zero_js + ";",
+        "    const _xsZeroDoc = String((_gate?.tshirt ?? _gate?.arm) ?? _manifest?.tshirt ?? '').toUpperCase() === 'XS' && " + docs_zero_js + ";",
         "    const _reverifyBeforeVerify = !_halted && _xsZeroDoc && !_reverifyJoined;",
         "    if (_reverifyBeforeVerify) { _reviewReverify = await _joinReverify(); _reverifyJoined = true; }",
         "    [_verify, _reviewReverify] = await Promise.all([!_halted ? _runVerify() : Promise.resolve(null), _reverifyJoined ? Promise.resolve(_reviewReverify) : _joinReverify()]);",
@@ -10170,7 +10178,7 @@ def compose_ask_script(
         *(
             [
                 f"    {_emit._FALSIFIER_RESULT_VAR} = (_verify && _verify.judge) ? "
-                f"_judgeRules(_verify.judge, {_GATED_LIST_JS}) : {unjudged};"
+                f"_judgeRules(_verify.judge, {_GATED_LIST_JS}, _verify) : {unjudged};",
             ]
             if judged
             else []

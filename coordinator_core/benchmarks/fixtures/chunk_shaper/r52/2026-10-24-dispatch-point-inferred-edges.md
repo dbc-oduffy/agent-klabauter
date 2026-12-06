@@ -10,16 +10,16 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
 - id: C1
   title: "Dispatch-point interface: detector registry, edge dataclass, pluggy detector"
   change_kind: code-edit
-  surface: example_retrieval_repo_core/dispatch_points.py
+  surface: project_rag_core/dispatch_points.py
   writes:
-    - example_retrieval_repo_core/dispatch_points.py
+    - project_rag_core/dispatch_points.py
     - tests/test_dispatch_points.py
   reads_at_head:
     - example_retrieval_repo_mcp/graph/schema.py
-    - example_retrieval_repo_core/addon_hookspecs_stable.py
+    - project_rag_core/addon_hookspecs_stable.py
     - example_retrieval_repo_priming/producers/reference_edge_producer.py
-    - example_retrieval_repo_core/symbol_extract/__init__.py
-    - example_retrieval_repo_core/symbol_extract/extract.py
+    - project_rag_core/symbol_extract/__init__.py
+    - project_rag_core/symbol_extract/extract.py
   queue_scope: project
   disposition: open
   traces_to_brief: "a reference to a dispatch point implies the things that"
@@ -321,7 +321,7 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
   body: |
     The capability's reachable entry — without this row the lane exists and no caller is
     told (§ Anti-scope). `registry.py` carries the per-tool `ProducerDependency` and the
-    routing notes that `example_retrieval_repo_instructions()` GENERATES its tables from, so this is
+    routing notes that `project_rag_instructions()` GENERATES its tables from, so this is
     the nav entry for a tool-shaped product.
 
       - `project_trace`'s `ProducerDependency.host(...)` gains `dispatch_point_producer`
@@ -329,7 +329,7 @@ plan_id: "pln-dispatch-point-inferred-edges-cd0a45"
         `start_layer='code'` traverses the structural reference graph including inferred
         dispatch-point edges — and that those edges are inferred.
       - `project_referencers`' entry is extended, not re-pointed: its asset lane stays
-        `ProducerDependency.addon_gated("example-retrieval-repo-ue-addon", "asset_registry")`, with
+        `ProducerDependency.addon_gated("project-rag-ue-addon", "asset_registry")`, with
         the code lane's host producers declared alongside per the already-resolved
         made-to-answer disposition, which is also what puts `dispatch_point_producer` into
         the `host_producer_ids` the server passes as `fetch_symbol_references`'

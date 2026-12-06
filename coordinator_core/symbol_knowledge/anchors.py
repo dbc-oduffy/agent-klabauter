@@ -2,7 +2,7 @@
 
 Reads example-retrieval-repo's structural store read-only (``rc_v1_symbols`` joined to ``rc_v1_symbol_scip`` on
 ``symbol_id``); never runs scip_python, never writes the store, never guesses. A name with zero or
-several distinct SCIP strings stays unresolved and is reported as a gap for example-retrieval-repo. Keys are
+several distinct SCIP strings stays unresolved and is reported as a gap for project-rag. Keys are
 split with ``freshness._in_module_segments`` so freshness and anchors address the same rows.
 """
 

@@ -24,7 +24,7 @@ CLAUSE_STALE_LINE = (
 )
 CLAUSE_ENUMERATION_LINE = (
     'For "what exists" use project_engine_list_modules or the listing tools, not semantic search; '
-    "example_retrieval_repo_instructions() maps the rest."
+    "project_rag_instructions() maps the rest."
 )
 # A failed search bootstrap is a degraded leg, never a halted one: the stale line above makes the
 # search a first call, and an agent reading it as mandatory aborts the review when the index is

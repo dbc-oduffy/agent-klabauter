@@ -5,7 +5,7 @@ Purpose: one ``git ls-files -s -z`` gives every tracked path and blob oid; a cac
 keeps ``doc oid -> extracted citations`` so only docs whose blob changed are read (one
 ``git cat-file --batch`` for those, none when nothing changed). Writes
 ``state/symbol-knowledge/workstate-index.json`` (symbol/file -> docs), the NDJSON edge batch
-``workstate-anchors.ndjson`` (``workstate_anchor`` lines for example-retrieval-repo's edge-batch door) and the
+``workstate-anchors.ndjson`` (``workstate_anchor`` lines for project-rag's edge-batch door) and the
 cache.
 
 Negative-spec:

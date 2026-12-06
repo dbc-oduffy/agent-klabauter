@@ -3,7 +3,7 @@
 apply() reads and writes one config file: the JSON-merged example-retrieval-repo entry in
 HostPlan.config_path. It never writes agy's hooks.json (wiring is DoE's). Other servers and top-level keys are preserved
 (values and order; whitespace is re-serialised). An existing example-retrieval-repo entry is never overwritten:
-equal to ours, or example-retrieval-repo's own `example-retrieval-repo-mcp` stdio launcher, it is current, otherwise
+equal to ours, or project-rag's own `project-rag-mcp` stdio launcher, it is current, otherwise
 drift. The one exception is an entry holding only our address under `url`, a key agy does not read: it moves to `serverUrl`. A config that is unreadable or not a JSON object, or
 whose mcpServers is not an object, is reported malformed and left byte-identical.
 """
@@ -77,14 +77,14 @@ def _atomic_write(path: Path, data: str) -> None:
 
 
 def _is_rag_stdio_launcher(entry: Any) -> bool:
-    """True for example-retrieval-repo's own stdio reconnect-shim entry: a `command` naming `example-retrieval-repo-mcp` (`.cmd` on win32), no `serverUrl`."""
+    """True for project-rag's own stdio reconnect-shim entry: a `command` naming `project-rag-mcp` (`.cmd` on win32), no `serverUrl`."""
     if not isinstance(entry, dict) or "serverUrl" in entry:
         return False
     command = entry.get("command")
     if not isinstance(command, str):
         return False
     name = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return name in ("example-retrieval-repo-mcp", "example-retrieval-repo-mcp.cmd")
+    return name in ("project-rag-mcp", "project-rag-mcp.cmd")
 
 
 def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:

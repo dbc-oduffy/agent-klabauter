@@ -56,7 +56,7 @@ def _briefs(repo_root: str | None, prompt_head: str = "BRIEF PRECEDENCE CLAUSE")
 def test_served_repo_reviewer_briefs_carry_clause(tmp_path, addon):
     out = _briefs(str(_repo(tmp_path, index=True, uproject=True)))
     assert "your training data on UE5 APIs is stale" in out
-    assert "example_retrieval_repo_instructions" in out
+    assert "project_rag_instructions" in out
     assert "BRIEF PRECEDENCE CLAUSE" in out
 
 

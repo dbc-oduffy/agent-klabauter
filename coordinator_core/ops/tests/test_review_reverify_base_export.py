@@ -70,3 +70,24 @@ def test_unmeasured_ids_are_not_excluded_from_blockers(world):
 def test_absent_param_keeps_legacy_shape(world):
     out = _call(world, failing=FAILING, sidecars=SIDECARS)
     assert "base_unmeasured" not in out
+
+
+def test_python_logging_error_line_is_rejected_while_genuine_pytest_lines_parse(world):
+    from coordinator_core.ops.review_reverify import _RED_LINE, _read_base_export
+
+    log_line = "ERROR    example-retrieval-repo.self-check:self_check.py:112 Self-check FAILED (PID 80004): index missing"
+    param_node = "path/to/test.py::test_x[param with spaces]"
+    err_node = "path/to/test.py::test_x"
+    collecting = "collecting path/to/test.py"
+    assert _RED_LINE.match(log_line) is None
+    assert _RED_LINE.match("ERROR    example-retrieval-repo.self-check:self_check.py:112 - dashed msg") is None
+    path = _export(
+        world,
+        "\n".join([
+            log_line,
+            f"FAILED {param_node} - reason",
+            f"ERROR {err_node}",
+            f"ERROR {collecting}",
+        ]),
+    )
+    assert _read_base_export(world, path) == {param_node, err_node, collecting}

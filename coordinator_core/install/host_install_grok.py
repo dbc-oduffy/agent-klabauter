@@ -297,8 +297,12 @@ def _grok_dir(home: Optional[Path], env: Mapping[str, str], platform: Optional[s
     return host_registry.home(spec, env, platform or sys.platform)
 
 
+LOCAL_ONLY_FILES = frozenset({".claude/settings.local.json"})
+LEGACY_MARKETPLACE = "coordinator-claude"
+
+
 def tree_digest(root: Path) -> Optional[str]:
-    """sha256 over every file's relative path and bytes under root (`.git` skipped); None when root is no directory."""
+    """sha256 over every file's relative path and bytes under root (`.git` and LOCAL_ONLY_FILES skipped); None when root is no directory."""
     root = Path(root)
     if not root.is_dir():
         return None
@@ -307,6 +311,8 @@ def tree_digest(root: Path) -> Optional[str]:
         dirnames[:] = sorted(d for d in dirnames if d != ".git")
         for name in sorted(filenames):
             path = Path(dirpath) / name
+            if path.relative_to(root).as_posix() in LOCAL_ONLY_FILES:
+                continue
             try:
                 data = path.read_bytes()
             except OSError:
@@ -348,6 +354,14 @@ def _clear(path: Path) -> None:
         path.unlink(missing_ok=True)
     else:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _legacy_stale(key: str, entry: dict) -> bool:
+    """True for a pre-rename `coordinator-claude-*` registration whose local source directory is gone."""
+    kind = entry.get("kind") if isinstance(entry.get("kind"), dict) else {}
+    origin = kind.get("source_path")
+    named = key.startswith(LEGACY_MARKETPLACE) or (isinstance(origin, str) and Path(origin).name == LEGACY_MARKETPLACE)
+    return named and not (isinstance(origin, str) and Path(origin).is_dir())
 
 
 def _real(path: object) -> str:
@@ -590,6 +604,9 @@ def reconcile_plugin(
     except OSError as exc:
         return PluginApply(PLUGIN_FAILED, name, (*notes, f"backup not written ({exc}); nothing changed"))
     failure: Optional[str] = None
+    if any(_legacy_stale(key, mine[key]) for key in stale):
+        code, out = run([*base, "marketplace", "remove", LEGACY_MARKETPLACE], env)
+        notes.append(f"stale {LEGACY_MARKETPLACE} marketplace " + ("removed" if code == 0 else f"not removed (exit {code})"))
     for _ in range(len(mine) + 1):
         if not _registered(grok_dir, name):
             break

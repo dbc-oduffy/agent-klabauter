@@ -67,9 +67,9 @@ _GROK_NO_RULES = ("--rules", "none")
 
 _MUSE_BASE = ("--disable-web-tools",)
 
-_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", "re:^example_retrieval_repo.*")
+_VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", "re:^project_rag.*")
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))
-_VIBE_READ_TOOLS = ("read_file", "re:^example_retrieval_repo.*")
+_VIBE_READ_TOOLS = ("read_file", "re:^project_rag.*")
 _VIBE_READ = tuple(tok for tool in _VIBE_READ_TOOLS for tok in ("--enabled-tools", tool))
 #: A relay child (op-relay, git-commit-agent) runs one `coordinator-invoke` and reads its
 #: staged prompt pointer (ask_staged_prompts): without read_file the pointer is denied by

@@ -561,8 +561,14 @@ def _leading_python(repo_root: Union[str, Path]) -> Optional[str]:
     return path if _unresolved(path) is None else None
 
 
+_DEFAULT_PATH_PYTHON = _path_python
+
+
 def _path_pythons(name: str) -> list[str]:
     """Every `name` on PATH across non-WindowsApps entries, in PATH order."""
+    if _path_python is not _DEFAULT_PATH_PYTHON:
+        hit = _path_python(name)
+        return [hit] if hit else []
     from coordinator_core.codex_runner.sandbox_preflight import is_windowsapps_path
 
     out: list[str] = []

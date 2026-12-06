@@ -130,8 +130,11 @@ def test_all_klabauter_rows_present():
     # destination `coordinator/scripts`, allowlist `normalize-env.py`,
     # `normalize-env.cmd`, `normalize-env.ps1`) was added in 60053280c0. Walked all
     # twelve rows; it admits no `state`, and no other row changed. 11 -> 12.
-    assert len(rows) == 12, (
-        f"expected 12 publish-mirror:agent_klabauter rows, found {len(rows)}: "
+    # Re-audited 2026-12-06: `agent-klabauter-coordinator-templates-bin` (source and
+    # destination `coordinator/templates/bin`, allowlist `_machine_local.py`) was
+    # added for C6b; it admits no `state`. 12 -> 13.
+    assert len(rows) == 13, (
+        f"expected 13 publish-mirror:agent_klabauter rows, found {len(rows)}: "
         f"{[r[0] for r in rows]} — re-audit this file's row-by-row rationale"
     )
 
@@ -162,10 +165,10 @@ def test_no_klabauter_allowlist_admits_state():
             f"this would carry agent-klabauter's working substrate into the mirror"
         )
 
-    # Re-audited 2026-11-17: `agent-klabauter-coordinator-scripts` declares a
-    # three-name allowlist and none is `state`. 10 -> 11 of 12.
-    assert checked_allowlisted == 11, (
-        f"expected 11 of the 12 agent_klabauter rows to declare an allowlist "
+    # Re-audited 2026-12-06: `agent-klabauter-coordinator-templates-bin` declares
+    # `_machine_local.py` and none is `state`. 11 -> 12 of 13.
+    assert checked_allowlisted == 12, (
+        f"expected 12 of the 13 agent_klabauter rows to declare an allowlist "
         f"(agent-klabauter-publish-repo-toplevel "
         f"deliberately has none), found {checked_allowlisted} — row shape has drifted, re-audit"
     )

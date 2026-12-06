@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""structural-index-refresh -- never-blocking ceremony hook for example-retrieval-repo's `ensure`.
+"""structural-index-refresh -- never-blocking ceremony hook for project-rag's `ensure`.
 
 Keeps `<repo>/.structural-index/` current by running example-retrieval-repo's
 `project_rag_scripts/structural_index_refresh.py ensure` at ceremony gates. Contract:

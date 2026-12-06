@@ -34,7 +34,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     `git --no-optional-locks diff --stat 3e5b7e2858a854abb9483f22df7790aacc2b8bbf c933c156 --
     example_retrieval_repo_mcp/tools/symbol_references.py tests/test_cpp_symbol_lite_fallback.py` is EMPTY —
     the suspect module and the failing test file are byte-identical at the baseline commit and at
-    HEAD. Only commit `d895bedf` (example_retrieval_repo_core/dispatch_points.py plus the pluggy fixtures)
+    HEAD. Only commit `d895bedf` (project_rag_core/dispatch_points.py plus the pluggy fixtures)
     separates the two trees' code. So the live-vs-baseline delta on this lane is exactly the
     UNCOMMITTED hunks, and "is the symbol_references.py edit at fault" is answerable by comparing
     the test's behaviour with and without those hunks — not by reconstructing an old tree.
@@ -80,7 +80,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     with dependencies resolvable, and that at least one test in the file PASSES there (the file
     has 15 tests; a 15/15-red export is a broken environment, not a baseline). Whatever the route,
     PROVE the modules resolved where intended (print `example_retrieval_repo_mcp.__file__` and
-    `example_retrieval_repo_core.__file__`), because a run that silently imported the live tree proves
+    `project_rag_core.__file__`), because a run that silently imported the live tree proves
     nothing and reads identically. Write nothing outside `<repo>/scratch/` and remove any export
     at close-out: reviewer finding-1 asked for `scratch/baseline-check` (left on disk by the prior
     run) to be deleted, and `scratch/c5-base`, `scratch/verify-base` and `scratch/stage-readers`
@@ -91,7 +91,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     DELIVERY.md's section "C++ lite fallback: measured, pre-existing, not fixed here" already
     records a baseline run: `git archive` of 3e5b7e2858a854abb9483f22df7790aacc2b8bbf into
     `scratch/baseline-check` (still on disk), pytest run from inside it, both
-    `example_retrieval_repo_mcp.__file__` and `example_retrieval_repo_core.__file__` printed and resolving to the export,
+    `example_retrieval_repo_mcp.__file__` and `project_rag_core.__file__` printed and resolving to the export,
     result `9 failed, 6 passed`, live tree giving the identical 9. Start from that, not from zero:
     re-run the recorded route and attach the output. Two things follow. First, 6 of the file's 15
     tests PASS in that export, which already discharges the validity check above — the export is not
@@ -302,7 +302,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     is a reachable state here, and express the answer in one place. The same `.producer`-on-None
     shape appears test-side in tests/test_dispatch_point_routing.py and is C10's — the two rows
     must reach the SAME answer, so whichever runs first records the contract decision and the other
-    cites it. This file also generates the `example_retrieval_repo_instructions()`
+    cites it. This file also generates the `project_rag_instructions()`
     routing table that advertises the code lane — the plan's one capability is reachable only
     through it, so a guard that turns an unknown route into a silently dropped table row
     would un-deliver the capability. Register the producer; never edit the collection builder
@@ -351,7 +351,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
   writes:
     - docs/wiki/DIRECTORY_GUIDE.md
     - docs/wiki/dispatch-point-inference/dispatch-point-inference.md
-    - example_retrieval_repo_core/dispatch_points.py
+    - project_rag_core/dispatch_points.py
     - example_retrieval_repo_priming/manifest.yaml
     - example_retrieval_repo_priming/producers/dispatch_point_producer.py
     - tests/acl/test_read_surface_completeness.py
@@ -377,7 +377,7 @@ plan_id: "pln-land-the-dispatch-point-inferr-d51e83"
     different four non-feature entries — see census row 3). The untracked
     `docs/wiki/dispatch-point-inference/` below is the directory porcelain prints; the declared
     path is the file it contains, as this row's `writes:` spells it:
-      modified  — docs/wiki/DIRECTORY_GUIDE.md, example_retrieval_repo_core/dispatch_points.py,
+      modified  — docs/wiki/DIRECTORY_GUIDE.md, project_rag_core/dispatch_points.py,
                   example_retrieval_repo_mcp/tools/live.py, example_retrieval_repo_mcp/tools/registry.py,
                   example_retrieval_repo_mcp/tools/symbol_references.py, example_retrieval_repo_priming/manifest.yaml,
                   example_retrieval_repo_priming/producer_fingerprint.py,

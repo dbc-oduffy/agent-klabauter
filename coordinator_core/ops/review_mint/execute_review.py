@@ -1703,6 +1703,8 @@ def _reverify_phase(
         " const worker = _hostReverify && _hostReverify.status_before !== 'fail' ? null :"
         f" await {_degrading(call, _reverify_worker_on_error_js(agent_type))};"
         " const r = _hostReverify ? { ...worker, ..._hostReverify,"
+        " failing: worker?.failing ?? _hostReverify.failing,"
+        " failing_detail: worker?.failing_detail ?? _hostReverify.failing_detail,"
         " reverted: worker?.reverted ?? _hostReverify.reverted,"
         " status_after: worker?.status_after ?? null,"
         " ...Object.fromEntries(['not_run','pre_existing','passed_alone','passed_at_base'].map("

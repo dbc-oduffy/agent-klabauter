@@ -105,7 +105,7 @@ def test_matching_serverurl_with_extra_keys_is_current_and_untouched(tmp_path: P
 
 @pytest.mark.parametrize(
     "command",
-    ["rag/bin/example-retrieval-repo-mcp", "rag\\bin\\example-retrieval-repo-mcp.cmd"],
+    ["rag/bin/project-rag-mcp", "rag\\bin\\project-rag-mcp.cmd"],
 )
 @pytest.mark.parametrize("check", [False, True])
 def test_rag_stdio_launcher_is_current_and_byte_identical(tmp_path: Path, command: str, check: bool) -> None:
@@ -121,8 +121,8 @@ def test_rag_stdio_launcher_is_current_and_byte_identical(tmp_path: Path, comman
 @pytest.mark.parametrize(
     "entry",
     [
-        {"command": "/usr/bin/example-retrieval-repo-mcp-evil"},
-        {"command": "/x/example-retrieval-repo-mcp", "serverUrl": "http://127.0.0.1:9999/mcp"},
+        {"command": "/usr/bin/project-rag-mcp-evil"},
+        {"command": "/x/project-rag-mcp", "serverUrl": "http://127.0.0.1:9999/mcp"},
         {"serverUrl": "http://127.0.0.1:9999/mcp"},
         {"serverUrl": "http://127.0.0.1:9999/mcp", "disabled": False},
         {"command": "project-rag", "args": ["serve"]},

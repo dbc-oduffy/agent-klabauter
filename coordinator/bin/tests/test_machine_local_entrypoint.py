@@ -137,3 +137,37 @@ def test_entrypoint_read_verbs_match_the_kernel_main_guard(entry) -> None:
     assert literal is not None
     verbs = frozenset(v.strip().strip('"') for v in literal.group(1).split(","))
     assert verbs == entry._READ_VERBS
+
+
+@pytest.mark.parametrize("env_mode", ["canonical", "unset", "stale_legacy"])
+def test_entrypoint_reader_selection_canonical_unset_and_stale_legacy_env(
+    entry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], env_mode: str
+) -> None:
+    """C6b Machine-a proof matrix: canonical .agent-coordinator-settings wins under
+    explicit canonical env, unset env, and inherited stale legacy COORDINATOR_SETTINGS_HOME."""
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    canonical_ml = tmp_path / ".agent-coordinator-settings" / "machine-local"
+    legacy_ml = tmp_path / ".coordinator-claude-settings" / "machine-local"
+    content_dir = tmp_path / "content-root-fixture"
+    canonical_ml.mkdir(parents=True)
+    legacy_ml.mkdir(parents=True)
+    content_dir.mkdir(parents=True)
+    (canonical_ml / "registry.local.toml").write_text(
+        f'schema_version = 1\n[paths]\nscratch_root = "/scratch-fixture"\n[repos]\ncontent_root = {content_dir.as_posix()!r}\n',
+        encoding="utf-8",
+    )
+    (legacy_ml / "registry.local.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    if env_mode == "canonical":
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / ".agent-coordinator-settings"))
+    elif env_mode == "unset":
+        monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    else:
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / ".coordinator-claude-settings"))
+
+    assert entry.main(["get", "paths.scratch_root"]) == 0
+    assert capsys.readouterr().out.strip() == "/scratch-fixture"
+    assert entry.main(["get", "repos.content_root"]) == 0
+    assert Path(capsys.readouterr().out.strip()) == content_dir
+

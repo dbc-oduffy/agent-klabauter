@@ -497,16 +497,21 @@ def _spawn_captured(cmd, env, *, cwd=None):
     return done.returncode, done.stdout, done.stderr
 
 
-def _run_agy_guarded(cmd, env, spawn_captured, *, cwd=None):
+def _run_agy_guarded(cmd, env, spawn_captured, *, cwd=None, spawn=_spawn):
     """Run an agy stage over hash-watched grant dirs; (code, refusal paths).
 
     The stage's output is held and released only when no granted file changed; a changed file discards
-    it and returns the paths for the typed `agy_grant_tamper` refusal.
+    it and returns the paths for the typed `agy_grant_tamper` refusal. When `watched` is empty (unsandboxed),
+    stream stdio directly via `spawn` so stream-json events flush live.
     """
     from coordinator_core import agy_grant_guard
 
     dirs = [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == "--add-dir"]
     watched = [Path(d) for d in dirs if Path(d) in set(agy_grant_guard.grant_dirs(env))]
+    if not watched and spawn_captured is _spawn_captured:
+        if cwd and spawn is _spawn:
+            return spawn(cmd, env, cwd=cwd), []
+        return spawn(cmd, env), []
     before = agy_grant_guard.snapshot(watched)
     if cwd and spawn_captured is _spawn_captured:
         code, out, err = spawn_captured(cmd, env, cwd=cwd)
@@ -773,7 +778,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             platform=platform,
         )
         try:
-            code, tampered = _run_agy_guarded(cmd, agy_env, spawn_captured, cwd=cwd)
+            code, tampered = _run_agy_guarded(cmd, agy_env, spawn_captured, cwd=cwd, spawn=spawn)
         finally:
             cleanup_agy_child(agy_ctx)
         if tampered:

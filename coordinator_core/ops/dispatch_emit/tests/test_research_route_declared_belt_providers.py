@@ -25,7 +25,7 @@ RUN = "warp-2026-12-03-research-route-aaaaaa"
 SIZING = "state/sizings/2026-12/s.yaml"
 SCRATCH = "state/scratch/research-run"
 GAME_DEV = "game-dev"
-ADDON = "example-retrieval-repo-ue-addon"
+ADDON = "project-rag-ue-addon"
 AGENTS = {
     f"{GAME_DEV}:planner": {"model": "sonnet"}, f"{GAME_DEV}:aligner": {"model": "sonnet"},
     f"{ADDON}:planner": {"model": "sonnet"}, f"{ADDON}:aligner": {"model": "sonnet"},
@@ -123,7 +123,7 @@ def test_a_plan_run_with_real_non_ue_writes_owes_only_pre_planning(ue_repo: Path
         ue_repo.as_posix(), sizing_rel=SIZING, tshirt="M", writes=["scripts/a.py"], research=False,
     )
     assert plan_run is not None and plan_run.end == ()
-    assert {p["plugin"] for p in plan_run.pre} == {"game-dev", "example-retrieval-repo-ue-addon"}
+    assert {p["plugin"] for p in plan_run.pre} == {"game-dev", "project-rag-ue-addon"}
     reply = _gate(ue_repo, "end-of-run", [], writes=["scripts/a.py"])
     assert reply["verdict"] == "ok", reply
     assert _gate(ue_repo, "pre-planning", [], writes=["scripts/a.py"]).get("cause") != "declaration_missing"

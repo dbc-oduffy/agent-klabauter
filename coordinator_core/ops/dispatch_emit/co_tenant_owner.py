@@ -159,13 +159,11 @@ def work_landed_at_head(root: Path, run_id: str) -> bool:
 _STAMP = re.compile(r"\d{8}T\d{6}")
 
 
-def _landed_successor(root: Path, run_id: str, sizing_rel: object) -> Optional[str]:
-    """A later run of `run_id`'s sizing whose run-stage reads `landed`, or reads `halted` with its work landed
-    at HEAD (`work_landed_at_head`: a hand-landed run), else None: its record dirs are
-    `warp-<sizing stem>-<stamp>-<hex>` or `ask-<stamp>-<sizing hex>` with a stamp past `run_id`'s. One
-    directory listing, one stage read per name match; no spawn."""
+def _later_runs(root: Path, run_id: str, sizing_rel: object) -> list:
+    """Later runs of `run_id`'s sizing, oldest first: record dirs `warp-<sizing stem>-<stamp>-<hex>` or
+    `ask-<stamp>-<sizing hex>` with a stamp past `run_id`'s. One directory listing; no spawn."""
     if not isinstance(sizing_rel, str) or not sizing_rel:
-        return None
+        return []
     rel = sizing_rel.replace("\\", "/")
     stem = PurePosixPath(rel).stem
     hexes = run_lineage.sizing_hexes([rel])
@@ -174,13 +172,21 @@ def _landed_successor(root: Path, run_id: str, sizing_rel: object) -> Optional[s
         with os.scandir(record_dir(root, run_id).parent) as it:
             names = sorted(e.name for e in it)
     except (OSError, ValueError):
-        return None
+        return []
+    out = []
     for name in names:
         stamp = (_STAMP.findall(name) or [""])[-1]
         if name == run_id or not stamp or stamp <= mine:
             continue
-        if not (name.startswith(f"warp-{stem}-") or (name.startswith("ask-") and name.rsplit("-", 1)[-1] in hexes)):
-            continue
+        if name.startswith(f"warp-{stem}-") or (name.startswith("ask-") and name.rsplit("-", 1)[-1] in hexes):
+            out.append((stamp, name))
+    return [name for _stamp, name in sorted(out)]
+
+
+def _landed_successor(root: Path, run_id: str, sizing_rel: object) -> Optional[str]:
+    """A later run of `run_id`'s sizing whose run-stage reads `landed`, or reads `halted` with its work landed
+    at HEAD (`work_landed_at_head`: a hand-landed run), else None. One stage read per later run."""
+    for name in _later_runs(root, run_id, sizing_rel):
         stage = (ask_contract.read_run_stage(root, name) or {}).get("stage")
         if stage == "landed" or (stage == "halted" and work_landed_at_head(root, name)):
             return name

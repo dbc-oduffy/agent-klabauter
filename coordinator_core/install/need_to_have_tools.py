@@ -315,7 +315,14 @@ def _plugin_operator_true(key: str, committed: dict, doc: dict, trec: dict | Non
     return not (rec is not None and rec["state"] != "taken_over" and _ours(rec, cur))
 
 
-def _repo_items(slug: str, root: Path, committed: dict, doc: dict, trec: dict | None) -> list[_Item]:
+def _is_plugin_source(root: Path) -> bool:
+    """A plugin-source or publish-mirror clone: its tree is the installed bytes, so a write breaks byte parity."""
+    return any((root / name).exists() for name in (".claude-plugin", ".codex-plugin", "PUBLISH_MIRROR"))
+
+
+def _repo_items(
+    slug: str, root: Path, committed: dict, doc: dict, trec: dict | None, box_has_ue: bool = True
+) -> list[_Item]:
     ue = _is_ue(root)
     items = [
         _Item(
@@ -324,6 +331,8 @@ def _repo_items(slug: str, root: Path, committed: dict, doc: dict, trec: dict | 
             _ABSENT if _is_example_store_repo(slug, root) else True,
         )
     ]
+    if not box_has_ue:
+        return items
     keys = _plugin_keys()
     for key in keys:
         items.append(_Item(f"enabledPlugins.{key}", ("enabledPlugins", key), True if ue else False))
@@ -470,6 +479,7 @@ def _get_path(doc: dict, path: tuple[str, ...]) -> object:
 def _targets(repos: dict[str, Path], config_dir: Path) -> Iterator[tuple]:
     """Yield (label, target, root or None, items_for, committed, skip reason)."""
     config_resolved = config_dir.resolve()
+    box_has_ue = any(_is_ue(Path(r)) for r in repos.values() if not _is_plugin_source(Path(r)))
     yield (
         "user",
         config_dir / "settings.json",
@@ -483,12 +493,15 @@ def _targets(repos: dict[str, Path], config_dir: Path) -> Iterator[tuple]:
         if (root / ".claude").resolve() == config_resolved:
             yield slug, root / ".claude" / "settings.local.json", root, None, {}, ".claude is the Claude config directory"
             continue
+        if _is_plugin_source(root):
+            yield slug, root / ".claude" / "settings.local.json", root, None, {}, "plugin-source or publish-mirror clone"
+            continue
         committed = _read_committed(root)
         yield (
             slug,
             root / ".claude" / "settings.local.json",
             root,
-            (lambda s, r, c: lambda doc, trec: _repo_items(s, r, c, doc, trec))(slug, root, committed),
+            (lambda s, r, c: lambda doc, trec: _repo_items(s, r, c, doc, trec, box_has_ue))(slug, root, committed),
             committed,
             None,
         )

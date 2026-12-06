@@ -1034,7 +1034,7 @@ def _emit_default_mcp_notice(plugin: str, mcp_pid: str) -> None:
     eprint(f"NOTICE: refresh staged successfully; {plugin} MCP server must be restarted")
     if mcp_pid:
         eprint(f"       to take effect. Current MCP server PID: {mcp_pid} (kill it via")
-        eprint("       /example-retrieval-repo:doctor or restart Claude Code).")
+        eprint("       /project-rag:doctor or restart Claude Code).")
     else:
         eprint("       to take effect.")
     eprint("       Embed sidecar will self-evict at idle timeout (300s/1800s).")
@@ -1049,7 +1049,7 @@ def _emit_host_mcp_notice(plugin: str, mcp_pid: str) -> None:
     eprint("       HOST MCP server (example-retrieval-repo) to be restarted to take effect.")
     if mcp_pid:
         eprint(f"       Current HOST MCP server PID: {mcp_pid} (kill it via")
-        eprint("       /example-retrieval-repo:doctor or restart Claude Code).")
+        eprint("       /project-rag:doctor or restart Claude Code).")
     eprint("       Embed sidecar will self-evict at idle timeout (300s/1800s).")
     eprint("       __pycache__/ bytecode is mtime-invalidated automatically.")
     eprint(bar)

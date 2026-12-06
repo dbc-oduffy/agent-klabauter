@@ -1385,3 +1385,18 @@ def test_zero_collected_deadline_is_not_rerun_in_place(repo, monkeypatch):
     data = tlr.run([PASS_ID], base_sha=None, head_sha=None, base_export_out=None, budget_s=30.0, cwd=str(repo))
     assert data["zero_run_cause"] == "zero-collected"
     assert len(calls) == 1 and tlr.LEG_RETRIED_KEY not in data
+
+
+def test_reds_rejects_python_logging_lines_and_keeps_genuine_pytest_ids():
+    lines = [
+        "ERROR    example-retrieval-repo.self-check:self_check.py:112 Self-check FAILED (PID 80004): index missing",
+        "ERROR    example-retrieval-repo.self-check:self_check.py:112 - dashed log",
+        "FAILED path/to/test.py::test_x[param with spaces] - reason",
+        "ERROR path/to/test.py::test_x",
+        "ERROR collecting path/to/test.py",
+    ]
+    assert tlr._reds(lines) == {
+        "path/to/test.py::test_x[param with spaces]": "reason",
+        "path/to/test.py::test_x": "",
+        "collecting path/to/test.py": "",
+    }
