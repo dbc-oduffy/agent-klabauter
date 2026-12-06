@@ -194,10 +194,11 @@ def handle(payload: dict, env: dict, *, plugin_root=None) -> dict:
         return _notice(_STEERING_RULES if event == "PreCompact" else
                        "Compaction completed. Role and Unreal retrieval context is restored by the native SessionStart compact hook. " + _STEERING_RULES)
     if event in ("UserPromptSubmit", "PostToolUse"):
-        from coordinator_core.host_hooks.session_context import load_adapter
+        from coordinator_core.host_hooks.session_context import hook_context_output, load_adapter
         adapter = load_adapter(plugin_root)
-        text = adapter.event_advisory(payload, role())
+        caller_role = role()
+        text = adapter.event_advisory(payload, caller_role)
         if not text:
             return {}
-        return {"hookSpecificOutput":{"hookEventName":event, "additionalContext":text}}
+        return hook_context_output(payload, caller_role, text, adapter)
     return {}

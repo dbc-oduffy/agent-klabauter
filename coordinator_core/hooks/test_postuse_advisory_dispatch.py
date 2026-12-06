@@ -608,3 +608,21 @@ def test_advisory_state_falls_back_to_the_legacy_top_level_file(tmp_path):
     session_id = "test-session-legacy-state"
     (tmp_path / f"advisory-hook-state-{session_id}.json").write_text('{"throttle_last_check": 7.0}')
     assert pad._load_advisory_state(_managed(), session_id) == {"throttle_last_check": 7.0}
+
+
+def test_an_edit_routed_with_no_repo_root_records_its_hashed_write_touch(tmp_path):
+    """The op is keyed scope "none", so dispatch passes repo_root=None; the write must still be recorded."""
+    import subprocess
+
+    from coordinator_core.session import touch_record
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    target = repo / "a.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+    sid = "sess-postuse-touch"
+    params = {"session_id": sid, "tool_name": "Edit", "cwd": str(repo), "hook_event_name": "PostToolUse",
+              "tool_input": {"file_path": str(target), "old_string": "0", "new_string": "1"}, "tool_response": {}}
+    asyncio.run(pad._handler(params, repo_root=None))
+    assert touch_record.last_seen_hash(sid, "a.py", repo) == touch_record.compute_content_hash(target)

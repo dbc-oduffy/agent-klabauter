@@ -39,9 +39,11 @@ def test_drift_refreshes_installed_copy_and_throttles(tmp_path):
     (dest / "unimatrix-bridge.py").write_text("old\n")
     (src / "unimatrix-install.py").write_text(
         "import shutil, pathlib\n"
-        "def install_scripts(s, d):\n"
+        "def refresh_installed_copy(s, d, say):\n"
         "    for p in pathlib.Path(s).glob('unimatrix-*.py'):\n"
-        "        shutil.copy2(p, pathlib.Path(d) / p.name)\n")
+        "        shutil.copy2(p, pathlib.Path(d) / p.name)\n"
+        "    say('router restart: ok')\n"
+        "    return {'copied': [], 'router': {}}\n")
     assert al.installed_copy_drift(src, dest) == ["unimatrix-bridge.py"]
 
     class Roster:
@@ -53,6 +55,7 @@ def test_drift_refreshes_installed_copy_and_throttles(tmp_path):
     clock = [1000.0]
     assert al.refresh_installed_copies(Roster, now=lambda: clock[0], clone_bin=lambda h: src) == []
     assert (dest / "unimatrix-bridge.py").read_text() == "new\n"
+    assert "router restarted" in (dest / "autolink.log").read_text()
     (dest / "unimatrix-bridge.py").write_text("old\n")
     clock[0] += 10
     al.refresh_installed_copies(Roster, now=lambda: clock[0], clone_bin=lambda h: src)
@@ -60,3 +63,19 @@ def test_drift_refreshes_installed_copy_and_throttles(tmp_path):
     clock[0] += al.COPIES_CHECK_SECONDS
     al.refresh_installed_copies(Roster, now=lambda: clock[0], clone_bin=lambda h: src)
     assert (dest / "unimatrix-bridge.py").read_text() == "new\n"
+
+
+def test_drift_covers_unimatrix_package(tmp_path):
+    al = _load("unimatrix_autolink_pkg_drift", "unimatrix-autolink.py")
+    src, dest = tmp_path / "clone", tmp_path / "home" / "unimatrix"
+    for d in (src, dest):
+        (d / "_unimatrix").mkdir(parents=True)
+        (d / "_unimatrix" / "proc.py").write_text("same\n")
+        (d / "_unimatrix" / "__pycache__").mkdir()
+    assert al.installed_copy_drift(src, dest) == []
+    (dest / "_unimatrix" / "proc.py").write_text("hand edit\n")
+    (src / "_unimatrix" / "protocol.py").write_text("new module\n")
+    (src / "_unimatrix" / "__pycache__" / "x.py").write_text("skip\n")
+    assert al.installed_copy_drift(src, dest) == ["_unimatrix/proc.py", "_unimatrix/protocol.py"]
+    (dest / "_unimatrix" / "stale_only.py").write_text("not in clone\n")
+    assert "_unimatrix/stale_only.py" not in al.installed_copy_drift(src, dest)

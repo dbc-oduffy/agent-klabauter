@@ -12,6 +12,7 @@ import pytest
 
 BRIDGE = Path(__file__).resolve().parents[1] / "coordinator-external-session.py"
 STAMP = b"test-stamp\n"
+SOURCE_HEAD = b"sha:0123456789abcdef0123456789abcdef01234567\n"
 
 
 @pytest.fixture
@@ -19,11 +20,12 @@ def engine(tmp_path, monkeypatch):
     root = tmp_path / "engine"
     (root / "coordinator_core").mkdir(parents=True)
     (root / "coordinator_core" / "_engine_stamp").write_bytes(STAMP)
+    (root / "coordinator_core" / "_engine_source_head").write_bytes(SOURCE_HEAD)
     from coordinator_core.warm import skew
     # external-constraint: Unix socket paths include the runtime base and must fit sockaddr_un.
     with tempfile.TemporaryDirectory(dir=tmp_path if os.name == "nt" else "/tmp") as base:
         monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", base)
-        yield root, skew.stamp_token(STAMP)
+        yield root, skew.compute_client_token(root)
 
 
 class FakeServer:

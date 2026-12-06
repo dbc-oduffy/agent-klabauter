@@ -19,11 +19,12 @@ import tempfile
 
 BASE = "ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
 PATCH = Path(__file__).with_name("darwin-private-diagnostics.patch")
+MANAGED_ROLE_PATCH = Path(__file__).with_name("darwin-private-managed-em-role.patch")
 # Upstream's release tag changed workspace versions without refreshing Cargo.lock.
 RESOLVED_LOCK = "05c5b672b121ec8aac65a2a5d642a6a0a3cb37bfe08d491f62a1808a7c08ad1f"
 
 
-def build(source, settings, directory, config, *, host_submit=False):
+def build(source, settings, directory, config, *, host_submit=False, managed_em_role_hooks=None):
     if sys.platform != "darwin":
         raise SystemExit("darwin-only endpoint")
     if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
@@ -35,10 +36,26 @@ def build(source, settings, directory, config, *, host_submit=False):
     if (subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != BASE
             or subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=all"])):
         raise SystemExit("a clean dedicated checkout of " + BASE + " is required")
-    subprocess.run([*git, "apply", str(PATCH)], check=True)
+    managed_hooks = None
+    if managed_em_role_hooks is not None:
+        if not host_submit:
+            raise SystemExit("managed EM role projection requires a private host-submit generation")
+        managed_hooks = json.loads(managed_em_role_hooks.read_bytes())
+        keys = {"hooks_path", "startup_command", "prompt_command"}
+        if (not isinstance(managed_hooks, dict) or set(managed_hooks) != keys
+                or any(not isinstance(value, str) or not value for value in managed_hooks.values())
+                or not Path(managed_hooks["hooks_path"]).is_absolute()):
+            raise SystemExit("managed EM role hooks require an absolute hooks_path and both exact commands")
+    patches = [str(PATCH)]
+    if managed_hooks is not None:
+        patches.append(str(MANAGED_ROLE_PATCH))
+    subprocess.run([*git, "apply", *patches], check=True)
     workspace = source / "codex-rs"
     env = {**os.environ, "CODEX_BUILD_PRIVATE_DIAGNOSTIC_DIRECTORY": str(directory)}
     env.pop("CODEX_BUILD_HOST_SUBMIT_V1", None)
+    env.pop("CODEX_BUILD_MANAGED_EM_HOOKS", None)
+    if managed_hooks is not None:
+        env["CODEX_BUILD_MANAGED_EM_HOOKS"] = json.dumps(managed_hooks, sort_keys=True)
     if host_submit:
         env["CODEX_BUILD_HOST_SUBMIT_V1"] = "1"
     cargo = ["cargo", *(["--config", str(config.resolve())] if config else [])]
@@ -80,5 +97,12 @@ if __name__ == "__main__":
     parser.add_argument("--cargo-config", type=Path)
     parser.add_argument("--host-submit", action="store_true",
                         help="install the v1 submit client and a native build scoped to submit.sock")
+    parser.add_argument(
+        "--managed-em-role-hooks", type=Path,
+        help="offline treatment: pin the managed hooks_path, startup_command and prompt_command from a private profile",
+    )
     args = parser.parse_args()
-    build(args.source.resolve(), args.settings_home.resolve(), args.socket_directory, args.cargo_config, host_submit=args.host_submit)
+    build(
+        args.source.resolve(), args.settings_home.resolve(), args.socket_directory, args.cargo_config,
+        host_submit=args.host_submit, managed_em_role_hooks=args.managed_em_role_hooks,
+    )

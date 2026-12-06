@@ -2,8 +2,8 @@
 """Codex lifecycle bridge: one stdlib round trip to the warm engine's external_session.handle op.
 
 Imports no coordinator_core module and spawns no server. Any miss prints a typed
-`{"systemMessage": "<hook>: degraded: <ExcType>: <detail>"}` advisory and a stderr line and exits 0, so a Codex turn is never blocked. The endpoint derivation below mirrors
-`coordinator_core.warm.election` / `skew` (pipe on Windows, unix socket elsewhere) and must
+`{"systemMessage": "<hook>: degraded: <ExcType>: <detail>"}` advisory and a stderr line and exits 0, so a Codex turn is never blocked. The endpoint and token derivation below mirror
+`coordinator_core.warm.election` / `skew.compute_client_token` (pipe on Windows, unix socket elsewhere) and must
 change with them.
 """
 from __future__ import annotations
@@ -103,7 +103,11 @@ def _open(endpoint: str) -> BinaryIO:
 
 
 def _round_trip(root: Path, request: dict) -> dict:
-    token = hashlib.sha1(b'engine-stamp:' + (root / 'coordinator_core' / '_engine_stamp').read_bytes()).hexdigest()[:16]
+    # invariant: mirrors `skew.compute_client_token` -- the token hashes `_engine_source_head`, never `_engine_stamp`.
+    core = root / 'coordinator_core'
+    if not (core / '_engine_stamp').read_bytes():
+        raise FileNotFoundError(f'unstamped engine root {root}')
+    token = hashlib.sha1(b'engine-stamp:' + (core / '_engine_source_head').read_bytes()).hexdigest()[:16]
     request['_engine_token'] = token
     endpoint = _endpoint(root, token)
     try:

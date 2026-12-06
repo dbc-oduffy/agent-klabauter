@@ -411,3 +411,23 @@ def test_lifecycle_cannot_overwrite_newer_workflow_progress(monkeypatch: pytest.
         ("SubagentStop", "C:/child-b.jsonl"),
     ]
     assert not op._active_sessions and not op._pending_refreshes
+
+
+def test_private_prompt_provenance_preserves_hook_output(monkeypatch, em):
+    import hashlib
+    from types import SimpleNamespace
+
+    from coordinator_core.host_hooks import session_context
+
+    body = "EM context"
+    adapter = SimpleNamespace(
+        event_advisory=lambda _payload, _role: body, managed_em_role=lambda _payload: body,
+    )
+    monkeypatch.setattr(session_context, "load_adapter", lambda *_: adapter)
+    payload = {"hook_event_name": "UserPromptSubmit", "session_id": SID}
+    ordinary = life.handle(payload, {})["hookSpecificOutput"]
+    assert ordinary == {"hookEventName": "UserPromptSubmit", "additionalContext": body}
+    private = life.handle({**payload, "coordinator_managed_context": "em-role-v1"}, {})["hookSpecificOutput"]
+    assert private == {**ordinary, "coordinatorEmRole": {
+        "offset": 0, "length": len(body.encode()), "sha256": hashlib.sha256(body.encode()).hexdigest(),
+    }}

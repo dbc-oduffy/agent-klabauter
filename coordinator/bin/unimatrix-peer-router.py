@@ -1384,6 +1384,9 @@ class Registration:
             # Explicit router-owned binding, also for legacy display names.
             # Do not invent an engine-owned alias, role or parent identity.
             self.data['target'] = native_target
+            # invariant: the face carries the peer row's recorded holder, so `registry_liveness.peer_gone` judges the
+            # face as the router judges the row; a `codex --remote` TUI leaves its thread lock to an app-server.
+            self.data.update({k: peer[k] for k in ('codexPid', 'codexProcStart') if k in peer})
         if isinstance(peer, dict) and 'address_version' in peer:
             address = _contract().owned_codex_address(peer, peer.get('target'))
             if vendor != 'codex' or address['name'] != name:
@@ -3886,7 +3889,8 @@ class Router:
             if server:
                 server.close()
                 _unlink(reg.endpoint)
-            reg.remove()
+            if reg is not None:
+                reg.remove()
         self.transport_sources.pop(name, None)
         self.transport_targets.pop(name, None)
         self.fd_budget.release(name)

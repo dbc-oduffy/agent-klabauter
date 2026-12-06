@@ -218,7 +218,17 @@ def installed_copy_drift(src_bin, dest):
 
     Only files the box already installed are compared: a clone script it never vendored is not drift."""
     names = [p.name for p in dest.glob("*.py")] + [f"lib/{p.name}" for p in (dest / "lib").glob("*.py")]
-    return sorted(n for n in names if (src_bin / n).is_file() and _digest(src_bin / n) != _digest(dest / n))
+    drift = {n for n in names if (src_bin / n).is_file() and _digest(src_bin / n) != _digest(dest / n)}
+    # invariant: mirrors install_scripts, which copies every _unimatrix/**/*.py (minus __pycache__) from the clone
+    for root, only_installed in ((src_bin, False), (dest, True)):
+        for p in (root / "_unimatrix").rglob("*.py"):
+            rel = p.relative_to(root)
+            if "__pycache__" in rel.parts:
+                continue
+            if not only_installed or (src_bin / rel).is_file():
+                if _digest(src_bin / rel) != _digest(dest / rel):
+                    drift.add(rel.as_posix())
+    return sorted(drift)
 
 
 def _clone_bin(home):
@@ -234,7 +244,7 @@ def _clone_bin(home):
     return src if src is not None and (src / "unimatrix-install.py").is_file() else None
 
 
-def refresh_installed_copies(roster, now=time.time, clone_bin=_clone_bin):
+def refresh_installed_copies(roster, now=time.time, clone_bin=_clone_bin) -> list:
     """Re-copy installed unimatrix scripts that drifted from the klabauter clone; at most once per COPIES_CHECK_SECONDS.
 
     Trap: the clone moves under a long-lived box (git pull, reconcile) while the SessionStart freshness leg
@@ -258,11 +268,15 @@ def refresh_installed_copies(roster, now=time.time, clone_bin=_clone_bin):
             spec = importlib.util.spec_from_file_location("_al_unimatrix_install", src / "unimatrix-install.py")
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            mod.install_scripts(src, sdir)
+            notes = []
+            # invariant: a live router whose code closure changed is restarted, or it serves pre-fix code until reboot.
+            result = mod.refresh_installed_copy(src, sdir, notes.append)
             drift = installed_copy_drift(src, sdir)
+            restarted = "; router restarted" if result.get("router") is not None else ""
             with open(sdir / "autolink.log", "a", encoding="utf-8") as fh:
                 fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} installed copies drifted from the "
-                         f"clone; refreshed, {len(drift)} still differ\n")
+                         f"clone; refreshed, {len(drift)} still differ{restarted}\n")
+                fh.writelines(f"  {n}\n" for n in notes)
         if drift:
             print(f"autolink: installed copies still differ from the klabauter clone: {', '.join(drift[:8])}", file=sys.stderr)
         stamp.write_text(json.dumps({"at": now(), "drift": drift}), encoding="utf-8")

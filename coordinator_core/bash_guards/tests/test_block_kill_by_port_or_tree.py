@@ -428,3 +428,38 @@ def test_denial_remedy_names_the_own_tree_route(tmp_path):
     reason = denied("kill $(pgrep -f pytest)", tmp_path)
     assert "coordinator-invoke proc.stop_own_child" in reason
     assert "your own process tree" in reason
+
+
+def test_a_heredoc_editing_a_kill_bearing_file_by_path_is_not_a_script_run(tmp_path):
+    target = tmp_path / "coordinator" / "bin" / "_unimatrix" / "proc.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("import psutil, os\nc = psutil.net_connections()\nos.kill(c[0].pid, 9)\n")
+    command = (
+        "python3 - <<'EOF'\n"
+        "from pathlib import Path\n"
+        "p=Path('coordinator/bin/_unimatrix/proc.py'); s=p.read_text()\n"
+        "p.write_text(s.replace('holders = 1', 'holders = 2'))\n"
+        "EOF"
+    )
+    assert denied(command, tmp_path) is None
+    assert denied("python3 coordinator/bin/_unimatrix/proc.py", tmp_path)
+
+
+def test_a_pgrep_captured_into_a_variable_that_is_only_echoed_is_not_a_kill_source(tmp_path):
+    command = (
+        "kill -TERM 82383; for i in $(seq 1 20); do kill -0 82383 2>/dev/null || break; sleep 1; done; "
+        "launchctl kickstart gui/$(id -u)/com.unimatrix.autolink; "
+        "for i in $(seq 1 30); do p=$(pgrep -f 'unimatrix/unimatrix-peer-router.py'); "
+        "[ -n \"$p\" ] && break; sleep 1; done; echo \"router: $p\""
+    )
+    assert denied(command, tmp_path) is None
+
+
+@pytest.mark.parametrize("command", [
+    "kill $(pgrep -f x)",
+    "pgrep -f x | xargs kill",
+    "p=$(pgrep -f x); kill $p",
+    "p=$(pgrep -f x); echo $p; kill -9 $p",
+])
+def test_a_pgrep_that_flows_into_a_kill_still_denies(tmp_path, command):
+    assert denied(command, tmp_path)

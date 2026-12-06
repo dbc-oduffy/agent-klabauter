@@ -104,7 +104,10 @@ _TREE_LABEL = "taskkill /T (kills a process tree through ParentProcessId)"
 _NAME_LABEL = "a kill that selects processes by name"
 
 
-def _strip_heredocs(text: str) -> str:
+_CAPTURE = re.compile(r"\b[A-Za-z_]\w*=(?:\$\([^()]*\)|`[^`]*`)")
+
+
+def _strip_heredocs(text: str, keep_bodies: bool = True) -> str:
     out: list[str] = []
     end: str | None = None
     keep = False
@@ -118,7 +121,7 @@ def _strip_heredocs(text: str) -> str:
         out.append(line)
         m = _HEREDOC.search(line)
         if m and "<<<" not in line:
-            end, keep = m.group(1), bool(_BODY_RUNS.search(line))
+            end, keep = m.group(1), keep_bodies and bool(_BODY_RUNS.search(line))
     return "\n".join(out)
 
 
@@ -245,8 +248,14 @@ def _scan_shell(text: str) -> tuple[str | None, list[tuple[str, list[str]]]]:
     """
     # Comments go before the split: it breaks on ( ) and ;, so a "# ... (taskkill /T)" line would
     # otherwise yield a bare "taskkill /T" statement.
-    text = _COMMENT_LINE.sub("", _PS_BLOCK_COMMENT.sub("", _strip_heredocs(text)))
-    text = _mask_quoted_separators(_EXEC_BODY.sub(" ; ", text))
+    def prep(src: str) -> str:
+        src = _COMMENT_LINE.sub("", _PS_BLOCK_COMMENT.sub("", src))
+        return _mask_quoted_separators(_EXEC_BODY.sub(" ; ", src))
+
+    # trap: a kept heredoc body is inline script text; a path it names (Path('x.py')) is data, so
+    # scripts are collected only from lines that survive with every heredoc body removed.
+    script_lines = set(prep(_strip_heredocs(text, keep_bodies=False)).split("\n"))
+    text = prep(_strip_heredocs(text))
     tainted: set[str] | None = None
     scripts: list[tuple[str, list[str]]] = []
     for line in text.split("\n"):
@@ -260,7 +269,8 @@ def _scan_shell(text: str) -> tuple[str | None, list[tuple[str, list[str]]]]:
                 continue
             verdict = _classify(name, args)
             if verdict == "plain":
-                m = _SOURCE.search(line)
+                # invariant: a lookup captured into a variable feeds a kill only through taint.
+                m = _SOURCE.search(_CAPTURE.sub(" ", line))
                 if m:
                     return f"a kill whose pid comes from a port or name lookup ({m.group(0).strip()})", scripts
                 if tainted is None:
@@ -270,7 +280,7 @@ def _scan_shell(text: str) -> tuple[str | None, list[tuple[str, list[str]]]]:
                     return f"a kill whose pid comes from a port or name lookup (via ${fed[0]})", scripts
             elif verdict:
                 return verdict, scripts
-            script = _script_arg(name, raw, args)
+            script = _script_arg(name, raw, args) if line in script_lines else None
             if script:
                 scripts.append(script)
     return None, scripts

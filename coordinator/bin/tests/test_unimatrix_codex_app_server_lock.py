@@ -115,6 +115,17 @@ def test_a_codex_cli_holding_the_lock_of_a_dead_holder_face_keeps_it_and_lists_i
     assert box["roster"]._liveness().codex_face_holder(box["face"]) == "live"
 
 
+def test_a_remote_tui_face_whose_thread_lock_its_app_server_holds_is_not_pruned_while_the_tui_lives(box) -> None:
+    box["classify"](False)
+    peer = {**box["peer"], "codexPid": os.getpid(), "codexProcStart": box["roster"].proc_start(os.getpid())}
+    router = box["router"]
+    reg = router.Registration(NAME, str(box["tmp"] / "f.sock"), str(box["tmp"] / "sessions"), vendor="codex",
+                              peer=peer, owner_start="s")
+    reg.data.update(unimatrixRouterPid=reg.pid)
+    gone = router._core_module("registry_liveness").peer_gone
+    assert gone(reg.data, live_router_pids={reg.pid}) is False
+
+
 def test_an_unheld_lock_never_keeps_a_dead_holder_face_live_even_for_a_cli_classification(box, monkeypatch) -> None:
     box["classify"](True)
     for mod in (box["roster"]._liveness(), box["router"]._liveness()):

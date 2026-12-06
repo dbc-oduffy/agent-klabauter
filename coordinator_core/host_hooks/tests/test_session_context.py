@@ -98,3 +98,44 @@ def test_row_never_yields_em_and_explicit_marker_wins(tmp_path, stub_root, monke
     assert text == 'audience: unknown'
 
 
+def test_private_startup_provenance_covers_only_the_role_segment(monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+
+    body = "EM rôle"
+    text = f"Préface\n\n{body}\n\nStartup suffix"
+    adapter = SimpleNamespace(
+        managed_em_role=lambda _payload: body,
+        is_unreal=lambda _payload: False,
+        render_context=lambda _payload, _role, _route: text,
+    )
+    monkeypatch.setattr(session_context, "load_adapter", lambda *_: adapter)
+    monkeypatch.setattr(session_context, "engine_dispatch_steer", lambda *_: "Engine suffix")
+    observed = {"native_main": True, "exec_worker": False}
+    explicit_role = {"COORDINATOR_AGENT_ROLE": "em"}
+    normal = session_context.context(BASE, explicit_role, observed=observed)["hookSpecificOutput"]
+    assert normal == {"hookEventName": "SessionStart", "additionalContext": text + "\n\nEngine suffix"}
+    private = session_context.context(
+        {**BASE, "coordinator_managed_context": "em-role-v1"}, explicit_role, observed=observed,
+    )["hookSpecificOutput"]
+    assert private == {**normal, "coordinatorEmRole": {
+        "offset": len("Préface\n\n".encode()), "length": len(body.encode()),
+        "sha256": hashlib.sha256(body.encode()).hexdigest(),
+    }}
+
+
+@pytest.mark.parametrize("role,event,text,segment", [
+    ("worker", "UserPromptSubmit", "body", "body"),
+    ("em", "PostToolUse", "body", "body"),
+    ("em", "SessionStart", "body body", "body"),
+    ("em", "UserPromptSubmit", "body\nother context", "body"),
+    ("em", "UserPromptSubmit", "body", None),
+])
+def test_private_provenance_is_conservative(role, event, text, segment):
+    from types import SimpleNamespace
+
+    payload = {"hook_event_name": event, "coordinator_managed_context": "em-role-v1"}
+    adapter = SimpleNamespace(managed_em_role=lambda _payload: segment)
+    assert session_context.hook_context_output(payload, role, text, adapter) == {
+        "hookSpecificOutput": {"hookEventName": event, "additionalContext": text},
+    }

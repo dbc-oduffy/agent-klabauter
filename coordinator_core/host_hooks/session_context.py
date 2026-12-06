@@ -89,6 +89,31 @@ def retained_role(payload, env, role: str) -> str:
     return kept if kept in _RETAINED_ROLES else role
 
 
+def hook_context_output(payload: dict, role: str, text: str, adapter: ModuleType) -> dict:
+    event = payload["hook_event_name"]
+    output = {"hookEventName": event, "additionalContext": text}
+    if (role == "em" and not payload.get("agent_id")
+            and event in ("SessionStart", "UserPromptSubmit")
+            and payload.get("coordinator_managed_context") == "em-role-v1"):
+        segment_reader = getattr(adapter, "managed_em_role", None)
+        if callable(segment_reader):
+            try:
+                segment = segment_reader(payload)
+                if isinstance(segment, str) and segment:
+                    raw, body = text.encode("utf-8"), segment.encode("utf-8")
+                    offset = raw.find(body)
+                    if (offset >= 0 and offset == raw.rfind(body)
+                            and (event == "SessionStart" or raw == body)):
+                        from hashlib import sha256
+
+                        output["coordinatorEmRole"] = {
+                            "offset": offset, "length": len(body), "sha256": sha256(body).hexdigest(),
+                        }
+            except (OSError, ValueError):
+                pass  # invariant: unavailable evidence must preserve the hook output
+    return {"hookSpecificOutput": output}
+
+
 def context(payload, env, *, plugin_root=None, observed=None, probe=None, family=None) -> dict:
     """Build one native hook envelope without changing registration or parent role."""
     role = retained_role(payload, env, classify(payload, env, **(native_launch() if observed is None else observed)))
@@ -105,4 +130,4 @@ def context(payload, env, *, plugin_root=None, observed=None, probe=None, family
         return {}
     if event == "SessionStart" and role == "em":
         text = f"{text}\n\n{engine_dispatch_steer(family_of(payload, family), env)}"
-    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+    return hook_context_output(payload, role, text, adapter)

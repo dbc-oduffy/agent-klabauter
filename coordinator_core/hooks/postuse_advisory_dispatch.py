@@ -2500,6 +2500,12 @@ async def _handler(params: dict, repo_root=None) -> dict:
     # `tool_input` is read only for a write tool: the stub-mapped route
     # carries seven flat fields, the HTTP route the raw event.
     touch_path = _touched_path(params) if tool_name in _TOUCH_RECORDING_TOOLS else ""
+    # trap: this op is keyed scope "none", so dispatch hands repo_root=None; every repo-keyed leg
+    # (the write touch record, the run write print, the hand-written-plan nudge) no-ops without it.
+    if repo_root is None and field(params, "cwd"):
+        from coordinator_core.git.repo_root import show_toplevel
+
+        repo_root = show_toplevel(field(params, "cwd"))
     if touch_path and not file_path:
         file_path = touch_path
         raw_input = params.get("tool_input")

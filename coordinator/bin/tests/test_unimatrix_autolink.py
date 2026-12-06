@@ -3305,6 +3305,8 @@ def _agy_enroll_rig(inst, tmp_path, monkeypatch, mcp_bytes):
     monkeypatch.setattr(inst, "install_scripts", lambda *a, **k: None)
     monkeypatch.setattr(inst, "launcher_sac_blocked", lambda: True)
     monkeypatch.setattr(inst, "_resolve_agy_plugin_root", lambda p: tmp_path / "plugin")
+    monkeypatch.setattr(inst, "_enroll_source", lambda host, plugin_root, dest: inst.EnrollSource(
+        tmp_path / "plugin", tmp_path / "plugin" / "skills", tmp_path / "plugin", tmp_path / "plugin" / "t.md", "test"))
     monkeypatch.setattr(inst, "_write_agy_plugin_tree", lambda ns, out, dest: True)
     monkeypatch.setattr(inst, "agy_sidecars_dir", lambda: tmp_path / "agy" / "sidecars")
     monkeypatch.setattr(inst, "agy_rules_path", lambda: tmp_path / "agy" / "GEMINI.md")

@@ -302,3 +302,21 @@ def test_deny_is_a_floor_and_survives_a_warn_level() -> None:
     from coordinator_core import machine_profile
 
     assert "block-whole-filesystem-scan" in machine_profile.FLOOR_GUARDS
+
+
+PIPED_RG = (
+    "ps -axo pid,etime,command | rg -i 'claude|codex|agy|gemini' | rg -v 'rg -i' | head -40; echo ---; "
+    "for p in $(pgrep -f '(^|/)claude( |$)'); do echo \"$p $(lsof -a -p $p -d cwd -Fn 2>/dev/null | rg '^n' )\"; done"
+)
+
+
+def test_rg_reading_piped_stdin_is_not_a_repo_root_scan(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "scratch")
+    assert _run_cwd(PIPED_RG, repo) is None
+    assert _run_cwd("echo x | rg foo", repo) is None
+
+
+def test_bare_rg_and_piped_rg_with_path_still_deny(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, "scratch")
+    assert _run_cwd("rg --hidden foo", repo) is not None
+    assert _run_cwd("echo x | rg --hidden foo .", repo) is not None

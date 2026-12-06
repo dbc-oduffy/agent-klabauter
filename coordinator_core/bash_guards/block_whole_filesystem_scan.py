@@ -292,9 +292,22 @@ def _repo_root_walk_reason(toks: List[str], target: str, path: str, eff: Optiona
     )
 
 
-def _huge_tree_reason(toks: List[str], cwd: Optional[str], cmd_text: str) -> Any:
+def _reads_piped_stdin(toks: List[str]) -> bool:
+    """True for an rg/grep with no path operand: behind a pipe it reads stdin and walks nothing."""
+    if token_matches_binary(toks[0], "rg"):
+        pos, seen = _positionals(toks[1:], _RG_VALUE_OPTS)
+        return not (pos if any(o in _PATTERN_FROM_OPT["rg"] for o in seen) else pos[1:])
+    if any(token_matches_binary(toks[0], g) for g in ("grep", "egrep", "fgrep")):
+        pos, seen = _positionals(toks[1:], _GREP_VALUE_OPTS)
+        return not (pos if any(o in _PATTERN_FROM_OPT["grep"] for o in seen) else pos[1:])
+    return False
+
+
+def _huge_tree_reason(toks: List[str], cwd: Optional[str], cmd_text: str, pipe_before: bool = False) -> Any:
     targets = _huge_scan_targets(toks[0], toks[1:])
     if targets is None:
+        return None
+    if pipe_before and _reads_piped_stdin(toks):
         return None
     from coordinator_core.bash_guards._write_bump_sink_shapes import resolve_relative
     from coordinator_core.bash_guards.block_drive_root_new_dir_bash_write import _effective_cwd
@@ -351,7 +364,7 @@ def _offence(text: str, cwd: Optional[str] = None) -> Any:
                         what_to_adapt="the query or scan root",
                     ),
                 )
-        huge = _huge_tree_reason(toks, cwd, clean)
+        huge = _huge_tree_reason(toks, cwd, clean, resolved.pipe_before)
         if huge:
             return huge
     return None
