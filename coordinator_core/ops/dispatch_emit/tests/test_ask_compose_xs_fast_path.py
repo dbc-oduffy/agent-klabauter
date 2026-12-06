@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit.ask_compose import (
     compose_ask_script,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_rel
+from coordinator_core.ops.dispatch_emit.emit import _JUDGE_VERDICT_RULES_JS
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_halt_commits_record import _compose
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -161,7 +162,7 @@ def _drive_verify(
         "let _vAskCalls = 0;\n"
         "const _vAskFn = async () => { _events.push('vAsk'); _vAskCalls++; return { all_of_pm_ask: true, conflicts: [], late_rows: [], items: _vOwedIds().map((id) => ({ id, status: 'met' })), judge: { status: 'met', differs_from_baseline: true } }; };\n"
         "let _testResult = null; let _falsifierResult = null; let _ledger = null; let _docs = null;\n"
-        "const _judgeRules = (j, _g) => j;\n"
+        f"const _judgeRules = {_JUDGE_VERDICT_RULES_JS};\n"
         "const _testInfraFix = async () => {};\n"
         "const _resolveVerifyEvidence = async () => {};\n"
         "let _verifyLateIds = [];\n"
@@ -237,12 +238,20 @@ def test_xs_zero_doc_verify_fast_path_skips_vask(monkeypatch, judged):
         ],
     }
     if judged:
-        assert out["falsifierResult"] == {
-            "status": "met",
-            "differs_from_baseline": True,
-            "observation": "3 passed in 0.2s",
-            "reason": "XS host test leg and review passed",
-            "sidecar_path": None,
+        assert out["falsifierResult"]["status"] == "met"
+        assert out["falsifierResult"]["differs_from_baseline"] is True
+        assert out["falsifierResult"]["observation"] == "3 passed in 0.2s"
+        assert out["falsifierResult"]["reason"] == "XS host test leg and review passed"
+        assert out["falsifierResult"]["sidecar_path"] is None
+        assert out["falsifierResult"]["observed"] == [
+            {"kind": "command", "ref": "pytest tests/test_foo.py", "result": "3 passed in 0.2s"}
+        ]
+        assert out["falsifierResult"]["falsifier"] == {
+            "present": True,
+            "ran": True,
+            "verdict": "pass",
+            "output": "3 passed in 0.2s",
+            "output_anchor": "3 passed in 0.2s",
         }
     else:
         assert "judge" not in out["verify"]
