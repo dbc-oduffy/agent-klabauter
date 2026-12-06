@@ -1685,7 +1685,21 @@ def _agent_type_host_degraded_narration() -> str:
 
 
 _AGENT_TYPE_OPTION_RE = re.compile(r"""agentType:\s*(["'])(coordinator:[A-Za-z0-9._-]+)\1""")
-_META_BLOCK_RE = re.compile(r"^export const meta = \{.*?^\};\n", re.MULTILINE | re.DOTALL)
+_META_START_RE = re.compile(r"^[ \t]*export\s+const\s+meta\s*=\s*\{", re.MULTILINE)
+
+
+def _meta_block_end(script: str) -> int:
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import _scan_masks
+
+    s_mask, c_mask = _scan_masks(script)
+    m = next((x for x in _META_START_RE.finditer(script) if not (s_mask[x.start()] or c_mask[x.start()])), None)
+    depth = 0
+    for i in range(m.end() - 1, len(script)) if m else ():
+        if not (s_mask[i] or c_mask[i]):
+            depth += (script[i] == "{") - (script[i] == "}")
+            if not depth:
+                return i + 1 + getattr(re.match(r"\s*;?[ \t]*\r?\n?", script[i + 1 :]), "end", lambda: 0)()
+    return 0
 
 
 def _code_agent_type_options(script: str) -> list:
@@ -1757,9 +1771,8 @@ def resolve_script_agent_types(
         if new != old
     )
     if notes:
-        meta = _META_BLOCK_RE.search(rewritten)
-        at = meta.end() if meta else 0
-        rewritten = rewritten[:at] + notes + rewritten[at:]
+        at = _meta_block_end(rewritten)
+        rewritten = rewritten[:at] + ("\n" if at and rewritten[at - 1] != "\n" else "") + notes + rewritten[at:]
     return rewritten, loaded
 
 

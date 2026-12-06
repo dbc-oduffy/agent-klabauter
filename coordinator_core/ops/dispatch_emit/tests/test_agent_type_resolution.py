@@ -230,3 +230,13 @@ def test_no_chain_member_loaded_is_refused_naming_the_type(tmp_path: Path, monke
     script = _META + "await agent('p', { agentType: 'coordinator:git-commit-agent' });\n"
     with pytest.raises(UnresolvedAgentTypeError, match="coordinator:git-commit-agent"):
         _resolve(monkeypatch, script, loaded=frozenset({"coordinator:executor"}), root=None)
+
+
+@pytest.mark.parametrize("hdr,meta", [
+    ("// hdr\n", "export const meta={\nname:'wf',\nfanout:{\"expectedAgents\":58},\n};\n"),
+    ("/* export const meta={ */\n", "export const meta={name:'wf',b:'}'};"),
+])
+def test_compacted_meta_places_substitution_log_after_meta_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hdr: str, meta: str) -> None:
+    rewritten, _ = _resolve(monkeypatch, hdr + meta + "await agent('p',{agentType:'coordinator:queue-grind-op-runner'});\n", loaded=None, root=_plugin(tmp_path, "op-relay"))
+    assert rewritten.startswith(hdr + meta + ("\n" if not meta.endswith("\n") else "") + "log('Agent type substituted: coordinator:queue-grind-op-runner -> coordinator:op-relay');\n")
+
