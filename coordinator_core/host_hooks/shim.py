@@ -241,16 +241,40 @@ _NUDGE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 
 def _write_nudge_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """trap: the use-the-engine write guard's verdict for a mapped file write, run alone (None: none or raised); the full write chain costs ~350ms cold, over the host guard's 500ms wall, and a wall miss answers neutral."""
-    if event.tool_name not in _NUDGE_TOOLS:
+    tool = event.tool_name
+    if tool not in _NUDGE_TOOLS and tool != "apply_patch" and tool not in _SHELL_TOOLS:
         return None
     try:
-        from coordinator_core.host_hooks.tool_policy import _merge
+        if tool in _SHELL_TOOLS:
+            from coordinator_core.host_hooks import cold_chain
+
+            return _merged(cold_chain.shell_write_advisory(engine_event))
         from coordinator_core.write_guards import nudge_em_code_dispatch
 
-        result = nudge_em_code_dispatch.check(dict(engine_event))
-        return (_merge([result], []) or None) if result else None
+        if tool == "apply_patch":
+            from coordinator_core.host_hooks.codex_tools import patch_events
+
+            events, _warnings = patch_events(dict(engine_event))
+            first = None
+            for projected in events:
+                merged = _merged(nudge_em_code_dispatch.check(projected))
+                if merged is not None and first is None:
+                    first = merged
+                if merged is not None and merged.get("permissionDecision") == "deny":
+                    return merged
+            return first
+        return _merged(nudge_em_code_dispatch.check(dict(engine_event)))
     except Exception:  # noqa: BLE001 -- a raising guard is a miss; the full chain still runs
         return None
+
+
+def _merged(result: Any) -> Optional[Dict[str, Any]]:
+    """The flat verdict for a guard result, or None when the guard said nothing."""
+    if not result:
+        return None
+    from coordinator_core.host_hooks.tool_policy import _merge
+
+    return _merge([result], []) or None
 
 
 _NUDGE_IMPORT_LANES = (
@@ -491,13 +515,12 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     if nag:
         _log_fail_open(host, event, kind, cause, "nag", started)
         return adapter.render(event, {"additionalContext": nag})
-    if host == HOST_MUSE:
-        nudged = _write_nudge_verdict(event, engine_event)
-        if nudged is not None:
-            denied_write = nudged.get("permissionDecision") == "deny"
-            _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
-            _log_fail_open(host, event, kind, cause, "cold", started)
-            return adapter.render(event, nudged)
+    nudged = _write_nudge_verdict(event, engine_event)
+    if nudged is not None:
+        denied_write = nudged.get("permissionDecision") == "deny"
+        _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
+        _log_fail_open(host, event, kind, cause, "cold", started)
+        return adapter.render(event, nudged)
     cold = _cold_verdict(event, engine_event)
     if cold is not None:
         trace = _chain_trace(event, engine_event, cold)
@@ -532,6 +555,15 @@ def _warm_answer(host: str, adapter: Any, event: HostEvent, engine_event: Mappin
                            nested.get("permissionDecision") if isinstance(nested, Mapping) else None)
     _note("warm", [(g, "engine") for g in ["backstop"] + warm_guards],
           warm_deny and any(g in _BACKSTOP_CLASS_GUARDS for g in warm_guards))
+    if event.tool_name == "apply_patch" and not warm_deny:
+        nudged = _write_nudge_verdict(event, engine_event)
+        if nudged is not None:
+            if nudged.get("permissionDecision") == "deny":
+                return adapter.render(event, nudged)
+            text = nudged.get("additionalContext")
+            held = verdict.get("additionalContext")
+            if isinstance(text, str) and text and not _carries(verdict, text):
+                verdict["additionalContext"] = "%s\n%s" % (held, text) if isinstance(held, str) and held else text
     return adapter.render(event, _with_nag(host, event, engine_event, verdict))
 
 

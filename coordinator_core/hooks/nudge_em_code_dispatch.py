@@ -394,8 +394,8 @@ def _nag_line(prefix: str, session_id: str, sizing_rel=None, host=None) -> str:
 
 
 def _ask_behind_session(session_id: str, cwd: object) -> bool:
-    """True when the session has a recorded PM turn that is not a bare slash command: an ask the
-    engine could take. A session with none is operational work, and the nag stays silent. A read
+    """True when the session has a recorded PM turn that is not an argument-less slash command (`/clear`):
+    an ask the engine could take; a slash command carrying text (`/goal <text>`, any other) counts as an ask. A session with none is operational work, and the nag stays silent. A read
     failure counts as an ask, so the nag is kept."""
     from coordinator_core.ops import baton_pm_turns
 
@@ -405,9 +405,15 @@ def _ask_behind_session(session_id: str, cwd: object) -> bool:
         return True
     if not found.get("log_path"):
         return True
-    return any(
-        not str(t.get("prompt", "")).lstrip().startswith("/") for t in found.get("turns") or []
-    )
+    return any(_turn_is_ask(str(t.get("prompt", ""))) for t in found.get("turns") or [])
+
+
+def _turn_is_ask(prompt: str) -> bool:
+    """A turn is an ask unless it is a slash command with no argument text (`/clear`); `/goal <text>` is one."""
+    text = prompt.strip()
+    if not text.startswith("/"):
+        return True
+    return len(text.split(None, 1)) > 1
 
 
 def _unsized_advisory(session_id: str, host=None) -> str:

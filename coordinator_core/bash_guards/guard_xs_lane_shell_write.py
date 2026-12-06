@@ -33,16 +33,23 @@ def _log(session_id: str, cwd: str) -> None:
         return
 
 
+def verdict(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """The first lane-verdict envelope (deny, latch or advisory) over the command's product write
+    targets, or None. Every target joins the lane record and a verdict is logged, exactly as `check`
+    does; a caller that forwards the envelope (the cold host chain) reads it here. Fail-open: None."""
+    if not cmd or not (any(tok in cmd for tok in _PREFILTER_TOKENS) or _interpreter_body_write(cmd)):
+        return None
+    try:
+        return _check(cmd, session_id, cwd, payload or {})
+    except Exception:  # noqa: BLE001 -- fail-open: the Edit/Write hook is the hard gate
+        return None
+
+
 def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> None:
     """Always None: every product write target joins the lane record through the shared verdict
     -- at PreToolUse, so a later guard's deny of the command leaves the path counted -- and a
     verdict envelope is logged, never returned."""
-    if not cmd or not (any(tok in cmd for tok in _PREFILTER_TOKENS) or _interpreter_body_write(cmd)):
-        return None
-    try:
-        _check(cmd, session_id, cwd, payload or {})
-    except Exception:  # noqa: BLE001 -- fail-open: the Edit/Write hook is the hard gate
-        return None
+    verdict(cmd, session_id, cwd, payload)
     return None
 
 
@@ -103,7 +110,7 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     return out
 
 
-def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> None:
+def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     from coordinator_core.bash_guards._shell_write_projection import shell_writes
     from coordinator_core.hooks._em_write_budget import advised_deny_envelope, shell_write_budget
     from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
@@ -120,7 +127,7 @@ def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> None
     targets = list(shell_writes(cmd, base, root))
     targets.extend(_unprojectable_extras(cmd, base, root, targets))
 
-    logged = False
+    first: Optional[Dict[str, Any]] = None
     for target in targets:
         envelope = advised_deny_envelope(root, session_id, (target.abs_path,))
         if envelope is None:
@@ -134,6 +141,7 @@ def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> None
                 projected,
                 None if projected is not None else _NOT_PROJECTABLE,
             )
-        if envelope is not None and not logged:
+        if envelope is not None and first is None:
             _log(session_id, base)
-            logged = True
+            first = envelope
+    return first

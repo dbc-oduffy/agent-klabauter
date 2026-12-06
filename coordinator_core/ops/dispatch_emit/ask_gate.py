@@ -977,9 +977,39 @@ def _closure_scoped_resume(repo_root: Path, resume: Any, run_id: Optional[str]) 
                 call=f"dispatch.record_halted_run_landed {{run_id: {run_id}, sha: {sha}}}",
             ),
         )
+    landed = {r for r, _ in evidence.landed_rows}
+    unnamed = set(_unnarrowable_rows(repo_root, run_id, resume, landed | set(memo)))
+    owed = tuple(r for r in resume.incomplete if r in owed or r in unnamed)
     if not owed or owed == tuple(resume.incomplete):
         return resume, None
     return resume._replace(incomplete=owed), None
+
+
+def _unnarrowable_rows(repo_root: Path, run_id: str, resume: Any, settled: Any) -> list[str]:
+    """Incomplete rows an EM note's row-id narrowing must not drop: kept, finished-unlanded (a `kept.json`
+    chunk of the bound or kept run) and rows the bound run's manifest never staged (added since the halt)."""
+    from coordinator_core.ops.dispatch_emit import kept_work
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import LedgerRefused, run_dir
+
+    done: set[str] = set(resume.kept)
+    staged: Optional[set[str]] = None
+    for rid in dict.fromkeys(r for r in (run_id, resume.kept_run) if r):
+        try:
+            record = run_dir(Path(repo_root), rid)
+        except LedgerRefused:
+            continue
+        done.update(kept_work.read(record)["chunks"])
+        if rid == run_id:
+            try:
+                rows = json.loads((record / "manifest.json").read_text(encoding="utf-8")).get("rows")
+            except (OSError, ValueError, AttributeError):
+                rows = None
+            if isinstance(rows, list):
+                staged = {r.get("id") for r in rows if isinstance(r, dict)}
+    return [
+        r for r in resume.incomplete
+        if r not in settled and (r in done or (staged is not None and r not in staged))
+    ]
 
 
 _FAMILY_DIRECTIVE = re.compile(

@@ -290,3 +290,46 @@ def test_advised_session_at_warn_is_not_denied(env, monkeypatch: pytest.MonkeyPa
     arm_advised(str(root), SID)
     record = _run(root, _heredoc("pkg/new_mod.py"))
     assert record is None or record.verdict_kind != "deny"
+
+
+def test_cold_chain_forwards_the_envelope_and_stays_silent_for_a_subagent(env) -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    root, sha = env
+    assert xb.open_xs_lane(root, SID, sha)
+    _spend_the_budget(root)
+    payload = {"session_id": SID, "cwd": str(root), "tool_name": "Bash",
+               "tool_input": {"command": _heredoc(str(root / "pkg" / "extra.py"))}}
+    assert "XS budget spent" in str(cold_chain.shell_write_advisory(payload))
+    assert cold_chain.shell_write_advisory(dict(payload, agent_id="sub-1")) is None
+    assert cold_chain.shell_write_advisory(dict(payload, tool_input={"command": "ls -la"})) is None
+
+
+def test_the_cold_chain_marks_cover_every_guard_prefilter_token() -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    assert set(guard._PREFILTER_TOKENS) <= set(cold_chain._SHELL_WRITE_MARKS)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["python3 -c \"open('x','w').write('1')\"", "python - <<'EOF'\nopen('x','w').write('1')\nEOF", "node -e \"fs.writeFileSync('x','1')\"",
+     "ruby -e 'File.write(1)'", "perl -e 'unlink 1'", "deno --eval 'write'"],
+)
+def test_every_interpreter_body_write_form_passes_the_cold_chain_marks(cmd: str) -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    assert guard._interpreter_body_write(cmd)
+    assert any(m in cmd for m in cold_chain._SHELL_WRITE_MARKS)
+
+
+def test_verdict_returns_the_envelope_the_check_swallows_and_none_for_a_harmless_command(env) -> None:
+    root, sha = env
+    assert xb.open_xs_lane(root, SID, sha)
+    _spend_the_budget(root)
+    payload = {"session_id": SID, "cwd": str(root)}
+    envelope = guard.verdict(_heredoc(str(root / "pkg" / "extra.py")), SID, str(root), payload)
+    assert "XS budget spent" in str(envelope)
+    assert guard.check(_heredoc(str(root / "pkg" / "extra2.py")), SID, str(root), payload) is None
+    assert guard.verdict("ls -la", SID, str(root), payload) is None
+    assert guard.verdict("", SID, str(root), payload) is None

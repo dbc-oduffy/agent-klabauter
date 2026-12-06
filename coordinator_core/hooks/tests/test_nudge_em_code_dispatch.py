@@ -298,6 +298,26 @@ def test_unsized_session_with_unresolvable_turn_log_keeps_the_nag(monkeypatch: p
     assert "No sizing" in _advisory(op(_payload()))
 
 
+def test_unsized_session_whose_only_turn_is_a_slash_command_with_an_argument_gets_the_nag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _unsized(monkeypatch)
+    _level(monkeypatch, "warn")
+    monkeypatch.setattr(_mod, "_ask_behind_session", _REAL_ASK)
+    _record_turns(monkeypatch, tmp_path, ["/goal fix the retry bug in the loader"])
+    assert "No sizing" in _advisory(op(_payload()))
+
+
+def test_unsized_session_with_only_bare_slash_commands_stays_silent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _unsized(monkeypatch)
+    _level(monkeypatch, "strict")
+    monkeypatch.setattr(_mod, "_ask_behind_session", _REAL_ASK)
+    _record_turns(monkeypatch, tmp_path, ["/clear", "  /compact  ", "/goal"])
+    assert op(_payload()) is None
+
+
 def _advisory(result) -> str:
     out = result["hookSpecificOutput"]
     assert out.get("permissionDecision") in (None, "allow")

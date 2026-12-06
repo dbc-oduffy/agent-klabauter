@@ -333,3 +333,28 @@ def test_a_raising_anchor_writer_never_breaks_the_answer(monkeypatch, repo, isol
     monkeypatch.setattr(anchor, "write_session_start_record", lambda *a, **k: 1 / 0)
     out = shim.run("muse", json.dumps(_muse_mistral_payload("muse", repo, "boom-sid")))
     assert "OLD" in str(out)
+
+
+def _apply_patch_payload(root, sid, **extra):
+    patch = "*** Begin Patch\n*** Add File: %s\n+x = 1\n*** End Patch" % (root / "new.py").as_posix()
+    return {"hook_event_name": "PreToolUse", "session_id": sid, "cwd": str(root), "tool_name": "apply_patch",
+            "tool_input": {"command": patch}, **extra}
+
+
+@pytest.mark.parametrize("engine", ["down", "allow"])
+def test_codex_apply_patch_draws_the_write_nudge_and_a_subagent_does_not(monkeypatch, repo, engine):
+    from coordinator_core.write_guards import nudge_em_code_dispatch as write_guard
+
+    seen = []
+
+    def fake(event):
+        seen.append(event["tool_name"])
+        return None if event.get("agent_id") else {"additionalContext": "WRITE-NUDGE"}
+
+    monkeypatch.setattr(write_guard, "check", fake)
+    monkeypatch.setattr(shim, "_nag_text", lambda *args: "")
+    monkeypatch.setattr(shim, "_dial", lambda request: None if engine == "down" else {"result": {}})
+    out = shim.run("codex", json.dumps(_apply_patch_payload(repo, "patch-sid")))
+    assert "WRITE-NUDGE" in str(out) and seen == ["Write"]
+    quiet = shim.run("codex", json.dumps(_apply_patch_payload(repo, "patch-sub", agent_id="child")))
+    assert "WRITE-NUDGE" not in str(quiet)
