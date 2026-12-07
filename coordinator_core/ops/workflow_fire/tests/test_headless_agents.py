@@ -970,6 +970,94 @@ def test_clamp_max_length_truncates_over_long_capped_strings() -> None:
     assert headless_agents.clamp_max_length({"n": 5}, {"type": "object", "properties": {"n": {"type": "integer"}}}) == {"n": 5}
 
 
+def test_clamp_max_length_coerces_string_decisions_and_caps_max_items_for_return_tldr() -> None:
+    import jsonschema
+
+    tldr_schema = {
+        "type": "object",
+        "required": ["planPath", "sidecarPath", "tldr"],
+        "properties": {
+            "planPath": {"type": "string"},
+            "sidecarPath": {"type": "string"},
+            "tldr": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["verdict", "decisions", "counts", "sidecar"],
+                "properties": {
+                    "verdict": {"type": "string", "enum": ["OK", "WARN", "BLOCKED", "PIVOT", "FAILED"]},
+                    "decisions": {
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["item", "anchor"],
+                            "properties": {
+                                "item": {"type": "string", "maxLength": 200},
+                                "anchor": {"type": "string", "maxLength": 240},
+                            },
+                        },
+                    },
+                    "counts": {
+                        "type": "object",
+                        "maxProperties": 2,
+                        "additionalProperties": {"type": "integer", "minimum": 0},
+                    },
+                    "sidecar": {"type": ["string", "null"], "maxLength": 240},
+                },
+            },
+        },
+    }
+    sidecar = "scratch/warp/run-1/hnd-idempotent-closeout.planning-report.md"
+    raw = {
+        "planPath": "docs/plans/2026-12/2026-12-07-plan.md",
+        "sidecarPath": sidecar,
+        "tldr": {
+            "verdict": "OK",
+            "decisions": [
+                "Memo claim: " + ("x" * 260),
+                {"decision": "Aliased dict key without anchor", "extra": "dropped"},
+                "Third string decision",
+                "Fourth string decision",
+                "Fifth string decision",
+                "Sixth overflow decision sliced by maxItems",
+            ],
+            "counts": {"chunks": 5, "waves": 3, "width": 3},
+            "sidecar": sidecar,
+        },
+    }
+    normalized = headless_agents.clamp_max_length(raw, tldr_schema)
+    jsonschema.validate(normalized, tldr_schema)
+    assert len(normalized["tldr"]["decisions"]) == 5
+    assert normalized["tldr"]["decisions"][0]["anchor"] == sidecar
+    assert len(normalized["tldr"]["decisions"][0]["item"]) == 200
+    assert normalized["tldr"]["decisions"][1] == {"item": "Aliased dict key without anchor", "anchor": sidecar}
+    assert len(normalized["tldr"]["counts"]) == 2
+
+
+def test_family_schema_reply_recovers_via_single_repair_reask(tmp_path, monkeypatch) -> None:
+    marker = tmp_path / "attempt.count"
+    bad_event = {"type": "message", "role": "assistant", "sessionId": "vibe-1",
+                 "content": [{"type": "text", "text": '{"ok": "not-a-bool"}'}]}
+    good_event = {"type": "message", "role": "assistant", "sessionId": "vibe-2",
+                  "content": [{"type": "text", "text": '{"ok": true}'}]}
+    script = tmp_path / "vibe_reask.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        f"m = pathlib.Path({str(marker)!r})\n"
+        "n = int(m.read_text()) + 1 if m.exists() else 1\n"
+        "m.write_text(str(n))\n"
+        f"print({json.dumps(bad_event)!r} if n == 1 else {json.dumps(good_event)!r})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(agents, "_resolve_family_cli", lambda _family: [sys.executable, str(script)])
+    got = agents.run_agent(
+        "Review prep", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="mistral"
+    )
+    assert got == {"ok": True}
+    assert marker.read_text() == "2"
+
+
 def test_mistral_schema_reply_clamps_an_over_long_capped_field(tmp_path, monkeypatch) -> None:
     """An over-long capped string in a mistral reply passes validation clamped, never an AgentFailed."""
     schema = {"type": "object", "properties": {"summary": {"type": "string", "maxLength": 20}}, "required": ["summary"]}

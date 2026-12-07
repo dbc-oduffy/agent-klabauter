@@ -2573,6 +2573,61 @@ def run_agent(
             _denial = policy_denial(artifact_dir)
             if _denial:
                 raise AgentPolicyDenied(_denial) from exc
+            if (
+                schema is not None
+                and not _gate_reask
+                and text
+                and isinstance(exc, (json.JSONDecodeError, jsonschema.ValidationError))
+            ):
+                if isinstance(exc, json.JSONDecodeError):
+                    try:
+                        mended = clamp_max_length(
+                            fill_omitted_nullable(unwrap_rpc_envelope(_repair_json_text(text), schema), schema),
+                            schema,
+                        )
+                        jsonschema.validate(mended, schema)
+                    except (ValueError, jsonschema.ValidationError):
+                        pass
+                    else:
+                        (artifact_dir / "result.json").write_text(
+                            json.dumps(mended, ensure_ascii=False), encoding="utf-8"
+                        )
+                        return mended
+                diag = _reply_diagnostic(exc)
+                rem = min(_GATE_REASK_SECONDS, timeout_s - (time.monotonic() - started))
+                if len(text) <= _GATE_REPLY_LIMIT and rem > 0:
+                    repair_prompt = (
+                        "The following reply failed JSON or JSON Schema validation. "
+                        "Do not run any tools, shell commands, or file reads/edits, and do not repeat any operation. "
+                        "Return ONLY one raw JSON value conforming to the required JSON Schema, preserving every valid "
+                        "member and fixing only what the validation error names.\n"
+                        + json.dumps({"diagnostic": diag[:400], "reply": text}, ensure_ascii=False)
+                    )
+                    try:
+                        repaired = run_agent(
+                            repair_prompt,
+                            {k: v for k, v in options.items() if k != "agentType"},
+                            repo_root=repo_root,
+                            artifact_dir=artifact_dir / "reply-reask",
+                            backend=backend,
+                            timeout_s=rem,
+                            parent_session_id=parent_session_id,
+                            request_id=f"{request_id}:reply-reask" if request_id is not None else None,
+                            fire_id=fire_id,
+                            run_id=None,
+                            usage_owner_session_id=usage_owner_session_id,
+                            _gate_reask=True,
+                        )
+                        jsonschema.validate(repaired, schema)
+                    except (AgentFailed, OSError, ValueError, jsonschema.ValidationError) as second:
+                        raise AgentFailed(
+                            f"{backend} returned no schema-valid result: {diag} "
+                            f"(one repair re-ask also failed: {second})"
+                        ) from exc
+                    (artifact_dir / "result.json").write_text(
+                        json.dumps(repaired, ensure_ascii=False), encoding="utf-8"
+                    )
+                    return repaired
         if not codex_structured_reply or _gate_reask:
             raise AgentFailed(f"{backend} returned no schema-valid result: {_reply_diagnostic(exc)}") from exc
         diagnostic = _reply_diagnostic(exc)

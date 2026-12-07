@@ -221,29 +221,91 @@ def fill_omitted_nullable(value: Any, schema: Any) -> Any:
     return value
 
 
-def clamp_max_length(value: Any, schema: Any) -> Any:
-    """Return value with over-long strings truncated to their schema maxLength.
+def clamp_max_length(value: Any, schema: Any, *, _fallback_anchor: str = "") -> Any:
+    """Normalize return-tldr shape quirks and clamp strings/collections to schema bounds.
 
-    The pinned return-tldr interface caps decisions[].item at 200 and anchor at
-    240; zai-glm writes 300+ character decision prose, and a headless mistral
-    EM start burned on "field tldr.decisions[1].item violates maxLength 200"
-    (fires 554b79/fe2a19a5, 302 chars; ca61ef, 304 chars) with no reask path in
-    the non-structured branch. Like fill_omitted_nullable this normalizes the
-    model leaving the shape wrong rather than failing loud; the cap keeps the
-    pinned schema intact. Only plain strings over a maxLength are touched.
+    Non-structured family backends (agy, mistral, grok, muse) have no constrained
+    JSON-schema decoding: plan-author commonly emits plan-frontmatter string items
+    in `tldr.decisions` (instead of `{item, anchor}` objects), >5 decisions, or
+    300+ character decision prose (fires 554b79/fe2a19a5, ca61ef, d40c3159).
+    Coerces string/aliased `{item, anchor}` items using the enclosing sidecar/plan
+    path as fallback anchor, slices arrays/objects with `maxItems`/`maxProperties`,
+    and truncates over-long strings to `maxLength`.
     """
     if isinstance(value, dict) and isinstance(schema, dict):
+        anchor = _fallback_anchor
+        for key in ("sidecar", "sidecarPath", "sidecar_path", "planPath", "plan_rel"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate:
+                anchor = candidate
+                break
         properties = schema.get("properties")
         if isinstance(properties, dict):
             value = dict(value)
+            if set(properties) == {"item", "anchor"} and schema.get("additionalProperties") is False:
+                item_val = value.get("item")
+                if not isinstance(item_val, str):
+                    for alias in ("decision", "summary", "choice", "text", "title", "note"):
+                        if isinstance(value.get(alias), str):
+                            item_val = value[alias]
+                            break
+                anchor_val = value.get("anchor")
+                if not isinstance(anchor_val, str):
+                    for alias in ("path", "file", "ref", "source"):
+                        if isinstance(value.get(alias), str):
+                            anchor_val = value[alias]
+                            break
+                    else:
+                        anchor_val = anchor
+                normalized: dict[str, Any] = {}
+                if isinstance(item_val, str):
+                    normalized["item"] = item_val
+                elif "item" in value:
+                    normalized["item"] = value["item"]
+                if isinstance(anchor_val, str):
+                    normalized["anchor"] = anchor_val
+                elif "anchor" in value:
+                    normalized["anchor"] = value["anchor"]
+                value = normalized
             for name, sub in properties.items():
                 if name in value:
-                    value[name] = clamp_max_length(value[name], sub)
-        elif isinstance(value, dict) and isinstance(schema.get("additionalProperties"), dict):
-            value = {k: clamp_max_length(v, schema["additionalProperties"]) for k, v in value.items()}
-    elif isinstance(value, list) and isinstance(schema, dict) and isinstance(schema.get("items"), dict):
-        value = [clamp_max_length(item, schema["items"]) for item in value]
+                    value[name] = clamp_max_length(value[name], sub, _fallback_anchor=anchor)
+        elif isinstance(schema.get("additionalProperties"), dict):
+            max_props = schema.get("maxProperties")
+            items_iter = list(value.items())
+            if isinstance(max_props, int) and 0 < max_props < len(items_iter):
+                items_iter = items_iter[:max_props]
+            value = {
+                k: clamp_max_length(v, schema["additionalProperties"], _fallback_anchor=anchor)
+                for k, v in items_iter
+            }
+        else:
+            max_props = schema.get("maxProperties")
+            if isinstance(max_props, int) and 0 < max_props < len(value):
+                value = dict(list(value.items())[:max_props])
+    elif isinstance(value, list) and isinstance(schema, dict):
+        max_items = schema.get("maxItems")
+        if isinstance(max_items, int) and 0 < max_items < len(value):
+            value = value[:max_items]
+        if isinstance(schema.get("items"), dict):
+            value = [
+                clamp_max_length(item, schema["items"], _fallback_anchor=_fallback_anchor)
+                for item in value
+            ]
     elif isinstance(value, str) and isinstance(schema, dict):
+        props = schema.get("properties")
+        req = set(schema.get("required") or ())
+        if (
+            schema.get("type") == "object"
+            and isinstance(props, dict)
+            and "item" in props
+            and req <= {"item", "anchor"}
+            and set(props) <= {"item", "anchor"}
+        ):
+            coerced: dict[str, Any] = {"item": value}
+            if "anchor" in props:
+                coerced["anchor"] = _fallback_anchor
+            return clamp_max_length(coerced, schema, _fallback_anchor=_fallback_anchor)
         cap = schema.get("maxLength")
         if isinstance(cap, int) and 0 < cap < len(value):
             value = value[:cap - 3].rstrip() + "..." if cap >= 3 else value[:cap]
@@ -669,6 +731,7 @@ def run_agent(
             value = _first_json_value(text) if schema is not None else text
         if schema is not None:
             value = fill_omitted_nullable(unwrap_rpc_envelope(value, schema), schema)
+            value = clamp_max_length(value, schema)
             jsonschema.validate(value, schema)
     except (OSError, ValueError, KeyError, jsonschema.ValidationError) as exc:
         if (isinstance(exc, (json.JSONDecodeError, jsonschema.ValidationError))
