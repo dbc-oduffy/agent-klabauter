@@ -72,7 +72,6 @@ def live_run_ids(session_id: str, root: str) -> list:
         from pathlib import Path
 
         from coordinator_core.hooks import flag_em_poll_in_flight
-        from coordinator_core.ops import warp_run_deliverable as wrd
 
         live = []
         deadline = _now() + SCAN_BUDGET_S
@@ -103,6 +102,8 @@ def live_run_ids(session_id: str, root: str) -> list:
                 if cached is not None and stamp - cached[0] < VERDICT_WINDOW_S:
                     skip = cached[1]
                 else:
+                    from coordinator_core.ops import warp_run_deliverable as wrd
+
                     if wrd._landed(Path(root), engine_id):
                         _LANDED.add(key)
                         continue

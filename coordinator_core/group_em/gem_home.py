@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from coordinator_core import machine_resolver, project_doctrine
+from coordinator_core._path_contains import _norm, contains  # noqa: F401 -- re-exported
 from coordinator_core._settings_home import settings_home
 from coordinator_core.git.run import run_git
 from coordinator_core.session import record_homes
@@ -61,16 +62,6 @@ class HomeRefused(Exception):
         self.home = home
         self.checkout = checkout
         super().__init__(f"group-em home {home} is inside checkout {checkout}")
-
-
-def _norm(p) -> str:
-    return os.path.normcase(os.path.realpath(str(p)))
-
-
-def contains(root, path) -> bool:
-    """True when `path` is `root` or lies under it, compared on normalised real paths."""
-    r, p = _norm(root), _norm(path)
-    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
 
 
 def inside_checkout(path) -> str | None:

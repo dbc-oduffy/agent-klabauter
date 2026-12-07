@@ -20,7 +20,7 @@ import sys
 
 from coordinator_core._hook_envelope import deny
 from coordinator_core._settings_home import settings_home
-from coordinator_core.group_em.gem_home import contains as _path_contains
+from coordinator_core._path_contains import contains as _path_contains
 from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks.dispatch_escape import _take_escape
 from coordinator_core.hooks.doc_data_extensions import _DOC_DATA_EXTENSIONS
