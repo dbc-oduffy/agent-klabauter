@@ -328,6 +328,29 @@ def _muse_session_facts(session_id: str) -> tuple[str | None, float | None, floa
         return None, None, None
 
 
+def _muse_settings() -> dict:
+    """Muse's own `settings.json` as a dict; `{}` when absent, unreadable or over 1 MiB. One bounded read, no spawn."""
+    try:
+        _engine_root()
+        from coordinator_core.install import host_install_muse
+
+        with host_install_muse.settings_path().open("rb") as stream:
+            doc = json.loads(stream.read(1 << 20))
+        return doc if isinstance(doc, dict) else {}
+    except Exception:
+        return {}
+
+
+def _muse_effort(settings: dict, model: str | None) -> str | None:
+    """The reasoning effort Muse's settings give `model` (`model_reasoning_efforts.<model>`), else the session default `reasoning_effort`."""
+    per_model = settings.get("model_reasoning_efforts")
+    for value in ((per_model.get(model) if isinstance(per_model, dict) and model else None),
+                  settings.get("reasoning_effort")):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def status_row(session_id: str, store=None, facts=None, *, compact: bool = False) -> str:
     """Render one exact native session, using the router's published name in the visible footer.
 
@@ -365,10 +388,20 @@ def _status_row(session_id: str, store=None, facts=None, *, compact: bool = Fals
         name = name or _registered_name(session_id)
         if name == UNKNOWN:
             name = _display_name(session_id) or resolve_name("muse", [session_id])
+    settings = _muse_settings()
+    model = model or (settings.get("model") if isinstance(settings.get("model"), str) else None)
+    effort = _muse_effort(settings, model)
     status_model = StatusModel(name=name, context_pct=pct, usd=usd, run=status.run if status is not None else None,
-                               model=model)
+                               model=model, effort=effort)
     # The relay paints a marker in the first terminal column.
     return render(status_model, family="muse", columns=terminal_columns(), reserve=1)
+
+
+def render_line(status: object, columns: int | None = None, reserve: int = 0) -> str:
+    """The shared styled status line for conformance and single-line renders."""
+    from coordinator_core.tui_status.model import render
+
+    return render(status, family="muse", columns=columns, reserve=reserve, styled=True)
 
 
 def reference_model() -> object:

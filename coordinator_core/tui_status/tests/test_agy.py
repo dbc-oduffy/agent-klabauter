@@ -97,10 +97,10 @@ PROBE = {
 }
 
 
-def test_probe_payload_prices_lifetime_tokens_partial_and_context_is_unknown_without_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_payload_prices_lifetime_tokens_partial_and_reads_live_tokens_against_the_checkpointer_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "c1", "name": "agy-one"}])
     assert agy.line(PROBE) == (
-        "agy-one · ▱▱▱▱▱ 2% win · ~$0.01+ [coverage incomplete] · wf idle · Gemini 3.8 Flash (Medium) · medium")
+        "agy-one · Gemini 3.8 Flash · medium · ▱▱▱▱▱ 3% ctx · ~$0.01+ [coverage incomplete] · wf idle")
 
 
 def test_gauge_reads_live_tokens_against_the_threshold_not_cumulative_used_percentage() -> None:
@@ -126,8 +126,8 @@ def test_unpriced_model_shows_token_total_and_zero_tokens_stay_unknown(tmp_path:
     peers(tmp_path, monkeypatch, [])
     other = {**PROBE, "model": {"id": "Gemini 4 Mystery"}}
     no_model = {k: v for k, v in PROBE.items() if k != "model"}
-    assert agy.line(other) == "▱▱▱▱▱ 2% win · unknown · wf idle · Gemini 4 Mystery · 19.5k tok"
-    assert agy.line(no_model) == "▱▱▱▱▱ 2% win · unknown · wf idle · 19.5k tok"
+    assert agy.line(other) == "Gemini 4 Mystery · ▱▱▱▱▱ 3% ctx · unknown · wf idle · 19.5k tok"
+    assert agy.line(no_model) == "▱▱▱▱▱ 3% ctx · unknown · wf idle · 19.5k tok"
     zero = {**PROBE, "context_window": {"total_input_tokens": 0, "total_output_tokens": 0}}
     for payload in (zero, {**PROBE, "context_window": None}):
         assert "unknown · unknown · wf idle" in agy.line(payload) and "$" not in agy.line(payload)
@@ -231,5 +231,93 @@ def test_wide_named_payload_consolidates_onto_two_lines_when_single_line_overflo
     shown = agy.line(PROBE)
     lines = shown.splitlines()
     assert len(lines) == 2
-    assert lines[0] == f"{name} · Gemini 3.8 Flash (Medium) · medium"
-    assert lines[1] == "▱▱▱▱▱ 2% win · ~$0.01+ [coverage incomplete] · wf idle"
+    assert lines[0] == f"{name} · Gemini 3.8 Flash · medium"
+    assert lines[1] == "▱▱▱▱▱ 3% ctx · ~$0.01+ [coverage incomplete] · wf idle"
+
+
+def _transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list, conv: str = CONV) -> None:
+    logs = tmp_path / "brain" / conv / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "brain"))
+    monkeypatch.delenv("AGY_AUTO_COMPACT_WINDOW", raising=False)
+
+
+def _planner(input_tokens: int, cache_read: int, model: str = "gemini-4-carbon-medium") -> dict:
+    return {"source": "MODEL", "type": "PLANNER_RESPONSE", "model": model, "input_tokens": input_tokens,
+            "cache_read_tokens": cache_read, "output_tokens": 9}
+
+
+def test_transcript_tail_supplies_live_tokens_model_and_effort_when_stdin_omits_them(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    _transcript(tmp_path, monkeypatch, [_planner(1, 1), {"type": "USER_INPUT"}, _planner(2669, 253331)])
+    pct, basis = agy.context_pct({"conversation_id": CONV})
+    assert basis == "compaction" and pct == pytest.approx(256000 / 512000 * 100)
+    status = agy.to_model({"conversation_id": CONV})
+    assert (status.model, status.effort, status.context_basis) == ("Gemini 4 Carbon", "medium", "compaction")
+    assert status.context_pct == pytest.approx(50.0)
+    assert agy.line({"conversation_id": CONV}).startswith("Gemini 4 Carbon · medium · ▰▰▱▱▱ 50% ctx")
+
+
+def test_transcript_checkpoint_row_counts_and_a_truncated_tail_line_is_skipped(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    big = {"type": "PLANNER_RESPONSE", "input_tokens": 1, "content": "x" * agy.TRANSCRIPT_TAIL_BYTES}
+    rows = [big, {"type": "CHECKPOINT", "model": "gemini-4-carbon-high", "input_tokens": 128000, "cache_read_tokens": 0}]
+    _transcript(tmp_path, monkeypatch, rows)
+    assert agy.context_pct({"conversation_id": CONV})[0] == pytest.approx(25.0)
+    assert agy.context_pct({"conversation_id": "not-a-uuid"}) == (None, "compaction")
+
+
+def test_stdin_current_usage_wins_over_the_transcript_and_a_missing_transcript_is_unknown(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    _transcript(tmp_path, monkeypatch, [_planner(500000, 0)])
+    payload = {"conversation_id": CONV, "context_window": {
+        "context_window_size": 1048576, "current_usage": {"input_tokens": 51200}}}
+    assert agy.context_pct(payload)[0] == pytest.approx(10.0)
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "empty"))
+    assert agy.context_pct({"conversation_id": CONV}) == (None, "compaction")
+    assert agy.line({"conversation_id": CONV}) == "unknown · unknown · wf idle"
+
+
+def test_threshold_branches_1m_window_256k_window_and_env_override(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    monkeypatch.delenv("AGY_AUTO_COMPACT_WINDOW", raising=False)
+
+    def used(size: int, tokens: int) -> float:
+        return agy.context_pct({"context_window": {
+            "context_window_size": size, "current_usage": {"input_tokens": tokens}}})[0]
+
+    assert used(1_048_576, 256_000) == pytest.approx(50.0)
+    assert used(1_048_576 + 65_536, 256_000) == pytest.approx(50.0)
+    assert used(1_048_576 + 65_537, 256_000) == pytest.approx(256_000 / ((1_048_576 + 65_537) * 0.5) * 100)
+    assert used(256_000, 64_000) == pytest.approx(50.0)
+    assert used(128_000, 32_000) == pytest.approx(50.0)
+    monkeypatch.setenv("AGY_AUTO_COMPACT_WINDOW", "200000")
+    assert used(1_048_576, 100_000) == pytest.approx(50.0)
+    monkeypatch.setenv("AGY_AUTO_COMPACT_WINDOW", "junk")
+    assert used(1_048_576, 256_000) == pytest.approx(50.0)
+
+
+def test_an_explicit_payload_threshold_still_outranks_the_derived_one() -> None:
+    window = {"context_window_size": 1_000_000, "auto_compact_threshold_percent": 40,
+              "current_usage": {"input_tokens": 200_000}}
+    assert agy.context_pct({"context_window": window}) == (pytest.approx(50.0), "compaction")
+
+
+def test_bare_percentage_stays_window_basis_and_nothing_observed_is_unknown() -> None:
+    assert agy.context_pct({"context_window": {"used_percentage": 10}}) == (10.0, "window")
+    assert agy.context_pct({"context_window": {"context_window_size": 1000, "remaining_percentage": 90}}) == (10.0, "window")
+    assert agy.context_pct({}) == (None, "compaction")
+
+
+def test_model_display_name_loses_its_effort_suffix_and_dict_effort_is_read(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    for model in ("Gemini 4 Carbon (Medium)", "Gemini 4 Carbon (High)", "Gemini 4 Carbon (Low)"):
+        status = agy.to_model({"model": {"id": "gemini-4-carbon", "display_name": model}})
+        assert status.model == "Gemini 4 Carbon" and status.effort == model.split("(")[1][:-1].lower()
+    status = agy.to_model({"model": "Gemini 4 Carbon (Medium)", "effort": {"level": "high"}})
+    assert (status.model, status.effort) == ("Gemini 4 Carbon", "high")
+    status = agy.to_model({"model": {"display_name": "Gemini 4 Carbon (High)"}, "effort": {"level": "high"}})
+    assert (status.model, status.effort) == ("Gemini 4 Carbon", "high")
+    assert agy.line({"model": {"display_name": "Gemini 4 Carbon (Medium)", "effort": "medium"}}).startswith(
+        "Gemini 4 Carbon · medium · ")

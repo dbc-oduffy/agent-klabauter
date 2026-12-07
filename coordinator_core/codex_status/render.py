@@ -25,8 +25,6 @@ def to_model(value: dict, *, label: bool = False) -> StatusModel:
     run = value.get("workflow")
     if label and isinstance(run, dict) and run.get("run_id"):
         run = {**run, "run_id": run_label(str(run["run_id"])), "next_action": None, "freshness": None}
-    model = value.get("model") or MODEL_NOT_OBSERVED
-    effort = value.get("effort") or UNKNOWN
     return StatusModel(
         name=value.get("alias"), context_pct=value.get("context_percent"),
         context_basis=value.get("context_percent_basis") or "compaction",

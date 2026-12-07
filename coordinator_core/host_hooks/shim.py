@@ -223,6 +223,15 @@ def _cold_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional
         if not isinstance(answer, dict):
             return None
         return answer if answer.get("permissionDecision") == "deny" else {}
+    if engine_event.get("agent_id"):
+        try:
+            from coordinator_core.host_hooks.tool_policy import _merge
+            from coordinator_core.write_guards.engine import evaluate as write_evaluate
+
+            denied = _merge([write_evaluate(dict(engine_event), cwd=engine_event.get("cwd"), deny_only=True)], [])
+        except Exception:  # noqa: BLE001 -- a raising chain is a miss, never a hook failure
+            return None
+        return denied if denied.get("permissionDecision") == "deny" else {}
     try:
         from coordinator_core.host_hooks.tool_policy import evaluate
 
@@ -242,7 +251,7 @@ _NUDGE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 def _write_nudge_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """trap: the use-the-engine write guard's verdict for a mapped file write, run alone (None: none or raised); the full write chain costs ~350ms cold, over the host guard's 500ms wall, and a wall miss answers neutral."""
     tool = event.tool_name
-    if tool not in _NUDGE_TOOLS and tool != "apply_patch" and tool not in _SHELL_TOOLS:
+    if engine_event.get("agent_id") or (tool not in _NUDGE_TOOLS and tool != "apply_patch" and tool not in _SHELL_TOOLS):
         return None
     try:
         if tool in _SHELL_TOOLS:

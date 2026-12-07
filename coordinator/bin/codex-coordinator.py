@@ -17,6 +17,7 @@ SessionStart peers.json binding and the footer id through the Stop hook.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -88,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
+    os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     launcher = load_launcher()
     args = interactive_argv("codex", argv, resuming=launcher.is_resume(argv))[1:]
     return launcher.main(args)

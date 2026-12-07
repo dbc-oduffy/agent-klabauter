@@ -382,9 +382,9 @@ _SERVED_TAIL_BYTES = 256 * 1024
 
 
 def agy_pending_served(rec, home=None) -> bool:
-    """True when a spooled pending leg's owner agy session is live and its leg log holds a `hook PreToolUse` line.
+    """True when a spooled pending leg's owner agy session is live and its leg log holds a `hook PreToolUse` or `hook PreInvocation` line.
 
-    The line proves agy runs the PreToolUse hook, which drains the spool mid-turn; one stat and a bounded
+    Either line proves agy runs a hook that drains the spool; one stat and a bounded
     tail read, no spawn. `home` is the settings home's `unimatrix` parent as `state_dir` takes it."""
     if agy_pending_owner_state(rec) != "live":
         return False
@@ -395,7 +395,8 @@ def agy_pending_served(rec, home=None) -> bool:
         with open(state_dir(home) / "agy-legs" / f"{conversation}.log", "rb") as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - _SERVED_TAIL_BYTES))
-            return b" hook PreToolUse" in fh.read()
+            tail = fh.read()
+            return b" hook PreToolUse" in tail or b" hook PreInvocation" in tail
     except OSError:
         return False
 

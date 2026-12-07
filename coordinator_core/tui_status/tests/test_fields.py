@@ -88,6 +88,113 @@ def test_agy_leg_record_needs_a_published_route(tmp_path: Path, monkeypatch: pyt
     assert resolve_name("agy", ["99999999-2222-3333-4444-555555555555"]) is None
 
 
+SID = "01a1c2d6-f3c4-7340-92bd-257341b50f06"
+SID2 = "11111111-2222-3333-4444-555555555555"
+
+
+def registry(monkeypatch, rows) -> None:
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setattr(external_registry, "lookup", lambda sid, directory=None: rows.get(sid))
+
+
+def row(provider="agy", name="agy-pending", version=1) -> dict:
+    return {"provider": provider, "name": name, "address_version": version, "pid": 1, "start_epoch": 1,
+            "observed_at": 1.0, "registration_generation": "g1", "cwd": "/tmp"}
+
+
+def test_pending_session_without_a_route_resolves_its_live_registry_alias(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, {})
+    registry(monkeypatch, {SID: row()})
+    assert resolve_name("agy", [SID]) == "agy-pending"
+    assert resolve_name("agy", ["not-a-uuid", SID]) == "agy-pending"
+    monkeypatch.setattr(fields, "peers_path", lambda: tmp_path / "absent" / "peers.json")
+    assert resolve_name("agy", [SID]) == "agy-pending"
+
+
+def test_registry_alias_needs_the_matching_provider_address_version_and_a_name(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, {})
+    registry(monkeypatch, {SID: row(provider="grok"), SID2: row(version=None)})
+    assert resolve_name("agy", [SID]) is None
+    assert resolve_name("agy", [SID2]) is None
+    registry(monkeypatch, {SID: row(name="")})
+    assert resolve_name("agy", [SID]) is None
+
+
+def test_registry_alias_maps_vibe_to_the_mistral_provider_and_refuses_distinct_names(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, {})
+    registry(monkeypatch, {SID: row(provider="mistral", name="vibe-one"), SID2: row(provider="mistral", name="vibe-two")})
+    assert resolve_name("vibe", [SID]) == "vibe-one"
+    assert resolve_name("mistral", [SID]) == "vibe-one"
+    assert resolve_name("vibe", [SID, SID2]) is None
+
+
+def test_a_registry_row_missing_its_keys_yields_none_but_an_unrelated_error_propagates(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, {})
+    legacy = row()
+    del legacy["registration_generation"], legacy["pid"]
+    registry(monkeypatch, {SID: legacy})
+    assert resolve_name("agy", [SID]) is None
+
+    def boom(sid, directory=None):
+        raise RuntimeError("unrelated")
+
+    monkeypatch.setattr(fields_external_registry(), "lookup", boom)
+    with pytest.raises(RuntimeError):
+        resolve_name("agy", [SID])
+
+
+def fields_external_registry():
+    from coordinator_core.session import external_registry
+
+    return external_registry
+
+
+def test_published_route_wins_over_the_registry_alias(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, {"agy": {SID: "from-router"}})
+    registry(monkeypatch, {SID: row()})
+    assert resolve_name("agy", [SID]) == "from-router"
+
+
+def test_ambiguous_published_routes_do_not_fall_back_to_the_registry(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, {"agy": {SID: "a", SID2: "b"}})
+    registry(monkeypatch, {SID: row()})
+    assert resolve_name("agy", [SID, SID2]) is None
+
+
+def test_clean_model_effort_strips_the_suffix_and_reads_a_mapping_effort() -> None:
+    clean = fields.clean_model_effort
+    assert clean("Gemini 4 Carbon (Medium)", "medium") == ("Gemini 4 Carbon", "medium")
+    assert clean("Gemini 4 Carbon (Medium)", None) == ("Gemini 4 Carbon", "medium")
+    assert clean("gpt-5 (XHigh)", None) == ("gpt-5", "xhigh")
+    assert clean("grok-4", {"level": "Medium"}) == ("grok-4", "Medium")
+    assert clean("grok-4", {"effort": "high"}) == ("grok-4", "high")
+    assert clean("Model (Extra Deep)", "extra deep") == ("Model", "extra deep")
+    assert clean("grok-4", {"level": 3}) == ("grok-4", None)
+    assert clean(None, "") == (None, None)
+    assert clean("(Medium)", None) == ("(Medium)", None)
+    assert clean("Opus (beta)", None) == ("Opus (beta)", None)
+
+
+def test_format_line_puts_lead_optional_between_name_and_context_and_idle_in_the_workflow_slot() -> None:
+    line = format_line("me", 40, 1.5, middle=("repo",), lead_optional=("gpt", "high"), idle="wf idle", run_slot=True)
+    assert line == "me · gpt · high · ▰▰▱▱▱ 40% ctx · ~$1.50 · wf idle · repo"
+    assert format_line("me", 40, 1.5, lead_optional=("gpt", None, "")) == "me · gpt · ▰▰▱▱▱ 40% ctx · ~$1.50"
+
+
+def test_format_parts_reports_the_context_slot_and_sheds_lead_optional_last_first() -> None:
+    parts, at = fields.format_parts("me", 40, 1.5, lead_optional=("gpt", "high"))
+    assert parts[at] == "▰▰▱▱▱ 40% ctx"
+    base = "me · ▰▰▱▱▱ 40% ctx · ~$1.50"
+    for columns, want in ((len(base) + 6, "me · gpt · ▰▰▱▱▱ 40% ctx · ~$1.50"),
+                          (len(base) + 5, base),
+                          (len(base) + 3, base)):
+        assert format_line("me", 40, 1.5, lead_optional=("gpt", "high"), columns=columns) == want
+    full = "me · gpt · high · ▰▰▱▱▱ 40% ctx · ~$1.50"
+    assert format_line("me", 40, 1.5, lead_optional=("gpt", "high"), columns=len(full)) == full
+    assert fields.format_parts("me", 40, 1.5, columns=3)[1] is None
+
+
 def test_format_line_unknown_slots_never_zero_or_full() -> None:
     line = format_line(None, None, None)
     assert line == "unknown · unknown"

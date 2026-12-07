@@ -40,27 +40,31 @@ class ExecReplacedProcess(Exception):
     pass
 
 
-FOOTER = ["thread-name", "context-remaining", "estimated-thread-cost"]
+FOOTER = ["thread-name"]
+NATIVE_HOSTS = ("claude", "codex", "agy", "grok")
 
 
 def installed_config(host, home, platform, monkeypatch):
     installer = load("unimatrix-install.py")
     monkeypatch.setattr(installer, "os", PlatformOS(platform))
-    monkeypatch.setattr(installer, "_console_python", lambda: sys.executable)
-    config = home / ("settings.json" if host == "agy" else "config.toml")
+    monkeypatch.setattr(installer, "settings_home", lambda: home / "settings-home")
+    config = home / ("settings.json" if host in ("agy", "claude") else "config.toml")
     if host == "codex":
         installer.seed_codex_status_line(config)
+    elif host == "claude":
+        command = installer._tui_status_command("claude", platform=platform)
+        config.write_text(json.dumps({"statusLine": {"type": "command", "command": command}}), encoding="utf-8")
     else:
-        installer.seed_host_status_line(config, host, engine_root=BIN_DIR.parents[1], dest_dir=BIN_DIR)
+        installer.seed_host_status_line(config, host)
     return config
 
 
 def has_native_status(host, config):
     if config is None or not config.exists():
         return False
-    if host == "agy":
+    if host in ("agy", "claude"):
         line = json.loads(config.read_text(encoding="utf-8")).get("statusLine", {})
-        return line.get("command", "").endswith(" agy")
+        return line.get("command", "").endswith(f" {host}")
     parsed = tomllib.loads(config.read_text(encoding="utf-8"))
     if host == "codex":
         return parsed.get("tui", {}).get("status_line") == FOOTER
@@ -69,11 +73,20 @@ def has_native_status(host, config):
         return False
     command = line.get("command", "")
     if command.endswith(".cmd"):
-        return "unimatrix-tui-status-launch.py" in Path(command).read_text(encoding="utf-8")
+        return 'statusline.exe" grok' in Path(command).read_text(encoding="utf-8")
     return command.endswith(" grok")
 
 
-def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False, args=None, batch=False):
+class Surfaces(list):
+    """The surfaces a launch activated, plus whether a native host's child inherited a relay-owned bar."""
+
+    leaked_owner = False
+
+
+def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False, args=None, batch=False,
+           owned=False):
+    if owned:
+        monkeypatch.setenv(pty_bar.OWNED_ENV, "1")
     mod = load(f"{host}-coordinator.py")
     platform_os = PlatformOS(platform)
     code_boundaries = mod
@@ -81,8 +94,9 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
         code_boundaries = mod.load_launcher()
         monkeypatch.setattr(mod, "load_launcher", lambda: code_boundaries)
     monkeypatch.setattr(code_boundaries, "os", platform_os)
-    config = installed_config(host, tmp_path, platform, monkeypatch) if seed and host in ("agy", "grok", "codex") else None
-    seen = []
+    config = installed_config(host, tmp_path, platform, monkeypatch) if seed and host in NATIVE_HOSTS else None
+    seen = Surfaces()
+    in_relay = []
     binary_path = tmp_path / "Programs" / "muse" / "muse.cmd" if batch else (
         tmp_path / (f"{host}.exe" if platform == "nt" else host)
     )
@@ -116,6 +130,8 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
         assert argv[0] == binary
         if has_native_status(host, config):
             seen.append("native")
+            if os.environ.get(pty_bar.OWNED_ENV) and not in_relay:
+                seen.leaked_owner = True
         if muse_hook_args:
             with monkeypatch.context() as hook:
                 hook.setattr(sys, "platform", "win32" if platform == "nt" else "linux")
@@ -128,6 +144,7 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
             seen.append(kind)
             with monkeypatch.context() as relay:
                 relay.setenv(pty_bar.OWNED_ENV, "1")
+                in_relay.append(kind)
                 return child(command)
         return run
 
@@ -139,7 +156,8 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
     monkeypatch.setattr(conpty_bar, "run_with_bar", record("conpty"))
     monkeypatch.setattr(platform_os, "execv", exec_host)
     monkeypatch.setattr(platform_os, "execvp", exec_host)
-    monkeypatch.setattr(code_boundaries.subprocess, "call", lambda argv, **kw: child(argv))
+    if host != "claude":
+        monkeypatch.setattr(code_boundaries.subprocess, "call", lambda argv, **kw: child(argv))
     if host in ("agy", "vibe"):
         def run(argv, **kwargs):
             assert platform == "nt", "exec should have replaced the launcher on POSIX"
@@ -164,6 +182,8 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
         monkeypatch.setattr(mod, "_hold_inbox", lambda *a: None)
         monkeypatch.setattr(mod, "bind_kill_on_close", lambda pid: 1)
         monkeypatch.setattr(mod.subprocess, "Popen", lambda argv, **kw: SimpleNamespace(pid=42, wait=lambda: child(argv)))
+    elif host == "claude":
+        monkeypatch.setattr(mod, "_load_author", lambda: SimpleNamespace(main=lambda argv: child([binary, *argv])))
     elif host == "muse":
         import functools
         env = {"LOCALAPPDATA": str(tmp_path), "PATH": ""} if batch else {"MUSE_BIN": binary}
@@ -187,15 +207,33 @@ def assert_surface(seen, expected):
     assert seen == [expected], f"expected exactly one {expected} status surface, observed {seen!r}"
 
 
-@pytest.mark.parametrize(("host", "platform", "expected"), [
+SURFACE_MATRIX = [
+    ("claude", "posix", "native"), ("claude", "nt", "native"),
     ("codex", "posix", "native"), ("codex", "nt", "native"),
     ("agy", "posix", "native"), ("agy", "nt", "native"),
     ("grok", "posix", "native"), ("grok", "nt", "native"),
     ("muse", "posix", "pty"), ("muse", "nt", "conpty"),
     ("vibe", "posix", "pty"), ("vibe", "nt", "conpty"),
-])
+]
+
+
+@pytest.mark.parametrize(("host", "platform", "expected"), SURFACE_MATRIX)
 def test_default_launch_has_one_status_surface(host, platform, expected, monkeypatch, tmp_path):
+    monkeypatch.delenv(pty_bar.OWNED_ENV, raising=False)
     assert_surface(launch(host, platform, monkeypatch, tmp_path), expected)
+
+
+@pytest.mark.parametrize(("host", "platform", "expected"), SURFACE_MATRIX)
+def test_inherited_bar_ownership_never_adds_or_removes_a_surface(host, platform, expected, monkeypatch, tmp_path):
+    seen = launch(host, platform, monkeypatch, tmp_path, owned=True)
+    assert_surface(seen, expected)
+    assert not seen.leaked_owner, f"{host} handed its native child an inherited {pty_bar.OWNED_ENV}"
+
+
+@pytest.mark.parametrize("host", NATIVE_HOSTS)
+def test_a_native_host_launch_activates_no_relay_bar(host, monkeypatch, tmp_path):
+    seen = launch(host, "posix", monkeypatch, tmp_path, owned=True)
+    assert "pty" not in seen and "conpty" not in seen
 
 
 @pytest.mark.parametrize("inherited_owner", [False, True])

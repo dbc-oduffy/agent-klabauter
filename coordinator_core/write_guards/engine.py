@@ -436,8 +436,13 @@ def evaluate(
     cwd: Optional[str] = None,
     skipped_out: Optional[List[str]] = None,
     aggregate: bool = False,
+    deny_only: bool = False,
 ) -> Optional[Dict[str, Any] | List[Dict[str, Any]]]:
     """Evaluate all guards; return the single hookSpecificOutput dict, or None (ALLOW).
+
+    `deny_only` runs only guards with a registered deny class (`deny_registry.guard_deny_class`, subagent
+    classes included for an `agent_id` payload) and skips the advisory phase: the cold host path for a
+    worker write, whose advisories are dropped anyway and whose full chain overruns the host guard's wall.
 
     `skipped_out`, if given a list, is populated in-place with the names of
     guard modules that raised on import during THIS call's discovery pass —
@@ -509,6 +514,11 @@ def evaluate(
     if skipped_out is not None:
         skipped_out[:] = import_failed
     applicable = [g for g in guards if tool_name in g.matchers]
+    if deny_only:
+        from coordinator_core.deny_registry import guard_deny_class
+
+        subagent = bool(payload.get("agent_id"))
+        applicable = [g for g in applicable if guard_deny_class(g.name, subagent=subagent)]
 
     # --- hard-deny phase (first non-None wins), PRIORITY order ---------------
     hard = sorted(
@@ -557,6 +567,8 @@ def evaluate(
     # Legacy shape (aggregate=False): first non-None wins, at most one.
     # Aggregate shape (aggregate=True): every non-None advisory is collected
     # and returned, still in PRIORITY order.
+    if deny_only:
+        return [] if aggregate else None
     advisories = sorted(
         (g for g in applicable if g.cls == "advisory"),
         key=lambda g: g.priority,

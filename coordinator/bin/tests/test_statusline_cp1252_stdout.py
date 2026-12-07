@@ -36,7 +36,8 @@ def test_statusline_cp1252_emits_utf8(tmp_path):
     payload = {
         "session_id": "cp1252-probe",
         "model": {"display_name": "Opus"},
-        "context_window": {"used_percentage": 10},
+        "context_window": {"used_percentage": 10, "context_window_size": 400000,
+                           "current_usage": {"input_tokens": 40000}},
         "workspace": {"project_dir": str(tmp_path / "proj")},
     }
     result = _run("statusline.py", payload, tmp_path)

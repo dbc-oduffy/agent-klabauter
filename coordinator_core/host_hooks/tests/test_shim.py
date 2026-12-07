@@ -556,3 +556,20 @@ def test_main_without_host_exits_zero_with_empty_answer(monkeypatch: pytest.Monk
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     assert shim.main([]) == 0
     assert json.loads(capsys.readouterr().out) == {}
+
+
+def test_cold_worker_write_runs_only_deny_class_guards(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.write_guards import engine as write_engine
+
+    _engine(monkeypatch, None)
+    target = Path(tmp_path.anchor) / "zz-shim-new-dir-worker" / "f.txt"
+    payload = {**CODEX_LS, "cwd": str(tmp_path), "tool_name": "Write", "agent_id": "sub-1",
+               "tool_input": {"file_path": str(target), "content": "x\n"}}
+    seen = []
+    real = write_engine.evaluate
+    monkeypatch.setattr(write_engine, "evaluate", lambda p, **k: seen.append(k.get("deny_only")) or real(p, **k))
+    adapter = shim._adapter("codex")
+    event = adapter.adapt_event(payload)
+    verdict = shim._cold_verdict(event, adapter.engine_event(event))
+    assert seen == [True]
+    assert verdict["permissionDecision"] == "deny"

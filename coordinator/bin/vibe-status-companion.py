@@ -148,6 +148,31 @@ def meta_model(meta: dict) -> str | None:
     return model if isinstance(model, str) and model else None
 
 
+VIBE_EFFORT_ENV = "COORDINATOR_VIBE_EFFORT"
+
+
+def _text(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def session_effort(meta: dict, home: Path, model: str | None) -> str | None:
+    """The thinking level of one session: `meta.json` config, then `COORDINATOR_VIBE_EFFORT` (the launcher exports the `--thinking` it passed, which Vibe does not save), then `config.toml` (the matching `[[models]]` entry, else top-level `thinking`)."""
+    cfg = meta.get("config") if isinstance(meta, dict) else None
+    cfg = cfg if isinstance(cfg, dict) else {}
+    for value in (cfg.get("thinking"), cfg.get("reasoning_effort"), os.environ.get(VIBE_EFFORT_ENV)):
+        if (found := _text(value)) is not None:
+            return found
+    try:
+        doc = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    for entry in doc.get("models") or []:
+        if isinstance(entry, dict) and model and model in (entry.get("name"), entry.get("alias")):
+            if (found := _text(entry.get("thinking"))) is not None:
+                return found
+    return _text(doc.get("thinking"))
+
+
 _JOURNAL_CACHE: dict[Path, tuple[tuple[int, int], list[tuple[str, str | None, dict]]]] = {}
 
 
@@ -422,7 +447,8 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
         run = None
     status_model = StatusModel(
         name=routing_name(sid, resolve_owner) or resolve_name("mistral", [sid]),
-        context_pct=context_pct(calls, model, home), usd=usd, partial=partial, run=run, model=model)
+        context_pct=context_pct(calls, model, home), usd=usd, partial=partial, run=run, model=model,
+        effort=session_effort(meta, home, model))
     # The relay's marker and the unread badge both occupy terminal columns.
     line = render(status_model, family="vibe", columns=terminal_columns(), reserve=len(badge) + 1)
     return f"{badge}{line}{note}"
@@ -432,6 +458,13 @@ def _session_store() -> object:
     from coordinator_core.tui_status.session_status import SessionStatusStore
 
     return SessionStatusStore()
+
+
+def render_line(status: object, columns: int | None = None, reserve: int = 0) -> str:
+    """The shared styled status line for conformance and single-line renders."""
+    from coordinator_core.tui_status.model import render
+
+    return render(status, family="vibe", columns=columns, reserve=reserve, styled=True)
 
 
 def reference_model() -> object:

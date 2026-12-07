@@ -105,3 +105,50 @@ def test_agent_row_carries_leg_served_only_with_a_pending_leg_mode():
     assert pending["leg_mode"] == "pending" and pending["leg_served"] is True
     assert "leg_served" not in protocol.agent_row({**base, "leg_mode": "pending"}, "b")
     assert "leg_served" not in protocol.agent_row({**base, "leg_served": True}, "b")
+
+
+def _projection_router(tmp_path, rows, pending_legs, *, faces=(), pending_faces=(), fd_unbound=()):
+    spec = importlib.util.spec_from_file_location("unimatrix_peer_router_footer_projection",
+                                                  BIN / "unimatrix-peer-router.py")
+    pr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pr)
+    for sub in ("sessions", "eps", "state"):
+        (tmp_path / sub).mkdir(exist_ok=True)
+
+    async def adapter(peer, text):
+        return text
+
+    router = pr.Router([], sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state",
+                       endpoint_dir=tmp_path / "eps", adapters={"agy": adapter}, legs_dir=tmp_path / "legs")
+    router.pending_legs = pending_legs
+    router.faces = {name: object() for name in faces}
+    router.pending_faces = set(pending_faces)
+    router.fd_unbound = set(fd_unbound)
+    router.peer_readiness = lambda: {}
+    router._external_session_snapshot = lambda: ([], [])
+    router.roster_rows = lambda *a, **k: ([r["name"] for r in rows], rows)
+    return router
+
+
+def _pending_row(name, **extra):
+    return {"name": name, "box": "testbox", "vendor": "agy", "this_box": True, "leg_mode": "pending", **extra}
+
+
+def test_footer_projection_publishes_the_conversation_of_a_live_pending_face_and_omits_unowned_legs(tmp_path):
+    other = "33333333-3333-4333-8333-333333333333"
+    rows = [_pending_row(NAME_SERVED), _pending_row(NAME_QUIET), _pending_row("agy-repo-cccccccccc-on-testbox"),
+            _pending_row("agy-repo-dddddddddd-on-testbox", stale=True)]
+    legs = {NAME_SERVED: {"name": NAME_SERVED, "vendor": "agy", "target": CONV_SERVED},
+            NAME_QUIET: {"name": NAME_QUIET, "vendor": "agy", "target": CONV_QUIET},
+            "agy-repo-dddddddddd-on-testbox": {"name": "agy-repo-dddddddddd-on-testbox", "vendor": "agy",
+                                               "target": other}}
+    router = _projection_router(tmp_path, rows, legs, faces=(NAME_SERVED,), pending_faces=(NAME_SERVED,))
+    assert router._footer_route_projection() == {"agy": {CONV_SERVED: NAME_SERVED}}
+
+
+def test_footer_projection_keeps_a_pending_leg_whose_face_could_not_bind_but_not_one_without_a_face(tmp_path):
+    rows = [_pending_row(NAME_SERVED), _pending_row(NAME_QUIET)]
+    legs = {NAME_SERVED: {"name": NAME_SERVED, "vendor": "agy", "target": CONV_SERVED},
+            NAME_QUIET: {"name": NAME_QUIET, "vendor": "agy", "target": CONV_QUIET}}
+    router = _projection_router(tmp_path, rows, legs, fd_unbound=(NAME_SERVED,))
+    assert router._footer_route_projection() == {"agy": {CONV_SERVED: NAME_SERVED}}

@@ -10,6 +10,7 @@ of the shell. Claude receives Unimatrix mail natively; no inbox parent is held h
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -53,6 +54,7 @@ def _load_author() -> ModuleType:
 
 
 def main(argv: list[str]) -> int:
+    os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     return _load_author().main(coordinator_argv(argv))
 
 

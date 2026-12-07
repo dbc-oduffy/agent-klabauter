@@ -275,8 +275,27 @@ def run_under_bar(argv: list[str]) -> int | None:
     return host.run_with_bar(argv, line_for)
 
 
+VIBE_EFFORT_ENV = "COORDINATOR_VIBE_EFFORT"
+
+
+def thinking_level(argv: list[str]) -> str | None:
+    """The level of the last `--thinking <level>` / `--thinking=<level>` in `argv`, else None."""
+    level = None
+    for i, arg in enumerate(argv):
+        if arg == "--thinking" and i + 1 < len(argv):
+            level = argv[i + 1]
+        elif arg.startswith("--thinking="):
+            level = arg.partition("=")[2]
+    return level or None
+
+
 def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
-    """Use the shared bar on interactive launches and preserve the direct launch fallback."""
+    """Use the shared bar on interactive launches and preserve the direct launch fallback.
+
+    Exports the `--thinking` level as `COORDINATOR_VIBE_EFFORT`: Vibe does not save it, and the status companion reads it.
+    """
+    if (level := thinking_level(argv)) is not None:
+        os.environ[VIBE_EFFORT_ENV] = level
     follower_started = False
     if interactive:
         proxied = run_under_bar(argv)

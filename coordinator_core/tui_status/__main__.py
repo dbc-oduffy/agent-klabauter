@@ -6,8 +6,7 @@ import json
 import sys
 
 from coordinator_core.tui_status import agy, grok
-from coordinator_core.tui_status.fields import format_line
-from coordinator_core.tui_status.model import FAMILIES, conformance
+from coordinator_core.tui_status.model import FAMILIES, StatusModel, conformance, render
 
 RENDERERS = {"agy": agy.line, "grok": grok.line}
 
@@ -28,11 +27,12 @@ def main(argv: list[str]) -> int:
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     renderer = RENDERERS.get(argv[0])
+    family = argv[0] if argv[0] in FAMILIES else "claude"
     try:
         payload = json.loads(sys.stdin.read())
-        text = renderer(payload) if renderer and isinstance(payload, dict) else format_line(None, None, None)
+        text = renderer(payload) if renderer and isinstance(payload, dict) else render(StatusModel(), family=family)
     except (ValueError, OSError):
-        text = format_line(None, None, None)
+        text = render(StatusModel(), family=family)
     sys.stdout.write(text + "\n")
     return 0
 

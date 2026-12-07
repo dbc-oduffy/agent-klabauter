@@ -17,7 +17,7 @@ from coordinator_core.tui_status import fields
 FAMILIES = ("claude", "codex", "grok", "agy", "vibe", "muse")
 
 IDLE_TOKEN = "wf idle"
-SEPARATOR = " · "
+SEPARATOR = fields.SEPARATOR
 
 ORANGE_AT = {"compaction": 75, "window": 40}
 RED_AT = {"compaction": 90, "window": 47}
@@ -51,6 +51,9 @@ class StatusModel:
     def __post_init__(self) -> None:
         if self.context_basis not in fields.CONTEXT_BASES:
             raise ValueError(f"context_basis must be one of {sorted(fields.CONTEXT_BASES)}, not {self.context_basis!r}")
+        model, effort = fields.clean_model_effort(self.model, self.effort)
+        object.__setattr__(self, "model", model)
+        object.__setattr__(self, "effort", effort)
 
 
 def paint(text: str, tone: str | None) -> str:
@@ -77,7 +80,7 @@ def badges(status: StatusModel) -> tuple[str, ...]:
 
 def render(status: StatusModel, *, family: str, columns: int | None = None, reserve: int = 0,
            styled: bool = False) -> str:
-    """Render `status` as `name · context · cost · workflow · model · effort · extras`.
+    """Render `status` as `name · model · effort · context · cost · workflow · extras`.
 
     One glyph set and one field order for every family; an idle run renders `wf idle`; `reserve` columns
     are held back from `columns`. `family` is validated against `FAMILIES` and never alters the output.
@@ -87,20 +90,17 @@ def render(status: StatusModel, *, family: str, columns: int | None = None, rese
     if family not in FAMILIES:
         raise KeyError(family)
     held = BADGE_COLUMNS * len(badges(status)) if styled else 0
-    middle = tuple(part for part in (status.model, status.effort, *status.extras) if part)
-    if status.run is None:
-        middle = (IDLE_TOKEN, *middle)
     budget = None if columns is None else max(0, columns - reserve - held)
-    line = fields.format_line(
-        status.name, status.context_pct, status.usd, status.partial, middle,
-        basis=status.context_basis, run=status.run, columns=budget, run_slot=True)
+    parts, gauge = fields.format_parts(
+        status.name, status.context_pct, status.usd, status.partial, tuple(part for part in status.extras if part),
+        basis=status.context_basis, run=status.run, columns=budget, run_slot=True,
+        lead_optional=(status.model, status.effort), idle=IDLE_TOKEN)
     if not styled:
-        return line
-    parts = line.split(SEPARATOR)
+        return SEPARATOR.join(parts)
+    parts = list(parts) or [""]
     if status.name and (status.holds_uhura or status.group_em):
         parts[0] = paint(parts[0], SCARLET if status.holds_uhura else GOLD)
-    gauge = int(bool(status.name))
-    if gauge < len(parts) and parts[gauge] and not parts[gauge].startswith("~$"):
+    if gauge is not None and gauge < len(parts):
         parts[gauge] = paint(parts[gauge], gauge_tone(status.context_pct, status.context_basis))
     return SEPARATOR.join((*badges(status), *parts))
 

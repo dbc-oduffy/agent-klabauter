@@ -19,8 +19,11 @@ NAMES = ("muse", "muse.exe", "muse.cmd")
 
 
 @pytest.fixture(autouse=True)
-def _not_under_a_bar_owner(monkeypatch):
+def _not_under_a_bar_owner(monkeypatch, tmp_path):
     monkeypatch.delenv(mc.pty_bar.OWNED_ENV, raising=False)
+    for worker_mark in ("COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(worker_mark, raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
 
 
 def _touch(path: Path) -> str:
@@ -241,7 +244,33 @@ def test_the_row_shows_the_registered_address_and_reproducible_dollars(tmp_path,
 def test_the_row_shows_model_context_gauge_and_estimated_cost_from_native_facts(tmp_path, monkeypatch):
     _registry(monkeypatch, {SID: _row()})
     row = mc.status_row(SID, _store(tmp_path), facts=lambda sid: ("muse-wonder-1.0", 54.0, 117.41))
-    assert row == "repo-muse-ab-1 · ▰▰▰▱▱ 54% ctx · ~$117.41 · wf idle · muse-wonder-1.0"
+    assert row == "repo-muse-ab-1 · muse-wonder-1.0 · ▰▰▰▱▱ 54% ctx · ~$117.41 · wf idle"
+
+
+def _muse_settings_file(tmp_path, doc):
+    path = tmp_path / "xdg-config" / "muse" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_effort_and_a_pre_turn_one_model_come_from_muses_settings(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: _row()})
+    _muse_settings_file(tmp_path, {"model": "muse-wonder-1.0", "reasoning_effort": "high",
+                                   "model_reasoning_efforts": {"muse-wonder-1.0": "medium"}})
+    nothing = lambda sid: (None, None, None)  # noqa: E731
+    assert mc.status_row(SID, _store(tmp_path), facts=nothing) == (
+        "repo-muse-ab-1 · muse-wonder-1.0 · medium · unknown · unknown · wf idle")
+    seen = lambda sid: ("other-model", 54.0, 1.0)  # noqa: E731
+    assert mc.status_row(SID, _store(tmp_path), facts=seen) == (
+        "repo-muse-ab-1 · other-model · high · ▰▰▰▱▱ 54% ctx · ~$1.00 · wf idle")
+
+
+def test_without_settings_the_effort_and_model_stay_unobserved(tmp_path, monkeypatch):
+    _registry(monkeypatch, {SID: _row()})
+    assert mc._muse_settings() == {}
+    assert mc._muse_effort({}, None) is None and mc._muse_effort({"reasoning_effort": " "}, "m") is None
+    assert mc.status_row(SID, _store(tmp_path), facts=lambda sid: (None, None, None)) == (
+        "repo-muse-ab-1 · unknown · unknown · wf idle")
 
 
 def test_a_terminal_outcome_replaces_the_stage_in_the_row(tmp_path, monkeypatch):
@@ -1334,7 +1363,7 @@ def _compact(monkeypatch, tmp_path, facts, *, name="muse-ab-1", columns=None):
 
 def test_compact_row_carries_the_published_name_context_and_spend(tmp_path, monkeypatch):
     row = _compact(monkeypatch, tmp_path, lambda sid: ("muse-wonder-1.0", 54.0, 117.41))
-    assert row == "muse-ab-1 · ▰▰▰▱▱ 54% ctx · ~$117.41 · wf idle · muse-wonder-1.0"
+    assert row == "muse-ab-1 · muse-wonder-1.0 · ▰▰▰▱▱ 54% ctx · ~$117.41 · wf idle"
 
 
 def test_compact_row_keeps_explicit_unknowns_and_omits_an_unpublished_name(tmp_path, monkeypatch):

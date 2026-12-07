@@ -85,7 +85,11 @@ def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> lis
 
 
 def exec_agy(argv: list[str]) -> int:
-    """Replace this process with agy on POSIX; run synchronously on Windows."""
+    """Replace this process with agy on POSIX; run synchronously on Windows.
+
+    Agy draws its own `statusLine`, so an inherited `COORDINATOR_STATUS_BAR_OWNED` never reaches it.
+    """
+    os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     if os.name != "nt":
         os.execvp(argv[0], argv)
     return subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr).returncode

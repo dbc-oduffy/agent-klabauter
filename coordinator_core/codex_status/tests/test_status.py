@@ -112,7 +112,7 @@ def test_unknown_route_and_prices_never_render_confident_zero(tmp_path, monkeypa
     assert registered_alias(ROOT) == "actual-route"
     assert registered_alias(CHILD) is None
     text = render(summary(empty(ROOT)))
-    assert text.split(" · ")[:4] == ["unknown", "unknown", "wf idle", "model not yet observed"]
+    assert text.split(" · ")[:5] == ["model not yet observed", "unknown", "unknown", "unknown", "wf idle"]
     assert "0.00" not in text
     assert "route?" not in text and "context?" not in text and "~$?" not in text
     assert render({"remaining_percent": 80, "alias": "a"}).count("unknown") >= 2 and "ctx" not in render({"remaining_percent": 80})
@@ -175,7 +175,7 @@ def test_unknown_model_only_never_renders_zero_priced_usage():
     value = summary(state)
     assert value["unpriced_events"] == 1 and value["priced_events"] == 0
     shown = render(value)
-    assert shown.split(" · ")[:2] == ["unknown", "unknown"]
+    assert shown.split(" · ")[:4] == ["unknown-model", "medium", "unknown", "unknown"]
     assert "~$" not in shown
 
 
@@ -458,13 +458,13 @@ def test_provider_response_overlap(response, events, expected, journal_first):
 def test_render_omits_only_the_fields_the_native_footer_shows_and_marks_the_workflow():
     base = {"alias": "a", "model": "m", "effort": "e", "usd": 1.0, "priced_events": 1, "backlog_complete": True,
             "coverage": {"subagents": True}}
-    assert render(base).split(" · ") == ["a", "unknown", "~$1.00", "wf idle", "m", "e"]
+    assert render(base).split(" · ") == ["a", "m", "e", "unknown", "~$1.00", "wf idle"]
     run = {"run_id": "0123456789", "stage": "build", "terminal_outcome": None}
     from coordinator_core.codex_status.hook import status_title
 
     title = status_title({**base, "context_percent": 60, "workflow": run})
-    assert title.split(" · ")[:4] == ["a", "▰▰▰▱▱ 60% ctx", "~$1.00", "wf 0123456789 build"]
-    assert render(base).endswith(" · m · e")
+    assert title.split(" · ") == ["a", "m", "e", "▰▰▰▱▱ 60% ctx", "~$1.00", "wf 0123456789 build"]
+    assert render(base).startswith("a · m · e · ")
     assert len(title.splitlines()) == 1
     assert "wf 0123456789 halted" in render({**base, "workflow": {**run, "terminal_outcome": "halted"}})
     assert "wf " not in render({**base, "workflow": {"stage": "build"}})
@@ -497,8 +497,10 @@ def test_title_keeps_run_id_and_stage_when_the_tail_does_not_fit(monkeypatch):
     base = "a · ▰▰▰▱▱ 60% ctx · ~$1.00"
     for columns in ("300", "10"):
         monkeypatch.setenv("COLUMNS", columns)
-        assert status_title(value).startswith(f"{base} · wf run-2026…abcdef review · ")
-        assert render(value).startswith(f"{base} · wf run-2026-12-03-abcdef review -> {RUN['next_action']}")
+        shown = status_title(value)
+        assert shown.startswith("a · ") and shown.endswith(" · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf run-2026…abcdef review")
+        assert render(value).endswith(
+            f" · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf run-2026-12-03-abcdef review -> {RUN['next_action']}")
 
 
 REAL_IDS = ("ask-20261203T212859-001d69", "ask-20261203T161019-08a3dc")
@@ -518,8 +520,8 @@ def test_run_label_keeps_the_distinguishing_tail_for_the_two_real_run_ids(monkey
         value = {"alias": "a", "context_percent": 60, "usd": 1.0, "priced_events": 1,
                  "backlog_complete": True, "coverage": {"subagents": True}, "workflow": run}
         title = status_title({**value, "model": "gpt-6.1-sol", "effort": "high"})
-        assert title == f"a · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf {run_label(run_id)} failed · gpt-6.1-sol · high"
-        assert len(title.split(" · ")[3]) <= 80 - len("a · ▰▰▰▱▱ 60% ctx · ~$1.00 · ")
+        assert title == f"a · gpt-6.1-sol · high · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf {run_label(run_id)} failed"
+        assert len(title.split(" · ")[5]) <= 80 - len("a · gpt-6.1-sol · high · ▰▰▰▱▱ 60% ctx · ~$1.00 · ")
         shown.add(title)
     assert len(shown) == 2
 
@@ -587,7 +589,7 @@ def test_native_title_places_the_workflow_token_ahead_of_model_and_effort_withou
              "auto_compact_token_limit": 800, "context_window": 1000, "usd": 1.0, "priced_events": 1,
              "backlog_complete": True, "model": "gpt-long-model-name", "effort": "high",
              "workflow": {"run_id": "r1", "stage": "build"}}
-    assert status_title(value) == "codex-short · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf r1 build · gpt-long-model-name · high"
+    assert status_title(value) == "codex-short · gpt-long-model-name · high · ▰▰▰▱▱ 60% ctx · ~$1.00 · wf r1 build"
 
 
 def test_snapshot_reads_back_the_owned_fire_through_current_workflow(tmp_path, monkeypatch):
@@ -602,7 +604,7 @@ def test_snapshot_reads_back_the_owned_fire_through_current_workflow(tmp_path, m
     assert value["cache_path"].startswith(str(tmp_path / "settings"))
     token = f"wf {run['run_id']} review -> wait"
     parts = value["text"].split(" · ")
-    assert parts.index(token) == 2 and parts[3] == "gpt-6.1-sol"
+    assert parts.index(token) == 4 and parts[0] == "gpt-6.1-sol"
     monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
     (tmp_path / "second").mkdir()
     bare = _snapshot_with_config(tmp_path / "second", monkeypatch, None)

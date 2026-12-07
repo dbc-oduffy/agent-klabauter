@@ -37,8 +37,11 @@ REQUEST_TIMEOUT_S = 2.0
 COMPASS = "\U0001F9ED"
 
 
+NATIVE_TITLE_COLUMNS = 80  # trap: Codex crops its native title near this width; without the budget the workflow slot falls past the crop
+
+
 def status_title(value: dict) -> str:
-    line = render(value, label=True)
+    line = render(value, label=True, columns=NATIVE_TITLE_COLUMNS)
     return f"{COMPASS} {line}" if value.get("group_em_holder") is True else line
 
 

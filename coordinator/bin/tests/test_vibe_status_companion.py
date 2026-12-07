@@ -22,6 +22,33 @@ _REAL_RUN_TIME_ROOT = vsc._run_time_root
 @pytest.fixture(autouse=True)
 def _no_run_time_root(monkeypatch):
     monkeypatch.setattr(vsc, "_run_time_root", lambda: None)
+    monkeypatch.delenv(vsc.VIBE_EFFORT_ENV, raising=False)
+
+
+def _part(line: str, prefix: str) -> str | None:
+    """The first ` · `-separated field of `line` that starts with `prefix`."""
+    return next((part for part in line.split(" · ") if part.startswith(prefix)), None)
+
+
+def test_session_effort_reads_meta_then_the_launcher_env_then_config_toml(tmp_path: Path, monkeypatch):
+    (tmp_path / "config.toml").write_text(
+        'thinking = "low"\n[[models]]\nname = "m1"\nthinking = "high"\n', encoding="utf-8")
+    assert vsc.session_effort({"config": {"thinking": "max"}}, tmp_path, "m1") == "max"
+    assert vsc.session_effort({"config": {"reasoning_effort": "medium"}}, tmp_path, "m1") == "medium"
+    monkeypatch.setenv(vsc.VIBE_EFFORT_ENV, "off")
+    assert vsc.session_effort({}, tmp_path, "m1") == "off"
+    monkeypatch.delenv(vsc.VIBE_EFFORT_ENV)
+    assert vsc.session_effort({}, tmp_path, "m1") == "high"
+    assert vsc.session_effort({}, tmp_path, "other") == "low"
+    assert vsc.session_effort({}, tmp_path / "nowhere", "m1") is None
+
+
+def test_the_status_line_carries_the_effort_in_the_unified_order(tmp_path: Path, monkeypatch):
+    sid = "947d8f79-0000-0000-0000-0000000000f1"
+    _make_session(tmp_path, sid, model="m1")
+    monkeypatch.setenv(vsc.VIBE_EFFORT_ENV, "high")
+    line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None)
+    assert line.split(" · ")[:2] == ["m1", "high"]
 
 
 def _make_session(home: Path, sid: str, *, title="t", model="mistral-large-4", cwd="/x", end=None):
@@ -152,10 +179,10 @@ def test_an_unpriced_mistral_large_session_shows_an_estimated_cost_and_a_config_
     _journal(tmp_path, sid, _call("a", model="mistral-large-4-0"))
     owner = lambda s: _owner(s)
     line = vsc.status_line(sid, tmp_path, resolve_owner=owner)
-    assert line.split(" · ")[2] == f"~${(7983 * 0.5 + 20 * 1.5 + 3072 * 0.5) / 1e6:.2f}"
+    assert _part(line, "~$") == f"~${(7983 * 0.5 + 20 * 1.5 + 3072 * 0.5) / 1e6:.2f}"
     assert vsc.rates_from_config(tmp_path)("mistral-large-4-0").source.startswith("estimate:")
     _prices(tmp_path, '[[models]]\nname = "mistral-large-4-0"\ninput_price = 100\noutput_price = 100\n')
-    assert vsc.status_line(sid, tmp_path, resolve_owner=owner).split(" · ")[2] == "~$1.11"
+    assert _part(vsc.status_line(sid, tmp_path, resolve_owner=owner), "~$") == "~$1.11"
 
 
 @pytest.mark.parametrize("model,inp,out", [
@@ -172,7 +199,7 @@ def test_other_mistral_families_show_an_estimated_cost(tmp_path: Path, model, in
     assert rates.source.startswith("estimate:")
     assert (rates.input_per_million, rates.output_per_million) == (inp, out)
     line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: _owner(s))
-    assert line.split(" · ")[2].startswith("~$")
+    assert _part(line, "~$") is not None
 
 
 def test_a_model_family_with_no_price_and_no_estimate_stays_unknown(tmp_path: Path):
@@ -270,10 +297,10 @@ def test_status_line_follows_stage_changes_without_a_refresh(tmp_path: Path):
 
     vsc.follow(sid, seen.append, home=home, iterations=4, sleep=lambda _: store.publish(owner, run=next(later)),
                resolve_owner=lambda s: owner, store=store)
-    assert [line.split(" · ")[3] for line in seen] == ["wf abcdef0123456789 plan", "wf abcdef0123456789 build",
+    assert [_part(line, "wf ") for line in seen] == ["wf abcdef0123456789 plan", "wf abcdef0123456789 build",
                                                        "wf abcdef0123456789 landed"]
     first = seen[0].split(" · ")
-    assert first[0] == "proj-mistral-box-7" and first[-1] == "m1" and first[2].startswith("~$0.00")
+    assert first[:2] == ["proj-mistral-box-7", "m1"] and first[-1].startswith("wf ") and _part(seen[0], "~$0.00")
 
 
 @pytest.mark.parametrize("compact", [False, True])
@@ -606,8 +633,8 @@ def test_without_an_explicit_root_the_run_time_resolver_root_is_used_when_stampe
 def test_a_registered_session_with_no_call_yet_shows_zero_dollars_while_an_unknown_session_stays_unknown(tmp_path: Path):
     sid = "947d8f79-0000-0000-0000-0000000000c1"
     _make_session(tmp_path, sid)
-    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[1] == "~$0.00"
-    assert vsc.status_line("947d8f79-0000-0000-0000-0000000000c2", tmp_path, resolve_owner=lambda s: None).split(" · ")[1] == "unknown"
+    assert _part(vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None), "~$") == "~$0.00"
+    assert _part(vsc.status_line("947d8f79-0000-0000-0000-0000000000c2", tmp_path, resolve_owner=lambda s: None), "~$") is None
 
 
 SID_MSG = "947d8f79-0000-0000-0000-0000000000d1"
@@ -732,7 +759,7 @@ def test_compact_line_without_a_published_name_omits_the_route_slot(tmp_path: Pa
     sid = "947d8f79-0000-0000-0000-0000000000e4"
     _make_session(tmp_path, sid, model="m1")
     line = _compact_line(tmp_path, monkeypatch, sid, name=None)
-    assert line.startswith("unknown · ~$")
+    assert line.startswith("m1 · ") and _part(line, "~$") is not None
     assert "vibe-ab-1" not in line
 
 

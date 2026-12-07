@@ -1,11 +1,15 @@
 """Grok native status line for peer name, context used toward compaction, and estimated spend."""
 from __future__ import annotations
 
+import json
+import os
+import urllib.parse
 from math import isfinite
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from coordinator_core.tui_status.agy import usd_or_none
-from coordinator_core.tui_status.fields import resolve_name, terminal_columns
+from coordinator_core.tui_status.fields import clean_model_effort, resolve_name, terminal_columns
 from coordinator_core.tui_status.model import REFERENCE, StatusModel, render
 
 if TYPE_CHECKING:
@@ -33,7 +37,8 @@ def budget_used(remaining: object, threshold: object) -> float | None:
 
 def tokens_budget_used(window: object, threshold: object) -> float | None:
     """Percent of the pre-compaction budget used, from the live tokens in `current_usage`
-    (input + cache creation + cache read) over `context_window_size * threshold / 100`.
+    (input + cache creation + cache read), else Grok's `context_tokens`, over
+    `context_window_size * threshold / 100`.
 
     Independent of `used_percentage`, whose basis (cumulative totals, or a window other than
     the model's) varies by harness. None unless the window size, a threshold in `(0, 100]` and
@@ -43,13 +48,18 @@ def tokens_budget_used(window: object, threshold: object) -> float | None:
     if not isinstance(window, dict) or threshold is None or not 0 < threshold <= 100:
         return None
     size, usage = _pct(window.get("context_window_size")), window.get("current_usage")
-    if size is None or not isfinite(size) or size <= 0 or not isinstance(usage, dict):
+    if size is None or not isfinite(size) or size <= 0:
         return None
     tokens = 0.0
-    for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
-        part = _pct(usage.get(key))
+    if isinstance(usage, dict):
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+            part = _pct(usage.get(key))
+            if part is not None and isfinite(part) and part > 0:
+                tokens += part
+    else:
+        part = _pct(window.get("context_tokens"))
         if part is not None and isfinite(part) and part > 0:
-            tokens += part
+            tokens = part
     if tokens <= 0:
         return None
     return tokens / (size * threshold / 100.0) * 100.0
@@ -116,14 +126,84 @@ def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tu
     if isinstance(model, dict):
         effort = effort or model.get("effort")
         model = model.get("id") or model.get("display_name")
+    model = model if isinstance(model, str) and model else None
+    model, effort = clean_model_effort(model, effort)
+    if model is None or effort is None:
+        facts = _session_summary_facts(payload.get("session_id"), payload)
+        model, effort = clean_model_effort(model or facts.get("current_model_id"),
+                                           effort or facts.get("reasoning_effort"))
     return StatusModel(name=name, context_pct=pct, context_basis=basis, usd=usd, run=run,
-                       model=model if isinstance(model, str) and model else None,
-                       effort=effort if isinstance(effort, str) and effort else None, extras=extras)
+                       model=model, effort=effort, extras=extras)
+
+
+SUMMARY_MAX_BYTES = 1 << 20
+
+
+def _grok_home() -> Path:
+    return Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+
+
+def _summary_path(session_id: str, payload: dict) -> Path | None:
+    """`<grok home>/sessions/<quoted cwd>/<session_id>/summary.json`: by the payload or registry cwd without a scan, else the first group that holds the session."""
+    sessions = _grok_home() / "sessions"
+    cwd = payload.get("cwd")
+    workspace = payload.get("workspace")
+    if not isinstance(cwd, str) and isinstance(workspace, dict):
+        cwd = workspace.get("current_dir") or workspace.get("project_dir")
+    if not isinstance(cwd, str) or not cwd:
+        try:
+            from coordinator_core.session import external_registry
+
+            row = external_registry.lookup(session_id)
+            cwd = row.get("cwd") if isinstance(row, dict) else None
+        except Exception:  # noqa: BLE001 - the registry is a hint, never a requirement
+            cwd = None
+    if isinstance(cwd, str) and cwd:
+        direct = sessions / urllib.parse.quote(cwd, safe="") / session_id / "summary.json"
+        if direct.is_file():
+            return direct
+    try:
+        return next(sessions.glob(f"*/{session_id}/summary.json"), None)
+    except OSError:
+        return None
+
+
+def _session_summary_facts(session_id: object, payload: dict | None = None) -> dict:
+    """`current_model_id` and `reasoning_effort` that Grok's own `summary.json` records for this native session; `{}` for a non-UUID id or any failed read."""
+    from coordinator_core.tui_status.session_status import _is_native_uuid
+
+    if not isinstance(session_id, str) or not _is_native_uuid(session_id):
+        return {}
+    try:
+        path = _summary_path(session_id, payload or {})
+        if path is None:
+            return {}
+        with path.open("rb") as stream:
+            row = json.loads(stream.read(SUMMARY_MAX_BYTES))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(row, dict):
+        return {}
+    return {key: row[key] for key in ("current_model_id", "reasoning_effort")
+            if isinstance(row.get(key), str) and row[key]}
+
+
+def session_model(session_id: str) -> StatusModel:
+    """The `StatusModel` for one Grok session from what is on disk: its name, published run and `summary.json` model and effort; context and spend stay unobserved."""
+    facts = _session_summary_facts(session_id)
+    model, effort = clean_model_effort(facts.get("current_model_id"), facts.get("reasoning_effort"))
+    return StatusModel(name=resolve_name("grok", [session_id]), run=_workflow_run(session_id),
+                       model=model, effort=effort)
 
 
 def line(payload: dict) -> str:
     """The status line for one Grok statusLine payload."""
     return render(to_model(payload), family="grok", columns=terminal_columns())
+
+
+def render_line(status: StatusModel, columns: int | None = None, reserve: int = 0) -> str:
+    """The shared styled status line for conformance and single-line renders."""
+    return render(status, family="grok", columns=columns, reserve=reserve, styled=True)
 
 
 def reference_model() -> StatusModel:

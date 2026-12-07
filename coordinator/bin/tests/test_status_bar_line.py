@@ -107,7 +107,7 @@ def test_a_registered_vibe_pid_shows_its_route_name_and_an_estimated_cost_throug
 
     line = sbl.line_for_pid("mistral", os.getpid(), render=render)
     assert line.split(" · ")[0] == "proj-mistral-box-7 @testbox"
-    assert line.split(" · ")[2] == "~$0.50"
+    assert "~$0.50" in line.split(" · ")
 
 
 def test_row_outside_the_tree_and_other_vendor_rows_are_ignored(env, child):
@@ -274,3 +274,55 @@ def test_the_fallback_line_carries_the_claude_ansi_design_unless_no_color(env, m
     sbl._lines.clear()
     monkeypatch.setenv("NO_COLOR", "1")
     assert "\x1b[" not in sbl.line_for_pid("grok", me)
+
+
+def test_a_synthetic_grok_row_keeps_model_and_effort_unobserved(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "no-grok"))
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    assert sbl.line_for_pid("grok", me) == "grok-alpha @testbox · unknown · unknown · wf idle"
+
+
+def test_a_grok_row_renders_the_model_and_effort_from_its_summary(env, tmp_path, monkeypatch):
+    import json
+    import urllib.parse
+
+    sid = "01a1c2d6-f3c4-7340-92bd-257341b50f06"
+    home = tmp_path / "grok"
+    folder = home / "sessions" / urllib.parse.quote("/work/repo", safe="") / sid
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text(json.dumps(
+        {"info": {"id": sid}, "current_model_id": "grok-4.7", "reasoning_effort": "high"}), encoding="utf-8")
+    monkeypatch.setenv("GROK_HOME", str(home))
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row(sid, me, name="grok-alpha")])
+    assert sbl.line_for_pid("grok", me) == "grok-alpha @testbox · grok-4.7 · high · unknown · unknown · wf idle"
+
+
+def test_the_default_model_reads_muse_and_vibe_facts_and_loading_them_launches_nothing(tmp_path, monkeypatch):
+    import json
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("loading a sibling script launched a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(os, "execvp", refuse)
+    monkeypatch.setattr(sbl, "_SIBLINGS", {})
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe"))
+    monkeypatch.setenv("NO_COLOR", "1")
+    settings = tmp_path / "xdg" / "muse" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"model": "muse-wonder-1.0", "reasoning_effort": "high"}), encoding="utf-8")
+    muse = sbl._default_status_model({"provider": "muse"}, "s-muse", "muse-ab-1")
+    assert (muse.name, muse.model, muse.effort) == ("muse-ab-1", "muse-wonder-1.0", "high")
+    sid = "947d8f79-0000-0000-0000-0000000000a9"
+    session = tmp_path / "vibe" / "logs" / "session" / "unified" / sid
+    session.mkdir(parents=True)
+    (session / "meta.json").write_text(json.dumps({"config": {"active_model": "m1", "thinking": "low"}}),
+                                       encoding="utf-8")
+    vibe = sbl._default_status_model({"provider": "mistral"}, sid, "vibe-ab-1")
+    assert (vibe.model, vibe.effort) == ("m1", "low")
+    missing = sbl._default_status_model({"provider": "mistral"}, "947d8f79-0000-0000-0000-0000000000aa", "v")
+    assert (missing.model, missing.effort, missing.context_pct, missing.usd) == (None, None, None, None)

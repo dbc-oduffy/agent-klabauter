@@ -430,6 +430,7 @@ def _inherit_redirected_stdio() -> dict[str, int]:
 
 
 def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
+    os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     stdio = _inherit_redirected_stdio()
     child = subprocess.Popen(argv, **stdio)
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok

@@ -355,3 +355,146 @@ def test_session_claim_cli_retire_codex_thread_subcommand(world, monkeypatch, tm
     assert cli.main(["retire-codex-thread", SID, "--justification", "PM retired unloaded thread"]) == 0
     out = capsys.readouterr().out
     assert "retired\t" in out and "liveness_basis=harness-registry-superseded" in out
+
+
+def test_register_current_waiting_behind_retirement_lock_never_inherits_retired_tombstone(
+    world, monkeypatch, tmp_path: Path
+):
+    from types import SimpleNamespace
+    import psutil
+
+    ctx = _setup_codex_shared_app_server(world, monkeypatch, tmp_path, holder_live=False)
+    codex_dir = ctx["codex_rows"]
+    prior_gen = json.loads((codex_dir / f"{SID}.json").read_text(encoding="utf-8"))["registration_generation"]
+    assert registry.retire_unloaded_codex_thread(SID, "retire before resume", codex_dir) == (True, "retired")
+    retired_stamp = json.loads((codex_dir / f"{SID}.json").read_text(encoding="utf-8"))["ended_at"]
+
+    # Even on a coarse clock tick where time.time() inside held_lock equals retired_stamp,
+    # a subsequent SessionStart (resume) clears the codex-thread-retired tombstone and rotates generation.
+    host = SimpleNamespace(
+        pid=21456,
+        is_running=lambda: True,
+        name=lambda: "codex.exe",
+        create_time=lambda: 1700000000.0,
+        cmdline=lambda: ["codex.exe", "app-server", "--listen", "ws://127.0.0.1:4500"],
+    )
+    caller = SimpleNamespace(parents=lambda: [host])
+    monkeypatch.setattr(psutil, "Process", lambda pid: host if pid == 21456 else caller)
+    monkeypatch.setattr(registry.time, "time", lambda: retired_stamp)
+
+    resumed = registry.register_current(
+        {"session_id": SID, "cwd": str(tmp_path), "hook_event_name": "SessionStart", "source": "resume"},
+        codex_dir,
+        host_pid=99999,
+    )
+    assert "ended_at" not in resumed
+    assert resumed["registration_generation"] != prior_gen
+    assert liveness.session_live_with_basis(SID, str(tmp_path))[0] is True
+
+
+@pytest.mark.spawns_process
+def test_live_disposable_codex_app_server_fixture_fences_attached_and_retires_disconnected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import asyncio
+    import importlib.util
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import time
+
+    binary = shutil.which("codex")
+    if binary is None:
+        pytest.skip("requires installed codex binary")
+
+    adapter_path = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "unimatrix-peer-codex.py"
+    spec = importlib.util.spec_from_file_location("_codex_ws_probe", adapter_path)
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+
+    codex_home = tmp_path / "codex_home"
+    codex_home.mkdir()
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setattr(harness_registry, "registry_dir", lambda: tmp_path / "no-claude-harness")
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache", None, raising=False)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock_probe:
+        sock_probe.bind(("127.0.0.1", 0))
+        port = sock_probe.getsockname()[1]
+
+    async def connect_ws():
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        ws = await adapter.WsClient._upgrade(reader, writer, f"127.0.0.1:{port}", "/")
+        await ws.call(
+            "initialize",
+            {"clientInfo": {"name": "codex-tui", "version": "1"}, "capabilities": {"experimentalApi": True}},
+            5,
+        )
+        await ws.send(json.dumps({"method": "initialized"}))
+        return ws
+
+    import psutil
+    env = {**os.environ, "HOME": str(tmp_path), "CODEX_HOME": str(codex_home)}
+    with subprocess.Popen(
+        [binary, "app-server", "--listen", f"ws://127.0.0.1:{port}"],
+        cwd=str(tmp_path),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as server_proc:
+        try:
+            async def run_flow():
+                deadline = time.monotonic() + 8.0
+                ws = None
+                while time.monotonic() < deadline:
+                    assert server_proc.poll() is None
+                    try:
+                        ws = await connect_ws()
+                        break
+                    except OSError:
+                        await asyncio.sleep(0.05)
+                assert ws is not None
+                t1 = (await ws.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"}, 5))["thread"]["id"]
+                t2 = (await ws.call("thread/start", {"cwd": str(tmp_path), "threadSource": "user"}, 5))["thread"]["id"]
+                epoch = int(psutil.Process(server_proc.pid).create_time())
+                codex_dir = registry.registry_dir(provider="codex")
+                codex_dir.mkdir(parents=True, exist_ok=True)
+                for tid in (t1, t2):
+                    row = {
+                        "schema_version": 1,
+                        "provider": "codex",
+                        "session_id": tid,
+                        "pid": server_proc.pid,
+                        "start_epoch": epoch,
+                        "cwd": str(tmp_path),
+                        "observed_at": time.time() - 10.0,
+                        "registration_generation": f"gen-{tid[:8]}",
+                    }
+                    (codex_dir / f"{tid}.json").write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+                # While WebSocket client `ws` is attached (ESTABLISHED on port), retirement MUST refuse!
+                router_proc = harness_registry._unimatrix_router_module()._liveness()
+                router_proc._REMOTE_CLIENTS = None
+                assert registry.retire_unloaded_codex_thread(t1, "client still attached") == (False, "thread-live")
+
+                # Close the WebSocket client; wait briefly for TCP FIN so no client remains attached.
+                await ws.close()
+                for _ in range(40):
+                    if not router_proc._established_to_port(server_proc.pid, port):
+                        break
+                    await asyncio.sleep(0.05)
+
+                # Now t1 can be retired on the STILL-LIVE shared app-server PID, while t2 stays untouched!
+                assert liveness.session_live_with_basis(t1, str(tmp_path))[0] is True
+                assert registry.retire_unloaded_codex_thread(t1, "PM retired disconnected thread") == (True, "retired")
+                monkeypatch.setattr(liveness, "_registry_snapshot_cache", None, raising=False)
+                assert liveness.session_live_with_basis(t1, str(tmp_path)) == (False, "harness-registry-superseded")
+                assert liveness.session_live_with_basis(t2, str(tmp_path))[0] is True
+
+            asyncio.run(asyncio.wait_for(run_flow(), timeout=15))
+        finally:
+            server_proc.kill()
+            server_proc.wait()

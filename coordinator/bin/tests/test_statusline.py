@@ -175,11 +175,14 @@ def test_shared_footer_has_the_published_route_context_and_cost(tmp_path, monkey
     (router / "footer-routes.json").write_text(json.dumps({"claude": {"sess1": alias}}))
     monkeypatch.setenv("COLUMNS", str(columns))
     line = _run(_cost_payload(main), home, engine_root=str(_SCRIPT.parents[2])).stdout.decode("utf-8").strip()
-    name, context, spend, *extras = line.split(" · ")
-    assert name == alias and context.endswith("% ctx") and "left" not in context and spend == f"~${total:.2f}"
+    parts = line.split(" · ")
+    context = next(part for part in parts if part.endswith("% ctx"))
+    assert parts[0] == alias and "left" not in context and f"~${total:.2f}" in parts
     assert len(line) <= columns and len(line.splitlines()) == 1
     if columns == 80:
-        assert extras[:2] == ["wf idle", "Opus 5"]
+        assert parts[1:] == ["Opus 5", context, f"~${total:.2f}", "wf idle"]
+    else:
+        assert parts == [alias, context, f"~${total:.2f}"]
 
 
 def test_cost_segment_absent_without_transcript_path(tmp_path):
@@ -316,7 +319,8 @@ def test_reference_model_equals_the_shared_reference_and_renders_the_claude_line
     statusline = _load_statusline()
     assert statusline.reference_model() == model.REFERENCE
     line = model.render(statusline.reference_model(), family="claude")
-    assert line.split(" · ")[0] == "unimatrix-one" and "wf" in line and line.endswith("opus · high · repo")
+    parts = line.split(" · ")
+    assert parts[:3] == ["unimatrix-one", "opus", "high"] and "wf" in line and parts[-1] == "repo"
 
 
 def test_claude_is_conformant_in_the_styled_cross_family_check():
@@ -421,3 +425,43 @@ def test_an_unknown_host_argument_prints_the_blank_line_not_the_claude_path(caps
     mod = _load_statusline()
     assert mod.main(["grk"]) == 0
     assert capsys.readouterr().out.strip() == mod._blank_line()
+
+
+_EM_CONV = "11111111-1111-4111-8111-111111111111"
+_CHILD_CONV = "22222222-2222-4222-8222-222222222222"
+
+
+def _agy_door(tmp_path: Path, conversation: str) -> str:
+    import sqlite3
+
+    for conv, row in ((_EM_CONV, b"top-level generation"), (_CHILD_CONV, b"parent_cascade_id=abc")):
+        con = sqlite3.connect(tmp_path / f"{conv}.db")
+        con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (row,))
+        con.commit()
+        con.close()
+    payload = {"conversation_id": conversation, "model": {"display_name": "Gemini 4 Carbon (Medium)"},
+               "context_window": {"context_window_size": 1048576, "current_usage": {"input_tokens": 51200}}}
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path), "NO_COLOR": "1",
+           "UNIMATRIX_AGY_CONVERSATIONS_DIR": str(tmp_path)}
+    done = subprocess.run([sys.executable, str(_SCRIPT), "agy"], input=json.dumps(payload).encode("utf-8"),
+                          capture_output=True, env=env, timeout=60,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert done.returncode == 0, done.stderr
+    return done.stdout.decode("utf-8")
+
+
+def test_the_agy_door_draws_one_deduplicated_line_for_the_em_conversation(tmp_path):
+    line = _agy_door(tmp_path, _EM_CONV).strip()
+    assert line.startswith("Gemini 4 Carbon · medium · ") and "(Medium)" not in line and "10% ctx" in line
+
+
+def test_the_agy_door_draws_nothing_for_a_child_conversation(tmp_path):
+    assert _agy_door(tmp_path, _CHILD_CONV) == "\n"
+
+
+def test_draws_no_line_is_agy_only_and_a_read_failure_still_draws():
+    mod = _load_statusline()
+    assert mod._draws_no_line("claude", {"conversation_id": _CHILD_CONV}) is False
+    assert mod._draws_no_line("agy", None) is False
+    assert mod._draws_no_line("agy", {"conversation_id": "no-such-conversation"}) is False

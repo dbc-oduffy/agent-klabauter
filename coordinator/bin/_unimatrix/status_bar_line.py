@@ -78,6 +78,104 @@ def _session_run(session_id: str) -> object | None:
         return None
 
 
+def _workflow_token(session_id: str) -> str | None:
+    """The `wf <run_id> <state>` footer for this session's published run; None when idle or unreadable."""
+    from coordinator_core.tui_status.fields import footer
+
+    return footer(_session_run(session_id))
+
+
+_SIBLINGS: dict[str, object] = {}
+
+
+def _sibling(filename: str) -> object:
+    """A `coordinator/bin` script loaded once by path; invariant: these scripts run no launcher side effect at import (every spawn, exec and env write sits under `__main__`)."""
+    module = _SIBLINGS.get(filename)
+    if module is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "_status_bar_" + Path(filename).stem.replace("-", "_"), Path(__file__).resolve().parents[1] / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SIBLINGS[filename] = module
+    return module
+
+
+def _vibe_facts(sid: str) -> dict:
+    companion = _sibling("vibe-status-companion.py")
+    home = companion.vibe_home()
+    meta = companion.session_meta(home, sid)
+    if not meta:
+        return {}
+    model = companion.meta_model(meta)
+    calls = companion.journal_calls(home, sid)
+    usd, partial = (None, False)
+    if calls is not None:
+        usd, partial = companion.usage_usd(companion.model_usages(calls, model, companion.rates_from_config(home)))
+    return {"model": model, "effort": companion.session_effort(meta, home, model),
+            "context_pct": companion.context_pct(calls, model, home), "usd": usd, "partial": partial}
+
+
+def _muse_facts(sid: str, status: object) -> dict:
+    muse = _sibling("muse-coordinator.py")
+    model, pct, log_usd = muse._muse_session_facts(sid)
+    settings = muse._muse_settings()
+    model = model or (settings.get("model") if isinstance(settings.get("model"), str) else None)
+    published = muse.usage_usd(status.usage) if status is not None else None
+    return {"model": model, "effort": muse._muse_effort(settings, model), "context_pct": pct,
+            "usd": published if published is not None else log_usd}
+
+
+def _default_status_model(row: dict, sid: str, name: str) -> object:
+    """The `StatusModel` for a registry row with every field the host's own files observe; a field nothing observed stays None.
+
+    Never raises and spawns nothing: each provider reads its session files in-process.
+    """
+    from coordinator_core.tui_status.model import StatusModel
+
+    status = None
+    try:
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+        status = SessionStatusStore().read(sid)
+    except Exception:
+        status = None
+    base = {"name": name, "run": _session_run(sid)}
+    provider = row.get("provider")
+    try:
+        if provider in ("mistral", "vibe"):
+            facts = _vibe_facts(sid)
+        elif provider == "muse":
+            facts = _muse_facts(sid, status)
+        elif provider == "grok":
+            from coordinator_core.tui_status import grok
+            observed = grok.session_model(sid)
+            facts = {"model": observed.model, "effort": observed.effort}
+        elif provider == "codex":
+            facts = _codex_facts(sid)
+        else:
+            facts = {}
+    except Exception:
+        facts = {}
+    try:
+        return StatusModel(**base, **facts)
+    except Exception:
+        return StatusModel(**base)
+
+
+def _codex_facts(sid: str) -> dict:
+    from coordinator_core._settings_home import settings_home
+
+    if not (settings_home() / "state" / "codex-status" / f"{sid}.json").is_file():
+        return {}
+    from coordinator_core.codex_status.__main__ import cached_snapshot
+    from coordinator_core.codex_status.render import to_model
+
+    observed = to_model(cached_snapshot(sid))
+    return {"model": observed.model, "effort": observed.effort, "context_pct": observed.context_pct,
+            "context_basis": observed.context_basis, "usd": observed.usd, "partial": observed.partial}
+
+
 def _family(provider: object, families: tuple[str, ...]) -> str:
     """The status family for a registry provider; an unlisted provider renders with the default glyph set."""
     family = {"mistral": "vibe"}.get(provider, provider)
@@ -108,8 +206,9 @@ def _text(row: dict, label: str, render: Callable[[str], str] | None) -> str:
     if not (isinstance(name, str) and name):
         return f"{label} · unnamed"
     try:
-        from coordinator_core.tui_status.model import FAMILIES, StatusModel, render
-        return render(StatusModel(name=name, run=_session_run(sid)), family=_family(row.get("provider"), FAMILIES))
+        from coordinator_core.tui_status.model import FAMILIES, render
+        return render(_default_status_model(row, sid, name), family=_family(row.get("provider"), FAMILIES),
+                      styled=True)
     except Exception:
         return name
 

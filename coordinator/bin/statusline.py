@@ -914,8 +914,29 @@ def _blank_line() -> str:
         return UNLOADED_LINE
 
 
+def _draws_no_line(host: str, payload: dict | None) -> bool:
+    """True only for an agy payload whose conversation has a readable store that `session_role.classify` calls `agent`.
+
+    A child conversation draws no line: one status line belongs to the EM conversation. Any read
+    failure draws the line.
+    """
+    if host != "agy" or not isinstance(payload, dict):
+        return False
+    try:
+        _on_path(Path(__file__).resolve().parent)
+        from _unimatrix import session_role
+
+        conversation = payload.get("conversation_id") or payload.get("conversationId") or payload.get("session_id")
+        evidence = session_role.evidence_for("agy", {"conversationId": conversation})
+        return evidence.get("gen_metadata_readable") is True and session_role.classify("agy", evidence) == "agent"
+    except Exception:
+        return False
+
+
 def _peer_host_line(host: str, payload: dict | None) -> str:
-    """One peer host's payload through the engine's `coordinator_core.tui_status.<host>.line`."""
+    """One peer host's payload through the engine's `coordinator_core.tui_status.<host>.line`; a child agy conversation yields `""`."""
+    if _draws_no_line(host, payload):
+        return ""
     if payload is not None:
         try:
             return _engine_module(f"coordinator_core.tui_status.{host}").line(payload)

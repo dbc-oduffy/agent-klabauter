@@ -10,6 +10,7 @@ conversation) draws no line: one status line belongs to the EM conversation.
 """
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import runpy
@@ -20,23 +21,14 @@ TUI_STATUS_MODULE = "coordinator_core.tui_status"
 
 
 def _draws_no_line(host: str, text: str) -> bool:
-    """True only when `host` is agy and the payload's conversation has a readable store that `session_role.classify` calls `agent`; any read failure draws the line."""
+    """`statusline._draws_no_line` over the raw payload text: the one predicate for both doors; any failure draws the line."""
     if host != "agy":
         return False
     try:
-        payload = json.loads(text)
-        bin_dir = str(Path(__file__).resolve().parent)
-        if bin_dir not in sys.path:
-            sys.path.insert(0, bin_dir)
-        from _unimatrix import session_role
-
-        if not isinstance(payload, dict):
-            return False
-        conversation = payload.get("conversation_id") or payload.get("conversationId") or payload.get("session_id")
-        evidence = session_role.evidence_for("agy", {"conversationId": conversation})
-        if evidence.get("gen_metadata_readable") is not True:
-            return False
-        return session_role.classify("agy", evidence) == "agent"
+        spec = importlib.util.spec_from_file_location("statusline_door", Path(__file__).resolve().with_name("statusline.py"))
+        door = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(door)
+        return door._draws_no_line(host, json.loads(text))
     except Exception:
         return False
 

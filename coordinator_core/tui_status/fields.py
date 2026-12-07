@@ -13,27 +13,74 @@ from collections.abc import Iterable, Mapping
 from coordinator_core.agent_pipe.contract import peers_path
 
 UNKNOWN = "unknown"
+SEPARATOR = " · "
 PARTIAL_MARK = "+ [coverage incomplete]"  # appended to the cost with no separator: "~$1.00+ [coverage incomplete]"
 
 
+def _registered_alias(vendor: str, wanted: set[str]) -> str | None:
+    """The alias a live `address_version == 1` registry row gives `wanted`; None unless exactly one name resolves."""
+    from coordinator_core.session import external_registry
+    from coordinator_core.tui_status.session_status import registered_session_owner
+
+    provider = "mistral" if vendor in ("mistral", "vibe") else vendor
+    names: set[str] = set()
+    for sid in wanted:
+        try:
+            row = external_registry.lookup(sid)
+            if row is None or row.get("provider") != provider or row.get("address_version") != 1:
+                continue
+            owner = registered_session_owner(sid)
+        except (KeyError, ValueError):
+            continue
+        if owner is not None and owner.alias:
+            names.add(owner.alias)
+    return names.pop() if len(names) == 1 else None
+
+
 def resolve_name(vendor: str, ids: Iterable[str]) -> str | None:
-    """Read the router's published name for an exact session ID, or None without a unique match."""
+    """The router's published name for an exact session ID, else a live registry alias; None without a unique match.
+
+    A published route is final, including an ambiguous one. Without one (no snapshot, or no entry for any
+    ID) the registry is read in-process, so a session not yet promoted by the router keeps its alias.
+    """
     wanted = {i for i in ids if isinstance(i, str) and i}
     if not wanted:
         return None
+    routes = None
     try:
         with (peers_path().parent / "router" / "footer-routes.json").open("rb") as stream:
             data = stream.read((1 << 20) + 1)
-        if len(data) > 1 << 20:
-            return None
-        value = json.loads(data)
+        if len(data) <= 1 << 20:
+            value = json.loads(data)
+            routes = value.get(vendor) if isinstance(value, dict) else None
     except (OSError, ValueError, RuntimeError):
-        return None
-    routes = value.get(vendor) if isinstance(value, dict) else None
-    if not isinstance(routes, dict):
-        return None
-    matches = {name for sid in wanted if isinstance(name := routes.get(sid), str) and name}
-    return matches.pop() if len(matches) == 1 else None
+        routes = None
+    if isinstance(routes, dict):
+        matches = {name for sid in wanted if isinstance(name := routes.get(sid), str) and name}
+        if matches:
+            return matches.pop() if len(matches) == 1 else None
+    return _registered_alias(vendor, wanted)
+
+
+_EFFORT_SUFFIX = re.compile(r"\s*\((minimal|low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
+
+
+def clean_model_effort(model: object, effort: object) -> tuple[str | None, str | None]:
+    """`(model, effort)` with one effort slot: a trailing `(Medium)` is stripped from `model` and fills a missing `effort`.
+
+    `effort` is a non-empty string or a mapping carrying `level` / `effort`; anything else is None.
+    """
+    if isinstance(effort, Mapping):
+        effort = next((v for k in ("level", "effort") if isinstance(v := effort.get(k), str) and v.strip()), None)
+    level = effort.strip() if isinstance(effort, str) and effort.strip() else None
+    name = model.strip() if isinstance(model, str) and model.strip() else None
+    if name is not None and (match := _EFFORT_SUFFIX.search(name)) and match.start() > 0:
+        if level is None:
+            level = match.group(1).lower()
+        name = name[:match.start()]
+    if name is not None and level is not None:
+        name = re.sub(rf"\s*\(\s*{re.escape(level)}\s*\)\s*$", "", name, flags=re.IGNORECASE) or name
+    return name, level
 
 
 def terminal_columns() -> int | None:
@@ -72,20 +119,17 @@ def _gauge(pct: float, ascii_context: bool, label: str) -> str:
 CONTEXT_BASES = {"compaction": "ctx", "window": "win"}
 
 
-def format_line(name: str | None, context_pct: float | None, usd: float | None,
-                partial: bool = False, middle: tuple[str, ...] = (), *,
-                ascii_context: bool = False, basis: str = "compaction",
-                run: object | None = None, columns: int | None = None, run_slot: bool = False) -> str:
-    """Render the visible footer, with the whole name and telemetry ahead of optional fields.
+def format_parts(name: str | None, context_pct: float | None, usd: float | None,
+                 partial: bool = False, middle: tuple[str, ...] = (), *,
+                 ascii_context: bool = False, basis: str = "compaction",
+                 run: object | None = None, columns: int | None = None, run_slot: bool = False,
+                 lead_optional: tuple[str, ...] = (), idle: str | None = None,
+                 ) -> tuple[tuple[str, ...], int | None]:
+    """The footer's parts and the index of the context part (None when shed).
 
-    `context_pct` is the percent used, filling the gauge toward 100. `basis` names what 100 means:
-    `compaction` renders `N% ctx` (100 is the compaction threshold) and `window` renders `N% win`
-    (100 is the whole context window, for a family with no compaction threshold).
-
-    `run_slot` renders the run as `wf <run_id> <state> -> <tail>`, shedding the tail before the slot.
-
-    Omit the route slot until a name is available. A width budget drops optional fields
-    and gauge cells before dropping telemetry.
+    Wide order is `name · *lead_optional · context · cost · workflow · *middle`; `idle` fills the workflow
+    slot when `run` is None. Under a width budget the parts shed lowest first: `middle`, the workflow's tail
+    and long id, `lead_optional` last-first, the workflow, the gauge cells, the partial mark, telemetry.
     """
     identity = (name,) if name else ()
     estimate = UNKNOWN if usd is None else f"~${usd:.2f}"
@@ -95,29 +139,67 @@ def format_line(name: str | None, context_pct: float | None, usd: float | None,
         raise ValueError(f"basis must be one of {sorted(CONTEXT_BASES)}, not {basis!r}")
     plain_context = UNKNOWN if context_pct is None else f"{context_pct:.0f}% {CONTEXT_BASES[basis]}"
     context = UNKNOWN if context_pct is None else _gauge(context_pct, ascii_context, plain_context)
-    workflow = footer(run, compact=not run_slot)
-    sep = " · "
-    if columns is None:
-        return sep.join((*identity, context, cost, *((workflow,) if workflow else ()), *middle))
+    workflow = footer(run, compact=not run_slot) or (idle if run is None else None)
+    lead = tuple(part for part in lead_optional if part)
 
-    line = sep.join((*identity, context, cost))
-    if _columns(line) <= columns:
-        forms = (workflow, footer(run, compact=not run_slot, tail=False),
-                 footer(run, compact=True, label=True)) if workflow and run_slot else (
-            (workflow, footer(run, compact=not run_slot, tail=False)) if workflow else ())
-        for slot in (forms, *((m,) for m in middle)):
-            for extra in dict.fromkeys(slot):
-                candidate = line + sep + extra
-                if _columns(candidate) <= columns:
-                    line = candidate
-                    break
-        return line
+    def assemble(leads: tuple[str, ...], flow: str | None, tail: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
+        parts = (*identity, *leads, context, cost, *((flow,) if flow else ()), *tail)
+        return parts, len(identity) + len(leads)
+
+    if columns is None:
+        return assemble(lead, workflow, middle)
+
+    parts, at = assemble((), None, ())
+    if _columns(SEPARATOR.join(parts)) <= columns:
+        forms: tuple[str, ...] = ()
+        if workflow and run is None:
+            forms = (workflow,)
+        elif workflow:
+            candidates = (workflow, footer(run, compact=not run_slot, tail=False))
+            if run_slot:
+                candidates = (*candidates, footer(run, compact=True, label=True))
+            forms = tuple(dict.fromkeys(form for form in candidates if form))
+        leads: list[str] = []
+        flow = forms[-1] if forms and _columns(SEPARATOR.join(assemble((), forms[-1], ())[0])) <= columns else None
+        for part in lead:
+            if _columns(SEPARATOR.join(assemble((*leads, part), flow, ())[0])) <= columns:
+                leads.append(part)
+        for form in forms:
+            if _columns(SEPARATOR.join(assemble(tuple(leads), form, ())[0])) <= columns:
+                flow = form
+                break
+        tail: list[str] = []
+        for part in middle:
+            if _columns(SEPARATOR.join(assemble(tuple(leads), flow, (*tail, part))[0])) <= columns:
+                tail.append(part)
+        return assemble(tuple(leads), flow, tuple(tail))
     short_cost = estimate + ("+" if partial else "")
-    for tail in ((plain_context, cost), (plain_context, short_cost), (plain_context,), (short_cost,)):
-        line = sep.join((*identity, *tail))
-        if _columns(line) <= columns:
-            return line
-    return name or ""
+    for shrunk in ((plain_context, cost), (plain_context, short_cost), (plain_context,), (short_cost,)):
+        if _columns(SEPARATOR.join((*identity, *shrunk))) <= columns:
+            return (*identity, *shrunk), (len(identity) if shrunk[0] == plain_context else None)
+    return ((name,) if name else ()), None
+
+
+def format_line(name: str | None, context_pct: float | None, usd: float | None,
+                partial: bool = False, middle: tuple[str, ...] = (), *,
+                ascii_context: bool = False, basis: str = "compaction",
+                run: object | None = None, columns: int | None = None, run_slot: bool = False,
+                lead_optional: tuple[str, ...] = (), idle: str | None = None) -> str:
+    """Render the visible footer, with the whole name and telemetry ahead of optional fields.
+
+    `context_pct` is the percent used, filling the gauge toward 100. `basis` names what 100 means:
+    `compaction` renders `N% ctx` (100 is the compaction threshold) and `window` renders `N% win`
+    (100 is the whole context window, for a family with no compaction threshold).
+
+    `run_slot` renders the run as `wf <run_id> <state> -> <tail>`, shedding the tail before the slot.
+    `lead_optional` (model, effort) sits between the name and the gauge; `middle` follows the workflow.
+
+    Omit the route slot until a name is available. A width budget drops optional fields
+    and gauge cells before dropping telemetry (see `format_parts`).
+    """
+    parts, _ = format_parts(name, context_pct, usd, partial, middle, ascii_context=ascii_context, basis=basis,
+                            run=run, columns=columns, run_slot=run_slot, lead_optional=lead_optional, idle=idle)
+    return SEPARATOR.join(parts)
 
 
 def _columns(text: str) -> int:

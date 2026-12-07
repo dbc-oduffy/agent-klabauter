@@ -475,6 +475,10 @@ def register_current(payload: dict, directory: Path | None = None, *,
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / f"{sid}.json"
     with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-register"):
+        observed_now = time.time()
+        record["observed_at"] = observed_now
+        if isinstance(record.get("session_start_model_evidence"), dict):
+            record["session_start_model_evidence"]["observed_at"] = observed_now
         prior = None
         # Missing resume fields do not erase previously observed parent/transcript/title evidence.
         try:
@@ -492,8 +496,10 @@ def register_current(payload: dict, directory: Path | None = None, *,
                     if prior.get("session_start_model_conflict") is True:
                         record["session_start_model_conflict"] = True
                 ended = prior.get("ended_at")
-                if isinstance(ended, (int, float)) and not isinstance(ended, bool) and math.isfinite(ended) and ended >= record["observed_at"]:
-                    record["ended_at"] = ended
+                if isinstance(ended, (int, float)) and not isinstance(ended, bool) and math.isfinite(ended):
+                    retired_row = prior.get("ended_reason") == "codex-thread-retired"
+                    if (ended > record["observed_at"]) if retired_row else (ended >= record["observed_at"]):
+                        record["ended_at"] = ended
                 for field in ("transcript_path", "parent_session_id", "reported_task_title", "original_task_title"):
                     if field not in record and field in prior:
                         value = prior[field]
@@ -798,6 +804,42 @@ def _codex_shared_thread_live(
         return None
 
 
+@contextlib.contextmanager
+def _hold_codex_writer_lock_if_unheld(sid: str, codex_home: Path | None) -> Generator[bool, None, None]:
+    """Acquire Codex's own `<codex_home>/thread-writer-locks/<sid>.lock` non-blockingly when unheld.
+
+    Orders native `thread/resume` strictly after the atomic row write when the thread lock is free;
+    yields True when this process holds `<sid>.lock` across the write, False when another process
+    (e.g. a disconnected daemon retaining the lock) holds it so the caller must re-verify liveness.
+    """
+    home = Path(codex_home) if codex_home is not None else Path(
+        os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+    )
+    lock_path = home / "thread-writer-locks" / f"{sid}.lock"
+    if not lock_path.parent.is_dir():
+        yield False
+        return
+    fh = None
+    locked = False
+    transport = None
+    try:
+        from coordinator_core.session.harness_registry import _unimatrix_router_module
+        transport = _unimatrix_router_module()._liveness()._transport()
+        fh = open(lock_path, "a+b")
+        locked = bool(transport.lock_file(fh))
+    except Exception:
+        locked = False
+    try:
+        yield locked
+    finally:
+        if fh is not None:
+            if locked and transport is not None:
+                with contextlib.suppress(Exception):
+                    transport.unlock_file(fh)
+            with contextlib.suppress(Exception):
+                fh.close()
+
+
 def retire_unloaded_codex_thread(
     session_id: str,
     justification: str,
@@ -810,7 +852,10 @@ def retire_unloaded_codex_thread(
     invariant: bare `notLoaded` is never auto-retired by background liveness probes; retirement
     requires an explicit non-empty `justification`, verifies no live attached Codex holder on Read 1
     and again under the row lock (Read 2) with `(pid, start_epoch, registration_generation,
-    observed_at)` unchanged, and never touches sibling threads sharing the `app-server` PID.
+    observed_at)` unchanged, holds Codex's own `<sid>.lock` writer lock across the atomic row write
+    whenever the writer lock is unheld (ordering native `thread/resume` strictly after retirement),
+    and stamps `retired_at` sampled before Read 2 while `register_current` samples `observed_at`
+    inside `held_lock(path)` (ordering any reconnecting `SessionStart` strictly after retirement).
     """
     if not isinstance(justification, str) or not justification.strip():
         return (False, "missing-justification")
@@ -867,16 +912,24 @@ def retire_unloaded_codex_thread(
             current.get("observed_at"),
         ) != fence:
             return (False, "rebound")
+        retired_at = time.time()
         recheck = _codex_shared_thread_live(sid, current, codex_home=codex_home)
         if recheck is True:
             return (False, "thread-live")
         if recheck is None:
             return (False, "indeterminate")
-        current["ended_at"] = time.time()
-        current["ended_reason"] = "codex-thread-retired"
-        current["retired_justification"] = justification.strip()
-        atomic_write_bytes(path, (json.dumps(current) + "\n").encode("utf-8"))
-        _invalidate_row(path)
+        with _hold_codex_writer_lock_if_unheld(sid, codex_home) as writer_locked:
+            if not writer_locked:
+                after_lock = _codex_shared_thread_live(sid, current, codex_home=codex_home)
+                if after_lock is True:
+                    return (False, "thread-live")
+                if after_lock is None:
+                    return (False, "indeterminate")
+            current["ended_at"] = retired_at
+            current["ended_reason"] = "codex-thread-retired"
+            current["retired_justification"] = justification.strip()
+            atomic_write_bytes(path, (json.dumps(current) + "\n").encode("utf-8"))
+            _invalidate_row(path)
     return (True, "retired")
 
 

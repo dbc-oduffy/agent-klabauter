@@ -216,6 +216,20 @@ def test_windows_vibe_hands_only_redirected_streams_to_the_child(monkeypatch):
     assert calls == [{"stdout": out}]
 
 
+def test_the_thinking_level_is_exported_for_the_status_companion_and_absent_when_unset(monkeypatch):
+    assert vc.thinking_level(["vibe", "--thinking", "high"]) == "high"
+    assert vc.thinking_level(["vibe", "--thinking=low", "--thinking", "max"]) == "max"
+    assert vc.thinking_level(["vibe", "--thinking"]) is None and vc.thinking_level(["vibe"]) is None
+    monkeypatch.delenv(vc.VIBE_EFFORT_ENV, raising=False)
+    monkeypatch.setattr(vc.os, "name", "posix")
+    monkeypatch.setattr(vc.os, "execvp", lambda f, argv: None)
+    vc.exec_vibe(["vibe"])
+    assert vc.VIBE_EFFORT_ENV not in os.environ
+    vc.exec_vibe(["vibe", "--thinking", "high"])
+    assert os.environ[vc.VIBE_EFFORT_ENV] == "high"
+    os.environ.pop(vc.VIBE_EFFORT_ENV)
+
+
 def test_posix_vibe_execs_without_streams(monkeypatch):
     execed = []
     monkeypatch.setattr(vc.os, "name", "posix")

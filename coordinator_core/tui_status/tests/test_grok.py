@@ -23,21 +23,22 @@ def peers(tmp_path, monkeypatch, rows) -> None:
     (tmp_path / "router" / "footer-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     monkeypatch.setattr(fields, "peers_path", lambda: path)
     monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "no-grok-home"))
 
 
 def test_full_payload_prints_name_budget_used_and_spend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
     out = grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 60},
                      "auto_compact_threshold_percent": 80, "cost": {"total_cost_usd": 1.234}})
-    assert out == "grok-one · ## 50% ctx · ~$1.23 · wf idle"
-    assert "unknown" not in out and "▰" not in out and "▱" not in out
+    assert out == "grok-one · ▰▰▱▱▱ 50% ctx · ~$1.23 · wf idle"
+    assert "unknown" not in out
 
 
 def test_threshold_nested_under_context_window_renders_budget_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
     out = grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 72, "auto_compact_threshold_percent": 80},
                      "cost": {"total_cost_usd": 1.5}})
-    assert out == "grok-one · ## 35% ctx · ~$1.50 · wf idle"
+    assert out == "grok-one · ▰▰▱▱▱ 35% ctx · ~$1.50 · wf idle"
     assert "unknown" not in out
 
 
@@ -46,10 +47,10 @@ def test_budget_is_empty_at_full_window_and_full_at_compact() -> None:
     assert grok.budget_used(20, 80) == 100.0
     assert grok.budget_used(0, 80) == 125.0
     assert grok.line({"context_window": {
-        "remaining_percentage": 100, "auto_compact_threshold_percent": 80}}).startswith("0% ctx")
-    assert "##### 100% ctx" in grok.line({"context_window": {
+        "remaining_percentage": 100, "auto_compact_threshold_percent": 80}}).startswith("▱▱▱▱▱ 0% ctx")
+    assert "▰▰▰▰▰ 100% ctx" in grok.line({"context_window": {
         "remaining_percentage": 20, "auto_compact_threshold_percent": 80}})
-    assert "##### 125% ctx" in grok.line({"context_window": {
+    assert "▰▰▰▰▰ 125% ctx" in grok.line({"context_window": {
         "remaining_percentage": 0, "auto_compact_threshold_percent": 80}})
     assert grok.budget_used(None, 80) is None
     assert grok.budget_used(50, 0) is None
@@ -65,7 +66,7 @@ def test_absent_keys_print_unknown_in_each_slot(tmp_path: Path, monkeypatch: pyt
 def test_window_without_threshold_is_labelled_window_percent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
     out = grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 60}})
-    assert out == "## 40% win · unknown · wf idle"
+    assert out == "▰▰▱▱▱ 40% win · unknown · wf idle"
     assert grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 60,
                                                               "auto_compact_threshold_percent": 0}}) == out
 
@@ -186,7 +187,7 @@ def test_context_and_spend_precede_compact_workflow_state(wf) -> None:
     store.publish(registry.register(SID_A, "g1"), run=run("staged"))
     out = grok.line({"session_id": SID_A, "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
                      "cost": {"total_cost_usd": 1.234}})
-    assert out.endswith(f"## 50% ctx · ~$1.23 · wf {WF_ID} staged")
+    assert out.endswith(f"▰▰▱▱▱ 50% ctx · ~$1.23 · wf {WF_ID} staged")
     assert len(out.splitlines()) == 1
 
 
@@ -201,7 +202,59 @@ def test_to_model_carries_native_facts_and_line_renders_it(tmp_path: Path, monke
     assert status == StatusModel(name=None, context_pct=50.0, context_basis="compaction", usd=1.5,
                                  model="grok-4", effort="high")
     assert grok.line(payload) == render(status, family="grok", columns=200)
-    assert grok.line(payload) == "## 50% ctx · ~$1.50 · wf idle · grok-4 · high"
+    assert grok.line(payload) == "grok-4 · high · ▰▰▱▱▱ 50% ctx · ~$1.50 · wf idle"
+
+
+def test_context_tokens_is_read_when_current_usage_is_absent_and_current_usage_wins_when_present() -> None:
+    window = {"context_window_size": 1_000_000, "context_tokens": 200_000}
+    assert grok.tokens_budget_used(window, 40) == pytest.approx(50.0)
+    assert grok.tokens_budget_used({**window, "context_tokens": 0}, 40) is None
+    assert grok.tokens_budget_used({**window, "context_tokens": True}, 40) is None
+    assert grok.tokens_budget_used({**window, "context_window_size": 0}, 40) is None
+    assert grok.tokens_budget_used(window, 0) is None
+    both = {**window, "current_usage": {"input_tokens": 100_000}}
+    assert grok.tokens_budget_used(both, 40) == pytest.approx(25.0)
+
+
+def test_dict_effort_level_renders_in_its_own_slot_without_a_duplicate_suffix(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    status = grok.to_model({"model": {"id": "Grok 4.7 (High)"}, "effort": {"level": "high"}})
+    assert (status.model, status.effort) == ("Grok 4.7", "high")
+    status = grok.to_model({"model": {"id": "grok-4.7", "effort": {"level": "low"}}})
+    assert (status.model, status.effort) == ("grok-4.7", "low")
+
+
+def _summary(home: Path, cwd: str, sid: str, **facts) -> None:
+    import urllib.parse
+
+    folder = home / "sessions" / urllib.parse.quote(cwd, safe="") / sid
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text(json.dumps({"info": {"id": sid, "cwd": cwd}, **facts}), encoding="utf-8")
+
+
+def test_summary_json_fills_a_model_and_effort_the_payload_omits(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    home = tmp_path / "grokhome"
+    monkeypatch.setenv("GROK_HOME", str(home))
+    _summary(home, "/work/repo", SID_A, current_model_id="grok-4.7", reasoning_effort="medium")
+    by_cwd = grok.to_model({"session_id": SID_A, "cwd": "/work/repo"})
+    by_scan = grok.to_model({"session_id": SID_A})
+    assert (by_cwd.model, by_cwd.effort) == ("grok-4.7", "medium") == (by_scan.model, by_scan.effort)
+    keeps = grok.to_model({"session_id": SID_A, "model": "grok-5", "effort": "high"})
+    assert (keeps.model, keeps.effort) == ("grok-5", "high")
+    assert grok.to_model({"session_id": SID_B}).model is None
+    assert grok.to_model({"session_id": "s1"}).model is None
+    assert grok.line({"session_id": SID_A, "cwd": "/work/repo"}).startswith("grok-4.7 · medium · ")
+
+
+def test_session_model_carries_name_run_model_and_effort(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": SID_A, "name": "grok-one"}])
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grokhome"))
+    _summary(tmp_path / "grokhome", "/work/repo", SID_A, current_model_id="grok-4.7", reasoning_effort="high")
+    status = grok.session_model(SID_A)
+    assert (status.name, status.model, status.effort, status.context_pct, status.usd) == (
+        "grok-one", "grok-4.7", "high", None, None)
+    assert grok.session_model("s1").model is None
 
 
 def test_reference_model_round_trips_the_shared_reference() -> None:

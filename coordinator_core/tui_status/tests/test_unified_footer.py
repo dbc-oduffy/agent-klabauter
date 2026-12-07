@@ -67,9 +67,11 @@ def test_agy_and_grok_native_rows_show_only_the_published_route(monkeypatch, tmp
 def test_grok_and_agy_share_one_context_convention(monkeypatch, tmp_path):
     monkeypatch.setattr(fields, "peers_path", lambda: tmp_path / "peers.json")
     monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "brain"))
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok-home"))
     window = {"used_percentage": 60, "remaining_percentage": 40, "auto_compact_threshold_percent": 80}
-    assert grok.line({"context_window": window}) == "#### 75% ctx · unknown · wf idle"
+    assert grok.line({"context_window": window}) == "▰▰▰▰▱ 75% ctx · unknown · wf idle"
     assert agy.line({"context_window": window}) == "▰▰▰▰▱ 75% ctx · unknown · wf idle"
     bare = {"used_percentage": 60, "remaining_percentage": 40}
-    assert grok.line({"context_window": bare}) == "### 60% win · unknown · wf idle"
+    assert grok.line({"context_window": bare}) == "▰▰▰▱▱ 60% win · unknown · wf idle"
     assert agy.line({"context_window": bare}) == "▰▰▰▱▱ 60% win · unknown · wf idle"

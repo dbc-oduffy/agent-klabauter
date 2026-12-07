@@ -6,29 +6,26 @@ import dataclasses
 import pytest
 
 from coordinator_core.tui_status import model
-from coordinator_core.tui_status.model import ADAPTERS, FAMILIES, FAMILY_GLYPHS, REFERENCE, StatusModel, render
+from coordinator_core.tui_status.model import ADAPTERS, FAMILIES, REFERENCE, StatusModel, render
 
 
-def test_field_order_is_name_context_cost_workflow_model_effort_extras():
+def test_field_order_is_name_model_effort_context_cost_workflow_extras():
     line = render(REFERENCE, family="claude")
     assert line.split(" · ") == [
-        "unimatrix-one", "▰▰▱▱▱ 42% ctx", "~$1.50",
-        "wf ask-20261203T212859-001d69 C1 -> review", "opus", "high", "repo"]
+        "unimatrix-one", "opus", "high", "▰▰▱▱▱ 42% ctx", "~$1.50",
+        "wf ask-20261203T212859-001d69 C1 -> review", "repo"]
 
 
-def test_glyph_set_comes_from_the_family_table():
-    assert render(REFERENCE, family="codex").split(" · ")[1] == "## 42% ctx"
-    assert render(REFERENCE, family="grok").split(" · ")[1] == "## 42% ctx"
-    for family in ("claude", "agy", "vibe", "muse"):
-        assert "▰" in render(REFERENCE, family=family)
-    assert {f for f, ascii_ in FAMILY_GLYPHS.items() if ascii_} == {"codex", "grok"}
+def test_every_family_renders_the_same_line_and_an_unknown_family_is_refused():
+    wide = render(REFERENCE, family="claude")
+    assert all(render(REFERENCE, family=family) == wide for family in FAMILIES)
     with pytest.raises(KeyError):
         render(REFERENCE, family="nope")
 
 
-def test_idle_run_renders_wf_idle_between_cost_and_model():
+def test_idle_run_renders_wf_idle_after_cost_and_before_extras():
     line = render(dataclasses.replace(REFERENCE, run=None), family="claude")
-    assert line.split(" · ")[3:] == ["wf idle", "opus", "high", "repo"]
+    assert line.split(" · ")[1:] == ["opus", "high", "▰▰▱▱▱ 42% ctx", "~$1.50", "wf idle", "repo"]
 
 
 def test_empty_optional_fields_are_dropped_and_unknown_stays_unknown():
@@ -36,15 +33,43 @@ def test_empty_optional_fields_are_dropped_and_unknown_stays_unknown():
     assert line == "unknown · unknown · wf idle"
 
 
+def test_effort_suffix_on_the_model_is_stripped_and_fills_a_missing_effort():
+    line = render(StatusModel(model="Gemini 4 Carbon (Medium)", effort="medium"), family="agy")
+    assert line == "Gemini 4 Carbon · medium · unknown · unknown · wf idle"
+    derived = StatusModel(model="Gemini 4 Carbon (High)")
+    assert (derived.model, derived.effort) == ("Gemini 4 Carbon", "high")
+    assert StatusModel(model="gpt-5", effort={"level": "low"}).effort == "low"
+
+
 def test_columns_minus_reserve_sheds_optional_fields_not_telemetry():
     wide = render(REFERENCE, family="claude", columns=200)
     assert wide == render(REFERENCE, family="claude")
     narrow = render(REFERENCE, family="claude", columns=60, reserve=0)
     held = render(REFERENCE, family="claude", columns=60, reserve=20)
-    assert narrow.startswith("unimatrix-one · ▰▰▱▱▱ 42% ctx · ~$1.50")
+    assert narrow == "unimatrix-one · ▰▰▱▱▱ 42% ctx · ~$1.50 · wf ask-001d69 C1"
     assert len(held) < len(narrow)
     assert held.startswith("unimatrix-one · ")
     assert render(REFERENCE, family="claude", columns=10, reserve=50) == render(REFERENCE, family="claude", columns=0)
+
+
+def test_width_sheds_extras_then_the_long_run_id_then_effort_then_model():
+    sheds = [render(REFERENCE, family="claude", columns=c) for c in (200, 80, 60, 50, 38)]
+    assert sheds[0].endswith("-> review · repo")
+    assert sheds[1] == "unimatrix-one · opus · high · ▰▰▱▱▱ 42% ctx · ~$1.50 · wf ask-001d69 C1 · repo"
+    assert sheds[2] == "unimatrix-one · ▰▰▱▱▱ 42% ctx · ~$1.50 · wf ask-001d69 C1"
+    assert sheds[3] == "unimatrix-one · opus · ▰▰▱▱▱ 42% ctx · ~$1.50"
+    assert sheds[4] == "unimatrix-one · ▰▰▱▱▱ 42% ctx · ~$1.50"
+
+
+def test_styled_gauge_is_painted_at_its_slot_after_the_model_and_effort(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    hot = dataclasses.replace(REFERENCE, context_pct=80)
+    parts = render(hot, family="claude", styled=True).split(model.SEPARATOR)
+    assert parts[:3] == ["unimatrix-one", "opus", "high"]
+    assert parts[3] == f"{model.ORANGE}▰▰▰▰▱ 80% ctx{model.RESET}"
+    assert parts[4] == "~$1.50"
+    bare = dataclasses.replace(REFERENCE, model=None, effort=None, context_pct=80)
+    assert render(bare, family="claude", styled=True).split(model.SEPARATOR)[1] == f"{model.ORANGE}▰▰▰▰▱ 80% ctx{model.RESET}"
 
 
 def test_model_is_frozen_and_rejects_an_unknown_basis():
@@ -68,12 +93,12 @@ def test_adapters_cover_every_family_and_an_unconverted_one_does_not_raise_from_
     assert rows["grok"] is False
 
 
-def test_conformance_ignores_only_the_gauge_glyphs(monkeypatch):
+def test_conformance_holds_a_family_to_the_reference_line_in_the_canonical_order(monkeypatch):
     for family in FAMILIES:
         monkeypatch.setitem(ADAPTERS, family, lambda: REFERENCE)
-    assert all(ok for *_, ok in model.conformance())
-    monkeypatch.setitem(model.FAMILY_GLYPHS, "vibe", True)
-    assert all(ok for *_, ok in model.conformance())
+    rows = {family: (line, ok) for family, line, ok in model.conformance()}
+    for family in ("claude", "codex", "agy"):
+        assert rows[family] == (render(REFERENCE, family="claude", styled=True), True)
     monkeypatch.setattr(model, "IDLE_TOKEN", "idle")
     monkeypatch.setitem(ADAPTERS, "muse", lambda: dataclasses.replace(REFERENCE, run=None))
     assert dict((f, ok) for f, _, ok in model.conformance())["muse"] is False
