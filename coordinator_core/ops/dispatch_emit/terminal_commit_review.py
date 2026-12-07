@@ -200,9 +200,24 @@ def _recorded_fingerprints(
 REVIEW_RECORD_AGENT = "review-record"
 
 
-def _reverify_finished_at(worktree_root: Path, inline_review: object) -> Optional[float]:
+def _prep_manifest_run_id(inline_review: object) -> Optional[str]:
+    """The run id encoded in an ask-route ``prep_sidecar`` name (``manifest-<run_id>-<base12>-prep.review-prep.md``), else None."""
+    rel = inline_review.get("prep_sidecar") if isinstance(inline_review, dict) else None
+    if not (isinstance(rel, str) and rel):
+        return None
+    tail = _PREP_SIDECAR_TAIL.match(PurePosixPath(rel.replace("\\", "/")).name)
+    if tail is None:
+        return None
+    prefix = tail.group("prefix")
+    return prefix[len("manifest-"):] if prefix.startswith("manifest-") and len(prefix) > len("manifest-") else None
+
+
+def _reverify_finished_at(
+    worktree_root: Path, inline_review: object, run_id: Optional[str] = None
+) -> Optional[float]:
     """Epoch the re-verify step finished: the newest mtime of the files its record names
-    (``sidecar_path``, ``record``); None when the record names none that resolve."""
+    (``sidecar_path``, ``record``), else the run's ``halt-reverify-tests.json`` / ``reverify-tests.json``
+    in its record dir when ``wake_digest`` omitted ``sidecar_path``; None when none resolve."""
     block = inline_review.get("reverify") if isinstance(inline_review, dict) else None
     if not isinstance(block, dict):
         return None
@@ -214,6 +229,19 @@ def _reverify_finished_at(worktree_root: Path, inline_review: object) -> Optiona
                 stamps.append((worktree_root / rel).stat().st_mtime)
             except OSError:
                 continue
+    if not stamps:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        for rid in dict.fromkeys(r for r in (run_id, _prep_manifest_run_id(inline_review)) if isinstance(r, str) and r):
+            try:
+                rdir = record_dir(worktree_root, rid)
+            except ValueError:
+                continue
+            for name in ("halt-reverify-tests.json", "reverify-tests.json"):
+                try:
+                    stamps.append((rdir / name).stat().st_mtime)
+                except OSError:
+                    continue
     return max(stamps) if stamps else None
 
 
@@ -289,36 +317,76 @@ def _agent_newest_hashed_writes(hub: str, agent_id: str, paths: set) -> dict:
     return {p: v for p, v in newest.items() if v[0]}
 
 
+def _journaled_run_writes(worktree_root: Path, run_id: str, since: float, paths: set) -> dict:
+    """``{path: (sha256, mtime)}`` of ``paths`` recorded in ``run_id``'s ``own-edits.jsonl`` and written since ``since``."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.session import touch_record
+
+    try:
+        journaled = own_edit_journal.entries(record_dir(worktree_root, run_id))
+    except ValueError:
+        return {}
+    if not journaled:
+        return {}
+    out: dict = {}
+    for p in paths:
+        if p not in journaled:
+            continue
+        target = worktree_root / p
+        try:
+            mtime = target.stat().st_mtime
+        except OSError:
+            continue
+        digest = touch_record.compute_content_hash(target)
+        if digest and mtime >= since:
+            out[p] = (digest, mtime)
+    return out
+
+
 def _run_agent_write_events(
-    worktree_root: Path, session_id: Optional[str], since: Optional[float], paths: Sequence[str]
+    worktree_root: Path,
+    session_id: Optional[str],
+    since: Optional[float],
+    paths: Sequence[str],
+    run_id: Optional[str] = None,
 ) -> dict:
     """``{path: (sha256, epoch)}`` of the newest hashed write to ``paths`` since ``since`` by any
-    agent the session dispatched (a revise-leg executor included, which ``_review_write_events``
-    never sees), judged on the agent's own touch record. Agents whose owner is not ``session_id``
-    are skipped. Empty when the session, ``since``, the hub or the dispatch ledger is unreadable."""
+    agent the session dispatched (a revise-leg or halt-fix executor included, which ``_review_write_events``
+    never sees), judged on the agent's own touch record, ``dispatched-agents.txt``, or ``own-edits.jsonl``."""
     wanted = set(paths)
-    if not session_id or since is None or not wanted:
+    if since is None or not wanted or (not session_id and not run_id):
         return {}
     from coordinator_core.session import core, touch_record
 
-    hub = core.sessions_dir(str(worktree_root))
-    if not hub:
-        return {}
-    try:
-        ledger = (Path(hub) / session_id / "dispatched-agents.txt").read_text(encoding="utf-8")
-    except OSError:
-        return {}
     out: dict = {}
-    for agent_id in dict.fromkeys(row.split("\t", 1)[0] for row in ledger.splitlines() if row.strip()):
-        owner, conclusive = touch_record.agent_owner_sid(str(Path(hub) / ".agents" / agent_id))
-        if not conclusive or owner != session_id:
-            continue
-        for p, v in _agent_newest_hashed_writes(hub, agent_id, wanted).items():
-            if v[1] >= since and v[1] >= out.get(p, (None, float("-inf")))[1]:
-                out[p] = v
+    ledger = ""
+    hub = core.sessions_dir(str(worktree_root)) if session_id else None
+    if hub and session_id:
+        try:
+            ledger = (Path(hub) / session_id / "dispatched-agents.txt").read_text(encoding="utf-8")
+        except OSError:
+            ledger = ""
+        agent_ids = list(dict.fromkeys(row.split("\t", 1)[0] for row in ledger.splitlines() if row.strip()))
+        if run_id:
+            from coordinator_core.ops.dispatch_emit import run_write_prints
+
+            for bound in sorted(run_write_prints._bound_agents(worktree_root, run_id)):
+                if bound not in agent_ids:
+                    agent_ids.append(bound)
+        for agent_id in agent_ids:
+            owner, conclusive = touch_record.agent_owner_sid(str(Path(hub) / ".agents" / agent_id))
+            if not conclusive or owner != session_id:
+                continue
+            for p, v in _agent_newest_hashed_writes(hub, agent_id, wanted).items():
+                if v[1] >= since and v[1] >= out.get(p, (None, float("-inf")))[1]:
+                    out[p] = v
     unrecorded = wanted - out.keys()
-    if unrecorded:
+    if unrecorded and ledger:
         out.update(_unrecorded_executor_writes(worktree_root, ledger, since, unrecorded))
+        unrecorded = wanted - out.keys()
+    if unrecorded and run_id:
+        out.update(_journaled_run_writes(worktree_root, run_id, since, unrecorded))
     return out
 
 
@@ -796,9 +864,15 @@ def run_agent_pin_events(
     def read(paths: Sequence[str]) -> dict:
         read_run, read_session = _resumed_review_source(worktree_root, inline_review, run_id, session_id)
         return _run_agent_write_events(
-            worktree_root, read_session, _review_since(worktree_root, read_run, inline_review), list(paths)
+            worktree_root,
+            read_session,
+            _review_since(worktree_root, read_run, inline_review),
+            list(paths),
+            run_id=read_run,
         )
 
+    read._run_id = run_id  # type: ignore[attr-defined]
+    read._session_id = session_id  # type: ignore[attr-defined]
     return read
 
 
@@ -814,7 +888,10 @@ def _less_run_agent_edits(
         return stale
     from coordinator_core.session import touch_record
 
-    finished = _reverify_finished_at(worktree_root, inline_review)
+    ev_run = getattr(run_agent_events, "_run_id", None)
+    ev_session = getattr(run_agent_events, "_session_id", None)
+    read_run = _resumed_review_source(worktree_root, inline_review, ev_run, ev_session)[0] if (ev_run or ev_session) else None
+    finished = _reverify_finished_at(worktree_root, inline_review, run_id=read_run)
     if finished is None:
         return stale
     events = run_agent_events(stale)

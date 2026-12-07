@@ -200,3 +200,17 @@ def test_the_registered_handler_replies_like_the_function(root):
     assert apw._handler({"predecessor": PRED}, repo_root=root) == {"error": f"{apw.OP_NAME} requires run_id"}
     assert apw._handler({"run_id": FRESH}, repo_root=root) == {"error": f"{apw.OP_NAME} requires predecessor"}
     assert apw._handler({"run_id": FRESH, "predecessor": PRED}, repo_root=root)["adopted"] == [KEPT]
+
+
+def test_adoption_and_vouch_gate_keep_stage_receipt_matching_manifest(root):
+    from coordinator_core.ops.dispatch_emit import ask_stage_receipt
+
+    fp = _file(root, KEPT, "x = 1\n")
+    fresh, _ = _fresh(root), _pred(root, {KEPT: fp})
+    assert ask_stage_receipt.partial(fresh) is True
+    ask_stage_receipt.vouch_gate(root, fresh)
+    assert ask_stage_receipt.partial(fresh) is False
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is True and out["adopted"] == [KEPT]
+    assert ask_stage_receipt.partial(fresh) is False
+

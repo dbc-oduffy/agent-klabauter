@@ -4919,8 +4919,8 @@ def _judge_coverage_report(plan_text: Optional[str], falsifier: Optional[dict], 
     if not plan_text or not falsifier:
         return None
     from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import (
-        instrument_path,
         requirement_scope,
+        resolve_instrument,
         sized_m_or_above,
     )
     from coordinator_core.verify_coverage.coverage import instrument_coverage
@@ -4928,7 +4928,9 @@ def _judge_coverage_report(plan_text: Optional[str], falsifier: Optional[dict], 
     scope = requirement_scope(plan_text)
     if scope is None and not sized_m_or_above(plan_text, repo_root):
         return None
-    instrument = instrument_path(falsifier["how"], repo_root)
+    instrument, ambiguity = resolve_instrument(falsifier["how"], repo_root)
+    if ambiguity is not None:
+        return {**dict(instrument_coverage("", "", scope, repo_root)), "detail": ambiguity}
     try:
         source = (Path(repo_root) / instrument).read_text(encoding="utf-8") if instrument else ""
     except OSError:

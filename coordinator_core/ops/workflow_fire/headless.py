@@ -21,7 +21,7 @@ from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, stamp_fire_ownership
-from coordinator_core.ops.workflow_fire.session_runs import journal_phase_event
+from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
 from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
 
 
@@ -1509,9 +1509,36 @@ def _cancelled_run_refusal(record: dict) -> str | None:
         return None
 
 
-def _refresh_owner_workflow(record: dict) -> None:
-    if record.get("backend") != "codex" or not record.get("registration_generation"):
+def _owner_refresh_path(record: dict) -> Path | None:
+    journal = record.get('journal_path')
+    return Path(journal).parent / OWNER_REFRESH_FILE if isinstance(journal, str) and journal else None
+
+
+def _write_owner_refresh(record: dict, evidence: dict | None) -> None:
+    """Persist (or clear, for None) the fire's failed-refresh marker the owner's run slot reads; never raises."""
+    path = _owner_refresh_path(record)
+    if path is None:
         return
+    try:
+        if evidence is None:
+            path.unlink(missing_ok=True)
+        else:
+            _save(path, evidence)
+    except OSError:
+        return
+
+
+def _refresh_owner_workflow(record: dict) -> dict | None:
+    """Wake the bound Codex owner's status through the warm op; never spawns a proxy, never raises.
+
+    Returns None when the wake was skipped (not a Codex owner, or a stale binding), else `{'state': 'ok'}` or
+    the failed-refresh evidence (`state` is `refresh_failed`) when the warm op returned False, timed out or raised.
+    A failed refresh also leaves the marker `owner-refresh.json` beside the journal, which the owner's run slot
+    renders as the stage; the next attempt clears it first so a successful refresh never publishes the stale mark.
+
+    invariant: fires only while the owner's current registration generation and bound run are this fire's."""
+    if record.get("backend") != "codex" or not record.get("registration_generation"):
+        return None
     try:
         from coordinator_core.codex_status import WORKFLOW_PROGRESS
         from coordinator_core.host_hooks.codex_lifecycle import refresh_status_warm
@@ -1519,22 +1546,49 @@ def _refresh_owner_workflow(record: dict) -> None:
         from coordinator_core.tui_status.session_status import SessionStatusStore
 
         sid, root = record["caller_session_id"], record["repo_root"]
-        binding = SessionStatusStore().bound_run(sid, Path(root))
-        if binding is None:
+        store = SessionStatusStore()
+        binding = store.bound_run(sid, Path(root))
+        if binding is not None:
+            owner, run_id, fire_id = binding
+            current = (owner.generation, run_id, fire_id)
+        else:
+            status = store.read(sid)
+            if status is None or status.run is None:
+                return None
+            current = (status.owner.generation, status.run.run_id, status.run.fire_id)
+        if current[:2] != (record["registration_generation"], record["run_id"]) or current[2] not in (None, record["fire_id"]):
+            return None
+        registered = lookup(sid) or {}
+        if registered.get("provider") != "codex":
+            return None
+        payload = {"session_id": sid, "cwd": root}
+        if isinstance(registered.get("transcript_path"), str):
+            payload["transcript_path"] = registered["transcript_path"]
+    except Exception:  # noqa: BLE001 -- a status wake never fails a fire
+        return None
+    _write_owner_refresh(record, None)
+    reason = None
+    try:
+        if not refresh_status_warm(payload, WORKFLOW_PROGRESS):
+            reason = 'warm refresh returned False (refused, overflowed or timed out)'
+    except Exception as exc:  # noqa: BLE001 -- a status wake never fails a fire
+        reason = f'warm refresh raised {type(exc).__name__}'
+    if reason is None:
+        return {'state': 'ok'}
+    evidence = {'state': OWNER_REFRESH_FAILED, 'event': WORKFLOW_PROGRESS, 'reason': reason, 'at': time.time()}
+    _write_owner_refresh(record, evidence)
+    return evidence
+
+
+def _refresh_owner_terminal(record_path: Path, record: dict) -> None:
+    """Terminal owner wake: a failed refresh is kept on the fire record as `owner_refresh` terminal evidence."""
+    evidence = _refresh_owner_workflow(record)
+    if evidence is not None and evidence['state'] == OWNER_REFRESH_FAILED:
+        record['owner_refresh'] = evidence
+        try:
+            _save_record(record_path, record)
+        except OSError:
             return
-        owner, run_id, fire_id = binding
-        if (owner.generation, run_id, fire_id) == (
-            record["registration_generation"], record["run_id"], record["fire_id"]
-        ):
-            registered = lookup(sid) or {}
-            if registered.get("provider") != "codex":
-                return
-            payload = {"session_id": sid, "cwd": root}
-            if isinstance(registered.get("transcript_path"), str):
-                payload["transcript_path"] = registered["transcript_path"]
-            refresh_status_warm(payload, WORKFLOW_PROGRESS)
-    except Exception:
-        return
 
 
 def _preflight_failed(record_path: Path, record: dict, exc: Exception, *,
@@ -1548,7 +1602,7 @@ def _preflight_failed(record_path: Path, record: dict, exc: Exception, *,
     _save_record(record_path, record)
     if driver_exit is not None:
         _write_driver_receipt(record_path, record, *driver_exit)
-    _refresh_owner_workflow(record)
+    _refresh_owner_terminal(record_path, record)
     if record.get('notify_to'):
         try:
             record.update(_notify(record_path, record))
@@ -2203,7 +2257,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
     checkpoint()
     _write_driver_receipt(record_path, record, os.getpid(), record['exit_code'])
     journal({'type': 'completed', 'exit_code': record['exit_code']})
-    _refresh_owner_workflow(record)
+    _refresh_owner_terminal(record_path, record)
     if record.get('outcome') == 'failed' and record.get('run_id'):
         # A killed or crashed runtime never reaches the script's halt finaliser, so a `resumed` marker would
         # outlive its fire and hide the run from every halted-only lookup (a refire then mints a fresh run).

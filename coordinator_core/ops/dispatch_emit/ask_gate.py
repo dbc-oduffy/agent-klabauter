@@ -2566,6 +2566,7 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
                         )
                     )
                 if rehalt is not None:
+                    ask_stage_receipt.vouch_gate(root, record_dir(root, params["run_id"]))
                     out["halt"] = {"kind": HALT_REFUSAL, "reason": rehalt}
                     return out
             stamp = stamp_plan_executing(root, plan_rel)
@@ -2591,6 +2592,8 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
                     (json.dumps(resume_out[RESUME_LEDGER_LEG_FIELD], indent=2) + "\n").encode("utf-8"),
                 )
         except StageWaiting as exc:
+            if ask_stage_receipt.partial(record_dir(root, params["run_id"])):
+                ask_stage_receipt.vouch_gate(root, record_dir(root, params["run_id"]))
             wait = exc.wait
             out.pop("manifest", None)
             out[_PARKED_REPLY_KEY] = STAGE_WAIT_PARKED
@@ -2601,6 +2604,8 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
             }
             out["remedy"] = f"A blocker with old last activity known dead: {release_remedy(wait['blockers'])}."
         except (AskStageError, SizingFireRefused, reply_sidecar.ReplySidecarError) as exc:
+            if ask_stage_receipt.partial(record_dir(root, params["run_id"])):
+                ask_stage_receipt.vouch_gate(root, record_dir(root, params["run_id"]))
             out["manifest"] = {"error": str(exc)}
             if ledger_resume:
                 out["resume_ledger"][RESUME_LEDGER_LEG_FIELD] = {

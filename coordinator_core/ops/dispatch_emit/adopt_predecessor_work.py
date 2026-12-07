@@ -181,7 +181,10 @@ def adopt_predecessor_work(root: Path, run_id: str, predecessor: str) -> dict:
     if not credited:
         return reply
     try:
+        from coordinator_core.ops.dispatch_emit import ask_stage_receipt
+
         _merge_baseline(root, manifest, credited)
+        ask_stage_receipt.refresh_handle(root, fresh_home)
         reply[APPLIED] = _record_adoption(root, run_json, predecessor)
     except (OSError, LockTimeout, MutateAbort) as exc:
         return _refuse(f"adoption of {predecessor} not recorded: {exc}")

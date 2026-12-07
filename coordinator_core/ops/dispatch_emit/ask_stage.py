@@ -4200,6 +4200,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             ask_stage_receipt.write(record_dir(root, run_id), digest, handle, spine_sha)
         engine_identity.append_stage_start_receipt(root, run_id, "ask_stage")
     except StageWaiting as exc:
+        if prior_dir is not None and ask_stage_receipt.partial(prior_dir):
+            ask_stage_receipt.vouch_gate(root, prior_dir)
         wait = exc.wait
         return {
             PARKED_REPLY_KEY: STAGE_WAIT_PARKED,
@@ -4212,9 +4214,13 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             "remedy": f"A blocker with old last activity known dead: {release_remedy(wait['blockers'])}.",
         }
     except JointLandStarted as exc:
+        if prior_dir is not None and ask_stage_receipt.partial(prior_dir):
+            ask_stage_receipt.vouch_gate(root, prior_dir)
         _end_refused_run(root, run_id)
         return {"joint_land": exc.receipt, "applied": exc.applied, "plan_path": params.get("plan_path") or None}
     except (AskStageError, SizingFireRefused, reply_sidecar.ReplySidecarError) as exc:
+        if prior_dir is not None and ask_stage_receipt.partial(prior_dir):
+            ask_stage_receipt.vouch_gate(root, prior_dir)
         if not getattr(exc, "owed_em_ids", None):  # an owed handback continues the run: its token and claim stay
             _end_refused_run(root, run_id)
         reply = {"error": str(exc)}

@@ -473,3 +473,48 @@ def test_reviewer_return_with_no_tells_array_still_returns_a_verdict_line():
 
 def test_consumed_fields_are_the_verdict_and_tells_only():
     assert fip.CALLER_CONSUMED_FIELDS == ("verdict", "tells")
+
+
+def test_wrapper_runner_resolves_wrapped_test_instrument_and_rejects_ambiguous_multi_file(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.emit import _judge_coverage_report
+    from coordinator_core.verify_coverage import coverage
+
+    (tmp_path / "coordinator.local.md").write_text(
+        '---\nfast_test_cmd: "python3 bin/run-fast-tests.py"\n---\n', encoding="utf-8",
+    )
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "run-fast-tests.py").write_text("print('wrapper')\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    target = "tests/test_project_chunker_host_overlap.py"
+    (tmp_path / target).write_text('ROOTS = ("src",)\n', encoding="utf-8")
+    other = "tests/test_second_target.py"
+    (tmp_path / other).write_text('ROOTS = ("src",)\n', encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "m.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(coverage, "_run_sites", lambda command, root: ("src/m.py\n", ""))
+
+    cmd = f"python3 bin/run-fast-tests.py {target}"
+    assert fip.instrument_path(cmd, tmp_path) == target
+    assert fip.instrument_path(f"python3 {target}", tmp_path) == target
+    assert fip.instrument_path("python3 bin/run-fast-tests.py", tmp_path) == "bin/run-fast-tests.py"
+
+    plan = (
+        f"---\nprime_exit_criterion:\n  falsifier:\n    how: {cmd}\n    requirement_scope:\n"
+        "      sites_command: git ls-files src\n      roots: [src]\n---\n# plan\n"
+    )
+    assert _judge_coverage_report(plan, {"how": cmd}, tmp_path)["verdict"] == "COVERED"
+
+    # Ambiguous multi-target under a declared wrapper fails clearly as UNCHECKABLE.
+    ambig_wrapped = f"python3 bin/run-fast-tests.py {target} {other}"
+    assert fip.instrument_path(ambig_wrapped, tmp_path) is None
+    rep1 = _judge_coverage_report(plan, {"how": ambig_wrapped}, tmp_path)
+    assert rep1["verdict"] == "UNCHECKABLE" and "ambiguous instrument" in rep1["detail"]
+
+    # Two undeclared scripts never pick one merely because it carries ROOTS.
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "plain.py").write_text("x = 1\n", encoding="utf-8")
+    ambig_pair = f"python3 tools/plain.py {target}"
+    assert fip.instrument_path(ambig_pair, tmp_path) is None
+    rep2 = _judge_coverage_report(plan, {"how": ambig_pair}, tmp_path)
+    assert rep2["verdict"] == "UNCHECKABLE" and "ambiguous instrument" in rep2["detail"]
+

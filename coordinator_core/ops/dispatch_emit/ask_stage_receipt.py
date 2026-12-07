@@ -74,6 +74,36 @@ def write_gate(record_dir: Path, handle: Mapping) -> None:
     write(record_dir, GATE_DIGEST, handle)
 
 
+def vouch_gate(root: Path, record_dir: Path) -> None:
+    """Stamp a gate receipt over `record_dir/manifest.json` directly from its on-disk bytes when
+    `partial(record_dir)` holds (no twin generation), so an interrupted gate/stage never strands
+    an unvouched manifest."""
+    manifest = Path(record_dir) / MANIFEST_NAME
+    try:
+        raw = manifest.read_bytes()
+        rel = manifest.resolve().relative_to(Path(root).resolve()).as_posix()
+    except (OSError, ValueError):
+        return
+    write_gate(record_dir, {"path": rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)})
+
+
+def refresh_handle(root: Path, record_dir: Path) -> None:
+    """Update an existing receipt's `manifest_handle` to match `manifest.json` after an authorized
+    in-place mutation (such as `adopt_predecessor_work`), preserving its digest and metadata."""
+    data = _read_receipt(record_dir)
+    if data is None:
+        return
+    manifest = Path(record_dir) / MANIFEST_NAME
+    try:
+        raw = manifest.read_bytes()
+        rel = manifest.resolve().relative_to(Path(root).resolve()).as_posix()
+    except (OSError, ValueError):
+        return
+    data["manifest_handle"] = {"path": rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+    text = json.dumps(data, sort_keys=True, ensure_ascii=True) + "\n"
+    atomic_write_bytes(Path(record_dir) / RECEIPT_NAME, text.encode("ascii"), preserve_mode=False)
+
+
 def _read_receipt(record_dir: Path) -> Optional[dict]:
     try:
         data = json.loads((Path(record_dir) / RECEIPT_NAME).read_bytes().decode("ascii"))

@@ -229,17 +229,64 @@ def plans_with_falsifier(plan_paths: Iterable[str], *, repo_root: Path) -> froze
     )
 
 
-def instrument_path(how: str, repo_root: Path) -> Optional[str]:
-    """Repo-relative POSIX path of the first existing ``.py`` or ``.sh`` file named in ``how``."""
+_WRAPPER_CONFIG_KEYS = ("targeted_test_launcher", "fast_test_cmd", "pytest_cmd", "full_test_cmd")
+
+
+def _declared_runner_wrappers(root: Path) -> frozenset[str]:
+    """Repo-relative POSIX paths of runner wrapper scripts declared in ``coordinator.local.md``."""
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import read_local_md_key
+
+    wrappers: set[str] = set()
+    for key in _WRAPPER_CONFIG_KEYS:
+        val = read_local_md_key(str(root), key)
+        if not val:
+            continue
+        for token in _PY_TOKEN.findall(val):
+            rel = token.replace("\\", "/")
+            if rel.startswith("/"):
+                continue
+            cand = (root / rel).resolve()
+            if cand.is_file() and root in cand.parents:
+                wrappers.add(cand.relative_to(root).as_posix())
+                break
+    return frozenset(wrappers)
+
+
+def resolve_instrument(how: str, repo_root: Path) -> tuple[Optional[str], Optional[str]]:
+    """``(instrument_rel, ambiguity_detail)`` for ``how`` under ``repo_root``.
+
+    Single existing ``.py``/``.sh`` file -> ``(file, None)``. When the leading file is a repo-declared
+    runner wrapper (``coordinator.local.md``) wrapping exactly one target script, returns ``(target, None)``.
+    Multiple candidate instruments fail deterministically with ``(None, detail)`` instead of guessing."""
     root = repo_root.resolve()
+    found: list[str] = []
     for token in _PY_TOKEN.findall(how):
         rel = token.replace("\\", "/")
         if rel.startswith("/"):
             continue
         candidate = (root / rel).resolve()
         if candidate.is_file() and root in candidate.parents:
-            return candidate.relative_to(root).as_posix()
-    return None
+            posix = candidate.relative_to(root).as_posix()
+            if posix not in found:
+                found.append(posix)
+    if not found:
+        return None, None
+    if len(found) == 1:
+        return found[0], None
+    wrappers = _declared_runner_wrappers(root)
+    if found[0] in wrappers:
+        targets = [p for p in found[1:] if p not in wrappers]
+        if len(targets) == 1:
+            return targets[0], None
+        candidates = targets or found
+    else:
+        candidates = found
+    return None, f"ambiguous instrument in how ({', '.join(candidates)}); name one target instrument"
+
+
+def instrument_path(how: str, repo_root: Path) -> Optional[str]:
+    """Repo-relative POSIX path of the deterministically resolved ``.py`` or ``.sh`` instrument in ``how``."""
+    return resolve_instrument(how, repo_root)[0]
 
 
 class OracleFalsifierArgMismatch(ValueError):
@@ -312,7 +359,7 @@ def review_inputs(
         mismatch = oracle_falsifier_arg_mismatch(text)
         if mismatch is not None:
             raise OracleFalsifierArgMismatch(f"{plan_path}: {mismatch}")
-        instrument =instrument_path(fals["how"], repo_root)
+        instrument, ambiguity = resolve_instrument(fals["how"], repo_root)
         report_path: Optional[str] = None
         report_json: Optional[str] = None
         source: Optional[str] = None
@@ -324,11 +371,15 @@ def review_inputs(
             report_json = json.dumps(verdict(source, instrument), indent=2, sort_keys=True) + "\n"
             report_path = (report_dir / f"{Path(plan_path).stem}.json").as_posix()
         scope = requirement_scope(text)
-        coverage_report: Optional[dict] = (
-            dict(instrument_coverage(source, instrument, scope, repo_root))
-            if source is not None and instrument is not None and (scope is not None or sized_m_or_above(text, repo_root))
-            else None
-        )
+        coverage_applies = scope is not None or sized_m_or_above(text, repo_root)
+        if ambiguity is not None and coverage_applies:
+            coverage_report: Optional[dict] = {**dict(instrument_coverage("", "", scope, repo_root)), "detail": ambiguity}
+        else:
+            coverage_report = (
+                dict(instrument_coverage(source, instrument, scope, repo_root))
+                if source is not None and instrument is not None and coverage_applies
+                else None
+            )
         criterion = getattr(resolve_operative_criterion(text, repo_root), "statement", "")
         baseline_ref = _baseline_ref(text)
         falsifier_sha = _falsifier_sha(

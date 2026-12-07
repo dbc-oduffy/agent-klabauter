@@ -587,3 +587,32 @@ def test_land_still_refuses_a_foreign_edit_to_an_unapplied_file_after_the_pin(re
     assert out["paths"] == ["src/b.py"]
 
 
+def test_wake_digest_sidecarless_reverify_uses_halt_reverify_stamp_and_own_edits_journal(
+    prep_repo, monkeypatch
+) -> None:  # noqa: F811
+    """SC01 regression: wake_digest omits sidecar_path on inline_review.reverify, and halt-fix edits
+    land in own-edits.jsonl (or unhashed executor mtime) before halt-reverify-tests.json finishes."""
+    import os
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    rdir = record_dir(prep_repo, "run-1")
+    rdir.mkdir(parents=True, exist_ok=True)
+    halt_rv = rdir / "halt-reverify-tests.json"
+    halt_rv.write_text('{"status_after": "pass"}\n', encoding="utf-8")
+    os.utime(halt_rv, (_REVERIFY_FINISHED, _REVERIFY_FINISHED))
+
+    # No sidecar_path on _PASS (exact wake_digest shape), no dispatched-agents.txt (headless parity).
+    review = _reverified(prep_repo, dict(_PASS), "b = 1\n")
+    (prep_repo / "b.py").write_text("b = 2\n", encoding="utf-8", newline="\n")
+    os.utime(prep_repo / "b.py", (_REVERIFY_FINISHED - 5.0, _REVERIFY_FINISHED - 5.0))
+    own_edit_journal.append(rdir, "b.py", own_edit_journal.KIND_WRITE, "", "b = 2\n")
+    events = _agent_events(prep_repo, review, monkeypatch)
+
+    assert verdict_pin_mismatches(prep_repo, review, None, events) == []
+    # An edit stamped after halt-reverify-tests.json finished still refuses.
+    os.utime(prep_repo / "b.py", (_REVERIFY_FINISHED + 5.0, _REVERIFY_FINISHED + 5.0))
+    assert verdict_pin_mismatches(prep_repo, review, None, events) == ["b.py"]
+
+
+

@@ -387,6 +387,18 @@ def _parked_after_plan(record: dict) -> bool:
             and marker.get("reason") == error.removeprefix(prefix))
 
 
+OWNER_REFRESH_FILE = "owner-refresh.json"
+OWNER_REFRESH_FAILED = "refresh_failed"
+
+
+def _owner_refresh_failed(registry: Path, fire_id: str) -> bool:
+    try:
+        marker = json.loads((registry / "headless" / fire_id / OWNER_REFRESH_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(marker, dict) and marker.get("state") == OWNER_REFRESH_FAILED
+
+
 def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
     fire_id = record["fire_id"]
     run_id, state = record["run_id"], record["state"]
@@ -396,6 +408,8 @@ def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
     if state == "exited" and (outcome == "failed" or exit_code not in (None, 0)):
         terminal = "parked" if _parked_after_plan(record) else "failed"
         return SessionRun(run_id, state, terminal, fire_id, exit_code)
+    if state == "running" and _owner_refresh_failed(registry, fire_id):
+        return SessionRun(run_id, OWNER_REFRESH_FAILED, fire_id=fire_id)
     if stage.get("fire_id") == fire_id:
         current = _run_stage(run_id, stage, include_phase=True)
         if current is not None and (state != "exited" or current.terminal_outcome is not None):

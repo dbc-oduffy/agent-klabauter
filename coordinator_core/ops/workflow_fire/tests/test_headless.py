@@ -764,6 +764,8 @@ def test_fire_status_derives_the_iso_twin_from_the_epoch_for_an_already_persiste
     seen = headless.fire.fire_status(path.stem, str(root))
     assert seen['status_checked_at_iso'] == '2026-12-03T21:46:27+00:00'
     assert seen['status_checked_at_iso'] == headless.fire._iso(seen['status_checked_at'])
+
+
 def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(tmp_path, monkeypatch):
     from threading import Event
     from types import SimpleNamespace
@@ -895,3 +897,91 @@ def test_save_of_an_artifact_creates_no_owners_entry(tmp_path: Path) -> None:
     headless._save(tmp_path / 'consumed.json', _owned_record())
     assert (tmp_path / 'consumed.json').is_file()
     assert not (tmp_path / 'owners').is_dir()
+
+
+def _bound_owner(tmp_path, monkeypatch, run_status=None):
+    from types import SimpleNamespace
+    from coordinator_core.host_hooks import codex_lifecycle
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.session import external_registry
+    from coordinator_core.tui_status import session_status
+
+    path = record(tmp_path, "return {};")
+    data = json.loads(path.read_text())
+    data.update(state="running", caller_session_id="00000000-0000-4000-8000-000000000003", run_id="run-a",
+                registration_generation="gen")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"provider": "codex"})
+    run = run_status or SessionRun("run-a", "running", fire_id="test")
+    monkeypatch.setattr(session_status.SessionStatusStore, "read", lambda self, s: SimpleNamespace(
+        owner=SimpleNamespace(generation="gen"), run=run))
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_detached", lambda *a: pytest.fail("spawned a status proxy"))
+    monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned a process"))
+    return path, data
+
+
+def _marker(data):
+    return Path(data["journal_path"]).parent / headless.OWNER_REFRESH_FILE
+
+
+def test_refused_owner_refresh_is_a_distinct_visible_state_with_evidence(tmp_path, monkeypatch):
+    from coordinator_core.host_hooks import codex_lifecycle
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", lambda payload, event: False)
+    evidence = headless._refresh_owner_workflow(data)
+    assert evidence["state"] == headless.OWNER_REFRESH_FAILED and evidence["event"] == "WorkflowProgress"
+    assert json.loads(_marker(data).read_text())["state"] == "refresh_failed"
+    registry = tmp_path / "registry"
+    fire_dir = registry / "headless" / "test"
+    fire_dir.mkdir(parents=True)
+    (fire_dir / headless.OWNER_REFRESH_FILE).write_bytes(_marker(data).read_bytes())
+    projected = session_runs._project_fire(registry, {**data, "fire_id": "test"}, {})
+    assert projected.stage == "refresh_failed"
+    assert session_runs._project_fire(registry, {**data, "state": "exited", "outcome": "clean", "exit_code": 0}, {}).stage == "exited"
+
+
+def test_timed_out_owner_refresh_is_recorded_like_a_refusal(tmp_path, monkeypatch):
+    import time
+    from coordinator_core.host_hooks import codex_lifecycle
+    from coordinator_core.warm import client
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(codex_lifecycle, "WARM_DIAL_BUDGET_SECS", 0.05)
+    monkeypatch.setattr(client, "try_warm_dispatch_no_spawn", lambda *a, **k: time.sleep(0.5))
+    evidence = headless._refresh_owner_workflow(data)
+    assert evidence["state"] == headless.OWNER_REFRESH_FAILED
+    assert _marker(data).exists()
+
+
+def test_acknowledged_refresh_clears_a_prior_failed_marker(tmp_path, monkeypatch):
+    from coordinator_core.host_hooks import codex_lifecycle
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    _marker(data).write_text(json.dumps({"state": "refresh_failed"}), encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm",
+                        lambda payload, event: seen.append(_marker(data).exists()) or True)
+    assert headless._refresh_owner_workflow(data) == {"state": "ok"}
+    assert seen == [False] and not _marker(data).exists()
+
+
+def test_stale_binding_skip_is_not_a_failed_refresh(tmp_path, monkeypatch):
+    from coordinator_core.host_hooks import codex_lifecycle
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+
+    path, data = _bound_owner(tmp_path, monkeypatch, SessionRun("run-b", "running", fire_id="test"))
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", lambda *a: pytest.fail("woke a stale binding"))
+    assert headless._refresh_owner_workflow(data) is None
+    assert not _marker(data).exists()
+
+
+def test_terminal_refresh_failure_lands_on_the_fire_record(tmp_path, monkeypatch):
+    from coordinator_core.host_hooks import codex_lifecycle
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", lambda payload, event: False)
+    headless._refresh_owner_terminal(path, data)
+    saved = json.loads(path.read_text())
+    assert saved["owner_refresh"]["state"] == "refresh_failed" and saved["owner_refresh"]["reason"]
