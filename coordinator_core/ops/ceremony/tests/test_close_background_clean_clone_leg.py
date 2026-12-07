@@ -44,7 +44,10 @@ def test_terminal_sha_spawns_the_runner_module_detached(tmp_path: Path, monkeypa
     result = cb.DEFAULT_RUNNERS["clean-clone-proof"](_ctx(tmp_path))
     assert result.status == "ran"
     (argv, kw), = calls
-    assert argv == [sys.executable, "-m", RUNNER_MODULE, "--repo", str(tmp_path), "--run-id", "run-x"]
+    import os
+
+    assert argv == [sys.executable, "-P", "-m", RUNNER_MODULE, "--repo", str(tmp_path), "--run-id", "run-x"]
+    assert kw["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(Path(cb.__file__).resolve().parents[3])
     assert kw["stdin"] is subprocess.DEVNULL and kw["stdout"] is subprocess.DEVNULL
     if sys.platform == "win32":
         assert kw["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP

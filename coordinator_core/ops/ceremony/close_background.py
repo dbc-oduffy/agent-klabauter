@@ -1524,11 +1524,12 @@ def _clean_clone_proof(ctx: JobContext) -> LegResult:
     if not admission.admitted:
         return _leg("failed", f"clean-clone spawn not admitted: {admission.reason}", ctx)
     kwargs: dict = {"creationflags": _windows_detached_flags()} if sys.platform == "win32" else {"start_new_session": True}
+    engine = str(Path(__file__).resolve().parents[3])
     try:
         subprocess.Popen(
-            [sys.executable, "-m", RUNNER_MODULE, "--repo", str(ctx.root), "--run-id", ctx.run_id],
+            [sys.executable, "-P", "-m", RUNNER_MODULE, "--repo", str(ctx.root), "--run-id", ctx.run_id],
             cwd=str(ctx.root),
-            env=_child_env(str(ctx.root)),
+            env=_child_env(engine),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

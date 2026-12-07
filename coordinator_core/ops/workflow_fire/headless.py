@@ -1212,9 +1212,12 @@ def _host_overlay(params: dict, repo: str, timeout: float, *, run_id: str | None
     from coordinator_core.ops.dispatch_emit.engine_command import OVERLAY_VERIFY_MODULE
     from coordinator_core.win_portability import no_console_creationflags
 
+    # trap: python -m prepends cwd ahead of PYTHONPATH unless -P is passed, shadowing _executor_root() in older agent-klabauter trees.
+    engine = str(_executor_root())
     proc = subprocess.run(
-        [sys.executable, '-m', OVERLAY_VERIFY_MODULE, '--run-id', req_run_id, '--repo-root', str(target_root)],
+        [sys.executable, '-P', '-m', OVERLAY_VERIFY_MODULE, '--run-id', req_run_id, '--repo-root', str(target_root)],
         cwd=str(target_root),
+        env=dict(os.environ, PYTHONPATH=engine),
         capture_output=True,
         text=True,
         encoding='utf-8',

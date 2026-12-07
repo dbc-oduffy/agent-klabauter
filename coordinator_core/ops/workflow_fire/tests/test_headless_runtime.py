@@ -823,7 +823,7 @@ def test_headless_verify_host_overlay_unrestricted_and_restricted(tmp_path, monk
     real_run = subprocess.run
 
     def fake_run(cmd, **kwargs):
-        if isinstance(cmd, list) and len(cmd) >= 3 and cmd[1] == "-m" and cmd[2] == OVERLAY_VERIFY_MODULE:
+        if isinstance(cmd, list) and OVERLAY_VERIFY_MODULE in cmd:
             recorded_calls.append((cmd, kwargs))
             return subprocess.CompletedProcess(cmd, 0, stdout="\noverlay verdict: green\n\n", stderr="")
         return real_run(cmd, **kwargs)
@@ -840,7 +840,8 @@ def test_headless_verify_host_overlay_unrestricted_and_restricted(tmp_path, monk
     assert outcome["result"] == {"exit_code": 0, "detail": "overlay verdict: green"}
     assert len(recorded_calls) == 1
     cmd, kwargs = recorded_calls[0]
-    assert cmd == [sys.executable, "-m", OVERLAY_VERIFY_MODULE, "--run-id", run_id, "--repo-root", str(tmp_path.resolve())]
+    assert cmd == [sys.executable, "-P", "-m", OVERLAY_VERIFY_MODULE, "--run-id", run_id, "--repo-root", str(tmp_path.resolve())]
+    assert kwargs["env"]["PYTHONPATH"] == str(headless._executor_root())
     expected_no_console = no_console_creationflags()
     for k, v in expected_no_console.items():
         assert kwargs[k] == v
