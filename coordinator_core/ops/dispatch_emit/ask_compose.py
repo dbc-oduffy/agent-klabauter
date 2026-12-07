@@ -4055,6 +4055,7 @@ def _criterion_judge_brief(
     ledger_charter: str,
     ask_dir: str = "",
     pm_verbatims: Optional[list[tuple[str, str]]] = None,
+    repo_root: Optional[Union[str, Path]] = None,
 ) -> Optional[tuple[str, dict]]:
     """The roster judge's `(prompt, result schema)` for the verify agent, or None without a judge.
 
@@ -4083,6 +4084,7 @@ def _criterion_judge_brief(
         ledger_charter=ledger_charter,
         evidence_path=_EVIDENCE_SLOT,
         pm_verbatims=pm_verbatims,
+        repo_root=repo_root,
     )
     if brief is None:
         return None
@@ -7338,6 +7340,7 @@ def compose_ask_script(
         ledger_charter=ledger_charter,
         ask_dir=record_abs,
         pm_verbatims=_sizing_pm_verbatims(repo_root, sizing_rel),
+        repo_root=repo_root,
     )
     judged = judge_brief is not None
 
@@ -7715,9 +7718,11 @@ def compose_ask_script(
                 "return; add your own paths beside them, never in place of them."
             )
         if fold_falsifier:
+            from coordinator_core.ops.dispatch_emit.interpreter_pin import is_foreign as _is_foreign, short_interpreter_clause as _short_py
+            _f_py = _short_py(repo_root) if _is_foreign(repo_root) else ""
             scout_closing_tail += (
                 " (3) Only when the gate reply's halt is null and its arm is neither null nor XS, author the "
-                "baseline falsifier for the exit_criterion you assembled. " + _FALSIFIER_ACT
+                "baseline falsifier for the exit_criterion you assembled. " + _FALSIFIER_ACT + _f_py
                 + " Return it as falsifier. On any other arm, or a halt, author none and return no falsifier."
             )
         scout_closing_tail += (
@@ -8768,10 +8773,12 @@ def compose_ask_script(
         )
 
     # A raw ask's scout folds the falsifier itself; the plan legs author it only when the scout returned none.
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import is_foreign as _is_foreign_plan, short_interpreter_clause as _short_py_plan
+    _plan_f_clause = _PLAN_FALSIFIER_CLAUSE + (_short_py_plan(repo_root) if _is_foreign_plan(repo_root) else "")
     plan_falsifier_parts = (
-        ("js:(_scoutFalsifier ? '' : " + json.dumps(_PLAN_FALSIFIER_CLAUSE) + ")",)
+        ("js:(_scoutFalsifier ? '' : " + json.dumps(_plan_f_clause) + ")",)
         if sized_in_run
-        else (_PLAN_FALSIFIER_CLAUSE,)
+        else (_plan_f_clause,)
     )
     plan_author = _cat(
         "js:" + _DESIGN_PREFIX_JS,

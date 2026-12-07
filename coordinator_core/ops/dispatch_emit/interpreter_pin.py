@@ -208,6 +208,25 @@ def _launcher_clause(repo_root: Union[str, Path]) -> Optional[str]:
     )
 
 
+def _prompt_python(repo_root: Union[str, Path]) -> TargetedPython:
+    pinned = resolve_targeted_test_python(repo_root)
+    if pinned.command is None and is_foreign(repo_root):
+        pyproject = Path(repo_root) / "pyproject.toml"
+        if pyproject.is_file() and _declared_pyproject_deps(pyproject):
+            return _unpinned_foreign(repo_root) or pinned
+    return pinned
+
+
+def short_interpreter_clause(repo_root: Union[str, Path, None]) -> str:
+    """Compact pinned-interpreter sentence for non-test-runner legs (falsifier/plan); empty when unpinned."""
+    if repo_root is None:
+        return ""
+    pinned = _prompt_python(repo_root)
+    if pinned.command and pinned.defect is None:
+        return f" Run Python as `{pinned.command}`, never bare `python3` or `python`."
+    return ""
+
+
 def interpreter_clause(repo_root: Union[str, Path, None]) -> str:
     """The prompt sentence naming the interpreter; the portable python3/python text when nothing is pinned.
 
@@ -218,7 +237,7 @@ def interpreter_clause(repo_root: Union[str, Path, None]) -> str:
     launcher = _launcher_clause(repo_root)
     if launcher is not None:
         return launcher if DEFECT_PREFIX in launcher else f"{launcher} {literal}"
-    pinned = resolve_targeted_test_python(repo_root)
+    pinned = _prompt_python(repo_root)
     if pinned.command is None:
         return f"{PORTABLE_CLAUSE} {literal}"
     if pinned.defect is None:

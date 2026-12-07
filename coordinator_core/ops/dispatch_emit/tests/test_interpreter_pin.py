@@ -88,6 +88,16 @@ def test_unpinned_foreign_selects_later_path_python_with_declared_pyproject_deps
 
     got = ti.resolve_test_runner_python(repo)
     assert got == ti.TargetedPython(str(usr_local_bin / "python3"), ti.SOURCE_PATH, None)
+    clause = ti.interpreter_clause(repo)
+    assert f"Run Python as `{usr_local_bin / 'python3'}`" in clause
+    assert "never bare `python3` or `python`" in clause
+    assert ti.short_interpreter_clause(repo) == (
+        f" Run Python as `{usr_local_bin / 'python3'}`, never bare `python3` or `python`."
+    )
+    bare_repo = tmp_path / "bare-foreign"
+    bare_repo.mkdir()
+    assert ti.interpreter_clause(bare_repo) == f"{ti.PORTABLE_CLAUSE} {ti.literal_paths_clause()}"
+    assert ti.short_interpreter_clause(bare_repo) == ""
     assert probed == [
         (os.path.realpath(py315), (("zstandard", ""), ("watchdog", ""), ("onnxruntime", ""))),
         (os.path.realpath(py314), (("zstandard", ""), ("watchdog", ""), ("onnxruntime", ""))),

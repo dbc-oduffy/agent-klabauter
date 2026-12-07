@@ -3188,6 +3188,7 @@ def _criterion_judge_prompt(
     struck_rows: Optional[List[dict]] = None,
     coverage_report: Optional[dict] = None,
     pm_verbatims: Optional[List[Tuple[str, str]]] = None,
+    repo_root: Optional[Union[str, Path]] = None,
 ) -> Tuple[str, str]:
     """``(emitted agent type, prompt)`` of the roster judge; ``review.judge`` must be set."""
     falsifier_clause = ""
@@ -3199,7 +3200,7 @@ def _criterion_judge_prompt(
         )
     judge_type = review.judge.agent_type
     interpreter = (
-        f"{interpreter_clause(_plan_repo_root(plan_path))} "
+        f"{interpreter_clause(repo_root if repo_root is not None else _plan_repo_root(plan_path))} "
         "Run a falsifier under that rather than running its bare `python` verbatim. "
         "When `status` is not_met and the observation ran pytest, list each failing node id "
         f"in `failing` and each one's first error line in `{FAILING_DETAIL_FIELD}`. "
@@ -3239,6 +3240,7 @@ def criterion_judge_brief(
     struck_rows: Optional[List[dict]] = None,
     coverage_report: Optional[dict] = None,
     pm_verbatims: Optional[List[Tuple[str, str]]] = None,
+    repo_root: Optional[Union[str, Path]] = None,
 ) -> Optional[Tuple[str, dict]]:
     """The roster judge's ``(prompt, widened result schema)`` for a caller that runs the judging
     inside another agent, or ``None`` when the roster declares no judge. The prompt is the judge's
@@ -3251,6 +3253,7 @@ def criterion_judge_brief(
         criterion=criterion, host_degraded=False, evidence_path=evidence_path, evidence=evidence,
         em_owned_rows=em_owned_rows, ledger_charter=ledger_charter, withheld_rows=withheld_rows,
         struck_rows=struck_rows, coverage_report=coverage_report, pm_verbatims=pm_verbatims,
+        repo_root=repo_root,
     )
     schema = json.loads(_widen_judge_schema(_schema_literal(review.judge.schema, stage_schemas)))
     return prompt, schema
