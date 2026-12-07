@@ -742,6 +742,144 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
         return False
 
 
+def _codex_app_server_argv(pid: int, start_epoch: float) -> list[str] | None:
+    """Normalized argv when `pid` at `start_epoch` is a live `codex app-server`, else None."""
+    import psutil
+    try:
+        host = psutil.Process(pid)
+        if not host.is_running() or not _is_codex_host(host) or int(host.create_time()) != int(start_epoch):
+            return None
+        argv = list(host.cmdline())
+    except Exception:
+        return None
+    if argv and Path(argv[0].replace("\\", "/")).stem.lower() == "node":
+        argv = argv[1:]
+    return argv if len(argv) > 1 and "app-server" in argv[1:] else None
+
+
+def _codex_shared_thread_live(
+    sid: str, row: dict, *, codex_home: Path | None = None
+) -> bool | None:
+    """Per-thread liveness for a Codex row bound to a shared `codex app-server` PID.
+
+    True when attached/loaded, False when proven unloaded/detached, None when indeterminate
+    or bound to a dedicated non-app-server Codex CLI process.
+    """
+    try:
+        if _codex_app_server_argv(row["pid"], row["start_epoch"]) is None:
+            return None
+        home = Path(codex_home) if codex_home is not None else Path(
+            os.environ.get("CODEX_HOME") or Path.home() / ".codex"
+        )
+        if not (home / "thread-writer-locks").is_dir():
+            return None
+        from coordinator_core.session.harness_registry import _unimatrix_router_module
+        proc = _unimatrix_router_module()._liveness()
+        probe = {
+            "vendor": "codex",
+            "target": sid,
+            "codexPid": row["pid"],
+            "codexProcStart": proc.proc_start(row["pid"]),
+        }
+        verdict = proc.codex_holder_live(probe)
+        if verdict is True or verdict is None:
+            return verdict
+        peers_rows = proc._codex_peer_rows(settings_home())
+        peer_row = None
+        for candidate in peers_rows or ():
+            if isinstance(candidate, dict) and candidate.get("vendor") == "codex" and candidate.get("target") == sid:
+                peer_row = candidate
+                if proc.codex_holder_live(candidate) is True:
+                    return True
+        if proc._logged_holder_live(sid, peer_row, peers_rows):
+            return True
+        return False
+    except Exception:
+        return None
+
+
+def retire_unloaded_codex_thread(
+    session_id: str,
+    justification: str,
+    directory: Path | None = None,
+    *,
+    codex_home: Path | None = None,
+) -> tuple[bool, str]:
+    """Explicitly retire a dead/unloaded Codex thread on a shared `app-server` PID.
+
+    invariant: bare `notLoaded` is never auto-retired by background liveness probes; retirement
+    requires an explicit non-empty `justification`, verifies no live attached Codex holder on Read 1
+    and again under the row lock (Read 2) with `(pid, start_epoch, registration_generation,
+    observed_at)` unchanged, and never touches sibling threads sharing the `app-server` PID.
+    """
+    if not isinstance(justification, str) or not justification.strip():
+        return (False, "missing-justification")
+    try:
+        sid = _sid(session_id)
+    except Exception:
+        return (False, "malformed-sid")
+    codex_dir = registry_dir(directory, provider="codex")
+    path = codex_dir / f"{sid}.json"
+    if not path.is_file():
+        if directory is None:
+            for folder in _search_dirs(None):
+                if folder != codex_dir and (folder / f"{sid}.json").is_file():
+                    return (False, "not-codex")
+        return (False, "not-found")
+    try:
+        row = json.loads(_read_row_text(path, live=True))
+    except Exception:
+        return (False, "malformed-row")
+    if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") != "codex" or row.get("session_id") != sid:
+        return (False, "malformed-row")
+    stamp = row.get("ended_at")
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and math.isfinite(stamp) and stamp > 0:
+        return (True, "already-ended")
+    if not _row_shape_ok(row, sid, ("codex",)):
+        return (False, "malformed-row")
+    from coordinator_core.session import core
+    if not core.stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"]))):
+        return (True, "host-gone")
+    verdict = _codex_shared_thread_live(sid, row, codex_home=codex_home)
+    if verdict is True:
+        return (False, "thread-live")
+    if verdict is None:
+        return (False, "indeterminate")
+    fence = (
+        row.get("pid"),
+        row.get("start_epoch"),
+        row.get("registration_generation"),
+        row.get("observed_at"),
+    )
+    with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-retire-codex"):
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return (False, "malformed-row")
+        if not isinstance(current, dict) or current.get("session_id") != sid or current.get("provider") != "codex":
+            return (False, "malformed-row")
+        if "ended_at" in current:
+            return (True, "already-ended")
+        if (
+            current.get("pid"),
+            current.get("start_epoch"),
+            current.get("registration_generation"),
+            current.get("observed_at"),
+        ) != fence:
+            return (False, "rebound")
+        recheck = _codex_shared_thread_live(sid, current, codex_home=codex_home)
+        if recheck is True:
+            return (False, "thread-live")
+        if recheck is None:
+            return (False, "indeterminate")
+        current["ended_at"] = time.time()
+        current["ended_reason"] = "codex-thread-retired"
+        current["retired_justification"] = justification.strip()
+        atomic_write_bytes(path, (json.dumps(current) + "\n").encode("utf-8"))
+        _invalidate_row(path)
+    return (True, "retired")
+
+
 def _row_shape_ok(row, sid: str, allowed: tuple[str, ...]) -> bool:
     """True when `row` is a well-formed, un-ended host binding for `sid` (pid and start_epoch valid)."""
     if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in allowed or row.get("session_id") != sid:

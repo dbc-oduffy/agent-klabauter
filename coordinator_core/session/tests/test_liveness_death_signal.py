@@ -199,3 +199,159 @@ def test_verdict_for_sdir_terminal_receipt_alive_keeps_recency(world):
     world["state"]["alive"] = True
     live, basis, _ = liveness._verdict_for_sdir(SID, str(world["sdir"]), None, core.now_epoch())
     assert live is True and basis != "terminal-receipt"
+
+
+def _setup_codex_shared_app_server(world, monkeypatch, tmp_path: Path, *, holder_live: bool, argv=None, observed_offset: float = -30.0):
+    import importlib.util
+    import time
+    from types import SimpleNamespace
+    from coordinator_core.session import claims
+
+    codex_home = tmp_path / "codex_home"
+    (codex_home / "thread-writer-locks").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    codex_rows = tmp_path / "settings" / "host-sessions" / "codex"
+    codex_rows.mkdir(parents=True, exist_ok=True)
+    live_sid = "01a233f1-2520-73c1-b6c8-999999999999"
+    for target_sid in (SID, live_sid):
+        row = {
+            "schema_version": 1,
+            "provider": "codex",
+            "session_id": target_sid,
+            "pid": 21456,
+            "start_epoch": 1700000000.0,
+            "cwd": str(tmp_path),
+            "observed_at": time.time() + observed_offset,
+            "registration_generation": f"gen-{target_sid[-4:]}",
+        }
+        (codex_rows / f"{target_sid}.json").write_text(json.dumps(row), encoding="utf-8")
+    (world["sdir"] / "meta.json").write_text(
+        json.dumps({
+            "stable_pid": "21456",
+            "stable_pid_start_epoch": "1700000000",
+            "pid": "21456",
+            "last_activity": core.now_iso(),
+        }),
+        encoding="utf-8",
+    )
+    world["state"]["alive"] = True
+
+    host_argv = argv if argv is not None else ["codex.exe", "app-server", "--listen", "ws://127.0.0.1:4500"]
+    fake_proc = SimpleNamespace(
+        pid=21456,
+        is_running=lambda: True,
+        name=lambda: "codex.exe",
+        create_time=lambda: 1700000000.0,
+        cmdline=lambda: list(host_argv),
+    )
+    import psutil
+    monkeypatch.setattr(psutil, "Process", lambda pid: fake_proc if pid == 21456 else (_ for _ in ()).throw(psutil.NoSuchProcess(pid)))
+
+    router = harness_registry._unimatrix_router_module()
+    proc_mod = router._liveness()
+    monkeypatch.setattr(proc_mod, "proc_start", lambda pid, platform=None: "1700000000")
+    monkeypatch.setattr(
+        proc_mod,
+        "codex_holder_live",
+        lambda probe, *a, **k: True if probe.get("target") == live_sid else holder_live,
+    )
+    monkeypatch.setattr(proc_mod, "_codex_peer_rows", lambda home=None: [])
+    monkeypatch.setattr(proc_mod, "_logged_holder_live", lambda thread, row, rows: False)
+    return {"codex_rows": codex_rows, "live_sid": live_sid, "claims": claims}
+
+
+def test_unloaded_codex_thread_stays_live_until_explicit_fenced_retirement_and_preserves_siblings(
+    world, monkeypatch, tmp_path: Path
+):
+    ctx = _setup_codex_shared_app_server(world, monkeypatch, tmp_path, holder_live=False)
+    live_sid = ctx["live_sid"]
+    claims = ctx["claims"]
+
+    # Bare notLoaded on a live shared app-server is NOT auto-retired without explicit justification.
+    assert liveness.session_live_with_basis(SID, str(tmp_path))[0] is True
+    assert registry.retire_unloaded_codex_thread(SID, "") == (False, "missing-justification")
+    assert registry.retire_unloaded_codex_thread(live_sid, "attempt on live sibling") == (False, "thread-live")
+
+    # Explicit fenced retirement marks only the unloaded thread ended -> harness-registry-superseded.
+    assert registry.retire_unloaded_codex_thread(SID, "PM confirmed thread dead") == (True, "retired")
+    assert liveness.session_live_with_basis(SID, str(tmp_path)) == (False, "harness-registry-superseded")
+    retired_row = json.loads((ctx["codex_rows"] / f"{SID}.json").read_text(encoding="utf-8"))
+    assert retired_row.get("ended_reason") == "codex-thread-retired"
+    assert retired_row.get("retired_justification") == "PM confirmed thread dead"
+    assert isinstance(retired_row.get("ended_at"), float)
+
+    # Sibling thread on the same shared app-server PID 21456 stays live and keeps its binding.
+    assert liveness.session_live_with_basis(live_sid, str(tmp_path))[0] is True
+    sibling_row = json.loads((ctx["codex_rows"] / f"{live_sid}.json").read_text(encoding="utf-8"))
+    assert "ended_at" not in sibling_row
+
+    # Handoff claim takeover now succeeds cleanly on positive dead basis harness-registry-superseded.
+    sessions_root = world["sdir"].parent
+    monkeypatch.setattr(core, "sessions_dir", lambda cwd=None: str(sessions_root))
+    claim_dir = sessions_root / "handoff-claims" / "2026-12-06-loop-2.md"
+    claim_dir.mkdir(parents=True)
+    (claim_dir / "session_id").write_text(SID, encoding="utf-8")
+    monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: live_sid)
+    assert claims.take_over_handoff_claim(
+        "2026-12-06-loop-2.md", "PM reassigned dead Codex thread", "", str(tmp_path)
+    ) is True
+    assert (claim_dir / "session_id").read_text(encoding="utf-8").strip() == live_sid
+
+
+def test_concurrent_resume_fences_retirement_and_standalone_cli_refuses(world, monkeypatch, tmp_path: Path):
+    _setup_codex_shared_app_server(world, monkeypatch, tmp_path, holder_live=False, argv=["codex.exe", "resume", SID])
+    assert registry.retire_unloaded_codex_thread(SID, "standalone CLI") == (False, "indeterminate")
+    assert liveness.session_live_with_basis(SID, str(tmp_path))[0] is True
+
+    # Simulate concurrent native thread/resume re-acquiring holder liveness between Read 1 and Read 2.
+    ctx = _setup_codex_shared_app_server(world, monkeypatch, tmp_path, holder_live=False)
+    calls = {"n": 0}
+    orig_check = registry._codex_shared_thread_live
+
+    def racing_check(sid, row, *, codex_home=None):
+        calls["n"] += 1
+        return False if calls["n"] == 1 else True
+
+    monkeypatch.setattr(registry, "_codex_shared_thread_live", racing_check)
+    assert registry.retire_unloaded_codex_thread(SID, "concurrent resume race") == (False, "thread-live")
+    monkeypatch.setattr(registry, "_codex_shared_thread_live", orig_check)
+    assert "ended_at" not in json.loads((ctx["codex_rows"] / f"{SID}.json").read_text(encoding="utf-8"))
+
+    # Simulate concurrent SessionStart bumping registration_generation before lock acquisition.
+    orig_lock = registry.held_lock
+    import contextlib
+
+    @contextlib.contextmanager
+    def mutating_lock(path, **kw):
+        with orig_lock(path, **kw):
+            bumped = json.loads(path.read_text(encoding="utf-8"))
+            bumped["registration_generation"] = "gen-resumed"
+            path.write_text(json.dumps(bumped), encoding="utf-8")
+            yield
+
+    monkeypatch.setattr(registry, "held_lock", mutating_lock)
+    assert registry.retire_unloaded_codex_thread(SID, "concurrent generation bump") == (False, "rebound")
+
+
+def test_session_claim_cli_retire_codex_thread_subcommand(world, monkeypatch, tmp_path: Path, capsys):
+    import importlib.util
+
+    ctx = _setup_codex_shared_app_server(world, monkeypatch, tmp_path, holder_live=False)
+    cli_path = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "session-claim-cli.py"
+    spec = importlib.util.spec_from_file_location("_sc_cli_retire_test", cli_path)
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    monkeypatch.setattr(cli, "_dispatch_import", lambda name: registry if name.endswith("external_registry") else __import__(name, fromlist=["*"]))
+
+    assert cli.main(["retire-codex-thread", "bad/sid", "--justification", "bad"]) == 4
+    capsys.readouterr()
+
+    assert cli.main(["retire-codex-thread", SID, "--justification", "   "]) == 1
+    assert "--justification" in capsys.readouterr().err
+
+    assert cli.main(["retire-codex-thread", ctx["live_sid"], "--justification", "live sibling"]) == 1
+    assert "thread-live" in capsys.readouterr().err
+
+    assert cli.main(["retire-codex-thread", SID, "--justification", "PM retired unloaded thread"]) == 0
+    out = capsys.readouterr().out
+    assert "retired\t" in out and "liveness_basis=harness-registry-superseded" in out

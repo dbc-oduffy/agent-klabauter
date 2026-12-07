@@ -529,6 +529,7 @@ _SUBCOMMANDS = (
     "release-or-relinquish <class> | clear-claim-if-dead <class> | "
     "release-artifact-bulk (--all | --stdin | <path>...) | "
     "claim-plan | take-over-claim plan|handoff|memo | is-session-live | "
+    "retire-codex-thread <sid> --justification <text> | "
     "follow-handoff-claim <sid> <old> <new> [cwd] | "
     "list-stale-claim-handoffs | list-claims-by-session | who-claims-path\n"
     "  <class>: handoff | memo | plan (basename-keyed claim records), row "
@@ -1075,6 +1076,68 @@ def _dispatch(argv: list[str]) -> int:
             print("dead")
         print(f"liveness_basis:{basis}")
         return 0 if live else _NOT_LIVE
+
+    if subcmd == "retire-codex-thread":
+        _retire_usage = "session-claim-cli retire-codex-thread <SID> --justification <text>"
+        justification = None
+        positionals = []
+        i = 0
+        while i < len(rest):
+            arg = rest[i]
+            if arg == "--justification":
+                if i + 1 >= len(rest):
+                    print(
+                        "session-claim-cli: retire-codex-thread: --justification requires a value",
+                        file=sys.stderr,
+                    )
+                    return _usage(_retire_usage)
+                justification = rest[i + 1]
+                i += 2
+                continue
+            if isinstance(arg, str) and arg.startswith("--"):
+                print(
+                    f"session-claim-cli: retire-codex-thread: unrecognised flag {arg!r}",
+                    file=sys.stderr,
+                )
+                return _usage(_retire_usage)
+            positionals.append(arg)
+            i += 1
+        if len(positionals) != 1:
+            return _usage(_retire_usage)
+        sid = positionals[0]
+        if not _sid_looks_valid(sid):
+            print("indeterminate")
+            print(
+                f"session-claim-cli: retire-codex-thread: malformed/absent session "
+                f"id {sid!r} (exit {_MALFORMED_SID})",
+                file=sys.stderr,
+            )
+            return _MALFORMED_SID
+        if not justification or not justification.strip():
+            print(
+                "session-claim-cli: retire-codex-thread: --justification is required and must be non-empty",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            ext_mod = _dispatch_import("coordinator_core.session.external_registry")
+        except _cc_invoke().StaleEngineImportError as exc:
+            print(f"session-claim-cli: {exc}", file=sys.stderr)
+            return _TRANSPORT_FAIL
+        except RuntimeError as exc:
+            return _engine_failed(exc)
+        except ImportError as exc:
+            return _engine_failed(exc)
+        ok, status = ext_mod.retire_unloaded_codex_thread(sid, justification)
+        if ok:
+            basis = "host-gone" if status == "host-gone" else "harness-registry-superseded"
+            print(f"{status}\tsession_id={sid}\tliveness_basis={basis}")
+            return 0
+        print(
+            f"session-claim-cli: retire-codex-thread: refused for {sid} ({status})",
+            file=sys.stderr,
+        )
+        return 1
 
     if subcmd == "who-claims-path":
         if not rest:
