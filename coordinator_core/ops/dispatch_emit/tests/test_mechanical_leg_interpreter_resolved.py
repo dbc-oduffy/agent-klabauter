@@ -14,7 +14,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, clean_overlay_verify as cov
 
-_BARE = re.compile(r"(^|[\s'\"`])python3?(\.exe)? -m coordinator_core")
+_BARE = re.compile(r"(^|[\s'\"`])python3?(\.exe)?(?: -P)? -m coordinator_core")
 
 
 def _call(repo_root: str) -> str:
@@ -44,8 +44,28 @@ def test_clean_overlay_verify_remedy_names_an_absolute_interpreter(tmp_path):
 def test_interpreter_with_whitespace_is_quoted(tmp_path, monkeypatch):
     monkeypatch.setattr(cov, "_gate_python", lambda root: str(tmp_path / "with space" / "python"))
     cmd = ask_compose.engine_module_command("m.x", str(tmp_path), "--a 1")
-    # The command leads with `PYTHONPATH="<engine root>"` so the module imports from a consumer cwd.
-    assert cmd.startswith('PYTHONPATH="') and cmd.endswith('with space/python" -m m.x --a 1'), cmd
+    # The command leads with `PYTHONPATH="<engine root>"` and `-P` so cwd never shadows engine_root.
+    assert cmd.startswith('PYTHONPATH="') and cmd.endswith('with space/python" -P -m m.x --a 1'), cmd
+
+
+@pytest.mark.spawns_process
+def test_engine_module_command_imports_engine_when_cwd_carries_older_coordinator_core(tmp_path):
+    import os
+    import shlex
+    from coordinator_core.win_portability import no_console_creationflags
+
+    older_pkg = tmp_path / "coordinator_core"
+    older_pkg.mkdir()
+    (older_pkg / "__init__.py").write_text("", encoding="utf-8")
+    cmd = ask_compose.engine_module_command("coordinator_core.ops.dispatch_emit.retest_targeted", str(tmp_path), "--help")
+    tokens = shlex.split(cmd)
+    assert tokens[0].startswith("PYTHONPATH=")
+    env = {**os.environ, "PYTHONPATH": tokens[0].partition("=")[2]}
+    done = subprocess.run(
+        tokens[1:], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, **no_console_creationflags()
+    )
+    assert done.returncode == 0, done.stderr
+    assert "usage: retest_targeted" in done.stdout
 
 
 def _fold(exit_code: int, detail: str) -> dict:

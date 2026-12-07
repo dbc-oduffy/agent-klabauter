@@ -138,8 +138,11 @@ def _run_argv(
     from coordinator_core.testing.nested_session_guard import guarded_child_env
 
     env = guarded_child_env(
-        baseline_export.export_env(cwd) if _is_export_root(Path(cwd)) else os.environ
+        baseline_export.export_env(cwd) if _is_export_root(Path(cwd)) else os.environ,
+        cwd=cwd,
     )
+    if (Path(cwd) / "coordinator_core" / "__init__.py").is_file():
+        env["COORDINATOR_ENGINE_ROOT"] = str(cwd)
     run_holder: Optional[Path] = None
     try:
         if "pytest" in argv and not scoped_pytest.has_basetemp(argv):

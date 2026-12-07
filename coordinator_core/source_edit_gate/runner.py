@@ -276,7 +276,7 @@ def _run_with_group_cleanup(argv: list, *, cwd: str, timeout_s: float) -> "bool 
             "cwd": cwd,
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
-            **({"env": nested_session_guard.guarded_child_env(os.environ)} if is_pytest else {}),
+            **({"env": nested_session_guard.guarded_child_env(os.environ, cwd=cwd)} if is_pytest else {}),
             **_no_console_group_popen_kwargs(),
         },
         background=is_pytest,

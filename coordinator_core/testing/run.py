@@ -111,7 +111,7 @@ def _dispatch_py_native_batch(
     if refusal:
         return SuiteResult(suite=None, exit_code=2, duration=0.0, captured_output=refusal + "\n")
     exit_code, duration, captured = _run_subprocess(
-        command, repo_root, timeout, env=guarded_child_env(os.environ)
+        command, repo_root, timeout, env=guarded_child_env(os.environ, cwd=repo_root)
     )
     return SuiteResult(
         suite=None, exit_code=exit_code, duration=duration, captured_output=captured

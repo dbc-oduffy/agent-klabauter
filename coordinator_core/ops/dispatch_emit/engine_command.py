@@ -35,7 +35,8 @@ def engine_module_command(module: str, repo_root: str, args: str = "", *, portab
             executable = python
         call = f"{executable} {quote(script)} {quote(engine_root)} {quote(module)}"
         return call + (f" {args}" if args else "")
+    # trap: python -m prepends cwd ahead of PYTHONPATH unless -P is passed, shadowing engine_root in older agent-klabauter trees.
     return (
-        f'PYTHONPATH="{engine_root}" {engine_python_command(Path(repo_root))} -m {module}'
+        f'PYTHONPATH="{engine_root}" {engine_python_command(Path(repo_root))} -P -m {module}'
         + (f" {args}" if args else "")
     )

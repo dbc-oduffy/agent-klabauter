@@ -55,6 +55,20 @@ def test_guarded_child_env_appends_once_and_preserves_existing_values():
     assert base == {"PYTEST_ADDOPTS": "-q", "PYTHONPATH": "/x"}
 
 
+def test_guarded_child_env_drops_plugin_when_cwd_carries_older_coordinator_core(tmp_path):
+    older = tmp_path / "coordinator_core"
+    older.mkdir()
+    (older / "__init__.py").write_text("", encoding="utf-8")
+    dropped = nsg.guarded_child_env({"PYTEST_ADDOPTS": f"-q -p {nsg.PLUGIN_MODULE}"}, cwd=tmp_path)
+    assert dropped["PYTEST_ADDOPTS"] == "-q"
+    empty = nsg.guarded_child_env({"PYTEST_ADDOPTS": f"-p {nsg.PLUGIN_MODULE}"}, cwd=tmp_path)
+    assert "PYTEST_ADDOPTS" not in empty
+    (older / "testing").mkdir()
+    (older / "testing" / "nested_session_guard.py").write_text("", encoding="utf-8")
+    kept = nsg.guarded_child_env({}, cwd=tmp_path)
+    assert kept["PYTEST_ADDOPTS"] == f"-p {nsg.PLUGIN_MODULE}"
+
+
 # --- in-process refusal -----------------------------------------------------
 
 

@@ -111,7 +111,7 @@ _HOST_CAP_RES = (
      r"\1<TEST_PYTHON>\2"),
     (re.compile(r"(Run Python as `)[^\s`]+(` \(this repo)"), r"\1<PINNED_PYTHON>\2"),
     # engine_module_command names the engine's own checkout and interpreter, not the temp repo.
-    (re.compile(r'PYTHONPATH="[^"]+" [^\s`]+( -m coordinator_core\.)'),
+    (re.compile(r'PYTHONPATH="[^"]+" [^\s`]+((?: -P)? -m coordinator_core\.)'),
      r'PYTHONPATH="<ENGINE_ROOT>" <ENGINE_PYTHON>\1'),
 )
 

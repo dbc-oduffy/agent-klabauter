@@ -112,7 +112,7 @@ def _spawn(argv: list) -> tuple:
     """Start the child contained; returns (proc, kill) where kill() ends the whole tree."""
     from coordinator_core.diagnostics import contained_run as cr
 
-    kwargs: dict = {"env": nested_session_guard.guarded_child_env(os.environ)}
+    kwargs: dict = {"env": nested_session_guard.guarded_child_env(os.environ, cwd=Path.cwd())}
     if _IS_WINDOWS:
         from coordinator_core.win_portability import no_console_passthrough_kwargs
 

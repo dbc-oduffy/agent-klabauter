@@ -21,7 +21,16 @@ BLAS_THREAD_KEYS = spawn_depth.BLAS_THREAD_KEYS
 ENGINE_ROOT = str(Path(__file__).resolve().parents[2])
 
 
-def guarded_child_env(env: Mapping[str, str]) -> dict:
+def _cwd_shadows_without_plugin(cwd: Path | str | None) -> bool:
+    if cwd is None:
+        return False
+    pkg = Path(cwd) / "coordinator_core"
+    if not (pkg / "__init__.py").is_file():
+        return False
+    return not (pkg / "testing" / "nested_session_guard.py").is_file()
+
+
+def guarded_child_env(env: Mapping[str, str], cwd: Path | str | None = None) -> dict:
     """Env for an engine-spawned pytest: depth + 1, the plugin in PYTEST_ADDOPTS, engine root on PYTHONPATH, BLAS pools at one thread unless set.
 
     The PYTHONPATH entry keeps ``-p`` importable when the child runs from a repo that has no
@@ -29,7 +38,14 @@ def guarded_child_env(env: Mapping[str, str]) -> dict:
     """
     out = spawn_depth.child_env(env)
     addopts = out.get("PYTEST_ADDOPTS", "")
-    if PLUGIN_MODULE not in addopts:
+    # trap: an older coordinator_core checkout on cwd shadows ENGINE_ROOT; drop -p when cwd lacks the plugin module.
+    if _cwd_shadows_without_plugin(cwd):
+        kept = addopts.replace(f"-p {PLUGIN_MODULE}", "").split()
+        if kept:
+            out["PYTEST_ADDOPTS"] = " ".join(kept)
+        else:
+            out.pop("PYTEST_ADDOPTS", None)
+    elif PLUGIN_MODULE not in addopts:
         out["PYTEST_ADDOPTS"] = f"{addopts} -p {PLUGIN_MODULE}".strip()
     entries = [e for e in out.get("PYTHONPATH", "").split(os.pathsep) if e]
     if ENGINE_ROOT not in entries:
