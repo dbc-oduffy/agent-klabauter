@@ -112,6 +112,8 @@ HOMES = frozenset({
     "parked",
     "pending-patches",
     "plan-blitz",
+    "pm-flags",
+    "pm-rulings",
     "post-run",
     "problems",
     "queue-grind",

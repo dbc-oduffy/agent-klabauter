@@ -2916,6 +2916,7 @@ def stage(
     em_owed = em_owed_test_criterion(list(raw_by_id.values()), declared, read_em_discharges(plan_path))
     if em_owed:
         test_targets = tuple(t for t in test_targets if not _is_cpp_target(t))
+        declared_targets = tuple(t for t in declared_targets if not _is_cpp_target(t))
         wave_test_targets = {
             k: v for k, v in ((k, tuple(t for t in v if not _is_cpp_target(t))) for k, v in wave_test_targets.items()) if v
         }
@@ -2943,6 +2944,7 @@ def stage(
         owed=tuple(owed),
         engine_rows=_engine_rows(root, plan_path, raw_by_id, gated, run_sizing, sibling_roots),
         test_targets=test_targets,
+        declared_test_targets=tuple(declared_targets),
         no_test_target=no_test_target,
         em_owed_test_criterion=em_owed,
         wave_test_targets=wave_test_targets,

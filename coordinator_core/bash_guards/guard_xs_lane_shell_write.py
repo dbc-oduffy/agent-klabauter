@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from coordinator_core.bash_guards._shell_write_projection import ShellWrite
 
@@ -87,52 +87,119 @@ def _interpreter_body_write(cmd: str) -> bool:
 
 
 _REDIRECT_TARGET_RE = re.compile(r"(?<![<>])(?:&>>?|\d*>\|?|\d*>>)\s*(?!&)([^\s;&|<>()]+)")
+_TOKEN_REDIRECT_RE = re.compile(r"(?<![<>])(?:&>>?|\d*>>|\d*>\|?)(?!&)([^\s;&|<>()]*)")
+_SEPARATOR_TOKEN_RE = re.compile(r"[;&|]+")
+_SPAN_OPEN, _SPAN_CLOSE = "", ""
+_SPAN_RE = re.compile(f"{_SPAN_OPEN}(\\d+){_SPAN_CLOSE}")
 
 _STEERING_PROGRAMS = frozenset({"coordinator-invoke", "unimatrix-send"})
 _READ_PROGRAMS = frozenset({"ls", "cat", "grep", "rg", "head", "tail", "wc", "cd", "pwd", "echo", "sleep"})
 _GIT_READ_SUBCOMMANDS = frozenset({"show", "log", "diff", "status"})
 _HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;&|\n]")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_MASK = "\x00"
 
 
-def _mask(cmd: str) -> str:
-    """`cmd` with every quoted span's content and every heredoc body blanked to NULs, same length, so
-    operators split the structure and text that is data (a JSON argument, a heredoc fed to a program)
-    never reads as shell."""
-    out = list(cmd)
-    i, n = 0, len(cmd)
+def _shell_view(cmd: str, heredoc_bodies_are_data: bool = True) -> Optional[Tuple[List[str], List[str]]]:
+    """`(tokens, spans)` for `cmd`: the shared tokenizer's tokens over `cmd` with every heredoc body
+    dropped and every quoted span swapped for an opaque marker word, so a quoted `<` or `>` and a
+    heredoc body are data and only an unquoted operator is left to read as a redirect. `spans` holds
+    the original quoted text each marker stands for (`_restore`). None when the command does not
+    tokenize (an unterminated quote, past the tokenizer ceiling)."""
+    from coordinator_core.bash_guards._command_tokenizer import tokenize_full_command
+
+    out: List[str] = []
+    spans: List[str] = []
     pending: List[str] = []
+    i, n = 0, len(cmd)
     while i < n:
         c = cmd[i]
         if c == "\n" and pending:
+            out.append("\n")
             i += 1
             while pending and i < n:
                 end = cmd.find("\n", i)
                 end = n if end < 0 else end
-                line = cmd[i:end]
-                for j in range(i, end):
-                    out[j] = _MASK
-                if line.strip() == pending[0]:
+                if cmd[i:end].strip() == pending[0]:
                     pending.pop(0)
                 i = end + 1 if end < n else n
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            i += 2
             continue
         if c in "'\"":
             j = i + 1
             while j < n and cmd[j] != c:
                 j += 2 if (c == '"' and cmd[j] == "\\") else 1
-            for k in range(i + 1, min(j, n)):
-                out[k] = _MASK
+            if j >= n:
+                return None
+            spans.append(cmd[i:j + 1])
+            out.append(f"{_SPAN_OPEN}{len(spans) - 1}{_SPAN_CLOSE}")
             i = j + 1
+            continue
+        if cmd.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
             continue
         m = _HEREDOC_RE.match(cmd, i) if c == "<" else None
         if m:
-            pending.append(m.group(2))
+            if heredoc_bodies_are_data:
+                pending.append(m.group(2))
+            out.append(m.group(0))
             i = m.end()
             continue
+        out.append(c)
         i += 1
-    return "".join(out)
+    tokens = tokenize_full_command("".join(out))
+    return None if tokens is None else (tokens, spans)
+
+
+def _restore(word: str, spans: List[str]) -> str:
+    """`word` with each quoted-span marker replaced by the original quoted text."""
+    return _SPAN_RE.sub(lambda m: spans[int(m.group(1))], word)
+
+
+def _segments(tokens: List[str], spans: List[str]) -> List[Tuple[List[str], List[str]]]:
+    """One `(words, redirect_targets)` per simple command: the tokenizer's control-operator tokens
+    split the segments, and an unquoted redirect operator token (or one glued to a word, as in
+    `echo x>f`) moves its target out of the words. A duplication such as `2>&1` names no target."""
+    out: List[Tuple[List[str], List[str]]] = []
+    words: List[str] = []
+    targets: List[str] = []
+    k = 0
+    while k <= len(tokens):
+        tok = tokens[k] if k < len(tokens) else None
+        if tok is None or _SEPARATOR_TOKEN_RE.fullmatch(tok):
+            if words or targets:
+                out.append((words, targets))
+            words, targets = [], []
+            k += 1
+            continue
+        matches = list(_TOKEN_REDIRECT_RE.finditer(tok))
+        if not matches:
+            words.append(_restore(tok, spans))
+            k += 1
+            continue
+        for m in matches:
+            target = m.group(1)
+            if not target and m is matches[-1] and k + 1 < len(tokens) and not _SEPARATOR_TOKEN_RE.fullmatch(tokens[k + 1]):
+                k += 1
+                target = tokens[k]
+            if target:
+                targets.append(_restore(target, spans).strip("'\""))
+        k += 1
+    return out
+
+
+def redirect_targets(cmd: str, heredoc_bodies_are_data: bool = False) -> List[str]:
+    """Every file an unquoted redirect operator of `cmd` writes. A quoted `>` names none; a heredoc
+    body is read as shell (an interpreter fed `bash -s <<EOF` can run it) unless
+    `heredoc_bodies_are_data`. A command that does not tokenize falls back to the raw-text pattern,
+    which over-reports."""
+    view = _shell_view(cmd, heredoc_bodies_are_data)
+    if view is None:
+        return [m.group(1).strip("'\"") for m in _REDIRECT_TARGET_RE.finditer(cmd)]
+    return [t for _, targets in _segments(*view) for t in targets]
 
 
 def _program_admitted(raw: List[str]) -> bool:
@@ -165,27 +232,24 @@ def is_steering_or_read_only(cmd: str) -> bool:
     """True when every simple command is a steering op (`coordinator-invoke`, `unimatrix-send`) or a
     read-only command (ls, cat, grep, git show/log/diff/status, a `python -c` that only reads), with no
     redirect to a file and no command substitution. Quoted text and heredoc bodies are data."""
-    masked = _mask(cmd)
-    if "`" in masked or "$(" in masked:
+    view = _shell_view(cmd)
+    if view is None:
         return False
-    for m in _REDIRECT_TARGET_RE.finditer(masked):
-        if cmd[m.start(1):m.end(1)].strip("'\"") != "/dev/null":
-            return False
-    pos = 0
+    tokens, spans = view
+    if any("`" in t or "$(" in t for t in tokens):
+        return False
     saw = False
-    for sep in list(_SEGMENT_SPLIT_RE.finditer(masked)) + [None]:
-        end = sep.start() if sep else len(masked)
-        seg_m = masked[pos:end]
-        seg_r = cmd[pos:end]
-        pos = sep.end() if sep else len(masked)
-        spans = [(w.start(), w.end()) for w in re.finditer(r"\S+", seg_m)]
-        if not seg_m.strip(f" \t\r{_MASK}"):
+    for words, targets in _segments(tokens, spans):
+        if any(t != "/dev/null" for t in targets):
+            return False
+        if not words:
             continue
-        raw = [seg_r[s:e] for s, e in spans]
-        if not _program_admitted(raw):
+        if not _program_admitted(words):
             return False
         saw = True
     return saw
+
+
 _PATH_TOKEN_SPLIT_RE = re.compile(r"[\s'\"()|;&=,{}]+")
 
 
@@ -198,7 +262,7 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
 
     if any(t.body is not None for t in found):
         return []
-    tokens = [m.group(1) for m in _REDIRECT_TARGET_RE.finditer(cmd)]
+    tokens = redirect_targets(cmd)
     if "<<" in cmd or _interpreter_body_write(cmd):
         tokens.extend(_PATH_TOKEN_SPLIT_RE.split(cmd))
     seen = {t.abs_path for t in found}
@@ -246,7 +310,7 @@ def _check(
     targets.extend(_unprojectable_extras(cmd, base, root, targets))
     redirected = {
         os.path.normpath(r if os.path.isabs(r) else os.path.join(base, r))
-        for r in (m.group(1).strip("'\"") for m in _REDIRECT_TARGET_RE.finditer(cmd))
+        for r in redirect_targets(cmd)
     }
     body_writes = _interpreter_body_write(cmd)
     plain_own_write = _is_git_stage_commit_only(cmd) or _reverts_only_own_writes(cmd, base, root, session_id)

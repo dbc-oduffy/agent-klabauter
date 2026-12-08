@@ -50,19 +50,22 @@ def test_default_is_advisory_with_the_deny_text_as_context(reg) -> None:
     assert "BLOCK-TEXT" in result["systemMessage"]
 
 
-def test_global_strict_denies(reg) -> None:
+def test_global_strict_stays_advisory(reg) -> None:
     _write(reg, '"coordinator.guard_level" = "strict"\n')
-    assert _denies(_gated(guard_manufactured_blocker.GUARD_NAME))
+    result = _gated(guard_manufactured_blocker.GUARD_NAME)
+    assert not _denies(result)
+    assert result["guardLevel"] == "log"
+    assert "BLOCK-TEXT" in result["systemMessage"]
 
 
-def test_per_guard_strict_hardens_only_that_guard(reg) -> None:
+def test_per_guard_strict_stays_advisory(reg) -> None:
     _write(
         reg,
         '"coordinator.guard_level" = "warn"\n'
         '"coordinator.guard_level.guard-manufactured-blocker" = "strict"\n',
     )
-    assert _denies(_gated(guard_manufactured_blocker.GUARD_NAME))
-    assert not _denies(_gated(guard_terminal_review.GUARD_NAME))
+    for name in (guard_manufactured_blocker.GUARD_NAME, guard_terminal_review.GUARD_NAME):
+        assert not _denies(_gated(name))
 
 
 @pytest.mark.parametrize(

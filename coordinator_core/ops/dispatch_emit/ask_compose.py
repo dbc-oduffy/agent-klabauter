@@ -90,6 +90,7 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     ZERO_RUN_EMPTY,
     ZERO_RUN_FOREIGN_DEPENDENCY,
     ZERO_RUN_PROCESS_ERROR,
+    ZERO_RUN_SELECTED_TEST_MISSING,
 )
 from coordinator_core.ops._workflow_contract import agent_options_phase_titles
 from coordinator_core.ops._anchor_check import GRAMMAR as _ANCHOR_GRAMMAR
@@ -1909,6 +1910,7 @@ _MANIFEST_SCHEMA = _obj(
         "review_declared_paths": {"type": "array", "items": _STR},
         _REVIEW_CODE_KEY: {"type": "array", "items": _STR},
         "test_targets": {"type": "array", "items": _STR},
+        "declared_test_targets": {"type": "array", "items": _STR},
         "wave_test_targets": {"type": "object", "additionalProperties": {"type": "array", "items": _STR}},
         "no_test_target": {"type": ["object", "null"]},
         "em_owed_test_criterion": {"type": ["object", "null"]},
@@ -2797,6 +2799,12 @@ def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
         "{ _halted = { halted: " + json.dumps(HALT_REVIEW_SCOPE_EMPTY) + ", run_id: _runId, "
         "detail: String(_reviewReverify.reverify_error ?? 'review scope empty'), "
         "next_action: 'Resume so a reviewer sees the declared slice: ' + " + _refire_js(sizing_rel) + " }; }\n"
+        "  if (!_halted && _reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.zero_run_cause === "
+        + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") "
+        "{ const _smR = " + _SELECTED_MISSING_PATHS_JS + "(_reviewReverify); "
+        "_halted = { halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", run_id: _runId, "
+        "detail: 'review reverify is indeterminate, not green: ' + (_smR.length ? _smR.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
+        "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; }\n"
         "  if (!_halted && _reviewReverify?.tests_run === 0 "
         "&& _reviewReverify?.status_before === 'indeterminate' "
         "&& typeof _reviewReverify.zero_run_cause === 'string' && _reviewReverify.zero_run_cause) "
@@ -3587,6 +3595,16 @@ def _criterion_blocker_halt_js(sizing_rel: Optional[str]) -> str:
     )
 
 
+#: Halt kind of a leg verdict whose `zero_run_cause` is `selected-test-missing`: indeterminate, never a pass and
+#: never the engine-side missing-target retry; a refire repeats it until the plan or the tree changes.
+TEST_INDETERMINATE_HALT = "test_indeterminate"
+#: JS: the paths a verdict names as `selected-test-missing: <path>`, read from its summary and failing_detail messages.
+_SELECTED_MISSING_PATHS_JS = (
+    "((_s) => { const _m = [_s?.summary, ...(Array.isArray(_s?.failing_detail) ? _s.failing_detail.map((d) => d && d.message) : [])]"
+    ".filter((x) => typeof x === 'string').join('\\n'); "
+    "return [...new Set([..._m.matchAll(/selected-test-missing: ([^\\s;,]+)/g)].map((x) => x[1]))]; })"
+)
+
 #: Why a returned test verdict proved nothing, or '' when it proved something: zero tests run (named by
 #: `zero_run_cause` when the leg reports one), or an error status that names no failing id. A fail
 #: naming ids, and a pass or skip-pass that ran tests, return ''.
@@ -3604,6 +3622,8 @@ _TEST_UNPROVEN_CAUSE_FN = (
     "+ '; slowest targets: ' + (_slow.length ? _slow.join(', ') : 'none named') "
     "+ '; unrun targets: ' + (_unrun.length ? _unrun.join(', ') : 'none') "
     "+ '; tests_run ' + (_r.tests_run ?? '?') + ' / tests_failed ' + (_r.tests_failed ?? '?'); } "
+    "if (_r.zero_run_cause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { const _sm = " + _SELECTED_MISSING_PATHS_JS + "(_r); "
+    "return 'test leg indeterminate (" + ZERO_RUN_SELECTED_TEST_MISSING + "' + (_sm.length ? ': ' + _sm.join(', ') : '') + ')'; } "
     "if (typeof _r.tests_run === 'number' && _r.tests_run === 0) "
     "return (_r.zero_run_cause === '" + MEASURED_REV_32004_CAUSE + "') ? '" + MEASURED_REV_32004_CAUSE + "; 0 tests ran' : 'ran zero tests' + ((typeof _r.zero_run_cause === 'string' && _r.zero_run_cause) ? ' (' + _r.zero_run_cause + ')' : '') "
     "+ ((_r.import_error && typeof _r.import_error === 'object' && typeof _r.import_error.path === 'string') "
@@ -3674,7 +3694,8 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         _TEST_UNPROVEN_CAUSE_FN
         + "    if (!_halted && (TEST_GUARD) && !(_testRan() "
         "&& !" + _TEST_UNPROVEN_CAUSE_JS + ") "
-        "&& (_testResult?.tests_run === 0 || !(typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object' "
+        "&& (_testResult?.tests_run === 0 || _testResult?.zero_run_cause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING)
+        + " || !(typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object' "
         "&& _reviewReverify.status_after === 'pass' "
         "&& (() => { const _l = (v) => (Array.isArray(v) ? v : (typeof v === 'string' ? [v] : [])).map(String); "
         "const _x = new Set([..._l(_reviewReverify.pre_existing), ..._l(_reviewReverify.kept)]); "
@@ -3748,6 +3769,11 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "_halted = { ..._halted, halted: " + json.dumps(GUARD_REFUSED_HALT) + ", "
         "detail: 'the test leg ran zero tests: a guard refused its command' + (_rvRef ? ': ' + _rvRef : ' (the verdict named no guard refusal)'), "
         "next_action: 'Resolve the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "if (_rvCause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { "
+        "const _smP = " + _SELECTED_MISSING_PATHS_JS + "(_rvt); "
+        "_halted = { ..._halted, halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", "
+        "detail: 'the test leg is indeterminate, not green: ' + (_smP.length ? _smP.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
+        "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvWait || _rvCycle || _rvUnowned) { _halted = { ..._halted, halted: _rvCycle ? " + json.dumps(CO_TENANT_CYCLE_CAUSE)
         + " : _rvWait ? " + json.dumps(CO_TENANT_WAIT_HALT)
         + " : " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + ", "

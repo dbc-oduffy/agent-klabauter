@@ -1,6 +1,17 @@
 """coordinator_core.install.door_install -- installs the native warm-engine
 door as the on-PATH `coordinator-invoke` entrypoint.
 
+Usage (`python -m coordinator_core.install.door_install`):
+
+  --bin-dst BIN --engine-root ROOT --check-only   print the footprint (writes, relinks,
+                                                  removals, mapped images renamed aside); write nothing
+  --bin-dst BIN --engine-root ROOT [--apply]      snapshot BIN to .door-install-backup-<UTC>/,
+                                                  install; a failure rolls back and reports
+  --undo BIN/.door-install-backup-<UTC>/manifest.json
+                                                  restore names, bytes and hardlink grouping
+
+The install never starts or stops the warm engine.
+
 Spec backlink: state/handoffs/2026-08-21_103635_reaching-the-warm-engine.md
 
 WHY A DEDICATED STEP, NOT THE GENERIC `coordinator/bin/` SCAN. The
@@ -1158,6 +1169,7 @@ def install_door(
     check_only: bool = False,
     launch_probe: Optional[LaunchProbe] = None,
     forwarder_route: Optional[str] = None,
+    record_degrade: bool = True,
 ) -> Path:
     """Installs the door at `bin_dst / DOOR_INSTALLED_NAME` plus its
     engine-root sidecar. Prefers the committed prebuilt binary (see
@@ -1199,6 +1211,9 @@ def install_door(
     other value probes the chosen image once before placing it. Either a `py`
     route or a Smart App Control block raises `DoorRouteDeclined` with the
     Python shim left as the bare name.
+
+    `record_degrade=False` keeps a Smart App Control decline out of the degrade
+    sink (the `--check-only` footprint simulation runs against a mirror).
 
     Returns the path to the installed (or verified) executable.
     """
@@ -1290,7 +1305,7 @@ def install_door(
                 return
             print(f"[door-install] {SAC_DIAGNOSIS}", file=sys.stderr)
             raise _decline_native_door(
-                bin_dst, f"launch probe saw a Smart App Control block ({detail})", degrade=True
+                bin_dst, f"launch probe saw a Smart App Control block ({detail})", degrade=record_degrade
             )
 
         # SELF-HEAL ON DRIFT (incident: the committed door.exe sat 11 days
@@ -2260,9 +2275,33 @@ def main(argv: Optional[list] = None) -> int:
             "PM sign-off to touch the live one."
         )
     )
-    parser.add_argument("--bin-dst", type=Path, required=True, help="Destination bin directory.")
-    parser.add_argument("--engine-root", type=Path, required=True, help="Published engine root.")
-    parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--bin-dst", type=Path, help="Destination bin directory (required except with --undo).")
+    parser.add_argument("--engine-root", type=Path, help="Published engine root (required except with --undo).")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check-only", action="store_true",
+        help=(
+            "Print the footprint an --apply would have (paths written, slots relinked, "
+            "forwarders/.ps1 removed, mapped images renamed to .stale-), by running the "
+            "install against a throwaway mirror of the bin; writes nothing to the bin."
+        ),
+    )
+    mode.add_argument(
+        "--apply", action="store_true",
+        help=(
+            "Install (the default). First snapshots the bin to "
+            f"{_manifest_backup_prefix()}<UTC>/ and prints the manifest path; a failure "
+            "rolls back everything already changed."
+        ),
+    )
+    mode.add_argument(
+        "--undo", type=Path, metavar="MANIFEST",
+        help=(
+            "Restore the bin recorded in MANIFEST (the manifest.json an --apply printed): "
+            "every name back to its bytes, hardlink grouping and symlinks, or to absent. "
+            "Never touches the warm engine."
+        ),
+    )
     parser.add_argument(
         "--verify-reproducible", action="store_true",
         help="Also rebuild from source and hash-compare against the committed prebuilt.",
@@ -2278,6 +2317,11 @@ def main(argv: Optional[list] = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+
+    if args.undo is not None:
+        return _run_undo(args.undo, args.bin_dst)
+    if args.bin_dst is None or args.engine_root is None:
+        parser.error("--bin-dst and --engine-root are required unless --undo is given")
 
     if args.verify_reproducible:
         # `python_bin` is threaded through rather than left to default. Without
@@ -2303,16 +2347,173 @@ def main(argv: Optional[list] = None) -> int:
             )
             return 1
 
-    try:
-        dest = install_door(args.bin_dst, args.engine_root, check_only=args.check_only)
-    except DoorRouteDeclined as exc:
-        print(f"[door-install] {exc}")
+    if args.check_only:
+        _print_check_footprint(args.bin_dst, args.engine_root)
+        try:
+            dest = install_door(args.bin_dst, args.engine_root, check_only=True)
+        except DoorInstallError as exc:
+            print(f"[door-install] {exc}", file=sys.stderr)
+            return 1
+        print(f"[door-install] installed at {dest}")
         return 0
+    return _run_apply(args.bin_dst, args.engine_root)
+
+
+def _manifest_backup_prefix() -> str:
+    from coordinator_core.install.door_install_manifest import BACKUP_PREFIX
+
+    return BACKUP_PREFIX
+
+
+def _footprint_lines(footprint: dict, bin_dst: Path) -> "list[str]":
+    """Footprint counts plus one path line per write, relink and removal; a path whose image is
+    mapped (refuses a write open) is flagged as renamed aside."""
+    counts = footprint["counts"]
+    lines = [
+        f"[door-install] footprint: written={counts['written']} "
+        f"relinked={counts['relinked']} removed={counts['removed']}"
+    ]
+    for verb, key in (("write", "written"), ("relink", "relinked"), ("remove", "removed")):
+        for name in footprint[key]:
+            lines.append(f"[door-install]   {verb} {bin_dst / name}")
+    for name in sorted(set(footprint["written"]) | set(footprint["removed"])):
+        path = bin_dst / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            with open(path, "r+b"):
+                pass
+        except PermissionError:
+            # invariant: only Windows refuses a write to a mapped image; elsewhere a refusal is a mode/ownership fact.
+            cause = "mapped image" if sys.platform == "win32" else "write refused"
+            lines.append(f"[door-install]   rename-aside ({cause}) {path}.stale-<pid>-<ts>")
+        except OSError:
+            continue
+    return lines
+
+
+def _print_check_footprint(bin_dst: Path, engine_root: Path) -> None:
+    """Runs the install against a throwaway mirror of `bin_dst` and prints what it changed;
+    the real bin is only read."""
+    from coordinator_core.install import door_install_manifest as manifest_mod
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    bin_dst = Path(bin_dst)
+    if not bin_dst.is_dir():
+        print(f"[door-install] footprint: {bin_dst} does not exist; an --apply would create it")
+        return
+    with managed_temp_dir("door-footprint-") as tmp:
+        sim = manifest_mod.mirror(bin_dst, tmp / "bin")
+        before = manifest_mod.fingerprint(sim)
+        try:
+            install_door(
+                sim, engine_root, launch_probe=lambda _image: (True, "check-only: probe skipped"), record_degrade=False
+            )
+        except DoorRouteDeclined:
+            pass
+        except (DoorInstallError, OSError, SystemExit) as exc:
+            print(f"[door-install] footprint unavailable: simulated install failed: {exc}")
+            return
+        footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(sim))
+    for line in _footprint_lines(footprint, bin_dst):
+        print(line)
+
+
+def _undo_command(manifest: Path) -> str:
+    return f'python -m coordinator_core.install.door_install --undo "{manifest}"'
+
+
+def _run_undo(manifest: Path, bin_dst: Optional[Path]) -> int:
+    from coordinator_core.install import door_install_manifest as manifest_mod
+
+    try:
+        recorded = Path(json.loads(Path(manifest).read_text(encoding="utf-8"))["bin_dst"])
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[door-install] cannot read manifest {manifest}: {exc}", file=sys.stderr)
+        return 1
+    if bin_dst is not None and os.path.normcase(os.path.realpath(bin_dst)) != os.path.normcase(os.path.realpath(recorded)):
+        print(f"[door-install] manifest {manifest} records bin {recorded}, not {bin_dst}", file=sys.stderr)
+        return 1
+    try:
+        _refuse_live_bin_under_test(recorded)
+        count = manifest_mod.restore(manifest)
+    except (DoorInstallError, manifest_mod.ManifestError, OSError) as exc:
+        print(f"[door-install] undo failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"[door-install] undo: restored {count} names")
+    return 0
+
+
+def _run_apply(bin_dst: Path, engine_root: Path) -> int:
+    from coordinator_core.install import door_install_manifest as manifest_mod
+
+    bin_dst, engine_root = Path(bin_dst), Path(engine_root)
+    try:
+        # invariant: every refusal install_door makes before writing runs here first, so a refused install leaves no backup dir.
+        if not is_engine_root(engine_root):
+            raise DoorInstallError(
+                f"door_install: {engine_root} is not a valid engine root "
+                "(no readable, non-empty coordinator_core/_engine_stamp)"
+            )
+        if is_scratch_engine_root(engine_root):
+            raise ScratchEngineRootRefused(
+                f"door_install: refusing to install from {engine_root}: it is inside a repo scratch/ dir"
+            )
+        _refuse_live_bin_under_test(bin_dst)
     except DoorInstallError as exc:
         print(f"[door-install] {exc}", file=sys.stderr)
         return 1
-    print(f"[door-install] installed at {dest}")
+    bin_dst.mkdir(parents=True, exist_ok=True)
+    manifest = manifest_mod.snapshot(bin_dst)
+    before = json.loads(manifest.read_text(encoding="utf-8"))["fingerprint"]
+    undo = _undo_command(manifest)
+    print(f"[door-install] manifest: {manifest}")
+    declined = False
+    try:
+        dest = install_door(bin_dst, engine_root)
+    except DoorRouteDeclined as exc:
+        print(f"[door-install] {exc}")
+        declined = True
+    except BaseException as exc:
+        _roll_back(manifest, undo, exc)
+        if isinstance(exc, DoorInstallError):
+            print(f"[door-install] {exc}", file=sys.stderr)
+            return 1
+        raise
+    footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(bin_dst))
+    manifest_mod.mark(manifest, "applied", footprint)
+    for pruned in manifest_mod.prune(bin_dst, keep=manifest_mod.KEEP_APPLIED_BACKUPS, current=manifest.parent):
+        print(f"[door-install] pruned old backup {pruned}")
+    counts = footprint["counts"]
+    print(
+        f"[door-install] footprint: written={counts['written']} "
+        f"relinked={counts['relinked']} removed={counts['removed']}"
+    )
+    print(f"[door-install] undo with: {undo}")
+    if not declined:
+        print(f"[door-install] installed at {dest}")
     return 0
+
+
+def _roll_back(manifest: Path, undo: str, exc: BaseException) -> None:
+    """Marks the manifest failed and restores the snapshot; when the restore itself fails the
+    manifest stays and the undo command is printed."""
+    from coordinator_core.install import door_install_manifest as manifest_mod
+
+    try:
+        manifest_mod.mark(manifest, "failed")
+    except OSError:
+        pass
+    print(f"[door-install] install failed ({exc!r}); rolling back", file=sys.stderr)
+    try:
+        count = manifest_mod.restore(manifest)
+    except BaseException as restore_exc:  # noqa: BLE001 -- the original failure still propagates
+        print(
+            f"[door-install] rollback failed ({restore_exc!r}); restore by hand with: {undo}",
+            file=sys.stderr,
+        )
+        return
+    print(f"[door-install] rolled back: restored {count} names", file=sys.stderr)
 
 
 if __name__ == "__main__":

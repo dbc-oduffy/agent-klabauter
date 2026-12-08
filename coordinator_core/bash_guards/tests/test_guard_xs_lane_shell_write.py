@@ -501,6 +501,48 @@ def test_a_real_product_write_is_still_denied_beside_an_admitted_program(undirec
     assert _denied(_run(root, cmd))
 
 
+_QUOTED_ANGLES = {
+    "send-double": 'unimatrix-send --to X "a --engine-root <p> --content-root <p> <registry dir>\\\\registry.local.toml > d"',
+    "send-single": "unimatrix-send --to X 'a <p> > b coordinator_core/foo.py'",
+    "send-escaped-quote": 'unimatrix-send --to X "say \\"<p>\\" then > coordinator_core/foo.py"',
+    "send-multiline": 'unimatrix-send --to X "a\n<p>\n> coordinator_core/foo.py\n"',
+    "revise-json": 'coordinator-invoke workflow.revise \'{"run_id":"r","note":"<p> > coordinator_core/foo.py"}\'',
+    "revise-heredoc": "coordinator-invoke workflow.revise --params-file - <<'JSON'\n{\"note\":\"<p>\"}\n> coordinator_core/foo.py\nJSON",
+    "send-dup-stderr": 'unimatrix-send --to X "<p>" 2>&1',
+    "send-devnull": 'unimatrix-send --to X "<p>" > /dev/null 2>&1',
+}
+
+
+@pytest.mark.parametrize("cmd", list(_QUOTED_ANGLES.values()), ids=list(_QUOTED_ANGLES))
+def test_a_quoted_angle_bracket_is_data_not_a_redirect(pending_sizing, cmd) -> None:
+    assert guard.redirect_targets(cmd, heredoc_bodies_are_data=True) in ([], ["/dev/null"])
+    assert guard.is_steering_or_read_only(cmd)
+    assert _run(pending_sizing, cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, target",
+    [
+        ("echo x > coordinator_core/foo.py", "coordinator_core/foo.py"),
+        ("echo x>coordinator_core/foo.py", "coordinator_core/foo.py"),
+        ('unimatrix-send --to X "<p>" > coordinator_core/foo.py', "coordinator_core/foo.py"),
+        ("unimatrix-send --to X '<p>' >\"coordinator_core/foo.py\"", "coordinator_core/foo.py"),
+        ("echo x 2>> coordinator_core/foo.py", "coordinator_core/foo.py"),
+        ("echo x &> coordinator_core/foo.py", "coordinator_core/foo.py"),
+    ],
+)
+def test_an_unquoted_redirect_is_still_a_write_and_denied(pending_sizing, cmd, target) -> None:
+    assert guard.redirect_targets(cmd) == [target]
+    assert not guard.is_steering_or_read_only(cmd)
+    assert _denied(_run(pending_sizing, cmd))
+
+
+def test_a_here_string_does_not_open_a_heredoc_that_hides_a_later_write(pending_sizing) -> None:
+    cmd = "cat <<<x\necho y > coordinator_core/foo.py\nx"
+    assert guard.redirect_targets(cmd, heredoc_bodies_are_data=True) == ["coordinator_core/foo.py"]
+    assert _denied(_run(pending_sizing, cmd))
+
+
 def test_the_deny_names_the_unfired_sizing_path(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
     root, _ = undirected
     monkeypatch.setattr(hook, "unfired_sizings", lambda payload, sid: ([_SIZING], [_SIZING]))

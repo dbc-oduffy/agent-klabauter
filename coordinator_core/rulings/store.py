@@ -299,7 +299,7 @@ def load(worktree_root: Path | str) -> list[Ruling]:
     return scan(worktree_root)[0]
 
 
-VERBATIM_FEED = "state/pm-rulings/_verbatims.jsonl"
+VERBATIM_FEED = f"{REGISTER_DIR}/_verbatims.jsonl"
 _VERBATIM_MAX_BYTES = 8 * 1024 * 1024
 _SOURCE_MAX_BYTES = 2 * 1024 * 1024
 _BATON_HOPS = 8

@@ -43,6 +43,7 @@ from coordinator_core.ops import reverify_base_measure, reverify_scope
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import test_leg_freshness
+from coordinator_core.ops.dispatch_emit.test_selection_prune import prune_selection
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 from coordinator_core.ops.review_reverify import _RED_LINE
@@ -149,6 +150,33 @@ def _declared_writes(root: Path, run_id: Optional[str]) -> list[str]:
         return sorted(stranded_sibling._declared_paths(_manifest_doc(record_dir(root, run_id))))
     except (OSError, ValueError):
         return []
+
+
+def _declared_test_targets(root: Path, run_id: Optional[str]) -> list[str]:
+    """The pytest targets the run's manifest records as plan-declared (explicit); empty with no `run_id`, an
+    unreadable manifest or no such key."""
+    if not run_id:
+        return []
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
+
+        held = _manifest_doc(record_dir(root, run_id)).get("declared_test_targets")
+    except (OSError, ValueError):
+        return []
+    return [t for t in held if isinstance(t, str)] if isinstance(held, list) else []
+
+
+def _stamp_selected_test_missing(result: dict, dropped: Sequence[dict]) -> None:
+    """Indeterminate verdict: a selected test is absent at the measured tree. One `selected-test-missing: <path>`
+    detail per path; never `pass`, never a test failure."""
+    lines = [f"selected-test-missing: {d['path']}" for d in dropped]
+    result["status_after"] = "indeterminate"
+    result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_SELECTED_TEST_MISSING
+    result["summary"] = "; ".join(lines)
+    result["failing_detail"] = [*result.get("failing_detail", []),
+                                *({"node_id": "test_leg_run", "message": ln} for ln in lines)]
+    result["status"] = "error"
 
 
 def _declared_overlay(root: Path, run_id: Optional[str]) -> tuple[list[str], dict[str, bytes]]:
@@ -1271,14 +1299,14 @@ def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> boo
 def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
         run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
-        declared_run: Optional[str] = None) -> dict:
+        declared_run: Optional[str] = None, removed: Sequence[str] = ()) -> dict:
     """`_run_once`, plus one rerun in place (the live tree, no mirror) when the first pass collected zero tests
     on targets that exist; the rerun's verdict stands and carries `leg_retried`. A rerun that still collects
     nothing is the leg's red, never a halt cause here."""
     started = time.monotonic()
     kwargs = dict(base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out, cwd=cwd,
                   touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
-                  declared_run=declared_run)
+                  declared_run=declared_run, removed=removed)
     result = _run_once(targets, budget_s=budget_s, **kwargs)
     again = budget_s - (time.monotonic() - started)
     if again <= 0 or not _retry_in_place(result, touched, measured or measured_tree):
@@ -1311,8 +1339,12 @@ def _collected_before_deadline(credit: Optional[dict]) -> bool:
 def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
               base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
               run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
-              declared_run: Optional[str] = None, in_place: bool = False) -> dict:
-    """The `test`-shaped verdict for `targets`; `over_budget` true when the deadline expired. With `touched`
+              declared_run: Optional[str] = None, in_place: bool = False,
+              removed: Sequence[str] = ()) -> dict:
+    """The `test`-shaped verdict for `targets`; `over_budget` true when the deadline expired. With a run id the
+    selection is pruned: a derived target in `removed` or absent at the measured tree is dropped and recorded in
+    `pruned_targets`; a plan-declared one is never dropped silently and makes the verdict indeterminate
+    (`selected-test-missing`), as does a selection pruned to nothing. With `touched`
     (the landing's changed paths) the leg runs in the shared-clone mirror instead of `cwd` and adds `new_red`,
     `importer_targets`, `targets_run`; `head_sha` is then the post-land rev (default HEAD). `run_id` limits the run-owned overlay to that run's
     record; None overlays every run record. The untracked paths the manifest of `declared_run` (default `run_id`)
@@ -1333,6 +1365,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     mirror_leg = bool(touched) and not in_place
     phase_one: Optional[tuple[int, list[str], str]] = None
     unreached: list[str] = []
+    selection_gone: list[dict] = []
     stack = contextlib.ExitStack()
     try:
         if mirror_leg:
@@ -1359,6 +1392,26 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
             result["elapsed_s"] = round(time.monotonic() - started, 3)
             result["budget_s"] = budget_s
             return result
+        if decl:
+            tree = Path(run_cwd)
+            sel = prune_selection(targets, declared=_declared_test_targets(Path(cwd), decl), removed=removed,
+                                  exists=lambda rel: (tree / rel).exists())
+            if sel.pruned:
+                result["pruned_targets"] = list(sel.pruned)
+            kept = set(sel.kept)
+            dropped = [t for t in targets if t not in kept]
+            if dropped:
+                result["missing_targets"] = dropped
+            targets = list(sel.kept)
+            nothing_left = bool(dropped) and all(t.startswith("-") for t in targets)
+            selection_gone = [*sel.pruned, *sel.missing_explicit] if nothing_left else list(sel.missing_explicit)
+            if nothing_left:
+                _tally(result, 5, (), missing_only=True)
+                _stamp_selected_test_missing(result, selection_gone)
+                result["over_budget"] = False
+                result["elapsed_s"] = round(time.monotonic() - started, 3)
+                result["budget_s"] = budget_s
+                return result
         present, absent = _partition(targets, Path(run_cwd))
         if absent:
             result["missing_targets"] = absent
@@ -1479,6 +1532,8 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         _tally(result, 2, ())
     finally:
         stack.close()
+    if selection_gone and not (result.get("status_after") == "fail" and result.get("failing")):
+        _stamp_selected_test_missing(result, selection_gone)
     if "own_tree" in result and not _imports_from_overlaid_target(result, targets):
         result.pop(_MISSING_KEY, None)
     else:
@@ -1632,14 +1687,21 @@ def main(argv: list[str]) -> int:
     budget_s = args.budget_s if args.budget_s is not None else TEST_LEG_MINUTES_BUDGET * 60.0
     root, root_error = _leg_root(args.repo_root)
     if root is None:
-        refused = {"status": "error", "status_after": "error", "tests_run": 0, "zero_run_cause": ZERO_RUN_NO_REPO,
-                   "error": root_error, "over_budget": False}
+        refused = test_leg_freshness.stamp(
+            {"status": "error", "status_after": "error", "tests_run": 0, "zero_run_cause": ZERO_RUN_NO_REPO,
+             "error": root_error, "over_budget": False},
+            measured_at=datetime.now(timezone.utc).isoformat(), head_sha=None)
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(refused) + "\n", encoding="utf-8")
         print(json.dumps(refused))
         return EXIT_USAGE
     cwd = str(root)
+    removed: list[str] = []
+    if args.measured:
+        measured_at, head_at_start = datetime.now(timezone.utc).isoformat(), None
+    else:
+        measured_at, head_at_start = test_leg_freshness.started_stamp(root, args.head_sha)
     if args.measured:
         from coordinator_core.ops._path_guard import safe_id
         from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
@@ -1651,9 +1713,13 @@ def main(argv: list[str]) -> int:
             sha = record.get("sha") if isinstance(record, dict) else None
             if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
                 raise ValueError("missing measured commit SHA")
-            args.head_sha = sha
+            args.head_sha = head_at_start = sha
+            held = record.get("removed")
+            removed = [r for r in held if isinstance(r, str)] if isinstance(held, list) else []
         except (OSError, ValueError) as exc:
-            error = {"status": "error", "tests_run": 0, "tests_failed": 0, "summary": str(exc)}
+            error = test_leg_freshness.stamp(
+                {"status": "error", "tests_run": 0, "tests_failed": 0, "summary": str(exc)},
+                measured_at=measured_at, head_sha=None)
             dest = Path(args.out)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(error) + "\n", encoding="utf-8")
@@ -1662,20 +1728,22 @@ def main(argv: list[str]) -> int:
     if derived:
         targets = _derive_targets(args.base_sha, args.head_sha, cwd)
     if not targets:
-        refused = {"status": "error", "status_after": "fail", "tests_run": 0, "zero_run_cause": ltt.ZERO_RUN_EMPTY,
-                   "failing_detail": [{"node_id": "test_leg_run", "message": "no test target given and none derivable "
-                                       f"from the diff {args.base_sha}..{args.head_sha or 'HEAD'}"}],
-                   "over_budget": False}
+        refused = test_leg_freshness.stamp(
+            {"status": "error", "status_after": "fail", "tests_run": 0, "zero_run_cause": ltt.ZERO_RUN_EMPTY,
+             "failing_detail": [{"node_id": "test_leg_run", "message": "no test target given and none derivable "
+                                 f"from the diff {args.base_sha}..{args.head_sha or 'HEAD'}"}],
+             "over_budget": False},
+            measured_at=measured_at, head_sha=head_at_start)
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(refused) + "\n", encoding="utf-8")
         print(json.dumps(refused))
         return EXIT_USAGE
-    measured_at, head_at_start = test_leg_freshness.started_stamp(root, args.head_sha)
     prior = _prior_record(Path(args.out))
     result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
                  base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
-                 run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args))
+                 run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args),
+                 removed=removed)
     if derived:
         result["derived_targets"] = targets
     _flag_fixture_edits(result, prior, root, _run_id(args) or _declared_run(args), measured_at)

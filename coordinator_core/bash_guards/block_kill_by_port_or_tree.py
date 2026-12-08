@@ -12,7 +12,9 @@ too):
     (netstat, Get-NetTCPConnection, lsof, pgrep, pidof, tasklist, Get-Process
     other than `-Id`, Win32_Process, psutil.process_iter): the lookup sits on
     the kill's line, or the kill's pid variable derives from one. In a Python
-    script a kill beside any lookup still denies.
+    script the same holds by name taint (assignment, loop, function return);
+    a lookup that only feeds a print, and a stop through the owned runner
+    route, is allowed.
 The live Group EM's own session is exempt (`_gem_standing_kill.gem_standing`).
 Allowed: `kill $!`, `Stop-Process -Id $proc.Id` from Start-Process,
 `taskkill /PID <pid>` without /T.
@@ -286,6 +288,196 @@ def _scan_shell(text: str) -> tuple[str | None, list[tuple[str, list[str]]]]:
     return None, scripts
 
 
+#: Owned-runner stop route: never kill sinks. The Job calls count only on a name bound from a Job maker.
+_OWNED_STOP_CALLS = frozenset({"run_contained", "run_contained_with_receipt", "spawn_in_capped_job"})
+_OWNED_JOB_STOPS = frozenset({"TerminateJobObject", "CloseHandle"})
+_OWNED_JOB_MAKERS = frozenset({"CreateJobObjectW", "create_capped_job"})
+_PY_KILL_STRING = re.compile(r"taskkill|stop-process", re.I)
+_PY_ACCUMULATE = frozenset({"append", "extend", "add", "insert", "update", "appendleft", "setdefault"})
+
+
+def _dotted(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return f"{base}.{node.attr}" if base else None
+    return None
+
+
+def _target_keys(node: ast.AST) -> set[str]:
+    """Names a binding target taints: a name, a dotted attribute, or the container of a subscript."""
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return set().union(*(_target_keys(e) for e in node.elts)) if node.elts else set()
+    if isinstance(node, ast.Starred):
+        return _target_keys(node.value)
+    if isinstance(node, ast.Subscript):
+        return _target_keys(node.value)
+    key = _dotted(node)
+    return {key} if key else set()
+
+
+def _call_name(call: ast.Call) -> str | None:
+    f = call.func
+    if isinstance(f, ast.Name):
+        return f.id
+    if isinstance(f, ast.Attribute):
+        return f.attr
+    return None
+
+
+def _python_taint_verdict(tree: ast.AST) -> str | None:
+    """Deny label when a port, name or process-table lookup flows into a kill sink, else None.
+
+    Taint follows assignment, loop and comprehension binding, attribute and subscript reads, a
+    user function's return (so `os.kill(pids()[0], 9)` still denies) and an argument into a local
+    function's parameters. A lookup that only feeds a print, and a stop through the owned runner
+    route (`_OWNED_STOP_CALLS`), is not target selection.
+    """
+    nodes = list(ast.walk(tree))
+    parents: dict[int, ast.AST] = {}
+    for n in nodes:
+        for c in ast.iter_child_nodes(n):
+            parents[id(c)] = n
+    funcs: dict[str, ast.AST] = {}
+    for n in nodes:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs[n.name] = n
+        elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Lambda):
+            for t in n.targets:
+                for key in _target_keys(t):
+                    funcs[key.rsplit(".", 1)[-1]] = n.value
+    owned_jobs: set[str] = set()
+    for n in nodes:
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) \
+                and _call_name(n.value) in _OWNED_JOB_MAKERS:
+            for t in n.targets:
+                owned_jobs |= _target_keys(t)
+
+    tainted: set[str] = set()
+    tainted_funcs: set[str] = set()
+    unparsed: dict[int, str] = {}
+
+    def text_of(node: ast.AST) -> str:
+        key = id(node)
+        if key not in unparsed:
+            unparsed[key] = ast.unparse(node)
+        return unparsed[key]
+
+    def refs(node: ast.AST) -> set[str]:
+        out: set[str] = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, (ast.Name, ast.Attribute)):
+                key = _dotted(sub)
+                if key:
+                    out.add(key)
+        return out
+
+    def is_tainted(node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        if _SOURCE.search(text_of(node)) or refs(node) & tainted:
+            return True
+        return any(isinstance(s, ast.Call) and _call_name(s) in tainted_funcs for s in ast.walk(node))
+
+    def taint(keys: set[str]) -> bool:
+        new = keys - tainted
+        tainted.update(new)
+        return bool(new)
+
+    changed = True
+    while changed:
+        changed = False
+        for n in nodes:
+            if isinstance(n, ast.Assign) and is_tainted(n.value):
+                for t in n.targets:
+                    changed |= taint(_target_keys(t))
+            elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and is_tainted(n.value):
+                changed |= taint(_target_keys(n.target))
+            elif isinstance(n, ast.AugAssign) and is_tainted(n.value):
+                changed |= taint(_target_keys(n.target))
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)) and is_tainted(n.iter):
+                changed |= taint(_target_keys(n.target))
+            elif isinstance(n, ast.withitem) and n.optional_vars is not None and is_tainted(n.context_expr):
+                changed |= taint(_target_keys(n.optional_vars))
+            elif isinstance(n, ast.Call):
+                f = n.func
+                if isinstance(f, ast.Attribute) and f.attr in _PY_ACCUMULATE \
+                        and any(is_tainted(a) for a in [*n.args, *(k.value for k in n.keywords)]):
+                    changed |= taint(_target_keys(f.value))
+                callee = funcs.get(_call_name(n) or "")
+                if callee is not None and not isinstance(callee, ast.Lambda) \
+                        and any(is_tainted(a) for a in [*n.args, *(k.value for k in n.keywords)]):
+                    a = callee.args
+                    params = {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]}
+                    params |= {p.arg for p in (a.vararg, a.kwarg) if p is not None}
+                    changed |= taint(params)
+        for name, fn in funcs.items():
+            if name in tainted_funcs:
+                continue
+            if isinstance(fn, ast.Lambda):
+                hit = is_tainted(fn.body)
+            else:
+                returns = any((isinstance(s, ast.Return) and s.value is not None)
+                              or isinstance(s, (ast.Yield, ast.YieldFrom)) for s in ast.walk(fn))
+                hit = returns and any(is_tainted(s) for s in ast.walk(fn) if isinstance(s, ast.expr))
+            if hit:
+                tainted_funcs.add(name)
+                changed = True
+
+    def owned_stop(call: ast.Call) -> bool:
+        name = _call_name(call)
+        if name in _OWNED_STOP_CALLS:
+            return True
+        return name in _OWNED_JOB_STOPS and bool(call.args) and _dotted(call.args[0]) in owned_jobs
+
+    def sink_args(call: ast.Call) -> list[ast.AST]:
+        f = call.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "os" \
+                and f.attr in ("kill", "killpg"):
+            return [call.args[0]] if call.args else [call]
+        if isinstance(f, ast.Attribute) and f.attr in ("kill", "terminate") and not call.args:
+            return [f.value]
+        return []
+
+    def label(node: ast.AST) -> str:
+        src = _SOURCE.search(text_of(node))
+        if src is None:
+            wanted = refs(node) & tainted
+            for n in nodes:
+                value = getattr(n, "value", None)
+                targets = [*getattr(n, "targets", []), getattr(n, "target", None)]
+                if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and value is not None \
+                        and any(t is not None and _target_keys(t) & wanted for t in targets):
+                    src = _SOURCE.search(text_of(value))
+                    if src:
+                        break
+        src = src or _SOURCE.search(text_of(tree))
+        word = src.group(0).strip() if src else "lookup"
+        return f"a kill whose pid comes from a port or name lookup ({word})"
+
+    for n in nodes:
+        if isinstance(n, ast.Call) and not owned_stop(n):
+            for arg in sink_args(n):
+                if is_tainted(arg):
+                    return label(arg)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and _PY_KILL_STRING.search(n.value):
+            site: ast.AST | None = parents.get(id(n))
+            while site is not None and not isinstance(
+                    site, (ast.Call, ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Return, ast.Expr)):
+                if isinstance(site, ast.stmt):
+                    site = None
+                    break
+                site = parents.get(id(site))
+            if isinstance(site, ast.Call) and owned_stop(site):
+                continue
+            if site is not None and not isinstance(site, ast.Call):
+                site = getattr(site, "value", None)
+            if site is not None and is_tainted(site):
+                return label(site)
+    return None
+
+
 def _scan_python(text: str) -> str | None:
     for m in re.finditer(r"taskkill", text, re.I):
         rest = text[m.end():m.end() + 300].split("\n", 1)[0]
@@ -297,11 +489,21 @@ def _scan_python(text: str) -> str | None:
     m = _PY_NAMED.search(text)
     if m:
         return _NAME_LABEL
-    if _PY_SINK.search(text):
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        if _PY_SINK.search(text):
+            src = _SOURCE.search(text)
+            if src:
+                return f"a kill whose pid comes from a port or name lookup ({src.group(0).strip()})"
+        return None
+    try:
+        return _python_taint_verdict(tree)
+    except RecursionError:
         src = _SOURCE.search(text)
-        if src:
+        if src and _PY_SINK.search(text):
             return f"a kill whose pid comes from a port or name lookup ({src.group(0).strip()})"
-    return None
+        return None
 
 
 def _norm(path: str) -> str:

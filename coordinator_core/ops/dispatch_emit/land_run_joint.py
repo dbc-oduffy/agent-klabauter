@@ -693,7 +693,7 @@ def land_now(worktree_root: Path, repo_root: Path, params: dict) -> dict:
                 "remedy": co_tenant_cycle.joint_remedy(ids),
             }
         verdict, detail = rec["verdict"], str(rec.get("detail", ""))
-        if verdict not in ("green", "pre_existing", "red"):
+        if verdict not in ("green", "pre_existing", "red", joint_leg_verdict.INDETERMINATE):
             joint_leg_verdict.clear(root, ids)
     else:
         verdict, detail = "green", "no test seeds in the union"

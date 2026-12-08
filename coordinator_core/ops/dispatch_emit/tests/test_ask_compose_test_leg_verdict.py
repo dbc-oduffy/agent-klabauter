@@ -718,3 +718,55 @@ def test_a_judge_set_flag_never_promotes_an_item_the_strip_removes_it():
         **no_console_creationflags(),
     ).stdout
     assert json.loads(out) == {"id": "R1", "status": "not_met", "remaining": ["gap"]}
+
+
+_SMT = "coordinator_core/ops/tests/test_removed.py"
+_SMT_LEG = (
+    "{ status: 'error', sidecar_path: 'a.md', tests_run: %d, status_after: 'indeterminate', zero_run_cause: 'selected-test-missing', "
+    "summary: 'selected-test-missing: " + _SMT + "', "
+    "failing_detail: [{ node_id: 'test_leg_run', message: 'selected-test-missing: " + _SMT + "' }] }"
+)
+
+
+def test_manifest_schema_admits_declared_test_targets_beside_test_targets():
+    props = ask_compose._MANIFEST_SCHEMA["properties"]
+    assert props["declared_test_targets"] == props["test_targets"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("tests_run", [0, 3])
+def test_selected_test_missing_leg_halts_indeterminate_naming_the_path_never_a_retry(tests_run):
+    halted = _run_at_base(_SMT_LEG % tests_run, "null")
+    assert halted["halted"] == ask_compose.TEST_INDETERMINATE_HALT
+    assert halted["halted"] not in ("test_infra_failure", "test_verdict_empty")
+    assert f"selected-test-missing: {_SMT}" in halted["detail"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_selected_test_missing_is_not_waived_by_a_passing_reverify():
+    halted = _run_at_base(_SMT_LEG % 3, "{ status_after: 'pass', failing: [] }")
+    assert halted["halted"] == ask_compose.TEST_INDETERMINATE_HALT
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_a_pass_that_names_no_selected_test_missing_cause_is_not_indeterminate():
+    assert _run("{ status: 'pass', sidecar_path: 'a.md', tests_run: 3 }", owed=True) is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_review_reverify_with_selected_test_missing_halts_indeterminate_not_test_infra():
+    import json
+
+    body = ask_compose._review_test_infra_halt_js(_SIZING)
+    reverify = _SMT_LEG % 0
+    program = f"let _halted = null, _runId = 'r', _infraRecovered = false;\nlet _reviewReverify = {reverify};\n{body}\nconsole.log(JSON.stringify(_halted));\n"
+    out = subprocess.run(
+        [shutil.which("node"), "-"], input=program, capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout.strip()
+    halted = json.loads(out)
+    assert halted["halted"] == ask_compose.TEST_INDETERMINATE_HALT
+    assert f"selected-test-missing: {_SMT}" in halted["detail"]

@@ -159,6 +159,21 @@ _LEG_DRIVE_SHAPE = (
 )
 
 
+def test_an_unparsable_python_script_denies_a_kill_beside_a_lookup_and_allows_a_lookup_alone(tmp_path):
+    _write(tmp_path, "bad.py", "import os\nprint(os.popen('lsof -ti :3000').read())\nos.kill(99, 9)\ndef (:\n")
+    reason = denied("python bad.py", tmp_path)
+    assert reason and "lsof" in reason
+    _write(tmp_path, "bad2.py", "import os\nprint(os.popen('lsof -ti :3000').read())\ndef (:\n")
+    assert denied("python bad2.py", tmp_path) is None
+
+
+def test_the_deny_label_names_the_lookup_feeding_the_kill_not_an_unrelated_one(tmp_path):
+    _write(tmp_path, "r.py", "import os\nprint(os.popen('lsof -ti :1').read())\n"
+           "pid = os.popen('pgrep -f x').read()\nos.kill(int(pid), 9)\n")
+    reason = denied("python r.py", tmp_path)
+    assert reason and "pgrep" in reason and "lsof" not in reason
+
+
 def test_a_script_killing_only_spawn_recorded_pids_passes_beside_a_lookup(tmp_path):
     _write(tmp_path, "leg-drive.ps1", _LEG_DRIVE_SHAPE)
     cmd = "mkdir -p run && pwsh -NoProfile -File leg-drive.ps1 -RunDir run -CommandLine x"
@@ -463,3 +478,101 @@ def test_a_pgrep_captured_into_a_variable_that_is_only_echoed_is_not_a_kill_sour
 ])
 def test_a_pgrep_that_flows_into_a_kill_still_denies(tmp_path, command):
     assert denied(command, tmp_path)
+
+
+_OWNED_RUNNER_SCRIPT = (
+    "import psutil\n"
+    "from coordinator_core.diagnostics.contained_run import (\n"
+    "    run_contained_with_receipt, spawn_in_capped_job)\n"
+    "print(psutil.net_connections())\n"
+    "proc, close = spawn_in_capped_job(['sleep', '9'])\n"
+    "proc.terminate()\n"
+    "close()\n"
+    "rc, out, err, receipt = run_contained_with_receipt(['sleep', '1'], 5)\n"
+)
+
+
+def test_a_lookup_that_only_prints_beside_an_owned_runner_stop_is_allowed(tmp_path):
+    _write(tmp_path, "own_job.py", _OWNED_RUNNER_SCRIPT)
+    assert denied("python own_job.py", tmp_path) is None
+
+
+def test_an_owned_job_handle_stop_beside_a_lookup_is_allowed(tmp_path):
+    body = (
+        "import ctypes, psutil\n"
+        "k = ctypes.windll.kernel32\n"
+        "print(psutil.net_connections())\n"
+        "job = k.CreateJobObjectW(None, None)\n"
+        "k.TerminateJobObject(job, 1)\n"
+        "k.CloseHandle(job)\n"
+    )
+    _write(tmp_path, "own_handle.py", body)
+    assert denied("python own_handle.py", tmp_path) is None
+
+
+def test_the_owned_runner_stop_route_is_pinned():
+    assert guard._OWNED_STOP_CALLS == {"run_contained", "run_contained_with_receipt", "spawn_in_capped_job"}
+    assert guard._OWNED_JOB_STOPS == {"TerminateJobObject", "CloseHandle"}
+    assert guard._OWNED_JOB_MAKERS == {"CreateJobObjectW", "create_capped_job"}
+    assert not guard._PY_SINK.search("TerminateJobObject(job, 1); CloseHandle(job); close()")
+
+
+def test_a_looked_up_pid_killed_beside_an_owned_runner_still_denies(tmp_path):
+    body = _OWNED_RUNNER_SCRIPT + "for c in psutil.net_connections():\n    os.kill(c.pid, 9)\n"
+    _write(tmp_path, "mixed.py", "import os\n" + body)
+    assert denied("python mixed.py", tmp_path)
+
+
+@pytest.mark.parametrize("name,body", [
+    ("loop_kill.py", "import os, psutil\nfor c in psutil.net_connections():\n    os.kill(c.pid, 9)\n"),
+    ("iter_kill.py", "import psutil\nfor p in psutil.process_iter():\n    p.kill()\n"),
+    ("iter_terminate.py", "import psutil\nprocs = list(psutil.process_iter())\nprocs[0].terminate()\n"),
+    ("helper_return.py",
+     "import os, psutil\ndef pids():\n    return [c.pid for c in psutil.net_connections()]\nos.kill(pids()[0], 9)\n"),
+    ("helper_param.py",
+     "import os, psutil\ndef reap(pid):\n    os.kill(pid, 9)\nfor c in psutil.net_connections():\n    reap(c.pid)\n"),
+    ("lambda_return.py",
+     "import os, psutil\nget = lambda: psutil.net_connections()[0].pid\nos.killpg(get(), 9)\n"),
+    ("taskkill_pid.py",
+     "import subprocess, psutil\npid = psutil.net_connections()[0].pid\n"
+     "subprocess.run(['taskkill', '/PID', str(pid), '/F'])\n"),
+    ("taskkill_tree.py",
+     "import subprocess, psutil\nfor p in psutil.process_iter():\n"
+     "    subprocess.run(['taskkill', '/T', '/PID', str(p.pid)])\n"),
+    ("taskkill_im.py", "import subprocess\nsubprocess.run(['taskkill', '/IM', 'node.exe', '/F'])\n"),
+    ("pkill.py", "import os\nos.system('pkill -f derive')\n"),
+    ("killall.py", "import subprocess\nsubprocess.run(['killall', 'node'])\n"),
+    ("stop_process.py", "import subprocess\nsubprocess.run(['powershell', 'Stop-Process -Name node'])\n"),
+    ("netstat_pid.py",
+     "import os, subprocess\nout = subprocess.check_output(['netstat', '-ano'], text=True)\n"
+     "os.kill(int(out.split()[-1]), 9)\n"),
+    ("syntax_error.py", "import os, psutil\nc = psutil.net_connections(\nos.kill(1, 9)\n"),
+])
+def test_a_python_script_kill_fed_by_a_lookup_still_denies(tmp_path, name, body):
+    _write(tmp_path, name, body)
+    reason = denied(f"python {name}", tmp_path)
+    assert reason and f"in script {name}" in reason
+
+
+def test_a_python_kill_of_a_spawned_child_beside_an_unfed_lookup_is_allowed(tmp_path):
+    body = (
+        "import os, psutil, subprocess\n"
+        "listening = [c.laddr.port for c in psutil.net_connections()]\n"
+        "child = subprocess.Popen(['sleep', '9'])\n"
+        "print(listening)\n"
+        "os.kill(child.pid, 9)\n"
+        "child.kill()\n"
+    )
+    _write(tmp_path, "spawned.py", body)
+    assert denied("python spawned.py", tmp_path) is None
+
+
+def test_the_deny_reason_names_the_lookup_that_feeds_the_kill(tmp_path):
+    body = (
+        "import os, psutil\n"
+        "print(psutil.process_iter())\n"
+        "os.kill(psutil.net_connections()[0].pid, 9)\n"
+    )
+    _write(tmp_path, "label.py", body)
+    reason = denied("python label.py", tmp_path)
+    assert reason and "net_connections" in reason

@@ -188,6 +188,7 @@ EXPECTED: Dict[str, _Expected] = {
     "block-held-push": _Expected(("Bash", "PowerShell")),
     "block-editor-kill-by-name": _Expected(("Bash", "PowerShell")),
     "deny-kill-by-port-or-tree": _Expected(("Bash", "PowerShell")),
+    "block-symlink-escape-bash-write": _Expected(("Bash", "PowerShell")),
     "block-clone-shaped-cruft": _Expected(("Bash", "PowerShell")),
     "refuse-unrecordable-detached-spawn": _Expected(("Bash", "PowerShell")),
     "block-whole-filesystem-scan": _Expected(("Bash", "PowerShell")),
@@ -509,9 +510,9 @@ def test_discovery_found_the_expected_scope():
     `guard_move_from_inside_cwd`, and 43 -> 44 with
     `block_push_pr_non_owned_remote`, and 44 -> 45 with
     `block_drive_root_new_dir_bash_write`, and 46 -> 47 with
-    `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`."""
+    `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`, and 45 -> 46 with `block_symlink_escape_bash_write`."""
     stems = _scoped_module_stems()
-    assert len(stems) == 45, sorted(stems)
+    assert len(stems) == 46, sorted(stems)
     assert "block_stash_destruction" in stems
     assert "guard_powershell_via_bash" in stems
     assert "block_dev_repo_sentinel_removal" not in stems
@@ -538,9 +539,9 @@ def test_every_registered_guard_is_classified():
     `block_drive_root_new_dir_bash_write`; 74 -> 75 with
     `block-external-workspace-vcs-write`; 75 -> 76 with `xs-lane-shell-write`; 76 -> 78 with
     `block-em-post-fire-product-write` and `block-em-halted-withheld-commit`; 78 -> 77 retiring
-    `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`."""
+    `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`."""
     actual = _actual_matchers()
-    assert len(actual) == 77, sorted(actual)
+    assert len(actual) == 78, sorted(actual)
     assert set(actual) == set(EXPECTED)
 
 
@@ -581,7 +582,7 @@ def test_every_entry_is_in_exactly_one_partition_bucket():
             bucket3 += 1
         else:
             raise AssertionError("%r has an unrecognised kind %r" % (guard_id, exp.kind))
-    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 77
+    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 78
     assert bucket3 == 2, (
         "expected 2 dual-declaring-but-Bash-detecting entries (`stale-write`, "
         "`stale-temp-index-base`; `stale-write` "

@@ -35,6 +35,7 @@ import tempfile
 import textwrap
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Callable
 
 from coordinator_core.temp_layout import managed_tempdir
@@ -44,6 +45,29 @@ IS_WINDOWS = sys.platform == "win32"
 TIMEOUT_RC = 124
 
 GENERATES: list = []
+
+RECEIPT_DRAIN_POLL_S = 0.05
+RECEIPT_DRAIN_TIMEOUT_S = 2.0
+
+
+@dataclass(frozen=True)
+class ContainedRunReceipt:
+    """Teardown evidence from the Job (Windows) or process group (POSIX) `run_contained_with_receipt` owns.
+
+    `active_processes` None means unknown (query failed or skipped) and is never coerced to 0.
+    POSIX cannot count a group's members without external enumeration, so a non-empty group at the
+    drain timeout reads 1 (at least one member).
+    """
+
+    platform: str
+    enrolled_pids: tuple[int, ...]
+    total_processes: int | None
+    active_processes: int | None
+    query_ok: bool
+    queried_before_release: bool
+
+    def clean(self) -> bool:
+        return self.query_ok and self.queried_before_release and self.active_processes == 0
 
 if IS_WINDOWS:
     import ctypes.wintypes as wintypes
@@ -117,6 +141,41 @@ if IS_WINDOWS:
 
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    JobObjectBasicAccountingInformation = 1
+    JobObjectBasicProcessIdList = 3
+    _PID_LIST_CAPACITY = 64
+
+    class _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64),
+            ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64),
+            ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
+    class _JOBOBJECT_BASIC_PROCESS_ID_LIST(ctypes.Structure):
+        _fields_ = [
+            ("NumberOfAssignedProcesses", wintypes.DWORD),
+            ("NumberOfProcessIdsInList", wintypes.DWORD),
+            ("ProcessIdList", ctypes.c_size_t * _PID_LIST_CAPACITY),
+        ]
+
+    _kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+
+    _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.TerminateJobObject.restype = wintypes.BOOL
 
     _kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -576,15 +635,70 @@ def spawn_in_capped_job(
     return proc, close_windows
 
 
-def run_contained(cmd, timeout, cwd=None, stdin_data=None):
+def run_contained(cmd, timeout, cwd=None, stdin_data=None) -> tuple[int, bytes, bytes]:
+    rc, stdout, stderr, _receipt = run_contained_with_receipt(
+        cmd, timeout, cwd=cwd, stdin_data=stdin_data
+    )
+    return rc, stdout, stderr
+
+
+def run_contained_with_receipt(
+    cmd, timeout, cwd=None, stdin_data=None
+) -> tuple[int, bytes, bytes, ContainedRunReceipt]:
+    """Run `cmd` contained; returns `(rc, stdout, stderr, ContainedRunReceipt)`.
+
+    The receipt comes from the Job handle (Windows) or process group (POSIX) this call owns,
+    queried before that handle or group is released. A failed query reads `active_processes` None.
+    """
     if IS_WINDOWS:
         return _run_contained_windows(cmd, timeout, cwd=cwd, stdin_data=stdin_data)
     return _run_contained_posix(cmd, timeout, cwd=cwd, stdin_data=stdin_data)
 
 
-def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None):
+if IS_WINDOWS:
+
+    def _job_accounting(job) -> tuple[int | None, int | None]:
+        """`(ActiveProcesses, TotalProcesses)` from a successful query on `job`, else `(None, None)`."""
+        info = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        ok = _kernel32.QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        if not ok:
+            return None, None
+        return int(info.ActiveProcesses), int(info.TotalProcesses)
+
+    def _job_pids(job) -> set[int]:
+        """Pids the Job currently lists; empty when the query fails (a sample, not the receipt's verdict)."""
+        info = _JOBOBJECT_BASIC_PROCESS_ID_LIST()
+        ok = _kernel32.QueryInformationJobObject(
+            job,
+            JobObjectBasicProcessIdList,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        if not ok:
+            return set()
+        return {int(info.ProcessIdList[i]) for i in range(info.NumberOfProcessIdsInList)}
+
+    def _drain_job(job) -> tuple[int | None, int | None]:
+        """Poll `job` until ActiveProcesses reads 0 or the drain timeout; the last reading stands."""
+        deadline = time.monotonic() + RECEIPT_DRAIN_TIMEOUT_S
+        while True:
+            active, total = _job_accounting(job)
+            if active is None or active == 0 or time.monotonic() >= deadline:
+                return active, total
+            time.sleep(RECEIPT_DRAIN_POLL_S)
+
+
+def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
     job = _create_kill_on_close_job()
     proc = None
+    pids: set[int] = set()
     try:
         proc = subprocess.Popen(
             cmd,
@@ -598,12 +712,14 @@ def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None):
             _assign_to_job(job, int(proc._handle))
         finally:
             _resume_suspended_process(proc.pid)
+        pids |= _job_pids(job)
+        rc = None
         try:
             stdout, stderr = proc.communicate(input=stdin_data, timeout=timeout)
-            return proc.returncode, stdout, stderr
+            rc = proc.returncode
         except subprocess.TimeoutExpired:
-            _kernel32.CloseHandle(job)
-            job = None
+            pids |= _job_pids(job)
+            _kernel32.TerminateJobObject(job, TIMEOUT_RC)
             try:
                 stdout, stderr = proc.communicate(timeout=5)
             except Exception:
@@ -614,10 +730,21 @@ def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None):
                             pipe.close()
                         except Exception:
                             pass
-            return TIMEOUT_RC, stdout, stderr
+            rc = TIMEOUT_RC
+        pids |= _job_pids(job)
+        _kernel32.TerminateJobObject(job, TIMEOUT_RC)
+        active, total = _drain_job(job)
+        receipt = ContainedRunReceipt(
+            platform="win32-job",
+            enrolled_pids=tuple(sorted(pids)),
+            total_processes=total,
+            active_processes=active,
+            query_ok=active is not None,
+            queried_before_release=True,
+        )
+        return rc, stdout, stderr, receipt
     finally:
-        if job is not None:
-            _kernel32.CloseHandle(job)
+        _kernel32.CloseHandle(job)
         if proc is not None and proc.poll() is None:
             try:
                 _kill_child(proc)
@@ -625,7 +752,28 @@ def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None):
                 pass
 
 
-def _run_contained_posix(cmd, timeout, cwd=None, stdin_data=None):
+def _pgroup_active(pgid: int) -> int | None:
+    """0 when group `pgid` is empty (ESRCH), 1 when it still has a member, None when the probe errs."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return 0
+    except OSError:
+        return None
+    return 1
+
+
+def _drain_pgroup(pgid: int) -> int | None:
+    """Probe `pgid` until empty or the drain timeout; a non-empty or erring last probe stands."""
+    deadline = time.monotonic() + RECEIPT_DRAIN_TIMEOUT_S
+    while True:
+        active = _pgroup_active(pgid)
+        if active is None or active == 0 or time.monotonic() >= deadline:
+            return active
+        time.sleep(RECEIPT_DRAIN_POLL_S)
+
+
+def _run_contained_posix(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
     from coordinator_core.win_portability import no_console_creationflags
 
     proc = subprocess.Popen(
@@ -637,19 +785,39 @@ def _run_contained_posix(cmd, timeout, cwd=None, stdin_data=None):
         start_new_session=True,
         **no_console_creationflags(),
     )
+    # invariant: the new session makes pgid == proc.pid; read it now, since getpgid fails once communicate reaps the leader.
+    pgid = proc.pid
     try:
-        stdout, stderr = proc.communicate(input=stdin_data, timeout=timeout)
-        return proc.returncode, stdout, stderr
-    except subprocess.TimeoutExpired:
         try:
-            _killpg_guarded(os.getpgid(proc.pid))
-        except ProcessLookupError:
-            pass
-        try:
-            stdout, stderr = proc.communicate(timeout=5)
-        except Exception:
-            stdout, stderr = b"", b""
-        return TIMEOUT_RC, stdout, stderr
+            stdout, stderr = proc.communicate(input=stdin_data, timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            rc = TIMEOUT_RC
+            if _pgroup_active(pgid) != 0:
+                try:
+                    _killpg_guarded(pgid)
+                except OSError:
+                    pass
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except Exception:
+                stdout, stderr = b"", b""
+        # invariant: SIGKILL only after a probe finds members; a pgid cannot be recycled while a member holds it.
+        if _pgroup_active(pgid) != 0:
+            try:
+                _killpg_guarded(pgid)
+            except OSError:
+                pass
+        active = _drain_pgroup(pgid)
+        receipt = ContainedRunReceipt(
+            platform="posix-pgroup",
+            enrolled_pids=(pgid,),
+            total_processes=None,
+            active_processes=active,
+            query_ok=active is not None,
+            queried_before_release=True,
+        )
+        return rc, stdout, stderr, receipt
     finally:
         if proc.poll() is None:
             try:
@@ -762,12 +930,13 @@ def self_test(hard_expiry: float = 25.0) -> dict:
         results["naive_leaked"] = naive_survivors > 0
 
         contained_tag = f"diag-contained-{uuid.uuid4().hex}"
-        rc, _out, _err = run_contained(
+        rc, _out, _err, receipt = run_contained_with_receipt(
             [sys.executable, script_path, contained_tag, "2", str(hard_expiry)],
             timeout=3,
         )
         time.sleep(1.0)
         contained_survivors = _count_tagged_survivors(contained_tag)
+        results["receipt"] = receipt
         results["contained_rc"] = rc
         results["contained_survivors"] = contained_survivors
         results["contained_leaked"] = contained_survivors > 0
@@ -786,6 +955,7 @@ def self_test(hard_expiry: float = 25.0) -> dict:
             not enumeration_failed
             and bool(results["naive_leaked"])
             and not results["contained_leaked"]
+            and receipt.clean()
         )
 
         time.sleep(hard_expiry + 2)
@@ -813,6 +983,15 @@ def _print_table(results: dict) -> None:
     print(
         f"{'contained':<12} {results['contained_survivors']:>10}  "
         f"{_verdict_cell(results['contained_survivors'], results['contained_leaked'])}"
+    )
+    receipt = results["receipt"]
+    print(
+        f"{'receipt':<12} platform {receipt.platform} "
+        f"active_processes {receipt.active_processes} "
+        f"total_processes {receipt.total_processes} "
+        f"query_ok {receipt.query_ok} "
+        f"queried_before_release {receipt.queried_before_release} "
+        f"enrolled_pids {list(receipt.enrolled_pids)}"
     )
     print()
     if results.get("enumeration_failed"):
