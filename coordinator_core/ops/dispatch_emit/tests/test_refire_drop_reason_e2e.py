@@ -114,5 +114,5 @@ def test_the_stage_refuses_the_same_unfinished_rows_once_the_snapshot_holds_no_r
     snap.write_text(json.dumps(body), encoding="utf-8")
     out = _restage(repo, spine, reply)
     assert out["error"].startswith("ROWS-DROPPED-WITHOUT-REASON"), out
-    assert "L1" in out["error"] and "L2" in out["error"]
+    assert "L2" in out["error"] and "L1" not in out["error"]
     assert not (repo / "state" / "warp" / RUN / "manifest.json").exists()

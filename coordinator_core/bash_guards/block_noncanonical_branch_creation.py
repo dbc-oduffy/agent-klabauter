@@ -274,23 +274,131 @@ def _deny(name: str, configured_day_branch: Optional[str] = None) -> bool:
     return True
 
 
-def _registered_publish_dests() -> List[str]:
-    """Absolute dest paths of every publish target resolved from
-    `setup/publish-targets.portable` (+ machine-local registry). Any failure
-    (registry unreadable, mirror path unset on this machine) returns `[]`:
-    an unresolvable registry never admits."""
+_REPO_ROOT_KEY_PREFIXES = ("repos.", "engine.working_repos.")
+
+
+def _percolate_module(name: str):
+    """Import `percolate.<name>` from whichever layout is present: the source
+    tree (`coordinator/lib/percolate`) or a published engine, whose `lib/` is a
+    top-level sibling of `coordinator_core/`."""
+    import importlib
+
     try:
-        repo_root = Path(__file__).resolve().parents[2]
-        lib = str(repo_root / "coordinator" / "lib")
+        return importlib.import_module("coordinator.lib.percolate." + name)
+    except ImportError:
+        lib = str(Path(__file__).resolve().parents[2] / "lib")
         if lib not in sys.path:
             sys.path.insert(0, lib)
-        from percolate.targets import load_targets
+        return importlib.import_module("percolate." + name)
 
-        with open(os.devnull, "w") as sink:
-            rows = load_targets(repo_root / "setup", err=sink)
-        return [r.split("|")[3] for r in rows if len(r.split("|")) > 3]
+
+def _machine_local_registry() -> Dict[str, str]:
+    """The machine-local registry as a flat key->value dict; `{}` on any
+    failure. Resolved through the settings-home CLI, never relative to this
+    module's own files (a published engine carries no `setup/`)."""
+    try:
+        rt = _percolate_module("resolve_target")
+        bin_path = rt.resolve_machine_local_bin(Path(__file__).resolve().parents[2])
+        return dict(rt._dump_registry(bin_path)) if bin_path else {}
     except Exception:  # noqa: BLE001 -- fail to the ordinary-tree refusal
+        return {}
+
+
+def _registry_mirror_values(registry: Dict[str, str], field: str) -> List[str]:
+    """Non-empty `publish.mirrors.<key>.<field>` values."""
+    prefix, suffix = "publish.mirrors.", "." + field
+    return [
+        value
+        for key, value in registry.items()
+        if key.startswith(prefix) and key.endswith(suffix) and value
+    ]
+
+
+_VERDICT_REGISTRY: Optional[Dict[str, str]] = None
+
+
+def _registry() -> Dict[str, str]:
+    """The registry dump held for the current `_is_publish_mirror` call, else a
+    fresh `_machine_local_registry()`."""
+    if _VERDICT_REGISTRY is not None:
+        return _VERDICT_REGISTRY
+    return _machine_local_registry()
+
+
+def _target_dests(load_targets, setup: Path, portable: Optional[Path]) -> List[str]:
+    """Dests of one `load_targets` call with an explicit portable file; a
+    failing source yields `[]`."""
+    try:
+        with open(os.devnull, "w") as sink:
+            rows = load_targets(setup, portable_targets_file=portable, err=sink)
+    except Exception:  # noqa: BLE001 -- one source must not hide the rest
         return []
+    return [r.split("|")[3] for r in rows if len(r.split("|")) > 3]
+
+
+def _registered_publish_dests() -> List[str]:
+    """Absolute dest paths of every registered publish destination, deduped by
+    realpath: each machine-local `publish.mirrors.*.path`, plus the targets of
+    the engine-relative `setup/` (when present), of each coordinator repo
+    `setup/` the registry names (each with its own explicit portable file, so a
+    `PORTABLE_TARGETS_FILE` override cannot shadow it), and of the override file
+    itself. Per-source failures are skipped; an unresolvable registry never
+    admits."""
+    registry = _registry()
+    dests = _registry_mirror_values(registry, "path")
+    try:
+        load_targets = _percolate_module("targets").load_targets
+    except Exception:  # noqa: BLE001
+        load_targets = None
+    if load_targets is not None:
+        setups = [Path(__file__).resolve().parents[2] / "setup"]
+        setups += [
+            Path(value) / "setup"
+            for key, value in registry.items()
+            if key.startswith(_REPO_ROOT_KEY_PREFIXES) and value
+        ]
+        seen_setups = set()
+        for setup in setups:
+            portable = setup / "publish-targets.portable"
+            real = os.path.normcase(os.path.realpath(portable))
+            if real in seen_setups or not portable.is_file():
+                continue
+            seen_setups.add(real)
+            dests.extend(_target_dests(load_targets, setup, portable))
+        override = os.environ.get("PORTABLE_TARGETS_FILE")
+        if override:
+            override_path = Path(override)
+            dests.extend(
+                _target_dests(load_targets, override_path.parent, override_path)
+            )
+    unique, seen = [], set()
+    for dest in dests:
+        key = os.path.normcase(os.path.realpath(dest))
+        if key not in seen:
+            seen.add(key)
+            unique.append(dest)
+    return unique
+
+
+def _registered_publish_remotes() -> List[str]:
+    """Remote URLs of every machine-local `publish.mirrors.*.remote`."""
+    return _registry_mirror_values(_registry(), "remote")
+
+
+def _normalize_origin(url: str) -> str:
+    """Comparable form of a git remote URL: scheme, userinfo, `.git` suffix and
+    trailing slashes dropped, scp-style `host:path` folded to `host/path`, lowercased."""
+    text = url.strip()
+    if not text:
+        return ""
+    text = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", text)
+    text = re.sub(r"^[^@/]*@", "", text)
+    if ":" in text.split("/", 1)[0]:
+        text = text.replace(":", "/", 1)
+    text = text.rstrip("/")
+    if text.endswith(".git"):
+        text = text[: -len(".git")]
+    return text.rstrip("/").lower()
 
 
 def _origin_url(path: str) -> str:
@@ -314,25 +422,34 @@ def _is_publish_mirror(git_root: str) -> bool:
     would-deny verdict."""
     if not git_root:
         return False
-    dests = _registered_publish_dests()
-    if not dests:
+    global _VERDICT_REGISTRY
+    _VERDICT_REGISTRY = _machine_local_registry()
+    try:
+        dests = _registered_publish_dests()
+        remotes = _registered_publish_remotes()
+    finally:
+        _VERDICT_REGISTRY = None
+    if not dests and not remotes:
         return False
     root = os.path.normcase(os.path.realpath(git_root))
-    dest_roots = []
+    dest_roots, seen_roots = [], set()
     for dest in dests:
         dest_root = resolve_git_root(dest)
         if not dest_root:
             continue
-        if os.path.normcase(os.path.realpath(dest_root)) == root:
+        real = os.path.normcase(os.path.realpath(dest_root))
+        if real == root:
             return True
-        dest_roots.append(dest_root)
-    origin = _origin_url(git_root)
+        if real not in seen_roots:
+            seen_roots.add(real)
+            dest_roots.append(dest_root)
+    origin = _normalize_origin(_origin_url(git_root))
     if not origin:
         return False
-    for dest_root in dest_roots:
-        if _origin_url(dest_root) == origin:
-            return True
-    return False
+    registered = {_normalize_origin(r) for r in remotes}
+    registered.update(_normalize_origin(_origin_url(d)) for d in dest_roots)
+    registered.discard("")
+    return origin in registered
 
 
 def _extract_checkout_switch_target(

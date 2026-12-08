@@ -130,6 +130,36 @@ def test_candidate_admitted_in_publish_mirror_and_sharing_clone(repo, tmp_path, 
     assert _denied(_run(clone, "git push origin topic-y"))
 
 
+def test_candidate_admitted_from_published_engine_shape_via_doe_repo_setup(repo, tmp_path, monkeypatch):
+    import subprocess
+    from coordinator_core.bash_guards import block_noncanonical_branch_creation as bash_guard
+
+    engine = tmp_path / "engine" / "coordinator_core" / "bash_guards"
+    engine.mkdir(parents=True)
+    assert not (engine.parents[1] / "setup").exists()
+    monkeypatch.setattr(bash_guard, "__file__", str(engine / "block_noncanonical_branch_creation.py"))
+    mirror = _clone(tmp_path / "agent-coordinator")
+    subprocess.run(["git", "-C", str(mirror), "remote", "add", "origin",
+                    "https://github.com/example/agent-coordinator.git"], check=True)
+    clone = _clone(tmp_path / "release-clone")
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin",
+                    "git@github.com:Example/agent-coordinator"], check=True)
+    ordinary = _clone(tmp_path / "work")
+    subprocess.run(["git", "-C", str(ordinary), "remote", "add", "origin",
+                    "https://github.com/example/unrelated.git"], check=True)
+    doe = tmp_path / "coordinator-content-repo"
+    (doe / "setup").mkdir(parents=True)
+    (doe / "setup" / "publish-targets.portable").write_text(
+        "agent-coordinator|flat-mirror|dist|%s|\n" % mirror)
+    monkeypatch.delenv("PORTABLE_TARGETS_FILE", raising=False)
+    monkeypatch.setattr(bash_guard, "_machine_local_registry", lambda: {"repos.content_root": str(doe)})
+    monkeypatch.setattr(bash_guard, "resolve_git_root", lambda cwd=None: str(cwd))
+    assert str(mirror) in bash_guard._registered_publish_dests()
+    assert not _denied(_run(clone, "git push origin HEAD:refs/heads/candidate"))
+    assert _denied(_run(clone, "git push origin topic-y"))
+    assert _denied(_run(ordinary, "git push origin HEAD:refs/heads/candidate"))
+
+
 def test_candidate_still_refused_in_ordinary_repo(repo, tmp_path, monkeypatch):
     import subprocess
 

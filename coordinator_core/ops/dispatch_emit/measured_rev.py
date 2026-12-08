@@ -114,6 +114,31 @@ def _drop_unmeasurable(root: Path, run_id: str, rels: Sequence[str], spine: Dict
     return [r for r in kept if r not in ignored]
 
 
+def _unchanged_from_base(root: Path, rels: Sequence[str], spine: Dict[str, Any]) -> frozenset[str]:
+    """The tracked `rels` whose content is the base's: the index entry names HEAD's blob and mode and the
+    worktree file stat-matches that entry. Decided from the index alone, never by hashing worktree bytes,
+    since a clean-filtered file (LFS) is smudged and its raw bytes never hash to the stored blob. An
+    unreadable or unusual index answers empty, so nothing is skipped."""
+    from coordinator_core.git.git_index import IndexParseError, parse_index_identity, scoped_status
+
+    tracked = [r for r in rels if (lambda d, _, f: f in spine.get(d, {}))(*r.rpartition("/"))]
+    if not tracked:
+        return frozenset()
+    try:
+        entries = parse_index_identity(root, wanted=tracked)
+        verdicts = scoped_status(root, tracked)
+    except (IndexParseError, OSError):
+        return frozenset()
+    same = set()
+    for rel in tracked:
+        parent, _, leaf = rel.rpartition("/")
+        head_entry = spine[parent][leaf]
+        cached = entries.get(rel)
+        if cached is not None and verdicts.get(rel) == "clean" and (cached.mode, cached.sha) == (head_entry[0], head_entry[1]):
+            same.add(rel)
+    return frozenset(same)
+
+
 def _refuse_changed_declared_excluded(
     root: Path, run_id: str, declared: Sequence[str], kept: Sequence[str], spine: Dict[str, Any],
 ) -> None:
@@ -206,8 +231,9 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     run never rewrote (`hunk_provenance.untouched_declared`) is never a peer's: the record lists it as
     `untouched_declared`, and it stays out of `split` so every candidate carries its in-tree bytes. The record is replaced per
     run_id and measures `paths` unioned with the run's own recorded write set (`_run_landing_paths`), so a re-run re-measures the current landing set; a
-    path outside both stays unmeasured. A withheld path and an untracked gitignored path are dropped from
-    that union and never read. Raises `MeasuredRevRefused` for no HEAD, an unmeasurable test reach, a
+    path outside both stays unmeasured. A recorded-set path that is not in `paths` and is unchanged from base
+    (`_unchanged_from_base`) is left out of the measure, so an untouched filter-driven asset is never
+    checked in. A withheld path and an untracked gitignored path are dropped from that union and never read. Raises `MeasuredRevRefused` for no HEAD, an unmeasurable test reach, a
     path outside the repo, a directory, glob or submodule path in `paths`, or an unsupported checkin filter.
     `repo_root` defaults to the current directory."""
     root = Path(repo_root) if repo_root is not None else Path.cwd()
@@ -227,7 +253,11 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     if spine is None:
         raise MeasuredRevRefused("HEAD's tree spine could not be read")
     rels = _drop_unmeasurable(root, run_id, rels, spine)
-    _refuse_changed_declared_excluded(root, run_id, declared, rels, spine)
+    requested = {_normalise(p) for p in paths}
+    skipped = _unchanged_from_base(root, [r for r in rels if r not in requested], spine)
+    landing = rels
+    rels = [r for r in rels if r not in skipped]
+    _refuse_changed_declared_excluded(root, run_id, [d for d in declared if d not in skipped], rels, spine)
 
     gitdir = resolve_git_dir(root)
     assembled: Dict[str, object] = {}
@@ -331,7 +361,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
         "sha": cand, "base_sha": base, "paths": written, "removed": removed, "blobs": blobs, "tree": root_tree,
     }
     try:
-        result["reach_dirt"] = foreign_dirt(root, reach_paths(root, seeds_for_landing(root, rels)), rels)
+        result["reach_dirt"] = foreign_dirt(root, reach_paths(root, seeds_for_landing(root, landing)), landing)
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable reach is a typed refusal, never a record without it
         raise MeasuredRevRefused(f"the landing set's test reach could not be measured: {exc}") from exc
     if split or unsettled:

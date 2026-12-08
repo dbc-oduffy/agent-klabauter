@@ -49,6 +49,7 @@ def _reason(out):
 def _hazard_repo_by_default(monkeypatch):
     monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: "/repo")
     monkeypatch.setattr(guard, "_is_hazard_repo", lambda git_root: True)
+    monkeypatch.setattr(guard, "_machine_local_registry", lambda: {})
 
 
 class TestNonBashOrEmpty:
@@ -378,11 +379,155 @@ class TestPublishMirrorReleaseBranch:
         )
 
     def test_registry_load_failure_fails_to_refusal(self, monkeypatch):
-        guard._registered_publish_dests()  # puts coordinator/lib on sys.path
-        import percolate.targets as targets
-
         def boom(*a, **k):
             raise RuntimeError("registry unreadable")
 
-        monkeypatch.setattr(targets, "load_targets", boom)
+        import coordinator.lib.percolate.resolve_target as rt
+
+        monkeypatch.undo()
+        guard._percolate_module("targets")  # trap: targets binds resolve_machine_local_bin at first import; importing it under the patch leaks boom into later tests
+        monkeypatch.setattr(rt, "resolve_machine_local_bin", boom)
+        assert guard._machine_local_registry() == {}
         assert guard._registered_publish_dests() == []
+
+    def test_published_engine_shape_admits_other_repo_same_origin_clone(
+        self, monkeypatch, tmp_path
+    ):
+        engine = tmp_path / "engine" / "coordinator_core" / "bash_guards"
+        engine.mkdir(parents=True)
+        assert not (engine.parents[1] / "setup").exists()
+        monkeypatch.setattr(guard, "__file__", str(engine / "block_noncanonical_branch_creation.py"))
+        url = "https://github.com/example/agent-coordinator.git"
+        mirror = _git_init(tmp_path / "agent-coordinator", origin=url)
+        clone = _git_init(tmp_path / "release-clone", origin="https://github.com/Example/agent-coordinator")
+        other = _git_init(tmp_path / "other", origin="https://github.com/example/unrelated.git")
+        monkeypatch.setattr(
+            guard,
+            "_machine_local_registry",
+            lambda: {
+                "publish.mirrors.agent_klabauter.path": str(tmp_path / "absent"),
+                "publish.mirrors.agent_coordinator.path": str(mirror),
+                "publish.mirrors.agent_coordinator.remote": url,
+            },
+        )
+        roots = {str(clone): str(clone), str(other): str(other)}
+        monkeypatch.setattr(
+            guard, "resolve_git_root", lambda cwd=None: roots.get(cwd, cwd)
+        )
+        assert guard._registered_publish_dests() == [
+            str(tmp_path / "absent"),
+            str(mirror),
+        ]
+        assert _enveloped(guard.check)(
+            _payload("git switch -c candidate", cwd=str(clone))
+        ) is None
+        assert "not canonical" in _reason(
+            _enveloped(guard.check)(_payload("git switch -c candidate", cwd=str(other)))
+        )
+
+    def test_registered_remote_admits_without_local_mirror_checkout(
+        self, monkeypatch, tmp_path
+    ):
+        clone = _git_init(tmp_path / "clone", origin="git@github.com:example/pub.git")
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(clone))
+        monkeypatch.setattr(
+            guard,
+            "_machine_local_registry",
+            lambda: {"publish.mirrors.pub.remote": "https://github.com/example/pub.git"},
+        )
+        assert _enveloped(guard.check)(
+            _payload("git switch -c candidate", cwd=str(clone))
+        ) is None
+
+    @pytest.mark.parametrize(
+        "a,b",
+        [
+            ("https://github.com/o/r.git", "git@github.com:o/r"),
+            ("HTTPS://GitHub.com/o/r/", "ssh://git@github.com/o/r.git"),
+        ],
+    )
+    def test_origin_normalisation_equates_url_forms(self, a, b):
+        assert guard._normalize_origin(a) == guard._normalize_origin(b) != ""
+
+    def test_setup_dirs_resolved_with_explicit_portable_despite_env_override(
+        self, monkeypatch, tmp_path
+    ):
+        engine = tmp_path / "engine" / "coordinator_core" / "bash_guards"
+        engine.mkdir(parents=True)
+        monkeypatch.setattr(guard, "__file__", str(engine / "block_noncanonical_branch_creation.py"))
+        doe = tmp_path / "doe"
+        (doe / "setup").mkdir(parents=True)
+        (doe / "setup" / "publish-targets.portable").write_text(
+            "ac|flat-mirror|dist|%s|\n" % (tmp_path / "ac")
+        )
+        mak = tmp_path / "mak"
+        (mak / "setup").mkdir(parents=True)
+        override = mak / "setup" / "publish-targets.portable"
+        override.write_text("ak|flat-mirror|dist|%s|\n" % (tmp_path / "ak"))
+        monkeypatch.setenv("PORTABLE_TARGETS_FILE", str(override))
+        monkeypatch.setattr(
+            guard,
+            "_machine_local_registry",
+            lambda: {"repos.content_root": str(doe), "repos.agent_klabauter": str(mak)},
+        )
+        dests = guard._registered_publish_dests()
+        assert str(tmp_path / "ac") in dests
+        assert str(tmp_path / "ak") in dests
+        assert len(dests) == len(set(dests))
+
+    def test_verdict_dumps_registry_once(self, monkeypatch, tmp_path):
+        calls = []
+        mirror = _git_init(tmp_path / "m", origin="https://github.com/o/r.git")
+        clone = _git_init(tmp_path / "c", origin="git@github.com:o/r")
+        monkeypatch.setattr(
+            guard,
+            "_machine_local_registry",
+            lambda: calls.append(1) or {
+                "publish.mirrors.r.path": str(mirror),
+                "publish.mirrors.r.remote": "https://github.com/o/r.git",
+            },
+        )
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(cwd))
+        assert guard._is_publish_mirror(str(clone)) is True
+        assert len(calls) == 1
+
+    def test_origin_normalisation_keeps_distinct_repos_apart(self):
+        assert guard._normalize_origin("https://github.com/o/r.git") != guard._normalize_origin(
+            "https://github.com/o/r2.git"
+        )
+
+
+def test_percolate_module_falls_back_to_engine_lib_when_source_tree_import_fails(
+    monkeypatch, tmp_path
+):
+    import importlib
+    import sys
+    import types
+
+    engine = tmp_path / "engine"
+    (engine / "lib" / "percolate").mkdir(parents=True)
+    (engine / "lib" / "percolate" / "__init__.py").write_text("")
+    (engine / "lib" / "percolate" / "probe_mod.py").write_text("MARK = 'lib-fallback'\n")
+    fake_file = engine / "coordinator_core" / "bash_guards" / "guard.py"
+    monkeypatch.setattr(guard, "__file__", str(fake_file))
+
+    real_import = importlib.import_module
+    seen = []
+
+    def fake_import(name, *args, **kwargs):
+        seen.append(name)
+        if name.startswith("coordinator.lib.percolate."):
+            raise ImportError("source tree absent")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for stale in [m for m in sys.modules if m == "percolate" or m.startswith("percolate.")]:
+        monkeypatch.delitem(sys.modules, stale)
+
+    mod = guard._percolate_module("probe_mod")
+
+    assert mod.MARK == "lib-fallback"
+    assert seen[0] == "coordinator.lib.percolate.probe_mod"
+    assert str((engine / "lib").resolve()) in sys.path
+    assert isinstance(mod, types.ModuleType)

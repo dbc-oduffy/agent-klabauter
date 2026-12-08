@@ -476,3 +476,75 @@ def test_peer_split_over_many_unchanged_paths_stays_inside_the_brightline(repo):
     elapsed = time.process_time() - start
     assert (split, unsettled) == ({}, {})
     assert elapsed < 0.5
+
+
+ASSET = "Content/GM_Showcase.uasset"
+
+
+@pytest.fixture
+def lfs_repo(repo):
+    """A tracked asset under a clean-filter driver git models nowhere (`tr` stands in for git-lfs): the
+    stored blob is the upper-cased bytes, so the worktree bytes never hash to it."""
+    _git(repo, "config", "filter.lfs.clean", "tr a-z A-Z")
+    _git(repo, "config", "filter.lfs.smudge", "cat")
+    (repo / ".gitattributes").write_text("*.uasset filter=lfs\n")
+    (repo / "Content").mkdir()
+    (repo / ASSET).write_bytes(b"showcase\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "lfs asset")
+    return repo
+
+
+def _record_write_set(repo, run_id, writes):
+    """Record `writes` as the run's whole declared write set."""
+    _stage_manifest(repo, run_id, writes, writes)
+
+
+def test_unchanged_lfs_asset_in_the_recorded_write_set_is_not_measured(lfs_repo):
+    _record_write_set(lfs_repo, "run-lfs-union", [ASSET, "edit.txt"])
+    (lfs_repo / "edit.txt").write_bytes(b"new\n")
+    out = mr.measured_rev("run-lfs-union", ["edit.txt"], repo_root=lfs_repo)
+    assert out["paths"] == ["edit.txt"]
+    assert ASSET not in out["blobs"]
+    assert json.loads(mr.touched_record_path(lfs_repo, "run-lfs-union").read_text()) == ["edit.txt"]
+
+
+def test_unchanged_lfs_asset_in_the_write_set_is_admitted_by_the_handler(lfs_repo):
+    _record_write_set(lfs_repo, "run-lfs-handler", [ASSET])
+    (lfs_repo / "edit.txt").write_bytes(b"new\n")
+    out = mr._handler({"run_id": "run-lfs-handler", "paths": ["edit.txt"]}, lfs_repo)
+    assert "error" not in out, out
+    assert out["sha"] and ASSET not in out["paths"]
+
+
+def test_stat_dirty_unchanged_lfs_asset_in_the_reach_set_never_refuses_the_measure(lfs_repo):
+    """The asset is rewritten with its own bytes (stat-dirty, content-identical): the reach scan may list it,
+    but only the landing set is checked in, so the measure is admitted and its blob list omits the asset."""
+    import time
+
+    _reach_repo(lfs_repo)
+    asset = "pkg/tests/fixtures/big.uasset"
+    (lfs_repo / asset).write_bytes(b"fixture\n")
+    _git(lfs_repo, "add", "-A")
+    _git(lfs_repo, "commit", "-q", "-m", "fixture asset")
+    time.sleep(1.1)
+    (lfs_repo / asset).write_bytes(b"fixture\n")
+    (lfs_repo / "pkg" / "tests" / "test_a.py").write_bytes(b"def test_a():\n    assert True\n")
+    out = mr.measured_rev("run-lfs-reach", ["pkg/tests/test_a.py"], repo_root=lfs_repo)
+    assert out["paths"] == ["pkg/tests/test_a.py"]
+    assert asset not in out["blobs"] and asset not in out["removed"]
+
+
+def test_changed_lfs_asset_in_the_write_set_is_still_refused(lfs_repo):
+    _record_write_set(lfs_repo, "run-lfs-touched", [ASSET])
+    (lfs_repo / ASSET).write_bytes(b"edited showcase\n")
+    (lfs_repo / "edit.txt").write_bytes(b"new\n")
+    with pytest.raises(mr.MeasuredRevRefused, match="filter"):
+        mr.measured_rev("run-lfs-touched", ["edit.txt"], repo_root=lfs_repo)
+    assert "error" in mr._handler({"run_id": "run-lfs-touched", "paths": ["edit.txt"]}, lfs_repo)
+
+
+def test_a_requested_lfs_asset_is_measured_even_when_unchanged(lfs_repo):
+    with pytest.raises(mr.MeasuredRevRefused, match="filter"):
+        mr.measured_rev("run-lfs-requested", [ASSET], repo_root=lfs_repo)
+
