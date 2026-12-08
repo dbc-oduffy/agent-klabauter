@@ -226,6 +226,41 @@ def _registry_dir() -> str:
     return os.path.join(_settings_home(), "machine-local")
 
 
+def _read_registry_dirs() -> list[str]:
+    """Registry dirs a per-key read tries in order: canonical, then legacy as fallback.
+
+    Inline mirror of coordinator_core._settings_home.read_registry_dirs: this module
+    is co-installed single-file. MACHINE_LOCAL_REGISTRY_DIR set means that one dir.
+    """
+    override = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
+    if override:
+        return [override]
+    try:
+        home = os.environ.get("CLAUDE_HOME") or str(Path.home())
+    except RuntimeError:
+        return [_registry_dir()]
+    ordered = [
+        _registry_dir(),
+        os.path.join(home, ".agent-coordinator-settings", "machine-local"),
+        os.path.join(home, ".coordinator-claude-settings", "machine-local"),
+    ]
+    seen: set[str] = set()
+    out: list[str] = []
+    for d in ordered:
+        k = os.path.normcase(os.path.normpath(d))
+        if k not in seen:
+            seen.add(k)
+            out.append(d)
+    return out
+
+
+def _print_registries_checked(key: str) -> None:
+    print(
+        f"machine-local: {key} not set; checked {', '.join(_read_registry_dirs())}",
+        file=sys.stderr,
+    )
+
+
 def _read_toml_bytes_bounded(path: str) -> bytes:
     size = os.path.getsize(path)
     if size > _MAX_TOML_BYTES:
@@ -899,6 +934,15 @@ def _resolve_one_exact(key: str, layers: list[dict] | None = None) -> tuple[int,
 
     val = _resolve_key(key, layers)
 
+    if val is None and not os.environ.get("MACHINE_LOCAL_REGISTRY_DIR"):
+        primary = os.path.normcase(os.path.normpath(_registry_dir()))
+        for fallback_dir in _read_registry_dirs():
+            if os.path.normcase(os.path.normpath(fallback_dir)) == primary or not os.path.isdir(fallback_dir):
+                continue
+            val = _resolve_key(key, _build_resolution_layers(fallback_dir))
+            if val is not None:
+                break
+
     if val is None:
         val = os.environ.get(_env_key(key))
 
@@ -966,6 +1010,7 @@ def cmd_get(args: argparse.Namespace) -> int:
     if layers is None:
         layers = _build_resolution_layers(reg_dir)
     _print_key_miss(key, layers)
+    _print_registries_checked(key)
     return EXIT_NOT_FOUND
 
 
@@ -998,6 +1043,7 @@ def cmd_require(args: argparse.Namespace) -> int:
     if layers is None:
         layers = _build_resolution_layers(reg_dir)
     _print_key_miss(key, layers)
+    _print_registries_checked(key)
     return EXIT_KEY_REQUIRED
 
 

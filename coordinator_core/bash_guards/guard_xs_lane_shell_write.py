@@ -42,6 +42,8 @@ def verdict(
     if not cmd or not (any(tok in cmd for tok in _PREFILTER_TOKENS) or _interpreter_body_write(cmd)):
         return None
     try:
+        if is_steering_or_read_only(cmd):
+            return None
         return _check(cmd, session_id, cwd, payload or {}, _hard)
     except Exception:  # noqa: BLE001 -- fail-open: the Edit/Write hook is the hard gate
         return None
@@ -85,6 +87,105 @@ def _interpreter_body_write(cmd: str) -> bool:
 
 
 _REDIRECT_TARGET_RE = re.compile(r"(?<![<>])(?:&>>?|\d*>\|?|\d*>>)\s*(?!&)([^\s;&|<>()]+)")
+
+_STEERING_PROGRAMS = frozenset({"coordinator-invoke", "unimatrix-send"})
+_READ_PROGRAMS = frozenset({"ls", "cat", "grep", "rg", "head", "tail", "wc", "cd", "pwd", "echo", "sleep"})
+_GIT_READ_SUBCOMMANDS = frozenset({"show", "log", "diff", "status"})
+_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;&|\n]")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_MASK = "\x00"
+
+
+def _mask(cmd: str) -> str:
+    """`cmd` with every quoted span's content and every heredoc body blanked to NULs, same length, so
+    operators split the structure and text that is data (a JSON argument, a heredoc fed to a program)
+    never reads as shell."""
+    out = list(cmd)
+    i, n = 0, len(cmd)
+    pending: List[str] = []
+    while i < n:
+        c = cmd[i]
+        if c == "\n" and pending:
+            i += 1
+            while pending and i < n:
+                end = cmd.find("\n", i)
+                end = n if end < 0 else end
+                line = cmd[i:end]
+                for j in range(i, end):
+                    out[j] = _MASK
+                if line.strip() == pending[0]:
+                    pending.pop(0)
+                i = end + 1 if end < n else n
+            continue
+        if c in "'\"":
+            j = i + 1
+            while j < n and cmd[j] != c:
+                j += 2 if (c == '"' and cmd[j] == "\\") else 1
+            for k in range(i + 1, min(j, n)):
+                out[k] = _MASK
+            i = j + 1
+            continue
+        m = _HEREDOC_RE.match(cmd, i) if c == "<" else None
+        if m:
+            pending.append(m.group(2))
+            i = m.end()
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _program_admitted(raw: List[str]) -> bool:
+    """One simple command: a steering program, a read-only program, a read-only git subcommand, or a
+    `python -c` whose body carries no write marker."""
+    idx = 0
+    while idx < len(raw) and _ENV_ASSIGN_RE.match(raw[idx]):
+        idx += 1
+    if idx >= len(raw):
+        return False
+    prog = os.path.basename(raw[idx].strip("'\"").replace("\\", "/"))
+    if prog in _STEERING_PROGRAMS or prog in _READ_PROGRAMS:
+        return True
+    rest = raw[idx + 1:]
+    if prog == "git":
+        k = 0
+        while k < len(rest) and rest[k].startswith("-"):
+            k += 2 if rest[k] in ("-C", "-c") else 1
+        return k < len(rest) and rest[k].strip("'\"") in _GIT_READ_SUBCOMMANDS
+    if re.fullmatch(r"python[0-9.]*|py", prog):
+        for k, w in enumerate(rest):
+            if w == "-c" and k + 1 < len(rest):
+                return not _BODY_WRITE_RE.search(rest[k + 1])
+            if not w.startswith("-"):
+                return False
+    return False
+
+
+def is_steering_or_read_only(cmd: str) -> bool:
+    """True when every simple command is a steering op (`coordinator-invoke`, `unimatrix-send`) or a
+    read-only command (ls, cat, grep, git show/log/diff/status, a `python -c` that only reads), with no
+    redirect to a file and no command substitution. Quoted text and heredoc bodies are data."""
+    masked = _mask(cmd)
+    if "`" in masked or "$(" in masked:
+        return False
+    for m in _REDIRECT_TARGET_RE.finditer(masked):
+        if cmd[m.start(1):m.end(1)].strip("'\"") != "/dev/null":
+            return False
+    pos = 0
+    saw = False
+    for sep in list(_SEGMENT_SPLIT_RE.finditer(masked)) + [None]:
+        end = sep.start() if sep else len(masked)
+        seg_m = masked[pos:end]
+        seg_r = cmd[pos:end]
+        pos = sep.end() if sep else len(masked)
+        spans = [(w.start(), w.end()) for w in re.finditer(r"\S+", seg_m)]
+        if not seg_m.strip(f" \t\r{_MASK}"):
+            continue
+        raw = [seg_r[s:e] for s, e in spans]
+        if not _program_admitted(raw):
+            return False
+        saw = True
+    return saw
 _PATH_TOKEN_SPLIT_RE = re.compile(r"[\s'\"()|;&=,{}]+")
 
 

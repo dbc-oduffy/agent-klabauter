@@ -109,3 +109,60 @@ def test_drop_lines_are_never_notes(tmp_path: Path) -> None:
     _stage(tmp_path, ["F3"])
     assert run_notes.entries(_notes(tmp_path), RUN) == []
     assert json.loads(_notes(tmp_path).read_text().splitlines()[0])["staging_drop"] == "FA"
+
+
+def test_refusal_names_only_workflow_revise_parameters(tmp_path: Path) -> None:
+    _plan(tmp_path, _row("FA") + _row("F3"))
+    resume_snapshot.write(tmp_path, RUN, PLAN_REL, ["FA"], ["F3"])
+    error = _stage(tmp_path, ["F3"])["error"]
+    assert "workflow.revise" in error and "order_rows" in error and "credit_chunks" in error
+    assert '"order_rows": ["FA"]' in error and f'"run_id": "{RUN}"' in error
+    assert "only_rows" not in error and "rewrite the resume snapshot" not in error
+
+
+PRIOR = "r0"
+NODE_A = "pkg/tests/test_a.py::test_one"
+NODE_B = "pkg/tests/test_b.py::test_two[x]"
+
+
+def _prior_return(tmp_path: Path, text: str) -> None:
+    from coordinator_core.ops.dispatch_emit import row_returns
+
+    row_returns.write(record_dir(tmp_path, PRIOR), {"FA": text})
+    resume_snapshot.write(tmp_path, RUN, PLAN_REL, ["FA"], ["F3"], kept_run=PRIOR)
+
+
+def _rule(tmp_path: Path, *nodeids: str) -> None:
+    ruled = record_dir(tmp_path, RUN)
+    ruled.mkdir(parents=True, exist_ok=True)
+    (ruled / "pre_existing_ruled.jsonl").write_text(
+        "".join(json.dumps({"nodeid": n, "reason": "red at base", "at": "t"}) + "\n" for n in nodeids),
+        encoding="utf-8",
+    )
+
+
+def test_partial_row_red_only_on_ruled_pre_existing_tests_is_reasoned(tmp_path: Path) -> None:
+    _plan(tmp_path, _row("FA") + _row("F3"))
+    _prior_return(tmp_path, f"PARTIAL: FA\nfailing: {NODE_A}, {NODE_B}.")
+    _rule(tmp_path, NODE_A, NODE_B)
+    reply = _stage(tmp_path, ["F3"])
+    assert "error" not in reply
+    [drop] = reply["dropped_rows"]
+    assert drop["id"] == "FA" and drop["reason"].startswith("PARTIAL; only red is ruled pre_existing: " + NODE_A)
+    assert "red at base" in drop["reason"]
+
+
+def test_partial_row_with_an_unruled_red_stays_refused(tmp_path: Path) -> None:
+    _plan(tmp_path, _row("FA") + _row("F3"))
+    _prior_return(tmp_path, f"PARTIAL: FA\nfailing: {NODE_A}, {NODE_B}")
+    _rule(tmp_path, NODE_A)
+    assert _stage(tmp_path, ["F3"])["error"].startswith("ROWS-DROPPED-WITHOUT-REASON")
+
+
+def test_ruled_red_without_a_partial_head_or_nodeid_stays_refused(tmp_path: Path) -> None:
+    _plan(tmp_path, _row("FA") + _row("F3"))
+    _rule(tmp_path, NODE_A)
+    _prior_return(tmp_path, f"BLOCKED: FA\nfailing: {NODE_A}")
+    assert _stage(tmp_path, ["F3"])["error"].startswith("ROWS-DROPPED-WITHOUT-REASON")
+    _prior_return(tmp_path, "PARTIAL: FA\nthe tests were red")
+    assert _stage(tmp_path, ["F3"])["error"].startswith("ROWS-DROPPED-WITHOUT-REASON")

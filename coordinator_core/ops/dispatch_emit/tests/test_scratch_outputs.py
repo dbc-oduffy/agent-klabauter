@@ -73,6 +73,40 @@ def test_resolve_unset_scratch_root_names_the_key(tmp_path: Path) -> None:
         so.resolve(so.ScratchOutput("scratch_root", "x"), run_dir=tmp_path, get=lambda k: None)
 
 
+def test_resolve_unset_key_in_both_registries_names_both(monkeypatch, tmp_path: Path) -> None:
+    base = tmp_path / "home"
+    canonical = base / ".agent-coordinator-settings" / "machine-local"
+    legacy = base / ".coordinator-claude-settings" / "machine-local"
+    canonical.mkdir(parents=True)
+    legacy.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(legacy.parent))
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", raising=False)
+    with pytest.raises(so.ScratchOutputError) as exc:
+        so.resolve(so.ScratchOutput("scratch_root", "x"), run_dir=tmp_path)
+    msg = str(exc.value)
+    assert msg.startswith("settings-key-missing: paths.scratch_root; checked: ")
+    assert str(canonical) in msg and str(legacy) in msg
+
+
+def test_resolve_scratch_root_only_in_canonical_under_legacy_home(monkeypatch, tmp_path: Path) -> None:
+    base = tmp_path / "home"
+    canonical = base / ".agent-coordinator-settings" / "machine-local"
+    legacy = base / ".coordinator-claude-settings" / "machine-local"
+    canonical.mkdir(parents=True)
+    legacy.mkdir(parents=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (canonical / "registry.local.toml").write_text(f'"paths.scratch_root" = "{scratch.as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(legacy.parent))
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", raising=False)
+    out = so.resolve(so.ScratchOutput("scratch_root", "x.json"), run_dir=tmp_path)
+    assert out == scratch.resolve() / "x.json"
+
+
 def test_resolve_refuses_a_symlink_escaping_the_root(tmp_path: Path) -> None:
     root = tmp_path / "root"
     outside = tmp_path / "outside"

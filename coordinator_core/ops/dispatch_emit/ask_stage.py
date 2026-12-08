@@ -383,40 +383,56 @@ def _widen_with_existing_tests(paths: Sequence[str], root: Path, probes: Optiona
     ]
 
 
+_PY_INTERP = r"(?:[^\s`]*[/\\])?(?:python[\d.]*|py)(?:\.exe)?"
+_SUITE_MUTEX_PREFIX = (
+    rf"(?:{_PY_INTERP}[ \t]+)?(?:[^\s`]*[/\\])?with-suite-mutex(?:\.cmd|\.ps1)?"
+    r"(?:[ \t]+--?[\w-]+(?:[ \t]+[^-\s`][^\s`]*)?)*[ \t]+--[ \t]+"
+)
 _PYTEST_COMMAND = re.compile(
-    r"(?:^|`)[ \t]*(?:\$[ \t]+)?(?:(?:python(?:3)?[ \t]+-m|uv[ \t]+run)[ \t]+)?"
+    r"(?:^|`)[ \t]*(?:\$[ \t]+)?"
+    rf"(?:{_SUITE_MUTEX_PREFIX})?"
+    rf"(?:(?:{_PY_INTERP}[ \t]+-m|uv[ \t]+run)[ \t]+)?"
     r"pytest[ \t]+([^`\n;&|]+)",
     re.MULTILINE,
 )
+_EXIT_CRITERIA_HEADING = re.compile(r"^##\s+(Exit criteria\b[^\n]*?)\s*$", re.MULTILINE)
 
 
 def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
-    """Return repo-relative pytest files named by commands in the plan's Test surface."""
-    surface = _plan_section_body(plan_text, "Test surface")
-    if not surface:
-        return ()
+    """Return repo-relative pytest files named by commands in the plan's Test surface,
+    else in its first `## Exit criteria...` section; the first section yielding targets wins."""
     from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
 
-    targets: dict[str, None] = {}
-    for args in _PYTEST_COMMAND.findall(re.sub(r"\\[ \t]*\n[ \t]*", " ", surface)):
-        lexer = shlex.shlex(args, posix=True)
-        lexer.whitespace_split = True
-        lexer.escape = ""
-        try:
-            operands = _pytest_targets(list(lexer))
-        except ValueError:
+    headings = ["Test surface"]
+    exit_heading = _EXIT_CRITERIA_HEADING.search(plan_text)
+    if exit_heading:
+        headings.append(exit_heading.group(1))
+    for heading in headings:
+        section = _plan_section_body(plan_text, heading)
+        if not section:
             continue
-        for token in operands:
-            rel = token.split("::", 1)[0].replace("\\", "/")
-            if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
+        targets: dict[str, None] = {}
+        for args in _PYTEST_COMMAND.findall(re.sub(r"\\[ \t]*\n[ \t]*", " ", section)):
+            lexer = shlex.shlex(args, posix=True)
+            lexer.whitespace_split = True
+            lexer.escape = ""
+            try:
+                operands = _pytest_targets(list(lexer))
+            except ValueError:
                 continue
-            path = PurePosixPath(rel)
-            target = path.as_posix()
-            if target in targets:
-                continue
-            if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
-                targets[target] = None
-    return tuple(targets)
+            for token in operands:
+                rel = token.split("::", 1)[0].replace("\\", "/")
+                if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
+                    continue
+                path = PurePosixPath(rel)
+                target = path.as_posix()
+                if target in targets:
+                    continue
+                if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
+                    targets[target] = None
+        if targets:
+            return tuple(targets)
+    return ()
 
 
 def _test_scope(waves, root: Path, probes: Optional[dict] = None) -> tuple[tuple[str, ...], Optional[dict]]:
@@ -2785,6 +2801,8 @@ def stage(
             },
             resume_snap=resume_snap,
             plan_posix=plan_posix,
+            record=record,
+            run_id=run_id,
         )
 
     closed_ids = {str(e.get("id")) for e in parse.exclusions if _is_closed_exclusion(e)}
@@ -3215,10 +3233,13 @@ def _unstaged_row_reasons(
     reported: set,
     resume_snap: Optional[resume_snapshot.Snapshot],
     plan_posix: str,
+    record: Optional[Path] = None,
+    run_id: str = "",
 ) -> tuple[dict[str, str], ...]:
     """`{id, reason}` for each unfinished spine row a refire neither staged nor reports under a
     manifest category. Refuses ROWS-DROPPED-WITHOUT-REASON, naming the rows, when one has no reason:
-    the snapshot's, the exclusion's, or (no snapshot) the caller's exact `only_rows`."""
+    the snapshot's, the exclusion's, a PARTIAL return red only on ruled pre_existing tests (needs
+    `record` and `run_id`), or (no snapshot) the caller's exact `only_rows`."""
     excl = {str(e.get("id")): e for e in parse_exclusions}
     dropped: list[dict[str, str]] = []
     unreasoned: list[str] = []
@@ -3236,18 +3257,54 @@ def _unstaged_row_reasons(
             reason = _held_behind_reason(raw, raw_by_id, resume_snap)
         if not reason and resume_snap is None:
             reason = "outside the caller's only_rows"
+        if not reason and record is not None:
+            reason = _ruled_pre_existing_reason(root, record, resume_snap, run_id, rid)
         if reason:
             dropped.append({"id": rid, "reason": reason})
         else:
             unreasoned.append(rid)
     if unreasoned:
+        ids = sorted(unreasoned)
         raise AskStageError(
             f"{ROWS_DROPPED_WITHOUT_REASON}: refire of {plan_posix} leaves unfinished row(s) "
-            f"{sorted(unreasoned)} unstaged with no recorded reason; add each id to only_rows, or "
-            "rewrite the resume snapshot with a reason for it",
+            f"{ids} unstaged with no recorded reason; stage them with "
+            f"`coordinator-invoke workflow.revise '{json.dumps({'run_id': run_id or '<run>', 'order_rows': ids})}'`, "
+            "or, for a row landed elsewhere, record it with workflow.revise credit_chunks "
+            "(a list of {chunk, evidence}), then refire",
             plan_path=plan_posix,
         )
     return tuple(dropped)
+
+
+_NODEID_RE = re.compile(r"[\w./\\-]+\.py::[\w.:]+(?:\[[^\]\s]*\])?")
+
+
+def _ruled_pre_existing_reason(
+    root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], run_id: str, rid: str
+) -> str:
+    """The reason for a row whose halted run's PARTIAL return names failing pytest nodeids that the EM
+    ruled all pre_existing, else "". Fails closed: no halted run, no PARTIAL head, no nodeid, any
+    unruled nodeid or an unsafe run key leaves the row unreasoned."""
+    from coordinator_core.ops.pre_existing_ruling import ruled_pre_existing
+
+    prior = _refire_prior(record, snap)
+    if not prior or not run_id:
+        return ""
+    try:
+        text = (row_returns.read(record_dir(root, prior)).get(rid) or {}).get("text") or ""
+        head = row_returns._STATUS_RE.search(text)
+        if head is None or head.group(1).upper() != "PARTIAL":
+            return ""
+        failing = list(dict.fromkeys(m.rstrip(".:") for m in _NODEID_RE.findall(text)))
+        if not failing:
+            return ""
+        ruled = ruled_pre_existing(root, run_id, failing)
+    except (ValueError, OSError, requirements_ledger.LedgerRefused):
+        return ""
+    if any(n not in ruled for n in failing):
+        return ""
+    first = failing[0]
+    return f"PARTIAL; only red is ruled pre_existing: {first}: {ruled[first]}"
 
 
 def _run_started_at(root: Path, run_id: str) -> float:

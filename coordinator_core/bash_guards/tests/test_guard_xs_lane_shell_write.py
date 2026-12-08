@@ -450,3 +450,152 @@ def test_publish_only_short_circuits_the_guard_only_with_terminal_prior_fires(un
 def test_a_plain_git_stage_commit_is_not_a_product_write(undirected) -> None:
     root, _ = undirected
     assert not _denied(_run(root, "git add a.py && git commit -m x"))
+
+
+_SIZING = "state/sizings/2026-12/2026-12-08-demo-aaaaaa.yaml"
+_REVISE = (
+    "coordinator-invoke workflow.revise "
+    "'{\"run_id\":\"warp-x\",\"note\":\"C2 must write coordinator_core/bash_guards/guard_xs_lane_shell_write.py; "
+    "then run python -c checks\"}'"
+)
+_STEERING_AND_READS = {
+    "revise": _REVISE,
+    "revise-abs-bin": f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/.x}}/bin/coordinator-invoke" workflow.revise \'{{"note":"python -c write pkg/mod.py"}}\'',
+    "dispatch": "coordinator-invoke dispatch.claim_cli_write '{\"path\":\"pkg/mod.py\"}'",
+    "invoke-heredoc": "coordinator-invoke sidecar.write --params-file - <<'JSON'\n{\"content\":\"cat > pkg/mod.py\"}\nJSON",
+    "send": "unimatrix-send --to x 'write pkg/mod.py then python -c'",
+    "ls": "ls state/warp/*/halted.json",
+    "cat": "cat state/warp/r1/halted.json",
+    "grep": "grep -rn halted state/warp 2>/dev/null",
+    "git-show": "git show HEAD:pkg/mod.py",
+    "git-diff": "git -C . diff -- pkg/mod.py",
+    "py-read": "python3 -c \"import json,glob; print([json.load(open(p)) for p in glob.glob('state/warp/*/halted.json')])\"",
+    "chain": "cd . && ls pkg | grep mod",
+}
+
+
+@pytest.mark.parametrize("cmd", list(_STEERING_AND_READS.values()), ids=list(_STEERING_AND_READS))
+def test_steering_and_read_only_commands_are_admitted_while_a_sizing_is_pending(undirected, cmd) -> None:
+    root, _ = undirected
+    assert _run(root, cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF",
+        "ls && echo x > pkg/mod.py",
+        "coordinator-invoke x && cat > pkg/mod.py <<'EOF'\nx\nEOF",
+        "python3 -c \"open('pkg/mod.py','w').write('x')\"",
+        "grep x f > pkg/mod.py",
+        "git diff HEAD > pkg/mod.py",
+        "echo $(tee pkg/mod.py)",
+        "ls > \"pkg/mod.py\"",
+        "echo x >> 'pkg/mod.py'",
+    ],
+    ids=["cat-heredoc", "chained-redirect", "invoke-then-write", "py-write", "grep-redirect", "git-redirect", "subst",
+         "quoted-redirect-target", "quoted-append-target"],
+)
+def test_a_real_product_write_is_still_denied_beside_an_admitted_program(undirected, cmd) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, cmd))
+
+
+def test_the_deny_names_the_unfired_sizing_path(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    monkeypatch.setattr(hook, "unfired_sizings", lambda payload, sid: ([_SIZING], [_SIZING]))
+    text = str(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+    assert "has not fired" in text and _SIZING in text and "<this session's" not in text
+
+
+def test_a_sizing_whose_submission_minted_a_run_is_not_cited_as_unfired(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    monkeypatch.setattr(hook, "unfired_sizings", lambda payload, sid: ([_SIZING], []))
+    text = str(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+    assert "has not fired" not in text
+
+
+def test_unfired_sizings_ignores_a_sizing_with_a_run_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import nudge_unrouted_sizing as sizing
+
+    other = "state/sizings/2026-12/2026-12-08-other-bbbbbb.yaml"
+    monkeypatch.setattr(sizing, "_repo_root", lambda p: str(tmp_path))
+    monkeypatch.setattr(sizing, "_session_touched_sizing_files", lambda sid, root: [_SIZING, other])
+    run = tmp_path / "state" / "warp" / "ask-20261208T000000-abcdef"
+    run.mkdir(parents=True)
+    (run / "run.json").write_text(_json.dumps({"sizing_rel": _SIZING}))
+    assert hook.unfired_sizings({"cwd": str(tmp_path)}, SID) == ([_SIZING, other], [other])
+
+
+@pytest.mark.parametrize("cmd", list(_STEERING_AND_READS.values()), ids=list(_STEERING_AND_READS))
+def test_steering_and_reads_are_admitted_with_an_unfired_sizing_staged(undirected, monkeypatch: pytest.MonkeyPatch, cmd) -> None:
+    root, _ = undirected
+    monkeypatch.setattr(hook, "unfired_sizings", lambda payload, sid: ([_SIZING], [_SIZING]))
+    assert _run(root, cmd) is None
+    assert _denied(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+
+
+def test_a_missing_warp_dir_reads_as_no_minted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import nudge_unrouted_sizing as sizing
+
+    monkeypatch.setattr(sizing, "_repo_root", lambda p: str(tmp_path))
+    monkeypatch.setattr(sizing, "_session_touched_sizing_files", lambda sid, root: [_SIZING])
+    assert hook.unfired_sizings({"cwd": str(tmp_path)}, SID) == ([_SIZING], [_SIZING])
+
+
+_PENDING = "state/sizings/2026-12-08-demo-aaaaaa.yaml"
+
+
+@pytest.fixture
+def pending_sizing(undirected, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real S sizing the session touched in the tmp repo, no run minted; the sized state is the real probe."""
+    from coordinator_core.lifecycle import git_common_dir
+    from coordinator_core.session import touch_record
+    from coordinator_core.session.engine_route_state import session_sizing_state
+    from coordinator_core.session_hub_path import session_dir_for
+
+    root, _ = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", session_sizing_state)
+    (root / _PENDING).parent.mkdir(parents=True)
+    (root / _PENDING).write_text("route: s\n")
+    sink = session_dir_for(git_common_dir(root), SID) / touch_record.RECORD_FILENAME
+    touch_record.append_event(sink, session_id=SID, agent_id=None, verb=touch_record.VERB_TOUCH, path=_PENDING, name=None)
+    assert hook.unfired_sizings({"cwd": str(root)}, SID) == ([_PENDING], [_PENDING])
+    return root
+
+
+@pytest.mark.parametrize("cmd", list(_STEERING_AND_READS.values()), ids=list(_STEERING_AND_READS))
+def test_steering_and_reads_are_admitted_beside_a_genuinely_pending_sizing(pending_sizing, cmd) -> None:
+    assert _run(pending_sizing, cmd) is None
+
+
+def test_a_product_heredoc_is_denied_naming_the_genuinely_pending_sizing(pending_sizing) -> None:
+    text = str(_run(pending_sizing, _heredoc(str(pending_sizing / "pkg" / "mod.py"))))
+    assert "has not fired" in text and _PENDING in text
+
+
+def test_the_deny_names_a_missing_warp_dir(pending_sizing) -> None:
+    text = str(_run(pending_sizing, _heredoc(str(pending_sizing / "pkg" / "mod.py"))))
+    assert "state/warp" in text and "missing" in text and _PENDING in text
+
+
+def test_the_deny_omits_the_warp_dir_cause_when_the_dir_is_readable(pending_sizing) -> None:
+    (pending_sizing / "state" / "warp").mkdir(parents=True)
+    text = str(_run(pending_sizing, _heredoc(str(pending_sizing / "pkg" / "mod.py"))))
+    assert "has not fired" in text and _PENDING in text and "missing" not in text and "unreadable" not in text
+
+
+def test_the_deny_names_an_unreadable_warp_dir(pending_sizing, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    (pending_sizing / "state" / "warp").mkdir(parents=True)
+    real = os.listdir
+
+    def deny(p="."):
+        if str(p).replace("\\", "/").endswith("state/warp"):
+            raise PermissionError("denied")
+        return real(p)
+
+    monkeypatch.setattr(os, "listdir", deny)
+    text = str(_run(pending_sizing, _heredoc(str(pending_sizing / "pkg" / "mod.py"))))
+    assert "unreadable" in text and _PENDING in text

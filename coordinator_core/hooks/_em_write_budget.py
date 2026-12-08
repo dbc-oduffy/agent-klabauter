@@ -84,8 +84,76 @@ def sized_advisory(host: str | None = None) -> str:
     return "[em-code-dispatch nudge] EM edits route through the warp run. " + _fire(_SESSION_SIZING, host)
 
 
-def route_unfired_deny(host: str | None = None, session_id: str | None = None) -> str:
+def route_unfired_deny(
+    host: str | None = None, session_id: str | None = None, sizing_rel: str | None = None
+) -> str:
+    if sizing_rel:
+        return f"Sized S or larger; its engine run has not fired ({sizing_rel}). " + _fire(sizing_rel, host, session_id)
     return "Sized S or larger; its engine run has not fired. " + _fire(_SESSION_SIZING, host, session_id)
+
+
+def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
+    """True when a run record under the repo's warp record dir names `sizing_rel` (its submission minted a run)."""
+    import json
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    norm = PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
+    stem = PurePosixPath(norm).stem
+    warp = os.path.join(root, RECORD_DIR_ROOT)
+    prefix = f"warp-{stem}-"
+    try:
+        names = os.listdir(warp)
+    except OSError:
+        return False
+    for name in names:
+        if not (name.startswith("ask-") or name.startswith(prefix)):
+            continue
+        try:
+            with open(os.path.join(warp, name, "run.json"), "r", encoding="utf-8") as fh:
+                named = (json.load(fh) or {}).get("sizing_rel")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
+            return True
+    return False
+
+
+def warp_dir_cause(payload: dict) -> str | None:
+    """A sentence naming why no minted run could be found when the repo's warp record dir is missing
+    or unreadable, else None. Any error answers None."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+        root = _post_fire_root(payload)
+        if not root:
+            return None
+        warp = os.path.join(root, RECORD_DIR_ROOT)
+        try:
+            os.listdir(warp)
+        except OSError as exc:
+            kind = "missing" if isinstance(exc, FileNotFoundError) else "unreadable"
+            return f"The run record dir {RECORD_DIR_ROOT} is {kind} ({type(exc).__name__}), so no minted run could be found."
+        return None
+    except Exception:
+        return None
+
+
+def unfired_sizings(payload: dict, session_id: str) -> tuple[list[str], list[str]]:
+    """(touched, unfired): the repo-relative sizing paths this session touched, and those whose
+    submission has minted no run. Any error answers ([], [])."""
+    try:
+        from coordinator_core.hooks import nudge_unrouted_sizing as sizing
+
+        cwd = payload.get("cwd") or os.getcwd()
+        root = sizing._repo_root({"cwd": cwd}) if isinstance(cwd, str) else None
+        if not root:
+            return [], []
+        touched = list(dict.fromkeys(sizing._session_touched_sizing_files(session_id, root)))
+        return touched, [rel for rel in touched if not _sizing_minted_run(root, rel)]
+    except Exception:
+        return [], []
 
 
 _SIZED_ADVISORY = sized_advisory()
@@ -340,11 +408,18 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
         if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
             return None
         sized = _session_sizing_state(payload, session_id)[0]
-        route = (
-            route_unfired_deny(host, session_id)
-            if sized
-            else "No sizing this session. " + _fire(host=host, session_id=session_id)
-        )
+        touched, unfired = unfired_sizings(payload, session_id) if sized else ([], [])
+        if not sized:
+            route = "No sizing this session. " + _fire(host=host, session_id=session_id)
+        elif unfired:
+            route = route_unfired_deny(host, session_id, unfired[0])
+            cause = warp_dir_cause(payload)
+            if cause:
+                route = f"{cause} {route}"
+        elif touched:
+            route = "Its engine run is live; the hand write is refused."
+        else:
+            route = route_unfired_deny(host, session_id)
         text = route + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
     except Exception:

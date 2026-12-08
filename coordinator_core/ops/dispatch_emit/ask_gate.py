@@ -987,8 +987,9 @@ def _closure_scoped_resume(repo_root: Path, resume: Any, run_id: Optional[str]) 
 
 def _unnarrowable_rows(repo_root: Path, run_id: str, resume: Any, settled: Any) -> list[str]:
     """Incomplete rows an EM note's row-id narrowing must not drop: kept, finished-unlanded (a `kept.json`
-    chunk of the bound or kept run) and rows the bound run's manifest never staged (added since the halt)."""
-    from coordinator_core.ops.dispatch_emit import kept_work
+    chunk of the bound or kept run) and rows the bound run's manifest never staged (added since the halt).
+    A halted bound run whose manifest is unreadable proves no row was staged, so every unsettled row stays."""
+    from coordinator_core.ops.dispatch_emit import halted_run, kept_work
     from coordinator_core.ops.dispatch_emit.requirements_ledger import LedgerRefused, run_dir
 
     done: set[str] = set(resume.kept)
@@ -1006,6 +1007,8 @@ def _unnarrowable_rows(repo_root: Path, run_id: str, resume: Any, settled: Any) 
                 rows = None
             if isinstance(rows, list):
                 staged = {r.get("id") for r in rows if isinstance(r, dict)}
+            elif (record / halted_run.HALTED_FILE).is_file():
+                staged = set()
     return [
         r for r in resume.incomplete
         if r not in settled and (r in done or (staged is not None and r not in staged))
@@ -2438,10 +2441,18 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
     if landed and verdict.halt is None and verdict.resume_plan and verdict.resume_rows:
         _stamp_landed_rows(root, verdict.resume_plan, landed)
     if params.get("run_id"):
-        _record_resume_snapshot(
+        promoted = _record_resume_snapshot(
             root, params["run_id"], verdict, *(kept[0] if kept and verdict.halt is None else ((), None)),
-            held=held, reasons=reasons,
+            held=held, reasons=reasons, sizing_rel=sizing_rel,
         )
+        if promoted:
+            if verdict.resume_ledger is not None and not verdict.resume_rows:
+                unlanded = list(verdict.resume_ledger.get(RESUME_LEDGER_UNLANDED_FIELD) or ())
+                verdict = replace(verdict, resume_ledger={
+                    **verdict.resume_ledger, RESUME_LEDGER_UNLANDED_FIELD: [*unlanded, *promoted],
+                })
+            else:
+                verdict = replace(verdict, resume_rows=[*(verdict.resume_rows or ()), *promoted])
         # XS carries the caller's baton (validated in _arm_verdict) instead of minting one.
         if verdict.baton:
             claimed = verdict.baton["path"]
@@ -3115,14 +3126,20 @@ def _clear_resume_snapshot(root: Path, run_id: str) -> None:
 
 def _record_resume_snapshot(
     root: Path, run_id: str, verdict: GateVerdict, kept: Sequence[str] = (), kept_run: Optional[str] = None,
-    held: Sequence = (), reasons: Sequence = (),
-) -> None:
+    held: Sequence = (), reasons: Sequence = (), sizing_rel: str = "",
+) -> list[str]:
     """Write the run's resume snapshot (the plan's row ids minus `resume_rows`, plus `held`) for a row
     or a ledger resume, else clear it, so a snapshot from an earlier gate call never outlives its
-    verdict. Every spine entry counts, owed and gated rows included. One plan read, no git spawn."""
+    verdict. Every spine entry counts, owed and gated rows included. One plan read, no git spawn.
+    Returns the ids promoted into `resume_rows`: a row the EM named in `order_rows` (`run_order`) that
+    is unfinished, held by no one and carries no reason, which the stage guard would otherwise refuse."""
     from coordinator_core.frontmatter.body_blocks import LocateStatus
-    from coordinator_core.ops.dispatch_emit import resume_snapshot
-    from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+    from coordinator_core.ops.dispatch_emit import resume_snapshot, run_order
+    from coordinator_core.ops.dispatch_emit.spine_read import (
+        NON_DISPATCHABLE_DISPOSITIONS,
+        load_rows_memo,
+        with_canonical_disposition,
+    )
 
     plan_rel = verdict.resume_plan or ((verdict.resume_ledger or {}).get("plan") if verdict.resume_ledger else None)
     row_resume = bool(verdict.resume_plan and verdict.resume_rows)
@@ -3138,12 +3155,26 @@ def _record_resume_snapshot(
             # call, so an empty resume set would drop every row from the stage.
             rows = verdict.resume_rows or tuple((verdict.resume_ledger or {}).get(RESUME_LEDGER_UNLANDED_FIELD) or ())
             not_to_run = ids - set(rows)
+            reasoned = {i for i, _ in reasons} | {i for i, _ in held}
+            dispatchable = {
+                r["id"] for r in result.rows
+                if isinstance(r, dict) and isinstance(r.get("id"), str)
+                and with_canonical_disposition(r).get("disposition", "open") not in NON_DISPATCHABLE_DISPOSITIONS
+            }
+            promoted = [
+                i for i in (run_order.read_for_sizing(root, run_id, sizing_rel) if sizing_rel else ())
+                if i in not_to_run and i in dispatchable and i not in reasoned
+            ]
+            promoted = list(dict.fromkeys(promoted))
+            rows = (*rows, *promoted)
+            not_to_run -= set(promoted)
             resume_snapshot.write(
                 root, run_id, plan_rel, not_to_run, rows, kept=kept, kept_run=kept_run, held=held,
                 reasons={i: r for i, r in reasons if i in not_to_run},
             )
-            return
+            return promoted
     resume_snapshot.clear(root, run_id)
+    return []
 
 
 def _bind_run(

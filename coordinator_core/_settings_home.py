@@ -28,6 +28,7 @@ Public surface (pinned contract — do not change without updating consumers):
     def stale_legacy_override(override: str) -> Optional[Path]: ...  # census/uninstall/sandbox callers
     def warn_legacy_settings_home_beside_new() -> bool: ...
     def machine_local_dir() -> Path: ...
+    def read_registry_dirs() -> list[Path]: ...  # canonical-first, legacy fallback
     def normalize_native_path(raw) -> Path: ...
     def native_path_form(raw: str) -> str: ...
     def legacy_machine_local_dir() -> Path: ...
@@ -358,6 +359,35 @@ def settings_home_child_env(base_env: dict) -> dict:
 
 def machine_local_dir() -> Path:
     return settings_home() / "machine-local"
+
+
+def read_registry_dirs() -> list[Path]:
+    """Ordered machine-local registry dirs a per-key read tries: canonical first, legacy as fallback.
+
+    `MACHINE_LOCAL_REGISTRY_DIR` set means exactly that one dir. Otherwise
+    `<base>/.agent-coordinator-settings/machine-local`, then
+    `<base>/.coordinator-claude-settings/machine-local`, with the active
+    `machine_local_dir()` first when an override home makes it differ; entries
+    are de-duplicated by normcase. Never `legacy_machine_local_dir()`
+    (`~/.claude/machine-local`), a different layer.
+    """
+    override = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
+    if override:
+        return [Path(override)]
+    base = _home_dir()
+    ordered = [
+        machine_local_dir(),
+        base / SETTINGS_DIR_NAME / "machine-local",
+        base / LEGACY_SETTINGS_DIR_NAME / "machine-local",
+    ]
+    seen: set[str] = set()
+    out: list[Path] = []
+    for d in ordered:
+        key = os.path.normcase(os.path.normpath(str(d)))
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
 
 
 def resolve_machine_local_cli() -> Optional[str]:

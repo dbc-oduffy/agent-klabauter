@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1337,13 +1339,20 @@ def _pwsh_probe(launcher: Path, invocation_args: str) -> list:
     re-quoting layer that could itself mask the defect under test.
     """
     script = f"& '{launcher}' {invocation_args}"
-    proc = subprocess.run(
-        [_PWSH, "-NoProfile", "-Command", script],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    with tempfile.TemporaryDirectory(prefix="pwsh-dotnet-home-") as dotnet_home:
+        proc = subprocess.run(
+            [_PWSH, "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env={
+                **os.environ,
+                "DOTNET_CLI_HOME": dotnet_home,
+                "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+                "DOTNET_NOLOGO": "1",
+            },
+        )
     assert proc.returncode == 0, (
         f"pwsh invocation failed (rc={proc.returncode}):\n"
         f"script: {script}\nstdout: {proc.stdout}\nstderr: {proc.stderr}"

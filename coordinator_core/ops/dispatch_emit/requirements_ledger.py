@@ -4145,7 +4145,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `credit_chunks` (list of `{chunk, evidence}`: stranded chunks the EM rules complete, recorded to
     the run's `credit.jsonl` for the re-fired terminal commit to re-grade; needs an emitted run, no
     sizing, adds no row; replied as `credit_chunks`), `order_rows` (list of chunk ids: the rows a refire
-    schedules first, each a row of the bound plan's spine, recorded to the run's `order.jsonl`; `[]`
+    schedules first, and stages when the row is unfinished with no recorded reason; each a row of the bound
+    plan's spine, recorded to the run's `order.jsonl`; `[]`
     clears; needs an emitted run, adds no row; replied as `order_rows`; a `note` or `verbatim` naming an
     order with no `order_rows` replies `unapplied: [{kind: ordering, text, use: order_rows}]`), `retract_note` (`{note_id, reason}`: withdraws
     one of the run's notes as applied by hand, appended to the run's `notes.jsonl` and never deleted;

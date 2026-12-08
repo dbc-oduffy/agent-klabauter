@@ -525,6 +525,40 @@ def test_torchinductor_prefix_does_not_hide_a_sibling_leftover(tmp_path, monkeyp
     assert "left in run Temp: torchinductor_" not in err
 
 
+def test_dotnet_cache_in_redirect_root_is_an_advisory_naming_its_test(tmp_path, monkeypatch, capsys):
+    sess, redirect, _ = _finish(monkeypatch, tmp_path, 0)
+    (redirect.root / ".dotnet").mkdir()
+    fc._CREATORS[".dotnet"] = "pkg/test_x.py::test_spawns_pwsh"
+    fc.pytest_sessionfinish(sess, 0)
+    err = capsys.readouterr().err
+    assert sess.exitstatus == 0
+    assert "advisory" in err and ".dotnet" in err and "pkg/test_x.py::test_spawns_pwsh" in err
+    assert not redirect.root.exists()
+
+
+def test_dotnet_cache_does_not_hide_a_genuine_leak_and_leak_names_its_test(tmp_path, monkeypatch, capsys):
+    sess, redirect, _ = _finish(monkeypatch, tmp_path, 0)
+    (redirect.root / ".dotnet").mkdir()
+    (redirect.root / "leaked.txt").write_text("x")
+    fc._CREATORS["leaked.txt"] = "pkg/test_y.py::test_leaks"
+    fc.pytest_sessionfinish(sess, 0)
+    err = capsys.readouterr().err
+    assert sess.exitstatus == 1
+    assert "left in run Temp: leaked.txt (created during pkg/test_y.py::test_leaks)" in err
+    assert "fs_containment: left in run Temp: .dotnet" not in err
+
+
+def test_autouse_fixture_records_the_test_that_created_a_run_temp_entry(tmp_path, monkeypatch):
+    _, redirect, _ = _finish(monkeypatch, tmp_path, 0)
+    gen = fc._fs_containment.__wrapped__(type("R", (), {"node": type("N", (), {"nodeid": "t::n"})()})())
+    next(gen)
+    (redirect.root / ".dotnet").mkdir()
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert fc._CREATORS == {".dotnet": "t::n"}
+    fc._CREATORS.clear()
+
+
 def test_clean_redirect_root_keeps_exit_status(tmp_path, monkeypatch):
     sess, redirect, _ = _finish(monkeypatch, tmp_path, 0)
     (redirect.root / "coordinator").mkdir()
