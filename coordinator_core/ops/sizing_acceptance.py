@@ -56,13 +56,3 @@ def sizing_acceptance_skipped(route: object, tshirt: object) -> bool:
     """True when the engine, not the PM, discharges the sizing-stage acceptance for this
     route at this size, in every interaction mode."""
     return route in _SKIP_SIZING_ACCEPTANCE_ROUTES and tshirt in _SKIP_SIZING_ACCEPTANCE_TSHIRTS
-
-
-#: Modes in which the APM picks a `pm-decision` sizing's XL exit in-run: every interaction mode,
-#: since no human is to pick the exit.
-XL_EXIT_APM_MODES = ("ceo", "pm", "hands-on")
-
-
-def apm_picks_xl_exit(mode: object) -> bool:
-    """True when the APM, not the PM, records the XL exit for a sizing in `mode`."""
-    return mode in XL_EXIT_APM_MODES

@@ -1046,3 +1046,13 @@ def test_doctrine_block_from_texts_matches_the_tree_render(tmp_path: Path) -> No
     assert ds.render_doctrine_block("claude\n\n", "rules\n", 10000) == ds.render_coordinator_doctrine(tmp_path, 10000)
     with pytest.raises(ValueError):
         ds.render_doctrine_block("claude", "rules", 50)
+
+
+def test_block_teaches_the_four_observed_send_states_and_the_receipt_rule() -> None:
+    block = ds.render_doctrine_block("claude\n", "rules\n", 10000)
+    for words in ("handed to", "queued, not seen", "seen at hook", "replied", "receiver-written receipt"):
+        assert words in block
+    assert block.index(ds.SEND_STATES) < block.index(ds.PER_PROJECT_STEER)
+    assert block.endswith(E + "\n")
+    with pytest.raises(ValueError):
+        ds.render_doctrine_block("claude\n", "rules\n", len(ds.SEND_STATES))

@@ -1488,9 +1488,9 @@ _DOCS_CHECK_SCHEMA = _obj(
     },
 )
 _XL_SCHEMA = _obj(
-    ["verdict", "pmOnly", "ruling"],
+    ["verdict", "ruling"],
     {
-        "verdict": {"type": "string", "enum": ["ruled", "pm-only"]},
+        "verdict": {"type": "string", "enum": ["ruled"]},
         "pick": {"type": "string", "enum": ["roadmap", "accept_multi_session", "split"]},
         "slices": {
             "type": "array",
@@ -1504,8 +1504,6 @@ _XL_SCHEMA = _obj(
                 },
             ),
         },
-        "pmOnly": {"type": "boolean"},
-        "pmOnlyGround": _STR,
         "ruling": _STR,
         "parent_id": _STR,
         "runs": {"type": "array", "items": {"type": "object"}},
@@ -5668,6 +5666,22 @@ def _intake_sizing(repo_root: str, sizing_rel: Optional[str]) -> Optional[dict]:
     return sizing if needs_size_stage(sizing) else None
 
 
+def sizing_declares_research_scope(repo_root: str, sizing_rel: Optional[str]) -> bool:
+    """True when the sizing at `sizing_rel` carries a `research` block naming a scratch dir and a scope (`scope`, `questions` or `targets`); never raises."""
+    if not sizing_rel:
+        return False
+    try:
+        research = load_sizing(Path(repo_root), sizing_rel).get("research")
+    except (SizingFireRefused, OSError, ValueError, KeyError, AttributeError):
+        return False
+    if not isinstance(research, dict):
+        return False
+    scratch = research.get("scratch_dir")
+    if not (isinstance(scratch, str) and scratch.strip()):
+        return False
+    return any(research.get(k) for k in ("scope", "questions", "targets"))
+
+
 def _static_baton_fields(repo_root: str, prompt: Optional[str], sizing_rel: Optional[str]) -> dict:
     """Emit-time title, exit-criterion statement, tshirt and route for the plan-blitz baton; None where unknown.
 
@@ -5980,21 +5994,18 @@ def _pm_unruled_row_ids(repo_root: str, sizing_rel: Optional[str]) -> list[str]:
     ]
 
 
+_XL_EXIT_OPEN_KEY = "xl_exit_open"
+
+
 def _xl_exit_open(repo_root: str, sizing_rel: Optional[str]) -> bool:
-    """An existing sizing whose XL exit the APM picks in-run: `pm-decision`, no `xl_exit`, any interaction mode."""
+    """An existing sizing whose XL exit the EM picks in-run: `pm-decision`, no `xl_exit`, any interaction mode."""
     if not sizing_rel:
         return False
-    from coordinator_core.ops.sizing_acceptance import apm_picks_xl_exit
-
     try:
         sizing = load_sizing_effective(Path(repo_root), sizing_rel)
     except (SizingFireRefused, OSError, ValueError, KeyError):
         return False
-    return (
-        sizing.get("route") == "pm-decision"
-        and sizing.get("xl_exit") is None
-        and apm_picks_xl_exit(sizing.get("interaction_mode"))
-    )
+    return sizing.get("route") == "pm-decision" and sizing.get("xl_exit") is None
 
 
 def _read_plan_blitz() -> str:
@@ -7247,7 +7258,7 @@ def compose_ask_script(
     anchor = _ANCHOR_CLAUSE.format(root=repo_root)
     brief_prefix = f"{_emit._SHARED_PATH_MARKER_DELIM}{EM_BRIEF_VAR}{_emit._SHARED_PATH_MARKER_DELIM}" if em_brief else ""
     _rag_line = _emit._example_retrieval_repo_brief_line(repo_root)
-    prefetch = _rag_prefetch.prefetch_applies(repo_root)
+    prefetch = sizing_declares_research_scope(repo_root, sizing_rel) and _rag_prefetch.prefetch_applies(repo_root)
     rag_block_marker = (_RAG_BLOCK_MARKER if prefetch else "") + (_BELT_HEAD_MARKER if belt_pre else "")
     head = (
         brief_prefix + _AGENT_DEFS_MARKER + _emit._BRIEF_PRECEDENCE_CLAUSE + (f"\n\n{_rag_line}" if _rag_line else "")
@@ -8242,7 +8253,13 @@ def compose_ask_script(
                 f"_writes = (Array.isArray(_fp?.writes) ? _fp.writes : []).filter({admit_writes_js()}); }}"
             )
         _composed_gate = None
-        if not footprint_owed(arm=known_arm, writes=writes, sized_in_run=False):
+        if xl_open and gate_reply is None:
+            # trap: a compose-time gate would record the engine default before the EM's xl-exit leg runs.
+            _composed_gate = {"arm": None, "halt": {
+                "kind": HALT_ROOM, _XL_EXIT_OPEN_KEY: True, "route": "pm-decision",
+                "reason": "the XL exit is open: the EM picks it before the gate runs",
+            }}
+        elif not footprint_owed(arm=known_arm, writes=writes, sized_in_run=False):
             _composed_gate = gate_reply if gate_reply is not None else compose_time_gate_reply(
                 repo_root,
                 {
@@ -8329,7 +8346,7 @@ def compose_ask_script(
         )
         xl_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
-            "phase: xl-exit\n\nYou are the PM's delegate for one XL exit; "
+            "phase: xl-exit\n\nYou are the EM deciding one XL exit; "
             "nobody escalates to the human here. Read the sizing at ",
             "js:_sizingRel",
             " (intent, estimate, exit_criterion, research) and pick its exit: 'accept_multi_session' when "
@@ -8342,9 +8359,8 @@ def compose_ask_script(
             "paths. Every register row id, a verbatim row included, goes in exactly one slice: assign a "
             "verbatim row to the slice it most serves; none is left out or repeated. 'roadmap' stays the "
             "pick for one initiative spanning workstreams. Return verdict 'ruled', the "
-            "pick, and your one-paragraph reasoning verbatim as ruling. Return verdict 'pm-only' with "
-            "pmOnly true and pmOnlyGround ONLY when the job-to-be-done itself is unstated, or the work "
-            "needs a merge, publish, push to main or cross-repo commit. Being unsure is not a ground. ",
+            "pick, and your one-paragraph reasoning verbatim as ruling. The pick is yours and is never "
+            "handed to the PM; being unsure, pick 'accept_multi_session'. ",
             "js:((typeof args !== 'undefined' && !!args && args.confirm_split === true) ? '' : "
             + _lit(
                 f"When you pick 'split' with slices, also run `{_invoke()} {FANOUT_OP} '"
@@ -8363,13 +8379,22 @@ def compose_ask_script(
             "You stage and commit nothing, apart from that write." + _KEEP_THE_ASK.format(record_dir=record_abs) + ledger_clause,
             *_record_clause(
                 "{ kind: 'xl_exit', ruling_ref: _runId }",
-                "`xl_exit` (your pick) and `apm_ruling` (your ruling, verbatim)",
+                "`xl_exit` (your pick) and `em_rationale` (your ruling, verbatim)",
             ),
             *_chain_emit_act(_chain_emit_params("_sizingRel")),
         )
         xl_call = _agent(
             xl_prompt, label="xl-exit", phase="xl-exit", agent_type=APM_RULING_AGENT_TYPE,
             schema=_ruling_schema(_XL_SCHEMA), effort=_XL_EXIT_EFFORT, run_id=run_id, stage_as="xl-exit", stager=prompt_stager,
+        )
+        # trap: with no engine op bound the gate verdict is not computable at compose time, so the literal is a refusal naming the refire.
+        xl_fallback_gate = _gate_verdict_call(
+            stage_act=True,
+            composed={"arm": None, "halt": {
+                "kind": HALT_REFUSAL,
+                "reason": "the EM's XL exit pick did not land and this script has no engine op bound to record the "
+                f"default exit; resume: {fire_command(sizing_rel) if sizing_rel else 'the ask refire'}",
+            }},
         )
         # A record writes neither estimate.tshirt nor route, so both carry over from the first gate.
         take_gate = "_gate = { ..._gate, arm: %s.arm, halt: %s.halt, baton: %s.baton ?? null, resume_plan: %s.resume_plan ?? null, resume_rows: %s.resume_rows ?? null, resume_ledger: %s.resume_ledger ?? null, pending_rulings: %s.pending_rulings ?? null, resume_ready: %s.resume_ready ?? null, resume_phases: %s.resume_phases ?? null, spine_plan: %s.spine_plan ?? null, design_route: %s.design_route ?? _gate.design_route ?? null, chain_emit: %s.chain_emit ?? null };"
@@ -8401,21 +8426,26 @@ def compose_ask_script(
             "      _gate = { ..._gate, halt: { ..._gate.halt, apm: { verdict: _apm.verdict, "
             "pmOnlyGround: _apm.pmOnlyGround ?? (_apmGated ? 'external-or-irreversible' : null), ruling: _apm.ruling ?? null } } };\n"
             "    }\n"
-            f"    }} else if ({'true' if xl_possible else 'false'} && _gate.halt.kind === {_lit(HALT_ROOM)} && _gate.halt.apm_xl_exit === true) {{\n"
+            f"    }} else if ({'true' if xl_open else 'false'} && _gate.halt.kind === {_lit(HALT_ROOM)} && _gate.halt.{_XL_EXIT_OPEN_KEY} === true) {{\n"
             "    phase('xl-exit');\n"
             "    let _xl = null;\n"
             f"    try {{ _xl = await {xl_call}; }} catch (_e) {{ _xl = null; }}\n"
-            f"    const _xlGated = {irreversible}.test(_xl?.ruling ?? '');\n"
-            "    if (_xl && _xl.verdict === 'ruled' && _xl.pmOnly !== true && !_xlGated && _xl.ruling "
+            "    if (_xl && _xl.verdict === 'ruled' && _xl.ruling "
             "&& ['roadmap', 'accept_multi_session', 'split'].includes(_xl.pick) "
             "&& _xl.recorded && _xl.recorded.ok === true && 'arm' in _xl && 'halt' in _xl) {\n"
             f"      {take_gate % (('_xl',) * 12)}\n"
             "      if (_xl.pick === 'split' && Array.isArray(_xl.slices)) { _splitSlices = _xl.slices; _splitFan = _xl; }\n"
             "      _progressed = true;\n"
             "    }\n"
-            f"    if (!_progressed && _xl) {{\n"
-            "      _gate = { ..._gate, halt: { ..._gate.halt, apm: { verdict: _xl.verdict, pick: _xl.pick ?? null, "
-            "pmOnlyGround: _xl.pmOnlyGround ?? (_xlGated ? 'external-or-irreversible' : null), ruling: _xl.ruling ?? null } } };\n"
+            "    if (!_progressed) {\n"
+            f"      _gate = _gateUnwrap(await {xl_fallback_gate});\n"
+            "      if (typeof _gate.arm === 'string') { _gate = { ..._gate, arm: _gate.arm.trim().toLowerCase() }; }\n"
+            + (
+                f"      if (!_gate.halt && {_arms_js}) {{ await _adoptStageReply(_gate.stage_reply); }}\n"
+                if fold_stage
+                else ""
+            )
+            + "      _progressed = true;\n"
             "    }\n"
             "    }\n"
             "    if (!_progressed) break;\n"
@@ -10665,6 +10695,9 @@ def compose_ask_script(
         f"  _nextAction = {'_roadmapFan ? _nextAction : ' if roadmap_fan else ''}_closeable "
         f"? {{ kind: {na_kind}, op: {na_op}, params: {na_params} }} "
         f": (['repin_register', {_lit(OWNER_ROUTE_KIND)}].includes(_halted?.next_action?.kind) ? _halted.next_action : {stopped_na});"
+    )
+    b.append(
+        f"  const _haltRunOutcome = (() => {{ try {{ return ({na_params}); }} catch (e) {{ return null; }} }})();"
     )
     if in_run_commit:
         b.append(
@@ -12975,7 +13008,12 @@ def _halt_record_commit_fn(
         "incomplete_chunks: _nextAction.params.incomplete_chunks ?? [], "
         "landed_chunks: _nextAction.params.landed_chunks ?? [], "
         "ledger_verdict: _nextAction.params.ledger_verdict ?? null, "
-        "plan_path: _nextAction.params.plan_path ?? _planRel ?? null } } : {}) })",
+        "plan_path: _nextAction.params.plan_path ?? _planRel ?? null } } "
+        ": (typeof _haltRunOutcome !== 'undefined' && _haltRunOutcome && _haltRunOutcome.inline_review && _halted "
+        "&& ['criterion_not_met', 'ledger-check'].includes(_halted.halted) "
+        "? { run_outcome: { inline_review: _haltRunOutcome.inline_review, "
+        "incomplete_chunks: _haltRunOutcome.incomplete_chunks ?? [], "
+        "plan_path: _planRel ?? null } } : {})) })",
         f"\n\n{LAND_RUN_OP} enumerates every file this run authored and lands it; you run the "
         "one command and return its reply.\n\nReturn from its JSON reply committed, sha, already_landed, error, refused, "
         f"run_artifacts, run_artifact_residue and {_RESIDUE_REPLY_KEY}, verbatim (null where absent). "

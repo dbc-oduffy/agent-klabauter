@@ -199,8 +199,51 @@ def _live_only(root: Path, dest: Path, targets: Sequence[str], declared: Sequenc
 _CLOSURE_DEPTH = 3
 
 
-def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEPTH) -> list[str]:
-    """Dirty modules (and their dirty package inits) the overlay's Python files import within `depth` hops, outside `overlay`."""
+_PAIR_CAP = 40
+
+
+def _foreign_pairs(root: Path, changed: Collection[str], carried: Collection[str], partial: Collection[str],
+                   seed: str) -> Optional[list[str]]:
+    """The dirty files that must travel with the foreign dirty file `seed`: its connected component in the
+    dirty-import graph (each dirty file that imports it or that it imports, transitively), minus paths already
+    carried. None when a member cannot be carried (deleted, a shared path held to its own hunks, or past `_PAIR_CAP`)."""
+    from coordinator_core.ops.dispatch_emit import test_reach
+
+    modules = test_reach._module_map(frozenset(changed))
+    edges: dict[str, set[str]] = {}
+    for rel in changed:
+        if not (root / rel).is_file():
+            continue
+        for base, names in test_reach._resolved_imports(rel, test_reach._records_for(root, rel)):
+            for name in (base, *(f"{base}.{n}" for n in names)):
+                hit = modules.get(name)
+                if hit is not None and hit != rel:
+                    edges.setdefault(rel, set()).add(hit)
+                    edges.setdefault(hit, set()).add(rel)
+    group = {seed}
+    frontier = [seed]
+    while frontier:
+        for nxt in sorted(edges.get(frontier.pop(), ())):
+            if nxt not in group:
+                group.add(nxt)
+                frontier.append(nxt)
+    if len(group) > _PAIR_CAP:
+        return None
+    out: list[str] = []
+    for rel in sorted(group):
+        if rel in partial or not (root / rel).is_file():
+            return None
+        if rel not in carried:
+            out.append(rel)
+    return out
+
+
+def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEPTH,
+                   own: Optional[Collection[str]] = None, partial: Collection[str] = ()) -> list[str]:
+    """Dirty modules (and their dirty package inits) the overlay's Python files import within `depth` hops, outside `overlay`.
+    With `own` (the run's whole-overlaid paths) a dirty module outside it is a peer's and travels only with every
+    dirty file it pairs with (`_foreign_pairs`); when the pair cannot all be carried it stays at HEAD. `partial`
+    are overlay paths carried at the run's own hunks only. `own=None` carries every dirty module alone."""
     seeds = [p.replace("\\", "/") for p in overlay if p.endswith(".py")]
     if not seeds:
         return []
@@ -230,6 +273,16 @@ def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEP
         frontier = nxt
         if not frontier:
             break
+    if own is not None:
+        mine = {p.replace("\\", "/") for p in own}
+        every = {p.replace("\\", "/") for p in changed}
+        for rel in [r for r in found if r not in mine]:
+            pairs = _foreign_pairs(root, every, carried, partial, rel)
+            if pairs is None:
+                del found[rel]
+                continue
+            for pair in pairs:
+                found.setdefault(pair)
     for rel in list(found):
         parent = rel
         while "/" in parent:
@@ -241,9 +294,12 @@ def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEP
 
 
 def _prepare_live(root: Path, mroot: Path, sha: str, overlay: Sequence[str],
-                  overrides: Optional[dict[str, bytes]], carried: Optional[list[str]] = None) -> Path:
-    """The mirror with `overlay` and its `_dirty_closure` laid over `sha`; `carried` receives the closure paths added."""
-    extra = _dirty_closure(root, overlay)
+                  overrides: Optional[dict[str, bytes]], carried: Optional[list[str]] = None,
+                  own: Optional[Collection[str]] = None, hold: Collection[str] = ()) -> Path:
+    """The mirror with `overlay` and its `_dirty_closure` laid over `sha`; `carried` receives the closure paths added.
+    `own` and `hold` as `_dirty_closure`'s `own` and the closure paths kept at `sha`."""
+    held = {p.replace("\\", "/") for p in hold}
+    extra = [p for p in _dirty_closure(root, overlay, own=own, partial=tuple(overrides or ())) if p not in held]
     if extra:
         overlay = [*overlay, *extra]
         if carried is not None:
@@ -665,19 +721,22 @@ def _red_at_head(dest: Path, mroot: Path, root: Path, base: str, post: str, left
 
 
 def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], post_rev: str, root: Path,
-               left, run_id: Optional[str] = None) -> dict:
+               left, run_id: Optional[str] = None, hold: Collection[str] = (), drop: Collection[str] = ()) -> dict:
     """The new-red verdict: touched-file tests, `targets` and the direct importers of each touched module run in
     the shared-clone mirror at `post_rev`; the red ids, normalized by `failing_ids`, are re-run at `base_sha` in
     the same mirror. `new_red` is red post-land and not red at base; an unmeasured base excuses nothing.
+    A peer's dirty module travels only with its dirty pairs; `hold` paths stay at `post_rev` and `drop` files leave the selection.
     Raises ExportError when the mirror cannot be prepared, TimeoutExpired past the deadline."""
     run_holder = None
+    dropped = {p.replace("\\", "/") for p in drop}
     with cov._mirror_lock(root, "test-leg-run") as mroot:
         post = cov._commit_sha(root, post_rev)
         owned, overrides = _declared_overlay(root, run_id)
-        dest = _prepare_live(root, mroot, post, owned, overrides)
+        mine = _own_whole_paths(root, run_id)
+        dest = _prepare_live(root, mroot, post, owned, overrides, own=mine, hold=hold)
         live = _live_only(root, dest, targets, _reviewed_scope(root, run_id))
         if live:
-            dest = _prepare_live(root, mroot, post, [*owned, *live], overrides)
+            dest = _prepare_live(root, mroot, post, [*owned, *live], overrides, own=mine, hold=hold)
         rels = [t.replace("\\", "/") for t in touched]
         own = [t for t in rels if cov._is_test_path(t) and (dest / t).is_file()]
         targets, not_a_test = _split_not_a_test(targets, dest)
@@ -690,6 +749,7 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
         except cov.ExportError:
             base_rev = None
         picked = cov.narrow_touched_tests(root, dest, base_rev, post, picked, rels)
+        picked = [p for p in picked if _file_part(p).replace("\\", "/") not in dropped]
         out: dict = {"importer_targets": importers, "note": note, "new_red": [], "targets_run": list(picked),
                      "not_a_test": not_a_test}
         if absent:
@@ -984,6 +1044,41 @@ def _awaiting_mirror(call: Callable, left: Callable[[], float]):
                 raise
 
 
+def _foreign_aware_clone(result: dict, targets: list[str], touched: list[str], base_sha: Optional[str],
+                         post_rev: str, root: Path, left: Callable[[], float], decl: Optional[str]) -> None:
+    """Fold `_clone_leg`'s verdict into `result`. A `ForeignSplitError` on a peer's module (outside the run's own
+    whole paths) whose importer is also a peer's holds that module at `post_rev`, drops the importer from the
+    selection and retries once (`foreign_dropped`); a peer's module under the run's own importer, or a second split,
+    stamps `uncommitted-foreign-dependency` with `foreign_split.peer_path`. Any other ExportError propagates."""
+    own = {p.replace("\\", "/") for p in _own_whole_paths(root, decl)}
+    hold: list[str] = []
+    drop: list[str] = []
+    for attempt in (0, 1):
+        try:
+            out = _awaiting_mirror(lambda: _clone_leg(targets, touched, base_sha, post_rev, root, left, decl,
+                                                      hold=tuple(hold), drop=tuple(drop)), left)
+        except cov.ForeignSplitError as exc:
+            importer, target = exc.importer.replace("\\", "/"), exc.target.replace("\\", "/")
+            if target in own:
+                raise
+            if attempt == 0 and importer not in own:
+                hold.append(target)
+                drop.append(importer)
+                continue
+            summary = (f"ran zero tests (uncommitted-foreign-dependency): {importer} needs names {', '.join(exc.missing)} "
+                       f"that uncommitted {target} no longer defines")
+            result.update(summary=summary, failing_detail=[{"node_id": "test_leg_run", "message": summary}],
+                          new_red=[], failing=[], foreign_split={"importer": importer, "target": target,
+                                                                 "peer_path": target})
+            _tally(result, 2, ())
+            result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_FOREIGN_DEPENDENCY
+            return
+        if drop:
+            out["foreign_dropped"] = list(drop)
+        result.update(out)
+        return
+
+
 def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], result: dict,
               run_id: Optional[str] = None, measured: bool = False,
               targets: Sequence[str] = (), declared_run: Optional[str] = None,
@@ -1242,8 +1337,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     try:
         if mirror_leg:
             try:
-                result.update(_awaiting_mirror(lambda: _clone_leg(
-                    list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl), left))
+                _foreign_aware_clone(result, list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl)
             except cov.ExportError as exc:
                 result["summary"] = f"clone unavailable: {exc}"
                 result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]

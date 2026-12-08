@@ -164,7 +164,11 @@ Spec: docs/plans/2026-08-01-branch-creation-seam-guards.md, chunk C1.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from coordinator_core.bash_guards._command_tokenizer import (
@@ -198,6 +202,10 @@ PRIORITY = 42
 #: Longlived branch prefixes this guard deliberately does NOT deny -- see
 #: module docstring "THE CANONICAL-SHAPE PREDICATE".
 SANCTIONED_LONGLIVED_PREFIXES = ("migration/", "release/", "feature/")
+
+#: invariant: admitted only where `_is_publish_mirror` holds; never add it to
+#: SANCTIONED_LONGLIVED_PREFIXES.
+PUBLISH_RELEASE_BRANCH = "candidate"
 
 _PRE_FILTER_RE = re.compile(r"\b(checkout|switch|branch)\b")
 
@@ -264,6 +272,67 @@ def _deny(name: str, configured_day_branch: Optional[str] = None) -> bool:
     if name.startswith(SANCTIONED_LONGLIVED_PREFIXES):
         return False
     return True
+
+
+def _registered_publish_dests() -> List[str]:
+    """Absolute dest paths of every publish target resolved from
+    `setup/publish-targets.portable` (+ machine-local registry). Any failure
+    (registry unreadable, mirror path unset on this machine) returns `[]`:
+    an unresolvable registry never admits."""
+    try:
+        repo_root = Path(__file__).resolve().parents[2]
+        lib = str(repo_root / "coordinator" / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from percolate.targets import load_targets
+
+        with open(os.devnull, "w") as sink:
+            rows = load_targets(repo_root / "setup", err=sink)
+        return [r.split("|")[3] for r in rows if len(r.split("|")) > 3]
+    except Exception:  # noqa: BLE001 -- fail to the ordinary-tree refusal
+        return []
+
+
+def _origin_url(path: str) -> str:
+    try:
+        out = subprocess.run(
+            ["git", "-C", path, "config", "--get", "remote.origin.url"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_publish_mirror(git_root: str) -> bool:
+    """True iff `git_root` is a registered publish destination checkout (a
+    resolved publish-target dest's own git root is it) or an isolated release
+    clone sharing a registered mirror's `origin`. Called only after a
+    would-deny verdict."""
+    if not git_root:
+        return False
+    dests = _registered_publish_dests()
+    if not dests:
+        return False
+    root = os.path.normcase(os.path.realpath(git_root))
+    dest_roots = []
+    for dest in dests:
+        dest_root = resolve_git_root(dest)
+        if not dest_root:
+            continue
+        if os.path.normcase(os.path.realpath(dest_root)) == root:
+            return True
+        dest_roots.append(dest_root)
+    origin = _origin_url(git_root)
+    if not origin:
+        return False
+    for dest_root in dest_roots:
+        if _origin_url(dest_root) == origin:
+            return True
+    return False
 
 
 def _extract_checkout_switch_target(
@@ -350,8 +419,11 @@ def _advisory_parts(name: str) -> "tuple[str, str]":
         "`migration/`, `release/`, `feature/`).\n\n"
         "Use instead:\n"
         "  `git checkout -b %s`\n"
-        "  a sanctioned longlived prefix, if genuinely longlived (PM/EM call)"
-    ) % (name, canonical), canonical
+        "  a sanctioned longlived prefix, if genuinely longlived (PM/EM call)\n\n"
+        "The publish release branch `%s` is sanctioned only inside a "
+        "registered publish mirror or isolated release clone "
+        "(`setup/publish-targets.portable`); create it there, not in this tree."
+    ) % (name, canonical, PUBLISH_RELEASE_BRANCH), canonical
 
 
 def _advisory_reason(cmd: str, name: str) -> str:
@@ -448,6 +520,8 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     for resolved in resolve_command_positions(cmd):
         name = _classify_segment(resolved.tokens, configured_day_branch)
         if name is not None:
+            if name == PUBLISH_RELEASE_BRANCH and _is_publish_mirror(git_root or ""):
+                continue
             return _deny_record(name)
 
     return None

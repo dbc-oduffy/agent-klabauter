@@ -55,8 +55,14 @@ def _put(repo, tshirt: str = "S", route: str = "spec-dispatch", accepted=None, m
     (repo / REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
 
 
-def test_pm_decision_with_null_xl_exit_halts_as_room_with_route(repo) -> None:
+def test_pm_decision_with_null_xl_exit_does_not_halt_as_room(repo) -> None:
+    (repo / ".git").mkdir()
     _put(repo, tshirt="XL", route="pm-decision", accepted={"pm_quote": "y"}, xl_exit=None)
+    v = gate(repo, REL)
+    assert v.halt is None or v.halt["kind"] != "room"
+
+def test_recorded_shape_xl_exit_still_halts_as_room(repo) -> None:
+    _put(repo, tshirt="XL", route="pm-decision", accepted={"pm_quote": "y"}, xl_exit="shape")
     v = gate(repo, REL)
     assert v.arm is None and v.halt["kind"] == "room" and v.halt["route"] == "pm-decision"
 
@@ -163,10 +169,12 @@ def test_em_size_without_the_misaligned_pairing_does_not_halt_misaligned(repo, e
 
 
 @pytest.mark.parametrize("mode", ["hands-on", "pm", "ceo"])
-def test_pm_decision_without_em_size_takes_the_apm_xl_exit_in_every_mode(repo, mode) -> None:
+def test_pm_decision_without_em_size_takes_the_default_xl_exit_in_every_mode(repo, mode) -> None:
+    (repo / ".git").mkdir()
     _put(repo, tshirt="XL", route="pm-decision", mode=mode)
     v = gate(repo, REL)
-    assert v.arm is None and v.halt["kind"] == "room" and v.halt["apm_xl_exit"] is True
+    assert v.halt is None or v.halt["kind"] != "room"
+    assert yaml.safe_load((repo / REL).read_text(encoding="utf-8"))["xl_exit"] == "accept_multi_session"
 
 
 def test_em_size_param_is_accepted_by_the_op_seam() -> None:

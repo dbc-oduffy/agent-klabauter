@@ -217,22 +217,48 @@ def test_docs_instructions_sit_under_the_pre_tail_guard_and_carry_no_tail_result
     assert "_ledger" not in docs and "_testResult" not in docs and "_falsifier" not in docs.lower()
 
 
-def test_raw_ask_composes_the_ceo_xl_exit_and_regates() -> None:
-    script = _compose(roadmap_blitz_text=_RB_TEXT)
+def _open_xl_sizing(tmp_path: Path, **fields) -> str:
+    rel = "state/sizings/2026-12-08-open-xl.yaml"
+    (tmp_path / "state/sizings").mkdir(parents=True, exist_ok=True)
+    doc = {"schema": "sizing-object", "status": "sized", "intent": "x", "route": "pm-decision",
+           "estimate": {"tshirt": "XL"}, "xl_exit": None, **fields}
+    (tmp_path / rel).write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return rel
+
+
+def test_open_xl_sizing_runs_the_em_xl_exit_leg_before_the_gate(tmp_path: Path) -> None:
+    rel = _open_xl_sizing(tmp_path)
+    script = _compose(repo_root=str(tmp_path), prompt=None, sizing_rel=rel, roadmap_blitz_text=_RB_TEXT)
     loop = script[script.index("for (let _round = 0;"):]
-    assert "_gate.halt.apm_xl_exit === true" in loop
+    assert "_gate.halt.xl_exit_open === true" in loop
+    assert "apm_xl_exit" not in script and "surface the XL exits to the PM" not in script
     opts = _agent_opts(script, "xl-exit")
-    assert "agentType: 'coordinator:apm'" in opts and "model: 'opus'" in opts and "effort: 'low'" in opts
+    assert "model: 'opus'" in opts and "effort: 'low'" in opts
     xl = loop[loop.index("phase('xl-exit')") :]
     assert "record: { kind: 'xl_exit', ruling_ref: _runId }" in xl
-    assert "`xl_exit` (your pick) and `apm_ruling` (your ruling, verbatim)" in xl
+    assert "`xl_exit` (your pick) and `em_rationale` (your ruling, verbatim)" in xl
     guard = xl[xl.index("if (_xl && _xl.verdict === 'ruled'") :]
     guard = guard[: guard.index("{\n")]
-    for clause in ("_xl.pmOnly !== true", "!_xlGated", "_xl.recorded.ok === true"):
-        assert clause in guard
-    assert "label: 'gate'" not in loop and "_gate = await" not in loop
-    assert loop[: loop.index("if (!_progressed) break;")].count("await agent(") == 2
+    assert "_xl.recorded.ok === true" in guard
+    assert "pmOnly" not in guard and "_xlGated" not in xl
+    assert "if (!_progressed) {\n      _gate = _gateUnwrap(await" in xl
     assert "if (!_progressed) break;" in loop
+
+
+def test_xl_exit_leg_carries_no_pm_escape(tmp_path: Path) -> None:
+    script = _compose(repo_root=str(tmp_path), prompt=None, sizing_rel=_open_xl_sizing(tmp_path), roadmap_blitz_text=_RB_TEXT)
+    prompt = script[script.index("phase: xl-exit") :]
+    prompt = prompt[: prompt.index("recorded")]
+    assert "PM's delegate" not in prompt and "pm-only" not in prompt and "pmOnly" not in prompt
+    assert "You are the EM deciding one XL exit" in prompt
+    assert ask_compose._XL_SCHEMA["properties"]["verdict"]["enum"] == ["ruled"]
+    assert "pmOnly" not in ask_compose._XL_SCHEMA["properties"]
+
+
+def test_a_decided_xl_sizing_composes_no_xl_exit_leg(tmp_path: Path) -> None:
+    rel = _open_xl_sizing(tmp_path, xl_exit="accept_multi_session")
+    script = _compose(repo_root=str(tmp_path), prompt=None, sizing_rel=rel)
+    assert "phase('xl-exit')" not in script and "xl_exit_open" not in script
 
 
 def test_raw_ask_roadmap_pick_chains_into_the_sizing_script_and_skips_the_row_phases() -> None:
@@ -377,7 +403,8 @@ def test_every_judgment_stage_reads_the_ledger_at_its_start(m_plus_known_arm) ->
 def test_the_ledger_never_stands_in_for_the_verifier_judge_or_falsifier() -> None:
     script = _compose(in_run_commit=True)
     assert "_ledgerCloses" not in script
-    wave = script[script.index("phase('Review wave')"):script.rindex("phase('Verify')")].replace(_verdict_def(script), "")
+    wave_start = script.index("phase('Review wave')")
+    wave = script[wave_start:script.index("phase('Verify')", wave_start)].replace(_verdict_def(script), "")
     # Nothing in the review stage (delivery verifier, terminal judge, falsifier) reads the ledger:
     # the verify leg's ledger verdict runs after it as one more gate, at every size.
     # The one carve-out is `resume_ledger.since_sha`, the review floor's no-delta base (12705bd76d), never a verdict.
@@ -395,8 +422,7 @@ def test_every_prompt_reads_an_agent_definition_the_run_edited_from_disk(tmp_pat
         opening = call[call.rindex("agent(") :]
         assert "_agentDefsClause()" in opening or "_agentHead" in opening, label
     gated = _existing_sizing_compose(tmp_path, in_run_commit=True)
-    call = gated[: gated.index("label: 'gate'")]
-    assert any(h in call[call.rindex("agent(") :] for h in ("_agentDefsClause()", "_agentHead"))
+    assert "label: 'gate'" not in gated
     rows = script[script.index("phase('Execute');", script.index(_NO_FOLD)) :]
     assert any(h in rows[: rows.index("stallMs")] for h in ("_agentDefsClause()", "_agentHead", "_agentRead"))
 

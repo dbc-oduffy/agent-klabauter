@@ -1197,16 +1197,30 @@ def _arm_verdict(
         )
     if arm != ARM_ROADMAP and route == "research" and not (isinstance(research, dict) and research):
         return _refuse(no_research_block_message(sizing_rel))
+    if arm != ARM_ROADMAP and route == "pm-decision" and not sizing.get("xl_exit"):
+        from coordinator_core.ops.sizing_record_xl_exit import _handler as xl_writer, recommended_xl_exit
+
+        reply = xl_writer(
+            {
+                "sizing": sizing_rel,
+                "xl_exit": recommended_xl_exit(sizing),
+                "em_rationale": "engine default: recommended exit, no EM pick recorded",
+                "ruling_ref": run_id or sizing_rel,
+            },
+            repo_root,
+        )
+        if reply.get("exit_code") != 0:
+            return _refuse(f"recording the default XL exit on {sizing_rel} was refused: {reply.get('error')}")
+        return _arm_verdict(
+            repo_root, sizing_rel, writes=writes, baton=baton, landed_sink=landed_sink, run_id=run_id,
+            kept_sink=kept_sink, phase_sink=phase_sink, held_sink=held_sink, reasons_sink=reasons_sink,
+            em_size=em_size, declined_sink=declined_sink, _derived=_derived,
+        )
     if arm != ARM_ROADMAP and route in sa._ROOM_ENTRY:
-        extra = {}
-        if route == "pm-decision":
-            # The script's xl-exit stage records the APM's pick and re-gates, in every interaction mode.
-            extra["apm_xl_exit"] = True
         return _halt(
             HALT_ROOM,
             f"route {route!r} is room-owned: {sa._ROOM_ENTRY[route]}",
             route=route,
-            **extra,
         )
 
     resume_sink: list = []
@@ -1959,7 +1973,7 @@ def _record_refusal(record: dict) -> Optional[str]:
             if not isinstance(record.get(name), str) or not record[name].strip():
                 return f"dispatch.ask_gate params.record.{name} must be a non-empty string"
         return None
-    for name in ("apm_ruling", "ruling_ref"):
+    for name in ("em_rationale" if kind == "xl_exit" else "apm_ruling", "ruling_ref"):
         if not isinstance(record.get(name), str) or not record[name].strip():
             return f"dispatch.ask_gate params.record.{name} must be a non-empty string"
     statement = record.get("statement")
@@ -1980,16 +1994,19 @@ def _write_record(repo_root: Path, sizing_rel: str, record: dict) -> dict:
         if reply.get("exit_code") == 0:
             return {"ok": True, "pm_ruling": record["pm_ruling"], "ruling_ref": record["ruling_ref"]}
         return {"ok": False, "error": str(reply.get("error") or "record refused")}
-    base = {"sizing": sizing_rel, "apm_ruling": record["apm_ruling"], "ruling_ref": record["ruling_ref"]}
     if record["kind"] == "exit_criterion":
         from coordinator_core.ops.sizing_accept_exit_criterion import _handler as writer
 
+        base = {"sizing": sizing_rel, "apm_ruling": record["apm_ruling"], "ruling_ref": record["ruling_ref"]}
         if record.get("statement"):
             base["statement"] = record["statement"]
     else:
         from coordinator_core.ops.sizing_record_xl_exit import _handler as writer
 
-        base["xl_exit"] = record["xl_exit"]
+        base = {
+            "sizing": sizing_rel, "xl_exit": record["xl_exit"],
+            "em_rationale": record["em_rationale"], "ruling_ref": record["ruling_ref"],
+        }
     reply = writer(base, repo_root)
     if reply.get("exit_code") == 0:
         return {"ok": True}
@@ -2278,7 +2295,8 @@ def _queue_index_refresh(root: Path) -> None:
 
 def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.ask_gate": params `sizing_path` (str, required), `writes` (list[str]), `baton` (str),
-    `record` (object: kind exit_criterion|xl_exit, apm_ruling, ruling_ref, statement?, xl_exit?; or kind
+    `record` (object: kind exit_criterion, apm_ruling, ruling_ref, statement?; or kind xl_exit, xl_exit,
+    em_rationale, ruling_ref; or kind
     design_approval, board_url, pm_ruling, ruling_ref: the canvas board link and the PM's verbatim approval,
     echoed in `recorded` and not stored),
     `run_id` (str: the warp run asking), `cross_repo_approved` (bool) and `session_id` (str): the stage params

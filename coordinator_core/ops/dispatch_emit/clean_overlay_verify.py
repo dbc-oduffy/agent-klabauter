@@ -743,6 +743,18 @@ class ExportError(Exception):
     """The clean mirror could not be prepared; `str(exc)` is the reason, a timeout naming its budget."""
 
 
+class ForeignSplitError(ExportError):
+    """A clean export would leave `importer` importing `missing` names that `target` no longer defines.
+
+    Ownership-agnostic: the caller decides which side is a peer's. `str(exc)` is the message callers match."""
+
+    def __init__(self, importer: str, target: str, missing: Sequence[str]) -> None:
+        self.importer = importer
+        self.target = target
+        self.missing = list(missing)
+        super().__init__(f"clean export would split dirty imports: {importer} needs {target}: {', '.join(self.missing)}")
+
+
 class MirrorBusy(ExportError):
     """Every mirror slot stayed held through `MIRROR_WAIT_S`: a wait to resume, not a defect in the export."""
 
@@ -1519,7 +1531,7 @@ def _reject_removed_imports(
                 target = modules[module]
                 missing = sorted(removed[target].intersection(record.names))
                 if missing:
-                    raise ExportError(f"clean export would split dirty imports: {importer} needs {target}: {', '.join(missing)}")
+                    raise ForeignSplitError(importer, target, missing)
 
 
 def _mirror_has(dest: Path, sha: str) -> bool:

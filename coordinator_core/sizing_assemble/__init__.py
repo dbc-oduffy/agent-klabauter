@@ -659,7 +659,7 @@ _ROOM_ENTRY = {
         "fire coordinator:goal-blitz on this sizing (PM-gated); enter coordinator:goal-setting "
         "only when the PM clearly asks to work it hands-on"
     ),
-    "pm-decision": "surface the XL exits to the PM; record the pick in xl_exit",
+    "pm-decision": "the EM picks the XL exit (default accept_multi_session); record it in xl_exit",
     "research": RESEARCH_FIRE_ENTRY,
 }
 
@@ -1319,8 +1319,8 @@ def route(
             "PM ask covering both forks: (1) cut_to_fit vs raise_appetite for the appetite "
             "divergence, and (2) which XL exit applies — split / shape / roadmap / "
             "accept_multi_session. The PM's XL pick is recorded in the sizing-object's "
-            "xl_exit field; the engine never auto-selects it, and a null xl_exit never means "
-            "accept."
+            "xl_exit field; the EM picks the XL exit, and with no pick the engine records "
+            "accept_multi_session."
         )
     elif "appetite_exceeded" in detents:
         next_move = (
@@ -1330,11 +1330,11 @@ def route(
     elif resolved_route == "pm-decision":
         next_move = (
             ("The ask bundles independent initiatives: offer `split` first. " if bundled_labels else "")
-            + "XL resolves to pm-decision, not a room. Surface the exits to the PM — "
+            + "XL resolves to pm-decision, not a room. The EM picks the exit — "
             "shape (JTBD unclear), roadmap (spans >=2 workstreams / needs an initiative "
             "FK), or accept_multi_session (one coherent job, simply large, accepted by the G-EM)."
-            "The choice is recorded in the sizing-object's xl_exit field; the engine does "
-            "not auto-select, and a null xl_exit never means accept."
+            "The choice is recorded in the sizing-object's xl_exit field; with no EM pick "
+            "the engine records accept_multi_session."
         )
     elif resolved_route == "goal-setting":
         next_move = (

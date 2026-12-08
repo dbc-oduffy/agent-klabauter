@@ -143,7 +143,16 @@ def test_the_tick_refreshes_the_commit_cache_in_the_background_once_per_repo(rep
     assert seen == [str(repo)]
 
 
+def _register_idle_repo(repo, monkeypatch):
+    from coordinator_core.warm import recovery_roots
+
+    (repo / ".git").mkdir(exist_ok=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    monkeypatch.setattr(recovery_roots, "registered_roots", lambda: frozenset({repo}))
+
+
 def test_a_forced_trigger_drains_without_a_newer_pending_entry_and_an_unforced_one_does_not(repo, monkeypatch):
+    _register_idle_repo(repo, monkeypatch)
     drained: list = []
     monkeypatch.setattr(server, "_run_ask_spool_drain", lambda root: drained.append(root))
     monkeypatch.setattr(server, "_spawn_background", lambda fn, *a: fn(*a))
@@ -207,7 +216,7 @@ def _held_on_blocker_end(repo: Path) -> None:
 def test_the_idle_tick_drains_a_held_entry_whose_blocker_halted_terminally_with_a_stale_mtime(
     ctx, repo, monkeypatch, halted, status, drains
 ):
-    (repo / ".git").mkdir()
+    _register_idle_repo(repo, monkeypatch)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(repo.parent / "settings"))
     monkeypatch.setattr(drain, "_refresh_commits_in_background", lambda root: None)
     _held_on_blocker_end(repo)
@@ -224,3 +233,32 @@ def test_the_idle_tick_drains_a_held_entry_whose_blocker_halted_terminally_with_
     drained.clear()
     ctx._idle_tick()
     assert len(drained) == drains
+
+
+def test_server_idle_tick_filters_recovery_but_preserves_completion_discovery(ctx, repo, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import pending_oracle, staged_stall, stranded_wait
+    from coordinator_core.ops.workflow_fire import completion
+
+    _register_idle_repo(repo, monkeypatch)
+    foreign = tmp_path / "foreign"
+    (foreign / ".git").mkdir(parents=True)
+    (foreign / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    served = [repo, foreign]
+    monkeypatch.setattr(ctx, "served_repos", lambda: served)
+    monkeypatch.setattr(server._push_cadence(), "registry_sweep_repos", list)
+    seen = {}
+
+    def record(label):
+        return lambda roots, *_: seen.update({label: list(roots)}) or False
+
+    monkeypatch.setattr(ctx._drain_trigger, "maintain_fire_owners", record("owners"))
+    monkeypatch.setattr(staged_stall, "on_idle_tick", record("stalls"))
+    monkeypatch.setattr(stranded_wait, "on_idle_tick", record("stranded"))
+    monkeypatch.setattr(pending_oracle, "on_idle_tick", record("pending"))
+    monkeypatch.setattr(drain, "held_tick", record("held"))
+    monkeypatch.setattr(completion, "on_idle_tick", record("completion"))
+    ctx._idle_tick()
+    assert seen == {
+        "owners": [repo], "stalls": [repo], "stranded": [repo],
+        "pending": [repo], "held": [repo], "completion": served,
+    }

@@ -16,8 +16,9 @@ from coordinator_core.ops.sizing_accept_exit_criterion import _handler as accept
 from coordinator_core.ops.sizing_record_xl_exit import _handler as record_xl
 
 RULING = "Accepted: the criterion is observable and bounded."
-EXIT_REC = {"kind": "exit_criterion", "apm_ruling": RULING, "ruling_ref": "ask-run-1"}
-XL_REC = {"kind": "xl_exit", "apm_ruling": "one deliverable", "ruling_ref": "ask-run-1", "xl_exit": "accept_multi_session"}
+STATEMENT = "`coordinator-invoke plan.validate` is reachable"
+EXIT_REC = {"kind": "exit_criterion", "apm_ruling": RULING, "ruling_ref": "ask-run-1", "statement": STATEMENT}
+XL_REC = {"kind": "xl_exit", "em_rationale": "one deliverable", "ruling_ref": "ask-run-1", "xl_exit": "accept_multi_session"}
 
 
 @pytest.fixture
@@ -42,21 +43,20 @@ def _call(repo, **extra):
 def test_exit_criterion_record_writes_what_the_writer_writes_then_gates(repo):
     _put_touchpoint(repo, mode="ceo")
     assert _call(repo)["halt"]["kind"] == "touchpoint"
-    reply = _call(repo, record={**EXIT_REC, "statement": "the gate records"})
+    reply = _call(repo, record={**EXIT_REC, "statement": STATEMENT})
     assert reply["recorded"] == {"ok": True}
     assert reply["halt"] is None or reply["halt"]["kind"] != "touchpoint"
     got = _doc(repo)
 
     _put_touchpoint(repo, mode="ceo")
     assert accept(
-        {"sizing": REL, "apm_ruling": RULING, "ruling_ref": "ask-run-1", "statement": "the gate records"}, repo
+        {"sizing": REL, "apm_ruling": RULING, "ruling_ref": "ask-run-1", "statement": STATEMENT}, repo
     )["exit_code"] == 0
     assert {k: v for k, v in got.items() if k != "baton"} == _doc(repo)  # the M+ gate mints a baton
 
 
 def test_xl_exit_record_writes_what_the_writer_writes_then_passes_the_room(repo):
     _put(repo, tshirt="XL", route="pm-decision", mode="ceo", accepted=ACCEPTED)
-    assert _call(repo)["halt"]["apm_xl_exit"] is True
     reply = _call(repo, record=XL_REC)
     assert reply["recorded"] == {"ok": True}
     assert reply["halt"] is None or reply["halt"]["kind"] != "room"
@@ -64,11 +64,11 @@ def test_xl_exit_record_writes_what_the_writer_writes_then_passes_the_room(repo)
 
     _put(repo, tshirt="XL", route="pm-decision", mode="ceo", accepted=ACCEPTED)
     assert record_xl(
-        {"sizing": REL, "xl_exit": "accept_multi_session", "apm_ruling": "one deliverable", "ruling_ref": "ask-run-1"},
+        {"sizing": REL, "xl_exit": "accept_multi_session", "em_rationale": "one deliverable", "ruling_ref": "ask-run-1"},
         repo,
     )["exit_code"] == 0
     assert got["xl_exit"] == _doc(repo)["xl_exit"] == "accept_multi_session"
-    assert got["pm_resolution"]["xl_exit_apm"] == _doc(repo)["pm_resolution"]["xl_exit_apm"]
+    assert got["pm_resolution"]["xl_exit_em"] == _doc(repo)["pm_resolution"]["xl_exit_em"]
 
 
 def test_a_split_record_is_written_then_gates_to_the_split_halt(repo):
@@ -88,19 +88,11 @@ def test_a_refused_write_reports_the_error_and_still_returns_the_original_halt(r
     assert (repo / REL).read_text(encoding="utf-8") == before
 
 
-@pytest.mark.parametrize(
-    "kind, route",
-    [("exit_criterion", "plan"), ("xl_exit", "pm-decision")],
-)
-def test_an_irreversible_ruling_is_refused_for_each_kind_and_leaves_the_sizing_byte_identical(repo, kind, route):
-    if kind == "xl_exit":
-        _put(repo, tshirt="XL", route=route, mode="ceo", accepted=ACCEPTED)
-    else:
-        _put_touchpoint(repo, mode="ceo")
+def test_an_irreversible_ruling_is_refused_for_the_exit_criterion_and_leaves_the_sizing_byte_identical(repo):
+    _put_touchpoint(repo, mode="ceo")
     before = (repo / REL).read_text(encoding="utf-8")
     original = _call(repo)["halt"]
-    base = XL_REC if kind == "xl_exit" else EXIT_REC
-    reply = _call(repo, record={**base, "apm_ruling": "merge to main and publish"})
+    reply = _call(repo, record={**EXIT_REC, "apm_ruling": "merge to main and publish"})
     assert reply["recorded"]["ok"] is False and reply["recorded"]["error"]
     assert reply["halt"] == original
     assert (repo / REL).read_text(encoding="utf-8") == before
@@ -115,6 +107,7 @@ def test_an_irreversible_ruling_is_refused_for_each_kind_and_leaves_the_sizing_b
         {"kind": "exit_criterion", "apm_ruling": "r"},
         {**EXIT_REC, "statement": "  "},
         {**XL_REC, "xl_exit": "shape"},
+        {"kind": "xl_exit", "apm_ruling": "r", "ruling_ref": "r", "xl_exit": "accept_multi_session"},
         {k: v for k, v in XL_REC.items() if k != "xl_exit"},
     ],
 )

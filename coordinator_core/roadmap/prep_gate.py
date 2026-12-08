@@ -2730,7 +2730,7 @@ _NEXT_H2 = re.compile(r"^##[ \t]+\S", re.MULTILINE)
 
 
 def _wiring_companion_text(criterion: Dict[str, Any], text: Optional[str]) -> str:
-    """The criterion's falsifier text plus the plan's `## Exit criteria` section: the only places besides the statement that may name its wiring."""
+    """The criterion's falsifier text, the plan's `## Exit criteria` section and the spine rows' acceptance/body: the only places besides the statement that may name its wiring."""
 
     def flatten(value: Any) -> str:
         if isinstance(value, dict):
@@ -2746,6 +2746,12 @@ def _wiring_companion_text(criterion: Dict[str, Any], text: Optional[str]) -> st
             rest = text[head.end():]
             nxt = _NEXT_H2.search(rest)
             parts.append(rest[: nxt.start()] if nxt else rest)
+        parts.extend(
+            str(r.get(k) or "")
+            for r in raw_spine_rows(text)
+            if isinstance(r, dict)
+            for k in ("acceptance", "body")
+        )
     return " ".join(p for p in parts if p.strip())
 
 

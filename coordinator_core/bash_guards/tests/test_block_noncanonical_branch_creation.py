@@ -298,3 +298,91 @@ class TestDenies:
 
     def test_canonical_day_branch_is_not_denied(self):
         assert _enveloped(guard.check)(_payload("git branch feature/thing")) is None
+
+
+def _git_init(path, origin=None):
+    import subprocess
+
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    if origin:
+        subprocess.run(
+            ["git", "-C", str(path), "remote", "add", "origin", origin], check=True
+        )
+    return path
+
+
+class TestPublishMirrorReleaseBranch:
+    COMMANDS = ("git switch -c candidate", "git checkout -b candidate")
+
+    def test_admitted_in_registered_mirror(self, monkeypatch, tmp_path):
+        mirror = _git_init(tmp_path / "mirror")
+        dest = mirror / "dist" / "toplevel"
+        dest.mkdir(parents=True)
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(mirror))
+        monkeypatch.setattr(guard, "_registered_publish_dests", lambda: [str(dest)])
+        for cmd in self.COMMANDS:
+            assert _enveloped(guard.check)(_payload(cmd, cwd=str(mirror))) is None
+
+    def test_admitted_in_isolated_clone_sharing_mirror_origin(self, monkeypatch, tmp_path):
+        url = "https://example.invalid/pub.git"
+        mirror = _git_init(tmp_path / "mirror", origin=url)
+        clone = _git_init(tmp_path / "clone", origin=url)
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(clone) if cwd == str(clone) else str(mirror))
+        monkeypatch.setattr(guard, "_registered_publish_dests", lambda: [str(mirror)])
+        assert _enveloped(guard.check)(
+            _payload("git switch -c candidate", cwd=str(clone))
+        ) is None
+
+    def test_refused_in_ordinary_tree_with_route_named(self, monkeypatch, tmp_path):
+        mirror = _git_init(tmp_path / "mirror", origin="https://example.invalid/pub.git")
+        ordinary = _git_init(tmp_path / "work", origin="https://example.invalid/other.git")
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(ordinary) if cwd == str(ordinary) else str(mirror))
+        monkeypatch.setattr(guard, "_registered_publish_dests", lambda: [str(mirror)])
+        for cmd in self.COMMANDS:
+            reason = _reason(_enveloped(guard.check)(_payload(cmd, cwd=str(ordinary))))
+            assert "registered publish mirror or isolated release clone" in reason
+
+    def test_unresolvable_registry_keeps_refusal(self, monkeypatch, tmp_path):
+        mirror = _git_init(tmp_path / "mirror")
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(mirror))
+        monkeypatch.setattr(guard, "_registered_publish_dests", lambda: [])
+        assert "not canonical" in _reason(
+            _enveloped(guard.check)(_payload("git switch -c candidate", cwd=str(mirror)))
+        )
+
+    def test_other_branch_still_refused_in_mirror(self, monkeypatch, tmp_path):
+        mirror = _git_init(tmp_path / "mirror")
+        monkeypatch.setattr(guard, "resolve_git_root", lambda cwd=None: str(mirror))
+        monkeypatch.setattr(guard, "_registered_publish_dests", lambda: [str(mirror)])
+        assert "not canonical" in _reason(
+            _enveloped(guard.check)(_payload("git switch -c fix/foo", cwd=str(mirror)))
+        )
+
+    def test_candidate_not_in_longlived_prefixes(self):
+        assert not any(
+            "candidate".startswith(p) for p in guard.SANCTIONED_LONGLIVED_PREFIXES
+        )
+
+    def test_dest_in_nested_repo_does_not_admit_enclosing_tree(self, monkeypatch, tmp_path):
+        ordinary = _git_init(tmp_path / "work", origin="https://example.invalid/other.git")
+        nested = _git_init(tmp_path / "work" / "nested", origin="https://example.invalid/pub.git")
+        monkeypatch.setattr(
+            guard,
+            "resolve_git_root",
+            lambda cwd=None: str(nested) if cwd == str(nested) else str(ordinary),
+        )
+        monkeypatch.setattr(guard, "_registered_publish_dests", lambda: [str(nested)])
+        assert "not canonical" in _reason(
+            _enveloped(guard.check)(_payload("git switch -c candidate", cwd=str(ordinary)))
+        )
+
+    def test_registry_load_failure_fails_to_refusal(self, monkeypatch):
+        guard._registered_publish_dests()  # puts coordinator/lib on sys.path
+        import percolate.targets as targets
+
+        def boom(*a, **k):
+            raise RuntimeError("registry unreadable")
+
+        monkeypatch.setattr(targets, "load_targets", boom)
+        assert guard._registered_publish_dests() == []
