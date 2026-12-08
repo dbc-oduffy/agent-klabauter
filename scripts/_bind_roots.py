@@ -336,16 +336,17 @@ def apply_bind(plan: BindPlan, registry_dir) -> Path:
 
     Returns the backup path. A failed key write restores the backup and raises `BindRefused`.
     """
-    from coordinator_core.install._shared import ml_set
+    from coordinator_core.install._shared import ml_set_with_reason
 
     target = _registry_file(registry_dir)
     existed = target.is_file()
     backup = _backup_path(registry_dir, existed)
     atomic_write_bytes(backup, target.read_bytes() if existed else b"")
     for key, _old, new in plan.changes:
-        if not ml_set(key, new, plugin_root=_PLUGIN_ROOT, registry_dir=str(registry_dir)):
+        ok, reason = ml_set_with_reason(key, new, plugin_root=_PLUGIN_ROOT, registry_dir=str(registry_dir))
+        if not ok:
             undo_bind(backup, registry_dir)
-            raise BindRefused(f"writing {key} failed; registry restored from {backup}")
+            raise BindRefused(f"writing {key} failed; registry restored from {backup}: {reason}")
     return backup
 
 

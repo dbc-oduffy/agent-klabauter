@@ -11,11 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.install import door_install, door_install_manifest as manifest_mod
+from coordinator_core.install import door_install, door_install_crossbin, door_install_manifest as manifest_mod
 from coordinator_core.install import door_install_posix_build
 from coordinator_core.warm.door import build as door_build
 
 NAMES = ("hook-run", "cross-repo-memo", "coordinator-queue-append")
+
+
+@pytest.fixture(autouse=True)
+def _no_live_settings_homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`main` discovers cross-bin groups by default; point it at empty tmp homes, never the live ones."""
+    monkeypatch.setattr(
+        door_install_crossbin, "_settings_homes", lambda: [tmp_path / "no-home-a", tmp_path / "no-home-b"]
+    )
 
 
 def _fake_build(payload: bytes):
@@ -103,6 +111,114 @@ def test_mid_apply_failure_rolls_back(scratch, monkeypatch: pytest.MonkeyPatch, 
     assert "rolled back" in capsys.readouterr().err
     assert manifest_mod.fingerprint(bin_dst) == before
     assert not _backups(bin_dst)
+
+
+def _layout(bin_dst: Path) -> dict:
+    """name -> (sha256 or link target, identity partition index) for every entry of `bin_dst`."""
+    import hashlib
+
+    entries, parts = {}, {}
+    for p in sorted(bin_dst.iterdir()):
+        if p.is_symlink():
+            entries[p.name] = ("link", os.readlink(p), None)
+        elif p.is_file():
+            st = p.lstat()
+            entries[p.name] = ("file", hashlib.sha256(p.read_bytes()).hexdigest(), parts.setdefault((st.st_dev, st.st_ino), len(parts)))
+    return entries
+
+
+def _fail_once_after_install(monkeypatch: pytest.MonkeyPatch, target: str, exc: BaseException) -> None:
+    """Make the first `manifest_mod.<target>` call after install_door returns raise `exc`."""
+    armed = {"on": False}
+    real_install, real_target = door_install.install_door, getattr(manifest_mod, target)
+
+    def install_then_arm(*a, **k):
+        result = real_install(*a, **k)
+        armed["on"] = True
+        return result
+
+    def failing(*a, **k):
+        if armed["on"]:
+            armed["on"] = False
+            raise exc
+        return real_target(*a, **k)
+
+    monkeypatch.setattr(door_install, "install_door", install_then_arm)
+    monkeypatch.setattr(manifest_mod, target, failing)
+
+
+def test_fingerprint_failure_after_install_rolls_back(scratch, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    engine_root, bin_dst = scratch
+    before = _layout(bin_dst)
+    _fail_once_after_install(monkeypatch, "fingerprint", OSError("read failed"))
+
+    with pytest.raises(OSError, match="read failed"):
+        door_install.main(_args(engine_root, bin_dst, "--apply"))
+
+    assert "rolled back" in capsys.readouterr().err
+    assert _layout(bin_dst) == before
+    assert not _backups(bin_dst)
+
+
+def test_applied_mark_failure_rolls_back(scratch, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    engine_root, bin_dst = scratch
+    before = _layout(bin_dst)
+    real_mark = manifest_mod.mark
+
+    def mark(manifest, state, *a, **k):
+        if state == "applied":
+            raise OSError("disk full")
+        return real_mark(manifest, state, *a, **k)
+
+    monkeypatch.setattr(manifest_mod, "mark", mark)
+    with pytest.raises(OSError, match="disk full"):
+        door_install.main(_args(engine_root, bin_dst, "--apply"))
+
+    assert "rolled back" in capsys.readouterr().err
+    assert _layout(bin_dst) == before
+    assert not _backups(bin_dst)
+
+
+def test_applied_mark_failure_with_failed_restore_prints_the_undo_command(
+    scratch, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    engine_root, bin_dst = scratch
+    real_mark = manifest_mod.mark
+
+    def mark(manifest, state, *a, **k):
+        if state == "applied":
+            raise OSError("disk full")
+        return real_mark(manifest, state, *a, **k)
+
+    def restore(path):
+        raise manifest_mod.ManifestError("simulated restore failure")
+
+    monkeypatch.setattr(manifest_mod, "mark", mark)
+    monkeypatch.setattr(manifest_mod, "restore", restore)
+    with pytest.raises(OSError):
+        door_install.main(_args(engine_root, bin_dst, "--apply"))
+
+    err = capsys.readouterr().err
+    assert "rollback failed" in err and f'--undo "{_manifest_of(bin_dst)}"' in err
+
+
+def test_prune_failure_after_commit_leaves_the_install_applied(
+    scratch, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    engine_root, bin_dst = scratch
+    before = _layout(bin_dst)
+
+    def prune(*a, **k):
+        raise OSError("prune denied")
+
+    monkeypatch.setattr(manifest_mod, "prune", prune)
+    assert door_install.main(_args(engine_root, bin_dst, "--apply")) == 0
+
+    captured = capsys.readouterr()
+    assert "housekeeping failed" in captured.err and "install stays applied" in captured.err
+    assert json.loads(_manifest_of(bin_dst).read_text(encoding="utf-8"))["status"] == "applied"
+    assert _layout(bin_dst) != before
+    assert (bin_dst / door_install.DOOR_INSTALLED_NAME).read_bytes() == b"new-door"
 
 
 def test_failed_rollback_keeps_manifest_and_undo_finishes(scratch, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

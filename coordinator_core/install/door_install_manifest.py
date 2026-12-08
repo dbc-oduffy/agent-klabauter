@@ -21,9 +21,12 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
-SCHEMA = 1
+from coordinator_core.install import door_install_crossbin as _xb
+
+SCHEMA = 2
+_READABLE_SCHEMAS = (1, 2)
 BACKUP_PREFIX = ".door-install-backup-"
 _STALE_MARK = ".stale-"
 _TMP_PREFIX = ".door-restore-tmp-"
@@ -135,9 +138,35 @@ def _write_json_atomic(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
-def snapshot(bin_dst: Path) -> Path:
+def _cross_bin_records(
+    cross_bin: Iterable[Any], entries: dict[str, dict[str, Any]], sha_by_gid: dict[int, str]
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for group in cross_bin:
+        head = entries.get(group.in_bin[0]) if group.in_bin else None
+        if head is None or head["kind"] != "file":
+            raise ManifestError(f"cross-bin group {list(group.identity)} has no in-bin file member")
+        member_sha: dict[str, str] = {}
+        for member in group.outside:
+            digest = _sha256(Path(member))
+            if digest != sha_by_gid[head["group"]]:
+                raise ManifestError(f"cross-bin member {member} does not share bytes with its group")
+            member_sha[str(member)] = digest
+        records.append({
+            "group": head["group"],
+            "identity": [int(group.identity[0]), int(group.identity[1])],
+            "members": [str(m) for m in group.outside],
+            "member_sha256": member_sha,
+        })
+    return records
+
+
+def snapshot(bin_dst: Path, cross_bin: Iterable[Any] = ()) -> Path:
     """Back up every entry under `bin_dst`; return the path of the written `manifest.json`.
 
+    `cross_bin` (CrossBinGroup items) names hardlink-group members living in other bin
+    directories; they are recorded (paths, identity, sha256) so `restore` relinks them to
+    the restored group head. Their bytes are not copied: the in-bin head's blob serves.
     The manifest is written last (tmp + replace), so a snapshot that dies midway
     leaves no manifest for `--undo` to trust.
     """
@@ -179,6 +208,7 @@ def snapshot(bin_dst: Path) -> Path:
             "entries": entries,
             "groups": groups,
             "fingerprint": _fingerprint_of(fp_names, _partition(scan)),
+            "cross_bin": _cross_bin_records(cross_bin, entries, sha_by_gid),
         }
         path = backup / MANIFEST_NAME
         _write_json_atomic(path, manifest)
@@ -276,6 +306,14 @@ def _place(tmp: Path, dest: Path, displaced: list[Path]) -> None:
     displaced.append(aside)
 
 
+def _displaced_name(path: Path, bin_dst: Path) -> str:
+    """`path` relative to `bin_dst` in posix form; an absolute path for a displaced cross-bin member."""
+    try:
+        return path.relative_to(bin_dst).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def _verify_blobs(manifest: dict[str, Any], backup: Path) -> None:
     sha_by_group: dict[str, str] = {}
     for name, entry in manifest["entries"].items():
@@ -289,6 +327,21 @@ def _verify_blobs(manifest: dict[str, Any], backup: Path) -> None:
             raise ManifestError(f"backup blob sha256 mismatch: {blob}")
 
 
+def _surviving_member(manifest: dict[str, Any], gid: int) -> Path | None:
+    """An outside member of group `gid` that is still a regular file holding its recorded bytes, so
+    restore links the group head to it and the member keeps its original file identity."""
+    for record in manifest.get("cross_bin") or []:
+        if record["group"] != gid:
+            continue
+        for member in record["members"]:
+            path = Path(member)
+            if path.is_symlink() or not path.is_file():
+                continue
+            if _sha256(path) == record["member_sha256"][member]:
+                return path
+    return None
+
+
 def restore(manifest_path: Path) -> int:
     """Restore the bin recorded in `manifest_path`; return the number of names restored.
 
@@ -300,10 +353,14 @@ def restore(manifest_path: Path) -> int:
     manifest_path = Path(manifest_path)
     backup = manifest_path.parent
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("schema") != SCHEMA:
+    if manifest.get("schema") not in _READABLE_SCHEMAS:
         raise ManifestError(f"unsupported manifest schema: {manifest.get('schema')!r}")
     bin_dst = Path(manifest["bin_dst"])
     _verify_blobs(manifest, backup)
+    for record in manifest.get("cross_bin") or []:
+        for member in record["members"]:
+            if not Path(member).parent.is_dir():
+                raise ManifestError(f"cross-bin member {member} has no parent directory; bin untouched")
     entries: dict[str, dict[str, Any]] = manifest["entries"]
     displaced: list[Path] = []
 
@@ -331,7 +388,13 @@ def restore(manifest_path: Path) -> int:
         if head.is_dir() and not head.is_symlink():
             _remove(head, displaced)
         tmp = bin_dst / f"{_TMP_PREFIX}{os.getpid()}-{gid}"
-        shutil.copyfile(backup / manifest["groups"][str(gid)], tmp)
+        survivor = _surviving_member(manifest, gid)
+        if os.path.lexists(tmp):
+            tmp.unlink()
+        if survivor is not None:
+            os.link(survivor, tmp)
+        else:
+            shutil.copyfile(backup / manifest["groups"][str(gid)], tmp)
         os.chmod(tmp, entries[names[0]]["mode"])
         _place(tmp, head, displaced)
         for name in names[1:]:
@@ -340,10 +403,31 @@ def restore(manifest_path: Path) -> int:
                 _remove(path, displaced)
             os.link(head, path)
 
+    cross_bin: list[dict[str, Any]] = manifest.get("cross_bin") or []
+    for record in cross_bin:
+        head = bin_dst / members[record["group"]][0]
+        for index, member in enumerate(record["members"]):
+            dest = Path(member)
+            head_identity = _xb.file_identity(head)
+            if head_identity is not None and _xb.file_identity(dest) == head_identity:
+                continue
+            tmp = dest.with_name(f"{_TMP_PREFIX}{os.getpid()}-x{record['group']}-{index}")
+            if os.path.lexists(tmp):
+                tmp.unlink()
+            os.link(head, tmp)
+            _place(tmp, dest, displaced)
+
     if fingerprint(bin_dst) != manifest["fingerprint"]:
         raise ManifestError(f"restore of {bin_dst} did not converge to the recorded fingerprint")
+    for record in cross_bin:
+        head_identity = _xb.file_identity(bin_dst / members[record["group"]][0])
+        for member in record["members"]:
+            if _sha256(Path(member)) != record["member_sha256"][member]:
+                raise ManifestError(f"cross-bin member {member} did not restore to its recorded bytes")
+            if head_identity is None or _xb.file_identity(member) != head_identity:
+                raise ManifestError(f"cross-bin member {member} is not relinked to its group head")
     if displaced:
-        manifest["displaced"] = [p.relative_to(bin_dst).as_posix() for p in displaced]
+        manifest["displaced"] = [_displaced_name(p, bin_dst) for p in displaced]
         _write_json_atomic(manifest_path, manifest)
     survivors: list[Path] = []
     for path in displaced:
@@ -355,7 +439,7 @@ def restore(manifest_path: Path) -> int:
                   file=sys.stderr)
     if survivors:
         manifest["status"] = "restored"
-        manifest["displaced"] = [p.relative_to(bin_dst).as_posix() for p in survivors]
+        manifest["displaced"] = [_displaced_name(p, bin_dst) for p in survivors]
         _write_json_atomic(manifest_path, manifest)
     else:
         shutil.rmtree(backup)

@@ -1978,6 +1978,87 @@ def _locate_existing_definition(content: str, key: str) -> dict | None:
     return None
 
 
+def _all_definition_sites(content: str, key: str) -> list[dict]:
+    """Return every string-scalar definition of ``key`` in ``content``, in file order.
+
+    Covers the quoted flat root key, the bare preamble key (undotted keys only) and
+    every table leaf under a matching ``[prefix]`` header. Each site carries
+    ``start``/``end`` (the matched span), ``prefix``/``suffix`` (the text kept around
+    the value), ``line`` (1-based) and ``shape`` (a human label for diagnostics).
+    """
+    sites: list[dict] = []
+
+    def _add(m: re.Match, shape: str, base: int = 0) -> None:
+        g1 = m.group(1)
+        key_pos = base + m.start() + (len(g1) - len(g1.lstrip()))
+        sites.append({
+            "start": base + m.start(),
+            "end": base + m.end(),
+            "prefix": g1,
+            "suffix": m.group(2),
+            "line": content.count("\n", 0, key_pos) + 1,
+            "shape": shape,
+        })
+
+    flat_pat = re.compile(
+        r'^([ \t]*"' + re.escape(key) + r'"[ \t]*=[ \t]*)(?:"[^"]*"|\'[^\']*\')([ \t]*(?:#[^\n]*)?)',
+        re.MULTILINE,
+    )
+    for m in flat_pat.finditer(content):
+        _add(m, "flat quoted root key")
+
+    if "." not in key:
+        nm_preamble = re.search(r"^\[", content, re.MULTILINE)
+        preamble = content[: nm_preamble.start() if nm_preamble else len(content)]
+        bare_pat = re.compile(
+            r'^([ \t]*' + re.escape(key) + r'[ \t]*=[ \t]*)(?:"[^"]*"|\'[^\']*\')([ \t]*(?:#[^\n]*)?)',
+            re.MULTILINE,
+        )
+        for m in bare_pat.finditer(preamble):
+            _add(m, "bare preamble key")
+
+    parts = key.split(".")
+    next_section_pat = re.compile(r"^\[", re.MULTILINE)
+    for i in range(len(parts) - 1, 0, -1):
+        prefix_parts = parts[:i]
+        leaf_path = ".".join(parts[i:])
+        h_pat, _aot = _build_header_pats(prefix_parts)
+        leaf_pat = re.compile(
+            r"^([ \t]*" + re.escape(leaf_path) + r"[ \t]*=[ \t]*)(?:\"[^\"]*\"|'[^']*')([ \t]*(?:#[^\n]*)?)",
+            re.MULTILINE,
+        )
+        for hm in h_pat.finditer(content):
+            section_start = hm.end()
+            nm = next_section_pat.search(content, section_start)
+            section_end = nm.start() if nm else len(content)
+            for lm in leaf_pat.finditer(content[section_start:section_end]):
+                _add(lm, f"table leaf under [{'.'.join(prefix_parts)}]", base=section_start)
+
+    sites.sort(key=lambda s: s["start"])
+    unique: list[dict] = []
+    for s in sites:
+        if unique and s["start"] < unique[-1]["end"]:
+            continue
+        unique.append(s)
+    return unique
+
+
+def _describe_definition_sites(content: str, key: str) -> str:
+    sites = _all_definition_sites(content, key)
+    if not sites:
+        return f"no string-scalar definition site of {key!r} was found"
+    return "definition sites of " + repr(key) + ": " + "; ".join(
+        f"line {s['line']} ({s['shape']})" for s in sites
+    )
+
+
+def _rewrite_all_definitions(content: str, key: str, value_literal: str) -> str:
+    """Replace the value on every definition site of ``key`` (later sites first so spans hold)."""
+    for s in reversed(_all_definition_sites(content, key)):
+        content = content[: s["start"]] + s["prefix"] + value_literal + s["suffix"] + content[s["end"]:]
+    return content
+
+
 def _locate_existing_array_span(content: str, key: str) -> dict | None:
     parts = key.split(".")
 
@@ -2962,23 +3043,8 @@ def cmd_set(args: argparse.Namespace) -> int:
         action = "added"
     else:
         kind = update_result["kind"]
-        if kind == "flat":
-            m = update_result["match"]
-            new_content = (
-                content[:m.start()]
-                + m.group(1) + value_literal + m.group(2)
-                + content[m.end():]
-            )
-            action = "updated"
-        elif kind == "table-leaf":
-            abs_start = update_result["abs_start"]
-            abs_end = update_result["abs_end"]
-            leaf_m = update_result["leaf_match"]
-            new_content = (
-                content[:abs_start]
-                + leaf_m.group(1) + value_literal + leaf_m.group(2)
-                + content[abs_end:]
-            )
+        if kind in ("flat", "table-leaf"):
+            new_content = _rewrite_all_definitions(content, key, value_literal)
             action = "updated"
         elif kind == "table-header-only":
             section_start = update_result["section_start"]
@@ -3016,6 +3082,7 @@ def cmd_set(args: argparse.Namespace) -> int:
         print(
             f"machine-local: refusing to write — post-build round-trip read of "
             f"{key!r} returned {resolved!r}, expected {value!r}. "
+            f"Existing {_describe_definition_sites(content, key)}. "
             "Likely cause: the registry contains a definition shape this writer "
             "does not yet handle, leaving a stale value still in scope. "
             "File a report and edit the registry by hand for now.",
@@ -3032,6 +3099,20 @@ def cmd_set(args: argparse.Namespace) -> int:
 
     print(f"machine-local: {action} {key!r} = {value!r} in {target_path}")
     return 0
+
+
+def _excise_site(content: str, line_start: int, match_end: int) -> str:
+    """Remove the line holding a definition span, plus a directly preceding comment line."""
+    line_end_pos = content.find("\n", match_end)
+    line_end = line_end_pos + 1 if line_end_pos != -1 else len(content)
+    remove_start = line_start
+    if line_start > 0:
+        prev_nl = content.rfind("\n", 0, line_start - 1)
+        prev_line_start = 0 if prev_nl == -1 else prev_nl + 1
+        prev_line = content[prev_line_start : line_start - 1]
+        if prev_line.strip().startswith("#"):
+            remove_start = prev_line_start
+    return content[:remove_start] + content[line_end:]
 
 
 def _remove_key(content: str, key: str) -> tuple[str, str | None]:
@@ -3054,16 +3135,12 @@ def _remove_key(content: str, key: str) -> tuple[str, str | None]:
     kind = locate["kind"]
 
     def _excise(line_start: int, match_end: int) -> str:
-        line_end_pos = content.find("\n", match_end)
-        line_end = line_end_pos + 1 if line_end_pos != -1 else len(content)
-        remove_start = line_start
-        if line_start > 0:
-            prev_nl = content.rfind("\n", 0, line_start - 1)
-            prev_line_start = 0 if prev_nl == -1 else prev_nl + 1
-            prev_line = content[prev_line_start : line_start - 1]
-            if prev_line.strip().startswith("#"):
-                remove_start = prev_line_start
-        return content[:remove_start] + content[line_end:]
+        return _excise_site(content, line_start, match_end)
+
+    if kind in ("flat", "table-leaf") and len(_all_definition_sites(content, key)) > 1:
+        for s in reversed(_all_definition_sites(content, key)):
+            content = _excise_site(content, s["start"], s["end"])
+        return content, old_value
 
     if kind == "flat":
         m = locate["match"]
@@ -3257,7 +3334,8 @@ def cmd_unset(args: argparse.Namespace) -> int:
     if _flatten_nested(reparsed).get(key) is not None:
         print(
             f"machine-local: unset: refusing to write — post-removal round-trip "
-            f"read of {key!r} still resolves in {target_path}. Likely cause: a "
+            f"read of {key!r} still resolves in {target_path}. "
+            f"Existing {_describe_definition_sites(content, key)}. Likely cause: a "
             "duplicate definition this writer did not detect. File a report and "
             "edit the registry by hand for now.",
             file=sys.stderr,

@@ -45,3 +45,15 @@ def test_mark_halted_stamps_a_given_marker_lacking_one_and_keeps_a_stamped_one(r
     assert halted_run.read_strict(rd)["resume_command"] == halt_pauses.resume_command_for(RUN)
     halted_run.mark_halted(rd, REL, {"sizing_rel": REL, "resume_command": "custom resume"})
     assert halted_run.read_strict(rd)["resume_command"] == "custom resume"
+
+
+def test_an_unsized_halt_stamps_the_resubmit_guidance_and_a_sized_one_keeps_resume_paused(repo: Path) -> None:
+    unsized = record_dir(repo, "warp-2026-12-08-unsized-20261208T000000-cccccc")
+    unsized.mkdir(parents=True)
+    (unsized / "relayed-ask.md").write_text("the original ask", encoding="utf-8")
+    halted_run.write_halt_marker(unsized, halted="criterion_not_met", sizing_rel=None)
+    stamped = halted_run.read_strict(unsized)["resume_command"]
+    assert halt_pauses.RESUME_PAUSED_OP not in stamped and "engine_ask.submit" in stamped
+    sized = record_dir(repo, RUN)
+    halted_run.write_halt_marker(sized, halted="criterion_not_met", sizing_rel=REL)
+    assert halted_run.read_strict(sized)["resume_command"] == halt_pauses.resume_command_for(RUN)

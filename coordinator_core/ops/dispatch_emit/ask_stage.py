@@ -2357,7 +2357,7 @@ def stage(
     # Row-only writes (absent from the sizing freeze) are frozen here too, not skipped: a partial
     # first freeze must not leave them captured live after a stage-owned collision.
     preimages.update(_freeze_write_preimages(
-        root, run_sizing_rel, record, [w for r in rows for w in r.writes if w not in preimages]
+        root, run_sizing_rel, record, [w for r in rows for w in _declared_writes(r) if w not in preimages]
     ))
     # Split, not refuse: runtime_cap is CPU-dependent and a refusal would halt hands-off runs.
     with leg("waves"):

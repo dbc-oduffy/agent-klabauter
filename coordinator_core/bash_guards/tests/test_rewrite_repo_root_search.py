@@ -230,3 +230,28 @@ def test_registered_at_advisory_rewrite_band():
     assert len(entries) == 1
     assert entries[0].band == GuardBand.ADVISORY_REWRITE.value
     assert entries[0].fail_closed is False
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo hi | rg hi",
+    "pytest x 2>&1 | grep -E 'FAILED|passed' | head",
+    "git show HEAD | rg -o pat",
+    "x |& rg pat",
+    "x | grep -rn pat",
+    "x | rg -n pat | head",
+])
+def test_pipe_fed_pathless_search_is_untouched(repo, cmd):
+    assert _run(cmd, repo) is None
+
+
+@pytest.mark.parametrize("cmd,expected", [
+    ("rg pat", "git grep pat"),
+    ("rg pat .", "git grep pat"),
+    ("grep -r pat", "git grep pat"),
+    ("x | rg pat .", "x | git grep pat"),
+    ("x || rg pat", "x || git grep pat"),
+    ("x && rg pat", "x && git grep pat"),
+    ("rg pat | head", "git grep pat | head"),
+])
+def test_unfed_or_pathed_search_is_still_rewritten(repo, cmd, expected):
+    assert _new(cmd, repo) == expected

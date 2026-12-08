@@ -229,12 +229,13 @@ def __getattr__(name) -> tuple:
 
 # Copied when present beside this installer; the peer doctrine names its installed path.
 MUSE_DRAIN = "unimatrix-muse-hook-drain.py"
+MUSE_COORDINATOR = "muse-coordinator.py"
 VIBE_DRAIN = "unimatrix-vibe-hook-preagent-drain.py"
 VIBE_SESSIONSTART_SCRIPT = "unimatrix-vibe-hook-sessionstart.py"
 VIBE_WAKE_SCRIPT = "unimatrix-peer-vibe.py"
 VIBE_BOOT = "unimatrix-vibe-hook-boot.py"
 STATUS_COPY_SCRIPTS = ("statusline-copy.py", "statusline-copy.cmd")
-OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT, *STATUS_COPY_SCRIPTS)
+OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, MUSE_COORDINATOR, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT, *STATUS_COPY_SCRIPTS)
 SEND_SCRIPT = "unimatrix-send.py"
 
 PEER_DOCTRINE_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "unimatrix" / "peer-doctrine.md"
@@ -4398,6 +4399,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     hp = codex_hooks_path()
     from coordinator_core.install import host_install_codex
+    from coordinator_core.install.host_targets import MCP_SERVER_NAME
     if not host_present("codex"):
         print("Codex runtime: codex CLI absent; install Codex then rerun coordinator-install", file=out)
         return 7
@@ -4472,11 +4474,11 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
             print(f"Codex runtime: incomplete: {', '.join(missing)}", file=out)
             return 7
         mcp = host_install_codex.apply()
-        print(f"Codex runtime: example-retrieval-repo MCP {mcp.mcp}", file=out)
+        print(f"Codex runtime: {MCP_SERVER_NAME} MCP {mcp.mcp}", file=out)
         for line in mcp.notes:
             print(f"Codex runtime: {line}", file=out)
         if mcp.mcp == "drift":
-            print("Codex runtime: example-retrieval-repo MCP entry is operator-owned and left as found; confirm it reaches example-retrieval-repo", file=out)
+            print(f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}", file=out)
         if mcp.mcp not in ("written", "current", "present", "replaced", "drift"):
             return 7
         foreign_left = mcp.mcp == "drift"
@@ -4484,7 +4486,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Codex runtime: {exc}", file=out)
         return 7
-    print("Codex runtime enrolled; example-retrieval-repo MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
+    print(f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
     return 0
 
 

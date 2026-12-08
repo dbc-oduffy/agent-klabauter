@@ -57,6 +57,11 @@ class ContainedRunReceipt:
     `active_processes` None means unknown (query failed or skipped) and is never coerced to 0.
     POSIX cannot count a group's members without external enumeration, so a non-empty group at the
     drain timeout reads 1 (at least one member).
+
+    `executed` False means the child was refused before it ran any code and `failure` names the
+    step (one of `FAIL_CLOSED_STEPS`, suffixed `+terminate` when the suspended child could not be
+    terminated). `pid` and `birth_time` (process creation time, integer ns since the Unix epoch)
+    identify the child; `birth_time` None means the OS gave no creation time.
     """
 
     platform: str
@@ -65,9 +70,32 @@ class ContainedRunReceipt:
     active_processes: int | None
     query_ok: bool
     queried_before_release: bool
+    executed: bool = True
+    failure: str | None = None
+    pid: int | None = None
+    birth_time: int | None = None
 
     def clean(self) -> bool:
-        return self.query_ok and self.queried_before_release and self.active_processes == 0
+        return (
+            self.executed
+            and self.query_ok
+            and self.queried_before_release
+            and self.active_processes == 0
+        )
+
+
+FAIL_CLOSED_STEPS = (
+    "job-assign",
+    "job-membership",
+    "affinity-apply",
+    "affinity-readback",
+    "birth-time",
+    "pre-dispatch-hook",
+    "resume",
+)
+
+CREATE_NO_WINDOW = 0x08000000
+CREATE_SUSPENDED = 0x00000004
 
 if IS_WINDOWS:
     import ctypes.wintypes as wintypes
@@ -76,8 +104,6 @@ if IS_WINDOWS:
 
     JobObjectExtendedLimitInformation = 9
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-    CREATE_NO_WINDOW = 0x08000000
-    CREATE_SUSPENDED = 0x00000004
     TH32CS_SNAPTHREAD = 0x00000004
     THREAD_SUSPEND_RESUME = 0x0002
 
@@ -281,6 +307,77 @@ if IS_WINDOWS:
         if mask and not _kernel32.SetProcessAffinityMask(process_handle, mask):
             raise ctypes.WinError(ctypes.get_last_error())
 
+    _kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    _kernel32.IsProcessInJob.restype = wintypes.BOOL
+    _kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    _kernel32.GetProcessTimes.restype = wintypes.BOOL
+    _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.TerminateProcess.restype = wintypes.BOOL
+
+    _FILETIME_UNIX_EPOCH_100NS = 116444736000000000
+
+    def _popen_suspended(cmd, cwd=None, stdin_pipe=False) -> "subprocess.Popen":
+        """Start `cmd` CREATE_SUSPENDED with piped stdout/stderr (and stdin when `stdin_pipe`)."""
+        return subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.PIPE if stdin_pipe else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=CREATE_NO_WINDOW | CREATE_SUSPENDED,
+        )
+
+    def _verify_in_job(job, process_handle) -> bool:
+        """True when the process is a member of `job`: IsProcessInJob, else the Job's pid list."""
+        result = wintypes.BOOL()
+        if _kernel32.IsProcessInJob(process_handle, job, ctypes.byref(result)):
+            return bool(result.value)
+        pid = _kernel32.GetProcessId(process_handle)
+        return bool(pid) and int(pid) in _job_pids(job)
+
+    def _apply_hard_affinity(process_handle, mask: int) -> None:
+        if not _kernel32.SetProcessAffinityMask(process_handle, int(mask)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def _read_affinity(process_handle) -> int:
+        proc_mask = ctypes.c_size_t()
+        sys_mask = ctypes.c_size_t()
+        if not _kernel32.GetProcessAffinityMask(
+            process_handle, ctypes.byref(proc_mask), ctypes.byref(sys_mask)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(proc_mask.value)
+
+    def _process_birth_time(process_handle) -> int:
+        """Process creation time as integer ns since the Unix epoch (FILETIME is 100ns since 1601)."""
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not _kernel32.GetProcessTimes(
+            process_handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        ticks = (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+        return (ticks - _FILETIME_UNIX_EPOCH_100NS) * 100
+
+    def _terminate_suspended(process_handle) -> None:
+        if not _kernel32.TerminateProcess(process_handle, TIMEOUT_RC):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def _terminate_job(job, exit_code: int) -> None:
+        _kernel32.TerminateJobObject(job, exit_code)
+
+    def _close_handle(handle) -> None:
+        _kernel32.CloseHandle(handle)
+
     def _resume_suspended_process(pid: int) -> None:
         """Resume every thread of a CREATE_SUSPENDED process by pid.
 
@@ -321,6 +418,26 @@ if IS_WINDOWS:
                 raise RuntimeError(f"no threads found for suspended pid {pid}")
         finally:
             _kernel32.CloseHandle(snap)
+
+    _kernel32.GetProcessId.argtypes = [wintypes.HANDLE]
+    _kernel32.GetProcessId.restype = wintypes.DWORD
+
+else:
+
+    def _win32_only(*_args, **_kwargs) -> None:
+        raise OSError("Windows Job Object API is unavailable on this host")
+
+    _create_kill_on_close_job = _win32_only
+    _assign_to_job = _win32_only
+    _resume_suspended_process = _win32_only
+    _popen_suspended = _win32_only
+    _verify_in_job = _win32_only
+    _apply_hard_affinity = _win32_only
+    _read_affinity = _win32_only
+    _process_birth_time = _win32_only
+    _terminate_suspended = _win32_only
+    _terminate_job = _win32_only
+    _close_handle = _win32_only
 
 
 def derive_worker_cap() -> int:
@@ -499,6 +616,7 @@ def _kill_child(proc) -> bool:
 
 _PROC_STAT_SESSION_FIELD = 3
 _PROC_STAT_UTIME_FIELD = 11
+_PROC_STAT_STARTTIME_FIELD = 19
 
 
 def _session_cpu_seconds(sid: int) -> float | None:
@@ -643,16 +761,43 @@ def run_contained(cmd, timeout, cwd=None, stdin_data=None) -> tuple[int, bytes, 
 
 
 def run_contained_with_receipt(
-    cmd, timeout, cwd=None, stdin_data=None
+    cmd,
+    timeout,
+    cwd=None,
+    stdin_data=None,
+    *,
+    affinity_mask: int | None = None,
+    on_pre_dispatch: Callable[[int, int], None] | None = None,
 ) -> tuple[int, bytes, bytes, ContainedRunReceipt]:
     """Run `cmd` contained; returns `(rc, stdout, stderr, ContainedRunReceipt)`.
 
     The receipt comes from the Job handle (Windows) or process group (POSIX) this call owns,
     queried before that handle or group is released. A failed query reads `active_processes` None.
+
+    Fail-closed start: the child is created held (suspended on Windows, gated before exec on POSIX)
+    and released only after (1) it is enrolled in the runner-owned Job or group and membership is
+    verified, (2) `affinity_mask` (a cpu bit mask) is applied and read back equal when given, and
+    (3) `on_pre_dispatch(pid, birth_time)` returned when given. Any failure terminates the held
+    child, never releases it, and returns `(TIMEOUT_RC, b"", b"", receipt)` with
+    `receipt.executed` False and `receipt.failure` one of `FAIL_CLOSED_STEPS`.
     """
     if IS_WINDOWS:
-        return _run_contained_windows(cmd, timeout, cwd=cwd, stdin_data=stdin_data)
-    return _run_contained_posix(cmd, timeout, cwd=cwd, stdin_data=stdin_data)
+        return _run_contained_windows(
+            cmd,
+            timeout,
+            cwd=cwd,
+            stdin_data=stdin_data,
+            affinity_mask=affinity_mask,
+            on_pre_dispatch=on_pre_dispatch,
+        )
+    return _run_contained_posix(
+        cmd,
+        timeout,
+        cwd=cwd,
+        stdin_data=stdin_data,
+        affinity_mask=affinity_mask,
+        on_pre_dispatch=on_pre_dispatch,
+    )
 
 
 if IS_WINDOWS:
@@ -694,24 +839,108 @@ if IS_WINDOWS:
                 return active, total
             time.sleep(RECEIPT_DRAIN_POLL_S)
 
+else:
 
-def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
+    def _job_accounting(job) -> tuple[int | None, int | None]:
+        return None, None
+
+    def _job_pids(job) -> set[int]:
+        return set()
+
+    def _drain_job(job) -> tuple[int | None, int | None]:
+        return _job_accounting(job)
+
+
+def _close_pipes(proc) -> None:
+    for pipe in (proc.stdout, proc.stderr, proc.stdin):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+
+
+def _admit_windows(job, proc, affinity_mask, on_pre_dispatch) -> tuple[str | None, int | None]:
+    """Steps 2-5 for a suspended `proc`: `(failed_step_or_None, birth_time)`.
+
+    A failure at step "resume" may follow a partial resume, so `executed=False` there is a
+    best-effort claim; the caller still terminates the child and the Job.
+    """
+    step = "job-assign"
+    birth = None
+    handle = int(proc._handle)
+    try:
+        _assign_to_job(job, handle)
+        step = "job-membership"
+        if not _verify_in_job(job, handle):
+            raise OSError("child is not a member of the runner Job")
+        if affinity_mask is not None:
+            step = "affinity-apply"
+            _apply_hard_affinity(handle, affinity_mask)
+            step = "affinity-readback"
+            if _read_affinity(handle) != affinity_mask:
+                raise OSError("affinity readback differs from the requested mask")
+        step = "birth-time"
+        try:
+            birth = _process_birth_time(handle)
+        except OSError:
+            birth = None
+        if birth is None and on_pre_dispatch is not None:
+            raise OSError("no process birth time to bind")
+        if on_pre_dispatch is not None:
+            step = "pre-dispatch-hook"
+            on_pre_dispatch(proc.pid, birth)
+        step = "resume"
+        _resume_suspended_process(proc.pid)
+    except Exception:
+        return step, birth
+    return None, birth
+
+
+def _run_contained_windows(
+    cmd, timeout, cwd=None, stdin_data=None, affinity_mask=None, on_pre_dispatch=None
+) -> tuple:
     job = _create_kill_on_close_job()
     proc = None
     pids: set[int] = set()
     try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            stdin=subprocess.PIPE if stdin_data is not None else None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            creationflags=CREATE_NO_WINDOW | CREATE_SUSPENDED,
-        )
-        try:
-            _assign_to_job(job, int(proc._handle))
-        finally:
-            _resume_suspended_process(proc.pid)
+        proc = _popen_suspended(cmd, cwd=cwd, stdin_pipe=stdin_data is not None)
+        failed, birth = _admit_windows(job, proc, affinity_mask, on_pre_dispatch)
+        if failed is not None:
+            terminate_failed = False
+            try:
+                _terminate_suspended(int(proc._handle))
+            except Exception:
+                terminate_failed = True
+            if failed != "job-assign":
+                try:
+                    pids |= _job_pids(job)
+                except Exception:
+                    pass
+            if terminate_failed:
+                _close_pipes(proc)
+            else:
+                try:
+                    proc.communicate(timeout=5)
+                except Exception:
+                    _close_pipes(proc)
+            try:
+                active, total = _drain_job(job)
+            except Exception:
+                active, total = None, None
+            receipt = ContainedRunReceipt(
+                platform="win32-job",
+                enrolled_pids=tuple(sorted(pids)),
+                total_processes=total,
+                active_processes=active,
+                query_ok=active is not None,
+                queried_before_release=True,
+                executed=False,
+                failure=failed + ("+terminate" if terminate_failed else ""),
+                pid=proc.pid,
+                birth_time=birth,
+            )
+            return TIMEOUT_RC, b"", b"", receipt
         pids |= _job_pids(job)
         rc = None
         try:
@@ -719,20 +948,15 @@ def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
             rc = proc.returncode
         except subprocess.TimeoutExpired:
             pids |= _job_pids(job)
-            _kernel32.TerminateJobObject(job, TIMEOUT_RC)
+            _terminate_job(job, TIMEOUT_RC)
             try:
                 stdout, stderr = proc.communicate(timeout=5)
             except Exception:
                 stdout, stderr = b"", b""
-                for pipe in (proc.stdout, proc.stderr, proc.stdin):
-                    if pipe is not None:
-                        try:
-                            pipe.close()
-                        except Exception:
-                            pass
+                _close_pipes(proc)
             rc = TIMEOUT_RC
         pids |= _job_pids(job)
-        _kernel32.TerminateJobObject(job, TIMEOUT_RC)
+        _terminate_job(job, TIMEOUT_RC)
         active, total = _drain_job(job)
         receipt = ContainedRunReceipt(
             platform="win32-job",
@@ -741,10 +965,12 @@ def _run_contained_windows(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
             active_processes=active,
             query_ok=active is not None,
             queried_before_release=True,
+            pid=proc.pid,
+            birth_time=birth,
         )
         return rc, stdout, stderr, receipt
     finally:
-        _kernel32.CloseHandle(job)
+        _close_handle(job)
         if proc is not None and proc.poll() is None:
             try:
                 _kill_child(proc)
@@ -773,21 +999,139 @@ def _drain_pgroup(pgid: int) -> int | None:
         time.sleep(RECEIPT_DRAIN_POLL_S)
 
 
-def _run_contained_posix(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
+# invariant: CPython's POSIX Popen returns only after the child execs, so the hold cannot be a
+# preexec_fn that waits on the parent; the child execs this trampoline and execs the command
+# only on the go byte.
+_GATE_GO = b"g"
+_GATE_SRC = (
+    "import os, sys\n"
+    "fd = int(sys.argv[1])\n"
+    "cmd = sys.argv[2:]\n"
+    "try:\n"
+    "    byte = os.read(fd, 1)\n"
+    "except OSError:\n"
+    "    byte = b''\n"
+    f"if byte != {_GATE_GO!r}:\n"
+    f"    os._exit({TIMEOUT_RC})\n"
+    "os.close(fd)\n"
+    "os.execvp(cmd[0], cmd)\n"
+)
+
+
+def _posix_birth_time(pid: int) -> int | None:
+    """Process creation time in integer ns since the Unix epoch: /proc on Linux, psutil elsewhere, else None."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            rest = fh.read().rsplit(b")", 1)[1].split()
+        start_ticks = int(rest[_PROC_STAT_STARTTIME_FIELD])
+        with open("/proc/stat", "rb") as fh:
+            btime = next(int(line.split()[1]) for line in fh if line.startswith(b"btime "))
+        return btime * 10**9 + start_ticks * 10**9 // os.sysconf("SC_CLK_TCK")
+    except (OSError, IndexError, ValueError, StopIteration):
+        pass
+    try:
+        import psutil
+
+        return int(psutil.Process(pid).create_time() * 1e9)
+    except Exception:
+        return None
+
+
+def _mask_cpus(mask: int) -> set[int]:
+    return {i for i in range(max(int(mask), 0).bit_length()) if mask >> i & 1}
+
+
+def _admit_posix(pid, affinity_mask, on_pre_dispatch) -> tuple[str | None, int | None]:
+    """Steps 2-4 for the gated child `pid`: `(failed_step_or_None, birth_time)`; never releases the gate."""
+    step = "job-membership"
+    birth = None
+    try:
+        if os.getpgid(pid) != pid:
+            raise OSError("child is not the leader of its own process group")
+        if affinity_mask is not None:
+            step = "affinity-apply"
+            if not (hasattr(os, "sched_setaffinity") and hasattr(os, "sched_getaffinity")):
+                raise OSError("this host cannot set cpu affinity")
+            cpus = _mask_cpus(affinity_mask)
+            os.sched_setaffinity(pid, cpus)
+            step = "affinity-readback"
+            if set(os.sched_getaffinity(pid)) != cpus:
+                raise OSError("affinity readback differs from the requested mask")
+        step = "birth-time"
+        birth = _posix_birth_time(pid)
+        if birth is None and on_pre_dispatch is not None:
+            raise OSError("no process birth time to bind")
+        if on_pre_dispatch is not None:
+            step = "pre-dispatch-hook"
+            on_pre_dispatch(pid, birth)
+    except Exception:
+        return step, birth
+    return None, birth
+
+
+def _run_contained_posix(
+    cmd, timeout, cwd=None, stdin_data=None, affinity_mask=None, on_pre_dispatch=None
+) -> tuple:
+    import shutil
+
     from coordinator_core.win_portability import no_console_creationflags
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        stdin=subprocess.PIPE if stdin_data is not None else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        **no_console_creationflags(),
-    )
+    probe = str(cmd[0])
+    if cwd is not None and os.sep in probe and not os.path.isabs(probe):
+        probe = os.path.join(cwd, probe)
+    if shutil.which(probe) is None:
+        raise FileNotFoundError(f"contained command not found: {cmd[0]!r}")
+    gate_r, gate_w = os.pipe()
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _GATE_SRC, str(gate_r), *cmd],
+            cwd=cwd,
+            stdin=subprocess.PIPE if stdin_data is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=(gate_r,),
+            **no_console_creationflags(),
+        )
+    except BaseException:
+        os.close(gate_w)
+        raise
+    finally:
+        os.close(gate_r)
     # invariant: the new session makes pgid == proc.pid; read it now, since getpgid fails once communicate reaps the leader.
     pgid = proc.pid
     try:
+        failed, birth = _admit_posix(proc.pid, affinity_mask, on_pre_dispatch)
+        if failed is None:
+            try:
+                os.write(gate_w, _GATE_GO)
+            except OSError:
+                failed = "resume"
+        os.close(gate_w)
+        gate_w = -1
+        if failed is not None:
+            try:
+                _killpg_guarded(pgid)
+            except OSError:
+                pass
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                _close_pipes(proc)
+            active = _drain_pgroup(pgid)
+            receipt = ContainedRunReceipt(
+                platform="posix-pgroup",
+                enrolled_pids=(pgid,),
+                total_processes=None,
+                active_processes=active,
+                query_ok=active is not None,
+                queried_before_release=True,
+                executed=False,
+                failure=failed,
+                pid=proc.pid,
+                birth_time=birth,
+            )
+            return TIMEOUT_RC, b"", b"", receipt
         try:
             stdout, stderr = proc.communicate(input=stdin_data, timeout=timeout)
             rc = proc.returncode
@@ -816,9 +1160,13 @@ def _run_contained_posix(cmd, timeout, cwd=None, stdin_data=None) -> tuple:
             active_processes=active,
             query_ok=active is not None,
             queried_before_release=True,
+            pid=proc.pid,
+            birth_time=birth,
         )
         return rc, stdout, stderr, receipt
     finally:
+        if gate_w >= 0:
+            os.close(gate_w)
         if proc.poll() is None:
             try:
                 _kill_child(proc)
@@ -941,6 +1289,28 @@ def self_test(hard_expiry: float = 25.0) -> dict:
         results["contained_survivors"] = contained_survivors
         results["contained_leaked"] = contained_survivors > 0
 
+        marker = os.path.join(managed_tempdir(), f"diag-fail-closed-{uuid.uuid4().hex}")
+
+        def refuse(_pid: int, _birth: int) -> None:
+            raise RuntimeError("self-test pre-dispatch refusal")
+
+        _rc, _out, _err, refused = run_contained_with_receipt(
+            [sys.executable, "-c", f"open({marker!r}, 'w').close()"],
+            timeout=10,
+            on_pre_dispatch=refuse,
+        )
+        time.sleep(0.5)
+        results["fail_closed_receipt"] = refused
+        results["fail_closed_ok"] = (
+            refused.executed is False
+            and refused.failure == "pre-dispatch-hook"
+            and not os.path.exists(marker)
+        )
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+
         # negative-spec: an UNCOUNTABLE result is not a CLEAN one. Both counters
         # return -1 when neither psutil nor the platform text-enumeration fallback
         # can answer, and `-1 > 0` is False -- so a failed enumeration would render
@@ -956,6 +1326,7 @@ def self_test(hard_expiry: float = 25.0) -> dict:
             and bool(results["naive_leaked"])
             and not results["contained_leaked"]
             and receipt.clean()
+            and results["fail_closed_ok"]
         )
 
         time.sleep(hard_expiry + 2)
@@ -992,6 +1363,11 @@ def _print_table(results: dict) -> None:
         f"query_ok {receipt.query_ok} "
         f"queried_before_release {receipt.queried_before_release} "
         f"enrolled_pids {list(receipt.enrolled_pids)}"
+    )
+    refused = results["fail_closed_receipt"]
+    print(
+        f"{'fail-closed':<12} {'holds' if results['fail_closed_ok'] else 'BROKEN'} "
+        f"executed {refused.executed} failure {refused.failure}"
     )
     print()
     if results.get("enumeration_failed"):

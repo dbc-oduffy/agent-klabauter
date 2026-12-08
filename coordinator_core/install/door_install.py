@@ -2316,12 +2316,20 @@ def main(argv: Optional[list] = None) -> int:
             "path the prebuilt was built with to compare like with like."
         ),
     )
+    parser.add_argument(
+        "--also-bin", type=Path, action="append", default=[], metavar="PATH",
+        help=(
+            "An extra bin directory to search for hardlink-group members outside --bin-dst "
+            "(repeatable). Both settings homes' bin directories are always searched."
+        ),
+    )
     args = parser.parse_args(argv)
 
     if args.undo is not None:
         return _run_undo(args.undo, args.bin_dst)
     if args.bin_dst is None or args.engine_root is None:
         parser.error("--bin-dst and --engine-root are required unless --undo is given")
+    from coordinator_core.install import door_install_crossbin as crossbin
 
     if args.verify_reproducible:
         # `python_bin` is threaded through rather than left to default. Without
@@ -2347,8 +2355,11 @@ def main(argv: Optional[list] = None) -> int:
             )
             return 1
 
+    others = crossbin.known_bin_dirs(args.bin_dst, args.also_bin)
+    groups = crossbin.discover_cross_bin_groups(args.bin_dst, others)
+
     if args.check_only:
-        _print_check_footprint(args.bin_dst, args.engine_root)
+        _print_check_footprint(args.bin_dst, args.engine_root, groups, others)
         try:
             dest = install_door(args.bin_dst, args.engine_root, check_only=True)
         except DoorInstallError as exc:
@@ -2356,7 +2367,7 @@ def main(argv: Optional[list] = None) -> int:
             return 1
         print(f"[door-install] installed at {dest}")
         return 0
-    return _run_apply(args.bin_dst, args.engine_root)
+    return _run_apply(args.bin_dst, args.engine_root, groups, others)
 
 
 def _manifest_backup_prefix() -> str:
@@ -2392,9 +2403,63 @@ def _footprint_lines(footprint: dict, bin_dst: Path) -> "list[str]":
     return lines
 
 
-def _print_check_footprint(bin_dst: Path, engine_root: Path) -> None:
-    """Runs the install against a throwaway mirror of `bin_dst` and prints what it changed;
-    the real bin is only read."""
+def _link_count(path: Path) -> int:
+    """Link count the filesystem reports for `path` (NumberOfLinks on NTFS, st_nlink on POSIX).
+    Module-level so tests seam it."""
+    return os.lstat(path).st_nlink
+
+
+def _cross_bin_problems(groups, bin_dst: Path, others=()) -> "list[str]":
+    """One line per reason apply must refuse, decided from metadata only: an outside member that is
+    not writable or sits on another volume, and any identity among `bin_dst`'s files whose reported
+    link count exceeds the names found across `bin_dst` and `others` (an unaccounted alias, even one
+    that formed no group)."""
+    from coordinator_core.install import door_install_crossbin as crossbin
+
+    bin_dst = Path(bin_dst)
+    problems = [f"{reason} {member}" for member, reason in crossbin.uncoverable(groups, bin_dst)]
+    inside: dict = {}
+    for path in crossbin.regular_files(bin_dst):
+        ident = crossbin.file_identity(path)
+        if ident is not None:
+            inside.setdefault(ident, []).append(path)
+    outside_count = {g.identity: len(g.outside) for g in groups}
+    for ident, paths in sorted(inside.items()):
+        try:
+            reported = _link_count(paths[0])
+        except OSError:
+            continue
+        found = len(paths) + outside_count.get(ident, 0)
+        if reported > found:
+            found += crossbin.residue_link_count(ident, [bin_dst, *others])
+        if reported > found:
+            problems.append(
+                f"unaccounted alias {ident[0]}:{ident[1]}: {reported - found} link(s) not found in known bins"
+            )
+    return problems
+
+
+def _cross_bin_members(groups, bin_dst: Path) -> "list[str]":
+    members: list = []
+    for g in groups:
+        members.extend(str(Path(bin_dst) / n) for n in g.in_bin)
+        members.extend(str(m) for m in g.outside)
+    return members
+
+
+def _cross_bin_lines(groups, bin_dst: Path, others=()) -> "list[str]":
+    lines = [
+        f"[door-install]   cross-bin group {g.identity[0]}:{g.identity[1]} ({len(g.in_bin)} in bin): "
+        + ", ".join(str(m) for m in g.outside)
+        for g in groups
+    ]
+    lines.extend(f"[door-install]   cross-bin group cannot be covered: {p}" for p in _cross_bin_problems(groups, bin_dst, others))
+    return lines
+
+
+def _print_check_footprint(bin_dst: Path, engine_root: Path, groups=(), others=()) -> None:
+    """Runs the install against a throwaway mirror of `bin_dst` and prints what it changed, then
+    the cross-bin hardlink groups `groups` and any that apply would refuse; the real bin is only read."""
     from coordinator_core.install import door_install_manifest as manifest_mod
     from coordinator_core.temp_layout import managed_temp_dir
 
@@ -2417,6 +2482,8 @@ def _print_check_footprint(bin_dst: Path, engine_root: Path) -> None:
         footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(sim))
     for line in _footprint_lines(footprint, bin_dst):
         print(line)
+    for line in _cross_bin_lines(groups, bin_dst, others):
+        print(line)
 
 
 def _undo_command(manifest: Path) -> str:
@@ -2427,7 +2494,9 @@ def _run_undo(manifest: Path, bin_dst: Optional[Path]) -> int:
     from coordinator_core.install import door_install_manifest as manifest_mod
 
     try:
-        recorded = Path(json.loads(Path(manifest).read_text(encoding="utf-8"))["bin_dst"])
+        record = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        recorded = Path(record["bin_dst"])
+        recorded_members = [m for rec in record.get("cross_bin") or [] for m in rec["members"]]
     except (OSError, ValueError, KeyError) as exc:
         print(f"[door-install] cannot read manifest {manifest}: {exc}", file=sys.stderr)
         return 1
@@ -2436,6 +2505,8 @@ def _run_undo(manifest: Path, bin_dst: Optional[Path]) -> int:
         return 1
     try:
         _refuse_live_bin_under_test(recorded)
+        for member in recorded_members:
+            _refuse_live_bin_under_test(Path(member))
         count = manifest_mod.restore(manifest)
     except (DoorInstallError, manifest_mod.ManifestError, OSError) as exc:
         print(f"[door-install] undo failed: {exc}", file=sys.stderr)
@@ -2444,7 +2515,7 @@ def _run_undo(manifest: Path, bin_dst: Optional[Path]) -> int:
     return 0
 
 
-def _run_apply(bin_dst: Path, engine_root: Path) -> int:
+def _run_apply(bin_dst: Path, engine_root: Path, groups=(), others=()) -> int:
     from coordinator_core.install import door_install_manifest as manifest_mod
 
     bin_dst, engine_root = Path(bin_dst), Path(engine_root)
@@ -2460,39 +2531,90 @@ def _run_apply(bin_dst: Path, engine_root: Path) -> int:
                 f"door_install: refusing to install from {engine_root}: it is inside a repo scratch/ dir"
             )
         _refuse_live_bin_under_test(bin_dst)
+        for group in groups:
+            for member in group.outside:
+                _refuse_live_bin_under_test(Path(member))
+        problems = _cross_bin_problems(groups, bin_dst, others)
+        if problems:
+            raise DoorInstallError(
+                "refusing: cross-bin hardlink group cannot be covered: "
+                + "; ".join(problems)
+                + "; members: "
+                + ", ".join(_cross_bin_members(groups, bin_dst))
+            )
     except DoorInstallError as exc:
         print(f"[door-install] {exc}", file=sys.stderr)
         return 1
     bin_dst.mkdir(parents=True, exist_ok=True)
-    manifest = manifest_mod.snapshot(bin_dst)
+    manifest = manifest_mod.snapshot(bin_dst, cross_bin=groups)
     before = json.loads(manifest.read_text(encoding="utf-8"))["fingerprint"]
     undo = _undo_command(manifest)
     print(f"[door-install] manifest: {manifest}")
     declined = False
+    dest = None
+    # invariant: the guard spans install, fingerprint, footprint and the durable applied mark; nothing after the mark rolls back.
     try:
-        dest = install_door(bin_dst, engine_root)
-    except DoorRouteDeclined as exc:
-        print(f"[door-install] {exc}")
-        declined = True
+        try:
+            dest = install_door(bin_dst, engine_root)
+        except DoorRouteDeclined as exc:
+            print(f"[door-install] {exc}")
+            declined = True
+        footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(bin_dst))
+        manifest_mod.mark(manifest, "applied", footprint)
     except BaseException as exc:
         _roll_back(manifest, undo, exc)
         if isinstance(exc, DoorInstallError):
             print(f"[door-install] {exc}", file=sys.stderr)
             return 1
         raise
-    footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(bin_dst))
-    manifest_mod.mark(manifest, "applied", footprint)
-    for pruned in manifest_mod.prune(bin_dst, keep=manifest_mod.KEEP_APPLIED_BACKUPS, current=manifest.parent):
-        print(f"[door-install] pruned old backup {pruned}")
-    counts = footprint["counts"]
-    print(
-        f"[door-install] footprint: written={counts['written']} "
-        f"relinked={counts['relinked']} removed={counts['removed']}"
-    )
-    print(f"[door-install] undo with: {undo}")
-    if not declined:
-        print(f"[door-install] installed at {dest}")
+    try:
+        for pruned in manifest_mod.prune(bin_dst, keep=manifest_mod.KEEP_APPLIED_BACKUPS, current=manifest.parent):
+            print(f"[door-install] pruned old backup {pruned}")
+    except Exception as exc:  # noqa: BLE001 -- the apply is committed; housekeeping never undoes it
+        print(f"[door-install] housekeeping failed ({exc!r}); install stays applied", file=sys.stderr)
+    try:
+        counts = footprint["counts"]
+        print(
+            f"[door-install] footprint: written={counts['written']} "
+            f"relinked={counts['relinked']} removed={counts['removed']}"
+        )
+        aliases = _non_target_aliases(groups, bin_dst, footprint)
+        for line in _alias_receipt_lines(aliases, footprint, bin_dst):
+            print(line)
+        print(f"[door-install] undo with: {undo}")
+        if not declined:
+            print(f"[door-install] installed at {dest}")
+    except Exception as exc:  # noqa: BLE001 -- the apply is committed; receipt printing never undoes it
+        print(f"[door-install] housekeeping failed ({exc!r}); install stays applied", file=sys.stderr)
     return 0
+
+
+def _non_target_aliases(groups, bin_dst: Path, footprint: dict) -> "list[tuple[Path, tuple]]":
+    """`(path, pre-apply identity)` for every name sharing a touched group's identity that the install
+    does not target: each outside-bin member, and each in-bin name the footprint neither wrote nor
+    relinked. Reads only; apply never unlinks, renames or retargets these."""
+    touched = set(footprint["written"]) | set(footprint["relinked"]) | set(footprint["removed"])
+    out: list = []
+    for g in groups:
+        out.extend((Path(bin_dst) / n, g.identity) for n in g.in_bin if n not in touched)
+        out.extend((Path(m), g.identity) for m in g.outside)
+    return sorted(out, key=lambda item: str(item[0]))
+
+
+def _alias_receipt_lines(aliases, footprint: dict, bin_dst: Path) -> "list[str]":
+    """One `non-target alias` line per alias, then the canonical-launch evidence: the in-bin names the
+    install wrote or relinked, with every alias path excluded."""
+    lines = [
+        f"[door-install]   non-target alias {path} (identity {ident[0]}:{ident[1]})" for path, ident in aliases
+    ]
+    excluded = {os.path.normcase(str(p)) for p, _ in aliases}
+    names = sorted(
+        n
+        for n in set(footprint["written"]) | set(footprint["relinked"])
+        if os.path.normcase(str(Path(bin_dst) / n)) not in excluded
+    )
+    lines.append(f"[door-install] canonical-launch evidence: {len(names)} name(s): {', '.join(names)}")
+    return lines
 
 
 def _roll_back(manifest: Path, undo: str, exc: BaseException) -> None:

@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, halt_pauses, halt_resume_build, halted_run
-from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 
 REL = "state/sizings/2026-10-16-refire-c2.yaml"
 RUN = "warp-2026-10-16-refire-c2-20260101T000000-aaaaaa"
@@ -162,8 +162,8 @@ def test_the_minted_token_is_bound_to_the_script_path_the_resume_compose_embeds(
     _halt(repo)
     _stub_compose(monkeypatch)
     token = halt_pauses.resume_paused({"run_id": RUN}, repo)["fire_args"]["runToken"]
-    embedded = f"{halt_resume_build.RUN_DIR_ROOT}/{RUN}.workflow.mjs"
-    composed = f"{halt_resume_build.RUN_DIR_ROOT}/{RUN}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
+    embedded = f"{RUN_DIR_ROOT}/{RUN}.workflow.mjs"
+    composed = f"{RUN_DIR_ROOT}/{RUN}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
     assert run_token.admits(repo, RUN, token, embedded)
     assert not run_token.admits(repo, RUN, token, composed)
 
@@ -458,3 +458,96 @@ def test_halt_clearance_none_kind_reads_terminal_receipt_as_a_positive_dead_witn
         assert got == {"kind": "host_gone", "ref": RUN, "session_id": "sess-1", "basis": basis}
     else:
         assert got is None
+
+
+ASK_TEXT = "Fix the unsized halt recovery guidance."
+UNSIZED = "warp-2026-12-08-unsized-20261208T000000-cccccc"
+
+
+def _unsized_halt(repo: Path, run_id: str = UNSIZED, **extra) -> Path:
+    rd = record_dir(repo, run_id)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "relayed-ask.md").write_text(ASK_TEXT, encoding="utf-8")
+    halted_run.write_halt_marker(rd, halted="criterion_not_met", sizing_rel=None, **extra)
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
+
+    idx.add_run(repo, run_id, ["a.py"])
+    return rd
+
+
+def _stage(rd: Path, **fields) -> None:
+    (rd / "run-stage.json").write_text(json.dumps(fields), encoding="utf-8")
+
+
+def test_an_unsized_halt_lists_the_resubmit_guidance_with_provenance_and_never_resume_paused(repo: Path) -> None:
+    import hashlib
+
+    rd = _unsized_halt(repo)
+    _stage(rd, stage="halted", fire_id="f" * 32, session_id="worker-1", submitter_session_id="sender-1")
+    pause = _listed(repo)[UNSIZED]
+    digest = hashlib.sha256(ASK_TEXT.encode("utf-8")).hexdigest()
+    assert halt_pauses.RESUME_PAUSED_OP not in pause.resume_command
+    assert "engine_ask.submit" in pause.resume_command and ASK_TEXT in pause.resume_command
+    assert f"source=relayed sender=sender-1 record=state/warp/{UNSIZED}/relayed-ask.md sha256={digest}" in pause.resume_command
+    assert "fresh authorization" in pause.resume_command and "Advisory only" in pause.resume_command
+    assert f"fire_id={'f' * 32} worker=worker-1" in pause.resume_command
+
+
+def test_the_unsized_halt_writer_never_stamps_resume_paused(repo: Path) -> None:
+    rd = _unsized_halt(repo)
+    stamped = halted_run.read_strict(rd)["resume_command"]
+    assert halt_pauses.RESUME_PAUSED_OP not in stamped and "engine_ask.submit" in stamped
+
+
+def test_an_unsized_halt_with_an_approved_plan_names_workflow_revise_bind_plan(repo: Path) -> None:
+    _unsized_halt(repo, plan_rel="docs/plans/2026-12/p.md")
+    command = _listed(repo)[UNSIZED].resume_command
+    assert "workflow.revise" in command and '"bind_plan":"docs/plans/2026-12/p.md"' in command
+    assert halt_pauses.RESUME_PAUSED_OP not in command
+
+
+def test_an_older_stamped_resume_paused_on_an_unsized_marker_is_rewritten_on_read(repo: Path) -> None:
+    rd = _unsized_halt(repo)
+    marker = json.loads((rd / "halted.json").read_text(encoding="utf-8"))
+    marker["resume_command"] = halt_pauses.resume_command_for(UNSIZED)
+    (rd / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+    command = _listed(repo)[UNSIZED].resume_command
+    assert halt_pauses.RESUME_PAUSED_OP not in command and "engine_ask.submit" in command
+
+
+def test_a_sized_halt_still_lists_a_working_resume_paused(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo)
+    _stub_compose(monkeypatch)
+    assert _listed(repo)[RUN].resume_command == halt_pauses.resume_command_for(RUN)
+    assert halt_pauses.resume_paused({"run_id": RUN}, repo)["exit_code"] == 0
+
+
+def test_paused_runs_rows_name_the_exact_fire_and_worker(repo: Path) -> None:
+    rd = _halt(repo)
+    _stage(rd, stage="halted", fire_id="a" * 32, session_id="worker-1")
+    (row,) = halt_pauses.paused_runs(repo)["pauses"]
+    assert (row["fire_id"], row["worker"]) == ("a" * 32, "worker-1")
+
+
+def test_a_fire_or_worker_that_does_not_match_the_halt_record_is_refused_by_name(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rd = _halt(repo)
+    _stage(rd, stage="halted", fire_id="a" * 32, session_id="worker-1")
+    _stub_compose(monkeypatch)
+    wrong_fire = halt_pauses.resume_paused({"run_id": RUN, "fire_id": "b" * 32}, repo)
+    wrong_worker = halt_pauses.resume_paused({"run_id": RUN, "worker": "worker-2"}, repo)
+    assert wrong_fire["exit_code"] == 1 and "fire_id" in wrong_fire["error"] and "does not match" in wrong_fire["error"]
+    assert wrong_worker["exit_code"] == 1 and "worker" in wrong_worker["error"] and "does not match" in wrong_worker["error"]
+    assert "script_path" not in wrong_fire and "script_path" not in wrong_worker
+    matched = halt_pauses.resume_paused({"run_id": RUN, "fire_id": "a" * 32, "worker": "worker-1"}, repo)
+    assert matched["exit_code"] == 0, matched
+
+
+def test_changing_or_unavailable_evidence_reports_indeterminate_and_never_resumes(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rd = _halt(repo)
+    _stub_compose(monkeypatch)
+    absent = halt_pauses.resume_paused({"run_id": RUN, "fire_id": "a" * 32}, repo)
+    assert absent["exit_code"] == 1 and "indeterminate" in absent["error"] and "fire_id" in absent["error"]
+    _stage(rd, stage="running", fire_id="a" * 32, session_id="worker-1")
+    changing = halt_pauses.resume_paused({"run_id": RUN, "fire_id": "a" * 32}, repo)
+    assert changing["exit_code"] == 1 and "indeterminate" in changing["error"] and "changing" in changing["error"]
+    assert "script_path" not in absent and "script_path" not in changing

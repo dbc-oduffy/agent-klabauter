@@ -334,6 +334,171 @@ def test_unswept_displaced_name_stays_recorded_and_never_live(
     assert (b / data["displaced"][0]).exists()
 
 
+def _cross_bin_fixture(tmp_path: Path):
+    from coordinator_core.install import door_install_crossbin as xb
+
+    b = _make_bin(tmp_path)
+    other = tmp_path / "other-bin"
+    other.mkdir()
+    os.link(b / "door.exe", other / "legacy-door.exe")
+    (other / "unrelated.txt").write_bytes(b"unrelated")
+    groups = xb.discover_cross_bin_groups(b, [other])
+    return xb, b, other, groups
+
+
+def test_snapshot_records_cross_bin_group_in_schema_2(tmp_path: Path) -> None:
+    _xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    assert len(groups) == 1
+    data = json.loads(dim.snapshot(b, cross_bin=groups).read_text())
+    assert data["schema"] == 2
+    (record,) = data["cross_bin"]
+    assert record["group"] == data["entries"]["door.exe"]["group"]
+    assert record["identity"] == list(groups[0].identity)
+    assert record["members"] == [str(other / "legacy-door.exe")]
+    assert set(record["member_sha256"]) == set(record["members"])
+
+
+def test_restore_relinks_outside_member_to_group_head(tmp_path: Path) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    before = dim.fingerprint(b)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    _mutate(b)
+    (other / "legacy-door.exe").unlink()
+    (other / "legacy-door.exe").write_bytes(b"legacy-own")
+    dim.restore(manifest)
+    assert dim.fingerprint(b) == before
+    assert (other / "legacy-door.exe").read_bytes() == b"old-door"
+    assert xb.file_identity(other / "legacy-door.exe") == xb.file_identity(b / "door.exe")
+    assert (other / "unrelated.txt").read_bytes() == b"unrelated"
+    assert not [p for p in other.iterdir() if dim._TMP_PREFIX in p.name]
+
+
+def test_restore_joint_group_across_both_bins_exactly(tmp_path: Path) -> None:
+    from coordinator_core.install import door_install_crossbin as xb
+
+    b = _make_bin(tmp_path)
+    os.link(b / "door.exe", b / "door-alias.exe")
+    other = tmp_path / "other-bin"
+    other.mkdir()
+    os.link(b / "door.exe", other / "legacy-a.exe")
+    os.link(b / "door.exe", other / "legacy-b.exe")
+    groups = xb.discover_cross_bin_groups(b, [other])
+    manifest = dim.snapshot(b, cross_bin=groups)
+    for path in (b / "door.exe", b / "door-alias.exe", other / "legacy-a.exe", other / "legacy-b.exe"):
+        path.unlink()
+        path.write_bytes(b"split-" + path.name.encode())
+    dim.restore(manifest)
+    paths = [b / "door.exe", b / "door-alias.exe", other / "legacy-a.exe", other / "legacy-b.exe"]
+    assert {p.read_bytes() for p in paths} == {b"old-door"}
+    assert len({xb.file_identity(p) for p in paths}) == 1
+
+
+def test_restore_recreates_missing_outside_member(tmp_path: Path) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    _mutate(b)
+    (other / "legacy-door.exe").unlink()
+    dim.restore(manifest)
+    assert xb.file_identity(other / "legacy-door.exe") == xb.file_identity(b / "door.exe")
+
+
+def test_restore_refuses_before_touching_bin_when_outside_member_parent_is_gone(tmp_path: Path) -> None:
+    _xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    _mutate(b)
+    mutated = dim.fingerprint(b)
+    (other / "legacy-door.exe").unlink()
+    (other / "unrelated.txt").unlink()
+    other.rmdir()
+    with pytest.raises(dim.ManifestError, match="no parent directory"):
+        dim.restore(manifest)
+    assert dim.fingerprint(b) == mutated
+
+
+def test_restore_seamed_ntfs_ids_converge_on_head_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    real = xb.file_identity
+
+    def ntfs(path):
+        ident = real(path)
+        return None if ident is None else (0xABCD1234, ident[1] + 1000)
+
+    monkeypatch.setattr(xb, "file_identity", ntfs)
+    manifest = dim.snapshot(b, cross_bin=xb.discover_cross_bin_groups(b, [other]))
+    _mutate(b)
+    (other / "legacy-door.exe").unlink()
+    (other / "legacy-door.exe").write_bytes(b"x")
+    dim.restore(manifest)
+    assert ntfs(other / "legacy-door.exe") == ntfs(b / "door.exe")
+
+
+def test_restore_refuses_when_outside_member_does_not_converge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    (other / "legacy-door.exe").unlink()
+    (other / "legacy-door.exe").write_bytes(b"split")
+    real_link = os.link
+
+    def link(src, dst, *a, **k):
+        if Path(dst).parent == other:
+            Path(dst).write_bytes(b"divergent")
+            return None
+        return real_link(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "link", link)
+    with pytest.raises(dim.ManifestError, match="recorded bytes"):
+        dim.restore(manifest)
+
+
+def test_restore_renames_busy_outside_member_aside(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    _mutate(b)
+    (other / "legacy-door.exe").unlink()
+    (other / "legacy-door.exe").write_bytes(b"split")
+    real_replace = os.replace
+    busy = {"n": 0}
+
+    def replace(src, dst, *a, **k):
+        if Path(dst) == other / "legacy-door.exe" and Path(src).name.startswith(dim._TMP_PREFIX) and not busy["n"]:
+            busy["n"] = 1
+            raise PermissionError("[WinError 32] mapped")
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    dim.restore(manifest)
+    assert busy["n"] == 1
+    assert xb.file_identity(other / "legacy-door.exe") == xb.file_identity(b / "door.exe")
+    assert not [p for p in other.iterdir() if dim._STALE_MARK in p.name]
+
+
+def test_schema_1_manifest_without_cross_bin_still_restores(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    before = dim.fingerprint(b)
+    manifest = dim.snapshot(b)
+    data = json.loads(manifest.read_text())
+    data["schema"] = 1
+    del data["cross_bin"]
+    manifest.write_text(json.dumps(data))
+    _mutate(b)
+    dim.restore(manifest)
+    assert dim.fingerprint(b) == before
+
+
+def test_unknown_schema_is_refused(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    data = json.loads(manifest.read_text())
+    data["schema"] = 3
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(dim.ManifestError, match="unsupported manifest schema"):
+        dim.restore(manifest)
+
+
 def test_same_microsecond_snapshots_get_distinct_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     b = _make_bin(tmp_path)
     frozen = dim.datetime.now(dim.timezone.utc)
