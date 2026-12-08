@@ -67,6 +67,22 @@ def test_real_settings_homes_name_both_default_leaves(monkeypatch):
     assert {".agent-coordinator-settings", ".coordinator-claude-settings"} <= leaves
 
 
+def test_real_settings_homes_name_both_default_leaves_on_the_nt_branch(tmp_path, monkeypatch):
+    monkeypatch.delenv(door_install._FORBID_REAL_SETTINGS_HOME_ENV, raising=False)
+    monkeypatch.setattr(door_install, "_is_windows", lambda: True)
+    monkeypatch.setattr(door_install, "_account_profile_dir", lambda: tmp_path / "profile")
+    leaves = {Path(h).name for h in door_install._real_settings_homes()}
+    assert {".agent-coordinator-settings", ".coordinator-claude-settings"} <= leaves
+
+
+def test_nt_branch_names_both_default_leaves_beside_the_forbid_path(live_home, tmp_path, monkeypatch):
+    monkeypatch.setattr(door_install, "_is_windows", lambda: True)
+    monkeypatch.setattr(door_install, "_account_profile_dir", lambda: tmp_path / "profile")
+    homes = door_install._real_settings_homes()
+    assert os.path.normcase(os.path.realpath(live_home)) in homes
+    assert {Path(h).name for h in homes} >= {".agent-coordinator-settings", ".coordinator-claude-settings"}
+
+
 def test_scratch_bin_is_not_refused(tmp_path, live_home):
     # The other side of the decision: a bin outside the live home passes the guard.
     door_install._refuse_live_bin_under_test(tmp_path / "scratch" / "bin")

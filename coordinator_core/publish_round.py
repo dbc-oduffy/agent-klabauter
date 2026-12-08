@@ -118,7 +118,7 @@ def _scan_rounds(root: Path) -> Iterator[tuple[Path, bool]]:
     for entry in entries:
         if _ROUND_RE.match(entry.name) and entry.is_dir(follow_symlinks=False):
             mark = run_scratch.read_mark(entry.path)
-            yield Path(entry.path), mark is None or run_scratch.owner_alive(mark)
+            yield Path(entry.path), mark is None or run_scratch.owner_verdict(mark) != "dead"
 
 
 def live_round_mirrors() -> List[Path]:

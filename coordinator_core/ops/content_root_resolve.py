@@ -79,11 +79,17 @@ def resolve_plugin_content_root() -> Tuple[Optional[str], str]:
 @register_op("install.content_root_resolve")
 async def _content_root_resolve(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "install.content_root_resolve" handler. Params: {} (none; `repo_root` unused,
-    an own-machine probe). Returns {"path": str|None, "rung": str}; `path` is None only when no rung
-    resolved, never an error."""
+    an own-machine probe). Returns {"path": str|None, "rung": str, "settings_home": str, "argv": [str],
+    "advisory": str}; `path` is None only when no rung resolved, never an error; `argv` is the settings-home
+    resolver invocation this in-process resolve stands in for (never spawned, present or not); `advisory` is ""
+    unless the settings-home resolver family is incomplete."""
     del params, repo_root
+    from coordinator_core.resolve_coordinator_clone import family_advisory
+
     path, rung = await asyncio.to_thread(resolve_plugin_content_root)
-    return {"path": path, "rung": rung}
+    home, advisory = await asyncio.to_thread(family_advisory)
+    argv = [str(Path(home) / "bin" / "resolve-coordinator-clone"), "--content-root"]
+    return {"path": path, "rung": rung, "settings_home": home, "argv": argv, "advisory": advisory}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

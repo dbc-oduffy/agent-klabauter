@@ -2237,7 +2237,18 @@ def _pytest_env(tmp: Path, dest: Path, selection: Sequence[str]) -> dict:
     )
     if refusal:
         raise OSError(refusal)
-    return _mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+    env = _mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+    return {**env, **_child_scratch_pins(tmp)}
+
+
+def _child_scratch_pins(tmp: Path) -> dict:
+    """invariant: the child's scratch and build roots sit inside the run's `tmp` from interpreter start."""
+    pins: dict = {}
+    for kind, pin_env in ((run_scratch.SCRATCH, run_scratch.SCRATCH_PIN_ENV), (run_scratch.BUILD, run_scratch.BUILD_PIN_ENV)):
+        path = str(Path(tmp) / "child-scratch" / kind)
+        pins[run_scratch.root_env_name(kind)] = path
+        pins[pin_env] = path
+    return pins
 
 
 EXPORT_RUN_STALL_ENV = "COORDINATOR_EXPORT_RUN_STALL_S"
@@ -2460,28 +2471,131 @@ def _head_apart_from(root: Path, head: str, sha: str) -> bool:
 
 
 RUN_HOLDER_KIND = "overlay-run"
+#: `cause` of a verdict whose pytest never started because the run's claim parent was missing or another process's.
+CLAIM_LOST_CAUSE = "claim_lost"
 
 
-def _relocate_holder(holder: Path, root: Path) -> Path:
+class ClaimLost(Exception):
+    """The run's claim parent (or its basetemp / tmp) is missing or carries another process's holder mark."""
+
+
+def _repo_segment(root: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo"
+
+
+def _identity_record(root: Path, run_id: str = "", site: str = "") -> Callable[[dict], None]:
+    """The `record` callback of every overlay claim, finish and sweep: a bounded `overlay-run.identity.jsonl` beside the
+    claim kind dir, each line one actor (pid + start token), action, path and UTC time, plus the run id and call site
+    when given, so a lost claim names its deleter."""
+    kind_dir = run_scratch.kind_dir_for(_repo_segment(root), RUN_HOLDER_KIND)
+    write = run_scratch.identity_recorder(kind_dir.parent / f"{RUN_HOLDER_KIND}.identity.jsonl")
+    extra = {k: v for k, v in (("runId", run_id), ("site", site)) if v}
+    return lambda rec: write({**rec, **extra})
+
+
+_HOLDER_FIELDS = ("pid", "procStart", "procStartScheme")
+
+
+def _record_holder_mark(root: Path, holder: Path, run_id: str, site: str) -> dict:
+    """Record the holder's mark as it stands immediately before a pytest spawn and return it as
+    ``{pid, procStart, procStartScheme}`` (a field the mark lacks is None); the log line carries run id and call site."""
+    mark = run_scratch.read_mark(holder) or {}
+    recorded = {field_name: mark.get(field_name) for field_name in _HOLDER_FIELDS}
+    _identity_record(root, run_id, site)(
+        {
+            **run_scratch.identity("spawn_mark", holder, run_id=run_id, site=site),
+            "holder_pid": recorded["pid"], "holder_start": recorded["procStart"], "holder_scheme": recorded["procStartScheme"],
+        },
+    )
+    return recorded
+
+
+def _post_exit_gap(holder: Path, recorded: Mapping[str, object]) -> str:
+    """"" when `holder` still carries exactly the `recorded` mark; else the absent holder or the first differing field,
+    named. Read-only: never recreates anything."""
+    if not holder.is_dir():
+        return f"claim parent missing: {holder}"
+    mark = run_scratch.read_mark(holder)
+    if mark is None:
+        return f"claim parent carries no holder mark: {holder}"
+    for field_name in _HOLDER_FIELDS:
+        if mark.get(field_name) != recorded.get(field_name):
+            return (
+                f"claim parent {holder} is held by pid {mark.get('pid')} ({field_name} {mark.get(field_name)!r}), "
+                f"not the spawn-recorded pid {recorded.get('pid')} ({field_name} {recorded.get(field_name)!r})"
+            )
+    return ""
+
+
+def _claim_gap(holder: Path, basetemp: Path, tmp: Path) -> str:
+    """"" when `holder` is this process's claim (mark pid and start token) and `basetemp` and `tmp` exist; else the
+    first missing or foreign path, named. Never recreates anything."""
+    if not holder.is_dir():
+        return f"claim parent missing: {holder}"
+    mark = run_scratch.read_mark(holder)
+    if mark is None:
+        return f"claim parent carries no holder mark: {holder}"
+    me = os.getpid()
+    recorded, now = mark.get("procStart"), run_scratch.proc_start(me)
+    if mark.get("pid") != me or (recorded and now and recorded != now):
+        return f"claim parent {holder} is held by pid {mark.get('pid')} (start {recorded}), not this process {me}"
+    for directory in (basetemp, tmp):
+        if not directory.is_dir():
+            return f"claim directory missing: {directory}"
+    return ""
+
+
+def _require_claim(holder: Path, basetemp: Path, tmp: Path) -> None:
+    """Raise `ClaimLost` naming the path when `_claim_gap` finds the claim lost: the pytest run is not launched."""
+    gap = _claim_gap(holder, basetemp, tmp)
+    if gap:
+        raise ClaimLost(gap)
+
+
+def _finish_holder(holder: Path, root: Path, run_id: str = "", site: str = "") -> None:
+    """End this process's claim; a holder another process's mark owns is left alone."""
+    mark = run_scratch.read_mark(holder)
+    record = _identity_record(root, run_id, site)
+    if mark is not None and mark.get("pid") != os.getpid():
+        record({**run_scratch.identity("finish_refused", holder), "holder_pid": mark.get("pid")})
+        return
+    run_scratch.finish(holder, record=record)
+
+
+_INFRA_ERROR_RE = re.compile(
+    r"^.*(?:\[WinError \d+\]|\b(?:OSError|FileNotFoundError|PermissionError|NotADirectoryError)\b|INTERNALERROR).*$", re.MULTILINE,
+)
+
+
+def _infra_error_line(output: str) -> str:
+    """The first OS-level or INTERNALERROR line of a pytest output, bounded; `""` when none."""
+    found = _INFRA_ERROR_RE.search(output)
+    return found.group(0).strip()[:300] if found else ""
+
+
+def _relocate_holder(holder: Path, root: Path, run_id: str = "") -> Path:
     """trap: pytest refuses a `--basetemp` inside the target repo; the in-tree claim is deleted and re-homed with its owner mark."""
     kind_dir = scoped_pytest.per_run_root(root) / RUN_HOLDER_KIND
     kind_dir.mkdir(parents=True, exist_ok=True)
-    run_scratch.sweep_kind(kind_dir, run_scratch.KEEP_DEFAULT, run_scratch.CLAIM_SWEEP_CAP)
+    run_scratch.sweep_kind(
+        kind_dir, run_scratch.KEEP_DEFAULT, run_scratch.CLAIM_SWEEP_CAP, record=_identity_record(root, run_id, "relocate_holder"),
+    )
     moved = kind_dir / holder.name
     moved.mkdir(exist_ok=True)
     mark = holder / run_scratch.MARK_FILE
     if mark.is_file():
         shutil.copy2(mark, moved / run_scratch.MARK_FILE)
-    run_scratch.finish(holder)
+    run_scratch.finish(holder, record=_identity_record(root, run_id, "relocate_holder"))
     return moved
 
 
 def _claim_run_dirs(root: Path, slug: str) -> tuple:
     """(holder, basetemp, tmp), created: the holder is a run_scratch scratch claim of this process."""
-    repo = re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo"
-    holder = run_scratch.claim(repo, RUN_HOLDER_KIND, re.sub(r"[^A-Za-z0-9_.-]", "-", slug) or "run")
+    holder = run_scratch.claim(
+        _repo_segment(root), RUN_HOLDER_KIND, re.sub(r"[^A-Za-z0-9_.-]", "-", slug) or "run", record=_identity_record(root, slug, "claim_run_dirs"),
+    )
     if scoped_pytest.inside_repo(holder, root):
-        holder = _relocate_holder(holder, root)
+        holder = _relocate_holder(holder, root, slug)
     basetemp, tmp = holder / "bt", holder / "tmp"
     basetemp.mkdir()
     tmp.mkdir()
@@ -2506,7 +2620,7 @@ def _base_failing_body(
         return frozenset()
     finally:
         if run_holder is not None:
-            run_scratch.finish(run_holder)
+            _finish_holder(run_holder, root, f"{run_id}-base", "base_failing_body")
     text = ran.stdout + ran.stderr
     if not completed_a_test(text):
         return frozenset()
@@ -2702,7 +2816,7 @@ def _real_tree_verdict(
     except (OSError, subprocess.SubprocessError):
         return None
     finally:
-        run_scratch.finish(run_holder)
+        _finish_holder(run_holder, root, run_id, "real_tree_verdict")
     argv_all = (*launched, shlex.join(argv))
     lead = f"real-tree run: the overlay could not import {source} (a peer's uncommitted hunk)"
     tail = text.strip()[-_OUTPUT_TAIL:]
@@ -2753,6 +2867,9 @@ def verify(
     launched: list = []
     in_seeds = False
     foreign_src = ""
+    lost = ""
+    seeds_gap = ""
+    shard_gap = ""
     try:
         with _mirror_lock(root, f"clean-overlay {run_id}") as mroot:
             sha = _commit_sha(root, candidate_sha)
@@ -2775,39 +2892,58 @@ def verify(
             shard: Optional[subprocess.CompletedProcess] = None
             with leg("pytest"):
                 in_seeds = True
+                _require_claim(run_holder, basetemp, tmp)
+                seeds_mark = _record_holder_mark(root, run_holder, run_id, "seeds_spawn")
                 seeds_argv = _pytest_argv(root, dest, basetemp, run_seeds)
                 launched.append(shlex.join(seeds_argv))
                 ran = _run_pytest_retrying(seeds_argv, dest, env)
+                seeds_gap = _post_exit_gap(run_holder, seeds_mark)
                 ran = _settle_empty_collection(root, dest, basetemp, run_seeds, seeds, env, ran)
                 in_seeds = False
                 ran, again = _rerun_tier_deselected(root, dest, basetemp, run_seeds, env, ran, marker)
                 if again:
                     launched.append(shlex.join(again))
-                if extras:
+                seeds_gap = seeds_gap or _post_exit_gap(run_holder, seeds_mark)
+                if extras and not seeds_gap:
                     shard_note = f"importer shard timed out: {len(extras)} file(s) unverified"
                     try:
+                        _require_claim(run_holder, basetemp, tmp)
+                        shard_mark = _record_holder_mark(root, run_holder, run_id, "shard_spawn")
                         shard_argv = _pytest_argv(root, dest, basetemp, extras)
                         launched.append(shlex.join(shard_argv))
-                        shard, again = _rerun_tier_deselected(
-                            root, dest, basetemp, extras, env, _run_pytest_retrying(shard_argv, dest, env), marker,
-                        )
+                        shard_ran = _run_pytest_retrying(shard_argv, dest, env)
+                        shard_gap = _post_exit_gap(run_holder, shard_mark)
+                        shard, again = _rerun_tier_deselected(root, dest, basetemp, extras, env, shard_ran, marker)
                         if again:
                             launched.append(shlex.join(again))
+                        shard_gap = shard_gap or _post_exit_gap(run_holder, shard_mark)
                         shard_note = ""
                     except PytestStalled as exc:
                         shard_note = f"importer shard stalled: {len(extras)} file(s) unverified ({exc})"
                     except subprocess.TimeoutExpired:
                         pass
                     except (OSError, subprocess.SubprocessError) as exc:
-                        shard_note = f"importer shard did not complete ({type(exc).__name__}): {len(extras)} file(s) unverified"
+                        shard_note = f"importer shard did not complete (infrastructure, {type(exc).__name__}: {exc}): {len(extras)} file(s) unverified"
+            lost = seeds_gap or shard_gap or _claim_gap(run_holder, basetemp, tmp)
             runs = [ran] if shard is None else [ran, shard]
             full = "".join(r.stdout + r.stderr for r in runs)
             tail = full.strip()[-_OUTPUT_TAIL:]
-            if shard is not None and shard.returncode not in (0, _PYTEST_FAILED) and not (
-                collection_error(shard.returncode, shard.stdout + shard.stderr)
-                or hygiene_only_exit(shard.returncode, shard.stdout + shard.stderr)
-            ):
-                shard_note = f"importer shard did not complete (pytest exit {shard.returncode}): {len(extras)} file(s) unverified"
+            shard_out = "" if shard is None else shard.stdout + shard.stderr
+            shard_unfinished = shard is not None and shard.returncode not in (0, _PYTEST_FAILED) and not (
+                collection_error(shard.returncode, shard_out) or hygiene_only_exit(shard.returncode, shard_out)
+            )
+            shard_summaryless = shard is not None and shard.returncode == _PYTEST_FAILED and not (
+                completed_a_test(shard_out) or failing_ids(shard_out) or collection_error(shard.returncode, shard_out)
+            )
+            shard_lost = shard is not None and bool(lost)
+            if lost:
+                _identity_record(root, run_id, "post_exit")({**run_scratch.identity("post_exit_gap", run_holder), "gap": lost})
+            if shard_unfinished or shard_summaryless or shard_lost:
+                cause_text = "; ".join(p for p in (lost, _infra_error_line(shard_out)) if p)
+                shard_note = (
+                    f"importer shard did not complete (pytest exit {shard.returncode}"
+                    f"{', infrastructure: ' + cause_text if (shard_summaryless or shard_lost) and cause_text else ''}): {len(extras)} file(s) unverified"
+                )
                 runs = [ran]
                 full = ran.stdout + ran.stderr
                 tail = full.strip()[-_OUTPUT_TAIL:]
@@ -2852,7 +2988,7 @@ def verify(
                         f"{' (the repo declares no resolvable pin)' if not pin.command else ''}: {kept}{tail}",
                         seeds, argv=tuple(launched),
                     )
-                if pin.source != SOURCE_KEY and any(guard_exit(r.returncode, r.stdout + r.stderr) for r in bad):
+                if pin.source != SOURCE_KEY and not lost and any(guard_exit(r.returncode, r.stdout + r.stderr) for r in bad):
                     return OverlayVerdict(
                         ENV_DEFECT,
                         f"verify could not run: a repo guard ended pytest (exit {bad[0].returncode}) before any test ran under "
@@ -2892,6 +3028,11 @@ def verify(
         )
     except OwnDeltaMissing as exc:
         return OverlayVerdict("inconclusive", str(exc), seeds, argv=tuple(launched), cause="own_delta_missing")
+    except ClaimLost as exc:
+        return OverlayVerdict(
+            "inconclusive", f"infrastructure: claim_lost: {exc}; the pytest run was not launched", seeds, argv=tuple(launched),
+            cause=CLAIM_LOST_CAUSE,
+        )
     except ExportError as exc:
         return OverlayVerdict("inconclusive", str(exc), seeds, argv=tuple(launched))
     except subprocess.TimeoutExpired as exc:
@@ -2901,12 +3042,18 @@ def verify(
         return OverlayVerdict("inconclusive", f"overlay verify did not complete: {type(exc).__name__}: {exc}", seeds, argv=tuple(launched))
     finally:
         for run_dir in run_dirs:
-            run_scratch.finish(run_dir)
+            _finish_holder(run_dir, root, run_id, "verify")
     argv = tuple(launched)
     if foreign_src:
         fallback = _real_tree_verdict(root, run_id, seeds, marker, foreign_src, argv)
         if fallback is not None:
             return fallback
+    if not bad and seeds_gap:
+        return OverlayVerdict(
+            "inconclusive",
+            f"infrastructure: {CLAIM_LOST_CAUSE}: {seeds_gap}; the holder changed after the seeds pytest exited: {tail}",
+            seeds, argv=argv, summaries=summaries, cause=CLAIM_LOST_CAUSE,
+        )
     if not bad:
         if any(r.returncode for r in runs):
             codes = ", ".join(str(r.returncode) for r in runs if r.returncode)
@@ -2922,6 +3069,17 @@ def verify(
             )
         return OverlayVerdict("green", tail, seeds, argv=argv, summaries=summaries)
     if failed:
+        zero_ran = not completed_a_test(full)
+        if seeds_gap or (lost and zero_ran) or (not ids and not collected):
+            named = "; ".join(p for p in (f"claim_lost: {lost}" if lost else "", _infra_error_line(full)) if p)
+            return OverlayVerdict(
+                "red",
+                "; ".join(p for p in (
+                    "infrastructure: " + (named or "pytest ended with no failed test id"),
+                    "no test ran" if zero_ran else "", process_facts(bad[0], dest, seeds), tail,
+                ) if p),
+                seeds, failing=ids, argv=argv, summaries=summaries, cause=ZERO_RUN_TEST_INFRA,
+            )
         if ids and frozenset(ids) <= at_base | at_head and completed_a_test(full):
             where = " or ".join(
                 p for p in (f"fails at base {str(base_sha)[:12]}" if at_base else "", f"fails at HEAD {head[:12]}" if at_head else "") if p
@@ -2948,7 +3106,10 @@ def verify(
     if not completed_a_test(full):
         return OverlayVerdict(
             "red",
-            "; ".join(p for p in ("pytest process error: no test ran", first_setup_error(full), process_facts(bad[0], dest, seeds), f"{kept}{tail}") if p),
+            "; ".join(p for p in (
+                "pytest process error: no test ran", f"claim_lost: {lost}" if lost else "", _infra_error_line(full) or first_setup_error(full),
+                process_facts(bad[0], dest, seeds), f"{kept}{tail}",
+            ) if p),
             seeds, argv=argv, cause=ZERO_RUN_TEST_INFRA,
         )
     return OverlayVerdict(
@@ -3708,7 +3869,28 @@ def _restore_kept_peers(
 
 
 def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
-    """`(paths, overrides)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
+    """`(paths, overrides)` of `own_delta_detail`."""
+    paths, overrides, _excluded = own_delta_detail(root, run_id, seed)
+    return paths, overrides
+
+
+def _live_held(root: Path, run_id: str, paths: Sequence[str]) -> set:
+    """The subset of `paths` a live run (`co_tenant_owner.owner_of`, never a recency window) holds uncommitted."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    held: set = set()
+    for p in paths:
+        try:
+            if co_tenant_owner.owner_of(root, p, exclude_run_id=run_id).get("run_id"):
+                held.add(p)
+        except Exception as exc:  # noqa: BLE001 -- owner unknown: the path keeps today's split
+            print(f"[clean-export] advisory: owner of {p} not read ({type(exc).__name__}: {exc}); its sibling hunks are cut", file=sys.stderr)
+            continue
+    return held
+
+
+def own_delta_detail(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
+    """`(paths, overrides, excluded)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
     and `_own_written`; the run's whole recorded write set `_own_write_set`, untracked new modules included, joins
     it), and `{path: bytes}` for the paths whose mirror bytes are not their worktree bytes. The overlay is HEAD plus
     the run's own delta:
@@ -3717,6 +3899,10 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     - a path the run declared (tracked, worktree differing) or that a peer shares (`peer_hunk_runs`, halted
       included) is overridden to HEAD plus only the run's own hunks; one claims cannot split is HEAD plus every
       worktree block not proven a peer's (`_peer_trimmed`), and keeps its worktree bytes only where that cannot be judged;
+    - a dirty shared path a LIVE run holds (`_live_held`) keeps its worktree bytes, the live sibling's hunks beside
+      the run's own, so a test that needs the sibling's adjacent edit sees it; only a halted peer's hunks are cut;
+    - `excluded` is `{path: peer run ids}` for each path still overridden away from its worktree bytes while a peer
+      names it: the named exclusion a verdict reports, so a red absent on the live tree reads overlay-only;
     - an untracked seed path the run neither declared nor snapshotted has no HEAD blob and leaves `paths`;
     - a path the run's own or a `resumed_from` predecessor's `kept.json` / `evicted.json` records is the run's own
       (`_own_recorded`): a worktree absent or at HEAD's bytes takes the recorded blob, a peer-shared tracked path
@@ -3763,7 +3949,7 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     snapshot = read("snapshot", lambda: _snapshot_scope(root, run_id))
     extra = [p for p in (*owned, *snapshot) if review_edits.norm(p) not in have]
     if not extra and not seed:
-        return list(seed), {}
+        return list(seed), {}, {}
     try:
         sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
     except Exception as exc:  # peers unknown: only paths the run itself owns join, never a snapshot-only path
@@ -3818,24 +4004,30 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
                 peers_of[p] = ()
         return peers_of[p]
 
-    restored = _restore_kept_peers(shared, {*trimmed, *overrides}, dirty, peer_names)
+    live_held = _live_held(root, run_id, [p for p in shared if p in dirty and p in declared])
+    restored = _restore_kept_peers(shared, {*trimmed, *overrides} - live_held, dirty, peer_names)
+    restored |= live_held
     overrides = {
         **own_recorded_overrides(root, run_id, reached, peer_shared=shared), **_recorded_own_bytes(root, run_id, unsplit),
         **trimmed, **overrides, **same,
     }
     for p in restored:
         overrides.pop(p, None)
+
+    def excluded() -> dict:
+        return {p: list(peer_names(p)) for p in sorted(overrides) if p in dirty and peer_names(p)}
+
     if heads is None:
-        return [*seed, *wanted], overrides
+        return [*seed, *wanted], overrides, excluded()
     if unread or not any(owned):
         print("[clean-export] advisory: run's own delta incomplete; paths outside it keep their worktree bytes", file=sys.stderr)
-        return [*seed, *wanted], overrides
+        return [*seed, *wanted], overrides, excluded()
     for p in candidates:
         if p in dirty and p not in declared and p not in overrides and p not in restored:
             overrides[p] = heads[p]
     snapshotted = {review_edits.norm(p) for p in snapshot}
     gone = {p for p in have if p in heads and heads[p] is None and p not in declared and p not in snapshotted}
-    return [p for p in (*seed, *wanted) if review_edits.norm(p) not in gone], overrides
+    return [p for p in (*seed, *wanted) if review_edits.norm(p) not in gone], overrides, excluded()
 
 
 def _adopted_draft_paths(root: Path, run_id: str) -> list:

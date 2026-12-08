@@ -659,6 +659,10 @@ def _registry_coordinator_root() -> Optional[Path]:
     return None
 
 
+class CoordinatorRootUnresolved(RuntimeError):
+    """No rung of ``resolve_coordinator_root`` produced a root holding ``bin/query-records.py``."""
+
+
 def resolve_coordinator_root() -> Path:
     """Resolve the live post-W4.2-cutover coordinator script/lib root.
 
@@ -677,8 +681,7 @@ def resolve_coordinator_root() -> Path:
     (``emit-cockpit-snapshot.sh``) which derives ``COORDINATOR_ROOT`` from its own
     script-location for the same reason.
 
-    Resolution order (rungs 1-4 are direct file reads only — never CLI, per Design pin 4
-    doctrine; rung 5 is the sole CLI-shellout exception, see below):
+    Resolution order (every rung is an in-process read — never a CLI or subprocess):
       1. ENV ``COORDINATOR_ROOT`` — set in CI or by the coordinator plugin loader.
       2. Co-located ``<agent-klabauter-repo-root>/coordinator`` (2026-07-22 executable-surface
          migration, commits b644d5a9/8a28a6ca): the coordinator bin/lib/scripts tree now
@@ -694,12 +697,13 @@ def resolve_coordinator_root() -> Path:
          (``machine_resolver.registry_get`` semantics; see ``_registry_coordinator_root``).
       4. ``content_root.read_content_root()`` (registry ``repos.content_root`` and its
          compat read-through), joined to its content layout.
-      5. ``resolve-coordinator-clone --for-content`` subprocess (survivor CLI at
-         ``~/.claude/bin/resolve-coordinator-clone``) — replaces the pre-repoint legacy
-         plugin dir read, which was stale/empty post-W4.2 cutover.
+      5. ``content_root_resolve.resolve_plugin_content_root()`` — the in-process
+         settings-home resolve (no subprocess, no CLI), the same one the tool-gate
+         fallback uses.
 
     Each candidate is validated by ``(candidate / "bin" / "query-records.py").exists()``.
-    Raises ``RuntimeError`` with a diagnostic when no candidate passes.
+    Raises ``CoordinatorRootUnresolved`` (a ``RuntimeError``) naming every rung tried and
+    what each saw when no candidate passes.
 
     Shared production helper — imported by the parity test suite (``test_emit_parity.py``)
     instead of maintaining a duplicate copy.
@@ -744,45 +748,31 @@ def resolve_coordinator_root() -> Path:
     if registry_candidate is not None:
         return registry_candidate
 
-    # Legacy fallback: resolve the coordinator content root via the survivor CLI
-    # (~/.claude/bin/resolve-coordinator-clone --for-content) rather than reading the
-    # stale ~/.claude/plugins/coordinator-claude/coordinator plugin dir directly, which
-    # is empty post-W4.2 cutover. Spec backlink:
-    # docs/plans/2026-07-11-coordinator-core-home-claude-read-repoint.md § C4 (site 2).
-    try:
-        from coordinator_core.win_portability import no_console_creationflags
+    # Rung 5: in-process settings-home resolve (no subprocess, no CLI).
+    from coordinator_core.ops.content_root_resolve import resolve_plugin_content_root
 
-        proc = subprocess.run(
-            [str(Path.home() / ".claude" / "bin" / "resolve-coordinator-clone"), "--for-content"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            **no_console_creationflags(),
+    resolved_path, resolved_rung = resolve_plugin_content_root()
+    if resolved_path is not None:
+        in_process = Path(resolved_path)
+        if (in_process / "bin" / "query-records.py").exists():
+            return in_process
+        last_rung_saw = (
+            f"resolve_plugin_content_root rung {resolved_rung!r} returned {in_process} "
+            f"but {in_process / 'bin' / 'query-records.py'} is absent (stale/partial checkout)"
         )
-    except (OSError, subprocess.TimeoutExpired):
-        # Added timeout=15 to match the
-        # sibling C4 sites (liveness.py, and the OLD wsc_commit.py, retired
-        # 2026-07-29 kill-list op removal) and resolve the absolute
-        # survivor path instead of a bare PATH lookup for consistency.
-        proc = None
-    if proc is not None and proc.returncode == 0:
-        legacy = Path(proc.stdout.strip())
-        # Validate query-records.py on the resolved path too;
-        # returning on directory-existence alone re-introduces the hollow-emission bug if
-        # the resolved clone is stale/partial.
-        if (legacy / "bin" / "query-records.py").exists():
-            return legacy
-        raise RuntimeError(
-            f"resolve-coordinator-clone --for-content returned {legacy} but "
-            f"query-records.py not found at {legacy / 'bin' / 'query-records.py'}; "
-            "this is a stale/partial checkout. Add a machine-local registry entry "
-            "pointing at the DoE clone, or set COORDINATOR_ROOT to the coordinator plugin root."
-        )
-    raise RuntimeError(
-        "coordinator root not found: checked COORDINATOR_ROOT env, the co-located "
-        "<agent-klabauter-repo-root>/coordinator tree, machine-local registry, and "
-        "resolve-coordinator-clone --for-content; "
-        "set COORDINATOR_ROOT to the coordinator plugin root"
+    else:
+        last_rung_saw = "resolve_plugin_content_root found no content root"
+    env_seen = os.environ.get("COORDINATOR_ROOT", "").strip()
+    env_note = repr(env_seen) + " (no bin/query-records.py)" if env_seen else "unset"
+    raise CoordinatorRootUnresolved(
+        "coordinator root not found; rungs tried: "
+        f"(1) COORDINATOR_ROOT env: {env_note}; "
+        f"(2) co-located {_colocated_root}: no bin/query-records.py; "
+        "(3) machine-local registry (plugin.mirrors.coordinator-claude.live_path, "
+        "repos.content_root): no valid entry; "
+        f"(4) in-process resolve_plugin_content_root: {last_rung_saw}; "
+        "set COORDINATOR_ROOT to the coordinator plugin root or add a machine-local "
+        "registry entry pointing at the DoE clone"
     )
 
 

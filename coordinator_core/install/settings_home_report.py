@@ -199,6 +199,7 @@ class SettingsHomeMember:
     required: bool = True
     #: A retired member: ABSENT is the pass, present is residue.
     retired: bool = False
+    remedy: str = ""
 
 
 @dataclass
@@ -290,6 +291,42 @@ def resolver_shim_members(
         )
         for n in names
     ]
+
+
+_STATIC_FAMILY_SOURCE = (
+    "agent-klabauter coordinator_core/install/resolver_family.py :: missing_forms, "
+    "written by substrate._install_bin_resolvers"
+)
+
+
+def static_family_members(
+    settings_home_path: Path, engine_root: "Path | None", *, is_windows: "bool | None" = None
+) -> list["SettingsHomeMember"]:
+    """One required member per (reserved name, required form) of the static resolver
+    family under `<settings-home>/bin`; a missing one carries `remedy_command(engine_root)`.
+    `is_windows` defaults to `os.name == "nt"`."""
+    from coordinator_core.install import resolver_family
+
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    bin_dir = settings_home_path / "bin"
+    remedy = resolver_family.remedy_command(engine_root)
+    members: list[SettingsHomeMember] = []
+    for name in sorted(resolver_family.expected_names(engine_root)):
+        for form in resolver_family.required_forms_for(name, is_windows):
+            path = bin_dir / f"{name}{form}"
+            members.append(
+                SettingsHomeMember(
+                    label=f"bin/{name}{form} (static resolver family)",
+                    path=path,
+                    kind="file",
+                    present=path.exists(),
+                    source=_STATIC_FAMILY_SOURCE,
+                    required=True,
+                    remedy=remedy,
+                )
+            )
+    return members
 
 
 def expected_forwarders(agent_klabauter_root: Path) -> dict[str, str]:
@@ -518,7 +555,9 @@ def _publish_config_applies() -> bool:
         return True
 
 
-def check_settings_home(settings_home_path: Path, agent_klabauter_root: Path) -> SettingsHomeReport:
+def check_settings_home(
+    settings_home_path: Path, agent_klabauter_root: Path, *, is_windows: "bool | None" = None
+) -> SettingsHomeReport:
     """Stat the settings home and report what is actually there.
 
     Mutation-test contract: this must fail when the settings home stops
@@ -567,6 +606,9 @@ def check_settings_home(settings_home_path: Path, agent_klabauter_root: Path) ->
 
     resolved_engine_root = resolve_engine_root_for_install()
     report.members.extend(resolver_shim_members(settings_home_path, resolved_engine_root.root))
+    report.members.extend(
+        static_family_members(settings_home_path, resolved_engine_root.root, is_windows=is_windows)
+    )
 
     try:
         expected = expected_forwarders(agent_klabauter_root)
@@ -697,7 +739,10 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
             status = "PASS"
         else:
             status = "FAIL" if m.required else "SKIP"
-        lines.append(f"  {status} [settings-home] {m.label} -> {m.path} ({m.source})")
+        line = f"  {status} [settings-home] {m.label} -> {m.path} ({m.source})"
+        if not m.present and m.remedy:
+            line += f"; remedy: {m.remedy}"
+        lines.append(line)
 
     if report.forwarder_derivation_error is not None:
         lines.append(

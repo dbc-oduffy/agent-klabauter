@@ -36,7 +36,7 @@ import textwrap
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from coordinator_core.temp_layout import managed_tempdir
 
@@ -62,6 +62,14 @@ class ContainedRunReceipt:
     step (one of `FAIL_CLOSED_STEPS`, suffixed `+terminate` when the suspended child could not be
     terminated). `pid` and `birth_time` (process creation time, integer ns since the Unix epoch)
     identify the child; `birth_time` None means the OS gave no creation time.
+
+    `limits` is `(active_process_limit, job_memory_limit_bytes)` read back from the live Job before
+    release, in the units `job_limits` was requested in; None when no limits were requested, the
+    host has no per-group cap (POSIX), or the readback failed.
+
+    `job_affinity` is the Job-level cpu mask (`JOBOBJECT_BASIC_LIMIT_INFORMATION.Affinity`) read back
+    from the live Job, which bounds every descendant; None when no mask was requested, the host has no
+    Job-level affinity (POSIX), or the readback failed.
     """
 
     platform: str
@@ -74,6 +82,8 @@ class ContainedRunReceipt:
     failure: str | None = None
     pid: int | None = None
     birth_time: int | None = None
+    limits: tuple[int, int] | None = None
+    job_affinity: int | None = None
 
     def clean(self) -> bool:
         return (
@@ -89,6 +99,7 @@ FAIL_CLOSED_STEPS = (
     "job-membership",
     "affinity-apply",
     "affinity-readback",
+    "job-affinity-readback",
     "birth-time",
     "pre-dispatch-hook",
     "resume",
@@ -104,6 +115,7 @@ if IS_WINDOWS:
 
     JobObjectExtendedLimitInformation = 9
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+    JOB_OBJECT_LIMIT_AFFINITY = 0x00000010
     TH32CS_SNAPTHREAD = 0x00000004
     THREAD_SUSPEND_RESUME = 0x0002
 
@@ -322,14 +334,17 @@ if IS_WINDOWS:
 
     _FILETIME_UNIX_EPOCH_100NS = 116444736000000000
 
-    def _popen_suspended(cmd, cwd=None, stdin_pipe=False) -> "subprocess.Popen":
-        """Start `cmd` CREATE_SUSPENDED with piped stdout/stderr (and stdin when `stdin_pipe`)."""
+    def _popen_suspended(
+        cmd, cwd=None, stdin_pipe=False, env=None, stdout=None, stderr=None
+    ) -> "subprocess.Popen":
+        """Start `cmd` CREATE_SUSPENDED; stdout/stderr are piped unless a file object is given (and stdin when `stdin_pipe`)."""
         return subprocess.Popen(
             cmd,
             cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE if stdin_pipe else None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE if stdout is None else stdout,
+            stderr=subprocess.PIPE if stderr is None else stderr,
             creationflags=CREATE_NO_WINDOW | CREATE_SUSPENDED,
         )
 
@@ -344,6 +359,42 @@ if IS_WINDOWS:
     def _apply_hard_affinity(process_handle, mask: int) -> None:
         if not _kernel32.SetProcessAffinityMask(process_handle, int(mask)):
             raise ctypes.WinError(ctypes.get_last_error())
+
+    def _apply_job_affinity(job, mask: int) -> None:
+        """Set the Job's affinity limit to `mask`, keeping every limit the Job already carries."""
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        if not _kernel32.QueryInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY
+        info.BasicLimitInformation.Affinity = int(mask)
+        if not _kernel32.SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def _read_job_affinity(job) -> int:
+        """The Job's enforced affinity mask; raises when the limit flag is unset or the query fails."""
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        if not _kernel32.QueryInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not int(info.BasicLimitInformation.LimitFlags) & JOB_OBJECT_LIMIT_AFFINITY:
+            raise OSError("the Job carries no affinity limit")
+        return int(info.BasicLimitInformation.Affinity)
 
     def _read_affinity(process_handle) -> int:
         proc_mask = ctypes.c_size_t()
@@ -434,6 +485,8 @@ else:
     _verify_in_job = _win32_only
     _apply_hard_affinity = _win32_only
     _read_affinity = _win32_only
+    _apply_job_affinity = _win32_only
+    _read_job_affinity = _win32_only
     _process_birth_time = _win32_only
     _terminate_suspended = _win32_only
     _terminate_job = _win32_only
@@ -768,6 +821,11 @@ def run_contained_with_receipt(
     *,
     affinity_mask: int | None = None,
     on_pre_dispatch: Callable[[int, int], None] | None = None,
+    job_limits: tuple[int, int] | None = None,
+    env: dict | None = None,
+    stdout_path: str | None = None,
+    stderr_path: str | None = None,
+    popen_suspended: Callable[..., Any] | None = None,
 ) -> tuple[int, bytes, bytes, ContainedRunReceipt]:
     """Run `cmd` contained; returns `(rc, stdout, stderr, ContainedRunReceipt)`.
 
@@ -776,27 +834,44 @@ def run_contained_with_receipt(
 
     Fail-closed start: the child is created held (suspended on Windows, gated before exec on POSIX)
     and released only after (1) it is enrolled in the runner-owned Job or group and membership is
-    verified, (2) `affinity_mask` (a cpu bit mask) is applied and read back equal when given, and
+    verified, (2) `affinity_mask` (a cpu bit mask) is applied and read back equal when given (on
+    Windows also set as the Job's own affinity limit and read back, so descendants cannot widen it), and
     (3) `on_pre_dispatch(pid, birth_time)` returned when given. Any failure terminates the held
     child, never releases it, and returns `(TIMEOUT_RC, b"", b"", receipt)` with
     `receipt.executed` False and `receipt.failure` one of `FAIL_CLOSED_STEPS`.
+
+    `job_limits=(active_process_limit, job_memory_limit_bytes)` makes the Windows Job a capped one
+    (`create_capped_job`; limit >= 2) and `receipt.limits` the readback taken before release; POSIX
+    has no per-group cap, so it ignores the request and records `limits` None. `env` replaces the
+    child environment when given. `stdout_path`/`stderr_path` send that stream to a file the runner
+    opens and closes; the returned bytes for such a stream are b"".
+
+    `popen_suspended` (Windows only) replaces `_popen_suspended` as the creator of the held child;
+    it takes `_popen_suspended`'s arguments and returns a suspended process object. Every admission
+    step is unchanged. On POSIX a non-None value raises ValueError before any spawn.
     """
-    if IS_WINDOWS:
-        return _run_contained_windows(
-            cmd,
-            timeout,
-            cwd=cwd,
-            stdin_data=stdin_data,
-            affinity_mask=affinity_mask,
-            on_pre_dispatch=on_pre_dispatch,
-        )
-    return _run_contained_posix(
+    if popen_suspended is not None and not IS_WINDOWS:
+        raise ValueError("popen_suspended is Windows-only")
+    extra = {}
+    if popen_suspended is not None:
+        extra["popen_suspended"] = popen_suspended
+    if job_limits is not None and IS_WINDOWS:
+        extra["job_limits"] = job_limits
+    if env is not None:
+        extra["env"] = env
+    if stdout_path is not None:
+        extra["stdout_path"] = stdout_path
+    if stderr_path is not None:
+        extra["stderr_path"] = stderr_path
+    runner = _run_contained_windows if IS_WINDOWS else _run_contained_posix
+    return runner(
         cmd,
         timeout,
         cwd=cwd,
         stdin_data=stdin_data,
         affinity_mask=affinity_mask,
         on_pre_dispatch=on_pre_dispatch,
+        **extra,
     )
 
 
@@ -815,6 +890,27 @@ if IS_WINDOWS:
         if not ok:
             return None, None
         return int(info.ActiveProcesses), int(info.TotalProcesses)
+
+    def _job_limits_readback(job) -> tuple[int, int] | None:
+        """`(active_process_limit, job_memory_limit_bytes)` the live Job enforces, else None.
+
+        The stored ActiveProcessLimit is one below the request (see `create_capped_job`), so the
+        reported figure adds it back; None when either limit flag is unset or the query fails.
+        """
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        ok = _kernel32.QueryInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        if not ok:
+            return None
+        flags = int(info.BasicLimitInformation.LimitFlags)
+        if not (flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS and flags & JOB_OBJECT_LIMIT_JOB_MEMORY):
+            return None
+        return int(info.BasicLimitInformation.ActiveProcessLimit) + 1, int(info.JobMemoryLimit)
 
     def _job_pids(job) -> set[int]:
         """Pids the Job currently lists; empty when the query fails (a sample, not the receipt's verdict)."""
@@ -846,6 +942,9 @@ else:
 
     def _job_pids(job) -> set[int]:
         return set()
+
+    def _job_limits_readback(job) -> tuple[int, int] | None:
+        return None
 
     def _drain_job(job) -> tuple[int | None, int | None]:
         return _job_accounting(job)
@@ -880,6 +979,10 @@ def _admit_windows(job, proc, affinity_mask, on_pre_dispatch) -> tuple[str | Non
             step = "affinity-readback"
             if _read_affinity(handle) != affinity_mask:
                 raise OSError("affinity readback differs from the requested mask")
+            step = "job-affinity-readback"
+            _apply_job_affinity(job, affinity_mask)
+            if _read_job_affinity(job) != affinity_mask:
+                raise OSError("job affinity readback differs from the requested mask")
         step = "birth-time"
         try:
             birth = _process_birth_time(handle)
@@ -897,14 +1000,102 @@ def _admit_windows(job, proc, affinity_mask, on_pre_dispatch) -> tuple[str | Non
     return None, birth
 
 
+def _open_output_files(stdout_path, stderr_path) -> tuple[list, dict]:
+    """Open the requested output files; `(opened, popen_kwargs)` with only the streams given."""
+    opened: list = []
+    kwargs: dict = {}
+    try:
+        for key, path in (("stdout", stdout_path), ("stderr", stderr_path)):
+            if path is not None:
+                handle = open(path, "wb")
+                opened.append(handle)
+                kwargs[key] = handle
+    except BaseException:
+        for handle in opened:
+            handle.close()
+        raise
+    return opened, kwargs
+
+
+def _bytes_or_empty(data) -> bytes:
+    return b"" if data is None else data
+
+
 def _run_contained_windows(
-    cmd, timeout, cwd=None, stdin_data=None, affinity_mask=None, on_pre_dispatch=None
+    cmd,
+    timeout,
+    cwd=None,
+    stdin_data=None,
+    affinity_mask=None,
+    on_pre_dispatch=None,
+    job_limits=None,
+    env=None,
+    stdout_path=None,
+    stderr_path=None,
+    popen_suspended=None,
 ) -> tuple:
-    job = _create_kill_on_close_job()
+    opened, out_kwargs = _open_output_files(stdout_path, stderr_path)
+    try:
+        return _run_contained_windows_job(
+            cmd,
+            timeout,
+            cwd,
+            stdin_data,
+            affinity_mask,
+            on_pre_dispatch,
+            job_limits,
+            env,
+            out_kwargs,
+            popen_suspended,
+        )
+    finally:
+        for handle in opened:
+            handle.close()
+
+
+def _run_contained_windows_job(
+    cmd,
+    timeout,
+    cwd,
+    stdin_data,
+    affinity_mask,
+    on_pre_dispatch,
+    job_limits,
+    env,
+    out_kwargs,
+    popen_suspended=None,
+) -> tuple:
+    if job_limits is None:
+        job = _create_kill_on_close_job()
+    else:
+        job = create_capped_job(int(job_limits[0]), int(job_limits[1]))
     proc = None
     pids: set[int] = set()
+
+    def read_limits() -> tuple[int, int] | None:
+        if job_limits is None:
+            return None
+        try:
+            return _job_limits_readback(job)
+        except Exception:
+            return None
+
+    def read_job_affinity() -> int | None:
+        if affinity_mask is None:
+            return None
+        try:
+            return int(_read_job_affinity(job))
+        except Exception:
+            return None
+
     try:
-        proc = _popen_suspended(cmd, cwd=cwd, stdin_pipe=stdin_data is not None)
+        popen_kwargs = dict(out_kwargs)
+        if env is not None:
+            popen_kwargs["env"] = env
+        spawn = _popen_suspended if popen_suspended is None else popen_suspended
+        proc = spawn(
+            cmd, cwd=cwd, stdin_pipe=stdin_data is not None, **popen_kwargs
+        )
         failed, birth = _admit_windows(job, proc, affinity_mask, on_pre_dispatch)
         if failed is not None:
             terminate_failed = False
@@ -939,6 +1130,8 @@ def _run_contained_windows(
                 failure=failed + ("+terminate" if terminate_failed else ""),
                 pid=proc.pid,
                 birth_time=birth,
+                limits=read_limits(),
+                job_affinity=read_job_affinity(),
             )
             return TIMEOUT_RC, b"", b"", receipt
         pids |= _job_pids(job)
@@ -967,8 +1160,10 @@ def _run_contained_windows(
             queried_before_release=True,
             pid=proc.pid,
             birth_time=birth,
+            limits=read_limits(),
+            job_affinity=read_job_affinity(),
         )
-        return rc, stdout, stderr, receipt
+        return rc, _bytes_or_empty(stdout), _bytes_or_empty(stderr), receipt
     finally:
         _close_handle(job)
         if proc is not None and proc.poll() is None:
@@ -1070,7 +1265,29 @@ def _admit_posix(pid, affinity_mask, on_pre_dispatch) -> tuple[str | None, int |
 
 
 def _run_contained_posix(
-    cmd, timeout, cwd=None, stdin_data=None, affinity_mask=None, on_pre_dispatch=None
+    cmd,
+    timeout,
+    cwd=None,
+    stdin_data=None,
+    affinity_mask=None,
+    on_pre_dispatch=None,
+    env=None,
+    stdout_path=None,
+    stderr_path=None,
+) -> tuple:
+    opened, out_kwargs = _open_output_files(stdout_path, stderr_path)
+    try:
+        rc, stdout, stderr, receipt = _run_contained_posix_group(
+            cmd, timeout, cwd, stdin_data, affinity_mask, on_pre_dispatch, env, out_kwargs
+        )
+    finally:
+        for handle in opened:
+            handle.close()
+    return rc, _bytes_or_empty(stdout), _bytes_or_empty(stderr), receipt
+
+
+def _run_contained_posix_group(
+    cmd, timeout, cwd, stdin_data, affinity_mask, on_pre_dispatch, env, out_kwargs
 ) -> tuple:
     import shutil
 
@@ -1086,9 +1303,10 @@ def _run_contained_posix(
         proc = subprocess.Popen(
             [sys.executable, "-I", "-S", "-c", _GATE_SRC, str(gate_r), *cmd],
             cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE if stdin_data is not None else None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=out_kwargs.get("stdout", subprocess.PIPE),
+            stderr=out_kwargs.get("stderr", subprocess.PIPE),
             start_new_session=True,
             pass_fds=(gate_r,),
             **no_console_creationflags(),

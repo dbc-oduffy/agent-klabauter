@@ -66,26 +66,43 @@ def _toml_get(key: str) -> str | None:
     return None
 
 
+def env_name(key: str) -> str:
+    """The env var that pins ``key`` (``MACHINE_LOCAL_<KEY>``)."""
+    return "MACHINE_LOCAL_" + key.upper().replace(".", "_")
+
+
+def root_env_name(root: str) -> str:
+    """The env var that pins the ``SCRATCH`` or ``BUILD`` root."""
+    return env_name(_KEYS[root])
+
+
 def configured(key: str) -> str | None:
-    """The machine-local value of ``key`` (env, local registry, registry), or None when unset or empty."""
+    """The machine-local value of ``key`` (env, then local registry, registry), or None when unset or empty."""
+    env = os.environ.get(env_name(key))
+    if env:
+        return env
     resolver = _machine_resolver()
     if resolver is not None:
         return resolver.registry_get(key) or None
-    env = os.environ.get("MACHINE_LOCAL_" + key.upper().replace(".", "_"))
-    return env or _toml_get(key)
+    return _toml_get(key)
+
+
+SCRATCH_PIN_ENV = "COORDINATOR_SCRATCH_ROOT_PIN"
+BUILD_PIN_ENV = "COORDINATOR_BUILD_ROOT_PIN"
 
 
 def scratch_root(fallback=None) -> Path:
-    """``paths.scratch_root`` (not created); unset yields ``fallback``, else ``<tempdir>/coordinator``."""
-    value = configured(_KEYS[SCRATCH])
+    """``paths.scratch_root`` (not created); ``SCRATCH_PIN_ENV`` wins before the resolver; unset yields ``fallback``,
+    else ``<tempdir>/coordinator``."""
+    value = os.environ.get(SCRATCH_PIN_ENV) or configured(_KEYS[SCRATCH])
     if value:
         return Path(value)
     return Path(fallback) if fallback is not None else Path(tempfile.gettempdir()) / "coordinator"
 
 
 def build_root(fallback=None) -> Path:
-    """``paths.build_root`` (not created); unset yields ``scratch_root(fallback)``."""
-    value = configured(_KEYS[BUILD])
+    """``paths.build_root`` (not created); ``BUILD_PIN_ENV`` wins before the resolver; unset yields ``scratch_root(fallback)``."""
+    value = os.environ.get(BUILD_PIN_ENV) or configured(_KEYS[BUILD])
     return Path(value) if value else scratch_root(fallback)
 
 
@@ -153,10 +170,24 @@ def pid_alive(pid) -> bool:
         return True
 
 
+SCHEMES = ("win-filetime", "posix-ns")
+
+
+def proc_start_scheme() -> str:
+    """The clock `proc_start` tokens are on here: ``win-filetime`` on win32, else ``posix-ns`` (integer epoch ns)."""
+    return "win-filetime" if sys.platform == "win32" else "posix-ns"
+
+
 def _proc_start_linux(pid: int) -> str:
     with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
-        tail = fh.read().rpartition(")")[2].split()
-    return tail[19]
+        jiffies = int(fh.read().rpartition(")")[2].split()[19])
+    btime = 0
+    with open("/proc/stat", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith("btime "):
+                btime = int(line.split()[1])
+                break
+    return str(btime * 10**9 + jiffies * 10**9 // os.sysconf("SC_CLK_TCK"))
 
 
 def _proc_start_windows(pid: int) -> str | None:
@@ -194,11 +225,11 @@ def _proc_start_darwin(pid: int) -> str | None:
     if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value < 16:
         return None
     sec, usec = struct.unpack_from("@qi", buf.raw, 0)
-    return f"{sec}.{usec:06d}"
+    return str(sec * 10**9 + usec * 1000)
 
 
 def proc_start(pid: int | str | None) -> str | None:
-    """The process start token of ``pid`` as a string, or None where it cannot be read (no subprocess)."""
+    """The process start token of ``pid`` on the `proc_start_scheme` clock, or None where it cannot be read (no subprocess)."""
     try:
         pid = int(pid or 0)
         if pid <= 0:
@@ -245,6 +276,7 @@ def _claim_mark(pid: int, root: str, complete: bool = False, started: str | None
     return {
         "pid": pid,
         "procStart": proc_start(pid),
+        "procStartScheme": proc_start_scheme(),
         "startedAt": stamp,
         "complete": complete,
         "root": root,
@@ -279,17 +311,27 @@ def _remove(path: Path) -> bool:
     return False
 
 
-def owner_alive(mark: dict) -> bool:
-    """False when the mark's pid has exited or now belongs to a process with a different start token."""
+def owner_verdict(mark: dict) -> str:
+    """``dead`` for an exited pid or a same-scheme start token that differs; ``held`` for a live pid whose
+    ``procStartScheme`` is missing, unknown or not `proc_start_scheme()` (tokens on different clocks are never compared);
+    else ``alive``."""
     pid = mark.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or not pid_alive(pid):
-        return False
+        return "dead"
+    scheme = mark.get("procStartScheme")
+    if scheme not in SCHEMES or scheme != proc_start_scheme():
+        return "held"
     recorded = mark.get("procStart")
     if recorded:
         current = proc_start(pid)
         if current is not None and current != recorded:
-            return False
-    return True
+            return "dead"
+    return "alive"
+
+
+def owner_alive(mark: dict) -> bool:
+    """False only when `owner_verdict` is ``dead``; a held mark reads alive."""
+    return owner_verdict(mark) != "dead"
 
 
 def _held(keep_if: Callable[[Path], bool] | None, path: Path) -> bool:
@@ -302,10 +344,76 @@ def _held(keep_if: Callable[[Path], bool] | None, path: Path) -> bool:
         return True
 
 
+IDENTITY_LOG_CAP = 200
+
+
+def identity(action: str, path, *, run_id: str = "", site: str = "") -> dict:
+    """Who did ``action`` to ``path`` and when: run id, call site, this process's pid, start token and its scheme, plus a
+    UTC stamp (one bounded record; ``runId`` and ``site`` are always present)."""
+    pid = os.getpid()
+    return {
+        "action": action, "path": str(path), "runId": run_id, "site": site, "pid": pid,
+        "procStart": proc_start(pid), "procStartScheme": proc_start_scheme(), "at": _now().isoformat(),
+    }
+
+
+def append_identity(log, record: dict, cap: int = IDENTITY_LOG_CAP) -> None:
+    """Append ``record`` as one JSON line to ``log``, keeping only the newest ``cap`` lines. Never raises."""
+    try:
+        target = Path(log)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            lines = target.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        lines = [*lines[-(cap - 1):], json.dumps(record, sort_keys=True)]
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except (OSError, ValueError):
+        pass
+
+
+def identity_recorder(log, run_id: str = "", site: str = "") -> Callable[[dict], None]:
+    """A ``record`` callback for `claim`, `finish` and `sweep_kind` that appends to the bounded ``log``; a non-empty
+    ``run_id`` or ``site`` overrides the record's own."""
+    def _record(rec: dict) -> None:
+        if run_id:
+            rec["runId"] = run_id
+        if site:
+            rec["site"] = site
+        append_identity(log, rec)
+
+    return _record
+
+
+def holder_mark_ok(holder_dir) -> tuple[bool, str]:
+    """``(True, "")`` when ``holder_dir`` exists and its mark carries this process's pid, start token and scheme; else
+    ``(False, "missing")`` or ``(False, "foreign")``. Read-only: never recreates the dir."""
+    target = Path(holder_dir)
+    if not target.is_dir():
+        return False, "missing"
+    mark = read_mark(target)
+    pid = os.getpid()
+    if (
+        mark is None or mark.get("pid") != pid or mark.get("procStartScheme") != proc_start_scheme()
+        or mark.get("procStart") != proc_start(pid)
+    ):
+        return False, "foreign"
+    return True, ""
+
+
+def kind_dir_for(repo: str, kind: str, root: str = SCRATCH) -> Path:
+    """The ``<root>/<repo>/<kind>/`` dir `claim` creates under."""
+    return _root_for(root) / _segment(repo, "repo") / _segment(kind, "kind")
+
+
 def sweep_kind(
-    kind_dir, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None
+    kind_dir, keep: int = KEEP_DEFAULT, cap: int | None = None, keep_if: Callable[[Path], bool] | None = None,
+    record: Callable[[dict], None] | None = None,
 ) -> list[str]:
-    """`sweep` of one ``<root>/<repo>/<kind>/`` dir; an entry ``keep_if`` holds is live and never counts against ``keep``."""
+    """`sweep` of one ``<root>/<repo>/<kind>/`` dir; an entry ``keep_if`` holds is live and never counts against ``keep``.
+    ``record`` receives an `identity("sweep", path)` for each removed entry."""
     kind_dir = Path(kind_dir)
     try:
         entries = [e for e in os.scandir(kind_dir) if _NAME_RE.match(e.name) and e.is_dir(follow_symlinks=False)]
@@ -329,7 +437,7 @@ def sweep_kind(
         elif mark.get("complete") is True:
             head, _, pid = entry.name.rpartition(".")
             complete.append((head.rpartition(".")[2], int(pid), path))
-        elif not owner_alive(mark):
+        elif owner_verdict(mark) == "dead":
             doomed.append(path)
     complete.sort(reverse=True)
     doomed.extend(p for _, _, p in complete[max(keep, 0):])
@@ -337,6 +445,8 @@ def sweep_kind(
     for path in doomed[: cap if cap is not None else len(doomed)]:
         if _remove(path):
             removed.append(str(path))
+            if record is not None:
+                record(identity("sweep", path, site="sweep_kind"))
     return removed
 
 
@@ -372,13 +482,16 @@ def sweep_boxes(keep: int = KEEP_DEFAULT) -> list[str]:
     return removed
 
 
-def claim(repo: str, kind: str, slug: str, root: str = SCRATCH, pid: int | None = None) -> Path:
-    """Create ``<root>/<repo>/<kind>/<slug>.<UTC yyyymmddTHHMMSSZ>.<pid>`` owned by ``pid`` (default this process)."""
-    base = _root_for(root)
-    kind_dir = base / _segment(repo, "repo") / _segment(kind, "kind")
+def claim(
+    repo: str, kind: str, slug: str, root: str = SCRATCH, pid: int | None = None,
+    record: Callable[[dict], None] | None = None,
+) -> Path:
+    """Create ``<root>/<repo>/<kind>/<slug>.<UTC yyyymmddTHHMMSSZ>.<pid>`` owned by ``pid`` (default this process).
+    ``record`` receives the sweep and claim identities."""
+    kind_dir = kind_dir_for(repo, kind, root)
     slug = _segment(slug, "slug")
     kind_dir.mkdir(parents=True, exist_ok=True)
-    sweep_kind(kind_dir, KEEP_DEFAULT, CLAIM_SWEEP_CAP)
+    sweep_kind(kind_dir, KEEP_DEFAULT, CLAIM_SWEEP_CAP, record=record)
     owner = os.getpid() if pid is None else int(pid)
     start = _now()
     for bump in range(120):
@@ -388,23 +501,31 @@ def claim(repo: str, kind: str, slug: str, root: str = SCRATCH, pid: int | None 
         except FileExistsError:
             continue
         _write_mark(path, _claim_mark(owner, root, started=start.isoformat()))
+        if record is not None:
+            record(identity("claim", path, site="claim"))
         return path
     raise FileExistsError(f"no free claim name under {kind_dir}")
 
 
-def finish(path, keep: int = KEEP_DEFAULT, keep_if: Callable[[Path], bool] | None = None) -> dict:
-    """End a claim: a scratch claim is deleted; a build claim is marked complete and its kind dir pruned to ``keep``."""
+def finish(
+    path, keep: int = KEEP_DEFAULT, keep_if: Callable[[Path], bool] | None = None,
+    record: Callable[[dict], None] | None = None,
+) -> dict:
+    """End a claim: a scratch claim is deleted; a build claim is marked complete and its kind dir pruned to ``keep``.
+    ``record`` receives an `identity("finish", path)`."""
     target = Path(path)
     if not _NAME_RE.match(target.name):
         raise ValueError(f"not a run_scratch claim: {target}")
     mark = read_mark(target)
+    if record is not None:
+        record(identity("finish", target, site="finish"))
     if mark is None or mark.get("root") != BUILD:
         return {"path": str(target), "action": "deleted", "removed": [str(target)] if _remove(target) else []}
     done = dict(mark)
     done["complete"] = True
     done["completedAt"] = _now().isoformat()
     _write_mark(target, done)
-    return {"path": str(target), "action": "completed", "removed": sweep_kind(target.parent, keep, None, keep_if)}
+    return {"path": str(target), "action": "completed", "removed": sweep_kind(target.parent, keep, None, keep_if, record)}
 
 
 def _emit(payload: dict) -> int:
