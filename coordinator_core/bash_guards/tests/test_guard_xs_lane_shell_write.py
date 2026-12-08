@@ -569,6 +569,34 @@ def test_unfired_sizings_ignores_a_sizing_with_a_run_record(tmp_path: Path, monk
     assert hook.unfired_sizings({"cwd": str(tmp_path)}, SID) == ([_SIZING, other], [other])
 
 
+@pytest.mark.parametrize("base", ["state/warp", "scratch/warp"])
+def test_unfired_sizings_counts_a_research_run_submission_as_fired(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: str) -> None:
+    from coordinator_core.hooks import nudge_unrouted_sizing as sizing
+
+    other = "state/sizings/2026-12/2026-12-08-other-bbbbbb.yaml"
+    monkeypatch.setattr(sizing, "_repo_root", lambda p: str(tmp_path))
+    monkeypatch.setattr(sizing, "_session_touched_sizing_files", lambda sid, root: [_SIZING, other])
+    run = tmp_path / base / "pipeline-research-20261208T180112-123a42"
+    run.mkdir(parents=True)
+    (run / "submission.json").write_text(_json.dumps({"sizing_rel": _SIZING}))
+    assert hook.unfired_sizings({"cwd": str(tmp_path)}, SID) == ([_SIZING, other], [other])
+
+
+def test_an_unreadable_or_foreign_research_record_does_not_count_as_fired(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import nudge_unrouted_sizing as sizing
+
+    monkeypatch.setattr(sizing, "_repo_root", lambda p: str(tmp_path))
+    monkeypatch.setattr(sizing, "_session_touched_sizing_files", lambda sid, root: [_SIZING])
+    warp = tmp_path / "scratch" / "warp"
+    (warp / "pipeline-research-20261208T000000-aaaaaa").mkdir(parents=True)
+    (warp / "pipeline-research-20261208T000000-aaaaaa" / "submission.json").write_text("{not json")
+    (warp / "pipeline-research-20261208T000001-bbbbbb").mkdir()
+    (warp / "pipeline-research-20261208T000001-bbbbbb" / "submission.json").write_text(
+        _json.dumps({"sizing_rel": "state/sizings/2026-12/2026-12-08-other-bbbbbb.yaml"})
+    )
+    assert hook.unfired_sizings({"cwd": str(tmp_path)}, SID) == ([_SIZING], [_SIZING])
+
+
 @pytest.mark.parametrize("cmd", list(_STEERING_AND_READS.values()), ids=list(_STEERING_AND_READS))
 def test_steering_and_reads_are_admitted_with_an_unfired_sizing_staged(undirected, monkeypatch: pytest.MonkeyPatch, cmd) -> None:
     root, _ = undirected

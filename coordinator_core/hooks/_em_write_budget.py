@@ -106,7 +106,7 @@ def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
     try:
         names = os.listdir(warp)
     except OSError:
-        return False
+        return _research_run_names_sizing(root, norm)
     for name in names:
         if not (name.startswith("ask-") or name.startswith(prefix)):
             continue
@@ -117,6 +117,33 @@ def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
             continue
         if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
             return True
+    return _research_run_names_sizing(root, norm)
+
+
+def _research_run_names_sizing(root: str, norm: str) -> bool:
+    """True when a `pipeline-research-*` dir whose submission.json `sizing_rel` is `norm` sits under
+    the warp record dir or `scratch/warp` (halted or not, the record is written at submission).
+    An unreadable record is skipped."""
+    import json
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    for base in (os.path.join(root, RECORD_DIR_ROOT), os.path.join(root, "scratch", "warp")):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith("pipeline-research-"):
+                continue
+            try:
+                with open(os.path.join(base, name, "submission.json"), "r", encoding="utf-8") as fh:
+                    named = (json.load(fh) or {}).get("sizing_rel")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
+                return True
     return False
 
 
