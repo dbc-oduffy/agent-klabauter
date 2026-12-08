@@ -5,11 +5,12 @@ root; this module resolves nothing from git.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from coordinator_core.rulings.contract import (
     REGISTER_DIR,
@@ -278,10 +279,13 @@ def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
     `## PM verbatim` heading, `authority: PM...`, or a `deciders:` entry ending `(PM)`; a non-PM
     record is skipped); `state/apm-rulings/*.md` carrying `relays_pm_turn:` front matter.
     A malformed file is reported in the second element (id = file stem), never raised
-    and never silently dropped. In-process, no subprocess.
+    and never silently dropped. In-process, no subprocess. The compact feed
+    `state/pm-rulings/_verbatims.jsonl` (see `upsert_verbatim`) adds its records after the yaml
+    register; its malformed lines are reported with id `_verbatims.jsonl:<line>`.
     """
     rulings, problems = _register_scan(worktree_root)
     taken = {r.id for r in rulings}
+    _verbatim_feed_scan(worktree_root, taken, rulings, problems)
     for rel_dir in DECISION_DIRS:
         _feed_scan(worktree_root, rel_dir, "decision", _decision_ruling, taken, rulings, problems)
     _feed_scan(worktree_root, APM_DIR, "relays_pm_turn:", _apm_ruling, taken, rulings, problems)
@@ -292,6 +296,274 @@ def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
 def load(worktree_root: Path | str) -> list[Ruling]:
     """Every readable ruling in the register, sorted by id."""
     return scan(worktree_root)[0]
+
+
+VERBATIM_FEED = "state/pm-rulings/_verbatims.jsonl"
+_VERBATIM_MAX_BYTES = 8 * 1024 * 1024
+_SOURCE_MAX_BYTES = 2 * 1024 * 1024
+_BATON_HOPS = 8
+_RUN_FILES = ("pm-intent.md", "relayed-ask.md")
+_RUN_ROW_RE = re.compile(r"^##[ \t]+(R\d+)\b[^\n]*$", re.MULTILINE)
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_verbatim_lock = threading.Lock()
+_VERBATIM_CACHE: dict[str, tuple[tuple[int, int], list[Ruling], list[Refusal]]] = {}
+
+
+def _parse_verbatim_feed(path: Path) -> tuple[list[Ruling], list[Refusal]]:
+    rulings: list[Ruling] = []
+    problems: list[Refusal] = []
+    with open(path, "rb") as fh:
+        raw = fh.read(_VERBATIM_MAX_BYTES).decode("utf-8", errors="replace")
+    for n, line in enumerate(raw.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+            if not isinstance(rec, dict):
+                raise ValueError("record is not a mapping")
+            rec.setdefault("status", STATUS_ACCEPTED)
+            rulings.append(Ruling.from_dict(rec))
+        except Exception as exc:  # one bad line never hides the rest
+            problems.append({"id": f"{path.name}:{n}", "reason": f"unreadable: {exc}"})
+    return rulings, problems
+
+
+def _verbatim_feed_scan(
+    worktree_root: Path | str, taken: set[str], rulings: list[Ruling], problems: list[Refusal],
+) -> None:
+    """Add the feed's records whose id is not already `taken`; a stat-signature cache means an
+    unchanged feed is never re-parsed."""
+    path = Path(worktree_root) / VERBATIM_FEED
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _VERBATIM_CACHE.get(str(path))
+    if hit is not None and hit[0] == sig:
+        feed, bad = hit[1], hit[2]
+    else:
+        try:
+            feed, bad = _parse_verbatim_feed(path)
+        except OSError as exc:
+            problems.append({"id": path.name, "reason": f"unreadable: {exc}"})
+            return
+        _VERBATIM_CACHE[str(path)] = (sig, feed, bad)
+    problems.extend(bad)
+    for r in feed:
+        if r.id not in taken:
+            taken.add(r.id)
+            rulings.append(r)
+
+
+def upsert_verbatim(
+    root: Path | str, *, verbatim_id: str, pm_turn: str, text: str, recorded: str,
+    scope: Sequence[str] | None = None,
+) -> None:
+    """Record one PM verbatim in the compact feed `state/pm-rulings/_verbatims.jsonl`.
+
+    Idempotent: a record with the same `verbatim_id` is replaced in place and an identical feed
+    is not rewritten; the write is an atomic replace. Raises ValueError on a path-unsafe id or an
+    empty `pm_turn` / `text`. `scope` lists the tokens that tie the verbatim to a stage's text;
+    left empty it binds by id citation and by the citation checks' wording overlap only.
+    """
+    if not isinstance(verbatim_id, str) or not _ID_RE.fullmatch(verbatim_id):
+        raise ValueError("verbatim_id must match [A-Za-z0-9][A-Za-z0-9._-]*")
+    if not pm_turn.strip() or not text.strip():
+        raise ValueError("pm_turn and text are required")
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    record = {
+        "id": verbatim_id, "pm_turn": pm_turn.strip(), "scope": [s for s in (scope or ()) if s.strip()],
+        "text": text, "status": STATUS_ACCEPTED, "recorded": str(recorded),
+    }
+    path = Path(root) / VERBATIM_FEED
+    with _verbatim_lock:
+        lines: list[str] = []
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            pass
+        new_line = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        out, replaced = [], False
+        for line in lines:
+            try:
+                same = json.loads(line).get("id") == verbatim_id
+            except (ValueError, AttributeError):
+                same = False
+            if same:
+                if not replaced:
+                    out.append(new_line)
+                replaced = True
+            else:
+                out.append(line)
+        if not replaced:
+            out.append(new_line)
+        if out == lines:
+            return
+        atomic_write_bytes(path, ("\n".join(out) + "\n").encode("utf-8"))
+
+
+def _read_small(path: Path) -> str | None:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(_SOURCE_MAX_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _contained_file(root: Path, rel: str) -> Path | None:
+    p = Path(rel)
+    if not rel.strip() or p.is_absolute() or ".." in p.parts:
+        return None
+    full = root / p
+    try:
+        full.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return full if full.is_file() else None
+
+
+def _date_in(name: str) -> str:
+    m = _DATE_RE.search(name)
+    return m.group(0) if m else ""
+
+
+def _verbatim_ruling(rid: str, pm_turn: str, text: str, recorded: str) -> Ruling | None:
+    if not text.strip():
+        return None
+    return Ruling(id=rid, pm_turn=pm_turn, scope=(), text=text.strip(), recorded=recorded)
+
+
+def _sizing_verbatims(rel: str, sizing_text: str) -> tuple[list[Ruling], dict]:
+    """(rulings from one sizing's `pm_verbatims` and register rows, the parsed sizing mapping)."""
+    from coordinator_core.frontmatter.yaml_load import safe_load
+
+    try:
+        doc = safe_load(sizing_text)
+    except Exception:  # an unreadable sizing contributes nothing
+        return [], {}
+    if not isinstance(doc, dict):
+        return [], {}
+    stem, recorded, out = Path(rel).stem, _date_in(Path(rel).name), []
+    for i, entry in enumerate(doc.get("pm_verbatims") or []):
+        if isinstance(entry, dict):
+            body = entry.get("text") or entry.get("source_text")
+            key = entry.get("id") or f"v{i + 1}"
+            r = _verbatim_ruling(f"{stem}#{key}", f"{rel} {key}", body if isinstance(body, str) else "", recorded)
+            if r is not None:
+                out.append(r)
+    register = doc.get("requirement_register")
+    for row in (register.get("rows") if isinstance(register, dict) else None) or []:
+        if isinstance(row, dict) and row.get("status") not in ("waived", "deferred"):
+            body = row.get("source_text")
+            key = str(row.get("id", ""))
+            r = _verbatim_ruling(f"{stem}#{key}", f"{rel} {key}", body if isinstance(body, str) else "", recorded)
+            if key and r is not None:
+                out.append(r)
+    return out, doc
+
+
+def _baton_chain(root: Path, first: str) -> list[str]:
+    """Sizing paths named by up to `_BATON_HOPS` handoffs starting at `first`, following `predecessor:`."""
+    from coordinator_core.frontmatter.yaml_load import safe_load
+
+    sizings: list[str] = []
+    seen: set[str] = set()
+    rel = first
+    for _ in range(_BATON_HOPS):
+        path = _contained_file(root, rel) if rel and rel not in seen else None
+        if path is None:
+            break
+        seen.add(rel)
+        text = _read_small(path)
+        parts = _split(text) if text else None
+        try:
+            fm = safe_load(parts[0]) if parts else None
+        except Exception:
+            fm = None
+        if not isinstance(fm, dict):
+            break
+        so = fm.get("sizing_object")
+        if isinstance(so, str) and so.strip():
+            sizings.append(so.strip())
+        pred = fm.get("predecessor")
+        rel = pred.strip() if isinstance(pred, str) and pred.strip().endswith(".md") else ""
+    return sizings
+
+
+def _run_verbatims(root: Path, run_dir: Path) -> list[Ruling]:
+    """Rulings from a run directory's `pm-intent.md`, `relayed-ask.md` and the `## R<n>` rows of
+    `requirements.md`."""
+    out: list[Ruling] = []
+    recorded = _date_in(run_dir.name)
+    try:
+        rel = run_dir.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return out
+    for name in _RUN_FILES:
+        text = _read_small(run_dir / name)
+        r = _verbatim_ruling(f"{run_dir.name}#{name[:-3]}", f"{rel}/{name}", text or "", recorded)
+        if r is not None:
+            out.append(r)
+    text = _read_small(run_dir / "requirements.md") or ""
+    marks = list(_RUN_ROW_RE.finditer(text))
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        body = text[m.end():end]
+        nxt = re.search(r"^##[ \t]", body, re.MULTILINE)
+        body = body[: nxt.start()] if nxt else body
+        quoted = "\n".join(ln.lstrip()[1:].lstrip() for ln in body.splitlines() if ln.lstrip().startswith(">"))
+        r = _verbatim_ruling(f"{run_dir.name}#{m.group(1)}", f"{rel}/requirements.md {m.group(1)}", quoted, recorded)
+        if r is not None:
+            out.append(r)
+    return out
+
+
+def load_with_verbatims(
+    root: Path | str, *, sizing_path: Path | None = None, run_dir: Path | None = None,
+) -> list[Ruling]:
+    """`load(root)` plus the PM verbatims of ONE sizing and ONE run, read directly.
+
+    Reads only the passed `sizing_path` (and, through its `baton:` handoff, up to 8
+    `predecessor:` hops' `sizing_object:` sizings) and the run directory's `pm-intent.md`,
+    `relayed-ask.md` and `requirements.md`; it never globs `state/sizings/`. Verbatims already
+    in the feed or register win on id. In-process, no subprocess.
+    """
+    base = Path(root)
+    rulings = list(load(base))
+    taken = {r.id for r in rulings}
+    extra: list[Ruling] = []
+    if sizing_path is not None:
+        sizing = Path(sizing_path)
+        sizing = sizing if sizing.is_absolute() else base / sizing
+        try:
+            rel = sizing.resolve().relative_to(base.resolve()).as_posix()
+        except (OSError, ValueError):
+            rel = ""
+        queue, seen = ([rel] if rel else []), set()
+        while queue and len(seen) <= _BATON_HOPS:
+            cur = queue.pop(0)
+            if cur in seen:
+                continue
+            seen.add(cur)
+            path = _contained_file(base, cur)
+            text = _read_small(path) if path else None
+            if text is None:
+                continue
+            found, doc = _sizing_verbatims(cur, text)
+            extra.extend(found)
+            baton = doc.get("baton")
+            if cur == rel and isinstance(baton, str) and baton.strip():
+                queue.extend(s for s in _baton_chain(base, baton.strip()) if s not in seen)
+    if run_dir is not None:
+        extra.extend(_run_verbatims(base, Path(run_dir)))
+    for r in extra:
+        if r.id not in taken:
+            taken.add(r.id)
+            rulings.append(r)
+    rulings.sort(key=lambda r: r.id)
+    return rulings
 
 
 def append(worktree_root: Path | str, ruling: Ruling) -> dict[str, Any]:

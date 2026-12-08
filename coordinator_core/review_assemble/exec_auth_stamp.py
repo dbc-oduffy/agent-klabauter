@@ -987,6 +987,36 @@ def stamp_invocation_authorization(
 _SIZING_AUTHORIZABLE_STATUS = ("sized", "routed")
 
 
+def _engine_rule_refusal(text: str, root: Path, sizing_rel: str) -> Optional[str]:
+    """Why the engine size rule may not authorize this plan, or None: it carries a deviation,
+    ruling override or approved cut, or the PM-ruling gate finds a defect in it. Fail-open only on a
+    gate that cannot run; an override defect always refuses."""
+    from coordinator_core.ops.rulings.gate import gate_text
+    from coordinator_core.roadmap.prep_gate import _blank_engine_stamp, engine_rule_override_defect
+
+    parts = split_frontmatter(text)
+    import yaml
+
+    try:
+        fm = yaml.safe_load(parts.fm_text) if parts is not None else {}
+    except yaml.YAMLError:
+        fm = {}
+    override = engine_rule_override_defect(fm if isinstance(fm, dict) else {}, assume_engine=True)
+    if override:
+        return override
+    try:
+        reply = gate_text(_blank_engine_stamp(text), root, sizing=sizing_rel)
+    except Exception:  # noqa: BLE001 - an unreadable gate never blocks a stamp on its own account
+        import logging
+
+        logging.getLogger(__name__).warning("PM-ruling gate could not run: fail-open", exc_info=True)
+        return None
+    if reply.get("verdict") != "refuse":
+        return None
+    detail = str(reply.get("message") or "the PM-ruling gate refused the plan")
+    return f"the engine size rule cannot authorize a plan the PM-ruling gate refuses: {detail}"
+
+
 def stamp_sizing_authorization(
     plan_path: str,
     sizing_path: str,
@@ -1074,6 +1104,9 @@ def stamp_sizing_authorization(
         return EXIT_BUSINESS_FAIL, {"error": f"refusing to mint: {plan_path}: {approved_msg}"}
 
     if engine_rule:
+        refusal = _engine_rule_refusal(text, root, sizing_rel)
+        if refusal:
+            return EXIT_BUSINESS_FAIL, {"error": f"refusing to mint: {plan_path}: {refusal}"}
         # `by` names the rule, never "PM": nobody was asked.
         by = ENGINE_SIZE_RULE
         note = (

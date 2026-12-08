@@ -2510,9 +2510,6 @@ def _run_checks_memoized(script: str) -> list:
 STAGED_WRITE_DEADLINE_MS = 250.0
 
 
-_STAGED_WRITE_POLL_S = 0.005
-
-
 class StagedPromptWriteIndeterminate(Exception):
     """A staged-prompt write was refused unstarted (one outstanding for the path, or the in-flight cap); a refire is safe."""
 
@@ -2531,8 +2528,8 @@ def _write_staged_prompt(path: Path, data: bytes, deadline_ms: float = STAGED_WR
     """Write one staged prompt atomically, inline on the calling thread; no timeout bounds a stalled filesystem.
 
     `deadline_ms` bounds only the wait for an outstanding same-path write: when `bounded_write` refuses unstarted,
-    waits for `write_admitted`, re-checks equal-bytes convergence, writes once more, else raises
-    `StagedPromptWriteIndeterminate`. The file lands with `mkstemp`'s owner-only mode."""
+    waits for that write to finish, re-checks equal-bytes convergence, writes once more, else raises
+    `StagedPromptWriteIndeterminate`. Writes to other paths never refuse it. The file lands with `mkstemp`'s owner-only mode."""
     from coordinator_core.ops.dispatch_emit import halt_resume_record as _hrr
 
     # invariant: a prompt already on disk with these bytes counts as written, so a refire after a stall converges.
@@ -2550,11 +2547,7 @@ def _write_staged_prompt(path: Path, data: bytes, deadline_ms: float = STAGED_WR
         return
     if _hrr.bounded_write(path, data, deadline_ms, preserve_mode=False, sweep=False, inline=True) is not _hrr.STALLED:
         return
-    wait_until = time.monotonic() + max(deadline_ms, 0.0) / 1000.0
-    while not _hrr.write_admitted(path):
-        if time.monotonic() >= wait_until:
-            raise StagedPromptWriteIndeterminate(path)
-        time.sleep(_STAGED_WRITE_POLL_S)
+    _hrr.await_inflight_write(path, deadline_ms)
     if _already_written():
         return
     if _hrr.bounded_write(path, data, deadline_ms, preserve_mode=False, sweep=False, inline=True) is _hrr.STALLED:
@@ -4184,6 +4177,13 @@ def _dispatch_emit_body(
                 shutil.rmtree(record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]), ignore_errors=True)
             from coordinator_core.ops.dispatch_emit.requirements_ledger import HandoverPending
 
+            if isinstance(exc, StagedPromptWriteIndeterminate):
+                from coordinator_core.session.engine_route_state import record_engine_failure
+
+                record_engine_failure(
+                    Path(ask_ctx["root"]), emitting_session_id, "staged_prompt_write_indeterminate",
+                    exc.reply["path"], ask_ctx["run_id"],
+                )
             if isinstance(exc, (HandoverPending, StagedPromptWriteIndeterminate)):
                 return exc.reply
             raise

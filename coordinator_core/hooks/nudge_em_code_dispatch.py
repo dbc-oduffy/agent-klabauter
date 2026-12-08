@@ -84,6 +84,7 @@ from coordinator_core.hooks._em_write_budget import (  # noqa: F401 -- re-bound 
     _host,
     sized_advisory,
     _is_bootstrap_or_out_of_repo,
+    _is_scratch_or_tmp,
     _session_sizing_state,
     shell_write_budget,
 )
@@ -518,29 +519,23 @@ def _budget_decision(payload: dict, session_id: str, file_path: str, tool_input:
 
 
 def op(payload: dict) -> dict | None:
-    """Route the main EM's product-code write to the session's next step. Unsized, the first
-    write opens the XS lane and is admitted inside the budget (`_budget_decision`); where no lane
-    can open (no repo root) it is denied at guard level strict and advised at warn; sized, it is advised. The text
-    repeats on every Edit and names the step for the session's sizing state. A subagent
-    (`agent_id` present) is denied only as a size-stage run spawn (`_size_stage_write_deny`).
+    """Hard-deny the main EM's hand write to a product code path (`_em_write_budget.hand_write_deny`),
+    sized or not, whether or not an engine run fired. Admitted: authorized terminal engine-failure
+    recovery (`_em_post_fire.terminal_recovery_authorized`), or a recorded PM turn that directed hand
+    work, which then runs inside the XS lane budget (`_budget_decision`: 2 files / 30 changed lines,
+    closed after GOLF_DENY_LIMIT projected denies). The `.dispatch-nudge-ok` escape and autonomous
+    mode admit no product write; a scratch/tmp path keeps the escape and draws the advisory.
 
-    An unsized session with no recorded PM ask (`_ask_behind_session`) gets no nag and no count.
+    A subagent or inside-engine worker payload (`is_non_em_worker_payload`) is never nagged: it is
+    denied only as a size-stage run spawn (`_size_stage_write_deny`). An Edit of a path a live
+    Workflow run owns is denied by `_post_fire_deny`; a halted or landed run owns nothing.
 
-    A recorded XS lane allows in-budget edits and denies the first past 2 files / 30 changed
-    lines (`_budget_decision`). A lane closes after GOLF_DENY_LIMIT projected denies.
-
-    An Edit of a path a live Workflow run owns is recorded as an advisory (`_post_fire_deny`);
-    a halted or landed run owns nothing.
-
-    An S+ sized session whose route has not fired is denied at strict until it fires (advised
-    at warn). `touched_s_or_larger` reads the session's whole touch record, so any S+ (or
-    unreadable) sizing it touched counts, not only the one being delivered.
-
-    Exempt: doc/data files, bootstrap/out-of-repo, semantic-bypass
-    diffs, autonomous mode on a sized session, and a sentinel carrying a reason
-    (each honoured sentinel is logged to the session escape log).
+    Exempt: doc/data files, bootstrap/out-of-repo, a live reconcile conflict manifest path, and
+    semantic-bypass diffs.
     """
-    if "agent_id" in payload:
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+    if is_non_em_worker_payload(payload):
         return _size_stage_write_deny(payload)
 
     tool_input = payload.get("tool_input") or {}
@@ -560,9 +555,13 @@ def op(payload: dict) -> dict | None:
 
     # Ahead of the escape sentinel and autonomous mode.
     paths = _edit_paths(tool_input, payload.get("cwd"))
-    if paths:
-        from coordinator_core.hooks.nudge_unrouted_sizing import _repo_root
+    from coordinator_core.hooks import _em_post_fire
+    from coordinator_core.hooks.nudge_unrouted_sizing import _repo_root
 
+    recovering = _em_post_fire.terminal_recovery_authorized(
+        _repo_root(payload) or "", _resolve_session_id_op(payload)
+    )
+    if paths and not recovering:
         post_fire = _post_fire_deny(_resolve_session_id_op(payload), paths, _repo_root(payload))
         if post_fire is not None:
             return post_fire
@@ -597,13 +596,23 @@ def op(payload: dict) -> dict | None:
 
     session_id = _resolve_session_id_op(payload)
 
-    if _take_escape(payload, session_id, file_path, "nudge-em-code-dispatch"):
-        return None
-
     if general_work_scope.in_general_work_session(payload.get("cwd")):
         checkout = general_work_scope.foreign_checkout(file_path)
         if checkout is not None:
             return apply_guard_level("nudge-em-code-dispatch", _foreign_checkout_deny(checkout, file_path))
+
+    if recovering:
+        return None
+
+    from coordinator_core.hooks._em_write_budget import hand_write_deny
+
+    hard = hand_write_deny(payload, session_id, file_path, _host(payload))
+    if hard is not None:
+        return hard
+
+    scratch = _is_scratch_or_tmp(file_path)
+    if scratch and _take_escape(payload, session_id, file_path, "nudge-em-code-dispatch"):
+        return None
 
     handled, budget_result = _budget_decision(payload, session_id, file_path, tool_input)
     if handled:
@@ -617,8 +626,7 @@ def op(payload: dict) -> dict | None:
     if not has_sizing:
         if not _ask_behind_session(session_id, payload.get("cwd")):
             return None
-        # Author box (strict): denied until the session sizes. Consumer (warn): advisory.
-        return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", _unsized_advisory(session_id, _host(payload))))
+        return context_only("PreToolUse", _unsized_advisory(session_id, _host(payload)))
     if plan_pending:
         advisory = _plan_route_advisory(session_id, _host(payload))
         return context_only("PreToolUse", advisory) if advisory else None

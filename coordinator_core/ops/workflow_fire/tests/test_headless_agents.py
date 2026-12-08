@@ -283,6 +283,57 @@ def test_per_command_invoke_allowlist_is_deleted() -> None:
     assert not [n for n in dir(headless_agents) if n.startswith("CLAUDE_WORKER_" "INVOKE")]
 
 
+def test_muse_backend_delegates_to_workflow_muse_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "fake-muse.py"
+    event = {"payload_type": "run.terminal.completed", "payload": {"text": '{"ok":true}'}}
+    script.write_text(f"import json,sys\nsys.stdin.read()\nprint(json.dumps({event!r}))\n")
+    seen: list[list[str]] = []
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(agents, "resolve_native_cli", lambda family: "muse")
+
+    def launch(argv, **kwargs):
+        seen.append(list(argv))
+        return original([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", launch)
+    assert headless_agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path,
+                                     artifact_dir=tmp_path / "agent", backend="muse") == {"ok": True}
+    argv = seen[0]
+    assert argv[:3] == ["muse", "exec", "--json"]
+    assert "--prompt-file" in argv and "--contributor-mode" in argv
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("muse", 2)[1]
+    assert "JSON Schema" in (tmp_path / "agent/prompt.txt").read_text(encoding="utf-8")
+
+
+def test_muse_non_completed_terminal_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "fake-muse.py"
+    event = {"payload_type": "run.terminal.failed", "payload": {"reason": "boom"}}
+    script.write_text(f"import json,sys\nsys.stdin.read()\nprint(json.dumps({event!r}))\n")
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(agents, "resolve_native_cli", lambda family: "muse")
+    monkeypatch.setattr(headless_agents.subprocess, "Popen",
+                        lambda argv, **kw: original([sys.executable, str(script)], **kw))
+    with pytest.raises(headless_agents.AgentFailed, match="boom"):
+        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="muse")
+
+
+def test_muse_completed_with_non_dict_payload_fails_as_agent_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "fake-muse.py"
+    event = {"payload_type": "run.terminal.completed", "payload": "oops"}
+    script.write_text(f"import json,sys\nsys.stdin.read()\nprint(json.dumps({event!r}))\n")
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(agents, "resolve_native_cli", lambda family: "muse")
+    monkeypatch.setattr(headless_agents.subprocess, "Popen",
+                        lambda argv, **kw: original([sys.executable, str(script)], **kw))
+    with pytest.raises(headless_agents.AgentFailed, match="no reply text"):
+        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="muse")
+
+
+def test_unknown_backend_still_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(headless_agents.AgentFailed, match="unknown agent backend: gemini"):
+        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="gemini")
+
+
 def test_codex_worker_argv_carries_no_allowed_tools_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
     monkeypatch.setattr(headless_agents, "preflight_auth", lambda **_k: None)

@@ -1,4 +1,4 @@
-"""coordinator_core.write_guards.nudge_em_code_dispatch — advisory guard.
+"""coordinator_core.write_guards.nudge_em_code_dispatch — hard-deny guard for EM hand writes to product code.
 
 Fan-in port of the retired DoE PreToolUse(Write|Edit|MultiEdit) shim
 `coordinator/hooks/scripts/nudge-em-code-dispatch.py`, which was itself a
@@ -16,31 +16,21 @@ CLASS/MATCHERS/PRIORITY convention per docs/wiki/write-guard-priority-bands.md
 (the real SSOT -- the prior citation, state/plan-sidecars/2026-07-29-hook-
 fan-in-write-path.priority-map.md, named a file that was never written).
 
-CLASS is advisory only in that it orders the guard in the advisory phase; a deny
-envelope `op()` returns is passed through unchanged (engine advisory loop: first
-non-None wins). The main EM is denied at strict in the cases
-`hooks.nudge_em_code_dispatch.op` names (unsized, XS/residue budget, foreign
-checkout, unfired S+ session). MATCHERS is `Write|Edit|MultiEdit` only —
-NOT `NotebookEdit` — taken from the live `hooks.json` registration for
-`nudge-em-code-dispatch.py` (idx 3), not from INTERFACE.md's illustrative
-four-matcher example. PRIORITY is 105 per the wave map's assigned slot
-(just below the lowest pre-existing advisory, reflecting this guard's
-pre-fold position as the earliest-running advisory process).
+CLASS is hard-deny: the guard runs in the hard-deny phase, ahead of every advisory, and
+the deny envelope `op()` returns is passed through unchanged. The main EM is denied a
+product-code write in the cases `hooks.nudge_em_code_dispatch.op` names; terminal
+engine-failure recovery and a recorded PM hand-work turn admit it. MATCHERS is
+`Write|Edit|MultiEdit` only — NOT `NotebookEdit` — taken from the live `hooks.json`
+registration for `nudge-em-code-dispatch.py` (idx 3).
 
-Subagent writes (payload carries `agent_id`) are never advised. They are
-denied in exactly one case: the subagent is a spawn of a live warp run that
-has bound no sizing (its size stage), attributed by its spawn transcript dir,
-and the write is a product file
-(`coordinator_core.hooks.nudge_em_code_dispatch._size_stage_write_deny`).
-Writes by any other subagent pass. This module re-implements none of that; it delegates to
-`op()`.
+Subagent and inside-engine worker payloads (`is_non_em_worker_payload`) are never
+nagged or denied as an EM. The one deny is a spawn of a live warp run that has bound
+no sizing (its size stage), attributed by its spawn transcript dir, writing a product
+file (`coordinator_core.hooks.nudge_em_code_dispatch._size_stage_write_deny`). This
+module re-implements none of that; it delegates to `op()`.
 
-Fail-open: `op()` is called inside a bare try/except that returns `None` on
-any failure, matching the retired shim's own graceful-degradation contract
-("any failure ... falls through to fail-open ALLOW ... must NEVER block").
-This is the correct shape for an advisory guard (fidelity rule 6) — it does
-not convert a fail-closed guard into fail-open, because this guard was never
-fail-closed to begin with.
+Fail-open: `op()` is called inside a bare try/except that returns `None` on any failure
+(DR-402: a guard that cannot run allows).
 
 Spec backlink: coordinator-content-repo:pln-hook-fan-in-fold-the-pretoolus-27c1e9 § C9
 Source: coordinator/hooks/scripts/nudge-em-code-dispatch.py
@@ -50,9 +40,9 @@ from __future__ import annotations
 
 from coordinator_core.hooks.nudge_em_code_dispatch import op as _op
 
-CLASS = "advisory"
+CLASS = "hard-deny"
 MATCHERS = ["Write", "Edit", "MultiEdit"]
-PRIORITY = 105
+PRIORITY = 95
 
 
 def check(payload: dict) -> dict | None:

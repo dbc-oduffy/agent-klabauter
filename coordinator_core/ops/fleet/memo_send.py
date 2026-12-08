@@ -53,10 +53,12 @@ Negative-spec:
   - Does NOT fan out to multiple receivers, generate a `campaign_id`, write
     a self-receipt, or accept any transport-gating param — all retired with
     the kill, not ported (Out of scope in the governing plan).
-  - Does NOT write the receiver's HEAD, branch refs, index or worktree, fetch,
-    or push inline (DR-214 A3): the delivery is an anchored commit on the
-    upstream tip for a `work/*` branch only, and the push is owed through the
-    push-pending record, not run.
+  - Does NOT fetch or push inline: the delivery is an anchored commit on the
+    upstream tip for a `work/*` branch, and the push is owed through the
+    push-pending record, not run. A delivery that left the inbox file absent
+    from the receiver's working tree also materializes it there, as one
+    hook-free commit on the receiver's HEAD branch with no commit-ledger entry
+    in the receiver (`_ensure_receiver_file_materialized`).
   - Does NOT fall back to a spawning, hook-running commit in the receiver's
     tree when the delivery declines (AC4) — a decline (no push remote, no
     base, a refused build, a failed anchor or record write) fails the
@@ -186,6 +188,7 @@ from coordinator_core.ops.ceremony import git_native
 from coordinator_core.ops.fleet.archive_actioned_memos import memo_archive_dest
 from coordinator_core.ops.fleet import _memo_push_pending
 from coordinator_core.ops.fleet import _receiver_landing
+from coordinator_core.ops.fleet import _receiver_materialize
 from coordinator_core.ops.fleet import _upstream_delivery
 from coordinator_core.ops.fleet import memo_sent_records
 from coordinator_core.ops.push_outstanding import resolve_push_remote
@@ -1173,6 +1176,38 @@ def _cc_refusal_text(name: str, message: str) -> str:
     return f"{prefix}cc target {name!r}: {rest}"
 
 
+def _ensure_receiver_file_materialized(
+    *, receiver_repo_path: Path, target_file: Path, filename: str, content: str,
+    commit_message: str,
+) -> tuple[bool, Optional[str], Optional[str]]:
+    """Make `target_file` exist in the receiver's working tree after a delivery.
+
+    Returns `(ok, commit_sha, reason)`. A delivery that landed on HEAD's branch
+    already wrote the file: `(True, None, None)`, zero extra spawns. A ref-only or
+    non-HEAD delivery leaves it absent: the file is written and committed hook-free
+    through `_receiver_materialize.materialize_memo` with no commit-ledger entry in
+    the receiver. `(False, None, reason)` when the write or commit failed (the file
+    this call wrote is rolled back). Never raises.
+    """
+    if target_file.is_file():
+        return True, None, None
+    try:
+        outcome = _receiver_materialize.materialize_memo(
+            receiver_repo_path, filename, content,
+            dest=_receiver_materialize.DEST_INBOX,
+            commit_message=commit_message, record_ledger=False,
+            refresh_shared_index=False,
+        )
+    except (OSError, ValueError) as exc:
+        return False, None, f"{_receiver_materialize.STATUS_WRITE_FAILED}: {exc}"
+    if outcome.status == _receiver_materialize.STATUS_MATERIALIZED:
+        _upstream_delivery._refresh_index_entry(receiver_repo_path, outcome.rel_path, content)
+        return True, outcome.commit_sha, None
+    if outcome.status == _receiver_materialize.STATUS_ALREADY_PRESENT:
+        return True, None, None
+    return False, None, f"{outcome.status}: {outcome.reason}"
+
+
 def _deliver_cc_copy(
     *, name: str, inbox_dir: Path, receiver_repo_path: Path, sender_worktree: Path,
     filename: str, content: str, topic: str, from_id: str, sent_by: str,
@@ -1209,6 +1244,19 @@ def _deliver_cc_copy(
             "reason": (
                 f"cc receiver {name!r} delivery declined: {out.error} — "
                 f"not retried, per AC4."
+            ),
+        }
+    materialized, _materialize_sha, materialize_reason = _ensure_receiver_file_materialized(
+        receiver_repo_path=receiver_repo_path, target_file=target_file,
+        filename=filename, content=content,
+        commit_message=_delivery_commit_message(topic, from_id, sent_by),
+    )
+    if not materialized:
+        return {
+            "ok": False, "id": str(target_file), "to": name,
+            "reason": (
+                f"cc receiver {name!r} delivery landed on a ref only and the inbox file "
+                f"was not materialized in its working tree: {materialize_reason}"
             ),
         }
     return {
@@ -2238,6 +2286,21 @@ def _memo_send(params: dict, repo_root=None) -> dict:
             push_pending_record = str(delivered.record_path)
         if delivered.warning:
             delivery_warning = delivered.warning
+
+    materialized, _materialize_sha, materialize_reason = _ensure_receiver_file_materialized(
+        receiver_repo_path=receiver_repo_path, target_file=target_file,
+        filename=filename, content=content,
+        commit_message=_delivery_commit_message(topic, from_id, sent_by),
+    )
+    if not materialized:
+        return build_act_result(_MODE, [], [], [{
+            "id": str(target_file),
+            "reason": (
+                f"delivery landed on a ref only and the inbox file was not "
+                f"materialized in the receiver's working tree: {materialize_reason} "
+                f"— not sent; a retry reconciles the landed delivery."
+            ),
+        }])
 
     delivered_to = _portable_delivered_to_form(receiver_repo_path, target_file, all_repos)
 

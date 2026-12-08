@@ -18,6 +18,28 @@ def _denied(verdict) -> bool:
         and bool(verdict.get("permissionDecisionReason"))
 
 
+def test_shell_product_write_verdict_is_none_for_a_worker_and_for_a_read_only_command(tmp_path: Path) -> None:
+    assert cold_chain.shell_product_write_verdict(_bash("ls", tmp_path)) is None
+    worker = _bash("echo x > src/a.py", tmp_path, agent_id="child")
+    assert cold_chain.shell_product_write_verdict(worker) is None
+    env_worker = _bash("echo x > src/a.py", tmp_path, env={"COORDINATOR_AGENT_WORKER": "1"})
+    assert cold_chain.shell_product_write_verdict(env_worker) is None
+
+
+def test_shell_product_write_verdict_forwards_only_a_flat_deny(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.bash_guards import guard_xs_lane_shell_write
+
+    deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": "no hand write"}}
+    monkeypatch.setattr(guard_xs_lane_shell_write, "verdict", lambda *a, **k: deny)
+    assert _denied(cold_chain.shell_product_write_verdict(_bash("echo x > src/a.py", tmp_path)))
+    advisory = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "nag"}}
+    monkeypatch.setattr(guard_xs_lane_shell_write, "verdict", lambda *a, **k: advisory)
+    assert cold_chain.shell_product_write_verdict(_bash("echo x > src/a.py", tmp_path)) is None
+    monkeypatch.setattr(guard_xs_lane_shell_write, "verdict", lambda *a, **k: 1 / 0)
+    assert cold_chain.shell_product_write_verdict(_bash("echo x > src/a.py", tmp_path)) is None
+
+
 EXTERNAL_WS = "block-external-workspace-vcs-write"
 REVERT = "destructive-git-revert"
 

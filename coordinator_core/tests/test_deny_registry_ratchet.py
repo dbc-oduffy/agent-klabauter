@@ -168,7 +168,6 @@ def test_disruptive_is_a_guard_class_and_not_an_op_class() -> None:
 
 def test_post_fire_and_foreign_write_guards_are_not_registered() -> None:
     gone = {
-        "block-em-post-fire-product-write",
         "block-topic-branch",
         "block-approval-sentinel-creation",
         "bump-foreign-repo-write",
@@ -177,6 +176,14 @@ def test_post_fire_and_foreign_write_guards_are_not_registered() -> None:
     }
     assert not gone & (set(dr.GUARD_DENY_CLASS) | set(dr.SUBAGENT_DENY_CLASS))
     assert not gone & (mp.FLOOR_GUARDS | mp.SUBAGENT_FLOOR_GUARDS)
+
+
+@pytest.mark.parametrize("guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write", "xs-lane-shell-write"])
+def test_em_hand_product_write_guards_are_registered_disruptive_and_not_advisory(guard: str) -> None:
+    assert dr.GUARD_DENY_CLASS[guard] == dr.DISRUPTIVE
+    assert dr.DISRUPTIVE not in dr.IRREVERSIBLE_CLASSES
+    assert guard not in dr.ADVISORY_BY_RULING
+    assert guard not in dr.PM_RULED_EXCEPTIONS
 
 
 def test_blanket_git_add_denies_at_every_level_and_names_the_commit_op(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -17,8 +17,40 @@ from coordinator_core.session_hub_path import session_dir_for
 _EXPECTED_CONTEXT = (
     "[coordinator] Direct EM agent dispatch skips engine sizing, review, and "
     "scoped landing (superior in ~95% of tasks). Submit the ask via "
-    "coordinator-invoke engine_ask.submit unless the PM requested agents."
+    "coordinator-invoke engine_ask.submit (Workflow coordinator:engine-ask) unless the PM requested agents."
 )
+
+
+@pytest.mark.parametrize("tool", ["spawn_agent", "spawn_subagent", "agents.spawn", "Task", "Subagent"])
+def test_native_spawn_tools_draw_the_engine_first_nag(tool: str) -> None:
+    _assert_advisory(hook.evaluate({"tool_name": tool, "tool_input": {"message": "do it"}}))
+
+
+@pytest.mark.parametrize("env", [{"COORDINATOR_AGENT_WORKER": "1"}, {"COORDINATOR_AGENT_ROLE": "worker"}])
+def test_native_spawn_by_an_env_marked_worker_is_never_nagged(env: dict) -> None:
+    payload = {"tool_name": "spawn_agent", "tool_input": {"message": "x"}, "env": env}
+    assert hook.evaluate(payload) == {}
+
+
+@pytest.mark.parametrize("prompt", ["Do not use agents here.", "never spawn an agent for this", "don't use subagents"])
+def test_a_negated_pm_agent_phrase_does_not_suppress(tmp_path: Path, prompt: str) -> None:
+    sid = "sess-pm-negated"
+    _write_pm_turns(tmp_path, sid, [prompt])
+    out = hook.evaluate(
+        {"tool_name": "Agent", "session_id": sid, "cwd": str(tmp_path), "tool_input": {"subagent_type": "general-purpose"}},
+        repo_root=tmp_path,
+    )
+    _assert_advisory(out)
+
+
+def test_a_pm_turn_naming_native_agents_suppresses(tmp_path: Path) -> None:
+    sid = "sess-pm-native"
+    _write_pm_turns(tmp_path, sid, ["please use native agents for this"])
+    out = hook.evaluate(
+        {"tool_name": "spawn_agent", "session_id": sid, "cwd": str(tmp_path), "tool_input": {"message": "x"}},
+        repo_root=tmp_path,
+    )
+    assert out == {}
 
 
 def _assert_advisory(out: dict) -> None:

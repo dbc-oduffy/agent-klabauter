@@ -612,6 +612,40 @@ def _close_committed(
     return result
 
 
+def _rulings_refusal(worktree: Path, sources: list, scratch: Path, sizing_rel: Optional[str]) -> list:
+    """Per markdown output: ``{file, defects, locations, message}`` for each one `rulings.gate`
+    refuses (a relaxed or contradicted PM ruling, a missing PM turn or lesson); [] when all pass.
+    The sizing's PM verbatims bind when it is named. A gate that cannot run refuses nothing."""
+    try:
+        from coordinator_core.ops.rulings.gate import gate_text
+    except ImportError:
+        return []
+    out: list = []
+    for src in sources:
+        if src.suffix.lower() != ".md":
+            continue
+        try:
+            text = src.read_text(encoding="utf-8", errors="replace")
+            reply = gate_text(text, worktree, sizing=sizing_rel)
+        except Exception:  # noqa: BLE001 - an unreadable register never blocks a close on its own account
+            import logging
+
+            logging.getLogger(__name__).warning("PM-ruling gate could not run: fail-open", exc_info=True)
+            continue
+        if reply.get("verdict") == "refuse":
+            try:
+                name = src.relative_to(scratch).as_posix()
+            except ValueError:
+                name = src.name
+            out.append({
+                "file": name,
+                "defects": reply.get("citation_defects") or [],
+                "locations": reply.get("locations") or [],
+                "message": reply.get("message"),
+            })
+    return out
+
+
 def _close_archived(
     worktree: Path,
     scratch: Path,
@@ -646,6 +680,13 @@ def _close_archived(
             "secret-shaped values in the run's outputs; redact them in scratch (record key names "
             "only) and re-run research.close",
             secret_hits=hits,
+        )
+    refused = _rulings_refusal(worktree, sources, scratch, meta.get("sizing_rel"))
+    if refused:
+        return _err(
+            "research output relaxes, contradicts or mis-cites a standing PM verbatim or ruling; "
+            "fulfil it or halt with protest_pm_verbatim, then re-run research.close",
+            deliverable=False, rulings_refused=refused,
         )
     since = min(p.stat().st_mtime for p in sources)
 

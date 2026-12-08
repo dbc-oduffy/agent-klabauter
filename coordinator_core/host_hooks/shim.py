@@ -80,9 +80,59 @@ def _ensure_launch_anchor(event: HostEvent) -> None:
         return
 
 
+#: invariant: caller-owned identity only; the warm engine must never answer from its own os.environ.
+_CALLER_ENV_KEYS = ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID")
+
+
+def _with_caller_env(engine_event: Mapping[str, Any]) -> Dict[str, Any]:
+    """`engine_event` with `env` carrying the caller-owned identity keys set in this process (an event's own env wins)."""
+    event = dict(engine_event)
+    held = event.get("env")
+    env = dict(held) if isinstance(held, Mapping) else {}
+    for key in _CALLER_ENV_KEYS:
+        value = os.environ.get(key)
+        if value and key not in env:
+            env[key] = value
+    event["env"] = env
+    return event
+
+
+def _is_worker_event(engine_event: Mapping[str, Any]) -> bool:
+    """True for a subagent or inside-engine worker call: the nag, the write nudge and the cold deny never reach one."""
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+    return is_non_em_worker_payload(engine_event)
+
+
+_RECORDED_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "apply_patch", "Bash", "PowerShell"})
+
+
+def _record_engine_unreachable(event: HostEvent, engine_event: Mapping[str, Any]) -> None:
+    """Leave the engine-unreachable record for an EM write or shell call the warm engine could not answer; the second unanswered call within the confirm window makes it authorize hand repair of the engine itself. Zero spawns; never raises."""
+    try:
+        if event.event != "PreToolUse" or event.tool_name not in _RECORDED_WRITE_TOOLS or not event.session_id or not event.cwd:
+            return
+        if _is_worker_event(engine_event):
+            return
+        if event.tool_name in _SHELL_TOOLS:
+            from coordinator_core.host_hooks import cold_chain
+
+            tool_input = engine_event.get("tool_input")
+            command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
+            if not isinstance(command, str) or not any(m in command for m in cold_chain._SHELL_WRITE_MARKS):
+                return
+        from coordinator_core.session.engine_route_state import record_engine_unreachable
+        from coordinator_core.subagent_sandbox.engine import resolve_git_root_cheap
+
+        root = resolve_git_root_cheap(event.cwd)
+        if root:
+            record_engine_unreachable(root, event.session_id, "host shim: no engine verdict")
+    except Exception:  # noqa: BLE001 -- the record is plumbing; a miss leaves the deny in force
+        return
+
+
 def _request(engine_event: Mapping[str, Any]) -> Dict[str, Any]:
-    payload = dict(engine_event)
-    payload.setdefault("env", {})
+    payload = _with_caller_env(engine_event)
     payload.setdefault("permission_mode", None)
     payload["trace_guards"] = True
     request: Dict[str, Any] = {
@@ -223,7 +273,7 @@ def _cold_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional
         if not isinstance(answer, dict):
             return None
         return answer if answer.get("permissionDecision") == "deny" else {}
-    if engine_event.get("agent_id"):
+    if _is_worker_event(engine_event):
         try:
             from coordinator_core.host_hooks.tool_policy import _merge
             from coordinator_core.write_guards.engine import evaluate as write_evaluate
@@ -249,9 +299,9 @@ _NUDGE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
 
 
 def _write_nudge_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """trap: the use-the-engine write guard's verdict for a mapped file write, run alone (None: none or raised); the full write chain costs ~350ms cold, over the host guard's 500ms wall, and a wall miss answers neutral."""
+    """trap: the use-the-engine write guard's verdict for a mapped file write, shell command or apply_patch, run alone (None: none or raised); the full write chain costs ~350ms cold, over the host guard's 500ms wall, and a wall miss answers neutral."""
     tool = event.tool_name
-    if engine_event.get("agent_id") or (tool not in _NUDGE_TOOLS and tool != "apply_patch" and tool not in _SHELL_TOOLS):
+    if _is_worker_event(engine_event) or (tool not in _NUDGE_TOOLS and tool != "apply_patch" and tool not in _SHELL_TOOLS):
         return None
     try:
         if tool in _SHELL_TOOLS:
@@ -323,14 +373,18 @@ def _nag_text(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> s
     still silences a worker or reviewer. Any failure is a miss.
     """
     try:
-        if event.event != "PreToolUse" or engine_event.get("agent_id") or not event.cwd or not event.session_id:
+        if event.event != "PreToolUse" or not event.cwd or not event.session_id or (
+                engine_event and _is_worker_event(engine_event)):
             return ""
         env = dict(os.environ)
         if not (env.get("COORDINATOR_AGENT_PROVIDER") or env.get("COORDINATOR_AGENT_VENDOR")):
             env["COORDINATOR_AGENT_PROVIDER"] = host
         from coordinator_core.session import op_dispatch_nag
 
-        nag = op_dispatch_nag.advisory_for_dispatch(event.cwd, event.session_id, env) or ""
+        if event.tool_name == "subagent_spawn":
+            nag = op_dispatch_nag.advisory_for_assignment(event.cwd, event.session_id, env) or ""
+        else:
+            nag = op_dispatch_nag.advisory_for_dispatch(event.cwd, event.session_id, env) or ""
         if nag:
             _pending[:] = [(event.cwd, event.session_id, nag)]
         return nag
@@ -472,6 +526,7 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     _note("cold")
     if engine_event is None:
         return adapter.render(event, {})
+    engine_event = _with_caller_env(engine_event)
     if host == HOST_CODEX:
         from coordinator_core.host_hooks import branch_creation
 
@@ -520,11 +575,17 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     # under the host guard's 500ms wall it was killed every time and the nag never reached any non-Claude EM.
     # The backstop above still holds the irreversible denies, and no other guard may deny recoverable work.
     kind, cause = _degrade_kind(timed_out)
+    if response is None and not timed_out:
+        _record_engine_unreachable(event, engine_event)
+    nudged = _write_nudge_verdict(event, engine_event)
+    if nudged is not None and nudged.get("permissionDecision") == "deny":
+        _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny")])
+        _log_fail_open(host, event, kind, cause, "cold", started)
+        return adapter.render(event, nudged)
     nag = _nag_text(host, event, engine_event)
     if nag:
         _log_fail_open(host, event, kind, cause, "nag", started)
         return adapter.render(event, {"additionalContext": nag})
-    nudged = _write_nudge_verdict(event, engine_event)
     if nudged is not None:
         denied_write = nudged.get("permissionDecision") == "deny"
         _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
@@ -544,7 +605,9 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     _log_fail_open(host, event, kind, cause, "neutral", started)
     if cold is not None:
         return adapter.render(event, cold)
-    return neutral_fallback(host)
+    # An adapter may still answer a no-verdict event (muse peer messaging renders an explicit allow);
+    # every other adapter renders its neutral fallback for an empty verdict.
+    return adapter.render(event, {})
 
 
 def _degrade_kind(timed_out: bool) -> tuple:

@@ -8,6 +8,7 @@ import tempfile
 
 import pytest
 
+from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import nudge_em_code_dispatch as _mod
 from coordinator_core.hooks.nudge_em_code_dispatch import (
@@ -38,11 +39,19 @@ def _isolated_tempdir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 _REAL_SIZING_STATE = _mod._session_sizing_state
 _REAL_ASK = _mod._ask_behind_session
+_REAL_PM_DIRECTED = _em_post_fire.pm_directed_hand_work
 
 
 @pytest.fixture(autouse=True)
 def _sized_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     _set_sizing(monkeypatch, (True, False))
+
+
+@pytest.fixture(autouse=True)
+def _pm_directed_hand_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routing advisories below run for a session whose PM turn directed hand work; the hard
+    deny of an undirected EM product write is pinned in the `hard_deny` tests."""
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: True)
 
 
 def _is_advisory(result) -> bool:
@@ -343,8 +352,95 @@ def test_unsized_denies_at_strict(monkeypatch: pytest.MonkeyPatch) -> None:
     _level(monkeypatch, "strict")
     result = op(_payload())
     out = result["hookSpecificOutput"]
-    assert out["permissionDecision"] == "allow" and result["guardLevel"] == "log"
+    assert "permissionDecision" not in out
     assert "coordinator:engine-ask" in out["additionalContext"]
+
+
+def _undirected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)
+
+
+def _is_hard_deny(result) -> bool:
+    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny" and result["guardLevel"] == "floor"
+
+
+@pytest.mark.parametrize("sizing", [(False, False), (True, False), (True, True)], ids=["unsized", "sized", "plan-pending"])
+def test_hard_deny_of_an_undirected_em_product_write_in_every_sizing_state(monkeypatch: pytest.MonkeyPatch, sizing) -> None:
+    _undirected(monkeypatch)
+    _set_sizing(monkeypatch, sizing)
+    for level in ("warn", "strict"):
+        _level(monkeypatch, level)
+        assert _is_hard_deny(op(_payload()))
+
+
+def test_hard_deny_holds_with_no_recorded_turn_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    _undirected(monkeypatch)
+    _set_sizing(monkeypatch, (False, False))
+    monkeypatch.setattr(_mod, "_ask_behind_session", lambda sid, cwd: False)
+    assert _is_hard_deny(op(_payload()))
+
+
+def test_hard_deny_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
+    _undirected(monkeypatch)
+    monkeypatch.setattr(_mod, "resolve_mode", lambda k, sid: True)
+    with open(_mod.dispatch_nudge_sentinel_path("sess-sizing-1"), "w", encoding="utf-8") as fh:
+        fh.write("a reason\n")
+    assert _is_hard_deny(op(_payload()))
+
+
+def test_terminal_recovery_admits_the_em_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    _undirected(monkeypatch)
+    assert _is_hard_deny(op(_payload()))
+    monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: True)
+    assert op(_payload()) is None
+
+
+@pytest.mark.parametrize("extra", [{"agent_id": "a"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "workflow-agent"}}])
+def test_worker_payloads_are_never_denied_or_nagged_as_an_em(monkeypatch: pytest.MonkeyPatch, extra) -> None:
+    _undirected(monkeypatch)
+    assert op({**_payload(), **extra}) is None
+
+
+@pytest.mark.parametrize("path", ["/repo/notes.md", "/repo/data.json"])
+def test_doc_and_data_paths_are_not_hard_denied(monkeypatch: pytest.MonkeyPatch, path) -> None:
+    _undirected(monkeypatch)
+    p = _payload()
+    p["tool_input"]["file_path"] = path
+    assert op(p) is None
+
+
+@pytest.mark.parametrize("prompt", [
+    "fix the damn thing you idiot!!!",
+    "WHY DID YOU IGNORE ME AGAIN. I said do X. I said it for days. Do it now.",
+    "/goal ship it you useless bot",
+    "/clear\nyou ignored me, stop ignoring me",
+    "fuck. this is the third time",
+])
+def test_invective_and_frustration_turns_are_asks(prompt: str) -> None:
+    assert _mod._turn_is_ask(prompt) is True
+
+
+@pytest.mark.parametrize("prompt", ["/clear", "  /compact  "])
+def test_bare_slash_commands_are_not_asks(prompt: str) -> None:
+    assert _mod._turn_is_ask(prompt) is False
+
+
+@pytest.mark.parametrize("prompt", ["do it yourself", "Please do this by hand.", "without the engine this time", "edit directly"])
+def test_a_recorded_hand_work_turn_is_recognized(monkeypatch: pytest.MonkeyPatch, prompt: str) -> None:
+    from coordinator_core.ops import baton_pm_turns
+
+    monkeypatch.setattr(baton_pm_turns, "read_turns", lambda sid, cwd, all_turns=False: {"turns": [{"prompt": prompt}], "log_path": "x"})
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", _REAL_PM_DIRECTED)
+    assert _em_post_fire.pm_directed_hand_work("s", "/repo") is True
+
+
+@pytest.mark.parametrize("prompt", ["do not do it yourself", "never edit directly", "use the engine", ""])
+def test_a_negated_or_absent_hand_work_turn_is_not_recognized(monkeypatch: pytest.MonkeyPatch, prompt: str) -> None:
+    from coordinator_core.ops import baton_pm_turns
+
+    monkeypatch.setattr(baton_pm_turns, "read_turns", lambda sid, cwd, all_turns=False: {"turns": [{"prompt": prompt}], "log_path": "x"})
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", _REAL_PM_DIRECTED)
+    assert _em_post_fire.pm_directed_hand_work("s", "/repo") is False
 
 
 def test_sized_advises_at_strict(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -421,7 +517,7 @@ def test_autonomous_does_not_skip_sizing(monkeypatch: pytest.MonkeyPatch) -> Non
     _unsized(monkeypatch)
     _level(monkeypatch, "strict")
     monkeypatch.setattr(_mod, "resolve_mode", lambda k, sid: True)
-    assert op(_payload())["guardLevel"] == "log"
+    assert "No sizing" in _advisory(op(_payload()))
 
 
 def test_empty_sentinel_still_advises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -468,6 +564,7 @@ def test_pm_grant_is_honoured(tmp_path: Path) -> None:
     (repo / ".git").mkdir(parents=True)
     gus.sentinel_path("sess-sizing-1", "nudge-em-code-dispatch").write_text("")
     p = _payload()
+    p["tool_input"]["file_path"] = "/repo/scratch/probe.py"
     p["cwd"] = str(repo)
     assert op(p) is None
     assert _is_advisory(op(p))
@@ -479,6 +576,7 @@ def test_reasoned_sentinel_allows_and_logs_one_line(monkeypatch: pytest.MonkeyPa
     from coordinator_core.hooks.dispatch_escape import ESCAPE_LOG_NAME
 
     repo, p = _repo_with_reason(tmp_path)
+    p["tool_input"]["file_path"] = "/repo/scratch/probe.py"
     _sidecar(repo, "blocked")
     assert op(p) is None
     logs = list((repo / ".coordinator-local").rglob(ESCAPE_LOG_NAME))
@@ -488,7 +586,7 @@ def test_reasoned_sentinel_allows_and_logs_one_line(monkeypatch: pytest.MonkeyPa
     entry = json.loads(lines[0])
     assert entry["reason"] == "hotfix, executor unavailable"
     assert entry["session_id"] == "sess-sizing-1"
-    assert entry["path"] == "/repo/pkg/module.py"
+    assert entry["path"] == "/repo/scratch/probe.py"
     assert "ts" in entry
 
 

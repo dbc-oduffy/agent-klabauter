@@ -130,7 +130,8 @@ def test_size_stage_spawn_scratch_write_is_treated_like_any_product_write(tmp_pa
 
     result = mod.op(payload)
     assert result is not None
-    assert "Size stage: change no file but the sizing" in result["hookSpecificOutput"]["additionalContext"]
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "Size stage: change no file but the sizing" in result["hookSpecificOutput"]["permissionDecisionReason"]
 
     monkeypatch.setattr(warp_live, "size_stage_run", lambda r, sid, run_dir: None)
     assert mod.op(payload) is None

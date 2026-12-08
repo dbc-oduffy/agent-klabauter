@@ -52,15 +52,17 @@ def engine_dispatch_steer(family: str | None, env: Mapping[str, str] | None = No
         "For ordinary peer research intake, a specific gap and a good-faith statement that they tried the corpus are sufficient. "
         "Ask for specifics when the report is vague. A PM quotation or query log is optional."
     )
+    lead = "Every new PM ask and product change goes through the engine first: "
     if family == "codex":
-        text = "For work already requiring formal engine routing: " + fire_step(host=family, codex_env=env if env is not None else {}) + intake
+        text = lead + fire_step(host=family, codex_env=env if env is not None else {})
     elif family == "agy":
-        text = "For work already requiring formal engine routing: " + fire_step(host=family) + intake
+        text = lead + fire_step(host=family)
     else:
-        text = (
-            "For work already requiring formal engine routing, use "
-            "`coordinator-invoke engine_ask.submit --params-file <file>`." + intake
-        )
+        text = lead + "use `coordinator-invoke engine_ask.submit --params-file <file>`."
+    text += (
+        " Never hand-edit product code or hand-dispatch workers outside an active engine run, "
+        "except under confirmed terminal engine-failure recovery with no live fire." + intake
+    )
     if not family:
         return text + " A native child you must spawn is passed an explicit worker-tier `model`; never leave it unset, which inherits this EM's model."
     try:

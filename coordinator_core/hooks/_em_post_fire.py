@@ -1,8 +1,9 @@
 """Shared post-fire predicate: once an EM main-thread session has launched a Workflow run, the
-product paths a LIVE run owns (`is_product_path`) belong to it; every other product path stays with
-the XS budget. A halted or landed run owns nothing. The Edit/Write hook and the Bash write guard
-decide through this one module; `GUARD_NAME` is not in `deny_registry`, so `apply_guard_level`
-resolves the would-be deny to a log-only advisory record and the write proceeds."""
+product paths a LIVE run owns (`is_product_path`) belong to it. A halted or landed run owns
+nothing. The Edit/Write hook and the Bash write guard decide through this one module;
+`GUARD_NAME` is in `deny_registry`, so `apply_guard_level` returns the deny envelope. Also holds
+the two admissions every EM hand-write guard shares (`hand_work_admitted`): authorized terminal
+engine-failure recovery, and a recorded PM turn that directed hand work."""
 
 from __future__ import annotations
 
@@ -19,12 +20,58 @@ from coordinator_core.session import record_homes
 GUARD_NAME = "block-em-post-fire-product-write"
 
 _POST_FIRE_DENY = (
-    "Engine route for a gap in a fired run: workflow.revise, or a follow-up engine-ask whose "
-    "em_context quotes the receipt's gap line. "
+    "A live engine run owns this path. Engine route for a gap in a fired run: workflow.revise, "
+    "or a follow-up engine_ask.submit whose em_context quotes the receipt's gap line. "
     f"Commit via: `{COMMIT_ROUTE}`."
 )
 
 _NON_PRODUCT_TOP_DIRS = ("state", ".coordinator-local")
+
+_HAND_WORK_PHRASES = re.compile(
+    r"\b(?:do it yourself|by hand|without the engine|edit directly)\b", re.IGNORECASE
+)
+_NEGATION_BEFORE = re.compile(r"\b(?:not|never|no|don'?t|dont|didn'?t|isn'?t)\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
+
+
+def pm_directed_hand_work(session_id: str, cwd: object = None) -> bool:
+    """True when a recorded PM turn of `session_id` directs hand work ("do it yourself", "by hand",
+    "without the engine", "edit directly") and is not negated just before the phrase. Any read
+    failure answers False: the write stays denied."""
+    if not session_id:
+        return False
+    try:
+        from coordinator_core.ops import baton_pm_turns
+
+        found = baton_pm_turns.read_turns(
+            session_id, cwd if isinstance(cwd, str) and cwd else None, all_turns=True
+        )
+        for turn in found.get("turns") or []:
+            text = str(turn.get("prompt", ""))
+            for m in _HAND_WORK_PHRASES.finditer(text):
+                if not _NEGATION_BEFORE.search(text[max(0, m.start() - 40) : m.start()]):
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def hand_work_admitted(root: str, session_id: str, cwd: object = None) -> bool:
+    """True when an EM main-session product write is admitted: terminal engine-failure recovery is
+    authorized for `session_id` on `root`, or a recorded PM turn directed hand work. The caller
+    keeps a PM-directed write inside the XS lane budget."""
+    return terminal_recovery_authorized(root, session_id) or pm_directed_hand_work(session_id, cwd)
+
+
+def terminal_recovery_authorized(root: str, session_id: str) -> bool:
+    """`engine_route_state.terminal_engine_failure_recovery_authorized`; False without a root."""
+    if not root or not session_id:
+        return False
+    try:
+        from coordinator_core.session.engine_route_state import terminal_engine_failure_recovery_authorized
+
+        return bool(terminal_engine_failure_recovery_authorized(root, session_id))
+    except Exception:
+        return False
 
 
 #: `(root, engine run id)` pairs already read as landed: terminal, so never re-read for the warm
@@ -315,6 +362,8 @@ def _plan_rows(plan_text: str) -> list[tuple[str, dict]]:
             in_writes = True
         elif name in ("performer", "disposition"):
             info[name] = value.strip("'\"")
+        elif name == "em_run" and value.strip().lower() == "true":
+            info.setdefault("performer", "em")
     return rows
 
 
@@ -464,6 +513,24 @@ def _deny_text(paths: tuple[str, ...]) -> str:
     except Exception:
         pass
     return _POST_FIRE_DENY
+
+
+def deny_record(guard_name: str, envelope: object) -> object | None:
+    """The Bash chain's `AlternativeRecord` deny for a PreToolUse deny `envelope` (the shape the chain
+    admits from a guard), carrying its reason text and the engine route as the offered alternative.
+    None when `envelope` is not a deny."""
+    hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
+    if not isinstance(hso, dict) or hso.get("permissionDecision") != "deny":
+        return None
+    from coordinator_core.bash_guards._rewrite_support import _deny_record, _offer
+
+    reason = str(hso.get("permissionDecisionReason") or guard_name)
+    return _deny_record(
+        guard_name,
+        reason,
+        (_offer('Workflow({name: "coordinator:engine-ask", args: {ask: "<the request, verbatim>"}})', "<the request, verbatim>"),),
+        em_text=reason,
+    )
 
 
 def deny_envelope(session_id: str = "", cwd: str | None = None, paths: tuple[str, ...] = ()) -> dict | None:

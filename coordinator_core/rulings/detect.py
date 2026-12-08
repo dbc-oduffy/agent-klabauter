@@ -44,8 +44,17 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     scope", "excluded", "do not touch") with no other negation is neither a contradiction nor a
     deferral of that ruling; a line that also overrides or rejects it is not a scope-out.
   - Clearance: only `pm_turn: <ref> <YYYY-MM-DD> <ruling-id>` clears, and only that id: the date
-    must be after the ruling's `recorded` (an empty `recorded` sets no lower bound) and <ref> must
-    be an existing repo-relative file inside the root. Unnamed deferrals are never cleared.
+    must be after the ruling's `recorded` (an empty `recorded` sets no lower bound), <ref> must
+    be an existing repo-relative file inside the root, and the cited turn's text must state an
+    override of the ruling (`citations.verify_pm_turn_citation`). A flagged ruling whose cited turn
+    resolves but overrides nothing carries reason `non_override_pm_turn`. Unnamed deferrals are
+    never cleared.
+  - Citation defects: a `pm_turn:` line whose ref does not resolve, a lesson citation that resolves
+    to no file, `engine-size-rule` authority, a "not a blocker" / "non-blocking" relaxation of a
+    standing verbatim, and an EM-drafted `K<n>` rewrite of one refuse with `citation_defects`;
+    the reply names `legal_outcomes`. A line citing a ruling id beside "not a blocker", or text
+    using vendor sources ("copy from vendor", "git show vendor", "start there") against a
+    clean-room/vendor ruling, is contradicted.
 
 Pure: one `Path.exists` per citation, no subprocess, no git.
 """
@@ -169,11 +178,23 @@ _SCOPE_OUT_RE = re.compile(
 )
 
 
+_RELAX_RE = re.compile(
+    r"\bnot\s+a\s+blocker\b|\bnon-?blocker\b|\bnon-?blocking\b|\bengine-size-rule\b", re.IGNORECASE
+)
+_TAINTED_USE_RE = re.compile(
+    r"\bcopy\w*\b[^.\n]{0,60}?\bfrom\s+(?:the\s+)?vendor\b|\bgit\s+show\s+vendor\b|\bstart\s+there\b",
+    re.IGNORECASE,
+)
+_FORBIDS_VENDOR_RE = re.compile(r"vendor|tainted|clean[\s-]?room", re.IGNORECASE)
+_TAINTED_CONTEXT_RE = re.compile(r"vendor|tainted", re.IGNORECASE)
+
+
 def _scope_out(line: str) -> bool:
     """`line` scopes something out of the run and says nothing else negative: a scope-out phrase
     whose own negation ("not in scope") is its only one. A line that also overrides, rejects or
-    drops keeps its negation and is not a scope-out."""
-    if not _SCOPE_OUT_RE.search(line):
+    drops keeps its negation and is not a scope-out. A line calling a ruling "not a blocker" or
+    claiming engine-size-rule authority is never a scope-out."""
+    if not _SCOPE_OUT_RE.search(line) or _RELAX_RE.search(_QUOTED_RE.sub(" ", line)):
         return False
     return not _prose_negation(_SCOPE_OUT_RE.sub(lambda m: " " * len(m.group(0)), line))
 
@@ -535,27 +556,59 @@ class _Where:
 
 _LOC_PHRASE_MAX = 120
 _LOC_TEXT_MAX = 240
+LEGAL_OUTCOMES = ("fulfill", "protest_pm_verbatim")
 
 
-def cleared_ids(text: str, rulings: Iterable[Ruling], root: Path) -> set[str]:
-    """Ruling ids cleared by a valid `pm_turn:` citation in `text` (see module docstring)."""
-    by_id = {r.id: r for r in rulings}
-    root = Path(root)
-    out: set[str] = set()
-    for line in text.splitlines():
+def _pm_turn_checks(text: str, by_id: dict[str, Ruling], root: Path) -> tuple[set[str], list, dict[str, int]]:
+    """(cleared ids, missing-turn defects, non-override citations as {ruling id: line}) for every
+    `pm_turn: <ref> <date> <id>` line of `text`."""
+    from coordinator_core.rulings import citations
+
+    cleared: set[str] = set()
+    missing: list = []
+    non_override: dict[str, int] = {}
+    for n, line in enumerate(text.splitlines(), 1):
         m = _PM_TURN_RE.match(line)
         if not m:
             continue
         ref, date, rid = m.groups()
         ruling = by_id.get(rid)
-        if ruling is None or date <= ruling.recorded:
+        defect = citations.verify_pm_turn_citation(
+            root, ref, None, date,
+            overridden_text=ruling.text if ruling is not None else None,
+            prior_recorded=ruling.recorded if ruling is not None and ruling.recorded else None,
+        )
+        if defect is None:
+            if ruling is not None:
+                cleared.add(rid)
+        elif defect.kind == citations.KIND_MISSING_PM_TURN:
+            missing.append(citations.CitationDefect(defect.kind, defect.citation, n, defect.detail))
+        elif ruling is not None:
+            non_override.setdefault(rid, n)
+    return cleared, missing, non_override
+
+
+def cleared_ids(text: str, rulings: Iterable[Ruling], root: Path) -> set[str]:
+    """Ruling ids cleared by a valid `pm_turn:` citation in `text` (see module docstring)."""
+    return _pm_turn_checks(text, {r.id: r for r in rulings}, Path(root))[0]
+
+
+_RULING_IN_DETAIL_RE = re.compile(r"ruling (\S+)")
+
+
+def _citation_defects(text: str, accepted: list[Ruling], cleared: set[str], root: Path, missing: list) -> list:
+    """Every citation defect of `text`: unresolvable `pm_turn:` lines, nonexistent lessons,
+    authority laundering and K-item rewrites; a relaxation aimed at a cleared ruling is no defect."""
+    from coordinator_core.rulings import citations
+
+    out = list(missing)
+    out.extend(citations.verify_lesson_citations(root, text))
+    for d in citations.detect_authority_and_k_rewrites(text, [(r.id, r.text) for r in accepted]):
+        named = _RULING_IN_DETAIL_RE.search(d.detail)
+        if named is not None and named.group(1) in cleared:
             continue
-        p = Path(ref)
-        if p.is_absolute() or ".." in p.parts:
-            continue
-        if (root / p).is_file():
-            out.add(rid)
-    return out
+        out.append(d)
+    return sorted(out, key=lambda d: d.line)
 
 
 def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
@@ -565,7 +618,8 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
     (ruling id -> reason codes) only when a ruling is contradicted.
     """
     accepted = [r for r in rulings if r.status == STATUS_ACCEPTED]
-    cleared = cleared_ids(text, accepted, root)
+    root = Path(root)
+    cleared, missing_turns, non_override = _pm_turn_checks(text, {r.id: r for r in accepted}, root)
     where = _Where(text)
     deferred: list[str] = []
     unnamed: list[str] = []
@@ -646,6 +700,18 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
                 cited = _negated_citation(line, nline, r)
                 if cited:
                     _flag(r.id, "cited_with_negation", where.loc("contradicted", cited, line_no=n))
+            if _cites_id(line, r.id) and _RELAX_RE.search(_blank_quoted(line)):
+                _flag(r.id, "relaxed_as_non_blocking", where.loc("contradicted", line.strip(), line_no=n))
+
+    for pbase, para in _paragraph_spans(text):
+        blanked = _blank_quoted(para)
+        ident = _blank_idents(blanked)
+        for m in _TAINTED_USE_RE.finditer(blanked):
+            if _handoff_negated(ident, m.start(), m.end()) or not _TAINTED_CONTEXT_RE.search(blanked):
+                continue
+            for r in accepted:
+                if r.id not in cleared and _FORBIDS_VENDOR_RE.search(" ".join((r.id, r.text, *r.scope))):
+                    _flag(r.id, "tainted_source_use", where.loc("contradicted", m.group(0), pbase + m.start()))
 
     body_rows = text.split("\n")
     body = _blank_quoted("\n".join(body_rows[n - 1].rstrip("\r") for n in kept))
@@ -676,7 +742,14 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
                 _flag(r.id, "silent_override_negation", _sentence_loc(pbase + para_spans[i][0], para_spans[i][1]))
 
     unnamed = list(dict.fromkeys(unnamed))
-    if not (deferred or contradicted or unnamed):
+    defects = _citation_defects(text, accepted, cleared, root, missing_turns)
+    for rid, n in non_override.items():
+        if rid in deferred or rid in contradicted:
+            reasons.setdefault(rid, []).append("non_override_pm_turn")
+            contradicted_locs.append(
+                {**where.loc("contradicted", "pm_turn", line_no=n), "ruling": rid, "reason": "non_override_pm_turn"}
+            )
+    if not (deferred or contradicted or unnamed or defects):
         return {
             "verdict": "pass",
             "deferred": [],
@@ -697,6 +770,9 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
             f"leaves accepted ruling {', '.join(rid for rid, _ in followed_up)} to a follow-up ask (no exit: "
             "a plan-tasks row whose traces_to_brief or body cites the ruling id does what it orders)"
         )
+    if defects:
+        kinds = ", ".join(dict.fromkeys(d.kind for d in defects))
+        parts.append(f"carries citation defects ({kinds})")
     out: dict = {
         "verdict": "refuse",
         "deferred": deferred,
@@ -710,13 +786,28 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
     }
     if reasons:
         out["reasons"] = reasons
-    locations = [*unnamed_locs, *(deferred_locs[rid] for rid in deferred), *contradicted_locs]
+    defect_locs = [
+        {"kind": d.kind, "phrase": " ".join(d.citation.split())[:_LOC_PHRASE_MAX], "line": d.line,
+         "text": where.lines[d.line - 1].strip()[:_LOC_TEXT_MAX] if 0 < d.line <= len(where.lines) else "",
+         "reason": d.detail}
+        for d in defects
+    ]
+    locations = [*unnamed_locs, *(deferred_locs[rid] for rid in deferred), *contradicted_locs, *defect_locs]
     if locations:
         out["locations"] = locations
     by_id = {r.id: r.text for r in accepted}
-    verbatims = {rid: by_id[rid] for rid in dict.fromkeys([*deferred, *contradicted]) if rid in by_id}
+    named = [m.group(1) for d in defects for m in [_RULING_IN_DETAIL_RE.search(d.detail)] if m]
+    verbatims = {rid: by_id[rid] for rid in dict.fromkeys([*deferred, *contradicted, *named]) if rid in by_id}
     if verbatims:
         out["pm_verbatims"] = verbatims
+    if defects:
+        out["citation_defects"] = [d._asdict() for d in defects]
+    if contradicted or defects:
+        out["legal_outcomes"] = list(LEGAL_OUTCOMES)
+        out["message"] += (
+            " A standing PM verbatim is never relaxed or rewritten: fulfil it, or halt with "
+            "protest_pm_verbatim naming the verbatim and your reasons."
+        )
     return out
 
 

@@ -30,7 +30,7 @@ DAY = "2026-10-20"
 STALE = f"work/mac-mini/{DAY}"
 LIVE = f"work/machine-a/{DAY}"
 SENDER_BOX = "senderbox"
-OLD, NEW = "2026-10-20T08:00:00Z", "2026-10-20T20:00:00Z"
+OLD, NEW = "2099-10-20T08:00:00Z", "2099-10-20T20:00:00Z"
 
 
 def _git(cwd, *args, **kw) -> str:
@@ -72,6 +72,13 @@ def _setup(tmp_path, monkeypatch):
     return sender, receiver
 
 
+def _assert_materialized_on_head(receiver: Path, head_before: str) -> None:
+    """The memo file is in the receiver's working tree, committed as one commit on top of the old HEAD, tree clean."""
+    assert len(list((receiver / "cross-repo" / "inbox").glob("*.md"))) == 1
+    assert _git(receiver, "rev-parse", "HEAD^") == head_before
+    assert _git(receiver, "status", "--porcelain") == ""
+
+
 def _work_refs(root: Path) -> list[str]:
     return _git(root, "for-each-ref", "--format=%(refname)", "refs/heads/work", "refs/remotes/origin/work").splitlines()
 
@@ -92,7 +99,7 @@ def test_default_send_lands_on_the_fresher_live_branch_not_the_clone_head_branch
     assert [(r["commit_sha"], r["branch"]) for r in records] == [(sha, LIVE)]
     assert _git(receiver, "rev-parse", f"{sha}^") == live_tip
     assert _git(receiver, "symbolic-ref", "HEAD") == f"refs/heads/{STALE}"
-    assert _git(receiver, "rev-parse", "HEAD") == head_before
+    _assert_materialized_on_head(receiver, head_before)
     assert not [r for r in _work_refs(receiver) if f"/{SENDER_BOX}/" in r]
 
 
@@ -110,7 +117,7 @@ def test_default_send_from_a_main_clone_mints_no_sender_box_ref_and_keeps_head(t
     assert _work_refs(receiver) == refs_before
     assert not [r for r in _work_refs(receiver) if f"/{SENDER_BOX}/" in r]
     assert _git(receiver, "symbolic-ref", "HEAD") == "refs/heads/main"
-    assert _git(receiver, "rev-parse", "HEAD") == head_before
+    _assert_materialized_on_head(receiver, head_before)
 
 
 def test_a_fresher_clone_head_branch_still_wins_so_the_rule_is_recency_not_remote_preference(tmp_path, monkeypatch):

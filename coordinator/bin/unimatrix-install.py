@@ -173,13 +173,13 @@ GROK_TOOL_MATCHER = ("Bash|bash|shell|run_command|run_shell_command|"
                      "run_terminal_command|run_terminal_cmd|Shell|search_replace|hashline_edit|"
                      "StrReplace|EditNotebook|Delete|write|"
                      "read_file|spawn_subagent")
-MUSE_TOOL_MATCHER = "bash|write_file|edit_file|apply_patch"
-VIBE_TOOL_MATCHER = "re:bash|write_file|edit"
+MUSE_TOOL_MATCHER = "bash|write_file|edit_file|apply_patch|spawn_agent|subagent|subagent_spawn|send_session_message|list_peer_sessions"
+VIBE_TOOL_MATCHER = "re:bash|write_file|edit|agents\\.spawn"
 GROK_HOOKS_FILE = "coordinator.json"
 # agy shell plus every edit tool the engine agy adapter maps to a write guard
 # (coordinator_core/host_hooks/agy_adapter.py `_EDIT_TOOLS`); a tool missing here never reaches the guard.
 AGY_TOOL_MATCHER = ("run_command|write_file|write_to_file|edit_file|replace_file_content|"
-                    "multi_replace_file_content|sed_file|notebook_edit")
+                    "multi_replace_file_content|sed_file|notebook_edit|invoke_subagent")
 
 _BIN_DIR = Path(__file__).resolve().parent
 PLUGIN_ROOT = _BIN_DIR.parent
@@ -3101,7 +3101,7 @@ def _vibe_generated_hooks(dest, engine_root=None, interpreter=None) -> str:
             f'[[hooks]]\nname = "unimatrix-session-start"\ntype = "session_start"\ncommand = {start}\n\n'
             f'[[hooks]]\nname = "unimatrix-status"\ntype = "pre_agent"\ncommand = {status}\n\n'
             f'[[hooks]]\nname = "unimatrix-receive-tool"\ntype = "post_tool"\ncommand = {pre_agent}\n\n'
-            f'[[hooks]]\nname = "unimatrix-guard"\ntype = "pre_tool"\nmatch = "{VIBE_TOOL_MATCHER}"\ncommand = {guard}\n'
+            f'[[hooks]]\nname = "unimatrix-guard"\ntype = "pre_tool"\nmatch = {json.dumps(VIBE_TOOL_MATCHER)}\ncommand = {guard}\n'
             f'{VIBE_HOOKS_END}\n')
 
 

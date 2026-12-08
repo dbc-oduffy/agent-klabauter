@@ -139,12 +139,12 @@ class TestCcActuallyDelivers:
         assert len(acted["cc_delivered"]) == 1
 
         # Committed durably in the cc receiver's own object store, with its own
-        # owed push; its checkout is untouched.
+        # owed push; the memo is also materialized in its working tree.
         cc_sha = acted["cc_delivered"][0]["delivery_commit_sha"]
         assert acted["cc_delivered"][0]["push_pending_record"]
         show = _git(cc_repo, "show", f"{cc_sha}:cross-repo/inbox/{cc_files[0].name}")
         assert show.stdout.decode("utf-8") == cc_content
-        assert not list((cc_repo / "cross-repo" / "inbox").glob("*.md"))
+        assert [p.name for p in (cc_repo / "cross-repo" / "inbox").glob("*.md")] == [cc_files[0].name]
         assert acted["cc_delivered"][0]["to"] == "example-cockpit-repo-em"
         assert acted["cc_delivered"][0]["committed"] is True
 
@@ -249,7 +249,7 @@ class TestCcDeliveryFailureAfterToLandedIsPartialNotSilent:
         )
         _git(cc_repo, "add", "-A")
         _git(cc_repo, "commit", "-m", "pre-seed collision")
-        _git(cc_repo, "push", "-q", "origin", "main")
+        _git(cc_repo, "push", "-q", "origin", "HEAD")
 
         result = _memo_send(
             {"dry_run": False, "topic": "cc-collision-topic"}, repo_root=sender_repo

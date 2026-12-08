@@ -216,7 +216,9 @@ def _verdict_from_envelope(
 #: invariant: these hosts' calls all take `tool_policy.evaluate`, the route that keeps an advisory; the Claude chain keeps only denies.
 _POLICY_HOSTS = frozenset({"codex", "agy", "muse", "mistral"})
 #: invariant: only these grok tools take `tool_policy.evaluate`; the others keep the Claude chain.
-_GROK_POLICY_TOOLS = frozenset({"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"})
+_GROK_POLICY_TOOLS = frozenset({
+    "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "spawn_subagent", "Agent", "Task", "Subagent",
+})
 
 
 @register_op("warm_guard.evaluate")

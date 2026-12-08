@@ -542,6 +542,15 @@ def _write(path: Path, text: str) -> None:
         os.close(fd)
 
 
+def _row_ruling_refusal(root: Path, raw: Mapping, sizing_rel: Optional[str]) -> Optional[str]:
+    """The refusal when a plan row's own title, body or acceptance (not the PM words the brief quotes)
+    tells the worker to relax, contradict or mis-cite a standing PM verbatim or ruling."""
+    from coordinator_core.ops.dispatch_emit.ask_brief import ruling_refusal
+
+    text = "\n\n".join(str(raw.get(k) or "") for k in ("title", "body", "acceptance") if raw.get(k))
+    return ruling_refusal(root, text, sizing=sizing_rel) if text.strip() else None
+
+
 def materialise_briefs(root: Path, run_id: str, wave: int) -> int:
     """Write the per-row brief files the stage deferred for `wave` from the run's batched file, byte-identical to
     an eager write; returns the count written (0: nothing deferred). Idempotent."""
@@ -2655,6 +2664,9 @@ def stage(
                             stage_family.family_scratch_dir(row.id, run_id),
                         )
                     text = runner + "\n" + text
+                row_refusal = _row_ruling_refusal(root, raw_by_id.get(row.id) or {}, sizing_rel)
+                if row_refusal:
+                    raise AskStageError(f"row {row.id}: {row_refusal}")
                 text = text.replace(stage_family.RUN_ID_TOKEN, run_id)
                 _put_brief(brief_name, brief_rel, text, wave_no)
                 brief_sizes[row.id] = len(text.encode("utf-8"))

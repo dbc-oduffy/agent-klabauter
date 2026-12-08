@@ -38,7 +38,10 @@ NESTED_HALT_JS = """function _nestedHalt(result, leg) {
   const halt = typeof hb?.halted === 'string' && hb.halted !== '' ? hb : null;
   const exits = [halt?.exit_code, result.exit_code].filter(Number.isInteger);
   const exitCode = exits.find((code) => code !== 0) ?? exits[0] ?? null;
-  const commits = [halt?.committed, result.committed];
+  // Trap: an emit commits nothing, and its relay agent still reports `committed: false`; an emit reply naming its script is no refusal.
+  const emitted = (leg === 'emit' || leg === 'chain-emit') && typeof result.path === 'string'
+    && /\\.mjs["']?\\s*$/.test(result.path.trim());
+  const commits = emitted ? [] : [halt?.committed, result.committed];
   const committed = commits.includes(false) ? false : commits.includes(true) ? true : null;
   if (!(exitCode !== null && exitCode !== 0) && committed !== false) return null;
   return {

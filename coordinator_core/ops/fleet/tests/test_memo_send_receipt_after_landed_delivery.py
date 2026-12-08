@@ -53,8 +53,8 @@ def _publish_copy_in_receiver(receiver, sha, text=None):
     body = text if text is not None else _delivered_text(receiver)
     (receiver / "cross-repo" / "inbox" / name).write_text(body, encoding="utf-8", newline="\n")
     _git(receiver, "add", "-A")
-    _git(receiver, "commit", "-q", "-m", "memo pulled in")
-    _git(receiver, "push", "-q", "origin", "main")
+    _git(receiver, "commit", "-q", "--allow-empty", "-m", "memo pulled in")
+    _git(receiver, "push", "-q", "origin", "HEAD")
     return receiver / "cross-repo" / "inbox" / name
 
 

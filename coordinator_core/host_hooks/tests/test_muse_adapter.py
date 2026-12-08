@@ -56,6 +56,12 @@ def test_unified_diff_patch_reaches_the_write_guards_as_an_edit_of_its_path() ->
     assert (ev.tool_name, ev.tool_input["file_path"]) == ("Edit", "/w/n.txt")
 
 
+def test_subagent_spawn_passes_through_with_tool_input_intact() -> None:
+    args = {"role": "greeter", "objective": "hi", "model": "muse-wonder-1.0", "agentType": "general-purpose"}
+    ev = MuseAdapter().adapt_event(_payload("subagent_spawn", args))
+    assert (ev.tool_name, ev.tool_input) == ("subagent_spawn", args)
+
+
 def test_unknown_tool_passes_through() -> None:
     ev = MuseAdapter().adapt_event(_payload("read_file", {"path": "/a"}))
     assert (ev.tool_name, ev.tool_input) == ("read_file", {"path": "/a"})
@@ -88,6 +94,43 @@ def test_render_deny_is_a_deny_and_an_advisory_is_an_allow_carrying_context() ->
     advisory = adapter.render(ev, {"additionalContext": "heads up"})["hookSpecificOutput"]
     assert (advisory["permissionDecision"], advisory["additionalContext"]) == ("allow", "heads up")
     assert adapter.render(ev, {}) == {}
+
+
+def test_an_ordinary_bash_call_still_renders_neutral() -> None:
+    adapter = MuseAdapter()
+    ev = adapter.adapt_event(_payload("bash", {"command": "ls"}))
+    assert adapter.render(ev, {}) == {}
+
+
+def test_native_peer_message_tools_render_an_explicit_allow_on_a_neutral_verdict() -> None:
+    adapter = MuseAdapter()
+    for name in ("send_session_message", "list_peer_sessions"):
+        ev = adapter.adapt_event(_payload(name, {"target": "peer-1", "body": "hi"}))
+        assert adapter.render(ev, {})["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+def test_a_plain_unimatrix_send_bash_renders_an_explicit_allow() -> None:
+    adapter = MuseAdapter()
+    for command in ("python3 /x/unimatrix/unimatrix-send.py --to peer-1 'hi there'",
+                    "unimatrix-send --to peer-1 'hi; still quoted'"):
+        ev = adapter.adapt_event(_payload("bash", {"command": command}))
+        assert adapter.render(ev, {})["hookSpecificOutput"]["permissionDecision"] == "allow", command
+
+
+def test_a_unimatrix_send_with_a_shell_write_shape_is_not_auto_allowed() -> None:
+    adapter = MuseAdapter()
+    for command in ("python3 /x/unimatrix-send.py --to peer-1 'hi' > /tmp/out",
+                    "python3 /x/unimatrix-send.py --to peer-1 'hi'; rm -rf /tmp/x",
+                    "python3 /x/unimatrix-send.py --to peer-1 $(cat /tmp/x)"):
+        ev = adapter.adapt_event(_payload("bash", {"command": command}))
+        assert adapter.render(ev, {}) == {}, command
+
+
+def test_a_deny_still_wins_over_peer_messaging() -> None:
+    adapter = MuseAdapter()
+    ev = adapter.adapt_event(_payload("send_session_message", {"target": "peer-1", "body": "hi"}))
+    out = adapter.render(ev, {"permissionDecision": "deny", "permissionDecisionReason": "no"})["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
 
 
 def test_foreign_repo_write_yields_an_advisory_and_no_deny(monkeypatch) -> None:
@@ -152,6 +195,10 @@ def _host_guard(monkeypatch, tmp_path, nudge, chain=None, tool="write_file"):
     def slow_chain(payload, **kw):
         raise TimeoutError("the full write chain outlasts the host guard wall")
 
+    # The payload is an EM's write: a worker caller-identity inherited from the test runner's own
+    # session would make the shim suppress the nudge/advisory as a subagent event.
+    for key in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(shim, "_dial", lambda request: None)
     monkeypatch.setattr(shim, "_nag_text", lambda host, event, engine_event: "")
     monkeypatch.setattr(shim, "_ensure_launch_anchor", lambda event: None)

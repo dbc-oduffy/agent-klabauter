@@ -133,6 +133,33 @@ def mark_nag_emitted(repo_root, session_id: Optional[str]) -> None:
         return
 
 
+def advisory_for_assignment(repo_root, session_id: Optional[str], env: Mapping[str, str]) -> Optional[str]:
+    """The engine-first nag for an agent-assignment event (e.g. muse `subagent_spawn`), else None.
+
+    Assignment is the event, not an XS edit bound: no lane measurement. Throttle is the same
+    stamp window as the dispatch nag; the stamp is written only on emit (`mark_nag_emitted`).
+    A worker caller (`caller_family` is None for worker roles) is never nagged.
+    """
+    try:
+        if repo_root is None or not session_id:
+            return None
+        family = caller_family(env)
+        if family is None:
+            return None
+        stamp = xs_lane_budget.lane_path(repo_root, session_id).parent / _STAMP_FILENAME
+        if _within(stamp, time.time(), THROTTLE_SECONDS):
+            return None
+        from coordinator_core import warp_fire
+
+        # repeat=True: assignment is a recurring event, so the terse nag must survive the
+        # one-shot first fire (a first call consumed unseen would otherwise silence every spawn).
+        if family == "codex":
+            return warp_fire.nag_text(session_id, host=family, codex_env=env, repeat=True) or None
+        return warp_fire.nag_text(session_id, host=family, repeat=True) or None
+    except Exception:
+        return None
+
+
 def advisory_for_dispatch(repo_root, session_id: Optional[str], env: Mapping[str, str]) -> Optional[str]:
     """The DIY nag text when a non-Claude EM's own uncommitted edit exceeds the XS bound, else None.
 

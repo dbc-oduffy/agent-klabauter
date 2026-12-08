@@ -88,6 +88,9 @@ CONFINEMENT_DENY_NAMES = [
     # repos. Same confinement posture as its CONFINEMENT_DENY neighbors
     # above -- registered here, not classified by default.
     "p4-verb-fence",
+    "block-symlink-escape-bash-write",
+    "block-clone-shaped-cruft",
+    "refuse-unrecordable-detached-spawn",
 ]
 
 # Every ADVISORY_REWRITE guard, in registration order. `inprocess-search`
@@ -112,6 +115,10 @@ ADVISORY_REWRITE_NAMES = [
     # block the EM inspecting an entry it owns. Incident:
     # state/audits/2026-08-30-why-the-stash-guards-did-not-fire.md.
     "stash-apply-verification-advisory",
+    # EM hand-write hard denies: deny-returning, fail_closed=False (DR-402), registered ahead
+    # of `offer-git-c` so its rewrite cannot shadow the deny.
+    "block-em-post-fire-product-write",
+    "xs-lane-shell-write",
     "offer-git-c",
     "git-no-optional-locks",
     "background-publish",
@@ -127,8 +134,6 @@ ADVISORY_REWRITE_NAMES = [
     "validate-commit",
     "inprocess-search",
     "block-illegal-filename",
-    "block-em-post-fire-product-write",
-    "xs-lane-shell-write",
     "find-exec-rewrite",
     "grep-via-bash-rewrite",
     "sed-range-read-advise",
@@ -529,3 +534,84 @@ def test_rewrite_band_wins_over_platform_conditioned_deny(label, cmd, host_is_wi
         "%s (windows=%s): allow with no updatedInput -- expected the rewrite band's "
         "auto-rewrite to have already fired" % (label, host_is_windows)
     )
+
+
+_EM_HAND_WRITE_GUARDS = ("block-em-post-fire-product-write", "xs-lane-shell-write")
+
+
+def test_em_hand_write_guards_are_fail_open_and_ahead_of_offer_git_c():
+    chain = _dummy_chain()
+    names = [entry.name for entry in chain]
+    by_name = {entry.name: entry for entry in chain}
+    for name in _EM_HAND_WRITE_GUARDS:
+        assert by_name[name].fail_closed is False
+        assert by_name[name].band is GuardBand.ADVISORY_REWRITE
+        assert names.index(name) < names.index("offer-git-c")
+
+
+def _em_write_payload(repo, session_id, command, **extra):
+    import json
+
+    return json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": session_id, "cwd": str(repo), **extra}
+    )
+
+
+@pytest.fixture
+def em_repo(tmp_path, monkeypatch):
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "sys-tmp"))
+    (tmp_path / "sys-tmp").mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    from coordinator_core.hooks import _em_post_fire
+
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)
+    return repo
+
+
+def test_em_product_shell_write_is_denied(em_repo):
+    out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-deny", "echo x > mod.py"))
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    assert hso.get("permissionDecision") == "deny"
+    assert "xs-lane-shell-write" in hso.get("permissionDecisionReason", "") or "engine" in hso.get("permissionDecisionReason", "")
+
+
+def test_worker_env_and_subagent_shell_writes_are_not_denied(em_repo):
+    for extra in ({"agent_id": "a1"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "worker"}}):
+        out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-worker", "echo x > mod.py", **extra))
+        hso = (out or {}).get("hookSpecificOutput") or {}
+        assert hso.get("permissionDecision") != "deny", extra
+
+
+def test_em_doc_and_scratch_shell_writes_are_not_denied(em_repo):
+    for command in ("echo x > notes.md", "echo x > scratch/probe.py"):
+        out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-doc", command))
+        hso = (out or {}).get("hookSpecificOutput") or {}
+        assert hso.get("permissionDecision") != "deny", command
+
+
+def test_recovery_authorized_em_shell_write_is_admitted(em_repo, monkeypatch):
+    from coordinator_core.hooks import _em_post_fire
+
+    monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: True)
+    out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-recover", "echo x > mod.py"))
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    assert hso.get("permissionDecision") != "deny"
+
+
+def test_crash_in_the_em_hand_write_guards_allows(em_repo, monkeypatch):
+    import importlib
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("synthetic crash")
+
+    for module in (
+        "coordinator_core.bash_guards.guard_xs_lane_shell_write",
+        "coordinator_core.bash_guards.guard_em_post_fire_shell_write",
+    ):
+        monkeypatch.setattr(importlib.import_module(module), "check", _boom)
+    out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-crash", "echo x > mod.py"))
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    assert hso.get("permissionDecision") != "deny"

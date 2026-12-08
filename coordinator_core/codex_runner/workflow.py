@@ -55,8 +55,8 @@ from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.agent_pipe.agy import family_stage_argv
 from coordinator_core.agent_pipe.mistral import MistralAdapter
 from coordinator_core.agent_pipe.model_tiers import (
-    AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS, MUSE_EFFORTS,
-    ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, effort_for_role, resolve,
+    AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, FALLBACK_TIER, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS,
+    MUSE_EFFORTS, ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, agent_tiers, effort_for_role, resolve,
 )
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
 from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
@@ -769,12 +769,23 @@ def _requested_tier(options: dict) -> int | None:
     return _TIER_OF_ALIAS[alias.strip()]
 
 
+def _muse_sanctioned_tier(options: dict) -> int | None:
+    """Pinned tier of an installed agent definition `options.agentType` names; None when unnamed/unknown."""
+    agent_type = options.get("agentType")
+    if not isinstance(agent_type, str) or not agent_type.strip():
+        return None
+    return agent_tiers().get(agent_type.strip().rpartition(":")[2])
+
+
 def _resolve_launch(family: str, options: dict) -> tuple[int | None, str]:
     """(resolved_tier, model) for a codex, grok or claude launch.
 
     An explicit codexModel or grokModel is the named bypass: resolved_tier is None and the model is
     the id asked for. Otherwise the tier comes from _requested_tier and the model from the numbered
     table via resolve(); an absent tier is the table's fallback tier, a null cell resolves down.
+    Muse only: an unnamed request above FALLBACK_TIER reroutes to FALLBACK_TIER (C1 proved the muse
+    hook cannot rewrite a spawn's model, so this launch seam is where the reroute takes effect);
+    an agentType naming an installed definition keeps that definition's pinned tier instead.
     """
     key = _EXPLICIT_MODEL_KEY.get(family)
     explicit = options.get(key) if key else None
@@ -783,6 +794,14 @@ def _resolve_launch(family: str, options: dict) -> tuple[int | None, str]:
             raise AgentFailed(f"{key} must be a non-empty native model ID")
         return None, explicit
     try:
+        if family == "muse":
+            pinned = _muse_sanctioned_tier(options)
+            if pinned is not None:
+                return resolve(family, pinned)
+            requested = _requested_tier(options)
+            if requested is not None and requested > FALLBACK_TIER:
+                return resolve(family, FALLBACK_TIER)
+            return resolve(family, requested)
         return resolve(family, _requested_tier(options))
     except ModelSlotBlocked as exc:
         raise AgentFailed(str(exc)) from exc
@@ -893,7 +912,7 @@ def _grok_effort(options: dict) -> str | None:
 
 def _family_event_model(event: dict) -> str | None:
     """Model a grok/agy event reports about itself, from the event or its init/result/session payload."""
-    for holder in (event, event.get("init"), event.get("session"), event.get("result"), event.get("step_update")):
+    for holder in (event, event.get("init"), event.get("session"), event.get("result"), event.get("step_update"), event.get("payload")):
         if isinstance(holder, dict):
             for name in ("model", "model_id", "modelId"):
                 value = holder.get(name)
@@ -1069,6 +1088,9 @@ def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dic
                     if isinstance(holder, dict) and isinstance(holder.get("conversation_id"), str):
                         identity = holder["conversation_id"]
                         break
+        elif backend == "muse":
+            stream = event.get("stream")
+            identity = stream.get("id") if isinstance(stream, dict) and stream.get("kind") == "session" else None
         else:
             identity = None
         if isinstance(identity, str):
@@ -1091,6 +1113,21 @@ def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dic
                 "usage": event["usage"], "model": event.get("model", result["model"]),
                 "effort": result["effort"], "service_tier": event.get("service_tier", result["service_tier"]),
                 "native_turn_id": event.get("turn_id"), "native_total_usage": event.get("total_token_usage")})
+        if backend == "muse" and event.get("payload_type") == "run.usage" and isinstance(event.get("payload"), dict):
+            # external-constraint: muse run.usage input_tokens is the total prompt (cached_tokens is its
+            # read subset, cache_write is 0, reasoning_tokens is not summed); goal attribution rows never reach here.
+            for entry in event["payload"].get("models") or []:
+                if not isinstance(entry, dict):
+                    continue
+                usage = {"input_tokens": entry.get("input_tokens"), "output_tokens": entry.get("output_tokens"),
+                         "cache_read_input_tokens": entry.get("cached_tokens"), "cache_creation_input_tokens": 0}
+                if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in usage.values()):
+                    continue
+                usages.append(usage)
+                result.setdefault("usage_observations", []).append({
+                    "usage": usage, "model": entry.get("model") or result["model"],
+                    "effort": result["effort"], "service_tier": result["service_tier"],
+                    "native_turn_id": None, "native_total_usage": None})
     if backend == "agy" and result["native_thread_id"] != "unknown" and not usages:
         t_usages, t_obs, t_model, t_effort = _agy_transcript_usage(
             result["native_thread_id"], result["model"], result["effort"], result["service_tier"],
@@ -1171,7 +1208,7 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
         return {'status': 'incomplete', 'reason': 'stable broker fire/request identity unavailable'}
     backend = receipt.get('backend')
     events = receipt.get('usage_events')
-    if backend not in ('codex', 'claude', 'grok', 'agy') or not isinstance(events, list) or not events:
+    if backend not in ('codex', 'claude', 'grok', 'agy', 'muse') or not isinstance(events, list) or not events:
         return {'status': 'incomplete', 'reason': 'native usage events unavailable'}
     cached_key, written_key = ('cached_input_tokens', 'cache_write_input_tokens') if backend == 'codex' else (
         'cache_read_input_tokens', 'cache_creation_input_tokens')
@@ -1186,7 +1223,7 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
             for key in keys
         ):
             return {'status': 'incomplete', 'reason': 'native usage counters missing or invalid'}
-        uncached = usage['input_tokens'] - usage[cached_key] - usage[written_key] if backend == 'codex' else usage['input_tokens']
+        uncached = usage['input_tokens'] - usage[cached_key] - usage[written_key] if backend in ('codex', 'muse') else usage['input_tokens']
         if uncached < 0:
             return {'status': 'incomplete', 'reason': 'native cache count exceeds input'}
         totals = {'input_tokens': uncached, 'output_tokens': usage['output_tokens'],

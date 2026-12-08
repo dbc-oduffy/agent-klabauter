@@ -1,6 +1,6 @@
-"""`xs-lane-shell-write`: a Bash write to a product path is counted against, or denied by, the XS lane
-budget the Edit/Write hook enforces. Repos are hand-built loose git objects; the guard is driven
-directly through `check`."""
+"""`xs-lane-shell-write`: an EM Bash write to a product path is hard-denied unless recovery or a PM
+hand-work turn admits it, and an admitted write is counted against the XS lane budget the Edit/Write
+hook enforces. Repos are hand-built loose git objects; the guard is driven directly through `check`."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import coordinator_core.machine_profile as mp
 from coordinator_core.bash_guards import _shell_write_projection as projection
 from coordinator_core.bash_guards import dispatch as _dispatch
 from coordinator_core.bash_guards import guard_xs_lane_shell_write as guard
+from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks import _em_write_budget as hook
 from coordinator_core.session import xs_lane_budget as xb
 
@@ -59,6 +60,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
     monkeypatch.setattr(hook, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(mp, "guard_level", lambda name: "strict")
     monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (True, False))
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: True)
     root, sha = _make_repo(tmp_path, {"a.py": _lines(10), "b.py": _lines(10)})
     return root, sha
 
@@ -223,6 +225,15 @@ def _decision(envelope):
     return (envelope or {}).get("hookSpecificOutput", {})
 
 
+def test_a_spent_budget_heredoc_surfaces_its_verdict_through_dispatch(env) -> None:
+    root, sha = env
+    assert xb.open_xs_lane(root, SID, sha)
+    _spend_the_budget(root)
+    out = _decision(_dispatch_run(root, _heredoc(str(root / "pkg" / "extra.py"))))
+    surfaced = " ".join(str(out.get(key) or "") for key in ("permissionDecisionReason", "additionalContext"))
+    assert "xs budget" in surfaced.lower()
+
+
 @pytest.mark.parametrize("level", ["strict", "warn"])
 def test_r75_python_stdin_heredoc_is_neither_denied_nor_advised_through_dispatch(env, monkeypatch: pytest.MonkeyPatch, level) -> None:
     root, sha = env
@@ -333,3 +344,67 @@ def test_verdict_returns_the_envelope_the_check_swallows_and_none_for_a_harmless
     assert guard.check(_heredoc(str(root / "pkg" / "extra2.py")), SID, str(root), payload) is None
     assert guard.verdict("ls -la", SID, str(root), payload) is None
     assert guard.verdict("", SID, str(root), payload) is None
+
+
+@pytest.fixture
+def undirected(env, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)
+    return env
+
+
+def _denied(record) -> bool:
+    return record is not None and record.verdict_kind == "deny"
+
+
+def test_em_product_shell_write_is_hard_denied_with_no_lane_and_no_ask(undirected) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+    assert xb.read_lane(root, SID) is None
+
+
+@pytest.mark.parametrize("cmd", list(_WRITE_SHAPES.values()), ids=list(_WRITE_SHAPES))
+def test_em_interpreter_body_write_to_product_path_is_hard_denied(undirected, cmd) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, cmd))
+
+
+@pytest.mark.parametrize("target", ["notes.md", "scratch/probe.py", "data.json"])
+def test_em_non_product_shell_write_is_not_denied(undirected, target) -> None:
+    root, _ = undirected
+    assert not _denied(_run(root, _heredoc(str(root / target))))
+
+
+def test_worker_env_payload_is_not_denied_as_an_em(undirected) -> None:
+    root, _ = undirected
+    cmd = _heredoc(str(root / "pkg" / "mod.py"))
+    for extra in ({"agent_id": "sub"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "workflow-agent"}}):
+        assert _run(root, cmd, **extra) is None
+
+
+def test_terminal_engine_failure_recovery_admits_the_em_write(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    cmd = _heredoc(str(root / "pkg" / "mod.py"))
+    assert _denied(_run(root, cmd))
+    monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda r, s: True)
+    assert _run(root, cmd) is None
+
+
+def test_a_pm_hand_work_turn_admits_the_em_write_inside_the_lane(env) -> None:
+    root, sha = env
+    assert xb.open_xs_lane(root, SID, sha)
+    assert _run(root, _heredoc(str(root / "pkg" / "mod.py"))) is None
+
+
+def test_a_crash_in_the_hard_deny_allows(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("seam failure")
+
+    monkeypatch.setattr(hook, "hand_write_deny", boom)
+    assert _run(root, _heredoc(str(root / "pkg" / "mod.py"))) is None
+
+
+def test_a_plain_git_stage_commit_is_not_a_product_write(undirected) -> None:
+    root, _ = undirected
+    assert not _denied(_run(root, "git add a.py && git commit -m x"))

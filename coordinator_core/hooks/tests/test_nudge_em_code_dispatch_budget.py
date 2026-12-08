@@ -13,6 +13,7 @@ import pytest
 
 import coordinator_core.machine_profile as mp
 from coordinator_core import machine_resolver
+from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import nudge_em_code_dispatch as mod
 from coordinator_core.session import xs_lane_budget as xb
@@ -64,6 +65,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(mp, "guard_level", lambda name: "strict")
     monkeypatch.setattr(mod, "resolve_mode", lambda key, sid: False)
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: True)
     _sizing(monkeypatch, (True, False))
     root, sha = _make_repo(tmp_path, {"a.py": _lines(10), "b.py": _lines(10), "c.py": _lines(10)})
     return root, sha
@@ -191,12 +193,24 @@ def test_no_lane_keeps_sized_advisory(env):
     assert xb.read_lane(root, SID) is None
 
 
-def test_escaped_edit_is_not_added_to_path_set(env, monkeypatch):
+def test_escaped_scratch_edit_is_not_added_to_path_set(env, monkeypatch):
     root, sha = env
     xb.open_xs_lane(root, SID, sha)
+    (root / "scratch").mkdir()
+    (root / "scratch" / "p.py").write_text("l1\n")
     monkeypatch.setattr(mod, "_take_escape", lambda *a, **k: True)
-    assert mod.op(_edit(root, "a.py", "l1\n", "v1 = f(1)\n")) is None
+    assert mod.op(_edit(root, "scratch/p.py", "l1\n", "v1 = f(1)\n")) is None
     assert xb.read_lane(root, SID)["paths"] == []
+
+
+def test_an_honoured_escape_admits_no_product_write(env, monkeypatch):
+    root, sha = env
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)
+    monkeypatch.setattr(mod, "_take_escape", lambda *a, **k: True)
+    monkeypatch.setattr(leaf, "_take_escape", lambda *a, **k: True)
+    denied = mod.op(_edit(root, "a.py", "l1\n", "v1 = f(1)\n"))
+    assert _is_deny(denied) and denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert xb.read_lane(root, SID) is None
 
 
 @pytest.fixture
@@ -656,8 +670,8 @@ def test_shell_write_escape_is_consumed_once(env, monkeypatch):
 
     monkeypatch.setattr(leaf, "_take_escape", once)
     big = "".join(f"x{i}\n" for i in range(42))
-    assert _shell(root, "a.py", big) is None
-    assert _is_deny(_shell(root, "a.py", big))
+    assert _shell(root, "scratch/a.py", big) is None
+    assert _is_deny(_shell(root, "scratch/a.py", big))
 
 
 def test_refusal_after_accepted_edits_names_applied_files_and_revert(env):

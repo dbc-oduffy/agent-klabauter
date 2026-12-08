@@ -90,6 +90,36 @@ def test_process_joins_only_same_worker_native_startup_model(tmp_path, invalid):
         assert rows[0]['payload']['model_evidence']['source'] == 'session_start_payload'
 
 
+def test_muse_run_usage_maps_total_input_cached_subset_and_excludes_reasoning(tmp_path: Path) -> None:
+    sid = "00000000-0000-4000-8000-000000000002"
+    path = tmp_path / "stdout.jsonl"
+    path.write_text('\n'.join(json.dumps(event) for event in [
+        {"payload_type": "run.model.configured", "stream": {"kind": "session", "id": sid},
+         "payload": {"model_id": "muse-wonder-1.0"}},
+        {"payload_type": "run.usage", "stream": {"kind": "session", "id": sid},
+         "payload": {"models": [{"model": "muse-wonder-1.0", "input_tokens": 1000, "cached_tokens": 250,
+                                 "output_tokens": 40, "reasoning_tokens": 9, "calls": 1}], "calls": 1}},
+    ]), encoding="utf-8")
+    observed = workflow._event_provenance(path, "muse")
+    assert observed["native_thread_id"] == sid and observed["model"] == "muse-wonder-1.0"
+    assert observed["usage"] == {"input_tokens": 1000, "output_tokens": 40,
+                                  "cache_read_input_tokens": 250, "cache_creation_input_tokens": 0}
+    assert observed["usage_events"] == [observed["usage"]]
+
+
+def test_muse_canonical_usage_subtracts_the_cached_subset(tmp_path: Path) -> None:
+    receipt = complete_receipt()
+    receipt.update(backend='muse', usage_observations=[{'model': 'muse-wonder-1.0'}],
+                   usage_events=[{'input_tokens': 1000, 'cache_read_input_tokens': 250,
+                                  'cache_creation_input_tokens': 0, 'output_tokens': 40}])
+    first = workflow._append_canonical_usage(receipt)
+    assert first['status'] == 'appended' and workflow._append_canonical_usage(receipt)['status'] == 'duplicate'
+    payload = [json.loads(line) for line in Path(first['path']).read_text().splitlines()][0]['payload']
+    assert payload['provider'] == 'muse' and payload['model'] == 'muse-wonder-1.0'
+    assert payload['usage'] == {'input_tokens': 750, 'output_tokens': 40,
+                                'cache_read_input_tokens': 250, 'cache_creation_input_tokens': 0}
+
+
 def test_identical_unidentified_turn_counters_are_not_guessed_duplicates(tmp_path: Path) -> None:
     path = tmp_path / "stdout.jsonl"
     event = {"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 5}}

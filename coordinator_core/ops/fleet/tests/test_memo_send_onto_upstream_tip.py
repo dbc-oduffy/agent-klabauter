@@ -1,9 +1,10 @@
 """memo.send delivers onto the receiver's upstream tip and the warm engine pushes it.
 
 Exit test for the plan: a receiver whose local branch is behind upstream with a dirty tree gets the
-memo on top of upstream, pushed by one `push_cadence.on_idle_tick`, with its HEAD, index and
-worktree unchanged; a failed push leaves a retryable outbox record. Receivers are real tmp_path
-clones with a bare origin; `_memo_send` runs at its default params.
+memo on top of upstream and also materialized in its working tree as one local commit, dirty files
+untouched; a receiver whose HEAD sits elsewhere has the delivery commit pushed by one
+`push_cadence.on_idle_tick`, and a failed push leaves a retryable outbox record. Receivers are real
+tmp_path clones with a bare origin; `_memo_send` runs at its default params.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import pytest
 
 from coordinator_core import daily_day, machine_resolver
 from coordinator_core.ops.ceremony import git_native
-from coordinator_core.ops.fleet import _upstream_delivery
+from coordinator_core.ops.fleet import _memo_push_pending, _upstream_delivery
 from coordinator_core.ops.fleet.memo_send import _memo_send
 from coordinator_core.ops.fleet.tests.test_memo_send import (
     _git as _run_git,
@@ -59,6 +60,10 @@ def _checkout_state(root: Path) -> tuple:
     )
 
 
+def _dirty_paths(root: Path) -> list[str]:
+    return sorted(" ".join(line.split()) for line in _git(root, "status", "--porcelain").splitlines())
+
+
 def _upstream_moves_on(tmp_path: Path, bare: Path, day: str, name: str) -> str:
     peer = tmp_path / f"peer-{name}"
     _git(tmp_path, "clone", "-q", "-b", day, str(bare), str(peer))
@@ -96,24 +101,27 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_behind_and_dirty_receiver_gets_the_memo_on_top_of_upstream_and_pushed(world) -> None:
     sender, receiver, bare, day = world["sender"], world["receiver"], world["bare"], world["day"]
     _write_draft(sender, "exit-topic")
-    state_before = _checkout_state(receiver)
 
     result = _memo_send({"dry_run": False, "topic": "exit-topic"}, repo_root=sender)
 
     assert result["exit_code"] == 0, result
     sha = result["acted"][0]["delivery_commit_sha"]
     assert _git(receiver, "rev-parse", f"{sha}^") == world["upstream_tip"]
-    assert _git(receiver, "rev-parse", f"refs/heads/{day}") == world["local_tip"]
-    assert _checkout_state(receiver) == state_before
+    local_tip = _git(receiver, "rev-parse", f"refs/heads/{day}")
+    assert _git(receiver, "rev-parse", f"{local_tip}^") == world["local_tip"]
+    assert _git(receiver, "symbolic-ref", "HEAD") == f"refs/heads/{day}"
+    assert len(list((receiver / "cross-repo" / "inbox").glob("*exit-topic*.md"))) == 1
+    assert _dirty_paths(receiver) == ["?? dirty.txt", "M cross-repo/inbox/.gitkeep"]
+    assert (receiver / "dirty.txt").read_text(encoding="utf-8") == "uncommitted\n"
     assert [r["commit_sha"] for r in _pending_records(sender)] == [sha]
+    state_after_send = _checkout_state(receiver)
 
     assert _tick(sender)
 
-    assert _git(bare, "rev-parse", f"refs/heads/{day}") == sha
     assert _pending_records(sender) == []
-    assert _git(receiver, "rev-parse", f"refs/remotes/origin/{day}") == sha
-    assert _git(receiver, "rev-parse", f"refs/heads/{day}") == world["local_tip"]
-    assert _checkout_state(receiver) == state_before
+    assert _git(bare, "rev-parse", f"refs/heads/{day}") == world["upstream_tip"]
+    assert _git(receiver, "rev-parse", f"refs/heads/{day}") == local_tip
+    assert _checkout_state(receiver) == state_after_send
 
 
 def test_default_send_pins_the_commit_and_says_the_push_is_pending(world) -> None:
@@ -129,20 +137,22 @@ def test_default_send_pins_the_commit_and_says_the_push_is_pending(world) -> Non
     assert _git(receiver, "rev-parse", f"refs/coordinator/inbox-pin/{sha}") == sha
     assert item["push_pending"] is True
     assert [r["commit_sha"] for r in _pending_records(sender)] == [sha]
-    assert _git(receiver, "rev-parse", f"refs/heads/{world['day']}") == world["local_tip"]
+    tip = _git(receiver, "rev-parse", f"refs/heads/{world['day']}")
+    assert _git(receiver, "rev-parse", f"{tip}^") == world["local_tip"]
 
 
-def test_object_only_delivery_reports_pinned_while_the_branch_lacks_the_memo(world) -> None:
+def test_object_only_delivery_materializes_the_memo_in_the_branch_and_reports_delivered(world) -> None:
     sender, receiver = world["sender"], world["receiver"]
     _write_draft(sender, "pinned-outcome-topic")
 
     result = _memo_send({"dry_run": False, "topic": "pinned-outcome-topic"}, repo_root=sender)
 
     assert result["exit_code"] == 0, result
-    assert result["acted"][0]["delivery_outcome"] == "pinned"
-    assert "pinned-outcome-topic" not in _git(
+    assert result["acted"][0]["delivery_outcome"] == "delivered"
+    assert "pinned-outcome-topic" in _git(
         receiver, "ls-tree", "--name-only", f"refs/heads/{world['day']}:cross-repo/inbox"
     )
+    assert len(list((receiver / "cross-repo" / "inbox").glob("*pinned-outcome-topic*.md"))) == 1
 
 
 def test_local_branch_ahead_of_tracking_gets_the_memo_in_its_tip_and_reports_delivered(
@@ -219,6 +229,7 @@ def test_an_anchor_that_does_not_read_back_refuses_the_send(world, monkeypatch) 
 
 def test_a_failed_push_leaves_a_retryable_record_that_lands_on_the_next_tick(world) -> None:
     sender, receiver, bare, day = world["sender"], world["receiver"], world["bare"], world["day"]
+    _git(receiver, "checkout", "-q", "main")
     _write_draft(sender, "retry-topic")
     result = _memo_send({"dry_run": False, "topic": "retry-topic"}, repo_root=sender)
     sha = result["acted"][0]["delivery_commit_sha"]
@@ -230,6 +241,10 @@ def test_a_failed_push_leaves_a_retryable_record_that_lands_on_the_next_tick(wor
     assert [r["commit_sha"] for r in rows] == [sha]
     assert rows[0]["attempts"] == 1
     assert rows[0]["last_error"]
+    _memo_push_pending._write_atomic(
+        Path(rows[0]["record_path"]),
+        {k: v for k, v in rows[0].items() if k != "record_path"} | {"last_attempt_at": 0.0},
+    )
     _git(receiver, "remote", "set-url", "origin", str(bare))
     push_cadence.reset_cadence_for_test()
 
@@ -241,6 +256,7 @@ def test_a_failed_push_leaves_a_retryable_record_that_lands_on_the_next_tick(wor
 
 def test_upstream_moving_after_the_send_is_rebuilt_onto_and_pushed(world) -> None:
     sender, bare, day = world["sender"], world["bare"], world["day"]
+    _git(world["receiver"], "checkout", "-q", "main")
     _write_draft(sender, "moved-topic")
     result = _memo_send({"dry_run": False, "topic": "moved-topic"}, repo_root=sender)
     sha = result["acted"][0]["delivery_commit_sha"]

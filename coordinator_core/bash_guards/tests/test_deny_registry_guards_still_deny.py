@@ -58,6 +58,9 @@ _BASH_CASES = {
     "stale-temp-index-base": ("GIT_INDEX_FILE={index} git commit -m mine", False),
     "guard-subagent-heavy-ue-launch": ("UnrealEditor-Cmd.exe proj.uproject -run=Foo", True),
     "block-subagent-destructive-action": ("chmod -R 777 .", True),
+    "xs-lane-shell-write": ("echo x > {repo}/pkg/mod.py", False),
+    "block-em-post-fire-product-write": ("echo x > {repo}/pkg/owned.py", False),
+    "validate-commit": ('git commit -m "add foo" -- foo.txt', False),
 }
 
 #: Registered guards that are hook handlers, not Bash-dispatcher entries.
@@ -67,6 +70,7 @@ _HOOK_GUARDS = frozenset(
         "block-worktree-tool",
         "block-workflow-foreign-emission",
         "guard-doctrine-surface-edits",
+        "nudge-em-code-dispatch",
     }
 )
 
@@ -185,6 +189,21 @@ def _hook_output(name: str, tmp_path: Path) -> dict:
         claude_md = tmp_path / "CLAUDE.md"
         claude_md.write_text("# existing\n", encoding="utf-8")
         return gds.check(_doctrine_payload(claude_md, tmp_path))
+    if name == "nudge-em-code-dispatch":
+        from coordinator_core.write_guards import nudge_em_code_dispatch as nudge
+
+        return nudge.check(
+            {
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": str(tmp_path / "pkg" / "mod.py"),
+                    "old_string": "def f():\n    return 1",
+                    "new_string": "def f():\n    return compute(x, y)",
+                },
+                "cwd": str(tmp_path),
+                "session_id": "sess-deny-nudge-em",
+            }
+        )
     from coordinator_core.hooks import block_workflow_foreign_emission as mod
 
     return mod._handler(
@@ -218,6 +237,41 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             from coordinator_core import push_hold
 
             assert push_hold.set_hold(world["repo"], None, "pr freeze")
+        if guard == "validate-commit":
+            from datetime import datetime, timezone
+
+            from coordinator_core.session import core, touch_record
+            from coordinator_core.session_hub_path import session_dir_for
+
+            sid = f"sess-deny-{guard}"
+            repo = Path(world["repo"])
+            _git(repo, "checkout", "-q", "-b", "example-operator/box/2026-12-08")
+            assert core.init(sid, cwd=str(repo))
+            future = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() + 3600, tz=timezone.utc)
+            (session_dir_for(repo / ".git", sid) / "started_at").write_text(
+                future.strftime("%Y-%m-%dT%H:%M:%SZ"), encoding="utf-8"
+            )
+            (repo / "foo.txt").write_text("hello\n", encoding="utf-8")
+            _git(repo, "add", "foo.txt")
+            peer_dir = hub_for_common(repo / ".git") / "peer-session"
+            peer_dir.mkdir(parents=True, exist_ok=True)
+            touch_record.append_event(
+                touch_record.sink_path(peer_dir),
+                session_id="peer-session",
+                agent_id=None,
+                verb=touch_record.VERB_TOUCH,
+                path="foo.txt",
+                name=None,
+            )
+        if guard == "block-em-post-fire-product-write":
+            from coordinator_core.hooks import flag_em_poll_in_flight
+
+            run_dir = Path(world["repo"]) / "state" / "warp" / "run-1"
+            run_dir.mkdir(parents=True)
+            (run_dir / "manifest.json").write_text(
+                json.dumps({"rows": [{"id": "C1", "writes": ["pkg/owned.py"]}], "doc_writes": []}), encoding="utf-8"
+            )
+            monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
         index = _stale_scratch_index(Path(world["repo"]), tmp_path) if "{index}" in cmd else None
         cmd = cmd.format(
             repo=Path(world["repo"]).as_posix(),

@@ -294,7 +294,7 @@ def test_a_stale_host_guard_group_is_replaced_not_duplicated(tmp_path: Path) -> 
 
 
 def test_the_host_guard_matcher_covers_the_muse_shell_and_edit_tools_and_names_the_guard_script(tmp_path: Path) -> None:
-    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch"}
+    assert set(him.GUARD_HOOK_MATCHER.split("|")) == {"bash", "write_file", "edit_file", "apply_patch", "subagent_spawn", "send_session_message", "list_peer_sessions"}
     assert him.GUARD_HOOK_SCRIPT == "unimatrix-host-guard.py"
     him.apply(tmp_path, _env(tmp_path))
     assert [g["matcher"] for g in _guard_groups(tmp_path)] == [him.GUARD_HOOK_MATCHER]

@@ -55,9 +55,8 @@ _SILENT_FOR_EM: Dict[str, str] = {
     "guard-host-subagent-bash-spawn-shapes": "subagent-cohort guard",
     "guard-subagent-heavy-ue-launch": "subagent-cohort guard",
     "guard-post-executor-verification": "subagent-cohort guard",
+    "block-drive-root-new-dir-bash-write": "subagent-cohort guard: denies only a payload carrying an agent_id",
     "reap-stale-git-lock": "side-effect only; always returns None",
-    "block-em-post-fire-product-write": "advisory fate: off the deny census, speaks no envelope",
-    "xs-lane-shell-write": "advisory fate: off the deny census, speaks no envelope",
     "block-topic-branch": "advisory fate: off the deny census, speaks no envelope (DR-475, 307ea22403)",
 }
 
@@ -67,6 +66,7 @@ _SCRATCH_TAIL_RE = re.compile(r"(?<=guard-message-corpus-audience-)[A-Za-z0-9_]+
 
 
 _DAY_BRANCH_RE = re.compile(r"work/[A-Za-z0-9_-]+/\d{4}-\d{2}-\d{2}")
+_OWNER_MACHINE_DATE_RE = re.compile(r"(<owner>/<machine>/)\d{4}-\d{2}-\d{2}")
 _PYTHON_PATH = r'(?:\$HOME|~|/|[A-Za-z]:)[^"\s]*python[0-9.]*(?:\.exe)?'
 #: A quoted interpreter path, or an unquoted one standing alone as a command word.
 _PYTHON_RE = re.compile(r'"%s"|(?<![^\s"\'])%s(?=[\s"\'])' % (_PYTHON_PATH, _PYTHON_PATH))
@@ -91,6 +91,7 @@ def _normalise_text(text: str) -> str:
     `/private` realpath prefix, and Windows-only clauses."""
     text = _SESSION_RE.sub("<session>", text)
     text = _DAY_BRANCH_RE.sub("work/<machine>/<date>", text)
+    text = _OWNER_MACHINE_DATE_RE.sub(r"\1<date>", text)
     text = _PYTHON_RE.sub("<python>", text)
     for start, end in sorted(fixture_scratch_spans(text), reverse=True):
         span = text[start:end].replace("\\", "/")

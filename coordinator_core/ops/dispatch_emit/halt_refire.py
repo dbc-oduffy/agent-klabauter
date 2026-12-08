@@ -11,6 +11,7 @@ import contextvars
 import json
 import re
 
+from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_DESIGN_REVIEW
 from coordinator_core.ops.dispatch_emit.phase_ledger import HALT_PHASE, PHASES
 from coordinator_core.ops.dispatch_emit.write_baseline import (
@@ -101,9 +102,10 @@ EM_RULE_KEY = "em_rule"
 WITHHELD_OWN_DELTA_FILE = "withheld-own-delta.json"
 # The one rule for when the EM may act after a halt; the halt next_action emits it verbatim (same text, no paraphrase).
 EM_ACTION_AFTER_HALT_RULE = (
-    "The engine is an affordance, not a mandate: it earns use by being the pleasanter path, and hand work stays "
-    "legitimate. After a halt, a refire or workflow.revise resumes the run with the work already done kept. "
-    "Landing this run's withheld paths by hand commit is also fine: a halted run holds nothing. "
+    "Route repairs and follow-ups through the engine: after a halt, a refire or workflow.revise resumes the run "
+    "with the work already done kept. Direct EM hand-work on product paths is denied, except under confirmed "
+    "terminal engine-failure recovery once no fire remains live; then land this run's withheld paths through the "
+    f"scoped commit route (`{COMMIT_ROUTE}`). "
     f"Land a withheld path's `blob` from the run record's {WITHHELD_OWN_DELTA_FILE} (HEAD plus only this run's "
     "LF change); the raw worktree or kept.json blob can carry a peer's hunks and CRLF."
 )

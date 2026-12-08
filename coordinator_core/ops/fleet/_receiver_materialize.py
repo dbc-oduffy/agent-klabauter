@@ -86,11 +86,15 @@ def materialize_memo(
     dest: str = DEST_INBOX,
     commit_message: str,
     known_present: Optional[Collection[str]] = None,
+    record_ledger: bool = True,
+    refresh_shared_index: bool = True,
 ) -> MaterializeOutcome:
     """Write `content` at the receiver's `dest` path and commit it hook-free.
 
     `known_present` is a caller-held set of filenames already present in the
     receiver (a sweep that scanned once); when None the receiver is scanned here.
+    `record_ledger` appends the commit-ledger entry under the receiver's `state/`.
+    `refresh_shared_index=False` skips the `git update-index` spawn; the caller stages the entry.
     """
     receiver_root = Path(receiver_root)
     target_file = _target(receiver_root, filename, dest)
@@ -116,7 +120,8 @@ def materialize_memo(
     msg_file = write_msg_file(commit_message)
     try:
         commit_result = git_native.commit_authored_new_file(
-            rel_path, content, msg_file, receiver_root, record_ledger=True,
+            rel_path, content, msg_file, receiver_root, record_ledger=record_ledger,
+            refresh_shared_index=refresh_shared_index,
         )
     finally:
         try:

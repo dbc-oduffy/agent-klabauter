@@ -30,7 +30,8 @@ def test_em_session_start_names_engine_route_and_worker_model(plugin_root, tmp_p
     text = _text(plugin_root, tmp_path, provider)
     assert text.startswith("BASE em")
     assert "coordinator-invoke engine_ask.submit" in text
-    assert "work already requiring formal engine routing" in text
+    assert "Every new PM ask and product change goes through the engine first:" in text
+    assert "Never hand-edit product code or hand-dispatch workers outside an active engine run" in text
     assert "direct PM asks and expressly authorized relays" in text
     assert "specific gap and a good-faith statement that they tried the corpus" in text
     assert "Ask for specifics when the report is vague" in text

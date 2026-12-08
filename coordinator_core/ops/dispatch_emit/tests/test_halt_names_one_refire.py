@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import halt_refire as hr
 from coordinator_core.ops.dispatch_emit.ask_compose import HALT_USAGE_LIMIT, compose_ask_script
@@ -110,6 +111,16 @@ def test_python_envelope_carries_the_one_shared_rule():
     assert env[hr.EM_RULE_KEY] == hr.EM_ACTION_AFTER_HALT_RULE
     assert hr.is_refire_next_action(env)
     assert "refire" in hr.EM_ACTION_AFTER_HALT_RULE and "workflow.revise" in hr.EM_ACTION_AFTER_HALT_RULE
+
+
+def test_the_halt_rule_denies_em_hand_work_outside_terminal_recovery():
+    rule = hr.EM_ACTION_AFTER_HALT_RULE
+    assert "affordance, not a mandate" not in rule and "hand work stays legitimate" not in rule
+    assert "Direct EM hand-work on product paths is denied" in rule
+    assert "confirmed terminal engine-failure recovery" in rule
+    assert "no fire remains live" in rule
+    assert hr.WITHHELD_OWN_DELTA_FILE in rule and COMMIT_ROUTE in rule and "_commit_route.COMMIT_ROUTE" not in rule
+    assert not any(marker in rule.lower() for marker in hr.HAND_REPAIR_MARKERS)
 
 
 @pytest.mark.spawns_process

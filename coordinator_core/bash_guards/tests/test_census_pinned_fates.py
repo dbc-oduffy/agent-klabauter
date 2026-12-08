@@ -47,12 +47,18 @@ def _denies(result) -> bool:
 # --- block_subagent_destructive_action: regenerable build/cache dirs are guide-only ---------------
 
 
-# --- guard_em_post_fire_shell_write: never denies the EM's own act ---------------------------------
+# --- EM hand-write guards: a disruptive deny on an EM product write --------------------------------
 
 
-def test_post_engine_ask_lock_is_unregistered_so_it_never_denies() -> None:
-    assert deny_registry.guard_deny_class("block-em-post-fire-product-write") is None
+def test_em_hand_write_guards_are_disruptive_and_deny_a_fired_em_product_write() -> None:
+    for name in ("block-em-post-fire-product-write", "nudge-em-code-dispatch", "xs-lane-shell-write"):
+        assert deny_registry.GUARD_DENY_CLASS[name] == deny_registry.DISRUPTIVE
     assert deny_registry.guard_deny_class("guard-em-post-fire-shell-write") is None
+    from coordinator_core.hooks import _em_post_fire
+
+    env = _em_post_fire.deny_envelope("sess-fates", "/x")
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert env["guardLevel"] == "floor"
 
 
 # --- block_subagent_destructive_action: the clone remedy must not refuse itself -------------------

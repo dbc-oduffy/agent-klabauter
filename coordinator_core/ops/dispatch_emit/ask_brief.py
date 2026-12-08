@@ -101,6 +101,33 @@ def _context_path(repo_root: Path, raw: str, session_id: str | None = "") -> tup
         return resolved, resolved.as_posix()
 
 
+def ruling_refusal(
+    repo_root: Path, text: str, *, sizing: str | None = None, run_id: str | None = None,
+) -> str | None:
+    """The refusal when ``text`` (a brief or composed stage prompt) tells workers to relax, contradict
+    or mis-cite a standing PM verbatim or ruling (``rulings.gate``), else None. Fulfil the verbatim or
+    halt with ``protest_pm_verbatim``; a gate that cannot run refuses nothing."""
+    try:
+        from coordinator_core.ops.rulings.gate import gate_text
+
+        reply = gate_text(text, Path(repo_root), sizing=sizing, run_id=run_id)
+    except Exception:  # noqa: BLE001 - an unreadable register never blocks a brief on its own account
+        import logging
+
+        logging.getLogger(__name__).warning("PM-ruling gate could not run: fail-open", exc_info=True)
+        return None
+    if reply.get("verdict") != "refuse":
+        return None
+    kinds = ", ".join(dict.fromkeys(
+        str(d.get("kind")) for d in (reply.get("citation_defects") or []) if isinstance(d, dict)
+    ))
+    return (
+        "the brief relaxes, contradicts or mis-cites a standing PM verbatim or ruling"
+        + (f" ({kinds})" if kinds else "")
+        + f": {reply.get('message', 'refused by rulings.gate')}"
+    )
+
+
 def load_em_brief(
     repo_root: Path,
     *,
@@ -129,7 +156,7 @@ def load_em_brief(
     else:
         text, source = brief or "", "inline"
 
-    reason = fallback_refusal(text)
+    reason = fallback_refusal(text) or ruling_refusal(repo_root, text)
     if reason is not None:
         raise EmBriefRefused(reason)
 

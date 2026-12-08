@@ -13,6 +13,7 @@ import pytest
 
 import coordinator_core.machine_profile as mp
 from coordinator_core import warp_fire, warp_live
+from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import flag_em_poll_in_flight as fl
 from coordinator_core.hooks import nudge_em_code_dispatch as mod
@@ -65,6 +66,7 @@ def env(tmp_path, monkeypatch):
     _patch_both(monkeypatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(mp, "guard_level", lambda name: "strict")
     monkeypatch.setattr(mod, "resolve_mode", lambda key, sid: False)
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: True)
     _patch_both(monkeypatch, "_session_sizing_state", lambda payload, sid: (True, False))
     monkeypatch.setattr(xb, "touched_s_or_larger", lambda sid, repo_root: True)
     monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: [])
@@ -122,8 +124,8 @@ def test_warn_unfired_s_plus_advises_without_deny(env, monkeypatch):
     root, _ = env
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
     result = mod.op(_edit(root))
-    assert result is not None and result["hookSpecificOutput"].get("permissionDecision") != "deny"
-    assert mod._ROUTE_UNFIRED_DENY in _ctx(result)
+    assert _is_deny(result)
+    assert mod._ROUTE_UNFIRED_DENY in result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_halted_phase_is_not_a_deny(env, monkeypatch):
@@ -166,12 +168,11 @@ def test_plan_route_advisory_fires_once_per_session(env, monkeypatch):
     assert second_result is None
 
 
-def test_escape_sentinel_admits_unfired_s_plus_edit(env, monkeypatch):
+def test_escape_sentinel_does_not_admit_an_unfired_s_plus_product_edit(env, monkeypatch):
     root, _ = env
     assert _is_deny(mod.op(_edit(root)))
     _patch_both(monkeypatch, "_take_escape", lambda *a, **k: True)
-    assert mod.op(_edit(root)) is None
-    assert _shell(root) is None
+    assert _is_deny(mod.op(_edit(root)))
 
 
 def test_phase_probe_raising_fails_open(env, monkeypatch):

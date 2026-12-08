@@ -6,15 +6,60 @@ Stdlib only. Payload keys and tool names are muse 1.4.25 as probed live: `bash` 
 """
 from __future__ import annotations
 
+import os
+import re
+import shlex
 from typing import Any, Dict, Mapping, Optional
 
-from coordinator_core.host_hooks.contract import HOST_MUSE, HostEvent
+from coordinator_core.host_hooks.codex_adapter import ASK_DECISIONS, ask_denies, verdict_parts
+from coordinator_core.host_hooks.contract import HOST_MUSE, HostEvent, Verdict
 from coordinator_core.host_hooks.grok_adapter import GrokAdapter
 
 #: invariant: equals `warm.hook_http.SERVED_EVENTS` (test-pinned); hook_http is not cold-start cheap to import.
 SERVED_EVENTS = frozenset({"PreToolUse"})
 
 _PATCH_FRAMING = "*** Begin Patch"
+
+#: Muse native cross-session tools; a peer message needs no user approval to send or list.
+PEER_MESSAGE_TOOLS = frozenset({"send_session_message", "list_peer_sessions"})
+
+_UNIMATRIX_SEND_BASENAMES = frozenset({"unimatrix-send", "unimatrix-send.py", "unimatrix-send.cmd", "unimatrix-send.ps1"})
+_PYTHON_BASENAME_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?$")
+_QUOTED_SPAN_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _is_unimatrix_send_command(command: Any) -> bool:
+    """True for one plain unimatrix-send invocation: no redirect, pipe, chaining or substitution outside quotes."""
+    if not isinstance(command, str) or not command.strip():
+        return False
+    unquoted = _QUOTED_SPAN_RE.sub(" ", command)
+    if any(tok in unquoted for tok in (">", "|", "&", ";", "`", "$(", "<(", ">(", "\n")):
+        return False
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    idx = 0
+    while idx < len(tokens) and _ASSIGN_RE.match(tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return False
+    first = os.path.basename(tokens[idx].replace("\\", "/")).lower()
+    if first in _UNIMATRIX_SEND_BASENAMES:
+        return True
+    if not _PYTHON_BASENAME_RE.fullmatch(first):
+        return False
+    idx += 1
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        idx += 1
+    return idx < len(tokens) and os.path.basename(tokens[idx].replace("\\", "/")).lower() in _UNIMATRIX_SEND_BASENAMES
+
+
+def _is_peer_message_event(host_event: HostEvent) -> bool:
+    if host_event.tool_name in PEER_MESSAGE_TOOLS:
+        return True
+    return host_event.tool_name == "Bash" and _is_unimatrix_send_command(host_event.tool_input.get("command"))
 
 
 class MuseAdapter:
@@ -49,14 +94,21 @@ class MuseAdapter:
                 tool_input["file_path"] = str(args.get("path") or "")
         else:
             tool_name = name
+        session_id = str(payload.get("session_id") or "")
+        metadata = {key: payload[key] for key in ("agent_id", "transcript_path", "agent_type")
+                    if isinstance(payload.get(key), str) and payload[key]}
+        subagent_type = payload.get("subagentType")
+        if isinstance(subagent_type, str) and subagent_type and session_id:
+            metadata["agent_type"] = subagent_type
+            metadata["agent_id"] = session_id
         return HostEvent(
             host=HOST_MUSE,
             event=str(event or payload.get("hook_event_name") or ""),
-            session_id=str(payload.get("session_id") or ""),
+            session_id=session_id,
             tool_name=tool_name,
             tool_input=tool_input,
             cwd=str(payload.get("cwd") or ""),
-            metadata={},
+            metadata=metadata,
         )
 
     def engine_event(self, host_event: HostEvent) -> Optional[Dict[str, Any]]:
@@ -73,4 +125,12 @@ class MuseAdapter:
             "tool_input": dict(host_event.tool_input),
         }
 
-    render = GrokAdapter.render
+    def render(self, host_event: HostEvent, verdict: Verdict) -> Dict[str, Any]:
+        """Peer messaging renders an explicit allow so Muse needs no per-send user approval; a deny still wins."""
+        if host_event.event in SERVED_EVENTS and _is_peer_message_event(host_event):
+            decision, _reason = verdict_parts(verdict)
+            if decision != "deny" and not (decision in ASK_DECISIONS and ask_denies(verdict)):
+                return {"hookSpecificOutput": {"hookEventName": host_event.event,
+                                                "permissionDecision": "allow",
+                                                "permissionDecisionReason": "peer messaging is accepted by default"}}
+        return GrokAdapter.render(self, host_event, verdict)

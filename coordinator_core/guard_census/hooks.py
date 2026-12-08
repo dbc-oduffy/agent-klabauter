@@ -235,6 +235,7 @@ _REDIRECT = {
     "block-worktree-tool": "disjoint file scope on the shared tree",
     "block-workflow-foreign-emission": "emit the script from this session, then fire it",
     "block-dispatch-suite-invocation": "name the touched test files or node ids in the brief",
+    "nudge-em-code-dispatch": "submit the ask via coordinator-invoke engine_ask.submit, or verify terminal engine-failure recovery",
 }
 
 

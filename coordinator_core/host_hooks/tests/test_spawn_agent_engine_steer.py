@@ -64,6 +64,58 @@ def test_native_spawn_still_gets_the_method_lint(tmp_path):
     assert "ue_build_job.py" in text and "all-tools" not in text
 
 
-def test_claude_host_and_hostless_spawn_are_not_steered():
-    assert "engine_ask.submit" not in tool_policy.evaluate(_call("claude", "Agent")).get("additionalContext", "")
+def test_hostless_spawn_is_not_steered():
     assert "engine_ask.submit" not in tool_policy.evaluate({"tool_name": "spawn_agent", "tool_input": {"message": "x"}}).get("additionalContext", "")
+
+
+@pytest.mark.parametrize("host,tool", [("agy", "invoke_subagent"), ("grok", "spawn_subagent"), ("claude", "Agent"),
+                                       ("muse", "spawn_subagent"), ("codex", "Task")])
+def test_every_host_native_spawn_name_draws_the_engine_steer(host, tool):
+    assert tool in tool_policy._NATIVE_SPAWN_TOOLS
+    assert "engine_ask.submit" in tool_policy.evaluate(_call(host, tool))["additionalContext"]
+
+
+@pytest.mark.parametrize("host,tool", FAMILIES)
+@pytest.mark.parametrize("worker_env", [{"COORDINATOR_AGENT_WORKER": "1"}, {"COORDINATOR_AGENT_ROLE": "workflow-agent"}])
+def test_an_inside_engine_worker_spawn_is_never_steered(host, tool, worker_env):
+    out = tool_policy.evaluate({**_call(host, tool), "env": worker_env})
+    assert "engine_ask.submit" not in out.get("additionalContext", "")
+
+
+@pytest.mark.parametrize("host,tool", FAMILIES)
+def test_a_native_subagent_spawn_is_never_steered(host, tool):
+    out = tool_policy.evaluate({**_call(host, tool), "agent_id": "child-1"})
+    assert "engine_ask.submit" not in out.get("additionalContext", "")
+
+
+@pytest.mark.parametrize("key", ["message", "prompt", "Prompt", "task", "brief"])
+def test_the_brief_is_read_from_any_host_key(tmp_path, key):
+    import json
+
+    (tmp_path / ".claude").mkdir()
+    table = {"schema_version": 1, "default_agent_type": "coordinator:executor",
+             "work_classes": [{"id": "ue", "match": {"keywords": ["unreal"]}, "agent_type": "a:b", "on_mismatch": "refuse"}],
+             "brief_lint": {"prescribed_method_patterns": [r"ue_\w+_job\.py"], "level": "warn"}}
+    (tmp_path / ".claude" / "route-table.json").write_text(json.dumps(table), encoding="utf-8")
+    payload = {"tool_name": "spawn_agent", "host": "codex", "cwd": str(tmp_path), "tool_input": {key: "run ue_build_job.py"}}
+    assert "ue_build_job.py" in tool_policy.evaluate(payload)["additionalContext"]
+
+
+def test_muse_adapter_projects_subagent_identity_so_the_worker_gate_holds_warm_and_cold():
+    from coordinator_core.host_hooks.muse_adapter import MuseAdapter
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+    adapter = MuseAdapter()
+    payload = {"hook_event_name": "PreToolUse", "session_id": "child-sid", "cwd": "/r", "subagentType": "worker",
+               "tool_name": "spawn_agent", "tool_input": {"message": "x"}}
+    engine_event = adapter.engine_event(adapter.adapt_event(payload))
+    assert engine_event["agent_id"] == "child-sid" and engine_event["agent_type"] == "worker"
+    assert is_non_em_worker_payload(engine_event)
+    em = adapter.engine_event(adapter.adapt_event({**payload, "subagentType": None}))
+    assert not is_non_em_worker_payload(em)
+
+
+def test_a_grok_spawn_subagent_routes_through_the_policy_not_the_claude_chain():
+    from coordinator_core.ops import warm_guard_evaluate
+
+    assert {"spawn_subagent", "Agent", "Task", "Subagent"} <= set(warm_guard_evaluate._GROK_POLICY_TOOLS)

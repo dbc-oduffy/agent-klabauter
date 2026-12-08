@@ -280,6 +280,11 @@ def _composed_objects(op: str) -> list:
                        for ln in script.splitlines() if direct in ln)
         shared = "const _stagePlanParams = () => "
         expr += "".join(ln[ln.index(shared) + len(shared) :] for ln in script.splitlines() if shared in ln)
+    elif op == "dispatch.ask_gate":
+        # The gate runs host-side: its params are the object literal handed to `_hostGate(`.
+        host = "_hostGate({"
+        line = next(ln for ln in script.splitlines() if host in ln)
+        expr = line[line.index(host) + len(host) - 1 :]
     else:
         line = next(ln for ln in script.splitlines() if op in ln and "JSON.stringify(" in ln)
         expr = line[line.index("JSON.stringify(") :]

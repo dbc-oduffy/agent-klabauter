@@ -291,6 +291,57 @@ def _post_fire_root(payload: dict) -> str:
         return ""
 
 
+def _in_live_reconcile_manifest(root: str, file_path: str) -> bool:
+    try:
+        from coordinator_core.git import reconcile_manifest
+
+        manifest = reconcile_manifest.read(root)
+        if manifest is None:
+            return False
+        rel = os.path.relpath(file_path, root).replace("\\", "/").casefold()
+        return any(rel == str(p).replace("\\", "/").casefold() for p in manifest.paths)
+    except Exception:
+        return False
+
+
+def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
+    """The hard deny for a main-EM hand write to a product code path, or None when it is admitted:
+    a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
+    a live reconcile conflict manifest path, authorized terminal engine-failure recovery, or a
+    recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
+    Fail-open: any error answers None."""
+    try:
+        from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+        if is_non_em_worker_payload(payload) or not file_path:
+            return None
+        if _budget_exempt(file_path) or _is_scratch_or_tmp(file_path):
+            return None
+        root = _post_fire_root(payload)
+        if root and _in_live_reconcile_manifest(root, file_path):
+            return None
+        if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
+            return None
+        sized = _session_sizing_state(payload, session_id)[0]
+        route = (
+            route_unfired_deny(host, session_id)
+            if sized
+            else "No sizing this session. " + _fire(host=host, session_id=session_id)
+        )
+        text = route + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
+        return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("hand-write deny could not evaluate: fail-open", exc_info=True)
+        return None
+
+
+def pm_directed(payload: dict, session_id: str) -> bool:
+    """A recorded PM turn of this session directed hand work; the write is admitted inside the XS lane."""
+    return _em_post_fire.pm_directed_hand_work(session_id, payload.get("cwd"))
+
+
 def shell_write_budget(
     payload: dict,
     session_id: str,
@@ -304,13 +355,15 @@ def shell_write_budget(
     denied as unmeasurable only where a lane governs the session. Consumes an honoured escape
     sentinel, as the hook does: the escape is taken ahead of the lane check, so it is spent even
     where no lane would have denied."""
-    if "agent_id" in payload or not file_path:
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+    if is_non_em_worker_payload(payload) or not file_path:
         return None
     if _is_bootstrap_or_out_of_repo(file_path):
         return None
     if os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS:
         return None
-    if _take_escape(payload, session_id, file_path, "nudge-em-code-dispatch"):
+    if _is_scratch_or_tmp(file_path) and _take_escape(payload, session_id, file_path, "nudge-em-code-dispatch"):
         return None
     if _em_post_fire.fired(session_id, _post_fire_root(payload)):
         return None

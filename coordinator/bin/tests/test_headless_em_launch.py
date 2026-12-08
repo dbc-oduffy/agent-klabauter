@@ -139,9 +139,14 @@ def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.M
     rc, calls, env = _run(family, extra=["-m", "x"])
     assert rc == 0
     head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(model=False),
-            "mistral": ["--thinking", "high"], "muse": ["exec", "--contributor-mode", "off", "--reasoning-effort", "high"]}.get(family, [])
+            "mistral": ["--thinking", "high"]}.get(family, [])
     cli = f"/bin/{_CLI_NAME.get(family, family)}"
-    assert calls == [(cli, [cli, *head, "-m", "x"])]
+    if family == "muse":
+        muse_head = ["exec", "--contributor-mode", "off", "--reasoning-effort", "high",
+                     "--session-id", env[hel.SESSION_ENV], "--trust-workspace", "--approval-mode", "never", "--json"]
+        assert calls == [(cli, [cli, *muse_head, "-m", "x"])]
+    else:
+        assert calls == [(cli, [cli, *head, "-m", "x"])]
     depth = {key: env.get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES", "VIBE_INCLUDE_COMMIT_SIGNATURE")}
     assert set(depth.values()) == ({"false"} if family == "mistral" else {None})
     assert g.headless_em_grant_matches(env, env[hel.SESSION_ENV], family)
@@ -216,12 +221,13 @@ def _win_prepare(family, which, capsys, **kw):
 @pytest.mark.parametrize("family", hel.FAMILIES)
 def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFixture[str]) -> None:
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
+    plan = json.loads(out.out)
     tail = ["--bg"] if family == "claude" else _add_dir() if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
         ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
-        ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0", "--reasoning-effort", "high"] \
+        ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0", "--reasoning-effort", "high",
+         "--session-id", plan["session_id"], "--trust-workspace", "--approval-mode", "never", "--json"] \
         if family == "muse" else []
-    plan = json.loads(out.out)
     assert rc == 0 and plan["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
     depth = [plan["environment"].get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES",
                                                        "VIBE_INCLUDE_COMMIT_SIGNATURE")]
@@ -1077,6 +1083,50 @@ def test_resume_mint_uses_existing_authority_and_exact_fire(case, tmp_path, monk
         assert json.loads(stage.read_text()) == {"stage": "minted"}
 
 
+def test_resume_mint_on_a_muse_mint_fires_the_muse_route(tmp_path, monkeypatch, capsys):
+    import hashlib
+    from types import SimpleNamespace
+    from coordinator_core.invoke import __main__ as invoke
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import external_registry
+
+    root = tmp_path.resolve() / "issued-muse"
+    rid = "ask-muse-fixture"
+    script = root / "scratch/warp" / (rid + ".workflow.js")
+    script.parent.mkdir(parents=True)
+    script.write_text("// fixture")
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    stage = root / "state/warp" / rid / "run-stage.json"
+    stage.parent.mkdir(parents=True)
+    stage.write_text(json.dumps({"stage": "minted", "backend": "muse"}))
+    args = {"repoRoot": str(root)}
+    mint = dict(run_id=rid, script_path=str(script), sha256=digest, fire_args=args,
+                fire_params=dict(run_id=rid, script_path=str(script), expected=digest, args=args,
+                                 backend="muse", executor="headless"))
+    receipt = root / "submit.json"
+    receipt.write_text(json.dumps({"jsonrpc": "2.0", "result": mint}))
+    monkeypatch.setattr(authority, "require_fire_authority",
+                        lambda *a, **kw: SimpleNamespace(role="em", session_id="registered"))
+    monkeypatch.setattr(external_registry, "lookup",
+                        lambda sid: {"role": "em", "provider": "muse", "cwd": str(root)})
+    calls = []
+    fid = "c" * 32
+
+    def dispatch(argv, cwd):
+        calls.append((argv[0], json.loads(argv[1]), cwd))
+        return json.dumps({"result": {"fire_id": fid, "run_id": rid, "script_sha256": digest}}), "", 0
+
+    monkeypatch.setattr(invoke, "_dispatch_argv", dispatch)
+    monkeypatch.chdir(root)
+    code = hel.main(["--resume-mint", str(receipt), "--expected", digest,
+                     "--receipt-sha256", hashlib.sha256(receipt.read_bytes()).hexdigest(),
+                     "--expected-session", "registered", "--cwd", str(root)])
+    assert code == 0
+    assert calls == [("workflow.fire", dict(run_id=rid, script_path=str(script), expected=digest,
+                                             args=args, backend="muse", executor="headless",
+                                             caller_session_id="registered"), str(root))]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="darwin-only endpoint")
 @pytest.mark.parametrize("sidecar_state", ["ready", "missing", "non_executable", "symlink", "writable"])
 def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypatch, capsys, sidecar_state):
@@ -1123,8 +1173,41 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
 
 def test_muse_launch_args_keep_exec_base_when_catalogue_import_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
-    assert hel._muse_launch_args([], {}) == ["exec", "--contributor-mode", "off"]
-    assert hel._muse_launch_args(["--contributor-mode", "on"], {}) == ["exec"]
+    assert hel._muse_launch_args([], {}) == ["exec", "--contributor-mode", "off", "--trust-workspace", "--approval-mode", "never", "--json"]
+    assert hel._muse_launch_args(["--contributor-mode", "on"], {}) == \
+        ["exec", "--trust-workspace", "--approval-mode", "never", "--json", "--contributor-mode", "on"]
+
+
+def test_muse_submit_exit_retains_a_failed_submit_and_ignores_other_failures() -> None:
+    failed_submit = json.dumps({"payload_type": "tool.result", "payload": {"text": json.dumps(
+        {"command": "coordinator-invoke engine_ask.submit '{}'", "exit_code": 3})}}).encode()
+    assert hel._muse_submit_exit(failed_submit) == 3
+    unrelated = json.dumps({"payload_type": "tool.result", "payload": {"text": json.dumps(
+        {"command": "grep -r x .", "exit_code": 1})}}).encode()
+    assert hel._muse_submit_exit(unrelated) == 0
+    chained = json.dumps({"payload_type": "tool.result", "payload": {"text": json.dumps(
+        {"command": "coordinator-invoke engine_ask.submit '{}'; echo done", "exit_code": 3})}}).encode()
+    assert hel._muse_submit_exit(chained) == 0
+    ok_submit = json.dumps({"payload_type": "tool.result", "payload": {"text": json.dumps(
+        {"command": "coordinator-invoke workflow.fire '{}'", "exit_code": 0})}}).encode()
+    assert hel._muse_submit_exit(ok_submit) == 0
+    assert hel._muse_submit_exit(b"not json") == 0
+
+
+def test_muse_launch_args_leading_exec_stays_first_and_appears_once() -> None:
+    args = hel._muse_launch_args(["exec", "do the thing"], {})
+    assert args[0] == "exec" and args.count("exec") == 1 and args[-1] == "do the thing"
+    assert args.index("--contributor-mode") < args.index("do the thing")
+
+
+def test_muse_launch_args_caller_flags_win_and_workspace_session_bind() -> None:
+    args = hel._muse_launch_args(["exec", "--model", "caller-model", "--approval-mode", "on-request", "hi"], {},
+                                 cwd="/repo", session_id="sid-1")
+    assert args.count("--model") == 1 and args[args.index("--model") + 1] == "caller-model"
+    assert args.count("--approval-mode") == 1 and args[args.index("--approval-mode") + 1] == "on-request"
+    assert args[args.index("--workspace") + 1] == "/repo" and args[args.index("--session-id") + 1] == "sid-1"
+    bound = hel._muse_launch_args(["hi"], {}, cwd="/repo", session_id="sid-1")
+    assert bound[bound.index("--workspace") + 1] == "/repo" and bound[bound.index("--session-id") + 1] == "sid-1"
 
 
 def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

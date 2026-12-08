@@ -5292,6 +5292,23 @@ def test_agy_matcher_covers_every_adapter_edit_tool():
     assert set(agy_adapter._EDIT_TOOLS) <= set(names)
 
 
+def test_matchers_fire_on_every_host_native_subagent_spawn():
+    """A host PreToolUse hook that does not match its spawn tool never routes the spawn through the engine steer."""
+    assert "invoke_subagent" in ui.AGY_TOOL_MATCHER.split("|")
+    assert {"spawn_agent", "subagent"} <= set(ui.MUSE_TOOL_MATCHER.split("|"))
+    assert {"send_session_message", "list_peer_sessions"} <= set(ui.MUSE_TOOL_MATCHER.split("|"))
+    assert "spawn_subagent" in ui.GROK_TOOL_MATCHER.split("|")
+    import re
+
+    assert re.search(ui.VIBE_TOOL_MATCHER[len("re:"):], "agents.spawn")
+    assert not re.fullmatch(ui.VIBE_TOOL_MATCHER[len("re:"):], "agentsXspawn")
+
+
+def test_the_vibe_guard_row_round_trips_a_backslash_in_its_matcher(tmp_path):
+    text = ui._vibe_generated_hooks(tmp_path)
+    assert tomllib.loads(text)["hooks"][-1]["match"] == ui.VIBE_TOOL_MATCHER
+
+
 def test_install_widens_an_older_run_command_only_entry(monkeypatch, tmp_path):
     _stub_src(monkeypatch, tmp_path)
     dest = tmp_path / "home" / "unimatrix"

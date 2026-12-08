@@ -1902,6 +1902,11 @@ def _em_post_fire_shell_write_setup(
     mp.setattr(tempfile, "gettempdir", lambda: str(scratch_dir / "_tmp"))
     mp.setattr(hook, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     mp.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
+    run_dir = scratch_dir / "state" / "warp" / "run-1"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "manifest.json").write_text(
+        '{"rows": [{"id": "C1", "writes": ["pkg/step_ledger.py"]}], "doc_writes": []}', encoding="utf-8"
+    )
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
@@ -2133,7 +2138,7 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         "block-em-post-fire-product-write",
         "block-em-post-fire-product-write-fire",
         "echo x > pkg/step_ledger.py",
-        False,
+        True,
         _REWRITE,
         False,
         setup=_em_post_fire_shell_write_setup,
@@ -2150,7 +2155,7 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         "xs-lane-shell-write",
         "xs-lane-shell-write-fire",
         "python3 - <<'PY'\nopen('pkg/step_ledger.py', 'w').write('x = 1\\n')\nPY",
-        False,
+        True,
         _REWRITE,
         False,
         setup=_xs_lane_shell_write_setup,

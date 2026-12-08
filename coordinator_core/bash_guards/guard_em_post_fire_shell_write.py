@@ -1,9 +1,10 @@
-"""Records a Bash write to a tracked product path once the EM session has fired a Workflow run.
+"""Denies a Bash write to a product path a live Workflow run owns, for the EM session that fired it.
 
-The Bash twin of the Edit/Write post-fire record: both decide through `_em_post_fire`, whose
-`GUARD_NAME` is unregistered in `deny_registry`, so the hit is a log-only advisory record and
-the command proceeds. One tmp read answers "has this session fired" before any command parsing;
-an unfired session, a subagent payload and an empty session id return at once. No subprocess.
+The Bash twin of the Edit/Write post-fire deny: both decide through `_em_post_fire`, whose
+`GUARD_NAME` is in `deny_registry`, so the hit is a real deny envelope. One tmp read answers "has
+this session fired" before any command parsing; an unfired session, a subagent or inside-engine
+worker payload, an authorized terminal engine-failure recovery and an empty session id return at
+once. No subprocess. Fail-open on a crash.
 """
 
 from __future__ import annotations
@@ -14,15 +15,19 @@ _PREFILTER_TOKENS = (">", "tee", "<<", "-c", "sed", "cp", "mv", "git", "rm", "pe
 
 
 def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> Any:
-    """Always None: the first product write target of `cmd` in a fired EM session is recorded to the
-    advisory counter, nothing reaches the context. Fail-open on a crash."""
+    """The deny envelope for the first product write target of `cmd` that a live run of this EM
+    session owns, else None. Fail-open on a crash."""
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
     payload = payload or {}
-    if not cmd or "agent_id" in payload or not session_id:
+    if not cmd or is_non_em_worker_payload(payload) or not session_id:
         return None
     if not any(tok in cmd for tok in _PREFILTER_TOKENS):
         return None
     try:
-        return _check(cmd, session_id, cwd, payload)
+        from coordinator_core.hooks import _em_post_fire
+
+        return _em_post_fire.deny_record(_em_post_fire.GUARD_NAME, _check(cmd, session_id, cwd, payload))
     except Exception:  # noqa: BLE001 -- fail-open
         return None
 
@@ -143,6 +148,8 @@ def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Any:
     root = _repo_root(payload)
     if not root or not _em_post_fire.fired(session_id, root):
         return None
+    if _em_post_fire.terminal_recovery_authorized(root, session_id):
+        return None
     targets = shell_writes(cmd, cwd or payload.get("cwd") or "", root, with_git=True)
     if targets and _is_plain_rm(cmd) and all(
         _em_post_fire.is_empty_untracked(t.abs_path, root) for t in targets
@@ -154,6 +161,5 @@ def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Any:
         return None
     for target in targets:
         if _em_post_fire.is_product_path(target.abs_path, root, session_id):
-            _em_post_fire.deny_envelope(session_id, cwd or payload.get("cwd"), (target.abs_path,))
-            return None
+            return _em_post_fire.deny_envelope(session_id, cwd or payload.get("cwd"), (target.abs_path,))
     return None

@@ -423,7 +423,7 @@ class TestEndToEndDelivery:
         subject = _git(sender_repo, "log", "-1", "--format=%s").stdout.decode("utf-8").strip()
         assert subject == "memo.send: landed-topic delivered to example-retrieval-repo-em"
 
-    def test_fresh_send_names_pinned_in_the_sender_receipt_and_reply(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_fresh_send_behind_tracking_materializes_and_names_delivered(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sender_repo = _make_sender_git_repo(tmp_path)
         receiver_repo = _make_receiver_git_repo(tmp_path)
         monkeypatch.setenv("CLAUDE_HOME", str(_make_claude_home(tmp_path, {"project_rag": receiver_repo})))
@@ -433,10 +433,10 @@ class TestEndToEndDelivery:
         result = _memo_send({"dry_run": False, "topic": "pinned-topic"}, repo_root=sender_repo)
 
         assert result["exit_code"] == 0, result
-        assert result["acted"][0]["delivery_outcome"] == "pinned"
+        assert result["acted"][0]["delivery_outcome"] == "delivered"
+        assert len(list((receiver_repo / "cross-repo" / "inbox").glob("*pinned-topic.md"))) == 1
         subject = _git(sender_repo, "log", "-1", "--format=%s").stdout.decode("utf-8").strip()
-        assert subject.startswith("memo.send: pinned-topic pinned for ")
-        assert "delivered to" not in subject
+        assert subject == "memo.send: pinned-topic delivered to example-retrieval-repo-em"
 
     def test_happy_path_three_writes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sender_repo = _make_sender_git_repo(tmp_path)
@@ -1329,8 +1329,8 @@ def _receiver_checkout_state(receiver_repo: Path) -> tuple:
 
 
 class TestReceiverCheckoutIsNeverWritten:
-    """A delivery behind the tracking tip is an object-only commit on it, leaving the
-    receiver's checkout alone; at or ahead of it, the delivery lands on the local branch."""
+    """A delivery behind the tracking tip is an object-only commit on it plus one hook-free commit of the
+    memo on the receiver's HEAD branch; dirty files and the HEAD branch name stay as they were."""
 
     def _send(self, tmp_path, monkeypatch, topic, *, prepare=None, env=None):
         sender_repo = _make_sender_git_repo(tmp_path)
@@ -1442,9 +1442,13 @@ class TestReceiverCheckoutIsNeverWritten:
         assert result["exit_code"] == 0, result
         sha = result["acted"][0]["delivery_commit_sha"]
         assert _git(receiver_repo, "rev-parse", f"{sha}^").stdout == tip
-        assert _receiver_checkout_state(receiver_repo) == before
+        after = _receiver_checkout_state(receiver_repo)
+        assert after[1] == before[1]
+        assert _git(receiver_repo, "rev-parse", "HEAD^").stdout == before[0]
+        assert _git(receiver_repo, "rev-parse", f"refs/heads/{day}^").stdout == branch_before
+        assert len(list((receiver_repo / "cross-repo" / "inbox").glob("*behind-topic.md"))) == 1
         assert _receiver_status(receiver_repo) == status_before
-        assert _git(receiver_repo, "rev-parse", f"refs/heads/{day}").stdout == branch_before
+        assert (receiver_repo / "dirty.txt").read_text(encoding="utf-8") == "dirty\n"
         assert [r["commit_sha"] for r in _pending_records(sender_repo)] == [sha]
 
 

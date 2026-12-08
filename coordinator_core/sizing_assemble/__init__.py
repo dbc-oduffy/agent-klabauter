@@ -2280,6 +2280,78 @@ def unwired_advisory(sizing_rel: str, statement: str) -> str:
     )
 
 
+def verbatim_gate_refusals(root: Path, doc: Any) -> list[str]:
+    """Refusals when the sizing's own words relax, rewrite or mis-cite a standing PM verbatim or ruling.
+
+    Gates ``intent`` (unless it is the PM's verbatim), ``premise.evidence``, ``exit_criterion.statement``,
+    ``unrelated_turns`` and the reasons on waived or deferred register rows through
+    ``rulings.gate.gate_text``: a deferral, a ``not a blocker`` relaxation, a ``K<n>`` re-confirmation
+    item, or a cited PM turn or lesson missing on disk. A bare mention of ``engine-size-rule`` is the
+    sizing's own record, judged at the plan stamp. A gate that cannot run returns no refusal.
+    """
+    import json
+
+    if not isinstance(doc, dict):
+        return []
+    parts: list[str] = []
+    if doc.get("intent_source") != "pm-verbatim" and isinstance(doc.get("intent"), str):
+        parts.append(doc["intent"])
+    premise, criterion = doc.get("premise"), doc.get("exit_criterion")
+    if isinstance(premise, dict) and isinstance(premise.get("evidence"), str):
+        parts.append(premise["evidence"])
+    if isinstance(criterion, dict) and isinstance(criterion.get("statement"), str):
+        parts.append(criterion["statement"])
+    register = doc.get("requirement_register")
+    if isinstance(register, dict):
+        if register.get("unrelated_turns"):
+            parts.append(json.dumps(register["unrelated_turns"], ensure_ascii=False))
+        for row in register.get("rows") or []:
+            if isinstance(row, dict) and row.get("status") in ("waived", "deferred"):
+                parts.append(" ".join(
+                    str(v) for k, v in row.items() if k not in ("id", "source_text", "anchor") and isinstance(v, str)
+                ))
+    text = "\n\n".join(p for p in parts if p.strip())
+    if not text:
+        return []
+    try:
+        from coordinator_core.ops.rulings.gate import gate_text
+
+        reply = gate_text(text, Path(root))
+    except Exception:  # noqa: BLE001 - an unreadable register never blocks a sizing on its own account
+        return []
+    if reply.get("verdict") != "refuse":
+        return []
+    cites = [
+        d for d in (reply.get("citation_defects") or [])
+        if isinstance(d, dict) and not (d.get("kind") == "authority_laundering" and d.get("citation") == "engine-size-rule")
+    ]
+    if not (cites or reply.get("deferred") or reply.get("contradicted") or reply.get("unnamed_deferrals")):
+        return []
+    defects = "; ".join(f"{d.get('kind')} {d.get('citation')}" for d in cites[:5])
+    return [
+        "sizing relaxes, rewrites or mis-cites a standing PM verbatim or ruling: "
+        f"{reply.get('message', 'refused by rulings.gate')}" + (f" [{defects}]" if defects else "")
+    ]
+
+
+def _record_pm_verbatims(root: Path, sizing_rel: str, embedded: list[dict[str, Any]]) -> None:
+    """Write the embedded PM turns of a sizing into the standing-verbatim feed so they bind later runs."""
+    from coordinator_core.rulings import store
+
+    stem = Path(sizing_rel).stem
+    for entry in embedded:
+        turn, body = entry.get("turn"), entry.get("text")
+        if not isinstance(turn, int) or not isinstance(body, str) or not body.strip():
+            continue
+        try:
+            store.upsert_verbatim(
+                root, verbatim_id=f"{stem}.T{turn}", pm_turn=f"{sizing_rel} T{turn}", text=body,
+                recorded=str(entry.get("ts") or "")[:10] or date.today().isoformat(),
+            )
+        except (ValueError, OSError):
+            continue
+
+
 def _write_back(
     root: Path,
     sizing: str,
@@ -2596,6 +2668,9 @@ def _write_back(
             raise MutateAbort(
                 f"post-mutation schema validation failed: {format_validation_errors(errors)}"
             )
+        verbatim_refusals = verbatim_gate_refusals(root, new_doc)
+        if verbatim_refusals:
+            raise MutateAbort(verbatim_refusals[0])
         if embedded and isinstance(new_doc, dict):
             from coordinator_core.ops import requirement_register as _rr
 
@@ -2610,6 +2685,7 @@ def _write_back(
         raise SizingAssembleError(f"timed out waiting for file lock on {target}: {exc}") from exc
     import sys
 
+    _record_pm_verbatims(root, sizing_rel, embedded)
     if minted:
         print(
             f"derived {len(minted)} requirement_register rows ({', '.join(minted)}) on {sizing_rel}; "

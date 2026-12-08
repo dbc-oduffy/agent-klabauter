@@ -133,14 +133,24 @@ def bounded_read(
     return box[0]
 
 
-_write_inflight: set[str] = set()
+_write_inflight: dict[str, threading.Event] = {}
+_daemon_writes_inflight = 0
 _write_inflight_lock = threading.Lock()
 
 
 def write_outstanding(path: Union[str, Path]) -> bool:
-    """True while a `bounded_write` to `path` is still running on its worker thread."""
+    """True while a `bounded_write` to `path` is still running, on its worker thread or inline."""
     with _write_inflight_lock:
         return str(path) in _write_inflight
+
+
+def await_inflight_write(path: Union[str, Path], deadline_ms: float) -> bool:
+    """Wait up to `deadline_ms` for the write in flight to `path` to finish: True when none is in flight or it finished, False on timeout."""
+    with _write_inflight_lock:
+        done = _write_inflight.get(str(path))
+    if done is None:
+        return True
+    return done.wait(timeout=max(deadline_ms, 0.0) / 1000.0)
 
 
 MAX_OUTSTANDING_WRITES = 8
@@ -157,10 +167,12 @@ def write_budget(total_ms: float) -> Generator[None]:
         _write_budget.reset(token)
 
 
-def write_admitted(path: Union[str, Path]) -> bool:
-    """False when a `bounded_write` to `path` would be refused unstarted: one is outstanding for it, or `MAX_OUTSTANDING_WRITES` are in flight."""
+def write_admitted(path: Union[str, Path], *, inline: bool = False) -> bool:
+    """False when a `bounded_write` to `path` would be refused unstarted: one is outstanding for it, or, unless `inline`, `MAX_OUTSTANDING_WRITES` worker-thread writes are in flight."""
     with _write_inflight_lock:
-        return str(path) not in _write_inflight and len(_write_inflight) < MAX_OUTSTANDING_WRITES
+        if str(path) in _write_inflight:
+            return False
+        return inline or _daemon_writes_inflight < MAX_OUTSTANDING_WRITES
 
 
 def bounded_write(
@@ -169,9 +181,9 @@ def bounded_write(
     """Atomically write `data` to `path`: `None` on success, `STALLED` when the write outlives
     `deadline_ms` (or the enclosing `write_budget`'s remainder); an `OSError` on the worker is re-raised here. The write keeps running on a daemon
     thread after a stall (it may still land). At most one write per path is in flight, so a second
-    call while one is outstanding returns `STALLED` at once, as does any call past `MAX_OUTSTANDING_WRITES` in flight.
+    call while one is outstanding returns `STALLED` at once, as does any worker-thread call past `MAX_OUTSTANDING_WRITES` worker threads in flight.
     With `inline` the write runs on the calling thread (no worker, no wake), unbounded by `deadline_ms`, and an
-    `OSError` propagates; only the outstanding-write and cap refusals still return `STALLED`."""
+    `OSError` propagates; it counts against no cap, so only an outstanding write to the same path returns `STALLED`."""
     budget = _write_budget.get()
     if budget is not None:
         deadline_ms = min(deadline_ms, budget[0])
@@ -180,19 +192,30 @@ def bounded_write(
     write_kw: dict = {"preserve_mode": preserve_mode}
     if not sweep:
         write_kw["sweep"] = False
+    global _daemon_writes_inflight
+    done = threading.Event()
     with _write_inflight_lock:
-        if key in _write_inflight or len(_write_inflight) >= MAX_OUTSTANDING_WRITES:
+        if key in _write_inflight or (not inline and _daemon_writes_inflight >= MAX_OUTSTANDING_WRITES):
             return STALLED
-        _write_inflight.add(key)
+        _write_inflight[key] = done
+        if not inline:
+            _daemon_writes_inflight += 1
+
+    def release() -> None:
+        global _daemon_writes_inflight
+        with _write_inflight_lock:
+            _write_inflight.pop(key, None)
+            if not inline:
+                _daemon_writes_inflight -= 1
+        done.set()
+
     if inline:
         try:
             atomic_write_bytes(Path(key), data, **write_kw)
         finally:
-            with _write_inflight_lock:
-                _write_inflight.discard(key)
+            release()
         return None
     box: list = []
-    done = threading.Event()
 
     def work() -> None:
         try:
@@ -200,15 +223,12 @@ def bounded_write(
         except BaseException as exc:
             box.append(exc)
         finally:
-            with _write_inflight_lock:
-                _write_inflight.discard(key)
-            done.set()
+            release()
 
     try:
         threading.Thread(target=work, daemon=True).start()
     except BaseException:
-        with _write_inflight_lock:
-            _write_inflight.discard(key)
+        release()
         return STALLED
     finished = done.wait(max(deadline_ms, 0) / 1000.0)
     if budget is not None:

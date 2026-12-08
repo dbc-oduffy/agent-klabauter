@@ -44,6 +44,17 @@ def test_family_fallbacks(env, family):
     assert nag.caller_family(env) == family
 
 
+def test_assignment_advisory_fires_for_muse_without_lane_and_never_for_worker(tmp_path, monkeypatch):
+    monkeypatch.setattr(nag.xs_lane_budget, "lane_path", lambda r, sid: tmp_path / "hub" / sid / "lane.json")
+    monkeypatch.setattr(warp_fire, "nag_text", lambda *a, **k: "ASSIGN-NAG")
+    assert nag.advisory_for_assignment(tmp_path, "s1", _env("muse")) == "ASSIGN-NAG"
+    assert nag.advisory_for_assignment(tmp_path, "s1", {**_env("muse"), "COORDINATOR_AGENT_ROLE": "worker"}) is None
+    assert nag.advisory_for_assignment(None, "s1", _env("muse")) is None
+    assert nag.advisory_for_assignment(tmp_path, None, _env("muse")) is None
+    nag.mark_nag_emitted(tmp_path, "s1")
+    assert nag.advisory_for_assignment(tmp_path, "s1", _env("muse")) is None
+
+
 def test_none_repo_or_sid_no_spawn(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("spawned")

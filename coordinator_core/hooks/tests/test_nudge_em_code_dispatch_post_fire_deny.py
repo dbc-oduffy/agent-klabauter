@@ -1,5 +1,5 @@
-"""Post-fire record of `nudge_em_code_dispatch.op`: only a path a live run owns produces the
-advisory; a halted or landed run owns nothing, and no site returns a permissionDecision deny."""
+"""Post-fire deny of `nudge_em_code_dispatch.op`: only a path a live run owns is denied with the
+engine route; a halted or landed run owns nothing, and a subagent is unaffected."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for target in (mod, leaf):
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: True)
     return repo
 
 
@@ -57,15 +58,23 @@ def _is_deny(result) -> bool:
 
 
 def _advised(result) -> bool:
-    return bool(result) and "workflow.revise" in result["hookSpecificOutput"].get("additionalContext", "")
+    return _is_deny(result) and "workflow.revise" in result["hookSpecificOutput"].get("permissionDecisionReason", "")
 
 
 @pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit"])
-def test_live_run_owned_path_is_advised_never_denied(root, monkeypatch: pytest.MonkeyPatch, tool) -> None:
+def test_live_run_owned_path_is_denied_with_the_engine_route(root, monkeypatch: pytest.MonkeyPatch, tool) -> None:
     _fire(monkeypatch, ["run-1"])
     _declare(root)
     result = mod.op(_payload(root, tool, OWNED))
-    assert _advised(result) and not _is_deny(result)
+    assert _advised(result)
+    assert "workflow.revise" in result["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("extra", [{"agent_id": "a1"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "worker"}}])
+def test_worker_payload_owned_path_is_never_denied_as_an_em(root, monkeypatch: pytest.MonkeyPatch, extra) -> None:
+    _fire(monkeypatch, ["run-1"])
+    _declare(root)
+    assert mod.op({**_payload(root, "Edit", OWNED), **extra}) is None
 
 
 @pytest.mark.parametrize("rel", ["CLAUDE.md", "sub/CLAUDE.md", ".claude/CLAUDE.md"])
@@ -75,8 +84,8 @@ def test_fired_claude_md_write_names_the_grant_route(root, monkeypatch: pytest.M
     _fire(monkeypatch, ["run-1"])
     _declare(root, writes=(rel,))
     result = mod.op(_payload(root, "Edit", rel))
-    assert _advised(result) and not _is_deny(result)
-    text = result["hookSpecificOutput"]["additionalContext"]
+    assert _advised(result)
+    text = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert GRANT_CLI_NAME in text and "workflow.revise" in text
     assert "from the repo that holds the CLAUDE.md" in text
 
@@ -91,7 +100,7 @@ def test_multiedit_edits_path_of_a_live_run_is_advised(root, monkeypatch: pytest
         "tool_input": {"edits": [{"file_path": str(root / OWNED), "old_string": "a", "new_string": "b"}]},
     }
     result = mod.op(payload)
-    assert _advised(result) and not _is_deny(result)
+    assert _advised(result)
 
 
 def test_live_runs_plan_writes_are_advised(root, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,7 +144,7 @@ def test_fired_scratch_path_a_live_run_declares_gets_the_post_fire_verdict(root,
     _fire(monkeypatch, ["run-1"])
     _declare(root, writes=(rel,))
     result = mod.op(_payload(root, "Write", rel, content="x"))
-    assert _advised(result) and not _is_deny(result)
+    assert _advised(result)
 
 
 def test_path_outside_the_repo_is_not_advised(root, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

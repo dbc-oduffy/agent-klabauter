@@ -49,6 +49,22 @@ def _coverage_blockers(criterion: dict) -> list:
     return [f"{verdict}: {sites}" if sites else str(verdict)]
 
 
+def _ruling_blockers(review: dict, halt_marker: Optional[dict]) -> list:
+    """Blockers for unresolved PM-ruling findings: `rulings_refused` or `citation_defects` on the review or
+    its criterion, and a standing `pm_verbatim_protest` halt (the PM has not ratified it)."""
+    criterion = review.get("criterion") if isinstance(review.get("criterion"), dict) else {}
+    out: list = []
+    for key in ("rulings_refused", "citation_defects"):
+        found = review.get(key) or criterion.get(key)
+        if found:
+            count = len(found) if isinstance(found, (list, tuple, set, dict)) else 1
+            out.append(f"unresolved {key.replace('_', ' ')}: {count}")
+    if isinstance(halt_marker, dict) and halt_marker.get("halted") == "pm_verbatim_protest":
+        if halt_marker.get("status") in _STANDING and not halt_marker.get("ratified_by_pm"):
+            out.append("unratified pm_verbatim_protest")
+    return out
+
+
 def completion_blockers(*, inline_review: Optional[dict], halt_marker: Optional[dict]) -> list:
     """Short blocker strings; empty only when the run is complete and judge-backed.
 
@@ -78,6 +94,7 @@ def completion_blockers(*, inline_review: Optional[dict], halt_marker: Optional[
         blockers.append("no captured falsifier output")
 
     blockers.extend(_coverage_blockers(criterion))
+    blockers.extend(_ruling_blockers(review, halt_marker))
 
     tests = review.get("tests")
     tests = tests if isinstance(tests, dict) else {}

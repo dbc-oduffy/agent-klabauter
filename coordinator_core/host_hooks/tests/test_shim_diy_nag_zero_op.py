@@ -143,6 +143,24 @@ def test_non_pretooluse_fire_gets_no_nag(monkeypatch, repo, event):
     assert event_nag == ""
 
 
+def _muse_spawn_payload(root, sid, **extra):
+    return {"hook_event_name": "PreToolUse", "session_id": sid, "cwd": str(root),
+            "tool_name": "subagent_spawn", "tool_input": {"role": "greeter", "objective": "hi"}, **extra}
+
+
+def test_muse_subagent_spawn_gets_assignment_advisory_and_no_deny(monkeypatch, repo):
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    out = shim.run("muse", json.dumps(_muse_spawn_payload(repo, "spawn-sid")))
+    hook = out["hookSpecificOutput"]
+    assert hook["permissionDecision"] == "allow" and NAG in hook["additionalContext"]
+
+
+def test_muse_subagent_spawn_worker_event_gets_no_advisory(monkeypatch, repo):
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    out = shim.run("muse", json.dumps(_muse_spawn_payload(repo, "spawn-worker", agent_id="child")))
+    assert NAG not in str(out) and "deny" not in str(out)
+
+
 def test_subagent_fire_gets_no_nag(monkeypatch, repo):
     monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
     payload = {**_payload("codex", repo, "sub-sid"), "agent_id": "child"}
@@ -166,6 +184,86 @@ def test_cold_engine_write_nags_without_the_cold_chain(monkeypatch, repo, host):
     monkeypatch.setattr(shim, "_cold_verdict", lambda *a, **k: pytest.fail("cold chain ran before the nag"))
     out = shim.run(host, json.dumps(_write_payload(host, repo, "cold-write")))
     assert _shows_nag(host, out), out
+
+
+def test_request_forwards_the_caller_owned_identity_env(monkeypatch):
+    monkeypatch.setenv("COORDINATOR_AGENT_ROLE", "workflow-agent")
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", "parent-1")
+    env = shim._request({"tool_name": "Bash", "tool_input": {}})["params"]["payload"]["env"]
+    assert env == {"COORDINATOR_AGENT_ROLE": "workflow-agent", "COORDINATOR_AGENT_WORKER": "1",
+                   "COORDINATOR_PARENT_SESSION_ID": "parent-1"}
+    kept = shim._request({"env": {"COORDINATOR_AGENT_ROLE": "em"}})["params"]["payload"]["env"]
+    assert kept["COORDINATOR_AGENT_ROLE"] == "em"
+
+
+def test_request_env_stays_empty_without_caller_identity(monkeypatch):
+    for key in shim._CALLER_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    assert shim._request({"tool_name": "Bash"})["params"]["payload"]["env"] == {}
+
+
+def _cold_write(host, repo, sid):
+    payload = _apply_patch_payload(repo, sid) if host == "codex" else _write_payload(host, repo, sid)
+    return json.dumps(payload)
+
+
+def _cold_deny_fixture(monkeypatch, repo, *, timed_out):
+    from coordinator_core.write_guards import nudge_em_code_dispatch as write_guard
+    from coordinator_core.session import engine_route_state
+
+    deny = {"permissionDecision": "deny", "permissionDecisionReason": "hand write denied"}
+
+    def check(event):
+        authorized = engine_route_state.terminal_engine_failure_recovery_authorized(str(repo), event["session_id"])
+        return None if authorized else deny
+
+    monkeypatch.setattr(write_guard, "check", check)
+    monkeypatch.setattr(shim, "_dial", lambda request: None)
+    monkeypatch.setattr(shim, "_budgeted", lambda request, budget: (None, timed_out))
+    monkeypatch.setattr(shim, "_late_response", lambda: None)
+
+
+@pytest.mark.parametrize("host", ["codex", "agy", "grok"])
+def test_cold_em_product_write_is_denied_when_the_engine_timed_out(monkeypatch, repo, host):
+    _cold_deny_fixture(monkeypatch, repo, timed_out=True)
+    out = shim.run(host, _cold_write(host, repo, "cold-timeout-" + host))
+    assert "hand write denied" in str(out), out
+
+
+@pytest.mark.parametrize("host", ["codex", "agy", "grok"])
+def test_cold_em_product_write_is_admitted_only_once_the_engine_stays_unreachable(monkeypatch, repo, host):
+    from coordinator_core.session import engine_route_state
+
+    _cold_deny_fixture(monkeypatch, repo, timed_out=False)
+    sid = "cold-down-" + host
+    first = shim.run(host, _cold_write(host, repo, sid))
+    assert "hand write denied" in str(first), first
+    assert not engine_route_state.terminal_engine_failure_recovery_authorized(str(repo), sid)
+    out = shim.run(host, _cold_write(host, repo, sid))
+    assert "hand write denied" not in str(out), out
+    assert engine_route_state.terminal_engine_failure_recovery_authorized(str(repo), sid)
+
+
+def test_cold_worker_env_write_is_never_denied_or_recorded(monkeypatch, repo):
+    from coordinator_core.session import engine_route_state
+
+    _cold_deny_fixture(monkeypatch, repo, timed_out=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    sid = "cold-worker"
+    out = shim.run("codex", _cold_write("codex", repo, sid))
+    assert "hand write denied" not in str(out)
+    assert not engine_route_state.terminal_engine_failure_recovery_authorized(str(repo), sid)
+
+
+def test_cold_read_only_command_nags_and_leaves_no_engine_failure_record(monkeypatch, repo):
+    from coordinator_core.session import engine_route_state
+
+    monkeypatch.setattr(shim, "_dial", lambda request: None)
+    sid = "cold-ls"
+    out = shim.run("codex", json.dumps(_payload("codex", repo, sid)))
+    assert _shows_nag("codex", out)
+    assert not engine_route_state.terminal_engine_failure_recovery_authorized(str(repo), sid)
 
 
 def _stamp(tmp_path, sid):

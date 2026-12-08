@@ -79,6 +79,11 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "deploy-dirty-tree": IRREVERSIBLE_EXTERNAL,
     "validate-commit": DISRUPTIVE,
     "stale-write": BOX_DEGRADING,
+    #: PM verbatim 2026-12-05 (DR-607): an EM hand-writing product code outside an active engine
+    #: run is denied; it unlocks via an engine run or a terminal engine failure, never a PM sentinel.
+    "nudge-em-code-dispatch": DISRUPTIVE,
+    "block-em-post-fire-product-write": DISRUPTIVE,
+    "xs-lane-shell-write": DISRUPTIVE,
 }
 
 
@@ -129,7 +134,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "block-derived-global-doctrine-write": "a derived copy; the next derive rewrites it",
     "block-home-root-write": "recoverable clutter at the home root",
     "block-home-root-bash-write": "recoverable clutter at the home root",
-    "block-em-post-fire-product-write": "an EM write into a live run's paths; recoverable by revert",
     "block-group-em-agent-cap-grant": "prose in a message; nothing is destroyed",
     "block-unenumerated-agent-type": "dispatch roster hygiene; a bad type is a failed dispatch",
     "block-ungranted-opus-subagent": "PM ruling: substitute Sonnet, never reject",
@@ -151,7 +155,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "block-published-engine-mirror-write": "a write into the published mirror; recoverable by re-publish",
     "rewrite-repo-root-search": "search-scope rewrite nudge; no side effect",
     "hand-dispatch-planner": "a hand dispatch of a workflow-owned planner; the run can be redone",
-    "nudge-em-code-dispatch": "routing nudge for an EM's inline code write",
     "nudge-foreground-agent-dispatch": "foreground to background rewrite",
     "submit-bug-blitz": "submission-shape check; the submit can be redone",
     "submit-engine-ask": "submission-shape check; the submit can be redone",
@@ -253,7 +256,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "validate-frontmatter-schema-advisory": "nudge; no side effect",
     "validate-frontmatter-schema-deny": "frontmatter shape check; recoverable by rewrite",
     "wiki-changelog-prose-advisory": "nudge; no side effect",
-    "xs-lane-shell-write": "shell hygiene or routing rule; recoverable",
     "block-workflow-unmodeled-agent": "never denies; pins agent tiers by a silent input rewrite",
     "flag-em-poll-in-flight": "poll nudge; never denies",
     "rewrite-sendmessage-peer-name": "peer-name rewrite; never denies",
@@ -304,6 +306,14 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     # moved, the receipt or terminal marker is forged, or the finalizer is replayed.
     _OPS + "workflow_fire.finalizer:FinalizerRefused": HEAD_INTEGRITY,
     _OPS + "workflow_fire.headless:FinalizerRefused": HEAD_INTEGRITY,
+    _OPS + "workflow_fire.finalizer:RootPinRefused": HEAD_INTEGRITY,
+    # A fire whose issued deadline binding is invalid, from another boot, or disagrees across
+    # its context, durable record and params is not the fire that was issued.
+    **{f"{_OPS}{m}:DeadlineRefused": MALFORMED_REQUEST for m in (
+        "dispatch_emit.run_token", "workflow_fire.headless", "workflow_fire.issued_deadline", "workflow_fire.op",
+    )},
+    # Research close refuses a stale reservation, missing outputs, or credit another producer holds.
+    _OPS + "research_close:ResearchEvidenceRefused": HEAD_INTEGRITY,
     # A run landing refuses to move the ref on an unreadable HEAD, a malformed or escaping
     # request, an unreviewed staged path, or a path that changed while it was read.
     _OPS + "dispatch_emit.run_landing:_Refused": HEAD_INTEGRITY,

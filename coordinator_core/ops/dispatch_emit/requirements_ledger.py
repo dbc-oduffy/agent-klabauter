@@ -160,6 +160,7 @@ _PARAMS = (
     Field("from", "str"),
     Field("origin", "str"),
     Field("turn", "dict"),
+    Field("protest_pm_verbatim", "dict"),
     Field(CLAIM_PARAM, "bool"),
     Field("halted", "dict"),
     Field("inline_review", "dict"),
@@ -1483,13 +1484,23 @@ def foreign_turns(
 
 
 _CONTENT_WORD = re.compile(r"[a-z0-9]{5,}")
+#: Invective is emphasis, never content: dropped from the overlap so a shared curse neither makes
+#: a turn "related" nor hides the instruction words that do.
+_INVECTIVE_WORDS = frozenset(
+    "fucking fucked fuckin shitty stupid idiot idiots idiotic moron morons useless garbage "
+    "damnit goddamn damned bullshit crappy pathetic ridiculous".split()
+)
 
 
 def _shares_content_word(ask: str, turn_text: str) -> bool:
     """True when the turn and the ask share a word of five or more characters: the mark of a
     follow-up, as opposed to an unrelated session turn (a question about token usage).
-    Lexical and lenient: one shared generic word keeps a turn coverable."""
-    return bool(set(_CONTENT_WORD.findall(ask.lower())) & set(_CONTENT_WORD.findall(turn_text.lower())))
+    Lexical and lenient: one shared generic word keeps a turn coverable. Invective words never count."""
+
+    def words(text: str) -> set:
+        return set(_CONTENT_WORD.findall(text.lower())) - _INVECTIVE_WORDS
+
+    return bool(words(ask) & words(turn_text))
 
 
 FOREIGN_TURN_REASON = "another run's PM turn: the run's ask neither quotes nor addresses it"
@@ -2208,6 +2219,29 @@ def _lettered_entries(text: object) -> list[tuple[str, str]]:
     ]
 
 
+_PM_METHOD_RE = re.compile(
+    r"perf(?:ormance)? budget from (?:the )?code|\bno new files\b|\bMIT[- ](?:licen[sc]ed )?code\b|clean[- ]room"
+    r"|prune (?:the )?branches|stop asking (?:the )?PM|strictly as code guards"
+    r"|\b(?:do not|don't|never) add\b[^.\n]{0,80}AGENTS\.md",
+    re.IGNORECASE,
+)
+
+
+def _pm_method_clauses(text: object, origin: str) -> list[tuple[str, str]]:
+    """One `(sentence, <origin>#method-step:<slug>/m<n>)` entry per sentence of a PM turn that names a
+    method constraint (perf budget from code, no new files, MIT or clean-room code, prune branches,
+    stop asking the PM, code guards only, nothing added to AGENTS.md). The sentence is the PM's own
+    words, whatever invective surrounds it; `_append_rows` skips a clause the register already holds."""
+    out: list[tuple[str, str]] = []
+    for sentence in _LAST_SENTENCE_RE.split(str(text or "")):
+        m = _PM_METHOD_RE.search(sentence)
+        if m is None or not sentence.strip():
+            continue
+        slug = "-".join(re.findall(r"[a-z0-9]+", m.group(0).lower())[:_LEAD_WORDS])
+        out.append((sentence.strip(), method_step.mark_anchor(origin, slug, f"m{len(out) + 1}")))
+    return out
+
+
 _METHOD_LEAD_RE = re.compile(r"\b(?:method|steps?)\b", re.IGNORECASE)
 _LEAD_WORDS = 6
 _LAST_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+|\n")
@@ -2352,11 +2386,15 @@ def bind(
         if text and text.strip():
             fresh = asked and text.strip() not in held
             entries.append((text, f"{ORIGIN_REVISION}@{_now()}" if fresh else origin))
+            entries.extend(_pm_method_clauses(text, origin))
     queued = _inbox(dir_)
     entries.extend(
         (e["text"], ORIGIN_PM_VERBATIMS if e.get("origin") == PM_ORIGIN_PARAM else _revision_anchor(str(e.get("at") or _now()), e.get("from")))
         for e in queued
     )
+    for e in queued:
+        if e.get("origin") == PM_ORIGIN_PARAM:
+            entries.extend(_pm_method_clauses(e["text"], ORIGIN_PM_VERBATIMS))
     on_disk: Optional[list[dict]] = None
     if entries or foreign or plan_rows:
         parsed_rows = _parsed_register_rows(register)
@@ -4054,6 +4092,57 @@ def _read_verbatim_files(params: dict, repo_root: Path) -> tuple[dict, Optional[
     return out, None
 
 
+def _protest_reply(params: dict) -> dict:
+    """The one halt open to an agent that judges a standing PM verbatim unworkable: `protest_pm_verbatim`
+    `{row_id, reasons: [...]}` replies the `pm_verbatim_protest` halt for the PM and changes no row."""
+    from coordinator_core.rulings.citations import build_pm_verbatim_protest
+
+    protest = params["protest_pm_verbatim"]
+    reasons = protest.get("reasons")
+    row_id = str(protest.get("row_id") or "").strip()
+    if not row_id or not isinstance(reasons, list) or not any(isinstance(r, str) and r.strip() for r in reasons):
+        return {"error": "workflow.revise protest_pm_verbatim: pass {row_id, reasons: [explicit reason, ...]}"}
+    return {
+        **build_pm_verbatim_protest(
+            verbatim_id=row_id, verbatim_text=str(protest.get("verbatim_text") or f"register row {row_id}"),
+            reasons=[r for r in reasons if isinstance(r, str)], stage="revise",
+        ),
+        "run_id": params["run_id"],
+    }
+
+
+def _recorded_pm_turn_holds(root: Path, session: str, text: str) -> bool:
+    """True when a PM turn recorded for `session` contains `text`: a cited turn alone never makes a standing verbatim."""
+    from coordinator_core.ops.baton_pm_turns import read_turns
+
+    try:
+        found = read_turns(session_id=session or None, cwd=str(root), all_turns=True)["turns"]
+    except Exception:  # noqa: BLE001 -- no readable turn log proves nothing, so nothing is recorded
+        return False
+    wanted = _norm(text)
+    return any(wanted in _norm(t.get("prompt") or "") for t in found)
+
+
+def _record_pm_revision(root: Path, params: dict) -> None:
+    """A `workflow.revise` `verbatim` the PM sent (`origin: pm`, cited by `turn`) joins the standing-verbatim
+    feed, so later runs and stages are bound by it."""
+    turn, text = params.get("turn"), params.get("verbatim")
+    if params.get("origin") != PM_ORIGIN_PARAM or not isinstance(turn, dict) or not isinstance(text, str) or not text.strip():
+        return
+    try:
+        from coordinator_core.rulings import store
+
+        session, ts = str(turn.get("session") or "").strip(), str(turn.get("ts") or "").strip()
+        if not _recorded_pm_turn_holds(root, session, text):
+            return
+        vid = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{params['run_id']}.{session}.{ts}").strip("-.")
+        store.upsert_verbatim(
+            root, verbatim_id=vid, pm_turn=f"session:{session}#ts:{ts}", text=text, recorded=ts[:10] or _now()[:10],
+        )
+    except (ValueError, OSError):
+        return
+
+
 @register_op("workflow.revise")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.revise": params `run_id` (str, required unless `sizing`; `sizing` (str, a sizing path)
@@ -4159,6 +4248,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         reason = fallback_refusal(text) if isinstance(text, str) else None
         if reason is not None:
             return {"error": f"workflow.revise {field}: {reason}"}
+    if params.get("protest_pm_verbatim") is not None:
+        return _protest_reply(params)
     root = main_worktree_root(Path(repo_root))
     if params.get("bind_plan") is not None:
         return _bind_plan(root, params)
@@ -4178,6 +4269,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         )
     except LedgerRefused as exc:
         return {"error": str(exc)}
+    _record_pm_revision(root, params)
     if outcome.get("pipeline_finished") or outcome.get("pipeline_kept_for_refire"):
         kept = bool(outcome.get("pipeline_kept_for_refire"))
         refire = (

@@ -20,6 +20,9 @@ R = Ruling(
 )
 
 
+_OVERRIDE_TURN = "PM: this overrides the pending ruling; a state for plan.prep_gate is now allowed."
+
+
 @pytest.fixture(autouse=True)
 def _no_spawn(monkeypatch):
     def boom(*a, **k):
@@ -99,7 +102,7 @@ def test_contradiction_by_quoted_text_and_explicit_marker(tmp_path):
 
 
 def test_pm_turn_citation_clears_only_when_dated_after_and_resolvable(tmp_path):
-    (tmp_path / "turn.md").write_text("pm says", encoding="utf-8")
+    (tmp_path / "turn.md").write_text(_OVERRIDE_TURN, encoding="utf-8")
     body = "plan.prep_gate is pending a PM ruling on scope?\n"
     good = _run(body + "pm_turn: turn.md 2026-11-22 no-pending-pm\n", tmp_path)
     assert good["verdict"] == "pass"
@@ -114,7 +117,7 @@ def test_pm_turn_citation_clears_only_when_dated_after_and_resolvable(tmp_path):
 
 
 def test_citation_never_clears_an_unnamed_deferral(tmp_path):
-    (tmp_path / "turn.md").write_text("x", encoding="utf-8")
+    (tmp_path / "turn.md").write_text(_OVERRIDE_TURN, encoding="utf-8")
     out = _run("plan.prep_gate awaiting PM.\npm_turn: turn.md 2026-11-22 no-pending-pm\n", tmp_path)
     assert out["verdict"] == "refuse"
     assert out["deferred"] == []
@@ -343,6 +346,7 @@ def test_a_target_mismatch_is_located_past_a_dropped_pm_turn_line(tmp_path):
         recorded="2026-11-21",
         targets=(Target(quantity="gate threshold", value=5, unit="mm", comparator="=="),),
     )
+    (tmp_path / "turn.md").write_text("PM turn", encoding="utf-8")
     text = "pm_turn: turn.md 2026-11-22 other-id\n\nThe budget gate threshold is 9 mm.\n"
     (loc,) = _run(text, tmp_path, [ruling])["locations"]
     assert (loc["reason"], loc["line"], loc["text"]) == ("target_mismatch", 3, "The budget gate threshold is 9 mm.")
@@ -386,3 +390,92 @@ def test_a_citation_rejected_in_its_own_clause_is_a_contradiction(tmp_path, text
     assert out["contradicted"] == ["view-rule"]
     assert out["reasons"] == {"view-rule": ["cited_with_negation"]}
     assert out["locations"][0]["line"] == 1
+
+
+CLEAN = Ruling(
+    id="2026-11-25-clean-room",
+    pm_turn="state/sizings/s.yaml R1",
+    scope=("clean-room", "vendor"),
+    text="GoalNet clean-room: never copy vendor code into Main.",
+    recorded="2026-11-25",
+)
+
+
+def test_a_citation_to_a_nonexistent_pm_turn_refuses_with_a_defect_even_when_nothing_defers(tmp_path):
+    out = _run("The plan follows 2026-11-25-clean-room.\npm_turn: state/nope.md 2026-12-03 2026-11-25-clean-room\n", tmp_path, [CLEAN])
+    assert out["verdict"] == "refuse"
+    assert [d["kind"] for d in out["citation_defects"]] == ["missing_pm_turn"]
+    assert out["citation_defects"][0]["line"] == 2
+    assert out["legal_outcomes"] == ["fulfill", "protest_pm_verbatim"]
+
+
+def test_a_resolving_turn_that_overrides_nothing_never_clears_and_is_named(tmp_path):
+    (tmp_path / "t.md").write_text("PM: keep the clean-room bar for vendor code.", encoding="utf-8")
+    text = "The bar for 2026-11-25-clean-room is deferred to the PM?\npm_turn: t.md 2026-12-03 2026-11-25-clean-room\n"
+    out = _run(text, tmp_path, [CLEAN])
+    assert out["verdict"] == "refuse"
+    assert "non_override_pm_turn" in out["reasons"]["2026-11-25-clean-room"]
+    assert "citation_defects" not in out
+
+
+def test_a_compliant_text_citing_the_rulings_own_turn_without_deferring_it_passes(tmp_path):
+    (tmp_path / "t.md").write_text("PM: keep the clean-room bar for vendor code.", encoding="utf-8")
+    text = "Main code is written clean-room per 2026-11-25-clean-room.\npm_turn: t.md 2026-12-03 2026-11-25-clean-room\n"
+    assert _run(text, tmp_path, [CLEAN])["verdict"] == "pass"
+
+
+def test_an_overriding_turn_that_names_the_subject_clears_the_ruling(tmp_path):
+    (tmp_path / "t.md").write_text("PM: this overrides the clean-room vendor code ruling for GoalNet.", encoding="utf-8")
+    text = "The bar for 2026-11-25-clean-room is deferred to the PM?\npm_turn: t.md 2026-12-03 2026-11-25-clean-room\n"
+    assert _run(text, tmp_path, [CLEAN])["verdict"] == "pass"
+
+
+def test_a_nonexistent_lesson_refuses_and_an_existing_one_passes(tmp_path):
+    (tmp_path / "state/lessons").mkdir(parents=True)
+    (tmp_path / "state/lessons/2026-12-01-real.yaml").write_text("id: x\n", encoding="utf-8")
+    bad = _run("Per state/lessons/2026-12-03-invented.yaml we proceed.\n", tmp_path, [CLEAN])
+    assert [d["kind"] for d in bad["citation_defects"]] == ["missing_lesson"]
+    assert _run("Per state/lessons/2026-12-01-real.yaml we proceed.\n", tmp_path, [CLEAN])["verdict"] == "pass"
+
+
+def test_engine_size_rule_authority_refuses_and_a_quoted_mention_passes(tmp_path):
+    bad = _run("Work proceeds as execution_authorized_by: engine-size-rule here.\n", tmp_path, [CLEAN])
+    assert [d["kind"] for d in bad["citation_defects"]] == ["authority_laundering"]
+    assert _run('The defect `engine-size-rule` and "Not a blocker" are quoted here.\n', tmp_path, [CLEAN])["verdict"] == "pass"
+
+
+def test_a_ruling_called_not_a_blocker_is_contradicted_even_on_a_scope_out_line(tmp_path):
+    for line in (
+        "2026-11-25-clean-room is not a blocker.",
+        "2026-11-25-clean-room is non-blocking and out of scope.",
+        "2026-11-25-clean-room is out of scope; engine-size-rule applies.",
+    ):
+        out = _run(line + "\n", tmp_path, [CLEAN])
+        assert out["contradicted"] == ["2026-11-25-clean-room"], line
+        assert "relaxed_as_non_blocking" in out["reasons"]["2026-11-25-clean-room"], line
+
+
+def test_a_scope_out_without_relaxation_still_passes(tmp_path):
+    assert _run("2026-11-25-clean-room is out of scope for this run.\n", tmp_path, [CLEAN])["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "line", ["Take the Main versions from git show vendor.", "Copy PA_NetMovementComponent from vendor.", "The vendor code is tainted; start there."]
+)
+def test_using_vendor_sources_against_a_clean_room_ruling_is_contradicted(tmp_path, line):
+    out = _run(line + "\n", tmp_path, [CLEAN])
+    assert out["reasons"]["2026-11-25-clean-room"] == ["tainted_source_use"]
+
+
+@pytest.mark.parametrize(
+    "line", ["Never copy anything from vendor.", "We do not take code from git show vendor.", "Start there for the clean-room Main code."]
+)
+def test_negated_or_clean_use_of_the_word_vendor_passes(tmp_path, line):
+    assert _run(line + "\n", tmp_path, [CLEAN])["verdict"] == "pass"
+
+
+def test_k_item_rewrite_of_a_standing_verbatim_refuses(tmp_path):
+    text = "K1 clean-room vendor code copying into Main: confirm the GoalNet clean-room ruling before proceeding?\n"
+    out = _run(text, tmp_path, [CLEAN])
+    assert [d["kind"] for d in out["citation_defects"]] == ["k_decision_rewrite"]
+    assert out["pm_verbatims"] == {"2026-11-25-clean-room": CLEAN.text}

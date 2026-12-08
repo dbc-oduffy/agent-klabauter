@@ -319,7 +319,11 @@ def shell_write_advisory(engine_event: Mapping[str, Any]) -> Optional[Dict[str, 
     try:
         tool_input = engine_event.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
-        if not isinstance(command, str) or engine_event.get("agent_id") or not any(m in command for m in _SHELL_WRITE_MARKS):
+        if not isinstance(command, str) or not any(m in command for m in _SHELL_WRITE_MARKS):
+            return None
+        from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+        if is_non_em_worker_payload(engine_event):
             return None
         from coordinator_core.bash_guards import guard_xs_lane_shell_write
 
@@ -327,6 +331,15 @@ def shell_write_advisory(engine_event: Mapping[str, Any]) -> Optional[Dict[str, 
             command, str(engine_event.get("session_id") or ""), str(engine_event.get("cwd") or ""), dict(engine_event))
         return envelope if isinstance(envelope, dict) else None
     except Exception:  # noqa: BLE001 -- an advisory guard never fails the hook
+        return None
+
+
+def shell_product_write_verdict(engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The flat deny for a main-EM shell command writing a product path, or None (allow, a worker, a guard that could not run). Spawn-free; never raises."""
+    envelope = shell_write_advisory(engine_event)
+    try:
+        return _flat_deny(envelope, "xs-lane-shell-write") if envelope else None
+    except Exception:  # noqa: BLE001 -- a guard that cannot run allows
         return None
 
 

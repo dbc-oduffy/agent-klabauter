@@ -502,7 +502,7 @@ def check_destructive_rm(
             # FILE only; a same-named directory is still denied.
             if (
                 is_git_store_target
-                and os.path.basename(tgt_abs) == ".coordinator-doctrine-edit-approved"
+                and os.path.basename(tgt_abs) == _doctrine_edit_sentinel_name()
                 and os.path.isfile(tgt_abs)
             ):
                 continue
@@ -811,3 +811,9 @@ def check_destructive_rm(
     # recording a touch for work that never actually happened.
     _rm_flush_touch(_pending_rm_touch_paths, session_id, cur_repo)
     return None
+
+
+def _doctrine_edit_sentinel_name() -> str:
+    from coordinator_core.deny_registry import PM_RULED_EXCEPTIONS
+
+    return PM_RULED_EXCEPTIONS["guard-doctrine-surface-edits"].sentinel

@@ -2476,6 +2476,18 @@ def _falsifier_shape_defect(
     return "; ".join(candidates)
 
 
+def _engine_rule_statement_kept(plan_statement: str, sizing_statement: str) -> bool:
+    """True when the plan statement keeps every clause of the sizing statement that precedes
+    its ``; UNWIRED:`` marker, whitespace-normalised; the whole statement when it has no marker."""
+    marker = re.search(r";\s*UNWIRED\s*:", sizing_statement)
+    prefix = sizing_statement[: marker.start()] if marker else sizing_statement
+    kept = " ".join(prefix.split())
+    if not kept:
+        return False
+    plan = " ".join(plan_statement.split())
+    return plan.startswith(kept) and (len(plan) == len(kept) or plan[len(kept)] in "; \t")
+
+
 def _prime_exit(
     fm: Dict[str, Any], repo_root: Optional[Path] = None, text: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -2551,7 +2563,16 @@ def _prime_exit(
         accepted = sizing_exit.get("accepted") if isinstance(sizing_exit, dict) else None
         # The engine's skip record names no accepted criterion for a plan to inherit; this leaf
         # stays free of ops imports (test_import_closure_gains_no_ops_module).
-        if isinstance(accepted, dict) and accepted.get("source") != "engine-size-rule":
+        if isinstance(accepted, dict) and accepted.get("source") == "engine-size-rule":
+            kept = _engine_rule_statement_kept(str(statement), str(sizing_exit.get("statement") or ""))
+            if not kept:
+                return _defect(
+                    "prime-exit-diverges-from-sizing",
+                    "prime_exit_criterion.statement drops or relaxes a clause of the exit_criterion "
+                    f"on {derived_from}; the engine size rule authorizes no rewrite of it (keep every "
+                    "clause before `; UNWIRED:` verbatim and add the entry point and runnable check)",
+                )
+        elif isinstance(accepted, dict):
             inherits_accepted = True
             sizing_statement = str(sizing_exit.get("statement") or "")
             if " ".join(str(statement).split()) != " ".join(sizing_statement.split()):
@@ -2826,26 +2847,99 @@ def _ruling_locations(locations: List[Dict[str, Any]]) -> str:
     return " Matched: " + " | ".join(rows) + tail + "."
 
 
-def _rulings(text: str, repo_root: Path) -> Dict[str, Any]:
+_ENGINE_RULE = "engine-size-rule"
+_STAMP_FIELD_RE = re.compile(r"^(execution_authorized_by|execution_authorized_note)\s*:")
+_ENGINE_STAMP_RE = re.compile(r"""^execution_authorized_by\s*:\s*["']?engine-size-rule["']?\s*(?:#.*)?$""")
+_ENGINE_RULE_CUT_BUCKETS = ("defer", "ruled_out", "spun_off")
+
+
+def _blank_engine_stamp(text: str) -> str:
+    """``text`` with the frontmatter ``execution_authorized_by`` / ``execution_authorized_note``
+    lines of an engine-size-rule stamp blanked, line numbers kept: the stamp names the rule that
+    skipped the touchpoint, and is judged by ``engine_rule_override_defect``, not as prose."""
+    lines = text.split("\n")
+    if not lines or lines[0].rstrip() != "---":
+        return text
+    end = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), None)
+    if end is None or not any(_ENGINE_STAMP_RE.match(ln.rstrip()) for ln in lines[1:end]):
+        return text
+    blanking = False
+    for i in range(1, end):
+        if _STAMP_FIELD_RE.match(lines[i]):
+            blanking = True
+        elif lines[i][:1] not in (" ", "\t"):
+            blanking = False
+        if blanking:
+            lines[i] = ""
+    return "\n".join(lines)
+
+
+def engine_rule_override_defect(fm: Mapping[str, Any], *, assume_engine: bool = False) -> Optional[str]:
+    """Why an engine-size-rule authorization cannot stand over this plan, else None.
+
+    The engine size rule skips the XS-L touchpoint pause and nothing else: a plan carrying a
+    ``deviation``, a ``ruling`` / ``pm_ruling`` override or an approved ``defer`` / ``ruled_out`` /
+    ``spun_off`` cut is a change to what the PM ruled, which only the PM or APM signs. Applies
+    when the plan is stamped by the rule, or when ``assume_engine`` (the stamp about to be written).
+    """
+    by = str(fm.get("execution_authorized_by") or "").strip().strip("\"'")
+    if not (assume_engine or by == _ENGINE_RULE):
+        return None
+    found = [k for k in ("deviation", "ruling", "pm_ruling") if fm.get(k)]
+    approvals = fm.get("grouping_approvals")
+    for bucket in _ENGINE_RULE_CUT_BUCKETS:
+        block = approvals.get(bucket) if isinstance(approvals, dict) else None
+        if isinstance(block, dict) and block.get("status") not in (None, "pending"):
+            found.append(f"grouping_approvals.{bucket}")
+    if not found:
+        return None
+    return (
+        f"execution_authorized_by: {_ENGINE_RULE} cannot cover a plan carrying {', '.join(found)}: the engine "
+        "size rule skips only the interactive touchpoint and never authorizes departing from a PM verbatim, "
+        "PM ruling or register row; a PM or APM sign-off must"
+    )
+
+
+def _sizing_of(fm: Mapping[str, Any]) -> Optional[str]:
+    value = str(fm.get("sizing_object") or "").strip()
+    if _SIZING_DERIVED_FROM_RE.match(value):
+        return value
+    criterion = fm.get("prime_exit_criterion")
+    derived = str(criterion.get("derived_from") or "").strip() if isinstance(criterion, dict) else ""
+    return derived if _SIZING_DERIVED_FROM_RE.match(derived) else None
+
+
+def _rulings(text: str, repo_root: Path, fm: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Gate the already-read plan ``text`` against the accepted PM rulings register.
 
     A prep-gate finding, not a deny guard: the detector's refuse becomes a DEFECT
     carrying the ruling ids and its route. Register read and detection are in-process.
+    The plan's own sizing adds its PM verbatims to the register; an engine-size-rule stamp
+    is judged by ``engine_rule_override_defect``.
     """
     from coordinator_core.ops.rulings.gate import gate_text
 
-    reply = gate_text(text, Path(repo_root))
-    if reply.get("verdict") != "refuse":
+    fm = fm or {}
+    override = engine_rule_override_defect(fm)
+    reply = gate_text(_blank_engine_stamp(text), Path(repo_root), sizing=_sizing_of(fm))
+    if reply.get("verdict") != "refuse" and override is None:
         return _pass("no accepted PM ruling deferred or contradicted")
     ids = list(reply.get("deferred") or []) + [
         i for i in (reply.get("contradicted") or []) if i not in (reply.get("deferred") or [])
     ]
     unnamed = len(reply.get("unnamed_deferrals") or [])
     parts = []
+    if override is not None:
+        parts.append(override)
     if ids:
         parts.append(f"defers or contradicts accepted ruling(s) {', '.join(ids)}")
     if unnamed:
         parts.append(f"{unnamed} unnamed defer-to-PM phrase(s)")
+    cites = reply.get("citation_defects") or []
+    if cites:
+        parts.append("citation defects: " + "; ".join(
+            f"{d.get('kind')} {d.get('citation')}" if isinstance(d, dict) else str(d) for d in cites[:5]
+        ))
     route = reply.get("route") or "coordinator:apm"
     verbatims = "".join(
         f' PM verbatim behind {rid}: "{text}".' for rid, text in (reply.get("pm_verbatims") or {}).items()
@@ -3462,7 +3556,7 @@ def evaluate_plan(
             "SOURCE_PIN": _source_pin(fm),
             "ANCHOR": _anchors(fm, text, edge_root),
             "SCHEMA": _schema(fm, prime_exit, parse_error),
-            "RULINGS": _rulings(text, edge_root),
+            "RULINGS": _rulings(text, edge_root, fm),
             "REGISTER": _register(
                 fm, repo_root, raw_spine_rows(text), sizing_cache, text, plan_edge_cache
             ),

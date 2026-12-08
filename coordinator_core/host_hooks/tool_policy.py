@@ -13,18 +13,30 @@ from coordinator_core.host_hooks.codex_tools import patch_events
 
 
 #: invariant: vibe's native child spawn is `agents.spawn` (mistral-vibe 3.1.5, `task` retired); muse's name is unverified, so the host family keys the steer.
-_NATIVE_SPAWN_TOOLS = frozenset({"spawn_agent", "Agent", "agents.spawn"})
-_STEERED_HOSTS = frozenset({"codex", "mistral", "muse"})
+_NATIVE_SPAWN_TOOLS = frozenset({
+    "spawn_agent", "spawn_subagent", "Agent", "agents.spawn", "invoke_subagent", "Task", "Subagent",
+})
+_STEERED_HOSTS = frozenset({"claude", "codex", "agy", "grok", "mistral", "muse"})
+_BRIEF_KEYS = ("message", "prompt", "Prompt", "task", "brief")
 
 
-def _engine_steer(host: Any, args: Any) -> list[str]:
-    """Advisory lines steering a non-Claude EM's native spawn to the engine and a worker-tier model."""
+def _engine_steer(payload: dict[str, Any], args: Any) -> list[str]:
+    """Advisory lines steering an EM's native spawn to the engine and a worker-tier model; none for a worker payload or a PM-directed spawn."""
+    host = payload.get("host")
     if host not in _STEERED_HOSTS:
+        return []
+    from coordinator_core.hooks import nudge_em_agent_dispatch
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+    if is_non_em_worker_payload(payload):
+        return []
+    door = nudge_em_agent_dispatch.evaluate(payload)
+    hso = door.get("hookSpecificOutput") if isinstance(door, dict) else None
+    text = hso.get("additionalContext") if isinstance(hso, dict) else None
+    if not isinstance(text, str) or not text:
         return []
     from coordinator_core.agent_pipe import model_tiers
 
-    text = ("Dispatch through the engine by default: `coordinator-invoke engine_ask.submit` (engine-ask skill); "
-            "a native spawn is for an explicit PM direction to use native agents.")
     has_model = isinstance(args, dict) and bool(args.get("model"))
     if not has_model:
         try:
@@ -76,10 +88,9 @@ def evaluate(payload: dict[str, Any], *, policy_file: str | None = None,
         args = payload.get("tool_input") or {}
         # Native message is a brief; native agent_type is a Codex profile, not
         # a Claude roster/model/mode. Only the portable brief rule is reused.
-        message = args.get("message") if isinstance(args, dict) else None
+        message = next((args[k] for k in _BRIEF_KEYS if isinstance(args, dict) and isinstance(args.get(k), str)), None)
         event = dict(payload, tool_name="Agent", tool_input={"prompt": message or ""})
-        return _merge([evaluate_method_lint(event)],
-                      _engine_steer(payload.get("host"), args))
+        return _merge([evaluate_method_lint(event)], _engine_steer(payload, args))
     if isinstance(tool, str) and tool.startswith("mcp__"):
         from coordinator_core.bash_guards import block_perforce_submit
         record = block_perforce_submit.check_mcp(payload)

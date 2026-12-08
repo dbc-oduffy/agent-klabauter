@@ -57,6 +57,9 @@ def test_muse_argv_and_reply(tmp_path, stub):
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
     assert receipt["backend"] == "muse"
     assert receipt["model"] == "muse-wonder-1.0"
+    assert receipt["usage"] == {"input_tokens": 67322, "output_tokens": 143,
+                                 "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    assert receipt["native_thread_id"] == "00000000-0000-4000-8000-000000000002"
 
 
 def test_vibe_argv_and_last_assistant_reply(tmp_path, stub):

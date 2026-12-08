@@ -551,6 +551,28 @@ def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_di
         raise AgentFailed(f"{failure} (one repair re-ask also failed: {second})") from exc
 
 
+def _muse_text(stdout_path: Path) -> str:
+    """Final reply text from a muse receipt: the `run.terminal.completed` payload's text."""
+    terminal = None
+    for line in stdout_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and str(event.get("payload_type", "")).startswith("run.terminal."):
+            terminal = event
+    if terminal is None:
+        raise ValueError("muse emitted no terminal event")
+    if terminal["payload_type"] != "run.terminal.completed":
+        payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
+        raise ValueError(f"muse ended {terminal['payload_type']}: {payload.get('reason')}")
+    payload = terminal.get("payload")
+    text = payload.get("text") if isinstance(payload, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("muse completed with no reply text")
+    return text
+
+
 def _first_json_value(text: str, *, strict: bool = True, trailing_prose_only: bool = False) -> Any:
     """Decode the leading JSON value, optionally requiring a letter to start any suffix."""
     try:
@@ -623,6 +645,13 @@ def run_agent(
         # Grok allow rules do not expand ${COORDINATOR_SETTINGS_HOME:-$HOME/...}.
         full_prompt = render_invoke_for_shell(full_prompt, GROK, bin_dir=settings_home() / "bin")
     native_schema = _codex_schema(schema) if schema is not None else None
+    if backend == "muse" and schema is not None:
+        full_prompt += (
+            "\n\nYour final response must be exactly one raw JSON value, with no Markdown fences or commentary. "
+            "It must satisfy this exact JSON Schema. Preserve dynamic mapping entries and optional/nullable "
+            "field semantics; do not replace argument objects with empty objects:\n"
+            + json.dumps(schema, ensure_ascii=False)
+        )
     if backend == "codex" and schema is not None and native_schema is None:
         full_prompt += (
             "\n\nYour final response must be exactly one raw JSON value, with no Markdown fences or commentary. "
@@ -674,6 +703,14 @@ def run_agent(
             argv += ["--json-schema", json.dumps(schema)]
         if options.get("model"):
             argv += ["--model", str(options["model"])]
+    elif backend == "muse":
+        # Lazy import: codex_runner.workflow imports helpers from this module, so a top-level
+        # import would be circular. Reuse its muse argv/model/effort builders, never copy them.
+        from coordinator_core.codex_runner import workflow as _workflow
+
+        argv = _workflow._family_argv(
+            "muse", artifact_dir, agent_type,
+            _workflow._mapped_model("muse", options), _workflow._muse_effort(options))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     try:
@@ -681,7 +718,7 @@ def run_agent(
         while True:
             with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
                 proc = _run_admitted(
-                    argv, full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
+                    argv, "" if backend == "muse" else full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
                     backend=backend, options=options, parent_session_id=parent_session_id,
                     timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
                 )
@@ -726,6 +763,9 @@ def run_agent(
             value = envelope.get("structured_output") if schema is not None else envelope.get("result")
             if schema is not None and value is None:
                 value = json.loads(envelope["result"])
+        elif backend == "muse":
+            text = _muse_text(artifact_dir / "stdout.jsonl")
+            value = _first_json_value(text) if schema is not None else text
         else:
             text = last.read_text(encoding="utf-8")
             value = _first_json_value(text) if schema is not None else text

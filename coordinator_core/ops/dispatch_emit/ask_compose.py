@@ -1569,7 +1569,7 @@ def _red_fix_call(*, head: str, anchor: str, run_id: str) -> str:
         "not cause, the failing test's own file and the code under it (list every path in `paths`). "
         "Reproduce first with `python -m pytest <failing node id> -q`. A red this run did not cause is yours "
         "to fix too: when it passes on that retest (a sibling run's half-written change cleared), return DONE "
-        "with empty `paths`; when it is still red, fix the test or the code under it exactly as for a red this "
+        "with empty `paths`; when it is still red, repair the test or the code under it exactly as for a red this "
         "run caused. Only when another live run is editing that test file (dirty in the tree, not by you) "
         "return BLOCKED with reason `peer-editing: <path>` so the run pauses and resumes when that run lands. "
         "Return SCOPE with `needs_paths` only for a direction call. Never delete a "
@@ -3346,7 +3346,7 @@ _FIXER_REHALT_JS = (
     f"      _halted = {{ ..._halted, halted: {_lit(SAME_REASON_REHALT)}, kind: {_lit(SAME_REASON_REHALT)}, owner_route: _ownerRoute, "
     f"next_action: {{ kind: {_lit(OWNER_ROUTE_KIND)}, op: null, params: {{ run_id: _runId, rows: _blkIds, owner_route: _ownerRoute, "
     "note: 'The fixer leg ran and ledger rows ' + _blkIds.join(', ') + ' are still unmet: this lineage halted on the same rows twice, so do not resume it unchanged.' + _routeText "
-    "+ ' Fix the open rows or record each owner decision with workflow.revise.' } } };\n"
+    "+ ' Resolve the open rows or record each owner decision with workflow.revise.' } } };\n"
     "    }"
 )
 
@@ -3449,7 +3449,7 @@ def _review_recover_js(
         f"{head}\n\n{anchor}\n\nHalt-fix leg (review, foreign red). ",
         *_prompt_parts(halt_fix_prompt("gapsText", "slicesText", "fpText", f"{record_dir}/notes.jsonl", _route_clause(ue_route))),
         " Every failing id above is a red this run did not cause and still stays red on retest: it is yours to fix. "
-        "Fix the test or the code under it the same way you fix this run's own reds, and return DONE with every path "
+        "Repair the test or the code under it the same way you repair this run's own reds, and return DONE with every path "
         "written; the run lands that fix in its commit. Never return BLOCKED for a red you can fix. Record `attribution` "
         "{node_id, sha, session} beside the fix: `git log -1` on the failing test's subject paths gives the sha and its "
         "Session-Id trailer, falsified with `git log -S<symbol>` across the workstream per docs/wiki/test-infrastructure.md, "
@@ -3733,7 +3733,7 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "_halted = { ..._halted, halted: " + json.dumps(TEST_INFRA_CAUSE) + ", "
         "detail: _halted.detail + (_rvSetup ? '; first setup error: ' + _rvSetup.slice(0, 1500) : '') "
         "+ (_rvSess.length ? '; pytest session: ' + _rvSess.join(', ') : '; the verdict carried no pytest session (argv, cwd, interpreter, exit code)'), "
-        "next_action: 'Fix the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
+        "next_action: 'Resolve the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
         "if (_rvCause === " + json.dumps(ZERO_RUN_FOREIGN_DEPENDENCY) + " && _rvt.tests_run === 0) { "
         "const _fdSrc = (typeof _rvt.import_error?.source_path === 'string' && _rvt.import_error.source_path) ? _rvt.import_error.source_path : ''; "
@@ -3749,7 +3749,7 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "const _rvRef = (typeof _rvt.guard_refusal === 'string' && _rvt.guard_refusal.trim()) ? _rvt.guard_refusal.trim().slice(0, 1500) : ''; "
         "_halted = { ..._halted, halted: " + json.dumps(GUARD_REFUSED_HALT) + ", "
         "detail: 'the test leg ran zero tests: a guard refused its command' + (_rvRef ? ': ' + _rvRef : ' (the verdict named no guard refusal)'), "
-        "next_action: 'Fix the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "next_action: 'Resolve the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvWait || _rvCycle || _rvUnowned) { _halted = { ..._halted, halted: _rvCycle ? " + json.dumps(CO_TENANT_CYCLE_CAUSE)
         + " : _rvWait ? " + json.dumps(CO_TENANT_WAIT_HALT)
         + " : " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + ", "

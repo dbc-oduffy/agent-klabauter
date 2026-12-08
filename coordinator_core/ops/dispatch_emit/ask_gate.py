@@ -1214,6 +1214,7 @@ def _arm_verdict(
         sizing, sizing_rel=sizing_rel, arm=arm, writes=writes, repo_root=repo_root,
         resume_sink=resume_sink,
     )
+    refusals.extend(sa.verbatim_gate_refusals(repo_root, sizing))
     route_payload, route_bad = design_route.read(sizing, sizing_rel)
     if route_bad:
         refusals.append(route_bad)

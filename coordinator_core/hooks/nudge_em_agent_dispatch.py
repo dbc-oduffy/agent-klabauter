@@ -20,7 +20,11 @@ from typing import Mapping, Optional
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
 from coordinator_core.ipc import register_op
 
-_MATCHED_TOOLS = frozenset({"Agent", "Workflow", "invoke_subagent", "run_workflow"})
+_MATCHED_TOOLS = frozenset({
+    "Agent", "Workflow", "invoke_subagent", "run_workflow",
+    "spawn_agent", "spawn_subagent", "agents.spawn", "Task", "Subagent",
+})
+_WORKFLOW_TOOLS = frozenset({"Workflow", "run_workflow"})
 
 _EXEMPT_WORKFLOW_SUFFIXES = ("engine-ask", "bug-blitz")
 
@@ -51,8 +55,9 @@ EXEMPT_ROLES = frozenset({
 
 _PM_DIRECT_RE = re.compile(
     r"\b(?:"
-    r"(?:use|spawn|invoke|with)\s+(?:(?:a|an|the)\s+)?(?:sub)?agents?"
-    r"|dispatch\s+(?:(?:a|an|the)\s+)?(?:sub)?agents?"
+    r"(?:use|spawn|invoke|with)\s+(?:(?:a|an|the)\s+)?(?:native\s+)?(?:sub)?agents?"
+    r"|dispatch\s+(?:(?:a|an|the)\s+)?(?:native\s+)?(?:sub)?agents?"
+    r"|invoke_subagent"
     r"|do\s+it\s+(?:yourself|directly|by\s+hand)"
     r"|instead\s+of\s+the\s+engine"
     r"|without\s+the\s+engine"
@@ -60,10 +65,16 @@ _PM_DIRECT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# invariant: a negation up to three words before a direct-agent phrase reverses it ("do not use agents").
+_NEGATED_BEFORE_RE = re.compile(
+    r"(?:\bnot|\bnever|\bno|\bwithout|n't|\bstop|\bavoid|\binstead\s+of)\s+(?:\w+\s+){0,3}$",
+    re.IGNORECASE,
+)
+
 _ADVISORY_MESSAGE = (
     "Direct EM agent dispatch skips engine sizing, review, and scoped landing "
     "(superior in ~95% of tasks). Submit the ask via coordinator-invoke "
-    "engine_ask.submit unless the PM requested agents."
+    "engine_ask.submit (Workflow coordinator:engine-ask) unless the PM requested agents."
 )
 
 
@@ -81,13 +92,11 @@ def _resolve_eff_env(
 
 
 def _is_worker_or_non_em(params: Mapping, eff_env: Mapping[str, object]) -> bool:
-    if params.get("agent_id"):
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+    if is_non_em_worker_payload({**params, "env": dict(eff_env)}):
         return True
-    if str(eff_env.get("COORDINATOR_AGENT_WORKER", "")).lower() in ("1", "true", "yes"):
-        return True
-    if (eff_env.get("COORDINATOR_AGENT_ROLE") or "em") != "em":
-        return True
-    return False
+    return (eff_env.get("COORDINATOR_AGENT_ROLE") or "em") != "em"
 
 
 def _candidate_script_paths(
@@ -144,9 +153,11 @@ def _workflow_suppressed(tool_input: Mapping, params: Mapping, repo_root) -> boo
 
 
 def _agent_suppressed(tool_input: Mapping) -> bool:
-    raw_role = tool_input.get("subagent_type")
-    if not isinstance(raw_role, str):
-        raw_role = tool_input.get("TypeName")
+    raw_role = next(
+        (tool_input[k] for k in ("subagent_type", "TypeName", "agent_type", "subagentType")
+         if isinstance(tool_input.get(k), str)),
+        None,
+    )
     role = raw_role.strip() if isinstance(raw_role, str) else ""
     if role.startswith("coordinator:"):
         role = role[len("coordinator:"):]
@@ -165,7 +176,9 @@ def _pm_requested_direct_agents(params: Mapping, repo_root) -> bool:
     if not isinstance(res, Mapping) or not res.get("ok"):
         return False
     text = res.get("text")
-    return isinstance(text, str) and bool(_PM_DIRECT_RE.search(text))
+    if not isinstance(text, str):
+        return False
+    return any(not _NEGATED_BEFORE_RE.search(text[: m.start()]) for m in _PM_DIRECT_RE.finditer(text))
 
 
 def _evaluate(
@@ -183,7 +196,7 @@ def _evaluate(
     if _is_worker_or_non_em(params, eff_env):
         return no_advisory()
 
-    if tool_name in ("Workflow", "run_workflow"):
+    if tool_name in _WORKFLOW_TOOLS:
         if _workflow_suppressed(tool_input, params, repo_root):
             return no_advisory()
     elif _agent_suppressed(tool_input):

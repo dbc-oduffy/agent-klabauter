@@ -298,7 +298,7 @@ def test_a_guard_refused_zero_test_leg_halts_naming_the_refusal_not_test_infra_f
     )
     assert halted["halted"] == ask_compose.GUARD_REFUSED_HALT != "test_infra_failure"
     assert _GUARD_DENIAL in halted["detail"]
-    assert halted["next_action"].startswith("Fix the guard refusal named in detail first")
+    assert halted["next_action"].startswith("Resolve the guard refusal named in detail first")
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
@@ -473,7 +473,7 @@ def test_a_zero_test_infra_verdict_halts_test_infra_failure_naming_its_cause_and
     for named in ("ran zero tests (test_infra_failure)", "NameError: name contextmanager is not defined",
                   "tests/semantic/test_symbol_name_index.py", "cwd the-tree", "interpreter the-python", "exit_code 4"):
         assert named in halted["detail"]
-    assert halted["next_action"].startswith("Fix the cause named in detail; the engine re-runs the leg and resumes this paused run itself (")
+    assert halted["next_action"].startswith("Resolve the cause named in detail; the engine re-runs the leg and resumes this paused run itself (")
     assert "dispatch.paused_runs" in halted["next_action"]
 
 

@@ -1,13 +1,13 @@
-"""Feeds each product-path write of a Bash command to the XS lane budget verdict, log-only.
+"""Denies an EM main-session Bash write to a product code path, and feeds each such write to the XS lane budget verdict.
 
-The Edit/Write hook is the only other producer of a lane projection; this guard asks the same
-verdict (`_em_write_budget.shell_write_budget`) so a heredoc, `tee`, `sed -i`, `cp` or
-interpreter-body write is counted against the lane exactly as an Edit would be. A literal
-`cat`/`tee` heredoc body is projected in memory; any other shape is "not projectable". The write
-is never refused and nothing reaches the context: any verdict envelope (a deny, a latch, a residue
-advisory) is appended to `guard_advisory_counter` under `xs-lane-shell-write` and dropped. No
-subprocess: root resolution is a walk and the lane measure reads blobs in process. Fail-open on a
-crash.
+The deny (`_em_write_budget.hand_write_deny`) holds unless terminal engine-failure recovery is
+authorized or a recorded PM turn directed hand work; subagent and inside-engine worker payloads are
+never touched. For an admitted write, this guard asks the same verdict the Edit/Write hook asks
+(`_em_write_budget.shell_write_budget`) so a heredoc, `tee`, `sed -i`, `cp` or interpreter-body
+write is counted against the lane exactly as an Edit would be. A literal `cat`/`tee` heredoc body
+is projected in memory; any other shape is "not projectable". A budget verdict envelope (a deny, a
+latch, a residue advisory) is appended to `guard_advisory_counter` under `xs-lane-shell-write` and
+dropped. No subprocess. Fail-open on a crash (DR-402).
 """
 
 from __future__ import annotations
@@ -33,24 +33,30 @@ def _log(session_id: str, cwd: str) -> None:
         return
 
 
-def verdict(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+def verdict(
+    cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None, _hard: Optional[list] = None
+) -> Optional[Dict[str, Any]]:
     """The first lane-verdict envelope (deny, latch or advisory) over the command's product write
     targets, or None. Every target joins the lane record and a verdict is logged, exactly as `check`
     does; a caller that forwards the envelope (the cold host chain) reads it here. Fail-open: None."""
     if not cmd or not (any(tok in cmd for tok in _PREFILTER_TOKENS) or _interpreter_body_write(cmd)):
         return None
     try:
-        return _check(cmd, session_id, cwd, payload or {})
+        return _check(cmd, session_id, cwd, payload or {}, _hard)
     except Exception:  # noqa: BLE001 -- fail-open: the Edit/Write hook is the hard gate
         return None
 
 
-def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> None:
-    """Always None: every product write target joins the lane record through the shared verdict
-    -- at PreToolUse, so a later guard's deny of the command leaves the path counted -- and a
-    verdict envelope is logged, never returned."""
-    verdict(cmd, session_id, cwd, payload)
-    return None
+def check(cmd: str, session_id: str, cwd: str, payload: Optional[Dict[str, Any]] = None) -> Any:
+    """The deny record for an EM main-session shell write to a product code path that is not admitted
+    (`_em_write_budget.hand_write_deny`), else None. Every product write target joins the lane record
+    through the shared verdict -- at PreToolUse, so a later guard's deny of the command leaves the
+    path counted -- and a budget verdict envelope is logged, never returned."""
+    from coordinator_core.hooks import _em_post_fire
+
+    hard: list = []
+    verdict(cmd, session_id, cwd, payload, hard)
+    return _em_post_fire.deny_record(_GUARD_NAME, hard[0]) if hard else None
 
 
 _INTERPRETER_RE = re.compile(
@@ -110,13 +116,20 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     return out
 
 
-def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _check(
+    cmd: str, session_id: str, cwd: str, payload: Dict[str, Any], hard_sink: Optional[list] = None
+) -> Optional[Dict[str, Any]]:
     from coordinator_core.bash_guards._shell_write_projection import shell_writes
-    from coordinator_core.hooks._em_write_budget import advised_deny_envelope, shell_write_budget
+    from coordinator_core.bash_guards.guard_em_post_fire_shell_write import (
+        _is_git_stage_commit_only,
+        _reverts_only_own_writes,
+    )
+    from coordinator_core.hooks._em_write_budget import advised_deny_envelope, hand_write_deny, shell_write_budget
     from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
     from coordinator_core.session import xs_lane_budget as xlb
+    from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
-    if "agent_id" in payload or not session_id:
+    if is_non_em_worker_payload(payload) or not session_id:
         return
     if cwd and not payload.get("cwd"):
         payload = dict(payload, cwd=cwd)
@@ -125,10 +138,24 @@ def _check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any]) -> Opti
         return
     base = cwd or payload.get("cwd") or ""
     targets = list(shell_writes(cmd, base, root))
+    real = {t.abs_path for t in targets}
     targets.extend(_unprojectable_extras(cmd, base, root, targets))
+    redirected = {
+        os.path.normpath(r if os.path.isabs(r) else os.path.join(base, r))
+        for r in (m.group(1).strip("'\"") for m in _REDIRECT_TARGET_RE.finditer(cmd))
+    }
+    body_writes = _interpreter_body_write(cmd)
+    plain_own_write = _is_git_stage_commit_only(cmd) or _reverts_only_own_writes(cmd, base, root, session_id)
 
     first: Optional[Dict[str, Any]] = None
     for target in targets:
+        if not plain_own_write and (target.abs_path in real or target.abs_path in redirected or body_writes):
+            hard = hand_write_deny(payload, session_id, target.abs_path)
+            if hard is not None:
+                _log(session_id, base)
+                if hard_sink is not None:
+                    hard_sink.append(hard)
+                return hard
         envelope = advised_deny_envelope(root, session_id, (target.abs_path,))
         if envelope is None:
             projected = None

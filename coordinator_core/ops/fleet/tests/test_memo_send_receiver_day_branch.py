@@ -1,8 +1,9 @@
-"""memo.send delivers onto the receiver's upstream tip for its live work branch (DR-214 A3).
+"""memo.send delivers onto the receiver's upstream tip for its live work branch.
 
-Receivers are real tmp_path git repos on `main` with a bare origin; the delivery never moves the
-receiver's HEAD or refs, and the push is driven through `push_cadence.on_idle_tick` from the
-sender's push-pending record, never inline. The live branch is named for no box in play.
+Receivers are real tmp_path git repos on `main` with a bare origin; the delivery also commits the
+memo on the receiver's HEAD branch so its working tree holds the file, and the push is driven
+through `push_cadence.on_idle_tick` from the sender's push-pending record, never inline. The live
+branch is named for no box in play.
 """
 
 from __future__ import annotations
@@ -89,6 +90,14 @@ def _checkout_state(root: Path) -> tuple:
     )
 
 
+def _assert_materialized(root: Path, state_before: tuple, suffix: str) -> None:
+    """The memo is in the receiver's working tree as one commit on its unmoved HEAD branch, tree clean."""
+    assert _git(root, "symbolic-ref", "HEAD") == state_before[1]
+    assert _git(root, "rev-parse", "HEAD^") == state_before[0]
+    assert len(list((root / "cross-repo" / "inbox").glob(f"*{suffix}.md"))) == 1
+    assert _git(root, "status", "--porcelain") == ""
+
+
 def test_main_with_remote_only_live_branch_neither_mints_nor_switches_and_pushes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sender, receiver, bare = _setup(tmp_path, monkeypatch)
     _cut_remote_only(receiver)
@@ -101,11 +110,10 @@ def test_main_with_remote_only_live_branch_neither_mints_nor_switches_and_pushes
     assert result["exit_code"] == 0, result
     day = _day_branch(receiver)
     sha = result["acted"][0]["delivery_commit_sha"]
-    assert _checkout_state(receiver) == state_before
+    _assert_materialized(receiver, state_before, "t-a")
     assert _git(receiver, "branch", "--list", "work/*") == ""
-    assert _git(receiver, "rev-parse", "refs/heads/main") == main_before
+    assert _git(receiver, "rev-parse", "refs/heads/main^") == main_before
     assert _git(receiver, "rev-parse", f"{sha}^") == main_before
-    assert not list((receiver / "cross-repo" / "inbox").glob("*t-a.md"))
     assert [r["commit_sha"] for r in _pending_records(sender)] == [sha]
 
     assert _tick(sender)
@@ -127,12 +135,13 @@ def test_day_branch_at_head_is_delivered_onto_without_moving_it(tmp_path: Path, 
 
     assert result["exit_code"] == 0, result
     sha = result["acted"][0]["delivery_commit_sha"]
-    assert _checkout_state(receiver) == state_before
-    assert _git(receiver, "rev-parse", day) == day_before
+    _assert_materialized(receiver, state_before, "t-b")
+    assert _git(receiver, "rev-parse", f"{day}^") == day_before
     assert _git(receiver, "rev-parse", f"{sha}^") == day_before
 
     assert _tick(sender)
-    assert _git(bare, "rev-parse", f"refs/heads/{day}") == sha
+    assert _pending_records(sender) == []
+    assert _git(bare, "rev-parse", f"refs/heads/{day}") == _git(receiver, "rev-parse", day)
 
 
 def test_day_branch_elsewhere_delivers_without_touching_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -152,11 +161,9 @@ def test_day_branch_elsewhere_delivers_without_touching_checkout(tmp_path: Path,
 
     assert result["exit_code"] == 0, result
     sha = result["acted"][0]["delivery_commit_sha"]
-    assert _checkout_state(receiver) == state_before
-    assert _git(receiver, "rev-parse", "main") == main_before
-    assert _git(receiver, "rev-parse", day) == day_before
-    assert not list((receiver / "cross-repo" / "inbox").glob("*t-c.md"))
-    assert _git(receiver, "status", "--porcelain") == ""
+    _assert_materialized(receiver, state_before, "t-c")
+    assert _git(receiver, "rev-parse", "main^") == main_before
+    assert _git(receiver, "rev-parse", day) == sha
     assert _git(receiver, "rev-parse", f"{sha}^") == day_before
     assert "t-c.md" in _git(receiver, "ls-tree", "--name-only", f"{sha}:cross-repo/inbox")
 
@@ -223,19 +230,21 @@ def test_a_receiver_with_no_branch_at_all_is_refused_and_owes_no_push(tmp_path, 
     assert _pending_records(sender) == []
 
 
-def test_a_receiver_without_a_push_remote_is_refused_and_owes_no_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_receiver_without_a_push_remote_lands_locally_and_owes_no_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sender, receiver, _bare = _setup(tmp_path, monkeypatch)
     _git(receiver, "branch", LIVE)
     _git(receiver, "remote", "remove", "origin")
+    head_before = _git(receiver, "rev-parse", "HEAD")
     _write_draft(sender, "t-nr")
 
     result = _memo_send({"dry_run": False, "topic": "t-nr"}, repo_root=sender)
 
-    assert result["exit_code"] != 0
-    assert result["acted"] == []
-    assert "no push remote" in result["failed"][0]["reason"]
+    assert result["exit_code"] == 0, result
+    assert result["failed"] == []
     assert _pending_records(sender) == []
-    assert (sender / "state" / "memo-outbox" / "t-nr.md").exists()
+    assert _git(receiver, "rev-parse", "HEAD^") == head_before
+    assert len(list((receiver / "cross-repo" / "inbox").glob("*t-nr.md"))) == 1
+    assert "t-nr.md" in _git(receiver, "ls-tree", "--name-only", "HEAD:cross-repo/inbox")
 
 
 def test_cc_arm_delivers_onto_the_cc_receivers_tip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,8 +267,8 @@ def test_cc_arm_delivers_onto_the_cc_receivers_tip(tmp_path: Path, monkeypatch: 
     assert result["exit_code"] == 0, result
     day = _day_branch(cc_repo)
     cc_sha = result["acted"][0]["cc_delivered"][0]["delivery_commit_sha"]
-    assert _checkout_state(cc_repo) == state_before
-    assert _git(cc_repo, "rev-parse", "main") == main_before
+    _assert_materialized(cc_repo, state_before, "t-f")
+    assert _git(cc_repo, "rev-parse", "main^") == main_before
     assert cc_sha in {r["commit_sha"] for r in _pending_records(sender)}
 
     assert _tick(sender)

@@ -317,3 +317,157 @@ def session_sizing_state(payload: dict, session_id: str) -> tuple[bool, bool]:
         return True, plan_pending
     except Exception:
         return ProbeFault((True, False))
+
+
+_WORKER_ROLES = ("worker", "reviewer", "workflow-agent")
+
+#: Halt kinds that are the engine's own failure, as opposed to a gate, review, protest or touchpoint halt.
+GENUINE_ENGINE_FAILURE_HALTS = frozenset({
+    "engine_internal_error",
+    "emit_failed",
+    "staged_prompt_write_indeterminate",
+    "driver_crash",
+    "ipc_unreachable",
+    "commit_op_failed",
+})
+
+_RECOVERY_DIRECT_HAND_WORK = "direct_hand_work"
+_FAILURE_DIR = Path(".coordinator-local") / "engine-failures"
+#: A failure record authorizes hand work for this long; a session that moved on is no longer in recovery.
+_FAILURE_RECORD_TTL_S = 6 * 3600
+
+
+def is_non_em_worker_payload(payload) -> bool:
+    """True when the hook payload is a subagent or inside-engine worker call: ``agent_id`` set, or
+    ``payload["env"]`` carries a truthy ``COORDINATOR_AGENT_WORKER`` or a worker-role
+    ``COORDINATOR_AGENT_ROLE``. Reads only the payload, never ``os.environ``. Zero spawns."""
+    try:
+        if payload.get("agent_id"):
+            return True
+        env = payload.get("env")
+        if not hasattr(env, "get"):
+            return False
+        if env.get("COORDINATOR_AGENT_WORKER"):
+            return True
+        return env.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES
+    except Exception:
+        return False
+
+
+def _failure_record_path(repo_root, session_id: str) -> Optional[Path]:
+    from coordinator_core.ops._path_guard import safe_id
+
+    if not repo_root or not session_id or not safe_id(session_id):
+        return None
+    return Path(repo_root) / _FAILURE_DIR / f"{session_id}.json"
+
+
+def record_engine_failure(repo_root, session_id: str, kind: str, detail: str = "", run_id: Optional[str] = None) -> bool:
+    """Leave the on-disk engine-failure record ``terminal_engine_failure_recovery_authorized``
+    reads, for a failure that ended before any run record existed. Atomic, bounded, zero spawns;
+    returns False (never raises) when the record could not be written."""
+    try:
+        import json
+
+        path = _failure_record_path(repo_root, session_id)
+        if path is None or not kind:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        record = {"session_id": session_id, "halted": kind, "detail": detail, "run_id": run_id, "at": time.time()}
+        tmp.write_text(json.dumps(record), encoding="utf-8", newline="\n")
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+_UNREACHABLE_PENDING = "ipc_unreachable_pending"
+#: A second unanswered engine call inside this window confirms the engine is down, not one dropped dial.
+_UNREACHABLE_CONFIRM_WINDOW_S = 600
+
+
+def record_engine_unreachable(repo_root, session_id: str, detail: str = "") -> bool:
+    """Record one unanswered engine call. The first leaves a non-authorizing pending record; a second
+    inside ``_UNREACHABLE_CONFIRM_WINDOW_S`` upgrades it to an authorizing ``ipc_unreachable`` record.
+    Returns True when the record authorizes. Zero spawns; never raises."""
+    try:
+        import json
+
+        path = _failure_record_path(repo_root, session_id)
+        if path is None:
+            return False
+        if _failure_record_authorizes(repo_root, session_id):
+            return True
+        pending = False
+        if path.is_file() and time.time() - path.stat().st_mtime <= _UNREACHABLE_CONFIRM_WINDOW_S:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            pending = isinstance(record, dict) and record.get("halted") == _UNREACHABLE_PENDING
+        if pending:
+            return record_engine_failure(repo_root, session_id, "ipc_unreachable", detail)
+        record_engine_failure(repo_root, session_id, _UNREACHABLE_PENDING, detail)
+        return False
+    except Exception:
+        return False
+
+
+def _failure_record_authorizes(repo_root, session_id: str) -> bool:
+    import json
+
+    path = _failure_record_path(repo_root, session_id)
+    if path is None or not path.is_file():
+        return False
+    if time.time() - path.stat().st_mtime > _FAILURE_RECORD_TTL_S:
+        return False
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return (
+        isinstance(record, dict)
+        and record.get("session_id") == session_id
+        and (record.get("halted") in GENUINE_ENGINE_FAILURE_HALTS
+             or record.get("authorized_recovery") == _RECOVERY_DIRECT_HAND_WORK)
+    )
+
+
+def _run_failure_authorizes(root: Path, run_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+    from coordinator_core.ops.workflow_fire import fire
+
+    marker = halted_run._read(record_dir(root, run_id))
+    if isinstance(marker, dict) and marker.get("status") == "halted" and (
+        marker.get("halted") in GENUINE_ENGINE_FAILURE_HALTS
+        or marker.get("authorized_recovery") == _RECOVERY_DIRECT_HAND_WORK
+    ):
+        return True
+    fire_id = (read_run_stage(root, run_id) or {}).get("fire_id")
+    if isinstance(fire_id, str):
+        record = fire._read_record(fire._record_path(fire._registry_dir(str(root)), fire_id))
+        if isinstance(record, dict) and record.get("outcome") == "failed" and record.get("engine_failure") is True:
+            return True
+    return False
+
+
+def terminal_engine_failure_recovery_authorized(repo_root, session_id: str) -> bool:
+    """True only when ``session_id`` has no live run on ``repo_root`` and its engine run ended in
+    the engine's own failure: a bound run whose ``halted.json`` kind is in
+    ``GENUINE_ENGINE_FAILURE_HALTS`` (or carries ``authorized_recovery: direct_hand_work``), a failed
+    fire record marked ``engine_failure``, or a ``record_engine_failure`` record for a failure
+    that left no run. Empty ids, a live run, an unreadable record or any exception is False.
+    Zero spawns."""
+    try:
+        if not repo_root or not session_id:
+            return False
+        root = Path(repo_root)
+        from coordinator_core import warp_live
+
+        if warp_live.live_run_for_session(root, session_id) is not None:
+            return False
+        if native_live_run_ids(root, session_id):
+            return False
+        if _failure_record_authorizes(root, session_id):
+            return True
+        bound = native_session_route_phase(root, session_id)
+        run_id = getattr(bound, "run_id", None)
+        return bool(run_id) and _run_failure_authorizes(root, run_id)
+    except Exception:
+        return False

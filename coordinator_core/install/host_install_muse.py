@@ -63,8 +63,8 @@ WORKFLOW_HOOK_MATCHER = "workflow"
 WORKFLOW_HOOK_FLAG = "--workflow-hook"
 WORKFLOW_HOOK_SCRIPT = "muse-coordinator.py"
 GUARD_HOOK_EVENT = "PreToolUse"
-# invariant: the muse tool names the guard must intercept (shell plus file-edit tools).
-GUARD_HOOK_MATCHER = "bash|write_file|edit_file|apply_patch"
+# invariant: the muse tool names the guard must intercept (shell, file-edit and spawn tools).
+GUARD_HOOK_MATCHER = "bash|write_file|edit_file|apply_patch|send_session_message|list_peer_sessions|subagent_spawn"
 GUARD_HOOK_SCRIPT = "unimatrix-host-guard.py"
 GUARD_HOOK_ARGS = ("--host", "muse")
 WORKFLOW_NAME = "coordinator-engine-run"

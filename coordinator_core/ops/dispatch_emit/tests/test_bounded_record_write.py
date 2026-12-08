@@ -56,6 +56,38 @@ def test_writes_past_the_outstanding_cap_stall_without_spawning(tmp_path: Path, 
         gate.set()
 
 
+def test_inline_write_counts_against_no_cap_but_still_refuses_its_own_outstanding_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate, _ = _blocker(monkeypatch)
+    try:
+        for i in range(hrr.MAX_OUTSTANDING_WRITES):
+            assert hrr.bounded_write(tmp_path / f"{i}.bin", b"x", 1) is hrr.STALLED
+        assert not hrr.write_admitted(tmp_path / "over.bin")
+        assert hrr.write_admitted(tmp_path / "over.bin", inline=True)
+        assert not hrr.write_admitted(tmp_path / "0.bin", inline=True)
+        gate.set()
+        assert hrr.bounded_write(tmp_path / "inline.bin", b"y", 1000, inline=True) is None
+    finally:
+        gate.set()
+
+
+def test_daemon_write_slots_are_released_so_the_cap_recovers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate, _ = _blocker(monkeypatch)
+    paths = [tmp_path / f"{i}.bin" for i in range(hrr.MAX_OUTSTANDING_WRITES)]
+    for p in paths:
+        assert hrr.bounded_write(p, b"x", 1) is hrr.STALLED
+    assert hrr._daemon_writes_inflight == hrr.MAX_OUTSTANDING_WRITES
+    gate.set()
+    for p in paths:
+        assert hrr.await_inflight_write(p, 3000)
+    deadline = time.monotonic() + 3
+    while hrr._daemon_writes_inflight and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert hrr._daemon_writes_inflight == 0
+    assert hrr.write_admitted(tmp_path / "next.bin")
+
+
 @pytest.mark.deliberate_wall_clock(reason="bounds a blocked write that must report stalled at its deadline")
 def test_blocked_write_returns_stalled_within_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gate, _ = _blocker(monkeypatch)
