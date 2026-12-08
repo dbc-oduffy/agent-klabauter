@@ -569,6 +569,23 @@ def test_steering_and_reads_are_admitted_beside_a_genuinely_pending_sizing(pendi
     assert _run(pending_sizing, cmd) is None
 
 
+def test_a_pending_month_layout_sizing_is_staged_and_named_in_the_deny(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.lifecycle import git_common_dir
+    from coordinator_core.session import touch_record
+    from coordinator_core.session.engine_route_state import session_sizing_state
+    from coordinator_core.session_hub_path import session_dir_for
+
+    root, _ = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", session_sizing_state)
+    (root / _SIZING).parent.mkdir(parents=True)
+    (root / _SIZING).write_text("route: s\n")
+    sink = session_dir_for(git_common_dir(root), SID) / touch_record.RECORD_FILENAME
+    touch_record.append_event(sink, session_id=SID, agent_id=None, verb=touch_record.VERB_TOUCH, path=_SIZING, name=None)
+    assert hook.unfired_sizings({"cwd": str(root)}, SID) == ([_SIZING], [_SIZING])
+    text = str(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+    assert "has not fired" in text and _SIZING in text
+
+
 def test_a_product_heredoc_is_denied_naming_the_genuinely_pending_sizing(pending_sizing) -> None:
     text = str(_run(pending_sizing, _heredoc(str(pending_sizing / "pkg" / "mod.py"))))
     assert "has not fired" in text and _PENDING in text

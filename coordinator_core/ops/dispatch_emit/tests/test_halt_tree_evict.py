@@ -327,3 +327,33 @@ def test_repeated_restore_records_each_refusal_once(tmp_path: Path) -> None:
     hte.restore(repo, rec, owned_paths=["t.py"], run_id=RUN)
     hte.restore(repo, rec, owned_paths=["t.py"], run_id=RUN)
     assert len(json.loads((rec / "tree-write-refusals.json").read_text())) == 1
+
+
+SIBLING_DIRT = b"a = 1\nsibling = 1\n"
+
+
+def test_restore_never_writes_the_parked_bytes_over_a_live_sibling_hunk(tmp_path: Path) -> None:
+    repo, rec, _ = _evicted_world(tmp_path)
+    (repo / "t.py").write_bytes(SIBLING_DIRT)
+
+    out = hte.restore(repo, rec, owned_paths=["t.py"], run_id=RUN)
+
+    assert out["restored"] == [] and out["drift"] == {"t.py": "restore-drift"}
+    assert (repo / "t.py").read_bytes() == SIBLING_DIRT
+
+
+def test_restore_own_delta_never_writes_over_a_live_sibling_hunk(tmp_path: Path) -> None:
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+
+    repo, rec, _ = _evicted_world(tmp_path)
+    _declare(repo, RUN, ["t.py"])
+    oid = write_object(resolve_git_common_dir(repo), b"blob", b"a = 2\n")
+    (rec / WITHHELD_OWN_DELTA_FILE).write_text(json.dumps({"paths": {"t.py": {"blob": oid}}}), encoding="utf-8")
+    (repo / "t.py").write_bytes(SIBLING_DIRT)
+
+    result = hte.restore_own_delta(repo, rec, RUN)
+
+    assert result["t.py"] == {"status": "skipped", "reason": "restore-drift"}
+    assert (repo / "t.py").read_bytes() == SIBLING_DIRT

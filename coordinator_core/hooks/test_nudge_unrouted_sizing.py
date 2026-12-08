@@ -1192,3 +1192,22 @@ def test_a_run_naming_the_sizing_from_another_session_suppresses(repo):
     run_token.mint(repo, "warp-x-1", "scratch/warp/x.mjs", session_id="sess-other", sizing_rel=rel)
     _submit_run(repo, "warp-x-1", "sess-other", transcript, rel)
     assert m.op(_payload(repo, session_id="sess-warp", transcript_path=transcript)) is None
+
+
+def test_month_layout_touched_sizing_fires_as_the_flat_layout_does(repo):
+    session_id = "sess-month-layout"
+    rel = "state/sizings/2026-12/2026-12-08-x.yaml"
+    _write_sizing(repo, rel, _sizing_yaml(route="plan"))
+    _write_touched(repo, session_id, rel)
+    assert m._session_touched_sizing_files(session_id, str(repo)) == [rel]
+    result = m.op(_payload(repo, session_id=session_id))
+    assert result is not None
+    assert rel in result["message"]
+
+
+def test_nested_or_non_month_dir_sizing_is_not_a_touched_sizing(repo):
+    session_id = "sess-bad-layout"
+    _write_touched(
+        repo, session_id, "state/sizings/2026-12/sub/x.yaml", "state/sizings/notamonth/x.yaml"
+    )
+    assert m._session_touched_sizing_files(session_id, str(repo)) == []

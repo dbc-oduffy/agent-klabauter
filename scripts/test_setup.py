@@ -4390,13 +4390,13 @@ def test_main_reports_the_unmoved_directory_after_the_install_steps():
     assert calls.index("report_unmoved_settings_home") > calls.index("install_verify_settings_home")
 
 
-def test_setup_gives_a_box_with_neither_directory_the_legacy_one(setup_mod, tmp_path, monkeypatch, capsys):
+def test_setup_gives_a_box_with_neither_directory_the_canonical_one(setup_mod, tmp_path, monkeypatch, capsys):
     home = _box_home(tmp_path, monkeypatch, legacy=False, new=False)
 
     setup_mod.ensure_settings_home_step_on_fresh_box(_AGENT_KLABAUTER_ROOT)
 
-    assert (home / _LEGACY_HOME).is_dir() and not (home / _NEW_HOME).exists()
-    assert f"CREATED [settings-home] {home / _LEGACY_HOME}" in capsys.readouterr().out
+    assert (home / _NEW_HOME).is_dir() and not (home / _LEGACY_HOME).exists()
+    assert f"CREATED [settings-home] {home / _NEW_HOME}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("legacy,new", [(True, False), (False, True)])

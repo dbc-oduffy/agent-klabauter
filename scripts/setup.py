@@ -388,6 +388,28 @@ Options:
                                       check-install-singularity exits 0 ("no coordinator tree resolved"),
                                       any nonzero exit is residue. Judgment rules:
                                       coordinator/docs/wiki/install-playbook-rationale/uninstall-agentic-judgment.md
+  --bind-roots --cold --engine-root <path> --content-root <path> (--dry-run | --apply) [--door-bundle <dir>]
+                                     Cold two-root binding: verifies both roots (engine stamp, git origin
+                                      and, on Windows, the door artifacts shipped with the target engine
+                                      root -- coordinator_core\\warm\\door\\door.exe, door-w.exe and their
+                                      .provenance.json -- or those in --door-bundle <dir> beside its
+                                      door-prebuilt.json, each checked by sha256 and against the target
+                                      engine stamp) before any write, then sets repos.agent_klabauter
+                                      and repos.content_root in the machine-local registry only. The explicit
+                                      engine path wins over discovery; a differing content_root is replaced
+                                      and reported. --dry-run prints the plan and writes nothing; --apply
+                                      backs up registry.local.toml and prints the undo command. Never touches
+                                      the warm engine or warm settings. The installed door is reported
+                                      current/stale and never blocks; apply writes no door bytes and prints
+                                      the door_install.py command that installs the target's door.
+                                      Windows (PowerShell):
+                                      python <agent-klabauter>\\scripts\\setup.py --bind-roots --engine-root <p> --content-root <p> --cold --dry-run|--apply|--undo <backup> [--door-bundle <dir>]
+                                      Footprint: --apply writes only <registry dir>\\registry.local.toml
+                                      (keys repos.agent_klabauter, repos.content_root) and creates one
+                                      <registry dir>\\registry.local.toml.bind-roots-backup-<UTC>[.absent];
+                                      --undo restores or deletes only registry.local.toml. No door file,
+                                      pointer or warm setting is written or restored.
+  --bind-roots --undo <backup>       Restore the registry from the backup an --apply printed
   --help                             Show this message
 """
 
@@ -526,6 +548,90 @@ class Args:
         self.repair: str = ""  # "" | "forwarders" | "doctrine"
         self.agent_klabauter_root: str = ""
         self.coordinator_root: str = ""
+        self.bind_roots = False
+        self.engine_root: str = ""
+        self.content_root: str = ""
+        self.cold = False
+        self.dry_run = False
+        self.apply = False
+        self.undo: str = ""
+        self.door_bundle: str = ""
+
+
+def _check_bind_roots_args(args: Args) -> None:
+    """Post-parse rules for `--bind-roots`; the mode's own flags are refused without it."""
+    modes = [m for m, on in (("--dry-run", args.dry_run), ("--apply", args.apply), ("--undo", bool(args.undo))) if on]
+    if not args.bind_roots:
+        stray = modes + [f for f, v in (("--cold", args.cold), ("--engine-root", args.engine_root),
+                                        ("--content-root", args.content_root),
+                                        ("--door-bundle", args.door_bundle)) if v]
+        if stray:
+            raise ArgError(f"ERROR: {', '.join(stray)} requires --bind-roots.")
+        return
+    clash = [f for f, on in (("--register-only", args.register_only), ("--deps-only", args.deps_only),
+                             ("--check", args.check), ("--warm", bool(args.warm))) if on]
+    if clash:
+        raise ArgError(f"ERROR: --bind-roots cannot be combined with {', '.join(clash)}.")
+    if len(modes) != 1:
+        raise ArgError("ERROR: --bind-roots requires exactly one of --dry-run, --apply or --undo <backup>.")
+    if args.undo:
+        if args.cold or args.engine_root or args.content_root or args.door_bundle:
+            raise ArgError("ERROR: --bind-roots --undo takes only the backup path.")
+        return
+    if not args.cold:
+        raise ArgError(f"ERROR: --bind-roots {modes[0]} requires --cold (the mode is explicitly cold).")
+    if not args.engine_root or not args.content_root:
+        raise ArgError(f"ERROR: --bind-roots {modes[0]} requires both --engine-root and --content-root.")
+
+
+def run_bind_roots(args: Args) -> int:
+    """Run the cold two-root bind (plan / apply / undo) over scripts/_bind_roots.py; returns the exit code."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import _bind_roots as br
+
+    try:
+        registry_dir = br.resolve_registry_dir()
+        if args.undo:
+            br.undo_bind(args.undo, registry_dir)
+            print(f"bind-roots: registry restored from {args.undo}")
+            return 0
+        plan = br.plan_bind(
+            args.engine_root, args.content_root, registry_dir,
+            door_bundle=Path(args.door_bundle) if args.door_bundle else None,
+        )
+        print(f"bind-roots plan (cold; registry dir {registry_dir}):")
+        print(f"  engine  {plan.engine_root}  origin {plan.engine_origin}")
+        if plan.door:
+            print(f"  door attested against target stamp {plan.door.stamp} from {plan.door.source}:")
+            for path, sha in plan.door.artifacts:
+                print(f"    {path}  sha256 {sha}")
+        if plan.installed_door:
+            print(f"  installed door: {plan.installed_door} (reported only; never blocks the bind)")
+        print(f"  content {plan.content_root}  origin {plan.content_origin}")
+        for key, old, new in plan.changes:
+            print(f"  {key}: {old or '<unset>'} -> {new}")
+        if not plan.changes:
+            print("  no key changes: the registry already holds both roots")
+        for label, value in plan.overridden:
+            print(f"  overridden: {label} = {value}")
+        for note in plan.notes:
+            print(f"  note: {note}")
+        if plan.replaced_content_root:
+            print(f"content_root replaced: {plan.replaced_content_root[0]} -> {plan.replaced_content_root[1]}")
+        if args.dry_run:
+            print("bind-roots: dry run, nothing written")
+            return 0
+        backup = br.apply_bind(plan, registry_dir)
+        print(f"bind-roots: applied; backup {backup}")
+        print(f"undo: {br.undo_command(backup)}")
+        if plan.door and not plan.installed_door.startswith("current"):
+            print(f"door: apply wrote no door bytes; to install this engine's door run: {br.door_install_command(plan.engine_root)}")
+        return 0
+    except br.BindRefused as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
 
 def parse_args(argv: list[str]) -> Args:
@@ -625,6 +731,20 @@ def parse_args(argv: list[str]) -> Args:
                 got = argv[i] if i < n else ""
                 raise ArgError(f"ERROR: --coordinator-root requires a path argument (got: '{got}')")
             args.coordinator_root = argv[i]
+        elif tok == "--bind-roots":
+            args.bind_roots = True
+        elif tok == "--cold":
+            args.cold = True
+        elif tok == "--dry-run":
+            args.dry_run = True
+        elif tok == "--apply":
+            args.apply = True
+        elif tok in ("--engine-root", "--content-root", "--undo", "--door-bundle"):
+            i += 1
+            if i >= n or argv[i].startswith("--"):
+                got = argv[i] if i < n else ""
+                raise ArgError(f"ERROR: {tok} requires a path argument (got: '{got}')")
+            setattr(args, tok[2:].replace("-", "_"), argv[i])
         else:
             raise ArgError(
                 f"ERROR: unknown flag: {tok}\n"
@@ -633,6 +753,7 @@ def parse_args(argv: list[str]) -> Args:
         i += 1
     if args.deps_only and (args.check or args.register_only):
         raise ArgError("ERROR: --deps-only cannot be combined with --check or --register-only.")
+    _check_bind_roots_args(args)
     if args.skip_fleet_test_env and not args.check:
         raise ArgError("ERROR: --skip-fleet-test-env requires --check.")
     if args.record_fleet_test_env_baseline and not args.check:
@@ -6326,6 +6447,9 @@ def main(argv: list[str]) -> int:
 
     if args.preflight:
         return run_preflight()
+
+    if args.bind_roots:
+        return run_bind_roots(args)
 
     if args.uninstall_pruner:
         return uninstall_pruner_task(Path(__file__).resolve().parent.parent)

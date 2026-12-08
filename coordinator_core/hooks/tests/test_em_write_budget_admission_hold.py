@@ -79,8 +79,10 @@ def _over_xs_edit(root: Path) -> str:
             "new_string": "".join(f"n{i}\n" for i in range(60)),
         },
     })
-    text = result["hookSpecificOutput"]["additionalContext"]
-    assert "XS budget spent" in text
+    out = result["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    text = out["permissionDecisionReason"]
+    assert "Sized S or larger" in text
     return text
 
 
@@ -96,7 +98,8 @@ def test_hold_with_pending_mint_says_staged_and_demands_no_fire(env, tmp_path):
     assert "staged" in text and "hold lifts" in text
     assert "workflow.fire" not in text
     assert "firing its deferred script" not in text
-    assert "Workflow(" not in text and "engine_ask.submit" not in text
+    head = text.split("A gap in a fired run")[0]
+    assert "Workflow(" not in text and "engine_ask.submit" not in head
     assert _minted_note(tmp_path).is_file()
 
 
@@ -172,3 +175,27 @@ def test_aged_note_without_a_hold_is_still_dead(env, tmp_path):
     os.utime(_minted_note(tmp_path), (old, old))
     assert warp_fire.staged_pending(SID) is None
     assert "staged" not in _over_xs_edit(root)
+
+
+@pytest.mark.parametrize(
+    "rel", ["state/sizings/x.yaml", "state/sizings/2026-12/2026-12-08-x.yaml"]
+)
+def test_unfired_sizings_names_flat_and_month_layout_touched_sizings(env, rel):
+    from coordinator_core.session import touch_record
+    from coordinator_core.session_hub_path import session_dir_for
+
+    root, _ = env
+    sess = session_dir_for(root / ".git", SID)
+    sess.mkdir(parents=True, exist_ok=True)
+    touch_record.append_event(
+        sess / "touch-record.jsonl",
+        session_id=SID,
+        agent_id=None,
+        verb=touch_record.VERB_TOUCH,
+        path=rel,
+    )
+
+    touched, unfired = leaf.unfired_sizings({"cwd": str(root)}, SID)
+
+    assert touched == [rel]
+    assert unfired == [rel]

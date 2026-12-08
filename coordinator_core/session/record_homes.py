@@ -203,3 +203,24 @@ def home_pattern(kind: str) -> Pattern[str]:
         + re.escape(segment)
         + r"(?:[/\\](?:[0-9]{4}-[0-9]{2}[/\\])?|$)"
     )
+
+
+SIZING_PATH_RE = re.compile(r"^state/sizings/(?:[0-9]{4}-[0-9]{2}/)?[^/]+\.ya?ml$")
+"""Repo-relative, forward-slash sizing path: flat `state/sizings/<name>.yaml`
+or one `<YYYY-MM>/` shard level. Forward-slash input only; call
+`is_sizing_path` to accept `\\` separators."""
+
+_SIZING_PATH_ANYWHERE_RE = re.compile(
+    r"(?:^|/)state/sizings/(?:[0-9]{4}-[0-9]{2}/)?[^/]+\.ya?ml$", re.IGNORECASE
+)
+
+
+def is_sizing_path(path: str, *, anywhere: bool = False) -> bool:
+    """True when `path` is a sizing record in the flat or month-directory
+    layout. `\\` is read as `/`. Default is anchored at the repo-relative
+    `state/sizings/` and case-sensitive; `anywhere=True` also accepts an
+    absolute path (a `state/sizings/` preceded by `/`) and any letter case."""
+    norm = path.replace("\\", "/")
+    if anywhere:
+        return _SIZING_PATH_ANYWHERE_RE.search(norm) is not None
+    return SIZING_PATH_RE.match(norm) is not None

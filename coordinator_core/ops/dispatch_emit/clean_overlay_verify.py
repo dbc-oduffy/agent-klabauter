@@ -1632,9 +1632,10 @@ def _prepare(
                     dest = _build(root, mroot, leg, scoped=closure is not None)
             else:
                 dest = mroot / root.resolve().name
+            ahead = step
             step = "ensure_commit"
             _ensure_commit(root, dest, sha)
-            step = "advance"
+            step = ahead
             try:
                 with leg("checkout") as extra:
                     if cause is not None:
@@ -1989,7 +1990,8 @@ def _own_worktree_files(root: Path, run_id: str) -> list:
 
 
 def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
-    """`(paths, overrides)` of the run's own dirty tracked writes `sha` lacks; a peer-named path carries only its own hunks, else stays at `sha`."""
+    """`(paths, overrides)` of the run's own dirty tracked writes `sha` lacks; a peer-named path carries only its own hunks when split,
+    else its worktree bytes (own and live siblings' hunks), never `sha`'s."""
     wanted = _own_worktree_files(root, run_id)
     if not wanted:
         return [], {}
@@ -2016,7 +2018,7 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
 
     try:
         sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
-    except Exception:  # noqa: BLE001 -- peers unknown: every path is split, never overlaid whole
+    except Exception:  # noqa: BLE001 -- peers unknown: every path is treated as shared and split where it can be
         sibling = set(differing)
 
     def peer_named(rel: str) -> bool:
@@ -2024,14 +2026,34 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
             return True
         try:
             return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
-        except Exception:  # noqa: BLE001 -- peers unknown: the path is split, never overlaid whole
+        except Exception:  # noqa: BLE001 -- peers unknown: the path is treated as shared and split where it can be
             return True
 
     shared = [rel for rel in differing if peer_named(rel)]
     split = own_hunk_overrides(root, run_id, shared)
-    paths = [rel for rel in differing if rel not in shared or rel in split]
+    paths = list(differing)
+    _name_sibling_hunk_mismatch(root, run_id, [rel for rel in shared if rel not in split])
     overrides = {**own_recorded_overrides(root, run_id, set(paths)), **split}
     return paths, {rel: data for rel, data in overrides.items() if rel in paths}
+
+
+def _name_sibling_hunk_mismatch(root: Path, run_id: str, unsplit: Sequence[str]) -> None:
+    """Print `SIBLING_HUNK_MISMATCH <path>` on stderr for each of `unsplit` that `checkpoint_own_blobs` withholds
+    (own hunks not separable from a live sibling's); a path wholly the run's own or equal to HEAD is silent. Never raises."""
+    if not unsplit:
+        return
+    try:
+        from coordinator_core.git.checkpoint_hunks import checkpoint_own_blobs
+
+        _blobs, withheld = checkpoint_own_blobs(root, run_id, list(unsplit))
+    except Exception:  # noqa: BLE001 -- unknown split state: stay silent, the worktree bytes are overlaid either way
+        return
+    for rel in withheld:
+        print(
+            f"[clean-export] advisory: SIBLING_HUNK_MISMATCH {rel}: own hunks not split from a live sibling's; "
+            "the worktree bytes are overlaid whole",
+            file=sys.stderr,
+        )
 
 
 def own_untracked_writes(root: Path, run_id: str, sha: str) -> list:
@@ -3730,11 +3752,13 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
         return got
 
     manifest = read("manifest", manifest_paths)
+    adopted = {review_edits.norm(p) for p in read("adopted draft", lambda: _adopted_draft_paths(root, run_id))}
     owned = [
         *manifest, *read("write set", lambda: _own_write_set(root, run_id)),
         *read("own written", lambda: _own_written(root, run_id)),
         *read("write prints", printed),
         *read("chain kept/evicted blobs", lambda: _own_recorded(root, run_id)),
+        *adopted,
     ]
     snapshot = read("snapshot", lambda: _snapshot_scope(root, run_id))
     extra = [p for p in (*owned, *snapshot) if review_edits.norm(p) not in have]
@@ -3762,7 +3786,7 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
             return False
 
     candidates = list(dict.fromkeys([*(review_edits.norm(s) for s in seed), *wanted]))
-    shared = [p for p in candidates if peer_named(p)]
+    shared = [p for p in candidates if p not in adopted and peer_named(p)]
     try:
         heads = _worktree_heads(root, candidates)
     except Exception as exc:  # noqa: BLE001 -- HEAD unreadable: today's behaviour, no HEAD override
@@ -3776,7 +3800,7 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
 
     dirty = {p for p, head in (heads or {}).items() if head is not None and _differs(p, head)}
     same = _same_kept_overrides(root, run_id, shared)
-    split_in = [p for p in dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty)]) if p not in same]
+    split_in = [p for p in dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty and p not in adopted)]) if p not in same]
     split = own_hunk_overrides(root, run_id, split_in)
     overrides = {p: split[p] for p in split_in if p in split}
     reached = {review_edits.norm(p) for p in (*seed, *wanted)}
@@ -3814,8 +3838,15 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     return [p for p in (*seed, *wanted) if review_edits.norm(p) not in gone], overrides
 
 
+def _adopted_draft_paths(root: Path, run_id: str) -> list:
+    """The paths the run's ask adopted as its own draft (`adopted_draft`); their worktree bytes are never split by hunk ownership; `[]` is not an error."""
+    from coordinator_core.ops.dispatch_emit.adopted_draft import adopted_paths
+
+    return sorted(adopted_paths(root, run_id))
+
+
 def run_own_delta(root: Path, run_id: str, seed: Sequence[str]) -> list:
-    """The paths of `own_delta`: `seed` plus the run's own delta it lacks."""
+    """The paths of `own_delta`: `seed` plus the run's own delta it lacks; an adopted-draft path is in it."""
     return own_delta(root, run_id, seed)[0]
 
 

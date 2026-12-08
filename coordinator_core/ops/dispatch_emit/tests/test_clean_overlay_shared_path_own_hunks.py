@@ -103,6 +103,37 @@ def test_a_shared_path_the_run_cannot_split_carries_no_override(mm_repo, monkeyp
     assert cov.own_hunk_overrides(mm_repo, RUN, [SHARED]) == {}
 
 
+def test_an_unsplit_shared_path_stays_in_the_dirty_writes_at_worktree_bytes_and_names_the_mismatch(mm_repo, monkeypatch, capsys):
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
+    monkeypatch.setattr(checkpoint_hunks, "checkpoint_own_blobs", lambda *_a, **_k: ({}, [SHARED]))
+    head = _git(mm_repo, "rev-parse", "HEAD").strip()
+
+    paths, overrides = cov.own_dirty_tracked_writes(mm_repo, RUN, head)
+
+    assert paths == [SHARED] and SHARED not in overrides
+    assert f"SIBLING_HUNK_MISMATCH {SHARED}" in capsys.readouterr().err
+
+
+def test_a_split_shared_path_is_overlaid_with_its_own_hunks_and_names_no_mismatch(mm_repo, capsys):
+    head = _git(mm_repo, "rev-parse", "HEAD").strip()
+
+    paths, overrides = cov.own_dirty_tracked_writes(mm_repo, RUN, head)
+
+    assert paths == [SHARED] and overrides == {SHARED: "".join(OWN_LINES).encode("utf-8")}
+    assert "SIBLING_HUNK_MISMATCH" not in capsys.readouterr().err
+
+
+def test_a_shared_path_wholly_the_run_s_own_is_overlaid_silently(mm_repo, monkeypatch, capsys):
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
+    monkeypatch.setattr(checkpoint_hunks, "checkpoint_own_blobs", lambda *_a, **_k: ({}, []))
+    head = _git(mm_repo, "rev-parse", "HEAD").strip()
+
+    paths, _overrides = cov.own_dirty_tracked_writes(mm_repo, RUN, head)
+
+    assert paths == [SHARED]
+    assert "SIBLING_HUNK_MISMATCH" not in capsys.readouterr().err
+
+
 def test_an_unsplittable_shared_path_the_run_declares_stays_in_the_delta_at_worktree_bytes(mm_repo, monkeypatch):
     monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
 

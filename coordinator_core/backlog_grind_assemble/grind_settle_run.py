@@ -106,18 +106,75 @@ def _queue_rel(queue: str, repo_root: Path) -> Optional[str]:
     return None if rel == ".." or rel.startswith("../") else rel.rstrip("/")
 
 
+def _pending_rearchive(repo_root: Path, profile: Any, run_id: str, queues: list[str]) -> list[dict]:
+    """`[{row_id, source, destination}]` for each row with done evidence whose archive destination is absent
+    and whose queue source is a file: a row a failed landing reopened."""
+    evidence_dir = Path(home_dir(str(repo_root), "queue-grind")) / profile.name / "evidence" / run_id
+    queue_rels = [q for q in (_queue_rel(q, repo_root) for q in queues) if q is not None]
+    pending: list[dict] = []
+    for done in sorted(evidence_dir.glob("*.done.md")):
+        row_id = done.name[: -len(".done.md")]
+        destination = grind_rows.archive_destination(profile.archive_path, run_id, f"{row_id}.yaml")
+        if (repo_root / destination).exists():
+            continue
+        source = next((f"{q}/{row_id}.yaml" for q in queue_rels if (repo_root / q / f"{row_id}.yaml").is_file()), None)
+        if source is not None:
+            pending.append({"row_id": row_id, "source": source, "destination": destination})
+    return pending
+
+
+def _rearchive(repo_root: Path, pending: list[dict], rows: list) -> list[dict]:
+    """Move each pending row's queue source onto its archive destination (the move `grind-row close` makes)
+    so the deletion and the archive are visible to git; only rows the landing names are moved, and the
+    moved row's source and destination join its deleted and declared paths. Returns the moves made."""
+    named = {r.get("row_id"): r for r in rows if isinstance(r, dict)}
+    moved: list[dict] = []
+    for item in pending:
+        row = named.get(item["row_id"])
+        if row is None:
+            continue
+        src, dest = repo_root / item["source"], repo_root / item["destination"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        grind_rows._declare_before_unlink(src, repo_root)
+        os.replace(src, dest)
+        grind_rows._declare_under_repo_root(dest, repo_root)
+        grind_rows._release_row_claim(src, repo_root)
+        row["paths"] = list(dict.fromkeys([*(row.get("paths") or []), item["destination"]]))
+        row["deleted_paths"] = list(dict.fromkeys([*(row.get("deleted_paths") or []), item["source"]]))
+        moved.append(item)
+    return moved
+
+
+def _product_dirty(main_root: Path, rows: list, archive_path: str) -> list[str]:
+    """Declared product paths of `rows` still changed in the worktree: row paths minus ledger-root and archive paths."""
+    from coordinator_core.ops.dispatch_emit.grind_commit_contract import LEDGER_ROOT
+    from coordinator_core.ops.dispatch_emit.worktree_snapshot import worktree_snapshot
+
+    archive_prefix = archive_path.rstrip("/") + "/"
+    declared = sorted({
+        p for row in rows if isinstance(row, dict) for p in row.get("paths") or []
+        if isinstance(p, str) and not p.startswith(LEDGER_ROOT) and not p.startswith(archive_prefix)
+    })
+    if not declared:
+        return []
+    snapshot = worktree_snapshot(main_root, declared, [], [])
+    return [] if snapshot is None else [p for p in declared if p in snapshot.changed]
+
+
 def reconstruct_rows(
     repo_root: Path, profile: Any, run_id: str, queues: list[str], run_dir: Path
 ) -> list[dict]:
-    """Rows of `run_id` that reached their done evidence and whose archive destination is on disk."""
+    """Rows of `run_id` that reached their done evidence and whose archive destination is on disk
+    or whose reopened queue source can be re-archived."""
     evidence_dir = Path(home_dir(str(repo_root), "queue-grind")) / profile.name / "evidence" / run_id
     declared = _triage_declared_files(run_dir)
     queue_rels = [q for q in (_queue_rel(q, repo_root) for q in queues) if q is not None]
+    reopened = {p["row_id"] for p in _pending_rearchive(repo_root, profile, run_id, queues)}
     rows: list[dict] = []
     for done in sorted(evidence_dir.glob("*.done.md")):
         row_id = done.name[: -len(".done.md")]
         archived = grind_rows.archive_destination(profile.archive_path, run_id, f"{row_id}.yaml")
-        if not (repo_root / archived).is_file():
+        if not (repo_root / archived).is_file() and row_id not in reopened:
             continue
         fix = _fix_paths(run_dir, row_id)
         removed = fix["removed"]
@@ -223,14 +280,20 @@ def cmd_settle_run(rest: list[str]) -> int:
         return grind_rows.EXIT_REFUSAL
     main_root = lifecycle.main_worktree_root(lifecycle.git_common_dir(repo_root))
 
+    pending = _pending_rearchive(repo_root, profile, run_id, queues)
     if dry_run:
+        named = {r.get("row_id") for r in rows if isinstance(r, dict)}
         print(
             json.dumps(
-                {"rows": rows, "unclaimed_dirty": _unclaimed_dirty(main_root, rows), "source": source},
+                {
+                    "rows": rows, "unclaimed_dirty": _unclaimed_dirty(main_root, rows), "source": source,
+                    "would_rearchive": [p for p in pending if p["row_id"] in named],
+                },
                 sort_keys=True,
             )
         )
         return grind_rows.EXIT_OK
+    _rearchive(repo_root, pending, rows)
 
     from coordinator_core.ops.dispatch_emit.land_run_grind import commit_grind_rows
 
@@ -240,5 +303,9 @@ def cmd_settle_run(rest: list[str]) -> int:
     }
     record_run_ledgers(main_root, profile.name, run_id, run_dir)
     reply = commit_grind_rows(main_root, repo_root, params, _manifest_ledger_paths(run_dir))
+    dirty = [] if reply.get("committed") else _product_dirty(main_root, rows, profile.archive_path)
+    if dirty:
+        reply = {**reply, "nothing_to_commit": False, "product_dirty": dirty}
     print(json.dumps({**reply, "source": source}, sort_keys=True, default=str))
-    return grind_rows.EXIT_REFUSAL if reply.get("refused") or reply.get("error") else grind_rows.EXIT_OK
+    refused = reply.get("refused") or reply.get("error") or dirty
+    return grind_rows.EXIT_REFUSAL if refused else grind_rows.EXIT_OK

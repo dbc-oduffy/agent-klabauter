@@ -1551,7 +1551,10 @@ def _roster(monkeypatch: pytest.MonkeyPatch, rows: list) -> None:
 
 
 def _idle_tick(repo: Path, now: float) -> None:
-    stranded_wait.on_idle_tick([str(repo)], now)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo.resolve()}))
+        stranded_wait.on_idle_tick([str(repo)], now)
 
 
 def test_the_idle_tick_sends_a_gone_session_reminder_to_the_same_repo_session_only(repo, gem, live, mail, monkeypatch) -> None:

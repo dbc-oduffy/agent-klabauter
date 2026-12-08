@@ -23,3 +23,9 @@ def run_prep_slice_prefix(run_id: str, base: str) -> str:
     """The canonical slice prefix of a run-mode prep (the ask route's manifest.json prep):
     `manifest-<safe run_id>-<base[:12]>-prep`."""
     return prep_slice_id_for(f"{RUN_PREP_PLAN_STEM}.json", base, run_id)
+
+
+def run_prep_slice_own_stem(run_id: str) -> str:
+    """The base-independent head of a run's prep prefix, `manifest-<safe run_id>`: every
+    `run_prep_slice_prefix(run_id, <any base>)` starts with it followed by `-`."""
+    return run_prep_slice_prefix(run_id, "0" * 12).rsplit("-", 2)[0]
