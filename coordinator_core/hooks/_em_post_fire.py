@@ -74,6 +74,41 @@ def terminal_recovery_authorized(root: str, session_id: str) -> bool:
         return False
 
 
+_PUBLISH_SEGMENT_RE = re.compile(
+    r"^(?:git(?:\s+-C\s+\S+)?\s+push\b|(?:\S*python[0-9.]*\s+)?(?:\S*/)?percolate-round(?:\.py)?\b)"
+)
+
+
+def is_publish_only(cmd: str) -> bool:
+    """True when every `&&`/`;`/newline segment of `cmd` is a `git push` or a `percolate-round` run
+    (a `2>&1` merge allowed): publishing commits already made, never a product write. Any pipe,
+    other redirect, substitution or heredoc answers False."""
+    text = cmd.replace("2>&1", "")
+    if any(m in text for m in ("|", ">", "<", "`", "$(")):
+        return False
+    segments = [s.strip() for s in re.split(r"&&|;|\n", text) if s.strip()]
+    return bool(segments) and all(_PUBLISH_SEGMENT_RE.match(s) for s in segments)
+
+
+def has_terminal_prior_fires(root: str, session_id: str) -> bool:
+    """True when `session_id` fired at least one Workflow run on `root` and none is live: its runs
+    are all halted or landed. False on an empty id or root, a live run or any read failure."""
+    if not root or not session_id:
+        return False
+    try:
+        if live_run_ids(session_id, root):
+            return False
+        from coordinator_core.hooks import flag_em_poll_in_flight
+        from coordinator_core.session import em_turn_count as etc
+
+        if flag_em_poll_in_flight.session_workflow_run_ids(session_id):
+            return True
+        last = (etc.read_state(root, session_id, None) or {}).get("last_engine_run_id")
+        return isinstance(last, str) and bool(last)
+    except Exception:
+        return False
+
+
 #: `(root, engine run id)` pairs already read as landed: terminal, so never re-read for the warm
 #: engine's life. Halted is not cached: a refire resumes the same id and makes it live again.
 _LANDED: set = set()

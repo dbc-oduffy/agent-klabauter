@@ -405,6 +405,48 @@ def test_a_crash_in_the_hard_deny_allows(undirected, monkeypatch: pytest.MonkeyP
     assert _run(root, _heredoc(str(root / "pkg" / "mod.py"))) is None
 
 
+def test_shell_write_to_a_memo_outbox_draft_is_admitted_and_product_py_is_denied(undirected) -> None:
+    root, _ = undirected
+    draft = str(root / ".coordinator-local" / "memo-outbox" / "t.md")
+    assert _run(root, "printf x >> .coordinator-local/memo-outbox/t.md") is None
+    assert _run(root, _heredoc(draft)) is None
+    assert _run(root, "printf x >> .coordinator-local/state.json") is None
+    assert _denied(_run(root, "printf x >> coordinator_core/zz.py"))
+    assert _denied(_run(root, _heredoc(str(root / "coordinator_core" / "zz.py"))))
+
+
+def test_a_coordinator_local_above_the_repo_root_exempts_nothing(undirected, tmp_path: Path) -> None:
+    root, _ = undirected
+    assert not hook._is_local_state_dir(str(tmp_path / ".coordinator-local" / "x.py"))
+    assert hook._is_local_state_dir(str(root / ".coordinator-local" / "x.py"))
+    assert not hook._is_local_state_dir(str(root / "pkg" / ".coordinator-local" / "x.py"))
+
+
+_PUSH = "git push origin main && python3 coordinator/bin/percolate-round.py --dest d 2>&1"
+
+
+def test_recovery_push_with_a_product_write_riding_along_is_still_denied(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    monkeypatch.setattr(_em_post_fire, "has_terminal_prior_fires", lambda r, s: True)
+    assert _run(root, _PUSH) is None
+    assert _denied(_run(root, f"{_PUSH} && printf x >> coordinator_core/zz.py"))
+
+
+def test_publish_only_short_circuits_the_guard_only_with_terminal_prior_fires(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    cmd = "git push origin main 2>&1"
+    called = []
+
+    monkeypatch.setattr(_em_post_fire, "has_terminal_prior_fires", lambda r, s: False)
+    monkeypatch.setattr(projection, "shell_writes", lambda *a, **k: called.append(1) or [])
+    _run(root, cmd)
+    assert called, "without terminal prior fires the guard still classifies the targets"
+    called.clear()
+    monkeypatch.setattr(_em_post_fire, "has_terminal_prior_fires", lambda r, s: True)
+    assert _run(root, cmd) is None
+    assert not called
+
+
 def test_a_plain_git_stage_commit_is_not_a_product_write(undirected) -> None:
     root, _ = undirected
     assert not _denied(_run(root, "git add a.py && git commit -m x"))

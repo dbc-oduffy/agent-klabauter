@@ -4,11 +4,15 @@ Why it lives in the host shim and not only in the shared bash guard chain: the c
 `block-noncanonical-branch-creation` is an advisory, and a Codex hook that misses the warm engine
 (the host-guard degrade log is mostly timeouts) answers neutral -- the cold chain costs ~800ms and is
 skipped -- so a Codex session got no signal at all, and `git push` of a new ref was never covered by
-anything. This module is stdlib plus `daily_branch` (pure regex), reads files only, spawns nothing.
+anything. This module is stdlib plus `daily_branch` (pure regex), reads files only and spawns git only to
+test publish-mirror admission of a would-deny `candidate`.
 
 Invariants:
 - Scope: a repo whose root holds `.coordinator-local/` (the fleet's per-repo marker). A foreign clone is
-  never judged.
+  never judged. The repo is resolved per command segment from its effective cwd (exec workdir, a
+  preceding `cd`, `git -C`), not from the session root.
+- `candidate` (the publish release branch) passes only in a registered publish mirror or a clone sharing
+  its origin.
 - Canonical names, `main`/`master`, the sanctioned long-lived prefixes and a designated
   `coordinator.dayBranch` pass.
 - A push creates a ref only when the remote-tracking ref is absent (loose or packed); fails open on
@@ -171,6 +175,41 @@ def _pushed_new_refs(args: List[str], cwd: str, dirs: tuple) -> List[str]:
     return new
 
 
+def _join(base: str, directory: str) -> str:
+    """`directory` resolved against `base` (`~` expanded); `base` unchanged when `directory` is empty."""
+    if not directory:
+        return base
+    directory = os.path.expanduser(directory)
+    return directory if os.path.isabs(directory) else os.path.join(base or ".", directory)
+
+
+def _git_c_dir(tokens: List[str]) -> str:
+    """The last `-C <dir>` among a git call's global flags, else ""."""
+    rest = _git_tokens(tokens)
+    if rest is None:
+        return ""
+    start = len(tokens) - len(rest)
+    found, i = "", 0
+    while i < start:
+        if tokens[i] == "-C" and i + 1 < start:
+            found = tokens[i + 1]
+            i += 2
+        else:
+            i += 1
+    return found
+
+
+def _admitted_release_branch(name: str, git_root: Path) -> bool:
+    """True when `name` is the publish release branch and `git_root` is a registered publish mirror or a clone sharing its origin."""
+    try:
+        from coordinator_core.bash_guards import block_noncanonical_branch_creation as bash_guard
+
+        return (name.removeprefix("refs/heads/") == bash_guard.PUBLISH_RELEASE_BRANCH
+                and bash_guard._is_publish_mirror(str(git_root)))
+    except Exception:  # noqa: BLE001 -- an unresolvable registry never admits
+        return False
+
+
 def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
     """The deny verdict for a Codex command that mints a non-canonical branch (local or remote), else None."""
     try:
@@ -180,17 +219,31 @@ def match(host_event: HostEvent) -> Optional[Dict[str, str]]:
         lowered = command.lower()
         if "git" not in lowered or not any(v in lowered for v in ("checkout", "switch", "branch", "push")):
             return None
-        dirs = _git_dirs(host_event.cwd)
-        if dirs is None or not (dirs[0] / ".coordinator-local").is_dir():
-            return None
-        day_branch = read_configured_day_branch(dirs[0])
+        tool_input = host_event.tool_input or {}
+        cwd = host_event.cwd
+        for key in ("workdir", "cwd"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and value:
+                cwd = _join(cwd, value)
+                break
         for segment in _SEGMENT_SPLIT.split(command.replace("\r", "")):
             try:
                 tokens = shlex.split(segment)
             except ValueError:
                 continue
-            for name in _created_names(tokens, host_event.cwd, dirs):
+            if tokens and tokens[0] == "cd":
+                if len(tokens) == 2 and tokens[1] != "-":
+                    cwd = _join(cwd, tokens[1])
+                continue
+            effective = _join(cwd, _git_c_dir(tokens))
+            dirs = _git_dirs(effective)
+            if dirs is None or not (dirs[0] / ".coordinator-local").is_dir():
+                continue
+            day_branch = read_configured_day_branch(dirs[0])
+            for name in _created_names(tokens, cwd, dirs):
                 if not _acceptable(name, day_branch):
+                    if _admitted_release_branch(name, dirs[0]):
+                        continue
                     return {"decision": "deny", "reason": (
                         "BLOCKED: `%s` is not a day branch; Codex sessions do not mint topic branches. "
                         "Commit on the current day branch (`<owner>/<machine>/<date>`)." % name)}

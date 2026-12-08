@@ -124,6 +124,7 @@ def _check(
         _is_git_stage_commit_only,
         _reverts_only_own_writes,
     )
+    from coordinator_core.hooks import _em_post_fire
     from coordinator_core.hooks._em_write_budget import advised_deny_envelope, hand_write_deny, shell_write_budget
     from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
     from coordinator_core.session import xs_lane_budget as xlb
@@ -135,6 +136,8 @@ def _check(
         payload = dict(payload, cwd=cwd)
     root = _repo_root(payload)
     if not root:
+        return
+    if _em_post_fire.is_publish_only(cmd) and _em_post_fire.has_terminal_prior_fires(root, session_id):
         return
     base = cwd or payload.get("cwd") or ""
     targets = list(shell_writes(cmd, base, root))

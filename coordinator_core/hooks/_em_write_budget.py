@@ -225,6 +225,22 @@ def _is_scratch_or_tmp(file_path: str) -> bool:
     return (os.path.normcase(abs_path) + os.sep).startswith(tmp + os.sep)
 
 
+def _is_local_state_dir(file_path: str) -> bool:
+    """The first component below the enclosing repo root is `.coordinator-local` (memo-outbox drafts and
+    other session-share files). A `.coordinator-local` above the repo root exempts nothing."""
+    abs_path = os.path.abspath(file_path)
+    root = _enclosing_repo_root(abs_path)
+    if not root:
+        return False
+    return os.path.relpath(abs_path, root).replace("\\", "/").split("/", 1)[0] == ".coordinator-local"
+
+
+def is_coordination_artifact(file_path: str) -> bool:
+    """True for a non-product coordination path: `.coordinator-local/**`, a `scratch` path or the temp
+    dir. The one classification every DR-607 hand-write guard (Edit/Write and shell) admits."""
+    return _is_local_state_dir(file_path) or _is_scratch_or_tmp(file_path)
+
+
 def _budget_text(prefix: str, usage) -> str:
     return f"{prefix} {usage.files}/2 files, {usage.lines}/30 lines."
 
@@ -237,6 +253,7 @@ def _budget_exempt(file_path: str) -> bool:
     return (
         os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS
         or _is_bootstrap_or_out_of_repo(file_path)
+        or _is_local_state_dir(file_path)
     )
 
 
@@ -307,15 +324,15 @@ def _in_live_reconcile_manifest(root: str, file_path: str) -> bool:
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
     """The hard deny for a main-EM hand write to a product code path, or None when it is admitted:
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
-    a live reconcile conflict manifest path, authorized terminal engine-failure recovery, or a
-    recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
+    a live reconcile conflict manifest path, a `.coordinator-local` path, authorized terminal
+    engine-failure recovery, or a recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
     Fail-open: any error answers None."""
     try:
         from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
         if is_non_em_worker_payload(payload) or not file_path:
             return None
-        if _budget_exempt(file_path) or _is_scratch_or_tmp(file_path):
+        if _budget_exempt(file_path) or is_coordination_artifact(file_path):
             return None
         root = _post_fire_root(payload)
         if root and _in_live_reconcile_manifest(root, file_path):
