@@ -1899,6 +1899,9 @@ for (const rid of RUN_IDS) {
   // A reader-holding staged twin of this run is also its own script.
   const _own = (p) => { const b = p.split('/').pop(); return b === ownBase || (b.startsWith(rid + '.staged-') && b.endsWith(RUN_SCRIPT_SUFFIX)); };
   const path = _own(sp) ? sp : (rs.split('/').pop() === ownBase ? rs : '');
+  if (path === '' && reply && typeof reply.refusal === 'string' && reply.refusal.startsWith('emit-failed:')) {
+    return { status: 'failed', run_id: rid, error: 'minted run ' + rid + ' did not start: ' + reply.refusal };
+  }
   if (path === '') {
     return {
       status: 'failed', run_id: rid,
@@ -4418,15 +4421,14 @@ def _resume_route(
     return _names_run(envelope, [halted_id]), None
 
 
-REFUSAL_LOG_REL = ".coordinator-local/engine-ask-refusals.jsonl"
+from coordinator_core.ops.dispatch_emit.emit_failure import REFUSAL_LOG_REL, append_refusal_log  # noqa: E402
+
 _LEAD_CHARS = 120
 _DENY_CAP = 280
-_REFUSAL_LOG_CAP_BYTES = 1 << 20  # past this the log keeps its newest half, whole lines only
 
 
 def _append_refusal_log(payload: Mapping[str, Any], full: str) -> bool:
     """Appends `full` to the repo's refusal log; True when it landed, False when no root resolves."""
-    import json
     from datetime import datetime, timezone
 
     root = _repo_root(None, dict(payload))
@@ -4435,25 +4437,11 @@ def _append_refusal_log(payload: Mapping[str, Any], full: str) -> bool:
         root = Path(cwd) if isinstance(cwd, str) and cwd else None
     if root is None:
         return False
-    log = root / REFUSAL_LOG_REL
-    log.parent.mkdir(parents=True, exist_ok=True)
-    if log.is_file() and log.stat().st_size > _REFUSAL_LOG_CAP_BYTES:
-        from coordinator_core.atomic_replace import atomic_write_bytes
-
-        # Atomic so a crash never empties the log; an append racing the trim can lose its one line.
-        tail = log.read_bytes()[-(_REFUSAL_LOG_CAP_BYTES // 2):]
-        atomic_write_bytes(log, tail[tail.find(b"\n") + 1:])
-    line = json.dumps(
-        {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "session_id": payload.get("session_id"),
-            "refusal": full,
-        },
-        ensure_ascii=False,
-    )
-    with log.open("a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
-    return True
+    return append_refusal_log(root, {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "session_id": payload.get("session_id"),
+        "refusal": full,
+    })
 
 
 def _durable_refusal(payload: Mapping[str, Any], envelope: dict, deadline: Optional[float] = None) -> dict:

@@ -446,6 +446,7 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_stamp import (  # noqa: 
     _subject,
     _regenerate_landing_allowlist,
 )
+from coordinator_core.session import record_homes
 
 
 _PARAM_FIELDS = (
@@ -1022,7 +1023,7 @@ def _undeclared_dirty(
 from coordinator_core.ops.dispatch_emit.own_drift import _own_drift_actuals, _own_record_dir  # noqa: E402,F401
 
 
-_CROSS_REPO_OUTBOX_RELDIR = "state/cross-repo/outbox"
+_CROSS_REPO_OUTBOX_RELDIR = f"{record_homes.home_rel('cross-repo')}/outbox"
 
 
 def _receipted_memo_drafts(worktree_root: Path, paths: Sequence[str]) -> set[str]:

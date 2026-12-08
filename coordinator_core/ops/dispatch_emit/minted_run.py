@@ -53,7 +53,7 @@ from typing import Iterator, Optional
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import em_context_record
+from coordinator_core.ops.dispatch_emit import em_context_record, emit_failure
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halted_run import (
     _is_shell, is_unstarted_mint_halt, revive_unstarted_supersede, write_halt_marker,
@@ -239,9 +239,37 @@ def emit_live(repo_root: Path, run_id: str) -> bool:
     record = _read_emit_record(path)
     if _holder_live(record):
         return True
+    if record:
+        _record_dead_emit(repo_root, run_id, record)
     if record is not None or _emit_record_aged(path):
         path.unlink(missing_ok=True)
     return False
+
+
+def _record_dead_emit(repo_root: Path, run_id: str, record: dict) -> None:
+    """Record the refusal of a run whose dead emit holder left no script; a script on disk or any halt marker is left alone.
+    Trap: ``emit_live`` removes the dead record, so this must run before the unlink."""
+    if (repo_root / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file():
+        return
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if halted_run._read(record_dir(repo_root, run_id)):
+            return
+    except ValueError:
+        return
+    try:
+        emit_failure.record(
+            repo_root, run_id, sizing_rel=_run_sizing(repo_root, run_id), session_id=None,
+            refusal=(
+                f"the emit of {run_id} ended without writing its script: its process (pid {record.get('pid')}) is gone, "
+                f"most likely killed when its submission outran the hook budget; re-submit the sizing, or abandon: "
+                f'{OP_NAME} {{"run_id":"{run_id}","action":"abandon"}}'
+            ),
+        )
+    except (OSError, ValueError):
+        pass
 
 
 def emit_held_by_other(repo_root: Path, run_id: str) -> bool:
@@ -294,9 +322,16 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
     script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
     script = repo_root / script_rel
     present = script.is_file()
+    if not present:
+        failed = emit_failure.read(repo_root, run_id)
+        if failed:
+            return reply(run_id, ACTION_START, refusal=f"{emit_failure.REFUSAL_EMIT_FAILED}: {failed}")
     if not present and wait:
         if emit_live(repo_root, run_id):
             return emit_pending_reply(run_id)
+        failed = emit_failure.read(repo_root, run_id)
+        if failed and not script.is_file():
+            return reply(run_id, ACTION_START, refusal=f"{emit_failure.REFUSAL_EMIT_FAILED}: {failed}")
         present = _wait_for_script(script)
     if not present:
         return reply(run_id, ACTION_START, refusal=(

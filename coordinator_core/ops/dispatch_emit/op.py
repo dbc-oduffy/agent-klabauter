@@ -291,6 +291,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     write_resume_park_cut,
     write_stop_after_marker,
 )
+from coordinator_core.ops.dispatch_emit import emit_failure as _emit_failure
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
@@ -2840,21 +2841,6 @@ def _emit_list(params: dict, repo_root: Optional[Path]) -> dict:
     return {"replies": replies}
 
 
-def _record_announced_refusal(root: Path, run_id: str, sizing_rel: Optional[str], refusal: str) -> bool:
-    """Land the compose refusal of an already-announced (preminted) id as a `run_failed` halt marker in its run dir.
-
-    True when the marker landed, so the id stays answerable to ``dispatch.minted_run`` (abandon replies ok) and its
-    token stays; False when the write failed, and the caller rolls the id back whole.
-    """
-    from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
-
-    try:
-        write_halt_marker(record_dir(root, run_id), halted="run_failed", sizing_rel=sizing_rel, reason=refusal)
-    except OSError:
-        return False
-    return True
-
-
 def _ensure_record_dir_bounded(directory: Path) -> None:
     """Create ``directory`` (parents included); raise ``TimeoutError`` past the IO deadline.
 
@@ -3040,6 +3026,8 @@ def _dispatch_emit(
         from coordinator_core.ops.dispatch_emit import emit as _runner_emit
 
         runner_token = _runner_emit._HEADLESS_RUNNER.set(params.get("headless_runner") is True)
+        FRESH_RUN_ID.set(None)
+        announced_before = _announced_failure_read(liveness_root, premint or _announced_param_id(params))
         try:
             reply = _dispatch_emit_body(
                 params,
@@ -3060,16 +3048,88 @@ def _dispatch_emit(
                     _bind_chain_carry(params, reply, carry_id)
                 except (OSError, ValueError) as exc:
                     return {"error": f"dispatch.emit chain carry: {exc}", "run_id": reply.get("run_id")}
+            _record_failed_reply(params, liveness_root, premint, reply, announced_before)
             return reply
         except ScriptOverCapError:
             # The over-cap re-entry cuts parts from the tranche record this emit minted.
             raise
-        except BaseException:
+        except BaseException as exc:
             writes.rollback()
+            if isinstance(exc, Exception):
+                _record_failed_emit(
+                    params, liveness_root, premint, f"{type(exc).__name__}: {exc}", announced_before
+                )
             raise
         finally:
             _runner_emit._HEADLESS_RUNNER.reset(runner_token)
             _EMIT_LIVENESS.reset(stack_token)
+
+
+def _announced_param_id(params: dict) -> Optional[str]:
+    """The run id the caller named in `reserved_run_id`; None when absent or not a string."""
+    value = params.get("reserved_run_id")
+    return value if isinstance(value, str) and value else None
+
+
+def _announced_failure_read(root: Optional[Path], run_id: Optional[str]) -> Optional[str]:
+    """The failure already recorded for `run_id` before this emit ran; None when none or the id is unknown."""
+    if root is None or not run_id:
+        return None
+    try:
+        return _emit_failure.read(root, run_id)
+    except OSError:
+        return None
+
+
+def _record_failed_emit(
+    params: dict, root: Optional[Path], premint: Optional[str], refusal: str, before: Optional[str]
+) -> None:
+    """Record `refusal` for the run this emit announced (premint or reserved id, or the id a sizing emit minted; a raw ask rolls back whole);
+    a no-op for an emit that names no run, or whose ask branch already recorded a refusal this call."""
+    if root is None or not (params.get("ask") or params.get("sizing_path")):
+        return
+    run_id = premint or _announced_param_id(params) or (FRESH_RUN_ID.get() if params.get("sizing_path") else None)
+    if not run_id:
+        return
+    try:
+        now = _emit_failure.read(root, run_id)
+        if now is not None and now != before:
+            return
+        from coordinator_core.ops.dispatch_emit import halted_run as _halted_run
+
+        if now is None and _halted_run._read(record_dir(root, run_id)):
+            return
+        sizing_path = params.get("sizing_path")
+        sizing_rel = None
+        if isinstance(sizing_path, str) and sizing_path:
+            try:
+                sizing_rel = Path(sizing_path).relative_to(root).as_posix() if Path(sizing_path).is_absolute() else sizing_path
+            except ValueError:
+                sizing_rel = None
+        _emit_failure.record(
+            root, run_id, sizing_rel=sizing_rel, refusal=refusal, session_id=_receipt_session_id(params) or None
+        )
+    except (OSError, ValueError):
+        pass
+
+
+def _record_failed_reply(
+    params: dict, root: Optional[Path], premint: Optional[str], reply: Any, before: Optional[str]
+) -> None:
+    """Record an `error` reply (not `retry_safe`) of an announced run, and an ok reply naming a run whose script file is absent."""
+    if not isinstance(reply, dict) or reply.get("retry_safe") or root is None:
+        return
+    if reply.get("error"):
+        _record_failed_emit(params, root, premint, str(reply["error"]), before)
+        return
+    run_id = reply.get("run_id")
+    if not (isinstance(run_id, str) and run_id and reply.get("path") and not reply.get("status")):
+        return
+    if run_id not in (premint, _announced_param_id(params), FRESH_RUN_ID.get() if params.get("sizing_path") else None):
+        return
+    if (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
+        return
+    _record_failed_emit(params, root, premint, f"emit returned no script for {run_id}", before)
 
 
 _EMIT_LIVENESS: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar("dispatch_emit_liveness", default=None)
@@ -4166,7 +4226,10 @@ def _dispatch_emit_body(
                 isinstance(exc, AskComposeRefused)
                 and dir_absent_at_entry
                 and ask_ctx["run_id"] == params.get("preminted_run_id")
-                and _record_announced_refusal(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["sizing_rel"], str(exc))
+                and _emit_failure.record(
+                    Path(ask_ctx["root"]), ask_ctx["run_id"], sizing_rel=ask_ctx["sizing_rel"], refusal=str(exc),
+                    session_id=_receipt_session_id(params) or None,
+                )
             ):
                 raise
             if rollback_token:

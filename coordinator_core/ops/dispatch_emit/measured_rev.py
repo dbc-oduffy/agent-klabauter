@@ -121,7 +121,8 @@ def _unchanged_from_base(root: Path, rels: Sequence[str], spine: Dict[str, Any])
     unreadable or unusual index answers empty, so nothing is skipped."""
     from coordinator_core.git.git_index import IndexParseError, parse_index_identity, scoped_status
 
-    tracked = [r for r in rels if (lambda d, _, f: f in spine.get(d, {}))(*r.rpartition("/"))]
+    split = {r: r.rpartition("/") for r in rels}
+    tracked = [r for r, (parent, _, leaf) in split.items() if leaf in spine.get(parent, {})]
     if not tracked:
         return frozenset()
     try:
@@ -131,7 +132,7 @@ def _unchanged_from_base(root: Path, rels: Sequence[str], spine: Dict[str, Any])
         return frozenset()
     same = set()
     for rel in tracked:
-        parent, _, leaf = rel.rpartition("/")
+        parent, _, leaf = split[rel]
         head_entry = spine[parent][leaf]
         cached = entries.get(rel)
         if cached is not None and verdicts.get(rel) == "clean" and (cached.mode, cached.sha) == (head_entry[0], head_entry[1]):
@@ -233,8 +234,10 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     run_id and measures `paths` unioned with the run's own recorded write set (`_run_landing_paths`), so a re-run re-measures the current landing set; a
     path outside both stays unmeasured. A recorded-set path that is not in `paths` and is unchanged from base
     (`_unchanged_from_base`) is left out of the measure, so an untouched filter-driven asset is never
-    checked in. A withheld path and an untracked gitignored path are dropped from that union and never read. Raises `MeasuredRevRefused` for no HEAD, an unmeasurable test reach, a
-    path outside the repo, a directory, glob or submodule path in `paths`, or an unsupported checkin filter.
+    checked in; the test-reach scan still covers it. A withheld path and an untracked gitignored path are
+    dropped from that union and never read. Raises `MeasuredRevRefused` for no HEAD, an unmeasurable test
+    reach, a path outside the repo, a directory, glob or submodule path in `paths`, or an unsupported
+    checkin filter.
     `repo_root` defaults to the current directory."""
     root = Path(repo_root) if repo_root is not None else Path.cwd()
     # Trap: called for its ValueError on an unsafe run_id, so `_run_owning_root` never stats a path built from it.

@@ -19,6 +19,7 @@ from coordinator_core.rulings.contract import (
     Refusal,
     Ruling,
 )
+from coordinator_core.session import record_homes
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 
@@ -29,7 +30,7 @@ def register_dir(worktree_root: Path | str) -> Path:
 
 
 DECISION_DIRS = ("docs/decisions", "coordinator/docs/decisions")
-APM_DIR = "state/apm-rulings"
+APM_DIR = record_homes.home_rel("apm-rulings")
 PROSE_ONLY_OWED = "prose-only-owed"
 
 _STATUS_ACCEPTED_RE = re.compile(r"^status:[ \t]*['\"]?accepted['\"]?[ \t]*$", re.MULTILINE)

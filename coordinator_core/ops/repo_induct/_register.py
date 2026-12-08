@@ -7,10 +7,11 @@ from pathlib import Path
 from coordinator_core import machine_resolver
 from coordinator_core.ops.fleet import _memo_resolver
 from coordinator_core.ops.repo_induct._contract import StepRecord, make_step
+from coordinator_core.session import record_homes
 
 REGISTER_STEP = "register_repo_key"
 RECEIVER_STEP = "receiver_inbox"
-INBOX_PARTS = ("state", "cross-repo", "inbox")
+INBOX_PARTS = tuple(record_homes.home_rel("cross-repo").split("/")) + ("inbox",)
 
 
 def _canon(path: str | os.PathLike[str]) -> str:

@@ -18,6 +18,7 @@ import json
 import re
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence, Union
+from coordinator_core.session import record_homes
 
 KIND_MISSING_PM_TURN = "missing_pm_turn"
 KIND_NON_OVERRIDE_PM_TURN = "non_override_pm_turn"
@@ -83,7 +84,7 @@ _LESSON_ID_RE = re.compile(
     r"""(\d{4}-\d{2}-\d{2}-[A-Za-z0-9._-]+|LSN-[A-Za-z0-9._-]+)""",
     re.IGNORECASE | re.MULTILINE,
 )
-_LESSON_ROOTS = ("state/lessons", "state/lessons-outbox", "archive/lessons", "archive/lessons-archived")
+_LESSON_ROOTS = (record_homes.home_rel("lessons"), "state/lessons-outbox", "archive/lessons", "archive/lessons-archived")
 
 
 def _contained(root: Path, rel: str) -> Optional[Path]:

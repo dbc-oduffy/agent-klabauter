@@ -20,6 +20,7 @@ from typing import Callable, Dict, List, Optional
 
 from coordinator_core.ipc import register_op, CallerFacingValidationError
 from coordinator_core.ops.claude_home_census import Walk, measure
+from coordinator_core.session import record_homes
 
 DEFAULT_BUDGET_MS = 50
 MAX_BUDGET_MS = 400
@@ -251,7 +252,7 @@ def default_roots(repo_root: Optional[Path] = None) -> List[Root]:
         roots.append(Root("scratch_root", Path(configured), depth=2, owner_from_path=True))
     if repo:
         roots.append(Root("coordinator-local", repo / ".coordinator-local", depth=2, repo=repo_name))
-        roots.append(Root("warp", repo / "state" / "warp", repo=repo_name))
+        roots.append(Root("warp", repo / record_homes.home_rel("warp"), repo=repo_name))
     try:
         from coordinator_core.warm.door_credential import warm_dir
 

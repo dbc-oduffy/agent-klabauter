@@ -77,7 +77,9 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 from coordinator_core.ops.dispatch_emit.grind_commit_contract import ALREADY_LANDED_KEY
 from coordinator_core.ops.dispatch_emit.halt_gap_reverify_closure import closed_by_reverify
 from coordinator_core.ops.dispatch_emit.halted_run_route import halted_refusal, route_suffix
-from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_WITHHELD_PARAM, _posix as _norm_rel
+from coordinator_core.ops.dispatch_emit.ledger_recovery import (
+    RECOVERY_RECORD_PARAM, RECOVERY_WITHHELD_PARAM, _posix as _norm_rel, persist_engine_record,
+)
 from coordinator_core.ops.dispatch_emit.refire_inherited_scope import (
     ORIGIN_PREDECESSOR_WITHHELD,
     inherited_scope,
@@ -104,6 +106,7 @@ _PARAM_FIELDS = (
     Field("run_token", "nonempty_str"),
     Field("ledger_verdict", "dict"),
     Field(RECOVERY_WITHHELD_PARAM, "str_list"),
+    Field(RECOVERY_RECORD_PARAM, "dict"),
     Field(TERMINAL_RESUME_LEDGER_PARAM, "dict"),
     Field(CONSUMED_RETURNS_PARAM, "dict"),
     Field("doc_paths", "str_list"),
@@ -5255,6 +5258,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     recovery_reasons: dict = {}
     mended: set = set()
     if recovery_ids:
+        if ask_run_dir is not None:
+            persist_engine_record(ask_run_dir, recovery_ids, params.get(RECOVERY_RECORD_PARAM))
         recovery_chunks = _recovery_chunks(root, ask_run_dir)
         from coordinator_core.ops.dispatch_emit import credit_gate as _cg, requirements_ledger
 
@@ -5267,13 +5272,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if recovery_ids:
         recovery_reasons, unbacked = _recovery_backing(recovery_chunks, recovery_ids)
         if unbacked:
-            return _error(
-                f"params.{RECOVERY_WITHHELD_PARAM} names chunks the run's recovery.json does not record as "
-                f"exhausted, blocked or held: {', '.join(unbacked)}. Re-run the ledger recovery or "
-                "drop them from the param",
-                refused="recovery-withheld-unbacked",
-                unbacked=unbacked,
-            )
+            from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import recovery_unbacked_error
+
+            return _error(recovery_unbacked_error(unbacked), refused="recovery-withheld-unbacked", unbacked=unbacked)
         withheld_by_gate.update(recovery_reasons)
     recovery_dependents: dict = {}
 

@@ -82,7 +82,9 @@ def test_unbacked_param_refuses(run, entry) -> None:
 
 
 def test_missing_record_refuses_and_param_absent_still_fails_the_row(run) -> None:
-    assert _gate(run)[0]["refused"] == "recovery-withheld-unbacked"
+    refused = _gate(run)[0]
+    assert refused["refused"] == "recovery-withheld-unbacked"
+    assert "workflow.revise" in refused["error"] and "drop them from the param" not in refused["error"]
     refusal = tc._ledger_gate(run[0], run[1], VERDICT)[0]
     assert refusal["refused"] == "ledger-unmet"
 

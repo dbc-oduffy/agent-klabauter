@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.ops.dispatch_emit import rag_health, rag_use
 from coordinator_core.ops.dispatch_emit import stage_rag_gate_op as gate
 
 SESSION = "sess-uephase"
@@ -162,6 +162,42 @@ def test_structural_call_does_not_count_when_the_semantic_lane_is_ok_or_unjudged
     out = env("plan")
     assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
     assert out["ue_phase"]["agents"][0]["structural_calls"] == 1 and out["ue_phase"]["agents"][0]["retrievals"] == 0
+
+
+_REAL_REPO_VERDICT = rag_health.repo_verdict
+
+
+def _real_verdict(env, monkeypatch, tmp_path, block):
+    """Point the real repo_verdict (default args) at a corpus-state under tmp_path carrying `block`."""
+    real = _REAL_REPO_VERDICT
+    home = tmp_path / "rag-home"
+    home.mkdir()
+    (home / "served-repos.json").write_text(json.dumps({"repos": [{"slug": "d", "root": str(env.repo)}]}), encoding="utf-8")
+    (home / "corpus-state.json").write_text(
+        json.dumps({"repos": {"d": {"corpus_health": {"semantic_served_set": {"state": "ok", "reason": "ready"}},
+                                    "semantic_search": block}}}), encoding="utf-8")
+    monkeypatch.setattr(rag_health, "repo_verdict", lambda root, **_kw: real(root, home))
+
+
+_EMPTY = {"verdict": "ok", "reason": "no embed-eligible files", "indexed_files": 0, "eligible_files": 0}
+_CENSUS = {"verdict": "unknown", "reason": "census_in_progress_retry", "indexed_files": 0, "eligible_files": 0}
+
+
+def test_ok_empty_corpus_gives_structural_calls_no_retrieval_credit(env, monkeypatch, tmp_path):
+    _real_verdict(env, monkeypatch, tmp_path, _EMPTY)
+    env.add("a1", "coordinator:plan-author", ["mcp__project-rag__project_code_outline"])
+    out = env("plan")
+    assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
+    assert out["ue_phase"]["semantic_lane_down"] is False
+    assert out["ue_phase"]["agents"][0]["structural_calls"] == 1 and out["ue_phase"]["agents"][0]["retrievals"] == 0
+
+
+def test_in_progress_census_stays_distinct_from_ok_empty_at_the_gate(env, monkeypatch, tmp_path):
+    _real_verdict(env, monkeypatch, tmp_path, _CENSUS)
+    env.add("a1", "coordinator:plan-author", ["mcp__project-rag__project_code_outline"])
+    out = env("plan")
+    assert "halted_by" not in out and out["ue_phase"]["semantic_lane_down"] is True
+    assert out["ue_phase"]["agents"][0]["retrievals"] == 1
 
 
 def test_non_structural_non_ue_call_does_not_count_when_the_semantic_lane_is_down(env, monkeypatch):

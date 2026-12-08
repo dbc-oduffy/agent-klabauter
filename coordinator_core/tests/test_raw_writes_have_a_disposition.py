@@ -203,7 +203,7 @@ _RAW_LITERALS: Tuple[bytes, ...] = (
     b".write_bytes(",
     b"append_line(",
 )
-_RAW_OPEN_RE = re.compile(rb"""open\([^)\n]*['"][wax]b?\+?['"]""")
+_RAW_OPEN_RE = re.compile(rb"""open\([^)\n]*['"][wax](?:b\+?|\+b?)?['"]""")
 _RAW_MODE_RE = re.compile(rb"""mode\s*=\s*['"][wax]""")
 
 #: The scan's compiled form of the vocabulary above, identical in what it
@@ -216,7 +216,7 @@ _BARE_LITERALS: Tuple[bytes, ...] = tuple(lit for lit in _RAW_LITERALS if not li
 _PAREN_ANCHORED_RE = re.compile(
     rb"\((?:"
     + b"|".join(rb"(?<=" + re.escape(lit) + rb")" for lit in _PAREN_LITERALS)
-    + rb"""|(?<=open\()(?=[^)\n]*['"][wax]b?\+?['"])"""
+    + rb"""|(?<=open\()(?=[^)\n]*['"][wax](?:b\+?|\+b?)?['"])"""
     + rb")"
 )
 
@@ -323,6 +323,34 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 #: ============================================================================
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
+    'coordinator_core/bug_blitz/evidence.py': ('ignored-target', 'inline failing-test ids file written into the bug-blitz run directory under the gitignored scratch root, never state/: write_inline_targets'),
+    'coordinator_core/ask_spool/minted_bound.py': ('in-repo-non-state', 'minted-ask spool rewrite through drain._rewrite plus a stdout newline; spool bookkeeping, not a state ledger: main'),
+    'coordinator_core/bash_guards/block_noncanonical_branch_creation.py': ('in-repo-non-state', 'open(os.devnull, "w") sink for a git probe; writes nothing to disk: _git_probe'),
+    'coordinator_core/codex_runner/output.py': ('ignored-target', 'codex run sidecar appended or created in the run dir under the gitignored run scratch, never state/: write_sidecar'),
+    'coordinator_core/codex_runner/usage_ledger_bench.py': ('outside-repo', 'benchmark ledger written under a throwaway temp scratch settings home and removed after the run, never the repo: run_bench'),
+    'coordinator_core/group_em/roll_call_document.py': ('outside-repo', 'roll-call documents (tmp + os.replace) under <settings-home>, never the repo: _write_text_atomic'),
+    'coordinator_core/group_em/roll_call_package.py': ('outside-repo', 'roll-call package export written to an out directory beside the settings-home roll-call record, never state/: _write_bytes'),
+    'coordinator_core/group_em/slot_grant.py': ('outside-repo', 'slot grant receipts and grant records under the settings-home group directory (exclusive create plus atomic_write_bytes), never the repo: _write_receipt'),
+    'coordinator_core/host_hooks/shim.py': ('outside-repo', 'door-fail-open.log row appended under <settings-home>/state via atomic_append, never the repo: _log_fail_open'),
+    'coordinator_core/ops/apm_consult.py': ('ignored-target', 'consult request and answer json (tmp + os.replace) in the per-session consult directory under the gitignored local root, never state/: _submit, _write_answer'),
+    'coordinator_core/ops/dispatch_emit/artifact_delivery.py': ('in-repo-non-state', 'typed artifact outputs copied tmp + os.replace to the destination the row names after PM-authority validation; deliverables, not a state ledger: _copy_atomic'),
+    'coordinator_core/ops/dispatch_emit/ask_route_witness.py': ('in-repo-non-state', 'ask-route witness json written into the run directory record, a per-run artifact, not a state ledger: write_witness'),
+    'coordinator_core/ops/dispatch_emit/emit_failure.py': ('ignored-target', 'engine-ask refusal log appended and tail-trimmed at .coordinator-local/engine-ask-refusals.jsonl, gitignored local, never state/: record_refusal'),
+    'coordinator_core/ops/dispatch_emit/family_availability.py': ('ignored-target', 'family availability marker (tmp + os.replace) under the gitignored local root, a TTL cache, never state/: _write'),
+    'coordinator_core/ops/dispatch_emit/halted_run.py': ('in-repo-non-state', 'halt records via atomic_write_bytes, an exclusive-create run-base record and slot pid file beside the run record, per-run halt markers not a state ledger: write_halt'),
+    'coordinator_core/ops/dispatch_emit/joint_land_receipt.py': ('in-repo-non-state', 'joint-land receipt (tmp + os.replace) and exclusive-create in-flight marker beside the run records, per-landing markers not a state ledger: _write_receipt'),
+    'coordinator_core/ops/dispatch_emit/joint_leg_verdict.py': ('in-repo-non-state', 'joint-leg verdict record (tmp + os.replace) and in-flight marker beside the run records, per-landing markers not a state ledger: _write_record'),
+    'coordinator_core/ops/dispatch_emit/ledger_stale_rerun.py': ('in-repo-non-state', 'stale-rerun record and tmp + os.replace rewrite beside the run record, per-run bookkeeping not a state ledger: _write'),
+    'coordinator_core/ops/dispatch_emit/own_edit_journal.py': ('in-repo-non-state', 'O_APPEND own-edit journal line in the run record directory, a per-run journal not a state ledger: append_entry'),
+    'coordinator_core/ops/dispatch_emit/restore_retired_mint.py': ('in-repo-non-state', 'exclusive-create temp then replace of the restored mint token record beside the run token records, not a state ledger: _restore'),
+    'coordinator_core/ops/dispatch_emit/withheld_patch.py': ('in-repo-non-state', 'withheld patch bytes written into the run record directory, a per-run artifact not a state ledger: write_withheld_patch'),
+    'coordinator_core/ops/research_promote_out.py': ('in-repo-non-state', 'promoted research outputs and provenance copied to the promote target the caller names; deliverables, not a state ledger: promote'),
+    'coordinator_core/ops/workflow_fire/issued_deadline.py': ('ignored-target', 'issued-deadline record (fsynced tmp + replace) in the workflow-fire registry under the gitignored local root, never state/: _atomic_write_fsync'),
+    'coordinator_core/pickup_assemble/apply.py': ('git-internal', 'ledger-resolver source marker written into the session claim directory, claim bookkeeping that cannot route through the seam without recursing: apply'),
+    'coordinator_core/session/engine_route_state.py': ('ignored-target', 'per-session engine failure record (tmp + os.replace) under the gitignored local failure directory, never state/: record_engine_failure'),
+    'coordinator_core/tui_status/status_read_scale.py': ('ignored-target', 'scale-benchmark fire registry fixtures under a throwaway temp base removed after the run, never state/: _seed'),
+    'coordinator_core/warm/fail_open_friction.py': ('ignored-target', 'friction mirror log appended at .coordinator-local/engine-friction.jsonl and tmp + os.replace counter, gitignored local, never state/: append_row'),
+    'coordinator_core/warm/handover.py': ('outside-repo', 'restart marker created in the service directory under <settings-home>, never the repo: _write_restart_marker'),
     'coordinator_core/baton_index.py': ('ignored-target', 'baton index json (tmp + os.replace) at .coordinator-local/baton-index.json, gitignored local cache, never state/: _write'),
     'coordinator_core/engine_failure.py': ('outside-repo', 'engine-unreachable log appended and tail-trimmed under <settings-home>/state, never the repo: write_log, _trim'),
     'coordinator_core/host_hooks/mistral_adapter.py': ('outside-repo', 'advisory .txt files under <settings-home>/unimatrix/vibe-advisories/<session>, never the repo: stash_advisory'),
@@ -430,6 +458,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/git/worktree_sync.py': ('git-internal', 'materializes a landed committed blob into the worktree via tmp + os.replace, the same bytes a git checkout writes; no new content: _sync_one'),
     'coordinator_core/ops/fleet/_memo_push_pending.py': ('ignored-target', 'push-pending record json via tmp + os.replace under the gitignored .coordinator-local/memo-outbox/push-pending, never state/: _write_atomic'),
     'coordinator_core/session/op_dispatch_nag.py': ('ignored-target', 'throttle stamp beside the session lane file in the coordinator-sessions hub, never state/: _throttled'),
+    'coordinator_core/session/external_registry.py': ('outside-repo', 'zero-byte advisory thread-writer lock file opened a+b under <codex-home>/thread-writer-locks/<sid>.lock, never the repo: _hold_codex_writer_lock_if_unheld'),
     'coordinator_core/plan_completion_ledger.py': ('claims-explicitly', 'plan-completion row appended to state/plan-completions.jsonl via atomic append_line, declared through declare_write: append_row'),
     'coordinator_core/agy_grant_guard.py': ('outside-repo', 'tamper marker json at <settings-home>/agy-grant-tamper.json, never the repo: write_marker'),
     'coordinator_core/ops/dispatch_emit/engine_identity.py': ('in-repo-non-state', 'engine-identity.jsonl receipt appended under the run record dir state/warp/<run_id>/: append_receipt'),

@@ -163,6 +163,7 @@ from coordinator_core.ops._brief_premise import (
 )
 from coordinator_core.ops.sizing_intake_contract import read_em_brief
 from coordinator_core.telemetry import op_row_fields
+from coordinator_core.session import record_homes
 
 # Writes per-run staging files (manifest, commit-request) under a run dir, not a stamped artifact.
 GENERATES = []
@@ -4087,7 +4088,7 @@ def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_Pla
     ]
     if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, tshirt, writes):
         return None
-    belt_dir = root / "state" / "warp" / run_id
+    belt_dir = root / record_homes.home_rel("warp") / run_id
     answered_before_stage = (belt_dir / FOUND_FILE).is_file() and (belt_dir / ANSWERS_DIR).is_dir()
     return _gate({
         "run_id": run_id, "slot": slot, "sizing": sizing_rel, "tshirt": tshirt, "writes": writes,

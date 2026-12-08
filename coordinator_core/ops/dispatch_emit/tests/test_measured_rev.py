@@ -517,22 +517,28 @@ def test_unchanged_lfs_asset_in_the_write_set_is_admitted_by_the_handler(lfs_rep
     assert out["sha"] and ASSET not in out["paths"]
 
 
-def test_stat_dirty_unchanged_lfs_asset_in_the_reach_set_never_refuses_the_measure(lfs_repo):
-    """The asset is rewritten with its own bytes (stat-dirty, content-identical): the reach scan may list it,
-    but only the landing set is checked in, so the measure is admitted and its blob list omits the asset."""
-    import time
-
+def test_unchanged_lfs_asset_in_the_reach_set_and_write_set_is_admitted_and_still_reach_scanned(lfs_repo, monkeypatch):
     _reach_repo(lfs_repo)
     asset = "pkg/tests/fixtures/big.uasset"
     (lfs_repo / asset).write_bytes(b"fixture\n")
     _git(lfs_repo, "add", "-A")
     _git(lfs_repo, "commit", "-q", "-m", "fixture asset")
-    time.sleep(1.1)
-    (lfs_repo / asset).write_bytes(b"fixture\n")
-    (lfs_repo / "pkg" / "tests" / "test_a.py").write_bytes(b"def test_a():\n    assert True\n")
-    out = mr.measured_rev("run-lfs-reach", ["pkg/tests/test_a.py"], repo_root=lfs_repo)
-    assert out["paths"] == ["pkg/tests/test_a.py"]
+    test = "pkg/tests/test_a.py"
+    _record_write_set(lfs_repo, "run-lfs-reach", [test, asset])
+    (lfs_repo / test).write_bytes(b"def test_a():\n    assert True\n")
+    seen = {}
+    real = mr.foreign_dirt
+
+    def spy(root, reach, landing):
+        seen["reach"], seen["landing"] = set(reach), set(landing)
+        return real(root, reach, landing)
+
+    monkeypatch.setattr(mr, "foreign_dirt", spy)
+    out = mr.measured_rev("run-lfs-reach", [test], repo_root=lfs_repo)
+    assert out["paths"] == [test]
     assert asset not in out["blobs"] and asset not in out["removed"]
+    assert out["reach_dirt"] == {}
+    assert asset in seen["reach"] and asset in seen["landing"]
 
 
 def test_changed_lfs_asset_in_the_write_set_is_still_refused(lfs_repo):
@@ -548,3 +554,14 @@ def test_a_requested_lfs_asset_is_measured_even_when_unchanged(lfs_repo):
     with pytest.raises(mr.MeasuredRevRefused, match="filter"):
         mr.measured_rev("run-lfs-requested", [ASSET], repo_root=lfs_repo)
 
+
+def test_a_skipped_unchanged_asset_is_neither_touched_nor_a_landing_set_mismatch(lfs_repo):
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    _record_write_set(lfs_repo, "run-lfs-verdict", [ASSET, "edit.txt"])
+    (lfs_repo / "edit.txt").write_bytes(b"new\n")
+    out = mr.measured_rev("run-lfs-verdict", ["edit.txt"], repo_root=lfs_repo)
+    assert ASSET not in mr.touched_paths(lfs_repo, "run-lfs-verdict")
+    assert cov._touched_left(lfs_repo, "run-lfs-verdict", out) == []
+    assert cov.check_verdict(lfs_repo, "run-lfs-verdict", out).verdict == "missing"
+    assert cov._touched_left(lfs_repo, "run-lfs-verdict", {**out, "touched": ["edit.txt", ASSET]}) == [ASSET]

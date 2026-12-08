@@ -35,6 +35,7 @@ from typing import Optional
 
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.combined_landing import _git
+from coordinator_core.session import record_homes
 
 JOINT_TRAILER = "Joint-Land"
 MIN_RUNS = 2
@@ -253,7 +254,7 @@ def _unchanged_base_blob(root: Path, common: Path, run_id: str, path: str, head)
 #: Run record dirs (`ask_contract.record_dir`). trap: a halted run's withheld set carries every record file it
 #: and its earlier attempts wrote, mostly with a print whose blob was never written; each run's halt-record commit
 #: lands them, so a joint code landing never composes one.
-_RUN_RECORD_PREFIXES = ("state/warp/", "scratch/warp/")
+_RUN_RECORD_PREFIXES = (record_homes.home_rel("warp") + "/", "scratch/warp/")
 
 
 def _is_record_path(path: str) -> bool:

@@ -6,8 +6,9 @@ from coordinator_core import sizing_assemble
 from coordinator_core.ceremony_common.cli_dispatch import invoke_cli_main
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.ops.dispatch_emit.ask_contract import scout_assemble_argv
+from coordinator_core.session import record_homes
 
-SIZINGS_PARTS = ("state", "sizings")
+SIZINGS_PARTS = tuple(record_homes.home_rel("sizings").split("/"))
 
 
 def _text_param(params: dict, key: str, *, required: bool) -> str:
