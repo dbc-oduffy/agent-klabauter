@@ -385,6 +385,27 @@ def is_non_em_worker_payload(payload) -> bool:
                 return True
             if warp_live.live_run_for_session(root, parent) is not None:
                 return True
+        # Broker receipt proof: a headless workflow agent receipt naming this session as its
+        # native thread under another session's broker root (the muse-workflow multiplexor
+        # registers no registry row for its workers, so the receipt is the durable record).
+        try:
+            import json as _json
+
+            base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
+            if base.is_dir():
+                receipts = sorted(base.glob("*/agents/*/process.json"),
+                                  key=lambda p: p.stat().st_mtime, reverse=True)[:64]
+                for receipt_path in receipts:
+                    try:
+                        receipt = _json.loads(receipt_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    broker = receipt.get("broker_root_session_id")
+                    if (receipt.get("native_thread_id") == session_id
+                            and isinstance(broker, str) and broker and broker != session_id):
+                        return True
+        except Exception:
+            pass
         # An executor main session editing directly: its own live run, submitted by another
         # session, is durable proof it is a worker of that run, not an EM.
         live = warp_live.live_run_for_session(root, session_id)
