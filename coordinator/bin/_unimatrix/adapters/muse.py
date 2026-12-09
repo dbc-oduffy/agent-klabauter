@@ -311,10 +311,13 @@ def roster_row(sid, shown=None) -> dict:
         if name and other != sid and (name == other_name or name in (
                 other, f"muse-{other}", registered_name("muse", other))):
             name = None
+    workspace = _read(_native_record(sid)).get("workspace_label")
+    if isinstance(workspace, str) and workspace:
+        base["workspace"] = workspace
     if not name or name == base["name"]:
         return base
     aliases = [a for a in dict.fromkeys((base["name"], f"muse-{sid}")) if a != name]
-    return {"name": name, "vendor": "muse", "target": sid, "aliases": aliases}
+    return {**base, "name": name, "vendor": "muse", "target": sid, "aliases": aliases}
 
 
 def sid_for_name(name) -> "str | None":
@@ -328,11 +331,23 @@ def sid_for_name(name) -> "str | None":
     return None
 
 
+def _is_exec_root(sid) -> bool:
+    """True when the native record marks this root launch_excluded (an `exec` worker, not a peer)."""
+    return _read(_native_record(sid)).get("target_eligibility") == _ELIGIBILITY["exec"]
+
+
 def discover_peers() -> list:
     live = []
     for path in sorted(_legs().glob("*.json")):
         sid = path.stem
         if not canonical_session_uuid(sid):
+            continue
+        if _is_exec_root(sid):
+            # An engine-fired exec worker is not a peer session: retire its leg so the roster
+            # counts only interactive roots, on this box and in the mirror it feeds.
+            with _lock(sid):
+                if _is_exec_root(sid):
+                    _retire(path)
             continue
         if _owner(sid):
             live.append(sid)
@@ -465,6 +480,8 @@ async def deliver(peer, text) -> "str | dict":
 
 def _write_leg(sid, pid, birth, record, windows_tui=False) -> bool:
     """Write the enrollment row for a verified root; the caller holds `_lock(sid)` and has found no live owner."""
+    if not windows_tui and _read(record).get("target_eligibility") == _ELIGIBILITY["exec"]:
+        return False
     if (not windows_tui and not _verified_root(sid, pid)) or proc.proc_start(pid) != birth:
         return False
     path = _legs() / f"{sid}.json"
