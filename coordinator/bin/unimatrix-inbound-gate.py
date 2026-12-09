@@ -5,9 +5,9 @@ For each far box in the signed membership roster, ssh to it over its `unimatrix-
 its control key (`~/.ssh/unimatrix_control_<box>`; the relay key is a forced command and cannot run a
 shell) and run its `unimatrix-send` to a live local session with a unique probe line, then poll this
 box's relay `receipts <session-id> <since>` for a new delivery digest within a per-box poll budget. One
-line per box: `arrived`, `queued-then-delivered` or `missing` (with the hop that lost it). Every box is
+line per box: `arrived`, `queued-then-arrived` or `missing` (with the hop that lost it). Every box is
 probed and printed. With the machine-local key `unimatrix.inbound_gate_boxes` unset, one arrived or
-queued-then-delivered box passes. With it set, every listed box must pass and the others print
+queued-then-arrived box passes. With it set, every listed box must pass and the others print
 `[not required]`. Exit 1 names the missing boxes that failed the gate; exit 2 when the roster is unusable
 or no local target session exists.
 
@@ -57,7 +57,7 @@ _FAR_SEND_PATH = "$H/bin/unimatrix-send"
 REQUIRED_KEY = "unimatrix.inbound_gate_boxes"
 
 ARRIVED = "arrived"
-QUEUED = "queued-then-delivered"
+QUEUED = "queued-then-arrived"
 MISSING = "missing"
 
 # ssh's own connect-timeout stderr; the runner's TimeoutExpired (a hung command) never matches, so a probe is not resent.

@@ -1,6 +1,7 @@
 """workflow.revise widens a staged run's footprint through an engine-written row on the sizing's plan spine
-(a governed plan, so the row must pass the governed row schema) when a note, add_paths or withhold_paths
-names a path the footprint lacks; with no plan the refusal and its route stay."""
+(a governed plan, so the row must pass the governed row schema) when add_paths or withhold_paths
+names a path the footprint lacks; with no plan an ordinary path is recorded as a widen and an edit-guarded
+(doctrine) path is refused with its route. A note itself never widens."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
+from coordinator_core.ops.dispatch_emit import in_run_widen
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from pathlib import Path
 
@@ -19,6 +21,7 @@ PLAN_REL = "docs/plans/2026-11-02-p.md"
 INSIDE = "pkg/inside.py"
 OUTSIDE = "pkg/outside.py"
 OTHER = "pkg/other.py"
+GUARDED = "AGENTS.md"
 
 _PLAN = """---
 title: p
@@ -49,7 +52,7 @@ grouping_approvals:
 
 def _make(tmp_path, *, plan: bool):
     (tmp_path / ".git").mkdir()
-    for rel in (INSIDE, OUTSIDE, OTHER):
+    for rel in (INSIDE, OUTSIDE, OTHER, GUARDED):
         f = tmp_path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("x = 1\n", encoding="utf-8")
@@ -92,7 +95,7 @@ def _footprint(repo):
 
 
 def test_note_naming_an_outside_file_writes_a_row_and_is_stored(repo) -> None:
-    reply = _call(repo, note=f"also fix {OUTSIDE}")
+    reply = _call(repo, add_paths=[OUTSIDE], note=f"also fix {OUTSIDE}")
     assert reply["ok"] is True and "note" in reply["applied"]
     assert not [r for r in reply["refused"] if r.get("input") == "note"]
     (row,) = [r for r in _spine(repo) if r["id"] != "C1"]
@@ -126,20 +129,34 @@ def test_a_covered_note_writes_no_row(repo) -> None:
 
 
 def test_two_widenings_mint_distinct_row_ids(repo) -> None:
-    _call(repo, note=f"also fix {OUTSIDE}")
-    _call(repo, note=f"also fix {OTHER}")
+    _call(repo, add_paths=[OUTSIDE], note=f"also fix {OUTSIDE}")
+    _call(repo, add_paths=[OTHER], note=f"also fix {OTHER}")
     ids = [r["id"] for r in _spine(repo)]
     assert len(ids) == 3 and len(set(ids)) == 3
 
 
-def test_no_plan_still_refuses_note_with_the_route(bare_repo) -> None:
-    reply = _call(bare_repo, note=f"also fix {OUTSIDE}")
-    (entry,) = [r for r in reply["refused"] if r.get("input") == "note"]
-    assert entry["paths"] == [OUTSIDE] and "add-task" in entry["reason"]
+def test_a_note_alone_never_writes_a_row(repo) -> None:
+    reply = _call(repo, note=f"also fix {OUTSIDE}")
+    assert reply["ok"] is True and "footprint_widened" not in reply
+    assert [r["id"] for r in _spine(repo)] == ["C1"]
+    assert rl.read_notes(rl.run_dir(repo, RUN)) == [f"also fix {OUTSIDE}"]
+
+
+def test_no_plan_still_refuses_a_doctrine_verbatim_with_the_route(bare_repo) -> None:
+    reply = _call(bare_repo, verbatim=f"widen the footprint to {GUARDED}")
+    (entry,) = [r for r in reply["refused"] if r.get("input") == "verbatim"]
+    assert entry["paths"] == [GUARDED] and "add-task" in entry["reason"]
     assert rl.read_notes(rl.run_dir(bare_repo, RUN)) == []
 
 
+def test_no_plan_records_an_ordinary_add_path_as_a_widen(bare_repo) -> None:
+    reply = _call(bare_repo, add_paths=[OUTSIDE])
+    assert "error" not in reply
+    assert reply["footprint_widened"] == [{"row": "revise", "paths": [OUTSIDE]}]
+    assert OUTSIDE in in_run_widen.widened_paths(rl.run_dir(bare_repo, RUN))
+
+
 def test_no_plan_still_refuses_add_paths_and_withhold(bare_repo) -> None:
-    assert "new ask" in _call(bare_repo, add_paths=[OUTSIDE])["error"]
+    assert "new ask" in _call(bare_repo, add_paths=[GUARDED])["error"]
     with pytest.raises(rl.LedgerRefused, match="follow-up ask"):
-        rl.revise(bare_repo, RUN, withhold_paths=[{"path": OUTSIDE, "reason": "r"}])
+        rl.revise(bare_repo, RUN, withhold_paths=[{"path": GUARDED, "reason": "r"}])

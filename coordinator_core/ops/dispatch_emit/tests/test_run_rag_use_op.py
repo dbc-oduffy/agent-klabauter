@@ -122,6 +122,63 @@ def test_headless_receipt_keeps_unknown_workers_out_of_measured_totals(env, monk
     assert unknown["headless_evidence"]["backend"] == "codex"
 
 
+FIRE = "4154a18d" + "0" * 24
+
+
+def _fire_record(env, **over):
+    record = {"fire_id": FIRE, "run_id": RUN_ID, "state": "exited", "exit_code": 1, "outcome": "failed",
+              "outcome_basis": "headless executor error", "error": "RuntimeError: refused before sizing",
+              "status_checked_at": 1.5, "result": {"sizing": None}, **over}
+    registry = env.tmp / "repo" / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    registry.mkdir(parents=True, exist_ok=True)
+    path = registry / f"{FIRE}.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+def _headless(monkeypatch, workers):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run, **kw: (
+        headless_transcript.HeadlessEvidence(FIRE, "codex", tuple(workers))
+    ))
+
+
+def test_pre_sizing_terminal_status_is_reported_apart_and_unchanged(env, monkeypatch):
+    env.tmp.joinpath("repo").mkdir(exist_ok=True)
+    path = _fire_record(env)
+    before = path.read_bytes()
+    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 0}])
+
+    out = env(session_id="no-claude-session")
+
+    assert out["terminal_status"] == {
+        "fire_id": FIRE, "state": "exited", "exit_code": 1, "outcome": "failed",
+        "outcome_basis": "headless executor error", "error": "RuntimeError: refused before sizing",
+        "status_checked_at": 1.5, "pre_sizing": True, "source": "fire_record"}
+    assert "halted_by" in out and "terminal_status" not in out["halted_by"]
+    assert "terminal_status" not in out["rag_use"] and "terminal_status" not in out["headless_evidence"]
+    assert path.read_bytes() == before
+
+
+def test_sized_fire_is_not_pre_sizing_and_unreadable_run_keeps_terminal_status(env, monkeypatch):
+    _fire_record(env, result={"sizing": "state/sizings/x.yaml"})
+    _headless(monkeypatch, [{"agent_id": "u", "label": "u", "agent_type": "coordinator:scout",
+                             "rag_calls": None, "reason": "incomplete transcript"}])
+
+    out = env(session_id="no-claude-session")
+
+    assert out["error"] == "transcript_unreadable"
+    assert out["terminal_status"]["pre_sizing"] is False
+    assert out["terminal_status"]["exit_code"] == 1
+
+
+def test_missing_fire_record_omits_terminal_status(env, monkeypatch):
+    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 1}])
+
+    assert "terminal_status" not in env(session_id="no-claude-session")
+
+
 def _ue(env, monkeypatch, ue=True):
     monkeypatch.setattr(rag_use, "is_ue_repo", lambda _root: ue)
     env.state["tier"] = "ue"
@@ -282,6 +339,111 @@ def test_non_ue_repo_has_no_breakdown(env, monkeypatch):
     assert "ue_retrieval" not in env()
 
 
+def _fire_reader(monkeypatch, evidence):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    calls: list[dict] = []
+
+    def read(root, run, **kw):
+        calls.append({"run": run, **kw})
+        return evidence
+
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", read)
+    return calls
+
+
+def _fire_worker(agent_id, calls):
+    return {"agent_id": agent_id, "label": agent_id, "agent_type": "coordinator:scout", "rag_calls": calls}
+
+
+def test_explicit_fire_reads_only_that_fire_despite_a_same_run_legacy_dir(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 3)
+    calls = _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(FIRE, "codex", (_fire_worker("f1", 1),)))
+
+    out = env(headless_fire_id=FIRE)
+
+    assert calls == [{"run": RUN_ID, "expected_fire": FIRE}]
+    assert [r["agent_id"] for r in out["rag_use"]["agents"]] == ["f1"]
+    assert out["rag_use"]["totals"]["rag_calls"] == 1
+    assert out["headless_evidence"]["fire_id"] == FIRE
+
+
+def test_unavailable_explicit_fire_is_typed_and_carries_no_legacy_rows(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 3)
+    calls = _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no such fire record"))
+
+    out = env(headless_fire_id=FIRE)
+
+    assert calls == [{"run": RUN_ID, "expected_fire": FIRE}]
+    assert out["error"] == "transcript_unreadable"
+    assert out["unavailable_reason"] == gate.FIRE_UNAVAILABLE and out["headless_fire_id"] == FIRE
+    assert FIRE in out["reason"] and "no such fire record" in out["reason"]
+    assert "rag_use" not in out and "legacy1" not in json.dumps(out)
+
+
+def test_broker_pinned_fire_judges_its_own_counts_not_the_legacy_directory(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 3)
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(
+        FIRE, "codex", (_fire_worker("f1", 2), _fire_worker("f2", 0))))
+
+    out = env(headless_fire_id=FIRE)
+
+    assert out["rag_use"]["totals"]["rag_calls"] == 2
+    assert [r["agent_id"] for r in out["halted_by"]["agents"]] == ["f2"]
+
+
+def test_unpinned_call_still_reads_the_legacy_directory_first(env, monkeypatch):
+    env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 3)
+    calls = _fire_reader(monkeypatch, None)
+
+    out = env()
+
+    assert calls == []
+    assert [r["agent_id"] for r in out["rag_use"]["agents"]] == ["legacy1"]
+    assert out["rag_use"]["totals"]["rag_calls"] == 3
+
+
+def _same_run_registry(env, readable, unread=None, *, unread_kind="oversized"):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    registry = env.tmp / "repo" / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    lane = registry / "owners" / "session-1" / "_legacy"
+    lane.mkdir(parents=True, exist_ok=True)
+    for fire in readable:
+        (registry / f"{fire}.json").write_text(json.dumps({"run_id": RUN_ID}), encoding="utf-8")
+    for fire in unread or ():
+        body = "{changed" if unread_kind == "changed" else json.dumps(
+            {"run_id": RUN_ID, "pad": "x" * (headless_transcript._RECORD_BYTES + 1)})
+        (registry / f"{fire}.json").write_text(body, encoding="utf-8")
+        (lane / fire).write_text(json.dumps({"fire_id": fire, "run_id": RUN_ID}), encoding="utf-8")
+
+
+def test_unpinned_two_readable_same_run_records_are_refused_as_ambiguous(env):
+    _same_run_registry(env, ["a" * 32, "b" * 32])
+
+    out = env()
+
+    assert out["error"] == "transcript_unreadable" and "multiple matching headless fires" in out["reason"]
+    assert "rag_use" not in out
+
+
+@pytest.mark.parametrize("kind", ["oversized", "changed"])
+def test_unpinned_readable_record_beside_an_unreadable_same_run_record_is_unproven_not_ambiguous(env, kind):
+    _same_run_registry(env, ["a" * 32], ["e" * 32], unread_kind=kind)
+
+    out = env()
+
+    assert out["error"] == "transcript_unreadable"
+    assert "ownership unproven" in out["reason"] and "multiple" not in out["reason"]
+    assert "rag_use" not in out and "headless_evidence" not in out
+
+
 def test_op_is_registered_compute_only_and_scoped():
     from coordinator_core.op_scopes import _OP_KEY_SCOPE
     from coordinator_core.ops._registry_map import OP_MODULE_MAP as reg
@@ -289,3 +451,95 @@ def test_op_is_registered_compute_only_and_scoped():
     assert OP_CLASSIFICATION["dispatch.run_rag_use"] is OpClass.COMPUTE_ONLY
     assert _OP_KEY_SCOPE["dispatch.run_rag_use"] == "common_dir"
     assert reg["dispatch.run_rag_use"] == "coordinator_core.ops.dispatch_emit.run_rag_use_op"
+
+
+def test_terminal_status_refuses_an_oversized_or_foreign_fire_record(env, monkeypatch):
+    env.tmp.joinpath("repo").mkdir(exist_ok=True)
+    root = str(env.tmp / "repo")
+    path = _fire_record(env)
+    assert op._terminal_status(root, FIRE)["fire_id"] == FIRE
+    path.write_text(json.dumps({"fire_id": "e" * 32, "pad": "x" * (op._TERMINAL_BYTES + 1)}), encoding="utf-8")
+    assert op._terminal_status(root, FIRE) is None
+    path.write_text(json.dumps({"fire_id": "e" * 32, "state": "exited"}), encoding="utf-8")
+    assert op._terminal_status(root, FIRE) is None
+
+
+def test_terminal_status_refuses_a_record_that_changes_during_the_read(env, monkeypatch):
+    env.tmp.joinpath("repo").mkdir(exist_ok=True)
+    root = str(env.tmp / "repo")
+    path = _fire_record(env)
+    import os
+    real_fstat = os.fstat
+    calls = []
+
+    def fstat(fd):
+        st = real_fstat(fd)
+        calls.append(st)
+        if len(calls) == 2:
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid,
+                                   st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime),
+                                   st.st_atime_ns, st.st_mtime_ns + 1, st.st_ctime_ns))
+        return st
+
+    monkeypatch.setattr(op.headless_transcript.os, "fstat", fstat)
+    status, error = op._terminal_record(root, FIRE)
+    assert status is None and error["error"] == "terminal_record_unreadable"
+    assert "changed during the read" in error["reason"]
+
+
+def test_a_conflicting_embedded_fire_id_is_typed_and_never_returned_under_the_requested_name(env, monkeypatch):
+    path = _fire_record(env)
+    other = "e" * 32
+    path.write_text(json.dumps({"fire_id": other, "state": "exited", "exit_code": 0}), encoding="utf-8")
+    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 0}])
+
+    out = env(session_id="no-claude-session")
+
+    assert "terminal_status" not in out
+    assert out["terminal_status_error"]["error"] == "terminal_record_conflict"
+    assert out["terminal_status_error"]["fire_id"] == FIRE and out["terminal_status_error"]["embedded_fire_id"] == other
+    assert "rag_use" in out
+
+
+def test_a_record_without_an_embedded_fire_id_is_a_typed_conflict(env):
+    path = _fire_record(env)
+    path.write_text(json.dumps({"state": "exited"}), encoding="utf-8")
+
+    status, error = op._terminal_record(str(env.tmp / "repo"), FIRE)
+
+    assert status is None and error["error"] == "terminal_record_conflict" and error["embedded_fire_id"] is None
+
+
+def test_an_oversized_terminal_record_is_typed_unreadable_not_silent(env, monkeypatch):
+    path = _fire_record(env)
+    path.write_text(json.dumps({"fire_id": FIRE, "pad": "x" * (op._TERMINAL_BYTES + 1)}), encoding="utf-8")
+    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 0}])
+
+    out = env(session_id="no-claude-session")
+
+    assert "terminal_status" not in out
+    assert out["terminal_status_error"]["error"] == "terminal_record_unreadable"
+    assert "evidence byte bound" in out["terminal_status_error"]["reason"]
+    assert "rag_use" in out
+
+
+def test_a_stability_refused_journal_with_an_identity_ok_record_keeps_terminal_status_beside_the_error(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    _fire_record(env)
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(
+        FIRE, "codex", (), "journal.jsonl changed during the read"))
+
+    out = env(headless_fire_id=FIRE)
+
+    assert out["error"] == "transcript_unreadable" and "changed during the read" in out["reason"]
+    assert out["terminal_status"]["fire_id"] == FIRE and out["terminal_status"]["source"] == "fire_record"
+    assert "terminal_status_error" not in out
+
+
+def test_a_missing_terminal_record_is_neither_status_nor_error(env, monkeypatch):
+    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 1}])
+
+    out = env(session_id="no-claude-session")
+
+    assert "terminal_status" not in out and "terminal_status_error" not in out

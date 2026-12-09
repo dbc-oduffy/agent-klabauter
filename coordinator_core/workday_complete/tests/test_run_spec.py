@@ -4,12 +4,14 @@ from __future__ import annotations
 import importlib
 import itertools
 import json
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from coordinator_core.authz.dispatchable import ASSEMBLER_DISPATCHABLE
-from coordinator_core.ceremony_common.run import decide, envelope as envelope_mod
+from coordinator_core.ceremony_common.run import decide, driver, envelope as envelope_mod
 from coordinator_core.ceremony_common.run.contract import (
     HANDBACK_DISPOSITIONS,
     NARRATION_DENY_LIST,
@@ -50,6 +52,30 @@ def _all_steps(flags=None):
         env = {"directives": _directives(verdict, goals)}
         steps += envelope_mod.steps_from_envelope(env, stage_of=run_spec.stage_of, costs=run_spec.COSTS)
     return steps
+
+
+def test_registered_launch_segments_receive_flags_and_run_context(tmp_path, monkeypatch):
+    run = SimpleNamespace(
+        repo_root=tmp_path,
+        date=date(2026, 12, 9),
+        flags={"--for-date": "2026-11-27", "--only": True, "--no-push": True},
+        envelope=None,
+    )
+    steps = {}
+
+    def collect(_run, _spec, owed, _skipped, _table, **_kwargs):
+        steps.update((step.id, step) for step in owed)
+
+    monkeypatch.setattr(driver, "_rows", lambda _run: [])
+    monkeypatch.setattr(driver, "_run_batch", collect)
+    driver._run_segments(run, run_spec.SPEC, {})
+
+    assert steps[run_spec.ENVELOPE_STEP_ID].args == (
+        "brief", "--for-date", "2026-11-27", "--only", "--no-push",
+    )
+    assert json.loads(steps["register_stall_report"].args[0]) == {"today": "2026-12-09"}
+    assert steps["check_auto_memory_drained"].args == ("--root", str(tmp_path))
+    assert "day_coverage_sweep" not in steps
 
 
 def test_manifest_equals_dispatch_row_and_barewords_resolve():

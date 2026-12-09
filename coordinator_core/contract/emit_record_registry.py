@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
 from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.session import record_homes
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCHEMA_DIR = _REPO / "coordinator_core" / "frontmatter" / "schemas"
@@ -51,19 +52,19 @@ _AUTHORED_GLOBS: Dict[str, Tuple[List[str], str]] = {
         "schema applies_to plus authored: coordinator/docs/decisions holds DR-<AREA>-NNN records",
     ),
     "lesson-entry": (
-        ["state/lessons/*.yaml", "archive/lessons/*/*.yaml"],
+        [f"{record_homes.home_rel('lessons')}/*.yaml", "archive/lessons/*/*.yaml"],
         "schema applies_to plus authored: closed lessons live under archive/lessons/<bucket>/",
     ),
     "bug-backlog": (
-        ["state/bug-backlog/*.yaml", "archive/bug-backlog/*/*.yaml"],
+        [f"{record_homes.home_rel('bug-backlog')}/*.yaml", "archive/bug-backlog/*/*.yaml"],
         "schema applies_to plus authored: closed entries live under archive/bug-backlog/<bucket>/",
     ),
     "debt-backlog": (
-        ["state/debt-backlog/*.yaml", "archive/debt-backlog/*/*.yaml"],
+        [f"{record_homes.home_rel('debt-backlog')}/*.yaml", "archive/debt-backlog/*/*.yaml"],
         "schema applies_to plus authored: closed entries live under archive/debt-backlog/<bucket>/",
     ),
     "improvement-queue": (
-        ["state/improvement-queue/*.yaml", "archive/improvement-queue/*/*.yaml"],
+        [f"{record_homes.home_rel('improvement-queue')}/*.yaml", "archive/improvement-queue/*/*.yaml"],
         "schema applies_to plus authored: closed entries live under archive/improvement-queue/<bucket>/",
     ),
     "research-synthesis": (
@@ -125,7 +126,7 @@ _AUTHORED_TYPES: Dict[str, dict] = {
         },
     },
     "audit": {
-        "path_globs": ["state/audits/*.md", "state/audits/*/README.md"],
+        "path_globs": [f"{record_homes.home_rel('audits')}/*.md", f"{record_homes.home_rel('audits')}/*/README.md"],
         "exclude_globs": [],
         "path_globs_source": "authored: no schema; searched by doc_type filter",
         "identity": {"from": "path"},

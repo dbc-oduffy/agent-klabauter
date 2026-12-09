@@ -34,8 +34,13 @@ def append_refusal_log(root: Path, entry: dict) -> bool:
     return True
 
 
-def record(root: Path, run_id: str, *, sizing_rel: Optional[str], refusal: str, session_id: Optional[str]) -> bool:
+def record(
+    root: Path, run_id: str, *, sizing_rel: Optional[str], refusal: str, session_id: Optional[str],
+    locations: Optional[list] = None,
+) -> bool:
     """Land `refusal` as a `run_failed` halt marker in the run's record dir, then log it in `REFUSAL_LOG_REL`.
+
+    `locations` (a rulings-gate refusal's hits) land in the marker as `ruling_locations`.
 
     True when the marker landed, so the id stays answerable to `dispatch.minted_run` and `read` returns the text.
     A failed log append never turns a landed marker into False.
@@ -44,7 +49,10 @@ def record(root: Path, run_id: str, *, sizing_rel: Optional[str], refusal: str, 
     from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
 
     try:
-        write_halt_marker(record_dir(root, run_id), halted=_RUN_FAILED, sizing_rel=sizing_rel, reason=refusal)
+        write_halt_marker(
+            record_dir(root, run_id), halted=_RUN_FAILED, sizing_rel=sizing_rel, reason=refusal,
+            ruling_locations=locations,
+        )
     except (OSError, ValueError):
         return False
     try:
@@ -58,6 +66,16 @@ def record(root: Path, run_id: str, *, sizing_rel: Optional[str], refusal: str, 
     except OSError:
         pass
     return True
+
+
+def log_housekeeping(root: Path, script_path: str, refusal: str) -> None:
+    """Append `refusal` as one `CHILD FAILED` line naming `script_path` to `state/housekeeping-failures.log` (the log's one writer, `detached_spawn.record_child_failure`); never raises."""
+    try:
+        from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
+
+        record_child_failure(str(root), script_path, exc=RuntimeError(refusal))
+    except Exception:
+        pass
 
 
 def read(root: Path, run_id: str) -> Optional[str]:

@@ -162,6 +162,7 @@ _RESEARCH_WRITES = ["docs/a.md", "docs/b.md"]
 
 
 def _research_sizing(repo, **research):
+    (repo / "docs").mkdir(exist_ok=True)
     _put(repo, route="plan", research={"value_class": "scouts", "appetite": "small", "sources": ["web"], **research})
 
 

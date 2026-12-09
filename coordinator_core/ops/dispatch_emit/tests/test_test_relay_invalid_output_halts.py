@@ -81,12 +81,16 @@ def _replay(monkeypatch, *, manifest, reject=None, host=None, verify_tests=None,
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    script = _floor._script(monkeypatch)
     gate_reply = {
         "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": _floor._RESUME,
         "tshirt": "M", "route": "spec-dispatch", "stage_reply": stage_reply(manifest),
         "resume_phases": {"verdicts": {"review": {"wave": [_floor._CARRIED]}}},
     }
+    monkeypatch.setattr(
+        ask_compose, "compose_time_gate_reply",
+        lambda *_a, **_k: {**gate_reply, "run_id": "run-1", "sizing_path": _floor._SIZING},
+    )
+    script = _floor._script(monkeypatch)
     replies = {
         "gate": gate_reply, "gate-stage": gate_reply, "work:C2": "DONE: C2 wrote docs",
         "review:coordinator:code-reviewer": _floor._prep(1), "reverify": reverify or _floor._GREEN_REVERIFY,

@@ -283,4 +283,4 @@ def test_the_cli_prints_injected_for_the_peer_and_msg_id(monkeypatch, capsys):
 
     monkeypatch.setattr(us, "_router", lambda: Fake())
     assert us.main(["--to", "cx", "hi"]) == 0
-    assert capsys.readouterr().out.strip() == "injected for cx: abc123abc123"
+    assert capsys.readouterr().out.strip() == "queued for cx: abc123abc123"

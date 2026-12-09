@@ -1,9 +1,9 @@
-"""The halt commit lands only the halted run's own hunks of a path a peer run also edits (R4, cases 5-9).
+"""The halt-records commit never stages a product path a peer run also edits (R4 cases 5-9, R6).
 
-Two runs edit one file: the halting run's recorded hunk lands, the live peer's hunk stays in the worktree
-uncommitted and is named under `foreign_hunks`; a hunk with no recorded owner refuses the path naming lines
-and owner. Case 9 (example-game-repo b9c1a5-1 swept run c35e97-2's live driver.py hunks) is the same shape in a
-second repo: the candidate rule reads only the repo's own record root."""
+Two runs edit one product file: the halt commit lands none of it, so neither the halting run's hunk nor the live peer's hunk reaches HEAD and both stay in the worktree
+uncommitted and the path is withheld as `halt-record-commit-refuses-product-path`. A path with no recorded own
+hunk and an unowned hunk is withheld as unproduced. Case 9 (example-game-repo b9c1a5-1 swept run c35e97-2's live driver.py
+hunks) is the same shape in a second repo."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import hunk_provenance, stranded_sibling, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     LEDGER,
     RUN,
@@ -74,24 +75,24 @@ def test_the_halting_runs_hunk_lands_and_the_live_peers_hunk_stays_uncommitted(r
 
     out = _land_only(repo)
 
-    assert SHARED not in out.get("withheld", {}), out
-    assert SHARED in _landed(repo, out, "--name-only")
-    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({8: "OWN"})
+    assert out["withheld"][SHARED] == HALT_PRODUCT_REASON, out
+    assert SHARED not in _landed(repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({})
     assert (repo / SHARED).read_text(encoding="utf-8") == _text({2: "PEER", 8: "OWN"})
-    assert out["foreign_hunks"][SHARED] == [{"lines": "2", "owner": PEER_RUN}]
 
 
-def test_a_path_no_peer_run_records_lands_whole(repo):
+def test_a_path_no_peer_run_records_is_still_product_and_stays_uncommitted(repo):
     _scene(repo, own_recorded=True, peer_recorded=False)
 
     out = _land_only(repo)
 
-    assert SHARED in _landed(repo, out, "--name-only")
-    assert "foreign_hunks" not in out
-    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({2: "PEER", 8: "OWN"})
+    assert out["withheld"][SHARED] == HALT_PRODUCT_REASON, out
+    assert SHARED not in _landed(repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({})
+    assert (repo / SHARED).read_text(encoding="utf-8") == _text({2: "PEER", 8: "OWN"})
 
 
-def test_an_unowned_hunk_is_excluded_naming_unknown_and_the_runs_own_hunk_lands(repo):
+def test_an_unowned_hunk_on_a_product_path_stays_uncommitted_with_the_runs_own_hunk(repo):
     _scene(repo, own_recorded=True, peer_recorded=False)
     baseline = _blob(repo, _text({2: "PEER"}))
     _write(repo, SHARED, _text({2: "PEER", 8: "OWN"}))
@@ -100,10 +101,10 @@ def test_an_unowned_hunk_is_excluded_naming_unknown_and_the_runs_own_hunk_lands(
 
     out = _land_only(repo)
 
-    assert SHARED in _landed(repo, out, "--name-only")
-    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({8: "OWN"})
+    assert out["withheld"][SHARED] == HALT_PRODUCT_REASON, out
+    assert SHARED not in _landed(repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{SHARED}"], repo) == _text({})
     assert (repo / SHARED).read_text(encoding="utf-8") == _text({2: "PEER", 8: "OWN"})
-    assert out["foreign_hunks"][SHARED] == [{"lines": "2", "owner": "unknown"}]
 
 
 def test_a_path_with_no_recorded_own_hunk_and_an_unowned_hunk_is_withheld(repo):
@@ -120,13 +121,13 @@ def test_a_path_with_no_recorded_own_hunk_and_an_unowned_hunk_is_withheld(repo):
     assert SHARED not in _landed(repo, out, "--name-only")
 
 
-def test_case9_example_game_repo_b9c1a5_lands_only_its_own_driver_hunks_not_live_run_c35e97s(repo):
+def test_case9_example_game_repo_b9c1a5_never_sweeps_live_run_c35e97s_driver_hunks_into_a_halt_commit(repo):
     driver, live_peer = "Source/Example-Game-Repo/driver.py", "ask-20261114T203000-c35e97"
     _scene(repo, own_recorded=True, peer_recorded=True, path=driver, peer_run=live_peer)
 
     out = _land_only(repo)
 
-    assert driver in _landed(repo, out, "--name-only")
-    assert _git(["show", f"HEAD:{driver}"], repo) == _text({8: "OWN"})
+    assert out["withheld"][driver] == HALT_PRODUCT_REASON, out
+    assert driver not in _landed(repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{driver}"], repo) == _text({})
     assert (repo / driver).read_text(encoding="utf-8") == _text({2: "PEER", 8: "OWN"})
-    assert out["foreign_hunks"][driver] == [{"lines": "2", "owner": live_peer}]

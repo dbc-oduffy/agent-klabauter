@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytestmark = pytest.mark.complete
@@ -12,6 +14,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_launcher_child_m_plus_chains_
     _CHILD_M_PLUS,
     _HANDOFF,
     _REFIRE,
+    _SIZING,
     _drive,
     _good_chain,
     _script,
@@ -63,3 +66,55 @@ def test_a_second_hop_whose_emit_fails_names_the_refire(tmp_path):
     assert out["r"]["status"] == "failed"
     assert "emit threw" in out["r"]["error"] and _REFIRE in out["r"]["error"]
     assert len(out["calls"]) == 2
+
+
+def _deferred_chain_calls(started_path: str, ask_run_id: str, chain_run: str, handoff_extra: dict | None = None) -> dict:
+    """Run the deferred script's real chain-hop template under node; the first leg started `started_path`, the chain emit names `chain_run`, and `handoff_extra` rides the first hand-off."""
+    import re
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    values = des._chain_follow_values("")
+    values["__RUN_SCRIPT_SUFFIX__"] = json.dumps(".workflow.mjs")
+    chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], des._EMIT_RELAY_JS + des._CHAIN_FOLLOW_JS)
+    chain_path = f"scratch/warp/{chain_run}.workflow.mjs"
+    code = (
+        "const REPO_ROOT = '/r';\nconst RUN_SCRIPT_SUFFIX = '.workflow.mjs';\n"
+        f"const ASK_RUN_ID = {json.dumps(ask_run_id)};\nconst ASK_SCRIPT_PATH = {json.dumps(started_path)};\n"
+        f"const first = {{ ok: true, result: {{ {json.dumps(CHAIN_HANDOFF_KEY)}: {json.dumps({'ask': True, 'sizing_path': _SIZING, **(handoff_extra or {})})} }} }};\n"
+        "const started = [];\nconst _normPath = (p) => p;\n"
+        "const _startLoop = async (p) => { started.push(p); return { ok: true, result: { done: true } }; };\n"
+        f"const agent = async () => ({{ path: {json.dumps(chain_path)}, run_id: {json.dumps(chain_run)}, fire_args: {{}} }});\n"
+        "(async () => {\n" + chain_js + "\n})().then((r) => console.log(JSON.stringify({ r, started })));\n"
+    )
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.spawns_process
+def test_a_sized_ask_started_under_another_id_chains_into_its_own_unstarted_run():
+    out = _deferred_chain_calls("scratch/warp/warp-s-20261208T114000-abc123.workflow.mjs", "ask-r1", "ask-r1")
+    assert "already started" not in json.dumps(out["r"]) and "not a fresh run id" not in json.dumps(out["r"])
+    assert out["started"][-1] == "scratch/warp/ask-r1.workflow.mjs"
+
+
+@pytest.mark.spawns_process
+def test_a_sized_ask_whose_hand_off_names_its_own_script_emits_a_fresh_chained_run():
+    own = {"path": "scratch/warp/ask-r1.workflow.mjs", "run_id": "ask-r1"}
+    out = _deferred_chain_calls("scratch/warp/ask-r1.workflow.mjs", "ask-r1", "warp-s-20261208T114340-858d34", own)
+    assert "not a fresh run id" not in json.dumps(out["r"])
+    assert out["started"] == ["scratch/warp/warp-s-20261208T114340-858d34.workflow.mjs"]
+
+
+@pytest.mark.spawns_process
+def test_a_sized_ask_whose_chain_names_the_script_it_started_is_still_refused():
+    out = _deferred_chain_calls("scratch/warp/ask-r1.workflow.mjs", "ask-r1", "ask-r1")
+    assert "not a fresh run id" in json.dumps(out["r"])
+    assert out["started"] == []

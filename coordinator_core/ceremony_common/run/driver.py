@@ -331,7 +331,12 @@ def _split(items: Any) -> tuple[list[StepSpec], list[tuple[StepSpec, str]]]:
 
 def _segment(source: Any, run: _Run) -> tuple[list[StepSpec], list[tuple[StepSpec, str]]]:
     if callable(source):
-        source = source(repo_root=run.repo_root, today=run.date, ledger_rows=_rows(run))
+        source = source(
+            repo_root=run.repo_root,
+            today=run.date,
+            ledger_rows=_rows(run),
+            flags={**run.flags, "repo_root": run.repo_root, "today": run.date},
+        )
     return _split(source)
 
 

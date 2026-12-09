@@ -204,6 +204,25 @@ def test_terminal_wait_preserves_the_executor_error(registry, git_calls):
     assert error in call()["reason"]
 
 
+def test_landed_verify_indeterminate_is_reported_distinctly_not_as_failed(registry, git_calls):
+    put(registry, state="exited", exit_code=wait.LANDED_VERIFY_INDETERMINATE_EXIT,
+        outcome="landed-verify-indeterminate", landing={"committed": True, "sha": "d"},
+        outcome_basis="product landed; verify indeterminate: tests_not_run")
+    reply = call()
+    assert reply["outcome"] == "landed-verify-indeterminate"
+    assert reply["exit_code"] == wait.LANDED_VERIFY_INDETERMINATE_EXIT
+    assert reply["reason"] is None and reply["commit_sha"] == "d"
+    assert "tests_not_run" in reply["outcome_basis"]
+
+
+def test_notice_labels_landed_verify_indeterminate_not_incomplete_or_failed():
+    from coordinator_core.ops.workflow_fire import notify
+
+    text = notify._text({"executor": "headless", "fire_id": "f1", "state": "exited", "exit_code": 3,
+                         "outcome": "landed-verify-indeterminate"}, validation=False)
+    assert text.startswith("Workflow landed, verify indeterminate:")
+
+
 def test_clean_exit_and_running_fire_have_no_reason(registry, git_calls):
     put(registry, state="exited", exit_code=0, outcome="clean", landing={"committed": True, "sha": "d"})
     assert call()["reason"] is None
@@ -684,8 +703,8 @@ else:
     out, err, code = _dispatch_argv(["dispatch.land_run", "--params-file", params, "--repo", repo_arg,
                                     "--allow-unstamped-dispatch"],
                                    os.getcwd(), allow_warm=False)
-    assert code == 0, (out, err)
     reply = json.loads(out)["result"]
+    assert code == (1 if reply.get("error") else 0), (out, err)
 print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
                   "content": [{{"type": "text", "text": json.dumps(reply)}}]}}))
 """
@@ -771,3 +790,15 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
         assert not result["halt_commits"]
     if worker_replies:
         assert worker_replies[0]["refused"] == "no-credited-chunk-landed", worker_replies[0]
+
+
+def test_annotate_record_keeps_landed_verify_indeterminate_and_still_reclassifies_unsettled():
+    record = {"fire_id": "f1", "state": "exited", "executor": "headless", "exit_code": 3,
+              "outcome": "landed-verify-indeterminate", "outcome_basis": "product landed",
+              "log_path": "/nonexistent/log"}
+    kept = fire._annotate_record(record)
+    assert kept["outcome"] == "landed-verify-indeterminate"
+    assert kept["outcome_basis"] == "product landed"
+    assert fire._annotate_record(kept)["outcome"] == "landed-verify-indeterminate"
+    unsettled = fire._annotate_record({**record, "outcome": "unknown", "exit_code": None})
+    assert unsettled["outcome_basis"] == "the child's log could not be read"

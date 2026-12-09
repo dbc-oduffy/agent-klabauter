@@ -269,3 +269,37 @@ def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = Non
         f"refire would re-run the pass and halt identically: holder unchanged since halt {halted_run_id}: "
         + "; ".join(acts) + ". Perform it and record it, then refire."
     )
+
+
+_MATCHED_HEAD_OUTCOMES = ("DONE", "PARTIAL")
+
+
+def matched_head_leg(
+    row: Mapping, *, outcome: str, edited_paths: Sequence[str], matches_head: bool, targets: Sequence[str],
+    run_leg, record_verdict,
+) -> dict:
+    """The engine's own matched-head test leg for a no-edit row, so its dependents start without an EM step.
+
+    Eligible when `outcome` is DONE or PARTIAL, `edited_paths` is empty, `matches_head` (the row's declared
+    content already equals HEAD) and `targets` names test files. Then `run_leg(targets)` measures them and
+    `record_verdict(result)` records the verdict (`test_verdict.record`'s door). Returns
+    `{ran, row, reason, verdict}`: `ran` False with the typed `reason` when the row is not eligible, the leg
+    raised, or it measured nothing; the caller leaves the row held rather than reading that as a pass."""
+    rid = row.get("id") if isinstance(row, Mapping) else None
+    verdict = {"ran": False, "row": rid, "reason": None, "verdict": None}
+    if str(outcome).upper() not in _MATCHED_HEAD_OUTCOMES:
+        return {**verdict, "reason": f"outcome {outcome!r} is not DONE or PARTIAL"}
+    if edited_paths:
+        return {**verdict, "reason": "the row made edits; its own leg measures them"}
+    if not matches_head:
+        return {**verdict, "reason": "the row's content does not match HEAD"}
+    if not targets:
+        return {**verdict, "reason": "no test targets to measure"}
+    try:
+        result = run_leg(list(targets))
+        if not isinstance(result, Mapping) or not isinstance(result.get("tests_run"), int) or result["tests_run"] <= 0:
+            return {**verdict, "reason": "the matched-head leg measured no test"}
+        recorded = record_verdict(dict(result))
+    except Exception as exc:  # noqa: BLE001 -- a failed leg leaves the row held with its reason, never passed
+        return {**verdict, "reason": f"matched-head leg failed: {exc}"}
+    return {**verdict, "ran": True, "verdict": (recorded or {}).get("test_verdict") if isinstance(recorded, Mapping) else None}

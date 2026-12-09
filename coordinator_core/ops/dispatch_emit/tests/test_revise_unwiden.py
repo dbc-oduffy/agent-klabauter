@@ -272,12 +272,14 @@ def test_note_with_unwiden_still_unwidens_the_named_run_past_an_executing_succes
     assert rl.read_notes(rl.run_dir(repo, RUN)) == ["withdrawing the widen"]
 
 
-def test_a_note_alone_is_still_routed_to_the_executing_run(repo, monkeypatch) -> None:
+def test_a_note_alone_on_a_warp_run_is_kept_on_that_run_and_leaves_the_widen_row(repo, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit import pipeline_run
 
     _widen(repo)
     monkeypatch.setattr(pipeline_run, "executing_run", lambda root, sizing_rel: "pipeline-research-x")
-    assert "error" in _call(repo, note="a plain note")
+    reply = _call(repo, note="a plain note")
+    assert reply["ok"] is True and reply["run_id"] == RUN and "executing_run" not in reply, reply
+    assert rl.read_notes(rl.run_dir(repo, RUN)) == ["a plain note"]
     assert [r["id"] for r in _spine(repo)] == ["C1", "W1"]
 
 

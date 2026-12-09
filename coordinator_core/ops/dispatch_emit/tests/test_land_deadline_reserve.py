@@ -214,13 +214,14 @@ def test_superseded_prefilter_yields_the_same_runs_as_the_unfiltered_scan(tmp_pa
 
 def _ledger_gate_probe(tmp_path, monkeypatch, *, dirt_without_credit):
     import json
+    import types
 
     from coordinator_core.ops.dispatch_emit import land_run, measured_rev, own_checkpoint_paths, requirements_ledger
     from coordinator_core.ops.dispatch_emit import write_baseline
 
     prior_calls = []
-    monkeypatch.setattr(requirements_ledger, "read_ledger", lambda *a, **k: object())
-    monkeypatch.setattr(requirements_ledger, "judge", lambda *a, **k: {"pass": True, "failures": []})
+    monkeypatch.setattr(requirements_ledger, "read_ledger", lambda *a, **k: types.SimpleNamespace(items=()))
+    monkeypatch.setattr(requirements_ledger, "judge", lambda *a, **k: {"pass": True, "failures": [], "open": []})
     monkeypatch.setattr(land_run, "held_revision_refusal", lambda *a, **k: None)
     monkeypatch.setattr(land_run, "_remnant_breach", lambda *a, **k: None)
     monkeypatch.setattr(measured_rev, "measured_rev_drift", lambda *a, **k: [])
@@ -255,3 +256,29 @@ def test_ledger_gate_credits_prior_passes_before_flagging_dirt(tmp_path: Path, m
     refusal, prior_calls = _ledger_gate_probe(tmp_path, monkeypatch, dirt_without_credit=True)
     assert refusal is None
     assert prior_calls == [1]
+
+
+def test_a_land_whose_own_cpu_fits_completes_under_peer_contention(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+
+    monkeypatch.setattr(land_deadline, "LAND_BUDGET_SECS", 0.2)
+    stop = threading.Event()
+
+    def spin() -> None:
+        while not stop.is_set():
+            sum(range(2000))
+
+    peers = [threading.Thread(target=spin, daemon=True) for _ in range(3)]
+    for peer in peers:
+        peer.start()
+    try:
+        with land_deadline.scope():
+            land_deadline.check("land_run.integrity")
+            time.sleep(0.5)
+            land_deadline.check("peer_hunk_gate.sibling_spine")
+            land_deadline.check("land_run.commit")
+    finally:
+        stop.set()
+        for peer in peers:
+            peer.join()

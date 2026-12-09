@@ -113,7 +113,8 @@ RULES: dict[str, Callable[..., Any]] = {
 def _stages(stages: Sequence[str]) -> Callable[..., list[Any]]:
     """A segment source: the manifest's steps for `stages`, owed and cadence-skipped."""
 
-    def build(*, repo_root: Path, today: _dt.date, ledger_rows: Sequence[Mapping[str, Any]]) -> list[Any]:
+    def build(*, repo_root: Path, today: _dt.date, ledger_rows: Sequence[Mapping[str, Any]],
+              flags: Mapping[str, Any] | None = None) -> list[Any]:
         fresh = _latest(ledger_rows, FRESHNESS_STEP)
         freshness = {"stdout": _raw(fresh)} if fresh else None
         kwargs = dict(repo_root=repo_root, today=today, freshness=freshness)

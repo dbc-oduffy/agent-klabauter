@@ -109,8 +109,10 @@ def test_ask_gate_whose_wait_expires_unstarted_replies_the_not_started_code(tmp_
 
 def test_another_heavy_op_on_a_saturated_pool_is_still_refused_without_waiting(tmp_path, monkeypatch):
     _deadlines(monkeypatch, 5.0)
+    monkeypatch.setattr(server, "_op_may_mutate", lambda method: False)
     pool = _ManualPool()
     ctx = _ctx(tmp_path, pool)
+    ctx._classify_stalled_holders = lambda: (["invoke.from_argv", "invoke.from_argv"], [])
 
     out = ctx._pool_dispatch_untimed(_msg(OTHER_HEAVY))
 

@@ -73,7 +73,7 @@ def test_scan_past_the_time_budget_stops_and_fails_open(monkeypatch: pytest.Monk
 
 def test_guard_name_is_not_a_floor_guard() -> None:
     assert pf.GUARD_NAME == "block-em-post-fire-product-write"
-    assert pf.GUARD_NAME not in mp.FLOOR_GUARDS
+    assert pf.GUARD_NAME in mp.FLOOR_GUARDS
 
 
 def test_fired_true_with_a_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -156,6 +156,44 @@ def test_non_product_paths_inside_root(owned, rel) -> None:
     assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False
 
 
+def test_memo_outbox_draft_is_not_product(owned) -> None:
+    assert pf.is_product_path(ROOT + "/.coordinator-local/memo-outbox/d.md", ROOT, "s1") is False
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git push origin main",
+        "git -C /r push && python3 coordinator/bin/percolate-round.py --x 2>&1",
+        "percolate-round --dest y",
+    ],
+)
+def test_publish_only_commands(cmd) -> None:
+    assert pf.is_publish_only(cmd) is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["git push && echo x > coordinator_core/a.py", "git push | tee f", "cat > a.py <<'EOF'\nx\nEOF", "git commit -m x", ""],
+)
+def test_non_publish_commands_are_not_publish_only(cmd) -> None:
+    assert pf.is_publish_only(cmd) is False
+
+
+def test_terminal_prior_fires_need_a_prior_fire_and_no_live_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import flag_em_poll_in_flight as fl
+
+    monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: ["run-1"])
+    monkeypatch.setattr(pf, "live_run_ids", lambda sid, root: [])
+    assert pf.has_terminal_prior_fires(ROOT, "s1") is True
+    monkeypatch.setattr(pf, "live_run_ids", lambda sid, root: ["run-1"])
+    assert pf.has_terminal_prior_fires(ROOT, "s1") is False
+    monkeypatch.setattr(pf, "live_run_ids", lambda sid, root: [])
+    monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: [])
+    assert pf.has_terminal_prior_fires(ROOT, "s1") is False
+    assert pf.has_terminal_prior_fires("", "s1") is False
+
+
 def test_scratch_path_a_live_run_owns_is_product(owned) -> None:
     assert pf.is_product_path(ROOT + "/scratch/x.py", ROOT, "s1") is True
 
@@ -176,16 +214,18 @@ def test_deny_envelope_never_denies_at_any_level(monkeypatch: pytest.MonkeyPatch
     reg.write_text('"coordinator.guard_level" = "%s"\n' % level)
     monkeypatch.setattr(mp, "guard_level", lambda name: level)
     result = pf.deny_envelope()
-    assert result is None or result["hookSpecificOutput"]["permissionDecision"] != "deny"
+    assert result is not None
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert result["guardLevel"] == "floor"
 
 
 def _text(env):
-    return env["hookSpecificOutput"]["additionalContext"]
+    return env["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def _advisory(env):
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert env["guardLevel"] == "log"
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert env["guardLevel"] == "floor"
     return _text(env)
 
 

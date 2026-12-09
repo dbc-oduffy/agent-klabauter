@@ -101,7 +101,8 @@ def supervise(repo: Path, prompt: str, assignment: dict, argv: list[str], *,
         raise ValueError(admitted.reason)
     proc = None
     try:
-        if not slot_grant.check_slot_grant(sid, run, peak_mb=admitted.peak_gib * 1024)[0]:
+        final_granted, grant_record = slot_grant.check_slot_grant(sid, run, peak_mb=admitted.peak_gib * 1024)
+        if not final_granted:
             raise ValueError("Group EM grant does not cover recorded worker peak")
         env = _launch_identity_env(settings_home_child_env(_child_env(False)), provider, sid, argv)
         if provider == "codex":
@@ -121,7 +122,8 @@ def supervise(repo: Path, prompt: str, assignment: dict, argv: list[str], *,
         if on_spawn is not None:
             on_spawn(proc.pid)
         posted = admission_post.post("START", sid, pids=[proc.pid], run=run,
-                                      declared_peak_mb=admitted.peak_gib * 1024)
+                                      declared_peak_mb=admitted.peak_gib * 1024,
+                                      slot_id=(grant_record or {}).get("slot_id"))
         if not posted.get("delivered"):
             admission_post.record_undelivered(admission_spool.spool_path().parent, {"phase": "START", **posted})
         proc.communicate(prompt)

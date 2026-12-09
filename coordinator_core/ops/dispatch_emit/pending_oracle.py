@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping, Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.session import record_homes
 from coordinator_core.win_portability import no_console_creationflags
 
 REQUIRED_FIELDS = ("owner", "closing_check", "requester_citation")
@@ -30,7 +31,7 @@ ACCEPTED_PARTIAL_REFUSAL = "accepted_partial is not a state"
 CLOSING_CHECK_TIMEOUT_S = 0.5
 
 #: PM-facing flag records, one file per (run, row), under the main worktree.
-PM_FLAGS_DIR = "state/pm-flags"
+PM_FLAGS_DIR = record_homes.home_rel("pm-flags")
 
 #: Row-id prefixes of the stage-wait holds (`stranded_wait`: a dead blocker, a refused `close_landed`). The engine
 #: resolves these itself, so `write_pm_flag` writes no flag and sends no notice for them: the returned path never
@@ -147,14 +148,59 @@ def is_engine_served_root(root: Path) -> bool:
         return True
 
 
+#: Scope a refire of a read-only review sizing carries; the refire composes no build leg.
+REVIEW_ONLY_SCOPE = "review-only"
+
+#: Record-dir file that marks a run whose critique reached its reader outside the run.
+CRITIQUE_DELIVERED_FILE = "critique-delivered.json"
+
+
+def sizing_scope(root: Path, sizing_rel: str) -> Optional[str]:
+    """`REVIEW_ONLY_SCOPE` when the sizing declares `review_only: true` or `scope: review-only`, else None.
+
+    An unreadable sizing reads None: the refire's own admission refuses it."""
+    from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing
+
+    try:
+        doc = load_sizing(Path(root), sizing_rel)
+    except Exception:  # noqa: BLE001 -- scope is advisory; the drain's own load refuses an unreadable sizing
+        return None
+    scope = doc.get("scope")
+    if doc.get("review_only") is True or (
+        isinstance(scope, str) and scope.strip().lower().replace("_", "-") == REVIEW_ONLY_SCOPE
+    ):
+        return REVIEW_ONLY_SCOPE
+    return None
+
+
+def critique_delivered(root: Path, run_id: str) -> bool:
+    """True when the run's critique was already delivered independently: its `halted.json` carries a truthy
+    `critique_delivered`, or its record dir holds `CRITIQUE_DELIVERED_FILE`. A retry then repeats nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        directory = record_dir(Path(root), run_id)
+        if (directory / CRITIQUE_DELIVERED_FILE).is_file():
+            return True
+        return bool((halted_run.read_strict(directory) or {}).get("critique_delivered"))
+    except Exception:  # noqa: BLE001 -- an unreadable record never suppresses a refire
+        return False
+
+
 def spool_refire(
     root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str = "pending-oracle", reason: str = "",
     charge: bool = True, queued: bool = False, prior: int = 0, recovery_event: Optional[dict] = None,
 ) -> bool:
-    """Publish one held entry for a verified recovery event. Never raises."""
+    """Publish one held entry for a verified recovery event. Never raises.
+
+    A review-only sizing's entry carries `review_only: true` in its args and `scope` in its header, so the
+    refire composes no build leg. A run whose critique was already delivered spools nothing."""
     try:
         root = Path(main_worktree_root(Path(root))).resolve()
         if recovery_event is None or not safe_id(run_id) or not is_engine_served_root(root):
+            return False
+        if critique_delivered(root, run_id):
             return False
         from coordinator_core.ops.workflow_fire.issued_deadline import issued_run_binding
 
@@ -284,11 +330,16 @@ def _spool_entry(
         "typed_blockers": [{"kind": "file_state", "ref": sizing_rel, "expect": "exists"}],
         "recovery_event": recovery_event,
     }
+    args = {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": repo}
+    scope = sizing_scope(root, sizing_rel)
+    if scope:
+        args["review_only"] = True
+        extra["scope"] = scope
     payload = {
         "tool_name": "Workflow",
         "tool_input": {
             "name": "coordinator:engine-ask",
-            "args": {"sizing": sizing_rel, RESUME_RUN_ID_ARG: run_id, "repo": repo},
+            "args": args,
         },
         "session_id": session,
         "tool_use_id": tool_use_id,
@@ -372,6 +423,8 @@ def refire_closed(root: Path) -> list:
                 "clearing_witness": {"kind": "oracle_closed", "ref": run_id, "rows": [row]},
             }
             obstruction = recovery_obstruction(root, run_id, sizing)
+            # invariant: only "terminal" consumes the flag; a held run (`drain.HELD_KIND`) keeps its closure and
+            # flag open, writes no .closed and spools nothing, so the first tick after a clear hands off once.
             if obstruction and obstruction[0] != "terminal":
                 continue
             if not obstruction and not _spool_entry(

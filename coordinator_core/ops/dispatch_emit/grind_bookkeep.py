@@ -49,8 +49,8 @@ def _product_path(rows: Sequence[Mapping[str, Any]]) -> Optional[tuple[str, str]
     return None
 
 
-def _shape_error(rows: Sequence[Any]) -> Optional[str]:
-    if not rows:
+def _shape_error(rows: Sequence[Any], allow_empty: bool = False) -> Optional[str]:
+    if not rows and not allow_empty:
         return "no rows to settle"
     for row in rows:
         if not isinstance(row, Mapping):
@@ -178,13 +178,17 @@ def _record_flags(flag: str, payload: Any) -> list[str]:
 
 def _sweep_and_record(
     root: Path, run_id: str, profile: str, profile_dir: str, queue: Sequence[str],
-    record: Mapping[str, Any], declared: Optional[Sequence[str]],
+    record: Mapping[str, Any], declared: Optional[Sequence[str]], decisions_file: Optional[str] = None,
 ) -> tuple[bool, Optional[str], dict]:
     from coordinator_core.backlog_grind_assemble import grind_rows
 
-    argv = ["--profile", profile, "--run-id", run_id, "--repo-root", str(root), "--sweep", "--profile-dir", profile_dir]
+    argv = ["--profile", profile, "--run-id", run_id, "--repo-root", str(root)]
+    if queue:
+        argv += ["--sweep", "--profile-dir", profile_dir]
     for q in queue:
         argv += ["--queue", q]
+    if decisions_file:
+        argv += ["--decisions-file", decisions_file]
     argv += _record_flags("record-urlenc", record)
     if declared:
         argv += _record_flags("declared-urlenc", {"paths": list(declared)})
@@ -213,6 +217,7 @@ def bookkeep(
     deliverable_id: Optional[str] = None,
     run_token: Optional[str] = None,
     script_path: Optional[str] = None,
+    decisions_file: Optional[str] = None,
 ) -> dict:
     """Close, land and ledger-sweep a no-product-edit grind run in-process.
 
@@ -227,7 +232,7 @@ def bookkeep(
     """
     started = time.perf_counter()
     root = Path(repo_root)
-    shape = _shape_error(rows)
+    shape = _shape_error(rows, allow_empty=record is not None)
     if shape is not None:
         return _reply(error=f"refused: {shape}", refused=REFUSED_PARAMS)
     hit = _product_path(rows)
@@ -279,7 +284,7 @@ def bookkeep(
             except OSError as exc:
                 errors.append(f"reopen: {exc}")
     if record is not None:
-        swept, why, printed = _sweep_and_record(root, run_id, profile, profile_dir, queue_dirs, record, declared)
+        swept, why, printed = _sweep_and_record(root, run_id, profile, profile_dir, queue_dirs, record, declared, decisions_file)
         out["swept"] = swept
         out["record_commit"] = printed.get("commit")
         if why:
@@ -293,6 +298,8 @@ def bookkeep(
 
 #: `schema` of the grind script's returned handback, whose `next_action` this module's completion seam runs.
 HANDBACK_SCHEMA = "queue-grind-handback/1"
+
+RUN_CLOSE_KEY = "run_close"
 
 _NOTIFICATION_RE = re.compile(
     r"<task-notification>.*?<status>completed</status>.*?<result>(?P<result>.*?)</result>.*?</task-notification>",
@@ -328,7 +335,7 @@ def completed_next_actions(tail: str) -> list[dict]:
     JSON and its string values searched, a non-JSON line as plain text. Never raises."""
     found: list[dict] = []
     for line in (tail or "").splitlines():
-        if HANDBACK_SCHEMA not in line:
+        if HANDBACK_SCHEMA not in line and RUN_CLOSE_KEY not in line:
             continue
         try:
             texts = list(_strings(json.loads(line)))
@@ -337,10 +344,31 @@ def completed_next_actions(tail: str) -> list[dict]:
         for text in texts:
             for match in _NOTIFICATION_RE.finditer(text):
                 handback = _result_object(match.group("result"))
-                action = handback.get("next_action") if handback and handback.get("schema") == HANDBACK_SCHEMA else None
-                if isinstance(action, Mapping) and action.get("op") == OP_NAME and isinstance(action.get("params"), Mapping):
-                    found.append({"op": OP_NAME, "params": dict(action["params"])})
+                if not handback or (handback.get("schema") != HANDBACK_SCHEMA and not isinstance(handback.get("run_close"), Mapping)):
+                    continue
+                action = handback.get("next_action")
+                params = dict(action["params"]) if (
+                    isinstance(action, Mapping) and action.get("op") == OP_NAME and isinstance(action.get("params"), Mapping)
+                ) else None
+                merged = _with_run_record(params, handback)
+                if merged is not None:
+                    found.append({"op": OP_NAME, "params": merged})
     return found
+
+
+def _with_run_record(params: Optional[dict], handback: Mapping[str, Any]) -> Optional[dict]:
+    """The one bookkeep params for a handback: its `next_action` params, carrying the handback's
+    `run_record` and `run_close` identity so a single call closes the deferred rows and writes the run
+    record. A handback with no `run_record` keeps its `next_action` params as they are."""
+    record, close = handback.get("run_record"), handback.get("run_close")
+    if not isinstance(record, Mapping) or not isinstance(close, Mapping):
+        return params
+    base = params if params is not None else {"rows": []}
+    return {
+        **base,
+        **{k: v for k, v in close.items() if k in ("repo_root", "run_id", "profile", "profile_dir", "run_stamp", "queue", "declared", "decisions_file")},
+        "record": dict(record), "run_close_deferred": True,
+    }
 
 
 def run_next_action(action: Mapping[str, Any]) -> dict:
@@ -376,5 +404,5 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         profile=profile, profile_dir=params.get("profile_dir"), queue=params.get("queue") or (),
         record=record, declared=params.get("declared"), run_stamp=params.get("run_stamp"),
         deliverable_id=params.get("deliverable_id"), run_token=params.get("run_token"),
-        script_path=params.get("script_path"),
+        script_path=params.get("script_path"), decisions_file=params.get("decisions_file") or None,
     )

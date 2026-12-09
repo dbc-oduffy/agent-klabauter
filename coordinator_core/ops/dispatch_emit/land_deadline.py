@@ -47,6 +47,16 @@ RESERVE_SECS = 3.0
 #: Final name segments of the legs that draw on the reserve (`land_run.integrity`, `*.commit`).
 RESERVED_LEGS = frozenset({"integrity", "_integrity", "commit"})
 
+#: Name of the blocking step `clean_overlay_verify.reverify_on_mismatch` runs under.
+REVERIFY_LEG = "clean_overlay_verify.reverify_on_mismatch"
+
+#: Seconds of `RESERVE_SECS` held back for `REVERIFY_LEG` (0 < this < `RESERVE_SECS`). Every other reserved
+#: `check`/`step` is refused once scope CPU reaches `LAND_BUDGET_SECS + RESERVE_SECS - REVERIFY_RESERVE_SECS`
+#: or the hard wall deadline is within this many seconds, so an earlier integrity leg cannot spend the
+#: reverify step's time on either clock. The reverify step itself takes the whole hard deadline. The
+#: server window and the hang ceiling stay authoritative over the reserve: an outer clamp can still end it.
+REVERIFY_RESERVE_SECS = 1.5
+
 #: Wall seconds since scope entry after which a reserved leg is refused whatever its process time.
 #: Hang bound only, never a work budget: work is charged in thread-CPU seconds against the budget.
 WALL_HANG_CEILING_SECS = 25.0
@@ -62,6 +72,22 @@ _now = time.monotonic
 #: Per-thread CPU clock seam for a leg's `process_time_ms`; children's CPU is invisible to it, which
 #: is why `spawns` is recorded beside it. Tests substitute a fake.
 _cpu = time.thread_time
+
+
+def _children_cpu_secs() -> float:
+    """User+system CPU of this process's waited-for children (0.0 where `resource` is absent)."""
+    try:
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return usage.ru_utime + usage.ru_stime
+    except (ImportError, AttributeError, OSError, ValueError):
+        return 0.0
+
+
+#: Trap: RUSAGE_CHILDREN is process-wide, so a peer thread's reaped child lands in whichever leg is open;
+#: a leg's `child_cpu_ms` is an upper bound. Tests substitute a fake.
+_child_cpu = _children_cpu_secs
 
 _DEADLINE: ContextVar[Optional[float]] = ContextVar("land_run_deadline", default=None)
 
@@ -115,6 +141,11 @@ def set_queue_wait(secs: float, window_secs: Optional[float] = None) -> None:
     _SERVER_WINDOW.set(None if window_secs is None else float(window_secs))
 
 
+def _spend_key(entry: dict) -> tuple:
+    """Order legs by own process plus child CPU (ms), then wall seconds."""
+    return ((entry.get("process_time_ms") or 0.0) + (entry.get("child_cpu_ms") or 0.0), entry["elapsed_secs"])
+
+
 class LandDeadlineExceeded(BaseException):
     """The land_run deadline passed before leg `leg` started; `step` is True when a blocking step
     named `leg` ran out of its own deadline (see `step`)."""
@@ -135,12 +166,14 @@ class LandDeadlineExceeded(BaseException):
         #: Seconds of op budget the step had when it was entered (0.0 when refused on entry);
         #: None when unknown or no budget was bound.
         self.left_secs = left_secs
+        self.receipt = leg_receipt() if _LEGS.get() else None
 
     @property
     def spent_by(self) -> str:
-        """The started leg with the largest wall cost, the one that spent the budget; empty with no legs."""
+        """The started leg with the largest own process plus child CPU, the one that spent the budget;
+        wall `elapsed_secs` only breaks a tie (it measures peer load). Empty with no legs."""
         spenders = [e for e in self.legs if e.get("elapsed_secs") is not None and e["leg"] not in UNCHARGED_LEGS]
-        return max(spenders, key=lambda e: e["elapsed_secs"])["leg"] if spenders else ""
+        return max(spenders, key=_spend_key)["leg"] if spenders else ""
 
 
 @contextmanager
@@ -199,9 +232,15 @@ def scope(budget_secs: Optional[float] = None) -> Iterator[None]:
     bytes_token = _bind_byte_counter()
     legs_token = _LEGS.set([_ledger_entry(SCOPE_LEG, _now())])
     open_token = _RESERVED_OPEN.set(False)
+    entered_token = _REVERIFY_ENTERED.set([False])
+    caps_token = _STEP_CAPS.set({})
+    held_token = _HELD_BACK.set([0.0])
     try:
         yield
     finally:
+        _HELD_BACK.reset(held_token)
+        _STEP_CAPS.reset(caps_token)
+        _REVERIFY_ENTERED.reset(entered_token)
         _RESERVED_OPEN.reset(open_token)
         _LEGS.reset(legs_token)
         _reset_byte_counter(bytes_token)
@@ -215,21 +254,36 @@ def scope(budget_secs: Optional[float] = None) -> Iterator[None]:
 
 
 @contextmanager
-def excepted() -> Iterator[None]:
+def excepted() -> Iterator[Optional[float]]:
     """Time spent in this block does not count against the leg budget: both deadlines move later
-    by its elapsed, never past the scope's outer clamp. For the landing retest, a bulk test the
-    brightline excepts (DR-344 scope); counted, a 9-13s retest left no budget for the legs after it."""
+    by its elapsed, never past the scope's outer clamp less `REVERIFY_RESERVE_SECS` (held for the
+    reverify step until it has been entered). Yields the wall seconds the block may spend before it
+    reaches that line (None when no outer clamp bounds it), for a blocking primitive to take as its timeout.
+    For the landing retest, a bulk test the brightline excepts (DR-344 scope); counted, a 9-13s retest
+    left no budget for the legs after it."""
     start = _now()
+    ceiling_at_entry = _CEILING.get()
+    entered_at_start = _REVERIFY_ENTERED.get()
+    keep_at_start = 0.0 if entered_at_start and entered_at_start[0] else REVERIFY_RESERVE_SECS
     try:
-        yield
+        yield None if ceiling_at_entry is None else max(0.0, ceiling_at_entry - keep_at_start - start)
     finally:
         spent = _now() - start
         ceiling = _CEILING.get()
+        entered = _REVERIFY_ENTERED.get()
+        keep = 0.0 if entered and entered[0] else REVERIFY_RESERVE_SECS
+        held = _HELD_BACK.get()
         for var in (_DEADLINE, _HARD):
             current = var.get()
             if current is not None:
                 moved = current + spent
-                var.set(moved if ceiling is None else min(moved, max(current, ceiling)))
+                if ceiling is None:
+                    var.set(moved)
+                    continue
+                clipped = min(moved, max(current, ceiling - keep))
+                var.set(clipped)
+                if var is _HARD and held is not None:
+                    held[0] = max(held[0], min(moved, max(current, ceiling)) - clipped)
         hang_at = _HANG_AT.get()
         if hang_at is not None:
             _HANG_AT.set(hang_at + spent)
@@ -247,7 +301,7 @@ def check(leg: str) -> None:
     now = _now()
     reserved = _is_reserved(leg) or _reserved_leg_open()
     if reserved:
-        bound = _reserved_refusal(now)
+        bound = _reserved_refusal(now, _carve_for(leg))
     else:
         by = _BOUND_BY.get() or (BOUND_BUDGET, BOUND_BUDGET)
         bound = by[0] if expired() else None
@@ -277,6 +331,12 @@ def step(name: str, cap_secs: Optional[float] = None) -> Iterator[Optional[float
     limit = (_HARD if reserved else _DEADLINE).get()
     by = _BOUND_BY.get() or (BOUND_BUDGET, BOUND_BUDGET)
     bound = by[1] if reserved else by[0]
+    carve = _carve_for(name) if reserved else 0.0
+    if carve and limit is not None and limit != float("inf") and bound == BOUND_BUDGET:
+        limit -= carve
+    held = _HELD_BACK.get()
+    if reserved and held and held[0] > 0.0 and limit is not None and (name == REVERIFY_LEG or _IN_REVERIFY.get()):
+        limit += held[0]
     candidates = []
     if limit is not None and limit != float("inf"):
         candidates.append((limit, bound))
@@ -290,10 +350,19 @@ def step(name: str, cap_secs: Optional[float] = None) -> Iterator[Optional[float
     if deadline is not None and deadline <= now:
         raise LandDeadlineExceeded(name, _legs_elapsed(now), bound_by, step=True, left_secs=left)
     _record(name, now)
+    caps = _STEP_CAPS.get()
+    if caps is not None:
+        caps[name] = None if deadline is None else deadline - now
     token = _STEP.set(None if deadline is None else (name, deadline, bound_by, left))
+    if name == REVERIFY_LEG:
+        entered = _REVERIFY_ENTERED.get()
+        if entered is not None:
+            entered[0] = True
+    reverify_token = _IN_REVERIFY.set(_IN_REVERIFY.get() or name == REVERIFY_LEG)
     try:
         yield None if deadline is None else deadline - now
     finally:
+        _IN_REVERIFY.reset(reverify_token)
         _STEP.reset(token)
 
 
@@ -329,17 +398,123 @@ def parked_fields(exc: LandDeadlineExceeded) -> dict:
     spent = f"; budget left at entry {exc.left_secs:.2f}s" if exc.left_secs is not None else ""
     spent += f", bound by {exc.bound_by}"
     spent += f", spent by {exc.spent_by}" if exc.spent_by else ""
+    receipt = receipt_fields(exc)
+    fields.update(receipt)
     fields["error"] = (
-        f"land-deadline: step {exc.leg} did not finish inside its deadline{spent}; parked, not started: "
+        f"land-deadline: step {exc.leg} did not finish inside its deadline{spent}"
+        f"{_overrun_phrase(receipt['overrun'])}; parked, not started: "
         "nothing committed, nothing verified past that step. Re-send the landing."
     )
     return fields
 
 
-def _reserved_refusal(now: float) -> Optional[str]:
+#: Per-scope `{step name: seconds the step was given on entry}`; None outside a scope.
+_STEP_CAPS: ContextVar[Optional[dict]] = ContextVar("land_run_step_caps", default=None)
+
+#: One-slot cell per scope: seconds of the reserved tail an `excepted()` block left unspent for the
+#: reverify step because the outer clamp would have been reached; the reverify step adds it back.
+_HELD_BACK: ContextVar[Optional[list]] = ContextVar("land_run_held_back", default=None)
+
+
+def set_cap(name: str, cap_secs: Optional[float]) -> None:
+    """Record `cap_secs` as the bound the already-started leg `name` ran under, so the receipt measures
+    its overrun; a no-op outside a scope or for a None cap."""
+    caps = _STEP_CAPS.get()
+    if caps is not None and cap_secs is not None:
+        caps[name] = cap_secs
+
+
+def leg_receipt(now: Optional[float] = None) -> list:
+    """The current scope's timed leg receipt: one row per started leg with `leg`, `start_secs` and
+    `end_secs` (offsets from scope entry), wall `elapsed_secs`, `process_time_ms`, `spawns`, the
+    step's `cap_secs` (None for a plain leg) and `over_by_secs` (elapsed past the cap, else 0.0)."""
+    now = _now() if now is None else now
+    ledger = _LEGS.get() or []
+    caps = _STEP_CAPS.get() or {}
+    rows = []
+    for entry, cost in zip(ledger, _legs_elapsed(now)):
+        cap = caps.get(entry[0])
+        start = entry[1] - ledger[0][1]
+        rows.append(
+            {
+                "leg": entry[0],
+                "start_secs": round(start, 3),
+                "end_secs": round(start + cost["elapsed_secs"], 3),
+                "elapsed_secs": cost["elapsed_secs"],
+                "process_time_ms": cost["process_time_ms"],
+                "child_cpu_ms": cost["child_cpu_ms"],
+                "spawns": cost["spawns"],
+                "cap_secs": None if cap is None else round(cap, 3),
+                "over_by_secs": 0.0 if cap is None else round(max(0.0, cost["elapsed_secs"] - cap), 3),
+            }
+        )
+    return rows
+
+
+def _overrun(rows: list, exc: LandDeadlineExceeded) -> dict:
+    """The step that spent the budget: the capped step furthest past its cap, else (a leg refused on
+    the shared budget) the leg with the largest wall cost, with no cap to measure a delta against."""
+    over = [r for r in rows if r["over_by_secs"] > 0.0 and r["leg"] not in UNCHARGED_LEGS]
+    if over:
+        top = max(over, key=lambda r: r["over_by_secs"])
+        return {"step": top["leg"], "cap_secs": top["cap_secs"], "measured_secs": top["elapsed_secs"],
+                "delta_secs": top["over_by_secs"]}
+    spent = exc.spent_by
+    row = next((r for r in rows if r["leg"] == spent), None)
+    return {"step": spent, "cap_secs": None, "measured_secs": None if row is None else row["elapsed_secs"],
+            "delta_secs": None}
+
+
+def receipt_fields(exc: LandDeadlineExceeded) -> dict:
+    """`leg_receipt` (see `leg_receipt`, costed from the halt's own ledger snapshot) and `overrun` for a halt reply."""
+    rows = exc.receipt if exc.receipt is not None else _receipt_from_legs(exc.legs)
+    return {"leg_receipt": rows, "overrun": _overrun(rows, exc)}
+
+
+def _receipt_from_legs(legs: list) -> list:
+    """Receipt rows from a halt's carried legs when the scope has already unwound (no timestamps)."""
+    return [
+        {"leg": e["leg"], "start_secs": None, "end_secs": None, "elapsed_secs": e["elapsed_secs"],
+         "process_time_ms": e.get("process_time_ms"), "child_cpu_ms": e.get("child_cpu_ms"),
+         "spawns": e.get("spawns"),
+         "cap_secs": None, "over_by_secs": 0.0}
+        for e in legs
+    ]
+
+
+def _overrun_phrase(overrun: dict) -> str:
+    if not overrun.get("step"):
+        return ""
+    if overrun["delta_secs"] is not None:
+        return (f"; step {overrun['step']} ran {overrun['measured_secs']:.2f}s against its "
+                f"{overrun['cap_secs']:.2f}s bound, over by {overrun['delta_secs']:.2f}s")
+    measured = overrun["measured_secs"]
+    return f"; the budget was spent by {overrun['step']}" + ("" if measured is None else f" ({measured:.2f}s)")
+
+
+#: True inside the `REVERIFY_LEG` step (and steps nested in it): its legs draw on the whole reserve.
+_IN_REVERIFY: ContextVar[bool] = ContextVar("land_run_in_reverify", default=False)
+
+
+#: One-slot cell per scope, set once the `REVERIFY_LEG` step has been entered: the carve is released then.
+_REVERIFY_ENTERED: ContextVar[Optional[list]] = ContextVar("land_run_reverify_entered", default=None)
+
+
+def _carve_for(leg: str) -> float:
+    """Seconds of the reserve held back from `leg`: none for the reverify step, legs inside it, or any
+    leg once the scope has entered the reverify step (a later commit keeps its pre-carve bound)."""
+    if leg == REVERIFY_LEG or _IN_REVERIFY.get():
+        return 0.0
+    entered = _REVERIFY_ENTERED.get()
+    return 0.0 if entered and entered[0] else REVERIFY_RESERVE_SECS
+
+
+def _reserved_refusal(now: float, carve: float = 0.0) -> Optional[str]:
     """The bound that refuses a reserved leg, or None. Charged by scope thread-CPU against
-    budget plus reserve; wall time refuses only past the server window or the hang ceiling."""
-    if _HARD.get() is None:
+    budget plus reserve less `carve`; wall time refuses only past the server window or the hang
+    ceiling, or, for a carved leg whose hard deadline is the budget's own, inside the last `carve` seconds."""
+    hard = _HARD.get()
+    if hard is None:
         return None
     server = _SERVER_CLAMP.get()
     if server is not None and now >= server:
@@ -347,8 +522,11 @@ def _reserved_refusal(now: float) -> Optional[str]:
     hang_at = _HANG_AT.get()
     if hang_at is not None and now >= hang_at:
         return BOUND_WALL_CEILING
+    by = _BOUND_BY.get() or (BOUND_BUDGET, BOUND_BUDGET)
+    if carve and by[1] == BOUND_BUDGET and 0.0 <= hard - now < carve:
+        return BOUND_BUDGET
     ledger = _LEGS.get()
-    if ledger and LAND_BUDGET_SECS is not None and _cpu() - ledger[0][2] >= LAND_BUDGET_SECS + RESERVE_SECS:
+    if ledger and LAND_BUDGET_SECS is not None and _cpu() - ledger[0][2] >= LAND_BUDGET_SECS + RESERVE_SECS - carve:
         return BOUND_BUDGET
     return None
 
@@ -387,7 +565,7 @@ def _bytes_read() -> int:
 
 
 def _ledger_entry(leg: str, now: float) -> tuple:
-    return (leg, now, _cpu(), spawn_counter.scope_spawns(), _bytes_read())
+    return (leg, now, _cpu(), spawn_counter.scope_spawns(), _bytes_read(), _child_cpu())
 
 
 def _is_reserved(leg: str) -> bool:
@@ -407,16 +585,20 @@ def _legs_elapsed(now: float) -> list:
     `leg`, wall `elapsed_secs`, thread-CPU `process_time_ms`, `spawns` made in the scope and
     worktree `bytes_read` by `checkin_blob_sha`."""
     ledger = _LEGS.get() or []
-    ends = [entry[1:] for entry in ledger[1:]] + [(now, _cpu(), spawn_counter.scope_spawns(), _bytes_read())]
+    ends = [entry[1:] for entry in ledger[1:]] + [
+        (now, _cpu(), spawn_counter.scope_spawns(), _bytes_read(), _child_cpu())
+    ]
     return [
         {
             "leg": name,
             "elapsed_secs": max(0.0, end_wall - wall),
             "process_time_ms": round(max(0.0, end_cpu - cpu) * 1000.0, 1),
+            "child_cpu_ms": round(max(0.0, end_child - child) * 1000.0, 1),
             "spawns": max(0, end_spawns - spawns),
             "bytes_read": max(0, end_bytes - nbytes),
         }
-        for (name, wall, cpu, spawns, nbytes), (end_wall, end_cpu, end_spawns, end_bytes) in zip(ledger, ends)
+        for (name, wall, cpu, spawns, nbytes, child), (end_wall, end_cpu, end_spawns, end_bytes, end_child)
+        in zip(ledger, ends)
     ]
 
 
@@ -428,13 +610,16 @@ def leg_costs() -> list:
 
 def halt_reply(exc: LandDeadlineExceeded) -> dict:
     """The named halt a deadline-ended landing answers: nothing committed, safe to re-fire."""
+    receipt = receipt_fields(exc)
     return {
         "committed": False,
         "sha": None,
         "error": (
-            f"land-deadline: leg {exc.leg} did not start inside the land_run budget; "
+            f"land-deadline: leg {exc.leg} did not start inside the land_run budget"
+            f"{_overrun_phrase(receipt['overrun'])}; "
             "nothing committed, nothing verified past that leg. Re-fire the landing."
         ),
+        **receipt,
         "refused": REFUSED,
         "leg": exc.leg,
         "queue_wait_secs": _QUEUE_WAIT.get(),

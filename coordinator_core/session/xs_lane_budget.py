@@ -465,8 +465,7 @@ def applied_changes(repo_root, record: dict) -> list:
 def touched_s_or_larger(sid: str, repo_root) -> bool:
     """True when this session touched a sizing object whose tshirt is not XS (an unreadable object
     counts as larger). The single predicate for the re-size ratchet and the guard's branch order."""
-    import re
-
+    from coordinator_core.session.record_homes import is_sizing_path
     from coordinator_core.session.scope import _TOUCH_RECORD_FILENAME, _read_touch_record_as_legacy_lines
     from coordinator_core.session.scope import parse_touch_event
 
@@ -477,8 +476,7 @@ def touched_s_or_larger(sid: str, repo_root) -> bool:
         return False
     if degraded:
         return False
-    pat = re.compile(r"^state/sizings/[^/]+\.ya?ml$")
-    rels = {p for p in (parse_touch_event(ln)[2] for ln in lines) if p and pat.match(p)}
+    rels = {p for p in (parse_touch_event(ln)[2] for ln in lines) if p and is_sizing_path(p)}
     if not rels:
         return False
     import yaml

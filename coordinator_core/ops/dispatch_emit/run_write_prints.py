@@ -178,6 +178,16 @@ def _footprint_holds(root: Path, run_id: str, rel: str) -> bool:
     return isinstance(manifest, dict) and rel in {_norm(p) for p in manifest_footprint(manifest)}
 
 
+def _run_holds(root: Path, run_id: str, rel: str) -> bool:
+    """True when `run_id`'s own-edits journal or write prints already hold `rel`."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if rel in (read(root, run_id) or {}):
+        return True
+    return bool(own_edit_journal.entries(record_dir(root, run_id)).get(rel))
+
+
 def _session_owns(root: Path, record: dict, session_id: str) -> bool:
     """True when `session_id` minted the live `record` or is an owner its run-stage names."""
     # trap: a refire re-mints under the prior session; the session driving it is named only in run-stage.
@@ -192,8 +202,10 @@ def _session_owns(root: Path, record: dict, session_id: str) -> bool:
 def resolve_run(root: Path, session_id: str, agent_id: str, rel: str) -> Optional[str]:
     """The live run of `session_id` (minter or recorded driver) that owns a subagent write of `rel`, else None.
 
-    Order: the run whose `agent_runs.json` binds `agent_id`; else the unique run whose manifest footprint
-    holds `rel`; else the session's single live run. The last two bind `agent_id` to the run found.
+    Order: the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
+    prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
+    manifest footprint holds `rel`; else the session's single live run. The last three bind `agent_id` to
+    the run found.
     Zero spawn; never raises.
     """
     try:
@@ -209,6 +221,10 @@ def resolve_run(root: Path, session_id: str, agent_id: str, rel: str) -> Optiona
             return bound[0]
         if bound:
             return None
+        holders = [r for r in runs if _run_holds(Path(root), r, _norm(rel))]
+        if len(holders) == 1:
+            _bind(Path(root), holders[0], agent_id)
+            return holders[0]
         owners = [r for r in runs if _footprint_holds(Path(root), r, _norm(rel))]
         found = owners[0] if len(owners) == 1 else (runs[0] if not owners and len(runs) == 1 else None)
         if found is not None:

@@ -303,7 +303,7 @@ def test_displaced_names_are_recorded_in_manifest_then_swept(
     assert not manifest.parent.exists()
 
 
-def test_unswept_displaced_name_stays_recorded_and_never_live(
+def test_unswept_displaced_name_is_a_residual_that_keeps_ownership_until_a_clean_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     b = _make_bin(tmp_path)
@@ -326,12 +326,152 @@ def test_unswept_displaced_name_stays_recorded_and_never_live(
 
     monkeypatch.setattr(os, "replace", replace)
     monkeypatch.setattr(Path, "unlink", unlink)
-    dim.restore(manifest)
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
     monkeypatch.undo()
     data = json.loads(manifest.read_text())
-    assert data["status"] == "restored" and len(data["displaced"]) == 1
+    assert data["status"] == "residual" and len(data["displaced"]) == 1
+    assert raised.value.kind == "residual-busy" and raised.value.paths == [b / data["displaced"][0]]
     assert (b / "door.exe").read_bytes() == b"old-door"
     assert (b / data["displaced"][0]).exists()
+    assert dim.restore(manifest) == 6
+    assert not [p for p in b.iterdir() if dim._STALE_MARK in p.name]
+    assert not manifest.parent.exists()
+
+
+def _pin_replacement_across_undo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every `.stale-` path refuses unlink, as a still-mapped replacement does."""
+    real_unlink = Path.unlink
+
+    def unlink(self, *a, **k):
+        if dim._STALE_MARK in self.name:
+            raise PermissionError("still mapped")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def test_restore_with_original_available_but_replacement_mapped_is_a_named_residual(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    stale, original_id = _apply_with_displacement(b, manifest)
+    real_unlink = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self == b / "door.exe":
+            raise PermissionError("replacement mapped")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    _pin_replacement_across_undo(monkeypatch)
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    monkeypatch.undo()
+    (path,) = raised.value.paths
+    assert dim._STALE_MARK in path.name and path.read_bytes() == b"NEW-door"
+    assert raised.value.residuals == [("residual-busy", path)]
+    data = json.loads(manifest.read_text())
+    assert data["status"] == "residual" and data["displaced"] == [path.name]
+    for name in ("door.exe", "slot-a", "slot-b"):
+        assert dim._xb.file_identity(b / name) == original_id
+    assert dim.restore(manifest) == 6
+    assert not os.path.lexists(path) and not manifest.parent.exists()
+    for name in ("door.exe", "slot-a", "slot-b"):
+        assert dim._xb.file_identity(b / name) == original_id
+
+
+def test_cross_bin_retained_replacement_is_a_residual_and_a_later_pass_keeps_the_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    stale, original_id = _apply_with_displacement(b, manifest)
+    (other / "legacy-door.exe").unlink()
+    (other / "legacy-door.exe").write_bytes(b"split")
+    real_replace = os.replace
+    first = {"n": 0}
+
+    def replace(src, dst, *a, **k):
+        if Path(dst) == other / "legacy-door.exe" and Path(src).name.startswith(dim._TMP_PREFIX) and not first["n"]:
+            first["n"] = 1
+            raise PermissionError("[WinError 32] mapped")
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    _pin_replacement_across_undo(monkeypatch)
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    monkeypatch.undo()
+    (path,) = raised.value.paths
+    assert path.parent == other and path.read_bytes() == b"split"
+    assert json.loads(manifest.read_text())["status"] == "residual"
+    assert xb.file_identity(other / "legacy-door.exe") == xb.file_identity(b / "door.exe") == original_id
+    assert dim.restore(manifest) == 6
+    assert not os.path.lexists(path) and not manifest.parent.exists()
+    assert xb.file_identity(other / "legacy-door.exe") == xb.file_identity(b / "door.exe") == original_id
+
+
+def test_cross_bin_cleanup_with_unrelated_id_at_owned_stale_path_is_identity_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xb, b, other, groups = _cross_bin_fixture(tmp_path)
+    manifest = dim.snapshot(b, cross_bin=groups)
+    _, original_id = _apply_with_displacement(b, manifest)
+    (other / "legacy-door.exe").unlink()
+    (other / "legacy-door.exe").write_bytes(b"split")
+    real_replace = os.replace
+    first = {"n": 0}
+
+    def replace(src, dst, *a, **k):
+        if Path(dst) == other / "legacy-door.exe" and Path(src).name.startswith(dim._TMP_PREFIX) and not first["n"]:
+            first["n"] = 1
+            raise PermissionError("[WinError 32] mapped")
+        return real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    _pin_replacement_across_undo(monkeypatch)
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    monkeypatch.undo()
+    (path,) = raised.value.paths
+    impostor = other / "impostor.tmp"
+    impostor.write_bytes(b"someone else's file")
+    os.replace(impostor, path)
+    impostor_id = xb.file_identity(path)
+    with pytest.raises(dim.RestoreResidual) as again:
+        dim.restore(manifest)
+    assert again.value.kind == "residual-identity-mismatch" and again.value.paths == [path]
+    assert path.read_bytes() == b"someone else's file" and xb.file_identity(path) == impostor_id
+    assert json.loads(manifest.read_text())["status"] == "residual"
+    assert xb.file_identity(other / "legacy-door.exe") == xb.file_identity(b / "door.exe") == original_id
+
+
+def test_cleanup_pass_keeps_the_residual_when_the_restored_identity_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    _apply_with_displacement(b, manifest)
+    real_unlink = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self == b / "door.exe":
+            raise PermissionError("replacement mapped")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    _pin_replacement_across_undo(monkeypatch)
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    monkeypatch.undo()
+    (path,) = raised.value.paths
+    (b / "slot-b").unlink()
+    (b / "slot-b").write_bytes(b"old-door")
+    with pytest.raises(dim.ManifestError):
+        dim.restore(manifest)
+    assert path.exists() and json.loads(manifest.read_text())["status"] == "residual"
 
 
 def _cross_bin_fixture(tmp_path: Path):
@@ -346,11 +486,11 @@ def _cross_bin_fixture(tmp_path: Path):
     return xb, b, other, groups
 
 
-def test_snapshot_records_cross_bin_group_in_schema_2(tmp_path: Path) -> None:
+def test_snapshot_records_cross_bin_group_in_current_schema(tmp_path: Path) -> None:
     _xb, b, other, groups = _cross_bin_fixture(tmp_path)
     assert len(groups) == 1
     data = json.loads(dim.snapshot(b, cross_bin=groups).read_text())
-    assert data["schema"] == 2
+    assert data["schema"] == dim.SCHEMA == 3
     (record,) = data["cross_bin"]
     assert record["group"] == data["entries"]["door.exe"]["group"]
     assert record["identity"] == list(groups[0].identity)
@@ -493,7 +633,7 @@ def test_unknown_schema_is_refused(tmp_path: Path) -> None:
     b = _make_bin(tmp_path)
     manifest = dim.snapshot(b)
     data = json.loads(manifest.read_text())
-    data["schema"] = 3
+    data["schema"] = 4
     manifest.write_text(json.dumps(data))
     with pytest.raises(dim.ManifestError, match="unsupported manifest schema"):
         dim.restore(manifest)
@@ -514,3 +654,157 @@ def test_same_microsecond_snapshots_get_distinct_dirs(tmp_path: Path, monkeypatc
         dim.snapshot(b)
     assert first.exists()
     assert str(os.getpid()) in first.parent.name
+
+
+def _apply_with_displacement(b: Path, manifest: Path) -> tuple[Path, tuple[int, int]]:
+    """Simulate an apply that renamed the canonical image aside and wrote a new one."""
+    original_id = dim._xb.file_identity(b / "door.exe")
+    stale = b / "door.exe.stale-111-222"
+    os.replace(b / "door.exe", stale)
+    for slot in ("slot-a", "slot-b"):
+        (b / slot).unlink()
+    (b / "door.exe").write_bytes(b"NEW-door")
+    for slot in ("slot-a", "slot-b"):
+        os.link(b / "door.exe", b / slot)
+    dim.record_displacement(manifest, stale, b / "door.exe")
+    return stale, original_id
+
+
+def test_snapshot_records_empty_displacements_and_no_unowned_stale_list(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    (b / "old.exe.stale-1-1").write_bytes(b"residue")
+    data = json.loads(dim.snapshot(b).read_text())
+    assert data["displacements"] == []
+    assert "preexisting_stale" not in data
+    assert "old.exe.stale-1-1" not in data["entries"]
+
+
+def test_record_and_drop_displacement(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    stale, original_id = _apply_with_displacement(b, manifest)
+    (record,) = json.loads(manifest.read_text())["displacements"]
+    assert record["stale"] == stale.name and record["name"] == "door.exe"
+    assert record["file_id"] == list(original_id)
+    assert record["sha256"] == dim._sha256(stale)
+    dim.drop_displacement(manifest, stale)
+    assert json.loads(manifest.read_text())["displacements"] == []
+
+
+def test_restore_moves_back_displaced_image_keeping_file_id(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    before = dim.fingerprint(b)
+    manifest = dim.snapshot(b)
+    stale, original_id = _apply_with_displacement(b, manifest)
+    assert dim.restore(manifest) == 6
+    assert dim._xb.file_identity(b / "door.exe") == original_id
+    assert dim._xb.file_identity(b / "slot-a") == original_id
+    assert dim._xb.file_identity(b / "slot-b") == original_id
+    assert not os.path.lexists(stale)
+    assert not [p for p in b.iterdir() if dim._STALE_MARK in p.name]
+    assert dim.fingerprint(b) == before
+    assert not manifest.parent.exists()
+
+
+def test_unowned_stale_siblings_survive_apply_and_restore(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    pre = b / "door.exe.stale-1-1"
+    pre.write_bytes(b"pre-existing residue")
+    pre_id = dim._xb.file_identity(pre)
+    manifest = dim.snapshot(b)
+    stale, original_id = _apply_with_displacement(b, manifest)
+    later = b / "lone.txt.stale-9-9"
+    later.write_bytes(b"unrecorded")
+    later_id = dim._xb.file_identity(later)
+    dim.restore(manifest)
+    assert pre.read_bytes() == b"pre-existing residue" and dim._xb.file_identity(pre) == pre_id
+    assert later.read_bytes() == b"unrecorded" and dim._xb.file_identity(later) == later_id
+    assert dim._xb.file_identity(b / "door.exe") == original_id
+
+
+def test_restore_busy_stale_gives_residual_busy_and_keeps_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    stale, original_id = _apply_with_displacement(b, manifest)
+    real_replace, real_unlink = os.replace, Path.unlink
+
+    def replace(src, dst, *a, **k):
+        if Path(src) == stale:
+            raise PermissionError("mapped")
+        return real_replace(src, dst, *a, **k)
+
+    def unlink(self, *a, **k):
+        if self == stale:
+            raise PermissionError("mapped")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    monkeypatch.undo()
+    assert raised.value.kind == "residual-busy" and raised.value.paths == [stale]
+    assert stale.exists() and dim._xb.file_identity(stale) == original_id
+    assert (b / "door.exe").read_bytes() == b"old-door"
+    data = json.loads(manifest.read_text())
+    assert data["status"] == "residual" and len(data["displacements"]) == 1
+    dim.restore(manifest)
+    assert dim._xb.file_identity(b / "door.exe") == original_id
+    assert not os.path.lexists(stale)
+
+
+def test_restore_identity_mismatched_stale_gives_named_residual_and_is_untouched(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    stale, _ = _apply_with_displacement(b, manifest)
+    stale.write_bytes(b"someone else wrote this")
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    assert raised.value.kind == "residual-identity-mismatch" and raised.value.paths == [stale]
+    assert stale.read_bytes() == b"someone else wrote this"
+    assert (b / "door.exe").read_bytes() == b"old-door"
+    assert manifest.exists()
+
+
+def test_restore_missing_stale_gives_identity_mismatch(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    manifest = dim.snapshot(b)
+    stale, _ = _apply_with_displacement(b, manifest)
+    stale.unlink()
+    with pytest.raises(dim.RestoreResidual) as raised:
+        dim.restore(manifest)
+    assert raised.value.kind == "residual-identity-mismatch"
+
+
+def test_prune_unlinks_recorded_stale_only_when_identity_matches(tmp_path: Path) -> None:
+    b = _make_bin(tmp_path)
+    first = dim.snapshot(b)
+    stale, _ = _apply_with_displacement(b, first)
+    other = b / "other.exe.stale-5-5"
+    other.write_bytes(b"unowned")
+    dim.mark(first, "applied")
+    second = dim.snapshot(b)
+    dim.mark(second, "applied")
+    assert dim.prune(b, 1, second.parent) == [first.parent]
+    assert not stale.exists() and other.read_bytes() == b"unowned"
+
+
+def test_rename_aside_moves_image_back_when_the_manifest_record_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.install import door_install
+
+    image = tmp_path / "door.exe"
+    image.write_bytes(b"image")
+
+    class _Failing:
+        def record(self, displaced: Path, path: Path) -> None:
+            raise OSError("manifest write failed")
+
+    monkeypatch.setattr(door_install, "_displacement_recorder", _Failing())
+    with pytest.raises(OSError, match="manifest write failed"):
+        door_install._rename_aside(image)
+    assert image.read_bytes() == b"image"
+    assert not list(tmp_path.glob("door.exe.stale-*"))

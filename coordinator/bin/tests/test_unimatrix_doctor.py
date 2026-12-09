@@ -841,7 +841,7 @@ def test_confirm_with_an_unreachable_far_relay_is_unconfirmed(box):
 
 def test_confirm_with_no_mirror_or_no_delivery_is_unconfirmed(box):
     assert _confirm(box, FarRelay(), {"digest": DIGEST}, entry=False)[1].startswith("UNCONFIRMED: no mirror")
-    assert _confirm(box, FarRelay(), None)[1].startswith("UNCONFIRMED: no delivery")
+    assert _confirm(box, FarRelay(), None)[1].startswith("UNCONFIRMED: no send")
 
 
 def _pair_snapshot(box):

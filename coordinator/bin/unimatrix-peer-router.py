@@ -25,6 +25,7 @@ from __future__ import annotations  # `--restart` runs under the box's PATH pyth
 
 import argparse
 import asyncio
+import concurrent.futures
 import contextvars
 import errno
 import hashlib
@@ -955,12 +956,26 @@ HELD_REPLY = "[unimatrix-router] held behind an unechoed Codex item"
 INFLIGHT_AGE_BOUND_S = 120
 HOLD_BOUND_S = INFLIGHT_AGE_BOUND_S
 AGED_OUTCOME = "inflight-aged-undelivered"
+LATE_OUTCOME = "queued-late-after-timeout"
 STRANDED_REPLY = "[unimatrix-peer-codex] queued item stranded"  # unimatrix-peer-codex.py STRANDED
-NOT_DELIVERED_PREFIXES = ("[unimatrix-peer-agy] not delivered", "[unimatrix-peer-agy] delivery failed",
-                          "delivery failed:")
+NOT_HANDED_PREFIXES = ("[unimatrix-peer-agy] not handed off", "not handed off:",
+                       # external-constraint: a peer on an older build still refuses with these prefixes
+                       "[unimatrix-peer-agy] not delivered", "[unimatrix-peer-agy] delivery failed", "delivery failed:")
 
 
 _MIRROR_MARKERS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid")
+
+
+def _is_retitled_claude(row) -> bool:
+    """True for a local Claude row whose harness `name` is a title (nameSource neither derived nor absent)."""
+    return (isinstance(row, dict) and row.get("vendor") in (None, "claude")
+            and row.get("nameSource") not in (None, "derived") and not any(row.get(k) for k in _MIRROR_MARKERS))
+
+
+def _projection_alias(row) -> list:
+    """The `<folder>-<4 hex>` address a minted row also answers to when its minted name came from the memo."""
+    alias = row.get("unimatrixProjectedAlias") if isinstance(row, dict) else None
+    return [alias] if isinstance(alias, str) and alias and _contract().safe_alias(alias) else []
 
 
 def _push_only_mirror(entry) -> bool:
@@ -1031,9 +1046,9 @@ def _ref_contradicts_session(entry, name):
     return bool(m) and not str(entry.get("sessionId") or "").lower().startswith(m.group(1))
 
 
-def not_delivered(reply):
-    """True when an adapter reply says the message never reached the peer."""
-    return str(reply or "").lstrip().startswith(NOT_DELIVERED_PREFIXES)
+def not_handed(reply) -> bool:
+    """True when an adapter reply says the message was not handed to the peer."""
+    return str(reply or "").lstrip().startswith(NOT_HANDED_PREFIXES)
 
 
 def _native_receipt(peer, reply) -> dict:
@@ -1053,7 +1068,7 @@ def _native_receipt(peer, reply) -> dict:
                         if isinstance(reply.get(key), str) and reply[key].strip():
                             receipt[key] = reply[key]
                 return receipt
-    reason = reply if not_delivered(reply) else f"delivery to {peer} returned no native receipt"
+    reason = reply if not_handed(reply) else f"delivery to {peer} returned no native receipt"
     return {"ok": False, "error": reason}
 
 
@@ -1440,7 +1455,7 @@ class Registration:
             side = f"face side: key file {self.key} disagrees with the live token"
         else:
             side = "sender side: the token held is stale (rotated or from an older face)"
-        return (f"not delivered: auth ({side}); clear: "
+        return (f"not handed off: auth ({side}); clear: "
                 f'"{sys.executable}" "{here() / _ROUTER_NAME}" --restart')
 
     def rotate(self, grace_s) -> float:
@@ -1519,11 +1534,47 @@ class HostedFace:
 #: A face's router request deadline; the relay's ack read waits strictly longer (unimatrix-relay.py FACE_ACK_DEADLINE_S).
 FACE_ROUTER_REQUEST_S = 15
 
+FACE_FRAME_IDLE_S = 0.25
+
+#: invariant: a delivery task starts this long after its ack is returned, so the face writes its line and closes the
+#: client before any synchronous work in the delivery blocks the router loop.
+FACE_ACK_GRACE_S = 0.05
+
+
+def _frame_complete(buf) -> bool:
+    """True when `buf` ends in a whole JSON frame line that is not the auth header."""
+    lines = [line for line in buf.splitlines() if line.strip()]
+    if not lines:
+        return False
+    try:
+        last = json.loads(lines[-1])
+    except ValueError:
+        return False
+    return isinstance(last, dict) and last.get("type") != "auth"
+
+
+async def _read_request(reader, endpoint) -> bytes:
+    """The sender's bytes up to EOF, or up to a whole frame followed by FACE_FRAME_IDLE_S of silence.
+
+    A sender that writes one frame and waits for the answer (no half-close) is served instead of timing out."""
+    if _transport().is_pipe(endpoint):
+        return await reader.read()
+    buf = b""
+    while True:
+        try:
+            chunk = await asyncio.wait_for(reader.read(65536), FACE_FRAME_IDLE_S if _frame_complete(buf) else None)
+        except asyncio.TimeoutError:
+            return buf
+        if not chunk:
+            return buf
+        buf += chunk
+
+
 def face_handler(reg, forward, active=None):
     endpoint, sessions_dir = reg.endpoint, reg.sessions_dir
     async def on_conn(reader, writer) -> None:
         try:
-            raw = await reader.read()
+            raw = await _read_request(reader, endpoint)
             if not raw.strip():
                 return  # liveness probe
             lines = raw.splitlines()
@@ -1579,7 +1630,7 @@ def face_handler(reg, forward, active=None):
                                                 _wire_frame(outgoing) + b"\n", sessions_dir)
                         response = {"ok": True}
                     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-                        response = {"ok": False, "error": f"face delivery failed: {exc}"}
+                        response = {"ok": False, "error": f"face hand-off failed: {exc}"}
                         if isinstance(exc, (FileNotFoundError, ConnectionRefusedError)):
                             response["endpoint_missing"] = True
                     writer.write((json.dumps(response) + "\n").encode("utf-8"))
@@ -1593,7 +1644,7 @@ def face_handler(reg, forward, active=None):
                     if not isinstance(answer, dict):
                         answer = {"ok": False, "error": "router gave no answer"}
                     elif answer.get("ok") is False:
-                        answer = {"ok": False, "error": answer.get("error", "not delivered")}
+                        answer = {"ok": False, "error": answer.get("error", "not handed off")}
                     try:  # the relay reads this line before it replies ok to its sender
                         writer.write((json.dumps(answer) + "\n").encode("utf-8"))
                         await writer.drain()
@@ -1683,7 +1734,7 @@ def default_adapters() -> dict:
     async def grok(peer, text):
         m = mod("unimatrix-peer-grok.py", "grok")
         if not peer.get("cwd"):
-            return "delivery failed: grok peer has no cwd to pin the resume to"
+            return "not handed off: grok peer has no cwd to pin the resume to"
         return await m.deliver(peer["target"], peer["cwd"], text, runner=m.subprocess.run,
                                home=peer.get("grok_home"))
 
@@ -2280,7 +2331,6 @@ class Router:
         """Project exact local session IDs from one roster snapshot."""
         ready = self.peer_readiness()
         snapshot = self._external_session_snapshot()
-        auto = {e["name"]: a for e in snapshot[1] if (a := _contract().auto_title_address(e))}
         _, agents = self.roster_rows("", ready, snapshot=snapshot, include_session_ids=True, local_only=True)
         peer_addresses = {address for peer in self.peers.values()
                           for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
@@ -2310,7 +2360,7 @@ class Router:
                     continue
                 if name not in names:
                     continue
-            routes.setdefault(vendor, {})[sid] = auto.get(name, name)
+            routes.setdefault(vendor, {})[sid] = name
         return routes
 
     async def _sync_pending_faces(self) -> None:
@@ -2977,7 +3027,8 @@ class Router:
                     for r in live]
         local, route = contract.local_box(), {}
         for row, (_, owner) in zip(live, _collapse_owners(carriers)):
-            addresses = [*contract.mirror_addresses(row), *contract.projected_addresses(row), *_box_id_aliases(row)]
+            addresses = [*contract.mirror_addresses(row), *contract.projected_addresses(row), *_box_id_aliases(row),
+                         *_projection_alias(row)]
             if not any(row.get(k) for k in _MIRROR_MARKERS):
                 route[f"{row['name']}.{local}"] = row["name"]
                 addresses.append(f"{row['name']}.{local}")
@@ -3031,7 +3082,7 @@ class Router:
                 return {"ok": False, "error": "invalid inbound message"}
             _, sender, body, reply_to = self._inbound_origin(frame)
             if is_ack(body) or body.lstrip().lower().startswith("[reply]"):
-                return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
+                return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
             reply = await self.turn(name, wrap_inbound(sender, body, reply_to, self._inbound_role(frame),
                                                        vendor=peer.get("vendor")),
                                     source_name=sender, daemon_address=True)
@@ -3060,12 +3111,32 @@ class Router:
             if handler == self.handle_inbound and self.peers[peer]["vendor"] in NATIVE_DISCOVERY_VENDORS:
                 _, sender, body, reply_to = self._inbound_origin(req["frame"])
                 if is_ack(body):
-                    return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
-                reply = await self.turn(peer, wrap_inbound(sender, body, reply_to, self._inbound_role(req["frame"]),
-                                                           vendor=self.peers[peer]["vendor"]),
-                                        source_name=sender)
-                return _native_receipt(peer, reply)
-            t = asyncio.create_task(handler(peer, req["frame"]))
+                    return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
+                text = wrap_inbound(sender, body, reply_to, self._inbound_role(req["frame"]),
+                                    vendor=self.peers[peer]["vendor"])
+                msg_id = req["frame"].get("msg_id")
+
+                async def _turn_after_ack() -> None:
+                    await asyncio.sleep(FACE_ACK_GRACE_S)
+                    try:
+                        receipt = _native_receipt(peer, await self.turn(peer, text, source_name=sender))
+                    except Exception as exc:
+                        receipt = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                    if receipt.get("ok") is not True:
+                        self.log("TURN-FAILED-AFTER-ACK", "msg_id", msg_id, "peer", peer, "error", receipt.get("error"))
+
+                t = asyncio.create_task(_turn_after_ack())
+                self.tasks.add(t)
+                t.add_done_callback(self.tasks.discard)
+                return {"ok": True}
+            if handler == self.handle_inbound:
+                async def _inbound_after_ack() -> None:
+                    await asyncio.sleep(FACE_ACK_GRACE_S)
+                    await handler(peer, req["frame"])
+
+                t = asyncio.create_task(_inbound_after_ack())
+            else:
+                t = asyncio.create_task(handler(peer, req["frame"]))
             if handler == self.handle_transport_inbound:
                 self._transport_started(peer)
                 t.add_done_callback(lambda _: self._transport_done(peer, release=False))
@@ -3162,7 +3233,10 @@ class Router:
                     sender, refusal = (pending_self, "") if pending_self else \
                         await asyncio.to_thread(self.shell_sender_binding, as_target)
                     if not sender:
-                        return {"ok": False, "error": refusal}
+                        worker = await asyncio.to_thread(self.attributed_worker_binding, req, as_target)
+                        if worker is None:
+                            return {"ok": False, "error": refusal}
+                        sender, reply_to = worker
             if return_binding:
                 sender_id = self._transport_identity(reply_to or sender)
                 if sender_id and sender_id == return_binding["destination_id"]:
@@ -3183,14 +3257,14 @@ class Router:
                 if sender == pending["name"]:
                     return {"ok": False, "error": f"cannot send to self ({peer})"}
                 if not isinstance(text, str) or is_ack(text):
-                    return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
+                    return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
                 try:  # the pending leg spools the frame and acks queued; the adapter turns that into QUEUED
                     reply = await self.adapters["agy"]({**pending, "deliver_only": True, "source_name": sender},
                                                        wrap_inbound(sender, text, reply_to, vendor=pending.get("vendor")))
                 except Exception as exc:
                     self.log("TURN-FAILED", pending["name"], type(exc).__name__, exc)
-                    reply = f"delivery failed: {exc}"
-                if not_delivered(reply):
+                    reply = f"not handed off: {exc}"
+                if not_handed(reply):
                     return {"ok": False, "error": str(reply).strip()}
                 if isinstance(reply, dict) and reply.get("queued") is True:
                     return {"ok": True, **reply}
@@ -3199,7 +3273,7 @@ class Router:
                 return {"ok": True, "reply": _contract().label(pending["name"], reply)}
             if peer not in self.peers and isinstance(peer, str):
                 if not isinstance(text, str) or is_ack(text):
-                    return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
+                    return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
                 if reply_to:
                     sender = reply_to
                 # A dead holder's face is stopped (an agy leg that dropped to pending), so its endpoint is
@@ -3216,7 +3290,7 @@ class Router:
             if sender == peer:
                 return {"ok": False, "error": f"cannot send to self ({peer})"}
             if not isinstance(text, str) or is_ack(text):
-                return {"ok": False, "error": "empty or acknowledgement text is not delivered"}
+                return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
             stale = self.peer_stale(peer)
             if stale and ((req.get("to") != peer and not via_face) or not self.peers[peer].get("address_version")):
                 return {"ok": False, "error": STALE_CODEX_ERROR}
@@ -3242,7 +3316,7 @@ class Router:
                 return {"ok": True, "written": True, "msg_id": reply.get("msg_id")}
             if reply == HELD_REPLY:
                 return {"ok": True, "held": True, **self.codex_pending(peer)}
-            if not_delivered(reply):
+            if not_handed(reply):
                 return {"ok": False, "error": str(reply).strip()}
             if vendor == "codex":
                 self.log("FINAL-ANSWER-NOT-FORWARDED", peer, "->", sender)
@@ -3386,6 +3460,7 @@ class Router:
                 else {"name": n, "box": box, "vendor": "agy", "this_box": True, "leg_mode": "pending"}
                 if n in self.pending_legs
                 else {**contract.agent_row(entries[n], box),
+                      **({"title": entries[n]["unimatrixTitle"]} if entries[n].get("unimatrixTitle") else {}),
                       **({"session_ids": _session_ids({"sessionId": entries[n].get("session_id"), **entries[n]})}
                          if include_session_ids and not any(entries[n].get(k) for k in _MIRROR_MARKERS) else {}),
                       **({"mirror_only": True} if n not in backed else {})} for n in sorted(names)]
@@ -3428,6 +3503,8 @@ class Router:
                "failed": list(box.get("failed", []))}
         if box.get("outcomes"):
             out["outcomes"] = dict(box["outcomes"])
+        if box.get("late_latency_s"):
+            out["late_latency_s"] = dict(box["late_latency_s"])
         bounds = [m["deliver_by"] for m in box.get("held", []) if "deliver_by" in m]
         if bounds:
             by = max(bounds)
@@ -3504,6 +3581,7 @@ class Router:
         box["failed"] = (box["failed"] + ids)[-20:]
         box["outcomes"] = {**box.get("outcomes", {}), **{i: AGED_OUTCOME for i in ids}}
         box["outcomes"] = dict(list(box["outcomes"].items())[-20:])
+        self._journal_codex(peer, ids, "held", {i: {"outcome": AGED_OUTCOME} for i in ids})
         if box["inflight"] is item:
             box["inflight"] = None
 
@@ -3525,21 +3603,79 @@ class Router:
             parts.append(f"--- {i}/{n} from {m['sender']} at {when} ---\n{m['text']}")
         return "\n\n".join(parts)
 
+    def _journal_codex(self, peer, msg_ids, event, detail=None) -> "concurrent.futures.Future":
+        """Queue one `codex-outcomes.jsonl` row per id for `event` (enqueued, held, injected, harvested, failed) on the Router's single journal worker and return its future.
+
+        `detail`, when given, maps an id to extra row fields (`outcome`, `late_latency_s`); an id absent from it gets a plain row. Outcome transitions reuse the legacy event names so older readers rank them unchanged: aged-undelivered rides `held`, queued-late rides `injected`.
+
+        invariant: every journal write goes through the one worker, so one id's rows land in call order and the event loop never waits on the journal lock; a journal failure never fails the delivery."""
+        pool = getattr(self, "_journal_pool", None)
+        if pool is None:
+            pool = self._journal_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="codex-journal")
+            self._journal_pending = set()
+        future = pool.submit(self._journal_codex_write, peer, msg_ids, event, detail)
+        self._journal_pending.add(future)
+        future.add_done_callback(self._journal_pending.discard)
+        return future
+
+    async def _journal_codex_wait(self, peer, msg_ids, event, detail=None) -> None:
+        """`_journal_codex`, then await the row (and every earlier pending row) so a reader sees it."""
+        await asyncio.wrap_future(self._journal_codex(peer, msg_ids, event, detail))
+
+    async def _journal_flush(self) -> None:
+        """Await every pending journal row; never raises."""
+        pending = list(getattr(self, "_journal_pending", ()))
+        if pending:
+            await asyncio.gather(*(asyncio.wrap_future(f) for f in pending), return_exceptions=True)
+
+    def _journal_codex_write(self, peer, msg_ids, event, detail=None) -> None:
+        try:
+            path = _core_module("message_status").codex_outcomes_path()
+            journal = _core_module("journal")
+            for msg_id in msg_ids:
+                journal.append(path, {"at": time.time(), "peer": peer, "msg_id": msg_id, "event": event, **((detail or {}).get(msg_id) or {})})
+        except Exception as e:
+            self.log("OUTCOME-JOURNAL-FAILED", peer, event, type(e).__name__, e)
+
     def _on_echo(self, peer, item) -> None:
         """The adapter saw `item` start as a Codex turn: log each message, then flush what was held."""
         box = self.outbox.get(peer)
         if box is None or item["echoed"]:
             return
         item["echoed"] = True
-        if item.get("signal") is not None:
-            item["signal"].set()
+        written = self._journal_codex(peer, [m["id"] for m in item["msgs"]], "injected")
+        signal = item.get("signal")
+        if signal is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                signal.set()
+            else:
+                written.add_done_callback(lambda _f: loop.call_soon_threadsafe(signal.set))
         now = time.time()
         for m in item["msgs"]:
             self.log("INJECTED", peer, m["id"], time.strftime("echo=%H:%M:%S", time.localtime(now)),
                      f"latency_s={now - m['received']:.1f}")
+        self._reconcile_late(peer, box, item, now)
         if box["inflight"] is item:
             box["inflight"] = None
         self._flush_held(peer)
+
+    def _reconcile_late(self, peer, box, item, now) -> None:
+        """An echo for ids `_age_out` failed: outcome becomes LATE_OUTCOME and they leave box["failed"]; other ids are untouched.
+
+        Records each id's inbound-to-echo latency under box["late_latency_s"]; the recipient's application response is a separate signal."""
+        late = [m for m in item["msgs"] if box.get("outcomes", {}).get(m["id"]) == AGED_OUTCOME]
+        if not late:
+            return
+        ids = [m["id"] for m in late]
+        box["outcomes"] = {**box["outcomes"], **{i: LATE_OUTCOME for i in ids}}
+        box["failed"] = [i for i in box["failed"] if i not in ids]
+        lat = {**box.get("late_latency_s", {}), **{m["id"]: round(now - m["received"], 1) for m in late}}
+        box["late_latency_s"] = dict(list(lat.items())[-20:])
+        self._journal_codex(peer, ids, "injected", {i: {"outcome": LATE_OUTCOME, "late_latency_s": lat[i]} for i in ids})
+        self.log("LATE-ECHO", peer, ",".join(ids), f"outcome={LATE_OUTCOME}",
+                 f"latency_s={max(now - m['received'] for m in late):.1f}")
 
     def _flush_held(self, peer) -> None:
         """Enqueue everything held for `peer` as ONE item, as a router-owned task; a no-op while an item is unechoed."""
@@ -3574,17 +3710,29 @@ class Router:
         rollout), inflight is cleared and the held messages flush so the peer never wedges."""
         box = self.outbox[peer]
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item)}
+        ids = [m["id"] for m in item["msgs"]]
         try:
             reply = await self.adapters["codex"](p, item["text"])
             if reply == STRANDED_REPLY and not item["echoed"]:
-                self.log("STRANDED", peer, ",".join(m["id"] for m in item["msgs"]), "re-enqueue")
+                self.log("STRANDED", peer, ",".join(ids), "re-enqueue")
                 reply = await self.adapters["codex"](p, item["text"])
                 if reply == STRANDED_REPLY and not item["echoed"]:
-                    ids = [m["id"] for m in item["msgs"]]
                     self.log("STRAND-FAILED", peer, ",".join(ids))
                     box["failed"] = (box["failed"] + ids)[-20:]
-                    return "delivery failed: queued item stranded twice and was not delivered"
+                    await self._journal_codex_wait(peer, ids, "failed")
+                    return "not handed off: queued item stranded twice and was not handed to the session"
+            if not_handed(reply):
+                await self._journal_codex_wait(peer, ids, "failed")
+            elif str(reply).strip() not in (*NO_REPLY_MARKERS, STRANDED_REPLY, HELD_REPLY):
+                late = {i: {"outcome": LATE_OUTCOME, "late_latency_s": box["late_latency_s"][i]}
+                        for i in ids if box.get("outcomes", {}).get(i) == LATE_OUTCOME and i in box.get("late_latency_s", {})}
+                await self._journal_codex_wait(peer, ids, "harvested", late)
+            else:
+                await self._journal_flush()
             return reply
+        except Exception:
+            await self._journal_codex_wait(peer, ids, "failed")
+            raise
         finally:
             if box["inflight"] is item:
                 box["inflight"] = None
@@ -3619,15 +3767,15 @@ class Router:
             try:
                 stale = self.peer_stale(peer)
                 if stale and not daemon_address:
-                    return f"delivery failed: {STALE_CODEX_ERROR}"
+                    return f"not handed off: {STALE_CODEX_ERROR}"
                 if p["vendor"] == "codex":
                     metadata = await asyncio.to_thread(codex_thread_metadata, self.codex_home, [p["target"]])
                     if not codex_is_sendable_root(metadata.get(p['target'], {})):
-                        return 'delivery failed: Codex target is not an independently sendable root'
+                        return 'not handed off: Codex target is not an independently sendable root'
                 if daemon_address:
                     daemon = await asyncio.to_thread(self._daemon_binding, p)
                     if daemon is None or self.peers.get(peer) != p:
-                        return f"delivery failed: {STALE_CODEX_ERROR}"
+                        return f"not handed off: {STALE_CODEX_ERROR}"
                     codex = _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
                     return await codex.daemon_enqueue(self._daemon_endpoint(codex), p["target"], peer, daemon,
                                                       _liveness().codex_terminal_owns_listener, text)
@@ -3646,12 +3794,15 @@ class Router:
                              time.strftime("received=%H:%M:%S", time.localtime(msg["received"])))
                     box = self.outbox.setdefault(peer, {"inflight": None, "held": [], "failed": [], "p": p})
                     box["p"] = p
+                    await self._journal_codex_wait(peer, [msg_id], "enqueued")
                     if box["inflight"] is not None:
                         if await self._steer_msg(peer, p, msg):
+                            await self._journal_codex_wait(peer, [msg_id], "injected")
                             return {"injected": True, "steered": True, "msg_id": msg_id}
                         msg["deliver_by"] = msg["received"] + INFLIGHT_AGE_BOUND_S
                         msg["flushed"] = asyncio.Event()
                         box["held"].append(msg)
+                        await self._journal_codex_wait(peer, [msg_id], "held")
                         self.log("HELD", peer, msg_id, f"pending={self.codex_pending(peer)['pending']}",
                                  time.strftime("deliver_by=%H:%M:%S", time.localtime(msg["deliver_by"])))
                         self._schedule_bound_check(peer, msg)
@@ -3667,7 +3818,7 @@ class Router:
                 return await self.adapters[p["vendor"]](p, text)
             except Exception as e:
                 self.log("TURN-FAILED", peer, type(e).__name__, e)
-                return f"delivery failed: {e}"
+                return f"not handed off: {e}"
         finally:
             release()
             if addressed is not None and not keep_addressed:
@@ -3697,7 +3848,7 @@ class Router:
                 reply = await self._run_codex_item(peer, item, on_queued=queued)
             except Exception as e:
                 self.log("TURN-FAILED", peer, type(e).__name__, e)
-                reply = f"delivery failed: {e}"
+                reply = f"not handed off: {e}"
             finally:
                 signal.set()
             if not state["detached"]:
@@ -3773,8 +3924,7 @@ class Router:
         return sorted(names)
 
     def _external_session_snapshot(self, loaded=None) -> tuple:
-        if loaded is None:
-            loaded = self._session_rows()
+        loaded = self._session_rows() if loaded is None else self._minted_rows(loaded)
         candidates = [entry for entry in loaded
                       if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
                       and entry["name"] not in self.transport_sources and not entry.get("unimatrixTransport")
@@ -4464,7 +4614,29 @@ class Router:
                 continue
             if isinstance(row, dict):
                 rows.append(row)
-        return rows
+        return self._minted_rows(rows, record=True)
+
+    def _minted_rows(self, rows, *, record=False) -> list:
+        """`rows` with each retitled local Claude row presented under its minted `<repo>-<id>` name.
+
+        The copy carries the harness name as `unimatrixTitle`, nameSource `derived` (so every later projection keeps
+        the name), and `unimatrixProjectedAlias` when the minted name came from the memo. `record` first remembers
+        each derived row's name so a later retitle maps back. invariant: the registry file's `name` is never written."""
+        contract = _contract()
+        memo = contract.record_minted(self.state_dir, [r for r in rows if not any(r.get(k) for k in _MIRROR_MARKERS)]) if record else None
+        if not any(_is_retitled_claude(r) for r in rows):
+            return rows
+        memo = contract.read_minted_memo(self.state_dir) if memo is None else memo
+        out = []
+        for row in rows:
+            if _is_retitled_claude(row):
+                minted = contract.minted_name(row, memo)
+                if minted and minted != row.get("name"):
+                    projected = contract.minted_name(row)
+                    row = {**row, "name": minted, "unimatrixTitle": row.get("name"), "nameSource": "derived",
+                           **({"unimatrixProjectedAlias": projected} if projected and projected != minted else {})}
+            out.append(row)
+        return out
 
     def _released_origin_endpoint(self, name, *, rows=None) -> str:
         """Endpoint of the live session a released transport face carried, else "".
@@ -4484,8 +4656,7 @@ class Router:
     def resolve_send_target(self, name, *, rows=None) -> dict:
         """{"ok": True, "endpoint", "name", "box"} when `name` is a session the roster listing shows, else
         {"ok": False, "error"} naming it. A ghost or unknown name never reaches a bridge."""
-        if rows is None:
-            rows = self._session_rows()
+        rows = self._session_rows() if rows is None else self._minted_rows(rows)
         endpoint = self.resolve_sender(name, rows=rows) if isinstance(name, str) and name else ""
         if not endpoint:
             endpoint = self._released_origin_endpoint(name, rows=rows)
@@ -4521,7 +4692,8 @@ class Router:
         capped = contract.capped_codex_name(name)
         addresses = []
         for row in rows:
-            for addr in (*contract.mirror_addresses(row), *contract.projected_addresses(row), *_box_id_aliases(row)):
+            for addr in (*contract.mirror_addresses(row), *contract.projected_addresses(row), *_box_id_aliases(row),
+                         *_projection_alias(row)):
                 if isinstance(addr, str) and addr and addr not in addresses and addr not in self.peers:
                     addresses.append(addr)
         tiers = []
@@ -4751,7 +4923,7 @@ class Router:
             _roster().authenticated_data(face, b"", self.sessions_dir))
         if not response.get("ok"):
             raise (FileNotFoundError if response.get("endpoint_missing") else OSError)(
-                response.get("error", "face delivery failed"))
+                response.get("error", "face hand-off failed"))
 
     async def _peer_send_to_session(self, peer, to, text):
         """A peer's own addressed send to a Claude session `to`; marks the peer's open turn as answered."""
@@ -4765,6 +4937,11 @@ class Router:
         if refusal:
             return {"ok": False, "error": refusal}
         p = self.peers[peer]
+        await self._fd_rebind(peer)
+        if peer in self.fd_unbound and peer not in self.faces and peer not in self.transport_servers:
+            self.log("REPLY-ADDRESS-UNBOUND", peer, "->", to)
+            return {"ok": False, "error": (f"{peer} has no listener bound for its reply address (listener fd budget "
+                                           f"is full); reply by name: unimatrix-send --to {peer}")}
         box = _contract().local_box()
         frame = _sender_role().escape_frame(
             _contract().build_frame(self.endpoint_of(peer), peer, _contract().label(peer, text), from_box=box))
@@ -4885,6 +5062,29 @@ class Router:
         return "", (f"no unique live sender binding: native session id {session_id!r} is carried by {named}, "
                     f"and no candidate name resolves to its own endpoint; {fix}")
 
+    def attributed_worker_binding(self, req, as_target) -> tuple[str, str] | None:
+        """`(worker-<run8>-<row>, reply_to)` when the request's run/row names a fresh, live attribution record.
+
+        The record is accepted only while its worker pid is alive and its thread id, when filled, equals
+        `as_target`. Until the runner fills the thread id (the pre-thread window) the record binds on the
+        run/row ids and a live pid alone: that is an accepted same-user trust boundary, not a caller proof.
+        `reply_to` is the parent's live roster name, else "" (no verified reply address)."""
+        run, row = req.get("run"), req.get("row")
+        if not (isinstance(run, str) and isinstance(row, str) and run and row):
+            return None
+        try:
+            records = _core_module("worker_records")
+            record = records.read_attribution_for(run, row)
+        except (ImportError, ValueError, OSError):
+            return None
+        if not record or not _liveness().pid_alive(record.get("pid")):
+            return None
+        if record.get("thread_id") and record["thread_id"] != as_target:
+            return None
+        parent = record.get("parent_session_id")
+        reply_to = self.shell_sender_binding(parent)[0] if isinstance(parent, str) and parent else ""
+        return f"worker-{run[:8]}-{row}", reply_to
+
     def _listed_twin(self, row, rows) -> dict | None:
         """The one listed mirror of the same far session when `row` is an unlisted mirror of it, else None.
 
@@ -4919,11 +5119,10 @@ class Router:
         refused_identity = False
         self.last_refusal, self.last_resolved_far, self.last_resolved_row = "", False, None
         self.last_transport_identity = None
-        if rows is None:
-            rows = self._session_rows()
+        rows = self._session_rows() if rows is None else self._minted_rows(rows)
         for e in rows:
             if (name not in [*_contract().mirror_addresses(e), *_contract().projected_addresses(e),
-                                                        *_box_id_aliases(e)]
+                                                        *_box_id_aliases(e), *_projection_alias(e)]
                     or name in self.peers or name in self.transport_sources):
                 continue
             ep, pid = e.get("messagingSocketPath"), e.get("pid")
@@ -4937,7 +5136,7 @@ class Router:
             if _far_alias_is_stale(e) or _ref_contradicts_session(e, name):
                 refused_identity = True
                 continue
-            owned_alias = owned_alias or name in _contract().projected_addresses(e)
+            owned_alias = owned_alias or name in (*_contract().projected_addresses(e), *_projection_alias(e))
             # A Claude Code row carries no vendor; a relay-pushed mirror of the same session must not
             # read as a second owner beside the bridge mirror that stamps vendor "claude".
             carriers.append((ep, e.get("vendor") or None, _session_ids(e),
@@ -5001,9 +5200,13 @@ class Router:
 
     def _inbound_origin(self, frame, rows=None):
         endpoint, display, body, address = _contract().parse_inbound(frame, with_reply_to=True)
+        rows = self._session_rows() if rows is None else rows
+        if endpoint:
+            display = next((m["name"] for r in rows if r.get("messagingSocketPath") == endpoint
+                            and (m := self._minted_rows([r])[0]).get("unimatrixTitle")), display)
         if address:
             claimed_box = _contract().box_id(_contract().inbound_box(frame))
-            for row in self._session_rows() if rows is None else rows:
+            for row in rows:
                 if row.get("messagingSocketPath") != endpoint:
                     continue
                 source_box = row.get("unimatrixBox") or row.get("box") or row.get("unimatrixRemote")
@@ -5040,7 +5243,7 @@ class Router:
         pending = self.pending_legs.get(peer)
         if pending is None:
             self.log("PENDING-LEG-GONE", peer)
-            return f"no leg queue for {peer}: the pending leg is gone; message not delivered"
+            return f"no leg queue for {peer}: the pending leg is gone; message not handed off"
         _, sender_name, body, reply_to = self._inbound_origin(frame)
         if is_ack(body) or body.lstrip().lower().startswith("[reply]"):
             self.log("DROPPED-ACK", sender_name, "->", peer)
@@ -5052,8 +5255,8 @@ class Router:
         except Exception as exc:
             self.log("TURN-FAILED", peer, type(exc).__name__, exc)
             return f"delivery to {peer} failed: {exc}"
-        if not_delivered(reply):
-            self.log("PENDING-NOT-DELIVERED", peer, "<-", sender_name)
+        if not_handed(reply):
+            self.log("PENDING-NOT-HANDED", peer, "<-", sender_name)
             return str(reply).strip()
         self.log("PENDING-WRITTEN" if isinstance(reply, dict) and reply.get("written") is True else "PENDING-QUEUED",
                  peer, "<-", sender_name)
@@ -5107,7 +5310,7 @@ class Router:
         """Route `peer`'s turn reply back to the sender captured when the message arrived."""
         if not sender_ep or reply_to == "":
             if reply_to != "":
-                self.log("REPLY-NOT-DELIVERED", peer, "->", sender_name, "no sender endpoint")
+                self.log("REPLY-NOT-HANDED", peer, "->", sender_name, "no sender endpoint")
             return
         if addressed is not None and return_name in addressed:
             self.log("DEDUP-ADDRESSED", peer, "->", sender_name)
@@ -5156,7 +5359,7 @@ class Router:
             # listing once for the name's current endpoint; no second retry.
             fresh = self.resolve_sender(return_name, "", exclude=(sender_ep,))
             if not fresh or origin_id is None or self.last_transport_identity != origin_id:
-                self.log("REPLY-NOT-DELIVERED", peer, "->", sender_name, type(e).__name__, e)
+                self.log("REPLY-NOT-HANDED", peer, "->", sender_name, type(e).__name__, e)
                 return
             fresh_far = self.last_resolved_far
             fresh, refusal = self.relay_route(fresh, return_name)
@@ -5277,8 +5480,12 @@ def cmd_send(argv) -> int:
         if resp.get("same_stem"):
             print("live sessions sharing its stem (pick one with --to): " + ", ".join(resp["same_stem"]), file=sys.stderr)
         return 1
+    observed = _core_module("observed_state")
     if resp.get("queued") is True:
-        print(f"queued for {a.peer}: {resp.get('msg_id') or 'awaiting consumption'}")
+        if resp.get("delivery_state") is not None:
+            print(f"{observed.render('queued')} for {a.peer}: {resp.get('msg_id') or 'awaiting consumption'}")
+        else:
+            print(f"queued for {a.peer}: {resp.get('msg_id') or 'awaiting consumption'}")
         return 0
     if "reply" in resp:
         print(resp["reply"])
@@ -5287,10 +5494,14 @@ def cmd_send(argv) -> int:
         print(f"user_message_chunk {resp.get('session_id')}")
         return 0
     if resp.get("written") is True:
-        print(f"sent to {a.peer}")
+        if resp.get("delivery_state") == "delivered-native":
+            print(f"{observed.render('handed')} {a.peer}: {resp.get('msg_id') or 'no msg_id'}")
+        else:
+            print(f"sent to {a.peer}")
         return 0
-    delivered = ", ".join(f"{k}={resp[k]}" for k in ("msg_id", "sender") if k in resp)
-    print(f"delivered to {a.peer}" + (f" ({delivered})" if delivered else "") + "; the router returned no reply field")
+    detail = ", ".join(f"{k}={resp[k]}" for k in ("sender",) if k in resp)
+    print(f"delivery unconfirmed for {a.peer}: {resp.get('msg_id') or 'no msg_id'}"
+          + (f" ({detail})" if detail else "") + "; the router returned no reply field")
     print("router-version mismatch: the running router answers with an older or different send reply shape; "
           "restart the router (stop the running unimatrix-peer-router.py and start it again)", file=sys.stderr)
     return 0

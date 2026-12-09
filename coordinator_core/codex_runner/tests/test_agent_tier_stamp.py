@@ -18,9 +18,10 @@ def _save(tmp_path, backend, options, stdout=""):
 @pytest.mark.parametrize("backend", ["codex", "grok", "claude", "agy", "muse", "mistral"])
 def test_receipt_carries_the_resolved_tier_and_model(tmp_path, backend):
     receipt = _save(tmp_path, backend, {"tier": 3})
-    assert (receipt["resolved_tier"], receipt["resolved_model"]) == resolve(backend, 3)
+    expected = resolve(backend, 2 if backend == "muse" else 3)
+    assert (receipt["resolved_tier"], receipt["resolved_model"]) == expected
     assert receipt["observed_model"] is None
-    assert json.loads((tmp_path / "process.json").read_text())["resolved_model"] == resolve(backend, 3)[1]
+    assert json.loads((tmp_path / "process.json").read_text())["resolved_model"] == expected[1]
 
 
 @pytest.mark.parametrize("backend", ["codex", "grok", "claude", "agy", "muse", "mistral"])

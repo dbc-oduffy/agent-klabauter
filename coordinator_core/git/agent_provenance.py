@@ -138,6 +138,31 @@ def detect_caller_agent_provenance(env: Mapping[str, str]) -> Optional[AgentProv
     return provenance
 
 
+def resolve_caller_provenance(env: Optional[Mapping[str, str]] = None) -> Optional[AgentProvenance]:
+    """The one caller-provenance resolution: `detect_caller_agent_provenance` over the effective caller env.
+
+    `env` None reads `effective_caller_env()` (carried request fields when bound, own environment
+    for a cold caller). Every surface that attributes or warns about the calling session reads this.
+    """
+    if env is None:
+        from coordinator_core.session.caller_env import effective_caller_env
+
+        env = effective_caller_env()
+    return detect_caller_agent_provenance(env)
+
+
+def caller_warning(repo_root: "str | Path", env: Optional[Mapping[str, str]] = None) -> Optional[dict]:
+    """Structured form of the stderr admission advisory: `{vendor, session, advisory}` or None.
+
+    Present exactly when `admission_advisory` over `resolve_caller_provenance(env)` has text.
+    """
+    p = resolve_caller_provenance(env)
+    text = admission_advisory(repo_root, p)
+    if p is None or not text:
+        return None
+    return {"vendor": p.vendor, "session": p.session, "advisory": text}
+
+
 _AGENT_LINE = re.compile(
     r"^(?:" + "|".join(re.escape(k) for k in TRAILER_KEYS) + r")[ \t]*:", re.IGNORECASE
 )

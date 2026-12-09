@@ -228,6 +228,8 @@ def test_rewriting_the_same_halt_does_not_prove_clearance(repo) -> None:
 
 
 def test_on_idle_tick_reports_whether_it_acted_and_never_raises(repo, monkeypatch) -> None:
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo}))
     _marker(repo, OWNER, status="landed")
     _park(repo)
 
@@ -604,10 +606,12 @@ def test_a_chain_of_parked_runs_unblocks_in_sequence_as_each_run_ends(repo) -> N
 
 
 @pytest.fixture
-def ticks(monkeypatch: pytest.MonkeyPatch) -> list:
+def ticks(repo, monkeypatch: pytest.MonkeyPatch) -> list:
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     calls: list = []
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo}))
     monkeypatch.setattr(unlanded_ask, "tick", lambda root, now=None: calls.append(("unlanded", str(root))) or [])
     return calls
 
@@ -649,7 +653,9 @@ def test_one_failing_repo_never_stops_the_others(repo, tmp_path, ticks, monkeypa
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     other = tmp_path / "other"
-    other.mkdir()
+    (other / ".git").mkdir(parents=True)
+    (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo, other}))
     seen: list = []
 
     def boom(root, now=None):
@@ -662,6 +668,29 @@ def test_one_failing_repo_never_stops_the_others(repo, tmp_path, ticks, monkeypa
 
     assert stranded_wait.on_idle_tick([repo, other], now=1000.0) is False
     assert sorted(seen) == sorted([str(repo), str(other)])
+
+
+def test_the_idle_tick_skips_detached_unregistered_and_archive_roots(repo, tmp_path, ticks, monkeypatch) -> None:
+    detached = tmp_path / "detached"
+    (detached / ".git").mkdir(parents=True)
+    (detached / ".git" / "HEAD").write_text("2" * 40, encoding="ascii")
+    unrelated = tmp_path / "unregistered"
+    (unrelated / ".git").mkdir(parents=True)
+    (unrelated / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    export = tmp_path / "archive"
+    export.mkdir()
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo, detached, export}))
+    roster = _roster_file(tmp_path)
+    roster.parent.mkdir(parents=True)
+    roster.write_text(json.dumps({"repos": [str(detached), str(export)]}), encoding="utf-8")
+    swept = []
+    monkeypatch.setattr(stranded_wait, "sweep", lambda root, now=None: swept.append(root))
+
+    stranded_wait.on_idle_tick([repo, detached, unrelated, export], now=1000.0)
+
+    assert swept == [repo]
+    assert ticks == [("unlanded", str(repo))]
+    assert set(json.loads(roster.read_text(encoding="utf-8"))["repos"]) == {str(repo), str(detached), str(export)}
 
 
 def test_the_idle_tick_reports_true_when_a_tick_acted(repo, ticks, monkeypatch) -> None:

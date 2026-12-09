@@ -19,6 +19,7 @@ from coordinator_core.rulings.contract import (
     Refusal,
     Ruling,
 )
+from coordinator_core.session import record_homes
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 
@@ -29,7 +30,7 @@ def register_dir(worktree_root: Path | str) -> Path:
 
 
 DECISION_DIRS = ("docs/decisions", "coordinator/docs/decisions")
-APM_DIR = "state/apm-rulings"
+APM_DIR = record_homes.home_rel("apm-rulings")
 PROSE_ONLY_OWED = "prose-only-owed"
 
 _STATUS_ACCEPTED_RE = re.compile(r"^status:[ \t]*['\"]?accepted['\"]?[ \t]*$", re.MULTILINE)
@@ -298,7 +299,7 @@ def load(worktree_root: Path | str) -> list[Ruling]:
     return scan(worktree_root)[0]
 
 
-VERBATIM_FEED = "state/pm-rulings/_verbatims.jsonl"
+VERBATIM_FEED = f"{REGISTER_DIR}/_verbatims.jsonl"
 _VERBATIM_MAX_BYTES = 8 * 1024 * 1024
 _SOURCE_MAX_BYTES = 2 * 1024 * 1024
 _BATON_HOPS = 8

@@ -1400,3 +1400,186 @@ def test_reds_rejects_python_logging_lines_and_keeps_genuine_pytest_ids():
         "path/to/test.py::test_x": "",
         "collecting path/to/test.py": "",
     }
+
+
+VITEST_PASS = " Test Files  1 passed (1)\n      Tests  9 passed (9)\n"
+VITEST_FAIL = (" FAIL  scripts/a.test.ts > suite > does a thing\n"
+               " Test Files  1 failed (1)\n      Tests  1 failed | 8 passed (9)\n")
+SPEC = "scripts/a.test.ts"
+
+
+def _js_repo(repo, monkeypatch, *, declared, stdout="", rc=0):
+    """`repo` with a TS spec, an optional `fast_test_cmd`, and the JS child replaced by a canned answer; returns
+    the argv/targets the child was handed."""
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / SPEC).write_text("// spec\n", encoding="utf-8")
+    if declared:
+        (repo / "coordinator.local.md").write_text(f'{PIN[:-4]}fast_test_cmd: "{declared}"\n---\n', encoding="utf-8")
+    calls: list[tuple] = []
+
+    def fake(argv, targets, cwd, budget_s):
+        calls.append((list(argv), list(targets), str(cwd)))
+        return {"rc": rc, "stdout": stdout, "stderr": "", "argv": [*argv, "--", *targets]}
+
+    monkeypatch.setattr(tlr.jtr, "run", fake)
+    return calls
+
+
+def test_ts_only_leg_with_a_declared_vitest_and_a_passing_spec_is_green(repo, tmp_path, monkeypatch):
+    calls = _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_PASS)
+    seen = _spawns(monkeypatch)
+    code, data = _main(["--", SPEC], tmp_path / "o.json")
+    assert code == 0 and seen == []
+    assert data["status_after"] == "pass" and data["status"] == "pass" and data["tests_run"] == 9
+    assert data["js_runner"]["kind"] == "vitest" and data["js_runner"]["in_place"] is True
+    assert data["js_runner"]["declared_by"] == "coordinator.local.md:fast_test_cmd"
+    assert calls == [(["pnpm", "vitest", "run"], [SPEC], str(repo))]
+    assert data["js_runner"]["argv"] == ["pnpm", "vitest", "run", "--", SPEC]
+    assert ltt.ZERO_RUN_CAUSE_KEY not in data
+
+
+def test_ts_only_leg_with_a_failing_spec_is_red_with_the_spec_id(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_FAIL, rc=1)
+    _, data = _main(["--", SPEC], tmp_path / "o.json")
+    assert data["status_after"] == "fail" and data["status"] == "fail"
+    assert data["failing"] == ["scripts/a.test.ts > suite > does a thing"]
+    assert data["tests_run"] == 9 and data["tests_failed"] == 1
+
+
+def test_ts_only_leg_with_no_declaration_names_the_missing_declaration(repo, tmp_path, monkeypatch):
+    calls = _js_repo(repo, monkeypatch, declared=None)
+    _, data = _main(["--", SPEC], tmp_path / "o.json")
+    assert calls == []
+    assert data["status_after"] == "error"
+    assert data[ltt.ZERO_RUN_CAUSE_KEY] == tlr.jtr.ZERO_RUN_UNDECLARED
+    assert data["failing_detail"][-1]["message"] == tlr.jtr.MISSING_DECLARATION
+    assert "fast_test_cmd" in data["summary"] and data["tests_run"] == 0
+
+
+def test_mixed_py_and_ts_targets_run_both_halves_and_sum_the_counts(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_PASS)
+    seen = _spawns(monkeypatch)
+    _, data = _main(["--", PASS_ID, SPEC], tmp_path / "o.json")
+    assert len(seen) == 1 and SPEC not in seen[0]
+    assert data["status_after"] == "pass" and data["tests_run"] == 10
+
+
+def test_mixed_leg_is_red_when_only_the_js_half_fails(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_FAIL, rc=1)
+    _, data = _main(["--", PASS_ID, SPEC], tmp_path / "o.json")
+    assert data["status_after"] == "fail" and data["failing"] == ["scripts/a.test.ts > suite > does a thing"]
+
+
+def test_mixed_leg_is_red_when_only_the_python_half_fails(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_PASS)
+    _, data = _main(["--", FAIL_ID, SPEC], tmp_path / "o.json")
+    assert data["status_after"] == "fail" and FAIL_ID in data["failing"] and data["tests_run"] >= 10
+
+
+def test_an_unparsed_runner_is_judged_by_exit_code(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="node run-specs.js", stdout="ok\n")
+    _, data = _main(["--", SPEC], tmp_path / "o.json")
+    assert data["js_runner"]["parsed"] is False and data["status_after"] == "pass"
+    _js_repo(repo, monkeypatch, declared="node run-specs.js", stdout="boom\n", rc=2)
+    _, data = _main(["--", SPEC], tmp_path / "o2.json")
+    assert data["status_after"] == "fail" and "exit 2" in data["failing_detail"][-1]["message"]
+
+
+def test_a_js_runner_that_times_out_is_over_budget_and_red(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout="", rc=124)
+    _, data = _main(["--", SPEC], tmp_path / "o.json")
+    assert data["over_budget"] is True and data["status_after"] == "fail"
+    assert "exit 124" in data["failing_detail"][-1]["message"]
+
+
+def test_a_python_only_leg_never_resolves_the_js_runner(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(tlr.jtr, "resolve_declared_runner", lambda root: pytest.fail("resolved"))
+    _, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data["status_after"] == "pass" and "js_runner" not in data
+
+
+@pytest.fixture
+def two_spec_repo(tmp_path, monkeypatch):
+    """A real vitest project (src/ok.test.ts passes, src/bad.test.ts fails) whose node_modules is the directory
+    `COORDINATOR_TEST_VITEST_NODE_MODULES` names; skips naming the missing piece (node, npm or the variable)."""
+    import os
+    import shutil
+
+    for tool in ("node", "npm"):
+        if not shutil.which(tool):
+            pytest.skip(f"{tool} not on PATH")
+    modules = os.environ.get("COORDINATOR_TEST_VITEST_NODE_MODULES", "")
+    if not modules or not (Path(modules) / ".bin" / "vitest").exists():
+        pytest.skip("COORDINATOR_TEST_VITEST_NODE_MODULES does not name a node_modules holding vitest")
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "package.json").write_text(json.dumps({"name": "fx", "scripts": {"test": "vitest run"}}), encoding="utf-8")
+    (root / "node_modules").symlink_to(modules, target_is_directory=True)
+    (root / "src" / "ok.test.ts").write_text(
+        "import {test, expect} from 'vitest'\ntest('works', () => { expect(1).toBe(1) })\n", encoding="utf-8")
+    (root / "src" / "bad.test.ts").write_text(
+        "import {test, expect} from 'vitest'\ntest('breaks', () => { expect(1).toBe(2) })\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    return root
+
+
+def test_real_two_spec_fixture_scopes_the_leg_to_the_targeted_spec(two_spec_repo, tmp_path):
+    _, ok = _main(["--", "src/ok.test.ts"], tmp_path / "ok.json")
+    assert ok["status_after"] == "pass" and ok["status"] == "pass" and ok["tests_run"] == 1
+    assert ok["failing"] == [] and ok["js_runner"]["argv"][-1] == "src/ok.test.ts"
+    _, bad = _main(["--", "src/bad.test.ts"], tmp_path / "bad.json")
+    assert bad["status_after"] == "fail" and bad["tests_run"] == 1
+    assert bad["failing"] == ["src/bad.test.ts > breaks"]
+
+
+def _junit(holder: Path, name: str, body: str) -> None:
+    holder.mkdir(parents=True, exist_ok=True)
+    (holder / name).write_text(f'<testsuites><testsuite>{body}</testsuite></testsuites>', encoding="utf-8")
+
+
+def test_junit_failing_ids_names_failed_and_errored_cases_only(tmp_path):
+    dest, holder = tmp_path / "dest", tmp_path / "holder"
+    (dest / "pkg").mkdir(parents=True)
+    (dest / "pkg" / "test_m.py").write_text("", encoding="utf-8")
+    _junit(holder, "junit-0.xml",
+           '<testcase classname="pkg.test_m.TestK" name="test_red"><failure/></testcase>'
+           '<testcase classname="pkg.test_m" name="test_err"><error/></testcase>'
+           '<testcase classname="pkg.test_m" name="test_ok"/>'
+           '<testcase classname="gone.test_x" name="test_unresolved"><failure/></testcase>')
+    (holder / "junit-1.xml").write_text("<not xml", encoding="utf-8")
+    assert tlr.junit_failing_ids(holder, dest) == ["pkg/test_m.py::TestK::test_red", "pkg/test_m.py::test_err"]
+    assert tlr._with_junit(["pkg/test_m.py::test_err", "a.py::b"], holder, dest) == [
+        "pkg/test_m.py::test_err", "a.py::b", "pkg/test_m.py::TestK::test_red"]
+
+
+def test_ids_unrecoverable_only_for_exit_one_with_no_id_of_any_kind():
+    assert tlr.ids_unrecoverable(1, [], []) is True
+    assert tlr.ids_unrecoverable(1, ["a.py::t"], []) is False
+    assert tlr.ids_unrecoverable(1, [], ["a.py"]) is False
+    assert tlr.ids_unrecoverable(0, [], []) is False
+
+
+def test_assert_disjoint_refuses_a_node_in_two_categories():
+    tlr.assert_disjoint({"pre_existing": ["a"], "foreign": ["b"]})
+    with pytest.raises(ValueError, match="in both pre_existing and foreign"):
+        tlr.assert_disjoint({"pre_existing": ["a"], "foreign": ["a"]})
+
+
+def test_seal_receipt_stamps_revision_mismatch_and_grades_nothing():
+    got = tlr.seal_receipt({"status_after": "pass", "pre_existing": ["a"], "failing_detail": []},
+                           measured_rev="aaa", actual_head="bbb")
+    assert got["status_after"] == "fail" and got["incomplete_evidence"] == tlr.REVISION_MISMATCH
+    assert got["pre_existing"] == [] and "ran at bbb, measured rev aaa" in got["failing_detail"][-1]["message"]
+
+
+def test_seal_receipt_without_a_measured_rev_leaves_the_receipt_as_built():
+    built = {"status_after": "pass", "pre_existing": ["a"]}
+    assert tlr.seal_receipt(dict(built), measured_rev=None, actual_head="bbb") == built
+    assert tlr.seal_receipt(dict(built), measured_rev="aaa", actual_head="aaa") == built
+
+
+def test_seal_receipt_moves_a_red_that_passed_at_base_into_run_caused():
+    got = tlr.seal_receipt({"failing": ["a", "b"], "passed_at_base": ["a"], "pre_existing": ["a", "b"]},
+                           measured_rev="x", actual_head="x")
+    assert got["run_caused"] == ["a"] and got["pre_existing"] == ["b"] and got["passed_at_base"] == []
+    assert got["new_red"] == ["a"]

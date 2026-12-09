@@ -162,7 +162,7 @@ def test_adapter_deliver_writes_spool_and_receipts(tmp_path):
 
 def test_adapter_deliver_empty_text_fails_without_a_receipt():
     out = asyncio.run(VibeAdapter().deliver({"target": SID}, "   "))
-    assert out.startswith("delivery failed:") and "empty" in out
+    assert out.startswith("not handed off:") and "empty" in out
 
 
 def test_adapter_own_session_reads_vibe_session_id_env():
@@ -229,12 +229,12 @@ def test_router_delivery_to_a_live_root_spools_without_a_resume_and_a_dead_root_
     assert out["queued"] is True and launches == []
     monkeypatch.setattr(vibe, "_active_pid", lambda path, sid: None)
     dead = asyncio.run(vibe.deliver_root({"target": SID}, "nobody home"))
-    assert dead.startswith("delivery failed") and launches == []
+    assert dead.startswith("not handed off") and launches == []
 
 
 def test_a_failed_delivery_never_wakes(launches):
     out = asyncio.run(facade.deliver_and_wake(SID, "   "))
-    assert out.startswith("delivery failed:") and launches == []
+    assert out.startswith("not handed off:") and launches == []
 
 
 def test_facade_usage_error_on_wrong_arity():

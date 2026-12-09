@@ -83,6 +83,20 @@ def test_live_owner_round_survives_a_sweep_and_dead_one_does_not(scratch):
     assert not dead.exists()
 
 
+def test_foreign_scheme_live_round_is_kept_by_reap_and_scan(scratch):
+    import json
+
+    other = next(s for s in run_scratch.SCHEMES if s != run_scratch.proc_start_scheme())
+    foreign = run_scratch.claim(publish_round._REPO_DIR_NAME, "publish-round", "round")
+    mark = run_scratch.read_mark(foreign)
+    mark["procStartScheme"] = other
+    mark["procStart"] = "token-on-another-clock"
+    (foreign / ".owner.json").write_text(json.dumps(mark), encoding="utf-8")
+    assert publish_round.reap_dead_rounds() == []
+    assert foreign.is_dir()
+    assert (foreign, True) in list(publish_round._scan_rounds(foreign.parent))
+
+
 @pytest.mark.spawns_process
 def test_live_round_mirrors_and_is_round_path_follow_the_claim_layout(scratch):
     dead = run_scratch.claim(publish_round._REPO_DIR_NAME, "publish-round", "round", pid=_dead_pid())

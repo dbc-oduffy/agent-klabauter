@@ -893,3 +893,66 @@ def test_project_type_non_directory_fails(tmp_path: Path, capsys) -> None:
     ns = _mod.build_parser().parse_args(["check-project-type", "--root", str(tmp_path / "nope")])
     assert ns.func(ns) == 1
     assert "not a directory" in capsys.readouterr().err
+
+
+def _bridge_fixture(tmp_path: Path, *, installed: bytes, provenance_stamp: "str | None" = None):
+    from coordinator_core.install import door_install
+
+    engine = tmp_path / "engine"
+    (engine / "coordinator_core").mkdir(parents=True)
+    (engine / "coordinator_core" / "_engine_stamp").write_text("stamp-new\n", encoding="utf-8")
+    (engine / "coordinator_core" / "_engine_source_head").write_bytes(b"sha:abc\n")
+    (engine / "coordinator" / "bin").mkdir(parents=True)
+    (engine / "coordinator" / "bin" / "coordinator-external-session.py").write_bytes(b"#!/usr/bin/env python3\nnew bridge\n")
+    home = tmp_path / "home"
+    bin_dst = home / "bin"
+    bin_dst.mkdir(parents=True)
+    (bin_dst / "coordinator-external-session").write_bytes(installed)
+    if provenance_stamp is not None:
+        door_install.installed_provenance_path(bin_dst).write_text(
+            json.dumps({"engine_stamp": provenance_stamp}), encoding="utf-8")
+    return engine, home
+
+
+def _run_bridge_check(engine: Path, home: Path) -> int:
+    ns = _mod.build_parser().parse_args(
+        ["check-bridge-token", "--settings-home", str(home), "--engine-root", str(engine)])
+    return ns.func(ns)
+
+
+def test_bridge_token_door_image_with_drifted_stamp_exits_1_naming_both(tmp_path: Path, capsys) -> None:
+    from coordinator_core.warm import skew
+
+    engine, home = _bridge_fixture(tmp_path, installed=b"\xcf\xfa\xed\xfe door", provenance_stamp="stamp-old-0000000")
+    assert _run_bridge_check(engine, home) == 1
+    err = capsys.readouterr().err
+    assert "bridge/server token mismatch:" in err
+    assert "stamp-old-00," in err and "stamp-new" in err
+    assert f"({skew.TOKEN_DERIVATION_SOURCE_HEAD})" in err
+    assert f"remedy: {skew.TOKEN_SKEW_REMEDY}" in err
+
+
+def test_bridge_token_door_image_with_matching_stamp_is_ok(tmp_path: Path, capsys) -> None:
+    engine, home = _bridge_fixture(tmp_path, installed=b"\xcf\xfa\xed\xfe door", provenance_stamp="stamp-new")
+    assert _run_bridge_check(engine, home) == 0
+    assert capsys.readouterr().out.startswith("ok")
+
+
+def test_bridge_token_python_copy_differing_from_engine_exits_1(tmp_path: Path, capsys) -> None:
+    engine, home = _bridge_fixture(tmp_path, installed=b"#!/usr/bin/env python3\nold bridge\n")
+    assert _run_bridge_check(engine, home) == 1
+    err = capsys.readouterr().err
+    assert "bridge/server token mismatch:" in err and "differs from the engine's" in err
+
+
+def test_bridge_token_python_copy_identical_to_engine_is_ok(tmp_path: Path, capsys) -> None:
+    engine, home = _bridge_fixture(tmp_path, installed=b"#!/usr/bin/env python3\nnew bridge\n")
+    assert _run_bridge_check(engine, home) == 0
+    assert capsys.readouterr().out.startswith("ok")
+
+
+def test_bridge_token_unstamped_engine_fails(tmp_path: Path, capsys) -> None:
+    engine, home = _bridge_fixture(tmp_path, installed=b"#!/usr/bin/env python3\nnew bridge\n")
+    (engine / "coordinator_core" / "_engine_source_head").unlink()
+    assert _run_bridge_check(engine, home) == 1
+    assert "cannot derive the server token" in capsys.readouterr().err

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +20,11 @@ _REQUEST_ID = re.compile(r"[0-9]+")
 _REGISTRY_ENTRIES = 512
 _RECORD_BYTES = 128 * 1024
 _REGISTRY_BYTES = 4 * 1024**2
+_OWNERS = "owners"
+_OWNER_ENTRY_BYTES = 4 * 1024
+EXPLICIT = "explicit"
+STAGE_BINDING = "stage_binding"
+UNIQUE_RECORD = "unique_record"
 _WORKER_LIMIT = 64
 _FILE_BYTES = 2 * 1024**2
 _FIRE_BYTES = 8 * 1024**2
@@ -45,6 +52,7 @@ class HeadlessEvidence:
     backend: str | None = None
     rows: tuple[dict, ...] = ()
     reason: str | None = None
+    binding: str | None = None
 
 
 class _ReadBudget:
@@ -65,10 +73,9 @@ class _ReadBudget:
                 raise _Unreadable(f"{path.name} exceeds the evidence byte bound")
             raw = stream.read(before.st_size)
             self.remaining -= len(raw)
-            after = path.stat()
+            after = os.fstat(stream.fileno())
         if (len(raw) != before.st_size or not os.path.samestat(before, after)
-                or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-                != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
             raise _Unreadable(f"{path.name} changed during the read")
         return raw
 
@@ -89,7 +96,75 @@ def _events(raw: bytes):
     return map(_object, raw.splitlines())
 
 
-def _find_fire(registry: Path, run_id: str, fire_id: str | None) -> tuple[str, dict]:
+def _epoch(value: object) -> float | None:
+    if type(value) in (int, float) and math.isfinite(value):
+        return value
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value)
+            return stamp.timestamp() if stamp.tzinfo is not None else None
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+def _stage_hint(registry: Path, run_id: str) -> tuple[str | None, float | None]:
+    """`(fire id, epoch the run's current generation began)` from the run's stage record; `(None, None)` if unbound."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id) or ".." in run_id:
+        return None, None
+    repo = registry.parents[2]
+    for base in (repo / "state" / "warp", repo / "scratch" / "warp"):
+        try:
+            data = _object(_ReadBudget(_RECORD_BYTES).read(base / run_id / "run-stage.json", _RECORD_BYTES))
+        except (OSError, _Unreadable):
+            continue
+        hint = data.get("fire_id")
+        if isinstance(hint, str) and _FIRE_ID.fullmatch(hint):
+            return hint, _epoch(data.get("wall_started_at")) or _epoch(data.get("started_at"))
+    return None, None
+
+
+def _owner_runs(registry: Path, budget: _ReadBudget) -> dict[str, str]:
+    """fire id -> run id from the owner-index entries: small metadata files that only nominate candidates.
+
+    An entry never binds a fire; it lets the scan skip a record another run owns and recognise an unreadable one as
+    this run's. Bounded by the registry entry count and the shared byte budget; unreadable entries are ignored."""
+    found: dict[str, str] = {}
+    seen = 0
+    try:
+        with os.scandir(registry / _OWNERS) as sessions:
+            tops = [entry.path for entry in sessions if entry.is_dir(follow_symlinks=False)]
+        for top in tops:
+            with os.scandir(top) as generations:
+                lanes = [entry.path for entry in generations if entry.is_dir(follow_symlinks=False)]
+            for lane in lanes:
+                with os.scandir(lane) as files:
+                    for entry in files:
+                        seen += 1
+                        if seen > _REGISTRY_ENTRIES:
+                            return found
+                        if not _FIRE_ID.fullmatch(entry.name):
+                            continue
+                        try:
+                            named = _object(budget.read(Path(entry.path), _OWNER_ENTRY_BYTES)).get("run_id")
+                        except (OSError, _Unreadable):
+                            continue
+                        if isinstance(named, str) and named:
+                            found[entry.name] = named
+    except OSError:
+        pass
+    return found
+
+
+def _find_fire(registry: Path, run_id: str, fire_id: str | None) -> tuple[str, dict, str]:
+    """`(fire_id, record, binding)` of the one fire that owns `run_id`; refuses rather than guesses.
+
+    `binding` is EXPLICIT for a named fire, STAGE_BINDING when the run stage record names a fire whose record names
+    the run (authoritative, so no registry scan), else UNIQUE_RECORD for the only matching record. Two readable
+    matches are ambiguous; one readable match beside a same-run record that cannot be read is unproven, never
+    selected. Candidates are chosen from owner-index metadata and the file name alone: a record the index gives to
+    another run is never opened, nor is an unindexed one once an indexed candidate matched. Only when no indexed
+    candidate matched are unindexed in-cap records read (legacy registries without owner entries)."""
     budget = _ReadBudget(_REGISTRY_BYTES)
     if fire_id is not None:
         if not isinstance(fire_id, str) or not _FIRE_ID.fullmatch(fire_id):
@@ -97,8 +172,24 @@ def _find_fire(registry: Path, run_id: str, fire_id: str | None) -> tuple[str, d
         record = _object(budget.read(registry / f"{fire_id}.json", _RECORD_BYTES))
         if record.get("run_id") != run_id:
             raise _Unreadable("headless fire does not name the requested run")
-        return fire_id, record
+        return fire_id, record, EXPLICIT
+    hint, generation_start = _stage_hint(registry, run_id)
+    if hint is not None:
+        try:
+            record = _object(budget.read(registry / f"{hint}.json", _RECORD_BYTES))
+        except (OSError, _Unreadable) as exc:
+            raise _Unreadable(f"no matching headless fire (the run stage's bound fire {hint[:8]} is unreadable: {exc})")
+        if record.get("run_id") == run_id:
+            born = _epoch(record.get("started_at"))
+            if generation_start is not None and (born is None or born < generation_start):
+                raise _Unreadable(
+                    f"no matching headless fire (the run stage's bound fire {hint[:8]} predates this run generation)")
+            return hint, record, STAGE_BINDING
+    owners = _owner_runs(registry, budget)
     matches = []
+    unattributed = same_run_unread = 0
+    hinted: list[Path] = []
+    unhinted: list[Path] = []
     with os.scandir(registry) as entries:
         for count, entry in enumerate(entries, start=1):
             if count > _REGISTRY_ENTRIES:
@@ -106,12 +197,54 @@ def _find_fire(registry: Path, run_id: str, fire_id: str | None) -> tuple[str, d
             path = registry / entry.name
             if path.suffix != ".json" or not _FIRE_ID.fullmatch(path.stem):
                 continue
+            named = owners.get(path.stem)
+            if named is None:
+                unhinted.append(path)
+            elif named == run_id:
+                hinted.append(path)
+
+    def consider(path: Path, same_run: bool) -> None:
+        nonlocal unattributed, same_run_unread
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = None
+        if size is None or size > _RECORD_BYTES:
+            if same_run:
+                same_run_unread += 1
+            else:
+                unattributed += 1
+            return
+        if size > budget.remaining:
+            raise _Unreadable(f"{path.name} exceeds the evidence byte bound")
+        try:
             record = _object(budget.read(path, _RECORD_BYTES))
-            if record.get("run_id") == run_id:
-                matches.append((path.stem, record))
-    if len(matches) != 1:
-        raise _Unreadable("no matching headless fire" if not matches else "multiple matching headless fires")
-    return matches[0]
+        except (OSError, _Unreadable):
+            if same_run:
+                same_run_unread += 1
+            else:
+                unattributed += 1
+            return
+        if record.get("run_id") == run_id:
+            matches.append((path.stem, record))
+
+    for path in hinted:
+        consider(path, True)
+    if not matches:
+        for path in unhinted:
+            consider(path, False)
+    else:
+        unattributed = len(unhinted)
+    if len(matches) > 1:
+        raise _Unreadable("multiple matching headless fires")
+    if matches and same_run_unread:
+        raise _Unreadable(
+            f"headless fire ownership unproven: {same_run_unread} same-run registry record(s) could not be read")
+    if not matches:
+        note = f" ({unattributed} registry record(s) could not be attributed)" if unattributed else ""
+        note += f" ({same_run_unread} same-run registry record(s) could not be read)" if same_run_unread else ""
+        raise _Unreadable(f"no matching headless fire{note}")
+    return (*matches[0], UNIQUE_RECORD)
 
 
 def _text(value: object) -> str | None:
@@ -322,7 +455,7 @@ def read_headless_evidence(repo_root: str | Path, run_id: str, *, expected_fire:
         registry = repo / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
         if registry.resolve(strict=True) != registry:
             raise _Unreadable("unsafe headless fire registry path")
-        fire_id, record = _find_fire(registry, run_id, expected_fire)
+        fire_id, record, binding = _find_fire(registry, run_id, expected_fire)
         backend = _text(record.get("backend"))
         directory = registry / "headless" / fire_id
         artifact_dir = _text(record.get("artifact_dir"))
@@ -349,6 +482,6 @@ def read_headless_evidence(repo_root: str | Path, run_id: str, *, expected_fire:
                 row["reason"] = "headless worker transcript is missing"
             except (OSError, ValueError, RuntimeError) as exc:
                 row["reason"] = str(exc)
-        return HeadlessEvidence(fire_id, backend, tuple(rows))
+        return HeadlessEvidence(fire_id, backend, tuple(rows), binding=binding)
     except (OSError, ValueError, RuntimeError) as exc:
         return HeadlessEvidence(fire_id, backend, reason=str(exc))

@@ -404,8 +404,14 @@ def test_local_codex_delivery_uses_the_recipient_private_socket(monkeypatch, sta
             calls.append((method, params))
             if method == "thread/turns/list":
                 return {"data": [] if state == "idle" else [{"id": "turn-1", "status": "inProgress"}]}
+            if method == "turn/start":
+                return {"turn": {"id": "turn-2"}}
             assert method == "turn/steer"
             return {"turnId": "other-turn" if state == "ambiguous" else "turn-1"}
+
+        async def recv(self):
+            return json.dumps({"method": "turn/completed", "params": {"threadId": "recipient",
+                                                                       "turn": {"id": "turn-2", "status": "completed"}}})
 
     async def initialize(_socket):
         return None
@@ -431,7 +437,10 @@ def test_local_codex_delivery_uses_the_recipient_private_socket(monkeypatch, sta
             deliver()
     elif state == "idle":
         assert deliver() == pcx.NO_REPLY
-        assert calls[-1] == ("queue", ("recipient", "probe", "/recipient"))
+        assert not any(call[0] == "queue" for call in calls)
+        assert calls[-1] == ("turn/start", {
+            "threadId": "recipient", "input": [{"type": "text", "text": "probe", "text_elements": []}],
+        })
     else:
         assert "accepted by active turn turn-1" in deliver()
         assert calls[-1] == ("turn/steer", {
@@ -439,8 +448,8 @@ def test_local_codex_delivery_uses_the_recipient_private_socket(monkeypatch, sta
             "input": [{"type": "text", "text": "probe"}],
         })
     assert calls[0] == ("connect", "/recipient")
-    assert sum(method == "queue" for method, _ in calls) == int(state == "idle")
-    assert closed == [True] and len(enqueued) == int(state != "ambiguous")
+    assert sum(method == "queue" for method, _ in calls) == 0
+    assert closed == [True] * (2 if state == "idle" else 1) and len(enqueued) == int(state != "ambiguous")
 
 
 @posix_only

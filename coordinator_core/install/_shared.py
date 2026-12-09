@@ -364,6 +364,40 @@ def resolve_machine_local_cli(plugin_root: Optional[str]) -> Optional[list]:
     return None
 
 
+def ml_set_with_reason(
+    key: str,
+    value: str,
+    *,
+    plugin_root: Optional[str] = None,
+    registry_dir: Optional[str] = None,
+) -> "tuple[bool, str]":
+    """Run ``machine-local set <key> <value>``; return ``(ok, reason)``.
+
+    ``reason`` is "" on success; on failure it is the child's stderr (stripped),
+    or a launch/resolution message when no child ran. Never raises."""
+    argv = resolve_machine_local_cli(plugin_root)
+    if argv is None:
+        print(
+            "_uninstall_ml_set: cannot resolve a machine-local CLI (no sibling "
+            "bin/machine-local, no templates/bin/_machine_local.py, and no "
+            f"fallback on PATH) — cannot clear {key}"
+        )
+        return False, "no machine-local CLI could be resolved"
+    from coordinator_core import machine_local_spawn
+
+    env = dict(os.environ)
+    if registry_dir:
+        env["MACHINE_LOCAL_REGISTRY_DIR"] = registry_dir
+    proc = machine_local_spawn.run_bounded(argv + ["set", key, value], env=env)
+    if proc is None:
+        print(f"_uninstall_ml_set: {argv[0]} set {key} failed to launch or outlived its ceiling", file=sys.stderr)
+        return False, "machine-local failed to launch or outlived its ceiling"
+    if proc.returncode == 0:
+        return True, ""
+    reason = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+    return False, reason or f"machine-local exited {proc.returncode} with no output"
+
+
 def ml_set(
     key: str,
     value: str,
@@ -379,24 +413,7 @@ def ml_set(
     Returns True on success, False if no CLI could be resolved or the
     invocation failed (never raises — callers fail loud themselves on the
     False return, matching the bash non-zero-return contract)."""
-    argv = resolve_machine_local_cli(plugin_root)
-    if argv is None:
-        print(
-            "_uninstall_ml_set: cannot resolve a machine-local CLI (no sibling "
-            "bin/machine-local, no templates/bin/_machine_local.py, and no "
-            f"fallback on PATH) — cannot clear {key}"
-        )
-        return False
-    from coordinator_core import machine_local_spawn
-
-    env = dict(os.environ)
-    if registry_dir:
-        env["MACHINE_LOCAL_REGISTRY_DIR"] = registry_dir
-    proc = machine_local_spawn.run_bounded(argv + ["set", key, value], env=env)
-    if proc is None:
-        print(f"_uninstall_ml_set: {argv[0]} set {key} failed to launch or outlived its ceiling", file=sys.stderr)
-        return False
-    return proc.returncode == 0
+    return ml_set_with_reason(key, value, plugin_root=plugin_root, registry_dir=registry_dir)[0]
 
 
 def ml_get(

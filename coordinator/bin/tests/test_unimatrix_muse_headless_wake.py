@@ -33,7 +33,7 @@ def exec_root(tmp_path, monkeypatch):
             out = {"sessions": [state["row"]]}
         return subprocess.CompletedProcess(argv, 0, json.dumps(out))
 
-    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setenv("MUSE_BIN", sys.executable)
     monkeypatch.setattr(muse.subprocess, "run", run)
     return sid, record, state
 

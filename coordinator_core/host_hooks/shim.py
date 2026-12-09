@@ -608,7 +608,10 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     if cold is not None:
         return adapter.render(event, cold)
     # An adapter may still answer a no-verdict event (muse peer messaging renders an explicit allow);
-    # every other adapter renders its neutral fallback for an empty verdict.
+    # every other adapter renders its neutral fallback for an empty verdict. agy's neutral fallback
+    # is the allow whose reason says the guard did not run, which render({}) would drop.
+    if host == HOST_AGY:
+        return neutral_fallback(host)
     return adapter.render(event, {})
 
 

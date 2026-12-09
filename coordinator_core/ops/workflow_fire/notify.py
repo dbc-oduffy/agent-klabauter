@@ -63,6 +63,8 @@ def _validation_line(record: dict) -> str:
 
 
 def _text(record: dict, *, validation: bool = True) -> str:
+    from coordinator_core.ops.workflow_fire.wait import LANDED_VERIFY_INDETERMINATE
+
     exit_code = record.get("exit_code")
     if record.get("executor") == "headless":
         if record.get("outcome_basis") == "headless preflight failed before execution":
@@ -71,6 +73,8 @@ def _text(record: dict, *, validation: bool = True) -> str:
         if record.get("state") == "exited" and exit_code is not None:
             if exit_code == 0 and record.get("outcome") == "clean":
                 label = "Workflow completed"
+            elif record.get("outcome") == LANDED_VERIFY_INDETERMINATE:
+                label = "Workflow landed, verify indeterminate"
             elif record.get("outcome") == "failed":
                 label = "Workflow failed"
         text = (f"{label}: fire_id={record['fire_id']} exit_code={exit_code} "

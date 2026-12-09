@@ -27,11 +27,22 @@ def journal_path(record_dir) -> Path:
     return Path(record_dir) / JOURNAL_FILE
 
 
-def append(record_dir, path: str, kind: str, old: str, new: str, replace_all: bool = False) -> None:
+def append(
+    record_dir,
+    path: str,
+    kind: str,
+    old: str,
+    new: str,
+    replace_all: bool = False,
+    run_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+) -> None:
     """Append one entry as a single ``O_APPEND`` write of one line, creating ``record_dir`` when absent.
 
     ``kind`` is ``edit`` (``old`` replaced by ``new``) or ``write`` (``new`` is the file's full content,
-    ``old`` is ignored). Raises ``ValueError`` for another kind. Spawns no process.
+    ``old`` is ignored). ``run_id`` and ``agent_id``, when given, name the dispatching run and the agent
+    that made the edit; a line without them is still valid. Raises ``ValueError`` for another kind.
+    Spawns no process.
     """
     if kind not in KINDS:
         raise ValueError(f"own-edit kind must be one of {KINDS}, got {kind!r}")
@@ -42,6 +53,10 @@ def append(record_dir, path: str, kind: str, old: str, new: str, replace_all: bo
         "new": new,
         "replace_all": bool(replace_all),
     }
+    if run_id:
+        record["run_id"] = run_id
+    if agent_id:
+        record["agent_id"] = agent_id
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
     target = journal_path(record_dir)
     target.parent.mkdir(parents=True, exist_ok=True)

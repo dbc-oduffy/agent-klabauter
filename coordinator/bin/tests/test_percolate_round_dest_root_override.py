@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +51,8 @@ def _load_module() -> ModuleType:
 
 _mod = _load_module()
 
+REAL_SOURCE_PREFLIGHT = True
+
 
 def _git(cwd, *args) -> str:
     out = subprocess.run(
@@ -64,7 +67,7 @@ class _Repos:
         self.origin = root / "origin.git"
         self.live = root / "live"
         self.clone = root / "scratch"
-        seed = root / "seed"
+        seed = self.seed = root / "seed"
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         subprocess.run(["git", "init", "-q", str(seed)], check=True)
         (seed / "coordinator_core").mkdir()
@@ -148,20 +151,23 @@ def test_refuses_a_clone_with_a_different_origin(repos, tmp_path: Path, capsys: 
     subprocess.run(["git", "clone", "-q", "--bare", str(repos.origin), str(other)], check=True)
     foreign = tmp_path / "foreign"
     subprocess.run(["git", "clone", "-q", str(other), str(foreign)], check=True)
+    _git(foreign, "checkout", "-q", "candidate")
     assert "different origin" in _refused(repos, foreign, capsys)
 
 
-def _drive_cmd_round(monkeypatch, repos, *, dest_root, extra=()):
+def _drive_cmd_round(monkeypatch, repos, *, dest_root, extra=(), source=None, real_preflight=False):
     """`_cmd_round` with every collaborator but the override resolution stubbed;
     returns the (dest, override-or-None) `_cmd_round_default` received."""
     import coordinator_core.percolate.source_preflight as preflight
 
+    source = str(repos.live if source is None else source)
     seen = {}
-    monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: str(repos.live))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r, *_: str(repos.live))
+    monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: source)
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r, *_: source)
     monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r, *_: repos.live_dest)
     monkeypatch.setattr(_mod, "_field7_preflight", lambda *a, **k: None)
-    monkeypatch.setattr(preflight, "check_source_published", lambda *a, **k: None)
+    if not real_preflight:
+        monkeypatch.setattr(preflight, "check_source_published", lambda *a, **k: None)
 
     def fake_default(args, target, percolate_root, source_dir, dest, tmp, **kwargs) -> int:
         seen["dest"] = dest
@@ -190,6 +196,83 @@ def test_cmd_round_commits_in_the_clone_and_leaves_live_untouched(monkeypatch: p
     assert seen["override"] is not None
     assert _live_state(repos.live) == before
     assert _git(repos.clone, "rev-list", "--count", f"{clone_head}..HEAD") == "1"
+
+
+def test_absent_live_mirror_relocates_dest_into_the_clone(repos, capsys: pytest.CaptureFixture[str]) -> None:
+    shutil.rmtree(repos.live)
+    dest, override = _mod._resolve_dest_override(repos.live_dest, str(repos.clone))
+    assert override is not None
+    assert Path(dest) == Path(os.path.realpath(repos.clone)) / "coordinator_core"
+    err = capsys.readouterr().err
+    assert "live mirror" in err and "absent; origin comparison skipped" in err
+    assert not repos.live.exists()
+
+
+def test_cmd_round_with_absent_live_mirror_writes_only_the_clone(monkeypatch: pytest.MonkeyPatch, repos) -> None:
+    shutil.rmtree(repos.live)
+    clone_head = _git(repos.clone, "rev-parse", "HEAD")
+    rc, seen = _drive_cmd_round(monkeypatch, repos, dest_root=repos.clone, source=repos.seed)
+    assert rc == 0
+    assert Path(seen["dest"]).is_relative_to(Path(os.path.realpath(repos.clone)))
+    assert seen["override"] is not None
+    assert not repos.live.exists()
+    assert _git(repos.clone, "rev-list", "--count", f"{clone_head}..HEAD") == "1"
+
+
+def test_absent_live_mirror_still_refuses_a_bad_dest_root(
+    monkeypatch: pytest.MonkeyPatch, repos, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.rmtree(repos.live)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (repos.seed / "coordinator_core" / "c.txt").write_text("c\n")
+    _git(repos.seed, "add", ".")
+    _git(repos.seed, "commit", "-q", "-m", "second")
+    _git(repos.seed, "push", "-q", str(repos.origin), "HEAD:refs/heads/candidate")
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "-c", "protocol.file.allow=always", "clone", "-q", "--depth", "1",
+         "--branch", "candidate", f"file://{repos.origin}", str(shallow))
+    assert _git(shallow, "rev-parse", "--is-shallow-repository") == "true"
+    for bad in (plain, shallow):
+        assert _mod._resolve_dest_override(repos.live_dest, str(bad)) == (None, None)
+        err = capsys.readouterr().err
+        assert "percolate-round: refused:" in err
+        assert ("is a shallow clone" in err) == (bad is shallow)
+        rc, _ = _drive_cmd_round(monkeypatch, repos, dest_root=bad, source=repos.seed)
+        assert rc == _mod._EXIT_USAGE
+
+
+def test_absent_live_mirror_root_dest_relocates_to_the_clone_root(repos) -> None:
+    shutil.rmtree(repos.live)
+    dest, override = _mod._resolve_dest_override(str(repos.live), str(repos.clone))
+    assert override is not None
+    assert Path(dest) == Path(os.path.realpath(repos.clone))
+
+
+def test_absent_live_mirror_untracked_remainder_lands_at_the_clone_root(
+    repos, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.rmtree(repos.live)
+    dest, override = _mod._resolve_dest_override(str(repos.live / "untracked_dir"), str(repos.clone))
+    assert override is not None
+    assert Path(dest) == Path(os.path.realpath(repos.clone))
+    assert "origin comparison skipped" in capsys.readouterr().err
+
+
+def test_absent_live_mirror_accepts_a_different_origin_worktree(
+    repos, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.rmtree(repos.live)
+    other = tmp_path / "other_origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+    _git(repos.seed, "push", "-q", str(other), "HEAD:refs/heads/candidate")
+    foreign = tmp_path / "foreign"
+    subprocess.run(["git", "clone", "-q", str(other), str(foreign)], check=True)
+    _git(foreign, "checkout", "-q", "candidate")
+    dest, override = _mod._resolve_dest_override(repos.live_dest, str(foreign))
+    assert override is not None
+    assert Path(dest) == Path(os.path.realpath(foreign)) / "coordinator_core"
+    assert "origin comparison skipped" in capsys.readouterr().err
 
 
 def test_cmd_round_without_dest_root_passes_no_override(monkeypatch: pytest.MonkeyPatch, repos) -> None:
@@ -345,3 +428,44 @@ def test_round_verdict_prints_live_dest_divergence_under_dest_root(
     out = capsys.readouterr().out
     assert rc == _mod._EXIT_OK, out
     assert f"live-dest: {repos.live} behind 0, ahead 0, dirty 1" in out
+
+
+def _count_preflight_pushes(monkeypatch, repos, extra) -> tuple[int, list[str]]:
+    """Drive `_cmd_round` through the real named-source preflight; returns (rc, git push argvs)."""
+    import coordinator_core.percolate.source_preflight as preflight
+
+    sha = _git(repos.live, "rev-parse", "HEAD")
+    pushes: list[str] = []
+    real_git = preflight._git
+
+    def spy(args, cwd):
+        if args and args[0] == "push":
+            pushes.append(" ".join(args))
+        return real_git(args, cwd)
+
+    for name in ("_fold_bar_refusal", "_registry_integrity_refusal"):
+        monkeypatch.setattr(_mod, name, lambda *a, **k: None)
+    monkeypatch.setattr(_mod, "_resolve_shipped_sha", lambda *a, **k: sha)
+
+    def run() -> int:
+        monkeypatch.setattr(preflight, "_git", spy)
+        rc, _ = _drive_cmd_round(
+            monkeypatch, repos, dest_root=repos.clone,
+            extra=["--source-ref", sha, "--allow-source-rollback", *extra],
+            real_preflight=True,
+        )
+        return rc
+
+    return run(), pushes
+
+
+def test_no_publish_source_ref_preflight_spawns_no_push(monkeypatch: pytest.MonkeyPatch, repos) -> None:
+    rc, pushes = _count_preflight_pushes(monkeypatch, repos, ["--no-publish"])
+    assert rc == 0
+    assert pushes == []
+
+
+def test_publishing_source_ref_preflight_still_pushes_the_pin_ref(monkeypatch: pytest.MonkeyPatch, repos) -> None:
+    rc, pushes = _count_preflight_pushes(monkeypatch, repos, [])
+    assert rc == 0
+    assert len(pushes) == 1 and "refs/percolate/source-heads/" in pushes[0]

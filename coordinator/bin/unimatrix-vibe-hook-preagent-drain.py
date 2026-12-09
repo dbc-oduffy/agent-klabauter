@@ -54,6 +54,9 @@ def render(messages) -> str:
     return "\n\n".join(f"[unimatrix from {m.get('from') or 'unknown'}] {m['text']}" for m in messages)
 
 
+_SEEN_SINK = None  # a list while main() defers receipts until the payload is printed
+
+
 def drain_for_payload(payload_bytes) -> "str | None":
     """(stdout string, or None when nothing applies) for one hook payload.
 
@@ -71,17 +74,36 @@ def drain_for_payload(payload_bytes) -> "str | None":
     if not isinstance(session, str) or not session.strip():
         return None
     blocks = []
+    drained = []
     try:
         messages = _adapter_mod().drain(session)
         if messages:
             blocks.append(render(messages))
+            drained = messages
     except Exception as exc:
         _log_error(exc)
     blocks += drain_advisories(session)
     if not blocks:
         return None
-    return json.dumps({"decision": "allow",
-                       "hook_specific_output": {"additional_context": "\n\n".join(blocks)}})
+    out = json.dumps({"decision": "allow",
+                      "hook_specific_output": {"additional_context": "\n\n".join(blocks)}})
+    if _SEEN_SINK is None:
+        _write_seen(drained, session)
+    else:
+        _SEEN_SINK.append((drained, session))
+    return out
+
+
+def _write_seen(messages, session) -> None:
+    """One seen receipt per drained message id, written once the payload carrying its text is built; never raises."""
+    try:
+        _adapter_mod()
+        from _unimatrix import observed_state
+        for message in messages:
+            if isinstance(message.get("id"), str) and message["id"]:
+                observed_state.write_seen(message["id"], "vibe", session)
+    except Exception as exc:
+        _log_error(exc)
 
 
 def drain_advisories(session) -> list:
@@ -110,9 +132,13 @@ def drain_advisories(session) -> list:
 def main() -> int:
     try:
         payload = sys.stdin.buffer.read()
+        global _SEEN_SINK
+        pending = _SEEN_SINK = []
         out = drain_for_payload(payload)
         if out:
-            print(out)
+            print(out, flush=True)
+            for drained, session in pending:
+                _write_seen(drained, session)
     except BaseException as exc:  # a hook must never break the user's turn
         _log_error(exc)
     return 0

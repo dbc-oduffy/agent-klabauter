@@ -36,5 +36,32 @@ def test_every_emitted_revise_params_key_is_an_accepted_field():
     )
 
 
+def test_rendered_script_assigns_no_unguarded_stray_key():
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
+
+    rendered = _compose(in_run_commit=True, script_path="x.mjs")
+    unguarded = {
+        key
+        for line in rendered.split("\n")
+        if ask_compose._NOT_REVISE_NA_JS not in line
+        for key in _ASSIGNED.findall(line)
+    }
+    assert not unguarded - _ACCEPTED, (
+        f"rendered script assigns {sorted(unguarded - _ACCEPTED)} on any next_action without the revise guard"
+    )
+
+
 def test_an_unaccepted_key_would_be_caught():
     assert "not_a_revise_field" not in _ACCEPTED
+
+
+def test_review_only_compose_withholds_every_executor_dispatch():
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose
+
+    build = _compose(review_only=False)
+    review = _compose(review_only=True)
+    keep_all = "async () => true ? _keptRun(r)"
+    assert "async () => r.kept_from ? _keptRun(r)" in build and keep_all not in build
+    assert keep_all in review and "async () => r.kept_from ? _keptRun(r)" not in review
+    assert "!r.kept_from && false) _execLaunched++" in review
+    assert "!r.kept_from && false) _execLaunched++" not in build

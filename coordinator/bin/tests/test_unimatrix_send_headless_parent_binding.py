@@ -88,9 +88,48 @@ def test_held_line_states_deliver_by_and_earlier_outcomes():
     plain = us.held_line("G", {"pending": 2, "oldest_age_s": 5})
     assert plain == "held for G: 2 pending, oldest 5s"
     rich = us.held_line("G", {"pending": 1, "oldest_age_s": 5, "deliver_by": 0, "outcomes": {"a": "expired"}})
-    assert "delivers by" in rich and "1 earlier undelivered (expired)" in rich
+    assert "hold ages out at" in rich and "delivers" not in rich and "1 earlier not handed off (expired)" in rich
 
 
 def test_injected_reply_prints_injected_line(run, capsys):
     rc, _ = run({"ok": True, "injected": True, "msg_id": "m9"}, [])
-    assert rc == 0 and "injected for G: m9" in capsys.readouterr().out
+    assert rc == 0 and "queued for G: m9" in capsys.readouterr().out
+
+
+def _wr():
+    return us._core_module("worker_records")
+
+
+def test_worker_env_stamps_run_row_and_failed_send_records_refusal(run, monkeypatch, capsys):
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_RUN_ID", "run-abc12345")
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ROW_ID", "C9")
+    (Path(us.os.environ["COORDINATOR_SETTINGS_HOME"])).mkdir(parents=True, exist_ok=True)
+    rc, fake = run({"ok": False, "error": REFUSAL}, [])
+    assert rc == 1 and REFUSAL in capsys.readouterr().err
+    assert fake.reqs[0]["run"] == "run-abc12345" and fake.reqs[0]["row"] == "C9"
+    assert _wr().read_refusal("run-abc12345", "C9") == REFUSAL
+
+
+def test_successful_send_records_no_refusal(run, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_RUN_ID", "run-abc12345")
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ROW_ID", "C9")
+    Path(us.os.environ["COORDINATOR_SETTINGS_HOME"]).mkdir(parents=True, exist_ok=True)
+    rc, fake = run({"ok": True, "msg_id": "m"}, [])
+    assert rc == 0 and fake.reqs[0]["run"] == "run-abc12345"
+    assert _wr().read_refusal("run-abc12345", "C9") is None
+
+
+def test_without_worker_env_nothing_is_stamped_or_recorded(run, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_WORKFLOW_RUN_ID", raising=False)
+    monkeypatch.delenv("COORDINATOR_WORKFLOW_ROW_ID", raising=False)
+    Path(us.os.environ["COORDINATOR_SETTINGS_HOME"]).mkdir(parents=True, exist_ok=True)
+    rc, fake = run({"ok": False, "error": REFUSAL}, [])
+    assert rc == 1 and "run" not in fake.reqs[0] and "row" not in fake.reqs[0]
+
+
+def test_failed_record_write_warns_and_keeps_exit_1(run, monkeypatch, capsys):
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_RUN_ID", "run-abc12345")
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ROW_ID", "C9")
+    rc, _ = run({"ok": False, "error": REFUSAL}, [])
+    err = capsys.readouterr().err
+    assert rc == 1 and "warning: send refusal not recorded" in err and REFUSAL in err

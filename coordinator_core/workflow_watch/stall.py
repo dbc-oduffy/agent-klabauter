@@ -24,15 +24,18 @@ STALL_HORIZON_SECONDS = 24 * 3600
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_STAGED_TWIN_SUFFIX_RE = re.compile(r"\.staged-[0-9a-f]{64}$")
 
 
 def halted_refire_call(script_path: Any) -> Optional[str]:
     """The refire call of a warp run whose script returned a halt, else None.
 
-    `script_path` is `<root>/scratch/warp/<run_id>.workflow.mjs`; one read of that run's `halted.json`.
+    `script_path` is `<root>/scratch/warp/<run_id>.workflow.mjs` or its staged twin
+    `<run_id>.staged-<sha256>.workflow.mjs`; one read of that run's `halted.json`.
     A returned halt replays to the same halt, so its marker's `next_action` call (else the sizing's
-    fire call) is the progress. A usage-limit halt, a non-halted marker, an unreadable marker or any
-    other script path answers None: the resume stands.
+    fire call) is the progress. A halted run whose staged twin file is gone answers its
+    `dispatch.resume_paused` command, which recomposes the script. A usage-limit halt, a non-halted
+    marker, an unreadable marker or any other script path answers None: the resume stands.
     """
     if not isinstance(script_path, str) or not script_path.endswith(".workflow.mjs"):
         return None
@@ -42,13 +45,17 @@ def halted_refire_call(script_path: Any) -> Optional[str]:
         norm = script_path.replace("\\", "/")
         marker_dir = "/" + RUN_DIR_ROOT + "/"
         head, sep, name = norm.rpartition(marker_dir)
-        run_id = name[: -len(".workflow.mjs")]
+        run_id = _STAGED_TWIN_SUFFIX_RE.sub("", name[: -len(".workflow.mjs")])
         if not sep or not run_id or "/" in run_id or not _SAFE_ID_RE.match(run_id):
             return None
         with open(os.path.join(head, str(RECORD_DIR_ROOT), run_id, "halted.json"), encoding="utf-8") as fh:
             marker = json.load(fh)
         if not isinstance(marker, dict) or marker.get("status") != "halted" or marker.get("halted") == "usage_limit":
             return None
+        if run_id != name[: -len(".workflow.mjs")] and not os.path.isfile(script_path):
+            from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+            return resume_command_for(run_id)
         action = marker.get("next_action")
         call = action.get("call") if isinstance(action, dict) else None
         if isinstance(call, str) and call and not _CONTROL_CHAR_RE.search(call):

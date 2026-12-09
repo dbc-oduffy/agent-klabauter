@@ -65,10 +65,14 @@ STATEMENT_ABSENT_PREFIX = "`exit_criterion.statement` is absent"
 
 
 class SizingFireRefused(ValueError):
-    """A sizing that cannot fire; `fields` carries one message per failing input."""
+    """A sizing that cannot fire; `fields` carries one message per failing input.
 
-    def __init__(self, fields: Sequence[str]):
+    `locations` holds one dict per rulings-gate hit with exactly the keys `source, sentence, line, text,
+    ruling, kind`; it is empty for every other refusal."""
+
+    def __init__(self, fields: Sequence[str], locations: Sequence[dict] | None = None) -> None:
         self.fields = list(fields)
+        self.locations: list[dict] = list(locations or [])
         super().__init__("; ".join(self.fields))
 
 

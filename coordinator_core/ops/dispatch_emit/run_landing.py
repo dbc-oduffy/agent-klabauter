@@ -156,7 +156,7 @@ def _settle_token(root: Path, params: dict, token: object, landed: bool, sha: ob
 # --- request, scope and landing set ---------------------------------------------------------------
 
 
-def _read_request(root: Path, params: dict):
+def _read_request(root: Path, params: dict) -> tuple:
     """The `CommitRequest` the run promised, plus the ask run dir when a manifest named one."""
     from coordinator_core.ops._path_guard import contained_path
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest
@@ -166,7 +166,9 @@ def _read_request(root: Path, params: dict):
         parse_marker,
     )
 
-    script_rel = params.get("script_path")
+    from coordinator_core.ops.dispatch_emit.run_script import recorded_script_path
+
+    script_rel = recorded_script_path(root, params.get("run_id"), params.get("script_path"))
     if not isinstance(script_rel, str) or not script_rel:
         raise _Refused("script-missing", "params.script_path is required")
     script = contained_path(root / script_rel, [root])

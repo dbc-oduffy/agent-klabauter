@@ -125,7 +125,6 @@ def test_only_commit_composers_mention_settle_or_staging() -> None:
 def _sweep_call(**kw) -> str:
     kw.setdefault("queue_dirs", ["state/bug-backlog"])
     kw.setdefault("run_id_js", "RUN_ID")
-    kw.setdefault("record_js", "REC")
     kw.setdefault("declared_js", "DECLARED")
     kw.setdefault("decisions_js", "DECISIONS")
     return grind_stages.compose_ledger_sweep_call(
@@ -155,28 +154,7 @@ def _no_console() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _record_segment_from_prompt(prompt: str, argv: list) -> str:
-    """The verb's transcript read, stood in for: every open-marker occurrence in the prompt yields a
-    candidate up to the next close marker, and the one whose `<len> <sha256>` line matches its token is
-    the record."""
-    from coordinator_core.ops.dispatch_emit import grind_commit_contract as gcc
-
-    open_m = argv[argv.index("--record-from-transcript") + 1]
-    close_m = open_m.replace("OPEN", "CLOSE", 1)
-    start = 0
-    while (i := prompt.find(open_m, start)) != -1:
-        s = i + len(open_m)
-        j = prompt.find(close_m, s)
-        if j == -1:
-            break
-        parts = gcc.split_record_segment(prompt[s:j].lstrip("\n").rstrip("\n"))
-        if parts is not None and gcc.check_relay("record-urlenc", *parts) is None:
-            return parts[0]
-        start = i + 1
-    raise AssertionError("no open-marker candidate passes the digest gate")
-
-
-def _emitted_run_record_argv(cwd, *, record: str, declared: list, decisions: str, repo_root: str,
+def _emitted_run_record_argv(cwd, *, declared: list, decisions: str, repo_root: str,
                              profile_dir: str, queue_dirs=("q",), raw: list | None = None,
                              profile: str = "p1") -> list:
     """The `grind-row run-record` argv the op-runner's Bash calls deliver to the verb.
@@ -184,8 +162,7 @@ def _emitted_run_record_argv(cwd, *, record: str, declared: list, decisions: str
     The sweep prompt is evaluated by node (the Workflow runtime's stand-in), every fenced block is
     run as its own `bash -c` in ``cwd`` -- each under ``BASH_COMMAND_CAP`` -- and the final block's
     assemble command is swapped for a NUL-delimited printf so the verb's argv comes back as parsed.
-    The transcript flag is resolved from the prompt text and handed on as `--record-urlenc`; with
-    ``raw`` a list, the unresolved argv and the prompt are appended to it instead.
+    With ``raw`` a list, the argv and the prompt are appended to it.
     Skips when node or bash cannot run on the host."""
     import re
 
@@ -200,19 +177,19 @@ def _emitted_run_record_argv(cwd, *, record: str, declared: list, decisions: str
         pytest.skip("bash not runnable")
     sweep = grind_stages.compose_ledger_sweep_call(
         label="s", phase_title="p", profile=profile, queue_dirs=list(queue_dirs),
-        run_id_js="RUN_ID", record_js="REC", declared_js="DECLARED", decisions_js="DEC",
+        run_id_js="RUN_ID", declared_js="DECLARED", decisions_js="DEC",
     )
     script = (
         grind_stages.SHQ_JS
         + "\n" + RELAY_SHA256_JS
         + "\nconst E = JSON.parse(process.env.T_BINDINGS);"
         + "\nconst PROFILE_DIR = E.profile_dir, REPO_ROOT = E.repo_root, RUN_ID = E.run_id,"
-        + " REC = E.record, DECLARED = E.declared, DEC = E.decisions;"
+        + " DECLARED = E.declared, DEC = E.decisions;"
         + f"\n(async () => {{ const agent = async (p) => console.log(p);\n{sweep}; }})();"
     )
     bindings = {
         "profile_dir": profile_dir, "repo_root": repo_root, "run_id": "20261017T161125Z",
-        "record": record, "declared": declared, "decisions": decisions,
+        "declared": declared, "decisions": decisions,
     }
     out = subprocess.run(
         [node, "-"], input=script, capture_output=True, text=True, check=False,
@@ -243,70 +220,61 @@ def _emitted_run_record_argv(cwd, *, record: str, declared: list, decisions: str
     argv = argv[1:]
     if raw is not None:
         raw.extend([argv, out.stdout])
-        return argv
-    i = argv.index("--record-from-transcript")
-    seg = _record_segment_from_prompt(out.stdout, argv)
-    n, h = relay_digest(seg)
-    return argv[:i] + ["--record-urlenc", seg, "--record-len", str(n), "--record-sha256", h] + argv[i + 2:]
+    return argv
 
 
 @pytest.mark.spawns_process
 def test_emitted_run_record_argv_is_accepted_by_the_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The drain brief and `grind_rows.cmd_run_record` agree: the argv the
-    brief names, run as written with NOTHING on stdin, writes the run record
-    byte-faithfully -- including a quote and non-ASCII in a reason string,
-    the shapes that break a hand-quoted or piped blob."""
+    """The argv the drain brief names, run as written with NOTHING on stdin, is accepted by
+    `grind_rows.cmd_run_record` and writes no run record file."""
     import io
 
     from coordinator_core.backlog_grind_assemble import grind_rows
 
-    record = {
-        "profile": "p1", "run_id": "20261017T161125Z", "counts": {}, "spend": {},
-        "handed_back": [], "halted": False, "reason": "it's \"quoted\" — café; $(x) `y`",
-    }
     argv = _emitted_run_record_argv(
-        tmp_path, record=json.dumps(record), declared=[], decisions="", repo_root=str(tmp_path),
+        tmp_path, declared=[], decisions="", repo_root=str(tmp_path),
         profile_dir=str(tmp_path / "profiles"), queue_dirs=(),
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     monkeypatch.setattr(grind_rows, "_declare_under_repo_root", lambda *_a: None)
 
+    assert "--sweep-only" in argv
+    assert not [a for a in argv if a.startswith("--record")]
     assert grind_rows.main(argv) == grind_rows.EXIT_OK
-    target = tmp_path / "state" / "queue-grind" / "p1" / "runs" / "20261017T161125Z.json"
-    assert json.loads(target.read_text(encoding="utf-8")) == record
+    assert not (tmp_path / "state" / "queue-grind" / "p1" / "runs").exists()
 
 
 @pytest.mark.spawns_process
-def test_bug_profile_emitted_run_record_call_passes_the_clis_flag_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run 20261030T234623Z died stage-dead because its emitted call typed --record-len/--record-sha256
-    beside --record-from-transcript, which the CLI refuses; the bug-profile call as emitted now is
-    accepted and writes state/queue-grind/bug/runs/<run>.json."""
+def test_bug_profile_emitted_drain_call_passes_the_clis_flag_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bug-profile drain call as emitted names no record source, so the verb's one-source rule
+    has nothing to refuse and the sweep-only call exits 0."""
     import io
 
     from coordinator_core.backlog_grind_assemble import grind_rows
 
-    record = {"profile": "bug", "run_id": "20261017T161125Z", "counts": {}, "spend": {}, "handed_back": [], "halted": False}
     raw: list = []
     _emitted_run_record_argv(
-        tmp_path, record=json.dumps(record), declared=[], decisions="", repo_root=str(tmp_path),
+        tmp_path, declared=[], decisions="", repo_root=str(tmp_path),
         profile_dir=str(tmp_path / "profiles"), queue_dirs=(), profile="bug", raw=raw,
     )
     argv, prompt = raw
-    assert "--record-from-transcript" in argv
-    assert "--record-len" not in argv and "--record-sha256" not in argv
-    home = tmp_path / "claude-home"
-    transcript = home / "projects" / "p" / "sess-bug" / "subagents" / "workflows" / "w" / "agent-1.jsonl"
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n", encoding="utf-8")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-bug")
+    assert "--record-from-transcript" not in argv and "RUNREC-" not in prompt
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     monkeypatch.setattr(grind_rows, "_declare_under_repo_root", lambda *_a: None)
 
     assert grind_rows.main(argv) == grind_rows.EXIT_OK
-    target = tmp_path / "state" / "queue-grind" / "bug" / "runs" / "20261017T161125Z.json"
-    written = json.loads(target.read_text(encoding="utf-8"))
-    assert {k: written[k] for k in record} == record
+
+
+def test_sweep_only_refuses_a_record_source_and_writes_no_record(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from coordinator_core.backlog_grind_assemble import grind_rows
+
+    rc = grind_rows.main([
+        "run-record", "--profile", "p1", "--run-id", "r1", "--sweep-only",
+        "--record-file", "-", "--repo-root", str(tmp_path),
+    ])
+    assert rc == grind_rows.EXIT_USAGE
+    assert "--sweep-only takes no record flag" in capsys.readouterr().err
+    assert not (tmp_path / "state").exists()
 
 
 def test_run_record_with_empty_stdin_names_the_heredoc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -333,8 +301,9 @@ def test_drain_call_carries_every_flag_in_one_command() -> None:
     assert f"grind-row run-record --{gcc.SWEEP_FLAG} --profile-dir " in call_text
     assert call_text.count("grind-row ") == 1
     assert f"--{gcc.QUEUE_FLAG} state/other" in call_text
-    assert "--record-from-transcript " in call_text
-    assert "--record-urlenc" not in call_text and ".rec'" not in call_text
+    assert f"--{gcc.SWEEP_ONLY_FLAG}" in call_text
+    assert "--record-from-transcript" not in call_text and "--record-urlenc" not in call_text
+    assert ".rec'" not in call_text and gcc.RECORD_OPEN_PREFIX not in call_text
     assert f"--{gcc.DECLARED_FLAG}" in call_text
     assert f"encodeURIComponent(JSON.stringify({{paths: DECLARED}})){grind_stages._URLENC_SHELL_INERT_JS}" in call_text
     assert f"--{gcc.DECISIONS_FLAG} " in call_text
@@ -361,7 +330,7 @@ def test_drain_runs_assemble_so_it_never_rides_the_op_runner() -> None:
 
 def test_drain_call_without_queues_omits_the_sweep_flag() -> None:
     call_text = _sweep_call(queue_dirs=[])
-    assert "--sweep" not in call_text and "--profile-dir" not in call_text
+    assert "--sweep " not in call_text and "--profile-dir" not in call_text
     assert "grind-row run-record' + ' --profile p1 --run-id " in call_text
 
 
@@ -445,7 +414,7 @@ def _calls_by_stage(**kw) -> dict:
         ),
         "commit": _terminal_call(label="c", phase_title="Commit", **kw),
         "ledger-sweep": grind_stages.compose_ledger_sweep_call(
-            label="ls", phase_title="Sweep", profile="p", run_id_js="RUN_ID", record_js="REC",
+            label="ls", phase_title="Sweep", profile="p", run_id_js="RUN_ID",
             declared_js="[]", decisions_js="''", **kw
         ),
         "verify-op-reject": grind_stages.compose_verify_op_call(
@@ -1041,7 +1010,7 @@ def test_paths_reach_the_emitted_command_as_one_single_quoted_token() -> None:
     repo_root = "/r o/it's"
     sweep = gs.compose_ledger_sweep_call(
         label="s", phase_title="p", profile="x", queue_dirs=["q"],
-        run_id_js="'r'", record_js="'{}'", declared_js="[]", decisions_js="''",
+        run_id_js="'r'", declared_js="[]", decisions_js="''",
     )
     script = (
         gs.SHQ_JS
@@ -1060,23 +1029,17 @@ def test_paths_reach_the_emitted_command_as_one_single_quoted_token() -> None:
 
 @pytest.mark.spawns_process
 def test_emitted_ledger_sweep_command_parses_and_round_trips_under_bash(tmp_path: Path) -> None:
-    """A run record far past the ~8 KB `bash -c` cap, carrying quotes, spaces and Windows paths,
-    reaches the verb byte-faithfully: every Bash call the prompt names parses and stays under the cap."""
+    """Declared paths carrying quotes, spaces and Windows paths reach the verb byte-faithfully: every
+    Bash call the prompt names parses and stays under the cap."""
     from urllib.parse import unquote
 
-    record = json.dumps({
-        "reason": "it's \"q\" (a) !b *c ~d $(x) `y` C:\\a b\\c " + "é'(x) " * 40,
-        "spend": ["P" * 40 + " 'k' " + "Z" * 40] * 200,
-    })
     declared = ["C:\\a b\\it's.yaml", "state/it's (x).yaml"] * 5
-    assert len(record) > 2 * grind_stages.BASH_COMMAND_CAP
     argv = _emitted_run_record_argv(
-        tmp_path, record=record, declared=declared, decisions="C:\\a b\\it's decisions.json",
+        tmp_path, declared=declared, decisions="C:\\a b\\it's decisions.json",
         repo_root="/r o/it's", profile_dir="C:\\a b\\profiles",
     )
-    rec_tok = argv[argv.index("--record-urlenc") + 1]
+    assert not [a for a in argv if a.startswith("--record")]
     dec_tok = argv[argv.index("--declared-urlenc") + 1]
-    assert unquote(rec_tok) == record
     assert json.loads(unquote(dec_tok)) == {"paths": declared}
     n, h = relay_digest(dec_tok)
     assert argv[argv.index("--declared-len") + 1] == str(n)
@@ -1087,67 +1050,25 @@ def test_emitted_ledger_sweep_command_parses_and_round_trips_under_bash(tmp_path
 
 
 @pytest.mark.spawns_process
-def test_a_lossy_to_retype_record_is_never_typed_and_lands_byte_identical(tmp_path: Path) -> None:
-    """The agent types only a marker; the record bytes and their digest ride the prompt once and the
-    segment the verb reads equals the script's serialisation."""
-    from urllib.parse import unquote
-
+def test_the_drain_prompt_carries_no_record_bytes_and_no_transcript_marker(tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit import grind_commit_contract as gcc
 
-    record = json.dumps({
-        "reason": "café — naïve ☃ $HOME $(x) `y` it's \"q\" 100% 50%25 \\a b\\c\nline2\ttab " * 120,
-        "spend": ["Ünï" * 30] * 100,
-    })
-    assert len(record) > 10000
     raw: list = []
     _emitted_run_record_argv(
-        tmp_path, record=record, declared=["a.py"], decisions="", repo_root=str(tmp_path),
+        tmp_path, declared=["a.py"], decisions="", repo_root=str(tmp_path),
         profile_dir=str(tmp_path / "profiles"), raw=raw,
     )
     argv, prompt = raw
-    assert "--record-urlenc" not in argv and "--record-file" not in argv
-    assert "--record-len" not in argv and "--record-sha256" not in argv
-    assert all(len(a) < 200 for a in argv), "no record bytes in the typed command"
-    marker = argv[argv.index("--record-from-transcript") + 1]
-    assert marker == f"{gcc.RECORD_OPEN_PREFIX}20261017T161125Z"
-    seg = _record_segment_from_prompt(prompt, argv)
-    assert unquote(seg) == record
-    assert prompt.count(gcc.RECORD_CLOSE_PREFIX) == 1
-    assert ".rec " not in prompt
+    assert "--sweep-only" in argv
+    assert not [a for a in argv if a.startswith("--record")]
+    assert gcc.RECORD_OPEN_PREFIX not in prompt and gcc.RECORD_CLOSE_PREFIX not in prompt
+    assert "_recEnc" not in prompt and ".rec " not in prompt
 
 
-@pytest.mark.spawns_process
-def test_the_verbs_transcript_read_recovers_the_record_from_a_harness_indented_emitted_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The harness indents every prompt line by two spaces; the real verb read, not a stand-in, must still
-    return the script's token (run 20261030T172043Z died on 2 spaces + token + newline + 2 spaces)."""
-    from urllib.parse import unquote
-
-    from coordinator_core.backlog_grind_assemble import grind_rows
-
-    record = json.dumps({"reason": "café $HOME `y` 100%\nline2 " * 200, "spend": [1, 2]})
-    raw: list = []
-    _emitted_run_record_argv(
-        tmp_path, record=record, declared=["a.py"], decisions="", repo_root=str(tmp_path),
-        profile_dir=str(tmp_path / "profiles"), raw=raw,
-    )
-    argv, prompt = raw
-    marker = argv[argv.index("--record-from-transcript") + 1]
-    indented = "\n".join("  " + ln for ln in prompt.split("\n"))
-    home = tmp_path / "claude-home"
-    transcript = home / "projects" / "p" / "sess-indent" / "subagents" / "workflows" / "w" / "agent-1.jsonl"
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": indented}}) + "\n", encoding="utf-8")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-indent")
-
-    token, refusal = grind_rows._record_token_from_transcript(marker)
-    assert refusal == "" and unquote(token) == record
-
-
-def test_ledger_sweep_call_types_no_record_digest_but_keeps_the_declared_one() -> None:
+def test_ledger_sweep_call_names_no_record_but_keeps_the_declared_digest() -> None:
     call_text = _sweep_call()
     assert "--record-sha256" not in call_text and "--record-len" not in call_text
-    assert "_recEnc.length + ' ' + _sha256Ascii(_recEnc)" in call_text
+    assert "_recEnc" not in call_text
     assert "--declared-sha256" in call_text and "--declared-len" in call_text
     assert "relayed payload is corrupt" in call_text
 
@@ -1160,20 +1081,20 @@ def test_ledger_sweep_encodes_each_payload_once() -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    sweep = _sweep_call(record_js="(_n++, '{}')", declared_js="(_m++, [])")
+    sweep = _sweep_call(declared_js="(_m++, [])")
     script = (
         grind_stages.SHQ_JS
         + "\n" + RELAY_SHA256_JS
-        + "\nlet _n = 0, _m = 0; const RUN_ID = 'r', PROFILE_DIR = 'pd', REPO_ROOT = 'rr', DECISIONS = '';"
+        + "\nlet _m = 0; const RUN_ID = 'r', PROFILE_DIR = 'pd', REPO_ROOT = 'rr', DECISIONS = '';"
         + f"\n(async () => {{ const agent = async (p) => console.log(p);\n{sweep}; "
-        + "console.log('COUNTS ' + _n + ' ' + _m); })();"
+        + "console.log('COUNTS ' + _m); })();"
     )
     out = subprocess.run(
         [node, "-"], input=script, capture_output=True, text=True, check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert out.returncode == 0, out.stderr
-    assert "COUNTS 1 1" in out.stdout
+    assert "COUNTS 1" in out.stdout
 
 
 def test_every_evidence_file_flag_names_its_evidence_path() -> None:
@@ -1391,57 +1312,29 @@ def test_the_adjudicate_block_pins_sonnet() -> None:
     assert "model: 'sonnet'" in block
 
 
-def _six_adjudicated_record() -> dict:
-    """The 20261030T033306Z shape: six needs-judgment hand-backs carrying long adjudication rulings, six batons."""
-    ruling = "Canonical contract is halt-as-data; update both tests to the in-run adoption verdict. " * 6
-    needs_judgment = [
-        {
-            "row": f"2026-10-30-tf-coordinator-core-ops-dispatch-emit-te-{i:012x}", "type": "needs-judgment",
-            "reason": "triage reported a tradeoff: " + ruling[:120], "tradeoff": ruling[:120],
-            "adjudication": {"adjudicator": "general-purpose", "verdict": "ruled", "pmOnly": False,
-                             "ruling": ruling, "actionable": True},
-        }
-        for i in range(6)
-    ]
-    batons = [
-        {"row": f"baton-{i}", "type": "baton",
-         "reason": "sized at state/sizings/2026-10-30-fix-all-landed-refire-identical-rehalt-" + "x" * 90 + ".yaml"}
-        for i in range(6)
-    ]
-    return {
-        "profile": "p1", "run_id": "20261017T161125Z", "counts": {"by_type": {"needs-judgment": 6, "baton": 6}},
-        "spend": {}, "handed_back": needs_judgment + batons, "halted": False,
-    }
-
-
 @pytest.mark.spawns_process
-def test_a_six_adjudicated_run_record_reaches_the_verb_whole_over_stale_scratch_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A record past two pieces is relayed by commands that overwrite a prior relay's scratch files, so
-    the record lands with no `drain sweep did not complete` hand-back."""
+def test_declared_paths_past_two_pieces_reach_the_sweep_only_verb_over_stale_scratch_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Declared paths past two pieces overwrite a prior relay's stale scratch file, and the sweep-only
+    call exits 0 with no run record written."""
     import io
     from urllib.parse import quote
 
     from coordinator_core.backlog_grind_assemble import grind_rows
-    from coordinator_core.ops.dispatch_emit.grind_commit_contract import SWEEP_FAILED_HEAD
 
-    record = _six_adjudicated_record()
-    assert len(quote(json.dumps(record), safe="")) > 2 * grind_stages._PIECE_CHARS
+    declared = [f"state/sizings/2026-10-30-fix-all-landed-refire-identical-rehalt-{i:04d}-" + "x" * 90 + ".yaml" for i in range(60)]
+    assert len(quote(json.dumps({"paths": declared}), safe="")) > 2 * grind_stages._PIECE_CHARS
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    for ext in ("rec", "dec"):
-        (scratch / f"run-record-20261017T161125Z.{ext}").write_text("STALE" * 4000, encoding="utf-8")
+    (scratch / "run-record-20261017T161125Z.dec").write_text("STALE" * 4000, encoding="utf-8")
     argv = _emitted_run_record_argv(
-        tmp_path, record=json.dumps(record), declared=[], decisions="", repo_root=str(tmp_path),
+        tmp_path, declared=declared, decisions="", repo_root=str(tmp_path),
         profile_dir=str(tmp_path / "profiles"), queue_dirs=(),
     )
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     monkeypatch.setattr(grind_rows, "_declare_under_repo_root", lambda *_a: None)
 
     assert grind_rows.main(argv) == grind_rows.EXIT_OK
-    target = tmp_path / "state" / "queue-grind" / "p1" / "runs" / "20261017T161125Z.json"
-    landed = json.loads(target.read_text(encoding="utf-8"))
-    assert landed["handed_back"] == record["handed_back"]
-    assert not [h for h in landed["handed_back"] if h["reason"].startswith(SWEEP_FAILED_HEAD)]
+    assert not (tmp_path / "state" / "queue-grind" / "p1" / "runs").exists()
 
 
 def test_the_ledger_sweep_relay_stays_on_the_haiku_floor() -> None:

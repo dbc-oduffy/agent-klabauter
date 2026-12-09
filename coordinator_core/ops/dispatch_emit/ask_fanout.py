@@ -92,6 +92,7 @@ from coordinator_core.ops.dispatch_emit.route_preference import RoutePreference,
 from coordinator_core.ops.dispatch_emit.stage_family import FAMILIES as _STAGE_FAMILIES
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.session_context import resolve_current_session_id
+from coordinator_core.ops.sizing_verbatim_citation import dump_sizing, recite_marked_paths
 from coordinator_core.ops.sizing_intake_contract import (
     EM_BRIEF_KEY,
     EM_CONTEXT_PATHS_KEY,
@@ -114,6 +115,43 @@ _SLUG_MAX = 40
 ASK_PARENT_KEY = "ask_parent"
 RELAYED_TEXT_KEY = "relayed_text"
 RELAYED_FROM_KEY = "relayed_sender"
+PREDECESSOR_RUN_KEY = "predecessor_run"
+CARRIED_NOTES_KEY = "carried_notes"
+
+
+def _parent_carry(worktree: Path, parent_rel: Optional[str]) -> tuple[Optional[str], list[dict]]:
+    """(newest run bound to the split parent sizing, its live revise notes with original ids).
+
+    Each note is `{origin_run, origin_id, note, at}`; notes of every bound run are merged, oldest first,
+    de-duplicated on (note, at). A parent no run binds, or an unreadable run, carries nothing."""
+    if not parent_rel:
+        return None, []
+    from coordinator_core.ops.dispatch_emit import halted_run, requirements_ledger as rl, run_notes
+
+    try:
+        bound = list(halted_run.bound_runs(worktree, parent_rel))
+    except (OSError, ValueError):
+        return None, []
+    seen: set[tuple[str, str]] = set()
+    out: list[dict] = []
+    predecessor: Optional[str] = None
+    for run_id in bound:
+        try:
+            entries = run_notes.live(rl.carried_notes(worktree, run_id))
+        except (OSError, ValueError, rl.LedgerRefused):
+            continue
+        predecessor = run_id
+        for e in entries:
+            if (e["note"], e["at"]) in seen:
+                continue
+            seen.add((e["note"], e["at"]))
+            out.append({
+                "origin_run": e.get("origin_run") or e["run"],
+                "origin_id": e.get("origin_id") or e["id"],
+                "note": e["note"],
+                "at": e["at"],
+            })
+    return predecessor, out
 
 
 def already_carries_message(index: int, rel: str, held: object) -> str:
@@ -535,8 +573,13 @@ def _slice_record(
     sized: Optional[Mapping] = None, deliverable_id: Optional[str] = None,
     repo_root: Optional[Path] = None, family: str = "",
     blockers: Sequence[tuple[str, str]] = (),
+    parent_carry: tuple[Optional[str], Sequence[Mapping]] = (None, ()),
 ) -> dict:
     """A slice sizing; a non-empty `family` is set as its top-level `family` key.
+
+    `parent_carry` is (predecessor run id, live parent notes `{origin_run, origin_id, note, at}`); it
+    lands in `em_analysis` under `PREDECESSOR_RUN_KEY` and `CARRIED_NOTES_KEY` (a JSON-encoded list,
+    em_analysis values being strings) when non-empty.
 
     A relayed or unmarked asks item (it arrives with no `turns`) is stamped relayed,
     carries its text and sender in `em_analysis`, and never gets a `pm_verbatims` row.
@@ -573,6 +616,11 @@ def _slice_record(
         record["em_analysis"][STOP_AFTER_KEY] = stop_after
     if blockers:
         record["em_analysis"][contract.STAGE_BLOCKERS_KEY] = contract.encode_stage_blockers(blockers)
+    predecessor, carried = parent_carry
+    if predecessor:
+        record["em_analysis"][PREDECESSOR_RUN_KEY] = predecessor
+    if carried:
+        record["em_analysis"][CARRIED_NOTES_KEY] = json.dumps([dict(n) for n in carried], ensure_ascii=False)
     if sl.writes and sized is None:
         from coordinator_core.ops.dispatch_emit.sizing_fire import SLICE_WRITES_KEY
 
@@ -604,6 +652,16 @@ def _slice_record(
     if family:
         record["family"] = family
     return record
+
+
+def _redump_sizing(worktree: Path, rel: str, doc: Mapping) -> str:
+    """`doc` as sizing YAML, keeping the abs-path citation marker on each path the file at `rel` already cited."""
+    text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, width=100000)
+    try:
+        old = (worktree / rel).read_text(encoding="utf-8")
+    except OSError:
+        return text
+    return recite_marked_paths(old, text)
 
 
 def _seam_ask(parent_rel: str, components: list[tuple[str, str]]) -> str:
@@ -1110,11 +1168,11 @@ def _fanout_sizings(
         errors = validate_frontmatter(doc, _SIZING_SCHEMA_PATH)
         if errors:
             raise _Refused(f"sizings[{i}] {rel!r} failed schema validation: {format_validation_errors(errors)}")
-        return yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+        return _redump_sizing(worktree, rel, doc)
 
     def _strip_text(i: int) -> str:
         docs[i]["em_analysis"].pop(ASK_PARENT_KEY, None)
-        return yaml.safe_dump(docs[i], sort_keys=False, allow_unicode=True)
+        return _redump_sizing(worktree, items[i][0], docs[i])
 
     record: Optional[contract.ParentRecord] = None
     if own_id is not None:
@@ -1390,6 +1448,7 @@ def _fanout(
         sources = (parent_register.get(rr.SOURCES_KEY) if isinstance(parent_register, Mapping) else None) or [
             {"doc": parent_rel, "ref": "split parent"}
         ]
+    parent_carry = _parent_carry(worktree, parent_rel)
     records: list[tuple[str, str]] = []
     for i, sl in enumerate(slices):
         slug = _slug(sl.label) or f"slice-{i + 1}"
@@ -1407,11 +1466,12 @@ def _fanout(
             repo_root=root,
             family=families[i] or named_family(worktree, [sl.ask, relay[i][1] or "", contexts[i][0] or ""])[0],
             blockers=(*(("run_end", run_ids[j]) for j in edges[i]), *sl.after_run),
+            parent_carry=parent_carry,
         )
         errors = validate_frontmatter(record, _SIZING_SCHEMA_PATH)
         if errors:
             raise _Refused(f"slice {sl.label!r} failed schema validation: {format_validation_errors(errors)}")
-        records.append((rel, yaml.safe_dump(record, sort_keys=False, allow_unicode=True)))
+        records.append((rel, dump_sizing(record)))
 
     runs = tuple(
         contract.SiblingRun(

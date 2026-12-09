@@ -21,6 +21,7 @@ from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.rulings import store
 from coordinator_core.rulings.detect import detect
+from coordinator_core.session import record_homes
 
 _SCHEMA = {
     "type": "object",
@@ -37,8 +38,11 @@ _SCHEMA = {
 
 def gate_text(
     text: str, worktree_root: Path, *, sizing: Optional[str] = None, run_id: Optional[str] = None,
+    path: Optional[str] = None,
 ) -> dict:
     """Gate `text` against the register under `worktree_root`; usable in-process (prep_gate).
+
+    `path` names the source file in each defect row's `path:line`.
 
     `sizing` (repo-relative sizing path) and `run_id` (a `state/warp/<run_id>` directory) add
     that sizing's and run's PM verbatims to the register for this call. A refusal carries
@@ -46,9 +50,9 @@ def gate_text(
     """
     root = Path(worktree_root)
     sizing_path = contained_path(root / sizing, [root]) if sizing else None
-    run_dir = contained_path(root / "state" / "warp" / run_id, [root]) if run_id else None
+    run_dir = contained_path(root / record_homes.home_rel("warp") / run_id, [root]) if run_id else None
     rulings = store.load_with_verbatims(root, sizing_path=sizing_path, run_dir=run_dir)
-    return detect(text, rulings, root)
+    return detect(text, rulings, root, path=path)
 
 
 @register_op("rulings.gate", params_schema=_SCHEMA)
@@ -69,6 +73,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     root = Path(main_worktree_root(repo_root))
     if sizing is not None and contained_path(root / sizing, [root]) is None:
         raise CallerFacingValidationError(f"rulings.gate: sizing is outside the worktree: {sizing!r}")
+    source_path: Optional[str] = None
     if body is None:
         if not isinstance(path, str) or not path.strip():
             raise CallerFacingValidationError("rulings.gate: path must be a non-empty string")
@@ -78,6 +83,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if contained_path(candidate, [root]) is None or not candidate.is_file():
             raise CallerFacingValidationError(f"rulings.gate: no such file in the worktree: {path!r}")
         body = candidate.read_text(encoding="utf-8", errors="replace")
+        source_path = candidate.relative_to(root).as_posix() if candidate.is_relative_to(root) else path.strip()
     elif not isinstance(body, str):
         raise CallerFacingValidationError("rulings.gate: body must be a string")
-    return gate_text(body, root, sizing=sizing, run_id=run_id)
+    return gate_text(body, root, sizing=sizing, run_id=run_id, path=source_path)

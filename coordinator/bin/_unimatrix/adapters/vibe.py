@@ -1,6 +1,6 @@
 """Vibe (Mistral) host adapter for Unimatrix: a per-session message spool.
 
-Vibe sessions cannot be injected into (no external API), so delivery appends one JSON
+Vibe sessions cannot be injected into (no external API), so a send appends one JSON
 line to the session's spool and the pre_agent drain hook returns it as
 additional_context at the session's next turn. There is no socket and no daemon:
 Vibe kills background children of hooks, so the spool file IS the leg.
@@ -27,8 +27,8 @@ from _unimatrix.protocol import canonical_session_uuid
 
 SPOOL_MAX_BYTES = 1 << 20
 NT_LOCK_TIMEOUT_SECS = 15
-RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: queued, unread."
-PUSH_RECEIPT = "[unimatrix-peer-vibe] injected into live session {sid} via the app-server peer channel."
+RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: queued, not seen."
+PUSH_RECEIPT = "[unimatrix-peer-vibe] handed to live session {sid} via the app-server peer channel: not seen until its drain."
 
 #: Vibe app-server peer registration dir, relative to VIBE_HOME (vibe's own
 #: `_turns_in_flight_peers.APP_SERVERS`): <id>.json holds {process_id, port, token}.
@@ -228,21 +228,21 @@ def root_live(sid) -> bool:
 async def deliver_root(peer, text) -> str | dict:
     """Push into a live Vibe root over the app-server peer channel; fall back to the spool.
 
-    Push first: `session/context/inject` reaches the session immediately, no user turn needed
-    (parity with Codex/Claude socket delivery). The spool stays as the reliable fallback for a
-    session whose app-server did not accept the held request — the drain hook still empties it.
+    Push first: `session/context/inject` hands the text to the session with no user turn needed.
+    The spool stays as the fallback for a session whose app-server did not accept the held
+    request; the drain hook still empties it.
     """
     import asyncio
     sid = peer["target"]
     if not root_live(sid):
-        return f"delivery failed: Vibe root {sid!r} is not live"
+        return f"not handed off: Vibe root {sid!r} is not live"
     pushed = await asyncio.to_thread(push_inject, sid, text)
     if pushed:
         return {"pushed": True, "session": sid, "via": pushed["via"]}
     receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
     if receipt["written"]:
         return {"queued": True, "msg_id": receipt["msg_id"]}
-    return f"delivery failed: {receipt['reason']}"
+    return f"not handed off: {receipt['reason']}"
 
 
 WAKE_PROMPT = ("Unimatrix: messages are waiting for you. Read them, then answer each sender with "
@@ -573,11 +573,11 @@ def spool_depth(session_id, settings_home=None) -> int | None:
 
 
 def message_status(msg_id, settings_home=None) -> dict:
-    """Delivery state of one spooled message id, from file reads only (no spawn).
+    """Observed state of one spooled message id, from file reads only (no spawn).
 
     Returns {"state": "queued", "session": sid} while a spool line carries the id,
     {"state": "drained", "session": sid, "drained_at": ts} once a journal row does, and
-    {"state": "not found"} otherwise. A drained row wins over a queued line."""
+    {"state": "not found"} otherwise. A journal row wins over a queued line."""
     if not isinstance(msg_id, str) or not msg_id.strip():
         return {"state": "not found"}
     leg = _leg_dir(settings_home)
@@ -639,7 +639,7 @@ class VibeAdapter:
         sid = peer["target"]
         result = spool_append(sid, text, from_=kwargs.get("from_"))
         if not result.get("written"):
-            return f"delivery failed: {result.get('reason')}"
+            return f"not handed off: {result.get('reason')}"
         return RECEIPT.format(sid=sid)
 
     def owned_endpoints(self, state_root=None) -> set[str]:

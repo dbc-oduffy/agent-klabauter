@@ -2907,8 +2907,10 @@ int main(void) {
     }
 
     
+    /* invariant: mirrors skew.compute_client_token -- the token hashes `_engine_source_head`;
+     * the `_engine_stamp` presence probe stays in is_valid_engine_root_w. */
     wchar_t stamp_path[MAX_PATH * 2];
-    if (swprintf(stamp_path, MAX_PATH * 2, L"%s\\coordinator_core\\_engine_stamp",
+    if (swprintf(stamp_path, MAX_PATH * 2, L"%s\\coordinator_core\\_engine_source_head",
                  engine_root_w) < 0) {
         free(engine_root_u8); free(sid_w);
         return fall_through_and_free(argc, wargv, engine_root_w);
@@ -3435,6 +3437,15 @@ int main(void) {
         free(rf.stderr_buf.data);
 
         if (have_error && is_provably_undispatched(error_code)) {
+            if (error_code == JSONRPC_ENGINE_TOKEN_SKEW) {
+                char skew_detail[DOOR_SERVER_ERROR_DETAIL_CAP];
+                int denied = g_fail_open_denied;
+                door_format_token_skew_detail(skew_detail, sizeof skew_detail,
+                                              error_message.data ? &error_message : NULL);
+                g_fail_open_denied = 1;
+                door_log_fail_open(skew_detail);
+                g_fail_open_denied = denied;
+            }
             free(error_message.data);
             g_fall_code = error_code;
             goto do_fallback;

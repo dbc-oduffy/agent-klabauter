@@ -2417,9 +2417,11 @@ int main(int argc, char **argv) {
      * built below. `getuid()` cannot fail. */
 
     
+    /* invariant: mirrors skew.compute_client_token -- the token hashes `_engine_source_head`;
+     * the `_engine_stamp` presence probe stays in is_valid_engine_root. */
     char stamp_path[PATH_MAX];
     int n = snprintf(stamp_path, sizeof(stamp_path),
-                     "%s/coordinator_core/_engine_stamp", engine_root);
+                     "%s/coordinator_core/_engine_source_head", engine_root);
     if (n < 0 || (size_t)n >= sizeof(stamp_path)) {
         int rc = fall_through(argc, argv, engine_root);
         free(engine_root);
@@ -2816,6 +2818,15 @@ int main(int argc, char **argv) {
         free(rf.stderr_buf.data);
 
         if (have_error && is_provably_undispatched(error_code)) {
+            if (error_code == JSONRPC_ENGINE_TOKEN_SKEW) {
+                char skew_detail[DOOR_SERVER_ERROR_DETAIL_CAP];
+                int denied = g_fail_open_denied;
+                door_format_token_skew_detail(skew_detail, sizeof skew_detail,
+                                              error_message.data ? &error_message : NULL);
+                g_fail_open_denied = 1;
+                door_log_fail_open(skew_detail);
+                g_fail_open_denied = denied;
+            }
             free(error_message.data);
             int rc = fall_through(argc, argv, engine_root);
             free(engine_root);

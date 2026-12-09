@@ -161,6 +161,7 @@ class RunResult:
     usage: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     output: Optional[str] = None
+    skills_projection: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         if self.status not in STATUS:
@@ -181,6 +182,8 @@ class RunResult:
         }
         if self.output is not None:
             data["output"] = self.output
+        if self.skills_projection is not None:
+            data["skills_projection"] = dict(self.skills_projection)
         return data
 
     @classmethod
@@ -197,6 +200,7 @@ class RunResult:
             usage=d.get("usage"),
             error=d.get("error"),
             output=d.get("output"),
+            skills_projection=d.get("skills_projection"),
         )
 
 

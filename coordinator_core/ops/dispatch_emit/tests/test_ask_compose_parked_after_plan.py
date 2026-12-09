@@ -31,6 +31,15 @@ _PARK_SOURCE = {"run_id": "ask-old-1", "from": "claude-em-3", "inherited": True}
 _PARKED_REPLY = {PARKED_REPLY_KEY: "plan", "plan_path": handle._PLAN, PARK_SOURCE_REPLY_KEY: _PARK_SOURCE}
 
 
+def _slot_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose with the in-process gate verdict left as a slot `_fill_gate` fills at run time."""
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {handle._GATE_SLOT: True})
+
+
+def _fill_gate(script: str, gate: dict) -> str:
+    return script.replace(json.dumps({handle._GATE_SLOT: True}), json.dumps({**gate, "run_id": "run-1"}, sort_keys=True))
+
+
 def _assert_parked(out: dict) -> None:
     halt = out["result"]["halted_by"]
     assert halt["halted"] == HALT_PARKED, halt
@@ -105,8 +114,9 @@ def test_a_stage_wait_reply_parks_naming_the_blocker_and_the_refire_never_a_refu
 
 
 def test_a_stage_wait_plan_blitz_ready_reply_parks_the_same_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    _slot_gate(monkeypatch)
     out = blitz._run(
-        blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": _STAGE_WAIT_REPLY}),
+        _fill_gate(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": _STAGE_WAIT_REPLY}), blitz._GATE),
         read={"stage_reply": _STAGE_WAIT_REPLY},
     )
     _assert_stage_wait_park(out)
@@ -133,9 +143,10 @@ def _run_with_replies(script: str, reply: dict, replies: dict) -> dict:
         "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": handle._RESUME, "tshirt": "M",
         "route": "spec-dispatch", "stage_reply": reply,
     }
+    script = _fill_gate(script, gate)
     cfg = {
         "token": handle._TOKEN, "verify": {"items": handle._MET["items"]}, "commit": handle._LANDED,
-        "replies": {"gate": gate, "gate-stage": gate, **replies}, **handle.readers_cfg(),
+        "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}, **replies}, **handle.readers_cfg(),
     }
     proc = subprocess.run(
         [node, "-"], input=handle._NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
@@ -181,13 +192,15 @@ def test_a_plan_park_never_holds(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_parked_plan_blitz_ready_reply_halts_as_a_parked_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    out = blitz._run(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": _PARKED_REPLY}))
+    _slot_gate(monkeypatch)
+    out = blitz._run(_fill_gate(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": _PARKED_REPLY}), blitz._GATE))
     _assert_parked(out)
     assert "blitz-stage-read" not in blitz._labels(out)
 
 
 def test_a_blitz_ready_reply_with_neither_key_still_halts_as_not_whole(monkeypatch: pytest.MonkeyPatch) -> None:
-    out = blitz._run(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": {"rows": []}}))
+    _slot_gate(monkeypatch)
+    out = blitz._run(_fill_gate(blitz._script(monkeypatch, {"planPath": blitz._PLAN, "readyOpReply": {"rows": []}}), blitz._GATE))
     assert out["result"]["halted_by"]["reason"] == "stage manifest relay is not whole: manifest_handle"
 
 
@@ -203,7 +216,8 @@ def test_an_emit_time_stop_after_parks_with_a_sizing_continuation(tmp_path: Path
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "test-parked-after-plan")
     scout, decision, verdict, rel = e2e._fixture(tmp_path, monkeypatch, capsys, "M", "ceo", [])
     stub = {**e2e._stub(scout, decision, verdict), "gate": verdict}
-    out = e2e._run_script(_emit_time_script(sizing_rel=rel), stub)
+    _slot_gate(monkeypatch)
+    out = e2e._run_script(_fill_gate(_emit_time_script(sizing_rel=rel), verdict), stub)
     halt = out["result"]["halted_by"]
     assert halt["halted"] == HALT_PARKED and halt["reason"] == "parked after plan: stop_after=plan"
     assert halt["plan"] == e2e.PLAN_PATH and halt["run_id"] == "run-1"
@@ -239,6 +253,7 @@ _UNCLAIMED_LEDGER = {**handle._RESUME, "blocking": [], "unclaimed_rows": ["R2", 
 
 def _stop_after_script(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    _slot_gate(monkeypatch)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=handle._SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (handle._BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -254,9 +269,10 @@ def _run_stop_after(script: str, ledger: dict, replan: dict | None) -> dict:
         "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": ledger, "tshirt": "M",
         "route": "spec-dispatch",
     }
+    script = _fill_gate(script, gate)
     cfg = {
         "token": handle._TOKEN, "verify": {"items": handle._MET["items"]}, "commit": handle._LANDED,
-        "replies": {"gate": gate, "gate-stage": gate, **({"ledger-replan": replan} if replan is not None else {})},
+        "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}, **({"ledger-replan": replan} if replan is not None else {})},
         **handle.readers_cfg(),
     }
     proc = subprocess.run(

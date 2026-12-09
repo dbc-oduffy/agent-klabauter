@@ -93,6 +93,9 @@ def commit_rows(root: Path, repo_root: Path, params: dict) -> dict:
     if not isinstance(diffs, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in diffs.items()):
         return fail("params.row_diffs must map a path to a unified diff")
 
+    from coordinator_core.ops.dispatch_emit.run_script import recorded_script_path
+
+    script_rel = recorded_script_path(root, params.get("run_id"), script_rel)
     script = Path(script_rel)
     guarded = contained_path(script if script.is_absolute() else root / script, [root])
     text = None

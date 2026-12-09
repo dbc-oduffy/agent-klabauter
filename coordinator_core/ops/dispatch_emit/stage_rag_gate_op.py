@@ -181,13 +181,29 @@ def _unreadable(reason: str) -> dict:
     return {"verdict": rag_use.TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": [], "reason": reason}
 
 
+FIRE_UNAVAILABLE = "headless_fire_unavailable"
+
+
+def pinned_fire(params: dict) -> Optional[str]:
+    """The explicit ``headless_fire_id`` of `params`, or None when the call is unpinned."""
+    value = params.get("headless_fire_id")
+    return str(value) if value else None
+
+
+def fire_unavailable(fire: str, reason: Optional[str]) -> dict:
+    """Typed verdict fields for a named fire whose evidence cannot be read; shared by both RAG ops."""
+    return {"unavailable_reason": FIRE_UNAVAILABLE, "headless_fire_id": fire,
+            "reason": f"headless fire {fire} unavailable: {reason or 'no readable worker evidence'}"}
+
+
 def _headless_gate(root: str, run_id: str, labels: Optional[set], params: dict, stamp: dict,
                    session_id: str, fallback: dict) -> dict:
     from coordinator_core.ops.dispatch_emit import headless_transcript
 
     evidence = headless_transcript.read_headless_evidence(root, run_id, expected_fire=params.get("headless_fire_id"))
+    pinned = pinned_fire(params)
     if evidence.fire_id is None:
-        return fallback
+        return {**_unreadable(""), **stamp, **fire_unavailable(pinned, evidence.reason)} if pinned else fallback
     stamp = {**stamp, "fire_id": evidence.fire_id, "backend": evidence.backend}
     rows = [r for r in evidence.rows if r.get("agent_type") != _RELAY_AGENT_TYPE
             and r.get("label") != _CLOSE_LABEL
@@ -218,6 +234,8 @@ def _headless_gate(root: str, run_id: str, labels: Optional[set], params: dict, 
             out.update(verdict=rag_use.TRANSCRIPT_UNREADABLE,
                        reason=evidence.reason or "headless worker evidence incomplete")
             out.pop(rag_use.SEARCH_DEGRADED_KEY, None)
+    if pinned and not known:
+        out.update(fire_unavailable(pinned, evidence.reason))
     stage = stamp.get("stage")
     phase = _STAGE_PHASE.get(stage)
     if phase and rag_use.is_ue_repo(root):
@@ -243,6 +261,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     gated ``scout*`` agent whose subject and segment hold passing ``rescout`` rows, is ``excused`` with
     ``excused_by`` halted_segment|rescout; empty ``segment_dirs`` excuses nothing by segment).
     ``web_only: true`` on a ``research`` stage (the caller found the run's sources web alone) sets the tier none.
+    A non-empty ``headless_fire_id`` reads that headless fire alone and never the run's legacy workflow
+    directories; an unreadable named fire is ``transcript_unreadable`` carrying ``unavailable_reason``
+    (``FIRE_UNAVAILABLE``) and ``headless_fire_id``.
     Tier none is ``not_applicable``; tier rag or ue arms the gate even when the repo is stale or
     unserved. Returns ``{verdict: not_applicable|ok|degraded|rag_not_used|transcript_unreadable,
     tier, rag_calls, per_worker, roles_source, halted_by?, reason?}``; ``verdict`` is rag_not_used
@@ -269,7 +290,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
-        if session_dir is None:
+        if pinned_fire(params) or session_dir is None:
             return _headless_gate(root, run_id, labels, params, stamp, session_id,
                                   {**_unreadable("session dir not located"), **stamp})
         rows: list[dict[str, Any]] = []
@@ -300,10 +321,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 def _semantic_lane_down(root: str) -> bool:
-    """True when project_health judges the repo's semantic lane down, partial or mid-recount; any other unjudgeable health read is not down."""
+    """True when project_health judges the repo's semantic lane down, partial or mid-recount; an unjudgeable health read and an ok-empty corpus are not down, so structural calls earn no retrieval credit there."""
     from coordinator_core.ops.dispatch_emit import rag_health
 
     entry = rag_health.repo_verdict(root)
+    if rag_health.is_ok_empty(entry):
+        return False
     return bool(entry) and (entry.get("verdict") not in _HEALTH_UNJUDGED or rag_health.is_mid_recount(entry))
 
 

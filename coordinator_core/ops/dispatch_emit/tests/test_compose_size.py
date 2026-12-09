@@ -20,6 +20,71 @@ def test_cap_refusal_names_total_cap_and_largest_component() -> None:
     )
 
 
+def test_body_components_rank_carried_context_lines_apart_from_other_body_lines() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR
+    from coordinator_core.ops.dispatch_emit.ask_compose import _body_components
+
+    body = [
+        "  let _writes = [" + ",".join(['"a/b.py"'] * 10) + "];",
+        "  const _reviseNoteItems = [{ id: 'N1', item: 'x' }];\n  const _reviseRowItems = [];",
+        f"  const {EM_BRIEF_VAR} = 'brief';",
+        "  const small = 1;",
+    ]
+    sizes = dict(_body_components("meta", body))
+    assert set(sizes) == {
+        "meta block", "carried writes list", "carried revise checklist", "carried em brief", "other body lines",
+        "other body lines: declarations",
+    }
+    assert sizes["other body lines"] == len("  const small = 1;")
+    assert sizes["other body lines: declarations"] == sizes["other body lines"]
+    assert sizes["carried writes list"] > sizes["carried em brief"]
+
+
+def test_over_cap_refusal_names_the_largest_carried_component_not_the_pool() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import _body_components
+
+    body = ["  let _writes = [" + ",".join(['"a/b.py"'] * 500) + "];", "  const small = 1;"]
+    msg = cap_refusal(600000, 524288, _body_components("meta", body))
+    assert "largest inlined component carried writes list" in msg
+    assert "other body lines" not in msg
+
+
+def test_a_line_that_is_not_carried_context_still_pools_or_names_by_size() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import _body_components
+
+    body = ["  const big = '" + "x" * 5000 + "';", "  const small = 1;"]
+    names = {n for n, _ in _body_components("meta", body)}
+    assert "const big = '" + "x" * 47 in names
+    assert "other body lines" in names and not any(n.startswith("carried ") for n in names)
+
+
+def test_pool_source_classifies_each_body_line_kind() -> None:
+    from coordinator_core.ops.dispatch_emit.compose_size import pool_source
+
+    assert pool_source("      try { await agent((_EM_BRIEF + _readStagedPrompt('p-1') + x), o); } catch (e) {}") == "staged-prompt reads"
+    assert pool_source("  async function _gateHeldRetry(_call) {") == "functions"
+    assert pool_source("  const _resolve = async () => {") == "functions"
+    assert pool_source("  if (!_halted) {") == "control flow"
+    assert pool_source("  let _a = 1;") == "declarations"
+    assert pool_source("  return x;") == "other"
+
+
+def test_a_refusal_naming_the_pool_lists_its_sources_largest_first() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import _body_components
+
+    body = ["  if (a) {" + "x" * 300 + "}"] * 3 + ["  let _a = '" + "y" * 100 + "';"]
+    msg = cap_refusal(600000, 524288, _body_components("meta", body))
+    assert "largest inlined component other body lines" in msg
+    assert msg.index("control flow") < msg.index("declarations")
+    assert "by source: control flow (" in msg
+
+
+def test_a_pool_source_is_never_named_the_largest_component() -> None:
+    msg = cap_refusal(10, 5, [("other body lines: control flow", 900), ("other body lines", 900), ("meta block", 3)])
+    assert "largest inlined component other body lines (900 bytes)" in msg
+    assert "largest inlined component other body lines: control flow" not in msg
+
+
 def test_cap_refusal_without_components_still_states_the_cap() -> None:
     assert cap_refusal(7, 5, []).endswith("5-byte cap: 7 bytes")
 

@@ -181,7 +181,6 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
-import re
 import tempfile
 import time
 import uuid
@@ -199,6 +198,7 @@ from coordinator_core.hooks.support.touch_record import _touch_record_jsonl_path
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.session import machinery_paths
+from coordinator_core.session.record_homes import is_sizing_path
 from coordinator_core.session_hub_path import session_dir_for
 
 GUARD_NAME = "watchdog-undischarged-next-move"
@@ -238,7 +238,6 @@ _REVIEW_TERMINAL = "Skill(coordinator:review)"
 _ANY_CALL_KIND = "Skill|Agent"
 _PICKUP_NEXT_ACTION = "Skill|Agent(the narrated next move)"
 
-_SIZING_PATH_RE = re.compile(r"^state/sizings/[^/]+\.ya?ml$")
 _APPETITE_DIVERGENCE_DETENT = "appetite_exceeded"
 _POST_SIZE_PROMPT_DETENT = "post_size_prompt_pending"
 
@@ -494,13 +493,13 @@ def _newest_touched_sizing_path(git_dir: str, session_id: str) -> Optional[str]:
 
     candidate = None
     for rel in _touch_record_jsonl_paths(session_dir):
-        if _SIZING_PATH_RE.match(rel):
+        if is_sizing_path(rel):
             candidate = rel
     if candidate is not None:
         return candidate
 
     for rel in _touched_txt_paths(session_dir):
-        if _SIZING_PATH_RE.match(rel):
+        if is_sizing_path(rel):
             candidate = rel
     return candidate
 

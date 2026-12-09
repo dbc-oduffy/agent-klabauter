@@ -103,6 +103,32 @@ def test_is_source_candidate(relpath: str, expected: bool) -> None:
     assert is_source_candidate(relpath) is expected
 
 
+def test_ordered_prefix_atlas_uses_its_own_rules_and_file_scope(tmp_path: Path) -> None:
+    index = tmp_path / "docs" / "architecture" / "file-index.md"
+    index.parent.mkdir(parents=True)
+    index.write_text(
+        "## Directory → system rules\n\n"
+        "| # | prefix | system |\n"
+        "|---|--------|--------|\n"
+        "| 1 | `coordinator/hooks/` | hooks |\n"
+        "| 2 | `coordinator/lib/` | lib-resolution |\n"
+        "| 3 | `coordinator/` | other |\n"
+        "\n## Files\n",
+        encoding="utf-8",
+    )
+    atlas = load_recorded_atlas(tmp_path)
+    assert atlas.error is None
+    assert recorded_system_for_path("coordinator/lib/", atlas) == "lib-resolution"
+    assert recorded_system_for_path("coordinator-content-repo:coordinator/hooks/", atlas) == "hooks"
+    assert expand_recorded_mapping(
+        ["coordinator/hooks/boot.ps1", "coordinator/lib/setup.md", "coordinator/lib/test/helper.py",
+         "coordinator/dist/x.py", "coordinator/lib/.ignored", "coordinator_core/ops/foo.py"], atlas,
+    ).by_system == {
+        "hooks": ("coordinator/hooks/boot.ps1",),
+        "lib-resolution": ("coordinator/lib/setup.md",),
+    }
+
+
 def test_rule4_wins_over_rule9_emit_engine(real_atlas: RecordedAtlas) -> None:
     assert (
         recorded_system_for_path("coordinator_core/ops/emit/sections/_shared.py", real_atlas)

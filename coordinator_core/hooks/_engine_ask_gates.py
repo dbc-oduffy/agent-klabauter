@@ -33,6 +33,7 @@ QUEUE_FIRE_KEY = "queue_fire"
 
 EXISTING_RUN_KEY = "existingRunId"
 SUCCESSOR_RUN_KEY = "successorRunId"
+PREDECESSOR_RUN_KEY = "predecessorRunId"
 NEAR_TEXT_MIN = 0.8
 NEAR_PATHS_MIN = 0.5
 RECENT_LANDED_SECS = 24 * 3600.0
@@ -103,6 +104,12 @@ def _args(
 def successor_run(hso: Any) -> Optional[str]:
     """The run id an allow envelope's `hookSpecificOutput` names under SUCCESSOR_RUN_KEY, else None."""
     value = hso.get(SUCCESSOR_RUN_KEY) if isinstance(hso, Mapping) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def predecessor_run(hso: Any) -> Optional[str]:
+    """The run id an allow envelope's `hookSpecificOutput` names under PREDECESSOR_RUN_KEY, else None."""
+    value = hso.get(PREDECESSOR_RUN_KEY) if isinstance(hso, Mapping) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
@@ -245,4 +252,14 @@ def submit_ask(
     return _reply_of(envelope)
 
 
-__all__ = ["EXISTING_RUN_KEY", "REFUSAL_CODES", "SUCCESSOR_RUN_KEY", "ask_paths", "near_duplicate", "submit_ask", "successor_run"]
+__all__ = [
+    "EXISTING_RUN_KEY",
+    "PREDECESSOR_RUN_KEY",
+    "REFUSAL_CODES",
+    "SUCCESSOR_RUN_KEY",
+    "ask_paths",
+    "near_duplicate",
+    "predecessor_run",
+    "submit_ask",
+    "successor_run",
+]

@@ -40,9 +40,9 @@ def _atlas_rel() -> str:
     return render.ATLAS_DIR.as_posix()
 
 
-def load_checker(repo_root: Path) -> Any:
-    """Import the hyphen-named checker script by path (it is a CLI, not a package module)."""
-    path = repo_root / CHECKER_REL
+def load_checker() -> Any:
+    """Import the checker from the serving engine, independent of the atlas checkout."""
+    path = Path(__file__).resolve().parents[2] / CHECKER_REL
     spec = importlib.util.spec_from_file_location("atlas_citation_check", path)
     if spec is None or spec.loader is None:
         raise FileNotFoundError(str(path))
@@ -67,7 +67,7 @@ def dead_path_rows(report: Any) -> list[dict[str, Any]]:
 @functools.cache
 def _historical_dirs() -> tuple[str, ...]:
     """The checker's own historical-page dirs, so the rule has one source."""
-    module = sys.modules.get("atlas_citation_check") or load_checker(Path(__file__).resolve().parents[2])
+    module = sys.modules.get("atlas_citation_check") or load_checker()
     return module._HISTORICAL_PAGE_DIRS
 
 
@@ -88,14 +88,23 @@ def other_repo_cite(root: Path, row: dict[str, Any]) -> bool:
 
 
 def _baseline_file_rows(text: str | None) -> set[tuple[str, str]] | None:
-    """`path -> system` rows of the committed generated block; None when no block was ever rendered."""
+    """Read assigned rows from the committed Agent-Klabauter block or DoE Files section."""
     if text is None:
         return None
     block = render._BLOCK_RE.search(text)
-    if block is None:
-        return None
+    if block:
+        body = block.group(0)
+    else:
+        from coordinator_core.cartography.atlas_record import ORDERED_PREFIX_HEADING
+
+        if ORDERED_PREFIX_HEADING not in text.splitlines():
+            return None
+        files = re.search(r"^## Files[ \t]*$(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+        if files is None:
+            return None
+        body = files.group(1)
     rows = set()
-    for line in block.group(0).splitlines():
+    for line in body.splitlines():
         m = _ARROW_RE.match(line.strip())
         if m:
             rows.add((m.group("path"), m.group("system")))
@@ -298,7 +307,7 @@ def produce(repo_root: Path | str, out: Path | str | None = None, *, today: date
     root = Path(repo_root).resolve()
     stamp = (today or date.today()).isoformat()
     base = root / "scratch" / "atlas-mechanical"
-    checker = load_checker(root)
+    checker = load_checker()
     check = checker.run(root, root / render.ATLAS_DIR)
     rows = dead_path_rows(check)
     if structure is None:

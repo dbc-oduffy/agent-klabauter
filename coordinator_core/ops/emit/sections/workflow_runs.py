@@ -237,7 +237,8 @@ def _fill_receipts(root: Path, records: list[dict]) -> None:
     except (OSError, RuntimeError):
         registry = None
     for row in records:
-        fire_record = index.get(row["run_id"])
+        ownership = index.get(row["run_id"])
+        fire_record = ownership.record if ownership is not None and ownership.status == "unique" else None
         row["outcome"] = fire_outcome(fire_record) if fire_record else None
         claimed_fire, parent_run = row.pop("fire_id", None), row.pop("parent_run_id", None)
         fire_id = (fire_record or {}).get("fire_id")

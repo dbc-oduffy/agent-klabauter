@@ -297,6 +297,48 @@ def test_machine_local_dir_is_settings_home_slash_machine_local(monkeypatch):
     assert machine_local_dir() == Path("/tmp/explicit-settings-home/machine-local")
 
 
+def test_read_registry_dirs_is_canonical_then_legacy(monkeypatch, tmp_path):
+    from coordinator_core._settings_home import read_registry_dirs
+
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    assert read_registry_dirs() == [
+        tmp_path / SETTINGS_DIR_NAME / "machine-local",
+        tmp_path / LEGACY_SETTINGS_DIR_NAME / "machine-local",
+    ]
+
+
+def test_read_registry_dirs_legacy_home_override_keeps_canonical_fallback(monkeypatch, tmp_path):
+    from coordinator_core._settings_home import read_registry_dirs
+
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / LEGACY_SETTINGS_DIR_NAME))
+    assert read_registry_dirs() == [
+        tmp_path / LEGACY_SETTINGS_DIR_NAME / "machine-local",
+        tmp_path / SETTINGS_DIR_NAME / "machine-local",
+    ]
+
+
+def test_read_registry_dirs_override_home_is_first_and_deduplicated(monkeypatch, tmp_path):
+    from coordinator_core._settings_home import read_registry_dirs
+
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "elsewhere"))
+    dirs = read_registry_dirs()
+    assert dirs[0] == tmp_path / "elsewhere" / "machine-local"
+    assert len(dirs) == 3
+
+
+def test_read_registry_dirs_registry_override_is_exclusive(monkeypatch, tmp_path):
+    from coordinator_core._settings_home import read_registry_dirs
+
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "only"))
+    assert read_registry_dirs() == [tmp_path / "only"]
+
+
 def test_normalize_native_path_converts_msys_mount_form(monkeypatch):
     monkeypatch.setattr("coordinator_core._settings_home._is_windows", lambda: True)
     assert normalize_native_path("/q/coordinator-content-repo") == Path("Q:/coordinator-content-repo")

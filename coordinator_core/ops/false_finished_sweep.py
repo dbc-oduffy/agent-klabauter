@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import CallerFacingValidationError, register_op
+from coordinator_core.session import record_homes
 
 OP_KEY = "run.false_finished_sweep"
-_WARP = ("state", "warp")
+_WARP = tuple(record_homes.home_rel("warp").split("/"))
 _LANDED = "landed"
 
 _SCHEMA = {

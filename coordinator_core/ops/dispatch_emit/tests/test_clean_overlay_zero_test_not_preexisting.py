@@ -36,6 +36,19 @@ def test_a_collection_failure_that_also_fails_at_base_is_red_not_pre_existing(tm
     assert "no test ran" in out.detail
 
 
+def test_a_zero_test_exit_5_is_never_pre_existing_green_or_a_counted_environment_defect(tmp_path):
+    root, _init = _repo(tmp_path)
+    _write(root, "t/test_none.py", "def helper():\n    return 1\n")
+    base = _commit(root, "base")
+    _write(root, "t/other.txt", "x\n")
+    cand = _commit(root, "candidate")
+
+    out = cov.verify(root, "run1", cand, ["t/test_none.py"], base_sha=base)
+
+    assert out.verdict == "inconclusive" and out.cause == "zero_tests", out
+    assert out.verdict not in ("pre_existing", "green", cov.ENV_DEFECT)
+
+
 def test_a_leg_that_completed_a_test_and_fails_at_base_is_still_pre_existing(tmp_path):
     root, _init = _repo(tmp_path, data="broken\n")
     base = _git(root, "rev-parse", "HEAD").strip()

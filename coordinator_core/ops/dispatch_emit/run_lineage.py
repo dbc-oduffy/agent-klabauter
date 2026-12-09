@@ -82,6 +82,120 @@ def chain_kin(
     return out
 
 
+def _stamp(run_id: str) -> str:
+    return (re.findall(r"\d{8}T\d{6}", run_id) or [""])[-1]
+
+
+def _halt_status(rd: Path) -> tuple[Optional[str], Optional[str]]:
+    """(status, halted kind) of a record dir's `halted.json`; (None, None) when absent or unreadable."""
+    import json
+
+    try:
+        doc = json.loads((rd / "halted.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(doc, dict):
+        return None, None
+    return doc.get("status"), doc.get("halted")
+
+
+def original_run_id(root: Path, run_id: str) -> str:
+    """The head of `run_id`'s `resumed_from` chain (itself when it resumed nothing)."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    seen = {run_id}
+    cur = run_id
+    for _ in range(rl.CARRIED_HOP_CAP):
+        try:
+            prev = (rl.read_run(record_dir(root, cur)) or {}).get(rl.RESUMED_FROM_FIELD)
+        except ValueError:
+            break
+        if not (isinstance(prev, str) and prev and prev not in seen):
+            break
+        seen.add(prev)
+        cur = prev
+    return cur
+
+
+def abandoned_successor_original(root: Path, sizing_rel: str) -> Optional[tuple[str, tuple[str, ...]]]:
+    """(original run id, abandoned successors) for a sizing refire: the oldest run bound to `sizing_rel` that is still resumable (halted, never abandoned) when newer runs of the same sizing were abandoned, else None. A refire resumes the original; the abandoned successors are what the submit reply discloses. Never raises."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    want = str(sizing_rel).replace("\\", "/")
+    try:
+        names = sorted(p.name for p in (Path(root) / RECORD_DIR_ROOT).iterdir() if p.is_dir() and safe_id(p.name))
+        resumable: list[str] = []
+        abandoned: list[str] = []
+        for name in names:
+            rd = Path(root) / RECORD_DIR_ROOT / name
+            rec = rl.read_run(rd) or {}
+            status, kind = _halt_status(rd)
+            bound = {str(r).replace("\\", "/") for r in (rec.get("sizing_rel"), *(rec.get(rl.EARLIER_SIZINGS_FIELD) or ())) if r}
+            if not bound:
+                try:
+                    import json
+
+                    bound = {str(json.loads((rd / "halted.json").read_text(encoding="utf-8")).get("sizing_rel") or "").replace("\\", "/")}
+                except (OSError, ValueError, AttributeError):
+                    bound = set()
+            if want not in bound or not _stamp(name):
+                continue
+            if kind == "abandoned":
+                abandoned.append(name)
+            elif status == "halted":
+                resumable.append(name)
+        if not resumable or not abandoned:
+            return None
+        original = min(resumable, key=_stamp)
+        successors = tuple(a for a in abandoned if _stamp(a) > _stamp(original))
+        return (original, successors) if successors else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def carry_over(root: Path, predecessor: str, successor: str) -> dict:
+    """Re-apply the predecessor's ledger (notes, register rows, `credit.jsonl` credit_chunks, `order.jsonl` order_rows) onto `successor` when it lacks them; `{predecessor, successor, carried, reason, copied}`. `carried` is False with a `reason` when nothing could be applied; never raises."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.run_credit import CREDIT_FILE
+    from coordinator_core.ops.dispatch_emit.run_order import ORDER_FILE
+
+    out: dict = {"predecessor": predecessor, "successor": successor, "carried": False, "reason": "", "copied": []}
+    if predecessor == successor or not (safe_id(predecessor) and safe_id(successor)):
+        out["reason"] = "predecessor and successor are not two distinct run ids"
+        return out
+    pd, sd = record_dir(root, predecessor), record_dir(root, successor)
+    if not pd.is_dir():
+        out["reason"] = f"predecessor {predecessor} has no run record dir, so there is no ledger to re-apply"
+        return out
+    if not sd.is_dir():
+        out["reason"] = f"successor {successor} has no run record dir yet"
+        return out
+    copied: list[str] = []
+    try:
+        copied.extend(rl.carry_register(root, predecessor, successor))
+        if not copied and rl.read_run(sd) is None:
+            copied.extend(str(e["id"]) for e in rl.carry_notes(root, [predecessor], successor))
+    except (OSError, ValueError, rl.LedgerRefused) as exc:
+        out["reason"] = f"register carry refused: {exc}"
+    for fname in (CREDIT_FILE, ORDER_FILE):
+        src, dst = pd / fname, sd / fname
+        try:
+            if src.is_file() and not dst.is_file():
+                dst.write_bytes(src.read_bytes())
+                copied.append(fname)
+        except OSError as exc:
+            out["reason"] = out["reason"] or f"{fname} not copied: {exc}"
+    out["copied"] = copied
+    if copied:
+        out["carried"], out["reason"] = True, ""
+    elif not out["reason"]:
+        out["reason"] = f"predecessor {predecessor} held no notes, register rows, credit_chunks or order_rows to re-apply"
+    return out
+
+
 def sizing_hexes(sizing_rels: Iterable[str]) -> set[str]:
     """The trailing 6-hex token of each sizing's stem: the hex an `ask-<stamp>-<hex>` run minted with it carries."""
     out: set[str] = set()

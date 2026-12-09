@@ -176,7 +176,7 @@ def test_router_refuses_a_grok_peer_without_cwd_instead_of_typing(tmp_path: Path
     router = importlib.util.module_from_spec(router_spec)
     router_spec.loader.exec_module(router)
     reply = asyncio.run(router.default_adapters()["grok"]({"target": SID, "vendor": "grok"}, "hi"))
-    assert reply.startswith("delivery failed:")
+    assert reply.startswith("not handed off:")
 
 
 def test_own_session_matches_an_ancestor_pid_to_the_registry_pid(tmp_path: Path) -> None:

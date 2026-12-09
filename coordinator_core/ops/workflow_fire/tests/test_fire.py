@@ -1121,7 +1121,7 @@ def test_fire_status_op_resolves_run_id_without_fire_id(repo):
     assert reply["run_id"] == "run-c"
 
 
-def test_fire_status_op_run_id_picks_the_newest_of_several_records(repo):
+def test_fire_status_op_run_id_with_several_records_is_ambiguous_not_the_newest(repo):
     from coordinator_core.ops.workflow_fire import op
 
     _stage_run(repo, "run-d", "staged")
@@ -1136,16 +1136,16 @@ def test_fire_status_op_run_id_picks_the_newest_of_several_records(repo):
 
     reply = op._workflow_fire_status({"run_id": "run-d"}, repo_root=Path(repo))
 
-    assert reply["fire_id"] == ids["2"]
+    assert reply["found"] is False and "fire_id" not in reply
+    assert reply["ownership"] == "ambiguous" and sorted(reply["candidates"]) == sorted(ids.values())
 
 
 def test_fire_status_op_unknown_run_id_is_not_found_and_neither_param_refuses(repo):
     from coordinator_core.ops.workflow_fire import op
 
-    assert op._workflow_fire_status({"run_id": "no-such-run"}, repo_root=Path(repo)) == {
-        "run_id": "no-such-run",
-        "found": False,
-    }
+    missing = op._workflow_fire_status({"run_id": "no-such-run"}, repo_root=Path(repo))
+    assert missing["run_id"] == "no-such-run" and missing["found"] is False
+    assert missing["ownership"] == "unavailable" and "fire_id" not in missing
     with pytest.raises(ValueError, match="requires param: fire_id"):
         op._workflow_fire_status({}, repo_root=Path(repo))
 
@@ -1188,6 +1188,9 @@ def test_clean_exit_of_a_chained_sizing_is_chained_with_a_start_handoff(repo, mo
     handoff = refreshed["chained"]["start_handoff"]
     assert handoff["status"] == "start_handoff" and handoff["run_id"] == child
     assert handoff["script_path"] and "fire_args" in handoff
+    assert refreshed["chained"]["due"] is True and refreshed["chained"]["started"] is False
+    stamp = fire.start_due_chained_child(repo, refreshed)
+    assert stamp["started"] is False and stamp["start_error"] == "ChildSpawnFailedError" and stamp["start_handoff"] == handoff
 
 
 def test_unchained_parent_at_a_non_landed_stage_stays_not_landed(repo):

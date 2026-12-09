@@ -375,3 +375,65 @@ def test_the_refusal_survives_an_older_bin_script(
         with pytest.raises(wsc.SessionIdentityUnresolved) as excinfo:
             wsc.compute_session_shape_gate(tmp_path)
     assert "source='unavailable'" in str(excinfo.value)
+
+
+def _run_main_brief_unresolved(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str, home: Path
+) -> dict:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setattr(wsc, "_host_name", lambda: host)
+
+    def _raise(*_a, **_k):
+        raise SessionIdentityUnresolved("cannot identify the calling session")
+
+    monkeypatch.setattr(wsc, "brief", _raise)
+    assert wsc._main_brief([]) != 0
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_next_move_names_the_absolute_posix_launcher(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    home = tmp_path / "settings home"
+    move = _run_main_brief_unresolved(monkeypatch, capsys, "posix", home)["next_move"]
+    launcher = home / "bin" / "workstream-complete-assemble"
+    assert str(launcher).replace(" ", "\\ ") in move or f"'{launcher}'" in move
+    assert "export COORDINATOR_SESSION_ID=" in move
+    assert "CODEX_THREAD_ID" in move
+    assert ".cmd" not in move and ".exe" not in move
+
+
+def test_next_move_names_the_absolute_windows_launcher(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    home = tmp_path / "settings home"
+    move = _run_main_brief_unresolved(monkeypatch, capsys, "nt", home)["next_move"]
+    launcher = home / "bin" / "workstream-complete-assemble.exe"
+    assert f'& "{launcher}" brief' in move
+    assert "$env:COORDINATOR_SESSION_ID" in move
+    assert "CODEX_THREAD_ID" in move
+    assert ".cmd" not in move
+    assert "coordinator/bin/" not in move
+
+
+def test_next_move_names_a_missing_settings_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    import coordinator_core._settings_home as sh
+
+    def _boom():
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(sh, "settings_home", _boom)
+    move = wsc._unresolved_identity_next_move("posix")
+    assert "settings home did not resolve" in move
+    assert "COORDINATOR_SETTINGS_HOME" in move
+
+
+def test_refusal_names_the_cold_tier_from_the_precedence_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_session_env(monkeypatch)
+    monkeypatch.setattr(wsc, "_load_session_disposition_module", _load_real_disposition_module)
+    with warm_served_request(True):
+        with pytest.raises(SessionIdentityUnresolved) as excinfo:
+            compute_session_shape_gate(tmp_path)
+    assert "CODEX_THREAD_ID" in str(excinfo.value)

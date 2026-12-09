@@ -25,7 +25,7 @@ __all__ = [
     "SCOPE_PRE", "SCOPE_SUBJECT", "SCOPE_POST", "RUN_ID_PREFIX", "RUN_DIR_ROOT",
     "PIPELINE_RELAY_CLAUSE", "WORKFLOW_SCRIPT_CAP_BYTES", "HaltCount",
     "FlagSpec", "FanOut", "When", "Stage", "Manifest", "PipelineInputs", "Schedule",
-    "PipelineEmitRefused", "SUBJECTS_MODE_SEQUENTIAL", "WHEN_FLAG", "WHEN_RETURN", "WHEN_NONEMPTY",
+    "PipelineEmitRefused", "ResearchRouteIneligible", "SUBJECTS_MODE_SEQUENTIAL", "WHEN_FLAG", "WHEN_RETURN", "WHEN_NONEMPTY",
     "ITEM_MARK", "subject_slug", "stage_phase", "VALIDATOR_TOKEN", "validator_bound",
     "segment_name",
 ]
@@ -235,3 +235,11 @@ class PipelineEmitRefused(ValueError):
 
     def __str__(self) -> str:
         return "\n".join(self.reasons)
+
+
+class ResearchRouteIneligible(PipelineEmitRefused):
+    """A research block with no emittable pipeline in this repo; `eligible_route` names the route to take instead."""
+
+    def __init__(self, reasons: list[str], eligible_route: str) -> None:
+        super().__init__(reasons)
+        self.eligible_route = eligible_route

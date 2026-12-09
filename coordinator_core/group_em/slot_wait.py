@@ -29,7 +29,8 @@ def request_and_wait(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
-    """Return ``{"admitted": bool, "reason": str}``: may the step declared at ``declared_peak_mb`` start?
+    """Return ``{"admitted": bool, "reason": str}`` (plus ``slot_id`` when ``granted``):
+    may the step declared at ``declared_peak_mb`` start?
 
     Reasons: ``under_threshold``, ``granted``, ``timeout``, ``no_box_holder``, ``bad_peak``,
     ``bad_run`` (session or run label a grant path cannot carry: refused before posting),
@@ -53,9 +54,10 @@ def request_and_wait(
             return {"admitted": False, "reason": reason if reason == "no_box_holder" else f"post_failed:{reason}"}
         deadline = clock() + max(0.0, float(timeout_s))
         while True:
-            granted, _record = slot_grant.check_slot_grant(session_id, run, directory, peak_mb=peak)
+            granted, record = slot_grant.check_slot_grant(session_id, run, directory, peak_mb=peak)
             if granted:
-                return {"admitted": True, "reason": "granted"}
+                slot_id = record.get("slot_id") if isinstance(record, dict) else None
+                return {"admitted": True, "reason": "granted", "slot_id": slot_id}
             if clock() >= deadline:
                 return {"admitted": False, "reason": "timeout"}
             sleep(max(0.0, float(poll_s)))

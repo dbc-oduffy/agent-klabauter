@@ -60,7 +60,7 @@ def _resumed_footprints(root: Path, exclude_run_id: str, known: Mapping[str, Opt
 
 
 def _all_resumed_footprints(root: Path) -> dict:
-    """`{run_id: footprint}` of every live-token run whose marker reads `resumed`; one token listing and one marker/manifest read per run."""
+    """`{run_id: footprint}` of every live-token run whose marker reads `resumed`, or reads `halted`/`superseded` while live evidence says the run holds (`holder_liveness`); one token listing and one marker/manifest read per run, plus the fire, submission and launch dir reads of `holder_liveness` for each halted or superseded run."""
     out: dict = {}
     for record in run_token.live_records(root):
         rid = record["run_id"]
@@ -68,7 +68,10 @@ def _all_resumed_footprints(root: Path) -> dict:
             marker = halted_run.read_strict(record_dir(root, rid))
         except (ValueError, OSError):
             continue
-        if marker and marker.get("status") == halted_run.STATUS_RESUMED:
+        status = marker.get("status") if marker else None
+        if status == halted_run.STATUS_RESUMED or (
+            status in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED) and holder_liveness(root, rid) != NOT_LIVE
+        ):
             try:
                 manifest = json.loads((record_dir(root, rid) / "manifest.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -86,10 +89,68 @@ def _halted_marker(root: Path, run_id: str) -> Optional[dict]:
     return marker if marker and marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED) else None
 
 
+NOT_LIVE = "not_live"
+LIVE = "live"
+INDETERMINATE = "indeterminate"
+_HEARTBEAT_WINDOW_S = 600.0
+
+
+def _workflow_executing(root: Path, run_id: str) -> bool:
+    """Positive evidence the run's Workflow is executing: a pending or running headless fire with a live driver, or a launch record of this run's mint whose owner session has not exited. Never reads a halt marker or `last_activity_at`; False on any read failure."""
+    try:
+        from coordinator_core import warp_live
+
+        if halted_run.fire_live(root, run_id):
+            return True
+        record = run_token._read_rec(root, run_id) or {}
+        submission = warp_live._read_json(warp_live._submission_path(root, run_id)) or {}
+        session = submission.get("session_id") or record.get("session_id")
+        script = submission.get("script_path") or record.get("script_path")
+        minted = record.get("minted_at")
+        if not (isinstance(session, str) and session and isinstance(script, str) and script and isinstance(minted, (int, float))):
+            return False
+        if warp_live._owner_exited(session, float(minted)):
+            return False
+        return bool(warp_live._own_launch_ids(session, script, warp_live._launch_dirs(None), submission.get("tool_use_id"), float(minted)))
+    except Exception:  # noqa: BLE001 -- an unreadable source is no positive evidence
+        return False
+
+
+def _recent_heartbeat(root: Path, run_id: str) -> bool:
+    """True when the run's run-stage record shows a non-`halted` stage or a `last_activity_at` inside the heartbeat window: weak evidence, which only turns a not-live verdict into indeterminate."""
+    from datetime import datetime, timezone
+
+    stage = ask_contract.read_run_stage(root, run_id) or {}
+    if stage.get("stage") in ("staged", "minted"):
+        return True
+    try:
+        last = datetime.fromisoformat(str(stage.get("last_activity_at")).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last).total_seconds() < _HEARTBEAT_WINDOW_S
+
+
+def holder_liveness(root: Path, run_id: str) -> str:
+    """`LIVE`, `NOT_LIVE` or `INDETERMINATE` for `run_id` as a path holder, from live evidence (a held run token, a live Workflow or fire, a heartbeat), never from `last_activity_at` or a halt marker alone.
+
+    A held token with an executing workflow is `LIVE` whatever a stale marker or stamp says. A held token with no halt marker, or one minted after the marker, is `LIVE`. A held token minted before a halt marker with no executing proof is `INDETERMINATE` on a recent heartbeat, else `NOT_LIVE`. No held token and no executing workflow is `NOT_LIVE`; an executing workflow with no held token is `INDETERMINATE`. Callers treat `INDETERMINATE` as a holder to wait on, never as "no live run holds"."""
+    executing = _workflow_executing(root, run_id)
+    if not run_token.is_live(root, run_id):
+        return INDETERMINATE if executing else NOT_LIVE
+    if executing or _halted_marker(root, run_id) is None:
+        return LIVE
+    record = run_token._read_rec(root, run_id) or {}
+    if not run_token._predates_halt(root, record):
+        return LIVE
+    return INDETERMINATE if _recent_heartbeat(root, run_id) else NOT_LIVE
+
+
 def _launcherless_halted(root: Path, run_id: str) -> bool:
-    """A run with a live token and a written halt marker that nothing resumes (no launcher escrow, or a `superseded` or `staged_stall` marker): a wait behind it never wakes."""
+    """A run with a live token and a written halt marker that nothing resumes (no launcher escrow, or a `superseded` or `staged_stall` marker): a wait behind it never wakes. A run whose Workflow is executing is never launcherless."""
     marker = _halted_marker(root, run_id)
-    if marker is None:
+    if marker is None or _workflow_executing(root, run_id):
         return False
     return (
         run_token.escrowed(root, run_id) is None
@@ -201,11 +262,24 @@ def _names(path: str, held: tuple) -> bool:
 class _PathSet:
     """A path set indexed so `names(path)` answers `live_run_writes.overlaps([path], {"_": paths})` (equal, containing or contained) in O(depth)."""
 
-    __slots__ = ("members", "ancestors")
+    __slots__ = ("_paths", "_members", "_ancestors")
 
     def __init__(self, paths) -> None:
-        self.members = frozenset(_norm(p) for p in paths if isinstance(p, str) and p)
-        self.ancestors = frozenset(a for m in self.members for a in live_run_writes._ancestors_s(m))
+        self._paths = paths if isinstance(paths, (tuple, frozenset)) else tuple(paths)
+        self._members = None
+        self._ancestors = None
+
+    @property
+    def members(self) -> frozenset:
+        if self._members is None:
+            self._members = frozenset(_norm(p) for p in self._paths if isinstance(p, str) and p)
+        return self._members
+
+    @property
+    def ancestors(self) -> frozenset:
+        if self._ancestors is None:
+            self._ancestors = frozenset(a for m in self.members for a in live_run_writes._ancestors_s(m))
+        return self._ancestors
 
     def names(self, path: str) -> bool:
         return path in self.members or path in self.ancestors or any(a in self.members for a in live_run_writes._ancestors_s(path))
@@ -285,13 +359,15 @@ def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool)
     kin = run_lineage.chain_kin(root, exclude_run_id, candidates)
     for rid in candidates:
         if rid not in kin:
+            if _halted_marker(root, rid) is not None and holder_liveness(root, rid) == INDETERMINATE:
+                return {"run_id": rid, "state": INDETERMINATE}
             return {"run_id": rid, "state": "live"}
     return {"run_id": None, "state": None}
 
 
 def _park_behind(root: Path, run_id: str, owner: str, exc) -> bool:
-    """Park `run_id` behind a live `owner`; a halted owner (marker written, launcher or not) holds nothing, so no park."""
-    if _halted_marker(root, owner) is not None:
+    """Park `run_id` behind a live or indeterminate `owner`; a halted owner (marker written, launcher or not) that `holder_liveness` reads not live holds nothing: no park."""
+    if _halted_marker(root, owner) is not None and holder_liveness(root, owner) == NOT_LIVE:
         return False
     record = run_token._read_rec(root, run_id) or {}
     parked = stage_wait.park(
@@ -300,7 +376,7 @@ def _park_behind(root: Path, run_id: str, owner: str, exc) -> bool:
     )
     if parked is None:
         return False
-    if not run_token.is_live(root, owner):
+    if not run_token.is_live(root, owner) and holder_liveness(root, owner) == NOT_LIVE:
         stage_wait.clear(root, run_id)
         return False
     return True
@@ -431,13 +507,120 @@ def _test_helper_collect(root: Path, run_id: str, exc) -> Optional[dict]:
     return None
 
 
+CAUSE_FOREIGN_UNTRACKED = "foreign_untracked"
+CAUSE_FOREIGN_UNTRACKED_PARKED = "foreign_untracked_parked"
+
+
+def _claim_index(root: Path, exclude_run_id: str) -> dict:
+    """`{path: (run id, ...)}` of the paths other runs claim through their own-edits journal or write prints (never a halted run's withheld set alone). The runs read are the live and resumed footprints and the halted-withheld index, chain kin of `exclude_run_id` dropped; no run directory is scanned."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+
+    known = _live_footprints(root, exclude_run_id)
+    halted = {rid: entry for rid, entry in halted_withheld_index.entries(root).items() if rid != exclude_run_id}
+    candidates = sorted({*known, *_resumed_footprints(root, exclude_run_id, known), *halted} - {exclude_run_id})
+    kin = run_lineage.chain_kin(root, exclude_run_id, candidates) if candidates else set()
+    claims: dict = {}
+    for rid in candidates:
+        if rid in kin:
+            continue
+        held: set = set()
+        try:
+            held.update(own_edit_journal.entries(record_dir(root, rid)))
+        except (OSError, ValueError):
+            pass
+        held.update(run_write_prints.read(root, rid) or {})
+        for path in held:
+            norm = _norm(path)
+            if norm and not norm.startswith("scratch/"):
+                claims.setdefault(norm, []).append(rid)
+    return {p: tuple(rids) for p, rids in claims.items()}
+
+
+def _own_claims(root: Path, run_id: str) -> frozenset:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+
+    held: set = set()
+    try:
+        held.update(own_edit_journal.entries(record_dir(root, run_id)))
+    except (OSError, ValueError):
+        pass
+    held.update(run_write_prints.read(root, run_id) or {})
+    return frozenset(_norm(p) for p in held)
+
+
+def _claimants_of(root: Path, run_id: str, path: str) -> list:
+    """Every run other than `run_id` and its kin whose own-edits journal or write prints claim `path`; [] when the records cannot be read."""
+    try:
+        return list(_claim_index(root, run_id).get(_norm(path), ()))
+    except Exception:  # noqa: BLE001 -- an unreadable record names no claimant
+        return []
+
+
+def claimant_states(root: Path, run_ids) -> list:
+    """`[{"run_id", "state"}]` for each of `run_ids`: `live` (`holder_liveness` is not `NOT_LIVE`), `held` (not live, halted marker written) or `parked` (not live, no halt marker)."""
+    out: list = []
+    for rid in run_ids:
+        if holder_liveness(root, rid) != NOT_LIVE:
+            state = "live"
+        else:
+            state = "held" if _halted_marker(root, rid) is not None else "parked"
+        out.append({"run_id": rid, "state": state})
+    return out
+
+
+def foreign_untracked(root: Path, run_id: str, paths, *, own=()) -> dict:
+    """`{path: {"owner": run id, "state": "live" | "parked", "cause": CAUSE_FOREIGN_UNTRACKED | CAUSE_FOREIGN_UNTRACKED_PARKED}}` for each of `paths` (node ids cut at `::`) that no git index tracks, that another run claims (own-edits journal or write prints) and that `run_id` never touched (its own journal, write prints and `own`). A claimant is `parked` when `holder_liveness` reads it `NOT_LIVE` (parked, halted or abandoned), else `live`; one live claimant makes the path `live`. {} when HEAD's index or the run records cannot be read: nothing is then excluded. In-process reads only."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import test_reach
+
+    root = Path(root)
+    if not run_id:
+        return {}
+    try:
+        claims = call_io_scope.memo(
+            "foreign-untracked-claims", f"{root}\0{run_id}", lambda: _snapshotted(root, lambda: _claim_index(root, run_id))
+        )
+        if not claims:
+            return {}
+        tracked = test_reach._tracked(root)
+        mine = _own_claims(root, run_id) | {_norm(p) for p in own}
+    except Exception:  # noqa: BLE001 -- an unreadable record excludes nothing
+        return {}
+    out: dict = {}
+    for raw in paths:
+        path = _norm(str(raw).split("::", 1)[0])
+        if not path or path in out or path in tracked or path in mine or path not in claims:
+            continue
+        live = [rid for rid in claims[path] if holder_liveness(root, rid) != NOT_LIVE]
+        owner = (live or claims[path])[0]
+        state = "live" if live else "parked"
+        out[path] = {
+            "owner": owner, "state": state,
+            "cause": CAUSE_FOREIGN_UNTRACKED if live else CAUSE_FOREIGN_UNTRACKED_PARKED,
+        }
+    return out
+
+
+def receipt_fields(found: Mapping[str, dict]) -> dict:
+    """The receipt keys for a `foreign_untracked` result: `foreign_untracked` (live owner), `foreign_untracked_parked` (non-live owner) and `foreign_untracked_owners`; {} when `found` is empty."""
+    if not found:
+        return {}
+    return {
+        CAUSE_FOREIGN_UNTRACKED: sorted(p for p, v in found.items() if v["state"] == "live"),
+        CAUSE_FOREIGN_UNTRACKED_PARKED: sorted(p for p, v in found.items() if v["state"] == "parked"),
+        "foreign_untracked_owners": {p: v["owner"] for p, v in sorted(found.items())},
+    }
+
+
 def closure_remedy(run_id: str) -> str:
     """The `coordinator-invoke dispatch.land_run` call that lands `run_id` with the halted runs its own delta needs."""
     return "coordinator-invoke dispatch.land_run '" + json.dumps({"closure_of": run_id}) + "'"
 
 
 def resolve(root: Path, run_id: str, exc) -> dict:
-    """A foreign live run's uncommitted test helper (`_test_helper_collect`) -> `{cause: "collect_at_head" |
+    """A `exc.peer` no index tracks that only non-live (parked, halted, abandoned) runs claim (`foreign_untracked`) ->
+    `{cause: "foreign_untracked_parked", owner: None, peer_runs}`: never `co_tenant_dependency`, never a park.
+    A foreign live run's uncommitted test helper (`_test_helper_collect`) -> `{cause: "collect_at_head" |
     "exclude_importer", ...}` and no park. An `exc.peer` in the own chain's kept or evicted set (`own_chain_paths`) whose live bytes are absent, a
     recorded blob or HEAD's blob -> `{cause: "own_delta", owner: None, own_run, ...}` and no park. Otherwise
     park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
@@ -453,6 +636,14 @@ def resolve(root: Path, run_id: str, exc) -> dict:
     own_run = _own_run_of(root, run_id, exc.peer)
     if own_run:
         return {"cause": CAUSE_OWN_DELTA, "owner": None, "own_run": own_run, **named}
+    parked = foreign_untracked(root, run_id, [exc.peer]).get(_norm(exc.peer))
+    if parked and parked["state"] == "parked":
+        claimants = claimant_states(root, _claimants_of(root, run_id, exc.peer) or [parked["owner"]])
+        return {
+            "cause": CAUSE_FOREIGN_UNTRACKED_PARKED, "owner": None,
+            "peer_runs": [c["run_id"] for c in claimants], "claimants": claimants,
+            "remedy": closure_remedy(run_id), CAUSE_FOREIGN_UNTRACKED_PARKED: [_norm(exc.peer)], **named,
+        }
     helper = _test_helper_collect(root, run_id, exc)
     if helper:
         return helper
@@ -464,12 +655,18 @@ def resolve(root: Path, run_id: str, exc) -> dict:
                 "cause": CAUSE_CYCLE, "cycle": list(cycle), "remedy": co_tenant_cycle.joint_remedy(cycle),
                 "owner": found["run_id"], **named,
             }
-        if found["state"] == "live" and _park_behind(root, run_id, found["run_id"], exc):
+        if found["state"] in ("live", INDETERMINATE) and _park_behind(root, run_id, found["run_id"], exc):
             return {"parked": PARKED, "owner": found["run_id"], **named}
-        if found["state"] is None or _halted_marker(root, found["run_id"]) is not None:
+        if found["state"] is None or (_halted_marker(root, found["run_id"]) is not None and holder_liveness(root, found["run_id"]) == NOT_LIVE):
             break
     peers = list(peer_hunk_runs(root, exc.peer, exclude_run_id=run_id))
     typed = {"cause": CAUSE_TYPED, "owner": None, "peer_runs": peers, **named}
-    if any(_halted_marker(root, rid) is not None for rid in peers):
+    undecided = [rid for rid in peers if holder_liveness(root, rid) == INDETERMINATE]
+    if undecided:
+        typed["indeterminate"] = undecided
+    claimants = claimant_states(root, [*peers, *(r for r in _claimants_of(root, run_id, exc.peer) if r not in peers)])
+    if claimants:
+        typed["claimants"] = claimants
+    if any(_halted_marker(root, rid) is not None for rid in peers) or any(c["state"] != "live" for c in claimants):
         typed["remedy"] = closure_remedy(run_id)
     return typed

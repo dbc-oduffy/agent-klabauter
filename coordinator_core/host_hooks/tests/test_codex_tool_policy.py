@@ -155,6 +155,7 @@ def budget_env(tmp_path, monkeypatch):
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
         monkeypatch.setattr(target, "_session_sizing_state", lambda payload, sid: (False, False))
     monkeypatch.setattr(budget_hook, "resolve_mode", lambda key, sid: False)
+    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
     root, sha = _make_repo(tmp_path, {"a.py": _lines(10), "b.py": _lines(10)})
     return root, sha
@@ -165,7 +166,8 @@ def _call(root, text, sid=SID):
 
 
 def _advisory_texts(out):
-    return [line for line in out.get("additionalContext", "").splitlines() if "XS budget spent" in line]
+    text = out.get("additionalContext", "") + "\n" + out.get("permissionDecisionReason", "")
+    return [line for line in text.splitlines() if "XS budget spent" in line]
 
 
 MULTI_FILE_PATCHES = [

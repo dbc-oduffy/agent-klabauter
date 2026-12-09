@@ -63,6 +63,15 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import (
 _parse_prefix_claims = parse_prefix_claims
 
 
+def recovery_unbacked_error(unbacked: Sequence[str]) -> str:
+    """The ``recovery-withheld-unbacked`` refusal text, shared by the commit leg and ``dispatch.land_run``."""
+    return (
+        "params.recovery_withheld names chunks the run's recovery.json does not record as exhausted, "
+        f"blocked or held: {', '.join(unbacked)}. Send workflow.revise for the run (run_id, note: the chunk "
+        "landed DONE and its ledger recovery record is missing) so the engine re-runs ledger recovery"
+    )
+
+
 def _own_prefix_files(worktree_root: Path, chunk, report_cache: dict) -> Optional[list]:
     """Files ``chunk``'s own report claims under ITS OWN declared prefixes.
 
@@ -648,6 +657,32 @@ def _land_em_blocked_rows(result: dict, verdict: object, gated: Sequence[str], o
     return {**result, "pass": not kept, "failures": kept, "open": [*result["open"], *added]}
 
 
+def _judgeable_ids(failures: Sequence[object]) -> list:
+    """Ids of the failures flagged `judgeable` (an omitted row the run can still reopen verify for)."""
+    return [f["id"] for f in failures if isinstance(f, dict) and f.get("judgeable") and f.get("id") is not None]
+
+
+def _unmet_message(failures: Sequence[object]) -> str:
+    """The `ledger-unmet` message over the failures that are not `judgeable` (first ten)."""
+    kept = [f for f in failures if not (isinstance(f, dict) and f.get("judgeable"))]
+    return "the requirements are not met: " + "; ".join(
+        (f"{f['id']}: {f['reason']}" if f["id"] is not None else f["reason"]) for f in kept[:10]
+    )
+
+
+def _judgeable_refusal(failures: Sequence[object], **extra) -> Optional[dict]:
+    """The typed `ledger-row-judgeable` refusal when every failure is judgeable, else None. It names
+    `judgeable_ids`: rows recorded before the reopen closed, which the script reopens verify for once."""
+    ids = _judgeable_ids(failures)
+    if not failures or len(ids) != len(failures):
+        return None
+    return _error(
+        "the requirements are not yet judged: " + ", ".join(str(i) for i in ids)
+        + " arrived before the final read and can still be judged; reopen verify for them",
+        refused="ledger-row-judgeable", judgeable_ids=ids, ledger_failures=list(failures), **extra,
+    )
+
+
 def _ledger_gate(
     worktree_root: Path, run_dir: Path, verdict: object, manifest_path: Optional[Path] = None,
     gated: Optional[Sequence[str]] = None, operator: Optional[dict] = None,
@@ -673,11 +708,7 @@ def _ledger_gate(
         recovery_reasons, unbacked = _recovery_withheld_reasons(run_dir, list(recovery_withheld))
         if unbacked:
             return _error(
-                f"params.recovery_withheld names chunks the run's recovery.json does not record as "
-                f"exhausted, blocked or held: {', '.join(unbacked)}. Re-run the ledger recovery or "
-                "drop them from the param",
-                refused="recovery-withheld-unbacked",
-                unbacked=unbacked,
+                recovery_unbacked_error(unbacked), refused="recovery-withheld-unbacked", unbacked=unbacked,
             ), None, []
     try:
         ledger = requirements_ledger.read_ledger(worktree_root, run_dir)
@@ -708,6 +739,7 @@ def _ledger_gate(
         code_paths=code_paths,
         review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
         note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
+        reopen_closed_at=requirements_ledger.reopen_closed_at_of(run_dir),
     )
     result = _land_em_blocked_rows(result, verdict, manifest_gated, operator)
     since_halt: dict = {}
@@ -747,15 +779,20 @@ def _ledger_gate(
             if str(r.get("reason", "")).startswith("withheld_by ") else r
             for r in result.get("open") or []
         ]
-    message = "the requirements are not met: " + "; ".join(
-        (f"{f['id']}: {f['reason']}" if f["id"] is not None else f["reason"]) for f in result["failures"][:10]
-    )
+    message = _unmet_message(result["failures"])
     landed = _since_halt_close(since_halt, result["failures"], verdict)
     if landed:
         return {
             "committed": True, "sha": landed, "already_landed": True,
             "paths": since_halt["landed_paths"], "since_halt": since_halt,
         }, ledger, []
+    judgeable = _judgeable_refusal(
+        result["failures"], ledger_items=len(ledger.items), all_of_pm_ask=ledger.all_of_pm_ask,
+        awaiting_operator=_awaiting_operator(result["open"]),
+        **({"since_halt": since_halt} if since_halt else {}),
+    )
+    if judgeable is not None:
+        return judgeable, ledger, []
     return _error(
         message,
         refused="ledger-unmet",

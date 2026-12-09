@@ -89,13 +89,17 @@ def test_halted_run_with_fresh_receipt_replies_refire_not_briefed(run):
     assert reply["next"]["kind"] == "refire"
 
 
-def test_halted_note_widens_on_a_named_file_without_an_edit_verb(run):
+def test_halted_note_stores_without_widening_and_add_paths_widens_the_named_files(run):
     _halt(run)
-    reply = rl._handler({"run_id": RUN, "note": NOTE}, repo_root=run)
-    widened = {p for w in reply["footprint_widened"] for p in w["paths"]}
-    assert widened == {OTHER, TEST}
+    noted = rl._handler({"run_id": RUN, "note": NOTE}, repo_root=run)
+    assert noted["ok"] is True and "footprint_widened" not in noted
+    assert _plan_writes(run) == [MOD]
+    reply = rl._handler(
+        {"run_id": RUN, "note": NOTE, "add_paths": [{"row": "C1", "path": OTHER}, {"row": "C1", "path": TEST}]},
+        repo_root=run,
+    )
+    assert reply["widened"] == 2 and "widened" in reply["applied"]
     assert set(_plan_writes(run)) >= {MOD, OTHER, TEST}
-    assert [w["row"] for w in reply["footprint_widened"]] == ["C1"]
 
 
 def test_live_run_with_a_citing_note_stays_live_and_unwidened(run):

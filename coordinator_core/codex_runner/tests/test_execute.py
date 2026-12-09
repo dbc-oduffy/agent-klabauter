@@ -382,3 +382,152 @@ def test_real_shape_sets_temp_under_repo_scratch(env) -> None:
 
 def test_execute_carries_no_fixed_codex_wall_bound():
     assert not hasattr(execute, "EXECUTE_TIMEOUT_S")
+
+
+_CORE = ("pickup", "sizing", "handoff", "workstream-complete")
+
+
+def _blob(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _plugin(root: Path, names=_CORE) -> Path:
+    files = {f"skills/{n}/SKILL.md": f"{n}\n" for n in names}
+    files["skills/codex-core-skills.txt"] = "# core\n" + "".join(f"{n}\n" for n in names)
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8", newline="")
+    (root / ".coordinator").mkdir(exist_ok=True)
+    (root / ".coordinator" / "expected-manifest.json").write_text(
+        json.dumps({"schema": 1, "paths": {rel: _blob(text.encode()) for rel, text in files.items()}}), encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def projecting(env):
+    """execute.run through the real shape_codex_child with the published pin bound to a full four-skill plugin."""
+    root, plan, argv_out, tmp_path, mp = env
+    full = _plugin(tmp_path / "full")
+    pin = {"coordinator": "182bd4cceeae",
+           "manifest_blob": _blob((full / ".coordinator" / "expected-manifest.json").read_bytes()),
+           "required": list(_CORE), "files": {}}
+    mp.setattr(codex_spawn_env, "_load_pin", lambda: pin)
+    mp.setattr(codex_spawn_env, "check_pwsh_launchable", lambda env: None)
+    _jsonl(tmp_path, mp, [str(root / "src" / "a.py")])
+    real_child_env = execute._child_env
+
+    def bind(plugin: Path) -> None:
+        mp.setattr(
+            execute, "_child_env",
+            lambda requested: {**real_child_env(requested), "CLAUDE_PLUGIN_ROOT": str(plugin)})
+
+    return root, plan, tmp_path, full, bind
+
+
+def test_run_pinned_source_receipt_projected_all_four(projecting) -> None:
+    root, plan, tmp_path, full, bind = projecting
+    bind(full)
+    res, _ = _run(root, plan, "C1", tmp_path)
+    assert res.status == "ok", res.error
+    assert res.skills_projection["status"] == "projected"
+    assert res.skills_projection["skills"] == list(_CORE) and res.skills_projection["missing"] == []
+    assert res.skills_projection["pin"] == "182bd4cceeae" and res.skills_projection["root"] == str(full)
+    assert res.to_dict()["skills_projection"] == res.skills_projection
+    from coordinator_core.codex_runner.contract import RunResult
+    assert RunResult.from_dict(json.loads(json.dumps(res.to_dict()))) == res
+
+
+def test_run_stale_source_receipt_names_missing(projecting) -> None:
+    root, plan, tmp_path, full, bind = projecting
+    bind(_plugin(tmp_path / "stale", names=("pickup", "sizing")))
+    res, pids = _run(root, plan, "C1", tmp_path)
+    assert res.status == "ok", res.error
+    assert pids == [res.codex_pid]
+    receipt = res.skills_projection
+    assert receipt["status"] == "stale" and receipt["missing"] == ["handoff", "workstream-complete"]
+    assert receipt["reason"] and receipt["pin"] == "182bd4cceeae"
+
+
+def test_run_with_no_root_launches_and_records_unavailable(projecting) -> None:
+    root, plan, tmp_path, full, bind = projecting
+    res, pids = _run(root, plan, "C1", tmp_path)
+    assert res.status == "ok" and pids == [res.codex_pid]
+    assert res.skills_projection["status"] == "unavailable" and res.skills_projection["reason"] == "plugin-root-missing"
+
+
+@pytest.mark.parametrize("reason,status", [("drift", "drift"), ("failed", "failed"), ("hash-mismatch", "unavailable")])
+def test_receipt_status_is_in_the_shared_vocabulary(reason, status) -> None:
+    projection = codex_spawn_env.SkillsProjection(codex_spawn_env.UNAVAILABLE, reason)
+    got = codex_spawn_env.projection_receipt(projection)["status"]
+    assert got == status and got in codex_spawn_env.PROJECTION_STATUSES
+
+
+def test_headless_dispatch_receipt_copies_the_launch_projection(projecting, monkeypatch) -> None:
+    import subprocess
+
+    from coordinator_core.ops.workflow_fire import headless_agents as agents
+
+    root, plan, tmp_path, full, bind = projecting
+    monkeypatch.setattr(agents, "_environment", lambda: {"PATH": os.environ.get("PATH", ""), "CLAUDE_PLUGIN_ROOT": str(full)})
+    monkeypatch.setattr(agents, "preflight_auth", lambda **_kw: None)
+    monkeypatch.setattr(agents, "resolve_codex", lambda **_kw: ["codex"])
+
+    def spawn(argv, prompt, *, artifact_dir, **_kw):
+        (artifact_dir / "last.txt").write_text("done", encoding="utf-8")
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child.wait()
+        return child
+
+    monkeypatch.setattr(agents, "_run_admitted", spawn)
+    agents.run_agent("x", {}, repo_root=root, artifact_dir=tmp_path / "agent", parent_session_id="sid")
+    receipt = json.loads((tmp_path / "agent" / "process.json").read_text(encoding="utf-8"))["skills_projection"]
+    assert receipt["status"] == "projected" and receipt["skills"] == list(_CORE)
+
+
+def _attempt_rig(projecting, monkeypatch, exit_codes):
+    import subprocess
+    import time
+
+    from coordinator_core.ops.workflow_fire import headless_agents as agents
+
+    root, plan, tmp_path, full, bind = projecting
+    monkeypatch.setattr(agents, "_environment", lambda: {"PATH": os.environ.get("PATH", ""), "CLAUDE_PLUGIN_ROOT": str(full)})
+    monkeypatch.setattr(agents, "preflight_auth", lambda **_kw: None)
+    monkeypatch.setattr(agents, "resolve_codex", lambda **_kw: ["codex"])
+    codes = iter(exit_codes)
+
+    def spawn(argv, prompt, *, artifact_dir, stderr, **_kw):
+        code = next(codes)
+        (artifact_dir / "last.txt").write_text("done", encoding="utf-8")
+        if code:
+            stderr.write(b"Error: Mistral stream error (1110): The model stream was interrupted "
+                         b"before it completed.\n")
+            stderr.flush()
+        time.sleep(0.02)
+        child = subprocess.Popen([sys.executable, "-c", f"raise SystemExit({code})"])
+        child.birth_epoch = agents._child_birth(child.pid)
+        child.wait()
+        return child
+
+    monkeypatch.setattr(agents, "_run_admitted", spawn)
+    agents.run_agent("x", {}, repo_root=root, artifact_dir=tmp_path / "agent", parent_session_id="sid")
+    return json.loads((tmp_path / "agent" / "process.json").read_text(encoding="utf-8"))
+
+
+def test_retry_records_every_attempt_linked_to_one_projection(projecting, monkeypatch) -> None:
+    receipt = _attempt_rig(projecting, monkeypatch, [1, 0])
+    attempts, projection = receipt["attempts"], receipt["skills_projection"]
+    assert [a["attempt"] for a in attempts] == [1, 2] and [a["exit_code"] for a in attempts] == [1, 0]
+    assert attempts[0]["pid"] != attempts[1]["pid"] and attempts[0]["pid"] and attempts[1]["pid"]
+    assert attempts[0]["birth"] != attempts[1]["birth"]
+    assert {a["launch_id"] for a in attempts} == {projection["launch_id"]} and projection["launch_id"]
+    assert {a["generation"] for a in attempts} == {projection["generation"]}
+    assert receipt["pid"] == attempts[1]["pid"]
+
+
+def test_single_attempt_records_one_attempt(projecting, monkeypatch) -> None:
+    receipt = _attempt_rig(projecting, monkeypatch, [0])
+    assert len(receipt["attempts"]) == 1 and receipt["attempts"][0]["birth"] is not None
+    assert receipt["attempts"][0]["launch_id"] == receipt["skills_projection"]["launch_id"]

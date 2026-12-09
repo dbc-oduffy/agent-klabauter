@@ -110,7 +110,7 @@ def test_scratchpad_context_admitted_absolute(tmp_path: Path, monkeypatch: pytes
     b = load_em_brief(root, brief="x", brief_file=None, context=[str(f)], session_id="1234-uuid")
     assert b.context == (f.resolve().as_posix(),)
     assert receipt_fields(b)["context"] == [f.resolve().as_posix()]
-    check_em_brief_paths(root, brief_file=None, context=[str(f)])
+    check_em_brief_paths(root, brief_file=None, context=[str(f)], session_id="1234-uuid")
 
 
 def test_scratchpad_token_resolves_in_its_own_session_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,13 +124,160 @@ def test_scratchpad_token_resolves_in_its_own_session_only(tmp_path: Path, monke
             load_em_brief(root, brief="x", brief_file=None, context=["<scratchpad>/cap.md"], session_id=sid)
 
 
-@pytest.mark.parametrize("sid", ["9999-other", ""])
-def test_other_or_empty_session_scratchpad_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid) -> None:
+@pytest.mark.parametrize("sid,reason", [("9999-other", "other-session-scratchpad"), ("", "session-id-missing")])
+def test_other_or_empty_session_scratchpad_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid, reason) -> None:
     _, pad, root = _fake_tmp(tmp_path, monkeypatch)
     f = pad / "cap.md"
     f.write_text("c")
-    with pytest.raises(EmBriefRefused, match="outside the repo root"):
+    with pytest.raises(EmBriefRefused) as exc:
         load_em_brief(root, brief="x", brief_file=None, context=[str(f)], session_id=sid)
+    assert exc.value.reason == reason
+    with pytest.raises(EmBriefRefused) as pre:
+        check_em_brief_paths(root, brief_file=None, context=[str(f)], session_id=sid)
+    assert pre.value.reason == reason and str(pre.value) == str(exc.value)
+
+
+def test_empty_session_id_names_the_resolver_variables_and_advertises_no_path(tmp_path, monkeypatch) -> None:
+    from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+
+    tmp, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    f = pad / "cap.md"
+    f.write_text("c")
+    outside = tmp_path / "peer.md"
+    outside.write_text("c")
+    with pytest.raises(EmBriefRefused) as exc:
+        load_em_brief(root, brief="x", brief_file=None, context=[str(f)], session_id="")
+    msg = str(exc.value)
+    assert "session id" in msg and all(name in msg for name in SESSION_ENV_PRECEDENCE)
+    assert "this session's scratchpad" not in msg
+    with pytest.raises(EmBriefRefused) as ext:
+        load_em_brief(root, brief="x", brief_file=None, context=[str(outside)], session_id="")
+    assert ext.value.reason == "outside-repo" and "scratchpad" not in str(ext.value)
+
+
+_N2_SESSION = "25a92e0d-0f53-4f4e-82ef-4f3843977845"
+
+
+def _numeric_shape_files(tmp_path, monkeypatch):
+    tmp, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    n2 = tmp / "claude" / "s" / "725065880003" / "scratchpad" / "f.md"
+    uid = tmp / "claude-501" / "s" / "128312995889" / "scratchpad" / "memo.md"
+    for f in (n2, uid):
+        f.parent.mkdir(parents=True)
+        f.write_text("c")
+    return root, n2, uid
+
+
+@pytest.mark.parametrize("getuid_present", [True, False])
+def test_numeric_harness_scratch_shapes_are_unsupported_on_every_host(
+    tmp_path, monkeypatch, getuid_present
+) -> None:
+    root, n2, uid = _numeric_shape_files(tmp_path, monkeypatch)
+    if not getuid_present and hasattr(os, "getuid"):
+        monkeypatch.delattr(os, "getuid")
+    for f in (n2, uid):
+        for sid in (_N2_SESSION, "725065880003", ""):
+            with pytest.raises(EmBriefRefused) as exc:
+                load_em_brief(root, brief="x", brief_file=None, context=[str(f)], session_id=sid)
+            assert exc.value.reason == "unsupported-scratch-shape"
+            assert "/s/<n>/scratchpad" in str(exc.value)
+
+
+_OWN = "11111111-2222-3333-4444-555555555555"
+
+
+def _verdict(root, f, sid):
+    try:
+        load_em_brief(root, brief="x", brief_file=None, context=[str(f)], session_id=sid)
+        emit = "admitted"
+    except EmBriefRefused as exc:
+        emit = exc.reason
+    try:
+        check_em_brief_paths(root, brief_file=None, context=[str(f)], session_id=sid)
+        pre = "admitted"
+    except EmBriefRefused as exc:
+        pre = exc.reason
+    return pre, emit
+
+
+@pytest.mark.parametrize(
+    "layout,sid,expected",
+    [
+        (("claude", "proj", _OWN, "scratchpad"), _OWN, "admitted"),
+        (("claude", "proj", _OWN.upper(), "scratchpad"), _OWN, "admitted"),
+        (("claude", "proj", _OWN, "scratchpad"), "99999999-0000-0000-0000-000000000000", "other-session-scratchpad"),
+        (("claude", "proj", _OWN, "scratchpad"), "", "session-id-missing"),
+        (("claude", "s", "725065880003", "scratchpad"), _N2_SESSION, "unsupported-scratch-shape"),
+        (("run-scratch",), _OWN, "outside-repo"),
+    ],
+)
+def test_precheck_and_emit_agree(tmp_path, monkeypatch, layout, sid, expected) -> None:
+    tmp, _, root = _fake_tmp(tmp_path, monkeypatch)
+    f = tmp.joinpath(*layout) / "f.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("c")
+    assert _verdict(root, f, sid) == (expected, expected)
+
+
+def test_receipt_records_binding_separately_from_existence_and_the_caller_session(
+    tmp_path, monkeypatch
+) -> None:
+    _, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    f = pad / "cap.md"
+    f.write_text("c")
+    (root / "in.md").write_text("c")
+    for name in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "1234-uuid")
+    b = load_em_brief(root, brief="x", brief_file=None, context=["in.md", str(f)], session_id="1234-uuid")
+    r = receipt_fields(b)
+    assert r["caller_session"] == {"id": "1234-uuid", "provenance": "env:CLAUDE_CODE_SESSION_ID"}
+    inrepo, own = r["context_checks"]
+    assert inrepo["precheck_exists"] is True and inrepo["bound_to_caller"] is None and inrepo["reason"] == "in-repo"
+    assert own["precheck_exists"] is True and own["bound_to_caller"] is True and own["reason"] == "own-scratchpad"
+    pre = check_em_brief_paths(root, brief_file=None, context=[str(f)], session_id="1234-uuid")
+    assert pre[0]["precheck_exists"] is True and pre[0]["bound_to_caller"] is True
+
+
+def test_unbound_external_file_exists_but_is_never_bound(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import classify_context_path, context_check
+
+    tmp, _, root = _fake_tmp(tmp_path, monkeypatch)
+    f = tmp / "claude" / "proj" / "99999999-0000-0000-0000-000000000000" / "scratchpad" / "f.md"
+    f.parent.mkdir(parents=True)
+    f.write_text("c")
+    check = context_check(root, str(f), "1234-uuid")
+    assert check["precheck_exists"] is True and check["bound_to_caller"] is False
+    assert check["reason"] == "other-session-scratchpad"
+    assert not classify_context_path(root, str(f), "1234-uuid").admitted
+
+
+@pytest.mark.parametrize("sid,expected", [("", "unresolved"), ("zzz-claimed", "unattributed")])
+def test_session_provenance_names_the_unresolved_and_claimed_cases(monkeypatch, sid, expected) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import session_provenance
+    from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+
+    for var in SESSION_ENV_PRECEDENCE:
+        monkeypatch.delenv(var, raising=False)
+    assert session_provenance(sid) == expected
+
+
+def test_session_provenance_names_the_transport_carried_identity(monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import session_provenance
+    from coordinator_core.session.core import session_identity_override
+
+    sid = "11111111-2222-3333-4444-555555555555"
+    with session_identity_override(sid):
+        assert session_provenance(sid) == "transport-carried"
+
+
+def test_backslash_scratchpad_path_is_admitted_for_the_matching_id(tmp_path, monkeypatch) -> None:
+    _, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    f = pad / "cap.md"
+    f.write_text("c")
+    typed = str(f).replace("/", "\\")
+    b = load_em_brief(root, brief="x", brief_file=None, context=[typed], session_id="1234-uuid")
+    assert b.context == (f.resolve().as_posix(),)
 
 
 def test_non_scratchpad_temp_and_sibling_repo_still_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -159,17 +306,119 @@ def test_backslash_context_path_resolves_to_the_same_file(tmp_path: Path) -> Non
     assert b.context == ("docs/ctx.md",)
 
 
-@pytest.mark.skipif(not hasattr(os, "getuid"), reason="uid-scoped harness layout is POSIX-only")
-def test_uid_scoped_harness_scratchpad_context_is_admitted(tmp_path):
+@pytest.mark.parametrize("via_file", [False, True])
+def test_load_em_brief_reaches_the_real_ruling_gate(tmp_path: Path, via_file: bool) -> None:
+    from coordinator_core.rulings import store
+    from coordinator_core.rulings.contract import Ruling
+
+    ruling = Ruling(
+        id="private-repo-no-relitigate", pm_turn="state/sizings/x.yaml R5", scope=("private",),
+        text="This is a private repo; do not relitigate it.", recorded="2026-11-21",
+    )
+    assert store.append(tmp_path, ruling).get("applied") == [ruling.id]
+    refusing = "Whether the private repo needs a licence is pending a PM ruling?"
+    kwargs: dict = {"brief": None, "brief_file": "brief.md"} if via_file else {"brief": refusing, "brief_file": None}
+    if via_file:
+        (tmp_path / "brief.md").write_text(refusing, encoding="utf-8")
+    with pytest.raises(EmBriefRefused, match=ruling.id):
+        load_em_brief(tmp_path, **kwargs)
+    clean = {"brief": None, "brief_file": "clean.md"} if via_file else {"brief": "Read the callers.", "brief_file": None}
+    if via_file:
+        (tmp_path / "clean.md").write_text("Read the callers.", encoding="utf-8")
+    assert load_em_brief(tmp_path, **clean).text == "Read the callers."
+
+
+def test_uid_scoped_harness_scratchpad_context_is_unsupported(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit import ask_brief
 
-    pad = tmp_path / f"claude-{os.getuid()}" / "s" / "128312995889" / "scratchpad"
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    pad = tmp_path / "claude-501" / "s" / "128312995889" / "scratchpad"
     pad.mkdir(parents=True)
     memo = pad / "memo.md"
     memo.write_text("memo\n", encoding="utf-8")
     repo = tmp_path / "repo"
     repo.mkdir()
-    resolved, carried = ask_brief._context_path(repo, str(memo), "sess")
-    assert carried == memo.resolve().as_posix()
-    with pytest.raises(ask_brief.EmBriefRefused, match="outside the repo root"):
-        ask_brief._context_path(repo, str(tmp_path / "claude-0x" / "s" / "1" / "scratchpad" / "memo.md"), "sess")
+    verdict = ask_brief.classify_context_path(repo, str(memo), "sess")
+    assert verdict.reason == "unsupported-scratch-shape" and not verdict.admitted
+
+
+def test_scratch_admission_depends_on_bash_guard_helpers_that_still_exist() -> None:
+    from coordinator_core.bash_guards._write_bump_applicability import _all_temp_roots
+    from coordinator_core.bash_guards.block_subagent_destructive_action import _scratchpad_dir_of
+
+    assert callable(_all_temp_roots) and callable(_scratchpad_dir_of)
+
+
+def test_scratchpad_token_without_session_id_is_typed_session_id_missing(tmp_path, monkeypatch) -> None:
+    _, _, root = _fake_tmp(tmp_path, monkeypatch)
+    with pytest.raises(EmBriefRefused) as exc:
+        load_em_brief(root, brief="x", brief_file=None, context=["<scratchpad>/cap.md"], session_id="")
+    assert exc.value.reason == "session-id-missing"
+
+
+def test_recompute_precheck_ignores_claimed_verdicts_and_undeclared_paths(tmp_path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import recompute_precheck
+
+    _, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    inrepo = root / "a.md"
+    inrepo.write_text("c")
+    own = pad / "cap.md"
+    own.write_text("c")
+    forged = [
+        {"path": str(inrepo), "precheck_exists": True, "bound_to_caller": True},
+        {"path": "not-declared.md", "bound_to_caller": True},
+        {"path": str(own), "bound_to_caller": False},
+        "junk",
+    ]
+    got = recompute_precheck(root, forged, [str(inrepo), str(own)], "1234-uuid")
+    assert [(c["path"], c["bound_to_caller"]) for c in got] == [(str(inrepo), None), (str(own), True)]
+    other = recompute_precheck(root, forged, [str(own)], "9999-other")
+    assert other[0]["bound_to_caller"] is False
+
+
+def test_explicit_param_session_is_recorded_as_explicit_param_not_unattributed(tmp_path, monkeypatch) -> None:
+    from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+
+    for var in SESSION_ENV_PRECEDENCE:
+        monkeypatch.delenv(var, raising=False)
+    _, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    (pad / "cap.md").write_text("c")
+    kw = dict(brief="x", brief_file=None, context=[str(pad / "cap.md")], session_id="1234-uuid")
+    explicit = load_em_brief(root, session_explicit=True, **kw)
+    assert explicit.session_provenance == "explicit-param"
+    assert explicit.context_checks[0]["bound_to_caller"] is True
+    assert load_em_brief(root, **kw).session_provenance == "unattributed"
+
+
+def test_context_arrival_recompose_carries_caller_session(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import em_context_record
+    from coordinator_core.ops.dispatch_emit.op import _require_em_context_arrival
+    from coordinator_core.ops.sizing_intake_contract import em_context_digest
+
+    body = "ctx body"
+    em_context_record.record(tmp_path, body)
+    params = {"em_context_digest": em_context_digest(body), "session_id": "sess-arrival"}
+    brief = _require_em_context_arrival(params, None, tmp_path)
+    assert brief.session_id == "sess-arrival" and brief.session_provenance == "explicit-param"
+    assert receipt_fields(brief)["caller_session"]
+
+
+def test_scratchpad_token_for_a_missing_file_is_a_typed_no_such_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import classify_context_path
+
+    _, pad, root = _fake_tmp(tmp_path, monkeypatch)
+    verdict = classify_context_path(root, "<scratchpad>/absent.md", "1234-uuid")
+    assert not verdict.admitted and "no such file" in verdict.message
+
+
+def test_scratch_layout_slices_with_the_original_string_length(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_brief import _scratch_layout
+
+    base = tmp_path / "tmpß"
+    pad = base / "claude" / "slug" / "sid-1" / "scratchpad"
+    pad.mkdir(parents=True)
+    f = pad / "m.md"
+    f.write_text("x")
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(base))
+    layout = _scratch_layout(f)
+    assert layout is not None and layout[:4] == ("claude", "slug", "sid-1", "scratchpad")

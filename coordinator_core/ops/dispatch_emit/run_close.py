@@ -251,16 +251,55 @@ def build_close_block(
     return block
 
 
+TEST_VERDICT_FILE = "test-leg.json"
+_TEST_COUNT_TEXT = re.compile(r"\d+\s*/\s*\d+\s+failed|\b\d+\s+failed\b", re.IGNORECASE)
+
+
+def final_test_verdict_line(
+    root: Optional[Union[str, os.PathLike]], run_id: Optional[str]
+) -> Optional[str]:
+    """One ``ran`` line from the run's final test verdict (its ``test-leg.json``, the record the
+    post-reverify leg rewrites), naming that record as its source; None when *root* or *run_id* is
+    absent or the record holds no completed test count (a verdict with no count never replaces a leg's own line).
+    """
+    if root is None or not run_id:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.landing_integrity import test_leg_record
+
+        record = test_leg_record(Path(root), run_id)
+    except Exception:  # noqa: BLE001 -- an unreadable record leaves the legs' own lines
+        return None
+    if not record:
+        return None
+    ran = record.get("tests_run")
+    if not isinstance(ran, int) or isinstance(ran, bool) or ran <= 0:
+        return None
+    failed = record.get("tests_failed")
+    if not isinstance(failed, int) or isinstance(failed, bool):
+        failing = record.get("failing")
+        failed = len(failing) if isinstance(failing, list) else None
+    if failed is None:
+        return None
+    return f"tests: {ran} run / {failed} failed (final verdict: {TEST_VERDICT_FILE})"
+
+
 def with_validation(
     block: dict[str, Any],
     sizing_text: Optional[str],
     root: Optional[Union[str, os.PathLike]] = None,
+    *,
+    test_run_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Set ``block["validation"]`` from the block's own legs, open parts and missing receipts, and return *block*.
 
     ``ran`` is each ``ran`` or ``discharged`` leg; ``not_checked`` is each ``failed``, ``queued``,
     ``not-applicable`` and ``session-bound`` leg with its status and detail, after the open parts and
     missing receipts. Call it after the block's last mutation.
+
+    When the run's final ``test-leg.json`` verdict (run id *test_run_id*, else the block's) holds a
+    test count, ``ran`` leads with that verdict's counts and source, and any leg line carrying a
+    superseded failed-count is dropped from it.
     """
     from coordinator_core.ops.dispatch_emit.run_end_validation import build_validation
 
@@ -272,6 +311,9 @@ def with_validation(
         return f"{head}: {detail}" if detail else head
 
     ran = [_named(leg, e, False) for leg, e in legs.items() if e.get("status") in ("ran", "discharged")]
+    verdict_line = final_test_verdict_line(root, test_run_id or block.get("run_id"))
+    if verdict_line:
+        ran = [verdict_line, *(r for r in ran if not _TEST_COUNT_TEXT.search(r))]
     unchecked: list[str] = []
     for status in ("failed", "queued", "session-bound", "not-applicable"):
         unchecked += [_named(leg, e, True) for leg, e in legs.items() if e.get("status") == status]

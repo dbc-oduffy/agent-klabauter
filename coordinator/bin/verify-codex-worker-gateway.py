@@ -55,6 +55,7 @@ class VerifyError(RuntimeError):
 def _load_by_path(name: str, path: Path) -> object:
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -188,6 +189,7 @@ class Harness:
             "_record_execution": lambda *a, **kw: None,
             "_halt_on_model_mismatch": lambda *a, **kw: None,
             "spawn_collector": lambda *a, **kw: SimpleNamespace(wait=lambda timeout=None: 0, returncode=0),
+            "_STALL_BACKOFF_BASE_S": 0.01,
         }
         saved = {name: getattr(wf, name) for name in replaced}
         saved_sandbox = sandboxed_spawn.caller_is_sandboxed
@@ -235,7 +237,7 @@ class Harness:
 
         def runner(prompt: str, options: dict, **kwargs: object) -> object:
             kwargs.setdefault("on_spawn", self.on_spawn_calls.append)
-            return self.workflow.run_agent(prompt, options, **kwargs)
+            return self.workflow.run_agent(prompt, {**options, "stallWindowS": 1.0}, **kwargs)
 
         saved_env = {name: os.environ.get(name) for name in env}
         for name, value in env.items():

@@ -39,9 +39,26 @@ def test_render_unknown_state_raises():
 
 
 def test_render_queued_for_no_receipt_family_says_so_and_seen_never_changes():
-    assert os_.render("queued", "muse") == "queued, not seen (no receiver receipt for this family)"
+    assert os_.render("queued", "claude") == "queued, not seen (no receiver receipt for this family)"
+    assert os_.render("queued", "muse") == "queued, not seen"
     assert os_.render("queued", "vibe") == "queued, not seen"
     assert os_.render("seen", "muse") == "seen at hook"
+
+
+@pytest.mark.parametrize("family", ["claude", "codex", "grok"])
+def test_families_without_a_receiver_drain_render_queued_with_no_receipt_note(family):
+    assert os_.render("queued", family) == "queued, not seen (no receiver receipt for this family)"
+
+
+def test_codex_injected_event_without_a_seen_row_looks_up_queued_never_seen(home):
+    from _unimatrix import message_status as ms
+    outcomes = ms.codex_outcomes_path(home)
+    outcomes.parent.mkdir(parents=True, exist_ok=True)
+    outcomes.write_text(json.dumps({"msg_id": "cx1", "event": "injected", "at": 1}) + "\n", encoding="utf-8")
+    assert os_.seen_rows("cx1", home) == []
+    got = ms.lookup("cx1", home)
+    assert (got["state"], got["route"]) == ("queued", "codex")
+    assert ms.describe(got) == "queued, not seen (no receiver receipt for this family)"
 
 
 def test_write_then_read_round_trip(home):

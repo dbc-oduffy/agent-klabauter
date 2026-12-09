@@ -23,7 +23,7 @@ from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import nudge_em_code_dispatch as nudge_mod
 from coordinator_core.write_guards import nudge_em_code_dispatch as write_guard
 
-NUDGE = "[em-code-dispatch nudge]"
+NUDGE = "No sizing this session."
 BUDGET = "XS budget spent"
 GOAL_TURN = "/goal fix the parser"
 FAMILIES = ["claude", "codex", "grok", "agy", "mistral"]
@@ -198,6 +198,7 @@ def test_unsized_goal_session_edit_or_write_draws_the_nudge(monkeypatch, tmp_pat
 def test_committed_repo_over_budget_write_is_advised_on_every_family(monkeypatch, tmp_path, family, tool, branch, shape):
     if family == "claude" and branch == "warm":
         pytest.skip("Claude has no shim; its one path is write_guards.check")
+    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
     repo = _make_repo(tmp_path / "repo", committed=True)
     sid = f"par-{family}-{tool.lower()}-big"
     _seed_goal_turn(tmp_path, sid)
@@ -213,6 +214,7 @@ def _heredoc(path: Path) -> str:
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_shell_write_over_budget_reaches_the_family(monkeypatch, tmp_path, family):
+    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
     repo = _make_repo(tmp_path / "repo", committed=True)
     sid = f"par-{family}-shell"
     _seed_goal_turn(tmp_path, sid)

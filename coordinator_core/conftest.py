@@ -982,8 +982,18 @@ def _reset_engine_root_process_state():
 _HARNESS_OWNED_ENV_KEYS = frozenset({"PYTEST_CURRENT_TEST"})
 
 
-@pytest.fixture(autouse=True)
-def _fail_on_environ_leak(request: pytest.FixtureRequest):
+_ENVIRON_BEFORE: dict[str, dict[str, str]] = {}
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item):
+    _ENVIRON_BEFORE[item.nodeid] = {
+        k: v for k, v in os.environ.items() if k not in _HARNESS_OWNED_ENV_KEYS
+    }
+    return (yield)
+
+
+def _fail_on_environ_leak(request_item: pytest.Item, before: dict[str, str]) -> None:
     """FAIL any test that leaves ``os.environ`` modified — do not silently restore.
 
     Why not just restore
@@ -1004,22 +1014,17 @@ def _fail_on_environ_leak(request: pytest.FixtureRequest):
     teardown untouched. That is exactly the gap the 2026-07-21 cluster escaped through: the
     tests were disciplined; the production code was not.
 
-    Ordering: this fixture snapshots AFTER ``_quarantine_real_home`` has applied its
-    monkeypatched vars (autouse fixtures resolve in definition order within a module, and
-    monkeypatch's own teardown runs before this one's post-yield), so the quarantine's own
-    writes are part of the baseline rather than reported as a leak.
+    Ordering: the baseline is taken before any fixture sets up and compared after every
+    fixture (monkeypatch included) has torn down, so fixture order cannot move it.
 
     Opt out with ``@pytest.mark.allow_environ_leak`` — reserved for tests that deliberately
     assert on process-wide env mutation. Adding a marker is a doctrine decision, not a way
     to silence a red test: if production code dirtied the environment, fix the production
     code.
     """
-    if request.node.get_closest_marker("allow_environ_leak"):
-        yield
+    if request_item.get_closest_marker("allow_environ_leak"):
         return
 
-    before = {k: v for k, v in os.environ.items() if k not in _HARNESS_OWNED_ENV_KEYS}
-    yield
     after = {k: v for k, v in os.environ.items() if k not in _HARNESS_OWNED_ENV_KEYS}
 
     if before == after:
@@ -1040,7 +1045,7 @@ def _fail_on_environ_leak(request: pytest.FixtureRequest):
         )
 
     pytest.fail(
-        f"os.environ leaked out of {request.node.nodeid}.\n"
+        f"os.environ leaked out of {request_item.nodeid}.\n"
         + "\n".join(details)
         + "\n\nThis test (or the production code it exercised) mutated the process "
         "environment without restoring it. An interpreter-global env write persists for "
@@ -1962,6 +1967,18 @@ def _no_ambient_plugin_root(request: pytest.FixtureRequest, monkeypatch: pytest.
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
 
 
+@pytest.fixture(autouse=True)
+def _worker_home_plugin_root_unresolvable(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep worker-launch tests off the box's live plugin checkout; they exercise the real non-refusing degradation."""
+    if request.node.path.name == "test_codex_home_isolation.py":
+        return
+    from coordinator_core.codex_runner import codex_spawn_env
+
+    for name in ("registry_get", "resolve_content_root_spawn_free", "installed_cache_plugin_root", "installed_plugin_root"):
+        if hasattr(codex_spawn_env, name):
+            monkeypatch.setattr(codex_spawn_env, name, lambda *a, **kw: None)
+
+
 # An unhoisted, unstaged script is a shape production never emits; only these literal-text modules lift the
 # runner cap, never dispatch_emit-wide (emit.py and ask_roadmap.py share it, and cap tests expect the refusal).
 _LITERAL_TEXT_MODULES = frozenset({
@@ -2165,9 +2182,15 @@ def managed_temp_note_test(session: pytest.Session, nodeid: str) -> None:
         seen["names"].setdefault(name, nodeid)
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_runtest_teardown(item: pytest.Item, nextitem) -> None:
-    managed_temp_note_test(item.session, item.nodeid)
+@pytest.hookimpl(wrapper=True, trylast=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem):
+    try:
+        return (yield)
+    finally:
+        managed_temp_note_test(item.session, item.nodeid)
+        before = _ENVIRON_BEFORE.pop(item.nodeid, None)
+        if before is not None:
+            _fail_on_environ_leak(item, before)
 
 
 def _managed_temp_left_by(seen: "dict | None", name: str) -> str:

@@ -1046,3 +1046,347 @@ def test_doctrine_block_from_texts_matches_the_tree_render(tmp_path: Path) -> No
     assert ds.render_doctrine_block("claude\n\n", "rules\n", 10000) == ds.render_coordinator_doctrine(tmp_path, 10000)
     with pytest.raises(ValueError):
         ds.render_doctrine_block("claude", "rules", 50)
+
+
+def test_block_teaches_the_four_observed_send_states_and_the_receipt_rule() -> None:
+    block = ds.render_doctrine_block("claude\n", "rules\n", 10000)
+    for words in ("handed to", "queued, not seen", "seen at hook", "replied", "receiver-written receipt"):
+        assert words in block
+    assert block.index(ds.SEND_STATES) < block.index(ds.PER_PROJECT_STEER)
+    assert block.endswith(E + "\n")
+    with pytest.raises(ValueError):
+        ds.render_doctrine_block("claude\n", "rules\n", len(ds.SEND_STATES))
+
+
+def _pinned_plugin(tmp_path: Path) -> Path:
+    import hashlib
+
+    files = {
+        "skills/codex-core-skills.txt": "alpha\n",
+        "skills/alpha/SKILL.md": "alpha\n",
+        "skills/alpha/residue/r.md": "r\n",
+        "skills/beta/SKILL.md": "beta\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="")
+    pins = {rel: hashlib.sha1(b"blob %d\0" % len(t.encode()) + t.encode()).hexdigest() for rel, t in files.items()}
+    (tmp_path / ".coordinator").mkdir()
+    (tmp_path / ".coordinator" / "expected-manifest.json").write_text(json.dumps({"schema": 1, "paths": pins}), encoding="utf-8")
+    return tmp_path
+
+
+def test_pinned_core_seed_projects_only_the_listed_tree_and_refuses_a_mismatch(tmp_path: Path) -> None:
+    plugin = _pinned_plugin(tmp_path / "p")
+    dest = tmp_path / "dest"
+    assert ds.seed_pinned_core_skills(dest, plugin / "skills") == ["alpha"]
+    gen = ds.last_verified_generation(dest)
+    assert (gen / "alpha" / "residue" / "r.md").read_text(encoding="utf-8") == "r\n"
+    assert not (gen / "beta").exists()
+    (plugin / "skills" / "alpha" / "SKILL.md").write_text("changed\n", encoding="utf-8")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.seed_pinned_core_skills(tmp_path / "dest2", plugin / "skills")
+    assert info.value.reason == "hash-mismatch"
+    assert not (tmp_path / "dest2").exists()
+    assert ds.seed_codex_skills(tmp_path / "dest3", plugin / "skills") == ["alpha"]
+
+
+def _git_checkout_plugin(tmp_path: Path) -> Path:
+    """A committed git checkout whose coordinator/ ships skills and no expected-manifest.json."""
+    files = {
+        "coordinator/skills/codex-core-skills.txt": "alpha\n",
+        "coordinator/skills/alpha/SKILL.md": "alpha\n",
+        "coordinator/skills/alpha/residue/r.md": "r\n",
+        "coordinator/skills/beta/SKILL.md": "beta\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="")
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
+    for argv in (["init", "-q"], ["add", "."], [*ident, "commit", "-q", "-m", "seed"]):
+        subprocess.run(["git", "-C", str(tmp_path), *argv], check=True, capture_output=True)
+    assert not (tmp_path / "coordinator" / ".coordinator").exists()
+    return tmp_path / "coordinator"
+
+
+def test_git_checkout_without_a_manifest_pins_from_tracked_blobs(tmp_path: Path) -> None:
+    plugin = _git_checkout_plugin(tmp_path)
+    assert ds.verify_core_skill_pins(plugin / "skills").names == ("alpha",)
+    assert ds.seed_pinned_core_skills(tmp_path / "dest", plugin / "skills") == ["alpha"]
+    gen = ds.last_verified_generation(tmp_path / "dest")
+    assert (gen / "alpha" / "residue" / "r.md").read_text(encoding="utf-8") == "r\n"
+
+
+def test_git_checkout_pin_still_refuses_an_edit_after_commit_and_an_untracked_file(tmp_path: Path) -> None:
+    plugin = _git_checkout_plugin(tmp_path)
+    (plugin / "skills" / "alpha" / "extra.md").write_text("x", encoding="utf-8")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "unpinned"
+    (plugin / "skills" / "alpha" / "extra.md").unlink()
+    (plugin / "skills" / "alpha" / "SKILL.md").write_text("edited\n", encoding="utf-8")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "hash-mismatch"
+
+
+def test_list_only_source_is_unverifiable(tmp_path: Path) -> None:
+    plugin = _pinned_plugin(tmp_path / "p")
+    (plugin / ".coordinator" / "expected-manifest.json").unlink()
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "unverifiable"
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.seed_pinned_core_skills(tmp_path / "home" / "skills", plugin / "skills")
+    assert info.value.reason == "unverifiable"
+    assert not (tmp_path / "home").exists()
+
+
+def test_malformed_manifest_never_falls_back_to_git_pins(tmp_path: Path) -> None:
+    plugin = _git_checkout_plugin(tmp_path)
+    (plugin / ".coordinator").mkdir()
+    (plugin / ".coordinator" / "expected-manifest.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills")
+    assert info.value.reason == "manifest-missing"
+
+
+def test_shipped_manifest_costs_no_git_spawn(tmp_path: Path, monkeypatch) -> None:
+    plugin = _pinned_plugin(tmp_path / "p")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("git spawned"))
+    assert ds.verify_core_skill_pins(plugin / "skills").names == ("alpha",)
+
+
+def _two_skill_plugin(root: Path, tag: str) -> Path:
+    """A manifest-pinned plugin whose handoff and workstream-complete bytes carry `tag`."""
+    files = {
+        "skills/codex-core-skills.txt": "handoff\nworkstream-complete\n",
+        "skills/handoff/SKILL.md": f"handoff {tag}\n",
+        "skills/handoff/residue/r.md": f"r {tag}\n",
+        "skills/workstream-complete/SKILL.md": f"wc {tag}\n",
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8", newline="")
+    _repin(root)
+    return root
+
+
+def _repin(root: Path) -> None:
+    pins = {
+        p.relative_to(root).as_posix(): ds._blob_sha1(p.read_bytes())
+        for p in (root / "skills").rglob("*") if p.is_file()
+    }
+    (root / ".coordinator").mkdir(exist_ok=True)
+    (root / ".coordinator" / "expected-manifest.json").write_text(json.dumps({"schema": 1, "paths": pins}), encoding="utf-8")
+
+
+def _gen_text(gen: Path, rel: str) -> str:
+    return (gen / rel).read_text(encoding="utf-8")
+
+
+def test_unchanged_selection_projects_verified_set(tmp_path: Path) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    selection = ds.verify_core_skill_pins(plugin / "skills", required=("handoff", "workstream-complete"))
+    gen = ds.apply_core_selection(tmp_path / "home" / "skills", selection)
+    assert gen == (tmp_path / "home" / "skills").resolve() / ".gen" / selection.pin
+    assert {p.relative_to(gen).as_posix() for p in gen.rglob("*") if p.is_file()} == {
+        "codex-core-skills.txt", "handoff/SKILL.md", "handoff/residue/r.md", "workstream-complete/SKILL.md"}
+    assert ds._tree_hashes(gen) == dict(selection.hashes)
+    assert ds.apply_core_selection(tmp_path / "home" / "skills", selection) == gen
+
+
+def test_required_name_missing_from_list_is_stale(tmp_path: Path) -> None:
+    plugin = _pinned_plugin(tmp_path / "p")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.verify_core_skill_pins(plugin / "skills", required=("alpha", "handoff"))
+    assert info.value.reason == "stale"
+    assert "handoff" in info.value.detail and "alpha," not in info.value.detail
+
+
+def test_list_mutated_after_verify_is_drift_nothing_written(tmp_path: Path) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    (plugin / "skills" / "codex-core-skills.txt").write_text("handoff\n", encoding="utf-8", newline="")
+    _repin(plugin)
+    dest = tmp_path / "home" / "skills"
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.apply_core_selection(dest, selection)
+    assert info.value.reason == "drift"
+    assert not dest.exists() and not (tmp_path / "home").exists()
+
+
+def test_bytes_and_pin_changes_after_verify_are_drift(tmp_path: Path) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    (plugin / "skills" / "handoff" / "SKILL.md").write_text("edited\n", encoding="utf-8", newline="")
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.apply_core_selection(tmp_path / "d1", selection)
+    assert info.value.reason == "drift"
+    _repin(plugin)
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.apply_core_selection(tmp_path / "d2", selection)
+    assert info.value.reason == "drift"
+    assert not (tmp_path / "d1").exists() and not (tmp_path / "d2").exists()
+
+
+def test_drift_during_a_lock_wait_is_caught_after_the_wait(tmp_path: Path, monkeypatch) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    dest = tmp_path / "home" / "skills"
+    real = ds._skill_refresh_lock
+
+    class Mutating:
+        def __init__(self, root):
+            self.inner = real(root)
+
+        def __enter__(self):
+            (plugin / "skills" / "handoff" / "SKILL.md").write_text("late\n", encoding="utf-8", newline="")
+            return self.inner.__enter__()
+
+        def __exit__(self, *exc):
+            return self.inner.__exit__(*exc)
+
+    monkeypatch.setattr(ds, "_skill_refresh_lock", Mutating)
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.apply_core_selection(dest, selection)
+    assert info.value.reason == "drift"
+    assert not (dest / ".gen").exists()
+
+
+def test_source_mutation_after_seed_leaves_worker_bytes_pinned(tmp_path: Path) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    gen = ds.apply_core_selection(tmp_path / "home" / "skills", selection)
+    pinned = dict(selection.hashes)
+    for rel in ("handoff/SKILL.md", "workstream-complete/SKILL.md"):
+        (plugin / "skills" / rel).write_text("mutated\n", encoding="utf-8", newline="")
+        assert not ds._is_link(gen / rel.split("/")[0])
+        assert ds._blob_sha1((gen / rel).read_bytes()) == pinned[rel]
+    assert ds._tree_hashes(gen) == pinned
+    assert not any(ds._is_link(d) for d in gen.rglob("*"))
+
+
+def test_overlapping_starts_each_see_complete_trees(tmp_path: Path) -> None:
+    import threading
+
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    dest = tmp_path / "home" / "skills"
+    seen, errors = [], []
+
+    def start():
+        try:
+            gen = ds.apply_core_selection(dest, selection, wait_seconds=30)
+            assert ds._tree_hashes(gen) == dict(selection.hashes)
+            seen.append(gen)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=start) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors
+    assert len(seen) == 4 and len(set(seen)) == 1
+    assert not list((dest / ".gen").glob("*.tmp-*"))
+
+
+def test_seed_a_then_b_worker_a_reads_a(tmp_path: Path) -> None:
+    plugin_a = _two_skill_plugin(tmp_path / "a", "A")
+    plugin_b = _two_skill_plugin(tmp_path / "b", "B")
+    home = tmp_path / "home" / "skills"
+    sel_a = ds.verify_core_skill_pins(plugin_a / "skills")
+    sel_b = ds.verify_core_skill_pins(plugin_b / "skills")
+    assert sel_a.pin != sel_b.pin
+    gen_a = ds.apply_core_selection(home, sel_a)
+    gen_b = ds.apply_core_selection(home, sel_b)
+    assert gen_a != gen_b
+    assert _gen_text(gen_a, "handoff/SKILL.md") == "handoff A\n"
+    assert _gen_text(gen_a, "workstream-complete/SKILL.md") == "wc A\n"
+    assert _gen_text(gen_b, "handoff/SKILL.md") == "handoff B\n"
+    assert _gen_text(gen_b, "workstream-complete/SKILL.md") == "wc B\n"
+    (plugin_a / "skills" / "handoff" / "SKILL.md").write_text("late\n", encoding="utf-8", newline="")
+    assert _gen_text(gen_a, "handoff/SKILL.md") == "handoff A\n"
+
+
+def test_failure_after_first_staged_skill_keeps_prior_generation_and_cleans_partial(tmp_path: Path, monkeypatch) -> None:
+    plugin_a = _two_skill_plugin(tmp_path / "a", "A")
+    plugin_b = _two_skill_plugin(tmp_path / "b", "B")
+    home = tmp_path / "home" / "skills"
+    gen_a = ds.apply_core_selection(home, ds.verify_core_skill_pins(plugin_a / "skills"))
+    sel_b = ds.verify_core_skill_pins(plugin_b / "skills")
+    real, calls = ds._write_synced, []
+
+    def failing(path, data):
+        calls.append(path)
+        if len(calls) > 2:
+            raise PermissionError("injected")
+        real(path, data)
+
+    monkeypatch.setattr(ds, "_write_synced", failing)
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds.apply_core_selection(home, sel_b)
+    assert info.value.reason == "failed"
+    assert len(calls) == 3
+    assert [p.name for p in (home.resolve() / ".gen").iterdir()] == [gen_a.name]
+    assert _gen_text(gen_a, "handoff/SKILL.md") == "handoff A\n"
+    assert _gen_text(gen_a, "workstream-complete/SKILL.md") == "wc A\n"
+    assert ds.last_verified_generation(home) == gen_a
+
+
+def test_lost_rename_race_is_reuse_of_the_winner_not_failed(tmp_path: Path, monkeypatch) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    home = tmp_path / "home" / "skills"
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    real = os.replace
+
+    def raced(src, dst):
+        if str(dst).endswith(selection.pin):
+            for rel, data in selection.contents:
+                ds._write_synced(Path(dst).joinpath(*rel.split("/")), data)
+            raise PermissionError("lost the rename race")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", raced)
+    gen = ds._stage_generation(home.resolve(), home.resolve() / ".gen" / selection.pin, selection)
+    assert ds._tree_hashes(gen) == dict(selection.hashes)
+    assert not list((home.resolve() / ".gen").glob("*.tmp-*"))
+
+
+def test_lost_rename_race_to_a_wrong_winner_is_failed(tmp_path: Path, monkeypatch) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    home = tmp_path / "home" / "skills"
+    selection = ds.verify_core_skill_pins(plugin / "skills")
+    real = os.replace
+
+    def raced(src, dst):
+        if str(dst).endswith(selection.pin):
+            ds._write_synced(Path(dst) / "handoff" / "SKILL.md", b"tampered\n")
+            raise PermissionError("lost the rename race")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", raced)
+    with pytest.raises(ds.CoreSkillsRefused) as info:
+        ds._stage_generation(home.resolve(), home.resolve() / ".gen" / selection.pin, selection)
+    assert info.value.reason == "failed"
+    assert not list((home.resolve() / ".gen").glob("*.tmp-*"))
+
+
+def test_a_stray_tmp_generation_is_cleaned_on_the_next_apply(tmp_path: Path) -> None:
+    plugin = _two_skill_plugin(tmp_path / "p", "A")
+    home = tmp_path / "home" / "skills"
+    stray = home / ".gen" / "dead.tmp-1"
+    stray.mkdir(parents=True)
+    (stray / "x").write_text("x", encoding="utf-8")
+    ds.apply_core_selection(home, ds.verify_core_skill_pins(plugin / "skills"))
+    assert not stray.exists()
+
+
+def test_reap_keeps_in_use_generations_and_removes_the_rest(tmp_path: Path) -> None:
+    home = tmp_path / "home" / "skills"
+    gens = [ds.apply_core_selection(home, ds.verify_core_skill_pins(_two_skill_plugin(tmp_path / t, t).joinpath("skills"))) for t in "AB"]
+    assert ds.reap_core_generations(home, in_use=[gens[0]]) == [gens[1].name]
+    assert gens[0].is_dir() and not gens[1].exists()
+    assert ds.last_verified_generation(home) == gens[0]

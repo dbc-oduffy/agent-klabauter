@@ -76,6 +76,7 @@ _PINS = {
     "shared-path-sibling-held": _TESTS + "test_shared_path_landing.py",
     "needed-path-omitted": _TESTS + "test_land_run_needed_path_omitted.py",
     "subject-declared-write-unattributed": _TESTS + "test_land_run_subject_rows_declared_writes_land.py",
+    "declared-write-unattributed": _TESTS + "test_revise_widened_write_attribution.py",
     "reach-claim-unreachable": _TESTS + "test_land_run_reach_claim_gate.py",
     "credited-chunk-uncommitted": _TESTS + "test_credit_gate.py",
     "credited-prefix-row-zero-paths": _TESTS + "test_credit_gate_zero_path_prefix.py",

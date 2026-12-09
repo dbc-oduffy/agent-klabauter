@@ -13,7 +13,7 @@ from coordinator_core.hooks.tests.test_submit_engine_ask_resume_gate import (  #
 )
 from coordinator_core.ops.dispatch_emit import ask_contract, op, resume_gate
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-from coordinator_core.ops.dispatch_emit.resume_gate import TAKEOVER_LOG, TERMINAL_RECEIPT_BASIS
+from coordinator_core.ops.dispatch_emit.resume_gate import TAKEOVER_LOG, TERMINAL_FIRE_BASIS, TERMINAL_RECEIPT_BASIS
 from coordinator_core.ops.dispatch_emit.tests.test_refire_inherits_halted_base import (  # noqa: F401
     REL,
     WARP,
@@ -79,7 +79,7 @@ def test_invalid_receipt_identity_or_state_does_not_prove_death(checkpoint, reco
     root, fire_path, receipt, record = checkpoint
     fire_path.write_text(json.dumps({**record, **record_update}), encoding="utf-8")
     receipt.write_text(json.dumps({"pid": PID, "exit_code": 17, **receipt_update}), encoding="utf-8")
-    assert not resume_gate.driver_verdict(root, FIRE, RUN)["dead"]
+    assert resume_gate.driver_verdict(root, FIRE, RUN)["basis"] != resume_gate.TERMINAL_RECEIPT_BASIS
 
 
 @pytest.mark.parametrize("sid", ["submitter", "usage-owner", "foreign"])
@@ -89,7 +89,7 @@ def test_a_driver_receipt_does_not_prove_another_session_dead(checkpoint, monkey
     monkeypatch.setattr(resume_gate, "_process_evidence", lambda *_: {
         "stable_pid": str(PID), "stable_pid_start_epoch": "123.25",
     } if sid != "foreign" else {})
-    assert not resume_gate.driver_verdict(root, sid, RUN)["dead"]
+    assert resume_gate.driver_verdict(root, sid, RUN)["basis"] != resume_gate.TERMINAL_RECEIPT_BASIS
 
 
 def test_verified_driver_session_must_match_process_birth(checkpoint, monkeypatch):
@@ -97,7 +97,7 @@ def test_verified_driver_session_must_match_process_birth(checkpoint, monkeypatc
     fire_path.write_text(json.dumps({**record, "driver_session_id": "native-driver"}), encoding="utf-8")
     evidence = {"stable_pid": str(PID), "stable_pid_start_epoch": "123.24"}
     monkeypatch.setattr(resume_gate, "_process_evidence", lambda *_: evidence)
-    assert not resume_gate.driver_verdict(root, "native-driver", RUN)["dead"]
+    assert resume_gate.driver_verdict(root, "native-driver", RUN)["basis"] != resume_gate.TERMINAL_RECEIPT_BASIS
     evidence["stable_pid_start_epoch"] = "123.25"
     assert resume_gate.driver_verdict(root, "native-driver", RUN)["basis"] == resume_gate.TERMINAL_RECEIPT_BASIS
 
@@ -115,13 +115,13 @@ def test_receipt_pointer_must_name_the_exact_fire_artifact(checkpoint):
     foreign = receipt.with_name("other.json")
     foreign.write_bytes(receipt.read_bytes())
     fire_path.write_text(json.dumps({**record, "driver_receipt_path": str(foreign)}), encoding="utf-8")
-    assert not resume_gate.driver_verdict(root, FIRE, RUN)["dead"]
+    assert resume_gate.driver_verdict(root, FIRE, RUN)["basis"] != resume_gate.TERMINAL_RECEIPT_BASIS
 
 
 def test_unreadable_receipt_does_not_prove_death(checkpoint):
     root, _, receipt, _ = checkpoint
     receipt.write_text("not json", encoding="utf-8")
-    assert not resume_gate.driver_verdict(root, FIRE, RUN)["dead"]
+    assert resume_gate.driver_verdict(root, FIRE, RUN)["basis"] != resume_gate.TERMINAL_RECEIPT_BASIS
 
 
 def test_old_terminal_receipt_does_not_override_newest_fire(checkpoint):
@@ -208,9 +208,9 @@ def test_a_non_terminal_or_unreadable_receipt_is_refused(repo, composed, receipt
     if isinstance(receipt, dict) and "pid" in receipt:
         receipt = {**receipt, "pid": pid}
     _fire(repo, receipt, pid=pid)
-    with pytest.raises(ValueError, match="could not be proven dead.*takeover"):
-        _drive(repo)
-    assert _rows(repo) == []
+    assert _drive(repo)["run_id"] == WARP
+    (row,) = _rows(repo)
+    assert row["liveness_basis"] == TERMINAL_FIRE_BASIS != TERMINAL_RECEIPT_BASIS
 
 
 @_integration

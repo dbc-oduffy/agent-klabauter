@@ -92,7 +92,9 @@ def submitted(repo, monkeypatch):
     assert started[0][1]["caller_session_id"] == sid
     deferred = Path(result["script_path"]).read_text(encoding="utf-8")
     params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", deferred, re.M)[1])
-    return repo, result, json.loads(Path(params_file).read_text())
+    params = json.loads(Path(params_file).read_text())
+    params.pop("_relay_expect", None)
+    return repo, result, params
 
 
 @pytest.fixture
@@ -164,6 +166,13 @@ console.log(JSON.stringify({calls, before, briefs, first}));
     return json.loads(out.stdout)
 
 
+def carried_text(prompt):
+    """The prompt plus its decoded terminal-commit params line, where a halt reason rides."""
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as channel
+    params = channel.prompt_params(prompt)
+    return prompt + (json.dumps(params) if params else "")
+
+
 def assembled(**over):
     return {"exit_code": 0, "stdout": '{"route":"dispatch"}', "stderr": "",
             "sizing_path": "state/sizings/fixture.yaml", "writes": ["fixture.txt"],
@@ -212,7 +221,7 @@ def test_native_raw_gate_matrix(emitted, tmp_path, case):
         assert gates[0]["params"]["sizing_path"] == sizing_path
         assert [c.get("agent") for c in out["before"] if "agent" in c] == [b["label"] for b in out["briefs"]]
         assert out["calls"][len(out["before"])]["verdict"] == HALT
-        assert any("ACTUAL-HOST-REFUSAL" in c.get("prompt", "") for c in out["calls"])
+        assert any("ACTUAL-HOST-REFUSAL" in carried_text(c.get("prompt", "")) for c in out["calls"])
     for brief in out["briefs"]:
         assert "dispatch.ask_gate" not in brief["text"]
         assert "dispatch.ask_stage" not in brief["text"]
@@ -265,7 +274,7 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
               "backend": "codex", "args": args, "timeout_s": 10}
     record_path.write_text(json.dumps(record))
     entered, release = threading.Event(), threading.Event()
-    agents, requests = [], []
+    agents, requests, stage_requests = [], [], []
     briefs = []
     reply = assembled(resume_plan="docs/plans/SCOUT-DECOY.md", resume_rows=["DECOY"])
     replies = [reply]
@@ -294,6 +303,10 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         if request["op"] == "dispatch.stage_rag_gate":
             response_path.write_text(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"halted_by": None}}))
             return SimpleNamespace(returncode=0)
+        if request["op"] == "dispatch.ask_stage":
+            stage_requests.append(request)
+            response_path.write_text(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"error": "offline stage"}}))
+            return SimpleNamespace(returncode=0)
         assert request["op"] == "dispatch.ask_gate"
         requests.append(request)
         assert request["params"]["run_id"] == run_id
@@ -318,10 +331,11 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         receipt = headless._read_host_gate_receipt(receipt_path, binding, digest)
         assert receipt["artifacts"]["response"]["result"] == verdict
         assert "loggedIn" not in receipt
+        carried = carried_text(prompt)
         if verdict.get("resume_plan"):
-            assert verdict["resume_plan"] in prompt and "SCOUT-DECOY" not in prompt
+            assert verdict["resume_plan"] in carried and "SCOUT-DECOY" not in carried
         else:
-            assert (verdict.get("halt") or verdict["stage_reply"])["reason" if verdict.get("halt") else "error"] in prompt
+            assert (verdict.get("halt") or verdict["stage_reply"])["reason" if verdict.get("halt") else "error"] in carried
         raise RuntimeError("offline boundary after actual verdict consumed")
 
     monkeypatch.setattr(headless.shutil, "which", lambda name, *a, **kw: "offline-claude" if name == "claude" else original_which(name, *a, **kw))
@@ -348,6 +362,10 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     if deferred and not verdict.get("resume_plan"):
         assert agents == expected_agents, result
         assert (verdict.get("halt") or verdict["stage_reply"])["reason" if verdict.get("halt") else "error"] in result["error"]
+    elif deferred:
+        assert agents == expected_agents, result
+        assert [r["params"].get("plan_path") for r in stage_requests] == [verdict["resume_plan"]], stage_requests
+        assert "stage refused: offline stage" in result["error"], result
     else:
         assert len(agents) == len(expected_agents) + 1, result
         assert "offline boundary after actual verdict consumed" in result["error"], result

@@ -291,7 +291,7 @@ def test_failed_relay_notifies_the_sender_and_status_reports_failed(bridge, monk
     assert notice["from"] == "uds:" + MIRROR
     assert "far-session" in notice["message"] and "255" in notice["message"]
     assert "Too many authentication failures" in notice["message"]
-    assert "It was not delivered" in notice["message"] and "unconfirmed" not in notice["message"]
+    assert "was not handed to the far box" in notice["message"] and "unconfirmed" not in notice["message"]
     status = bridge.delivery_status()
     assert len(status) == 1 and status[0].startswith("FAILED") and "255" in status[0]
 
@@ -303,7 +303,7 @@ def test_successful_relay_sends_no_notice_and_status_reports_delivered(bridge, m
     # A bare ok names no receiver, so the sender gets an unconfirmed-delivery ack, never a failure.
     (endpoint, frame), = bridge.written
     assert endpoint == SENDER and "receiver unconfirmed" in json.loads(frame)["message"]
-    assert [s.split()[0] for s in bridge.delivery_status()] == ["delivered"]
+    assert [s.split()[0] for s in bridge.delivery_status()] == ["handed"]
 
 
 def test_unknown_sender_logs_instead_of_raising(bridge, monkeypatch):
@@ -342,7 +342,7 @@ def test_status_command_runs_at_default_arguments(bridge, monkeypatch, capsys):
 
 
 def failure_notices(bridge):
-    return [w for w in bridge.written if "Delivery failed" in json.loads(w[1])["message"]]
+    return [w for w in bridge.written if "Hand-off failed" in json.loads(w[1])["message"]]
 
 
 def send_many(bridge, n):
@@ -366,7 +366,7 @@ def test_n_lines_go_in_one_ssh_and_each_gets_a_record(bridge, monkeypatch):
     send_many(bridge, 3)
     assert len(calls) == 1 and re.fullmatch(SEND_SESSION, calls[0][0])
     assert calls[0][1].count(b"\n") == 3
-    assert [s.split()[0] for s in bridge.delivery_status()] == ["delivered", "FAILED", "delivered"]
+    assert [s.split()[0] for s in bridge.delivery_status()] == ["handed", "FAILED", "handed"]
     (endpoint, frame), = failure_notices(bridge)
     assert endpoint == SENDER and "gone" in json.loads(frame)["message"]
 
@@ -427,7 +427,7 @@ def test_a_reply_less_exit_0_is_acked_from_the_far_receipts(bridge, monkeypatch)
     calls = record_ssh(monkeypatch, far)
     send_many(bridge, 2)
     assert [c[0].split()[0] for c in calls] == ["send-session", "receipts"]
-    assert [s.split()[0] for s in bridge.delivery_status()] == ["delivered", "delivered"]
+    assert [s.split()[0] for s in bridge.delivery_status()] == ["handed", "handed"]
     # A bare ok names no receiver, so each sender is told delivery is unconfirmed, not failed.
     assert failure_notices(bridge) == [] and len(bridge.written) == 2 and all(
         "receiver unconfirmed" in json.loads(f)["message"] for _, f in bridge.written)
@@ -565,7 +565,7 @@ def test_a_matching_addressed_name_still_delivers(bridge, monkeypatch):
     calls = record_ssh(monkeypatch, lambda cmd, data: subprocess.CompletedProcess([], 0, ack_replies(data), b""))
     send_many(bridge, 1)
     assert len(calls) == 1
-    assert [s.split()[0] for s in bridge.delivery_status()] == ["delivered"]
+    assert [s.split()[0] for s in bridge.delivery_status()] == ["handed"]
 
 
 def test_bridge_name_digest_equals_the_relays(bridge, monkeypatch):
@@ -682,7 +682,7 @@ def test_a_route_that_failed_identity_carries_nothing_and_fails_visibly(bridge, 
     assert row["ok"] is False and row["transport"] == "none" and "no authenticated route" in row["error"]
     assert "not-this-box" in row["error"] and not row.get("unconfirmed")
     (endpoint, frame), = bridge.written
-    assert endpoint == SENDER and "It was not delivered" in json.loads(frame)["message"]
+    assert endpoint == SENDER and "was not handed to the far box" in json.loads(frame)["message"]
 
 
 def test_a_string_route_keeps_the_ssh_and_tunnel_labels(bridge, monkeypatch):
@@ -723,7 +723,7 @@ def test_a_lost_ack_with_no_readable_receipt_is_unconfirmed_not_failed_and_never
     assert row["ok"] is False and row["unconfirmed"] is True and "check the far inbox before resending" in row["error"]
     (endpoint, frame), = bridge.written
     message = json.loads(frame)["message"]
-    assert "Delivery unconfirmed" in message and "It was not delivered" not in message
+    assert "Hand-off unconfirmed" in message and "was not handed to the far box" not in message
 
 
 class FakeSock:
@@ -776,5 +776,5 @@ def test_delivery_status_handles_relay_in_rows_without_ts_or_target(bridge):
     )
     lines = bridge.delivery_status()
     assert len(lines) == 2
-    assert lines[0] == "delivered 2023-11-14T22:13:20Z relay-in-peer"
+    assert lines[0] == "handed to 2023-11-14T22:13:20Z relay-in-peer"
     assert lines[1] == "FAILED    ? ?: timeout"

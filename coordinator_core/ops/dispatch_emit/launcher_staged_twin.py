@@ -84,13 +84,48 @@ def remove_twins(root: Path, run_id: object) -> int:
     return removed
 
 
+_TERMINAL_MARKER_STATUS = frozenset({"landed", "closed", "superseded"})
+
+
+def run_resumable(root: Path, run_id: str) -> bool:
+    """True when ``run_id`` has a record under the warp home that is neither landed, closed, superseded nor abandoned.
+
+    A run with no ``run-stage.json`` and no ``halted.json`` is not resumable; a record file that exists but
+    cannot be read as a JSON object keeps the run resumable (an unreadable state never frees a twin)."""
+    record_dir = Path(record_homes.home_dir(str(root), "warp")) / run_id
+    found = False
+    for name in ("run-stage.json", "halted.json"):
+        path = record_dir / name
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError):
+            return True
+        found = True
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return True
+        if not isinstance(data, dict):
+            return True
+        if name == "run-stage.json" and data.get("stage") == "landed":
+            return False
+        if name == "halted.json":
+            halted = data.get("halted")
+            if data.get("status") in _TERMINAL_MARKER_STATUS or (isinstance(halted, str) and halted.startswith("abandoned")):
+                return False
+    return found
+
+
 def sweep_expired_twins(root: Path, now: float | None = None) -> int:
     """Unlink every staged twin in ``scratch/warp`` older than ``run_token.TTL_SECONDS``; return the count.
 
     Same exact twin-name shape as ``remove_twins``, any run id; age is file mtime. OSErrors are
-    swallowed after not counting. Zero spawns. Also sweeps expired token escrows and receipts past
-    ``run_token.RETENTION_SECONDS`` (neither counted): the plaintext token outlives its run the same way
-    the twin does, and this is the only periodic caller."""
+    swallowed after not counting. A twin whose run is ``run_resumable`` is kept however old: a Workflow
+    ``resumeFromRunId`` fire reads it by its recorded scriptPath. Zero spawns. Also sweeps expired token
+    escrows and receipts past ``run_token.RETENTION_SECONDS`` (neither counted): the plaintext token
+    outlives its run the same way the twin does, and this is the only periodic caller."""
     _run_token.sweep_expired_escrows(root, now)
     _run_token.sweep_expired_receipts(root, now)
     cutoff = (time.time() if now is None else now) - _run_token.TTL_SECONDS
@@ -100,6 +135,7 @@ def sweep_expired_twins(root: Path, now: float | None = None) -> int:
     except OSError:
         return 0
     removed = 0
+    resumable: dict[str, bool] = {}
     for name in names:
         match = _TWIN_NAME.search(name)
         if (
@@ -112,6 +148,11 @@ def sweep_expired_twins(root: Path, now: float | None = None) -> int:
         path = directory / name
         try:
             if path.stat().st_mtime < cutoff:
+                run_id = name[: match.start()]
+                if run_id not in resumable:
+                    resumable[run_id] = run_resumable(root, run_id)
+                if resumable[run_id]:
+                    continue
                 path.unlink()
                 _unlink_receipt(path)
                 removed += 1
@@ -414,7 +455,8 @@ _SHA_IN_NAME = re.compile(r"\.staged-([0-9a-f]{64})\.")
 
 def _prune_run(root: Path, run_id: str, keep_sha: str) -> None:
     """Unlink this run's twins and spills except those of ``keep_sha`` and the newest ``_KEEP_SHAS - 1`` other
-    engine-staged shas (a twin carrying its fire receipt); a receiptless twin is never kept.
+    engine-staged shas (a twin carrying its fire receipt); a receiptless twin is never kept. A
+    ``run_resumable`` run keeps every receipted sha instead of the newest ``_KEEP_SHAS - 1``.
 
     Failures are ignored. Exact-name match, this run only. Trap: a refire names the twin of the manifest
     it was handed, so a revise that restages mid-recompose must leave that earlier twin on disk; the
@@ -442,7 +484,7 @@ def _prune_run(root: Path, run_id: str, keep_sha: str) -> None:
         for sha, files in members.items()
         if sha != keep_sha and any((directory / f"{n}.emitted.json").exists() for n in files if n.endswith(".workflow.mjs"))
     ]
-    kept = set(sorted(staged, key=lambda sha: newest.get(sha, 0), reverse=True)[: _KEEP_SHAS - 1])
+    kept = set(staged if run_resumable(root, run_id) else sorted(staged, key=lambda sha: newest.get(sha, 0), reverse=True)[: _KEEP_SHAS - 1])
     for sha in members:
         if sha == keep_sha or sha in kept:
             continue

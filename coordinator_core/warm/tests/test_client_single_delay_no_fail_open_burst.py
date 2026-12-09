@@ -15,15 +15,18 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.benchmarks import pool_leg_io_stall_canary as canary
-from coordinator_core.warm import server
+from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+from coordinator_core.warm import server, skew
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -43,7 +46,7 @@ def _single_delay_wrap(fn):
 
     @_ft.wraps(fn)
     def _wrapped(msg, caller, *args, **kwargs):
-        if str(msg.get("method", "")).startswith("hooks."):
+        if "warm_hold" in (msg.get("params") or dict()):
             try:
                 _os.replace({marker!r}, {marker!r} + ".taken")
                 _secs = float(open({marker!r} + ".taken").read())
@@ -51,6 +54,7 @@ def _single_delay_wrap(fn):
                 _secs = 0.0
             with open({marker!r} + ".log", "a") as _log:
                 _log.write("%.3f pid=%d delay=%.1f id=%s\\n" % (_t.time(), _os.getpid(), _secs, msg.get("id")))
+            _secs = _secs or float((msg.get("params") or dict()).get("warm_hold") or 0)
             if _secs > 0:
                 _t.sleep(_secs)
         return fn(msg, caller, *args, **kwargs)
@@ -67,15 +71,15 @@ from coordinator_core.warm import client
 dest, marker, delay, following, gap, pair_up_secs, LANES = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6]), int(sys.argv[7])
 seq = iter(range(1, 10**6))
 
-def guard_for(n):
+def guard_for(n, hold=0.0):
     return {"jsonrpc": "2.0", "id": n, "method": "hooks.preuse_bash_dispatch", "params": {
         "hook_event_name": "PreToolUse", "session_id": "single-delay-%d" % n, "cwd": dest, "tool_name": "Bash",
-        "tool_input": {"command": "git status"}}}
+        "tool_input": {"command": "git status"}, "warm_hold": hold}}
 
-def call():
+def call(hold=0.0):
     t = time.monotonic()
     try:
-        r = client.try_warm_dispatch(guard_for(next(seq)), read_deadline_secs=8.0, hook_path=True)
+        r = client.try_warm_dispatch(guard_for(next(seq), hold), read_deadline_secs=8.0, hook_path=True)
     except Exception as exc:
         r = {"error": {"code": 0, "message": repr(exc)}}
     return r, (time.monotonic() - t) * 1000
@@ -95,7 +99,7 @@ def row(r, ms):
     return {"result": isinstance(r, dict) and "result" in r, "none": r is None, "ms": round(ms), "reply": str(r)[:200], "bucket": client._cold_bucket_for_row(), "spawn": client.spawn_wanted(), "cold": client.last_cold_reason()}
 
 for _round in range(2):
-    warmers = [threading.Thread(target=call) for _ in range(4)]
+    warmers = [threading.Thread(target=call, kwargs={"hold": 1.0}) for _ in range(LANES + 1)]
     [w.start() for w in warmers]
     [w.join(30) for w in warmers]
 
@@ -137,6 +141,8 @@ def _build_with_delay_hook(work: Path, marker: Path) -> Path:
     dest = canary._build(canary.WORKTREE, work)
     target = dest / "coordinator_core" / "warm" / "server.py"
     target.write_text(target.read_text(encoding="utf-8") + _EPILOGUE.format(marker=str(marker)), encoding="utf-8")
+    # trap: `canary._build` writes only `_engine_stamp`; with no source-head record the client reads the root as unstamped and goes cold.
+    skew.replace_engine_source_head_bytes(dest, b"sha:single-delay\n")
     for args in (["add", "-A"], ["-c", "user.name=c", "-c", "user.email=c@c", "commit", "-q", "-m", "single-delay"]):
         subprocess.run(["git", "-c", "core.longpaths=true", "-C", str(dest), *args], check=True, capture_output=True, creationflags=canary.NO_WINDOW)
     return dest
@@ -147,11 +153,14 @@ def _build_with_delay_hook(work: Path, marker: Path) -> Path:
 @pytest.mark.cadence
 @pytest.mark.warm_tier
 @pytest.mark.deliberate_wall_clock(reason="a server delay longer than the hook-lane budget is the behaviour under test")
-def test_one_server_delay_on_a_real_pair_fails_open_only_its_own_call(tmp_path: Path) -> None:
-    work = tmp_path / "pair"
-    marker = tmp_path / "delay-marker"
+def test_one_server_delay_on_a_real_pair_fails_open_only_its_own_call(request: pytest.FixtureRequest) -> None:
+    short_root = Path(tempfile.mkdtemp(prefix="sd-", dir=None if sys.platform == "win32" else "/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(short_root, ignore_errors=True))
+    work = short_root / "pair"
+    marker = short_root / "delay-marker"
     dest = _build_with_delay_hook(work, marker)
-    env = dict(os.environ)
+    # trap: a session id inherited from the harness stamps every driver call with one session, and the server serializes a session's hook calls behind the delayed one.
+    env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV_PRECEDENCE}
     env.update(
         COORDINATOR_WARM_RUNTIME_BASE=str(work / "rt"),
         PYTHONPATH=str(dest),

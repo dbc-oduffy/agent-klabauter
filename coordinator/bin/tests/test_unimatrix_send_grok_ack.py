@@ -89,7 +89,7 @@ def test_a_bounced_far_leg_is_undelivered_with_the_bounce_reason(monkeypatch, ca
     import json
     import time
     row = {"at": time.time() + 60, "msg_id": "m-far", "ok": False, "target": "grok-example-retrieval-repo.machine-a (pid 1)",
-           "error": "delivery failed: grok session is not listening for agent mail"}
+           "error": "not handed off: grok session is not listening for agent mail"}
     (tmp_path / "host" / "settings" / "unimatrix" / "deliveries.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
     resp = {"ok": True, "written": True, "msg_id": "m-far", "reached": "grok-example-retrieval-repo.machine-a"}
     rc = _send(monkeypatch, [_far_mirror()], resp, "grok-example-retrieval-repo.machine-a")

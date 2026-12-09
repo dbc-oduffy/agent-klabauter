@@ -29,11 +29,11 @@ def test_clean_landing_commits(rows) -> None:
 def test_each_sibling_spine_parsed_once_across_the_op(rows) -> None:
     whole = rows[prof.WHOLE_OP]
     assert whole.attribution["sizing_parses"] == SIBLINGS
-    assert whole.attribution["plan_parses"] == SIBLINGS
+    assert whole.attribution["plan_parses"] == 0
 
 
 def test_holds_and_spine_legs_do_not_reparse(rows) -> None:
-    assert rows[prof.AXIS_SPINE].spine_parses == 2 * SIBLINGS
+    assert rows[prof.AXIS_SPINE].spine_parses == SIBLINGS
     assert rows[prof.AXIS_HOLDS].spine_parses == rows[prof.AXIS_SPINE].spine_parses
 
 

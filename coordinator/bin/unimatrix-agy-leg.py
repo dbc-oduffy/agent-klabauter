@@ -6,7 +6,7 @@ leaves this process: it is not logged, written, or forwarded.
 Without a token the leg runs pending (a SessionStart hook has none): it binds the endpoint, appends
 each inbound {"text"} to <conv>.queue.jsonl beside the log (0600), and answers {"ok": true,
 "queued": true}. A live leg (token present) drains that spool in order through send() before it
-binds, keeping any line it could not deliver or parse.
+binds, keeping any line it could not hand to send() or parse.
 
 Listens on <sock> (an AF_UNIX socket; on Windows a named pipe, owner-only, served from a thread);
 each connection carries one JSON line {"text": ...}. The leg POSTs it to the
@@ -244,9 +244,9 @@ def _append(row, path=None) -> None:
 
 
 def drain():
-    """Deliver the spool in order through send(); a line that fails to parse or deliver stays.
+    """Hand the spool to send() in order; a line that fails to parse or send stays.
 
-    Delivery stops at the first failed send so order holds. Bytes appended while draining survive.
+    The drain stops at the first failed send so order holds. Bytes appended while draining survive.
     """
     path = spool_path()
     if not os.path.isfile(path):
@@ -422,7 +422,7 @@ _PENDING = True  # set once in main: a pending leg queues every send to its spoo
 
 
 def respond(buf) -> bytes:
-    """The one-line JSON answer to one request line: queue it while pending, else deliver it live."""
+    """The one-line JSON answer to one request line: queue it while pending, else hand it to the live turn."""
     try:
         text = json.loads(buf)["text"]
     except (ValueError, KeyError, TypeError):

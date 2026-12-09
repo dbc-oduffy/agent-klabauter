@@ -90,6 +90,7 @@ def test_halted_landing_peer_hunk_scan_reads_per_landing_state_once(tmp_path, mo
     for n in range(_PEERS):
         halted_withheld_index.add_run(tmp_path, f"warp-peer{n}-20261201T00000{n % 10}-aaaaaa", list(withheld), declared=list(withheld))
 
+    halted_withheld_index.entries(tmp_path)
     reads = {"entries": 0, "kin": 0}
     entries, chain_kin = halted_withheld_index.entries, run_lineage.chain_kin
 

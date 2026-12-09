@@ -44,6 +44,8 @@ from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.ops.workflow_fire import fire
 
 DEFAULT_TIMEOUT_S = 14400
+LANDED_VERIFY_INDETERMINATE = "landed-verify-indeterminate"
+LANDED_VERIFY_INDETERMINATE_EXIT = 3
 
 
 def _deadline(record: dict) -> tuple[Optional[float], Optional[float]]:
@@ -89,6 +91,8 @@ def _failure_reason(record: dict) -> Optional[str]:
         return None
     code = record.get("exit_code")
     outcome = record.get("outcome")
+    if outcome == LANDED_VERIFY_INDETERMINATE:
+        return None
     failed_code = isinstance(code, int) and not isinstance(code, bool) and code != 0
     if not failed_code and outcome not in ("failed", "denied", "truncated", "not_landed"):
         return None
@@ -191,6 +195,7 @@ def _reply(fire_id: str, record: dict, repo_root: Optional[Path]) -> dict:
         "found": True,
         "state": state,
         "outcome": record.get("outcome"),
+        "outcome_basis": record.get("outcome_basis"),
         "run_id": record.get("run_id"),
         "commit_sha": sha,
         "commit_sha_reason": reason,

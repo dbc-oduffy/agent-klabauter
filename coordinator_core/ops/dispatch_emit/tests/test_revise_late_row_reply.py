@@ -95,5 +95,29 @@ def test_script_with_the_late_leg_keeps_the_promise(tmp_path, monkeypatch):
     assert "pre-verify late-row leg" in out["note"]
 
 
+def test_reader_states_a_b_c_around_the_two_markers(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    dir_ = record_dir(root, RUN)
+    rl.write_late_leg_witness(dir_, True)
+    a = _revise(root, monkeypatch)
+    assert "judged_in_run" not in a and "lands_on_refire" not in a and "pre-verify late-row leg" in a["note"]
+    rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=root)
+    b = _revise(root, monkeypatch)
+    assert b["ok"] is True and b["judged_in_run"] is True and "lands_on_refire" not in b
+    assert b.get("next", {}).get("kind") != "refire" and "this row only" in b["note"]
+    rl._late_rows_handler({"run_id": RUN, "after_verify": True, "judged": [], "close": True}, repo_root=root)
+    c = _revise(root, monkeypatch)
+    assert c["ok"] is True and c["lands_on_refire"] is True and "judged_in_run" not in c
+    assert c["next"]["kind"] == "refire"
+
+
+def test_after_verify_on_a_script_without_the_late_leg_still_lands_on_refire(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    rl.write_late_leg_witness(record_dir(root, RUN), False)
+    (record_dir(root, RUN) / rl.VERIFY_READ_MARKER).write_text("1", encoding="utf-8")
+    out = _revise(root, monkeypatch)
+    assert "judged_in_run" not in out and out["lands_on_refire"] is True
+
+
 def test_no_delta_request_surface_remains():
     assert not hasattr(rl, "DELTA_REQUEST_FILE") and not hasattr(rl, "_record_delta_request")

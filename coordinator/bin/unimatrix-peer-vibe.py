@@ -36,7 +36,7 @@ def __getattr__(name):
 async def deliver_and_wake(session_id, text, *, from_=None, **wake_kwargs) -> str:
     """Spool one message for `session_id`, then wake it via the adapter's `wake`; the receipt names the outcome."""
     receipt = await _vibe().VibeAdapter().deliver({"target": session_id}, text, from_=from_)
-    if receipt.startswith("delivery failed"):
+    if receipt.startswith("not handed off"):
         return receipt
     result = _vibe().wake(session_id, **wake_kwargs)
     return receipt + (f" Vibe woken (pid {result['pid']})." if result["woke"] else f" Not woken: {result['reason']}.")

@@ -170,8 +170,9 @@ def kept_chunks(
     """``{chunk: {"paths": {rel: fingerprint}}}`` for each chunk all of whose withheld paths carry
     ``halt-record-only``; ``owner`` maps path to chunk, ``withheld`` maps path to reason.
     With ``baseline``, a chunk any of whose paths still equals it (this run never wrote it) is not kept.
-    A ``finished`` chunk with no withheld path but a persisted return (``returns``: row to sha256)
-    is kept as ``{"paths": {}, "return": sha256}``."""
+    A ``finished`` chunk with a persisted return (``returns``: row to sha256) is kept with
+    ``"return": sha256`` and the fingerprints of its own halt-record-only withheld paths the run wrote;
+    with none it is ``{"paths": {}, "return": sha256}``."""
     unwritten: set[str] = set()
     if baseline:
         # Deferred: write_baseline imports this module's `fingerprint`.
@@ -190,8 +191,17 @@ def kept_chunks(
             if all(v is not None for v in prints.values()):
                 out[chunk] = {"paths": prints}
     for chunk in finished:
-        if chunk not in by_chunk and chunk in (returns or {}):
-            out[chunk] = {"paths": {}, "return": returns[chunk]}
+        if chunk not in (returns or {}):
+            continue
+        if chunk in out:
+            out[chunk]["return"] = returns[chunk]
+            continue
+        own = {
+            p: fingerprint(root, p)
+            for p, reason in by_chunk.get(chunk, {}).items()
+            if reason == HALT_RECORD_ONLY and p not in unwritten
+        }
+        out[chunk] = {"paths": {p: v for p, v in own.items() if v is not None}, "return": returns[chunk]}
     return out
 
 
@@ -711,6 +721,59 @@ def _plan_writes(record_dir: Path, root: Path, row_id: str) -> Optional[list]:
     return [k for k in (_norm(w) for w in writes) if k is not None]
 
 
+#: Advisory reason: a kept chunk records no paths while the plan declares code writes for its row.
+KEPT_SET_EMPTY_DECLARED_WRITES = "kept-set-empty-declared-writes"
+_DOC_SUFFIXES = (".md", ".txt", ".rst")
+
+
+def _is_code_write(rel: str) -> bool:
+    return not rel.startswith("docs/") and not rel.lower().endswith(_DOC_SUFFIXES)
+
+
+def inherit_predecessor_chunks(root: Path, run_id: str, chunks: Mapping) -> dict:
+    """``chunks`` with each entry that records no paths (or is absent) filled from the nearest `resumed_from`
+    predecessor's ``kept.json`` entry for the same chunk, keeping only the predecessor paths whose worktree
+    fingerprint still equals the recorded one. A chunk the successor already attributes is never touched."""
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    out = {c: dict(e) if isinstance(e, Mapping) else e for c, e in chunks.items()}
+    try:
+        chain = list(_resumed_chain(root, run_id))
+    except Exception:  # noqa: BLE001 -- an unreadable lineage inherits nothing
+        return out
+    for prev in chain:
+        try:
+            inherited = read(ask_contract.record_dir(root, prev))["chunks"]
+        except (OSError, ValueError):
+            continue
+        for chunk, entry in inherited.items():
+            paths = entry.get("paths") if isinstance(entry, Mapping) else None
+            if not isinstance(paths, Mapping) or not paths:
+                continue
+            have = out.get(chunk)
+            if isinstance(have, Mapping) and have.get("paths"):
+                continue
+            live = {p: fp for p, fp in paths.items() if isinstance(fp, str) and fingerprint(root, p) == fp}
+            if live:
+                out[chunk] = {**(have if isinstance(have, Mapping) else {}), "paths": live}
+    return out
+
+
+def empty_kept_declared_writes(record_dir: Path, root: Path, chunks: Mapping) -> dict[str, list[str]]:
+    """``{chunk: [declared code path, ...]}`` for each kept chunk that records no paths while its row declares
+    code writes (docs and markdown excluded); empty when every such chunk is attributed."""
+    out: dict[str, list[str]] = {}
+    for chunk, entry in chunks.items():
+        paths = entry.get("paths") if isinstance(entry, Mapping) else None
+        if paths:
+            continue
+        declared = [p for p in (declared_writes(record_dir, root, str(chunk)) or []) if _is_code_write(p)]
+        if declared:
+            out[str(chunk)] = declared
+    return out
+
+
 def still_kept(
     root: Path,
     entry: object,
@@ -730,7 +793,10 @@ def still_kept(
     got = row_returns.read(record_dir).get(row_id) if record_dir is not None else None
     if got is not None and not row_returns.is_done(got["text"]):
         return False
-    if paths and record_dir is not None:
+    returned_done = (
+        got is not None and isinstance(entry.get("return"), str) and got["sha256"] == entry["return"]
+    )
+    if paths and record_dir is not None and not returned_done:
         declared = declared_writes(record_dir, root, row_id)
         if declared and not set(declared) <= {_norm(p) for p in paths}:
             return False

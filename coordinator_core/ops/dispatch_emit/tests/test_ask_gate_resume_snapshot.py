@@ -148,5 +148,6 @@ def test_ledger_resume_snapshot_leaves_ledger_path_staging_unchanged(tmp_path: P
 def test_unsafe_run_id_writes_nothing(repo) -> None:  # noqa: F811
     _put(repo, tshirt="S", route="spec-dispatch")
     _plan(repo, rows=[("A1", "coded"), ("A2", "open")])
-    _call(repo, run_id="../escape")
+    with pytest.raises(ValueError, match="not a single safe path segment"):
+        _call(repo, run_id="../escape")
     assert not (repo / "scratch" / "escape").exists()

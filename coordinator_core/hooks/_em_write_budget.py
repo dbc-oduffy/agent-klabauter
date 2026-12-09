@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from datetime import date, datetime, timezone
 
 from coordinator_core._hook_envelope import deny
 from coordinator_core._settings_home import settings_home
@@ -84,8 +85,156 @@ def sized_advisory(host: str | None = None) -> str:
     return "[em-code-dispatch nudge] EM edits route through the warp run. " + _fire(_SESSION_SIZING, host)
 
 
-def route_unfired_deny(host: str | None = None, session_id: str | None = None) -> str:
+def route_unfired_deny(
+    host: str | None = None, session_id: str | None = None, sizing_rel: str | None = None
+) -> str:
+    if sizing_rel:
+        return f"Sized S or larger; its engine run has not fired ({sizing_rel}). " + _fire(sizing_rel, host, session_id)
     return "Sized S or larger; its engine run has not fired. " + _fire(_SESSION_SIZING, host, session_id)
+
+
+def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
+    """True when a run record under the repo's warp record dir names `sizing_rel` (its submission minted a run)."""
+    import json
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    norm = PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
+    stem = PurePosixPath(norm).stem
+    warp = os.path.join(root, RECORD_DIR_ROOT)
+    prefix = f"warp-{stem}-"
+    try:
+        names = os.listdir(warp)
+    except OSError:
+        return _research_run_names_sizing(root, norm)
+    for name in names:
+        if not (name.startswith("ask-") or name.startswith(prefix)):
+            continue
+        try:
+            with open(os.path.join(warp, name, "run.json"), "r", encoding="utf-8") as fh:
+                named = (json.load(fh) or {}).get("sizing_rel")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
+            return True
+    return _research_run_names_sizing(root, norm)
+
+
+def _research_run_names_sizing(root: str, norm: str) -> bool:
+    """True when a `pipeline-research-*` dir whose submission.json `sizing_rel` is `norm` sits under
+    the warp record dir or `scratch/warp` (halted or not, the record is written at submission).
+    An unreadable record is skipped."""
+    import json
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    for base in (os.path.join(root, RECORD_DIR_ROOT), os.path.join(root, "scratch", "warp")):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith("pipeline-research-"):
+                continue
+            try:
+                with open(os.path.join(base, name, "submission.json"), "r", encoding="utf-8") as fh:
+                    named = (json.load(fh) or {}).get("sizing_rel")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
+                return True
+    return False
+
+
+def warp_dir_cause(payload: dict) -> str | None:
+    """A sentence naming why no minted run could be found when the repo's warp record dir is missing
+    or unreadable, else None. Any error answers None."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+        root = _post_fire_root(payload)
+        if not root:
+            return None
+        warp = os.path.join(root, RECORD_DIR_ROOT)
+        try:
+            os.listdir(warp)
+        except OSError as exc:
+            kind = "missing" if isinstance(exc, FileNotFoundError) else "unreadable"
+            return f"The run record dir {RECORD_DIR_ROOT} is {kind} ({type(exc).__name__}), so no minted run could be found."
+        return None
+    except Exception:
+        return None
+
+
+_TERMINAL_SIZING_STATUSES = frozenset({"shipped", "declined", "superseded"})
+_SIZING_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-")
+
+
+def _utc_date(stamp: datetime) -> date:
+    """The UTC calendar date of a touch-event timestamp (a naive one reads as UTC)."""
+    return (stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).date()
+
+
+def _session_minted_sizings(sizing, session_id: str, root: str, candidates: list[str]) -> list[str]:
+    """The `candidates` this session's touch record holds as a timestamped `T` event (a touch, which
+    cannot tell a mint from a read, so a same-day non-terminal sizing merely read is attributed; a legacy
+    timestamp-less line or an `R`-released path attributes nothing), whose sizing is still current:
+    `status` not terminal and the date stem not before the date of the session's first timestamped
+    event. A sizing file that cannot be read is not judged terminal. Raises on a degraded record."""
+    from pathlib import Path
+
+    from coordinator_core.lifecycle import git_common_dir
+    from coordinator_core.session_hub_path import session_dir_for
+    from coordinator_core.session.scope import (
+        _TOUCH_RECORD_FILENAME,
+        _read_touch_record_as_legacy_lines,
+        parse_touch_event,
+    )
+
+    sink = session_dir_for(git_common_dir(Path(root)), session_id) / _TOUCH_RECORD_FILENAME
+    lines, degraded = _read_touch_record_as_legacy_lines(sink)
+    if degraded:
+        raise OSError("touch record degraded")
+    events = [parse_touch_event(ln) for ln in lines]
+    stamps = [stamp for _, stamp, _ in events if stamp is not None]
+    if not stamps:
+        return []
+    first_day = _utc_date(min(stamps))
+    claimed = {path for verb, stamp, path in events if verb == "T" and stamp is not None}
+    out: list[str] = []
+    for rel in candidates:
+        if rel not in claimed:
+            continue
+        stem = _SIZING_DATE_RE.match(os.path.basename(rel))
+        if stem is not None and date.fromisoformat(stem.group(1)) < first_day:
+            continue
+        if not os.path.isfile(os.path.join(root, rel)):
+            continue
+        obj = sizing._load_sizing_object(root, rel)
+        if obj is not None and str(obj.get("status") or "").strip().lower() in _TERMINAL_SIZING_STATUSES:
+            continue
+        out.append(rel)
+    return out
+
+
+def unfired_sizings(payload: dict, session_id: str) -> tuple[list[str], list[str]]:
+    """(touched, unfired): the repo-relative sizing paths this session minted and that are still
+    current (see `_session_minted_sizings`), and those whose submission has minted no run. A sizing
+    this session only read, a stale one, or a terminal one is in neither. Any error answers ([], [])."""
+    try:
+        from coordinator_core.hooks import nudge_unrouted_sizing as sizing
+
+        cwd = payload.get("cwd") or os.getcwd()
+        root = sizing._repo_root({"cwd": cwd}) if isinstance(cwd, str) else None
+        if not root:
+            return [], []
+        candidates = list(dict.fromkeys(sizing._session_touched_sizing_files(session_id, root)))
+        touched = _session_minted_sizings(sizing, session_id, root, candidates)
+        return touched, [rel for rel in touched if not _sizing_minted_run(root, rel)]
+    except Exception:
+        return [], []
 
 
 _SIZED_ADVISORY = sized_advisory()
@@ -222,7 +371,44 @@ def _is_scratch_or_tmp(file_path: str) -> bool:
     if "scratch" in below.replace("\\", "/").split("/"):
         return True
     tmp = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
-    return (os.path.normcase(abs_path) + os.sep).startswith(tmp + os.sep)
+    if (os.path.normcase(abs_path) + os.sep).startswith(tmp + os.sep):
+        return True
+    real_path = os.path.normcase(os.path.realpath(abs_path)) + os.sep
+    return any(real_path.startswith(os.path.normcase(os.path.realpath(base)) + os.sep) for base in _scratch_bases(tempfile.gettempdir(), root))
+
+
+def _scratch_bases(tmp_dir: str, repo_root: str | None = None) -> list[str]:
+    """Non-repo scratch roots a hand write may target: the registry `paths.scratch_root` (else the
+    managed Temp root) and the temp dir. Compared realpath-normalised, so a `/var` temp dir reached as
+    `/private/var` still matches. A resolver error, or a registry root that is or contains `repo_root`,
+    contributes only the temp dir."""
+    bases = [tmp_dir]
+    try:
+        from coordinator_core import temp_layout
+
+        base = str(temp_layout.scratch_root())
+        real_base = os.path.normcase(os.path.realpath(base)) + os.sep
+        if not (repo_root and (os.path.normcase(os.path.realpath(repo_root)) + os.sep).startswith(real_base)):
+            bases.append(base)
+    except Exception:
+        pass
+    return bases
+
+
+def _is_local_state_dir(file_path: str) -> bool:
+    """The first component below the enclosing repo root is `.coordinator-local` (memo-outbox drafts and
+    other session-share files). A `.coordinator-local` above the repo root exempts nothing."""
+    abs_path = os.path.abspath(file_path)
+    root = _enclosing_repo_root(abs_path)
+    if not root:
+        return False
+    return os.path.relpath(abs_path, root).replace("\\", "/").split("/", 1)[0] == ".coordinator-local"
+
+
+def is_coordination_artifact(file_path: str) -> bool:
+    """True for a non-product coordination path: `.coordinator-local/**`, a `scratch` path or the temp
+    dir. The one classification every DR-607 hand-write guard (Edit/Write and shell) admits."""
+    return _is_local_state_dir(file_path) or _is_scratch_or_tmp(file_path)
 
 
 def _budget_text(prefix: str, usage) -> str:
@@ -233,10 +419,27 @@ def _budget_deny(text: str) -> dict | None:
     return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text))
 
 
-def _budget_exempt(file_path: str) -> bool:
+def _outside_session_repo(payload: dict, file_path: str) -> bool:
+    """The target is outside the repo root of the payload's cwd, even when another git tree encloses it.
+    No resolvable session root answers False."""
+    try:
+        root = _post_fire_root(payload)
+        if not root or not file_path:
+            return False
+        real_root = os.path.normcase(os.path.realpath(root)) + os.sep
+        anchored = file_path if os.path.isabs(file_path) else os.path.join(root, file_path)
+        real_path = os.path.normcase(os.path.realpath(anchored)) + os.sep
+        return not real_path.startswith(real_root)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _budget_exempt(file_path: str, payload: dict | None = None) -> bool:
     return (
         os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS
         or _is_bootstrap_or_out_of_repo(file_path)
+        or (payload is not None and _outside_session_repo(payload, file_path))
+        or _is_local_state_dir(file_path)
     )
 
 
@@ -253,7 +456,7 @@ def _patch_batch(payload: dict, file_path: str) -> tuple[bool, list]:
         if isinstance(item, dict)
         and isinstance(item.get("file_path"), str)
         and isinstance(item.get("content"), str)
-        and not _budget_exempt(item["file_path"])
+        and not _budget_exempt(item["file_path"], payload)
     ]
     if not any(path == file_path for path, _, _ in eligible):
         return False, []
@@ -349,7 +552,8 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
                     + _fire(host=host, session_id=session_id))
     streak = xlb.increment_code_streak(root, session_id)
     if streak >= xlb.CONSECUTIVE_LIMIT:
-        text = (f"{streak} consecutive code edits without an engine submission. "
+        text = (f"Judged write: {_judged_target(root, file_path)}. "
+                f"{streak} consecutive code edits without an engine submission. "
                 + _fire(host=host, session_id=session_id)
                 + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
@@ -357,36 +561,52 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
         f"Engine-first reminder ({streak}/{xlb.CONSECUTIVE_LIMIT} consecutive code edits): the EM's "
         "job is engine submission, not DIY hand work; a quick XS tweak in context is trusted. "
         + _fire(host=host, session_id=session_id))
+def _judged_target(root: str, file_path: str) -> str:
+    """`file_path` repo-relative with `/` separators when it sits under `root`, else as given."""
+    try:
+        rel = os.path.relpath(os.path.abspath(file_path), root) if root else ""
+    except ValueError:
+        rel = ""
+    rel = rel.replace("\\", "/")
+    return file_path.replace("\\", "/") if not rel or rel.startswith("..") else rel
 
 
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
     """The hard deny for a main-EM hand write to a product code path, or None when it is admitted:
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
-    a live reconcile conflict manifest path, authorized terminal engine-failure recovery, or a
-    recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
+    a live reconcile conflict manifest path, a `.coordinator-local` path, authorized terminal
+    engine-failure recovery, or a recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
     Fail-open: any error answers None."""
     try:
         from coordinator_core.session.engine_route_state import is_non_em_worker_payload
 
         if is_non_em_worker_payload(payload) or not file_path:
             return None
-        if _budget_exempt(file_path) or _is_scratch_or_tmp(file_path):
+        if _budget_exempt(file_path, payload) or is_coordination_artifact(file_path):
             return None
         root = _post_fire_root(payload)
         if root and _in_live_reconcile_manifest(root, file_path):
             return None
         if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
             return None
-        gradient = _gradient_verdict(payload, session_id, file_path, host, root)
-        if gradient is not None:
-            return gradient
         sized = _session_sizing_state(payload, session_id)[0]
-        route = (
-            route_unfired_deny(host, session_id)
-            if sized
-            else "No sizing this session. " + _fire(host=host, session_id=session_id)
-        )
-        text = route + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
+        if not sized:
+            gradient = _gradient_verdict(payload, session_id, file_path, host, root)
+            if gradient is not None:
+                return gradient
+        touched, unfired = unfired_sizings(payload, session_id) if sized else ([], [])
+        if not sized:
+            route = "No sizing this session. " + _fire(host=host, session_id=session_id)
+        elif unfired:
+            route = route_unfired_deny(host, session_id, unfired[0])
+            cause = warp_dir_cause(payload)
+            if cause:
+                route = f"{cause} {route}"
+        elif touched:
+            route = "Its engine run is live; the hand write is refused."
+        else:
+            route = route_unfired_deny(host, session_id)
+        text = f"Judged write: {_judged_target(root, file_path)}. {route} A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
     except Exception:
         import logging
@@ -417,7 +637,7 @@ def shell_write_budget(
 
     if is_non_em_worker_payload(payload) or not file_path:
         return None
-    if _is_bootstrap_or_out_of_repo(file_path):
+    if _is_bootstrap_or_out_of_repo(file_path) or _outside_session_repo(payload, file_path):
         return None
     if os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS:
         return None
@@ -555,7 +775,7 @@ def _budget_core(
     from coordinator_core.session import xs_lane_budget as xlb
 
     root = _repo_root(payload)
-    if root is None or not session_id:
+    if root is None or not session_id or _outside_session_repo(payload, file_path):
         return False, None
     host = _host(payload)
     opened_here = False

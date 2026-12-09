@@ -13,6 +13,18 @@ from coordinator_core.warm import breadcrumb, client
 from coordinator_core.warm.engine_root import current_engine_clone
 
 _TOKEN = "faketoken"
+
+
+def _short_runtime_base(request: pytest.FixtureRequest) -> str:
+    """A short on-disk runtime base: a pytest tmp_path overflows the 100-byte `sun_path` budget on macOS."""
+    import shutil
+    import sys
+    import tempfile
+
+    base = tempfile.mkdtemp(prefix="wrb-", dir=None if sys.platform == "win32" else "/tmp")
+    request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
+    return base
+
 _KERNEL = Path(__file__).resolve().parents[3] / "coordinator" / "templates" / "bin" / "_machine_local.py"
 
 
@@ -38,8 +50,8 @@ class _UnsetPipe(_StuckPipe):
 
 
 @pytest.fixture()
-def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path))
+def engine(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", _short_runtime_base(request))
     monkeypatch.setenv("MACHINE_LOCAL_DEADLINE_S", "0.05")
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
     monkeypatch.setattr(client, "engine_token", lambda: _TOKEN)

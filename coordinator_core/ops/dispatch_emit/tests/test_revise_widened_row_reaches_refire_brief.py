@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from coordinator_core.ops.dispatch_emit import in_run_widen
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.ask_stage import stage
@@ -19,6 +20,7 @@ PLAN_REL = "docs/plans/2026-11-03-row-widen.md"
 OLD = "src/lib/route-registrars.ts"
 NEW = "src/app/api/mcp/route.ts"
 OTHER = "src/lib/other.ts"
+GUARDED = "CLAUDE.md"
 
 PLAN = f"""---
 deliverable_id: dlv-rowwiden-abc123
@@ -54,6 +56,7 @@ def run(tmp_path: Path) -> Path:
     (tmp_path / "docs" / "plans").mkdir(parents=True)
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     (tmp_path / PLAN_REL).write_text(PLAN, encoding="utf-8", newline="\n")
+    (tmp_path / GUARDED).write_text("x\n", encoding="utf-8")
     doc = {
         "schema": "sizing-object", "intent": "x", "estimate": {"tshirt": "S", "provisional": True},
         "route": "dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
@@ -110,9 +113,15 @@ def test_refused_revise_leaves_the_plan_unmutated(run, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(plan_tasks_mutate, "_add_task", lambda *a, **k: {"applied": False})
     before = (run / PLAN_REL).read_text(encoding="utf-8")
-    reply = _revise(run, [{"row": "C8", "path": NEW}, "src/lib/plain.ts"])
+    reply = _revise(run, [{"row": "C8", "path": NEW}, GUARDED])
     assert reply.get("ok") is not True, reply
     assert (run / PLAN_REL).read_text(encoding="utf-8") == before
+
+
+def test_an_ordinary_path_beside_a_row_named_path_widens_rather_than_refuses(run) -> None:
+    reply = _revise(run, [{"row": "C8", "path": NEW}, "src/lib/plain.ts"])
+    assert reply.get("ok") is True, reply
+    assert "src/lib/plain.ts" in in_run_widen.widened_paths(rl.run_dir(run, RUN))
 
 
 def test_refused_fallback_leaves_an_earlier_stampable_row_unmutated(run, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,7 +129,7 @@ def test_refused_fallback_leaves_an_earlier_stampable_row_unmutated(run, monkeyp
 
     monkeypatch.setattr(plan_tasks_mutate, "_add_task", lambda *a, **k: {"applied": False})
     before = (run / PLAN_REL).read_text(encoding="utf-8")
-    reply = _revise(run, [{"row": "C8", "path": NEW}, {"row": "C99", "path": "src/lib/ghost.ts"}])
+    reply = _revise(run, [{"row": "C8", "path": NEW}, {"row": "C99", "path": GUARDED}])
     assert reply.get("ok") is not True, reply
     assert (run / PLAN_REL).read_text(encoding="utf-8") == before
 

@@ -118,7 +118,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 from coordinator_core import _settings_home
 from coordinator_core._repo_root_probe import (
@@ -265,8 +265,10 @@ def _env_override_key(key: str) -> str:
     return "MACHINE_LOCAL_" + key.upper().replace(".", "_")
 
 
-def registry_get(key: str) -> Optional[str]:
+def registry_get(key: str, *, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """Resolve a dotted registry key, or None if unresolved.
+
+    `environ` (default: process ``os.environ``) is the mapping the ``MACHINE_LOCAL_<KEY>`` override is read from.
 
     Resolution order: ``MACHINE_LOCAL_<KEY>`` env override -> ``<c>.local.toml``
     -> ``<c>.toml`` (``<c>`` a concern in registry.toml ``concerns``) ->
@@ -287,7 +289,7 @@ def registry_get(key: str) -> Optional[str]:
     A stored value of the form ``${other.key}[/tail]`` is expanded here; a cycle, a depth over
     ``_KEYREF_MAX_DEPTH`` or an unset target yields None, never the raw reference.
     """
-    return _registry_get_expanded(key, ())
+    return _registry_get_expanded(key, (), environ)
 
 
 # Grammar: a value that is wholly ``${key}`` or ``${key}`` followed by a tail starting with a forward or back slash.
@@ -295,8 +297,8 @@ _KEYREF_RE = re.compile(r"^\$\{([A-Za-z0-9_][A-Za-z0-9_.\-]*)\}((?:[/\\].*)?)$",
 _KEYREF_MAX_DEPTH = 8
 
 
-def _registry_get_expanded(key: str, chain: tuple) -> Optional[str]:
-    val = _registry_get_exact(key)
+def _registry_get_expanded(key: str, chain: tuple, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    val = _registry_get_exact(key, environ)
     if val is None:
         return None
     m = _KEYREF_RE.match(val)
@@ -306,7 +308,7 @@ def _registry_get_expanded(key: str, chain: tuple) -> Optional[str]:
     chain = chain + (key,)
     if ref in chain or len(chain) >= _KEYREF_MAX_DEPTH:
         return None
-    base = _registry_get_expanded(ref, chain)
+    base = _registry_get_expanded(ref, chain, environ)
     if not base:
         return None
     if not tail:
@@ -366,16 +368,42 @@ def _non_empty(flat: dict, key: str) -> Optional[str]:
     return str(val) or None
 
 
-def _registry_get_exact(key: str) -> Optional[str]:
-    """env -> <c>.local.toml -> <c>.toml -> registry.local.toml -> registry.toml, where
-    <c> is a concern listed in registry.toml `concerns` (the machine-local CLI's layer
-    order, ``_build_resolution_layers``). A registry key under a concern prefix never
-    resolves. Only the concern files named by the key's first segment are read."""
-    env_override = os.environ.get(_env_override_key(key))
+def registry_dirs_checked() -> list:
+    """Ordered registry dirs a per-key read tries: canonical first, legacy as fallback.
+
+    ``MACHINE_LOCAL_REGISTRY_DIR`` names exactly one dir. A ``registry_dir`` replaced
+    away from the settings-home default (test seam) is likewise the only dir.
+    """
+    primary = registry_dir()
+    dirs = _settings_home.read_registry_dirs()
+    if not dirs or os.path.normcase(os.path.normpath(str(dirs[0]))) != os.path.normcase(
+        os.path.normpath(str(primary))
+    ):
+        return [primary]
+    if dirs[0].parent.name != _settings_home.LEGACY_SETTINGS_DIR_NAME:
+        return list(dirs)
+    canonical = [d for d in dirs if d.parent.name == _settings_home.SETTINGS_DIR_NAME]
+    return canonical + [d for d in dirs if d not in canonical]
+
+
+def _registry_get_exact(key: str, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """env -> per registry dir (canonical, then legacy): <c>.local.toml -> <c>.toml ->
+    registry.local.toml -> registry.toml, where <c> is a concern listed in that dir's
+    registry.toml `concerns` (the machine-local CLI's layer order,
+    ``_build_resolution_layers``). The first non-empty hit wins, so a key set only in
+    the legacy dir still resolves. Only the concern files named by the key's first
+    segment are read."""
+    env_override = (os.environ if environ is None else environ).get(_env_override_key(key))
     if env_override:
         return env_override
+    for reg_dir in registry_dirs_checked():
+        found = _registry_get_in_dir(key, reg_dir)
+        if found is not None:
+            return found
+    return None
 
-    reg_dir = registry_dir()
+
+def _registry_get_in_dir(key: str, reg_dir: Path) -> Optional[str]:
     registry = _load_toml(reg_dir / "registry.toml")
     concerns = registry.get("concerns", [])
     concerns = [str(c) for c in concerns] if isinstance(concerns, list) else []

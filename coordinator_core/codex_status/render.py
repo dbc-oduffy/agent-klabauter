@@ -8,8 +8,9 @@ from coordinator_core.tui_status.model import REFERENCE, StatusModel, render as 
 MODEL_NOT_OBSERVED = "model not yet observed"
 
 
-def registered_alias(sid: str) -> str | None:
-    return resolve_name("codex", [sid])
+def registered_alias(sid: str, *thread_ids: str) -> str | None:
+    """The session's Unimatrix name, resolved by its session id or any of the rollout thread ids; None unless unique."""
+    return resolve_name("codex", [sid, *thread_ids])
 
 
 def to_model(value: dict, *, label: bool = False) -> StatusModel:

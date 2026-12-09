@@ -21,11 +21,11 @@ from _unimatrix import agy_spool, paths, turn_liveness
 BRAIN_ENV = "AGY_BRAIN_DIR"
 NO_REPLY = "[unimatrix-peer-agy] the agy session ended before a final reply"
 _TRANSCRIPT_TAIL = Path(".system_generated") / "logs" / "transcript_full.jsonl"
-NO_LEG = ("[unimatrix-peer-agy] not delivered: this agy conversation has no leg endpoint. The SessionStart "
+NO_LEG = ("[unimatrix-peer-agy] not handed off: this agy conversation has no leg endpoint. The SessionStart "
           "hook normally starts it; if this session predates the hook, ask the agy user to let it run any "
           "shell command (run_command), then resend.")
-QUEUED = ("[unimatrix-peer-agy] queued: the agy leg is not live; the message is spooled and delivered at "
-          "the agy session's next turn. No reply is awaited.")
+QUEUED = ("[unimatrix-peer-agy] queued: the agy leg is not live; the message is spooled, queued, not seen "
+          "until the agy session's next turn hook drains it. No reply is awaited.")
 
 
 def own_session(env=None) -> str | None:
@@ -113,7 +113,7 @@ def _bound_process_alive(pid, birth) -> bool:
 
 
 def _turn_liveness_probe(conversation_id, endpoint):
-    """Capture the host or route that receives this turn before delivery."""
+    """Capture the host or route that receives this turn before the hand-off."""
     if not isinstance(conversation_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conversation_id):
         return lambda: True
     record_path = paths.state_dir() / "agy-legs" / f"{conversation_id}.json"
@@ -267,7 +267,7 @@ def _queue_for_resume(target, text, source_name, owner=None):
                 try:
                     msg_id = agy_spool.spool_append(state, target, text, source_name)
                 except OSError as exc:
-                    return f"[unimatrix-peer-agy] delivery failed: {exc}"
+                    return f"[unimatrix-peer-agy] not handed off: {exc}"
                 directory = state / f"{target}.doorbell"
                 tmp = directory / f"{msg_id}.tmp"
                 try:
@@ -285,13 +285,13 @@ def _queue_for_resume(target, text, source_name, owner=None):
         except OSError as exc:
             if not previous:
                 wake.unlink(missing_ok=True)
-            return f"[unimatrix-peer-agy] delivery failed: {exc}"
+            return f"[unimatrix-peer-agy] not handed off: {exc}"
     return {"queued": True, "spooled": True, "msg_id": msg_id, "from": source_name}
 
 
 async def agy_turn(leg_sock, tpath, text, interval=1.0, sender=None, wait_reply=True,
                    conversation_id=None, source_name=None, is_alive=None):
-    """What did agy answer to `text`: baseline the transcript, deliver via the leg, return the reply.
+    """What did agy answer to `text`: baseline the transcript, hand it to the leg, return the reply.
 
     Peer-to-peer sends (`wait_reply=False`) return a receipt without waiting for a model turn.
     """
@@ -303,7 +303,7 @@ async def agy_turn(leg_sock, tpath, text, interval=1.0, sender=None, wait_reply=
     except (FileNotFoundError, ConnectionRefusedError):
         return await asyncio.to_thread(_queue_for_resume, conversation_id, text, source_name)
     if not ack.get("ok"):
-        return f"[unimatrix-peer-agy] delivery failed: {ack}"
+        return f"[unimatrix-peer-agy] not handed off: {ack}"
     if ack.get("queued"):
         if not wait_reply or not ack.get("rung"):
             receipt = {"queued": True}

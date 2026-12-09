@@ -324,6 +324,26 @@ def test_judge_fails_drift_and_an_unjudged_revision(run):
     assert {f["id"] for f in out["failures"]} == {"R2", "R4"}
 
 
+def test_an_omitted_row_is_judgeable_before_the_reopen_closed_marker_and_unjudged_after_it(run):
+    _revise(run[0], verbatim="late revision")
+    ledger = _ledger(run)
+    omitted = _verdict(("R1", "met"), ("R2", "met"), ("R3", "met"))
+    arrival = next(i.at for i in ledger.items if i.id == "R4")
+    for closed_at in (None, "9999-12-31T23:59:59Z"):
+        out = rl.judge(ledger, omitted, reopen_closed_at=closed_at)
+        assert out["pass"] is False
+        assert out["failures"] == [{"id": "R4", "reason": rl.JUDGEABLE_REASON, "judgeable": True}]
+    for closed_at in (arrival, "1970-01-01T00:00:00Z"):
+        out = rl.judge(ledger, omitted, reopen_closed_at=closed_at)
+        assert out["failures"] == [{"id": "R4", "reason": rl.UNJUDGED_REASON}]
+
+
+def test_a_judged_row_never_carries_the_judgeable_flag(run):
+    _revise(run[0], verbatim="late revision")
+    out = rl.judge(_ledger(run), _verdict(("R1", "met"), ("R2", "drifted"), ("R3", "met"), ("R4", "met")))
+    assert [f["id"] for f in out["failures"]] == ["R2"] and "judgeable" not in out["failures"][0]
+
+
 def test_later_revision_cannot_supersede_original_pm_requirement(run):
     _revise(run[0], verbatim="drop the 500ms bar")
     ledger = _ledger(run)

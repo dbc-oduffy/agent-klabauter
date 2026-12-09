@@ -77,33 +77,40 @@ def test_add_task_row_on_the_real_plan_covers_the_note_despite_a_stale_edge(tmp_
     assert "footprint_widened" not in reply["applied"] and reply["refused"] == []
 
 
-def test_stale_edge_note_is_widened_through_the_real_plan(tmp_path: Path) -> None:
+def test_stale_edge_add_path_is_widened_through_the_real_plan(tmp_path: Path) -> None:
     repo = _make(tmp_path)
-    reply = _call(repo, note=f"add a constant to {ADDED}")
+    reply = _call(repo, note=f"add a constant to {ADDED}", add_paths=[ADDED])
     assert "note" in reply["applied"] and "footprint_widened" in reply["applied"]
     assert "Engine-written by workflow.revise" in (repo / REAL_PLAN).read_text(encoding="utf-8")
+    assert _call(repo, note=f"add a constant to {ADDED}")["ok"] is True
 
 
 def test_a_plan_that_does_not_name_the_sizing_is_not_adopted(tmp_path: Path) -> None:
-    repo = _make(tmp_path, plan_text=_PLAN.format(extra=_C7).replace("2026-11-06-x.yaml", "other.yaml"))
+    other = _PLAN.format(extra=_C7).replace("2026-11-06-x.yaml", "other.yaml")
+    repo = _make(tmp_path, plan_text=other)
     assert rl._sizing_plan(repo, SIZING_REL)[0] is None
-    reply = _call(repo, note=f"add a constant to {ADDED}")
-    assert reply["ok"] is False and "note" not in reply["applied"]
+    reply = _call(repo, add_paths=[ADDED])
+    assert reply["ok"] is True and reply["footprint_widened"] == [{"row": "revise", "paths": [ADDED]}]
+    assert (repo / REAL_PLAN).read_text(encoding="utf-8") == other
 
 
-def test_refusal_reports_that_it_read_no_plan(tmp_path: Path) -> None:
+def test_an_edit_guarded_add_path_with_no_readable_plan_is_refused(tmp_path: Path) -> None:
     repo = _make(tmp_path)
     (repo / REAL_PLAN).unlink()
-    reply = _call(repo, note=f"add a constant to {ADDED}")
-    (entry,) = [r for r in reply["refused"] if r.get("input") == "note"]
-    assert "it read no plan" in entry["reason"]
+    (repo / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    reply = _call(repo, add_paths=["CLAUDE.md"])
+    assert "CLAUDE.md" in reply["error"] and "new ask" in reply["error"]
 
 
-def test_refusal_names_the_plan_file_it_read_when_the_row_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_edit_guarded_add_path_the_plan_refuses_is_refused_and_the_plan_stays_unmutated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = _make(tmp_path)
+    (repo / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    before = (repo / REAL_PLAN).read_text(encoding="utf-8")
     from coordinator_core.ops import plan_tasks_mutate
 
     monkeypatch.setattr(plan_tasks_mutate, "_add_task", lambda *a, **k: {"applied": False})
-    reply = _call(repo, note=f"add a constant to {ADDED}")
-    (entry,) = [r for r in reply["refused"] if r.get("input") == "note"]
-    assert f"the plan it read is {REAL_PLAN}" in entry["reason"]
+    reply = _call(repo, add_paths=["CLAUDE.md"])
+    assert "CLAUDE.md" in reply["error"] and "new ask" in reply["error"]
+    assert (repo / REAL_PLAN).read_text(encoding="utf-8") == before

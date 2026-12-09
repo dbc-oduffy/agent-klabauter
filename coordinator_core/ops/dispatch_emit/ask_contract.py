@@ -1855,6 +1855,31 @@ def rearms_run_wall(prior: dict[str, Any] | None, stage: str) -> bool:
 #: run-stage.json key holding the session that first stamped the run; the resume gate counts it as an owner.
 SUBMITTER_FIELD = "submitter_session_id"
 
+_HALT_PASSABLE_STAGES = frozenset({"halted", "landed"})
+
+
+class RunHalted(RuntimeError):
+    """A further stage was stamped over a run whose `halted.json` records `wall_timeout`: the launcher
+    must exit. Not a ValueError or OSError, so `stamp_run_stage_at`'s best-effort wrapper lets it
+    through. A resume rewrites the marker to `resumed` before it stamps, so it never meets this."""
+
+    def __init__(self, record_path: Path, stage: str) -> None:
+        super().__init__(f"run {Path(record_path).name} halted wall_timeout; stage {stage!r} refused")
+        self.record_path = Path(record_path)
+        self.stage = stage
+
+
+def _wall_timeout_halted(record_path: Path) -> bool:
+    """True when the run's marker is a live `halted` one for `wall_timeout`. An absent or unreadable
+    marker reads not halted (a check that cannot run allows)."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+
+        marker = halted_run.read_strict(Path(record_path))
+    except Exception:  # noqa: BLE001 -- unknown: the stamp goes through
+        return False
+    return bool(marker) and marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == "wall_timeout"
+
 
 def write_run_stage_at(
     record_path: Path, stage: str, *, steps_planned: int | None = None, now: str | None = None,
@@ -1870,9 +1895,12 @@ def write_run_stage_at(
     with no carried session records null, never the engine spawner's. `steps_planned` is kept from the
     prior file unless given. A `minted`/`staged` stamp over a halted prior (`rearms_run_wall`) re-arms
     the run wall: it writes `WALL_START_FIELD`.
-    Raises ValueError on a stage outside RUN_STAGES."""
+    Raises RunHalted for any stage but `halted`/`landed` over a `wall_timeout` halt marker, and ValueError
+    on a stage outside RUN_STAGES."""
     from datetime import datetime, timezone
 
+    if stage not in _HALT_PASSABLE_STAGES and _wall_timeout_halted(Path(record_path)):
+        raise RunHalted(Path(record_path), stage)
     if stage not in RUN_STAGES:
         raise ValueError(f"run stage {stage!r} is not one of {RUN_STAGES}")
     path = Path(record_path) / RUN_STAGE_FILE
@@ -1942,6 +1970,16 @@ def stamp_run_phase_at(record_path: Path, phase: str, *, now: str | None = None)
     except (ValueError, OSError):
         return False
     return True
+
+
+def stamp_agent_dispatch_at(record_path: Path, phase: str = "") -> bool:
+    """An agent dispatch of the run: `stamp_run_phase_at` for a labelled `phase`, else (no phase, or the phase already set) a `touch_run_activity` heartbeat, so a dispatch always advances `last_activity_at` within the throttle. True when it wrote; never raises."""
+    try:
+        if phase and stamp_run_phase_at(record_path, phase):
+            return True
+        return touch_run_activity(record_path)
+    except Exception:  # noqa: BLE001 -- a liveness stamp never surfaces a failure
+        return False
 
 
 def touch_run_activity(record_path: Path, *, now: "datetime | None" = None) -> bool:
@@ -2146,7 +2184,7 @@ def stamp_run_stage_at(
     record_path: Path, stage: str, *, steps_planned: int | None = None, warp_run: str | None = None,
     session_id: str | None = None, rag_use: dict[str, Any] | None = None,
 ) -> None:
-    """Best-effort `write_run_stage_at`: a ValueError or OSError never reaches the op it rides on."""
+    """Best-effort `write_run_stage_at`: a ValueError or OSError never reaches the op it rides on; `RunHalted` does."""
     try:
         write_run_stage_at(
             record_path, stage, steps_planned=steps_planned, warp_run=warp_run, session_id=session_id,
@@ -2472,6 +2510,8 @@ class StageManifest:
     plan_id: str | None = None
     gated: tuple[GatedRow, ...] = ()
     test_targets: tuple[str, ...] = ()
+    #: The subset of ``test_targets`` the plan itself names (its Test surface); never pruned silently by the test leg.
+    declared_test_targets: tuple[str, ...] = ()
     no_test_target: dict[str, Any] | None = None
     #: `{row, kind, tests}` when the run's only test obligation is an EM-performed UE automation
     #: criterion (`em_test_criterion.em_owed_test_criterion`); None otherwise.
@@ -2549,6 +2589,8 @@ class StageManifest:
             out["foreign_at_baseline"] = dict(self.foreign_at_baseline)
         if self.session_adopted:
             out["session_adopted"] = list(self.session_adopted)
+        if self.declared_test_targets:
+            out["declared_test_targets"] = list(self.declared_test_targets)
         if self.wave_test_targets:
             out["wave_test_targets"] = {k: list(v) for k, v in self.wave_test_targets.items()}
         if self.memo_close:
@@ -2592,6 +2634,7 @@ class StageManifest:
             plan_id=data.get("plan_id"),
             gated=tuple(GatedRow.from_json(g) for g in data.get("gated") or ()),
             test_targets=tuple(data.get("test_targets") or ()),
+            declared_test_targets=tuple(data.get("declared_test_targets") or ()),
             no_test_target=data.get("no_test_target"),
             em_owed_test_criterion=data.get("em_owed_test_criterion"),
             doc_writes=tuple(data.get("doc_writes") or ()),

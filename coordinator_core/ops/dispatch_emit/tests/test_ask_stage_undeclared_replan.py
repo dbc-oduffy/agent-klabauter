@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose, emit
-from coordinator_core.ops.dispatch_emit.ask_compose import REPLAN_ATTEMPT_CAP, WRITES_REPLAN_REASON, compose_ask_script
+from coordinator_core.ops.dispatch_emit.ask_compose import WRITES_REPLAN_REASON, compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_stage import WRITES_UNDECLARED_AT_DISPATCH, stage
 from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, write_run_scripts
@@ -119,11 +119,12 @@ def _script(monkeypatch: pytest.MonkeyPatch) -> str:
     )
 
 
-def test_script_runs_a_bounded_writes_replan_plan_stage_call(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_script_runs_a_progress_bounded_writes_replan_plan_stage_call(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
     assert script.count("label: 'writes-replan'") == 1
     assert "phase: 'plan'" in script[script.index("label: 'writes-replan'") :][:200]
-    assert f"_wrTry < {REPLAN_ATTEMPT_CAP}" in script
+    assert "while (_wrOwed.length)" in script
+    assert "if (_wrOwed.length >= _wrBefore)" in script
     assert f"o.reason === '{WRITES_REPLAN_REASON}'" in script
 
 

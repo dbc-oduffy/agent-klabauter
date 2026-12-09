@@ -82,10 +82,12 @@ def test_branch_a_requires_both_clocks_and_body_diff(tmp_path, monkeypatch, caps
 
     _write_atlas(
         repo, "demo-system", "2026-06-04", "2026-06-04",
-        "Refreshed body line one.\nRefreshed body line two.",
+        "Refreshed body line one.\nRefreshed body line two — à jour.",
     )
     _stage(repo, atlas)
 
+    rc, staged_diff = mod._run_git(["diff", "--cached", "--", atlas.relative_to(repo).as_posix()], str(repo))
+    assert rc == 0 and "— à jour" in staged_diff
     rc = _invoke(repo, monkeypatch, "2026-06-04", "demo-system")
     out = capsys.readouterr().out
     assert rc == 0

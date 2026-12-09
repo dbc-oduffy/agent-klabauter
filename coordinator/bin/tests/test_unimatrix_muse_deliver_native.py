@@ -41,7 +41,7 @@ def env(tmp_path, monkeypatch):
                 {"status": "accepted", "target_verification": "verified_linux_registered_process"}))
         return subprocess.CompletedProcess(argv, 1, json.dumps({"status": "refused"}))
 
-    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setenv("MUSE_BIN", sys.executable)
     monkeypatch.setattr(muse.subprocess, "run", run)
     return muse, sid, state
 
@@ -81,7 +81,7 @@ def test_hooks_not_live_and_native_refused_is_not_receiving(env):
     muse, sid, state = env
     state["accept"] = False
     reply = send(muse, sid)
-    assert isinstance(reply, str) and reply.startswith("delivery failed: not-receiving")
+    assert isinstance(reply, str) and reply.startswith("not handed off: not-receiving")
     assert "not enrolled" in reply
 
 
@@ -127,7 +127,7 @@ def test_local_muse_send_never_says_reached_and_names_state(monkeypatch, capsys,
     rc = _send(monkeypatch, {**resp, "reached": "muse-abcdef12", "reached_box": "gipsy"}, "muse-abcdef12")
     out = capsys.readouterr().out
     assert rc == 0 and "reached" not in out
-    assert ("delivered-native" if "delivery_state" in resp else "delivery state not reported") in out
+    assert ("handed to muse-abcdef12" if "delivery_state" in resp else "delivery state not reported") in out
 
 
 def test_cross_box_ssh_muse_send_never_says_reached(monkeypatch, capsys):
@@ -141,15 +141,15 @@ def test_cross_box_ssh_muse_send_never_says_reached(monkeypatch, capsys):
 
 def test_queued_muse_receipt_names_next_prompt_delivery_and_custody(monkeypatch, capsys):
     rc = _send(monkeypatch, {"ok": True, "queued": True, "msg_id": "m", "delivers_on": "next-prompt",
-                             "custody": "/c/m.queued"}, "muse-abc")
+                             "custody": "/c/m.queued", "delivery_state": "queued-until-next-turn"}, "muse-abc")
     out = capsys.readouterr().out
-    assert rc == 0 and "queued for muse-abc" in out and "next prompt" in out and "/c/m.queued" in out and "reached" not in out
+    assert rc == 0 and "queued, not seen for muse-abc" in out and "next prompt" in out and "/c/m.queued" in out and "reached" not in out
 
 
 def test_non_muse_cross_box_send_keeps_its_reached_note(monkeypatch, capsys):
     rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "fe", "reached_box": "machine-a"},
                "fe", relay={"ok": True, "box": "machine-a", "transport": "ssh", "injected": True, "reached_session": "s1"})
-    assert rc == 0 and "delivered to fe (reached fe on machine-a)" in capsys.readouterr().out
+    assert rc == 0 and "handed to fe: m (handed to fe on machine-a)" in capsys.readouterr().out
 
 
 def test_queued_path_delay_is_bound_to_the_next_prompt_hook(env, capsys):
@@ -173,14 +173,14 @@ def test_cross_box_muse_prefix_send_is_worded_by_delivery_state_from_the_far_row
                relay={"ok": True, "box": "gipsy", "transport": "ssh", "injected": True, "reached_session": "s1",
                       "delivery_state": "delivered-native"})
     out = capsys.readouterr().out
-    assert rc == 0 and "delivered to muse-01a2319b.gipsy: delivered-native" in out
+    assert rc == 0 and "handed to muse-01a2319b.gipsy: m" in out
     assert "reached" not in out and "not reported" not in out
 
 
 def test_a_far_row_that_refused_the_muse_push_stays_a_refusal_with_exit_one(monkeypatch, capsys):
     rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m", "reached": "muse-01a2319b.gipsy"},
                "muse-01a2319b.gipsy",
-               relay={"ok": False, "error": "relay: delivery failed: not-receiving: Muse root is not enrolled"})
+               relay={"ok": False, "error": "relay: not handed off: not-receiving: Muse root is not enrolled"})
     cap = capsys.readouterr()
     assert rc == 1 and cap.err.startswith("undelivered:") and "delivered-native" not in cap.out
 
@@ -190,3 +190,33 @@ def test_muse_route_pattern_takes_a_full_uuid_or_an_eight_hex_prefix_only():
         assert us._MUSE_ROUTE.match(ok)
     for bad in ("muse-01a2319", "muse-01a2319bc", "xmuse-01a2319b", "muse-01a2319b-0000"):
         assert not us._MUSE_ROUTE.match(bad)
+
+
+def test_native_send_finds_the_binary_in_home_local_bin_under_a_bare_service_path(env, monkeypatch, tmp_path):
+    muse, sid, state = env
+    home = tmp_path / "home"
+    binary = home / ".local" / "bin" / "muse"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n")
+    monkeypatch.delenv("MUSE_BIN", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    receipt = muse._native_send({"target": sid, "source_name": "codex.box"}, "hi")
+    assert isinstance(receipt, dict) and receipt["delivery_state"] == "delivered-native"
+    assert state["calls"][0][0][0] == str(binary)
+
+
+def test_unresolved_binary_refusal_names_the_rungs_tried(env, monkeypatch, tmp_path):
+    muse, sid, state = env
+    monkeypatch.delenv("MUSE_BIN", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    reason = muse._native_send({"target": sid, "source_name": "codex.box"}, "hi")
+    assert isinstance(reason, str) and reason.startswith("muse CLI not found")
+    assert "MUSE_BIN env var" in reason and "~/.local/bin/muse" in reason and not state["calls"]
+
+
+def test_verified_root_resolves_the_binary_through_the_resolver(env, monkeypatch):
+    muse, sid, state = env
+    assert muse._verified_root(sid, os.getpid()) is True
+    assert state["calls"][0][0][0] == sys.executable

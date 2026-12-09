@@ -20,11 +20,13 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import PackReadDeadline, retry_past_stall
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
-from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCE_PM, HALT_PLAN_FIELD, RUN_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCE_PM, HALT_PLAN_FIELD, record_dir
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
+from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
 
-COMPOSED_SCRIPT_FILE = "resume-script.workflow.mjs"
+COMPOSED_SCRIPT_FILE = RESUME_SCRIPT_FILE
 REFUSAL_BACKOFF_S = 300
+
 # recompose_script's reason prefix for a persisting storage stall: retryable, never a refusal.
 STALL_REASON_PREFIX = "pack-read-stall:"
 
@@ -56,6 +58,15 @@ def _landed_state_sha(root: Path, plan_rel: Optional[str]) -> Optional[str]:
     return (landed.checkpoint_shas[0] if landed.checkpoint_shas else None) or landed.ledger_sha
 
 
+def _stage_identity(root: Path, run_id: str) -> tuple[str, str]:
+    """The run stage's ``(fire_id, worker)``, each "" when absent or not a string; worker is the stage `session_id`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    stage = read_run_stage(root, run_id) or {}
+    fire, worker = stage.get("fire_id"), stage.get("session_id")
+    return (fire if isinstance(fire, str) else "", worker if isinstance(worker, str) else "")
+
+
 def build(root, run_id: str) -> Optional[dict]:
     """Compute the halted run's resume work and write its record; the record, or None when the run
     has no `halted` marker naming a sizing. A gate refusal is recorded as the verdict (no script)."""
@@ -63,6 +74,7 @@ def build(root, run_id: str) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.dispatch_emit.op import _gate_sizing_at_emit, _installed_plugin_root, _write_staged_prompt
     from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+    from coordinator_core.ops.dispatch_emit.pending_oracle import REVIEW_ONLY_SCOPE, sizing_scope
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
     from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
@@ -85,6 +97,7 @@ def build(root, run_id: str) -> Optional[dict]:
         pass  # the hint only serves a refire whose halted-run lookup stalls
     run_base = halted_run.halted_run_base(rd)
     session_id = hrr.recorded_session_id(root, run_id)
+    stage_fire_id, stage_worker = _stage_identity(root, run_id)
     stop_after = hrr.inherited_stop_after(root, rd)
 
     # invariant: hashed before compose_ask_script, so a source changed mid-compose reads stale.
@@ -114,7 +127,7 @@ def build(root, run_id: str) -> Optional[dict]:
             sizing_rel=sizing_rel,
             run_id=run_id,
             session_id=session_id or None,
-            script_path=f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",
+            script_path=(rd / COMPOSED_SCRIPT_FILE).relative_to(root).as_posix(),
             plan_blitz_args=ask_sizing.get("plan_blitz_args"),
             writes=ask_sizing.get("writes", ()),
             agent_type_host=resolve_agent_type_host(
@@ -124,6 +137,8 @@ def build(root, run_id: str) -> Optional[dict]:
             baton=ask_sizing.get("baton"),
             accept_pending=bool(ask_sizing.get("accept_pending")),
             in_run_commit=True,
+            resume_script=True,
+            review_only=sizing_scope(root, sizing_rel) == REVIEW_ONLY_SCOPE,
             ask_source=ASK_SOURCE_PM,
             run_base_sha=run_base,
             stop_after=stop_after,
@@ -158,6 +173,8 @@ def build(root, run_id: str) -> Optional[dict]:
     fingerprint = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed, workflow_text, provider_text)
     # invariant: fingerprint the ID captured before composition, even if the stage changed meanwhile.
     fingerprint["session_id"] = session_id
+    fingerprint["fire_id"] = stage_fire_id
+    fingerprint["worker"] = stage_worker
     record = hrr.build_record(
         resume_plan_rel=effective_plan,
         composed_script_rel=script_rel,
@@ -172,18 +189,40 @@ def build(root, run_id: str) -> Optional[dict]:
     return record
 
 
+def _plan_unchanged_since_compose(rd: Path, root: Path, stored: dict) -> bool:
+    """True when the resume plan's bytes hash to the `plan_sha256` the record stored at compose; a record with no
+    `plan_sha256` key, or a halt marker naming no sizing, is False. A run with no resolvable plan matches a stored None."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    if "plan_sha256" not in stored:
+        return False
+    sizing_rel = (halted_run._read(rd) or {}).get("sizing_rel")
+    if not isinstance(sizing_rel, str) or not sizing_rel:
+        return False
+    plan = hrr.resolve_fingerprint_plan(root, rd, sizing_rel)
+    return stored["plan_sha256"] == hrr.fingerprint_of(root, plan, None, None)["plan_sha256"]
+
+
 def _composed_by_running_engine(rd: Path, root: Path) -> bool:
     """True when `rd`'s resume record stamps the running engine's sha, the recorded session ID and the current embedded
-    workflow text and installed provider prompt hashes; no record, a stalled read, another engine's stamp, or a
-    missing or differing `session_id`, `workflow_text_sha256` or `provider_prompt_sha256` is False (the kept script is then stale)."""
+    workflow text and installed provider prompt hashes, the run stage's current `fire_id` and `worker`, and the resume
+    plan's current `plan_sha256`; no record, a stalled read, another engine's stamp, or a missing or differing
+    `session_id`, `fire_id`, `worker`, `workflow_text_sha256`, `provider_prompt_sha256` or `plan_sha256` is False
+    (the kept script is then stale)."""
     record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
     if not isinstance(record, dict):
         return False
     stored = record.get("fingerprint")
     if not isinstance(stored, dict) or not stored.get("engine_sha") or not stored.get("workflow_text_sha256") or not stored.get("provider_prompt_sha256"):
         return False
+    if "fire_id" not in stored or "worker" not in stored:
+        return False
+    fire_id, worker = _stage_identity(root, rd.name)
     return (
-        stored["engine_sha"] == hrr.engine_sha()
+        _plan_unchanged_since_compose(rd, root, stored)
+        and stored["fire_id"] == fire_id
+        and stored["worker"] == worker
+        and stored["engine_sha"] == hrr.engine_sha()
         and stored["workflow_text_sha256"] == hrr.workflow_text_sha256()
         and stored["provider_prompt_sha256"] == hrr.provider_prompt_sha256()
         and stored.get("session_id") == hrr.recorded_session_id(root, rd.name)

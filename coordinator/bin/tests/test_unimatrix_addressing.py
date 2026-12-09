@@ -155,3 +155,88 @@ def test_two_muses_sharing_a_prefix_fold_to_none_for_the_prefix_and_one_for_the_
              for a in rows]
     assert addressing.fold_unique("muse-01a2319b", cands, own_box="mac-mini")[0] is None
     assert addressing.fold_unique(MUSE_A, cands, own_box="mac-mini")[0] is not None
+
+
+SID = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+TITLE = "Recovery project agent-klabauter handoff pickup"
+
+
+def _protocol():
+    from _unimatrix import protocol
+    return protocol
+
+
+def _claude_row(**over):
+    return {"name": TITLE, "nameSource": "auto", "sessionId": SID, "cwd": "/Users/x/agent-klabauter", **over}
+
+
+def test_minted_name_projects_folder_and_id_for_a_titled_claude_row():
+    assert _protocol().minted_name(_claude_row()) == "agent-klabauter-2cb8"
+    assert _protocol().minted_name(_claude_row(nameSource="user")) == "agent-klabauter-2cb8"
+
+
+def test_minted_name_prefers_the_memoed_derived_name_for_a_retitled_row():
+    assert _protocol().minted_name(_claude_row(), {SID: "agent-klabauter-1d"}) == "agent-klabauter-1d"
+
+
+def test_minted_name_keeps_a_derived_or_unsourced_row_and_a_non_claude_row():
+    p = _protocol()
+    assert p.minted_name(_claude_row(name="agent-klabauter-1d", nameSource="derived"), {SID: "other-1"}) == "agent-klabauter-1d"
+    assert p.minted_name({"name": "em-1", "sessionId": SID}) == "em-1"
+    assert p.minted_name(_claude_row(vendor="codex")) == TITLE
+
+
+def test_agent_row_names_the_minted_name_and_carries_the_title():
+    p = _protocol()
+    row = p.agent_row(_claude_row(), "mac-mini", {SID: "agent-klabauter-1d"})
+    assert row["name"] == "agent-klabauter-1d" and row["title"] == TITLE
+    assert "title" not in p.agent_row({"name": "em-1", "sessionId": "abc"}, "mac-mini")
+    assert p.agent_row(_claude_row(vendor="codex"), "mac-mini")["name"] == TITLE
+
+
+def test_auto_title_address_stays_the_projection_only_for_unaddressable_auto_names():
+    p = _protocol()
+    assert p.auto_title_address(_claude_row()) == "agent-klabauter-2cb8"
+    assert p.auto_title_address(_claude_row(name="job-1")) == ""
+    assert p.auto_title_address(_claude_row(nameSource="user")) == ""
+
+
+def test_memo_round_trip_records_only_derived_claude_rows_and_read_never_raises(tmp_path):
+    p = _protocol()
+    assert p.read_minted_memo(tmp_path / "missing") == {}
+    (tmp_path / "minted-names.json").write_text("not json", encoding="utf-8")
+    assert p.read_minted_memo(tmp_path) == {}
+    memo = p.record_minted(tmp_path, [_claude_row(name="agent-klabauter-1d", nameSource="derived"), _claude_row(sessionId="zz"),
+                                      {"name": "cx", "sessionId": "q", "vendor": "codex"}])
+    assert memo == {SID: "agent-klabauter-1d"} == p.read_minted_memo(tmp_path)
+    assert p.minted_name(_claude_row(), p.read_minted_memo(tmp_path)) == "agent-klabauter-1d"
+    assert p.minted_name(_claude_row(sessionId="zz-other"), p.read_minted_memo(tmp_path)) != "agent-klabauter-1d"
+
+
+def test_router_state_dir_is_the_router_dir_under_the_settings_home(monkeypatch, tmp_path):
+    p = _protocol()
+    monkeypatch.setattr(p, "settings_home", lambda: tmp_path)
+    assert p.router_state_dir() == tmp_path / "unimatrix" / "router"
+
+
+def test_record_minted_keeps_a_session_absent_from_the_rows_so_a_later_resume_maps_back(tmp_path):
+    p = _protocol()
+    p.record_minted(tmp_path, [_claude_row(name="agent-klabauter-1d", nameSource="derived")])
+    assert p.record_minted(tmp_path, []) == {SID: "agent-klabauter-1d"}
+    other = _claude_row(name="other-1", nameSource="derived", sessionId="zz-other")
+    assert p.record_minted(tmp_path, [other]) == {SID: "agent-klabauter-1d", "zz-other": "other-1"}
+    resumed = _claude_row(pid=999)
+    assert p.minted_name(resumed, p.read_minted_memo(tmp_path)) == "agent-klabauter-1d"
+
+
+def test_a_resumed_row_with_a_new_pid_keeps_the_same_minted_name():
+    p = _protocol()
+    assert p.minted_name(_claude_row(pid=1)) == p.minted_name(_claude_row(pid=2)) == "agent-klabauter-2cb8"
+
+
+def test_record_minted_caps_the_memo_and_evicts_the_oldest_recorded(tmp_path, monkeypatch):
+    p = _protocol()
+    monkeypatch.setattr(p, "MINTED_MEMO_MAX_ENTRIES", 3)
+    for i in range(5):
+        p.record_minted(tmp_path, [_claude_row(name=f"repo-{i}", nameSource="derived", sessionId=f"sid-{i}")])
+    assert list(p.read_minted_memo(tmp_path)) == ["sid-2", "sid-3", "sid-4"]

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Start a verified Sol EM on its own private app-server, or attach an explicit model launch with --remote.
 
-Using this launcher is NOT required for peer delivery. A plain `codex` TUI started without
---remote and without a peers.json entry is reached by the router through the queue route;
-explicit model launches add live injection through the daemon's control socket
+Using this launcher is NOT required for peer messaging. A plain `codex` TUI started without
+--remote and without a peers.json entry is handed to by the router through the queue route (queued, not seen);
+explicit model launches add a live turn start through the daemon's control socket
 (unimatrix-peer-codex.py), which an attached TUI renders. A standard interactive EM launch
 (no subcommand, or resume/fork) on a terminal, on POSIX, attaches to a private app-server whose
 life is the TUI's, started with the launch environment so its SessionStart observer inherits the

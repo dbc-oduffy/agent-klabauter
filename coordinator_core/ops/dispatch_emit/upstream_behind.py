@@ -6,12 +6,14 @@ Invariants:
     assumed. No upstream, an unfetched upstream, a detached HEAD or an unreadable repo is `none`.
   - HEAD at the upstream's sha spends zero spawns; otherwise one `rev-list --left-right --count`.
   - Only a branch behind with no unique commits fetches (one network spawn) and fast-forwards
-    (`merge --ff-only`). A branch with unique commits is never rebased or merged: it refuses.
+    (`merge --ff-only`). `check` never rebases or merges a branch with unique commits: it refuses;
+    `reconcile_in_checkout` does that, only in a run's isolated checkout.
   - Nothing raises; a git leg that cannot answer is `unknown` and the caller proceeds.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
@@ -35,6 +37,7 @@ class Verdict(NamedTuple):
     behind: int = 0
     upstream: Optional[str] = None
     refusal: Optional[str] = None
+    remedy: Optional[dict] = None
 
 
 def _git(root: Path, args: list, *, remote: bool = False) -> "GitResult":
@@ -80,9 +83,139 @@ def _fast_forward(root: Path, branch: str, upstream: str, remote: str, ref_path:
     return Verdict(FAST_FORWARDED, 0, 0, upstream)
 
 
-def check(root: Path) -> Verdict:
+def _names(root: Path, args: list) -> frozenset:
+    res = _git(root, args)
+    if res.timed_out or res.returncode != 0:
+        return frozenset()
+    return frozenset(line for line in (res.stdout or "").split("\0" if "-z" in args else "\n") if line)
+
+
+def _dirty_paths(root: Path) -> frozenset:
+    """Repo-relative paths dirty in the shared tree (modified, staged or untracked)."""
+    res = _git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+    if res.timed_out or res.returncode != 0:
+        return frozenset()
+    entries = (res.stdout or "").split("\0")
+    out: set = set()
+    skip = False
+    for entry in entries:
+        if skip:
+            skip = False
+            continue
+        if len(entry) > 3:
+            out.add(entry[3:])
+            skip = entry[0] in "RC"
+    return frozenset(out)
+
+
+def isolated_checkout_of(root: Path, run_id: Optional[str]) -> Optional[Path]:
+    """The git checkout, other than `root`, that encloses the run's recorded script (its preserved isolated checkout); None when the run records none."""
+    if not run_id:
+        return None
+    try:
+        import os
+
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        script = (run_token._read_rec(root, run_id) or {}).get("script_path")
+        if not isinstance(script, str) or not os.path.isabs(script):
+            return None
+        cur = os.path.dirname(os.path.realpath(script))
+        while not os.path.exists(os.path.join(cur, ".git")):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return None
+            cur = parent
+        return None if os.path.normcase(cur) == os.path.normcase(os.path.realpath(root)) else Path(cur)
+    except Exception:  # noqa: BLE001 -- an unreadable record names no checkout
+        return None
+
+
+def reconcile_in_checkout(checkout: Path, shared_root: Path) -> dict:
+    """Rebase (else merge) the checkout's own commits onto its upstream, inside `checkout` only.
+
+    Refuses `shared-worktree` when `checkout` is `shared_root`, and `not-a-checkout` when it is no git
+    checkout. A conflicting rebase is aborted and a merge tried; a conflicting merge is aborted too and the
+    refusal names the conflicting paths, leaving the checkout as it was. A checkout that is not diverged
+    reconciles as a no-op. Reply: `{reconciled, method, ahead, behind, head}` or `{reconciled: False, refused, error}`."""
+    import os
+
+    path = Path(checkout)
+    if os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(shared_root)):
+        return {"reconciled": False, "refused": "shared-worktree", "error": "the reconcile runs in the run's isolated checkout, never in the shared worktree"}
+    if not (path / ".git").exists():
+        return {"reconciled": False, "refused": "not-a-checkout", "error": f"{path} is not a git checkout"}
+    verdict = check(path)
+    if verdict.state != DIVERGED:
+        head = _git(path, ["rev-parse", "HEAD"]).stdout.strip()
+        return {"reconciled": True, "method": None, "ahead": verdict.ahead, "behind": verdict.behind, "head": head}
+    upstream = verdict.upstream
+    method = "rebase"
+    done = _git(path, ["rebase", upstream])
+    if done.timed_out or done.returncode != 0:
+        _git(path, ["rebase", "--abort"])
+        method = "merge"
+        done = _git(path, ["merge", "--no-edit", upstream])
+        if done.timed_out or done.returncode != 0:
+            conflicts = sorted(_names(path, ["diff", "-z", "--name-only", "--diff-filter=U"]))
+            _git(path, ["merge", "--abort"])
+            return {
+                "reconciled": False, "refused": "reconcile-conflict", "conflicts": conflicts,
+                "error": f"rebase and merge onto {upstream} both conflict in the isolated checkout ({', '.join(conflicts) or _tail(done)}); resolve there, then resume",
+            }
+    after = check(path)
+    return {
+        "reconciled": True, "method": method, "ahead": after.ahead, "behind": after.behind,
+        "head": _git(path, ["rev-parse", "HEAD"]).stdout.strip(),
+    }
+
+
+def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[str]) -> dict:
+    """The reconcile route for a land ref that is ahead of and behind `upstream`, filtered against the shared tree's dirty paths.
+
+    `isolated-checkout` (offered when `run_id` names a run): rebase or merge the run's own commits onto
+    `upstream` inside the run's preserved isolated checkout and land from it; it touches no shared-tree
+    path and the run's requirement ledger stays. `shared-tree` (`git rebase`/`git merge` on the land ref) is
+    offered only when no path either side changed is dirty in the shared tree. `collisions` is
+    `{path: [owner run ids]}` for every dirty path the shared-tree route would touch; with no route
+    left, `routes` is empty and `collisions` names the paths and owners."""
+    touched = _names(root, ["diff", "-z", "--name-only", f"HEAD...{ref_path}"]) | _names(
+        root, ["diff", "-z", "--name-only", f"{ref_path}...HEAD"]
+    )
+    colliding = sorted(touched & _dirty_paths(root))
+    owners: dict = {}
+    for path in colliding:
+        try:
+            from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+            owners[path] = list(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id or ""))
+        except Exception:  # noqa: BLE001 -- an unreadable owner record leaves the path ownerless
+            owners[path] = []
+    routes = []
+    if run_id:
+        routes.append("isolated-checkout")
+    if not colliding:
+        routes.append("shared-tree")
+    if "isolated-checkout" in routes:
+        checkout = isolated_checkout_of(root, run_id) or "<the run's isolated checkout path>"
+        call = json.dumps({"run_id": run_id, "reconcile_checkout": str(checkout)}, separators=(",", ":"))
+        action = (
+            f"in the run's preserved isolated checkout, rebase or merge the run's own commits onto {upstream} "
+            f"(never in the shared worktree) and resume from it: coordinator-invoke dispatch.resume_paused '{call}'; "
+            f"the requirement ledger and every revise row stay, so the resume keeps its work"
+        )
+    elif "shared-tree" in routes:
+        action = f"reconcile with `git rebase {upstream}` or `git merge {upstream}` (no dirty path is touched), then re-fire"
+    else:
+        shown = "; ".join(f"{p} (owners: {', '.join(o) or 'unknown'})" for p, o in owners.items())
+        action = f"every reconcile route collides with dirty paths held by others: {shown}; wait for the owners to land or release them, then re-fire"
+    return {"routes": routes, "collisions": owners, "next_action": action}
+
+
+def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True) -> Verdict:
     """Compare HEAD's branch with its upstream: refuse when behind with unique commits, fast-forward
-    when behind without. See the module."""
+    when behind without (`mutate=False` reports `behind` instead: no fetch, no merge). A diverged refusal carries `remedy` (`diverged_remedy`; `run_id` names the run
+    whose isolated checkout reconciles). See the module."""
     try:
         from coordinator_core.git.git_state import head_branch, head_sha
         from coordinator_core.ops.ceremony import push
@@ -107,11 +240,20 @@ def check(root: Path) -> Verdict:
     if behind == 0:
         return Verdict(AHEAD if ahead else CURRENT, ahead, 0, info.abbrev)
     if ahead:
+        remedy = {"routes": [], "collisions": {}, "next_action": f"reconcile with `git rebase {info.abbrev}` or `git merge {info.abbrev}`, then re-fire"}
+        if run_id:
+            try:
+                remedy = diverged_remedy(root, info.ref_path, info.abbrev, run_id)
+            except Exception:  # noqa: BLE001 -- the divergence refuses with the generic route
+                pass
         return Verdict(
             DIVERGED, ahead, behind, info.abbrev,
             f"land ref {branch} is {ahead} ahead of and {behind} behind {info.abbrev} and has unique local "
-            f"commits; reconcile with `git rebase {info.abbrev}` or `git merge {info.abbrev}`, then re-fire",
+            f"commits; {remedy['next_action']}",
+            remedy,
         )
+    if not mutate:
+        return Verdict(BEHIND, 0, behind, info.abbrev)
     try:
         return _fast_forward(root, branch, info.abbrev, info.remote_name, info.ref_path, behind)
     except Exception:  # noqa: BLE001

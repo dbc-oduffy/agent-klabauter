@@ -60,6 +60,13 @@ async def _spin(n=40):
         await asyncio.sleep(0)
 
 
+async def _until(pred, timeout=10.0):
+    end = time.time() + timeout
+    while not pred():
+        assert time.time() < end, "condition not reached"
+        await asyncio.sleep(0.01)
+
+
 def _router(fake, tmp_path, monkeypatch, steer=True):
     monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR: {}})
     monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
@@ -169,7 +176,7 @@ def test_after_the_bound_a_never_echoing_inflight_item_is_abandoned_and_the_held
         first = asyncio.create_task(_send(r, "one"))
         await _spin()
         resp = await _send(r, "two")
-        await asyncio.sleep(0.07)
+        await _until(lambda: 'INFLIGHT-AGED' in _log(tmp_path) and not r.outbox[NAME]['held'] and len(fake.queue) == 2)
         log = _log(tmp_path)
         assert resp["held"] is True and "INFLIGHT-AGED" in log and pr.AGED_OUTCOME in log
         assert r.outbox[NAME]["held"] == [] and len(fake.steers) == 2
@@ -308,7 +315,213 @@ def test_send_cli_prints_the_delivery_time_on_a_held_reply(monkeypatch, capsys):
     send = _load("unimatrix-send.py", "unimatrix_send_held_steer")
     by = time.mktime(time.strptime("2026-12-03 21:30:15", "%Y-%m-%d %H:%M:%S"))
     line = send.held_line("codex-a", {"pending": 2, "oldest_age_s": 5, "deliver_by": by})
-    assert line == "held for codex-a: 2 pending, oldest 5s, delivers by 21:30:15 (next turn start)"
+    assert line == "held for codex-a: 2 pending, oldest 5s, not yet read; hold ages out at 21:30:15"
     assert send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0}) == "held for codex-a: 1 pending, oldest 0s"
     aged = send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0, "outcomes": {"a": "inflight-aged-undelivered"}})
-    assert aged.endswith("; 1 earlier undelivered (inflight-aged-undelivered)")
+    assert aged.endswith("; 1 earlier not handed off (inflight-aged-undelivered)")
+    late = send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0, "outcomes": {"a": pr.LATE_OUTCOME},
+                                      "late_latency_s": {"a": 139.2}})
+    assert late == "held for codex-a: 1 pending, oldest 0s; a queued late, not seen (139.2s)"
+    assert "not handed off" not in late
+    bare = send.held_line("codex-a", {"pending": 0, "oldest_age_s": 0, "outcomes": {"a": pr.LATE_OUTCOME}})
+    assert bare.endswith("; a queued late, not seen") and "not handed off" not in bare
+    mixed = send.held_line("codex-a", {"pending": 0, "oldest_age_s": 0,
+                                       "outcomes": {"a": pr.LATE_OUTCOME, "b": pr.AGED_OUTCOME},
+                                       "late_latency_s": {"a": 427.7}})
+    assert "; 1 earlier not handed off (inflight-aged-undelivered)" in mixed
+    assert mixed.endswith("; a queued late, not seen (427.7s)")
+    assert pr.LATE_OUTCOME.startswith(send._LATE_OUTCOME_PREFIX)
+    assert not pr.AGED_OUTCOME.startswith(send._LATE_OUTCOME_PREFIX)
+
+
+def test_a_late_echo_after_age_out_reconciles_to_delivered_late_and_the_held_line_drops_it(tmp_path, monkeypatch):
+    send = _load("unimatrix-send.py", "unimatrix_send_late_echo")
+
+    async def go():
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.3)
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        resp = await _send(r, "two")
+        await _until(lambda: r.outbox[NAME]['failed'] and r.outbox[NAME]['inflight'] is not None)
+        box = r.outbox[NAME]
+        aged_id = box["failed"][0]
+        assert box["outcomes"] == {aged_id: pr.AGED_OUTCOME}
+        assert "1 earlier not handed off" in send.held_line(NAME, {**r.codex_pending(NAME), "pending": 1})
+        newer = box["inflight"]
+        assert newer is not None and not newer["echoed"]
+        await fake.run_turn()
+        await first
+        pend = r.codex_pending(NAME)
+        assert pend["outcomes"] == {aged_id: pr.LATE_OUTCOME}
+        assert pend["failed"] == [] and aged_id not in box["failed"]
+        assert pend["late_latency_s"][aged_id] >= 0.3
+        line = send.held_line(NAME, pend)
+        assert "not handed off" not in line
+        assert f"{aged_id} queued late, not seen ({pend['late_latency_s'][aged_id]}s)" in line
+        assert box["inflight"] is newer and not newer["echoed"]
+        assert f" INJECTED {NAME} {aged_id} " in _log(tmp_path) and "echo=" in _log(tmp_path)
+        await _drain(r)
+        assert resp["held"] is True
+
+    asyncio.run(go())
+
+
+def test_a_duplicate_echo_does_not_double_reconcile_or_touch_the_newer_inflight_item(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.3)
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        await _send(r, "two")
+        await _until(lambda: r.outbox[NAME]['failed'] and r.outbox[NAME]['inflight'] is not None)
+        box = r.outbox[NAME]
+        aged_id = box["failed"][0]
+        newer = box["inflight"]
+        await fake.run_turn()
+        await first
+        latency = r.codex_pending(NAME)["late_latency_s"][aged_id]
+        box["failed"].append("other")
+        box["outcomes"]["other"] = pr.AGED_OUTCOME
+        stale = {"msgs": [{"id": aged_id, "received": time.time() - 999, "sender": "g-em", "text": "one"}],
+                 "echoed": False, "received": time.time() - 999}
+        r._on_echo(NAME, stale)
+        r._on_echo(NAME, stale)
+        pend = r.codex_pending(NAME)
+        assert pend["outcomes"][aged_id] == pr.LATE_OUTCOME and pend["outcomes"]["other"] == pr.AGED_OUTCOME
+        assert pend["failed"] == ["other"]
+        assert pend["late_latency_s"][aged_id] == latency
+        assert box["inflight"] is newer and not newer["echoed"]
+        await _drain(r)
+
+    asyncio.run(go())
+
+
+def test_one_echo_covering_two_aged_ids_reconciles_each_once(tmp_path, monkeypatch):
+    r = _router(Fake(steer_result=None), tmp_path, monkeypatch)
+    now = time.time()
+    box = {"inflight": None, "held": [], "failed": ["a", "b", "c"], "outcomes": {i: pr.AGED_OUTCOME for i in "abc"}}
+    r.outbox[NAME] = box
+    item = {"msgs": [{"id": "a", "received": now - 400}, {"id": "b", "received": now - 300}], "echoed": True}
+    r._reconcile_late(NAME, box, item, now)
+    pend = r.codex_pending(NAME)
+    assert pend["failed"] == ["c"]
+    assert pend["outcomes"] == {"a": pr.LATE_OUTCOME, "b": pr.LATE_OUTCOME, "c": pr.AGED_OUTCOME}
+    assert pend["late_latency_s"] == {"a": 400.0, "b": 300.0}
+    r._reconcile_late(NAME, box, item, now + 5)
+    assert r.codex_pending(NAME)["late_latency_s"] == {"a": 400.0, "b": 300.0}
+
+
+def _lookup(home, key):
+    ms = pr._core_module("message_status")
+    return ms.lookup(key, settings_home=home)
+
+
+def test_the_durable_journal_records_aged_then_late_then_harvested_and_lookup_keeps_the_latency(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    ms = pr._core_module("message_status")
+
+    def rows(key):
+        import json
+        path = ms.codex_outcomes_path(home)
+        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if key in x] if path.exists() else []
+
+    async def go():
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.3)
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        await _send(r, "two")
+        box = r.outbox[NAME]
+        await _until(lambda: box["failed"] and box["inflight"] is not None)
+        aged_id = box["failed"][0]
+        await r._journal_flush()
+        aged_rows = [x for x in rows(aged_id) if x.get("outcome") == pr.AGED_OUTCOME]
+        assert len(aged_rows) == 1 and "late_latency_s" not in aged_rows[0]
+        assert _lookup(home, aged_id)["detail"]["outcome"] == pr.AGED_OUTCOME
+        await fake.run_turn()
+        await _until(lambda: box.get("late_latency_s"))
+        await r._journal_flush()
+        latency = box["late_latency_s"][aged_id]
+        late = [x for x in rows(aged_id) if x["event"] == "injected" and x.get("outcome") == pr.LATE_OUTCOME]
+        assert len(late) == 1 and late[0]["late_latency_s"] == latency and "response" not in late[0]
+        await first
+        await _until(lambda: _lookup(home, aged_id)["state"] == "replied")
+        done = _lookup(home, aged_id)
+        assert done["detail"]["event"] == "harvested"
+        assert done["detail"]["outcome"] == pr.LATE_OUTCOME and done["detail"]["late_latency_s"] == latency
+        assert [x["event"] for x in rows(aged_id) if x.get("outcome")] == ["held", "injected", "harvested"]
+        await _drain(r)
+
+    asyncio.run(go())
+
+
+def test_one_adapter_reply_after_a_duplicate_echo_injects_once_and_harvests_both_aged_ids(tmp_path, monkeypatch):
+    async def go():
+        r = _router(Fake(steer_result=None), tmp_path, monkeypatch)
+        now = time.time()
+        newer = {"msgs": [{"id": "n", "received": now}], "echoed": False, "received": now}
+        box = {"inflight": newer, "held": [], "failed": ["a", "b", "x"],
+               "outcomes": {i: pr.AGED_OUTCOME for i in ("a", "b", "x")},
+               "p": {}}
+        r.outbox[NAME] = box
+        events = []
+        r._journal_codex = lambda peer, ids, event, detail=None: events.append((event, list(ids), detail))
+
+        async def wait(peer, ids, event, detail=None):
+            events.append((event, list(ids), detail))
+        r._journal_codex_wait = wait
+        item = {"msgs": [{"id": "a", "received": now - 15.0}, {"id": "b", "received": now - 10.0}],
+                "text": "t", "echoed": False, "received": now - 15.0}
+
+        async def adapter(p, text):
+            p["on_echoed"]()
+            p["on_echoed"]()
+            return "the reply"
+        r.adapters["codex"] = adapter
+        reply = await r._run_codex_item(NAME, item)
+        assert reply == "the reply"
+        assert [e for e, _, _ in events if e == "injected"] == ["injected", "injected"]  # plain row, then the late row
+        plain = [x for x in events if x[0] == "injected" and x[2] is None]
+        late = [x for x in events if x[0] == "injected" and x[2]]
+        assert len(plain) == 1 and len(late) == 1 and late[0][1] == ["a", "b"]
+        harvested = [x for x in events if x[0] == "harvested"]
+        assert len(harvested) == 1 and harvested[0][1] == ["a", "b"]
+        lat = {i: d["late_latency_s"] for i, d in harvested[0][2].items()}
+        assert 14.9 <= lat["a"] <= 16.0 and 9.9 <= lat["b"] <= 11.0
+        assert box["inflight"] is newer and not newer["echoed"]
+        assert box["failed"] == ["x"] and box["outcomes"]["x"] == pr.AGED_OUTCOME
+
+    asyncio.run(go())
+
+
+def test_an_adapter_reply_with_no_echo_harvests_without_a_late_row_or_latency(tmp_path, monkeypatch):
+    async def go():
+        r = _router(Fake(steer_result=None), tmp_path, monkeypatch)
+        now = time.time()
+        box = {"inflight": None, "held": [], "failed": ["a", "b"],
+               "outcomes": {"a": pr.AGED_OUTCOME, "b": pr.AGED_OUTCOME}, "p": {}}
+        r.outbox[NAME] = box
+        events = []
+        r._journal_codex = lambda peer, ids, event, detail=None: events.append((event, list(ids), detail))
+
+        async def wait(peer, ids, event, detail=None):
+            events.append((event, list(ids), detail))
+        r._journal_codex_wait = wait
+        item = {"msgs": [{"id": "a", "received": now - 15.0}, {"id": "b", "received": now - 10.0}],
+                "text": "t", "echoed": False, "received": now - 15.0}
+
+        async def adapter(p, text):
+            return "the reply"
+        r.adapters["codex"] = adapter
+        assert await r._run_codex_item(NAME, item) == "the reply"
+        assert [e for e, _, _ in events] == ["harvested"] and events[0][1] == ["a", "b"] and not events[0][2]
+        assert not box.get("late_latency_s")
+        assert box["outcomes"] == {"a": pr.AGED_OUTCOME, "b": pr.AGED_OUTCOME} and box["failed"] == ["a", "b"]
+
+    asyncio.run(go())

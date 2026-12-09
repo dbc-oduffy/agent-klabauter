@@ -113,7 +113,7 @@ def test_spawn_failure_with_session_id_raises_and_discards(tmp_path: Path, monke
     assert not [p for p in reg.glob("*.json")]
 
 
-def test_a_waited_fire_of_a_chaining_run_starts_its_child_through_the_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_waited_fire_of_a_chaining_run_stamps_its_child_due_and_starts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.workflow_fire.tests.test_fire import _chained_child, _stage_run
 
     monkeypatch.setattr(fire, "resolve_plugin_dir", lambda: str(tmp_path))
@@ -135,8 +135,11 @@ def test_a_waited_fire_of_a_chaining_run_starts_its_child_through_the_launcher(t
         session_id="33333333-3333-4333-8333-333333333333", wait=True,
     )
     assert record["outcome"] == "chained"
-    assert record["chained"]["child_run_id"] == child and record["chained"]["started"] is True
-    assert len(launched) == 1 and child in launched[0]
+    assert record["chained"]["child_run_id"] == child
+    assert record["chained"]["due"] is True and record["chained"]["started"] is False
+    assert launched == []
+    stamp = fire.start_due_chained_child(repo, record)
+    assert stamp["started"] is True and len(launched) == 1 and child in launched[0]
 
 
 def test_prompt_never_inlines_json_and_forward_slashes_windows_paths() -> None:

@@ -31,7 +31,37 @@ def refresh_and_notify(path: Path) -> dict | None:
     if not isinstance(record, dict):
         return None
     target = record.get("notify_to")
-    return refresh_record(path, record, notify=bool(target) and not recipient_ended(target))
+    refreshed = refresh_record(path, record, notify=bool(target) and not recipient_ended(target))
+    return start_if_due(path, refreshed)
+
+
+def start_if_due(path: Path, record: dict) -> dict:
+    """Finalizer entry: start the record's due chained child once; return the record, restamped when a start was attempted."""
+    return _start_due_child(path, record) if _chained_due(record) else record
+
+
+def _chained_due(record) -> bool:
+    """True when the record's chained child is stamped due, unstarted, has not already failed its one start attempt, and names a repo to start in."""
+    chained = record.get("chained") if isinstance(record, dict) else None
+    return (isinstance(chained, dict) and bool(chained.get("due")) and not chained.get("started")
+            and not chained.get("start_error") and bool(record.get("repo_root")))
+
+
+def _start_due_child(path: Path, record: dict) -> dict:
+    """Start the record's due chained child once, under the record's kernel lock; a busy lock skips until the next tick."""
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    try:
+        with held_lock(path.resolve(), timeout=0, holder_label="workflow.fire chained child start"):
+            current = fire._read_record(path) or record
+            if not _chained_due(current):
+                return current
+            stamp = fire.start_due_chained_child(Path(current["repo_root"]), current)
+            if stamp is None:
+                return current
+            return fire._write_record(path, {**current, "chained": stamp})
+    except LockTimeout:
+        return record
 
 
 def recipient_ended(target: str) -> bool:
@@ -50,14 +80,21 @@ def recipient_ended(target: str) -> bool:
 
 
 def _pending(record) -> bool:
-    if not isinstance(record, dict) or record.get("notified_at"):
+    if not isinstance(record, dict):
+        return False
+    state = record.get("state")
+    if state == "exited" and _chained_due(record):
+        return True
+    if record.get("notified_at"):
         return False
     target = record.get("notify_to")
-    state = record.get("state")
     if state == "running":
         if type(record.get("pid")) is not int or record["pid"] <= 0:
             return False
         return bool(target) or (
+            record.get("executor") != "headless" and bool(record.get("run_id")) and bool(record.get("log_path"))
+            and not fire._pid_alive(record["pid"])
+        ) or (
             record.get("executor") == "headless" and record.get("backend") == "codex"
             and all(isinstance(value := record.get(key), str) and value
                     for key in ("caller_session_id", "registration_generation", "run_id"))
@@ -66,7 +103,7 @@ def _pending(record) -> bool:
 
 
 def on_idle_tick(repos, *, clock=time.monotonic) -> bool:
-    """Observe pending deliveries and owner-bound Codex status once per second, without spawning a process.
+    """Observe pending deliveries and owner-bound Codex status once per second. The tick spawns at most one chained-child fire per parent, through ``fire.start_due_chained_child``.
 
     Returns whether pending work needs the warm engine kept alive. Discovery
     advances one bounded directory batch per tick, rotating repos. One active

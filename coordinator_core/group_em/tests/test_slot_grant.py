@@ -96,6 +96,124 @@ def test_expired_not_granted_but_record_returned(env) -> None:
     assert granted is False and record is not None
 
 
+def _as_grantee(env) -> None:
+    env["mp"].setenv("COORDINATOR_SESSION_ID", PEER)
+
+
+def _receipts(env):
+    return list((env["dir"] / "slot-receipts").rglob("*.json"))
+
+
+def test_issue_carries_slot_id(env) -> None:
+    first, second = _issue(env).record["slot_id"], _issue(env).record["slot_id"]
+    assert first and second and first != second
+
+
+def test_late_delivered_grant_still_starts_slot(env) -> None:
+    _issue(env, ttl_minutes=1)
+    _as_grantee(env)
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120)[0] is True
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120 + slot_grant.START_WINDOW_S - 1)[0] is True
+
+
+def test_receipt_window_elapsed_ungranted(env) -> None:
+    _issue(env, ttl_minutes=1)
+    _as_grantee(env)
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120)[0] is True
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120 + slot_grant.START_WINDOW_S)[0] is False
+
+
+def test_first_read_past_ttl_ceiling_ungranted(env) -> None:
+    _issue(env, ttl_minutes=1)
+    _as_grantee(env)
+    late = NOW + slot_grant.TTL_CEILING_MINUTES * 60 + 1
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], late)[0] is False
+    assert _receipts(env) == []
+
+
+def test_non_grantee_caller_writes_no_receipt_and_nominal_applies(env) -> None:
+    _issue(env, ttl_minutes=1)
+    assert _check(env, now=NOW + 120)[0] is False
+    assert _receipts(env) == []
+    _as_grantee(env)
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 30)[0] is True
+    assert len(_receipts(env)) == 1
+
+
+def test_other_session_env_writes_no_receipt(env) -> None:
+    _issue(env, ttl_minutes=1)
+    env["mp"].setenv("COORDINATOR_SESSION_ID", "intruder-sid")
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120)[0] is False
+    assert _receipts(env) == []
+
+
+def test_issue_sweeps_expired_receipts(env) -> None:
+    _issue(env)
+    _as_grantee(env)
+    slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 10)
+    stale = _receipts(env)[0]
+    env["mp"].setenv("COORDINATOR_SESSION_ID", HOLDER)
+    later = NOW + slot_grant.TTL_CEILING_MINUTES * 60 + slot_grant.START_WINDOW_S + 100
+    slot_grant.issue_slot_grant(PEER, "run-b", 4096, "slot ruled", directory=env["dir"], now=later)
+    assert not stale.exists()
+
+
+def test_first_receipt_wins(env) -> None:
+    _issue(env, ttl_minutes=1)
+    _as_grantee(env)
+    slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 10)
+    slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 500)
+    assert json.loads(_receipts(env)[0].read_text())["received_at"] == slot_grant._iso(NOW + 10)
+
+
+def test_malformed_receipt_ungranted_never_raises(env) -> None:
+    _issue(env)
+    _as_grantee(env)
+    slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 10)
+    _receipts(env)[0].write_text("{not json")
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 20)[0] is False
+
+
+def test_receipt_write_failure_falls_back_to_nominal(env) -> None:
+    _issue(env, ttl_minutes=1)
+    _as_grantee(env)
+    slot_id = json.loads(_files(env)[0].read_text())["slot_id"]
+    folder = slot_grant._receipt_path(PEER, slot_id, env["dir"]).parent
+    folder.mkdir(parents=True)
+    folder.chmod(0o500)
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 30)[0] is True
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120)[0] is False
+    folder.chmod(0o700)
+
+
+def test_pre_change_record_without_slot_id_keeps_nominal_rule(env) -> None:
+    _issue(env, ttl_minutes=1)
+    path = _files(env)[0]
+    rec = json.loads(path.read_text())
+    rec.pop("slot_id")
+    path.write_text(json.dumps(rec))
+    _as_grantee(env)
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 30)[0] is True
+    assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 120)[0] is False
+    assert _receipts(env) == []
+
+
+def test_revoke_and_reissue_remove_receipt(env) -> None:
+    _issue(env)
+    _as_grantee(env)
+    slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 10)
+    assert len(_receipts(env)) == 1
+    env["mp"].setenv("COORDINATOR_SESSION_ID", HOLDER)
+    _issue(env)
+    assert _receipts(env) == []
+    _as_grantee(env)
+    slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 10)
+    assert len(_receipts(env)) == 1
+    env["mp"].setenv("COORDINATOR_SESSION_ID", HOLDER)
+    slot_grant.revoke_slot_grant(PEER, RUN, directory=env["dir"])
+    assert _receipts(env) == []
+
+
 def test_ttl_above_ceiling_refused_at_issue(env) -> None:
     assert _issue(env, ttl_minutes=slot_grant.TTL_CEILING_MINUTES + 1).reason == slot_grant.TTL_OUT_OF_RANGE
 

@@ -92,8 +92,31 @@ from typing import NamedTuple, Pattern
 DEFAULT_HEADING = "Tasks"
 DEFAULT_INFO_STRING = "yaml plan-tasks"
 
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _NEXT_HEADING_RE = re.compile(r"^##\s+\S", re.MULTILINE)
+
+
+def _blank_comments(source: str) -> str:
+    """`source` with every `<!-- ... -->` span replaced by spaces of the same length.
+
+    Trap: `re.sub(r"<!--.*?-->", ...)` rescans to the end of the text from every unclosed `<!--`
+    (quadratic); once no `-->` remains, no later `<!--` can close either, so the scan stops there.
+    """
+    out = []
+    pos = 0
+    while True:
+        start = source.find("<!--", pos)
+        if start < 0:
+            break
+        end = source.find("-->", start + 4)
+        if end < 0:
+            break
+        out.append(source[pos:start])
+        out.append(" " * (end + 3 - start))
+        pos = end + 3
+    if not out:
+        return source
+    out.append(source[pos:])
+    return "".join(out)
 
 
 class LocateStatus(str, Enum):
@@ -158,7 +181,7 @@ def locate_fenced_block(
     fence_re = _compile_fence_re(info_string)
     heading_re = _compile_heading_re(heading)
 
-    scan_text = _HTML_COMMENT_RE.sub(lambda m: " " * len(m.group(0)), source)
+    scan_text = _blank_comments(source)
 
     all_fences = fence_re.findall(scan_text)
     if len(all_fences) == 0:

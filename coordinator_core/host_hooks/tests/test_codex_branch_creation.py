@@ -88,3 +88,87 @@ def test_every_codex_command_shape_reaches_the_shared_chain(repo, monkeypatch, k
     out = shim.decide("codex", {"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "exec_command",
                                 "tool_input": {key: "git worktree add ../wt-x HEAD"}, "cwd": str(repo)})
     assert _denied(out)
+
+
+def _clone(path, with_marker=True):
+    import subprocess
+
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    if with_marker:
+        (path / ".coordinator-local").mkdir()
+    return path
+
+
+def test_command_cwd_not_session_root_decides_the_repo(repo, tmp_path):
+    foreign = _clone(tmp_path / "fresh-clone", with_marker=False)
+    assert not _denied(_run(repo, "cd %s && git push origin topic-y" % foreign))
+    assert not _denied(_run(repo, "git -C %s push origin topic-y" % foreign))
+    assert _denied(_run(foreign, "cd %s && git push origin topic-y" % repo))
+    assert _denied(_run(foreign, "git -C %s checkout -b topic" % repo))
+
+
+def _mirror_registry(monkeypatch, dests):
+    from coordinator_core.bash_guards import block_noncanonical_branch_creation as bash_guard
+
+    monkeypatch.setattr(bash_guard, "_registered_publish_dests", lambda: [str(d) for d in dests])
+    monkeypatch.setattr(bash_guard, "resolve_git_root", lambda cwd=None: str(cwd))
+
+
+def test_candidate_admitted_in_publish_mirror_and_sharing_clone(repo, tmp_path, monkeypatch):
+    import subprocess
+
+    url = "https://example.invalid/pub.git"
+    mirror = _clone(tmp_path / "mirror")
+    clone = _clone(tmp_path / "clone")
+    for path in (mirror, clone):
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True)
+    _mirror_registry(monkeypatch, [mirror])
+    for where in (mirror, clone):
+        assert not _denied(_run(repo, "cd %s && git push origin HEAD:refs/heads/candidate" % where))
+        assert not _denied(_run(where, "git switch -c candidate"))
+    assert _denied(_run(clone, "git push origin topic-y"))
+
+
+def test_candidate_admitted_from_published_engine_shape_via_doe_repo_setup(repo, tmp_path, monkeypatch):
+    import subprocess
+    from coordinator_core.bash_guards import block_noncanonical_branch_creation as bash_guard
+
+    engine = tmp_path / "engine" / "coordinator_core" / "bash_guards"
+    engine.mkdir(parents=True)
+    assert not (engine.parents[1] / "setup").exists()
+    monkeypatch.setattr(bash_guard, "__file__", str(engine / "block_noncanonical_branch_creation.py"))
+    mirror = _clone(tmp_path / "agent-coordinator")
+    subprocess.run(["git", "-C", str(mirror), "remote", "add", "origin",
+                    "https://github.com/example/agent-coordinator.git"], check=True)
+    clone = _clone(tmp_path / "release-clone")
+    subprocess.run(["git", "-C", str(clone), "remote", "add", "origin",
+                    "git@github.com:Example/agent-coordinator"], check=True)
+    ordinary = _clone(tmp_path / "work")
+    subprocess.run(["git", "-C", str(ordinary), "remote", "add", "origin",
+                    "https://github.com/example/unrelated.git"], check=True)
+    doe = tmp_path / "coordinator-content-repo"
+    (doe / "setup").mkdir(parents=True)
+    (doe / "setup" / "publish-targets.portable").write_text(
+        "agent-coordinator|flat-mirror|dist|%s|\n" % mirror)
+    monkeypatch.delenv("PORTABLE_TARGETS_FILE", raising=False)
+    monkeypatch.setattr(bash_guard, "_machine_local_registry", lambda: {"repos.content_root": str(doe)})
+    monkeypatch.setattr(bash_guard, "resolve_git_root", lambda cwd=None: str(cwd))
+    assert str(mirror) in bash_guard._registered_publish_dests()
+    assert not _denied(_run(clone, "git push origin HEAD:refs/heads/candidate"))
+    assert _denied(_run(clone, "git push origin topic-y"))
+    assert _denied(_run(ordinary, "git push origin HEAD:refs/heads/candidate"))
+
+
+def test_candidate_still_refused_in_ordinary_repo(repo, tmp_path, monkeypatch):
+    import subprocess
+
+    mirror = _clone(tmp_path / "mirror")
+    subprocess.run(["git", "-C", str(mirror), "remote", "add", "origin", "https://example.invalid/pub.git"], check=True)
+    ordinary = _clone(tmp_path / "work")
+    subprocess.run(["git", "-C", str(ordinary), "remote", "add", "origin", "https://example.invalid/other.git"], check=True)
+    _mirror_registry(monkeypatch, [mirror])
+    assert _denied(_run(ordinary, "git push origin HEAD:refs/heads/candidate"))
+    assert _denied(_run(repo, "git -C %s checkout -b candidate" % ordinary))
+    _mirror_registry(monkeypatch, [])
+    assert _denied(_run(mirror, "git push origin HEAD:refs/heads/candidate"))

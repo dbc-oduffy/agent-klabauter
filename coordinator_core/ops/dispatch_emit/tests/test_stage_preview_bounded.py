@@ -1,0 +1,112 @@
+"""`dispatch.stage_preview` renders a run's effective briefs into scratch without touching run state, and pins its inputs for a parity check."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_stage, stage_preview_op
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
+from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL
+
+PRIOR = "ask-20261015T000000-aaaaaa"
+RUN = "ask-20261015T000001-bbbbbb"
+NOTE = "Check the streaming edge case in pkg/a.py before exporting."
+
+
+def _tree(root: Path, skip: str) -> dict:
+    return {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and skip not in p.relative_to(root).as_posix()
+    }
+
+
+@pytest.fixture
+def world(tmp_path):
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    (tmp_path / PLAN_REL).write_text(PLAN, encoding="utf-8", newline="\n")
+    write_run_scripts(tmp_path, RUN)
+    prior = tmp_path / RECORD_DIR_ROOT / PRIOR
+    prior.mkdir(parents=True)
+    (prior / "notes.jsonl").write_text(json.dumps({"note": NOTE, "at": "2026-10-15T00:00:00Z"}) + "\n", encoding="utf-8")
+    record = tmp_path / RECORD_DIR_ROOT / RUN
+    record.mkdir(parents=True)
+    (record / "run.json").write_text(json.dumps({"resumed_from": PRIOR}), encoding="utf-8")
+    (record / "halted.json").write_text(json.dumps({"status": "halted", "halted": "x", "plan": PLAN_REL}), encoding="utf-8")
+    (record / "kept.json").write_text("{}", encoding="utf-8")
+    (record / "resume-script.workflow.mjs").write_text("// script\n", encoding="utf-8")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_preview_leaves_state_identical_and_writes_only_under_its_scratch_dir(world):
+    before = _tree(world, "scratch/stage-preview")
+    out = stage_preview_op.preview(world, {"run_id": RUN})
+    assert out["ok"], out
+    assert out["state_hashes"]["identical"] is True
+    assert _tree(world, "scratch/stage-preview") == before
+    assert {r["row_id"] for r in out["rows"]} == {"C1", "C2", "C3"}
+    for r in out["rows"]:
+        assert r["brief_path"].startswith(f"scratch/stage-preview/{RUN}/")
+        assert hashlib.sha256((world / r["brief_path"]).read_bytes()).hexdigest() == r["brief_sha256"]
+        assert isinstance(r["register_rows"], list)
+    assert not (world / RECORD_DIR_ROOT / RUN / "manifest.json").exists()
+    assert "token" not in json.dumps(out["state_hashes"]["after"]["run-token"]).replace("run-token", "")
+
+
+def test_a_revise_note_appears_in_the_brief_of_the_row_it_touches_and_no_other(world):
+    out = stage_preview_op.preview(world, {"run_id": RUN})
+    briefs = {r["row_id"]: (world / r["brief_path"]).read_text(encoding="utf-8") for r in out["rows"]}
+    assert NOTE in briefs["C1"]
+    assert NOTE not in briefs["C2"] and NOTE not in briefs["C3"]
+
+
+def test_the_receipt_pins_digests_selection_and_renderer_identity(world):
+    receipt = stage_preview_op.preview(world, {"run_id": RUN})["receipt"]
+    assert receipt["requirements_digest"] and receipt["plan_digest"]
+    assert sorted(receipt["selection"]["rows"]) == ["C1", "C2", "C3"]
+    assert receipt["renderer"]["module"] == "coordinator_core.ops.dispatch_emit.ask_stage"
+    assert receipt["renderer"]["source_sha256"] == hashlib.sha256(Path(ask_stage.__file__).read_bytes()).hexdigest()
+
+
+def test_preview_briefs_equal_the_briefs_the_real_stage_writes_under_identical_inputs(world):
+    preview = {r["row_id"]: r["brief_sha256"] for r in stage_preview_op.preview(world, {"run_id": RUN})["rows"]}
+    manifest = ask_stage.stage(world, run_id=RUN, plan_rel=PLAN_REL)
+    real = {r.id: hashlib.sha256((world / r.brief_path).read_bytes()).hexdigest() for r in manifest.rows}
+    assert preview == real
+
+
+def test_verify_reports_parity_while_every_pin_holds_and_no_parity_once_one_changed(world):
+    stage_preview_op.preview(world, {"run_id": RUN})
+    same = stage_preview_op.preview(world, {"run_id": RUN, "verify": True})
+    assert same["parity"] == stage_preview_op.PARITY and same["changed"] == []
+    (world / PLAN_REL).write_text(PLAN + "\nan edit\n", encoding="utf-8")
+    moved = stage_preview_op.preview(world, {"run_id": RUN, "verify": True})
+    assert moved["parity"] == stage_preview_op.NO_PARITY and "plan_digest" in moved["changed"]
+
+
+def test_a_changed_requirement_register_is_no_parity(world):
+    stage_preview_op.preview(world, {"run_id": RUN})
+    (world / RECORD_DIR_ROOT / PRIOR / "notes.jsonl").write_text(
+        json.dumps({"note": "another", "at": "2026-10-16T00:00:00Z"}) + "\n", encoding="utf-8"
+    )
+    moved = stage_preview_op.preview(world, {"run_id": RUN, "verify": True})
+    assert moved["parity"] == stage_preview_op.NO_PARITY and "requirements_digest" in moved["changed"]
+
+
+def test_preview_dispatches_nothing_and_refuses_an_unsafe_run_id(world, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import emit
+
+    def boom(*a, **k):
+        raise AssertionError("preview dispatched")
+
+    monkeypatch.setattr(emit, "emit_script", boom)
+    assert stage_preview_op.preview(world, {"run_id": RUN})["ok"]
+    assert stage_preview_op.preview(world, {"run_id": "../x"})["ok"] is False
+    assert (world / RECORD_DIR_ROOT / RUN / "resume-script.workflow.mjs").read_text(encoding="utf-8") == "// script\n"

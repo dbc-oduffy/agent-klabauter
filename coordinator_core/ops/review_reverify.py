@@ -104,6 +104,9 @@ Optional ``export_failing_path`` names a saved ``clean_overlay_verify --export-r
 from its reds (green with peer dirt removed) and not otherwise skipped lands in ``peer_dirt``, never reverted
 or ``unattributed``. A missing or invalid file sets ``export_unmeasured`` and classes nothing. ``peer_dirt``
 is merged into the record.
+Overlay-only red (revert mode): one batched ``_rerun_alone`` over the still-red ids, ``owned_red`` and ``not_base_red``
+included, runs once on the live tree; a green id lands in ``overlay_only`` and leaves ``owned_red`` / ``not_base_red``,
+so a red that exists only in the verdict overlay never blocks.
 Mirror-only red (revert mode): a failing id with an empty ``failing_output`` message (absent ``failing_output``
 counts as empty), or one in optional ``leg_passed`` (ids the run's own test leg passed), that passes when
 ``_rerun_alone`` runs it in the real tree is a mirror artefact, not a verdict on the run: it lands in
@@ -211,7 +214,7 @@ def _fail(message: str, revert: bool, probe: Optional[str] = None) -> dict:
     if revert:
         return {
             "reverted": [], "unattributed": [], "pre_existing": [], "owned_red": [], "peer_dirt": [],
-            "kept": [], "flaky": [], "record": None, "error": message,
+            "kept": [], "flaky": [], "overlay_only": [], "record": None, "error": message,
         }
     return {"edited": [], "created": [], "snapshot": None, "error": message}
 
@@ -1620,6 +1623,48 @@ def _present_comments(repo_root: Path, found: list, heads: Dict[str, str]) -> Li
     return rows
 
 
+_BARE_VERDICT = re.compile(r"^[\W_]*(?:FAILED|ERROR|failed|error)?[\W_]*$")
+
+
+def _no_detail(text: object) -> bool:
+    """True when a failing node's failure text (leg_reporter's ``msg``: the crash message, else the tail of
+    ``longreprtext``) is empty or only a bare FAILED/ERROR token: pytest gave no verdict to read."""
+    return _BARE_VERDICT.match(str(text or "").strip()) is not None
+
+
+def _verdict_context(repo_root: Path, context: object) -> dict:
+    """The invocation record an indeterminate node carries: ``argv``, ``cwd``, ``pythonpath`` and ``overlay_root``
+    as the caller supplied them; ``cwd`` falls back to the repo root and ``pythonpath`` to this process's."""
+    ctx = context if isinstance(context, dict) else {}
+    argv = ctx.get("argv")
+    return {
+        "argv": [str(a) for a in argv] if isinstance(argv, (list, tuple)) else [],
+        "cwd": str(ctx.get("cwd") or repo_root),
+        "pythonpath": str(ctx["pythonpath"]) if ctx.get("pythonpath") is not None else os.environ.get("PYTHONPATH", ""),
+        "overlay_root": str(ctx.get("overlay_root") or ""),
+    }
+
+
+def _leaked_fixtures(repo_root: Path, ids: List[str], overlay_root: str, exempt: Set[str]) -> List[str]:
+    """The ``ids`` whose test file exists in neither the worktree nor the run overlay and is not tracked at HEAD: a
+    file a test wrote into a shared cwd or basetemp and a later collection picked up. A file in ``exempt`` (a path the
+    run edited, created or the review foreign-set names) is never a leak. Never raises."""
+    files = {n: _node_file(n) for n in ids}
+    gone = {
+        f for f in files.values()
+        if f and f not in exempt and _contained(repo_root, [f]) and not (repo_root / f).is_file()
+        and not (overlay_root and (Path(overlay_root) / f).is_file())
+    }
+    if not gone or not _head_readable(repo_root):
+        return []
+    try:
+        tracked = git_state.head_blobs(repo_root, sorted(gone))
+    except Exception:  # noqa: BLE001 -- HEAD unreadable: an unknown file is never called a leak
+        return []
+    leaked = {f for f in gone if f not in tracked}
+    return sorted(n for n, f in files.items() if f in leaked)
+
+
 def review_reverify(
     repo_root: Path,
     *,
@@ -1641,11 +1686,17 @@ def review_reverify(
     leg_passed: Optional[List[str]] = None,
     ruled_foreign: Optional[Dict[str, str]] = None,
     revise_notes: Optional[list] = None,
+    verdict_context: Optional[dict] = None,
+    setup_errors: Optional[Dict[str, str]] = None,
 ) -> dict:
     """List the review edits since the snapshot, or (``failing`` given) invert the findings those
     tests implicate; ``probe`` opens or closes the pre-review probe. ``ruled_foreign`` (``{node id: owning
     run}``) and ``revise_notes`` (parsed into the same map) are an EM's sibling-owned ruling: a ruled red the
-    run's own hunks never touch lands ``sibling_owned``, one they touch stays blocking. See the module docstring."""
+    run's own hunks never touch lands ``sibling_owned``, one they touch stays blocking. A failing node whose
+    ``failing_output`` carries no detail lands ``test_verdict_indeterminate`` (``{node: {detail, argv, cwd, pythonpath,
+    overlay_root}}``, ``verdict_context`` and ``setup_errors`` supplying the invocation and the node's collection or
+    setup error), and one whose test file is in no tree and not at HEAD lands ``fixture_leak``; both are also
+    ``foreign_red``, so neither blocks. See the module docstring."""
     if probe not in (None, "open", "close"):
         return _fail('probe must be "open" or "close"', failing is not None)
     if probe == "open" and failing is None:
@@ -1808,21 +1859,41 @@ def review_reverify(
                 export_own = {n for n in ids if n not in skip and n in export_red}
         base_measured = (failing_at_base is not None or bool(base_export_path)) and not base_unmeasured
         base_green = {n for n in ids if (base_measured or n in base_green_here) and n not in skip}
-        flaky = _rerun_alone(repo_root, [n for n in ids if n not in skip])
+        held_red = set(owned_red) | set(not_base_red)
+        still_red = [n for n in ids if n not in skip or n in held_red]
+        live_green = set(_rerun_alone(repo_root, still_red)) if still_red else set()
+        overlay_only = sorted(live_green)
+        flaky = sorted(live_green - held_red)
+        if overlay_only:
+            owned_red = [n for n in owned_red if n not in live_green]
+            not_base_red = [n for n in not_base_red if n not in live_green]
         suspect = {n for n in ids if not str((failing_output or {}).get(n) or "").strip()} | set(leg_passed or [])
         mirror_only = [n for n in flaky if n in suspect]
         skip |= set(flaky)
         base_green -= set(flaky)
+        context = _verdict_context(repo_root, verdict_context)
+        exempt = {*edited, *created_set, *outside, *foreign}
+        fixture_leak = _leaked_fixtures(repo_root, [n for n in ids if n not in skip], context["overlay_root"], exempt)
+        skip |= set(fixture_leak)
+        indeterminate = {
+            n: {"detail": str((setup_errors or {}).get(n) or ""), **context}
+            for n in ids if n not in skip and failing_output is not None and _no_detail(failing_output.get(n))
+        }
+        skip |= set(indeterminate)
+        base_green -= set(fixture_leak) | set(indeterminate)
     else:
         pre_existing, owned_red, not_base_red, renamed_node, skip, base_green = [], [], [], [], set(), set()
         to_measure, base_red, base_green_here, base_measure_error = [], set(), set(), None
         head_red, head_record, head_measure_error = set(), None, None
         peer_dirt = []
         flaky = []
+        overlay_only = []
         mirror_only = []
         export_own = set()
         ruled = {}
         foreign_leg, foreign_leg_runs = {}, {}
+        fixture_leak: List[str] = []
+        indeterminate: Dict[str, dict] = {}
     foreign_set, foreign_ids = set(foreign), []  # type: Set[str], List[str]
     foreign_node = {n for n in ids if n not in skip and n not in base_green and _node_file(n) in foreign_set}
     implication = _implication(repo_root, [n for n in ids if n not in skip and n not in foreign_node], edited, created)
@@ -1932,6 +2003,8 @@ def review_reverify(
             }
     if mirror_only:
         foreign_red = {**foreign_red, **{n: [_node_file(n)] for n in mirror_only}}
+    if fixture_leak or indeterminate:
+        foreign_red = {**foreign_red, **{n: [_node_file(n)] for n in (*fixture_leak, *indeterminate)}}
     if foreign_leg:
         foreign_red = {**foreign_red, **foreign_leg}
         foreign_red_runs = {**foreign_leg_runs, **foreign_red_runs}
@@ -2019,8 +2092,12 @@ def review_reverify(
         "owned_red": sorted(set(prior["owned_red"]) | set(owned_red)),
         "peer_dirt": sorted(set(prior["peer_dirt"]) | set(peer_dirt)),
         "flaky": sorted(set(prior["flaky"]) | set(flaky)),
+        "overlay_only": sorted(set(prior.get("overlay_only") or []) | set(overlay_only)),
         "kept": [*prior["kept"], *kept],
     }
+    if fixture_leak or indeterminate:
+        merged["fixture_leak"] = sorted({*(prior.get("fixture_leak") or []), *fixture_leak})
+        merged["test_verdict_indeterminate"] = {**(prior.get("test_verdict_indeterminate") or {}), **indeterminate}
     if base_red or base_green_here:
         old = prior.get("base_measured")
         old = old if isinstance(old, dict) else {}
@@ -2039,6 +2116,7 @@ def review_reverify(
         "owned_red": owned_red,
         "peer_dirt": peer_dirt,
         "flaky": flaky,
+        "overlay_only": overlay_only,
         "renamed_node": renamed_node,
         "recollect": sorted({_node_file(n) for n in renamed_node}),
         "ruled_pre_existing": {n: ruled[n] for n in pre_existing if n in ruled},
@@ -2046,6 +2124,8 @@ def review_reverify(
         "ruled_foreign": ruled_adopted,
         "foreign_red": foreign_red,
         "mirror_only_red": mirror_only,
+        "fixture_leak": fixture_leak,
+        "test_verdict_indeterminate": indeterminate,
         "foreign_red_runs": foreign_red_runs,
         "kept": kept,
         "foreign": foreign_ids,
@@ -2144,4 +2224,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         base_export_path=base_export_path,
         export_failing_path=export_failing_path,
         leg_passed=[str(i) for i in params["leg_passed"]] if isinstance(params.get("leg_passed"), list) else None,
+        verdict_context=params["verdict_context"] if isinstance(params.get("verdict_context"), dict) else None,
+        setup_errors={str(k): str(v) for k, v in params["setup_errors"].items()} if isinstance(params.get("setup_errors"), dict) else None,
     )

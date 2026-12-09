@@ -921,8 +921,8 @@ def compute_session_shape_gate(
             f"source={(sid_source or {}).get('source', 'unavailable')!r} "
             f"warm={(sid_source or {}).get('warm')} pid={(sid_source or {}).get('pid')}. "
             "Warm: the request carried no identity (the door sent no _session_id); "
-            "cold: no tier of COORDINATOR_SESSION_ID/CLAUDE_SESSION_ID/"
-            "CLAUDE_CODE_SESSION_ID resolved. Re-run through the cold door, or set "
+            f"cold: no tier of {'/'.join(_session_env_precedence())} resolved. "
+            "Re-run through the cold door, or set "
             "COORDINATOR_SESSION_ID to this session's own id."
         )
     # The bin module is loaded by path and can predate the `history` kwarg (same skew as above).
@@ -6012,6 +6012,50 @@ def _usage(prog: str) -> int:
     return EXIT_USAGE
 
 
+def _host_name() -> str:
+    """The host family the next_move is rendered for (`os.name`); a seam for tests."""
+    return os.name
+
+
+def _session_env_precedence() -> tuple[str, ...]:
+    """The session-identity variables the cold tier reads, in precedence order."""
+    from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+
+    return tuple(SESSION_ENV_PRECEDENCE)
+
+
+def _unresolved_identity_next_move(host: str) -> str:
+    """The recovery line for an unresolved close identity: the settings-home absolute
+    `workstream-complete-assemble brief` launcher rendered for `host`, the host's own
+    authenticated session variable, and the explicit COORDINATOR_SESSION_ID override.
+    An unresolvable settings home is named, never guessed."""
+    from coordinator_core.baton_assemble import _render_command_line
+
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        home = settings_home()
+    except Exception as exc:  # noqa: BLE001 - the refusal must still print
+        return (
+            "Cannot name the settings-home workstream-complete-assemble launcher: the "
+            f"settings home did not resolve ({type(exc).__name__}). Set "
+            "COORDINATOR_SETTINGS_HOME, then re-run `workstream-complete-assemble brief` "
+            "from the session being closed."
+        )
+    launcher = home / "bin" / ("workstream-complete-assemble.exe" if host == "nt" else "workstream-complete-assemble")
+    line = _render_command_line([str(launcher), "brief"], host)
+    override = (
+        "$env:COORDINATOR_SESSION_ID = '<this-session-id>'"
+        if host == "nt"
+        else "export COORDINATOR_SESSION_ID=<this session's id>"
+    )
+    return (
+        f"Re-run {line} from the session being closed; its identity resolves from the "
+        "host's own authenticated session variable (CODEX_THREAD_ID for Codex), or "
+        f"set the explicit override ({override}) and retry."
+    )
+
+
 def _main_brief(rest: list[str]) -> int:
     decisions: dict[str, Any] = {}
     rest, plan_arg, plan_error = take_plan_flag(rest)
@@ -6047,11 +6091,7 @@ def _main_brief(rest: list[str]) -> int:
         failure = emit(
             build_envelope(
                 narration=f"Refusing to compute a close ceremony: {exc}",
-                next_move=(
-                    "Re-run through the cold door "
-                    "(coordinator/bin/workstream-complete-assemble.cmd), or export "
-                    "COORDINATOR_SESSION_ID=<this session's id> and retry."
-                ),
+                next_move=_unresolved_identity_next_move(_host_name()),
             )
         )
         print(json.dumps(dict(failure)))

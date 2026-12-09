@@ -5,8 +5,8 @@ Usage:
   unimatrix-doctor.py
   unimatrix-doctor.py confirm <mirror-name>
 
-`confirm` reads the mirror's last delivery (its digest) and asks the far relay, over the box mux, for its
-receipt of that line: prints CONFIRMED (exit 0) or UNCONFIRMED with the reason (exit 1).
+`confirm` reads the mirror's last send (its digest) and asks the far relay, over the box mux, for its
+relay receipt of that line (handed to; never seen): prints CONFIRMED (exit 0) or UNCONFIRMED with the reason (exit 1).
 
 Prints one `problem:` line per fault and exits 1 when there is any, else 0. Never constructs a signer and
 never touches 1Password: the membership snapshot is verified offline against the pinned public key.
@@ -859,7 +859,7 @@ def mirror_entry(name, sessions_dir):
 
 
 def last_delivery(name, deliveries):
-    """The newest deliveries.jsonl row for a send to mirror `name`, or None."""
+    """The newest send-log (deliveries.jsonl) row for a send to mirror `name`, or None."""
     try:
         lines = Path(deliveries).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -876,7 +876,7 @@ def last_delivery(name, deliveries):
 
 
 def confirm(name, ctx, out, sessions_dir=None, deliveries=None, channel=None):
-    """`confirm <mirror-name>`: ask the far relay whether it holds a receipt for the last delivery to the mirror.
+    """`confirm <mirror-name>`: ask the far relay whether it holds a relay receipt for the last send to the mirror.
 
     Prints CONFIRMED or UNCONFIRMED (with the reason); returns 0 only for CONFIRMED, 1 otherwise."""
     home = ctx["roster"].settings_home()
@@ -886,14 +886,14 @@ def confirm(name, ctx, out, sessions_dir=None, deliveries=None, channel=None):
         return 1
     row = last_delivery(name, deliveries or Path(home) / "unimatrix" / "deliveries.jsonl")
     if row is None:
-        print(f"UNCONFIRMED: no delivery to {name} is recorded", file=out)
+        print(f"UNCONFIRMED: no send to {name} is recorded", file=out)
         return 1
     if not row.get("ok"):
-        print(f"UNCONFIRMED: the last delivery to {name} failed ({row.get('error')})", file=out)
+        print(f"UNCONFIRMED: the last send to {name} failed ({row.get('error')})", file=out)
         return 1
     digest = row.get("digest")
     if not digest:
-        print(f"UNCONFIRMED: the last delivery to {name} carries no digest (the bridge predates receipts)", file=out)
+        print(f"UNCONFIRMED: the last send to {name} carries no digest (the bridge predates receipts)", file=out)
         return 1
     mux = _load("unimatrix_box_mux", "lib/unimatrix_box_mux.py")
     remote = entry["unimatrixRemote"]
@@ -918,9 +918,9 @@ def confirm(name, ctx, out, sessions_dir=None, deliveries=None, channel=None):
         print("UNCONFIRMED: the far relay's receipts reply was unreadable", file=out)
         return 1
     if any(isinstance(x, dict) and x.get("digest") == digest for x in rows):
-        print(f"CONFIRMED: the far box holds a receipt for the last delivery to {name}", file=out)
+        print(f"CONFIRMED: the far box holds a relay receipt for the last send to {name} (handed to; seen not observable from this box)", file=out)
         return 0
-    print(f"UNCONFIRMED: the far box holds no receipt for the last delivery to {name}", file=out)
+    print(f"UNCONFIRMED: the far box holds no receipt for the last send to {name} (relay receipt; handed to, never seen)", file=out)
     return 1
 
 

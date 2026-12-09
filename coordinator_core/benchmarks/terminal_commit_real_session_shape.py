@@ -142,7 +142,7 @@ def build_fixture(
         "incomplete_chunks": [],
         "session_id": base.SESSION_ID,
         "inline_review": review,
-        "ledger_verdict": {"items": [{"id": "R1", "status": "met"}]},
+        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "evidence": "fixture"}]},
     }
     return repo, params
 

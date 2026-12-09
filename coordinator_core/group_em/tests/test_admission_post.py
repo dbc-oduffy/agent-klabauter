@@ -222,6 +222,17 @@ def test_start_without_peak_and_end_omit_field(tmp_path: Path, monkeypatch: pyte
     assert all("declared_peak_mb" not in x for x in _lines(tmp_path))
 
 
+def test_start_echoes_slot_id_and_other_phases_and_bad_values_omit_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _holder(monkeypatch, {"session_id": "gem", "live": True})
+    admission_post.post("START", "s1", [], directory=tmp_path, slot_id="slot-abc")
+    admission_post.post("END", "s1", [], directory=tmp_path, slot_id="slot-abc")
+    admission_post.post("START", "s1", [], directory=tmp_path, slot_id=7)
+    admission_post.post("START", "s1", [], directory=tmp_path)
+    start, end, bad, absent = _lines(tmp_path)
+    assert start["slot_id"] == "slot-abc"
+    assert "slot_id" not in end and "slot_id" not in bad and "slot_id" not in absent
+
+
 def test_invalid_peak_is_dropped_but_line_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _holder(monkeypatch, {"session_id": "gem", "live": True})
     for bad in (-1, float("nan"), float("inf"), True, "5", admission_post.MAX_PEAK_MB * 2):
@@ -281,3 +292,70 @@ def test_line_carries_box_id_of_the_home_the_directory_resolves_under(tmp_path: 
     (b,) = _lines(unstamped)
     assert a["box_id"] == "box-abc12345"
     assert b["box_id"] == "local"
+
+
+def _write_box_state(directory: Path, box: dict | None, repo: dict | None = None) -> None:
+    (directory / "box").mkdir(parents=True, exist_ok=True)
+    if box is not None:
+        (directory / "box" / "holder.json").write_text(json.dumps(box), encoding="utf-8")
+    if repo is not None:
+        (directory / "repo-record.json").write_text(json.dumps(repo), encoding="utf-8")
+
+
+def _real_holder_reads(monkeypatch, status_by_sid: dict, live_sids: set) -> None:
+    monkeypatch.setattr(nomination, "entry_status",
+                        lambda record, now=None, directory=None: {"status": status_by_sid[record["session_id"]]})
+    monkeypatch.setattr(nomination, "session_live", lambda sid: sid in live_sids)
+    monkeypatch.setattr(nomination._liveness, "_cached_registry_lookup", lambda sid: None)
+    monkeypatch.setattr(nomination.box_registry, "local_box_id", lambda *a, **k: "local")
+
+
+_BOX = {"session_id": "gem-box", "repo_root": "/r", "nominated_at": "2026-12-08T00:00:00+00:00"}
+_REPO = {"session_id": "gem-repo", "repo_root": "/r2", "nominated_at": "2026-12-08T01:00:00+00:00"}
+
+
+@pytest.mark.xfail(strict=True, reason="mechanism (b) pending-box-record: a pending box record reads as holderless "
+                   "although a verified live per-repo record exists; C3 owns the fix")
+def test_start_delivers_when_box_record_is_pending_but_a_verified_live_holder_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_box_state(tmp_path, _BOX, _REPO)
+    _real_holder_reads(monkeypatch, {"gem-box": "pending", "gem-repo": "verified"}, {"gem-box", "gem-repo"})
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot", lambda *a, **k: {})
+    r = admission_post.post("START", "s1", [os.getpid()], directory=tmp_path)
+    assert r["posted"] is True and r.get("reason") != "no_box_holder"
+
+
+def test_start_delivers_when_box_record_is_rejected_and_a_verified_live_repo_holder_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_box_state(tmp_path, _BOX, _REPO)
+    _real_holder_reads(monkeypatch, {"gem-box": "rejected", "gem-repo": "verified"}, {"gem-repo"})
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot", lambda *a, **k: {})
+    r = admission_post.post("START", "s1", [os.getpid()], directory=tmp_path)
+    assert r["posted"] is True and r["holder_live"] is True
+    assert _lines(tmp_path)[0]["holder_session"] == "gem-repo"
+
+
+def test_start_delivers_to_a_verified_but_not_live_box_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_box_state(tmp_path, _BOX)
+    _real_holder_reads(monkeypatch, {"gem-box": "verified"}, set())
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot", lambda *a, **k: {})
+    r = admission_post.post("START", "s1", [os.getpid()], directory=tmp_path)
+    assert r["posted"] is True and r["holder_live"] is False
+
+
+@pytest.mark.xfail(strict=True, reason="mechanism (b) stale-remote-roster: a stale or unreachable remote snapshot "
+                   "hides a live Group EM and a pending local box record leaves no holder; C3 owns the fix")
+def test_start_delivers_when_remote_roster_is_stale_and_local_box_record_is_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_box_state(tmp_path, _BOX, _REPO)
+    _real_holder_reads(monkeypatch, {"gem-box": "pending", "gem-repo": "verified"}, {"gem-repo"})
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot",
+                        lambda *a, **k: {"box-x": {"reachable": False, "sessions": [{"session_id": "r", "name": "group-em-1"}]}})
+    r = admission_post.post("START", "s1", [os.getpid()], directory=tmp_path)
+    assert r["posted"] is True and r.get("reason") != "no_box_holder"
+
+
+def test_holderless_box_with_a_stale_remote_roster_still_spools_degraded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_box_state(tmp_path, None)
+    _real_holder_reads(monkeypatch, {}, set())
+    monkeypatch.setattr(nomination.remote_roster, "read_snapshot",
+                        lambda *a, **k: {"box-x": {"reachable": False, "sessions": [{"session_id": "r", "name": "group-em-1"}]}})
+    r = admission_post.post("START", "s1", [os.getpid()], directory=tmp_path)
+    assert r["degraded"] is True and r["reason"] == "no_box_holder" and r["spooled"] is True

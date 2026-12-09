@@ -659,7 +659,7 @@ _ROOM_ENTRY = {
         "fire coordinator:goal-blitz on this sizing (PM-gated); enter coordinator:goal-setting "
         "only when the PM clearly asks to work it hands-on"
     ),
-    "pm-decision": "surface the XL exits to the PM; record the pick in xl_exit",
+    "pm-decision": "the EM picks the XL exit (default accept_multi_session); record it in xl_exit",
     "research": RESEARCH_FIRE_ENTRY,
 }
 
@@ -1319,8 +1319,8 @@ def route(
             "PM ask covering both forks: (1) cut_to_fit vs raise_appetite for the appetite "
             "divergence, and (2) which XL exit applies — split / shape / roadmap / "
             "accept_multi_session. The PM's XL pick is recorded in the sizing-object's "
-            "xl_exit field; the engine never auto-selects it, and a null xl_exit never means "
-            "accept."
+            "xl_exit field; the EM picks the XL exit, and with no pick the engine records "
+            "accept_multi_session."
         )
     elif "appetite_exceeded" in detents:
         next_move = (
@@ -1330,11 +1330,11 @@ def route(
     elif resolved_route == "pm-decision":
         next_move = (
             ("The ask bundles independent initiatives: offer `split` first. " if bundled_labels else "")
-            + "XL resolves to pm-decision, not a room. Surface the exits to the PM — "
+            + "XL resolves to pm-decision, not a room. The EM picks the exit — "
             "shape (JTBD unclear), roadmap (spans >=2 workstreams / needs an initiative "
             "FK), or accept_multi_session (one coherent job, simply large, accepted by the G-EM)."
-            "The choice is recorded in the sizing-object's xl_exit field; the engine does "
-            "not auto-select, and a null xl_exit never means accept."
+            "The choice is recorded in the sizing-object's xl_exit field; with no EM pick "
+            "the engine records accept_multi_session."
         )
     elif resolved_route == "goal-setting":
         next_move = (
@@ -2288,50 +2288,76 @@ def verbatim_gate_refusals(root: Path, doc: Any) -> list[str]:
     ``rulings.gate.gate_text``: a deferral, a ``not a blocker`` relaxation, a ``K<n>`` re-confirmation
     item, or a cited PM turn or lesson missing on disk. A bare mention of ``engine-size-rule`` is the
     sizing's own record, judged at the plan stamp. A gate that cannot run returns no refusal.
+
+    Each field is gated alone and a refusal names its field (``intent``, ``premise.evidence``,
+    ``exit_criterion.statement``, ``register.unrelated_turns``, ``register_row:<id>``) and each
+    location; ``verbatim_gate_locations`` returns the same hits as dicts.
     """
+    return [line for line, _ in _verbatim_gate_hits(root, doc)]
+
+
+def verbatim_gate_locations(root: Path, doc: Any) -> list[dict]:
+    """The locations behind ``verbatim_gate_refusals``, each ``{source, sentence, line, text, ruling, kind}``
+    with ``source`` the sizing field the flagged sentence is in; empty when nothing refuses."""
+    return [loc for _, locs in _verbatim_gate_hits(root, doc) for loc in locs]
+
+
+def _verbatim_gate_parts(doc: dict) -> list[tuple[str, str]]:
     import json
 
-    if not isinstance(doc, dict):
-        return []
-    parts: list[str] = []
+    parts: list[tuple[str, str]] = []
     if doc.get("intent_source") != "pm-verbatim" and isinstance(doc.get("intent"), str):
-        parts.append(doc["intent"])
+        parts.append(("intent", doc["intent"]))
     premise, criterion = doc.get("premise"), doc.get("exit_criterion")
     if isinstance(premise, dict) and isinstance(premise.get("evidence"), str):
-        parts.append(premise["evidence"])
+        parts.append(("premise.evidence", premise["evidence"]))
     if isinstance(criterion, dict) and isinstance(criterion.get("statement"), str):
-        parts.append(criterion["statement"])
+        parts.append(("exit_criterion.statement", criterion["statement"]))
     register = doc.get("requirement_register")
     if isinstance(register, dict):
         if register.get("unrelated_turns"):
-            parts.append(json.dumps(register["unrelated_turns"], ensure_ascii=False))
+            parts.append(("register.unrelated_turns", json.dumps(register["unrelated_turns"], ensure_ascii=False)))
         for row in register.get("rows") or []:
             if isinstance(row, dict) and row.get("status") in ("waived", "deferred"):
-                parts.append(" ".join(
+                parts.append((f"register_row:{row.get('id')}", " ".join(
                     str(v) for k, v in row.items() if k not in ("id", "source_text", "anchor") and isinstance(v, str)
-                ))
-    text = "\n\n".join(p for p in parts if p.strip())
-    if not text:
+                )))
+    return [(label, text) for label, text in parts if text.strip()]
+
+
+def _verbatim_gate_hits(root: Path, doc: Any) -> list[tuple[str, list[dict]]]:
+    """``(refusal line, labelled locations)`` for each field of ``doc`` the rulings gate refuses."""
+    if not isinstance(doc, dict):
         return []
     try:
+        from coordinator_core.ops.dispatch_emit.ask_brief import labelled_locations, location_clause
         from coordinator_core.ops.rulings.gate import gate_text
-
-        reply = gate_text(text, Path(root))
     except Exception:  # noqa: BLE001 - an unreadable register never blocks a sizing on its own account
         return []
-    if reply.get("verdict") != "refuse":
-        return []
-    cites = [
-        d for d in (reply.get("citation_defects") or [])
-        if isinstance(d, dict) and not (d.get("kind") == "authority_laundering" and d.get("citation") == "engine-size-rule")
-    ]
-    if not (cites or reply.get("deferred") or reply.get("contradicted") or reply.get("unnamed_deferrals")):
-        return []
-    defects = "; ".join(f"{d.get('kind')} {d.get('citation')}" for d in cites[:5])
-    return [
-        "sizing relaxes, rewrites or mis-cites a standing PM verbatim or ruling: "
-        f"{reply.get('message', 'refused by rulings.gate')}" + (f" [{defects}]" if defects else "")
-    ]
+    hits: list[tuple[str, list[dict]]] = []
+    for label, text in _verbatim_gate_parts(doc):
+        try:
+            reply = gate_text(text, Path(root))
+        except Exception:  # noqa: BLE001
+            continue
+        if reply.get("verdict") != "refuse":
+            continue
+        cites = [
+            d for d in (reply.get("citation_defects") or [])
+            if isinstance(d, dict)
+            and not (d.get("kind") == "authority_laundering" and d.get("citation") == "engine-size-rule")
+        ]
+        if not (cites or reply.get("deferred") or reply.get("contradicted") or reply.get("unnamed_deferrals")):
+            continue
+        defects = "; ".join(f"{d.get('kind')} {d.get('citation')}" for d in cites[:5])
+        locations = labelled_locations(reply, label)
+        hits.append((
+            f"sizing {label} relaxes, rewrites or mis-cites a standing PM verbatim or ruling: "
+            f"{reply.get('message', 'refused by rulings.gate')}" + (f" [{defects}]" if defects else "")
+            + "".join(f" {location_clause(loc)}" for loc in locations),
+            locations,
+        ))
+    return hits
 
 
 def _record_pm_verbatims(root: Path, sizing_rel: str, embedded: list[dict[str, Any]]) -> None:
@@ -2593,6 +2619,8 @@ def _write_back(
                 text = write_fm_nested_field(text, "exit_criterion", _render_block(existing))
         if research:
             text = write_fm_nested_field(text, "research", _render_block(research))
+        if decision.get("research_ineligible"):
+            text = write_fm_nested_field(text, "research_ineligible", _render_block(decision["research_ineligible"]))
         from coordinator_core.ops.dispatch_emit import design_route as _dr
 
         own_route = doc.get(_dr.DESIGN_ROUTE_KEY)
@@ -3048,6 +3076,30 @@ def _route_to_research(decision: dict[str, Any], write_path: str) -> None:
         "run the reply's `next_action` (research.close) on return. Do not route to "
         f"{size_room}: that is the size's room, not this ask's chain."
     )
+
+
+def _research_block_if_eligible(
+    root: Path, decision: dict[str, Any], research_block: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    """`research_block` when the emitter can compose it at `root`, else None with `decision["research_ineligible"]` set."""
+    from coordinator_core.ops.dispatch_emit.research_eligibility import research_eligibility
+
+    try:
+        verdict = research_eligibility(root, research_block)
+    except ValueError:
+        return research_block
+    if verdict["eligible"]:
+        return research_block
+    size_room = decision["route"]
+    decision["research_ineligible"] = {
+        "reason": verdict["reason"],
+        "fallback_route": size_room,
+        "dropped_pipelines": list(verdict["dropped"]),
+    }
+    decision["next_move"] = (
+        f"{decision['next_move']} Research not routed: {verdict['reason']}; routed to {size_room} instead."
+    )
+    return None
 
 
 def amend_research(root: Path, sizing: str, given: dict[str, Any]) -> dict[str, Any]:
@@ -4217,6 +4269,8 @@ def main(argv: list[str]) -> int:
             print(f"{prog}: {refusal}", file=sys.stderr)
             return EXIT_USAGE
 
+    if research_block is not None:
+        research_block = _research_block_if_eligible(_cli_repo_root(write_path), decision, research_block)
     if research_block is not None:
         _route_to_research(decision, write_path)
 

@@ -38,7 +38,7 @@ def test_live_root_survives_discovery_and_child_cannot_receive_or_listen(tmp_pat
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("spawned during discovery or delivery"))
     assert [p["target"] for p in grok.discover_peers(tmp_path)] == ["user-fork"]
     assert grok.own_session(tmp_path, start=os.getpid())["target"] == "user-fork"
-    assert "delivery failed" in asyncio.run(grok.deliver("child", cwd, "hello", home=tmp_path))
+    assert "not handed off" in asyncio.run(grok.deliver("child", cwd, "hello", home=tmp_path))
     grok.serve_inbox("child", tmp_path)
     assert not (tmp_path / "unimatrix-inbox").exists()
 
@@ -87,7 +87,7 @@ def test_tracked_live_worker_pid_without_summary_is_excluded(tmp_path, monkeypat
         (tmp_path / "active_sessions.json").write_text(json.dumps(rows))
         monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("spawned inspecting live holder"))
         assert [p["target"] for p in grok.discover_peers(tmp_path)] == ["root"]
-        assert "delivery failed" in asyncio.run(grok.deliver("worker", cwd, "hello", home=tmp_path))
+        assert "not handed off" in asyncio.run(grok.deliver("worker", cwd, "hello", home=tmp_path))
         assert not (tmp_path / "unimatrix-inbox").exists()
     finally:
         holder.communicate(timeout=5)

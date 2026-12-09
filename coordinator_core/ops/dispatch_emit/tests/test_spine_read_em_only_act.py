@@ -54,6 +54,42 @@ def test_forbidden_sole_act_row_is_excluded_em_performed_with_span(tmp_path):
     assert "em-discharge" in entry["detail"]
 
 
+_WALK_ROW = (
+    "- id: CLICK1\n  title: click it\n  change_kind: verification\n  surface: apps/web\n"
+    "  performer: em\n  body: |\n    Click it.\n"
+)
+_AFTER_WALK = (
+    "- id: C2\n  title: next\n  change_kind: doc-edit\n  surface: docs/x/c2.md\n"
+    "  writes:\n    - docs/x/c2.md\n  depends_on:\n    - chunk: CLICK1\n      gate_kind: output-consumption-runtime\n"
+)
+
+
+def test_walk_row_is_carried_as_a_walk_and_still_holds_its_dependent(tmp_path):
+    held: list = []
+    walks: list = []
+    assert read_spine(_plan(tmp_path, _WALK_ROW + _AFTER_WALK), exclusions=held, walk_rows=walks) == []
+    assert walks == [{"id": "CLICK1", "title": "click it"}]
+    assert {e["id"]: e["reason"] for e in held}["CLICK1"] == "walk"
+    assert "C2" in {e["id"] for e in held}
+
+
+def test_discharged_walk_row_is_not_walked_again(tmp_path):
+    held: list = []
+    walks: list = []
+    read_spine(_plan(tmp_path, _WALK_ROW, discharged=("CLICK1",)), exclusions=held, walk_rows=walks)
+    assert walks == []
+    assert [e["reason"] for e in held] == ["em-discharged"]
+
+
+def test_walk_row_behind_a_blocked_predecessor_is_not_walked_yet(tmp_path):
+    behind = _WALK_ROW + "  depends_on:\n    - chunk: B1\n      gate_kind: output-consumption-runtime\n"
+    held: list = []
+    walks: list = []
+    read_spine(_plan(tmp_path, _b1() + behind), exclusions=held, walk_rows=walks)
+    assert walks == []
+    assert {e["id"]: e.get("predecessors_unsatisfied") for e in held}["CLICK1"] is True
+
+
 def test_dependent_held_until_discharge_then_released(tmp_path):
     held: list = []
     assert read_spine(_plan(tmp_path, _b1() + _DEPENDENT), exclusions=held) == []

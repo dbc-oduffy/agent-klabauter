@@ -42,8 +42,68 @@ def fire_outcome(record: dict) -> str | None:
 
 
 # invariant: the signature is every record's (name, mtime_ns, size), so a replace inside one directory timestamp tick still invalidates.
-_FIRE_INDEX: dict[str, tuple[tuple, dict[str, dict]]] = {}
+_FIRE_INDEX: dict[str, tuple[tuple, "_RegistryScan"]] = {}
 _FIRE_INDEX_MAX = 8
+
+UNIQUE = "unique"
+AMBIGUOUS = "ambiguous"
+UNAVAILABLE = "unavailable"
+STAGE_BINDING = "stage_binding"
+SOLE_RECORD = "sole_record"
+
+
+@dataclass(frozen=True)
+class FireOwnership:
+    """Typed owner of one run id: `unique` (fire_id and record set), `ambiguous` or `unavailable` (never a pick)."""
+
+    run_id: str
+    status: str
+    fire_id: str | None = None
+    record: dict | None = None
+    candidates: tuple[str, ...] = ()
+    reason: str | None = None
+    basis: str | None = None
+
+    def as_reply(self) -> dict:
+        """Wire fields naming a non-unique outcome; empty for a unique one."""
+        if self.status == UNIQUE:
+            return {}
+        reply: dict = {"ownership": self.status, "ownership_reason": self.reason}
+        if self.candidates:
+            reply["candidates"] = list(self.candidates)
+        return reply
+
+
+@dataclass(frozen=True)
+class _RegistryScan:
+    by_run: dict[str, tuple[tuple[str, dict], ...]]
+    unreadable: dict[str, str | None]
+
+    def unreadable_for(self, run_id: str) -> int:
+        """Unreadable records that may be `run_id`'s: every one the owner index does not give to another run."""
+        return sum(1 for owner in self.unreadable.values() if owner is None or owner == run_id)
+
+
+def _index_owners(registry: Path, stems: set[str]) -> dict[str, str]:
+    """fire id -> run id from owner-index entries, for `stems` only; a nomination, never a binding."""
+    found: dict[str, str] = {}
+    try:
+        for session in (registry / "owners").iterdir():
+            if not session.is_dir() or session.is_symlink():
+                continue
+            for lane in session.iterdir():
+                if not lane.is_dir() or lane.is_symlink():
+                    continue
+                for stem in stems - found.keys():
+                    try:
+                        named = json.loads((lane / stem).read_text(encoding="utf-8")).get("run_id")
+                    except (OSError, ValueError, AttributeError):
+                        continue
+                    if isinstance(named, str) and named:
+                        found[stem] = named
+    except OSError:
+        pass
+    return found
 
 
 def _registry_signature(registry: Path) -> tuple:
@@ -56,38 +116,108 @@ def _registry_signature(registry: Path) -> tuple:
     return (registry.stat().st_mtime_ns, tuple(sorted(entries)))
 
 
-def fire_records_by_run(repo_root: Path) -> dict[str, dict]:
-    """Newest fire record per run id in this repo's registry; empty when the registry is unreadable.
-
-    Returns top-level copies; the cached index is never handed out."""
+def _scan_registry(repo_root: Path | str | None) -> tuple[_RegistryScan | None, str | None]:
+    """Cached read of every record in the registry, grouped by run id; (None, reason) when it cannot be read."""
     from coordinator_core.ops.workflow_fire import fire
 
     try:
-        registry = fire._registry_dir(str(repo_root))
+        registry = fire._registry_dir(None if repo_root is None else str(repo_root))
         mtime = _registry_signature(registry)
-    except (OSError, RuntimeError):
-        return {}
+    except (OSError, RuntimeError) as exc:
+        return None, f"fire registry unreadable: {exc}"
     cached = _FIRE_INDEX.get(str(registry))
     if cached is not None and cached[0] == mtime:
-        return {run_id: dict(record) for run_id, record in cached[1].items()}
-    newest: dict[str, tuple[tuple[float, str], dict]] = {}
+        return cached[1], None
+    grouped: dict[str, list[tuple[str, dict]]] = {}
+    unreadable_stems: set[str] = set()
     for path in registry.glob("*.json"):
         try:
             record = fire._read_record(path)
         except UnicodeError:
+            record = None
+        if record is None:
+            unreadable_stems.add(path.stem)
             continue
         run_id = record.get("run_id") if isinstance(record, dict) else None
         if not isinstance(run_id, str) or not run_id:
             continue
-        key = (_epoch(record.get("started_at")) or _epoch(record.get("reserved_at")) or 0, path.stem)
-        if run_id not in newest or newest[run_id][0] < key:
-            newest[run_id] = (key, record)
-    index = {run_id: record for run_id, (_, record) in newest.items()}
+        fire_id = record.get("fire_id")
+        grouped.setdefault(run_id, []).append((fire_id if isinstance(fire_id, str) and fire_id else path.stem, record))
+    owners = _index_owners(registry, unreadable_stems) if unreadable_stems else {}
+    scan = _RegistryScan({run_id: tuple(sorted(rows, key=lambda row: row[0])) for run_id, rows in grouped.items()},
+                         {stem: owners.get(stem) for stem in unreadable_stems})
     _FIRE_INDEX.pop(str(registry), None)
-    _FIRE_INDEX[str(registry)] = (mtime, index)
+    _FIRE_INDEX[str(registry)] = (mtime, scan)
     while len(_FIRE_INDEX) > _FIRE_INDEX_MAX:
         del _FIRE_INDEX[next(iter(_FIRE_INDEX))]
-    return {run_id: dict(record) for run_id, record in index.items()}
+    return scan, None
+
+
+def _stage_binding(repo_root: Path | str | None, run_id: str) -> tuple[str | None, float | None]:
+    """The fire id the run's own stage record names and the epoch its current generation began; (None, None) when unbound.
+
+    The stage record is authoritative for this run because `stamp_run_fire` writes `fire_id` into it from the fire
+    that reserved this run id (headless reservation and the native spawn), and a re-armed run wall drops it
+    (`write_run_stage_at`). A pointer surviving from an earlier generation is caught by the caller: the generation
+    began at `wall_started_at` (else `started_at`), and a fire born before it is not this generation's."""
+    if repo_root is None:
+        return None, None
+    from coordinator_core.ops.dispatch_emit.ask_contract import WALL_START_FIELD, read_run_stage
+
+    stage = read_run_stage(Path(repo_root), run_id)
+    bound = stage.get("fire_id") if stage else None
+    if not isinstance(bound, str) or not bound:
+        return None, None
+    return bound, _epoch(stage.get(WALL_START_FIELD)) or _epoch(stage.get("started_at"))
+
+
+def _ownership(repo_root: Path | str | None, run_id: str, scan: _RegistryScan) -> FireOwnership:
+    rows = scan.by_run.get(run_id, ())
+    candidates = tuple(fire_id for fire_id, _ in rows)
+    unreadable = scan.unreadable_for(run_id)
+    if not rows:
+        reason = "no fire record names this run"
+        if unreadable:
+            reason += f" ({unreadable} registry record(s) could not be read)"
+        return FireOwnership(run_id, UNAVAILABLE, reason=reason)
+    if len(rows) > 1 or unreadable:
+        bound, generation_start = _stage_binding(repo_root, run_id)
+        if bound is not None and candidates.count(bound) == 1:
+            fire_id, record = next(row for row in rows if row[0] == bound)
+            born = _epoch(record.get("started_at"))
+            if generation_start is not None and (born is None or born < generation_start):
+                return FireOwnership(run_id, UNAVAILABLE, candidates=candidates,
+                                     reason=f"the stage binding names fire {fire_id}, which predates this run generation")
+            return FireOwnership(run_id, UNIQUE, fire_id, dict(record), candidates, basis=STAGE_BINDING)
+    if len(rows) > 1:
+        return FireOwnership(run_id, AMBIGUOUS, candidates=candidates,
+                             reason=f"{len(rows)} fire records name this run and no stage binding selects one")
+    if unreadable:
+        return FireOwnership(run_id, UNAVAILABLE, candidates=candidates,
+                             reason=f"{unreadable} registry record(s) could not be read, so a unique owner is unproven")
+    fire_id, record = rows[0]
+    return FireOwnership(run_id, UNIQUE, fire_id, dict(record), candidates, basis=SOLE_RECORD)
+
+
+def resolve_run_fire(repo_root: Path | str | None, run_id: str) -> FireOwnership:
+    """Typed owner of `run_id`: the run stage's own fire binding when it names a record of the run, else the only record.
+
+    Several records without a binding is `ambiguous`; no record, an unreadable registry or unreadable records beside a
+    lone match is `unavailable`. Never the newest of many. Read-only."""
+    scan, reason = _scan_registry(repo_root)
+    if scan is None:
+        return FireOwnership(run_id, UNAVAILABLE, reason=reason)
+    return _ownership(repo_root, run_id, scan)
+
+
+def fire_records_by_run(repo_root: Path) -> dict[str, FireOwnership]:
+    """Typed owner of every run id the registry names; empty when the registry is unreadable.
+
+    A run with several records and no stage binding is `ambiguous`, never its newest record."""
+    scan, _ = _scan_registry(repo_root)
+    if scan is None:
+        return {}
+    return {run_id: _ownership(repo_root, run_id, scan) for run_id in scan.by_run}
 
 
 def session_run_status(

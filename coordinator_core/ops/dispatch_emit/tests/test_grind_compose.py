@@ -527,7 +527,7 @@ def test_fix_commit_undo_interpolate_live_row_state_not_static_manifest_path() -
     for m in re.finditer(r"Stage exactly this touched list: \[", script):
         assert script[m.end() : m.end() + 40].startswith(("' + ((_reviewPaths", "' + ((Array.from(new Set(row.touched"))
     # a finished row queues the paths a fix actually wrote, never the manifest path alone
-    queue_fn = script[script.index("function _queueCommit"): script.index("async function _entangle")]
+    queue_fn = script[script.index("function _queueCommit"): script.index("async function _entanglePeers")]
     assert "row.touchedFiles.concat(row.createdFiles || [])" in queue_fn
     assert "row.removedFiles" in queue_fn
     assert "_settled.push" not in queue_fn
@@ -1180,11 +1180,12 @@ def test_drain_commit_is_handed_the_run_cost_record_body() -> None:
     (profile, appetite, resolved_knobs, manifest_digest, counts, spend), not
     just the file name."""
     script = _compose()
-    assert "encodeURIComponent(JSON.stringify(_runCostRecord()))" in script
-    assert "--record-from-transcript " in script
-    assert "--record-urlenc" not in script
+    assert "  ..._runRecordFields(),\n" in script[script.index("const HANDBACK = {"):]
+    assert "return { run_record: _runCostRecord()," in script[script.index("function _runRecordFields()"):]
+    assert script.count("return { ..._runRecordFields(), halted:") == 4
+    assert "--record-from-transcript" not in script and "--record-urlenc" not in script
     assert "--record-len" not in script and "--record-sha256" not in script
-    assert ".rec'" not in script and "RUNREC-OPEN-" in script and "RUNREC-CLOSE-" in script
+    assert ".rec'" not in script and "RUNREC-OPEN-" not in script and "RUNREC-CLOSE-" not in script
     record_fn = script[script.index("function _runCostRecord()"):]
     record_fn = record_fn[: record_fn.index("\n}") ]
     for key in ("profile:", "appetite:", "resolved_knobs: RESOLVED_KNOBS", "manifest_digest: MANIFEST_DIGEST",
@@ -2271,34 +2272,105 @@ def test_a_stage_that_raises_after_one_row_finished_still_commits_that_row_with_
     assert [r["row_id"] for r in sink[0]["grind"]["rows"]] == ["r0"]
 
 
-def test_a_row_declaring_a_queued_rows_path_is_overlap_deferred_with_no_fix_call() -> None:
+def test_co_file_rows_run_their_fix_in_turn_and_land_in_one_terminal_commit() -> None:
     script = _fix_script(
-        ["r0", "r1"],
-        declared={"r0": ["shared.py"], "r1": ["shared.py"]},
+        ["r0", "r1", "r2"],
+        declared={rid: ["shared.py"] for rid in ("r0", "r1", "r2")},
         fix=lambda rid: {"outcome": "done", "touched_files": ["shared.py"]},
     )
-    result, sink = _run_sink([("b0", ["r0", "r1"])], script)
-    deferred = [h for h in result["handed_back"] if h["type"] == "overlap-deferred"]
-    assert [h["row"] for h in deferred] == ["r1"]
-    assert "shared.py" in deferred[0]["reason"]
-    assert ("fix", "r1") not in result["call_log"]
-    assert [r["row_id"] for r in sink[0]["grind"]["rows"]] == ["r0"]
+    result, sink = _run_sink([("b0", ["r0", "r1", "r2"])], script)
+    assert {h["type"] for h in result["handed_back"]} == set()
+    assert [c for c in result["call_log"] if c[0] == "fix"] == [("fix", "r0"), ("fix", "r1"), ("fix", "r2")]
+    assert [c for c in result["call_log"] if c[0] == "commit"] == [("commit", "run")]
+    assert len(sink) == 1
+    assert [r["row_id"] for r in sink[0]["grind"]["rows"]] == ["r0", "r1", "r2"]
+    assert all(r["paths"] == ["shared.py"] for r in sink[0]["grind"]["rows"])
+    assert {s["row"] for s in result["settled"]} == {"r0", "r1", "r2"}
 
 
-def test_a_post_fix_collision_hands_both_rows_back_entangled_undone_and_no_commit() -> None:
+def test_a_post_fix_write_onto_a_queued_path_is_merged_not_entangled() -> None:
     script = _fix_script(
         ["r0", "r1"],
         declared={"r0": ["a.py"], "r1": ["b.py"]},
         fix=lambda rid: {"outcome": "done", "touched_files": ["shared.py"]},
+    )
+    result, sink = _run_sink([("b0", ["r0", "r1"])], script)
+    assert [h for h in result["handed_back"] if h["type"] in ("entangled", "overlap-deferred")] == []
+    assert [r["row_id"] for r in sink[0]["grind"]["rows"]] == ["r0", "r1"]
+    assert {s["row"] for s in result["settled"]} == {"r0", "r1"}
+
+
+def test_a_co_file_rows_undo_that_would_revert_a_queued_peer_hands_both_back_entangled_undone() -> None:
+    script = _fix_script(
+        ["r0", "r1"],
+        declared={"r0": ["shared.py"], "r1": ["shared.py"]},
+        fix=lambda rid: (
+            {"outcome": "done", "touched_files": ["shared.py"]} if rid == "r0"
+            else {"outcome": "NEEDS_PLAN", "touched_files": ["shared.py"]}
+        ),
     )
     script["verify"] = lambda rid: {"outcome": "pass", "undo": {"outcome": "undone"}}
     result, sink = _run_sink([("b0", ["r0", "r1"])], script)
     entangled = {h["row"]: h["reason"] for h in result["handed_back"] if h["type"] == "entangled"}
     assert set(entangled) == {"r0", "r1"}
     assert all("shared.py" in reason and reason.endswith("; undone") for reason in entangled.values())
-    assert ("verify", "r0") in result["call_log"] and ("verify", "r1") in result["call_log"]
     assert result["settled"] == []
     assert sink == [] and ("commit", "run") not in result["call_log"]
+
+
+def _co_file_undo_script(r1_fix, verify=None):
+    script = _fix_script(
+        ["r0", "r1"],
+        declared={"r0": ["shared.py"], "r1": ["shared.py"]},
+        fix=lambda rid: {"outcome": "done", "touched_files": ["shared.py"]} if rid == "r0" else r1_fix,
+    )
+    script["verify"] = verify or (lambda rid: {"outcome": "pass", "undo": {"outcome": "undone"}})
+    return script
+
+
+@pytest.mark.parametrize(
+    "r1_fix,r1_type",
+    [
+        ({"outcome": "done", "touched_files": ["shared.py", "state/warp/x.md"]}, "needs-judgment"),
+        ({"outcome": "done", "touched_files": ["shared.py"], "covered_by": "abc1234"}, None),
+    ],
+    ids=["historical", "covered"],
+)
+def test_a_co_file_undo_on_the_historical_and_covered_paths_hands_the_queued_peer_back_entangled(r1_fix, r1_type) -> None:
+    result, _sink = _run_sink([("b0", ["r0", "r1"])], _co_file_undo_script(r1_fix))
+    handed = {h["row"]: h for h in result["handed_back"]}
+    assert handed["r0"]["type"] == "entangled" and "shared.py" in handed["r0"]["reason"]
+    assert "r1" in handed and (r1_type is None or handed["r1"]["type"] == r1_type)
+    assert all(s["row"] != "r0" for s in result["settled"])
+
+
+def test_a_co_file_row_rejected_twice_hands_the_queued_peer_back_entangled() -> None:
+    def verify(rid):
+        undo = {"outcome": "undone"}
+        return {"outcome": "pass", "undo": undo} if rid == "r0" else {"outcome": "fail", "reason": "bad", "undo": undo}
+
+    result, sink = _run_sink(
+        [("b0", ["r0", "r1"])], _co_file_undo_script({"outcome": "done", "touched_files": ["shared.py"]}, verify),
+    )
+    handed = {h["row"]: h for h in result["handed_back"]}
+    assert handed["r0"]["type"] == "entangled" and "shared.py" in handed["r0"]["reason"]
+    assert handed["r1"]["type"] == "rejected-after-retry"
+    assert result["settled"] == [] and sink == []
+
+
+def test_a_co_file_rows_undo_with_no_queued_peer_on_its_paths_keeps_its_own_hand_back_type() -> None:
+    script = _fix_script(
+        ["r0", "r1"],
+        declared={"r0": ["a.py"], "r1": ["b.py"]},
+        fix=lambda rid: (
+            {"outcome": "done", "touched_files": ["a.py"]} if rid == "r0"
+            else {"outcome": "NEEDS_PLAN", "touched_files": ["b.py"]}
+        ),
+    )
+    script["verify"] = lambda rid: {"outcome": "pass", "undo": {"outcome": "undone"}}
+    result, sink = _run_sink([("b0", ["r0", "r1"])], script)
+    assert {h["row"]: h["type"] for h in result["handed_back"]} == {"r1": "baton"}
+    assert [r["row_id"] for r in sink[0]["grind"]["rows"]] == ["r0"]
 
 
 def test_a_reply_with_one_row_only_in_dropped_hands_that_row_back_and_stamps_the_other() -> None:
@@ -2660,11 +2732,13 @@ def test_a_non_historical_path_that_merely_resembles_a_prefix_is_not_refused() -
     ]
 
 
-def test_the_emitted_fix_stage_checks_historical_records_before_the_entangle_check() -> None:
+def test_the_emitted_fix_stage_never_defers_or_entangles_a_successful_co_file_fix() -> None:
     script = _compose()
     fix = script[script.index("async function _fixStage(rowId)"):]
     fix = fix[: fix.index("\n}\n")]
-    assert fix.index("_historicalPaths(_written)") < fix.index("_entangle(rowId, _written)")
+    assert "overlap-deferred" not in script
+    assert "_entangle(" not in fix
+    assert fix.index("await _entanglePeers(rowId, _undoPaths(row))") < fix.index("_rejectUndoCall(row)")
     assert "withLock(lockKeys, async () => _rejectUndoCall(row))" in fix
     assert 'const HISTORICAL_PREFIXES = ["state/warp/", "docs/plans/", "state/handoffs/", "state/sizings/", "docs/decisions/"];' in script
 
@@ -2743,8 +2817,11 @@ def test_every_post_fix_hand_back_with_reported_writes_makes_one_reject_undo(hty
 def test_an_entangled_pair_is_undone_row_by_row(undone) -> None:
     undo = {"outcome": "undone"} if undone else {"outcome": "undo-failed"}
     script = _fix_script(
-        ["r0", "r1"], declared={"r0": ["a.py"], "r1": ["b.py"]},
-        fix=lambda rid: {"outcome": "done", "touched_files": ["shared.py"]},
+        ["r0", "r1"], declared={"r0": ["shared.py"], "r1": ["shared.py"]},
+        fix=lambda rid: (
+            {"outcome": "done", "touched_files": ["shared.py"]} if rid == "r0"
+            else {"outcome": "NEEDS_PLAN", "touched_files": ["shared.py"]}
+        ),
     )
     script["verify"] = lambda rid: {"outcome": "pass", "undo": dict(undo)}
     result, kinds, _sink = _run_logged([("b0", ["r0", "r1"])], script)
@@ -3063,11 +3140,11 @@ const agent = (prompt, opts = {}) => {
 };
 const budget = { spent: () => 0, remaining: () => null, total: null };
 const fn = new AsyncFunction('args', 'agent', 'phase', 'log', 'budget', 'parallel', src);
-await fn(
+const result = await fn(
   { run_stamp: '20261017T000000Z', script_path: 'x.mjs', profile_dir: 'pd', repo_root: '/r', run_token: 'tok' },
   agent, () => {}, () => {}, budget, async (xs) => Promise.all(xs),
 );
-const record = decodeURIComponent(/RUNREC-OPEN-\S+\n\d+ [0-9a-f]{64}\n(\S+)\nRUNREC-CLOSE-/.exec(ledgerPrompt)[1]);
+const record = JSON.stringify(result.run_record);
 console.log(JSON.stringify({ keys, unlanded_reason_in_record: record.includes('it needs a new run'), landed_sha_in_record: record.includes('abc123') }));
 """
 
@@ -3630,7 +3707,7 @@ def test_lock_keys_hold_shared_write_keys_on_the_withlock_path() -> None:
     script = _lessons_script()
     assert 'const SHARED_WRITE_KEYS = ["state/lessons.md"];' in script
     assert "const SHARED_WRITE_KEYS = [];" in _compose()
-    assert "async function _entangle" in script
+    assert "async function _entanglePeers" in script
     assert script.count("withLock(lockKeys, async () => _fixCall(row))") == 1
 
 
@@ -3943,11 +4020,11 @@ const agent = (prompt, opts = {}) => {
 const log = (m) => { if (m.startsWith('grind checkpoint ')) checkpoints.push(JSON.parse(m.slice('grind checkpoint '.length))); };
 const budget = { spent: () => _spent, remaining: () => null, total: null };
 const fn = new AsyncFunction('args', 'agent', 'phase', 'log', 'budget', 'parallel', src);
-await fn(
+const result = await fn(
   { run_stamp: '20261017T000000Z', script_path: 'x.mjs', profile_dir: 'pd', repo_root: '/r', run_token: 'tok' },
   agent, () => {}, log, budget, async (xs) => Promise.all(xs),
 );
-const record = JSON.parse(decodeURIComponent(/RUNREC-OPEN-\S+\n\d+ [0-9a-f]{64}\n(\S+)\nRUNREC-CLOSE-/.exec(ledgerPrompt)[1]));
+const record = result.run_record;
 console.log(JSON.stringify({
   exhausted: record.handed_back.filter((h) => h.type === 'budget-exhausted').length,
   settled: Object.values(record.counts.by_outcome).reduce((a, b) => a + b, 0),

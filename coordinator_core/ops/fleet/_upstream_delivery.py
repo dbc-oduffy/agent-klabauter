@@ -308,7 +308,9 @@ def _refresh_index_entry(receiver_root: Path, rel_path: str, content: str) -> No
     the splice refuses or a peer-held lock leaves the index untouched: best-effort, never raises."""
     try:
         blob = git_objects.write_object(resolve_git_common_dir(receiver_root), b"blob", content.encode("utf-8"))
-        splice_index(receiver_root, {rel_path.replace("\\", "/"): (0o100644, blob)})
+        splice_index(
+            receiver_root, {rel_path.replace("\\", "/"): (0o100644, blob)}, shape_fallback=False
+        )
     except (OSError, IndexWriteError, IndexWriteLockBusy):
         pass
 

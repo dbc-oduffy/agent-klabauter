@@ -58,6 +58,24 @@ def test_a_clean_close_pass_still_exits_zero(tmp_path, monkeypatch):
     assert mod.main(["--cap", "5"]) == 0
 
 
+def test_a_failed_archive_reports_the_refused_record_and_reason(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    _stub(mod, monkeypatch, tmp_path)
+    import coordinator_core.housekeeping.cycle as cycle
+
+    monkeypatch.setattr(
+        cycle, "_handler",
+        lambda _p, _c: {"exit_code": 0, "failed": [
+            {"id": "state/handoffs/pending.md", "reason": "untracked-at-head: source is uncommitted"},
+        ]},
+    )
+
+    assert mod.main(["--cap", "5"]) == 1
+    err = capsys.readouterr().err
+    assert "1 move(s) failed" in err
+    assert "state/handoffs/pending.md: untracked-at-head: source is uncommitted" in err
+
+
 def test_dry_run_lists_the_would_release_set(tmp_path, monkeypatch, capsys):
     mod = _load_module()
     _stub(mod, monkeypatch, tmp_path)

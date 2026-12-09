@@ -11,6 +11,7 @@ import yaml
 from coordinator_core.ops.dispatch_emit import halted_run, op
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_notes
+from coordinator_core.ops.dispatch_emit.self_correction import notes_sentence
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED, parent_record_rel, status_rel
 from coordinator_core.ops.dispatch_emit.tests.test_refire_inherits_halted_base import (  # noqa: F401
@@ -149,37 +150,42 @@ def test_a_halted_ask_run_behind_a_newer_unmarked_warp_dir_still_carries_its_not
 EM_LABEL = run_notes.HEADING
 
 
-def _assert_leg_carries(leg_text, what):
-    assert EM_LABEL in leg_text, what
-    at = leg_text.index(EM_LABEL)
+def _assert_notes_text_carries(notes_text, what):
+    assert EM_LABEL in notes_text, what
+    at = notes_text.index(EM_LABEL)
     for note in (LIVE_A, LIVE_B):
-        assert f"> {note}" in leg_text[at:], what
-    assert f"> {GONE}" not in leg_text, what
-    last = max(leg_text.index(f"> {n}") for n in (LIVE_A, LIVE_B))
-    assert not re.search(r"## PM", leg_text[at:last]), what
+        assert f"> {note}" in notes_text[at:], what
+    assert f"> {GONE}" not in notes_text, what
+    last = max(notes_text.index(f"> {n}") for n in (LIVE_A, LIVE_B))
+    assert not re.search(r"## PM", notes_text[at:last]), what
 
 
-def _legs(seen, prefix):
+def _fix_legs(seen, notes_path, tail):
     staged = seen["kw"].get("staged_out") or {}
-    return {k: v for k, v in staged.items() if k == prefix or k.startswith(f"{prefix}-")}
+    sentence = notes_sentence(str(notes_path))
+    return {k: v for k, v in staged.items() if sentence in v and tail in v}
 
 
-def _executor_prompt(script):
-    # The executor prompt text sits in the script, after the brief-path pointer.
+def _executor_prompt(seen):
+    script = seen["script"]
     cut = script.index("-- read it completely, then execute it as written.")
-    return script[cut:].replace("\\'", "'")
+    staged_id = re.search(r"_readStagedPrompt\('(p-[0-9a-f]+)'\)", script[cut:]).group(1)
+    return seen["kw"]["staged_out"][staged_id]
 
 
 def test_a_refired_halted_run_briefs_executor_and_halt_fix_legs_with_the_note(repo, monkeypatch):  # noqa: F811
     seen = _spy_texts(monkeypatch)
     _halt(repo, ASK, BASE)
     _seed_notes(repo, ASK)
-    _fire(repo)
-    _assert_leg_carries(_executor_prompt(seen["script"]), "executor")
-    fix = {k: v for k, v in _legs(seen, "halt-fix").items() if EM_LABEL in v}
-    assert fix, "no halt-fix leg carries the EM-note label"
-    for k, v in fix.items():
-        _assert_leg_carries(v, k)
+    reply = _fire(repo)
+    executor = _executor_prompt(seen)
+    assert EM_LABEL in executor and "prompts/revise-notes.md" in executor, "executor"
+    assert LIVE_A not in executor and LIVE_B not in executor, "executor"
+    _assert_notes_text_carries(seen["kw"]["staged_out"]["revise-notes"], "revise-notes")
+    notes_path = rl.run_dir(repo, reply["run_id"]) / rl.NOTES_FILE
+    fix = _fix_legs(seen, notes_path, "Return SCOPE with `needs_paths`")
+    assert fix, "no halt-fix leg points at the refired run's notes file"
+    _assert_carried(repo, reply["run_id"])
 
 
 def test_a_refired_halted_s_run_briefs_the_ledger_fix_leg_with_the_note(repo, monkeypatch):  # noqa: F811
@@ -191,8 +197,8 @@ def test_a_refired_halted_s_run_briefs_the_ledger_fix_leg_with_the_note(repo, mo
     seen = _spy_texts(monkeypatch)
     _halt(repo, ASK, BASE)
     _seed_notes(repo, ASK)
-    _fire(repo)
-    fix = {k: v for k, v in _legs(seen, "ledger-fix").items() if EM_LABEL in v}
-    assert fix, "no ledger-fix leg carries the EM-note label"
-    for k, v in fix.items():
-        _assert_leg_carries(v, k)
+    reply = _fire(repo)
+    notes_path = rl.run_dir(repo, reply["run_id"]) / rl.NOTES_FILE
+    fix = _fix_legs(seen, notes_path, "Save captures under `scratch/ledger-fix/")
+    assert fix, "no ledger-fix leg points at the refired run's notes file"
+    _assert_carried(repo, reply["run_id"])

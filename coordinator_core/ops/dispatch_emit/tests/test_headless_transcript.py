@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import headless_transcript
 from coordinator_core.ops.dispatch_emit.headless_transcript import read_headless_evidence
 
 
@@ -31,6 +33,7 @@ def _make_fire(root, backend, events, *, complete=True):
     (registry / f"{_FIRE}.json").write_text(json.dumps({
         "run_id": "run", "backend": backend, "artifact_dir": str(directory),
     }), encoding="utf-8")
+    _owner_entry(root, _FIRE, "run")
 
 
 def _codex_call(item_id, *, server="project-rag", failure=None):
@@ -68,6 +71,7 @@ def test_a_bound_fire_disambiguates_retries_and_still_checks_the_run(tmp_path):
     _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
     registry = tmp_path / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
     (registry / f"{'c' * 32}.json").write_text('{"run_id":"run"}', encoding="utf-8")
+    _owner_entry(tmp_path, "c" * 32, "run")
     assert read_headless_evidence(tmp_path, "run").reason == "multiple matching headless fires"
     selected = read_headless_evidence(tmp_path, "run", expected_fire=_FIRE)
     assert selected.fire_id == _FIRE and selected.rows[0]["rag_calls"] == 0
@@ -127,3 +131,276 @@ def test_incomplete_or_unattributable_evidence_stays_unknown(tmp_path, backend, 
     assert row["rag_calls"] is None
     assert not row["tool_evidence_complete"]
     assert reason in row["reason"]
+
+
+@pytest.mark.parametrize("kind", ["oversized", "changed"])
+@pytest.mark.parametrize("oversized_first", [True, False])
+def test_an_unrelated_oversized_record_never_blocks_a_matching_in_cap_one(tmp_path, monkeypatch, oversized_first, kind):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    registry = tmp_path / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    big = registry / f"{'d' * 32}.json"
+    if kind == "changed":
+        big.write_text("{changed", encoding="utf-8")
+    else:
+        big.write_text(json.dumps({"run_id": "other", "pad": "x" * (headless_transcript._RECORD_BYTES + 1)}),
+                       encoding="utf-8")
+        assert big.stat().st_size > headless_transcript._RECORD_BYTES
+    names = [big.name, f"{_FIRE}.json"]
+    real_scandir = os.scandir
+
+    class _Ordered:
+        def __init__(self, path):
+            self._scan = real_scandir(path)
+
+        def __enter__(self):
+            self._entries = {e.name: e for e in self._scan.__enter__()}
+            first = [n for n in (names if oversized_first else names[::-1]) if n in self._entries]
+            ordered = first + [n for n in self._entries if n not in first]
+            return iter([self._entries[n] for n in ordered])
+
+        def __exit__(self, *exc):
+            return self._scan.__exit__(*exc)
+
+    monkeypatch.setattr(headless_transcript.os, "scandir", _Ordered)
+    seen = _opened(monkeypatch)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE
+    assert big.name not in seen
+    missing = read_headless_evidence(tmp_path, "nobody")
+    assert missing.reason.startswith("no matching headless fire") and "1 registry record" in missing.reason
+
+
+def _registry(root):
+    return root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+
+
+def _opened(monkeypatch):
+    seen = []
+    real = headless_transcript._ReadBudget.read
+
+    def spy(self, path, limit):
+        seen.append(path.name)
+        return real(self, path, limit)
+
+    monkeypatch.setattr(headless_transcript._ReadBudget, "read", spy)
+    return seen
+
+
+@pytest.mark.parametrize("big_first", [True, False])
+def test_a_stage_hinted_target_binds_and_unrelated_records_are_never_opened(tmp_path, monkeypatch, big_first):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    stage = tmp_path / "state" / "warp" / "run"
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"fire_id": _FIRE}), encoding="utf-8")
+    registry = _registry(tmp_path)
+    (registry / f"{'d' * 32}.json").write_text(json.dumps({"run_id": "other", "pad": "x" * (headless_transcript._RECORD_BYTES + 1)}), encoding="utf-8")
+    (registry / f"{'c' * 32}.json").write_text("{changed", encoding="utf-8")
+    seen = _opened(monkeypatch)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE
+    assert f"{'d' * 32}.json" not in seen and f"{'c' * 32}.json" not in seen
+
+
+def test_an_unavailable_hinted_target_is_typed_unavailable(tmp_path):
+    registry = _registry(tmp_path)
+    registry.mkdir(parents=True)
+    stage = tmp_path / "state" / "warp" / "run"
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"fire_id": _FIRE}), encoding="utf-8")
+    (registry / f"{'c' * 32}.json").write_text("{changed", encoding="utf-8")
+    assert read_headless_evidence(tmp_path, "run").reason.startswith("no matching headless fire")
+
+
+def test_two_unhinted_records_naming_one_run_are_ambiguous(tmp_path):
+    registry = _registry(tmp_path)
+    registry.mkdir(parents=True)
+    for ch in "ab":
+        (registry / f"{ch * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+        _owner_entry(tmp_path, ch * 32, "run")
+    assert read_headless_evidence(tmp_path, "run").reason == "multiple matching headless fires"
+
+
+def test_an_indexed_candidate_binds_without_opening_unindexed_same_run_records(tmp_path, monkeypatch):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    registry = _registry(tmp_path)
+    for ch in "ab":
+        (registry / f"{ch * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+    seen = _opened(monkeypatch)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "unique_record"
+    assert f"{'a' * 32}.json" not in seen and f"{'b' * 32}.json" not in seen
+
+
+def test_an_unreadable_indexed_candidate_beside_a_readable_unindexed_record_is_unproven_not_selected(tmp_path):
+    registry = _registry(tmp_path)
+    registry.mkdir(parents=True)
+    _same_run_unreadable(tmp_path, "e" * 32, "changed")
+    (registry / f"{'a' * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.fire_id is None and evidence.reason.startswith("headless fire ownership unproven")
+
+
+def _stat_with(st, **over):
+    fields = dict(mode=st.st_mode, ino=st.st_ino, dev=st.st_dev, nlink=st.st_nlink, uid=st.st_uid, gid=st.st_gid,
+                  size=st.st_size, mtime=st.st_mtime_ns, ctime=st.st_ctime_ns)
+    fields.update(over)
+    return os.stat_result((fields["mode"], fields["ino"], fields["dev"], fields["nlink"], fields["uid"],
+                           fields["gid"], fields["size"], int(st.st_atime), int(fields["mtime"] // 10**9),
+                           int(fields["ctime"] // 10**9), st.st_atime_ns, fields["mtime"], fields["ctime"]))
+
+
+def test_an_immutable_file_whose_fd_ctime_differs_from_its_path_ctime_is_accepted(tmp_path, monkeypatch):
+    path = tmp_path / "f.json"
+    path.write_text("{}", encoding="utf-8")
+    real = os.fstat
+    monkeypatch.setattr(headless_transcript.os, "fstat",
+                        lambda fd: _stat_with(real(fd), ctime=real(fd).st_ctime_ns + 7))
+    assert headless_transcript._ReadBudget(1024).read(path.resolve(), 1024) == b"{}"
+
+
+def test_a_handle_mtime_change_during_the_read_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "f.json"
+    path.write_text("{}", encoding="utf-8")
+    real = os.fstat
+    seq = []
+
+    def fstat(fd):
+        st = real(fd)
+        seq.append(1)
+        return _stat_with(st, mtime=st.st_mtime_ns + 1) if len(seq) >= 2 else st
+
+    monkeypatch.setattr(headless_transcript.os, "fstat", fstat)
+    with pytest.raises(headless_transcript._Unreadable, match="changed during the read"):
+        headless_transcript._ReadBudget(1024).read(path.resolve(), 1024)
+
+
+def _owner_entry(root, fire_id, run_id):
+    lane = _registry(root) / "owners" / "session-1" / "_legacy"
+    lane.mkdir(parents=True, exist_ok=True)
+    (lane / fire_id).write_text(json.dumps({"fire_id": fire_id, "run_id": run_id}), encoding="utf-8")
+
+
+def _same_run_unreadable(root, fire_id, kind):
+    body = "{changed" if kind == "changed" else json.dumps(
+        {"run_id": "run", "pad": "x" * (headless_transcript._RECORD_BYTES + 1)})
+    (_registry(root) / f"{fire_id}.json").write_text(body, encoding="utf-8")
+    _owner_entry(root, fire_id, "run")
+
+
+@pytest.mark.parametrize("kind", ["oversized", "changed"])
+def test_one_readable_match_beside_an_unreadable_same_run_record_is_unproven_never_selected(tmp_path, kind):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    _same_run_unreadable(tmp_path, "e" * 32, kind)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.fire_id is None and not evidence.rows
+    assert evidence.reason.startswith("headless fire ownership unproven")
+    assert "multiple" not in evidence.reason
+
+
+def test_two_readable_matches_stay_ambiguous_even_beside_an_unreadable_same_run_record(tmp_path):
+    registry = _registry(tmp_path)
+    registry.mkdir(parents=True)
+    for ch in "ab":
+        (registry / f"{ch * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+        _owner_entry(tmp_path, ch * 32, "run")
+    _same_run_unreadable(tmp_path, "e" * 32, "changed")
+    assert read_headless_evidence(tmp_path, "run").reason == "multiple matching headless fires"
+
+
+def test_only_an_unreadable_same_run_record_is_unavailable_and_names_it(tmp_path):
+    _registry(tmp_path).mkdir(parents=True)
+    _same_run_unreadable(tmp_path, "e" * 32, "oversized")
+    reason = read_headless_evidence(tmp_path, "run").reason
+    assert reason.startswith("no matching headless fire") and "1 same-run registry record(s)" in reason
+
+
+@pytest.mark.parametrize("kind", ["oversized", "changed"])
+def test_an_unreadable_record_the_owner_index_gives_to_another_run_is_never_opened(tmp_path, monkeypatch, kind):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    body = "{changed" if kind == "changed" else json.dumps({"pad": "x" * (headless_transcript._RECORD_BYTES + 1)})
+    (_registry(tmp_path) / f"{'e' * 32}.json").write_text(body, encoding="utf-8")
+    _owner_entry(tmp_path, "e" * 32, "other-run")
+    seen = _opened(monkeypatch)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "unique_record"
+    assert f"{'e' * 32}.json" not in seen
+
+
+def test_a_stage_binding_is_authoritative_over_a_second_readable_same_run_record_and_is_recorded(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    stage = tmp_path / "state" / "warp" / "run"
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"fire_id": _FIRE}), encoding="utf-8")
+    (_registry(tmp_path) / f"{'f' * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "stage_binding"
+
+
+def test_without_a_stage_binding_the_same_two_readable_records_are_ambiguous(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    (_registry(tmp_path) / f"{'f' * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+    _owner_entry(tmp_path, "f" * 32, "run")
+    assert read_headless_evidence(tmp_path, "run").reason == "multiple matching headless fires"
+
+
+def test_a_stage_bound_fire_that_cannot_be_read_never_falls_back_to_another_record(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    stage = tmp_path / "state" / "warp" / "run"
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"fire_id": "9" * 32}), encoding="utf-8")
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.fire_id is None and evidence.reason.startswith("no matching headless fire")
+
+
+def test_an_explicit_fire_is_recorded_as_explicit_and_ignores_a_second_same_run_record(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    (_registry(tmp_path) / f"{'f' * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+    evidence = read_headless_evidence(tmp_path, "run", expected_fire=_FIRE)
+    assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "explicit"
+
+
+def _stage_pointer(root, fire_id, **stage):
+    directory = root / "state" / "warp" / "run"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "run-stage.json").write_text(json.dumps({"fire_id": fire_id, **stage}), encoding="utf-8")
+
+
+def _born(root, stamp):
+    path = _registry(root) / f"{_FIRE}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "started_at": stamp}), encoding="utf-8")
+
+
+def test_a_stale_stage_pointer_naming_a_readable_older_fire_does_not_bind_as_current(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    _born(tmp_path, 1000.0)
+    _stage_pointer(tmp_path, _FIRE, wall_started_at=2000.0)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.fire_id is None and not evidence.rows
+    assert "predates this run generation" in evidence.reason
+
+
+def test_a_stage_pointer_to_a_fire_born_in_the_current_generation_still_binds(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    _born(tmp_path, 3000.0)
+    _stage_pointer(tmp_path, _FIRE, wall_started_at=2000.0)
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "stage_binding"
+
+
+def test_an_owner_hint_naming_a_different_run_never_binds_for_this_run(tmp_path):
+    registry = _registry(tmp_path)
+    registry.mkdir(parents=True)
+    (registry / f"{'a' * 32}.json").write_text(json.dumps({"run_id": "run"}), encoding="utf-8")
+    _owner_entry(tmp_path, "a" * 32, "other-run")
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.fire_id is None and evidence.reason.startswith("no matching headless fire")
+
+
+def test_a_stage_hint_whose_record_names_another_run_is_not_a_binding_and_the_scan_finds_the_unique_owner(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    stage = tmp_path / "state" / "warp" / "run"
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"fire_id": "f" * 32}), encoding="utf-8")
+    (_registry(tmp_path) / f"{'f' * 32}.json").write_text(json.dumps({"run_id": "other"}), encoding="utf-8")
+    evidence = read_headless_evidence(tmp_path, "run")
+    assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "unique_record"

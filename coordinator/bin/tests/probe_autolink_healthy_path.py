@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1]
 ALIAS = "probebox"
@@ -30,7 +31,7 @@ def load(name):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="autolink-probe-") as tmp:
+    with mock.patch.dict(os.environ), tempfile.TemporaryDirectory(prefix="autolink-probe-") as tmp:
         home = Path(tmp) / "settings"
         (home / "bin").mkdir(parents=True)
         (home / "unimatrix").mkdir()

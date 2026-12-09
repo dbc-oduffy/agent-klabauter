@@ -31,6 +31,12 @@ Subcommands (one per ported fence):
         script paths referenced via ${CLAUDE_PLUGIN_ROOT}/hooks/..., and
         verify each exists on disk. FAIL (exit 1) on any missing hook file.
 
+    check-bridge-token [--settings-home PATH] [--engine-root PATH]
+        Compare the installed coordinator-external-session bridge (door image:
+        provenance engine-stamp drift; python copy: bytes vs the engine's) with
+        the engine's server token. Exit 1 naming both and the remedy on any
+        mismatch; exit 0 with `ok` otherwise.
+
     check-skill-description --skill-file PATH
         Parse a SKILL.md's YAML frontmatter and validate a non-empty
         description: field is present (skill-discovery precondition).
@@ -804,6 +810,76 @@ def _project_type_engine() -> "ModuleType":
     return project_type_check
 
 
+_BRIDGE_NAME = "coordinator-external-session"
+
+
+def _bridge_engine() -> "tuple[ModuleType, ModuleType]":
+    """The (skew, door_install) modules, with the engine checkout beside this script on sys.path when `coordinator_core` is not yet importable."""
+    try:
+        import coordinator_core  # noqa: F401
+    except ImportError:
+        engine = str(Path(__file__).resolve().parents[2])
+        if engine not in sys.path:
+            sys.path.insert(0, engine)
+    from coordinator_core.install import door_install
+    from coordinator_core.warm import skew
+
+    return skew, door_install
+
+
+def _installed_bridge(bin_dst: Path) -> "Path | None":
+    names = (_BRIDGE_NAME + ".exe", _BRIDGE_NAME) if sys.platform == "win32" else (_BRIDGE_NAME,)
+    for name in names:
+        if (bin_dst / name).is_file():
+            return bin_dst / name
+    return None
+
+
+def cmd_check_bridge_token(args: argparse.Namespace) -> int:
+    """Read-only: exit 1 when the installed bridge would derive a different token than the engine's server."""
+    skew, door_install = _bridge_engine()
+    engine_root = Path(args.engine_root) if args.engine_root else Path(__file__).resolve().parents[2]
+    if args.settings_home:
+        settings_home = Path(args.settings_home)
+    else:
+        from coordinator_core._settings_home import settings_home as _resolve_settings_home
+
+        settings_home = _resolve_settings_home()
+    bin_dst = settings_home / "bin"
+    try:
+        server_token = skew.compute_client_token(engine_root)
+    except skew.UnstampedEngineRootError as exc:
+        print(f"FAIL: check-bridge-token: cannot derive the server token for {engine_root}: {exc}", file=sys.stderr)
+        return 1
+    server = f"server token {server_token}({skew.TOKEN_DERIVATION_SOURCE_HEAD})"
+
+    installed = _installed_bridge(bin_dst)
+    if installed is None:
+        print(f"ok: no installed {_BRIDGE_NAME} under {bin_dst}; {server}")
+        return 0
+
+    detail = None
+    installed_bytes = installed.read_bytes()
+    if installed_bytes[:2] == b"#!" and b"# coordinator-claude bin forwarder for " in installed_bytes[:300]:
+        pass  # a forwarder stub execs the engine's own copy, so it derives no token of its own
+    elif installed_bytes[:2] == b"#!":
+        engine_copy = engine_root / "coordinator" / "bin" / f"{_BRIDGE_NAME}.py"
+        try:
+            if installed.read_bytes() != engine_copy.read_bytes():
+                detail = f"installed python bridge {installed} differs from the engine's {engine_copy}; {server}"
+        except OSError as exc:
+            detail = f"cannot compare installed python bridge {installed} with {engine_copy}: {exc}; {server}"
+    else:
+        drift = door_install.launcher_engine_stamp_drift(bin_dst, engine_root)
+        if drift:
+            detail = f"{drift}; {server}"
+    if detail:
+        print(f"bridge/server token mismatch: {detail}; remedy: {skew.TOKEN_SKEW_REMEDY}", file=sys.stderr)
+        return 1
+    print(f"ok: installed {_BRIDGE_NAME} at {installed} matches the engine; {server}")
+    return 0
+
+
 def cmd_check_project_type(args: argparse.Namespace) -> int:
     """Read-only: print the verdict; exit 1 on conflict only (the one verdict --apply never repairs)."""
     root = Path(args.root) if args.root else Path.cwd()
@@ -858,6 +934,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_hooks = sub.add_parser("check-hooks", help="Verify coordinator-owned hooks present on disk")
     p_hooks.add_argument("--plugin-root", required=True)
     p_hooks.set_defaults(func=cmd_check_hooks)
+
+    p_bridge = sub.add_parser(
+        "check-bridge-token", help="Verify the installed bridge derives the same token as the engine's server"
+    )
+    p_bridge.add_argument("--settings-home", default=None)
+    p_bridge.add_argument("--engine-root", default=None)
+    p_bridge.set_defaults(func=cmd_check_bridge_token)
 
     p_desc = sub.add_parser(
         "check-skill-description", help="Validate a SKILL.md's frontmatter description field"

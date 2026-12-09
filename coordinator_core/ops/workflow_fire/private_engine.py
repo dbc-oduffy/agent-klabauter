@@ -182,6 +182,7 @@ def _ping(endpoint, token, owner, repo_root, timeout, *, expected_process, expec
 def _spawn(argv, **kwargs):
     from coordinator_core.diagnostics import contained_run
     _module_affinity(contained_run, _module_engine_root())
+    # trap: both caps bind on Windows only; on POSIX the tree is lifecycle-bounded and close.cap_unsupported names them.
     return contained_run.spawn_in_capped_job(argv, active_process_limit=50, job_memory_limit_bytes=JOB_MEMORY_BYTES,
                                              popen_kwargs=kwargs)
 

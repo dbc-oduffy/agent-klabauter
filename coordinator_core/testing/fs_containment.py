@@ -15,10 +15,12 @@ At configure the same controller removes unmarked ``<pid>-<hex>`` siblings whose
 
 Redirect: the controller points TMP/TEMP/TMPDIR and ``tempfile.tempdir`` at
 ``<gettempdir()>/coordinator/<repo>/run-temp/<pid>-<hex>/`` (workers inherit it;
-a configure already inside one does not nest). That root is not watched per
-test: every worker and subprocess writes it, so an entry cannot be attributed
-to a test. At session finish anything but ``coordinator`` left in it is
-reported and turns a passing exit status into 1; the root is then deleted.
+a configure already inside one does not nest). The controller notes the test
+during which each top-level entry appeared; entries made by xdist workers or
+subprocesses outside a test report without a name. At session finish anything
+but ``coordinator`` left in it is reported and turns a passing exit status into
+1, except a tool first-run cache (``.dotnet``), which prints an advisory line and
+leaves the status alone; the root is then deleted.
 
 Attribution: a new watched-root entry is charged only when an audit hook saw this
 process touch it during the test, or a child the test spawned is linked to it by its
@@ -80,11 +82,23 @@ _GIT_ENV_POISON = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIR
 _RUN_TEMP_DIRNAME = "run-temp"
 _TEMP_ENV = ("TMP", "TEMP", "TMPDIR")
 _LEFT_REPORT_CAP = 20
+_TOOL_CACHES = (".dotnet",)
+_CREATORS: "dict[str, str]" = {}
+
 
 # Mirrors coordinator_core.temp_layout.PYTEST_KEPT_MARKER (pinned by a test).
 _KEPT_MARKER = ".coordinator-kept-failing"
 # invariant: equals coordinator_core.temp_layout.KEEP_FAILING_BASETEMPS (the engine path keeps the same count).
 _KEEP_FAILING = 2
+
+
+def _run_temp_names() -> "set[str]":
+    if _REDIRECT is None:
+        return set()
+    try:
+        return {p.name for p in _REDIRECT.root.iterdir()}
+    except OSError:
+        return set()
 
 
 def _resolve(p) -> Path:
@@ -149,8 +163,18 @@ def _end_redirect(session: pytest.Session, exitstatus) -> None:
         left = sorted(p.name for p in redirect.root.iterdir() if p.name != "coordinator" and not p.name.startswith("torchinductor_"))
     except OSError:
         left = []
+    creators = dict(_CREATORS)
+    _CREATORS.clear()
+    tool_caches = [n for n in left if n in _TOOL_CACHES]
+    left = [n for n in left if n not in _TOOL_CACHES]
+
+    def _by(name: str) -> str:
+        return f" (created during {creators[name]})" if name in creators else ""
+
+    for name in tool_caches[:_LEFT_REPORT_CAP]:
+        print(f"fs_containment: advisory: tool cache left in run Temp: {name}{_by(name)}", file=sys.stderr)
     for name in left[:_LEFT_REPORT_CAP]:
-        print(f"fs_containment: left in run Temp: {name}", file=sys.stderr)
+        print(f"fs_containment: left in run Temp: {name}{_by(name)}", file=sys.stderr)
     if left and exitstatus == 0:
         force_exit_status(
             session, 1, f"{len(left)} entr{'y' if len(left) == 1 else 'ies'} remain under run-temp root {redirect.root}: {', '.join(left[:3])}"
@@ -619,11 +643,14 @@ def _own_process_gain(root: Path, name: str) -> bool:
 def _fs_containment(request: pytest.FixtureRequest) -> "Iterator[None]":
     _install_audit()
     before = _snapshot()
+    run_temp_before = _run_temp_names()
     _TRACE["touched"] = set()
     _TRACE["spawns"] = []
     _TRACE["on"] = True
     yield
     _TRACE["on"] = False
+    for name in _run_temp_names() - run_temp_before:
+        _CREATORS.setdefault(name, request.node.nodeid)
     staged = _index_changes()
     if staged:
         pytest.fail(

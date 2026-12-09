@@ -434,7 +434,9 @@ Sending a mid-run revision to a warp run:
   pre_existing ([{nodeid, reason}]: failing tests ruled red at base, not this run's);
   base_ref (git ref every premise check of the run's plan evaluates against);
   bind_plan (str: repo-relative path of an approved plan under docs/plans; takes only run_id and from);
-  stop_after ("plan": park the run after planning); retract_note ({note_id, reason});
+  stop_after ("plan": park the run after planning);
+  exit_criterion (str: replaces the exit criterion of the run's bound sizing);
+  protest_pm_verbatim ({row_id, reasons}: replies the pm_verbatim_protest halt, changes no row); retract_note ({note_id, reason});
   retract_row ({row_id, reason}: withdraws one open, unclaimed revision row); claim (bool, records the ruling as work; needs verbatim).
   accept_partial ([{chunk, reason}]: rules PARTIAL chunks good enough to release their dependents);
   order_rows ([chunk id]: the plan rows a refire schedules first; [] clears);
@@ -807,6 +809,26 @@ def _loads_params(text: str) -> Any:
 # ---------------------------------------------------------------------------
 # Fatal error helper
 # ---------------------------------------------------------------------------
+
+_DEFER_PARAMS_RE = re.compile(r"^defer-params-[0-9a-f]+\.json$")
+
+
+def _relay_params_file_missing(params_file: str, repo: Optional[str], cwd: str) -> Optional[str]:
+    """Return a relay-argv-mismatch message when a missing defer-params file has a twin under scratch/warp/, else the unknown-expected message; None for any other path."""
+    name = Path(str(params_file).replace("\\", "/")).name
+    if not _DEFER_PARAMS_RE.match(name):
+        return None
+    from coordinator_core.ops.dispatch_emit import relay_argv
+
+    base = Path(cwd, repo) if repo else Path(cwd)
+    expected: Optional[str] = None
+    for root in [base, *list(base.parents)[:8]]:
+        twin = root / "scratch" / "warp" / name
+        if twin.is_file():
+            expected = twin.resolve().as_posix()
+            break
+    return relay_argv.missing_message(str(params_file), expected) + ". Not dispatched; nothing ran."
+
 
 def _fatal_stderr(message: str) -> None:
     """Emit a JSON-RPC 2.0 error envelope to stderr and raise SystemExit(1).
@@ -1417,6 +1439,9 @@ def _dispatch_argv_body(
             except FileNotFoundError as exc:
                 from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel
 
+                _relay_missing = _relay_params_file_missing(args.params_file, args.repo, cwd)
+                if _relay_missing:
+                    _fatal_stderr(_relay_missing)
                 diagnosis = terminal_commit_params_channel.missing_file_diagnosis(
                     args.params_file, cwd
                 )
@@ -1467,6 +1492,23 @@ def _dispatch_argv_body(
         _fatal_stderr(
             f"params_json must be a JSON object (dict); got {type(params).__name__}"
         )
+
+    relay_stamp: Optional[dict] = None
+    from coordinator_core.ops.dispatch_emit import relay_argv as _relay_argv
+
+    if _relay_argv.EXPECT_KEY in params:
+        _relay_received = args.params_file if args.params_file not in (None, "-") else None
+        _relay_mismatch = _relay_argv.verify(params, _relay_received, cwd)
+        if _relay_mismatch:
+            _fatal_stderr(f"{_relay_mismatch}. Not dispatched; nothing ran.")
+        _relay_block = params.pop(_relay_argv.EXPECT_KEY)
+        if not isinstance(_relay_block, dict):
+            _relay_block = {}
+        relay_stamp = {
+            "verdict": "MATCH",
+            "params_file": _relay_block.get("params_file"),
+            "params_sha256": _relay_block.get("params_sha256") or _relay_argv.canonical_sha256(params),
+        }
 
     if args.from_task_output is not None:
         if args.op not in _TERMINAL_COMMIT_OPS:
@@ -1839,6 +1881,8 @@ def _dispatch_argv_body(
                 pass
 
     response = _poll_status_or_response(msg, response)
+    if relay_stamp is not None and isinstance(response, dict) and isinstance(response.get("result"), dict):
+        response["result"]["relay_argv"] = relay_stamp
 
     # 7a. DIY-nag advisory: worktree-scoped ops only (repo_root is None otherwise, so the
     #     detector returns None before any git spawn). Rides beside `result`; never

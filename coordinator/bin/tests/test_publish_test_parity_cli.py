@@ -92,6 +92,47 @@ def test_source_fails_alongside_diverges_still_exits_1(tmp_path):
     assert "DIVERGES tests/test_sensitive.py::test_name_is_stable" in proc.stdout
 
 
+def _sibling_repo(tmp_path: Path, test_body: str, with_helper: bool = True) -> Path:
+    repo = tmp_path / "sib"
+    (repo / "bin" / "tests").mkdir(parents=True)
+    if with_helper:
+        (repo / "bin" / "helper.py").write_text("VALUE = 1\n")
+    (repo / "bin" / "tests" / "test_sib.py").write_text(test_body)
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "seed")
+    return repo
+
+
+SIBLING_LOADER = (
+    "from pathlib import Path\n\n\n"
+    "def test_sib():\n"
+    "    assert (Path(__file__).parent.parent / 'helper.py').read_text().strip() == 'VALUE = 1'\n"
+)
+
+
+def test_sibling_loading_module_collects_and_passes_from_a_foreign_cwd(tmp_path):
+    repo = _sibling_repo(tmp_path, SIBLING_LOADER)
+    foreign = tmp_path / "elsewhere"
+    foreign.mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(CLI), "--repo-root", str(repo), "--source-ref", "HEAD", "--paths", "bin/tests/test_sib.py"],
+        capture_output=True, text=True, timeout=600, cwd=foreign,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "SOURCE-FAILS" not in proc.stdout
+    assert "PARITY-SUMMARY modules=1 pass=1 source-fails=0 diverges=0 uncollected=0" in proc.stdout
+
+
+def test_unmeasured_parity_exits_2_naming_the_collection_cause(tmp_path):
+    repo = _sibling_repo(tmp_path, "import nonexistent_mod_xyz\n\n\ndef test_x():\n    pass\n", with_helper=False)
+    proc = _run(repo, "bin/tests/test_sib.py")
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "collection cause" in proc.stderr and "nonexistent_mod_xyz" in proc.stderr
+    assert "uncollected=1" in proc.stdout
+
+
 def test_neutral_module_exits_0_without_findings(tmp_path):
     repo = _seed(tmp_path)
     proc = _run(repo, "tests/test_neutral.py")

@@ -29,12 +29,12 @@ Negative-spec:
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from coordinator_core.bash_guards._helpers import operator_override_note
 from coordinator_core.frontmatter.schema_validate import parse_yaml, validate_frontmatter_obj
+from coordinator_core.session.record_homes import is_sizing_path
 from coordinator_core.write_guards._repo_root import resolve_repo_root as _shared_resolve_repo_root
 from coordinator_core.write_guards.validate_frontmatter_schema_advisory import (
     apply_edit,
@@ -51,8 +51,6 @@ MATCHERS = ["Write", "Edit", "MultiEdit"]
 PRIORITY = 4
 
 _OVERRIDE_ENV_VAR = "COORDINATOR_OVERRIDE_SIZING_SCHEMA_BLOCK"
-
-_SIZING_PATH_RE = re.compile(r"(^|/)state/sizings/[^/]+\.ya?ml$", re.IGNORECASE)
 
 _SCHEMA_PATH = (
     Path(__file__).resolve().parents[1] / "frontmatter" / "schemas" / "sizing-object.schema.json"
@@ -116,7 +114,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             _ospath.realpath(str(abs_file_path)).replace("\\", "/"),
             _ospath.realpath(str(repo_root)).replace("\\", "/"),
         )
-        if not repo_rel or not _SIZING_PATH_RE.search(repo_rel):
+        if not repo_rel or not is_sizing_path(repo_rel, anywhere=True):
             return None
 
         import os as _os

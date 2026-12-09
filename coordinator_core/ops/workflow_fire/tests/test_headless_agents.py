@@ -388,6 +388,16 @@ def test_recorded_three_gib_peak_requests_and_rechecks_real_slot(tmp_path: Path,
     assert len(checks) == 2 and all(call[2]["peak_mb"] == 3072 for call in checks)
 
 
+def test_start_echoes_slot_id_from_the_final_grant_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission) -> None:
+    events, host = admission
+    fake_cli(tmp_path, monkeypatch)
+    host.read_recorded_peak = lambda _path, key: 3.0 if key == "codex-workflow" else None
+    monkeypatch.setattr(agents.slot_grant, "check_slot_grant", lambda *a, **kw: (True, {"slot_id": "slot-echo-1"}))
+    agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    start = next(data for name, data in events if name == "START")
+    assert start["slot_id"] == "slot-echo-1"
+
+
 def test_ungranted_large_peak_never_spawns_and_releases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission) -> None:
     events, _ = admission
     capture = fake_cli(tmp_path, monkeypatch)

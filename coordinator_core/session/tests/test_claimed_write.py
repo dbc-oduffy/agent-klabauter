@@ -163,10 +163,11 @@ def test_create_exclusive_unwritable_directory_declares_nothing_and_reraises(tmp
     def _boom(*_a, **_kw):
         raise PermissionError("unwritable directory")
 
-    monkeypatch.setattr(os, "open", _boom)
-    with collecting() as declared:
-        with pytest.raises(PermissionError):
-            claimed_write.create_exclusive(target, "x")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "open", _boom)
+        with collecting() as declared:
+            with pytest.raises(PermissionError):
+                claimed_write.create_exclusive(target, "x")
     assert declared == []
 
 

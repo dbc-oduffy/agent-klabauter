@@ -31,7 +31,7 @@ def _measured(blob: str = "1" * 40, own: str = "1" * 40, sha: str = "a" * 40) ->
 def _verdict(root: Path, measured: dict, *, legacy: bool = False) -> None:
     """Write a green verdict; `legacy` rewrites it as a pre-components file keyed by `legacy_landing_key`
     and stores `measured` as the run's `measured-rev.json`."""
-    cov.write_verdict(root, RUN, measured, cov.OverlayVerdict("green", "ok", SEEDS))
+    cov.write_verdict(root, RUN, measured, cov.OverlayVerdict("green", "ok", SEEDS, argv=("pytest",)))
     if legacy:
         path = cov.verdict_path(root, RUN)
         data = json.loads(path.read_text(encoding="utf-8"))

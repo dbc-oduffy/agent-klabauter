@@ -167,6 +167,7 @@ def test_reply_opt_in_keeps_existing_ssh_eof_cleanup(tmp_path: Path, monkeypatch
     monkeypatch.setattr(relay, "endpoint_kind", lambda: "socket")
     monkeypatch.setattr(relay, "check_name_free", lambda *args: [])
     monkeypatch.setattr(relay, "client_address", lambda: "192.0.2.10")
+    monkeypatch.setattr(relay, "_is_own_address", lambda client: False)
     monkeypatch.setattr(relay.socket, "AF_UNIX", 1, raising=False)
     monkeypatch.setattr(relay.socket, "socket", lambda *args: Socket())
     monkeypatch.setattr(relay.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="start"))

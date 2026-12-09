@@ -11,9 +11,11 @@ The file is not outcome-free: `halted_run_landed` reads `outcome == landed` as p
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -35,6 +37,43 @@ WRITE_DEADLINE_SECS = 0.15
 # never another run's `landed` record.
 _REPLACE_GUARDS: "dict[str, threading.Lock]" = {}
 _REPLACE_GUARDS_LOCK = threading.Lock()
+
+
+#: Record-dir subdirectory holding one `<attempt_id>.json` per `write`; a file there is never replaced.
+ATTEMPTS_DIR = "land-legs-attempts"
+
+_ATTEMPT_SEQ = itertools.count(1)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+
+
+def _next_attempt_id() -> str:
+    """A process-unique, time-ordered id: UTC timestamp, pid and a per-process sequence."""
+    return f"{_utc_now()}-{os.getpid()}-{next(_ATTEMPT_SEQ)}"
+
+
+def attempts(root: Path, run_id: object) -> dict:
+    """The run's recorded land attempts, oldest first: `{"available": bool, "attempts": [doc, ...]}`.
+    A run with no attempt record (written before attempts were keyed, or unreadable) reads
+    `available: False` with no attempts; nothing is inferred from `land-legs.json`."""
+    try:
+        if not isinstance(run_id, str) or not run_id or "/" in run_id or "\\" in run_id:
+            return {"available": False, "attempts": []}
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        docs = []
+        for path in sorted((record_dir(root, run_id) / ATTEMPTS_DIR).glob("*.json")):
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict):
+                docs.append(doc)
+        return {"available": bool(docs), "attempts": docs}
+    except Exception:
+        return {"available": False, "attempts": []}
 
 
 def _replace_guard(target: Path) -> threading.Lock:
@@ -65,14 +104,20 @@ def write(
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         target = record_dir(root, run_id) / FILE_NAME
-        body = {"outcome": outcome, "leg": leg, "bound_by": bound_by, "legs": list(legs)}
+        attempt_id = _next_attempt_id()
+        body = {"outcome": outcome, "leg": leg, "bound_by": bound_by, "legs": list(legs),
+                "attempt_id": attempt_id, "recorded_at": _utc_now()}
         body["withheld_reasons"] = dict(withheld_reasons or {})
 
         def put() -> Optional[str]:
             tmp = target.with_name(f"{FILE_NAME}.{os.getpid()}.{threading.get_ident()}.tmp")
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                tmp.write_text(json.dumps(body, indent=2), encoding="utf-8", newline="\n")
+                text = json.dumps(body, indent=2)
+                attempt_dir = target.parent / ATTEMPTS_DIR
+                attempt_dir.mkdir(parents=True, exist_ok=True)
+                (attempt_dir / f"{attempt_id}.json").write_text(text, encoding="utf-8", newline="\n")
+                tmp.write_text(text, encoding="utf-8", newline="\n")
                 with _replace_guard(target):
                     if outcome in COMMITTED_OUTCOMES or _recorded_outcome(target) not in COMMITTED_OUTCOMES:
                         os.replace(tmp, target)
@@ -81,7 +126,9 @@ def write(
                 rel = target.relative_to(Path(root)).as_posix()
                 from coordinator_core.ops.dispatch_emit import process_artifact_policy
 
-                process_artifact_policy.exclude_locally(root, [rel])
+                process_artifact_policy.exclude_locally(
+                    root, [rel], [attempt_dir.relative_to(Path(root)).as_posix()]
+                )
                 return rel
             except Exception:
                 try:

@@ -90,7 +90,9 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     ZERO_RUN_EMPTY,
     ZERO_RUN_FOREIGN_DEPENDENCY,
     ZERO_RUN_PROCESS_ERROR,
+    ZERO_RUN_SELECTED_TEST_MISSING,
 )
+from coordinator_core.ops.js_test_runner import MISSING_DECLARATION, ZERO_RUN_UNDECLARED
 from coordinator_core.ops._workflow_contract import agent_options_phase_titles
 from coordinator_core.ops._anchor_check import GRAMMAR as _ANCHOR_GRAMMAR
 from coordinator_core.ops.dispatch_emit.ask_contract import (
@@ -364,13 +366,25 @@ _WAVE_DIFF_RECONCILE_JS = (
     "return !f.length || f.some((x) => d.has(x)) ? w : z(w, 'not in run diff: ' + f.join(', ')); }); }"
 )
 HALT_TESTS_NOT_RUN = "tests_not_run"
+#: Halt kind of a re-verify whose JS/TS target met no declared test runner; its reason names the declaration to add.
+HALT_TEST_RUNNER_UNDECLARED = "test_runner_undeclared"
+#: invariant: sits ahead of every halt that consumes a re-verify `status_after: "error"` or an unknown `zero_run_cause`
+#: (`test_infra_failure`, `tests_not_run`), else the missing declaration never reaches the PM.
+_TEST_RUNNER_UNDECLARED_JS = (
+    "  if (!_halted && _reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.zero_run_cause === "
+    + json.dumps(ZERO_RUN_UNDECLARED) + ") { const _udD = Array.isArray(_reviewReverify.failing_detail) ? _reviewReverify.failing_detail[0] : null; "
+    "_halted = { halted: " + json.dumps(HALT_TEST_RUNNER_UNDECLARED) + ", "
+    "reason: (_udD && typeof _udD.message === 'string' && _udD.message) ? _udD.message : " + json.dumps(MISSING_DECLARATION) + ", "
+    "run_id: _runId, plan: (typeof _planRel !== 'undefined' ? _planRel : null) }; }\n"
+)
 # A code-editing run whose manifest names no test target and records no reason for it (`no_test_target`),
 # with no passing, failing or indeterminate re-verify (an indeterminate one is the landing's targeted
 # retest, `halt_remedy_class`) and no ran-tests re-verify (a re-verify of any runner can leave
 # `status_after` null: `status_before` pass or fail, or `tests_run` above 0, means tests ran), ran no tests: it is flagged
 # `tests_not_run` and halts as owed, never committed as green. A degraded `no_test_target` run keeps its own narrated status.
 _TESTS_NOT_RUN_JS = (
-    "  if (!_halted && !_testRelayFailure && !_reviewReused && _codeReviewOwed && _reviewReverify && typeof _reviewReverify === 'object' "
+    _TEST_RUNNER_UNDECLARED_JS
+    + "  if (!_halted && !_testRelayFailure && !_reviewReused && _codeReviewOwed && _reviewReverify && typeof _reviewReverify === 'object' "
     "&& !['pass', 'fail', 'indeterminate'].includes(_reviewReverify.status_after) "
     "&& !(_reviewReverify.status_after == null && (['pass', 'fail'].includes(_reviewReverify.status_before) "
     "|| (typeof _reviewReverify.tests_run === 'number' && _reviewReverify.tests_run > 0))) "
@@ -621,7 +635,7 @@ _RUN_VALUES: contextvars.ContextVar[tuple] = contextvars.ContextVar("ask_run_val
 _STAGE_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 #: The smallest prompt literal run a stager moves out of the script; the over-cap tier lowers it for one recompose.
 #: invariant: at or below `MIN_STAGE_BYTES` the compose stages through `compact_staging` (a ~40-byte pointer per body), so a run this small still nets a cut.
-_DEFAULT_STAGE_FLOOR = 150
+_DEFAULT_STAGE_FLOOR = 100
 _STAGE_FLOOR: contextvars.ContextVar[int] = contextvars.ContextVar("ask_stage_floor", default=_DEFAULT_STAGE_FLOOR)
 #: Descending floors the over-cap tier recomposes at, after the default floor overflowed the runner cap.
 _OVERFLOW_STAGE_FLOORS = (300, 150)
@@ -1488,9 +1502,9 @@ _DOCS_CHECK_SCHEMA = _obj(
     },
 )
 _XL_SCHEMA = _obj(
-    ["verdict", "pmOnly", "ruling"],
+    ["verdict", "ruling"],
     {
-        "verdict": {"type": "string", "enum": ["ruled", "pm-only"]},
+        "verdict": {"type": "string", "enum": ["ruled"]},
         "pick": {"type": "string", "enum": ["roadmap", "accept_multi_session", "split"]},
         "slices": {
             "type": "array",
@@ -1504,8 +1518,6 @@ _XL_SCHEMA = _obj(
                 },
             ),
         },
-        "pmOnly": {"type": "boolean"},
-        "pmOnlyGround": _STR,
         "ruling": _STR,
         "parent_id": _STR,
         "runs": {"type": "array", "items": {"type": "object"}},
@@ -1569,7 +1581,7 @@ def _red_fix_call(*, head: str, anchor: str, run_id: str) -> str:
         "not cause, the failing test's own file and the code under it (list every path in `paths`). "
         "Reproduce first with `python -m pytest <failing node id> -q`. A red this run did not cause is yours "
         "to fix too: when it passes on that retest (a sibling run's half-written change cleared), return DONE "
-        "with empty `paths`; when it is still red, fix the test or the code under it exactly as for a red this "
+        "with empty `paths`; when it is still red, repair the test or the code under it exactly as for a red this "
         "run caused. Only when another live run is editing that test file (dirty in the tree, not by you) "
         "return BLOCKED with reason `peer-editing: <path>` so the run pauses and resumes when that run lands. "
         "Return SCOPE with `needs_paths` only for a direction call. Never delete a "
@@ -1795,6 +1807,9 @@ REVISE_NEXT_ACTION_JS = (
     "{ kind: 'revise_and_refire', op: 'workflow.revise', params: { run_id: _runId, "
     "note: 'halted: ' + String(_halted?.halted ?? 'unknown') } }"
 )
+#: invariant: JS guard for params only `dispatch.terminal_commit` reads (`resume_ledger`, `recovery_withheld`,
+#: `recovery_record`); `workflow.revise` refuses them as unknown, so a revise next_action never carries them.
+_NOT_REVISE_NA_JS = "_nextAction.op !== 'workflow.revise'"
 #: An XS-MINT-MISROUTED halt repeats under any unchanged refire, so its next_action names the
 #: plan_path stage instead of `workflow.revise`. No engine op consumes this kind yet (op is null): the
 #: reading EM stages `plan_path` itself.
@@ -1812,6 +1827,12 @@ RESEARCH_HANDOFF_JS = (
 )
 #: Marker a ledger-check halt names when the verify leg returned no verdict twice; never a `not_met`.
 VERIFY_LEG_EMPTY = "verify-leg-empty"
+#: JS regex literal: an executor reply that records no change.
+_NO_CHANGE_REPLY_JS = (
+    r"/^[ \t]*(?:[-*>][ \t]*)?(?:\w+[ \t]+){0,3}(?:(?:produced|made|recorded|with|had) no (?:change|edit)s?\b"
+    r"|nothing to (?:change|edit)\b|no files? (?:were )?(?:changed|modified|edited)\b)"
+    r"|^\s*Files changed:\s*(?:\(?none\)?|-)\s*$/im"
+)
 #: Status a ledger-check halt gives an owed row the verify reply held no item for, while other rows have items.
 VERIFY_ITEM_MISSING = "verify-item-missing"
 #: The ledger rows the verify leg owes an item for: the stage's ledger ids plus the late ids; empty when
@@ -1911,6 +1932,7 @@ _MANIFEST_SCHEMA = _obj(
         "review_declared_paths": {"type": "array", "items": _STR},
         _REVIEW_CODE_KEY: {"type": "array", "items": _STR},
         "test_targets": {"type": "array", "items": _STR},
+        "declared_test_targets": {"type": "array", "items": _STR},
         "wave_test_targets": {"type": "object", "additionalProperties": {"type": "array", "items": _STR}},
         "no_test_target": {"type": ["object", "null"]},
         "em_owed_test_criterion": {"type": ["object", "null"]},
@@ -2689,27 +2711,42 @@ HALT_DELIVERY_FAIL = "delivery_fail"
 HALT_NOT_CLOSEABLE = "not_closeable"
 HALT_STOP_RULE = "stop_rule"
 HALT_TEST_RELAY_INVALID = "test_relay_invalid"
+HALT_TEST_RELAY_HOOK_DENIED = "test_relay_hook_denied"
+#: A PreToolUse hook denial in a relay leg's failure text; deterministic, so an identical retry repeats it.
+TEST_RELAY_HOOK_DENIAL_RE_JS = r"/PreToolUse|research-first|hook (?:error|denied|blocked)/i"
 
 TEST_RELAY_FAILURE_DECL_JS = "  let _testRelayFailure = null;"
 TEST_RELAY_RECORD_JS = (
     "  function _testRelayRecord(leg, e) {\n"
-    "    const _rf = _rpcRefusal(e);\n"
-    "    if (!_rf && !_isStructuredReplyFailure(e)) return false;\n"
-    "    if (!_testRelayFailure) _testRelayFailure = _rf ? { leg, cause: 'engine_refusal', refusal: _rf, "
-    "error: (_rf.code != null ? '[' + _rf.code + '] ' : '') + _rf.message.slice(0, 1500) } : { leg, cause: 'structured_reply_invalid', "
-    "error: String(e?.message ?? e).slice(0, 1500) };\n"
+    "    const _rf = _rpcRefusal(e), _hd = _isStructuredReplyFailure(e) && _hookDenial(e), _m = String(e?.message ?? e).slice(0, 1500);\n"
+    "    if (!_rf && !_hd && !_isStructuredReplyFailure(e)) return false;\n"
+    "    if (!_testRelayFailure) _testRelayFailure = _hd ? { leg, cause: 'hook_denial', hook_denial: true, error: _m } : _rf ? { leg, cause: 'engine_refusal', refusal: _rf, "
+    "error: (_rf.code != null ? '[' + _rf.code + '] ' : '') + _rf.message.slice(0, 1500) } : { leg, cause: 'structured_reply_invalid', error: _m };\n"
     "    return true;\n"
+    "  }\n"
+    "  async function _relayRetryOnce(leg, run, identity) {\n"
+    "    const _id = () => typeof identity === 'function' ? JSON.stringify(identity()) : null, _first = _id();\n"
+    "    const _m = (x) => String(x?.message ?? x).slice(0, 600), _bad = (x) => _hookDenial(x) || !_isStructuredReplyFailure(x);\n"
+    "    const _refuse = (m1, tail) => Object.assign(new Error(leg + ' attempt 1 of 2: ' + m1 + '; ' + tail), { name: 'StructuredReplyInvalid' });\n"
+    "    try { return await run(); } catch (e1) {\n"
+    "      if (_bad(e1)) throw e1;\n"
+    "      if (_id() !== _first) throw _refuse(_m(e1), 'retry refused: test scope or head changed between attempts');\n"
+    "      try { return await run(); } catch (e2) { throw _bad(e2) ? e2 : _refuse(_m(e1), 'attempt 2 of 2: ' + _m(e2)); }\n"
+    "    }\n"
+    "  }\n"
+    "  function _hookDenial(e) {\n"
+    "    const _t = String(e?.name ? e.name + ': ' : '') + String(e?.message ?? e ?? '');\n"
+    "    return !_USAGE_LIMIT_RE.test(_t) && " + TEST_RELAY_HOOK_DENIAL_RE_JS + ".test(_t);\n"
     "  }"
 )
 _TEST_RELAY_REFIRE_TOKEN = "__REFIRE__"
 _TEST_RELAY_INVALID_HALT_JS = (
-    "  function _testRelayHalt() { if (!_halted && _testRelayFailure) _halted = { halted: " + json.dumps(HALT_TEST_RELAY_INVALID) + ", run_id: _runId, "
+    "  function _testRelayHalt() { const _f = _testRelayFailure; if (!_halted && _f) _halted = { halted: _f.hook_denial ? " + json.dumps(HALT_TEST_RELAY_HOOK_DENIED) + " : " + json.dumps(HALT_TEST_RELAY_INVALID) + ", run_id: _runId, "
     "plan: (typeof _planRel !== 'undefined' ? _planRel : null), "
-    "reason: _testRelayFailure.refusal ? 'test relay ' + _testRelayFailure.leg + ' was refused by the engine: ' + _testRelayFailure.error "
-    "+ '; no test verdict was recorded' : 'test relay ' + _testRelayFailure.leg + ' returned invalid structured output (' + _testRelayFailure.cause + '): ' "
-    "+ _testRelayFailure.error + '; no test verdict was recorded', "
-    "next_action: _testRelayFailure.refusal?.remedy ? 'Act on the engine refusal first (a rerun repeats it), then resume: ' + _testRelayFailure.refusal.remedy + ' -- ' + " + _TEST_RELAY_REFIRE_TOKEN
-    + " : (_testRelayFailure.refusal ? 'Resolve the engine refusal named in reason first (a rerun repeats it), then resume: ' : 'Re-run the test leg: ') + " + _TEST_RELAY_REFIRE_TOKEN + " }; }"
+    "reason: 'test relay ' + _f.leg + (_f.hook_denial ? ' was denied by a PreToolUse hook (not retried): ' + _f.error : _f.refusal ? ' was refused by the engine: ' + _f.error "
+    ": ' returned invalid structured output (' + _f.cause + '): ' + _f.error) + '; no test verdict was recorded', "
+    "next_action: (_f.hook_denial ? 'Satisfy the hook denial named in reason first (a rerun repeats it), then resume: ' : _f.refusal?.remedy ? 'Act on the engine refusal first (a rerun repeats it), then resume: ' + _f.refusal.remedy + ' -- ' "
+    ": _f.refusal ? 'Resolve the engine refusal named in reason first (a rerun repeats it), then resume: ' : 'Re-run the test leg: ') + " + _TEST_RELAY_REFIRE_TOKEN + " }; }"
 )
 
 
@@ -2795,10 +2832,17 @@ HALT_REVIEW_SCOPE_EMPTY = "review_scope_empty"
 
 def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
     return (
-        "  if (!_halted && _reviewReverify?.review_scope_empty === true) "
+        _TEST_RUNNER_UNDECLARED_JS
+        + "  if (!_halted && _reviewReverify?.review_scope_empty === true) "
         "{ _halted = { halted: " + json.dumps(HALT_REVIEW_SCOPE_EMPTY) + ", run_id: _runId, "
         "detail: String(_reviewReverify.reverify_error ?? 'review scope empty'), "
         "next_action: 'Resume so a reviewer sees the declared slice: ' + " + _refire_js(sizing_rel) + " }; }\n"
+        "  if (!_halted && _reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.zero_run_cause === "
+        + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") "
+        "{ const _smR = " + _SELECTED_MISSING_PATHS_JS + "(_reviewReverify); "
+        "_halted = { halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", run_id: _runId, "
+        "detail: 'review reverify is indeterminate, not green: ' + (_smR.length ? _smR.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
+        "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; }\n"
         "  if (!_halted && _reviewReverify?.tests_run === 0 "
         "&& _reviewReverify?.status_before === 'indeterminate' "
         "&& typeof _reviewReverify.zero_run_cause === 'string' && _reviewReverify.zero_run_cause) "
@@ -3346,7 +3390,7 @@ _FIXER_REHALT_JS = (
     f"      _halted = {{ ..._halted, halted: {_lit(SAME_REASON_REHALT)}, kind: {_lit(SAME_REASON_REHALT)}, owner_route: _ownerRoute, "
     f"next_action: {{ kind: {_lit(OWNER_ROUTE_KIND)}, op: null, params: {{ run_id: _runId, rows: _blkIds, owner_route: _ownerRoute, "
     "note: 'The fixer leg ran and ledger rows ' + _blkIds.join(', ') + ' are still unmet: this lineage halted on the same rows twice, so do not resume it unchanged.' + _routeText "
-    "+ ' Fix the open rows or record each owner decision with workflow.revise.' } } };\n"
+    "+ ' Resolve the open rows or record each owner decision with workflow.revise.' } } };\n"
     "    }"
 )
 
@@ -3449,7 +3493,7 @@ def _review_recover_js(
         f"{head}\n\n{anchor}\n\nHalt-fix leg (review, foreign red). ",
         *_prompt_parts(halt_fix_prompt("gapsText", "slicesText", "fpText", f"{record_dir}/notes.jsonl", _route_clause(ue_route))),
         " Every failing id above is a red this run did not cause and still stays red on retest: it is yours to fix. "
-        "Fix the test or the code under it the same way you fix this run's own reds, and return DONE with every path "
+        "Repair the test or the code under it the same way you repair this run's own reds, and return DONE with every path "
         "written; the run lands that fix in its commit. Never return BLOCKED for a red you can fix. Record `attribution` "
         "{node_id, sha, session} beside the fix: `git log -1` on the failing test's subject paths gives the sha and its "
         "Session-Id trailer, falsified with `git log -S<symbol>` across the workstream per docs/wiki/test-infrastructure.md, "
@@ -3589,6 +3633,16 @@ def _criterion_blocker_halt_js(sizing_rel: Optional[str]) -> str:
     )
 
 
+#: Halt kind of a leg verdict whose `zero_run_cause` is `selected-test-missing`: indeterminate, never a pass and
+#: never the engine-side missing-target retry; a refire repeats it until the plan or the tree changes.
+TEST_INDETERMINATE_HALT = "test_indeterminate"
+#: JS: the paths a verdict names as `selected-test-missing: <path>`, read from its summary and failing_detail messages.
+_SELECTED_MISSING_PATHS_JS = (
+    "((_s) => { const _m = [_s?.summary, ...(Array.isArray(_s?.failing_detail) ? _s.failing_detail.map((d) => d && d.message) : [])]"
+    ".filter((x) => typeof x === 'string').join('\\n'); "
+    "return [...new Set([..._m.matchAll(/selected-test-missing: ([^\\s;,]+)/g)].map((x) => x[1]))]; })"
+)
+
 #: Why a returned test verdict proved nothing, or '' when it proved something: zero tests run (named by
 #: `zero_run_cause` when the leg reports one), or an error status that names no failing id. A fail
 #: naming ids, and a pass or skip-pass that ran tests, return ''.
@@ -3606,6 +3660,8 @@ _TEST_UNPROVEN_CAUSE_FN = (
     "+ '; slowest targets: ' + (_slow.length ? _slow.join(', ') : 'none named') "
     "+ '; unrun targets: ' + (_unrun.length ? _unrun.join(', ') : 'none') "
     "+ '; tests_run ' + (_r.tests_run ?? '?') + ' / tests_failed ' + (_r.tests_failed ?? '?'); } "
+    "if (_r.zero_run_cause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { const _sm = " + _SELECTED_MISSING_PATHS_JS + "(_r); "
+    "return 'test leg indeterminate (" + ZERO_RUN_SELECTED_TEST_MISSING + "' + (_sm.length ? ': ' + _sm.join(', ') : '') + ')'; } "
     "if (typeof _r.tests_run === 'number' && _r.tests_run === 0) "
     "return (_r.zero_run_cause === '" + MEASURED_REV_32004_CAUSE + "') ? '" + MEASURED_REV_32004_CAUSE + "; 0 tests ran' : 'ran zero tests' + ((typeof _r.zero_run_cause === 'string' && _r.zero_run_cause) ? ' (' + _r.zero_run_cause + ')' : '') "
     "+ ((_r.import_error && typeof _r.import_error === 'object' && typeof _r.import_error.path === 'string') "
@@ -3676,7 +3732,8 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         _TEST_UNPROVEN_CAUSE_FN
         + "    if (!_halted && (TEST_GUARD) && !(_testRan() "
         "&& !" + _TEST_UNPROVEN_CAUSE_JS + ") "
-        "&& (_testResult?.tests_run === 0 || !(typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object' "
+        "&& (_testResult?.tests_run === 0 || _testResult?.zero_run_cause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING)
+        + " || !(typeof _reviewReverify !== 'undefined' && _reviewReverify && typeof _reviewReverify === 'object' "
         "&& _reviewReverify.status_after === 'pass' "
         "&& (() => { const _l = (v) => (Array.isArray(v) ? v : (typeof v === 'string' ? [v] : [])).map(String); "
         "const _x = new Set([..._l(_reviewReverify.pre_existing), ..._l(_reviewReverify.kept)]); "
@@ -3700,6 +3757,10 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "const _rvUnowned = _rvCause === " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + "; "
         "const _rvCo = (_rvt.co_tenant && typeof _rvt.co_tenant === 'object') ? _rvt.co_tenant : {}; "
         "const _rvOwner = String(_rvCo.owner ?? 'an unattributed run'); "
+        "const _rvInd = Array.isArray(_rvCo.indeterminate) ? _rvCo.indeterminate.map(String) : []; "
+        "const _rvClm = (Array.isArray(_rvCo.claimants) ? _rvCo.claimants : []).filter((c) => c && c.run_id).map((c) => String(c.run_id) + ' (' + String(c.state ?? 'parked') + ')').join(', '); "
+        "const _rvHold = _rvInd.length ? 'a path whose holder liveness is indeterminate (' + _rvInd.join(', ') + '), so wait on it' : _rvClm ? 'a path claimed by ' + _rvClm : 'a path no live run holds'; "
+        "const _rvHoldShort = _rvInd.length ? 'holder liveness indeterminate: ' + _rvInd.join(', ') : _rvClm ? 'claimed by ' + _rvClm : 'no live run holds it'; "
         "const _rvCyc = (Array.isArray(_rvCo.cycle) && _rvCo.cycle.length) ? _rvCo.cycle.map(String) : [_runId, _rvOwner]; "
         "const _rvMod = String(_rvCo.module ?? _rvCo.symbol ?? 'an unlanded module'); "
         "const _rvSym = String(_rvCo.symbol ?? 'the needed symbol'); "
@@ -3733,7 +3794,7 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "_halted = { ..._halted, halted: " + json.dumps(TEST_INFRA_CAUSE) + ", "
         "detail: _halted.detail + (_rvSetup ? '; first setup error: ' + _rvSetup.slice(0, 1500) : '') "
         "+ (_rvSess.length ? '; pytest session: ' + _rvSess.join(', ') : '; the verdict carried no pytest session (argv, cwd, interpreter, exit code)'), "
-        "next_action: 'Fix the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
+        "next_action: 'Resolve the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
         "if (_rvCause === " + json.dumps(ZERO_RUN_FOREIGN_DEPENDENCY) + " && _rvt.tests_run === 0) { "
         "const _fdSrc = (typeof _rvt.import_error?.source_path === 'string' && _rvt.import_error.source_path) ? _rvt.import_error.source_path : ''; "
@@ -3749,7 +3810,12 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "const _rvRef = (typeof _rvt.guard_refusal === 'string' && _rvt.guard_refusal.trim()) ? _rvt.guard_refusal.trim().slice(0, 1500) : ''; "
         "_halted = { ..._halted, halted: " + json.dumps(GUARD_REFUSED_HALT) + ", "
         "detail: 'the test leg ran zero tests: a guard refused its command' + (_rvRef ? ': ' + _rvRef : ' (the verdict named no guard refusal)'), "
-        "next_action: 'Fix the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "next_action: 'Resolve the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "if (_rvCause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { "
+        "const _smP = " + _SELECTED_MISSING_PATHS_JS + "(_rvt); "
+        "_halted = { ..._halted, halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", "
+        "detail: 'the test leg is indeterminate, not green: ' + (_smP.length ? _smP.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
+        "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvWait || _rvCycle || _rvUnowned) { _halted = { ..._halted, halted: _rvCycle ? " + json.dumps(CO_TENANT_CYCLE_CAUSE)
         + " : _rvWait ? " + json.dumps(CO_TENANT_WAIT_HALT)
         + " : " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + ", "
@@ -3757,12 +3823,53 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "+ _rvCyc.join(' -> ') + '); the run did not run its tests' : _rvWait ? 'the test leg parked behind ' + _rvOwner + ', which owns ' + _rvMod "
         "+ ' that the live tree needs; the run did not run its tests' "
         ": 'the live tree needs ' + _rvSym + ' from ' + _rvMod + ' (imported by ' + _rvImp "
-        "+ '), a path no live run holds; the run did not run its tests', "
+        "+ '), ' + _rvHold + '; the run did not run its tests', "
         "next_action: _rvCycle ? 'Joint-land the cycle: ' + String(_rvCo.remedy ?? ('coordinator-invoke dispatch.land_run ' "
         "+ JSON.stringify({ joint: _rvCyc }))) : _rvWait ? 'the engine refires ' + _rvOwner + ' first, then this run (stranded-wait sweep)' "
-        ": (_rvCo.remedy ? 'Land the halted owner with this run: ' + String(_rvCo.remedy) + '; then ' + " + _refire_js(sizing_rel) + " "
+        ": (_rvCo.remedy ? 'Land the claimant runs with this run (dispatch.land_run closure_of): ' + String(_rvCo.remedy) + '; then ' + " + _refire_js(sizing_rel) + " "
         ": 'Land the needed symbol or drop the import: ' + _rvSym + ' in ' + _rvMod + ', imported by ' + _rvImp "
-        "+ ' (no live run holds it); then ' + " + _refire_js(sizing_rel) + ") }; } }"
+        "+ ' (' + _rvHoldShort + '); then ' + " + _refire_js(sizing_rel) + ") }; } }"
+    )
+
+
+def _reopen_verify_js() -> str:
+    """The verify block's row-only reopen: `_reopenVerify(ids)` re-asks verify with `_vOwedIds` narrowed to `ids` and
+    merges only those items into the settled verdict; `_reopenPass(close)` reads what the verdict holds no item for,
+    runs the follow-up wave for rows no dispatched row serves, then reopens. Runs once after verify; the commit leg
+    calls `_reopenPass(true)` as its final read and `_reopenVerify` on a `ledger-row-judgeable` refusal."""
+    return (
+        "    _reopenVerify = async (_ids) => {\n"
+        "      const _want = [...new Set((Array.isArray(_ids) ? _ids : []).map(String))];\n"
+        "      if (_halted || !_want.length || !_verify || !Array.isArray(_verify.items)) return false;\n"
+        "      const _prev = _verify; const _prevMissing = _vMissing;\n"
+        "      _verifyLateIds = [...new Set([..._verifyLateIds, ..._want])];\n"
+        "      _vOnly = _want; _vMissing = '';\n"
+        "      let _fresh = null;\n"
+        "      try {\n"
+        "        _verify = null; _verify = await _runVerify();\n"
+        "        await _vEmptyRetry();\n"
+        "        _fresh = _verify;\n"
+        "      } finally { _vOnly = null; _vMissing = _prevMissing; _verify = _prev; }\n"
+        "      if (!_fresh || !Array.isArray(_fresh.items)) return false;\n"
+        "      const _got = _fresh.items.filter((i) => i && _want.includes(String(i.id)));\n"
+        "      _prev.items = [..._prev.items.filter((i) => !(i && _want.includes(String(i.id)))), ..._got];\n"
+        "      _ledger = { all_of_pm_ask: _prev.all_of_pm_ask === true, items: _prev.items, "
+        "conflicts: Array.isArray(_prev.conflicts) ? _prev.conflicts : [] };\n"
+        "      return true;\n"
+        "    };\n"
+        "    _reopenPass = async (_close) => {\n"
+        "      if (_halted) return [];\n"
+        "      if (!_verify) { if (_close) await _lateReadAfter([], true); return []; }\n"
+        "      const _have = (Array.isArray(_ledger?.items) ? _ledger.items : []).map((i) => i && i.id).filter(Boolean);\n"
+        "      const _r = await _lateReadAfter(_have, _close);\n"
+        "      if (_halted || !_r.ids.length) return [];\n"
+        "      const _servedNow = new Set((_manifest?.rows ?? []).flatMap((r) => Array.isArray(r.register_rows) ? r.register_rows.map(String) : []));\n"
+        "      const _code = _r.ids.filter((i) => !_servedNow.has(String(i)) || _r.rework.includes(i));\n"
+        "      if (_code.length && _followUpLeg) { if (await _followUpLeg(_code, _r.rework)) await Promise.all(_verifications); }\n"
+        "      await _reopenVerify(_r.ids);\n"
+        "      return _r.ids;\n"
+        "    };\n"
+        "    if (!_halted && _verify) { try { await _reopenPass(false); } catch (e) { _haltOnUsageLimit(e); } }"
     )
 
 
@@ -4284,6 +4391,8 @@ def _verify_tests_call(
         "Return only fields declared in the final-response schema; do not return the entire receipt. "
         f"When {out_path} is absent or not JSON, return status \"error\", tests_run 0, zero_run_cause "
         f"\"receipt_unreadable\" and sidecar_path {out_path}.",
+        "js:(typeof " + _emit.GUARD_RETRY_VAR + " !== 'undefined' && " + _emit.GUARD_RETRY_VAR + " ? "
+        + json.dumps(_emit.GUARD_RETRY_CLAUSE) + " : '')",
         *_verify_tests_reshape_parts(repo_root, out_path),
         *([f"\n\nJudged work: {json.dumps(judged, sort_keys=True)}"] if judged else []),
     )
@@ -5668,6 +5777,22 @@ def _intake_sizing(repo_root: str, sizing_rel: Optional[str]) -> Optional[dict]:
     return sizing if needs_size_stage(sizing) else None
 
 
+def sizing_declares_research_scope(repo_root: str, sizing_rel: Optional[str]) -> bool:
+    """True when the sizing at `sizing_rel` carries a `research` block naming a scratch dir and a scope (`scope`, `questions` or `targets`); never raises."""
+    if not sizing_rel:
+        return False
+    try:
+        research = load_sizing(Path(repo_root), sizing_rel).get("research")
+    except (SizingFireRefused, OSError, ValueError, KeyError, AttributeError):
+        return False
+    if not isinstance(research, dict):
+        return False
+    scratch = research.get("scratch_dir")
+    if not (isinstance(scratch, str) and scratch.strip()):
+        return False
+    return any(research.get(k) for k in ("scope", "questions", "targets"))
+
+
 def _static_baton_fields(repo_root: str, prompt: Optional[str], sizing_rel: Optional[str]) -> dict:
     """Emit-time title, exit-criterion statement, tshirt and route for the plan-blitz baton; None where unknown.
 
@@ -5980,21 +6105,18 @@ def _pm_unruled_row_ids(repo_root: str, sizing_rel: Optional[str]) -> list[str]:
     ]
 
 
+_XL_EXIT_OPEN_KEY = "xl_exit_open"
+
+
 def _xl_exit_open(repo_root: str, sizing_rel: Optional[str]) -> bool:
-    """An existing sizing whose XL exit the APM picks in-run: `pm-decision`, no `xl_exit`, any interaction mode."""
+    """An existing sizing whose XL exit the EM picks in-run: `pm-decision`, no `xl_exit`, any interaction mode."""
     if not sizing_rel:
         return False
-    from coordinator_core.ops.sizing_acceptance import apm_picks_xl_exit
-
     try:
         sizing = load_sizing_effective(Path(repo_root), sizing_rel)
     except (SizingFireRefused, OSError, ValueError, KeyError):
         return False
-    return (
-        sizing.get("route") == "pm-decision"
-        and sizing.get("xl_exit") is None
-        and apm_picks_xl_exit(sizing.get("interaction_mode"))
-    )
+    return sizing.get("route") == "pm-decision" and sizing.get("xl_exit") is None
 
 
 def _read_plan_blitz() -> str:
@@ -6127,7 +6249,7 @@ def _single_exit_review(blocks: list[str]) -> str:
     prep = prep.replace(rpc_exit, rpc_exit.replace("return ", "_halted = ", 1), 1)
     prep = prep.replace(_REVIEW_NOOP_EXIT, "_halted = { halted: 'no-op',")
     prep = prep.replace(_REVIEW_SLICES_GUARD, "  if (!_halted && (!_reviewPrep || (!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && !_verifyOnly))) {", 1)
-    prep = prep.replace(f"return {{ halted: '{NO_SLICES_HALT}'", f"_halted = {{ halted: '{NO_SLICES_HALT}'", 1)
+    prep = prep.replace("return { halted: _prepHead + ", "_halted = { halted: _prepHead + ", 1)
     rest = "\n\n".join(blocks[1:])
     return prep + (
         "\n\n  if (!_halted && !_alreadyDelivered) {\n  if (!_metBySkipped) {\n" + rest + "\n  }\n  }" if rest else ""
@@ -6953,6 +7075,39 @@ _REVISE_NOTES_STAGE = "revise-notes"
 _REVISE_NOTES_POINTER = f"{_run_notes.HEADING}\n\nRead {{path}} in full: the EM's accepted revise notes, each binding EM context."
 
 
+_NOTE_PATH_RE = re.compile(
+    r"(?<![\w./-])(?:[\w.-]+/)*[\w.-]+\.(?:py|md|json|jsonl|js|ts|tsx|yaml|yml|toml|sh|cpp|h|hpp|cs|txt|rs|go)(?!\w)"
+)
+
+
+def _note_paths(text: str) -> list[str]:
+    """File paths a revise note names, in order of first mention (the routing key of a note to rows)."""
+    return list(dict.fromkeys(m.group(0) for m in _NOTE_PATH_RE.finditer(text)))
+
+
+_REVISE_NOTE_SLICE_JS = r"""  const _reviseNoteSlice = (x, r) => {
+    const _fp = (m) => m && (Array.isArray(m.writes) || Array.isArray(m.writes_under));
+    const _rows = (_manifest.rows ?? []).filter(_fp);
+    if (!x.paths.length || !_rows.length || !_fp(r)) return x.item;
+    const _own = (m) => x.paths.filter((p) => _fpTouches(p, m.writes, m.writes_under));
+    const _owned = x.paths.filter((p) => _rows.some((m) => _fpTouches(p, m.writes, m.writes_under)));
+    if (!_owned.length) return x.item;
+    const _mineP = _own(r);
+    const _m = /^(- \[ \] [^:]*:\s*)([\s\S]*)$/.exec(x.item);
+    const _pre = _m ? _m[1] : '';
+    const _body = _m ? _m[2] : x.item;
+    const _parts = _body.split(/(?<=[.;])\s+/);
+    const _keep = _parts.filter((s) => {
+      const _ps = _fpPathsOf(s).filter((p) => _owned.includes(p));
+      return !_ps.length || _ps.some((p) => _mineP.includes(p));
+    });
+    const _hasPaths = _parts.some((s) => _fpPathsOf(s).length);
+    if (!_mineP.length) return _keep.length && _hasPaths ? _pre + _keep.join(' ') : '';
+    return _pre + (_keep.length ? _keep.join(' ') : '') + (_hasPaths ? '' : '\n  Your slice: the parts of this note naming ' + _mineP.join(', ') + '.');
+  };
+"""
+
+
 def _revise_checklist_js(notes: Sequence[dict], rows: Sequence[dict], notes_staged: bool = False) -> str:
     """JS defining ``_reviseChecklist(r)``: the live notes plus each revise row ``r`` serves, or no manifest row claims.
 
@@ -6960,12 +7115,14 @@ def _revise_checklist_js(notes: Sequence[dict], rows: Sequence[dict], notes_stag
     ``notes_staged`` renders a note's item as a pointer to its text in the staged revise-notes file, so the
     script carries no per-note prose.
     """
+    raw_notes = notes
     if notes_staged:
         notes = [
             {**e, "note": f"the note quoted as `{e['run']} {e['id']}` in the revise-notes file named above"}
             for e in notes
         ]
     head = _run_notes.CHECKLIST_HEADING + "\n\n"
+    real_paths = {str(e["id"]): _note_paths(str(e["note"])) for e in _run_notes.live(list(raw_notes))}
 
     def item_of(note: Sequence[dict], row: Sequence[dict]) -> str:
         return _run_notes.checklist_block(list(note), list(row))[len(head):].rstrip("\n")
@@ -6977,13 +7134,19 @@ def _revise_checklist_js(notes: Sequence[dict], rows: Sequence[dict], notes_stag
     def lit_of(pairs: Sequence[tuple[str, str]]) -> str:
         return ", ".join(f"{{ id: {_lit(i)}, item: {_lit(s)} }}" for i, s in pairs)
 
+    note_lit = ", ".join(
+        f"{{ id: {_lit(i)}, item: {_lit(s)}, paths: {json.dumps(real_paths.get(i, []))} }}" for i, s in note_items
+    )
     return (
-        f"  const _reviseNoteItems = [{lit_of(note_items)}];\n"
+        f"  const _reviseNoteItems = [{note_lit}];\n"
         f"  const _reviseRowItems = [{lit_of(row_items)}];\n"
+        f"{_emit.FOOTPRINT_JS}"
+        f"{_REVISE_NOTE_SLICE_JS}"
         "  const _reviseWanted = (r) => {\n"
         "    const _claimed = new Set((_manifest.rows ?? []).flatMap((x) => Array.isArray(x.register_rows) ? x.register_rows.map(String) : []));\n"
         "    const _mine = new Set(Array.isArray(r.register_rows) ? r.register_rows.map(String) : []);\n"
-        "    return [..._reviseNoteItems, ..._reviseRowItems.filter((x) => _mine.has(x.id) || !_claimed.has(x.id))];\n"
+        "    const _notes = _reviseNoteItems.map((x) => ({ id: x.id, item: _reviseNoteSlice(x, r) })).filter((x) => x.item);\n"
+        "    return [..._notes, ..._reviseRowItems.filter((x) => _mine.has(x.id) || !_claimed.has(x.id))];\n"
         "  };\n"
         "  const _reviseChecklist = (r) => {\n"
         "    const _items = _reviseWanted(r).map((x) => x.item);\n"
@@ -6996,6 +7159,14 @@ def _revise_checklist_js(notes: Sequence[dict], rows: Sequence[dict], notes_stag
 def script_carries_late_leg(stop_after: Optional[str]) -> bool:
     """Whether `compose_ask_script(stop_after=...)` emits the late-row leg (`late_replan_call` is set exactly under `fold_stage`)."""
     return not stop_after
+
+
+def _narrowable_owed_ids_js() -> str:
+    """`VERIFY_OWED_IDS_JS` with `_vOwedIds` returning the `_vOnly` narrowing when set; refuses when the source drifted."""
+    head = "const _vOwedIds = () => {"
+    if head not in VERIFY_OWED_IDS_JS:
+        raise AssertionError("VERIFY_OWED_IDS_JS no longer opens with the _vOwedIds head the row-only reopen narrows")
+    return VERIFY_OWED_IDS_JS.replace(head, head + " if (_vOnly) return _vOnly;", 1)
 
 
 @_agent_route.with_compose_definitions
@@ -7038,8 +7209,16 @@ def compose_ask_script(
     restore_evicted_run: bool = False,
     prior_run_ids: Sequence[str] = (),
     gate_reply: Optional[dict] = None,
+    resume_script: bool = False,
+    review_only: bool = False,
 ) -> str:
     """The .mjs text for one ask: a raw `prompt`, or an existing `sizing_rel` (size phase omitted).
+
+    `review_only` withholds every build leg: no manifest row is dispatched to an executor (each resolves as kept
+    over the tree as it stands), so only the review and re-verify legs run.
+
+    `resume_script` composes a halted run's resume script: with no `args.runToken` it returns a refusal at step 0,
+    before any row dispatch, naming `dispatch.resume_paused`, so the commit stage never skips after the rows ran.
 
     `gate_reply`, when given, is the gate verdict embedded for an existing sizing; absent, the `OP_ASK_GATE`
     handler runs in-process at compose time and its reply is embedded (no gate agent relays it).
@@ -7247,7 +7426,7 @@ def compose_ask_script(
     anchor = _ANCHOR_CLAUSE.format(root=repo_root)
     brief_prefix = f"{_emit._SHARED_PATH_MARKER_DELIM}{EM_BRIEF_VAR}{_emit._SHARED_PATH_MARKER_DELIM}" if em_brief else ""
     _rag_line = _emit._example_retrieval_repo_brief_line(repo_root)
-    prefetch = _rag_prefetch.prefetch_applies(repo_root)
+    prefetch = sizing_declares_research_scope(repo_root, sizing_rel) and _rag_prefetch.prefetch_applies(repo_root)
     rag_block_marker = (_RAG_BLOCK_MARKER if prefetch else "") + (_BELT_HEAD_MARKER if belt_pre else "")
     head = (
         brief_prefix + _AGENT_DEFS_MARKER + _emit._BRIEF_PRECEDENCE_CLAUSE + (f"\n\n{_rag_line}" if _rag_line else "")
@@ -7395,6 +7574,8 @@ def compose_ask_script(
     b.append("  let _viaRoadmap = false;")
     b.append("  let _splitExit = null;")
     b.append(_RUN_TOKEN_DECL_LAUNCHER_CHILD_JS if launcher_child else _RUN_TOKEN_DECL_JS)
+    if resume_script:
+        b.append(_resume_without_token_refusal_js(run_id))
     b.append(_HOST_GATE_OWNER_DECL_JS)
     b.append(_STAGE_RAG_GATE_DECL_JS)
     b.append(_test_relay_invalid_halt_decl_js(sizing_rel))
@@ -8242,7 +8423,13 @@ def compose_ask_script(
                 f"_writes = (Array.isArray(_fp?.writes) ? _fp.writes : []).filter({admit_writes_js()}); }}"
             )
         _composed_gate = None
-        if not footprint_owed(arm=known_arm, writes=writes, sized_in_run=False):
+        if xl_open and gate_reply is None:
+            # trap: a compose-time gate would record the engine default before the EM's xl-exit leg runs.
+            _composed_gate = {"arm": None, "halt": {
+                "kind": HALT_ROOM, _XL_EXIT_OPEN_KEY: True, "route": "pm-decision",
+                "reason": "the XL exit is open: the EM picks it before the gate runs",
+            }}
+        elif not footprint_owed(arm=known_arm, writes=writes, sized_in_run=False):
             _composed_gate = gate_reply if gate_reply is not None else compose_time_gate_reply(
                 repo_root,
                 {
@@ -8329,7 +8516,7 @@ def compose_ask_script(
         )
         xl_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
-            "phase: xl-exit\n\nYou are the PM's delegate for one XL exit; "
+            "phase: xl-exit\n\nYou are the EM deciding one XL exit; "
             "nobody escalates to the human here. Read the sizing at ",
             "js:_sizingRel",
             " (intent, estimate, exit_criterion, research) and pick its exit: 'accept_multi_session' when "
@@ -8342,9 +8529,8 @@ def compose_ask_script(
             "paths. Every register row id, a verbatim row included, goes in exactly one slice: assign a "
             "verbatim row to the slice it most serves; none is left out or repeated. 'roadmap' stays the "
             "pick for one initiative spanning workstreams. Return verdict 'ruled', the "
-            "pick, and your one-paragraph reasoning verbatim as ruling. Return verdict 'pm-only' with "
-            "pmOnly true and pmOnlyGround ONLY when the job-to-be-done itself is unstated, or the work "
-            "needs a merge, publish, push to main or cross-repo commit. Being unsure is not a ground. ",
+            "pick, and your one-paragraph reasoning verbatim as ruling. The pick is yours and is never "
+            "handed to the PM; being unsure, pick 'accept_multi_session'. ",
             "js:((typeof args !== 'undefined' && !!args && args.confirm_split === true) ? '' : "
             + _lit(
                 f"When you pick 'split' with slices, also run `{_invoke()} {FANOUT_OP} '"
@@ -8363,13 +8549,22 @@ def compose_ask_script(
             "You stage and commit nothing, apart from that write." + _KEEP_THE_ASK.format(record_dir=record_abs) + ledger_clause,
             *_record_clause(
                 "{ kind: 'xl_exit', ruling_ref: _runId }",
-                "`xl_exit` (your pick) and `apm_ruling` (your ruling, verbatim)",
+                "`xl_exit` (your pick) and `em_rationale` (your ruling, verbatim)",
             ),
             *_chain_emit_act(_chain_emit_params("_sizingRel")),
         )
         xl_call = _agent(
             xl_prompt, label="xl-exit", phase="xl-exit", agent_type=APM_RULING_AGENT_TYPE,
             schema=_ruling_schema(_XL_SCHEMA), effort=_XL_EXIT_EFFORT, run_id=run_id, stage_as="xl-exit", stager=prompt_stager,
+        )
+        # trap: with no engine op bound the gate verdict is not computable at compose time, so the literal is a refusal naming the refire.
+        xl_fallback_gate = _gate_verdict_call(
+            stage_act=True,
+            composed={"arm": None, "halt": {
+                "kind": HALT_REFUSAL,
+                "reason": "the EM's XL exit pick did not land and this script has no engine op bound to record the "
+                f"default exit; resume: {fire_command(sizing_rel) if sizing_rel else 'the ask refire'}",
+            }},
         )
         # A record writes neither estimate.tshirt nor route, so both carry over from the first gate.
         take_gate = "_gate = { ..._gate, arm: %s.arm, halt: %s.halt, baton: %s.baton ?? null, resume_plan: %s.resume_plan ?? null, resume_rows: %s.resume_rows ?? null, resume_ledger: %s.resume_ledger ?? null, pending_rulings: %s.pending_rulings ?? null, resume_ready: %s.resume_ready ?? null, resume_phases: %s.resume_phases ?? null, spine_plan: %s.spine_plan ?? null, design_route: %s.design_route ?? _gate.design_route ?? null, chain_emit: %s.chain_emit ?? null };"
@@ -8401,21 +8596,26 @@ def compose_ask_script(
             "      _gate = { ..._gate, halt: { ..._gate.halt, apm: { verdict: _apm.verdict, "
             "pmOnlyGround: _apm.pmOnlyGround ?? (_apmGated ? 'external-or-irreversible' : null), ruling: _apm.ruling ?? null } } };\n"
             "    }\n"
-            f"    }} else if ({'true' if xl_possible else 'false'} && _gate.halt.kind === {_lit(HALT_ROOM)} && _gate.halt.apm_xl_exit === true) {{\n"
+            f"    }} else if ({'true' if xl_open else 'false'} && _gate.halt.kind === {_lit(HALT_ROOM)} && _gate.halt.{_XL_EXIT_OPEN_KEY} === true) {{\n"
             "    phase('xl-exit');\n"
             "    let _xl = null;\n"
             f"    try {{ _xl = await {xl_call}; }} catch (_e) {{ _xl = null; }}\n"
-            f"    const _xlGated = {irreversible}.test(_xl?.ruling ?? '');\n"
-            "    if (_xl && _xl.verdict === 'ruled' && _xl.pmOnly !== true && !_xlGated && _xl.ruling "
+            "    if (_xl && _xl.verdict === 'ruled' && _xl.ruling "
             "&& ['roadmap', 'accept_multi_session', 'split'].includes(_xl.pick) "
             "&& _xl.recorded && _xl.recorded.ok === true && 'arm' in _xl && 'halt' in _xl) {\n"
             f"      {take_gate % (('_xl',) * 12)}\n"
             "      if (_xl.pick === 'split' && Array.isArray(_xl.slices)) { _splitSlices = _xl.slices; _splitFan = _xl; }\n"
             "      _progressed = true;\n"
             "    }\n"
-            f"    if (!_progressed && _xl) {{\n"
-            "      _gate = { ..._gate, halt: { ..._gate.halt, apm: { verdict: _xl.verdict, pick: _xl.pick ?? null, "
-            "pmOnlyGround: _xl.pmOnlyGround ?? (_xlGated ? 'external-or-irreversible' : null), ruling: _xl.ruling ?? null } } };\n"
+            "    if (!_progressed) {\n"
+            f"      _gate = _gateUnwrap(await {xl_fallback_gate});\n"
+            "      if (typeof _gate.arm === 'string') { _gate = { ..._gate, arm: _gate.arm.trim().toLowerCase() }; }\n"
+            + (
+                f"      if (!_gate.halt && {_arms_js}) {{ await _adoptStageReply(_gate.stage_reply); }}\n"
+                if fold_stage
+                else ""
+            )
+            + "      _progressed = true;\n"
             "    }\n"
             "    }\n"
             "    if (!_progressed) break;\n"
@@ -9351,6 +9551,8 @@ def compose_ask_script(
     b.append("  let _allLanded = false;")
     b.append("  let _memoCloseOnly = false;")
     b.append("  let _emptyStageResume = false;")
+    b.append("  let _reopenVerify = null; let _reopenPass = null;")
+    b.append("  const _rows = {};")
     b.append("  if (!_viaRoadmap) {")
     b.append("  if (!_halted) {")
     # Stage is folded into the last act of the agent that closes the gate, plan or plan-blitz ready
@@ -9489,6 +9691,7 @@ def compose_ask_script(
     b.append("  let _verifyLateIds = [];")
     b.append("  let _lateUnplanned = [];")
     b.append("  let _lateLeg = null;")
+    b.append("  let _reworkRows = []; let _noChangeRegs = []; let _followUpDone = false; let _followUpLeg = null;")
     # The register ids of the rows this script dispatched, read at call time so a late row adopted by
     # `_lateLeg` is served. Omitted on a ledger resume (landed rows are credited, not in `_manifest.rows`)
     # and when no row names a register id: `workflow.late_rows` then diffs the disk manifest.
@@ -9496,7 +9699,26 @@ def compose_ask_script(
         "  const _lateServedParam = () => {\n"
         "    if (_resumeLedger) return {};\n"
         "    const _s = (_manifest?.rows ?? []).flatMap((r) => Array.isArray(r.register_rows) ? r.register_rows.map(String) : []);\n"
-        "    return _s.length ? { served: [...new Set(_s)] } : {};\n"
+        "    if (!_s.length) return {};\n"
+        "    return Array.isArray(_noChangeRegs) && _noChangeRegs.length "
+        "? { served: [...new Set(_s)], rework: [..._noChangeRegs] } : { served: [...new Set(_s)] };\n"
+        "  };"
+    )
+    # Invariant: a register id is rework only when every dispatched row serving it settled with no reply or a reply
+    # recording no change; one serving row that changed something keeps it served.
+    b.append(f"  const _NO_CHANGE_REPLY_RE = {_NO_CHANGE_REPLY_JS};")
+    b.append(
+        "  const _noteNoChange = async () => {\n"
+        "    const _changed = new Set(); const _unchanged = new Set();\n"
+        "    for (const r of (_manifest?.rows ?? [])) {\n"
+        f"      if (r.agent_type === {_lit(REVIEWER_AGENT_TYPE)} || r.kept_from || !(r.id in _rows)) continue;\n"
+        "      const _regs = Array.isArray(r.register_rows) ? r.register_rows.map(String) : [];\n"
+        "      if (!_regs.length) continue;\n"
+        "      let t = null; try { t = await _rows[r.id]; } catch (e) { t = null; }\n"
+        "      const s = t == null ? '' : (typeof t === 'string' ? t : JSON.stringify(t));\n"
+        "      for (const g of _regs) { (!s.trim() || _NO_CHANGE_REPLY_RE.test(s) ? _unchanged : _changed).add(g); }\n"
+        "    }\n"
+        "    _noChangeRegs = [..._unchanged].filter((g) => !_changed.has(g));\n"
         "  };"
     )
     # Invariant: no agent leg reads late rows. Without an engine op the verify-tests leg (else the verify leg) runs
@@ -9520,6 +9742,7 @@ def compose_ask_script(
         f" const ids = _r?.{LATE_ROWS_FIELD};\n"
         "        if (_r?.error || !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) "
         "{ throw new Error('invalid workflow.late_rows reply'); }\n"
+        "        _reworkRows = Array.isArray(_r.rework_rows) ? _r.rework_rows.filter((id) => typeof id === 'string' && id.trim()) : [];\n"
         "        return ids;\n"
         "      } catch (e) { const reason = _errLimitText(e) || String(e?.message ?? e);\n"
         "        if (_USAGE_LIMIT_RE.test(reason)) { _haltOnUsageLimit(e); break; }\n"
@@ -9530,6 +9753,29 @@ def compose_ask_script(
         "      }\n"
         "    }\n"
         "    return [];\n"
+        "  };"
+    )
+    # invariant: the read after the verify verdict never halts the run; an unavailable read answers nothing owed and
+    # the commit gate's typed `ledger-row-judgeable` refusal still catches the row.
+    b.append(
+        "  const _lateReadAfter = async (_judged, _close) => {\n"
+        "    const _none = { ids: [], rework: [] };\n"
+        "    if (!_lateViaOp) return _none;\n"
+        "    const _p = { run_id: _runId, after_verify: true, judged: _judged, ..._lateServedParam(), ...(_close ? { close: true } : {}) };\n"
+        "    for (let attempt = 0; attempt < 2; attempt++) {\n"
+        "      try {\n"
+        "        const _r = await ((typeof engineOp === 'function' && engineOp.stagedLateRows) "
+        f"? engineOp('workflow.staged_late_rows', _p) : engineOp('{OP_LATE_ROWS}', _p));\n"
+        "        const ids = _r?.late_rows;\n"
+        "        if (_r?.error || !Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && id.trim())) "
+        "{ throw new Error('invalid workflow.late_rows reply'); }\n"
+        "        return { ids, rework: Array.isArray(_r.rework_rows) ? _r.rework_rows.filter((id) => typeof id === 'string' && id.trim()) : [] };\n"
+        "      } catch (e) { const reason = _errLimitText(e) || String(e?.message ?? e);\n"
+        "        if (_USAGE_LIMIT_RE.test(reason)) { _haltOnUsageLimit(e); return _none; }\n"
+        "        log('late-rows read after verify failed: ' + reason);\n"
+        "      }\n"
+        "    }\n"
+        "    return _none;\n"
         "  };"
     )
     b.append("  if (!_halted && (!_resumeLedger || _ledgerExec)) {")
@@ -9551,7 +9797,6 @@ def compose_ask_script(
     b.append("  }")
     b.append("  if (!_halted && (!_resumeLedger || _ledgerExec)) {")
     b.append(f"  phase({_lit(_emit._EXECUTE_PHASE_TITLE)});")
-    b.append("  const _rows = {};")
     if objective_cfg is not None:
         b.append("  await _objectiveCalibrate();")
     b.append(
@@ -9599,8 +9844,9 @@ def compose_ask_script(
     )
     b.append(
         "  function _keptRun(r) {\n"
-        "    log('Kept from ' + r.kept_from + ': ' + r.id);\n"
-        "    return 'DONE: ' + r.id + ' kept from ' + r.kept_from + ' (report on disk)';\n"
+        "    const _from = r.kept_from ?? 'the review-only scope';\n"
+        "    log('Kept from ' + _from + ': ' + r.id);\n"
+        "    return 'DONE: ' + r.id + ' kept from ' + _from + ' (report on disk)';\n"
         "  }"
     )
     routed = _routing_enabled(repo_root)
@@ -9620,12 +9866,13 @@ def compose_ask_script(
     # Invariant: `_launchRow` is the one dispatch of a manifest row. The wave loop and `_lateLeg` both call it, so a
     # row a revise or re-plan added meets the same reviewer, kept, route, family and group arms as an original row.
     b.append("  const _launchRow = (r) => {")
-    b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from) _execLaunched++;")
+    b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from{' && false' if review_only else ''}) _execLaunched++;")
     b.append(_placed_leg_js(run_id, repo_root_abs, run_abs))
     b.extend(_reviewer_row_js(anchor, work_label, run_id))
     routed_arm = f"r.route ? {_routed_row_js(work_label, exec_phase)} : " if routed else ""
+    kept_cond = "true" if review_only else "r.kept_from"
     b.append(
-        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => r.kept_from ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
+        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
         f"{{ label: {work_label} + r.id, phase: {exec_phase}, "
         f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }})), "
         "{ title: r.id, paths: r.writes ?? [], declared: r.writes ?? [] });"
@@ -9682,7 +9929,7 @@ def compose_ask_script(
             "      const _u = (a, c) => [...new Map([...(a ?? []), ...(c ?? [])].map((x) => [JSON.stringify(x), x])).values()];\n"
             "      const _lateRows = (_lateM.rows ?? []).filter((r) => _lateAdded.includes(String(r.id)) || (!_lateKeep.includes(String(r.id)) "
             "&& (Array.isArray(r.register_rows) ? r.register_rows : []).some((x) => _ids.map(String).includes(String(x)))));\n"
-            "      _manifest = { ..._lateM, rows: [..._manifest.rows, ..._lateRows], "
+            "      _manifest = { ..._lateM, rows: [..._manifest.rows.filter((x) => !_lateRows.some((n) => String(n.id) === String(x.id))), ..._lateRows], "
             "review_declared_paths: _u(_manifest.review_declared_paths, _lateM.review_declared_paths), "
             f"{_REVIEW_CODE_KEY}: _u(_manifest.{_REVIEW_CODE_KEY}, _lateM.{_REVIEW_CODE_KEY}), "
             "test_targets: _u(_manifest.test_targets, _lateM.test_targets), "
@@ -9700,6 +9947,17 @@ def compose_ask_script(
             "log('ledger-late: re-plan served no row for ' + JSON.stringify(_lateRest) + '; the verify leg rules them'); }\n"
             "    } else { _lateUnplanned = [...new Set([..._lateUnplanned, ..._ids])]; "
             "log('ledger-late: re-plan staged no row for ' + JSON.stringify(_ids) + '; the verify leg rules them'); }\n"
+            "  };"
+        )
+        b.append(
+            "  _followUpLeg = async (_ids, _rework) => {\n"
+            "    if (_followUpDone === true || !_lateLeg || _halted || !Array.isArray(_ids) || !_ids.length) return false;\n"
+            "    _followUpDone = true;\n"
+            "    const _redo = (Array.isArray(_rework) ? _rework : []).map(String);\n"
+            "    await _lateLeg(_ids);\n"
+            "    _lateUnplanned = _lateUnplanned.filter((i) => !_redo.includes(String(i)));\n"
+            "    _noChangeRegs = [];\n"
+            "    return true;\n"
             "  };"
         )
     b.append("  await Promise.all(Object.values(_rows));")
@@ -10078,7 +10336,7 @@ def compose_ask_script(
     verify_tests_call = (
         "(typeof engineOp === 'function' && engineOp.directRun && !_lateIds.length && !_verifyLateIds.length"
         " ? engineOp('verify.host_test_leg', "
-        f"{{ ...{verify_host_params}, targets: _manifest.test_targets ?? [] }}) : {verify_tests_call})"
+        f"{{ ...{verify_host_params}, targets: _manifest.test_targets ?? [] }}) : {_emit.guard_retry_call_js(verify_tests_call)})"
     )
     unjudged = (
         "{ status: 'indeterminate', differs_from_baseline: null, observation: 'unjudged: verify leg returned "
@@ -10095,12 +10353,13 @@ def compose_ask_script(
         "  if (!_halted && _manifest && !_manifest.error) {",
         f"    phase({_lit(ASK_VERIFY_PHASE)});",
         "    " + review_applied,
+        "    await _noteNoChange();",
         "    _verifyLateIds = await _lateRead(true);",
-        # Ids the post-execute read did not handle: one bounded re-plan and executor leg, once per run (no engine op: `_lateFoldAct`).
+        # Ids the post-execute read did not handle, plus the rework ids it did: one bounded re-plan and executor leg, once per run (no engine op: `_lateFoldAct`).
         *(
             [
-                "    { const _verifyNew = _verifyLateIds.filter((i) => !_lateIds.includes(i));",
-                "      if (_lateLeg && !_halted && _verifyNew.length) { await _lateLeg(_verifyNew); await Promise.all(_verifications); } }",
+                "    { const _verifyNew = _verifyLateIds.filter((i) => !_lateIds.includes(i) || (Array.isArray(_reworkRows) && _reworkRows.includes(i)));",
+                "      if (_lateLeg && !_halted && _verifyNew.length) { await _followUpLeg(_verifyNew, _reworkRows); await Promise.all(_verifications); } }",
             ]
             if late_replan_call
             else []
@@ -10115,12 +10374,12 @@ def compose_ask_script(
         # The tests leg runs first and its result rides the verify prompt; a throw there that is not a usage
         # limit leaves the result null, and the resolver below turns any absent or pointer-shaped result into
         # resolved evidence or a typed remediable refusal -- never a literal null beside run-nothing.
-        f"    {VERIFY_OWED_IDS_JS} {VERIFY_ITEMS_SCHEMA_JS}",
+        f"    let _vOnly = null; {_narrowable_owed_ids_js()} {VERIFY_ITEMS_SCHEMA_JS}",
         f"    let _vNudge = ''; let _vMissing = ''; let _vRe = false; const _vAsk = () => {verify_call};",
         _verify_test_evidence_resolver_js(
             _verify_sidecar_read_call(run_id=run_id, stager=prompt_stager, agent_type_host=agent_type_host)
         ),
-        f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}; if (_rpcRefusal({_VERIFY_TEST_RESULT_VAR})) {{ _testRelayRecord('verify-tests', {_VERIFY_TEST_RESULT_VAR}); {_VERIFY_TEST_RESULT_VAR} = null; }} }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); await {_VERIFY_EVIDENCE_RESOLVE_FN}(); }};",
+        f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await _relayRetryOnce('verify-tests', () => {verify_tests_call}, () => ({{ targets: _manifest?.test_targets ?? [], head: typeof {_emit._RUN_BASE_VAR} !== 'undefined' ? {_emit._RUN_BASE_VAR} : null }})); if (_rpcRefusal({_VERIFY_TEST_RESULT_VAR})) {{ _testRelayRecord('verify-tests', {_VERIFY_TEST_RESULT_VAR}); {_VERIFY_TEST_RESULT_VAR} = null; }} }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); await {_VERIFY_EVIDENCE_RESOLVE_FN}(); }};",
         # A fold-read id the run has not served: one bounded re-plan and executor leg, then the legs that ran re-run once.
         "    const _lateFoldAct = async () => {\n"
         "      const _ids = _lateFold.ids;\n"
@@ -10169,7 +10428,8 @@ def compose_ask_script(
         "    if (!_halted && !_reverifyBeforeVerify && !_reviewReused && _reviewReverify && ((Array.isArray(_reviewReverify.unapplied) && _reviewReverify.unapplied.length) || (Array.isArray(_reviewReverify.failing) && _reviewReverify.failing.length))) { _verify = await _runVerify(); }",
         f"    {_test_relay_invalid_halt_js(sizing_rel)}",
         # An empty items list with ledger rows owed is an engine failure, not a verdict: one re-ask, no loop.
-        f"    {VERIFY_EMPTY_RETRY_JS}",
+        f"    const _vEmptyRetry = async () => {{ {VERIFY_EMPTY_RETRY_JS} }};",
+        "    await _vEmptyRetry();",
         _OVERLAY_FOLD_JS.replace(
             "__OVERLAY__", _overlay_verify_call(head=head, anchor=anchor, repo_root=repo_root, run_id=run_id)
         ),
@@ -10200,6 +10460,7 @@ def compose_ask_script(
         _test_verdict_limit_route_js().replace("TEST_GUARD", "_testOwed()"),
         _test_verdict_empty_halt_js(sizing_rel).replace("TEST_GUARD", "_testOwed()"),
     ]
+    verify_lines[-1:-1] = [_reopen_verify_js()]
     _rl = f"_gate.{RESUME_LEDGER_KEY}"
     # The leg's footprint is the only path set named; dispatch.land_run withholds a changed path outside it.
     remaining_prompt = _cat(
@@ -10666,6 +10927,9 @@ def compose_ask_script(
         f"? {{ kind: {na_kind}, op: {na_op}, params: {na_params} }} "
         f": (['repin_register', {_lit(OWNER_ROUTE_KIND)}].includes(_halted?.next_action?.kind) ? _halted.next_action : {stopped_na});"
     )
+    b.append(
+        f"  const _haltRunOutcome = (() => {{ try {{ return ({na_params}); }} catch (e) {{ return null; }} }})();"
+    )
     if in_run_commit:
         b.append(
             f"  if (_halted && _halted.halted === {_lit(HALT_REVIEW_BLOCKED)} && _halted.blocker === {_lit(TEST_BLOCKER)} "
@@ -10685,9 +10949,9 @@ def compose_ask_script(
     b.append("  let _reviseAndRefire = _closeable ? null : _mkRevise();")
     b.append(f"  if ({RESEARCH_HANDOFF_JS}) {{ _reviseAndRefire = null; }}")
     b.append(
-        f"  if (_recoveryWithheld.length && _nextAction && _nextAction.params) "
+        f"  if (_recoveryWithheld.length && _nextAction && _nextAction.params && {_NOT_REVISE_NA_JS}) "
         f"{{ _nextAction.params.{RECOVERY_WITHHELD_PARAM} = [..._recoveryWithheld]; }}\n"
-        f"  if (Object.keys(_recoveryRecordDoc).length && _nextAction && _nextAction.params) "
+        f"  if (Object.keys(_recoveryRecordDoc).length && _nextAction && _nextAction.params && {_NOT_REVISE_NA_JS}) "
         f"{{ _nextAction.params.{RECOVERY_RECORD_PARAM} = _recoveryRecordDoc; }}"
     )
     b.append(
@@ -10748,7 +11012,7 @@ def compose_ask_script(
         f"...(i.{GAPS_CLOSED_FIELD} ? {{ {GAPS_CLOSED_FIELD}: i.{GAPS_CLOSED_FIELD} }} : {{}}) }})) }}; }}"
     )
     b.append(
-        f"  if (_nextAction.params && _resumeLedger) {{ _nextAction.params.{TERMINAL_RESUME_LEDGER_PARAM} = "
+        f"  if (_nextAction.params && {_NOT_REVISE_NA_JS} && _resumeLedger) {{ _nextAction.params.{TERMINAL_RESUME_LEDGER_PARAM} = "
         f"{{ run_id: _runId, {RESUME_LEDGER_HALT_SHA_FIELD}: _gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_HALT_SHA_FIELD} ?? null, "
         f"blocking: _gate.{RESUME_LEDGER_KEY}.blocking ?? [], "
         f"{RESUME_LEDGER_NOTES_FIELD}: _gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_NOTES_FIELD} ?? [], "
@@ -10758,7 +11022,7 @@ def compose_ask_script(
         f"_gate.{RESUME_LEDGER_KEY}.{RESUME_LEDGER_HALT_BLOCKING_FIELD}; }} }}"
     )
     b.append(
-        f"  if (_nextAction.params && _emptyStageResume) {{ _nextAction.params.{TERMINAL_RESUME_LEDGER_PARAM} = "
+        f"  if (_nextAction.params && {_NOT_REVISE_NA_JS} && _emptyStageResume) {{ _nextAction.params.{TERMINAL_RESUME_LEDGER_PARAM} = "
         f"{{ run_id: _runId, blocking: _manifest.rulable_ids, {RESUME_LEDGER_NOTES_FIELD}: [], "
         f"{RESUME_LEDGER_REMAINING_FIELD}: {{}}, {EMPTY_STAGE_RESUME_FIELD}: true }}; }}"
     )
@@ -11961,6 +12225,16 @@ _PRECEDENCE_TAIL_FN = "_briefPrecedenceTail"
 _PRECEDENCE_HEAD_LEN = 60
 
 
+def _share_batch_targets(script: str) -> str:
+    """Declare the file-batching lambda once, ahead of the manifest marker line, and call it from each site that inlined its text."""
+    call = f"({_BATCH_TARGETS_JS})("
+    if script.count(call) < 2 or ASK_MANIFEST_MARKER not in script:
+        return script
+    body = script.replace(call, "_batchTargets(")
+    at = body.rfind("\n", 0, body.index(ASK_MANIFEST_MARKER)) + 1
+    return body[:at] + f"const _batchTargets = {_BATCH_TARGETS_JS};\n" + body[at:]
+
+
 def _share_brief_precedence(script: str) -> str:
     """Cut the tail of each single-quoted literal's copy of the brief-precedence clause (two or more uses) to one const, declared ahead of the manifest marker line.
 
@@ -12005,8 +12279,134 @@ def _hoist_stage_passes(script: str) -> str:
     script = _share_blitz_call(script)
     if _prompt_fragments.HOIST_ENABLED:
         script = _script_rename.shorten_identifiers(script, _minify_reserved(script))
-        script = _script_minify.minify_code(script, _minify_protected)
+        minified = _script_minify.minify_code(script, _minify_protected)
+        script = _join_code_lines(_alias_code_idioms(minified)) if minified != script else script
     return script
+
+
+_JOIN_KEEP = re.compile(r"\s*(?://|const (?:_PFC?\d+|_BB\d+) = |const _readStagedPrompt ?= ?)")
+
+
+def _join_code_lines(script: str) -> str:
+    """``script`` with each code-mode newline that follows `;`, `{` or `,` dropped, so one statement run shares a line.
+
+    Trap: a newline inside a literal, template or comment, a line before or after a comment or a hoisted-const declaration, and the staged-inline slot line are kept; a newline after `}` is kept because automatic semicolon insertion may rely on it.
+    """
+    gaps: list[tuple[int, int, bool]] = []
+    _script_minify._gaps(script, 0, len(script), gaps)
+    drop: list[int] = []
+    for a, b, _ in gaps:
+        k = script.find("\n", a, b)
+        while k >= 0:
+            if k > a and script[k - 1] in ";{," and not _JOIN_KEEP.match(script, k + 1):
+                end = script.find("\n", k + 1)
+                nxt = script[k + 1 : end if end >= 0 else len(script)]
+                this = script[script.rfind("\n", 0, k) + 1 : k]
+                if STAGED_INLINE_SLOT not in (nxt.rstrip("\r"), this.rstrip("\r")) and not _JOIN_KEEP.match(this):
+                    drop.append(k)
+            k = script.find("\n", k + 1, b)
+    if not drop:
+        return script
+    out: list[str] = []
+    last = 0
+    for k in drop:
+        out.append(script[last:k])
+        last = k + 1
+    out.append(script[last:])
+    return "".join(out)
+
+
+_IDIOM_PATH = r"[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*"
+_IDIOM = re.compile(
+    rf"(?<![\w$.])(?:(?P<arr>Array\.isArray\((?P<ap>{_IDIOM_PATH})\)\?(?P=ap):\[\])(?![\w$.\[(])"
+    r"|(?P<pr>_[A-Za-z0-9$]{1,3})\(\)\+_readStagedPrompt\("
+    r"|(?P<err>String\(\(e&&e\.message\)\?\?e\))"
+    r"|(?P<q>String\.fromCharCode\(39\))(?![\w$])"
+    r"|typeof (?P<tp>" + _IDIOM_PATH + r")(?P<op>===|!==)$"
+    r"|(?P<call>Array\.isArray|JSON\.stringify|String|new Set|Object\.keys|Object\.entries|_readStagedPrompt)\()"
+)
+_IDIOM_TYPE_LITERAL = re.compile(r"'(?:string|object|number|function|boolean)'")
+_IDIOM_DECLS = (
+    ("_ZL", "(x)=>Array.isArray(x)?x:[]"),
+    ("_ZE", "(e)=>String((e&&e.message)??e)"),
+    ("_ZQ", "String.fromCharCode(39)"),
+    ("_ZA", "Array.isArray"),
+    ("_ZJ", "JSON.stringify"),
+    ("_ZT", "String"),
+    ("_ZW", "(a)=>new Set(a)"),
+    ("_ZP", "(n)=>PREFIX()+_readStagedPrompt(n)"),
+    ("_ZR", "(n)=>_readStagedPrompt(n)"),
+    ("_ZK", "Object.keys"),
+    ("_ZY", "Object.entries"),
+    ("_ZV", "(x,t)=>typeof x===t"),
+    ("_ZG", "(t)=>typeof engineOp===t"),
+)
+_IDIOM_CALLS = {
+    "Array.isArray": "_ZA(", "JSON.stringify": "_ZJ(", "String": "_ZT(", "new Set": "_ZW(",
+    "Object.keys": "_ZK(", "Object.entries": "_ZY(", "_readStagedPrompt": "_ZR(",
+}
+
+
+def _alias_code_idioms(script: str) -> str:
+    """Replace each code-mode `Array.isArray(`, `JSON.stringify(`, `String(`, `new Set(`, `Object.keys(`, `Array.isArray(x)?x:[]`, `String.fromCharCode(39)` and `typeof x==='<type>'` (`!==` as a negated call, the type literal kept in place) by a call to one top-level const declared ahead of the manifest marker line.
+
+    Trap: only code gaps (template `${}` included) are rewritten, so a literal that spells an idiom is untouched; a `typeof` test is aliased only where the gap ends on its operator and a quoted type literal follows, and a rewrite before the declaration line is skipped so no use precedes its const.
+    """
+    marker = script.find(ASK_MANIFEST_MARKER)
+    if marker < 0 or any(re.search(rf"(?<![\w$]){name}(?![\w$])", script) for name, _ in _IDIOM_DECLS):
+        return script
+    at = script.rfind("\n", 0, marker) + 1
+    gaps: list[tuple[int, int, bool]] = []
+    _script_minify._gaps(script, 0, len(script), gaps)
+    pieces: list[str] = []
+    pos = at
+    used: set[str] = set()
+    prefix: Optional[str] = None
+    for a, b, _ in gaps:
+        a = max(a, at)
+        if a >= b:
+            continue
+        for m in _IDIOM.finditer(script, a, b):
+            if m.group("arr"):
+                new, end = f"_ZL({m.group('ap')})", m.end()
+                used.add("_ZL")
+            elif m.group("pr"):
+                if prefix is None:
+                    prefix = m.group("pr")
+                if m.group("pr") != prefix:
+                    continue
+                new, end = "_ZP(", m.end()
+                used.add("_ZP")
+            elif m.group("err"):
+                new, end = "_ZE(e)", m.end()
+                used.add("_ZE")
+            elif m.group("q"):
+                new, end = "_ZQ", m.end()
+                used.add("_ZQ")
+            elif m.group("tp"):
+                lit = _IDIOM_TYPE_LITERAL.match(script, b)
+                if lit is None or m.end() != b:
+                    continue
+                fn, arg = ("_ZG", lit.group()) if m.group("tp") == "engineOp" else ("_ZV", f"{m.group('tp')},{lit.group()}")
+                new = ("" if m.group("op") == "===" else "!") + f"{fn}({arg})"
+                end = lit.end()
+                used.add(fn)
+            else:
+                new, end = _IDIOM_CALLS[m.group("call")], m.end()
+                used.add(new[:-1])
+            if m.start() < pos:
+                continue
+            pieces.append(script[pos : m.start()])
+            pieces.append(new)
+            pos = end
+    if not pieces:
+        return script
+    pieces.append(script[pos:])
+    body = script[:at] + "".join(pieces)
+    decl = "".join(
+        f"const {n}={v.replace('PREFIX', prefix or '')};" for n, v in _IDIOM_DECLS if n in used
+    ) + "\n"
+    return body[:at] + decl + body[at:]
 
 
 # external-constraint: the twin writer and the const-reading helpers match these names by spelling.
@@ -12303,6 +12703,7 @@ def _finish_script(
     script = _share_review_wave_list(script)
     script = _share_repo_root(script, repo_roots)
     script = _share_brief_precedence(script)
+    script = _share_batch_targets(script)
     script = _share_agent_head(script)
     script = _share_locate_plan(script)
     script = _share_regex_literals(script)
@@ -12395,19 +12796,31 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
     return "".join(out)
 
 
+#: invariant: (component name, body-line prefix) of each line that inlines run-carried context; `_body_components` ranks each at any size.
+_CARRIED_CONTEXT_COMPONENTS = (
+    ("carried writes list", "let _writes ="),
+    ("carried revise checklist", "const _reviseNoteItems"),
+    ("carried em brief", f"const {EM_BRIEF_VAR} ="),
+)
+
+
 def _body_components(meta: str, b: list[str]) -> list[tuple[str, int]]:
-    """Pre-hoist byte sizes of the meta block and each body line over 4KB (named by its first line); the rest pool as `other body lines`."""
+    """Pre-hoist byte sizes of the meta block, each carried-context line (`_CARRIED_CONTEXT_COMPONENTS`) and each other body line over 4KB (named by its first line); the rest pool as `other body lines`, which also lists its per-source split (`compose_size.pool_source`)."""
     parts: dict[str, str] = {"meta block": meta}
     rest: list[str] = []
     for line in b:
-        if len(line) > 4096:
+        carried = next((n for n, head in _CARRIED_CONTEXT_COMPONENTS if line.lstrip().startswith(head)), None)
+        if carried is not None:
+            parts[carried] = parts[carried] + "\n" + line if carried in parts else line
+        elif len(line) > 4096:
             name = next((ln.strip() for ln in line.splitlines() if ln.strip()), "")[:60]
             while name in parts:
                 name += "'"
             parts[name] = line
         else:
             rest.append(line)
-    parts["other body lines"] = "\n".join(rest)
+    parts[_compose_size.POOL_NAME] = "\n".join(rest)
+    parts.update(_compose_size.pool_source_parts(rest))
     return _compose_size.component_sizes(parts)
 
 
@@ -12527,6 +12940,22 @@ def _docs_prompt_parts(*, run_id: str, manifest_rel: str, root: str = "") -> tup
 
 NO_RUN_TOKEN_COMMIT_REASON = "commit stage skipped: no run token"
 
+def _resume_without_token_refusal_js(run_id: str) -> str:
+    """Step 0 of a resume script: no `_RUN_TOKEN` returns a refusal naming the supported start command, so no row
+    dispatches that the commit stage would then skip. Trap: the script cannot mint its own token, since the token
+    is bound to the launch args; `dispatch.resume_paused` recomposes the script and carries one in `fire_args`."""
+    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+    reason = (
+        f"resume script refused at step 0: no run token (args.runToken is absent), so nothing was dispatched. "
+        f"Start it with `{resume_command_for(run_id)}` and fire the reply's script_path with its fire_args whole."
+    )
+    return (
+        f"  if (!_RUN_TOKEN) {{ return {{ halted: {_lit(HALT_REFUSAL)}, kind: {_lit(HALT_REFUSAL)}, "
+        f"reason: {json.dumps(reason)}, run_id: _runId }}; }}"
+    )
+
+
 # Tail of an `else if (!_halted && ...)` arm: a terminal-commit `_nextAction` with no `_RUN_TOKEN`
 # cannot fire the commit stage, so the reply names the halt instead of carrying halted_by null.
 # Exception: `_metBySkipped` (empty prep, every blocking row met by a landed commit) means nothing is
@@ -12604,6 +13033,11 @@ def _append_docs_and_commit(
         "catch (e) { try { _commit = await _recoverStructuredReply(e, null); } catch (e2) { _haltOnUsageLimit(e2); } }"
     )
     b.append(f"    const _commitStage = () => {commit_call};")
+    b.append("    let _jrd = false;")
+    b.append(
+        "    if (!_halted && _reopenPass) { try { await _reopenPass(true); } "
+        "catch (e) { _haltOnUsageLimit(e); log('final late read before commit failed: ' + String(e?.message ?? e)); } }"
+    )
     b.append(f"    try {{ _commit = await _commitStage(); }} {recover_commit}")
     b.append("    while (!_halted && _commit && _commit.awaiting && _awaits < 2) {")
     b.append("      _awaits++;")
@@ -12631,6 +13065,16 @@ def _append_docs_and_commit(
     b.append(
         "      if (_futileSha) _commit = { committed: true, sha: _futileSha, already_landed: true, error: null, "
         "refused: null, close: _futile.close ?? null };"
+    )
+    b.append("    }")
+    b.append(
+        "    if (!_halted && _commit && _commit.refused === 'ledger-row-judgeable' && !_jrd) {"
+    )
+    b.append(
+        "      _jrd = true;\n"
+        "      const _jids = Array.isArray(_commit.judgeable_ids) ? _commit.judgeable_ids.map(String) : [];\n"
+        "      if (_reopenVerify && _jids.length) { try { await _reopenVerify(_jids); } catch (e) { _haltOnUsageLimit(e); } }\n"
+        f"      if (!_halted) {{ try {{ _commit = await _commitStage(); }} {recover_commit} }}"
     )
     b.append("    }")
     b.append("    if (!_redRefusal()) break;")
@@ -12975,7 +13419,12 @@ def _halt_record_commit_fn(
         "incomplete_chunks: _nextAction.params.incomplete_chunks ?? [], "
         "landed_chunks: _nextAction.params.landed_chunks ?? [], "
         "ledger_verdict: _nextAction.params.ledger_verdict ?? null, "
-        "plan_path: _nextAction.params.plan_path ?? _planRel ?? null } } : {}) })",
+        "plan_path: _nextAction.params.plan_path ?? _planRel ?? null } } "
+        ": (typeof _haltRunOutcome !== 'undefined' && _haltRunOutcome && _haltRunOutcome.inline_review && _halted "
+        "&& ['criterion_not_met', 'ledger-check'].includes(_halted.halted) "
+        "? { run_outcome: { inline_review: _haltRunOutcome.inline_review, "
+        "incomplete_chunks: _haltRunOutcome.incomplete_chunks ?? [], "
+        "plan_path: _planRel ?? null } } : {})) })",
         f"\n\n{LAND_RUN_OP} enumerates every file this run authored and lands it; you run the "
         "one command and return its reply.\n\nReturn from its JSON reply committed, sha, already_landed, error, refused, "
         f"run_artifacts, run_artifact_residue and {_RESIDUE_REPLY_KEY}, verbatim (null where absent). "

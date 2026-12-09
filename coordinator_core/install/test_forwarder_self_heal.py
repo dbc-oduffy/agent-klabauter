@@ -446,3 +446,120 @@ class TestSwallowedFailureIsRecorded:
         )
 
         assert mod.self_heal_forwarders() is None
+
+
+class TestDriftedDoorIsRefreshedOncePerEngineStamp:
+    NAME = "coordinator-external-session"
+
+    def _setup(self, tmp_path, monkeypatch, *, installed_stamp="sha:old", engine_stamp="sha:new"):
+        import json
+
+        agent_klabauter_root = tmp_path / "agent-klabauter"
+        agent_bin = agent_klabauter_root / "coordinator" / "bin"
+        _write_cli(agent_bin, self.NAME + ".py")
+        (agent_klabauter_root / "coordinator_core").mkdir(parents=True)
+        (agent_klabauter_root / "coordinator_core" / "_engine_stamp").write_text(engine_stamp + "\n", encoding="utf-8")
+        bin_dst = tmp_path / "settings-home" / "bin"
+        bin_dst.mkdir(parents=True)
+        (bin_dst / self.NAME).write_bytes(b"\x7fELF native door image stand-in")
+        (bin_dst / "_native-forwarder-manifest.json").write_text(json.dumps({"names": [self.NAME]}), encoding="utf-8")
+        from coordinator_core.install.door_install import installed_provenance_path
+
+        self.provenance = installed_provenance_path(bin_dst)
+        self.provenance.write_text(json.dumps({"engine_stamp": installed_stamp}), encoding="utf-8")
+        _patch_env(monkeypatch, agent_klabauter_root=agent_klabauter_root, settings_home=bin_dst.parent, lock_root=tmp_path / "locks")
+        monkeypatch.setattr("coordinator_core.warm.engine_root.is_engine_root", lambda root: True)
+        return agent_klabauter_root, bin_dst
+
+    def _fake_cutover(self, monkeypatch, *, heals: bool, engine_stamp="sha:new"):
+        import json
+
+        calls = []
+
+        def _cutover(name, bin_dst, check_only, *, engine_root, **kwargs):
+            calls.append((name, engine_root))
+            if heals:
+                self.provenance.write_text(json.dumps({"engine_stamp": engine_stamp}), encoding="utf-8")
+            return bin_dst / name
+
+        monkeypatch.setattr("coordinator_core.install.substrate._cut_over_to_native_door", _cutover)
+        return calls
+
+    def test_a_drifted_provenance_stamp_recuts_the_door_backed_name(self, tmp_path, monkeypatch, capfd):
+        agent_klabauter_root, _ = self._setup(tmp_path, monkeypatch)
+        calls = self._fake_cutover(monkeypatch, heals=True)
+
+        forwarder_self_heal.self_heal_forwarders()
+
+        assert calls == [(self.NAME, agent_klabauter_root)]
+        assert "ADVISORY" not in capfd.readouterr().err
+
+    def test_a_matching_stamp_cuts_nothing_and_the_probe_is_cheap(self, tmp_path, monkeypatch):
+        import time
+
+        self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
+        calls = self._fake_cutover(monkeypatch, heals=True)
+
+        started = time.process_time()
+        forwarder_self_heal.self_heal_forwarders()
+        elapsed = time.process_time() - started
+
+        assert calls == []
+        assert elapsed < 0.5
+
+    def test_drift_that_survives_the_refresh_advises_once_and_never_retries(self, tmp_path, monkeypatch, capfd):
+        self._setup(tmp_path, monkeypatch)
+        calls = self._fake_cutover(monkeypatch, heals=False)
+
+        forwarder_self_heal.self_heal_forwarders()
+        first = capfd.readouterr().err
+        forwarder_self_heal.self_heal_forwarders()
+        second = capfd.readouterr().err
+
+        assert len(calls) == 1 and calls[0][0] == self.NAME
+        assert first.count("[ADVISORY]") == 1 and "setup.py" in first
+        assert second == ""
+
+    def test_a_new_engine_stamp_earns_a_fresh_attempt(self, tmp_path, monkeypatch):
+        agent_klabauter_root, _ = self._setup(tmp_path, monkeypatch)
+        calls = self._fake_cutover(monkeypatch, heals=False)
+
+        forwarder_self_heal.self_heal_forwarders()
+        (agent_klabauter_root / "coordinator_core" / "_engine_stamp").write_text("sha:newer\n", encoding="utf-8")
+        forwarder_self_heal.self_heal_forwarders()
+
+        assert len(calls) == 2
+
+    def test_a_failed_compile_never_raises_and_is_not_retried(self, tmp_path, monkeypatch):
+        self._setup(tmp_path, monkeypatch)
+        calls = []
+
+        def _exit(*args, **kwargs):
+            calls.append(args)
+            raise SystemExit(1)
+
+        monkeypatch.setattr("coordinator_core.install.substrate._cut_over_to_native_door", _exit)
+
+        forwarder_self_heal.self_heal_forwarders()
+        forwarder_self_heal.self_heal_forwarders()
+
+        assert len(calls) == 1
+
+    def test_a_stale_external_session_py_is_recopied_from_the_engine(self, tmp_path, monkeypatch):
+        agent_klabauter_root, bin_dst = self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
+        self._fake_cutover(monkeypatch, heals=True)
+        installed = bin_dst / (self.NAME + ".py")
+        installed.write_text("old bridge\n", encoding="utf-8")
+
+        forwarder_self_heal.self_heal_forwarders()
+
+        engine_bytes = (agent_klabauter_root / "coordinator" / "bin" / (self.NAME + ".py")).read_bytes()
+        assert installed.read_bytes() == engine_bytes
+
+    def test_an_absent_external_session_py_is_not_created(self, tmp_path, monkeypatch):
+        _, bin_dst = self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
+        self._fake_cutover(monkeypatch, heals=True)
+
+        forwarder_self_heal.self_heal_forwarders()
+
+        assert not (bin_dst / (self.NAME + ".py")).exists()

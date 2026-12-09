@@ -44,7 +44,7 @@ def test_ask_script_wires_the_gate_and_keeps_the_pinned_call_line():
     script = _script()
     assert f"await {_GATE}(n, done)" in script
     assert "label: 'verify:wave-' + n" in script
-    assert "if (w !== _waves[_waves.length - 1]) await _commitWave(w, _waveIds);" in script
+    assert "if (_checkpointWaves && w !== _waves[_waves.length - 1]) await _commitWave(w, _waveIds);" in script
 
 
 def test_since_halt_credit_reads_only_checkpoint_shas():

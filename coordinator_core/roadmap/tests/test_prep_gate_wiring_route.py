@@ -98,7 +98,7 @@ def test_inherited_accepted_statement_failing_the_wiring_clause_warns_with_its_r
     assert _warnings(_gate(tmp_path, _row("C1", "[docs/a.md]"), _fm(extra="wiring: []\n"), "2026-11-30-wr2.md")) == []
 
 
-def test_unwired_defect_gains_a_suggested_statement_only_when_rows_name_wiring(tmp_path: Path) -> None:
+def test_rows_naming_wiring_complete_an_unwired_statement_and_bare_rows_get_no_suggestion(tmp_path: Path) -> None:
     unwired = "the four fields land and validate"
     named = _row(
         "C1",
@@ -106,8 +106,7 @@ def test_unwired_defect_gains_a_suggested_statement_only_when_rows_name_wiring(t
         "  acceptance: |\n    `python -m pytest coordinator_core/ops/tests/test_plan_prep_gate.py` passes\n",
     ).replace("Edit the module.", "Wire `coordinator-invoke plan.prep_gate` to it.")
     prime = _gate(tmp_path, named, _fm(statement=unwired, derived="state/sizings/none.yaml"))["classes"]["PRIME_EXIT"]
-    assert prime["kind"] == "prime-exit-unwired"
-    assert "suggested statement: `coordinator-invoke plan.prep_gate` is the entry point" in prime["detail"]
+    assert prime.get("kind") != "prime-exit-unwired"
 
     bare = _gate(tmp_path, _row("C1", "[docs/a.md]"), _fm(statement=unwired, derived="state/sizings/none.yaml"), "2026-11-30-wr2.md")
     assert bare["classes"]["PRIME_EXIT"]["kind"] == "prime-exit-unwired"

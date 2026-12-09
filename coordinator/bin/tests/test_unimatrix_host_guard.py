@@ -694,6 +694,7 @@ def warm_engine_in_process(tmp_path, monkeypatch):
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
         monkeypatch.setattr(target, "_session_sizing_state", lambda payload, sid: (False, False))
     monkeypatch.setattr(budget_hook, "resolve_mode", lambda key, sid: False)
+    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
     monkeypatch.setattr(shim, "_dial", lambda request: {"result": tool_policy.evaluate(request["params"]["payload"])})
     monkeypatch.setattr(shim, "DIAL_BUDGET_SECS", 10.0)  # the answer under test, not the dial wall, is pinned here
@@ -717,8 +718,9 @@ def test_multi_file_apply_patch_guard_answer_is_the_budget_advisory_with_true_to
             payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "session_id": session,
                                   "cwd": str(root), "tool_input": {"command": _patch_text(*hunks)}})
             answer, state = hg.guard("codex", payload, str(REPO), budget_secs=20.0)
-            assert state == "neutral-unknown" and answer != {}, (answer, state)
-            context = answer["hookSpecificOutput"]["additionalContext"]
+            assert state == "engine" and answer != {}, (answer, state)
+            assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+            context = answer["hookSpecificOutput"]["permissionDecisionReason"]
             assert context.count("XS budget spent") == 1 and totals in context, context
 
 

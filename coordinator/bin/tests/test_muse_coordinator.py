@@ -380,7 +380,7 @@ def _launched_root(tmp_path, monkeypatch, listed=True):
     record.write_text(json.dumps({"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
                                   "process_generation_hint": f"pid={child.pid}"}))
     rows = [{"sessionId": sid, "openedBy": "tui"}] if listed else []
-    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setenv("MUSE_BIN", sys.executable)
     monkeypatch.setattr(muse.subprocess, "run", lambda argv, **k: sp.CompletedProcess(argv, 0, json.dumps({"sessions": rows})))
     return muse, sid, child
 
@@ -1338,7 +1338,7 @@ def test_a_session_start_payload_alone_produces_a_roster_row(tmp_path, monkeypat
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"schema_version": 1, "session_id": sid, "target_eligibility": "message_capable",
                                   "process_generation_hint": f"pid={os.getpid()}"}))
-    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setenv("MUSE_BIN", sys.executable)
     monkeypatch.setattr(muse.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(
         argv, 0, json.dumps({"sessions": [{"sessionId": sid, "openedBy": "tui"}]})))
     assert muse.discover_peers() == []

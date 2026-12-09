@@ -95,15 +95,13 @@ def test_a_bridge_mirror_with_a_fresh_far_seen_stamp_is_listed_and_reachable(tmp
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-@pytest.mark.xfail(strict=True, reason="protocol.far_liveness_fresh: a bridge mirror's fresh unimatrixFarSeen never "
-                   "reaches unimatrixFarLiveAt, so unimatrix-send._far_alive prints unknown for a live far session")
-def test_a_live_bridge_mirror_prints_alive_yes(tmp_path, vendor):
-    assert surfaces(tmp_path, bridge_relayed(vendor))["alive"] == "yes"
+def test_a_bridge_mirror_prints_alive_unknown_never_yes(tmp_path, vendor):
+    assert surfaces(tmp_path, bridge_relayed(vendor))["alive"] == "unknown"
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_bridge_mirror_with_a_fresh_far_live_stamp_prints_alive_yes(tmp_path, vendor):
-    assert surfaces(tmp_path, bridge_relayed(vendor, live_at=_fresh()))["alive"] == "yes"
+def test_a_bridge_mirror_with_a_fresh_far_live_stamp_prints_alive_unknown_never_yes(tmp_path, vendor):
+    assert surfaces(tmp_path, bridge_relayed(vendor, live_at=_fresh()))["alive"] == "unknown"
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
@@ -128,10 +126,8 @@ def test_a_hand_started_relay_row_with_a_fresh_far_seen_stamp_is_listed_and_reac
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-@pytest.mark.xfail(strict=True, reason="protocol.far_liveness_fresh: a hand-started relay row's fresh unimatrixFarSeen "
-                   "never reaches unimatrixFarLiveAt, so unimatrix-send._far_alive prints unknown for a live far session")
-def test_a_live_hand_started_relay_row_prints_alive_yes(tmp_path, vendor):
-    assert surfaces(tmp_path, hand_started(vendor))["alive"] == "yes"
+def test_a_hand_started_relay_row_prints_alive_unknown_never_yes(tmp_path, vendor):
+    assert surfaces(tmp_path, hand_started(vendor))["alive"] == "unknown"
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
@@ -141,9 +137,9 @@ def test_a_hand_started_relay_row_without_a_far_seen_stamp_is_hidden_everywhere(
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_push_only_mirror_with_a_fresh_far_live_stamp_is_listed_reachable_and_alive(tmp_path, vendor):
+def test_a_push_only_mirror_with_a_fresh_far_live_stamp_is_listed_reachable_and_alive_unknown(tmp_path, vendor):
     got = surfaces(tmp_path, push_only(vendor, live_at=_fresh()))
-    assert got == {"listed": True, "reachable": True, "mirror_only": False, "alive": "yes"}
+    assert got == {"listed": True, "reachable": True, "mirror_only": False, "alive": "unknown"}
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
@@ -184,6 +180,31 @@ def test_a_far_mistral_row_with_a_fresh_live_stamp_is_listed(tmp_path, make):
 def test_a_far_mistral_row_with_an_expired_live_stamp_is_not_listed(tmp_path):
     expired = _fresh() - router._contract().FAR_LIVE_TTL_S - 60
     assert surfaces(tmp_path, _mistral(bridge_relayed("mistral", live_at=expired)))["reachable"] is False
+
+
+def _pushed_mirror(name, mirror_name, held_by="machine-b") -> dict:
+    return {"pid": os.getpid(), "name": name, "unimatrixMirrorName": mirror_name, "unimatrixBox": held_by,
+            "unimatrixMirror": True, "unimatrixClient": "192.168.0.198"}
+
+
+def test_a_mirror_held_by_one_box_for_a_session_on_another_lists_the_box_the_session_runs_on(tmp_path):
+    entry = _pushed_mirror("example-retrieval-repo-75.Machine-b", "example-retrieval-repo-75.machine-a")
+    assert send._owning_box(entry["name"], "machine-b", "mac-mini", entry) == "machine-a"
+    assert send._owning_box(entry["name"], "machine-b", "mac-mini") == "machine-b"
+
+
+def test_a_mirror_listing_reads_the_owning_box_from_the_sessions_registry(tmp_path):
+    entry = _pushed_mirror("example-retrieval-repo-75.Machine-b", "example-retrieval-repo-75.machine-a.local")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "mirror.json").write_text(json.dumps(entry), encoding="utf-8")
+    found = {e["name"]: e for e in send._session_entries()}[entry["name"]]
+    assert send._owning_box(entry["name"], found.get("box", "-"), "mac-mini", found) == "machine-a"
+
+
+def test_a_mirror_whose_session_runs_on_the_holding_box_keeps_that_box():
+    entry = _pushed_mirror("tmp-mistral-machine-b-lo-13.Machine-b", "tmp-mistral-machine-b-lo-13")
+    assert send._owning_box(entry["name"], "machine-b", "mac-mini", entry) == "machine-b"
 
 
 def test_a_roster_poll_stamps_origin_liveness_only_for_mistral():

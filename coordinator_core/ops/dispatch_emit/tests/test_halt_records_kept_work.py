@@ -206,6 +206,20 @@ def test_consumed_return_lands_and_writes_empty_done_row_is_kept(repo, call):
     assert out["returns"] == ["C2"]
 
 
+def test_done_row_whose_declared_path_is_not_withheld_is_kept_with_its_return(repo):
+    call = _land_run
+    _chunks(repo, {"C1": ["a.py"], "C2": ["u.py"], "C3": ["v.py"]}, {"C1": "DONE: C1\n", "C2": "DONE: C2\n", "C3": "DONE: C3\n"})
+    _git(repo, "add", "u.py", "v.py")
+    _git(repo, "commit", "-q", "-m", "u v already landed")
+
+    out = call(repo, _halted(False), {"C2": "DONE: C2 landed nothing new", "C3": "PARTIAL: C3 half"})
+
+    assert out["committed"] is True, out
+    kept = json.loads(_git(repo, "show", f"HEAD:{KEPT_REL}"))
+    assert kept["chunks"]["C2"] == {"paths": {}, "return": row_returns.digest("DONE: C2 landed nothing new")}
+    assert "C3" not in kept["chunks"]
+
+
 @WRITERS
 def test_unconsumed_reply_is_never_written(repo, call):
     _chunks(repo, {"C1": ["a.py"]}, {"C1": "DONE: C1\n"})

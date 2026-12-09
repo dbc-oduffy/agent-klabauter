@@ -23,6 +23,23 @@ def test_successor_run_absent_or_malformed_is_none():
     assert successor_run(None) is None
 
 
+def test_predecessor_run_reads_typed_key():
+    from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY, predecessor_run
+
+    assert PREDECESSOR_RUN_KEY == "predecessorRunId"
+    assert predecessor_run({PREDECESSOR_RUN_KEY: " warp-halted-1 "}) == "warp-halted-1"
+    assert predecessor_run({SUCCESSOR_RUN_KEY: "x"}) is None
+
+
+def test_predecessor_run_absent_or_malformed_is_none():
+    from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY, predecessor_run
+
+    assert predecessor_run({}) is None
+    assert predecessor_run({PREDECESSOR_RUN_KEY: ""}) is None
+    assert predecessor_run({PREDECESSOR_RUN_KEY: 7}) is None
+    assert predecessor_run(None) is None
+
+
 def test_reply_of_uses_typed_key_over_text(tmp_path):
     env = _envelope(
         tmp_path,

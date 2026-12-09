@@ -970,7 +970,114 @@ def _flag_value(argv: list[str], flag: str, default: Optional[int] = None) -> in
         raise SystemExit(f"{flag} requires an integer value") from None
 
 
+ATTRIBUTION_PROSE_FLOOR = 150
+ATTRIBUTION_CPU_SAMPLES = 5
+_BLOCK_GENERATORS = ("_stage_rag_gate_js", "_review_recover_js", "_chain_emit_params_js")
+_LABEL_RE = re.compile(r"label:\s*'([^']*)'")
+
+
+def unstaged_prose(script: str) -> dict:
+    """Runs of adjacent single-quoted literals (joined by ` + `) of at least `ATTRIBUTION_PROSE_FLOOR` bytes, grouped by agent label.
+
+    A run takes the first `label:'X'` after it, else the last one before it, else `(none)`."""
+    from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan_literals
+
+    runs: list[list[int]] = []
+    for s, e in (sp for sp in _scan_literals(script) if script[sp[0]] == "'"):
+        if runs and script[runs[-1][1] : s] == " + ":
+            runs[-1][1] = e
+        else:
+            runs.append([s, e])
+    labels = [(m.start(), m.group(1)) for m in _LABEL_RE.finditer(script)]
+    totals: dict[str, int] = {}
+    counted = 0
+    for s, e in runs:
+        size = _size(script[s:e])
+        if size < ATTRIBUTION_PROSE_FLOOR:
+            continue
+        after = next((name for pos, name in labels if pos >= e), None)
+        before = next((name for pos, name in reversed(labels) if pos < s), None)
+        label = after or before or "(none)"
+        totals[label] = totals.get(label, 0) + size
+        counted += 1
+    by_label = [{"label": k, "bytes": v} for k, v in sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return {"runs": counted, "bytes": sum(totals.values()), "by_label": by_label}
+
+
+def _record_block_sizes(patches: "_Patches", sink: dict) -> None:
+    """Wrap each block generator in `ask_compose` so every call's first argument and returned bytes land in `sink`; `patches.undo()` restores them."""
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    def wrap(name: str, fn):
+        def recorded(*args, **kwargs):
+            text = fn(*args, **kwargs)
+            arg = args[0] if args and isinstance(args[0], str) else None
+            sink.setdefault(name, []).append({"arg": arg, "bytes": _size(text)})
+            return text
+
+        return recorded
+
+    for name in _BLOCK_GENERATORS:
+        patches.setattr(ask_compose, name, wrap(name, getattr(ask_compose, name)))
+
+
+def per_stage_blocks(sink: dict) -> dict:
+    """`calls`, summed `bytes` and `per_call` rows for each generator recorded in `sink`."""
+    return {
+        name: {"calls": len(rows), "bytes": sum(r["bytes"] for r in rows), "per_call": rows}
+        for name, rows in sink.items()
+    }
+
+
+def bare_attribution() -> dict:
+    """Bare relayed ask composed as `dispatch.emit` does (staged sink, both blitz prompts stubbed): its bytes, compose CPU, unstaged prose and block bytes."""
+    import statistics
+    import time
+
+    from coordinator_core import machine_resolver
+    from coordinator_core.bash_guards._heavy_admission_contract import KEY_VITEST_MAX_WORKERS
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_raw_script_under_cap import _STUB_BLITZ, _STUB_ROADMAP
+    from coordinator_core.temp_layout import managed_temp_dir
+    from coordinator_core.warm.caller_context import resolve_caller_context
+
+    patches = _Patches()
+    sink: dict = {}
+    samples: list[float] = []
+    try:
+        _fixture_stack(patches, resolve_caller_context().plugin_root)
+        real = machine_resolver.registry_get
+        patches.setattr(
+            machine_resolver, "registry_get", lambda key: 4 if key == KEY_VITEST_MAX_WORKERS else real(key)
+        )
+        with managed_temp_dir("ask-bytes-probe-") as tmp:
+            def compose() -> str:
+                return ask_compose.compose_ask_script(
+                    repo_root=str(tmp), session_id=None, script_path="scratch/warp/x.mjs", prompt=_BARE_ASK,
+                    sizing_rel=None, run_id="run-1", ask_source="relayed", staged_out={}, **_STUB_BLITZ, **_STUB_ROADMAP,
+                )
+
+            for _ in range(ATTRIBUTION_CPU_SAMPLES):
+                start = time.process_time()
+                script = compose()
+                samples.append(time.process_time() - start)
+            _record_block_sizes(patches, sink)
+            compose()
+    finally:
+        patches.undo()
+    return {
+        "bare_relayed_base": _size(script),
+        "compose_process_time_s": statistics.median(samples),
+        "compose_process_time_samples_s": samples,
+        "unstaged_prose_bytes": unstaged_prose(script),
+        "per_stage_block_bytes": per_stage_blocks(sink),
+    }
+
+
 def main(argv: list[str]) -> int:
+    if "--bare-attribution" in argv:
+        print(json.dumps(bare_attribution()))
+        return 0
     if "--plan-bytes" in argv:
         rows = _flag_value(argv, "--rows", 14)
         print(json.dumps(plan_size_arm(_flag_value(argv, "--plan-bytes"), rows)))

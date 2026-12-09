@@ -375,9 +375,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_round_child(args.workdir, args.child_round, args.sha, args.plugins)
     own_dir = args.workdir is None
     if own_dir:
-        scratch = _REPO_ROOT / "scratch"
-        scratch.mkdir(exist_ok=True)
-        workdir = Path(tempfile.mkdtemp(prefix="percolate-git-native-cost-", dir=str(scratch)))
+        from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+        workdir = mkdtemp_for_clone(_REPO_ROOT, prefix="percolate-git-native-cost-")
     else:
         workdir = args.workdir
         workdir.mkdir(parents=True, exist_ok=True)

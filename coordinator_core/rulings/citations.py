@@ -18,6 +18,7 @@ import json
 import re
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence, Union
+from coordinator_core.session import record_homes
 
 KIND_MISSING_PM_TURN = "missing_pm_turn"
 KIND_NON_OVERRIDE_PM_TURN = "non_override_pm_turn"
@@ -31,12 +32,16 @@ PM_VERBATIM_PROTEST_HALT = "pm_verbatim_protest"
 
 class CitationDefect(NamedTuple):
     """One refusal: ``kind`` is a ``KIND_*`` value, ``citation`` the text cited, ``line`` the
-    1-based line in the scanned text (0 when the citation carries none), ``detail`` the reason."""
+    1-based line in the scanned text (0 when the citation carries none), ``detail`` the reason,
+    ``record`` the ruling id or cited ref the defect is judged against (None when none exists),
+    ``mismatch`` an optional precomputed statement of what differs from the record."""
 
     kind: str
     citation: str
     line: int
     detail: str
+    record: Optional[str] = None
+    mismatch: str = ""
 
 
 _SESSION_REF_RE = re.compile(r"^session:([A-Za-z0-9._-]+)#turn:(\d+)$")
@@ -67,10 +72,16 @@ _AUTH_FIELD_RE = re.compile(
 )
 _ENGINE_SIZE_RULE_RE = re.compile(r"engine-size-rule", re.IGNORECASE)
 _NOT_BLOCKER_RE = re.compile(r"\bnot\s+a\s+blocker\b|\bnon-?blocking\b", re.IGNORECASE)
+_TECHNICAL_NONBLOCKING_RE = re.compile(
+    r"\bnon-?blocking(?:ly)?\s+(?:(?:exclusive|shared|advisory|flock|fcntl|file)\s+)*"
+    r"(?:lock\w*|attempts?|acquir\w*|reads?|writes?|sockets?|calls?|i/o|io|mode|polls?|sends?|recv|connects?|opens?|flock)\b"
+    r"|\b(?:acquir\w*|lock\w*|attempt\w*|reads?|writes?|opens?|calls?|polls?)\s+(?:it\s+|them\s+|the\s+\w+\s+)?non-?blocking(?:ly)?\b",
+    re.IGNORECASE,
+)
 _K_ITEM_RE = re.compile(r"^\s*(?:[-*]\s*)?\*{0,2}K\d+\b")
 _K_ASK_TOKENS = ("ask", "the", "PM", "to", "confirm")
 _K_OTHER_RE = re.compile(
-    r"^\s*decision_items\s*:|" + " ".join(_K_ASK_TOKENS) + r"|re-?confirm", re.IGNORECASE
+    r"^\s*decision_items\s*:|" + " ".join(_K_ASK_TOKENS) + r"|\bre-?confirm(?!s\b|ed\b|ing\b|ation)", re.IGNORECASE
 )
 _PARAGRAPH_MAX_LINES = 12
 
@@ -83,7 +94,7 @@ _LESSON_ID_RE = re.compile(
     r"""(\d{4}-\d{2}-\d{2}-[A-Za-z0-9._-]+|LSN-[A-Za-z0-9._-]+)""",
     re.IGNORECASE | re.MULTILINE,
 )
-_LESSON_ROOTS = ("state/lessons", "state/lessons-outbox", "archive/lessons", "archive/lessons-archived")
+_LESSON_ROOTS = (record_homes.home_rel("lessons"), "state/lessons-outbox", "archive/lessons", "archive/lessons-archived")
 
 
 def _contained(root: Path, rel: str) -> Optional[Path]:
@@ -239,7 +250,8 @@ def verify_pm_turn_citation(
     citation = f"{ref} {turn_spec}".strip() if turn_spec is not None else str(ref)
     turn_text = _resolve_turn_text(root, str(ref), turn_spec, session_id)
     if turn_text is None:
-        return CitationDefect(KIND_MISSING_PM_TURN, citation, 0, "the cited file or turn does not exist on disk")
+        return CitationDefect(
+            KIND_MISSING_PM_TURN, citation, 0, "the cited file or turn does not exist on disk", record=str(ref))
     if overridden_text is None:
         return None
     if prior_recorded and date and date <= prior_recorded:
@@ -366,18 +378,20 @@ def detect_authority_and_k_rewrites(text: str, verbatims: Sequence) -> list:
             defects.append(CitationDefect(
                 KIND_AUTHORITY_LAUNDERING, "engine-size-rule", n, "engine-size-rule is not authority over a recorded PM verbatim or ruling"))
             continue
-        if _NOT_BLOCKER_RE.search(line):
+        if _NOT_BLOCKER_RE.search(_TECHNICAL_NONBLOCKING_RE.sub(" ", line)):
             vid = _best_verbatim(_paragraph(lines, i), verbatims)
             if vid is not None:
                 defects.append(CitationDefect(
-                    KIND_AUTHORITY_LAUNDERING, line.strip()[:120], n, f"relaxes standing PM verbatim/ruling {vid} as non-blocking"))
+                    KIND_AUTHORITY_LAUNDERING, line.strip()[:120], n,
+                    f"relaxes standing PM verbatim/ruling {vid} as non-blocking", record=vid))
                 continue
         if (_K_ITEM_RE.match(line) or _K_OTHER_RE.search(line)) and not _DEFECT_NAMING_RE.search(line):
             vid = _best_verbatim(_paragraph(lines, i), verbatims)
             if vid is not None:
                 defects.append(CitationDefect(
                     KIND_K_DECISION_REWRITE, line.strip()[:120], n,
-                    f"standing PM verbatim/ruling {vid} is rewritten into an EM-drafted decision item or re-confirmation ask"))
+                    f"standing PM verbatim/ruling {vid} is rewritten into an EM-drafted decision item or re-confirmation ask",
+                    record=vid))
     return defects
 
 

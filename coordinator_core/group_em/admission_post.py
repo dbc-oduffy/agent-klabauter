@@ -115,8 +115,12 @@ def post(
     now: Optional[float] = None,
     require_holder: bool = True,
     declared_peak_mb: Optional[float] = None,
+    slot_id: Optional[str] = None,
 ) -> dict:
     """Append one admission line for the box Group EM; return a structured reply.
+
+    ``slot_id`` (the id of the placement grant being started) is echoed on START lines only,
+    as ``slot_id``; an absent or non-string value omits the field.
 
     ``posted`` is False with ``reason`` ``bad_phase``, ``bad_peak`` (REQUEST without a valid
     ``declared_peak_mb``), ``no_box_holder`` (record absent) or ``box_holder_denied:*`` (record
@@ -172,6 +176,8 @@ def post(
     }
     if phase in ("START", "REQUEST") and peak is not None:
         line["declared_peak_mb"] = peak
+    if phase == "START" and isinstance(slot_id, str) and slot_id:
+        line["slot_id"] = slot_id[:MAX_TEXT]
     if spool:
         from coordinator_core.group_em import admission_spool
 

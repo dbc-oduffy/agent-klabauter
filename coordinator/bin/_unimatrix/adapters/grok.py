@@ -378,8 +378,8 @@ def _default_tty_of(pid):
     return out if out.startswith("/") else "/dev/" + out
 
 
-REFUSE_USER_SUBMIT = "delivery failed: refusing to submit a peer message as the user"
-NOT_LISTENING = "delivery failed: grok session is not listening for agent mail"
+REFUSE_USER_SUBMIT = "not handed off: refusing to submit a peer message as the user"
+NOT_LISTENING = "not handed off: grok session is not listening for agent mail"
 
 
 @functools.lru_cache(maxsize=None)
@@ -520,9 +520,9 @@ def post_agent_mail(home, session_id, text) -> "dict | str":
     """
     root = inbox_root(home, session_id)
     if root is None:
-        return "delivery failed: session id is not an inbox name"
+        return "not handed off: session id is not an inbox name"
     if not isinstance(text, str) or not text:
-        return "delivery failed: empty peer message"
+        return "not handed off: empty peer message"
     info = _listener_info(root)
     msg_id = uuid.uuid4().hex
     pending = root / "pending"
@@ -767,7 +767,7 @@ async def deliver(session_id, cwd, text, timeout=None, binary=None, runner=subpr
     """
     del timeout, binary, runner, registry, is_live_grok, submit, tty_of
     if worker_target(home or grok_home(), cwd, session_id):
-        return "delivery failed: Grok subagent must receive through its parent session"
+        return "not handed off: Grok subagent must receive through its parent session"
     return await asyncio.to_thread(post_agent_mail, home if home is not None else grok_home(), session_id, text)
 
 
@@ -786,7 +786,7 @@ class GrokAdapter:
         """Deliver through the inbox with the legacy turn argument order."""
         cwd = peer.get("cwd")
         if not cwd:
-            return "delivery failed: grok peer has no cwd to route the inbox delivery by"
+            return "not handed off: grok peer has no cwd to route the inbox delivery by"
         return await deliver(peer["target"], cwd, text, timeout=timeout, binary=binary, runner=runner,
                              home=home if home is not None else peer.get("grok_home"))
 

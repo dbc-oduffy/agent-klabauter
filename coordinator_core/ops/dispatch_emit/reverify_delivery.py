@@ -828,8 +828,26 @@ def _node_measured_foreign(baseline: dict) -> List[Any]:
     ]
 
 
-def charged_status(tests: Optional[dict]) -> Optional[str]:
-    """The tests status after pre_existing reds are set aside. A `fail` is `pass` only when
+def ruled_pre_existing_ids(repo_root: Any, run_key: Any, ids: Any) -> frozenset:
+    """The subset of `ids` the EM ruled pre_existing on run `run_key` (its `pre_existing_ruled.jsonl`,
+    resumed-from chain, lineage kin and live revise notes). The one reader every failing-test gate shares:
+    review, reverify, overlay verify and the land gate. Fails closed: a blank key, an unsafe key or any
+    read fault rules nothing."""
+    wanted = [i for i in dict.fromkeys(ids or ()) if isinstance(i, str) and i]
+    if not wanted or not isinstance(run_key, str) or not run_key:
+        return frozenset()
+    try:
+        from coordinator_core.ops.pre_existing_ruling import ruled_pre_existing
+
+        return frozenset(ruled_pre_existing(repo_root, run_key, wanted))
+    except Exception:  # noqa: BLE001 -- an unreadable ruling rules nothing: the red keeps blocking
+        return frozenset()
+
+
+def charged_status(tests: Optional[dict], ruled: Any = ()) -> Optional[str]:
+    """The tests status after pre_existing reds are set aside. `ruled` ids (an EM's recorded
+    pre_existing ruling, `ruled_pre_existing_ids`) count as pre_existing without a base measurement,
+    so a fail whose every failing id is ruled or base-measured is `pass`. A `fail` is `pass` only when
     every failing id is export-measured red at the run base (`baseline.pre_existing`): any
     `caused` or `unverified` id, any listed failing id outside that baseline, and a failed
     count above the baseline's size each keep it charged. A record naming neither a `failed`
@@ -839,6 +857,18 @@ def charged_status(tests: Optional[dict]) -> Optional[str]:
     status = (tests or {}).get("status")
     baseline = (tests or {}).get("baseline")
     node_measured = isinstance(baseline, dict) and baseline.get("method") == NODE_MEASURED_METHOD
+    ruled_ids = {str(i) for i in ruled or ()}
+    if status == "fail" and ruled_ids:
+        failing = [str(i) for i in (tests or {}).get("failing") or []]
+        base_pre = {_entry_id(e) for e in (baseline or {}).get("pre_existing") or []} if isinstance(baseline, dict) else set()
+        failed_count = (tests or {}).get("failed")
+        open_ids = [
+            _entry_id(e) for e in [*(baseline.get("caused") or []), *(baseline.get("unverified") or [])]
+        ] if isinstance(baseline, dict) else []
+        if failing and all(i in ruled_ids or i in base_pre for i in failing) and all(
+            i in ruled_ids for i in open_ids
+        ) and (not isinstance(failed_count, int) or failed_count <= len(failing)):
+            return "pass"
     if status != "fail" or not isinstance(baseline, dict) or (tests.get("baseline_method") != "export" and not node_measured):
         return status
     pre_raw = list(baseline.get("pre_existing") or [])
@@ -902,6 +932,7 @@ def record_delivery_verdict(
     criterion: Optional[dict] = None,
     tests: Optional[dict] = None,
     foreign_claims: Optional[List[str]] = None,
+    run_key: Optional[str] = None,
     diff_sha: Optional[str] = None,
     plan_path: Optional[str] = None,
     judged_review: Optional[dict] = None,
@@ -935,7 +966,7 @@ def record_delivery_verdict(
             raise ReverifyRefused(f"reverify-delivery: criterion status {status!r} is not one of {_CRITERION_STATUSES}")
         fm["criterion"] = _recorded_criterion(repo_root, criterion)
     if tests is not None:
-        status = charged_status(tests)
+        status = charged_status(tests, ruled_pre_existing_ids(repo_root, run_key, tests.get("failing") or ()))
         # The re-verify workflow emits `pass-with-skips`; every reader takes the record's status as
         # the terminal verdict, so it lands as `pass` and the skip as its own field.
         skipped = status == "pass-with-skips"
@@ -1958,6 +1989,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             criterion=result.get("criterion") or None,
             tests=result.get("tests") or None,
             foreign_claims=live_foreign_claims(repo_root, frozen or [], ident["head_sha"]),
+            run_key=next((run_record[k] for k in ("run_id", "run_key") if isinstance(run_record.get(k), str)), None),
             diff_sha=ident.get("diff_sha"),
             plan_path=ident.get("plan_path"),
             judged_review=ident.get("review_image"),

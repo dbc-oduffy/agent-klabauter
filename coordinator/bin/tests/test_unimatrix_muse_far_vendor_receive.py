@@ -138,7 +138,12 @@ class _Run:
 
 
 def _native(monkeypatch, run, binary="/bin/muse"):
-    monkeypatch.setattr(muse.shutil, "which", lambda _name: binary)
+    if binary:
+        monkeypatch.setenv("MUSE_BIN", sys.executable)
+    else:
+        monkeypatch.delenv("MUSE_BIN", raising=False)
+        monkeypatch.setenv("HOME", "/nonexistent-muse-home")
+        monkeypatch.setenv("PATH", "/nonexistent-muse-path")
     monkeypatch.setattr(muse.subprocess, "run", run)
 
 
@@ -174,7 +179,7 @@ def test_native_send_refusals_name_their_reason(monkeypatch, run, reason):
 
 def test_native_send_without_the_cli_is_refused(monkeypatch):
     _native(monkeypatch, lambda *a, **k: pytest.fail("ran"), binary=None)
-    assert muse._native_send(PEER, "hi") == "muse CLI not found"
+    assert muse._native_send(PEER, "hi").startswith("muse CLI not found")
 
 
 def test_a_refused_native_send_falls_back_to_the_queue_with_state(far_muse, monkeypatch):
@@ -198,7 +203,7 @@ def test_not_live_hooks_and_refused_native_send_is_not_receiving(tmp_path, monke
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     _native(monkeypatch, lambda argv, **kw: _Run(b'{"status": "rejected"}'))
     result = muse._deliver(PEER, "x")
-    assert isinstance(result, str) and result.startswith("delivery failed: not-receiving:") and "native send refused" in result
+    assert isinstance(result, str) and result.startswith("not handed off: not-receiving:") and "native send refused" in result
 
 
 def test_a_native_push_the_leg_accepted_is_a_receipt_without_a_msg_id():
@@ -211,7 +216,7 @@ def test_a_native_push_the_leg_accepted_is_a_receipt_without_a_msg_id():
     {"written": True, "delivery_state": "queued-until-next-turn"},
     {"queued": True, "delivery_state": "delivered-native"},
     {"ok": False, "written": True, "delivery_state": "delivered-native"},
-    "delivery failed: not-receiving: x",
+    "not handed off: not-receiving: x",
     None,
 ])
 def test_a_reply_without_proof_of_receipt_stays_a_refusal(reply):

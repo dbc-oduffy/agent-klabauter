@@ -603,19 +603,43 @@ def test_tip_align_anchor_descending_from_tip_emits_no_row(repo, monkeypatch, ca
     assert _rows(out, next_day) == []
 
 
-def test_tip_align_anchor_on_diverged_branch_while_main_holds_tip_emits_no_row(
-    repo, monkeypatch, capsys
-):
+@pytest.mark.parametrize("anchor_newest", [False, True])
+def test_tip_align_reuses_summary_coverage_across_divergent_branches(repo, monkeypatch, capsys, anchor_newest):
     day = "2026-03-10"
     root = _commit_on(repo, "2026-03-08", "shared root", fname="root.txt")
     m2 = _branch_commit_from(repo, f"work/m2/{day}", root, day, "08:00:00Z", "m2 work", "m2.txt")
     _git(repo, "checkout", "main", "-q")
-    _commit_on(repo, day, "main tip", fname="mt.txt", time_="20:00:00Z")
-    _cover_day(repo, day, f"covered_tip_sha: {m2}")
+    newest = _commit_on(repo, day, "main tip", fname="mt.txt", time_="20:00:00Z")
+    first, peer = (newest, m2) if anchor_newest else (m2, newest)
+    _cover_day(repo, day, f"covered_tip_sha: {first}")
+
+    rc = _run_scan(repo, monkeypatch, capsys, lookback=1, today="2026-03-11")
+    assert rc == 0
+    assert len(_rows(capsys.readouterr().out, day)) == 1
+
+    (repo / "archive" / "daily-summaries" / f"{day}-peer.md").write_text(
+        f"peer summary\ncovered_tip_sha: {peer}\n", encoding="utf-8",
+    )
 
     rc = _run_scan(repo, monkeypatch, capsys, lookback=1, today="2026-03-11")
 
     assert rc == 0
+    assert _rows(capsys.readouterr().out, day) == []
+
+
+def test_rollup_frontmatter_covers_each_pinned_ref(repo, monkeypatch, capsys):
+    day = "2026-03-10"
+    root = _commit_on(repo, "2026-03-08", "shared root", fname="root.txt")
+    peer = _branch_commit_from(repo, f"work/m2/{day}", root, day, "08:00:00Z", "peer work", "peer.txt")
+    _git(repo, "checkout", "main", "-q")
+    local = _commit_on(repo, day, "local work", fname="local.txt", time_="20:00:00Z")
+    _cover_day(repo, day, f"covered_tip_sha: {local}\ncovered_ref_tips: [{local}, {peer}]")
+    assert _run_scan(repo, monkeypatch, capsys, lookback=1, today="2026-03-11") == 0
+    assert len(_rows(capsys.readouterr().out, day)) == 1
+
+    summary = repo / "archive" / "daily-summaries" / f"{day}.md"
+    summary.write_text(f"---\ncovered_tip_sha: {local}\ncovered_ref_tips: [{local}, {peer}]\n---\n", encoding="utf-8")
+    assert _run_scan(repo, monkeypatch, capsys, lookback=1, today="2026-03-11") == 0
     assert _rows(capsys.readouterr().out, day) == []
 
 

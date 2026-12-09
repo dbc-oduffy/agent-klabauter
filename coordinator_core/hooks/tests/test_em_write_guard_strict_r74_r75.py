@@ -68,6 +68,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
         monkeypatch.setattr(target, "_session_sizing_state", lambda payload, sid: (True, False))
     monkeypatch.setattr(mod, "resolve_mode", lambda key, sid: False)
+    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
     root, sha = _make_repo(tmp_path, {"a.py": _lines(10), "b.py": _lines(10), "c.py": _lines(10)})
     assert xb.open_xs_lane(root, SID, sha)
     return root
@@ -90,13 +91,8 @@ def _is_deny(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
-def _is_advisory(result) -> bool:
-    hso = (result or {}).get("hookSpecificOutput") or {}
-    return hso.get("permissionDecision") == "allow" and str(hso.get("additionalContext", "")).startswith("Advisory: ")
-
-
 def _reason(result) -> str:
-    return result["hookSpecificOutput"]["additionalContext"]
+    return result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def _emit_turn_budget_advisory(root: Path, tmp_path: Path, monkeypatch) -> str:
@@ -124,7 +120,7 @@ def test_a_unmeasurable_write_charges_budget_so_every_later_edit_denies(env, cmd
     assert xb.is_advised(xb.read_lane(root, SID))
     for rel in ("a.py", "b.py", "c.py"):
         edit = _edit(root, rel)
-        assert not _is_deny(edit) and _is_advisory(edit), rel
+        assert _is_deny(edit), rel
 
 
 @pytest.mark.parametrize(
@@ -154,7 +150,7 @@ def test_b_advisory_closes_product_writes_naming_engine_ask_until_it_fires(env, 
     assert xb.is_advised(xb.read_lane(root, SID))
 
     edit = _edit(root, "a.py")
-    assert not _is_deny(edit) and _is_advisory(edit) and "engine-ask" in _reason(edit)
+    assert _is_deny(edit) and "engine-ask" in _reason(edit)
     assert _shell(root, cmd) is None
 
     monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
@@ -174,10 +170,10 @@ def test_c_denied_edits_and_latch_envelope_carry_the_resolved_level(env):
     root = env
     assert _shell(root, R75) is None
     edit = _edit(root, "a.py")
-    assert _is_advisory(edit) and edit["guardLevel"] == "log"
+    assert _is_deny(edit) and edit["guardLevel"] == "floor"
     xb.latch_advised(root, SID)
     latched = leaf.advised_deny_envelope(str(root), SID)
-    assert latched is None or latched["guardLevel"] == "log"
+    assert latched is None or latched["guardLevel"] == "floor"
 
 
 def test_c_fire_record_carries_the_resolved_level(tmp_path):
@@ -185,4 +181,4 @@ def test_c_fire_record_carries_the_resolved_level(tmp_path):
     assert block_discharge.record_fire(str(root), SID, "nudge-em-code-dispatch", "r74")
     records, _ = block_discharge._read_one(block_discharge._ledger_path(str(root), SID))
     fires = [r for r in records if r.get("kind") == "fire"]
-    assert fires and all(r["level"] == "log" for r in fires)
+    assert fires and all(r["level"] == "floor" for r in fires)

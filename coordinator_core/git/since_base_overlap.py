@@ -41,6 +41,7 @@ NOTE_UNREADABLE = "unreadable"
 _WORD_RE = re.compile(rb"\w")
 _PLAN_RE = re.compile(r"^Checkpoint-Plan: (\S.*?)\s*$", re.M)
 _BASE_RE = re.compile(r"^Checkpoint-(?:Review-)?Base: ([0-9a-f]{7,40})\s*$", re.M)
+_RUN_ID_RE = re.compile(r"^Checkpoint-Run-Id: (\S+)\s*$", re.M)
 
 
 def is_own_commit(
@@ -50,8 +51,13 @@ def is_own_commit(
     chain: Sequence[str] = (),
     ancestors: Sequence[str] = (),
     run_bases: Sequence[str] = (),
+    run_id: Optional[str] = None,
 ) -> bool:
     """True when the message's checkpoint trailers name this run's plan and base.
+
+    With ``run_id`` and an explicit ``Checkpoint-Run-Id`` trailer, that id alone decides: equal is own,
+    different is foreign even when plan and base match. A message with no such trailer (or no ``run_id``)
+    takes the plan/base path below.
 
     With ``plan`` a matching ``Checkpoint-Plan`` with no stamped base is own; a stamped base is
     accepted when it prefix-matches ``base_sha``, any sha in ``chain`` (every re-fire of a run stamps a
@@ -61,6 +67,9 @@ def is_own_commit(
     is off the walked chain; a same-plan checkpoint of another run stamps a different one);
     without ``plan`` only a stamped base prefix-matching ``base_sha`` (either direction) counts.
     """
+    explicit = _RUN_ID_RE.findall(message)
+    if run_id and explicit:
+        return explicit[-1] == run_id
     stamped = _BASE_RE.findall(message)
     if plan is None:
         return any(base_sha.startswith(b) or b.startswith(base_sha) for b in stamped)
@@ -377,11 +386,11 @@ def check(
         ancestors: Optional[List[str]] = None
         for sha in newest_first:
             message = (commit_meta(common_dir, sha) or {}).get("message", "")
-            is_own = is_own_commit(message, plan, base_sha, newest_first, (), run_bases)
-            if not is_own and plan is not None and _BASE_RE.search(message):
+            is_own = is_own_commit(message, plan, base_sha, newest_first, (), run_bases, run_id)
+            if not is_own and plan is not None and _BASE_RE.search(message) and not (run_id and _RUN_ID_RE.search(message)):
                 if ancestors is None:
                     ancestors = _base_ancestors(common_dir, base_sha)
-                is_own = is_own_commit(message, plan, base_sha, newest_first, ancestors, run_bases)
+                is_own = is_own_commit(message, plan, base_sha, newest_first, ancestors, run_bases, run_id)
             halted = halted_run_id(message.split("\n", 1)[0])
             if (
                 is_own

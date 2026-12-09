@@ -2575,6 +2575,12 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The marker and the landed commit.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.minted_run": OpClass.MUTATING,
+    # dispatch.stage_preview — COMPUTE_ONLY: renders a run's effective briefs into a scratch perimeter and writes no run state
+    # (ops/dispatch_emit/stage_preview_op.py).
+    "dispatch.stage_preview": OpClass.COMPUTE_ONLY,
+    # dispatch.emit_status — COMPUTE_ONLY: stats one run's emit liveness record and script and reads its recorded refusal;
+    # removes no record and records no refusal (ops/dispatch_emit/emit_status.py).
+    "dispatch.emit_status": OpClass.COMPUTE_ONLY,
     # dispatch.reemit — MUTATING: writes one deferred workflow script (and, past the inline bars, a params or
     # brief spill) under scratch/warp/ (ops/dispatch_emit/reemit.py).
     # DR-208 five-question affirmation (citing dispatch.reemit handler):
@@ -2904,16 +2910,18 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "run.engine_identity": OpClass.COMPUTE_ONLY,
     # workflow.late_rows — MUTATING: replies the live ledger items the staged manifest holds no work for
     # (ops/dispatch_emit/requirements_ledger.py); with verify_read it first stamps the run dir's
-    # verify-late-read marker (workflow.revise reads it to answer lands_on_refire).
+    # verify-late-read marker (workflow.revise reads it to answer lands_on_refire or judged_in_run); with
+    # after_verify and close it likewise stamps the verify-reopen-closed marker, classified beside it.
     # DR-208 five-question affirmation (citing workflow.late_rows handler):
     #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
     #      One marker file in the run's record dir; no git object.
     #   2. Writes into rag's relational store?                                 No.
     #   3. Opens any file for write (including sentinel creation)?             YES.
-    #      verify-late-read, under the record dir resolved by record_dir's containment check.
+    #      verify-late-read and verify-reopen-closed, under the record dir resolved by record_dir's
+    #      containment check.
     #   4. Mutates shared mutable state outside its own module?                No.
     #   5. Persistent state changes observable across process boundaries?     YES.
-    #      workflow.revise on the live run reads the marker.
+    #      workflow.revise on the live run reads both markers.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "workflow.late_rows": OpClass.MUTATING,
     # dispatch.land_verified_remainder — MUTATING: commits a halted run's verified remainder paths

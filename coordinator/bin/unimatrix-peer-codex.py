@@ -574,7 +574,7 @@ async def steer_native(endpoint, thread_id, text) -> str | None:
 
 
 def _fleet_sender_label(text) -> str | None:
-    """The `[<sender>]` label a router-delivered fleet envelope carries, else None.
+    """The `[<sender>]` label a fleet envelope the router handed over carries, else None.
 
     The router matches the same label shape inline at its codex outbox leg; keep both patterns
     in sync (this module deliberately does not import the router).
@@ -688,8 +688,8 @@ async def attempt_native_slot(sock, thread_id, text) -> str | None:
             raise RuntimeError("Native Codex acknowledgement unavailable; delivery is uncertain") from exc
         except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError) as exc:
             raise RuntimeError("Native Codex acknowledgement unavailable; delivery is uncertain") from exc
-        # An accepted delivery whose receipt no longer names the thread is reported, never
-        # re-delivered: falling back to the socket route here would deliver the envelope twice.
+        # An accepted send whose receipt no longer names the thread is reported, never
+        # re-sent: falling back to the socket route here would hand the envelope over twice.
         kind = "receipt, shape unrecognized, not re-delivered" if unrecognized else "receipt"
         return (f"native send_message_to_thread {kind}: sender thread {sender}, thread {thread_id}, "
                 + json.dumps(result)[:200])
@@ -993,6 +993,11 @@ async def turn_reply(ws, thread_id, text, timeout) -> str:
     turn_id = (started.get("turn") or {}).get("id")
     if not turn_id:
         return NO_REPLY
+    return await _turn_final_text(ws, thread_id, turn_id, timeout)
+
+
+async def _turn_final_text(ws, thread_id, turn_id, timeout) -> str:
+    """The agent's final text for `turn_id` from the client's notification stream, or NO_REPLY when the turn does not complete."""
     final, deltas = "", {}
     while True:
         msg = json.loads(await ws.recv() if timeout is None else await asyncio.wait_for(ws.recv(), timeout))
@@ -1100,12 +1105,55 @@ async def _steer_active_turn(sock, thread_id, text) -> str | None:
             ws.writer.close()
 
 
+class TurnNotStarted(RuntimeError):
+    """A thread proven idle on its private session server refused or lost `turn/start`; nothing was queued."""
+
+
+async def start_idle_turn(sock, thread_id, text, timeout=None, on_queued=None, on_echoed=None) -> str | None:
+    """Start a turn on a thread whose private session server shows no running turn, and return the agent's text.
+
+    None means the turn was not ours to start (no connection, or a turn is already running), so the caller keeps its
+    steer or queue route. Raises TurnNotStarted when the thread is idle but `turn/start` fails.
+    `on_queued` and `on_echoed` both fire as soon as `turn/start` returns: its acceptance is the echo here, so no
+    item-start evidence is awaited before the held queue flushes.
+    """
+    ws = None
+    try:
+        try:
+            ws = await asyncio.wait_for(WsClient.connect(sock, path="/rpc"), 2)
+            await _initialize_native(ws)
+            if await _running_turn_id(ws, thread_id):
+                return None
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError, asyncio.TimeoutError):
+            return None
+        try:
+            started = await asyncio.wait_for(ws.call("turn/start", {
+                "threadId": thread_id, "input": [{"type": "text", "text": text, "text_elements": []}],
+            }), timeout or 10)
+            turn_id = (started.get("turn") or {}).get("id") if isinstance(started, dict) else None
+        except asyncio.TimeoutError as exc:
+            raise TurnNotStarted(f"idle Codex thread {thread_id} did not start the turn: turn/start timed out; "
+                                 "the turn may have started, so check the thread before resending") from exc
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            raise TurnNotStarted(f"idle Codex thread {thread_id} did not start the turn: {exc}") from exc
+        if not turn_id:
+            raise TurnNotStarted(f"idle Codex thread {thread_id} returned no turn id from turn/start")
+        if on_queued is not None:
+            on_queued()
+        if on_echoed is not None:
+            on_echoed()
+        return await _turn_final_text(ws, thread_id, turn_id, timeout)
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
 async def codex_turn(sock, thread_id, text, timeout=None, tui_held=False, on_queued=None,
                      on_echoed=None) -> str:
     """One user turn into the live thread; returns the agent's text.
 
     A TUI-held thread with a live private session server accepts local Codex messages into its
-    active turn; idle private sessions and other TUI-held threads use the queue. A thread not held
+    active turn and starts a turn when idle (`start_idle_turn`); other TUI-held threads use the queue. A thread not held
     by a TUI is first offered the native send_message_to_thread slot (`attempt_native_slot`) when
     the sender is a Codex thread with a connected TUI registration on this app-server; every miss
     keeps the socket route below: the turn goes through the app-server socket, falling back to the
@@ -1115,15 +1163,19 @@ async def codex_turn(sock, thread_id, text, timeout=None, tui_held=False, on_que
     explicit `timeout` bounds each wait for the next server message.
     """
     if tui_held:
-        if sys.platform != "win32" and _native_sender_thread(text):
-            private = _private_session_socket(thread_id)
-            if private:
+        private = _private_session_socket(thread_id) if sys.platform != "win32" else None
+        if private:
+            if _native_sender_thread(text):
                 sock = private
                 steered = await _steer_active_turn(sock, thread_id, text)
                 if steered is not None:
                     if on_queued is not None:
                         on_queued()
                     return steered
+            started = await start_idle_turn(private, thread_id, text, timeout, on_queued=on_queued,
+                                            on_echoed=on_echoed)
+            if started is not None:
+                return started
         return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     if sys.platform == "win32":
         return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)

@@ -1,13 +1,15 @@
 """Spawn-free, read-only outcome lookup of one message id or wire digest over every sender route.
 
-Sources are plain file reads: the Vibe spool and drained journal, deliveries.jsonl (relay and mirror
-legs) and codex-outcomes.jsonl (router Codex edges). The furthest proven state wins.
+Sources are plain file reads: the receiver-written seen.jsonl, the Vibe spool and drained journal,
+deliveries.jsonl (relay and mirror legs), codex-outcomes.jsonl (router Codex edges) and Muse custody
+files. The furthest proven state of `observed_state.STATES` wins; `seen` comes only from a
+receiver-written receipt (a seen.jsonl row or a Muse in-model custody file).
 """
 import json
 import os
 from pathlib import Path
 
-from _unimatrix import delivery_reason, journal, paths
+from _unimatrix import delivery_reason, journal, observed_state, paths
 from _unimatrix.adapters import vibe
 
 CODEX_OUTCOMES = "codex-outcomes.jsonl"
@@ -15,11 +17,22 @@ DELIVERIES = "deliveries.jsonl"
 NO_NATIVE_RECEIPT = "returned no native receipt"
 SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 
-RANK = {"consumed": 4, "delivered": 3, "enqueued": 2, "not delivered": 1, "unknown": 0}
+RANK = observed_state.RANK
 CODEX_EVENT_STATE = {
-    "enqueued": "enqueued", "held": "enqueued", "injected": "delivered",
-    "harvested": "consumed", "failed": "not delivered",
+    "enqueued": "queued", "held": "queued", "injected": "queued",
+    "harvested": "replied", "failed": "not_handed",
 }
+
+CUSTODY_QUEUED = "queued"
+CUSTODY_IN_MODEL = "in-model"
+CUSTODY_STRANDED = "stranded"
+LEGACY_CUSTODY = ("delivered",)  # the name the Muse hook drain still writes for an in-model custody file
+MUSE_CUSTODY_STATES = (CUSTODY_QUEUED, CUSTODY_IN_MODEL, CUSTODY_STRANDED, *LEGACY_CUSTODY)
+
+
+def read_custody_state(name) -> str:
+    """The custody state a directory name denotes: a LEGACY_CUSTODY name reads as CUSTODY_IN_MODEL (alias), any other name is returned unchanged."""
+    return CUSTODY_IN_MODEL if name in LEGACY_CUSTODY else name
 
 
 def delivery_home() -> Path:
@@ -39,21 +52,21 @@ def deliveries_path(settings_home=None) -> Path:
 
 
 def enqueue_state(outcome) -> str:
-    """`enqueued`, `not enqueued` or `unknown` for whether the receiver took the message, from the bridge's row.
+    """`handed`, `not_handed` or `unknown` (an `observed_state.STATES` member) for whether the router or relay took the message, from the bridge's row.
 
     No row, a failed row flagged unconfirmed (the ssh leg broke after the write may have happened), or a
     failed row whose far router found no native receipt in the leg's reply (the leg may have taken it), is
-    `unknown`; any other failed row is a refusal or a pre-write failure, so `not enqueued`."""
+    `unknown`; any other failed row is a refusal or a pre-write failure, so `not_handed`."""
     if outcome is None:
         return "unknown"
     if outcome.get("ok"):
-        return "enqueued"
+        return "handed"
     error = str(outcome.get("error", ""))
     if NO_NATIVE_RECEIPT in error or delivery_reason.delivery_unconfirmed(
         error, marked=bool(outcome.get("unconfirmed")), legacy_relay=True,
     ):
         return "unknown"
-    return "not enqueued"
+    return "not_handed"
 
 
 def _rows(path, needle) -> list:
@@ -78,25 +91,34 @@ def _rows(path, needle) -> list:
 
 
 def _vibe_candidates(key, home) -> list:
+    """trap: a drained journal row is `queued`, not `seen`: `vibe.drain` journals before its caller puts the text in the model's turn."""
     status = vibe.message_status(key, home)
     if status.get("state") == "drained":
         where = vibe.journal_path(status["session"], home)
-        return [("consumed", "vibe", f"{where} (drained)", status)]
+        return [("queued", "vibe", f"{where} (drained)", status)]
     if status.get("state") == "queued":
         where = vibe.spool_path(status["session"], home)
-        return [("enqueued", "vibe", f"{where} (queued)", status)]
+        return [("queued", "vibe", f"{where} (queued)", status)]
     return []
 
 
+def _seen_candidates(key, home) -> list:
+    path = observed_state.seen_path(home)
+    return [("seen", str(row.get("family") or "unknown"), f"{path} (seen)", row)
+            for row in observed_state.seen_rows(key, home)]
+
+
 def _relay_state(row) -> tuple:
+    """invariant: a relay or bridge row is never above `queued`; a `seen` or `replied` in its `observed` key is ignored and the row is inferred from ok/side."""
+    observed = row.get("observed")
+    if observed in ("handed", "queued", "not_handed", "unknown"):
+        return observed, "observed"
     if row.get("side") == "mirror-out" and row.get("ok") is not False:
-        return "enqueued", "mirror-out"
+        return "handed", "mirror-out"
     if row.get("ok"):
-        if row.get("injected") and row.get("reached_session"):
-            return "delivered", "injected"
-        return "enqueued", "queued"
-    if enqueue_state(row) == "not enqueued":
-        return "not delivered", "failed"
+        return "handed", "injected" if row.get("injected") and row.get("reached_session") else "queued"
+    if enqueue_state(row) == "not_handed":
+        return "not_handed", "failed"
     return "unknown", "failed"
 
 
@@ -121,19 +143,63 @@ def _codex_candidates(key, home) -> list:
     return found
 
 
+def muse_custody(msg_id, settings_home=None) -> "dict | None":
+    """`{"state": queued|in-model|stranded, "path": <custody file>}` for a Muse message id on this box, else None.
+
+    Reads `<state dir>/muse-legs/custody/<msg_id>.<state>`; a `delivered` file (the name the Muse hook drain writes) reads as `in-model`.
+    A state outside MUSE_CUSTODY_STATES (`retired`) is not reported. Furthest state wins when two files exist."""
+    if not isinstance(msg_id, str) or not msg_id.strip() or "/" in msg_id or "\\" in msg_id or msg_id.strip() in (".", ".."):
+        return None
+    home = Path(settings_home) if settings_home is not None else delivery_home()
+    base = paths.state_dir(home) / "muse-legs" / "custody"
+    order = (CUSTODY_QUEUED, CUSTODY_STRANDED, CUSTODY_IN_MODEL)
+    best = None
+    for name in MUSE_CUSTODY_STATES:
+        path = base / f"{msg_id.strip()}.{name}"
+        if path.is_file():
+            state = read_custody_state(name)
+            if best is None or order.index(state) > order.index(best["state"]):
+                best = {"state": state, "path": str(path)}
+    return best
+
+
+def _muse_candidates(key, home) -> list:
+    found = muse_custody(key, home)
+    if found is None:
+        return []
+    state = "queued"
+    if found["state"] == CUSTODY_STRANDED:
+        state = "not_handed"
+    elif found["state"] == CUSTODY_IN_MODEL:
+        state = "seen"
+    return [(state, "muse", f"{found['path']} ({found['state']})", found)]
+
+
+def describe(result) -> str:
+    """The sender-facing words for a `lookup` result: a far-box `handed` reads `handed to <box>, seen not observable from this box`, a local `handed` reads `handed to a session on this box, seen not observable`, any other state its `observed_state.render` words."""
+    state = result.get("state", "unknown")
+    if state == "handed" and result.get("far_box"):
+        return f"handed to {result['far_box']}, seen not observable from this box"
+    if state == "handed":
+        return "handed to a session on this box, seen not observable"
+    return observed_state.render(state, result.get("route"))
+
+
 def lookup(key, settings_home=None) -> dict:
     """Furthest proven state of the message id or wire digest `key`, read from files only.
 
-    Returns {"state": enqueued|delivered|consumed|not delivered|unknown, "route": vibe|relay|codex|None,
-    "evidence": "<path> (<row kind>)" or None, "detail": {...}}. Rank consumed > delivered > enqueued >
-    not delivered > unknown; within a rank the latest row is cited. Absence is `unknown`, never `not delivered`."""
-    unknown = {"state": "unknown", "route": None, "evidence": None, "detail": {}}
+    Returns {"state": <observed_state.STATES member>, "route": vibe|relay|codex|muse|<seen row family>|None,
+    "evidence": "<path> (<row kind>)" or None, "detail": {...}, "far_box": <box name> or None}. Rank
+    replied > seen > queued > handed > not_handed > unknown; within a rank the latest row is cited.
+    `seen` only from a seen.jsonl row or a Muse in-model custody file; `replied` only from a Codex
+    `harvested` event. A `handed` row a bridge wrote for a far box sets `far_box`. Absence is `unknown`."""
+    unknown = {"state": "unknown", "route": None, "evidence": None, "detail": {}, "far_box": None}
     if not isinstance(key, str) or not key.strip():
         return unknown
     key = key.strip()
     home = Path(settings_home) if settings_home is not None else delivery_home()
     best = None
-    for source in (_vibe_candidates, _relay_candidates, _codex_candidates):
+    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates):
         try:
             candidates = source(key, home)
         except OSError:
@@ -143,4 +209,6 @@ def lookup(key, settings_home=None) -> dict:
                 best = (state, route, evidence, detail)
     if best is None:
         return unknown
-    return {"state": best[0], "route": best[1], "evidence": best[2], "detail": dict(best[3])}
+    detail = dict(best[3])
+    far_box = detail.get("box") if best[0] == "handed" and best[1] == "relay" and detail.get("side") != "relay-in" else None
+    return {"state": best[0], "route": best[1], "evidence": best[2], "detail": detail, "far_box": far_box}

@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.session_hub_path import hub_for_common
+# trap: must import before the fixture fakes sys.platform=win32, or multiprocessing takes the _winapi branch on POSIX.
+from coordinator_core.warm import client as _warm_client, supervisor as _warm_supervisor
 
 # Always test the sibling candidate, including before source integration.
 path = Path(__file__).parents[1] / 'private_engine.py'
@@ -353,8 +355,14 @@ def test_cleanup_timeout_is_bounded_and_still_revokes_sidecar_and_bindings(prepa
     assert json.loads(engine.bindings_path.read_text())['workers'][0]['state'] == 'ended'
 
 
+def test_resource_plan_claims_no_platform_constant_cap_enforcement(prepared):
+    plan = prepared.make().resource_plan()
+    assert 'caps_enforced' not in plan
+    assert plan['job_memory_bytes'] > 0
+
+
 def test_worker_and_server_use_existing_listener_gate_and_never_enable_ambient_warmth(prepared, monkeypatch):
-    from coordinator_core.warm import supervisor
+    supervisor = _warm_supervisor
     engine = prepared.make()
     engine.start()
     for env in (engine.worker_env(), prepared.launches[0][1]['env']):
@@ -370,7 +378,7 @@ def test_worker_and_server_use_existing_listener_gate_and_never_enable_ambient_w
 
 @pytest.mark.parametrize('mismatch', ['server-pid', 'creation-witness'])
 def test_direct_ping_checks_owned_kernel_identity_before_first_write(prepared, monkeypatch, mismatch):
-    from coordinator_core.warm import client
+    client = _warm_client
     stream = SimpleNamespace(writes=[], closed=False)
     def write(value): stream.writes.append(value)
     stream.write = write

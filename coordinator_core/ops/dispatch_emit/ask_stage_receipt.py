@@ -53,13 +53,17 @@ def write(
     handle: Mapping,
     spine_sha: Optional[str] = None,
     family_report: Optional[Mapping] = None,
+    gate_text_sha256: Optional[Mapping] = None,
 ) -> None:
     """Atomically write the receipt (ASCII JSON, trailing newline). Call it after manifest.json landed.
     `spine_sha` fingerprints the plan spine the manifest was staged from; `family_report`'s
-    `family_routes` / `warnings`, when non-empty, record the family each row was routed to."""
+    `family_routes` / `warnings`, when non-empty, record the family each row was routed to.
+    `gate_text_sha256`, when non-empty, maps row id to the sha256 of the row text the ruling gate judged."""
     body = {"digest": digest, "manifest_handle": dict(handle)}
     if spine_sha is not None:
         body["spine_sha"] = spine_sha
+    if gate_text_sha256:
+        body["gate_text_sha256"] = {str(k): str(v) for k, v in gate_text_sha256.items()}
     for key in ("family_routes", "warnings"):
         if (family_report or {}).get(key):
             body[key] = family_report[key]

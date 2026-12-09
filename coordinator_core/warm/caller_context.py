@@ -254,7 +254,16 @@ def merge_env_axis(caller: CallerContext, env_payload: Any) -> CallerContext:
     else:
         env_map = {}
 
-    from coordinator_core.session.core import SESSION_ENV_PRECEDENCE, canonical_session_env_value
+    from coordinator_core.session.core import (
+        CLAUDE_SESSION_ENV_PRECEDENCE,
+        SESSION_ENV_PRECEDENCE,
+        canonical_session_env_value,
+    )
+
+    if env_map.get("COORDINATOR_AGENT_VENDOR", "").strip().lower() == "claude" and any(
+        env_map.get(name) for name in CLAUDE_SESSION_ENV_PRECEDENCE
+    ):
+        env_map.pop("CODEX_THREAD_ID", None)
 
     session_id = caller.session_id
     for name in SESSION_ENV_PRECEDENCE:

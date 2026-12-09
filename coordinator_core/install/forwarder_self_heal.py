@@ -91,9 +91,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 import traceback
 from pathlib import Path
+from typing import Optional
 
 from coordinator_core.install.write_surface import (
     ShapedClause,
@@ -120,6 +122,20 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                     kind="file-path",
                     path="<settings_home>/bin/_native-forwarder-manifest.json",
                     reason="read-union-write: records which of clause 1's writes were native door images",
+                ),
+            ),
+        ),
+        StaticClause(
+            entries=(
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings_home>/bin/coordinator-invoke.provenance.json.refresh-attempted",
+                    reason="records the engine stamp a drifted door's one refresh was attempted for",
+                ),
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings_home>/bin/coordinator-external-session.py",
+                    reason="re-copied from the engine when its bytes differ",
                 ),
             ),
         ),
@@ -249,12 +265,19 @@ def _self_heal_forwarders_inner() -> None:
         elif _python_forwarder_is_stale(bin_dst / name, name, target):
             stale[name] = target
 
-    if not missing and not stale:
+    refresh = _door_refresh_names(bin_dst, door_root, target_map)
+    stale_py = _stale_external_session_copy(bin_dst, agent_bin)
+
+    if not missing and not stale and not refresh and stale_py is None:
         return
 
     native_written: "set[str]" = set()
     try:
         with held_lock(bin_dst, holder_label="forwarder-self-heal", timeout=2.0):
+            if refresh:
+                _refresh_drifted_door(bin_dst, door_root, refresh, native_written)
+            if stale_py is not None:
+                _recopy_external_session(*stale_py)
             for name, target in sorted(missing.items()):
                 if _installed_forwarder_present(bin_dst, name):
                     continue
@@ -281,6 +304,90 @@ def _self_heal_forwarders_inner() -> None:
             _union_native_forwarder_manifest(bin_dst, native_written)
     except LockTimeout:
         return
+
+
+_EXTERNAL_SESSION_NAME = "coordinator-external-session"
+_REFRESH_ATTEMPT_SUFFIX = ".refresh-attempted"
+
+
+def _engine_stamp_text(door_root: Path) -> str:
+    try:
+        return (Path(door_root) / "coordinator_core" / "_engine_stamp").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _refresh_attempt_path(bin_dst: Path) -> Path:
+    from coordinator_core.install.door_install import installed_provenance_path
+
+    path = installed_provenance_path(bin_dst)
+    return path.with_name(path.name + _REFRESH_ATTEMPT_SUFFIX)
+
+
+def _door_refresh_names(bin_dst: Path, door_root: "Optional[Path]", target_map: "dict[str, str]") -> "list[str]":
+    """The door-backed names to re-cut when the installed door's provenance
+    engine stamp drifts from `door_root`'s and no refresh was attempted yet for
+    that engine stamp; empty otherwise. One provenance read on the no-drift path."""
+    if door_root is None:
+        return []
+    from coordinator_core.install.door_install import launcher_engine_stamp_drift
+    from coordinator_core.install.substrate import _read_native_forwarder_manifest
+
+    if launcher_engine_stamp_drift(bin_dst, door_root) is None:
+        return []
+    stamp = _engine_stamp_text(door_root)
+    try:
+        if _refresh_attempt_path(bin_dst).read_text(encoding="utf-8").strip() == stamp:
+            return []
+    except OSError:
+        pass
+    return sorted(n for n in _read_native_forwarder_manifest(bin_dst) if n in target_map)
+
+
+def _refresh_drifted_door(bin_dst: Path, door_root: Path, names: "list[str]", native_written: "set[str]") -> None:
+    """Re-cuts each name over to the native door once per engine stamp, records
+    the attempted stamp, and prints one ADVISORY when the drift survives it."""
+    from coordinator_core.install.door_install import launcher_engine_stamp_drift
+    from coordinator_core.install.substrate import _NO_LAUNCHER_FOR_THIS_NAME, _cut_over_to_native_door
+
+    try:
+        _refresh_attempt_path(bin_dst).write_text(_engine_stamp_text(door_root) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    for name in names:
+        try:
+            cutover = _cut_over_to_native_door(name, bin_dst, False, engine_root=door_root)
+        except (Exception, SystemExit):  # noqa: BLE001 -- a failed compile exits via SystemExit
+            break
+        if cutover is not _NO_LAUNCHER_FOR_THIS_NAME and cutover is not None:
+            native_written.add(name)
+    still = launcher_engine_stamp_drift(bin_dst, door_root)
+    if still:
+        print(
+            f"[ADVISORY] door still {still} after one refresh -- replace with: "
+            f"{sys.executable} {Path(door_root) / 'scripts' / 'setup.py'}",
+            file=sys.__stderr__ or sys.stderr,
+        )
+
+
+def _stale_external_session_copy(bin_dst: Path, agent_bin: Path) -> "Optional[tuple[Path, Path]]":
+    """`(installed, engine)` when an installed `coordinator-external-session.py`
+    differs byte-for-byte from the engine's; None when absent or equal."""
+    installed = bin_dst / (_EXTERNAL_SESSION_NAME + ".py")
+    engine = agent_bin / (_EXTERNAL_SESSION_NAME + ".py")
+    try:
+        if installed.read_bytes() == engine.read_bytes():
+            return None
+    except OSError:
+        return None
+    return installed, engine
+
+
+def _recopy_external_session(installed: Path, engine: Path) -> None:
+    try:
+        shutil.copyfile(engine, installed)
+    except OSError:
+        pass
 
 
 _FORWARDER_SECOND_LINE = b"# coordinator-claude bin forwarder for "

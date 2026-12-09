@@ -109,6 +109,13 @@ int parse_response_envelope_msg(
  * DOOR_SERVER_ERROR_MESSAGE_MAX; "server error <code>" when empty) into `dst`. */
 void door_format_server_error_detail(char *dst, size_t cap, long code, const buf_t *message);
 
+/* invariant: mirrors `skew.TOKEN_SKEW_REMEDY`. */
+#define DOOR_TOKEN_SKEW_REMEDY "re-run the door/forwarder install so the bridge and server come from one build"
+
+/* The fail-open log cause for a -32011 reply: the server's own message when it names token-skew,
+ * else "token-skew: <remedy>", so the log class and remedy never depend on the reply's text. */
+void door_format_token_skew_detail(char *dst, size_t cap, const buf_t *message);
+
 /* =========================================================================
  * Caller-declared stdin payload -- bounded, mode-gated, shared verbatim by
  * both transport legs. Spec backlink:
@@ -389,6 +396,7 @@ enum {
     DOOR_FAIL_NOT_FOUND,
     DOOR_FAIL_BROKEN,
     DOOR_FAIL_TIMEOUT,
+    DOOR_FAIL_TOKEN_SKEW,
     DOOR_FAIL_COUNT
 };
 
@@ -474,6 +482,9 @@ void door_irreversible_unchecked_reason(char *dst, size_t cap, const char *detai
 #define JSONRPC_SETTINGS_HOME_MISMATCH (-32008)
 /* Mirrors `coordinator_core.ipc.POOL_NOT_STARTED_ERROR`. */
 #define JSONRPC_POOL_NOT_STARTED (-32010)
+/* Mirrors `coordinator_core.warm.client.ENGINE_TOKEN_SKEW`: the server answered before dispatch
+ * because the client token derives from a different identity record. */
+#define JSONRPC_ENGINE_TOKEN_SKEW (-32011)
 /* Mirrors `coordinator_core.warm.client.WARM_DISPATCH_INDETERMINATE` --
  * same code, same meaning ("delivered, no usable answer, do not re-run"). */
 #define JSONRPC_WARM_DISPATCH_INDETERMINATE (-32004)

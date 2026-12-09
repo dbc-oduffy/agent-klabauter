@@ -275,6 +275,8 @@ FULL_EXEMPT_BOUNDS = {
         ("_connect", "timeout", "_HANDSHAKE_TIMEOUT_S"),
         ("_connect", "conn.upgraded.wait", "0.05"),
         ("_connect", "proc.wait", "min(5, timeout)"),
+        ("_initialize", "conn.upgraded.wait", "min(0.05, max(0, deadline - time.monotonic()))"),
+        ("connect_loopback", "socket.create_connection", "timeout"),
         ("enqueue", "_connect", "0.2"),
         ("submission_state", "_connect", "0.2"),
     },
@@ -284,7 +286,10 @@ FULL_EXEMPT_BOUNDS = {
         ("AgyConversation.close", "self.proc.wait", "CLOSE_GRACE_S"),
         ("AgyConversation.close", "self._reader.join", "CLOSE_GRACE_S"),
     },
-    "codex_runner/usage_index.py": {("UsageIndex._connect", "sqlite3.connect", "1.0")},
+    "codex_runner/usage_index.py": {
+        ("UsageIndex._connect", "sqlite3.connect", "1.0"),
+        ("open_usage_index", "sqlite3.connect", "0"),
+    },
     "codex_runner/resolve.py": {("login_status_mode", "run", "LOGIN_STATUS_TIMEOUT_S")},
     "codex_runner/sandbox_preflight.py": {("check_workspace_write", "proc.wait", "PROBE_CAP_S")},
     "codex_runner/workflow.py": {
@@ -304,6 +309,7 @@ FULL_EXEMPT_BOUNDS = {
         ("run_agent", "_run_admitted", "max(timeout_s - (time.monotonic() - started), 0.001)"),
         ("run_agent", "_run_admitted", "stall_window_s"),
         ("run_agent", "run_agent", "remaining"),
+        ("run_agent", "run_agent", "rem"),
         ("_run_admitted", "proc.communicate", "remaining()"),
     },
 }

@@ -10,6 +10,7 @@ import yaml
 from coordinator_core.git.git_objects import PackReadDeadline, PackReadStalled
 from coordinator_core.ops.dispatch_emit import ask_compose, halt_resume_build as hrb, halt_resume_record as hrr, halted_run, op
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
 from pathlib import Path
 
 REL = "state/sizings/2026-10-16-refire-c2.yaml"
@@ -23,6 +24,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / ".git").mkdir()
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
+    for name in SESSION_ENV_PRECEDENCE:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: BLITZ)
     doc = {
         "schema": "sizing-object", "intent": "build the op", "estimate": {"tshirt": "XS", "provisional": True},
@@ -271,6 +274,93 @@ def test_recompose_script_rebuilds_after_the_session_is_recorded(repo, monkeypat
     text, reason = hrb.recompose_script(repo, RUN)
     assert reason == "" and SID in text
     assert hrr.matches(hrr.read(kept.parent, 1000), current)
+
+
+def _stage_full(repo, **fields) -> None:
+    rd = record_dir(repo, RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "halted", **fields}), encoding="utf-8")
+
+
+def _turnover_case(repo, monkeypatch, first: dict, second: dict) -> None:
+    monkeypatch.setattr(hrr, "engine_sha", lambda: "e" * 40)
+    _halt(repo, monkeypatch)
+    _stage_full(repo, **first)
+    record = hrb.build(repo, RUN)
+    assert record["fingerprint"]["fire_id"] == first["fire_id"] and record["fingerprint"]["worker"] == first["session_id"]
+    kept = record_dir(repo, RUN) / hrb.COMPOSED_SCRIPT_FILE
+    kept.write_text("// fire A script", encoding="utf-8")
+    assert hrb.recompose_script(repo, RUN) == ("// fire A script", "")
+    _stage_full(repo, **second)
+    text, why = hrb.recompose_script(repo, RUN)
+    assert why == "" and text != "// fire A script"
+    assert hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["fire_id"] == second["fire_id"]
+
+
+def test_recompose_script_never_reuses_a_kept_script_composed_for_another_fire(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _turnover_case(repo, monkeypatch, {"fire_id": "fire-A", "session_id": SID}, {"fire_id": "fire-B", "session_id": SID})
+
+
+def test_recompose_script_never_reuses_a_kept_script_composed_for_another_worker(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    other = "8a9efcbc-1111-4222-8333-444455556666"
+    _turnover_case(repo, monkeypatch, {"fire_id": "fire-A", "session_id": SID}, {"fire_id": "fire-A", "session_id": other})
+
+
+def test_recompose_script_rebuilds_a_kept_script_whose_record_predates_fire_and_worker(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    kept.write_text("// old record", encoding="utf-8")
+    record = hrr.read(kept.parent, 1000)
+    for key in ("fire_id", "worker"):
+        record["fingerprint"].pop(key)
+    hrr.write(kept.parent, record)
+    text, why = hrb.recompose_script(repo, RUN)
+    assert why == "" and text != "// old record"
+
+
+PLAN_REL = "docs/plans/2026-10/2026-10-16-refire-c2.md"
+
+
+def _plan_text(*rows: str) -> str:
+    claimed = ", ".join(json.dumps(r) for r in rows)
+    return f"---\ntitle: p\nstatus: executing\nregister_claims:\n  rows: [{claimed}]\n---\n\n# p\n"
+
+
+def _bind_plan_edge(repo, *rows: str) -> Path:
+    sizing = yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
+    sizing["plan"] = PLAN_REL
+    (repo / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
+    plan = repo / PLAN_REL
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(_plan_text(*rows), encoding="utf-8")
+    return plan
+
+
+def test_recompose_script_rebuilds_a_kept_script_when_the_plan_gained_register_claims(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = _bind_plan_edge(repo, "R1")
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    stored = hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["plan_sha256"]
+    assert stored == hrr._sha256_file(plan) and stored is not None
+    kept.write_text("// kept", encoding="utf-8")
+    real_build = hrb.build
+    monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt an unchanged plan"))
+    assert hrb.recompose_script(repo, RUN) == ("// kept", "")
+    plan.write_text(_plan_text("R1", "R3", "R4"), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(hrb, "build", lambda *a: (calls.append(a), real_build(*a))[1])
+    text, why = hrb.recompose_script(repo, RUN)
+    assert calls and why == "" and text != "// kept"
+    assert hrr.read(record_dir(repo, RUN), 1000)["fingerprint"]["plan_sha256"] == hrr._sha256_file(plan) != stored
+
+
+def test_recompose_script_rebuilds_a_kept_script_whose_record_lacks_the_plan_hash(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    kept.write_text("// legacy", encoding="utf-8")
+    path = record_dir(repo, RUN) / hrr.RESUME_FILE
+    record = json.loads(path.read_text(encoding="utf-8"))
+    del record["fingerprint"]["plan_sha256"]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    text, why = hrb.recompose_script(repo, RUN)
+    assert why == "" and text != "// legacy"
 
 
 def test_recompose_script_rebuilds_a_kept_script_composed_by_another_engine(repo, monkeypatch: pytest.MonkeyPatch) -> None:

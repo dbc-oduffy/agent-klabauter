@@ -531,6 +531,29 @@ ZERO_DISPATCHABLE_KIND = "zero-dispatchable-rows"
 CODE_EDIT_WRITES_UNDECLARED_KIND = "code-edit-writes-undeclared"
 
 
+def _starved_chain_detail(excluded: list) -> str:
+    """`; root <id> (<reason>) starves <row> (via <chain>), ...; split ...` over the
+    `withheld_by_owed_dependency` exclusions `read_spine` recorded, grouped by root.
+    Empty when no row is withheld by an owed root."""
+    prefix = "transitively gated via depends_on -> "
+    by_root: Dict[str, Dict[str, Any]] = {}
+    for entry in excluded or []:
+        if entry.get("reason") != "withheld_by_owed_dependency":
+            continue
+        group = by_root.setdefault(
+            str(entry.get("root")), {"reason": entry.get("root_reason"), "rows": []}
+        )
+        chain = str(entry.get("detail") or "").removeprefix(prefix).split(";")[0]
+        group["rows"].append(f"{entry.get('id')} (via {chain})")
+    if not by_root:
+        return ""
+    roots = "; ".join(
+        f"root {root} ({group['reason']}) starves {', '.join(group['rows'])}"
+        for root, group in by_root.items()
+    )
+    return f"; {roots}; split the gated execution row off: recording rows must not depend_on it"
+
+
 def _spine(
     plan_path: Path,
     text: str,
@@ -663,7 +686,8 @@ def _spine(
     if not rows and owed:
         return _defect(
             ZERO_DISPATCHABLE_KIND,
-            f"the spine derives zero dispatchable rows; owed by the EM: {', '.join(owed)}",
+            f"the spine derives zero dispatchable rows; owed by the EM: {', '.join(owed)}"
+            + _starved_chain_detail(excluded),
         )
     # A row held out of the emit already -- because an earlier row's `epistemic-premise`
     # depends_on edge decides its writes, directly OR transitively through a chain of
@@ -2730,7 +2754,7 @@ _NEXT_H2 = re.compile(r"^##[ \t]+\S", re.MULTILINE)
 
 
 def _wiring_companion_text(criterion: Dict[str, Any], text: Optional[str]) -> str:
-    """The criterion's falsifier text plus the plan's `## Exit criteria` section: the only places besides the statement that may name its wiring."""
+    """The criterion's falsifier text, the plan's `## Exit criteria` section and the spine rows' acceptance/body: the only places besides the statement that may name its wiring."""
 
     def flatten(value: Any) -> str:
         if isinstance(value, dict):
@@ -2746,6 +2770,12 @@ def _wiring_companion_text(criterion: Dict[str, Any], text: Optional[str]) -> st
             rest = text[head.end():]
             nxt = _NEXT_H2.search(rest)
             parts.append(rest[: nxt.start()] if nxt else rest)
+        parts.extend(
+            str(r.get(k) or "")
+            for r in raw_spine_rows(text)
+            if isinstance(r, dict)
+            for k in ("acceptance", "body")
+        )
     return " ".join(p for p in parts if p.strip())
 
 

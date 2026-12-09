@@ -10,6 +10,10 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     a later/future ask defers that ruling with or without a `?`, scope-out line or not. Only a
     `plan-tasks` row whose `traces_to_brief` or `body` cites the ruling id (or a `pm_turn:` line)
     clears it. A refuse reply carries `pm_verbatims` {ruling id: Ruling.text}.
+  - Gated execution row: a defer or follow-up phrase inside a `plan-tasks` row carrying `em_run:
+    true`, `needs_slot: true`, `blocked_on` or `external_gate` is cleared for ruling R when another
+    open, non-gated row cites R and has no transitive `depends_on` path to the gated row. Rows are
+    located by line span; a phrase in plan prose is never cleared; contradiction never is.
   - A defer phrase inside double quotes or backticks is a mention, not a deferral, and is skipped.
   - Unnamed deferral: a defer phrase whose paragraph holds no `?`. It is refused whether or not
     a ruling matches; a named question is the only legitimate shape for surfacing to the PM.
@@ -62,6 +66,7 @@ from __future__ import annotations
 
 import bisect
 import fnmatch
+import hashlib
 import math
 import re
 from pathlib import Path
@@ -285,11 +290,44 @@ def _citation_spans(line: str, rid: str) -> list[tuple[int, int]]:
     ]
 
 
+_QUOTE_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(?:PM[ \t]+(?:brief|intent|verbatims?)|verbatim\b)", re.IGNORECASE)
+_ANY_HEADING_RE = re.compile(r"^(#{1,6})[ \t]")
+
+
+def _quotation_lines(lines: list[str]) -> set[int]:
+    """1-based numbers of `lines` inside a `> ` blockquote or a PM-brief / verbatim section: the
+    plan quotes someone there, so a ruling in it is cited, never negated by the plan's own prose."""
+    out: set[int] = set()
+    level = 0
+    for n, raw in enumerate(lines, 1):
+        h = _ANY_HEADING_RE.match(raw)
+        if h:
+            q = _QUOTE_HEADING_RE.match(raw)
+            if q:
+                level = len(q.group(1))
+            elif level and len(h.group(1)) <= level:
+                level = 0
+            continue
+        if level or raw.lstrip().startswith(">"):
+            out.add(n)
+    return out
+
+
+def _ruling_text_re(ruling: Ruling) -> re.Pattern[str] | None:
+    words = ruling.text.split()
+    if not words:
+        return None
+    return re.compile(r"\s+".join(re.escape(w) for w in words), re.IGNORECASE)
+
+
 def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     """The citation of `ruling` on `line` (its id, else its quoted text) whose own clause holds a
     negation, or None. A trailing parenthetical id behind a negative sentence is exempt unless that
-    sentence rejects the rule."""
-    ident = _blank_idents(line)
+    sentence rejects the rule. Negation inside the ruling's own verbatim text is its wording, not
+    the plan's, and is not counted."""
+    text_re = _ruling_text_re(ruling)
+    own = line if text_re is None else text_re.sub(lambda m: " " * len(m.group(0)), line)
+    ident = _blank_idents(own)
     for start, end in _citation_spans(line, ruling.id):
         masked = ident[:start] + " " * (end - start) + ident[end:]
         cs, ce = _clause_of(masked, start, end, _CLAUSE_BREAK_RE)
@@ -308,6 +346,7 @@ def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     pos = nline.find(text) if text else -1
     if pos >= 0:
         nident = _blank_idents(nline)
+        nident = nident[:pos] + " " * len(text) + nident[pos + len(text) :]
         cs, ce = _clause_of(nident, pos, pos + len(text), _CLAUSE_BREAK_RE)
         if NEGATION_RE.search(nident[cs:ce]):
             return text
@@ -384,16 +423,21 @@ def _unit_info(unit: str) -> tuple[str, float]:
 def _numbers(sentence: str) -> list[tuple[float, str]]:
     """(base value, dimension) for each number in `sentence`; dimension is "" for a bare number.
     A number led by an old-value marker ("not 5 mm", "from 5 mm") is skipped."""
-    out: list[tuple[float, str]] = []
+    return [(val, dim) for val, dim, _ in _numbers_at(sentence)]
+
+
+def _numbers_at(sentence: str) -> list[tuple[float, str, tuple[int, int]]]:
+    """`_numbers` with each number's (start, end) span in `sentence`."""
+    out: list[tuple[float, str, tuple[int, int]]] = []
     for m in _NUMBER_RE.finditer(sentence):
         if _OLD_VALUE_LEAD_RE.search(sentence[: m.start()]):
             continue
         val = float(m.group(1))
         if m.group(2):
             dim, factor = _unit_info(m.group(2))
-            out.append((val * factor, dim))
+            out.append((val * factor, dim, m.span()))
         else:
-            out.append((val, ""))
+            out.append((val, "", m.span()))
     return out
 
 
@@ -439,25 +483,56 @@ def _polarity(sentence: str) -> int:
     return len(NEGATION_RE.findall(sentence)) % 2
 
 
+_COMPARATOR_WORDS = frozenset(
+    "stays stay staying remains remain remained is are was be being been under below over above "
+    "at most least exceed exceeds exceeding exceeded within less more greater lower higher equal "
+    "equals equal to than takes take took lasts last reach reaches approximately about around "
+    "roughly nearly only just also now currently max maximum minimum min".split()
+)
+_QUANTITY_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]+|[^\sA-Za-z0-9_-]")
+
+
+def _named_quantity(sentence: str, number_span: tuple[int, int]) -> str | None:
+    """The noun phrase `sentence` names as the thing the number at `number_span` measures: the
+    maximal run of content words ending where the comparator words before the number begin
+    ("extraction wall time stays under 300s" -> "extraction wall time"). None when no content word
+    precedes the comparator span."""
+    tokens = _QUANTITY_TOKEN_RE.findall(sentence[: number_span[0]])
+    end = len(tokens)
+    while end and (
+        not tokens[end - 1][0].isalnum()
+        or tokens[end - 1].lower() in _COMPARATOR_WORDS
+        or tokens[end - 1].lower() in _STOPWORDS
+    ):
+        end -= 1
+    start = end
+    while start:
+        tok = tokens[start - 1]
+        if tok.lower() in _STOPWORDS or tok.lower() in _COMPARATOR_WORDS or not _CONTENT_WORD_RE.search(tok.lower()):
+            break
+        start -= 1
+    return " ".join(tokens[start:end]) or None
+
+
 def _silent_value(para_sentences: list[str], ruling: Ruling) -> int | None:
+    """Index of the first body sentence that names the quantity a ruling fact measures and states
+    a different value of the same dimension. The quantity is the fact's named phrase (`_named_quantity`),
+    or each `ruling.targets` quantity when the ruling carries targets."""
     target_dims = {_unit_info(t.unit)[0] for t in ruling.targets if t.unit}
-    scope_words = {w for tok in ruling.scope for w in _CONTENT_WORD_RE.findall(tok.lower())}
-    facts = [
-        (_numbers(s), _content_words(s) - scope_words) for s in _sentences(ruling.text)
-    ]
-    for fact_nums, fact_words in facts:
-        fact_nums = [(v, d) for v, d in fact_nums if d and d not in target_dims]
-        if not fact_nums:
-            continue
-        for i, s in enumerate(para_sentences):
-            if not (fact_words & (_content_words(s) - scope_words)):
+    target_phrases = [t.quantity for t in ruling.targets]
+    for fact_sentence in _sentences(ruling.text):
+        fact_nums = [(v, d, span) for v, d, span in _numbers_at(fact_sentence) if d and d not in target_dims]
+        for _, dim, span in fact_nums:
+            phrases = target_phrases or [p for p in [_named_quantity(fact_sentence, span)] if p]
+            patterns = [_quantity_re(p) for p in phrases]
+            if not patterns:
                 continue
-            body_nums = _numbers(s)
-            for _, dim in fact_nums:
-                same = [v for v, d in body_nums if d == dim]
-                if same and not any(
-                    math.isclose(v, fv, rel_tol=1e-9) for v in same for fv, fd in fact_nums if fd == dim
-                ):
+            fact_values = [fv for fv, fd, _ in fact_nums if fd == dim]
+            for i, s in enumerate(para_sentences):
+                if not any(p.search(s) for p in patterns):
+                    continue
+                same = [v for v, d in _numbers(s) if d == dim]
+                if same and not any(math.isclose(v, fv, rel_tol=1e-9) for v in same for fv in fact_values):
                     return i
     return None
 
@@ -493,6 +568,82 @@ def _task_cited_ids(text: str, rulings: list[Ruling]) -> set[str]:
     return {r.id for r in rulings if any(_cites_id(f, r.id) for f in fields)}
 
 
+_ROW_START_RE = re.compile(r"^[ \t]*-[ \t]+id:", re.MULTILINE)
+
+
+def _depends_ids(row: dict) -> set[str]:
+    out: set[str] = set()
+    deps = row.get("depends_on")
+    for d in deps if isinstance(deps, list) else []:
+        ref = d.get("chunk") or d.get("id") if isinstance(d, dict) else d
+        if isinstance(ref, str):
+            out.add(ref)
+    return out
+
+
+def _is_gated_row(row: dict) -> bool:
+    return bool(
+        row.get("em_run") is True
+        or row.get("needs_slot") is True
+        or row.get("blocked_on")
+        or row.get("external_gate")
+    )
+
+
+class _GatedRows:
+    """Line-span index of the `plan-tasks` rows of a text: a defer or follow-up match inside a
+    gated execution row (`em_run`, `needs_slot`, `blocked_on` or `external_gate`) is cleared for a
+    ruling when another open, non-gated row cites it and does not depend, transitively, on the
+    gated row. A match outside every row (plan prose) is never cleared."""
+
+    def __init__(self, text: str) -> None:
+        import yaml
+
+        self._spans: list[tuple[int, int, str]] = []
+        self._rows: dict[str, dict] = {}
+        for fence in _PLAN_TASKS_FENCE_RE.finditer(text):
+            block, base = fence.group(1), fence.start(1)
+            starts = [m.start() for m in _ROW_START_RE.finditer(block)]
+            for i, s in enumerate(starts):
+                e = starts[i + 1] if i + 1 < len(starts) else len(block)
+                try:
+                    rows = yaml.safe_load(block[s:e])
+                except yaml.YAMLError:
+                    continue
+                row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+                rid = row.get("id") if row else None
+                if isinstance(rid, str):
+                    self._spans.append((base + s, base + e, rid))
+                    self._rows[rid] = row
+
+    def _reaches(self, start: str, goal: str) -> bool:
+        seen: set[str] = set()
+        todo = [start]
+        while todo:
+            cur = todo.pop()
+            if cur == goal:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            todo.extend(_depends_ids(self._rows.get(cur, {})))
+        return False
+
+    def clears(self, offset: int, rid: str) -> bool:
+        """True when the match at `offset` lies in a gated row that ruling `rid`'s application
+        does not wait on."""
+        gated = next((g for s, e, g in self._spans if s <= offset < e), None)
+        if gated is None or not _is_gated_row(self._rows[gated]):
+            return False
+        for other, row in self._rows.items():
+            if other == gated or _is_gated_row(row) or row.get("disposition", "open") != "open":
+                continue
+            fields = [row[k] for k in ("traces_to_brief", "body") if isinstance(row.get(k), str)]
+            if any(_cites_id(f, rid) for f in fields) and not self._reaches(other, gated):
+                return True
+        return False
+
+
 def _followup_deferred(
     text: str, accepted: list[Ruling], skip: set[str], where: "_Where"
 ) -> list[tuple[str, dict]]:
@@ -500,6 +651,7 @@ def _followup_deferred(
     follow-up ask. A scope-out line is no exemption and a `?` is no escape: the ruling already
     answered the question; a negated mention ("no follow-up ask") is no hand-off."""
     out: list[tuple[str, dict]] = []
+    gated = _GatedRows(text)
     for base, para in _paragraph_spans(text):
         blanked = _blank_headings(_blank_quoted(para))
         ident = _blank_idents(blanked)
@@ -518,8 +670,9 @@ def _followup_deferred(
         for r in accepted:
             if any(r.id == rid for rid, _ in out) or r.id in skip:
                 continue
-            if _cites_id(para, r.id) or _scope_hit(near, r):
-                m = phrases[0]
+            live = [m for m in phrases if not gated.clears(base + m.start(), r.id)]
+            if live and (_cites_id(para, r.id) or _scope_hit(near, r)):
+                m = live[0]
                 out.append((r.id, where.loc("deferred", m.group(0), base + m.start(), ruling=r.id)))
     return out
 
@@ -582,7 +735,7 @@ def _pm_turn_checks(text: str, by_id: dict[str, Ruling], root: Path) -> tuple[se
             if ruling is not None:
                 cleared.add(rid)
         elif defect.kind == citations.KIND_MISSING_PM_TURN:
-            missing.append(citations.CitationDefect(defect.kind, defect.citation, n, defect.detail))
+            missing.append(defect._replace(line=n))
         elif ruling is not None:
             non_override.setdefault(rid, n)
     return cleared, missing, non_override
@@ -611,16 +764,73 @@ def _citation_defects(text: str, accepted: list[Ruling], cleared: set[str], root
     return sorted(out, key=lambda d: d.line)
 
 
-def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
+_APM_ROUTE_KINDS = frozenset({"k_decision_rewrite", "authority_laundering", "non_override_pm_turn"})
+
+
+def _excerpt(text: str) -> str:
+    return " ".join(text.split())[:_LOC_TEXT_MAX]
+
+
+def _defect_row(d, path: str, by_id: dict[str, str]) -> dict:
+    """The reply row of one citation defect: the raw fields plus span, path, record, mismatch and
+    the `question` (APM-route kinds) or `remedy` (record-less kinds) that resolves it."""
+    span = " ".join(d.citation.split())[:_LOC_PHRASE_MAX]
+    where = f"{path}:{d.line}" if path and d.line else (path or (f"L{d.line}" if d.line else "the text"))
+    rec_text = by_id.get(d.record) if d.record else None
+    if d.mismatch:
+        mismatch = d.mismatch
+    elif rec_text is not None:
+        mismatch = f'"{span}" vs {d.record}: "{_excerpt(rec_text)}"'
+    elif d.record:
+        mismatch = f'"{span}" vs {d.record}: {d.detail}'
+    else:
+        mismatch = f'"{span}": {d.detail}'
+    row = {**d._asdict(), "span": span, "path": path, "record": d.record, "mismatch": mismatch}
+    if d.kind in _APM_ROUTE_KINDS:
+        if rec_text is not None:
+            row["question"] = (
+                f'Line {where} "{span}" rewrites standing ruling {d.record} ("{_excerpt(rec_text)}"): '
+                "fulfil it verbatim, or rule that the line does not rewrite it?"
+            )
+        else:
+            row["question"] = (
+                f'Line {where} "{span}" fails ({d.detail}): quote the standing record verbatim '
+                "and fulfil it, or rule that the line is not covered by it?"
+            )
+    elif d.kind == "missing_pm_turn":
+        row["remedy"] = (
+            f"Line {where}: add or correct the `pm_turn: <ref> <date> <id>` line so `{d.citation}` resolves "
+            "to an existing file or turn on disk, or quote the record verbatim in the text."
+        )
+    elif d.kind == "missing_lesson":
+        row["remedy"] = (
+            f'Line {where}: "{span}" cites no existing lesson; name an existing lesson file '
+            "or quote the record verbatim and drop the cite."
+        )
+    else:
+        row["remedy"] = f"Line {where}: {d.detail}; quote the record verbatim or remove the claim."
+    row["where"] = where
+    return row
+
+
+def _defect_message_line(row: dict) -> str:
+    tail = f"ask: {row['question']}" if "question" in row else f"fix: {row['remedy']}"
+    return f"{row['where']} {row['kind']} [{row['record'] or 'no record'}]: {row['mismatch']}; {tail}"
+
+
+def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None = None) -> dict:
     """Gate `text` against the accepted rulings; return a GateReply-shaped dict.
 
-    `root` resolves `pm_turn:` refs. The reply carries `route` only on refuse and `reasons`
-    (ruling id -> reason codes) only when a ruling is contradicted.
+    `root` resolves `pm_turn:` refs; `path` names the source file in defect rows. Every reply
+    carries `text_sha256`, the sha256 hex of `text` as utf-8. The reply carries `route` only on
+    refuse and `reasons` (ruling id -> reason codes) only when a ruling is contradicted.
     """
+    text_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
     accepted = [r for r in rulings if r.status == STATUS_ACCEPTED]
     root = Path(root)
     cleared, missing_turns, non_override = _pm_turn_checks(text, {r.id: r for r in accepted}, root)
     where = _Where(text)
+    gated = _GatedRows(text)
     deferred: list[str] = []
     unnamed: list[str] = []
     unnamed_locs: list[dict] = []
@@ -657,11 +867,16 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
         for r in accepted:
             if r.id in deferred or r.id in cleared:
                 continue
+            live = [m for m in phrases if not gated.clears(base + m.start(), r.id)]
+            if not live:
+                continue
             whole, local = (rest, near_rest) if r.id in scoped_out else (para, near)
+            if live != phrases:
+                local = _near(live, r.id in scoped_out)
             if _cites_id(whole, r.id) or _scope_hit(local, r):
                 deferred.append(r.id)
                 hit = next(
-                    (m for m in phrases if _scope_hit(_near([m], r.id in scoped_out), r)), phrases[0]
+                    (m for m in live if _scope_hit(_near([m], r.id in scoped_out), r)), live[0]
                 )
                 deferred_locs[r.id] = where.loc("deferred", hit.group(0), base + hit.start(), ruling=r.id)
 
@@ -683,6 +898,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
             contradicted_locs.append({**loc, "ruling": rid, "reason": reason})
 
     kept: list[int] = []
+    quoted_lines = _quotation_lines([ln.rstrip("\r") for ln in text.split("\n")])
     for n, raw in enumerate(text.split("\n"), 1):
         line = raw.rstrip("\r")
         if _PM_TURN_RE.match(line):
@@ -696,7 +912,12 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
                 continue
             if explicit and explicit.group(1).strip().rstrip(".,;") == r.id:
                 _flag(r.id, "explicit_contradicts", where.loc("contradicted", line.strip(), line_no=n))
-            elif _prose_negation(line) and not _scope_out(line) and not _applied_citation(line, r.id):
+            elif (
+                n not in quoted_lines
+                and _prose_negation(line)
+                and not _scope_out(line)
+                and not _applied_citation(line, r.id)
+            ):
                 cited = _negated_citation(line, nline, r)
                 if cited:
                     _flag(r.id, "cited_with_negation", where.loc("contradicted", cited, line_no=n))
@@ -756,6 +977,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
             "contradicted": [],
             "unnamed_deferrals": [],
             "message": "no accepted ruling deferred or contradicted",
+            "text_sha256": text_sha256,
         }
     parts = []
     if deferred:
@@ -783,7 +1005,14 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
             f"Text {'; '.join(parts)}. "
             "Ask coordinator:apm the named question; it rules or flags it to the PM."
         ),
+        "text_sha256": text_sha256,
     }
+    by_id = {r.id: r.text for r in accepted}
+    defect_rows = [_defect_row(d, path or "", by_id) for d in defects]
+    if defect_rows:
+        listed = f"Text {'; '.join(parts)}. Defects: " + " | ".join(_defect_message_line(row) for row in defect_rows)
+        asks = " Ask coordinator:apm each `ask:` question; it rules or flags it to the PM."
+        out["message"] = listed + "." + (asks if any("question" in row for row in defect_rows) else "")
     if reasons:
         out["reasons"] = reasons
     defect_locs = [
@@ -801,7 +1030,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
     if verbatims:
         out["pm_verbatims"] = verbatims
     if defects:
-        out["citation_defects"] = [d._asdict() for d in defects]
+        out["citation_defects"] = [{k: v for k, v in row.items() if k != "where"} for row in defect_rows]
     if contradicted or defects:
         out["legal_outcomes"] = list(LEGAL_OUTCOMES)
         out["message"] += (

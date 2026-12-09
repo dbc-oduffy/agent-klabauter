@@ -169,6 +169,7 @@ from coordinator_core.ops.dispatch_emit.em_only_act import (
     row_is_em_performed,
 )
 from coordinator_core.ops.plan_tasks_render import RowsResult
+from coordinator_core.walk_leg.contract import is_hosted_row, is_walk_row
 
 
 class _Undeclared:
@@ -1420,9 +1421,14 @@ def contradictory_read_paths(reads, reads_at_head) -> list:
         return []
 
 
+#: Exclusion reason of a click-through row the engine's walk leg dispatches (carried in ``walk_rows``).
+WALK_REASON = "walk"
+#: Exclusion reason of a walk row needing a real vendor or production: BLOCKED, never walked, still owed.
+WALK_BLOCKED_HOSTED_REASON = "walk-blocked-hosted"
+
 #: Exclusion reasons whose row is still owed, by the EM or an operator, outside the run.
 #: ``withheld_by_owed_dependency`` is a row transitively behind such a root.
-_OWNED_ROOT_REASONS = frozenset({"memo-send", "em-performed", "operator"})
+_OWNED_ROOT_REASONS = frozenset({"memo-send", "em-performed", "operator", WALK_BLOCKED_HOSTED_REASON})
 
 EM_OWNED_REASONS = _OWNED_ROOT_REASONS | {"withheld_by_owed_dependency"}
 
@@ -1495,8 +1501,15 @@ def read_spine(
     landed_plan_chunks: Optional[Mapping[tuple, str]] = None,
     plan_edge_cache: Optional[dict] = None,
     plan_text: Optional[str] = None,
+    walk_rows: Optional[list] = None,
 ) -> list[EmitterRow]:
     """Read `plan_path`'s task-spine and return normalized ``EmitterRow`` objects.
+
+    ``walk_rows``, when a list is passed (None keeps every walk row ``em-performed``), is APPENDED with one ``{"id", "title"}`` dict per open
+    click-through row (``walk_leg.contract.is_walk_row``) the walk leg dispatches; such a row is
+    excluded as ``walk``, not ``em-performed``, and still holds its dependents. A hosted walk row
+    is excluded as ``walk-blocked-hosted`` (an owed reason) and never listed. A walk row behind a
+    blocked non-walk predecessor is excluded flagged ``predecessors_unsatisfied`` and not listed.
 
     ``plan_text``, when given, is the plan's text the caller already holds: it is parsed in
     place of a disk read of ``plan_path`` (which then only names the plan in messages).
@@ -1853,6 +1866,9 @@ def read_spine(
     plan_level_hold = unlanded_plan_edges(
         "plan frontmatter", plan_level_edges, plan_edge_root, plan_edge_cache
     )
+    if walk_rows is not None and exclusions is None:
+        exclusions = []
+    walk_found: list = []
     discharges: Optional[dict] = None
     premise_state: Optional[tuple] = None
     source_memo_resolved: Optional[str] = None
@@ -2088,6 +2104,19 @@ def read_spine(
                     "live-measure leg: the run's live-measure stage restarts the serve and runs the "
                     "measure command; it is not an EM-owned row",
                 )
+            elif walk_rows is not None and em_performed and is_walk_row(raw) and is_hosted_row(raw):
+                _reason = (
+                    WALK_BLOCKED_HOSTED_REASON,
+                    "BLOCKED: the walk needs a real external vendor or production, so the walk leg "
+                    "never passes it; EM: perform it, then run `coordinator-invoke plan.tasks.mutate` "
+                    "(verb em-discharge, plan_path, id, text)",
+                )
+            elif walk_rows is not None and em_performed and is_walk_row(raw):
+                _reason = (
+                    WALK_REASON,
+                    "walk leg: the run's trailing walk wave drives the click-through and em-discharges on PASS",
+                )
+                walk_found.append({"id": raw.get("id"), "title": raw.get("title") or ""})
             elif em_performed:
                 if raw.get("performer") == "em":
                     _lead = "EM: perform it"
@@ -2256,6 +2285,25 @@ def read_spine(
 
     if exclusions is not None:
         _mark_not_yet_owed(exclusions, rows, blocked_ids)
+
+    if walk_found:
+        walk_ids = {w["id"] for w in walk_found}
+        edges = {row.id: row.depends_on for row in rows}
+        ready = []
+        for walk in walk_found:
+            behind = [
+                e.get("chunk")
+                for e in edges.get(walk["id"], ())
+                if isinstance(e, dict) and e.get("chunk") in blocked_ids and e.get("chunk") not in walk_ids
+            ]
+            if behind:
+                for entry in exclusions or ():
+                    if entry.get("id") == walk["id"]:
+                        entry["predecessors_unsatisfied"] = True
+            else:
+                ready.append(walk)
+        if walk_rows is not None:
+            walk_rows.extend(ready)
 
     satisfied_ids -= keep_coded
     excluded_ids = satisfied_ids | blocked_ids

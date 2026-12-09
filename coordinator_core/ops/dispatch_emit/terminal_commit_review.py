@@ -786,7 +786,8 @@ def _reverify_clean(inline_review: object) -> bool:
     failing = block.get("failing")
     if block.get("status_after") not in ("fail", None) or not isinstance(failing, list) or not failing:
         return False
-    known = {*(block.get("pre_existing") or ()), *(block.get("foreign") or ())}
+    ruled = block.get("ruled_pre_existing")
+    known = {*(block.get("pre_existing") or ()), *(block.get("foreign") or ()), *(ruled if isinstance(ruled, (dict, list)) else ())}
     return all(f in known for f in failing) and not block.get("unattributed")
 
 
@@ -991,7 +992,32 @@ def _passing_agent_types(worktree_root: Path, inline_review: dict) -> set:
     return out
 
 
+def _with_ruled_pre_existing(worktree_root: Path, inline_review: object, run_id: Optional[str]) -> object:
+    """``inline_review`` whose ``reverify`` block names, under ``ruled_pre_existing``, each failing id the
+    EM ruled pre_existing on this run (``reverify_delivery.ruled_pre_existing_ids``); ``_reverify_clean``
+    then counts it as known. ``inline_review`` itself when no failing id is ruled."""
+    block = inline_review.get("reverify") if isinstance(inline_review, dict) else None
+    failing = block.get("failing") if isinstance(block, dict) else None
+    if not isinstance(failing, list) or not failing or not run_id:
+        return inline_review
+    from coordinator_core.ops.dispatch_emit.reverify_delivery import ruled_pre_existing_ids
+
+    ruled = ruled_pre_existing_ids(worktree_root, run_id, failing)
+    if not ruled:
+        return inline_review
+    prior = block.get("ruled_pre_existing")
+    merged = {**(prior if isinstance(prior, dict) else {}), **{i: "" for i in sorted(ruled)}}
+    return {**inline_review, "reverify": {**block, "ruled_pre_existing": merged}}
+
+
 def _with_recorded_standing(worktree_root: Path, inline_review: object, run_id: Optional[str]) -> object:
+    """``_with_recorded_standing_unruled`` with the run's pre_existing rulings named on its reverify block."""
+    return _with_ruled_pre_existing(
+        worktree_root, _with_recorded_standing_unruled(worktree_root, inline_review, run_id), run_id,
+    )
+
+
+def _with_recorded_standing_unruled(worktree_root: Path, inline_review: object, run_id: Optional[str]) -> object:
     """``inline_review`` plus the standing (``REQUIRES_CHANGES``/``BLOCKED``) reviews this run, and the
     halted run it resumes, recorded in their own ``run-outcome.json``: a recomposed commit leg whose
     review names none of them still owes their findings. A recorded sidecar the call already lists,

@@ -138,7 +138,7 @@ def test_adapter_deliver_to_a_live_session_receipts_queued_unread_without_a_spaw
     vibe = _vibe()
     launches = _live_session(vibe, tmp_path, monkeypatch)
     receipt = asyncio.run(vibe.VibeAdapter().deliver({"target": SID}, "adapter-note", from_="peer"))
-    assert "queued, unread" in receipt and "delivered" not in receipt
+    assert "queued, not seen" in receipt and "delivered" not in receipt
     assert launches == []
     assert [m["text"] for m in vibe.drain(SID)] == ["adapter-note"]
 
@@ -148,7 +148,7 @@ def test_adapter_deliver_to_a_session_without_a_live_lock_spools_without_waking(
     launches = _live_session(vibe, tmp_path, monkeypatch)
     other = "9a9a9a9a-2b11-4c1e-9a77-0d3f6a1b2c4d"
     receipt = asyncio.run(vibe.VibeAdapter().deliver({"target": other}, "dead-note"))
-    assert "queued, unread" in receipt and not launches
+    assert "queued, not seen" in receipt and not launches
     assert [m["text"] for m in vibe.drain(other)] == ["dead-note"]
 
 
@@ -179,3 +179,56 @@ def test_launch_starts_its_own_session_and_signals_nothing(tmp_path, monkeypatch
     assert vibe._launch(["vibe"], tmp_path / "w.log") == 31
     assert seen["start_new_session"] is True
     assert seen["stdin"] == subprocess.DEVNULL
+
+
+def _hook():
+    spec = importlib.util.spec_from_file_location("vibe_preagent_drain", BIN / "unimatrix-vibe-hook-preagent-drain.py")
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    return hook
+
+
+def _run_hook(hook, monkeypatch):
+    import io
+    import sys
+    monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": io.BytesIO(json.dumps({"session_id": SID}).encode())})())
+    return hook.main()
+
+
+def test_the_drain_hook_writes_the_seen_row_only_after_the_payload_is_printed(tmp_path, monkeypatch, capsys):
+    from _unimatrix import message_status, observed_state
+    vibe = _vibe()
+    hook = _hook()
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    mid = vibe.spool_append(SID, "hello", settings_home=settings)["msg_id"]
+    assert observed_state.seen_rows(mid, settings) == []
+    printed_when_written = []
+    real = observed_state.write_seen
+
+    def spy(msg_id, family, session, settings_home=None):
+        printed_when_written.append((msg_id, family, session, capsys.readouterr().out))
+        return real(msg_id, family, session, settings_home)
+
+    monkeypatch.setattr(observed_state, "write_seen", spy)
+    assert _run_hook(hook, monkeypatch) == 0
+    assert len(printed_when_written) == 1
+    got_id, family, session, out = printed_when_written[0]
+    assert (got_id, family, session) == (mid, "vibe", SID)
+    assert "hello" in out
+    assert [r["family"] for r in observed_state.seen_rows(mid, settings)] == ["vibe"]
+    assert message_status.lookup(mid, settings)["state"] == "seen"
+
+
+def test_a_drained_journal_row_with_no_seen_row_reads_queued_and_an_undrained_spool_has_no_seen_row(tmp_path, monkeypatch):
+    from _unimatrix import message_status, observed_state
+    vibe = _vibe()
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    spooled = vibe.spool_append(SID, "still-spooled", settings_home=settings)["msg_id"]
+    assert observed_state.seen_rows(spooled, settings) == []
+    assert message_status.lookup(spooled, settings)["state"] == "queued"
+    assert [m["id"] for m in vibe.drain(SID, settings)] == [spooled]
+    assert vibe.message_status(spooled, settings)["state"] == "drained"
+    assert observed_state.seen_rows(spooled, settings) == []
+    assert message_status.lookup(spooled, settings)["state"] == "queued"

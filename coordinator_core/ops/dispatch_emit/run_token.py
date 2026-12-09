@@ -95,6 +95,18 @@ _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
+class RunInFlight(RuntimeError):
+    """`mint(carry_prior=True)` found the run id held by a different live launcher: its fresh,
+    unhalted record names a launcher pid that is alive. Deliberately not a ValueError, which the
+    mint callers swallow. Carries `run_id`, `holder_session` and `holder_pid`."""
+
+    def __init__(self, run_id: str, holder_session: Optional[str], holder_pid: int) -> None:
+        super().__init__(f"run {run_id} is held by a live launcher (pid {holder_pid}, session {holder_session})")
+        self.run_id = run_id
+        self.holder_session = holder_session
+        self.holder_pid = holder_pid
+
+
 class RecordWriteCancelled(Exception):
     """`mint` was cancelled by its `WriteGate` before the record was published; nothing was minted."""
 
@@ -463,6 +475,7 @@ def mint(
     carry_prior: bool = False,
     ask_sha256: Optional[str] = None,
     retired_cause: Optional[dict] = None,
+    launcher_pid: Optional[int] = None,
 ) -> str:
     """Write the run's record and return the token. Raises ValueError when no git dir resolves,
     the run id is malformed, `script_path` is empty or `kind` is not one of `KINDS`: an unbound
@@ -489,7 +502,14 @@ def mint(
     the record it replaces.
 
     `retired_cause` ({by_run_id, matching_key}) is recorded on the receipt of the record this mint
-    replaces, with the caller's `module:function` as `path`."""
+    replaces, with the caller's `module:function` as `path`.
+
+    `launcher_pid` (default: this process) is recorded on a full record as the launcher instance that
+    holds the run. A `carry_prior` mint over a fresh record that was not minted before a halt marker,
+    and whose recorded `launcher_pid` is a different, live process, raises `RunInFlight` before any
+    write: two launchers never hold one run id. The holder's own re-emit carries as before; a record
+    with no `launcher_pid` (a marker mint, an older record) names no holder and is not refused. A
+    replaced record that predates a halt marker is not carried: the halted launcher's digest dies."""
     cause_path = _frame_path(sys._getframe(1))
     if not isinstance(script_path, str) or not script_path.strip():
         raise ValueError("run token: script_path is required")
@@ -535,8 +555,16 @@ def mint(
     replaced = _read_rec(repo_root, run_id)
     if not ask_sha256 and replaced is not None and isinstance(replaced.get("ask_sha256"), str):
         record["ask_sha256"] = replaced["ask_sha256"]
+    mine = launcher_pid if isinstance(launcher_pid, int) and launcher_pid > 0 else os.getpid()
+    record["launcher_pid"] = mine
+    replaced_halted = replaced is not None and _predates_halt(repo_root, replaced)
+    if carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted:
+        holder = replaced.get("launcher_pid")
+        if isinstance(holder, int) and holder > 0 and holder != mine and _holder_alive(holder):
+            session = replaced.get("session_id")
+            raise RunInFlight(run_id, session if isinstance(session, str) else None, holder)
     if (
-        carry_prior and replaced is not None and _fresh(replaced)
+        carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted
         and replaced.get("script_path") == script_path and isinstance(replaced.get("sha256"), str)
     ):
         earlier = [d for d in (replaced.get(_PRIOR) or ()) if isinstance(d, str)]
@@ -825,14 +853,18 @@ def _well_formed(run_id: object, token: object, script_path: object) -> bool:
 
 
 def admits(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
-    """Read-only: True while the run's live record is fresh and `token` and `script_path` match
-    it. Claims nothing, so a guard that admits a command whose op then fails to parse strands
-    no record; two racing invocations can both pass here and `redeem` refuses the loser.
+    """Read-only: True while the run's live record is fresh, `token` and `script_path` match
+    it, and the record was not minted before a `halted` marker (a halted launcher is dead to every
+    admit; a refire's newer mint admits). Claims nothing, so a guard that admits a command whose op
+    then fails to parse strands no record; two racing invocations can both pass here and `redeem` refuses the loser.
     An admit is real run activity: it also throttle-stamps the run's `last_activity_at`
     (`ask_contract.touch_run_activity_deferred`, off the caller's path); that heartbeat never fails the admit."""
     if not _well_formed(run_id, token, script_path):
         return False
-    admitted = _matches(_read_rec(repo_root, run_id), run_id, token, script_path, repo_root)
+    record = _read_rec(repo_root, run_id)
+    admitted = _matches(record, run_id, token, script_path, repo_root) and not _predates_halt(
+        repo_root, record, (_halted_status(),),
+    )
     if admitted:
         _heartbeat(repo_root, run_id)
     return admitted
@@ -1181,20 +1213,28 @@ def live_records(repo_root: Path) -> Iterator[dict]:
             yield record
 
 
-def _predates_halt(repo_root: Path, record: dict) -> bool:
+def _halted_status() -> str:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    return halted_run.STATUS_HALTED
+
+
+def _predates_halt(repo_root: Path, record: dict, statuses: Optional[tuple] = None) -> bool:
     """True when `record` is the token its run minted before the run's ended marker (`halted`,
     `superseded`, `landed` or `closed`) was written: the run stopped, so the token holds nothing and no
     driver is left behind it. A refire's re-mint is newer than the marker and holds. Only the listing hides it: `halt_own_token`, `escrowed` and `readmit_reviewed` read the
-    record directly, so the refire still reclaims. Unknown (no marker, unreadable) is not halted."""
+    record directly, so the refire still reclaims. Unknown (no marker, unreadable) is not halted.
+    `statuses` narrows the markers that count (default: all four)."""
     try:
         from coordinator_core.ops.dispatch_emit import halted_run
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         directory = record_dir(Path(repo_root), record["run_id"])
         marker = halted_run.read_strict(directory)
-        if not marker or marker.get("status") not in (
+        counted = statuses or (
             halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED,
-        ):
+        )
+        if not marker or marker.get("status") not in counted:
             return False
         minted = record.get("minted_at")
         return isinstance(minted, (int, float)) and (directory / halted_run.HALTED_FILE).stat().st_mtime >= minted
@@ -1331,7 +1371,9 @@ def _wake_stage_waiters(repo_root: Path, ended_run_id: str) -> None:
     run) frees every stage parked behind it (`stage_wait.wake_on_end`). Each freed waiter's token is
     retired, so the spool's live-token coalescing cannot swallow its refire, then its
     `engine-ask {sizing, resume_run_id}` refire is spooled for the warm server's own drain; no
-    drain, mint or spawn runs inside this call. Never raises: a failure is a logged advisory."""
+    drain, mint or spawn runs inside this call. Honors `run.hold`: a waiter whose run has an active or unreadable
+    `held.json` spools nothing and keeps its token and wait record (`_refire_stage_waiter` answers `REFIRE_HELD`),
+    and the first sweep after the clear refires it once. Never raises: a failure is a logged advisory."""
     import logging
 
     log = logging.getLogger(__name__)
@@ -1444,7 +1486,7 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
     else:
         action = "refire"
         outcome = _refire_stage_waiter(repo_root, waiter)
-        if outcome == REFIRE_OBSTRUCTED:
+        if outcome in (REFIRE_OBSTRUCTED, REFIRE_HELD):
             from coordinator_core.ops.dispatch_emit import stage_wait
 
             stage_wait.reopen_start(repo_root, waiter["run_id"])
@@ -1470,13 +1512,23 @@ REFIRE_ESCROW = "escrow"
 REFIRE_LANDED = "landed"
 REFIRE_NO_SIZING = "no_sizing"
 REFIRE_OBSTRUCTED = "obstructed"
+REFIRE_HELD = "held"
+
+
+def _run_held(repo_root: Path, run_id: str) -> bool:
+    """True when the run has an active `run.hold` or a `held.json` that cannot be read; the stage-wait wake honors
+    both and retries on the next sweep. Only an absent file (or an unsafe run id) reads not held."""
+    from coordinator_core.ops.dispatch_emit import run_hold
+
+    return run_hold.blocks_launch(repo_root, run_id)
 
 
 def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes.
 
     `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed` and `no_sizing`
-    are terminal with no entry; `obstructed` (the spool write failed) is retryable.
+    are terminal with no entry; `obstructed` (the spool write failed) and `held` (the run has an active
+    `run.hold`; token and wait record untouched) are retryable.
 
     A launcher child (a live escrow) is left untouched and spools nothing: its parked script holds in
     place and re-stages itself once woken, and the staged twin that script writes reads the token back
@@ -1488,6 +1540,8 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
     run_id = waiter["run_id"]
+    if _run_held(repo_root, run_id):
+        return REFIRE_HELD
     if escrowed(repo_root, run_id) is not None:
         return REFIRE_ESCROW
     sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel")

@@ -13,7 +13,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
-from coordinator_core.ops.dispatch_emit.fan_launcher import _EMIT_OP, _INVOKE
+from coordinator_core.ops.dispatch_emit.fan_launcher import _EMIT_OP, _invoke_command
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 
 _ASK = "ask-20261114T224630-71ed10"
@@ -44,7 +44,12 @@ def _drive(handoff: dict, agent_reply: dict | None, first: dict | None = None) -
         "const prompts = [];\n"
         "const _normPath = (p) => p;\n"
         "const _startLoop = async (p) => { started.push(p); return { ok: true, result: { done: true } }; };\n"
-        f"const agent = async (prompt) => {{ prompts.push(prompt); return {json.dumps(agent_reply)}; }};\n"
+        f"const REPLY = {json.dumps(agent_reply)};\n"
+        "const agent = async (prompt) => {\n"
+        "  prompts.push(prompt);\n"
+        "  const sha = /\"params_sha256\":\"([0-9a-f]{64})\"/.exec(prompt);\n"
+        "  return REPLY && REPLY.path && !REPLY.error && sha ? { ...REPLY, relay_argv: { verdict: 'MATCH', params_sha256: sha[1] } } : REPLY;\n"
+        "};\n"
         "(async () => {\n" + chain_js + "\n})().then((result) => console.log(JSON.stringify({ result, started, prompts })));\n"
     )
     out = subprocess.run([_node(), "-e", code], capture_output=True, text=True, timeout=30,
@@ -71,8 +76,8 @@ def test_the_chain_emit_relay_prompt_carries_the_full_command():
     out = _drive({"ask_brief": "x"}, _refused())
     assert len(out["prompts"]) == 1
     prompt = out["prompts"][0]
-    assert f"{_INVOKE} {_EMIT_OP} '{{" in prompt
-    assert _EMIT_OP == "dispatch.emit" and "coordinator-invoke" in _INVOKE
+    assert f"{_invoke_command()} {_EMIT_OP} '{{" in prompt
+    assert _EMIT_OP == "dispatch.emit" and "coordinator-invoke" in _invoke_command()
     assert "<<" not in prompt
 
 
@@ -127,9 +132,11 @@ def _deferred(reply: dict | None) -> dict:
     head, tail = des._DEFERRED_JS.split("const EMIT_PROMPT", 1)
     body = "const EMIT_PROMPT" + tail.split("__START__", 1)[0]
     values = {
-        "__AUTHORITY__": json.dumps("AUTH"), "__INVOKE__": json.dumps(_INVOKE), "__EMIT_OP__": json.dumps(_EMIT_OP),
+        "__AUTHORITY__": json.dumps("AUTH"), "__INVOKE__": json.dumps(_invoke_command()), "__EMIT_OP__": json.dumps(_EMIT_OP),
     }
     script = re.sub("|".join(values), lambda m: values[m.group(0)], block + "const PARAMS_FILE = '/r/p.json';\n" + body)
+    if reply and reply.get("path") and not reply.get("error"):
+        reply = {**reply, "relay_argv": {"verdict": "MATCH", "params_file": "/r/p.json"}}
     code = (
         "const REPO_ROOT = '/r';\n"
         f"const EMIT_REPLY = {json.dumps(reply)};\n"

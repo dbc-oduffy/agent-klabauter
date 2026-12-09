@@ -24,7 +24,8 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Collection, ContextManager, Iterator, Mapping, Optional, Sequence
@@ -34,6 +35,13 @@ from coordinator_core.git.run import _git_exe, run_git
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+from coordinator_core.ops.dispatch_emit.test_count_citation import (
+    CAUSE_EMPTY_ARGV,
+    CAUSE_OWN_DELTA_MISSING,
+    CAUSE_ZERO_TESTS,
+    STALE_DETAIL,
+    UNCOUNTED_CAUSES,
+)
 from coordinator_core.ops.dispatch_emit.interpreter_pin import (
     REMEDY,
     SOURCE_KEY,
@@ -86,7 +94,9 @@ class OverlayVerdict:
     `ZERO_RUN_TEST_INFRA` when every outcome was a setup error, else `""`. `guard_refusal` is the verbatim text
     of the guard that ended or refused the run's pytest command, else `""`; a zero-run halt quotes it.
     `summaries` is each pytest invocation's own `label: summary line` when seeds and the importer shard both
-    ran, else empty; `failing` is their union."""
+    ran, else empty; `failing` is their union. `foreign_untracked` and `foreign_untracked_parked` name the
+    untracked paths another run claims that were left out of the seeds (a live owner; a parked, halted or
+    abandoned owner)."""
 
     verdict: str
     detail: str = ""
@@ -97,6 +107,8 @@ class OverlayVerdict:
     cause: str = ""
     guard_refusal: str = ""
     summaries: tuple = field(default_factory=tuple)
+    foreign_untracked: tuple = field(default_factory=tuple)
+    foreign_untracked_parked: tuple = field(default_factory=tuple)
 
     @property
     def red(self) -> bool:
@@ -107,8 +119,8 @@ class PytestStalled(subprocess.TimeoutExpired):
     """A watched run produced no output for its stall interval; `str(exc)` names the silence and the last
     progress point. A `TimeoutExpired`, so every timeout handler of a bounded run also catches it."""
 
-    def __init__(self, argv, stall_s: float, elapsed_s: float, progress: str):
-        super().__init__(argv, stall_s)
+    def __init__(self, argv, stall_s: float, elapsed_s: float, progress: str, output: bytes = b"") -> None:
+        super().__init__(argv, stall_s, output=output or None)
         self.progress = progress
         self._text = f"pytest stalled: no output for {stall_s:g}s (after {elapsed_s:.0f}s running); last progress: {progress}"
 
@@ -208,7 +220,7 @@ def _watched(proc, close, argv: list, stall_s: float) -> subprocess.CompletedPro
                     progress = _last_progress(b"".join(arrived))
                     close()
                     proc.wait()
-                    raise PytestStalled(argv, window, _now() - started, progress)
+                    raise PytestStalled(argv, window, _now() - started, progress, b"".join(arrived))
     finally:
         close()
         for reader in readers:
@@ -451,6 +463,21 @@ def summary_line(output: str) -> str:
         if _SUMMARY_COUNT_RE.match(text) and " in " in text:
             return text
     return ""
+
+
+def partial_counts(output: object) -> str:
+    """`partial counts (timed out): 12 passed, 1 failed` read from the result glyphs a stalled pytest `-q` run
+    printed before it was closed: `.` passed, `F` failed, `E` error. A run that printed none says so. Output is
+    bytes, str or None; the count is of results reported, never a finished tally."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", errors="replace")
+    glyphs = "".join(
+        ln.strip().split("[")[0].strip() for ln in (output or "").splitlines() if _RESULT_LINE_RE.match(ln.strip())
+    )
+    found = [(glyphs.count(g), word) for g, word in ((".", "passed"), ("F", "failed"), ("E", "error")) if glyphs.count(g)]
+    if not found:
+        return "partial counts (timed out): no test result reported"
+    return "partial counts (timed out): " + ", ".join(f"{n} {word}" for n, word in found)
 
 
 def invocation_summaries(runs: Sequence[tuple]) -> tuple:
@@ -741,6 +768,18 @@ def _note(extra, **fields) -> None:
 
 class ExportError(Exception):
     """The clean mirror could not be prepared; `str(exc)` is the reason, a timeout naming its budget."""
+
+
+class ForeignSplitError(ExportError):
+    """A clean export would leave `importer` importing `missing` names that `target` no longer defines.
+
+    Ownership-agnostic: the caller decides which side is a peer's. `str(exc)` is the message callers match."""
+
+    def __init__(self, importer: str, target: str, missing: Sequence[str]) -> None:
+        self.importer = importer
+        self.target = target
+        self.missing = list(missing)
+        super().__init__(f"clean export would split dirty imports: {importer} needs {target}: {', '.join(self.missing)}")
 
 
 class MirrorBusy(ExportError):
@@ -1519,7 +1558,7 @@ def _reject_removed_imports(
                 target = modules[module]
                 missing = sorted(removed[target].intersection(record.names))
                 if missing:
-                    raise ExportError(f"clean export would split dirty imports: {importer} needs {target}: {', '.join(missing)}")
+                    raise ForeignSplitError(importer, target, missing)
 
 
 def _mirror_has(dest: Path, sha: str) -> bool:
@@ -1620,9 +1659,10 @@ def _prepare(
                     dest = _build(root, mroot, leg, scoped=closure is not None)
             else:
                 dest = mroot / root.resolve().name
+            ahead = step
             step = "ensure_commit"
             _ensure_commit(root, dest, sha)
-            step = "advance"
+            step = ahead
             try:
                 with leg("checkout") as extra:
                     if cause is not None:
@@ -1800,12 +1840,20 @@ def _own_write_set(root: Path, run_id: str) -> frozenset:
 def _printed_writes(root: Path, run_id: str) -> list:
     """The paths the run's agents wrote, from their per-write blob prints (`run_write_prints`): fix-leg and
     undeclared writes, untracked non-test modules included, which no manifest or snapshot names. Scratch paths
-    drop; a deleted path (print None) stays, so its deletion reaches the mirror. [] with no record."""
+    drop; a deleted path (print None) stays, so its deletion reaches the mirror. A path in the run's own-edits
+    journal is its own write too, so a `reads_at_head` path the run edited reaches the mirror as the run's
+    bytes, never HEAD's. [] with no record."""
     if not run_id:
         return []
-    from coordinator_core.ops.dispatch_emit import run_write_prints
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    return [p for p in (run_write_prints.read(root, run_id) or {}) if p and not p.startswith("scratch/")]
+    printed = dict.fromkeys(run_write_prints.read(root, run_id) or {})
+    try:
+        journaled = own_edit_journal.entries(record_dir(root, run_id))
+    except (OSError, ValueError):
+        journaled = {}
+    return [p for p in dict.fromkeys([*printed, *journaled]) if p and not p.startswith("scratch/")]
 
 
 def _kept_paths(root: Path, run_id: str) -> list:
@@ -1977,7 +2025,8 @@ def _own_worktree_files(root: Path, run_id: str) -> list:
 
 
 def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
-    """`(paths, overrides)` of the run's own dirty tracked writes `sha` lacks; a peer-named path carries only its own hunks, else stays at `sha`."""
+    """`(paths, overrides)` of the run's own dirty tracked writes `sha` lacks; a peer-named path carries only its own hunks when split,
+    else its worktree bytes (own and live siblings' hunks), never `sha`'s."""
     wanted = _own_worktree_files(root, run_id)
     if not wanted:
         return [], {}
@@ -2004,7 +2053,7 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
 
     try:
         sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
-    except Exception:  # noqa: BLE001 -- peers unknown: every path is split, never overlaid whole
+    except Exception:  # noqa: BLE001 -- peers unknown: every path is treated as shared and split where it can be
         sibling = set(differing)
 
     def peer_named(rel: str) -> bool:
@@ -2012,14 +2061,34 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
             return True
         try:
             return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
-        except Exception:  # noqa: BLE001 -- peers unknown: the path is split, never overlaid whole
+        except Exception:  # noqa: BLE001 -- peers unknown: the path is treated as shared and split where it can be
             return True
 
     shared = [rel for rel in differing if peer_named(rel)]
     split = own_hunk_overrides(root, run_id, shared)
-    paths = [rel for rel in differing if rel not in shared or rel in split]
+    paths = list(differing)
+    _name_sibling_hunk_mismatch(root, run_id, [rel for rel in shared if rel not in split])
     overrides = {**own_recorded_overrides(root, run_id, set(paths)), **split}
     return paths, {rel: data for rel, data in overrides.items() if rel in paths}
+
+
+def _name_sibling_hunk_mismatch(root: Path, run_id: str, unsplit: Sequence[str]) -> None:
+    """Print `SIBLING_HUNK_MISMATCH <path>` on stderr for each of `unsplit` that `checkpoint_own_blobs` withholds
+    (own hunks not separable from a live sibling's); a path wholly the run's own or equal to HEAD is silent. Never raises."""
+    if not unsplit:
+        return
+    try:
+        from coordinator_core.git.checkpoint_hunks import checkpoint_own_blobs
+
+        _blobs, withheld = checkpoint_own_blobs(root, run_id, list(unsplit))
+    except Exception:  # noqa: BLE001 -- unknown split state: stay silent, the worktree bytes are overlaid either way
+        return
+    for rel in withheld:
+        print(
+            f"[clean-export] advisory: SIBLING_HUNK_MISMATCH {rel}: own hunks not split from a live sibling's; "
+            "the worktree bytes are overlaid whole",
+            file=sys.stderr,
+        )
 
 
 def own_untracked_writes(root: Path, run_id: str, sha: str) -> list:
@@ -2052,6 +2121,69 @@ def own_untracked_writes(root: Path, run_id: str, sha: str) -> list:
     except (_MirrorStale, OSError, subprocess.SubprocessError):
         carried = set()
     return [rel for rel in wanted if rel not in carried]
+
+
+def own_paths_missing(root: Path, dest: Path, run_id: str) -> list:
+    """The run-written paths absent from HEAD that are not files under `dest` (the prepared mirror): a run-owned
+    new file the worktree lost or the mirror never received. A path HEAD holds, a deletion print, a scratch,
+    unsafe or directory path never counts. A tracked path whose write print differs from HEAD but whose mirror
+    copy holds HEAD's bytes counts too: the mirror dropped the run's edit. [] with no run id."""
+    if not run_id:
+        return []
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    deleted = {p for p, blob in (run_write_prints.read(root, run_id) or {}).items() if blob is None}
+    owned = [
+        rel for rel in dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id)])
+        if rel and rel not in deleted and not rel.endswith("/") and not rel.startswith(("scratch/", "/", *_SPARSE_EXCLUDE))
+        and ".." not in PurePosixPath(rel).parts and not PureWindowsPath(rel).drive and not (root / rel).is_dir()
+    ]
+    if not owned:
+        return []
+    at_head = head_blobs(root, owned)
+    missing = [rel for rel in owned if rel not in at_head and not (dest / rel).is_file()]
+    printed = run_write_prints.read(root, run_id) or {}
+    for rel in owned:
+        entry, run_blob = at_head.get(rel), printed.get(rel)
+        if entry is None or not run_blob or run_blob == entry[1] or rel in missing:
+            continue
+        try:
+            data = (dest / rel).read_bytes()
+        except OSError:
+            continue
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == entry[1]:
+            missing.append(rel)
+    missing.extend(_journaled_head_in_mirror(root, dest, run_id, at_head, set(missing)))
+    return missing
+
+
+def _journaled_head_in_mirror(root: Path, dest: Path, run_id: str, at_head: Mapping, skip: Collection[str]) -> list:
+    """The tracked paths whose own-edits journal replays to bytes other than HEAD's while the mirror copy holds
+    HEAD's bytes (a `reads_at_head` path the run edited, overlaid from HEAD): the typed `own_delta_missing` the
+    caller names. A journal that does not read or replay, or a path with no mirror file, is not named."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        journaled = own_edit_journal.entries(record_dir(root, run_id))
+    except (OSError, ValueError):
+        return []
+    gone: list = []
+    for rel, path_entries in journaled.items():
+        entry = at_head.get(rel)
+        if entry is None or rel in skip or rel.startswith("scratch/"):
+            continue
+        try:
+            data = (dest / rel).read_bytes()
+        except OSError:
+            continue
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != entry[1]:
+            continue
+        image = own_edit_journal.replay(data, path_entries)
+        if image is not None and image != data.replace(b"\r\n", b"\n"):
+            gone.append(rel)
+    return gone
 
 
 def _overlaid_note(paths: Sequence[str]) -> str:
@@ -2094,6 +2226,11 @@ def _check_overlay_imports(
         return
     declared = set(overlay)
     outside = changed - declared
+    if outside and run_id:
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+        parked = {p for p, v in co_tenant_owner.foreign_untracked(root, run_id, sorted(outside), own=declared).items() if v["state"] == "parked"}
+        outside = outside - parked
     if not outside:
         return
     modules = test_reach._module_map(outside)
@@ -2203,7 +2340,18 @@ def _pytest_env(tmp: Path, dest: Path, selection: Sequence[str]) -> dict:
     )
     if refusal:
         raise OSError(refusal)
-    return _mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+    env = _mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+    return {**env, **_child_scratch_pins(tmp)}
+
+
+def _child_scratch_pins(tmp: Path) -> dict:
+    """invariant: the child's scratch and build roots sit inside the run's `tmp` from interpreter start."""
+    pins: dict = {}
+    for kind, pin_env in ((run_scratch.SCRATCH, run_scratch.SCRATCH_PIN_ENV), (run_scratch.BUILD, run_scratch.BUILD_PIN_ENV)):
+        path = str(Path(tmp) / "child-scratch" / kind)
+        pins[run_scratch.root_env_name(kind)] = path
+        pins[pin_env] = path
+    return pins
 
 
 EXPORT_RUN_STALL_ENV = "COORDINATOR_EXPORT_RUN_STALL_S"
@@ -2266,11 +2414,15 @@ def collect_startup_s() -> float:
     return _positive_env_float(COLLECT_STARTUP_ENV) or float(PYTEST_STARTUP_S)
 
 
-def argv_named_untracked(root: Path, argv: Sequence[str], owned: Collection[str] = ()) -> list:
+def argv_named_untracked(
+    root: Path, argv: Sequence[str], owned: Collection[str] = (), run_id: str = "", foreign_out: Optional[dict] = None,
+) -> list:
     """Repo-relative `.py` files `argv` names (node ids cut at `::`) that are files in the worktree and tracked
     nowhere: a test the run wrote that no declared or own-written set carries reaches the mirror only through
     the command that runs it. A tracked file is never named here (a peer's dirty tracked hunks stay at HEAD),
-    nor a path outside `root` or under the sparse-excluded trees. In process: one index read, no spawn."""
+    nor a path outside `root` or under the sparse-excluded trees, nor, with `run_id`, an untracked file another
+    run claims that this run never touched (`co_tenant_owner.foreign_untracked`; `foreign_out` receives it). In
+    process: one index read, no spawn."""
     from coordinator_core.ops.dispatch_emit import test_reach
     from coordinator_core.ops.dispatch_emit.export_closure import _norm
 
@@ -2291,8 +2443,21 @@ def argv_named_untracked(root: Path, argv: Sequence[str], owned: Collection[str]
             tracked = test_reach._tracked(root)
         if rel not in tracked:
             out[rel] = None
+    skip = None
+    if run_id and out:
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+        found = co_tenant_owner.foreign_untracked(root, run_id, list(out), own=owned)
+        for rel in found:
+            out.pop(rel, None)
+        if foreign_out is not None:
+            foreign_out.update(found)
+
+        def skip(rel: str) -> bool:
+            return bool(co_tenant_owner.foreign_untracked(root, run_id, [rel], own=owned))
+
     if out and owned and tracked is not None:
-        for rel in _untracked_imports(root, list(out), tracked, owned):
+        for rel in _untracked_imports(root, list(out), tracked, owned, skip):
             out[rel] = None
     return list(out)
 
@@ -2300,11 +2465,13 @@ def argv_named_untracked(root: Path, argv: Sequence[str], owned: Collection[str]
 _UNTRACKED_IMPORT_CAP = 200
 
 
-def _untracked_imports(root: Path, seeds: Sequence[str], tracked: Collection[str], owned: Collection[str]) -> list:
+def _untracked_imports(
+    root: Path, seeds: Sequence[str], tracked: Collection[str], owned: Collection[str], skip: Optional[Callable[[str], bool]] = None,
+) -> list:
     """Repo `.py` files tracked nowhere that `seeds` import, transitively (each import resolved against the
     directories above its importer; capped at `_UNTRACKED_IMPORT_CAP`), limited to the `owned` paths: a module
     the run wrote beside its new test travels with the test, while a peer's untracked module stays out of the
-    mirror. A tracked, unowned or unreadable import is skipped."""
+    mirror. A tracked, unowned, unreadable or `skip`ped (a foreign untracked) import is skipped."""
     from coordinator_core.pyimports import collect_imports
 
     found: dict = {}
@@ -2335,6 +2502,8 @@ def _untracked_imports(root: Path, seeds: Sequence[str], tracked: Collection[str
                         for cand in (f"{stem}.py", f"{stem}/__init__.py"):
                             if cand in seen or cand in tracked or cand not in owned or cand.startswith(_SPARSE_EXCLUDE):
                                 continue
+                            if skip is not None and skip(cand):
+                                continue
                             if (root / cand).is_file():
                                 seen.add(cand)
                                 found[cand] = None
@@ -2352,7 +2521,10 @@ def run_in_export(
     Trap: no total wall. A flat cap halted every run whose test leg is legitimately longer (example-game-repo 2da5dc needs
     ~660s); the stall watchdog fails only a command that stops making progress."""
     owned = frozenset([*_own_write_set(root, run_id), *_printed_writes(root, run_id), *_chain_own_paths(root, run_id)])
-    named = [p for p in argv_named_untracked(root, argv, owned) if p not in paths]
+    foreign: dict = {}
+    named = [p for p in argv_named_untracked(root, argv, owned, run_id, foreign) if p not in paths]
+    if foreign:
+        print(f"[clean-export] excluded {', '.join(sorted(foreign))}: untracked, claimed by another run (foreign_untracked)", file=sys.stderr)
     paths = list(dict.fromkeys([*paths, *named]))
     if named and (extra := own_recorded_overrides(root, run_id, set(named))):
         overrides = {**extra, **(overrides or {})}
@@ -2365,10 +2537,23 @@ def _is_test_path(rel: str) -> bool:
     return name.startswith("test_") or name.endswith("_test.py")
 
 
-def _with_importers(dest: Path, seeds: tuple, touched: Sequence[str], sha: Optional[str] = None) -> tuple:
+def _foreign_untracked_among(root: Path, run_id: str, names: Sequence[str], own: Collection[str] = ()) -> dict:
+    """`co_tenant_owner.foreign_untracked` over `names` for `run_id`; {} with no run id."""
+    if not run_id:
+        return {}
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    return co_tenant_owner.foreign_untracked(root, run_id, names, own=own)
+
+
+def _with_importers(
+    dest: Path, seeds: tuple, touched: Sequence[str], sha: Optional[str] = None,
+    skip: Optional[Callable[[Sequence[str]], Collection[str]]] = None,
+) -> tuple:
     """`seeds` plus the tracked test files that mention a touched module's name (one `git grep -l` in the
     mirror: over `sha`'s tree when given, so a scoped mirror's worktree never limits the scan, else over the
-    worktree), capped at `IMPORTER_CAP`; returns `(set, note)`. A failed scan runs the seeds alone."""
+    worktree), capped at `IMPORTER_CAP`; returns `(set, note)`. A failed scan runs the seeds alone. `skip` names
+    the hits to drop (foreign untracked files another run claims)."""
     stems = sorted(
         {
             PurePosixPath(p.replace("\\", "/")).stem for p in touched
@@ -2387,6 +2572,9 @@ def _with_importers(dest: Path, seeds: tuple, touched: Sequence[str], sha: Optio
     prefix = f"{sha}:" if sha else ""
     hits = (n[len(prefix):] if prefix and n.startswith(prefix) else n for n in found.stdout.split("\0") if n)
     extra = sorted(n for n in hits if n not in seeds)
+    if skip is not None and extra:
+        dropped = set(skip(extra))
+        extra = [n for n in extra if n not in dropped]
     kept = extra[:IMPORTER_CAP]
     note = f"importer cap {IMPORTER_CAP}: {len(extra) - len(kept)} importing test file(s) not run" if len(extra) > len(kept) else ""
     return (*seeds, *kept), note
@@ -2417,6 +2605,42 @@ def _base_failing(
         return _base_failing_body(dest, mroot, root, run_id, base_sha, ids, extra)
 
 
+def collecting_paths(output: str) -> tuple:
+    """The distinct paths of `output`'s `ERROR collecting <path>` sections, in order, as posix strings."""
+    found = (n.strip().replace("\\", "/") for n in _COLLECTING_RE.findall(output.replace("\r\n", "\n")))
+    return tuple(dict.fromkeys(found))
+
+
+def outside_collection_paths(output: str, touched: Collection[str]) -> tuple:
+    """The `ERROR collecting` paths of `output` that are not in `touched` (the run's write set and its seed files)."""
+    have = {t.replace("\\", "/") for t in touched}
+    return tuple(p for p in collecting_paths(output) if p not in have)
+
+
+def _collection_failing_at_base(
+    dest: Path, mroot: Path, root: Path, run_id: str, base_sha: str, paths: Sequence[str], extra,
+) -> frozenset:
+    """The subset of `paths` that still fail to collect with `base_sha`'s tree in the mirror. Any setup problem or
+    timeout yields the empty set: an unmeasured base never excuses a collection error."""
+    run_holder = None
+    try:
+        try:
+            _note(extra, files_written=_advance(dest, mroot, base_sha, _mirror_closure(mroot)))
+        except _MirrorStale:
+            return frozenset()
+        run_holder, basetemp, tmp = _claim_run_dirs(root, f"{run_id}-base")
+        ran = _run(
+            _pytest_argv(root, dest, basetemp, paths), dest, None, stall_s=PYTEST_STALL_S,
+            env=_pytest_env(tmp, dest, paths),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    finally:
+        if run_holder is not None:
+            _finish_holder(run_holder, root, f"{run_id}-base", "collection_base")
+    return frozenset(collecting_paths(ran.stdout + ran.stderr)) & frozenset(paths)
+
+
 def _head_apart_from(root: Path, head: str, sha: str) -> bool:
     """True when `head` is not the candidate `sha` and does not carry it as an ancestor: only then can a red at
     `head` be foreign to the candidate. A failed ancestry probe counts as carried."""
@@ -2426,28 +2650,131 @@ def _head_apart_from(root: Path, head: str, sha: str) -> bool:
 
 
 RUN_HOLDER_KIND = "overlay-run"
+#: `cause` of a verdict whose pytest never started because the run's claim parent was missing or another process's.
+CLAIM_LOST_CAUSE = "claim_lost"
 
 
-def _relocate_holder(holder: Path, root: Path) -> Path:
+class ClaimLost(Exception):
+    """The run's claim parent (or its basetemp / tmp) is missing or carries another process's holder mark."""
+
+
+def _repo_segment(root: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo"
+
+
+def _identity_record(root: Path, run_id: str = "", site: str = "") -> Callable[[dict], None]:
+    """The `record` callback of every overlay claim, finish and sweep: a bounded `overlay-run.identity.jsonl` beside the
+    claim kind dir, each line one actor (pid + start token), action, path and UTC time, plus the run id and call site
+    when given, so a lost claim names its deleter."""
+    kind_dir = run_scratch.kind_dir_for(_repo_segment(root), RUN_HOLDER_KIND)
+    write = run_scratch.identity_recorder(kind_dir.parent / f"{RUN_HOLDER_KIND}.identity.jsonl")
+    extra = {k: v for k, v in (("runId", run_id), ("site", site)) if v}
+    return lambda rec: write({**rec, **extra})
+
+
+_HOLDER_FIELDS = ("pid", "procStart", "procStartScheme")
+
+
+def _record_holder_mark(root: Path, holder: Path, run_id: str, site: str) -> dict:
+    """Record the holder's mark as it stands immediately before a pytest spawn and return it as
+    ``{pid, procStart, procStartScheme}`` (a field the mark lacks is None); the log line carries run id and call site."""
+    mark = run_scratch.read_mark(holder) or {}
+    recorded = {field_name: mark.get(field_name) for field_name in _HOLDER_FIELDS}
+    _identity_record(root, run_id, site)(
+        {
+            **run_scratch.identity("spawn_mark", holder, run_id=run_id, site=site),
+            "holder_pid": recorded["pid"], "holder_start": recorded["procStart"], "holder_scheme": recorded["procStartScheme"],
+        },
+    )
+    return recorded
+
+
+def _post_exit_gap(holder: Path, recorded: Mapping[str, object]) -> str:
+    """"" when `holder` still carries exactly the `recorded` mark; else the absent holder or the first differing field,
+    named. Read-only: never recreates anything."""
+    if not holder.is_dir():
+        return f"claim parent missing: {holder}"
+    mark = run_scratch.read_mark(holder)
+    if mark is None:
+        return f"claim parent carries no holder mark: {holder}"
+    for field_name in _HOLDER_FIELDS:
+        if mark.get(field_name) != recorded.get(field_name):
+            return (
+                f"claim parent {holder} is held by pid {mark.get('pid')} ({field_name} {mark.get(field_name)!r}), "
+                f"not the spawn-recorded pid {recorded.get('pid')} ({field_name} {recorded.get(field_name)!r})"
+            )
+    return ""
+
+
+def _claim_gap(holder: Path, basetemp: Path, tmp: Path) -> str:
+    """"" when `holder` is this process's claim (mark pid and start token) and `basetemp` and `tmp` exist; else the
+    first missing or foreign path, named. Never recreates anything."""
+    if not holder.is_dir():
+        return f"claim parent missing: {holder}"
+    mark = run_scratch.read_mark(holder)
+    if mark is None:
+        return f"claim parent carries no holder mark: {holder}"
+    me = os.getpid()
+    recorded, now = mark.get("procStart"), run_scratch.proc_start(me)
+    if mark.get("pid") != me or (recorded and now and recorded != now):
+        return f"claim parent {holder} is held by pid {mark.get('pid')} (start {recorded}), not this process {me}"
+    for directory in (basetemp, tmp):
+        if not directory.is_dir():
+            return f"claim directory missing: {directory}"
+    return ""
+
+
+def _require_claim(holder: Path, basetemp: Path, tmp: Path) -> None:
+    """Raise `ClaimLost` naming the path when `_claim_gap` finds the claim lost: the pytest run is not launched."""
+    gap = _claim_gap(holder, basetemp, tmp)
+    if gap:
+        raise ClaimLost(gap)
+
+
+def _finish_holder(holder: Path, root: Path, run_id: str = "", site: str = "") -> None:
+    """End this process's claim; a holder another process's mark owns is left alone."""
+    mark = run_scratch.read_mark(holder)
+    record = _identity_record(root, run_id, site)
+    if mark is not None and mark.get("pid") != os.getpid():
+        record({**run_scratch.identity("finish_refused", holder), "holder_pid": mark.get("pid")})
+        return
+    run_scratch.finish(holder, record=record)
+
+
+_INFRA_ERROR_RE = re.compile(
+    r"^.*(?:\[WinError \d+\]|\b(?:OSError|FileNotFoundError|PermissionError|NotADirectoryError)\b|INTERNALERROR).*$", re.MULTILINE,
+)
+
+
+def _infra_error_line(output: str) -> str:
+    """The first OS-level or INTERNALERROR line of a pytest output, bounded; `""` when none."""
+    found = _INFRA_ERROR_RE.search(output)
+    return found.group(0).strip()[:300] if found else ""
+
+
+def _relocate_holder(holder: Path, root: Path, run_id: str = "") -> Path:
     """trap: pytest refuses a `--basetemp` inside the target repo; the in-tree claim is deleted and re-homed with its owner mark."""
     kind_dir = scoped_pytest.per_run_root(root) / RUN_HOLDER_KIND
     kind_dir.mkdir(parents=True, exist_ok=True)
-    run_scratch.sweep_kind(kind_dir, run_scratch.KEEP_DEFAULT, run_scratch.CLAIM_SWEEP_CAP)
+    run_scratch.sweep_kind(
+        kind_dir, run_scratch.KEEP_DEFAULT, run_scratch.CLAIM_SWEEP_CAP, record=_identity_record(root, run_id, "relocate_holder"),
+    )
     moved = kind_dir / holder.name
     moved.mkdir(exist_ok=True)
     mark = holder / run_scratch.MARK_FILE
     if mark.is_file():
         shutil.copy2(mark, moved / run_scratch.MARK_FILE)
-    run_scratch.finish(holder)
+    run_scratch.finish(holder, record=_identity_record(root, run_id, "relocate_holder"))
     return moved
 
 
 def _claim_run_dirs(root: Path, slug: str) -> tuple:
     """(holder, basetemp, tmp), created: the holder is a run_scratch scratch claim of this process."""
-    repo = re.sub(r"[^A-Za-z0-9_.-]", "-", Path(root).resolve().name) or "repo"
-    holder = run_scratch.claim(repo, RUN_HOLDER_KIND, re.sub(r"[^A-Za-z0-9_.-]", "-", slug) or "run")
+    holder = run_scratch.claim(
+        _repo_segment(root), RUN_HOLDER_KIND, re.sub(r"[^A-Za-z0-9_.-]", "-", slug) or "run", record=_identity_record(root, slug, "claim_run_dirs"),
+    )
     if scoped_pytest.inside_repo(holder, root):
-        holder = _relocate_holder(holder, root)
+        holder = _relocate_holder(holder, root, slug)
     basetemp, tmp = holder / "bt", holder / "tmp"
     basetemp.mkdir()
     tmp.mkdir()
@@ -2472,7 +2799,7 @@ def _base_failing_body(
         return frozenset()
     finally:
         if run_holder is not None:
-            run_scratch.finish(run_holder)
+            _finish_holder(run_holder, root, f"{run_id}-base", "base_failing_body")
     text = ran.stdout + ran.stderr
     if not completed_a_test(text):
         return frozenset()
@@ -2507,6 +2834,96 @@ def _xdist_known_present(py: str) -> bool:
     from coordinator_core.pyresolve import _console_sibling
 
     return py in {sys.executable, _console_sibling(sys.executable)} and importlib.util.find_spec("xdist") is not None
+
+
+def _literal_names(path: Path, names: Collection[str]) -> dict:
+    """`{name: list of str}` of module-level literal assignments to `names` in the python file `path`, read by
+    `ast` (never imported); {} when the file is absent or does not parse."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return {}
+    out: dict = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in names:
+                try:
+                    value = ast.literal_eval(node.value)
+                except ValueError:
+                    continue
+                if isinstance(value, (list, tuple)):
+                    out[node.targets[0].id] = [v for v in value if isinstance(v, str)]
+    return out
+
+
+def _repo_testpaths(root: Path) -> list:
+    """The `testpaths` of the first pytest config at `root` that declares them (`pytest.ini`, `pyproject.toml`
+    `[tool.pytest.ini_options]`, `tox.ini`, `setup.cfg`), as repo-relative posix prefixes; [] when none does."""
+    import configparser
+
+    for name in ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"):
+        cfg = root / name
+        if not cfg.is_file():
+            continue
+        try:
+            if name == "pyproject.toml":
+                import tomllib
+
+                raw = tomllib.loads(cfg.read_text(encoding="utf-8")).get("tool", {}).get("pytest", {}).get("ini_options", {}).get("testpaths")
+            else:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read(cfg, encoding="utf-8")
+                section = {"tox.ini": "pytest", "setup.cfg": "tool:pytest"}.get(name, "pytest")
+                raw = parser.get(section, "testpaths", fallback=None)
+        except (OSError, ValueError, configparser.Error):
+            continue
+        if isinstance(raw, str):
+            raw = raw.split()
+        if isinstance(raw, list) and raw:
+            return [PurePosixPath(str(p).replace("\\", "/")).as_posix().strip("/") for p in raw if str(p).strip("./ ")]
+    return []
+
+
+def config_excluded_seeds(root: Path, seeds: Sequence[str]) -> tuple:
+    """`(kept, excluded)` split of `seeds` by the target repo's own collection config: a seed outside the root
+    `testpaths`, or matched by a `collect_ignore` / `collect_ignore_glob` of the conftest in any directory from the
+    repo root down to the seed, is excluded. pytest bypasses both for an explicit path argument, so an excluded
+    path never reaches argv. Config is read from the worktree at `root`; a repo with no such config keeps every seed."""
+    import fnmatch
+
+    testpaths = _repo_testpaths(root)
+    conftests: dict = {}
+
+    def ignores(directory: Path) -> tuple:
+        if directory not in conftests:
+            found = _literal_names(directory / "conftest.py", ("collect_ignore", "collect_ignore_glob"))
+            conftests[directory] = (found.get("collect_ignore", []), found.get("collect_ignore_glob", []))
+        return conftests[directory]
+
+    kept: list = []
+    excluded: list = []
+    for seed in seeds:
+        rel = PurePosixPath(seed.split("::", 1)[0].replace("\\", "/")).as_posix().lstrip("/")
+        parts = PurePosixPath(rel).parts
+        drop = bool(testpaths) and not any(rel == t or rel.startswith(t + "/") for t in testpaths if t not in ("", "."))
+        if testpaths and "." in testpaths:
+            drop = False
+        for depth in range(len(parts)):
+            if drop:
+                break
+            directory = root.joinpath(*parts[:depth])
+            sub = "/".join(parts[depth:])
+            plain, globs = ignores(directory)
+            for pat in plain:
+                target = PurePosixPath(pat.replace("\\", "/")).as_posix().rstrip("/")
+                if sub == target or sub.startswith(target + "/"):
+                    drop = True
+            for pat in globs:
+                full = (directory / pat).as_posix()
+                if fnmatch.fnmatchcase((root / rel).as_posix(), full) or fnmatch.fnmatchcase(sub, pat):
+                    drop = True
+        (excluded if drop else kept).append(seed)
+    return kept, excluded
 
 
 def _pytest_argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str], marker: Optional[str] = None) -> list:
@@ -2668,7 +3085,7 @@ def _real_tree_verdict(
     except (OSError, subprocess.SubprocessError):
         return None
     finally:
-        run_scratch.finish(run_holder)
+        _finish_holder(run_holder, root, run_id, "real_tree_verdict")
     argv_all = (*launched, shlex.join(argv))
     lead = f"real-tree run: the overlay could not import {source} (a peer's uncommitted hunk)"
     tail = text.strip()[-_OUTPUT_TAIL:]
@@ -2690,6 +3107,36 @@ def verify(
     root: Path, run_id: str, candidate_sha: str, seeds: Sequence[str], base_sha: Optional[str] = None,
     leg: LegHook = _no_leg, touched: Sequence[str] = (), marker: Optional[str] = None,
 ) -> OverlayVerdict:
+    """`_verify_seeds` over the seeds that are not untracked files another run claims and this run never touched
+    (`co_tenant_owner.foreign_untracked`); the excluded paths ride on the verdict as `foreign_untracked` (live
+    owner) and `foreign_untracked_parked` (parked, halted or abandoned owner). A seed set that is all foreign is
+    "inconclusive" with `cause` `CAUSE_EMPTY_ARGV`: no pytest argv is launched."""
+    seeds = tuple(seeds)
+    found: dict = {}
+    if seeds and run_id:
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+        found = co_tenant_owner.foreign_untracked(root, run_id, seeds, own=touched)
+    kept = tuple(s for s in seeds if s.split("::", 1)[0].replace("\\", "/") not in found)
+    fields = co_tenant_owner.receipt_fields(found) if found else {}
+    named = {
+        "foreign_untracked": tuple(fields.get("foreign_untracked", ())),
+        "foreign_untracked_parked": tuple(fields.get("foreign_untracked_parked", ())),
+    }
+    if seeds and not kept:
+        return OverlayVerdict(
+            "inconclusive",
+            f"every seed is an untracked file another run claims ({', '.join(sorted(found))}); no pytest argv was launched",
+            seeds, cause=CAUSE_EMPTY_ARGV, **named,
+        )
+    outcome = _verify_seeds(root, run_id, candidate_sha, kept, base_sha, leg, touched, marker)
+    return replace(outcome, **named) if found else outcome
+
+
+def _verify_seeds(
+    root: Path, run_id: str, candidate_sha: str, seeds: Sequence[str], base_sha: Optional[str] = None,
+    leg: LegHook = _no_leg, touched: Sequence[str] = (), marker: Optional[str] = None,
+) -> OverlayVerdict:
     """Advance `root`'s persistent mirror to `candidate_sha`, run pytest over `seeds` there with `coordinator_core`
     resolved from the mirror (pytest runs the scoped files in sequence in one process, no workers, no grant), then a second pytest over the test files that mention a `touched` module (the
     importer shard), and hold the mirror lock across pytest and the base re-run. Each pytest run has no total
@@ -2708,6 +3155,13 @@ def verify(
     seeds = tuple(seeds)
     if not seeds:
         return OverlayVerdict("inconclusive", "the landing set has no test seeds", seeds)
+    seeds, config_excluded = (tuple(part) for part in config_excluded_seeds(root, seeds))
+    if not seeds:
+        return OverlayVerdict(
+            "inconclusive",
+            f"every seed is excluded by the repo's testpaths or collect_ignore: {', '.join(config_excluded)}; no pytest argv was launched",
+            config_excluded, cause=CAUSE_EMPTY_ARGV,
+        )
     pin = resolve_test_runner_python(root)
     if pin.command and pin.defect is not None:
         return OverlayVerdict(
@@ -2719,6 +3173,9 @@ def verify(
     launched: list = []
     in_seeds = False
     foreign_src = ""
+    lost = ""
+    seeds_gap = ""
+    shard_gap = ""
     try:
         with _mirror_lock(root, f"clean-overlay {run_id}") as mroot:
             sha = _commit_sha(root, candidate_sha)
@@ -2729,7 +3186,16 @@ def verify(
                 root, mroot, sha, leg, own_overlay, _closure_for(root, [*touched, *own_overlay], seeds), own_over,
                 run_id=run_id,
             )
-            picked, scan_note = _with_importers(dest, seeds, touched, sha)
+            gone = own_paths_missing(root, dest, run_id)
+            if gone:
+                return OverlayVerdict(
+                    "inconclusive", f"{CAUSE_OWN_DELTA_MISSING}: {', '.join(gone)}", seeds, argv=tuple(launched),
+                    cause=CAUSE_OWN_DELTA_MISSING,
+                )
+            picked, scan_note = _with_importers(
+                dest, seeds, touched, sha,
+                skip=lambda names: _foreign_untracked_among(root, run_id, names, touched),
+            )
             extras = picked[len(seeds):]
             if extras:
                 _widen(root, dest, mroot, sha, extras)
@@ -2741,39 +3207,58 @@ def verify(
             shard: Optional[subprocess.CompletedProcess] = None
             with leg("pytest"):
                 in_seeds = True
+                _require_claim(run_holder, basetemp, tmp)
+                seeds_mark = _record_holder_mark(root, run_holder, run_id, "seeds_spawn")
                 seeds_argv = _pytest_argv(root, dest, basetemp, run_seeds)
                 launched.append(shlex.join(seeds_argv))
                 ran = _run_pytest_retrying(seeds_argv, dest, env)
+                seeds_gap = _post_exit_gap(run_holder, seeds_mark)
                 ran = _settle_empty_collection(root, dest, basetemp, run_seeds, seeds, env, ran)
                 in_seeds = False
                 ran, again = _rerun_tier_deselected(root, dest, basetemp, run_seeds, env, ran, marker)
                 if again:
                     launched.append(shlex.join(again))
-                if extras:
+                seeds_gap = seeds_gap or _post_exit_gap(run_holder, seeds_mark)
+                if extras and not seeds_gap:
                     shard_note = f"importer shard timed out: {len(extras)} file(s) unverified"
                     try:
+                        _require_claim(run_holder, basetemp, tmp)
+                        shard_mark = _record_holder_mark(root, run_holder, run_id, "shard_spawn")
                         shard_argv = _pytest_argv(root, dest, basetemp, extras)
                         launched.append(shlex.join(shard_argv))
-                        shard, again = _rerun_tier_deselected(
-                            root, dest, basetemp, extras, env, _run_pytest_retrying(shard_argv, dest, env), marker,
-                        )
+                        shard_ran = _run_pytest_retrying(shard_argv, dest, env)
+                        shard_gap = _post_exit_gap(run_holder, shard_mark)
+                        shard, again = _rerun_tier_deselected(root, dest, basetemp, extras, env, shard_ran, marker)
                         if again:
                             launched.append(shlex.join(again))
+                        shard_gap = shard_gap or _post_exit_gap(run_holder, shard_mark)
                         shard_note = ""
                     except PytestStalled as exc:
                         shard_note = f"importer shard stalled: {len(extras)} file(s) unverified ({exc})"
                     except subprocess.TimeoutExpired:
                         pass
                     except (OSError, subprocess.SubprocessError) as exc:
-                        shard_note = f"importer shard did not complete ({type(exc).__name__}): {len(extras)} file(s) unverified"
+                        shard_note = f"importer shard did not complete (infrastructure, {type(exc).__name__}: {exc}): {len(extras)} file(s) unverified"
+            lost = seeds_gap or shard_gap or _claim_gap(run_holder, basetemp, tmp)
             runs = [ran] if shard is None else [ran, shard]
             full = "".join(r.stdout + r.stderr for r in runs)
             tail = full.strip()[-_OUTPUT_TAIL:]
-            if shard is not None and shard.returncode not in (0, _PYTEST_FAILED) and not (
-                collection_error(shard.returncode, shard.stdout + shard.stderr)
-                or hygiene_only_exit(shard.returncode, shard.stdout + shard.stderr)
-            ):
-                shard_note = f"importer shard did not complete (pytest exit {shard.returncode}): {len(extras)} file(s) unverified"
+            shard_out = "" if shard is None else shard.stdout + shard.stderr
+            shard_unfinished = shard is not None and shard.returncode not in (0, _PYTEST_FAILED) and not (
+                collection_error(shard.returncode, shard_out) or hygiene_only_exit(shard.returncode, shard_out)
+            )
+            shard_summaryless = shard is not None and shard.returncode == _PYTEST_FAILED and not (
+                completed_a_test(shard_out) or failing_ids(shard_out) or collection_error(shard.returncode, shard_out)
+            )
+            shard_lost = shard is not None and bool(lost)
+            if lost:
+                _identity_record(root, run_id, "post_exit")({**run_scratch.identity("post_exit_gap", run_holder), "gap": lost})
+            if shard_unfinished or shard_summaryless or shard_lost:
+                cause_text = "; ".join(p for p in (lost, _infra_error_line(shard_out)) if p)
+                shard_note = (
+                    f"importer shard did not complete (pytest exit {shard.returncode}"
+                    f"{', infrastructure: ' + cause_text if (shard_summaryless or shard_lost) and cause_text else ''}): {len(extras)} file(s) unverified"
+                )
                 runs = [ran]
                 full = ran.stdout + ran.stderr
                 tail = full.strip()[-_OUTPUT_TAIL:]
@@ -2804,10 +3289,10 @@ def verify(
                 foreign_src = foreign_import_source(full, root, dest, owned)
             if ran.returncode == _PYTEST_NO_TESTS:
                 return OverlayVerdict(
-                    ENV_DEFECT,
+                    "inconclusive",
                     f"engine fault: pytest exit 5 over {len(seeds)} non-empty seed(s) ({', '.join(seeds)}); "
                     f"{_EMPTY_CAUSE.strip()}; {process_facts(ran, dest, seeds)}: {tail}",
-                    seeds, argv=tuple(launched),
+                    seeds, argv=tuple(launched), cause=CAUSE_ZERO_TESTS,
                 )
             if bad:
                 absent = _missing_dependencies("".join(r.stdout + r.stderr for r in bad), root)
@@ -2818,7 +3303,7 @@ def verify(
                         f"{' (the repo declares no resolvable pin)' if not pin.command else ''}: {kept}{tail}",
                         seeds, argv=tuple(launched),
                     )
-                if pin.source != SOURCE_KEY and any(guard_exit(r.returncode, r.stdout + r.stderr) for r in bad):
+                if pin.source != SOURCE_KEY and not lost and any(guard_exit(r.returncode, r.stdout + r.stderr) for r in bad):
                     return OverlayVerdict(
                         ENV_DEFECT,
                         f"verify could not run: a repo guard ended pytest (exit {bad[0].returncode}) before any test ran under "
@@ -2858,21 +3343,37 @@ def verify(
         )
     except OwnDeltaMissing as exc:
         return OverlayVerdict("inconclusive", str(exc), seeds, argv=tuple(launched), cause="own_delta_missing")
+    except ClaimLost as exc:
+        return OverlayVerdict(
+            "inconclusive", f"infrastructure: claim_lost: {exc}; the pytest run was not launched", seeds, argv=tuple(launched),
+            cause=CLAIM_LOST_CAUSE,
+        )
     except ExportError as exc:
         return OverlayVerdict("inconclusive", str(exc), seeds, argv=tuple(launched))
     except subprocess.TimeoutExpired as exc:
         why = str(exc) if isinstance(exc, PytestStalled) else f"overlay verify timed out after {_timeout_text(exc)}: {type(exc).__name__}: {exc}"
-        return OverlayVerdict("inconclusive", why, seeds, timed_out=in_seeds, argv=tuple(launched))
+        partial = (f"seeds: {partial_counts(exc.output)}",) if in_seeds else ()
+        return OverlayVerdict("inconclusive", why, seeds, timed_out=in_seeds, argv=tuple(launched), summaries=partial)
     except (OSError, subprocess.SubprocessError) as exc:
         return OverlayVerdict("inconclusive", f"overlay verify did not complete: {type(exc).__name__}: {exc}", seeds, argv=tuple(launched))
     finally:
         for run_dir in run_dirs:
-            run_scratch.finish(run_dir)
+            _finish_holder(run_dir, root, run_id, "verify")
     argv = tuple(launched)
+    if not any(a.strip() for a in argv):
+        return OverlayVerdict(
+            "inconclusive", "no pytest argv was launched: nothing was measured", seeds, cause=CAUSE_EMPTY_ARGV,
+        )
     if foreign_src:
         fallback = _real_tree_verdict(root, run_id, seeds, marker, foreign_src, argv)
         if fallback is not None:
             return fallback
+    if not bad and seeds_gap:
+        return OverlayVerdict(
+            "inconclusive",
+            f"infrastructure: {CLAIM_LOST_CAUSE}: {seeds_gap}; the holder changed after the seeds pytest exited: {tail}",
+            seeds, argv=argv, summaries=summaries, cause=CLAIM_LOST_CAUSE,
+        )
     if not bad:
         if any(r.returncode for r in runs):
             codes = ", ".join(str(r.returncode) for r in runs if r.returncode)
@@ -2888,14 +3389,43 @@ def verify(
             )
         return OverlayVerdict("green", tail, seeds, argv=argv, summaries=summaries)
     if failed:
-        if ids and frozenset(ids) <= at_base | at_head and completed_a_test(full):
+        zero_ran = not completed_a_test(full)
+        if seeds_gap or (lost and zero_ran) or (not ids and not collected):
+            named = "; ".join(p for p in (f"claim_lost: {lost}" if lost else "", _infra_error_line(full)) if p)
+            return OverlayVerdict(
+                "red",
+                "; ".join(p for p in (
+                    "infrastructure: " + (named or "pytest ended with no failed test id"),
+                    "no test ran" if zero_ran else "", process_facts(bad[0], dest, seeds), tail,
+                ) if p),
+                seeds, failing=ids, argv=argv, summaries=summaries, cause=ZERO_RUN_TEST_INFRA,
+            )
+        from coordinator_core.ops.dispatch_emit.reverify_delivery import ruled_pre_existing_ids
+
+        ruled_ids = ruled_pre_existing_ids(root, run_id, ids) if ids else frozenset()
+        if ids and frozenset(ids) <= at_base | at_head | ruled_ids and completed_a_test(full):
             where = " or ".join(
-                p for p in (f"fails at base {str(base_sha)[:12]}" if at_base else "", f"fails at HEAD {head[:12]}" if at_head else "") if p
+                p for p in (
+                    f"fails at base {str(base_sha)[:12]}" if at_base else "", f"fails at HEAD {head[:12]}" if at_head else "",
+                    f"is ruled pre_existing by the EM ({', '.join(sorted(ruled_ids))})" if ruled_ids else "",
+                ) if p
             )
             return OverlayVerdict(
                 "pre_existing", f"every failing test also {where}: {', '.join(ids)}: {tail}", seeds,
                 failing=ids, argv=argv, summaries=summaries,
             )
+        if collected and not infra and not foreign_src and isinstance(base_sha, str) and base_sha:
+            outside = outside_collection_paths(full, [*owned, *(s.split("::", 1)[0] for s in seeds)])
+            if outside and len(outside) == len(collecting_paths(full)):
+                with leg("collection_base") as extra:
+                    at_base_collect = _collection_failing_at_base(dest, mroot, root, run_id, base_sha, outside, extra)
+                if frozenset(outside) <= at_base_collect:
+                    return OverlayVerdict(
+                        "pre_existing",
+                        f"every collection error is in a path the run never touched and also fails at base {base_sha[:12]}: "
+                        f"{', '.join(outside)}: {tail}",
+                        seeds, failing=outside, argv=argv, summaries=summaries,
+                    )
         setup = infra or first_setup_error(full)
         body = f"test collection failed: {tail}" if collected else tail
         zero = not completed_a_test(full)
@@ -2914,7 +3444,10 @@ def verify(
     if not completed_a_test(full):
         return OverlayVerdict(
             "red",
-            "; ".join(p for p in ("pytest process error: no test ran", first_setup_error(full), process_facts(bad[0], dest, seeds), f"{kept}{tail}") if p),
+            "; ".join(p for p in (
+                "pytest process error: no test ran", f"claim_lost: {lost}" if lost else "", _infra_error_line(full) or first_setup_error(full),
+                process_facts(bad[0], dest, seeds), f"{kept}{tail}",
+            ) if p),
             seeds, argv=argv, cause=ZERO_RUN_TEST_INFRA,
         )
     return OverlayVerdict(
@@ -2951,7 +3484,8 @@ def name_peer_owners(outcome: OverlayVerdict, measured: dict) -> OverlayVerdict:
             notes.append("the red may belong to that run's hunks, not this run: re-run once the owner lands or releases them")
     return OverlayVerdict(
         verdict, f"{'; '.join(notes)}: {outcome.detail}", outcome.seeds, outcome.timed_out, outcome.failing,
-        outcome.argv, outcome.cause, outcome.guard_refusal,
+        outcome.argv, outcome.cause, outcome.guard_refusal, outcome.summaries, outcome.foreign_untracked,
+        outcome.foreign_untracked_parked,
     )
 
 
@@ -2980,7 +3514,14 @@ def verdict_path(root: Path, run_id: str) -> Path:
     return measured_rev_record_path(root, run_id).with_name(VERDICT_FILE)
 
 
-def write_verdict(root: Path, run_id: str, measured: dict, outcome: OverlayVerdict) -> Path:
+def utc_stamp() -> str:
+    """The current UTC time as an ISO-8601 string: the `measured_at` a verdict records."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+def write_verdict(root: Path, run_id: str, measured: dict, outcome: OverlayVerdict, measured_at: Optional[str] = None) -> Path:
+    """Write the run's `overlay-verdict.json`. `measured_at` is the stamp taken before the pytest spawn (now when
+    the caller took none); `check_verdict` calls the verdict stale once a run-owned path is newer."""
     path = verdict_path(root, run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -2988,10 +3529,12 @@ def write_verdict(root: Path, run_id: str, measured: dict, outcome: OverlayVerdi
             {
                 "verdict": outcome.verdict, "detail": outcome.detail, "seeds": list(outcome.seeds),
                 "timed_out": outcome.timed_out, "failing_ids": list(outcome.failing), "key": landing_key(measured), "base_sha": measured.get("base_sha"), "sha": measured.get("sha"),
-                "keyed": keyed_components(measured), "argv": list(outcome.argv),
+                "keyed": keyed_components(measured), "argv": list(outcome.argv), "measured_at": measured_at or utc_stamp(),
                 **({"zero_run_cause": outcome.cause} if outcome.cause else {}),
                 **({"guard_refusal": outcome.guard_refusal} if outcome.guard_refusal else {}),
                 **({"summaries": list(outcome.summaries)} if outcome.summaries else {}),
+                **({"foreign_untracked": list(outcome.foreign_untracked)} if outcome.foreign_untracked else {}),
+                **({"foreign_untracked_parked": list(outcome.foreign_untracked_parked)} if outcome.foreign_untracked_parked else {}),
             },
             indent=2, sort_keys=True,
         ),
@@ -3145,6 +3688,27 @@ def _legacy_clear(root: Path, git_root: Path, run_id: str, data: dict, measured:
     return True
 
 
+def _newer_than_measured(root: Path, run_id: str, measured_at: object) -> str:
+    """`<path> written after measured_at` for the run-owned worktree path whose mtime is newest past the
+    verdict's `measured_at` stamp, `measured_at absent or unreadable` when the stamp cannot be read, `""` when
+    no run-owned path is newer."""
+    try:
+        stamp = datetime.fromisoformat(str(measured_at)).timestamp() if measured_at else None
+    except ValueError:
+        stamp = None
+    if stamp is None:
+        return "measured_at absent or unreadable"
+    newest, newest_at = "", stamp
+    for rel in dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id)]):
+        try:
+            mtime = (root / rel).stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if mtime > newest_at:
+            newest, newest_at = rel, mtime
+    return f"{newest} written after measured_at" if newest else ""
+
+
 def check_verdict(root: Path, run_id: str, measured: dict, git_root: Optional[Path] = None) -> OverlayVerdict:
     """Read the run's overlay verdict for the `measured` record. File reads, plus one `git diff --name-only`
     (in `git_root`, default `root`) only when the base sha advanced: a base advance that touches neither the
@@ -3187,14 +3751,24 @@ def check_verdict(root: Path, run_id: str, measured: dict, git_root: Optional[Pa
         moved = "landing set blobs"
     if moved:
         return OverlayVerdict("mismatch", f"the overlay verdict was keyed to a different {moved}", seeds)
+    if isinstance(stored, dict):
+        newer = _newer_than_measured(root, run_id, data.get("measured_at"))
+        if newer:
+            return OverlayVerdict("mismatch", f"{STALE_DETAIL}: {newer}", seeds)
     verdict = data.get("verdict")
+    cause = str(data.get("zero_run_cause") or "")
     if verdict == "inconclusive":
         return OverlayVerdict(
             "inconclusive", str(data.get("detail", "")), seeds, data.get("timed_out") is True,
-            argv=tuple(data.get("argv") or ()),
+            argv=tuple(data.get("argv") or ()), cause=cause, summaries=tuple(data.get("summaries") or ()),
         )
     if verdict not in ("green", "red", "pre_existing", ENV_DEFECT):
         return OverlayVerdict("missing", f"overlay verdict was {verdict!r}: {data.get('detail', '')}", seeds)
+    if cause in UNCOUNTED_CAUSES or (verdict != ENV_DEFECT and seeds and not any(str(a).strip() for a in data.get("argv") or ())):
+        return OverlayVerdict(
+            "missing", f"overlay verdict {verdict!r} measured nothing ({cause or CAUSE_EMPTY_ARGV}): {data.get('detail', '')}", seeds,
+            cause=cause or CAUSE_EMPTY_ARGV,
+        )
     return OverlayVerdict(
         verdict, str(data.get("detail", "")), seeds, failing=tuple(data.get("failing_ids") or ()),
         argv=tuple(data.get("argv") or ()), cause=str(data.get("zero_run_cause") or ""),
@@ -3674,7 +4248,28 @@ def _restore_kept_peers(
 
 
 def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
-    """`(paths, overrides)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
+    """`(paths, overrides)` of `own_delta_detail`."""
+    paths, overrides, _excluded = own_delta_detail(root, run_id, seed)
+    return paths, overrides
+
+
+def _live_held(root: Path, run_id: str, paths: Sequence[str]) -> set:
+    """The subset of `paths` a live run (`co_tenant_owner.owner_of`, never a recency window) holds uncommitted."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    held: set = set()
+    for p in paths:
+        try:
+            if co_tenant_owner.owner_of(root, p, exclude_run_id=run_id).get("run_id"):
+                held.add(p)
+        except Exception as exc:  # noqa: BLE001 -- owner unknown: the path keeps today's split
+            print(f"[clean-export] advisory: owner of {p} not read ({type(exc).__name__}: {exc}); its sibling hunks are cut", file=sys.stderr)
+            continue
+    return held
+
+
+def own_delta_detail(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
+    """`(paths, overrides, excluded)`: `seed` plus the run's own delta it lacks (the manifest's `review_declared_paths`
     and `_own_written`; the run's whole recorded write set `_own_write_set`, untracked new modules included, joins
     it), and `{path: bytes}` for the paths whose mirror bytes are not their worktree bytes. The overlay is HEAD plus
     the run's own delta:
@@ -3683,6 +4278,10 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     - a path the run declared (tracked, worktree differing) or that a peer shares (`peer_hunk_runs`, halted
       included) is overridden to HEAD plus only the run's own hunks; one claims cannot split is HEAD plus every
       worktree block not proven a peer's (`_peer_trimmed`), and keeps its worktree bytes only where that cannot be judged;
+    - a dirty shared path a LIVE run holds (`_live_held`) keeps its worktree bytes, the live sibling's hunks beside
+      the run's own, so a test that needs the sibling's adjacent edit sees it; only a halted peer's hunks are cut;
+    - `excluded` is `{path: peer run ids}` for each path still overridden away from its worktree bytes while a peer
+      names it: the named exclusion a verdict reports, so a red absent on the live tree reads overlay-only;
     - an untracked seed path the run neither declared nor snapshotted has no HEAD blob and leaves `paths`;
     - a path the run's own or a `resumed_from` predecessor's `kept.json` / `evicted.json` records is the run's own
       (`_own_recorded`): a worktree absent or at HEAD's bytes takes the recorded blob, a peer-shared tracked path
@@ -3718,16 +4317,19 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
         return got
 
     manifest = read("manifest", manifest_paths)
-    owned = [
-        *manifest, *read("write set", lambda: _own_write_set(root, run_id)),
+    adopted = {review_edits.norm(p) for p in read("adopted draft", lambda: _adopted_draft_paths(root, run_id))}
+    written = [
         *read("own written", lambda: _own_written(root, run_id)),
         *read("write prints", printed),
         *read("chain kept/evicted blobs", lambda: _own_recorded(root, run_id)),
+        *adopted,
     ]
+    owned = [*manifest, *read("write set", lambda: _own_write_set(root, run_id)), *written]
+    edited = {review_edits.norm(p) for p in written}
     snapshot = read("snapshot", lambda: _snapshot_scope(root, run_id))
     extra = [p for p in (*owned, *snapshot) if review_edits.norm(p) not in have]
     if not extra and not seed:
-        return list(seed), {}
+        return list(seed), {}, {}
     try:
         sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
     except Exception as exc:  # peers unknown: only paths the run itself owns join, never a snapshot-only path
@@ -3750,7 +4352,7 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
             return False
 
     candidates = list(dict.fromkeys([*(review_edits.norm(s) for s in seed), *wanted]))
-    shared = [p for p in candidates if peer_named(p)]
+    shared = [p for p in candidates if p not in adopted and peer_named(p)]
     try:
         heads = _worktree_heads(root, candidates)
     except Exception as exc:  # noqa: BLE001 -- HEAD unreadable: today's behaviour, no HEAD override
@@ -3764,7 +4366,7 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
 
     dirty = {p for p, head in (heads or {}).items() if head is not None and _differs(p, head)}
     same = _same_kept_overrides(root, run_id, shared)
-    split_in = [p for p in dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty)]) if p not in same]
+    split_in = [p for p in dict.fromkeys([*shared, *(p for p in candidates if p in declared and p in dirty and p not in adopted)]) if p not in same]
     split = own_hunk_overrides(root, run_id, split_in)
     overrides = {p: split[p] for p in split_in if p in split}
     reached = {review_edits.norm(p) for p in (*seed, *wanted)}
@@ -3782,28 +4384,49 @@ def own_delta(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
                 peers_of[p] = ()
         return peers_of[p]
 
-    restored = _restore_kept_peers(shared, {*trimmed, *overrides}, dirty, peer_names)
+    live_held = _live_held(root, run_id, [p for p in shared if p in dirty and p in declared])
+    restored = _restore_kept_peers(shared, {*trimmed, *overrides} - live_held, dirty, peer_names)
+    restored |= live_held
     overrides = {
         **own_recorded_overrides(root, run_id, reached, peer_shared=shared), **_recorded_own_bytes(root, run_id, unsplit),
         **trimmed, **overrides, **same,
     }
     for p in restored:
         overrides.pop(p, None)
+    if heads is not None and not unread:
+        for p in shared:
+            if (
+                p in declared and p in dirty and p not in edited and p not in overrides and heads.get(p) is not None
+                and (p in live_held or peer_names(p))
+            ):
+                overrides[p] = heads[p]
+                restored.discard(p)
+
+    def excluded() -> dict:
+        return {p: list(peer_names(p)) for p in sorted(overrides) if p in dirty and peer_names(p)}
+
     if heads is None:
-        return [*seed, *wanted], overrides
+        return [*seed, *wanted], overrides, excluded()
     if unread or not any(owned):
         print("[clean-export] advisory: run's own delta incomplete; paths outside it keep their worktree bytes", file=sys.stderr)
-        return [*seed, *wanted], overrides
+        return [*seed, *wanted], overrides, excluded()
     for p in candidates:
         if p in dirty and p not in declared and p not in overrides and p not in restored:
             overrides[p] = heads[p]
     snapshotted = {review_edits.norm(p) for p in snapshot}
     gone = {p for p in have if p in heads and heads[p] is None and p not in declared and p not in snapshotted}
-    return [p for p in (*seed, *wanted) if review_edits.norm(p) not in gone], overrides
+    return [p for p in (*seed, *wanted) if review_edits.norm(p) not in gone], overrides, excluded()
+
+
+def _adopted_draft_paths(root: Path, run_id: str) -> list:
+    """The paths the run's ask adopted as its own draft (`adopted_draft`); their worktree bytes are never split by hunk ownership; `[]` is not an error."""
+    from coordinator_core.ops.dispatch_emit.adopted_draft import adopted_paths
+
+    return sorted(adopted_paths(root, run_id))
 
 
 def run_own_delta(root: Path, run_id: str, seed: Sequence[str]) -> list:
-    """The paths of `own_delta`: `seed` plus the run's own delta it lacks."""
+    """The paths of `own_delta`: `seed` plus the run's own delta it lacks; an adopted-draft path is in it."""
     return own_delta(root, run_id, seed)[0]
 
 
@@ -3903,6 +4526,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("measured-rev record carries no candidate sha", file=sys.stderr)
         return 2
     _record_child_pid(root, args.run_id)
+    measured_at = utc_stamp()
     try:
         landing_seeds = seeds_for_landing(root, paths)
         live = live_seeds(root, landing_seeds, measured.get("base_sha"))
@@ -3913,7 +4537,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 root, args.run_id, sha, live, base_sha=measured.get("base_sha"), touched=paths,
             )
         outcome = name_peer_owners(verdict, measured)
-        written = write_verdict(root, args.run_id, measured, outcome)
+        written = write_verdict(root, args.run_id, measured, outcome, measured_at)
     finally:
         _release_inflight(root, args.run_id)
     print(f"overlay verdict: {outcome.verdict}")

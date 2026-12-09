@@ -19,6 +19,7 @@ def _quiet(monkeypatch):
     monkeypatch.setattr(cov, "_check_overlay_imports", lambda *a, **k: None)
     monkeypatch.setattr(cov, "_state_write", lambda *a, **k: None)
     monkeypatch.setattr(cov, "_drop", lambda *a, **k: None)
+    monkeypatch.setattr(cov, "_ensure_commit", lambda *a, **k: None)
 
 
 def _recording_leg():

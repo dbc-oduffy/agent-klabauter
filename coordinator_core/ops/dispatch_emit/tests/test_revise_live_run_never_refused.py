@@ -84,6 +84,20 @@ def test_live_revise_after_verify_staged_lands_on_refire(tmp_path: Path, monkeyp
     assert "next stage claims" not in json.dumps(out)
 
 
+@pytest.mark.parametrize("params", [{"verbatim": "also cover Windows"}, {"note": "drop the CLAUDE.md edit"}])
+def test_live_revise_after_verify_read_on_a_reopen_script_is_judged_in_run_until_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params) -> None:
+    root = _repo(tmp_path, "M")
+    rl.write_late_leg_witness(record_dir(root, RUN), True)
+    monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
+    monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
+    rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=root)
+    out = rl._handler({"run_id": RUN, **params}, repo_root=root)
+    assert out["ok"] is True and out["judged_in_run"] is True and "lands_on_refire" not in out and out["refused"] == []
+    rl._late_rows_handler({"run_id": RUN, "after_verify": True, "judged": [], "close": True}, repo_root=root)
+    out = rl._handler({"run_id": RUN, **params}, repo_root=root)
+    assert out["ok"] is True and out["lands_on_refire"] is True and "judged_in_run" not in out
+
+
 def test_live_revise_with_every_prompt_staged_but_no_verify_read_is_read_by_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path, "M")
     prompts = record_dir(root, RUN) / "prompts"

@@ -291,6 +291,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     write_resume_park_cut,
     write_stop_after_marker,
 )
+from coordinator_core.ops.dispatch_emit import emit_failure as _emit_failure
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
@@ -321,6 +322,7 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     RUN_ID_PREFIX,
     PipelineEmitRefused,
     PipelineInputs,
+    ResearchRouteIneligible,
     MANIFEST_SUFFIX,
     PIPELINES_DIR,
     segment_name,
@@ -362,6 +364,14 @@ from coordinator_core.ops.review_mint.roster import (
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.ops._param_alias import aliased_param, spellings
 
+def _arrival_session(params: dict) -> dict:
+    """The caller-session receipt fields for an EmBrief recomposed with no loaded brief behind it."""
+    from coordinator_core.ops.dispatch_emit import ask_brief as _ask_brief
+
+    sid = _receipt_session_id(params)
+    return {"session_id": sid, "session_provenance": _ask_brief.session_provenance(sid, explicit=bool(params.get("session_id")))}
+
+
 def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> Any:
     """Return the EmBrief the emit composes, carrying the EM-context block named by `em_context_digest`.
     No digest, no check. A block missing from the brief is recomposed from the recorded body (and `params["ask_brief"]`
@@ -391,12 +401,12 @@ def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> Any:
     if body is not None:
         if params.get("ask_brief"):
             params["ask_brief"] = with_em_context(params["ask_brief"], body)
-            return _ask_brief.EmBrief(
-                text=params["ask_brief"], source="inline", context=em_brief.context if em_brief is not None else ()
-            )
+            if em_brief is not None:
+                return replace(em_brief, text=params["ask_brief"], source="inline")
+            return _ask_brief.EmBrief(text=params["ask_brief"], source="inline", context=(), **_arrival_session(params))
         if em_brief is not None:
             return replace(em_brief, text=with_em_context(em_brief.text, body))
-        return _ask_brief.EmBrief(text=with_em_context(None, body), source="inline", context=())
+        return _ask_brief.EmBrief(text=with_em_context(None, body), source="inline", context=(), **_arrival_session(params))
     site = em_context_record.drop_site(params, em_brief.text if em_brief is not None else None, root)
     raise SizingFireRefused([
         f"em_context {str(digest)[:12]} did not arrive at {site}: no EM-context block matches it and no body is "
@@ -737,6 +747,13 @@ def _terminal_under_fresh(root: Path, run_id: Optional[str], params: dict) -> bo
     return False
 
 
+def _refire_target_run_id(halted_id: str, minted_successor: Optional[str] = None) -> str:
+    """The run a refire of `halted_id` binds: itself, or `minted_successor` when the refire deliberately minted one."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    return halt_refire.refire_target_run_id(halted_id, minted_successor)
+
+
 _RECEIPT_ENGINE_FIELD = "engine_sha"
 
 
@@ -1002,6 +1019,10 @@ def _resent_live_emit(
                     sizing_rel=record.get("sizing_rel"), carry_prior=True,
                     ask_sha256=record.get("ask_sha256"),
                 )
+            except run_token.RunInFlight as exc:
+                from coordinator_core.ops.dispatch_emit import resume_gate
+
+                raise resume_gate.run_in_flight_refusal(exc) from exc
             except (OSError, ValueError):
                 pass
             else:
@@ -1162,6 +1183,13 @@ def _record_run_base(root: Path, run_id: str) -> None:
         base = head_sha(root.as_posix())
         if base:
             claimed_write.replace_text(root / _run_base_rel(run_id), base + "\n")
+
+
+def _pending_oracle_sizing_scope(root: Path, sizing_rel: str) -> Optional[str]:
+    """The sizing's declared scope (`"review-only"` or None); a refire of a review-only sizing composes no build leg."""
+    from coordinator_core.ops.dispatch_emit.pending_oracle import sizing_scope
+
+    return sizing_scope(root, sizing_rel)
 
 
 def _live_carried_notes(root: Path, run_id: str, prior: Optional[str]) -> list[dict]:
@@ -1330,6 +1358,7 @@ def _unstamped_stem(sizing_rel: str) -> str:
 #: The run id this emit chose for a fresh mint, set before the mint so a caller that re-emits after a
 #: failure (which rolls the first mint back) hands it back as `preminted_run_id` and the reported id survives.
 FRESH_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_fresh_run_id", default=None)
+PRE_GATE_ASK_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_pre_gate_ask_run_id", default=None)
 
 
 def _preminted_run_id(value: Any, sizing_rel: Optional[str]) -> str:
@@ -1576,6 +1605,7 @@ _PARAM_FIELDS = (
     Field("em_size", "str"),
     Field("family", "str"),
     Field("ask_context", "str_list"),
+    Field("ask_context_precheck", "list"),
     Field("all_of_pm_ask", "bool"),
     Field("launcher_child", "bool"),
     Field("headless_runner", "bool"),
@@ -2133,20 +2163,31 @@ def _research_route_setup(
                 root, scratch_rel, members_brief, shape["pipelines"],
                 [f"{scratch_rel.rstrip('/')}/{key}/{synthesis}" for key, _ in repo_segments],
             )
-    pairs = research_emit.segments_for(
-        shape,
-        brief_rel=members_brief,
-        scratch_rel=scratch_rel,
-        questions=questions,
-        sources=research.get("sources") or (),
-        targets=targets,
-        mode=mode,
-        repo_segments=repo_segments,
-        compare_brief=compare_brief,
-        seed_briefs=seed_briefs,
-        gap_briefs=gap_briefs,
-        ue_route=research_emit.ue_route_state(root)[0],
-    )
+    try:
+        pairs = research_emit.segments_for(
+            shape,
+            brief_rel=members_brief,
+            scratch_rel=scratch_rel,
+            questions=questions,
+            sources=research.get("sources") or (),
+            targets=targets,
+            mode=mode,
+            repo_segments=repo_segments,
+            compare_brief=compare_brief,
+            seed_briefs=seed_briefs,
+            gap_briefs=gap_briefs,
+            ue_route=research_emit.ue_route_state(root)[0],
+        )
+    except ResearchRouteIneligible as ineligible:
+        from coordinator_core.ops.dispatch_emit.sizing_fire import SizingHandBack
+
+        why = "; ".join(ineligible.reasons)
+        step = (
+            f"sizing-assemble --amend-route {sizing_rel} --route {ineligible.eligible_route}"
+            if sizing_rel
+            else f"route this ask to {ineligible.eligible_route}"
+        )
+        raise SizingHandBack(f"research route ineligible: {why}. next_action: {step}") from ineligible
     given_flags = {str(k): str(v) for k, v in (params.get("flags") or {}).items()}
     segments = []
     reasons: list[str] = []
@@ -2840,21 +2881,6 @@ def _emit_list(params: dict, repo_root: Optional[Path]) -> dict:
     return {"replies": replies}
 
 
-def _record_announced_refusal(root: Path, run_id: str, sizing_rel: Optional[str], refusal: str) -> bool:
-    """Land the compose refusal of an already-announced (preminted) id as a `run_failed` halt marker in its run dir.
-
-    True when the marker landed, so the id stays answerable to ``dispatch.minted_run`` (abandon replies ok) and its
-    token stays; False when the write failed, and the caller rolls the id back whole.
-    """
-    from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
-
-    try:
-        write_halt_marker(record_dir(root, run_id), halted="run_failed", sizing_rel=sizing_rel, reason=refusal)
-    except OSError:
-        return False
-    return True
-
-
 def _ensure_record_dir_bounded(directory: Path) -> None:
     """Create ``directory`` (parents included); raise ``TimeoutError`` past the IO deadline.
 
@@ -3033,6 +3059,10 @@ def _dispatch_emit(
     if premint and liveness_root and minted_run.emit_held_by_other(liveness_root, premint):
         return {"run_id": premint, "path": "", "status": minted_run.STATUS_EMIT_PENDING,
                 "retry_after": minted_run.EMIT_RETRY_AFTER_SECS}
+    named_run = premint or _announced_param_id(params)
+    resuming = minted_run.live_resume_holder(liveness_root, named_run) if named_run and liveness_root else None
+    if resuming is not None:
+        return minted_run.resume_live_reply(named_run, resuming)
     with contextlib.ExitStack() as liveness:
         if premint and liveness_root:
             liveness.enter_context(minted_run.emit_scope(liveness_root, premint))
@@ -3040,6 +3070,9 @@ def _dispatch_emit(
         from coordinator_core.ops.dispatch_emit import emit as _runner_emit
 
         runner_token = _runner_emit._HEADLESS_RUNNER.set(params.get("headless_runner") is True)
+        FRESH_RUN_ID.set(None)
+        PRE_GATE_ASK_RUN_ID.set(None)
+        announced_before = _announced_failure_read(liveness_root, premint or _announced_param_id(params))
         try:
             reply = _dispatch_emit_body(
                 params,
@@ -3060,16 +3093,174 @@ def _dispatch_emit(
                     _bind_chain_carry(params, reply, carry_id)
                 except (OSError, ValueError) as exc:
                     return {"error": f"dispatch.emit chain carry: {exc}", "run_id": reply.get("run_id")}
+            _record_failed_reply(params, liveness_root, premint, reply, announced_before)
             return reply
         except ScriptOverCapError:
             # The over-cap re-entry cuts parts from the tranche record this emit minted.
             raise
-        except BaseException:
+        except BaseException as exc:
             writes.rollback()
+            if isinstance(exc, Exception):
+                _record_failed_emit(
+                    params, liveness_root, premint, f"{type(exc).__name__}: {exc}", announced_before,
+                    locations=getattr(exc, "locations", None),
+                )
             raise
         finally:
             _runner_emit._HEADLESS_RUNNER.reset(runner_token)
             _EMIT_LIVENESS.reset(stack_token)
+
+
+def _announced_param_id(params: dict) -> Optional[str]:
+    """The run id the caller named in `reserved_run_id`; None when absent or not a string."""
+    value = params.get("reserved_run_id")
+    return value if isinstance(value, str) and value else None
+
+
+def _announced_failure_read(root: Optional[Path], run_id: Optional[str]) -> Optional[str]:
+    """The failure already recorded for `run_id` before this emit ran; None when none or the id is unknown."""
+    if root is None or not run_id:
+        return None
+    try:
+        return _emit_failure.read(root, run_id)
+    except OSError:
+        return None
+
+
+def _record_failed_emit(
+    params: dict, root: Optional[Path], premint: Optional[str], refusal: str, before: Optional[str],
+    locations: Optional[list] = None,
+) -> None:
+    """Record `refusal` for the run this emit announced (premint or reserved id, the id a sizing emit minted, or the id of a raw ask whose text the pre-gate persist kept);
+    a no-op for an emit that names no run, or whose ask branch already recorded a refusal this call.
+    A recorded ask run keeps its ask file, with the composed EM brief appended, so the halt never stands without its text.
+    `locations` (a rulings-gate refusal's hits) land in the halt marker as `ruling_locations`."""
+    if root is None or not (params.get("ask") or params.get("sizing_path")):
+        return
+    run_id = premint or _announced_param_id(params) or (FRESH_RUN_ID.get() if params.get("sizing_path") else None)
+    if not run_id:
+        persisted = PRE_GATE_ASK_RUN_ID.get()
+        if persisted and persisted == FRESH_RUN_ID.get() and _persisted_ask_file(root, persisted) is not None:
+            run_id = persisted
+    if not run_id:
+        return
+    try:
+        from coordinator_core.ops.dispatch_emit import minted_run as _minted_run
+
+        if _minted_run.live_resume_holder(root, run_id):
+            return
+        now = _emit_failure.read(root, run_id)
+        if now is not None and now != before:
+            return
+        from coordinator_core.ops.dispatch_emit import halted_run as _halted_run
+
+        if now is None and _halted_run._read(record_dir(root, run_id)):
+            return
+        sizing_path = params.get("sizing_path")
+        sizing_rel = None
+        if isinstance(sizing_path, str) and sizing_path:
+            try:
+                sizing_rel = Path(sizing_path).relative_to(root).as_posix() if Path(sizing_path).is_absolute() else sizing_path
+            except ValueError:
+                sizing_rel = None
+        try:
+            _keep_refused_ask(params, root, run_id)
+        except (OSError, ValueError):
+            pass
+        _emit_failure.record(
+            root, run_id, sizing_rel=sizing_rel, refusal=refusal, session_id=_receipt_session_id(params) or None,
+            locations=locations,
+        )
+    except (OSError, ValueError):
+        pass
+
+
+_COMPOSED_BRIEF_HEADING = "## Composed EM brief"
+
+
+def _ask_record_name(ask_source: Optional[str]) -> str:
+    """The record-dir file an ask of `ask_source` is kept in: relayed-ask.md for a relayed ask, ask.md for a PM ask."""
+    return RELAYED_ASK_FILE if ask_source == ASK_SOURCE_RELAYED else ASK_TEXT_FILE
+
+
+def _write_ask_record(root: Path, run_id: str, ask_source: Optional[str], body: Optional[str]) -> Optional[Path]:
+    """Write `body` verbatim as the run's ask file (`_ask_record_name`), creating the record dir; None when `body` is empty.
+
+    The one writer of the ask file for the pre-gate persist and the success path, so their bytes cannot differ."""
+    if not body:
+        return None
+    ask_file = record_dir(root, run_id) / _ask_record_name(ask_source)
+    _ensure_record_dir_bounded(ask_file.parent)
+    _write_record_file_bounded(ask_file, body)
+    return ask_file
+
+
+def _persisted_ask_file(root: Path, run_id: str) -> Optional[Path]:
+    """The ask file the run's record dir holds (relayed-ask.md first, then ask.md); None when it holds neither."""
+    rec = record_dir(root, run_id)
+    for name in (RELAYED_ASK_FILE, ASK_TEXT_FILE):
+        if (rec / name).is_file():
+            return rec / name
+    return None
+
+
+def _refused_brief_text(params: dict, root: Path) -> Optional[str]:
+    """The EM brief text the refused emit was given (`ask_brief`, else the text of `ask_brief_file`); None when it named none."""
+    inline = params.get("ask_brief")
+    if isinstance(inline, str) and inline.strip():
+        return inline
+    named = params.get("ask_brief_file")
+    if isinstance(named, str) and named:
+        try:
+            path = Path(named) if Path(named).is_absolute() else Path(root) / named
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        return text if text.strip() else None
+    return None
+
+
+def _keep_refused_ask(params: dict, root: Path, run_id: str) -> None:
+    """Leave the refused run's ask file in its record dir holding the submitted ask text plus a `## Composed EM brief` section.
+
+    Rewrites the ask body from `params["ask"]` when the file is gone; a no-op when the emit holds no ask text."""
+    existing = _persisted_ask_file(root, run_id)
+    original = None
+    if existing is not None:
+        original = body = existing.read_text(encoding="utf-8")
+        target = existing
+    else:
+        ask = params.get("ask")
+        if not (isinstance(ask, str) and ask):
+            return
+        source = params.get("ask_source") or (ASK_SOURCE_PM if params.get("sizing_path") else ASK_SOURCE_RELAYED)
+        body, target = ask, record_dir(root, run_id) / _ask_record_name(source)
+    brief = _refused_brief_text(params, root)
+    if brief and _COMPOSED_BRIEF_HEADING not in body:
+        body = f"{body}\n\n{_COMPOSED_BRIEF_HEADING}\n\n{brief}\n"
+    if body == original:
+        return
+    _ensure_record_dir_bounded(target.parent)
+    _write_record_file_bounded(target, body)
+
+
+def _record_failed_reply(
+    params: dict, root: Optional[Path], premint: Optional[str], reply: Any, before: Optional[str]
+) -> None:
+    """Record an `error` reply (not `retry_safe`) of an announced run, and an ok reply naming a run whose script file is absent."""
+    if not isinstance(reply, dict) or reply.get("retry_safe") or root is None:
+        return
+    if reply.get("error"):
+        _record_failed_emit(params, root, premint, str(reply["error"]), before)
+        return
+    run_id = reply.get("run_id")
+    if not (isinstance(run_id, str) and run_id and reply.get("path") and not reply.get("status")):
+        return
+    if run_id not in (premint, _announced_param_id(params), FRESH_RUN_ID.get() if params.get("sizing_path") else None):
+        return
+    if (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
+        return
+    _record_failed_emit(params, root, premint, f"emit returned no script for {run_id}", before)
 
 
 _EMIT_LIVENESS: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar("dispatch_emit_liveness", default=None)
@@ -3539,6 +3730,8 @@ def _dispatch_emit_body(
                 or _terminal_under_fresh(ask_root, preferred_ask, params)
             ):
                 closed_halt, preferred_ask = preferred_ask, None
+            if closed_halt:
+                run_id = _refire_target_run_id(closed_halt, run_id)
             if halted_id:
                 inherited_base = _recorded_run_base(ask_root, halted_id) or halted_run_base(
                     record_dir(ask_root, halted_id)
@@ -3578,7 +3771,7 @@ def _dispatch_emit_body(
                         blocker = "run-spent" if spent else None
                 if blocker is None:
                     _gate_resume(ask_root, halted_id, params, sizing_rel)
-                    run_id, rebound = halted_id, True
+                    run_id, rebound = _refire_target_run_id(halted_id), True
                 else:
                     resumed_from = resumed_real = halted_id
                     output_redirect = {
@@ -3630,6 +3823,13 @@ def _dispatch_emit_body(
         }
         if ask_baton is not None:
             ask_ctx["baton"] = ask_baton
+        ask_ctx["dir_absent_at_entry"] = not record_dir(Path(ask_ctx["root"]), run_id).is_dir()
+        if _write_ask_record(
+            Path(ask_ctx["root"]), run_id, ask_source, ask_ctx["prompt"] or ask_ctx["relayed_slice_text"]
+        ) is not None:
+            PRE_GATE_ASK_RUN_ID.set(run_id)
+        from dataclasses import replace as _dc_replace
+
         from coordinator_core.ops.dispatch_emit import ask_brief as _ask_brief
 
         brief_file = params.get("ask_brief_file")
@@ -3644,22 +3844,38 @@ def _dispatch_emit_body(
                 context=params.get("ask_context")
                 or (read_em_context_paths(intake_doc) if intake_doc is not None else ()),
                 session_id=_receipt_session_id(params),
+                session_explicit=bool(params.get("session_id")),
             )
         except _ask_brief.EmBriefRefused as exc:
             from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
 
-            raise SizingFireRefused([str(exc)]) from exc
+            raise SizingFireRefused([str(exc)], locations=getattr(exc, "locations", [])) from exc
         if intake_doc is not None and not (params.get("ask_brief") or params.get("ask_brief_file")):
             sizing_brief = read_em_brief(intake_doc)
             if sizing_brief:
-                em_brief = _ask_brief.EmBrief(
-                    text=sizing_brief, source=sizing_rel,
-                    context=em_brief.context if em_brief is not None else (),
+                em_brief = (
+                    _dc_replace(em_brief, text=sizing_brief, source=sizing_rel)
+                    if em_brief is not None
+                    else _ask_brief.EmBrief(
+                        text=sizing_brief, source=sizing_rel, context=(),
+                        session_id=_receipt_session_id(params),
+                        session_provenance=_ask_brief.session_provenance(
+                            _receipt_session_id(params), explicit=bool(params.get("session_id")),
+                        ),
+                    )
                 )
         em_brief = _require_em_context_arrival(params, em_brief, ask_root)
         if em_brief is not None:
             ask_ctx["em_brief"] = em_brief
-            receipt_extras = {"em_brief": _ask_brief.receipt_fields(em_brief)}
+            brief_fields = _ask_brief.receipt_fields(em_brief)
+            if params.get("ask_context_precheck"):
+                brief_fields["precheck_context_checks"] = _ask_brief.recompute_precheck(
+                    ask_root, params["ask_context_precheck"],
+                    params.get("ask_context")
+                    or (read_em_context_paths(intake_doc) if intake_doc is not None else ()),
+                    em_brief.session_id,
+                )
+            receipt_extras = {"em_brief": brief_fields}
         if sizing_path and intake_doc is None:
             ask_ctx.update(ask_sizing)
             receipt_extras = {
@@ -4078,7 +4294,9 @@ def _dispatch_emit_body(
         # A token outliving a failed emit hands the resubmit a run id whose state/warp dir was never
         # written; roll back token and any dir this emit created unless the run already had a dir
         # (a resume or rebind keeps its token).
-        dir_absent_at_entry = not record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).is_dir()
+        dir_absent_at_entry = ask_ctx.get(
+            "dir_absent_at_entry", not record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).is_dir()
+        )
         rollback_token = False
         _hold_emit_liveness(Path(ask_ctx["root"]), ask_ctx["run_id"])
         try:
@@ -4091,6 +4309,10 @@ def _dispatch_emit_body(
                         if ask_ctx["sizing_rel"] is None and ask_ctx["prompt"] else None
                     ),
                 )
+            except _run_token.RunInFlight as exc:
+                from coordinator_core.ops.dispatch_emit import resume_gate as _resume_gate
+
+                raise _resume_gate.run_in_flight_refusal(exc) from exc
             except (OSError, ValueError):
                 # No git dir to hold the record, or no repo-relative script to bind it to: the run
                 # hands its commit back to the EM.
@@ -4135,19 +4357,20 @@ def _dispatch_emit_body(
                 required_reviewers=ask_ctx["required_reviewers"],
                 launcher_child=params.get("launcher_child") is True,
                 chain_hop=bool(ask_ctx.get("chain_parent")),
+                review_only=params.get("review_only") is True or bool(
+                    ask_ctx["sizing_rel"]
+                    and _pending_oracle_sizing_scope(Path(ask_ctx["root"]), ask_ctx["sizing_rel"]) == "review-only"
+                ),
                 run_base_sha=ask_ctx.get("inherited_base") or (
                     _recorded_run_base(Path(ask_ctx["root"]), ask_ctx["run_id"])
                     if ask_ctx.get("reserved_parent") or ask_ctx.get("rebound")
                     else None
                 ),
             )
-            ask_body = ask_ctx["prompt"] or ask_ctx["relayed_slice_text"]
-            if ask_body:
-                # Verbatim, engine-written into the record dir: the stage reads it into every brief; no agent copies it.
-                ask_name = RELAYED_ASK_FILE if ask_ctx["ask_source"] == ASK_SOURCE_RELAYED else ASK_TEXT_FILE
-                ask_file = record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / ask_name
-                _ensure_record_dir_bounded(ask_file.parent)
-                _write_record_file_bounded(ask_file, ask_body)
+            _write_ask_record(
+                Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["ask_source"],
+                ask_ctx["prompt"] or ask_ctx["relayed_slice_text"],
+            )
             if staged_prompts:
                 staged_dir = record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / PROMPTS_DIR
                 staged_dir.mkdir(parents=True, exist_ok=True)
@@ -4166,7 +4389,10 @@ def _dispatch_emit_body(
                 isinstance(exc, AskComposeRefused)
                 and dir_absent_at_entry
                 and ask_ctx["run_id"] == params.get("preminted_run_id")
-                and _record_announced_refusal(Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["sizing_rel"], str(exc))
+                and _emit_failure.record(
+                    Path(ask_ctx["root"]), ask_ctx["run_id"], sizing_rel=ask_ctx["sizing_rel"], refusal=str(exc),
+                    session_id=_receipt_session_id(params) or None,
+                )
             ):
                 raise
             if rollback_token:
@@ -5176,7 +5402,7 @@ def _gate_sizing_at_emit(
         line =f"{halt['kind']}: {halt['reason']}"
         if halt.get("touchpoint"):
             line += f" — run: {halt['touchpoint']}"
-        raise SizingFireRefused([line])
+        raise SizingFireRefused([line], locations=halt.get("locations"))
     minted = verdict.baton or baton
     if minted:
         empty = _empty_baton_sections(Path(root) / minted["path"])

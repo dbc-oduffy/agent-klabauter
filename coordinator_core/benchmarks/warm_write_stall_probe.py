@@ -885,9 +885,9 @@ def measure_in_server_staged_write(
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
     from coordinator_core.ops.dispatch_emit import op
 
-    base = root if root is not None else Path(__file__).resolve().parents[2] / "scratch"
-    base.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="warm-write-stall-probe-staged-", dir=str(base)))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    work = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="warm-write-stall-probe-staged-")
     try:
         paths = [work / f"prompt-{i}.md" for i in range(writes)]
         for p in paths:
@@ -995,9 +995,9 @@ def measure(
     """The structured result `render` prints. Fixture dirs live under `root` and are removed on exit."""
     repo = Path(__file__).resolve().parents[2]
     n_entries = entries if entries is not None else _live_entries(repo)
-    base = root if root is not None else repo / "scratch"
-    base.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="warm-write-stall-probe-", dir=str(base)))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    work = mkdtemp_for_clone(repo, prefix="warm-write-stall-probe-")
     try:
         with _settings_home(work / "settings"):
             fx = Fixture(work / "fx", n_entries)

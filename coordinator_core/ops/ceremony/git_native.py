@@ -69,9 +69,9 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from coordinator_core.git.push_stall import PUSH_STALL_MARKER  # re-exported: auto_push reads it from the leaf
 from coordinator_core.git.agent_provenance import (
-    admission_advisory,
-    detect_caller_agent_provenance as detect_agent_provenance,
-    emitted_provenance_trailers as provenance_trailers,
+    caller_warning,
+    resolve_caller_provenance,
+    emitted_provenance_trailers,
     strip_agent_trailers,
 )
 from coordinator_core.git.content_hash import (
@@ -1802,11 +1802,11 @@ def _with_agent_provenance(msg_file, trailer_args: Sequence[str]) -> List[str]:
     stripped = strip_agent_trailers(text)
     if stripped != text:
         Path(msg_file).write_bytes(stripped.encode("utf-8", errors="surrogateescape"))
-    provenance = detect_agent_provenance(os.environ)
+    provenance = resolve_caller_provenance()
     if provenance is None:
         return list(trailer_args)
     extra: List[str] = []
-    for line in provenance_trailers(provenance):
+    for line in emitted_provenance_trailers(provenance):
         extra += ["--trailer", line]
     return [*trailer_args, *extra]
 
@@ -1822,9 +1822,9 @@ def _emit_admission_advisory(func):
         try:
             if getattr(result, "ok", False):
                 cwd = _sig.bind_partial(*args, **kwargs).arguments.get("cwd")
-                text = admission_advisory(cwd, detect_agent_provenance(os.environ)) if cwd else None
-                if text:
-                    print(text, file=sys.stderr)
+                warning = caller_warning(cwd) if cwd else None
+                if warning:
+                    print(warning["advisory"], file=sys.stderr)
         except Exception:  # noqa: BLE001 - an advisory never changes a commit outcome
             pass
         return result

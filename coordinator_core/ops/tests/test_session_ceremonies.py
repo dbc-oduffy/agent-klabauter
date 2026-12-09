@@ -560,25 +560,148 @@ def test_unfinished_non_pending_results_never_read_pending_or_completed(result):
     assert ops.ceremony_verdict(result)[0] not in ("pending-judgement", "completed")
 
 
-def test_handoff_brief_result_carries_template_and_apply_line_as_fields(ceremony_request, tmp_path, monkeypatch):
-    home = tmp_path / "settings-home"
-    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
-    from coordinator_core import baton_assemble as ba
-
-    decision = {"judgment_points": ba._build_judgment_points("handoff"), "directives": []}
-    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": json.dumps(decision), "stderr": ""})
-    ceremony_request.update(ceremony="handoff", phase="brief", title="handoff title")
-    result = worker.perform(ceremony_request)
-    template = tmp_path / ".coordinator-local" / "subagent-share" / ceremony_request["session_id"] / "handoff-decisions.json"
-    assert result["decisions_template"] == str(template)
-    assert str(home / "bin") in result["apply_command"]
-    assert str(template) in result["apply_command"]
-    assert template.is_file()
-
-
-def test_non_handoff_and_failed_brief_results_carry_no_apply_line_fields(ceremony_request, monkeypatch):
+def test_non_handoff_and_failed_brief_results_carry_no_follow_up(ceremony_request, monkeypatch):
     monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": "{}", "stderr": ""})
-    assert "apply_command" not in worker.perform(ceremony_request)
+    assert "follow_up" not in worker.perform(ceremony_request)
     ceremony_request.update(ceremony="handoff", phase="brief")
     monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 1, "stdout": "", "stderr": "x"})
-    assert "apply_command" not in worker.perform(ceremony_request)
+    assert "follow_up" not in worker.perform(ceremony_request)
+
+
+def _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, apply_output, **brief_fields):
+    """perform(brief) -> follow_up -> filled decisions -> build_request -> worker.run -> ceremony.result."""
+    from types import SimpleNamespace
+    from coordinator_core import baton_assemble as ba
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    decision = {"judgment_points": ba._build_judgment_points("handoff"), "directives": []}
+    calls = []
+
+    def fake_entry(entrypoint, argv, repo_root):
+        calls.append((entrypoint, argv))
+        if "brief" in argv:
+            return {"exit_code": 0, "stdout": json.dumps(decision), "stderr": ""}
+        return {"exit_code": 0, "stdout": apply_output, "stderr": ""}
+
+    fires = []
+    monkeypatch.setattr(worker, "_run_entrypoint", fake_entry)
+    monkeypatch.setattr(worker, "_fire", lambda script, req: fires.append(script) or {"fire_id": "f"})
+    monkeypatch.setattr(worker, "_notify", lambda *a: None)
+    ceremony_request.update(ceremony="handoff", phase="brief", **brief_fields)
+    brief = worker.perform(ceremony_request)
+    follow_up = brief["follow_up"]
+    template = json.loads(Path(follow_up["decisions_from"]).read_text(encoding="utf-8"))
+    filled = {}
+    for point_id, row in template.items():
+        assert row["disposition"].startswith("<")
+        filled[point_id] = {"disposition": row["disposition"].strip("<>").split(" | ")[0]}
+    return SimpleNamespace(brief=brief, follow_up=follow_up, filled=filled, calls=calls, fires=fires)
+
+
+def _execute_follow_up(trip, repo_root, fire=True, filled=None):
+    import uuid
+    params = {**trip.follow_up["params"], "decisions": trip.filled if filled is None else filled, "fire": fire}
+    request = ops.build_request("handoff", params, repo_root)
+    run_dir = ops._runs() / uuid.uuid4().hex
+    run_dir.mkdir(parents=True)
+    (run_dir / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    worker.run(run_dir)
+    assert trip.follow_up["then"]["op"] == "ceremony.result"
+    return request, run_dir, ops.result({"run_id": run_dir.name})
+
+
+def test_follow_up_shape_and_no_native_cli_fallback(ceremony_request, tmp_path, monkeypatch):
+    trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, "{}", title="handoff title",
+                                 artifact_path="state/handoffs/x.md")
+    assert "apply_command" not in trip.brief
+    assert "baton-assemble" not in json.dumps(trip.follow_up)
+    assert trip.follow_up["op"] == "ceremony.handoff"
+    assert trip.follow_up["params"]["phase"] == "apply"
+    assert trip.follow_up["then"]["op"] == "ceremony.result"
+    assert trip.brief["decisions_template"] == trip.follow_up["decisions_from"]
+    assert Path(trip.follow_up["decisions_from"]).is_file()
+
+
+def test_wrapper_drops_direct_apply_advice_line_keeps_other_stderr(ceremony_request, monkeypatch):
+    stderr = ("note one\r\nbaton-assemble: decisions template: /t/d.json\n"
+              "baton-assemble: apply with: baton-assemble.exe apply x\nlast no newline")
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": "{}", "stderr": stderr})
+    ceremony_request.update(ceremony="handoff", phase="brief")
+    result = worker.perform(ceremony_request)
+    assert result["stderr"] == ("note one\r\nbaton-assemble: decisions template: /t/d.json\n"
+                                "last no newline")
+    assert "apply with" not in json.dumps(result)
+
+
+def test_direct_cli_advisory_still_prints_apply_line(capsys):
+    import coordinator_core.baton_assemble as ba
+    ba._print_handoff_apply_advice({}, "state/handoffs/x.md", "t")
+    assert "baton-assemble: apply with:" in capsys.readouterr().err
+
+
+def test_follow_up_present_without_advice_and_omits_absent_fields(ceremony_request, monkeypatch):
+    import coordinator_core.baton_assemble as ba
+    monkeypatch.setattr(ba, "handoff_apply_advice", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": "{}", "stderr": ""})
+    ceremony_request.update(ceremony="handoff", phase="brief")
+    ceremony_request.pop("artifact_path")
+    follow_up = worker.perform(ceremony_request)["follow_up"]
+    assert follow_up["decisions_from"] is None
+    assert "artifact_path" not in follow_up["params"] and "title" not in follow_up["params"]
+    assert follow_up["params"]["session_id"] == ceremony_request["session_id"]
+
+
+def test_follow_up_round_trip_complete(ceremony_request, tmp_path, monkeypatch):
+    trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, json.dumps({"directives": []}),
+                                 title="t")
+    _, _, receipt = _execute_follow_up(trip, tmp_path)
+    assert receipt["ceremony_completed"] is True
+    assert ops.ceremony_verdict(receipt)[0] == "completed"
+
+
+def test_follow_up_round_trip_pending_workflow_script(ceremony_request, tmp_path, monkeypatch):
+    out = 'Workflow({ scriptPath: "scripts/run.mjs" })'
+    trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, out, title="t")
+    _, _, held = _execute_follow_up(trip, tmp_path, fire=False)
+    assert held["state"] == "awaiting-workflow"
+    assert held["pending_workflows"] == ["scripts/run.mjs"]
+    assert held["ceremony_completed"] is False
+    assert ops.ceremony_verdict(held)[0] == "awaiting-workflow"
+    assert trip.fires == []
+    _, _, fired = _execute_follow_up(trip, tmp_path, fire=True)
+    assert fired["state"] == "workflow-dispatched" and trip.fires == ["scripts/run.mjs"]
+    assert ops.ceremony_verdict(fired)[0] == "awaiting-workflow"
+    complete = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, "{}", title="t")
+    _, _, done = _execute_follow_up(complete, tmp_path)
+    assert ops.ceremony_verdict(done)[0] != ops.ceremony_verdict(held)[0]
+
+
+def test_follow_up_material_decision_reaches_native_argv_unchanged(ceremony_request, tmp_path, monkeypatch):
+    trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, "{}", title="t")
+    point = next(iter(trip.filled))
+    filled = {**trip.filled, point: {**trip.filled[point], "material": "see state/x.md: \"quoted\" é"}}
+    _execute_follow_up(trip, tmp_path, filled=filled)
+    argv = trip.calls[-1][1]
+    assert json.loads(argv[argv.index("--decisions") + 1]) == filled
+
+
+def test_follow_up_windows_path_with_spaces_is_one_argv_element(ceremony_request, tmp_path, monkeypatch):
+    path, title = "state\\handoffs\\my dir\\x.md", "a title with spaces"
+    trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, "{}", title=title, artifact_path=path)
+    _execute_follow_up(trip, tmp_path)
+    argv = trip.calls[-1][1]
+    assert argv.count(path) == 1 and argv[argv.index("--title") + 1] == title
+
+
+def test_follow_up_preserves_artifact_title_and_session_identity(ceremony_request, tmp_path, monkeypatch):
+    trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, "{}", title="my title",
+                                 artifact_path="state/handoffs/id.md")
+    request, run_dir, _ = _execute_follow_up(trip, tmp_path)
+    sid = ceremony_request["session_id"]
+    persisted = json.loads((run_dir / "request.json").read_text(encoding="utf-8"))
+    for source in (trip.follow_up["params"], persisted):
+        assert (source["artifact_path"], source["title"], source["session_id"]) == (
+            "state/handoffs/id.md", "my title", sid)
+    argv = trip.calls[-1][1]
+    assert "state/handoffs/id.md" in argv and argv[argv.index("--title") + 1] == "my title"
+    assert argv[argv.index("--session-id") + 1] == sid

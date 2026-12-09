@@ -40,9 +40,9 @@ def run(mod, path, exc):
 
 def test_broken_pipe_is_silent(bridge):
     mod, path = bridge
-    assert "verdict not delivered" not in run(mod, path, BrokenPipeError(32, "Broken pipe"))
+    assert "verdict not handed off" not in run(mod, path, BrokenPipeError(32, "Broken pipe"))
 
 
 def test_other_write_failure_is_logged(bridge):
     mod, path = bridge
-    assert "verdict not delivered" in run(mod, path, PermissionError("denied"))
+    assert "verdict not handed off" in run(mod, path, PermissionError("denied"))

@@ -1,0 +1,26 @@
+{
+  "coordinator": "182bd4cceeae656b8abe1f58a0e3e110d8129d66",
+  "manifest_blob": "d407f57ff948836ea1640b24b78b706b9b8e2243",
+  "required": [
+    "pickup",
+    "sizing",
+    "handoff",
+    "workstream-complete"
+  ],
+  "files": {
+    "skills/handoff/SKILL.md": "c64865bb7e9baee8a28268a55468e4bd02993179",
+    "skills/handoff/residue/010-write-the-handoff.md": "b6486f54ad8101520ebf92ba83d45aca063aa013",
+    "skills/handoff/residue/020-next-steps-durability.md": "3987356d022a521be1eb3f41fb983bc3b51c5f46",
+    "skills/handoff/residue/030-carried-items.md": "de93cfd1b3b56ca1adb415133dc7bdbfa0f137a5",
+    "skills/handoff/residue/040-dirty-tree.md": "1908979081b72723b13e2e15368548409d4e837f",
+    "skills/handoff/residue/050-supersession.md": "c3ac8d8abb36c10de0163a3263b4a76ca1b7adfe",
+    "skills/handoff/residue/060-orientation-refresh.md": "1d554824ab55f4bf0e2eef14fa8acd90970f7da1",
+    "skills/handoff/residue/065-does-not-review.md": "8fec6b7e49e062c8772bccba203411def98f6c8a",
+    "skills/handoff/residue/070-notes.md": "672915a27ccf898e98ae851e84180c16767994cd",
+    "skills/pickup/SKILL.md": "20bbe74a60e525ca59e52d31c3a2759261d63361",
+    "skills/pickup/aggregate-rollup.py": "40bc7633419ade8ce3c7d0d16d75ccef5be0c913",
+    "skills/pickup/plan-overlap.py": "574ef15f7662017aaaadfb760d9292827005dd16",
+    "skills/sizing/SKILL.md": "908d207c8528e1b3d8c1381eb12dbed6ece2b4e8",
+    "skills/workstream-complete/SKILL.md": "0d5167ddd04293cc909426c6a1b11d9450ddd6b0"
+  }
+}

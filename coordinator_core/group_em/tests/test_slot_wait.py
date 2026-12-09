@@ -50,9 +50,9 @@ def test_grant_mid_wait_admits(tmp_path, monkeypatch):
     _holder(monkeypatch, {"session_id": "gem", "live": True})
     clk = _Clock()
     monkeypatch.setattr(
-        slot_wait.slot_grant, "check_slot_grant", lambda *a, **k: (clk.t >= 3.0, None)
+        slot_wait.slot_grant, "check_slot_grant", lambda *a, **k: (clk.t >= 3.0, {"slot_id": "abc123"})
     )
-    assert _wait(tmp_path, clk) == {"admitted": True, "reason": "granted"}
+    assert _wait(tmp_path, clk) == {"admitted": True, "reason": "granted", "slot_id": "abc123"}
     assert clk.t == 3.0
 
 

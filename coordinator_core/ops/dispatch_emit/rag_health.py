@@ -20,6 +20,9 @@ SOURCE = "project_health"
 SEMANTIC_LANE = "semantic_served_set"
 MID_RECOUNT = "mid_recount"
 _INDEX_MARKER = ".index_job.json"
+OK_EMPTY = "ok_empty"
+EMPTY_CORPUS_REASON = "no embed-eligible files"
+CENSUS_REASON_PREFIX = "census_"
 NEXT_ACTION = "ask the project-rag peer over unimatrix for project_health of this repo"
 
 
@@ -46,6 +49,11 @@ def _entry(
 def is_mid_recount(entry: Optional[Dict[str, Any]]) -> bool:
     """True when `entry` marks an index that is being recounted: 0 files indexed, or a health record the recount is rewriting."""
     return bool(entry) and entry.get("mid_recount") is True
+
+
+def is_ok_empty(entry: Optional[Dict[str, Any]]) -> bool:
+    """True when `entry` is a completed census that found nothing to embed: no semantic evidence exists, and no recount is running."""
+    return bool(entry) and entry.get("verdict") == OK_EMPTY
 
 
 def _norm(path: str) -> str:
@@ -93,15 +101,25 @@ def _semantic_block(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(verdict, str):
         return None
     indexed, eligible = block.get("indexed_files"), block.get("eligible_files")
-    recount = (
+    zero = (
         isinstance(indexed, int) and not isinstance(indexed, bool) and indexed == 0
         and isinstance(eligible, int) and not isinstance(eligible, bool) and eligible == 0
     )
-    if verdict == "ok" and not recount:
+    stated = block.get("reason")
+    census_running = isinstance(stated, str) and stated.startswith(CENSUS_REASON_PREFIX)
+    if verdict == "ok" and not zero and not census_running:
         return None
+    detail = stated or "semantic search not ok"
+    if verdict == "ok" and zero and stated == EMPTY_CORPUS_REASON:
+        return _entry(
+            OK_EMPTY,
+            f"semantic_search {OK_EMPTY}: {detail} ({indexed}/{eligible} files indexed); no semantic evidence",
+            [{"lane": "semantic_search", "state": OK_EMPTY, "reason": str(detail)}],
+            block.get("checked_at") if isinstance(block.get("checked_at"), str) else None,
+        )
+    recount = zero or census_running
     if verdict == "ok":
         verdict = MID_RECOUNT
-    detail = block.get("reason") or "semantic search not ok"
     if "indexed_files" in block and "eligible_files" in block:
         detail = f"{detail} ({indexed}/{eligible} files indexed)"
     return _entry(

@@ -81,6 +81,7 @@ def _warm_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client, "_live_tree_cold", False)
     monkeypatch.setattr(client, "_cold_reason", None)
     monkeypatch.setattr(client, "_spawn_epoch", None)
+    monkeypatch.delenv("COORDINATOR_WARM_BOOT_WAIT_SECS", raising=False)
     from coordinator_core.warm import breadcrumb
 
     monkeypatch.setattr(breadcrumb, "should_spawn", lambda engine_root=None, **kw: True)

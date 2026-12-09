@@ -12,7 +12,9 @@ empty reachable spawn set.
 
 Negative-spec:
     - Never raises: an invalid param or I/O failure is `{"error": ...}`.
-    - Spawns nothing; slot_check reads one path and never waits (the wait is client-side).
+    - Spawns nothing; slot_check reads the grant and its receipt and never waits (the wait is
+      client-side). The grant record carries `slot_id`; slot_check returns it in `record`, and a
+      slot_check by any session other than the grantee never records a receipt.
     - Issue is refused unless the calling session is the live verified box holder.
 """
 

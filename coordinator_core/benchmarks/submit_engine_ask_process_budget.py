@@ -15,7 +15,12 @@ in-flight-lock wait reported apart as diagnostics (never the bar).
 real entry at default arguments; it reports per-submission process ms, spawns and spooled, and per-leg process ms
 (the hook's emit-within-budget, write, direct-start and spool legs plus the phases), round 0 (cold) apart.
 
-Run: `python -m coordinator_core.benchmarks.submit_engine_ask_process_budget [--runs N] [--concurrent-runs N] [--scenario multi-run-launch [--no-prewarm]] [--enforce-bar]`.
+`--scenario refire-landed-withheld` submits a `{sizing}` refire of a halted run that withheld product (stamped by
+another engine, so the refire mints a fresh run through the plain emit) at default arguments, then lets the emit
+finish and reports the hook's process ms, the emit's own thread CPU by leg, the emit liveness record's holder pid
+against the hook's pid, and whether the run script exists.
+
+Run: `python -m coordinator_core.benchmarks.submit_engine_ask_process_budget [--runs N] [--concurrent-runs N] [--scenario multi-run-launch [--no-prewarm] | refire-landed-withheld] [--enforce-bar]`.
 Scratch lives in a managed temp dir this script removes.
 """
 
@@ -24,6 +29,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib
+import json
+import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -315,6 +323,24 @@ def _reset(repo: Path) -> None:
     """Drop what the previous call minted so each measured call starts from the committed fixture."""
     _git(repo, "clean", "-fdxq", "--", "state/warp", "scratch", ".coordinator-local")
     _git(repo, "checkout", "-q", "HEAD", "--", str(Path(SIZING_REL).parent))
+    _drop_fixture_run_tokens(repo)
+
+
+def _drop_fixture_run_tokens(repo: Path) -> None:
+    """Remove the run-token records the previous call left in the fixture's settings home, so the next
+    call does not adopt an unlaunched premint of the same ask. Never touches a home outside the pinned one."""
+    from coordinator_core import _settings_home
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    home = run_token._record_home(repo)
+    if home is None:
+        return
+    tokens = home / run_token._DIR
+    try:
+        tokens.resolve().relative_to(_settings_home.settings_home().resolve())
+    except ValueError:
+        return
+    shutil.rmtree(tokens, ignore_errors=True)
 
 
 def measure_shape(repo: Path, shape: str, runs: int = DEFAULT_RUNS) -> dict:
@@ -789,6 +815,195 @@ def measure_multi_run_launch(repo: Path, starts: int = LAUNCH_STARTS, runs: int 
     }
 
 
+SCENARIO_REFIRE_LANDED_WITHHELD = "refire-landed-withheld"
+#: A halt stamped by an engine other than the running one: the refire closes it and the plain emit mints a fresh run.
+OTHER_ENGINE_SHA = "a" * 40
+WITHHELD_PATHS = {"pkg/m0.py": "withheld by the halt: product the run never landed"}
+#: Emit-thread legs of the refire attributed in thread CPU: leg name -> (module, attribute).
+REFIRE_EMIT_LEGS = {
+    "fresh_close": ("coordinator_core.ops.dispatch_emit.op", "_closed_for_fresh_refire"),
+    "halt_record_recompose": ("coordinator_core.ops.dispatch_emit.halt_resume_build", "build"),
+    "halt_script_recompose": ("coordinator_core.ops.dispatch_emit.halt_resume_build", "recompose_script"),
+    "script_compose": ("coordinator_core.ops.dispatch_emit.ask_compose", "compose_ask_script"),
+    "token_mint": ("coordinator_core.ops.dispatch_emit.run_token", "mint"),
+    "emit_body": ("coordinator_core.ops.dispatch_emit.op", "_dispatch_emit_body"),
+}
+EMIT_JOIN_WAIT_S = 120.0
+
+
+def seed_landed_withheld(repo: Path) -> None:
+    """Leave `repo` holding a `halted` run of `SIZING_REL` that withheld product (`run_artifacts.withheld`) and
+    was stamped by another engine, so the next `{sizing}` submission is a refire that closes it and mints a fresh run."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    seed_halted(repo)
+    rd = repo / "state" / "warp" / HALTED_RUN
+    for rel in WITHHELD_PATHS:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("withheld = True\n", encoding="utf-8", newline="\n")
+    if not halted_run.record_withheld(rd, WITHHELD_PATHS):
+        raise RuntimeError("seed_landed_withheld: the withheld paths were not recorded")
+    marker = halted_run._read(rd)
+    halted_run._write(rd, {**marker, halted_run.HALT_ENGINE_FIELD: OTHER_ENGINE_SHA}, mirror=False)
+
+
+def _call_refire_landed_withheld(repo: Path) -> dict:
+    """One `{sizing}` refire of the landed-with-withheld fixture through `evaluate` at default arguments (launch stubbed).
+
+    Reports the hook's process ms (`time.process_time` around `evaluate`), then lets the emit thread finish and
+    reports its own thread CPU by leg, the emit liveness record's holder pid against this process's pid, and
+    whether the run script exists once the emit is done."""
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    with pytest.MonkeyPatch.context() as seed_mp:
+        seed_mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        seed_landed_withheld(repo)
+    claims: list = []
+    legs: dict = {}
+    emit_cpu = [0.0]
+    emit_wall = [0.0]
+
+    def stub_launch(*a: object, **k: object) -> Path:
+        return repo / "scratch" / "bench-launcher.workflow.mjs"
+
+    def wrap(mp: pytest.MonkeyPatch, owner: object, attr: str, name: str) -> None:
+        real = getattr(owner, attr, None)
+        if real is None:
+            return
+
+        def timed(*a: object, _real=real, _name=name, **k: object) -> object:
+            t0 = time.thread_time()
+            try:
+                return _real(*a, **k)
+            finally:
+                legs[_name] = legs.get(_name, 0.0) + (time.thread_time() - t0) * 1000.0
+
+        mp.setattr(owner, attr, timed)
+
+    real_claim = minted_run._claim_emit_record
+    real_emit = hook._default_emit
+
+    def claim(path: Path, run_id: str) -> object:
+        token = real_claim(path, run_id)
+        if token is not None:
+            try:
+                record = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record = {}
+            claims.append({"run_id": run_id, "pid": record.get("pid"), "tid": record.get("tid")})
+        return token
+
+    def timed_emit(params: dict, repo_root: Path) -> dict:
+        t0, w0 = time.thread_time(), time.monotonic()
+        try:
+            return real_emit(params, repo_root)
+        finally:
+            emit_cpu[0] += (time.thread_time() - t0) * 1000.0
+            emit_wall[0] += (time.monotonic() - w0) * 1000.0
+
+    mp = pytest.MonkeyPatch()
+    imports: dict = {}
+    try:
+        mp.chdir(repo)
+        mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        mp.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+        mp.delenv("DELIVERABLE_ID", raising=False)
+        for name, (modname, attr) in REFIRE_EMIT_LEGS.items():
+            first = modname not in sys.modules
+            t0 = time.process_time()
+            mod = importlib.import_module(modname)
+            if first:
+                imports[modname] = round((time.process_time() - t0) * 1000.0, 1)
+            wrap(mp, mod, attr, name)
+        mp.setattr(minted_run, "_claim_emit_record", claim)
+        mp.setattr(hook, "_default_emit", timed_emit)
+        mp.setattr(hook, "_EMIT_HAND_OFF", lambda root, params, run_id: True)
+        before = set(threading.enumerate())
+        payload = _refire_payload(repo)
+        t0 = time.process_time()
+        out = hook.evaluate(payload, launch=stub_launch)
+        hook_ms = (time.process_time() - t0) * 1000.0
+        emitters = [t for t in threading.enumerate() if t not in before and t.daemon]
+        outran = any(t.is_alive() for t in emitters)
+        for t in emitters:
+            t.join(EMIT_JOIN_WAIT_S)
+        emit_done = not any(t.is_alive() for t in emitters)
+    finally:
+        mp.undo()
+    hso = out.get("hookSpecificOutput") or {}
+    claim_rec = claims[0] if claims else {}
+    run_id = claim_rec.get("run_id")
+    script = repo / minted_run.RUN_DIR_ROOT / f"{run_id}{minted_run.RUN_SCRIPT_SUFFIX}" if run_id else None
+    return {
+        "hook_process_ms": round(hook_ms + sum(imports.values()), 1),
+        "imports_ms": imports,
+        "emit_process_ms": round(emit_cpu[0], 1),
+        "emit_wall_ms": round(emit_wall[0], 1),
+        "emit_legs_ms": {k: round(v, 1) for k, v in sorted(legs.items(), key=lambda kv: -kv[1])},
+        "emit_outran_join": outran,
+        "emit_join_s": round(hook._caller_budget_s() * hook._EMIT_BUDGET_SHARE, 2),
+        "emit_finished": emit_done,
+        "run_id": run_id,
+        "holder_pid": claim_rec.get("pid"),
+        "hook_pid": os.getpid(),
+        "holder_is_hook_pid": claim_rec.get("pid") == os.getpid() if claim_rec else None,
+        "script_present": bool(script and script.is_file()),
+        "decision": hso.get("permissionDecision"),
+        "reason": hso.get("permissionDecisionReason"),
+    }
+
+
+def measure_refire_landed_withheld(repo: Path, runs: int = DEFAULT_RUNS) -> dict:
+    """Cold refire, then `runs` warm ones, each on a reset fixture; the bar reads the worst hook process ms."""
+    rounds = []
+    for _ in range(runs + 1):
+        _reset(repo)
+        rounds.append(_call_refire_landed_withheld(repo))
+    worst = max(rounds, key=lambda r: r["hook_process_ms"])
+    cold = rounds[0]
+    legs: dict[str, float] = {}
+    for r in rounds:
+        for leg, ms in r["emit_legs_ms"].items():
+            legs[leg] = max(legs.get(leg, 0.0), ms)
+    named = {k: v for k, v in legs.items() if k != "emit_body"}
+    return {
+        "scenario": SCENARIO_REFIRE_LANDED_WITHHELD,
+        "rounds": rounds,
+        "cold": cold,
+        "max_hook_process_ms": worst["hook_process_ms"],
+        "max_emit_process_ms": max(r["emit_process_ms"] for r in rounds),
+        "emit_legs_max_ms": {k: round(v, 1) for k, v in sorted(legs.items(), key=lambda kv: -kv[1])},
+        "emit_legs_over_bar": sorted(k for k, v in named.items() if v >= BAR_MS),
+        "largest_emit_leg": max(named, key=named.get) if named else None,
+        "outran_rounds": sum(1 for r in rounds if r["emit_outran_join"]),
+        "holder_is_hook_pid": all(r["holder_is_hook_pid"] for r in rounds),
+        "script_present": all(r["script_present"] for r in rounds),
+        "decisions": [r["decision"] for r in rounds],
+    }
+
+
+def _print_refire_landed_withheld(res: dict, enforce: bool) -> int:
+    print(f"== {SCENARIO_REFIRE_LANDED_WITHHELD} ({len(res['rounds'])} rounds; round 0 is cold)")
+    for n, r in enumerate(res["rounds"]):
+        print(f"-- round {n}: hook_process_ms={r['hook_process_ms']} emit_process_ms={r['emit_process_ms']} emit_wall_ms={r['emit_wall_ms']} "
+              f"outran_join={r['emit_outran_join']} (join {r['emit_join_s']}s wall) finished={r['emit_finished']} decision={r['decision']}")
+        print(f"   run_id={r['run_id']} holder_pid={r['holder_pid']} hook_pid={r['hook_pid']} holder_is_hook_pid={r['holder_is_hook_pid']} script_present={r['script_present']}")
+        print(f"   emit_legs_ms (thread CPU; legs nest): {r['emit_legs_ms']} imports_ms={r['imports_ms']}")
+    print(f"emit_legs_max_ms: {res['emit_legs_max_ms']}")
+    print(f"largest_emit_leg: {res['largest_emit_leg']}")
+    print(f"emit_legs_over_bar (DR-344 defect when non-empty): {res['emit_legs_over_bar']}")
+    print(f"outran_rounds: {res['outran_rounds']} of {len(res['rounds'])}")
+    cold = res["cold"]
+    print(f"evidence: base: hook {res['max_hook_process_ms']}ms process (max over rounds; cold {cold['hook_process_ms']}), "
+          f"holder pid == hook pid: {res['holder_is_hook_pid']}, script present: {res['script_present']}, "
+          f"emit process {res['max_emit_process_ms']}ms, largest emit leg: {res['largest_emit_leg']}")
+    over = res["max_hook_process_ms"] >= BAR_MS or bool(res["emit_legs_over_bar"]) or not res["script_present"]
+    print(f"bar: {'OVER' if over else 'UNDER'} {BAR_MS:.0f}ms process time (hook {res['max_hook_process_ms']}), "
+          f"holder pid {'is' if res['holder_is_hook_pid'] else 'is not'} the hook pid (evidence only), script {'present' if res['script_present'] else 'ABSENT'}")
+    return 2 if enforce and over else 0
+
+
 def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: int | None = None, scenario: str | None = None, prewarm: bool = True) -> dict:
     """Build the fixture and measure every submit shape (or, with `asks`, only one `asks`-entry submission;
     with `concurrent_runs`, only a `{sizing}` refire submitted while that many runs start; with `scenario`
@@ -803,8 +1018,10 @@ def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: 
         build_fixture(root, starts=LAUNCH_STARTS if scenario else (concurrent_runs or 0))
         with fixture_settings_home(scratch):
             if scenario:
+                if scenario == SCENARIO_REFIRE_LANDED_WITHHELD:
+                    return {SCENARIO_REFIRE_LANDED_WITHHELD: measure_refire_landed_withheld(root, runs)}
                 if scenario != SCENARIO_MULTI_RUN:
-                    raise ValueError(f"unknown scenario {scenario!r}; known: {SCENARIO_MULTI_RUN}")
+                    raise ValueError(f"unknown scenario {scenario!r}; known: {SCENARIO_MULTI_RUN}, {SCENARIO_REFIRE_LANDED_WITHHELD}")
                 return {SCENARIO_MULTI_RUN: measure_multi_run_launch(root, LAUNCH_STARTS, runs, prewarm)}
             if concurrent_runs:
                 return {f"concurrent:{concurrent_runs}": measure_concurrent(root, concurrent_runs, runs)}
@@ -840,8 +1057,9 @@ def main() -> int:
     ap.add_argument("--runs", type=int, default=DEFAULT_RUNS)
     ap.add_argument("--asks", type=int, default=None, help="measure one N-ask submission instead of the sizing and ask shapes")
     ap.add_argument("--concurrent-runs", type=int, default=None, help="measure a {sizing} refire submitted while N sizing runs start")
-    ap.add_argument("--scenario", choices=[SCENARIO_MULTI_RUN], default=None,
-                    help="multi-run-launch: three sizing submissions plus a refire in one burst, process ms and spawns per submission and per leg")
+    ap.add_argument("--scenario", choices=[SCENARIO_MULTI_RUN, SCENARIO_REFIRE_LANDED_WITHHELD], default=None,
+                    help="multi-run-launch: three sizing submissions plus a refire in one burst, process ms and spawns per submission and per leg; "
+                         "refire-landed-withheld: a refire of a halted run that withheld product, emit holder pid and script presence")
     ap.add_argument("--no-prewarm", action="store_true", help="multi-run-launch: skip the engine's emit-chain prewarm, so round 0 pays the fresh-process imports")
     ap.add_argument("--enforce-bar", action="store_true", help=f"exit 2 when any shape's cold or warm process ms >= {BAR_MS:.0f}")
     args = ap.parse_args()
@@ -850,6 +1068,8 @@ def main() -> int:
     for shape, res in report.items():
         if shape == SCENARIO_MULTI_RUN:
             return _print_multi_run_launch(res, args.enforce_bar)
+        if shape == SCENARIO_REFIRE_LANDED_WITHHELD:
+            return _print_refire_landed_withheld(res, args.enforce_bar)
     for shape, res in report.items():
         print(f"== {shape}")
         for key, value in res.items():

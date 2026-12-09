@@ -26,6 +26,8 @@ HALT_PROJECT_RAG_UNUSED = "project_rag_unused"
 HALT_PROJECT_RAG_CADENCE = "project_rag_cadence"
 HALT_PROJECT_RAG_NOT_SERVING = "project_rag_not_serving"
 HALT_UE_CORPUS_GAP = "ue_corpus_gap"
+#: Labels of the single-agent, one-call stages: too short for the cadence window, so never judged by it.
+SINGLE_CALL_STAGE_LABELS = frozenset({"rag-prefetch", "synthesize"})
 HALT_UE_RETRIEVAL_MISSING = "ue_retrieval_missing"
 HALT_UE_RETRIEVAL_CHECK_FAILED = "ue_retrieval_check_failed"
 HALT_PROJECT_RAG_OUTAGE_REPORTED = "project_rag_outage_reported"
@@ -546,6 +548,8 @@ def agent_rag_halt(
         window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
         low = []
         for r in gated:
+            if str(r.get("label") or "").rpartition("/")[2] in SINGLE_CALL_STAGE_LABELS:
+                continue
             pos = [p for p in (r.get("rag_positions") or []) if isinstance(p, int) and not isinstance(p, bool)]
             total = max(_as_int(r.get("tool_calls")), (max(pos) + 1) if pos else 0)
             if cadence_gap(pos, total, window, minimum):

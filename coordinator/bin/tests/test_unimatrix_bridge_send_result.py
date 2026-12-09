@@ -188,7 +188,7 @@ def test_misdelivery_notice_names_the_reached_session_and_never_says_not_deliver
     frames = []
     monkeypatch.setattr(bridge, "write_local", lambda endpoint, frame: frames.append(json.loads(frame)["message"]))
     bridge.notify_misdelivered(SENT, "far.lan (far)", "addon-38", "Machine-b")
-    assert frames == ["Misdelivered: your message to far.lan (far) was written to addon-38 on Machine-b, not the addressed session."]
+    assert frames == ["Wrong session: your message to far.lan (far) was handed to addon-38 on Machine-b, not the addressed session."]
 
 
 def test_queued_reply_is_an_accepted_delivery_acked_as_queued_never_a_failure(env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,7 +202,7 @@ def test_queued_reply_is_an_accepted_delivery_acked_as_queued_never_a_failure(en
     rows = [json.loads(l) for l in deliveries.read_text().splitlines()]
     assert [r["ok"] for r in rows] == [True] and rows[0]["queued"] is True and "error" not in rows[0]
     assert bridge.notices == []
-    assert told == ["Queued for far on Machine-b; delivered when its reader drains."]
+    assert told == ["Queued, not seen: far on Machine-b; seen at hook once its reader drains."]
 
 
 def test_a_delivered_reply_is_not_marked_queued_and_a_refused_one_still_fails(env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,7 +260,7 @@ def test_a_failure_notice_to_the_sender_names_the_reason(env, monkeypatch: pytes
 
 @pytest.mark.parametrize("error, expected", [
     ("delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain", "unknown"),
-    ("delivery failed: Codex target is not an independently sendable root", "not enqueued"),
+    ("delivery failed: Codex target is not an independently sendable root", "not_handed"),
 ])
 def test_cross_box_notice_preserves_uncertain_steer(error, expected, tmp_path, monkeypatch):
     bridge = load_bridge()
@@ -273,5 +273,38 @@ def test_cross_box_notice_preserves_uncertain_steer(error, expected, tmp_path, m
     bridge._record_outcome(SENT, "fixture", "fixture", 1, error, box="other", transport="ssh")
     assert len(deliveries) == len(notices) == 1
     assert sender.enqueue_state(deliveries[0]) == expected, (deliveries[0], notices[0])
-    assert ("It was not delivered." in notices[0]) == (expected == "not enqueued")
+    assert ("was not handed to the far box" in notices[0]) == (expected == "not_handed")
     assert ("Do not resend blindly." in notices[0]) == (expected == "unknown")
+
+
+def test_far_ack_and_status_words_never_say_delivered(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    bridge, deliveries = env
+    told = []
+    monkeypatch.setattr(bridge, "_tell_sender", lambda line, text: told.append(text))
+    bridge.ack_sender(SENT, "far", "far", "Machine-b")
+    bridge.ack_sender(SENT, "far", None, None)
+    bridge.ack_sender(SENT, "far", "far", "Machine-b", queued=True)
+    assert told[2].startswith("Queued, not seen: far")
+    assert not any("delivered" in t.lower() for t in told)
+    deliveries.parent.mkdir(parents=True, exist_ok=True)
+    deliveries.write_text("".join(json.dumps(r) + "\n" for r in (
+        {"ok": True, "queued": True, "target": "a", "at": 1}, {"ok": True, "target": "b", "at": 2},
+        {"ok": False, "target": "c", "at": 3, "error": "boom"})))
+    lines = bridge.delivery_status()
+    assert [l.split()[0] for l in lines] == ["queued,", "handed", "FAILED"]
+    assert not any("delivered" in l for l in lines)
+
+
+@pytest.mark.parametrize("error, queued, observed", [
+    ("delivery failed: Codex target is not an independently sendable root", False, "not_handed"),
+    ("delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain", False, "unknown"),
+    (None, True, "queued"),
+    (None, False, "handed"),
+])
+def test_the_recorded_observed_key_agrees_with_enqueue_state(error, queued, observed, monkeypatch):
+    bridge = load_bridge()
+    rows = []
+    monkeypatch.setattr(bridge, "record_delivery", rows.append)
+    monkeypatch.setattr(bridge, "_tell_sender", lambda line, text: None)
+    bridge._record_outcome(SENT, "fixture", "fixture", 1, error, box="other", transport="ssh", queued=queued)
+    assert rows[0]["observed"] == observed

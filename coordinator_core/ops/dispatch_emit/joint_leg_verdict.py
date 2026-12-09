@@ -5,7 +5,7 @@ The record is ``joint-leg.json`` in the record dir of the sorted-first run id, w
 ``os.replace``. A record whose ``key`` differs from the landing's key is stale and reads as absent. One
 ``joint-leg-inflight`` marker per id set, whatever the key, keeps two joint legs from running at once.
 Worker CLI: ``python <this file> --repo-root <root> --joint <id> <id> ...``; exit 0 green or pre_existing, 1 red,
-2 anything else.
+2 anything else, an ``indeterminate`` verdict (a seed file absent from the tree) included.
 """
 
 from __future__ import annotations
@@ -20,7 +20,11 @@ import time
 from pathlib import Path
 from typing import Optional, Sequence
 
+from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_SELECTED_TEST_MISSING
+
 RECORD_FILE = "joint-leg.json"
+#: Verdict of a leg whose selected test file is absent from the tree it would run on: never green, never retried.
+INDETERMINATE = "indeterminate"
 INFLIGHT_FILE = "joint-leg-inflight"
 _ABSENT = "-"
 
@@ -46,6 +50,18 @@ def leg_key(head_sha: Optional[str], ids: Sequence[str], union: Sequence[str], c
                 blob = _ABSENT
         digest.update(f"{path}\0{blob}\0".encode("utf-8", "surrogateescape"))
     return digest.hexdigest()
+
+
+def missing_seeds(root: Path, seeds: Sequence[str], composed: dict) -> list:
+    """The seed files (the path before ``::``; option-shaped seeds skipped) that are neither composed nor on disk under `root`."""
+    gone = []
+    for seed in seeds:
+        path = str(seed).split("::", 1)[0].replace("\\", "/")
+        if not path or path.startswith("-") or path in composed or (Path(root) / path).is_file():
+            continue
+        if path not in gone:
+            gone.append(path)
+    return gone
 
 
 def _dir(root: Path, ids: Sequence[str]) -> Path:
@@ -182,7 +198,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"joint leg not run: {refusal.get('error')}", file=sys.stderr)
             return 2
         key = leg_key(head_sha, ctx["ids"], ctx["union"], ctx["plan"]["composed"], root, ctx["seeds"])
-        if ctx["seeds"]:
+        absent = missing_seeds(root, ctx["seeds"], ctx["plan"]["composed"])
+        if absent:
+            verdict = INDETERMINATE
+            detail = "; ".join(f"{ZERO_RUN_SELECTED_TEST_MISSING}: {p}" for p in absent)
+        elif ctx["seeds"]:
             verdict, detail = land_run_joint.run_leg(root, "+".join(ctx["ids"]), ctx["union"], ctx["seeds"])
         else:
             verdict, detail = "green", "no test seeds in the union"

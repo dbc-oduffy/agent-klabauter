@@ -57,6 +57,30 @@ def test_string_pm_resolution_refused(tmp_path):
     assert "pm_resolution" in reason
 
 
+@pytest.mark.parametrize(
+    "rel", ["state/sizings/2026-12/2026-12-08-m.yaml", "State/Sizings/2026-12/2026-12-08-m.YAML"]
+)
+def test_string_pm_resolution_refused_in_month_layout(tmp_path, rel):
+    content = _VALID_SIZING + 'pm_resolution: "the PM said so"\n'
+    sizing_path = tmp_path / rel
+    sizing_path.parent.mkdir(parents=True, exist_ok=True)
+    result = guard.check(
+        _payload("Write", str(sizing_path), str(tmp_path), content=content)
+    )
+    assert result is not None
+    assert "pm_resolution" in _assert_deny_shape(result)
+
+
+def test_nested_dir_under_sizings_unchanged(tmp_path):
+    content = _VALID_SIZING + 'pm_resolution: "the PM said so"\n'
+    sizing_path = tmp_path / "state" / "sizings" / "2026-12" / "sub" / "x.yaml"
+    sizing_path.parent.mkdir(parents=True)
+    result = guard.check(
+        _payload("Write", str(sizing_path), str(tmp_path), content=content)
+    )
+    assert result is None
+
+
 def test_object_pm_resolution_missing_decided_on_refused(tmp_path):
     content = _VALID_SIZING + "pm_resolution:\n  wiki_home: \"here\"\n"
     (tmp_path / "state" / "sizings").mkdir(parents=True)

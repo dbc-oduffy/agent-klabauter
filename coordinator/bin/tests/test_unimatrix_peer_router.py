@@ -373,7 +373,7 @@ def test_different_peers_run_concurrently(box):
     run(go())
 
 
-def test_adapter_failure_replies_delivery_failed_to_sender(box):
+def test_adapter_failure_replies_not_handed_off_to_sender(box):
     async def boom(peer, text):
         raise RuntimeError("socket gone")
 
@@ -384,7 +384,7 @@ def test_adapter_failure_replies_delivery_failed_to_sender(box):
         try:
             post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "hi"))
             await until(lambda: len(s.frames) == 1)
-            assert "[reply] agy-a: delivery failed: socket gone" in s.contents()[0]
+            assert "[reply] agy-a: not handed off: socket gone" in s.contents()[0]
         finally:
             s.close()
             await r.stop()
@@ -2464,6 +2464,45 @@ def test_footer_snapshot_uses_the_listed_local_codex_route_with_a_native_session
     run(go())
 
 
+def _write_claude_row(box, sid, name, source, endpoint):
+    row = {"name": name, "nameSource": source, "sessionId": sid, "cwd": "/work/agent-klabauter",
+           "pid": os.getpid(), "messagingSocketPath": endpoint}
+    (box / "sessions" / f"{os.getpid()}.json").write_text(json.dumps(row), encoding="utf-8")
+    return row
+
+
+def test_a_retitled_claude_session_keeps_its_minted_roster_name_and_sender_stamp(box, monkeypatch):
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    title = "Recovery project agent-klabauter handoff pickup"
+    r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "router", endpoint_dir=box / "eps",
+                  adapters=echo_adapters())
+    monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda endpoint: endpoint == "bg-endpoint")
+    _write_claude_row(box, sid, "agent-klabauter-1d", "derived", "bg-endpoint")
+    assert [row["name"] for row in r.roster_rows("cli")[1]] == ["agent-klabauter-1d"]
+    registry = _write_claude_row(box, sid, title, "auto", "bg-endpoint")
+
+    _, rows = r.roster_rows("cli")
+    assert [row["name"] for row in rows] == ["agent-klabauter-1d"]
+    assert rows[0]["title"] == title
+    assert r.resolve_send_target("agent-klabauter-1d")["endpoint"] == "bg-endpoint"
+    assert r.resolve_send_target("agent-klabauter-2cb8")["endpoint"] == "bg-endpoint"
+    assert not r.resolve_send_target(title)["ok"]
+    frame = {"from": title, "sender": "bg-endpoint", "text": "hi"}
+    monkeypatch.setattr(pr._contract(), "parse_inbound",
+                        lambda frame, with_reply_to=False: ("bg-endpoint", title, "hi", ""), raising=True)
+    assert r._inbound_origin(frame)[1] == "agent-klabauter-1d"
+    assert json.loads((box / "sessions" / f"{os.getpid()}.json").read_text(encoding="utf-8")) == registry
+
+
+def test_a_retitled_session_without_a_memo_lists_under_the_folder_hex_projection(box, monkeypatch):
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "router", endpoint_dir=box / "eps",
+                  adapters=echo_adapters())
+    monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda endpoint: endpoint == "bg-endpoint")
+    _write_claude_row(box, sid, "Some other title", "user", "bg-endpoint")
+    assert [row["name"] for row in r.roster_rows("cli")[1]] == ["agent-klabauter-2cb8"]
+
+
 def test_a_bg_session_auto_title_gets_an_address_shaped_footer_name_that_reaches_it(box, monkeypatch):
     from coordinator_core.tui_status import fields
 
@@ -3019,7 +3058,7 @@ def test_unenrolled_muse_root_returns_refusal_through_its_face(tmp_path, monkeyp
                   state_dir=tmp_path / "state")
     frame = pr._contract().build_frame("/origin", "external", "challenge")
     reply = run(r._dispatch({"op": "inbound", "peer": "muse-root", "frame": frame}))
-    assert reply["ok"] is False and pr.not_delivered(reply["error"])
+    assert reply["ok"] is False and pr.not_handed(reply["error"])
     assert not (tmp_path / "unimatrix" / "muse-legs" / f"{target}.queue").exists()
 
 
@@ -3228,7 +3267,7 @@ def _send_module():
 
 
 def test_not_delivered_send_exits_nonzero_with_reason_and_delivered_exits_zero(box, capsys, monkeypatch):
-    no_leg = ("[unimatrix-peer-agy] not delivered: this agy conversation has no leg endpoint.")
+    no_leg = ("[unimatrix-peer-agy] not handed off: this agy conversation has no leg endpoint.")
 
     async def agy(peer, text):
         return no_leg
@@ -3239,7 +3278,7 @@ def test_not_delivered_send_exits_nonzero_with_reason_and_delivered_exits_zero(b
         await r.start()
         try:
             resp = await r._dispatch({"op": "send", "to": "agy-a", "text": "hello"})
-            assert resp["ok"] is False and "not delivered" in resp["error"]
+            assert resp["ok"] is False and "not handed off" in resp["error"]
             m = _send_module()
             monkeypatch.setattr(m, "own_target", lambda: "")
             base = ["--endpoint-dir", str(box / "eps")]
@@ -3250,7 +3289,7 @@ def test_not_delivered_send_exits_nonzero_with_reason_and_delivered_exits_zero(b
             await r.stop()
     bad, good = run(go())
     out = capsys.readouterr()
-    assert bad == 1 and "not delivered" in out.err
+    assert bad == 1 and "not handed off" in out.err
     assert good == 0 and "sent to codex-a" in out.out and "codex saw" not in out.out
 
 
@@ -3662,8 +3701,8 @@ def test_lock_peer_records_the_logging_codex_process_as_holder(tmp_path, monkeyp
 
 @portable
 @pytest.mark.parametrize("resp,shown", [
-    ({"ok": True, "msg_id": "m1", "sender": "transport"}, "msg_id=m1"),
-    ({"ok": True}, "delivered to coordinator-content-repo-50"),
+    ({"ok": True, "msg_id": "m1", "sender": "transport"}, "delivery unconfirmed for coordinator-content-repo-50: m1 (sender=transport)"),
+    ({"ok": True}, "delivery unconfirmed for coordinator-content-repo-50: no msg_id"),
 ])
 def test_cmd_send_reply_without_reply_field_reports_delivery_and_version_mismatch(monkeypatch, capsys, resp, shown):
     monkeypatch.setattr(pr, "request_line", lambda *a, **k: resp)
@@ -4117,7 +4156,7 @@ def test_a_lock_discovered_codex_peer_is_not_stale_while_its_lock_is_held(tmp_pa
         assert await r.turn("codex-lock", "hi") == "codex saw: hi"
         held["on"] = False
         assert r.peer_stale("codex-lock")
-        assert (await r.turn("codex-lock", "hi")).startswith("delivery failed")
+        assert (await r.turn("codex-lock", "hi")).startswith("not handed off")
     run(go())
 
 
@@ -4128,7 +4167,7 @@ def test_a_peers_row_whose_recorded_holder_is_dead_stays_stale_until_the_row_cha
         _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "target": THR_HELD, "codexPid": _dead_pid()})
         await r.refresh_discovered()
         assert "codex-face" in r.dead_holders and "codex-face" not in r.faces and r.peer_stale("codex-face")
-        assert (await r.turn("codex-face", "hi")).startswith("delivery failed")
+        assert (await r.turn("codex-face", "hi")).startswith("not handed off")
         _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "target": THR_HELD, "codexPid": os.getpid()})
         await r.refresh_discovered()
         assert "codex-face" not in r.dead_holders and "codex-face" in r.faces and not r.peer_stale("codex-face")
@@ -4460,7 +4499,7 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
 @portable
 @pytest.mark.parametrize("vendor", ["muse", "mistral"])
 @pytest.mark.parametrize("adapter_result", [
-    "delivery failed: native refused", {"written": True}, {"ok": False, "written": True, "msg_id": "forged"},
+    "not handed off: native refused", {"written": True}, {"ok": False, "written": True, "msg_id": "forged"},
     {"queued": True, "msg_id": "native-id"},
 ])
 def test_native_host_control_and_inbound_require_a_confirmed_receipt(tmp_path, vendor, adapter_result):
@@ -4497,7 +4536,7 @@ def test_relayed_inbound_to_a_muse_whose_cli_accepts_returns_a_delivered_native_
         return subprocess.CompletedProcess(argv, 0 if accepted else 1, json.dumps(
             {"status": status, "target_verification": "verified_linux_registered_process"}))
 
-    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setenv("MUSE_BIN", sys.executable)
     monkeypatch.setattr(muse.subprocess, "run", run_cli)
     r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": sid}], sessions_dir=tmp_path,
                   state_dir=tmp_path / "state")
@@ -4909,3 +4948,101 @@ def test_second_router_with_another_state_dir_exits_held_rc_already_running(tmp_
     assert res.returncode == singleton.HELD_RC == 75
     assert "already running" in res.stderr
     assert not (tmp_path / "other-state").exists()
+
+
+WORKER_THREAD = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture
+def attributed(dirs, monkeypatch):
+    """A temp settings home plus a writer for the (run, row) attribution record the runner leaves, pid defaulting to this live process."""
+    home = dirs / "settings"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    records = pr._core_module("worker_records")
+
+    def write(thread_id=None, pid=None, parent="parent-native", run="runabcdef12", row="C1"):
+        records.write_attribution(thread_id, run, row, parent, pid=os.getpid() if pid is None else pid)
+
+    return write
+
+
+def _worker_send(dirs, **extra):
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": WORKER_THREAD, "to": "codex-a",
+                              "text": "nonce-worker", "run": "runabcdef12", "row": "C1", **extra}))
+    return result, seen
+
+
+@portable
+def test_attributed_worker_send_is_bound_and_replies_to_the_live_parent(dirs, attributed):
+    parent = {"name": "claude-em", "sessionId": "parent-native", "pid": os.getpid(),
+              "messagingSocketPath": "/s/em.sock", "vendor": "claude"}
+    (dirs / "sessions" / "em.json").write_text(json.dumps(parent))
+    attributed()
+    result, seen = _worker_send(dirs)
+    assert result["ok"]
+    assert "[worker-runabcde-C1] nonce-worker" in seen[0][1]
+    assert "--to claude-em" in seen[0][1]
+
+
+@portable
+def test_attributed_worker_with_headless_parent_states_the_reply_is_unroutable(dirs, attributed):
+    attributed()
+    result, seen = _worker_send(dirs)
+    assert result["ok"]
+    assert "[worker-runabcde-C1] nonce-worker" in seen[0][1]
+    assert "No verified reply address" in seen[0][1] and "--to worker-" not in seen[0][1]
+
+
+@portable
+def test_attributed_worker_whose_thread_id_matches_is_bound(dirs, attributed):
+    attributed(thread_id=WORKER_THREAD)
+    result, _ = _worker_send(dirs)
+    assert result["ok"]
+
+
+@portable
+@pytest.mark.parametrize("case", ["no-record", "other-thread", "dead-pid", "no-run-row"])
+def test_attributed_worker_send_is_still_refused_when_the_record_does_not_hold(dirs, attributed, case):
+    if case == "other-thread":
+        attributed(thread_id="22222222-2222-4222-8222-222222222222")
+    elif case == "dead-pid":
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        attributed(pid=child.pid)
+    elif case == "no-run-row":
+        attributed()
+    result, seen = _worker_send(dirs, **({"run": None, "row": None} if case == "no-run-row" else {}))
+    assert not result["ok"]
+    assert "no unique live sender binding" in result["error"]
+    assert seen == []
+
+
+@portable
+@pytest.mark.parametrize("extra", [{"row": "C2"}, {"run": "otherrun9999"}])
+def test_attributed_worker_send_naming_another_run_or_row_is_refused(dirs, attributed, extra):
+    attributed(thread_id=WORKER_THREAD)
+    result, seen = _worker_send(dirs, **extra)
+    assert not result["ok"] and seen == []
+
+
+@portable
+def test_attributed_worker_with_unfilled_thread_binds_on_run_row_and_live_pid(dirs, attributed):
+    attributed(thread_id=None)
+    result, seen = _worker_send(dirs)
+    assert result["ok"] and "[worker-runabcde-C1]" in seen[0][1]
+
+
+@pytest.mark.parametrize("reply", [
+    "[unimatrix-peer-agy] not delivered: x", "[unimatrix-peer-agy] delivery failed: x", "delivery failed: x",
+    "[unimatrix-peer-agy] not handed off: x", "not handed off: x",
+])
+def test_not_handed_recognises_current_and_older_peer_refusal_prefixes(reply):
+    assert pr.not_handed(reply)
+
+
+@pytest.mark.parametrize("reply", ["ok", "", None, "[unimatrix-peer-agy] handed off", "queued item stranded"])
+def test_not_handed_does_not_claim_an_ordinary_reply(reply):
+    assert not pr.not_handed(reply)

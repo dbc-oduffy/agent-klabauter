@@ -208,11 +208,12 @@ def _may_have_completed(exc) -> bool:
     return any(getattr(link, "may_have_completed", False) is True for link in _chain(exc if isinstance(exc, BaseException) else None))
 
 
-def message(tool: str, exc, *, effect: str, cause: str | None = None) -> str:
+def message(tool: str, exc, *, effect: str, cause: str | None = None, log: bool = True) -> str:
     """Render what did not run, why, the effect on the work and what to do; log the detail.
 
     `effect` is EFFECT_NOT_RUN, EFFECT_RAN_SLOWER, EFFECT_MAY_HAVE_COMPLETED or a short fact sentence;
     an indeterminate cause or an exception with `may_have_completed` true always says the work may have completed. The raw exception is never in the text.
+    `log=False` writes no log row and prints no `Detail:` line (a check-only run writes nothing).
     """
     resolved = cause if cause in CAUSES else classify(exc)
     if resolved == INDETERMINATE or _may_have_completed(exc):
@@ -228,7 +229,7 @@ def message(tool: str, exc, *, effect: str, cause: str | None = None) -> str:
         effect_text,
         action,
     ]
-    if write_log(tool, resolved, exc):
+    if log and write_log(tool, resolved, exc):
         lines.append("Detail: %s" % LOG_NAME)
     return "\n".join(lines)
 

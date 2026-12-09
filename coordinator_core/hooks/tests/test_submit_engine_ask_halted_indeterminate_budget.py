@@ -287,10 +287,11 @@ def _refusal_log_append(mp, root, stall):
 
 def _refusal_log_trim(mp, root, stall):
     from coordinator_core import atomic_replace
+    from coordinator_core.ops.dispatch_emit import emit_failure
 
     log = root / mod.REFUSAL_LOG_REL
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_bytes(b'{"refusal": "old"}\n' * ((mod._REFUSAL_LOG_CAP_BYTES // 19) + 8))
+    log.write_bytes(b'{"refusal": "old"}\n' * ((emit_failure.REFUSAL_LOG_CAP_BYTES // 19) + 8))
     mp.setattr(atomic_replace, "atomic_write_bytes", _during_overrun(atomic_replace.atomic_write_bytes, stall, lambda *a, **k: True))
 
 

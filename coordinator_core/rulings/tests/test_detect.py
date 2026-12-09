@@ -479,3 +479,135 @@ def test_k_item_rewrite_of_a_standing_verbatim_refuses(tmp_path):
     out = _run(text, tmp_path, [CLEAN])
     assert [d["kind"] for d in out["citation_defects"]] == ["k_decision_rewrite"]
     assert out["pm_verbatims"] == {"2026-11-25-clean-room": CLEAN.text}
+
+
+_REPLY = Ruling(
+    id="no-reply-no-delivery",
+    pm_turn="state/sizings/x.yaml R1",
+    scope=("unimatrix",),
+    text="if you did not get a reply, then Unimatrix is not working.",
+    recorded="2026-12-08",
+)
+_FIX = Ruling(
+    id="fix-dont-file",
+    pm_turn="state/sizings/x.yaml R1",
+    scope=("grind",),
+    text="fix, don't file.",
+    recorded="2026-12-08",
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "## PM brief\n\n> if you did not get a reply, then unimatrix is not working.\n\n## Problem\n\nBody.",
+        "## PM brief\n\nif you did not get a reply,   then Unimatrix IS not working.\n\n## Problem\n\nBody.",
+        'The PM said "if you did not get a reply, then Unimatrix is not working."',
+        "> fix, don't file.",
+        "## PM brief\n\nfix, don't file.\n\n## Problem\n\nBody.",
+        'The ruling reads "fix, don\'t file." and we apply it.',
+    ],
+)
+def test_a_verbatim_ruling_quotation_is_a_citation(tmp_path, text):
+    out = _run(text, tmp_path, [_REPLY, _FIX])
+    assert out["verdict"] != "refuse"
+    assert not out.get("contradicted")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We will not do no-reply-no-delivery.",
+        "We will not follow fix-dont-file here.",
+        "We will not apply fix, don't file.",
+        "We will not follow no-reply-no-delivery: if you did not get a reply, then Unimatrix is not working.",
+        "## Problem\n\nWe do not accept that fix, don't file.",
+        "## PM brief\n\n> quoted\n\n## Problem\n\nWe will not do fix-dont-file.",
+    ],
+)
+def test_the_plans_own_negation_of_a_ruling_still_contradicts(tmp_path, text):
+    out = _run(text, tmp_path, [_REPLY, _FIX])
+    assert out["contradicted"], text
+    assert "cited_with_negation" in {x for rs in out["reasons"].values() for x in rs}
+
+
+def test_defer_prose_naming_the_ruling_still_refuses(tmp_path):
+    out = _run("We defer fix-dont-file; grind work is pending a PM ruling?", tmp_path, [_FIX])
+    assert out["verdict"] == "refuse"
+
+
+_GATED_PLAN = """```yaml plan-tasks
+- id: P1
+  title: place it
+  em_run: true
+  needs_slot: true
+  traces_to_brief: "no-pending-pm"
+  body: |
+    The live placement of plan.prep_gate waits for the PM to decide? no-pending-pm
+- id: A1
+  title: record it
+  traces_to_brief: "no-pending-pm"
+  body: |
+    record plan.prep_gate per no-pending-pm
+{a1_deps}```
+"""
+
+
+def _gated(a1_deps="", extra=""):
+    return _GATED_PLAN.format(a1_deps=a1_deps) + extra
+
+
+def test_gated_row_deferral_with_independent_citing_row_passes(tmp_path):
+    assert _run(_gated(), tmp_path)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "gate_lines,verdict",
+    [
+        ("  blocked_on: some-external-thing\n", "pass"),
+        ("  external_gate: pm-sign-off\n", "pass"),
+        ("  em_run: true\n", "pass"),
+        ("  needs_slot: true\n", "pass"),
+        ("  em_run: false\n  needs_slot: false\n", "refuse"),
+    ],
+)
+def test_each_gate_key_alone_marks_the_row_gated(tmp_path, gate_lines, verdict):
+    plan = _gated().replace("  em_run: true\n  needs_slot: true\n", gate_lines, 1)
+    assert gate_lines in plan
+    assert _run(plan, tmp_path)["verdict"] == verdict
+
+
+def test_gated_row_deferral_with_all_citing_rows_depending_on_it_refuses(tmp_path):
+    deps = "  depends_on:\n    - chunk: P1\n"
+    out = _run(_gated(a1_deps=deps), tmp_path)
+    assert out["verdict"] == "refuse"
+    assert out["deferred"] == ["no-pending-pm"]
+
+
+def test_transitive_dependency_on_the_gated_row_refuses(tmp_path):
+    plan = _gated(a1_deps="  depends_on:\n    - chunk: B1\n").replace(
+        "```\n", "- id: B1\n  title: mid\n  depends_on:\n    - chunk: P1\n```\n", 1
+    )
+    out = _run(plan, tmp_path)
+    assert out["verdict"] == "refuse"
+
+
+def test_deferral_in_plan_prose_is_never_cleared_by_a_gated_row(tmp_path):
+    prose = "plan.prep_gate waits for the PM to decide? no-pending-pm\n\n"
+    assert _run(prose + _gated(), tmp_path)["verdict"] == "refuse"
+
+
+def test_contradiction_inside_gated_row_is_not_cleared(tmp_path):
+    plan = _gated().replace(
+        "waits for the PM to decide? no-pending-pm", "overrides no-pending-pm for plan.prep_gate"
+    )
+    out = _run(plan, tmp_path)
+    assert out["verdict"] == "refuse"
+    assert out["contradicted"] == ["no-pending-pm"]
+
+
+def test_follow_up_exit_in_gated_row_cleared_by_independent_citing_row(tmp_path):
+    plan = _gated().replace(
+        "waits for the PM to decide? no-pending-pm", "the rest of plan.prep_gate goes to a follow-up ask"
+    )
+    assert _run(plan, tmp_path)["verdict"] == "pass"

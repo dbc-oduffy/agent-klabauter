@@ -46,9 +46,13 @@ def test_second_ask_on_a_reused_sizing_lands_as_a_revision(repo) -> None:
     ]
     first, second = ledger.items
     assert (first.origin, second.origin) == ("ask", rl.ORIGIN_REVISION)
-    verdict = {"items": [{"id": first.id, "status": "superseded", "superseded_by": second.id},
-                         {"id": second.id, "status": "met", "evidence": "verified"}]}
-    assert rl.judge(ledger, verdict)["pass"] is True
+    superseded = {"items": [{"id": first.id, "status": "superseded", "superseded_by": second.id},
+                            {"id": second.id, "status": "met", "evidence": "verified"}]}
+    refused = rl.judge(ledger, superseded)
+    assert refused["pass"] is False and {"id": first.id, "reason": rr.PM_DISPOSITION_REASON} in refused["failures"]
+    both_met = {"items": [{"id": first.id, "status": "met", "evidence": "verified"},
+                          {"id": second.id, "status": "met", "evidence": "verified"}]}
+    assert rl.judge(ledger, both_met)["pass"] is True
 
 
 def test_second_relayed_ask_on_a_reused_sizing_lands_as_a_revision(repo) -> None:
@@ -71,7 +75,10 @@ def test_revise_after_the_ledger_check_adds_a_row_the_cached_verdict_leaves_unju
     live = rl.read_ledger(repo, rl.run_dir(repo, "run-one"))
     assert [i.origin for i in live.items] == ["ask", rl.ORIGIN_REVISION]
     outcome = rl.judge(live, verdict)
-    assert outcome["pass"] is False and outcome["failures"][0]["reason"].startswith("unjudged")
+    assert outcome["pass"] is False
+    assert outcome["failures"] == [{"id": live.items[1].id, "reason": rl.JUDGEABLE_REASON, "judgeable": True}]
+    closed = rl.judge(live, verdict, reopen_closed_at="1970-01-01T00:00:00Z")
+    assert closed["pass"] is False and closed["failures"][0]["reason"] == rl.UNJUDGED_REASON
 
 
 def test_revise_on_a_finished_run_names_a_refire_whose_fresh_run_rereads_and_rejudges_the_ledger(repo) -> None:
@@ -83,4 +90,6 @@ def test_revise_on_a_finished_run_names_a_refire_whose_fresh_run_rereads_and_rej
     assert [i.origin for i in fresh.items] == ["ask", rl.ORIGIN_REVISION]
     # A cached verdict of the first run cannot pass the fresh run's ledger.
     outcome = rl.judge(fresh, cached)
-    assert outcome["pass"] is False and outcome["failures"][0]["reason"].startswith("unjudged")
+    assert outcome["pass"] is False and outcome["failures"][0]["reason"] == rl.JUDGEABLE_REASON
+    closed = rl.judge(fresh, cached, reopen_closed_at="1970-01-01T00:00:00Z")
+    assert closed["pass"] is False and closed["failures"][0]["reason"] == rl.UNJUDGED_REASON

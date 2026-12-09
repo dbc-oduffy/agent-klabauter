@@ -626,7 +626,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--brief-file", default=None, metavar="PATH",
-        help="ask route: file holding the EM brief (exclusive of --brief)",
+        help="ask route: file holding the EM brief (exclusive of --brief); repo-relative file inside the repo only",
     )
     parser.add_argument(
         "--all-of-pm-ask",
@@ -817,6 +817,29 @@ def _parse_flags(items: "list[str]") -> "dict[str, str]":
             raise PipelineEmitRefused([f"--flag {item!r} is not NAME=VALUE"])
         flags[name] = value
     return flags
+
+
+def _context_precheck(root: Path, params: dict, *, brief_file, context) -> "list[dict]":
+    """Admit the brief/context paths under the session id the emit reads from the SAME ``params``."""
+    from coordinator_core.ops.dispatch_emit.ask_brief import check_em_brief_paths
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _receipt_session_id
+
+    return check_em_brief_paths(
+        root, brief_file=brief_file, context=context, session_id=_receipt_session_id(params),
+    )
+
+
+def _recorded_sizing_context(sizing: str, repo_root_arg: "Optional[str]") -> "tuple[str, ...]":
+    """The context paths a recorded sizing's EM brief names; () when the sizing is unreadable (emit refuses it)."""
+    try:
+        from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
+        from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing
+        from coordinator_core.ops.sizing_intake_contract import read_em_context_paths
+
+        root = Path(repo_root_arg).resolve() if repo_root_arg else (_default_repo_root_from_cwd() or Path.cwd())
+        return read_em_context_paths(load_sizing(root, normalize_sizing_rel(root, sizing)))
+    except (OSError, ValueError, KeyError, TypeError):
+        return ()
 
 
 def _default_repo_root_from_cwd() -> "Optional[Path]":
@@ -1808,13 +1831,21 @@ def _main(argv: "list[str]") -> int:
     if args.brief and args.brief_file:
         print("emit-dispatch-workflow: ERROR — --brief and --brief-file are mutually exclusive", file=sys.stderr)
         return EXIT_USAGE
-    if ask_route_early and (args.brief_file or args.context):
+    precheck_context_checks: list[dict] = []
+    sizing_context: tuple[str, ...] = ()
+    if ask_route_early and args.sizing and not args.context:
+        sizing_context = _recorded_sizing_context(args.sizing, args.repo_root)
+    params: dict = {"force": args.force}
+    if ask_route_early and (args.brief_file or args.context or sizing_context):
         # Argv decides this refusal, so it lands before the load-admission hold below.
-        from coordinator_core.ops.dispatch_emit.ask_brief import EmBriefRefused, check_em_brief_paths
+        from coordinator_core.ops.dispatch_emit.ask_brief import EmBriefRefused
 
         early_root = Path(args.repo_root).resolve() if args.repo_root else _default_repo_root_from_cwd()
         try:
-            check_em_brief_paths(early_root or Path.cwd(), brief_file=args.brief_file, context=args.context or ())
+            precheck_context_checks = _context_precheck(
+                early_root or Path.cwd(), params, brief_file=args.brief_file,
+                context=args.context or sizing_context,
+            )
         except EmBriefRefused as exc:
             print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
             return EXIT_DATA_ERROR
@@ -2134,7 +2165,6 @@ def _main(argv: "list[str]") -> int:
     if repo_root is None and is_queue_route:
         repo_root = _default_repo_root_from_cwd()
 
-    params: dict = {"force": args.force}
     # Venue is read here, in the dispatching session's own env: the op body may
     # run warm-served, where os.environ belongs to whoever spawned the server.
     from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import is_remote_venue
@@ -2165,6 +2195,8 @@ def _main(argv: "list[str]") -> int:
             params["ask_brief_file"] = args.brief_file
         if args.context:
             params["ask_context"] = [*args.context]
+        if precheck_context_checks:
+            params["ask_context_precheck"] = precheck_context_checks
         if args.all_of_pm_ask:
             params["all_of_pm_ask"] = True
         if args.chatty:

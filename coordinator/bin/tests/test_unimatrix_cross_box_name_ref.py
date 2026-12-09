@@ -343,7 +343,7 @@ def test_concurrent_cli_sends_to_one_mirror_get_their_own_outcomes(tmp_path, mon
         loop.close()
     output = capsys.readouterr()
     assert ids[True] != ids[False]
-    assert f"delivered to {TARGET}" in output.out
+    assert f"in-model for {TARGET}:" in output.out
     assert f"undelivered: {TARGET}: far refused second-message" in output.err
 
 

@@ -385,6 +385,8 @@ def _unproduced_hunks(
             detail = f"provenance unreadable: {type(exc).__name__}: {exc}"
             if advisories is not None and _run_produced(Path(root), run_id, path):
                 holder = _halted_holder(Path(root), run_id, own_plan, path)
+                if holder is not None and not _may_name_owner(Path(root), holder, path):
+                    holder = None
                 if holder is None:
                     advisories.append({"path": path, "detail": detail})
                     continue
@@ -419,6 +421,54 @@ def _unproduced_hunks(
                 f"committed lines {bad} were not produced by run {run_id}; probable owner {owner}",
             ))
     return out
+
+
+def _owner_landed(root: Path, owner: str) -> bool:
+    """`owner` recorded landed (halt marker or sibling status): its work is in a commit, never a live hunk's owner.
+    False when the record cannot be read; never raises."""
+    try:
+        from coordinator_core.ops import warp_run_deliverable
+        from coordinator_core.ops.dispatch_emit import closure_recovery
+
+        return warp_run_deliverable._landed(root, owner) or closure_recovery.run_landed_sha(root, owner) is not None
+    except Exception:  # noqa: BLE001 -- unreadable landing record is not landed
+        return False
+
+
+def _owner_records_deny(root: Path, owner: str, path: str) -> bool:
+    """`owner` left readable write records (own-edits journal, write prints or kept blobs) and none names
+    `path`. False when no such record exists or any read fails (no evidence is not a denial); never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import kept_work, own_edit_journal, run_write_prints
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        rdir = record_dir(root, owner)
+        key = str(path).replace("\\", "/")
+        evidence = False
+        if own_edit_journal.journal_path(rdir).exists():
+            evidence = True
+            if key in own_edit_journal.entries(rdir):
+                return False
+        prints = run_write_prints.read(root, owner)
+        if prints is not None:
+            evidence = True
+            if key in prints:
+                return False
+        if (rdir / kept_work.KEPT_FILE).exists():
+            evidence = True
+            if key in kept_work.kept_fingerprints(rdir):
+                return False
+        if not evidence:
+            return False
+        return key not in recorded_own_delta(root, owner)
+    except Exception:  # noqa: BLE001 -- an unreadable record denies nothing
+        return False
+
+
+def _may_name_owner(root: Path, owner: str, path: str) -> bool:
+    """`owner` may be named the owner of `path`'s unreadable-provenance hunks: it has not landed and its
+    own records do not show it never wrote `path`. Otherwise the path stays unattributed."""
+    return not _owner_landed(root, owner) and not _owner_records_deny(root, owner, path)
 
 
 def _halted_holder(root: Path, run_id: str, own_plan: Optional[str], path: str) -> Optional[str]:
@@ -650,6 +700,8 @@ def _peer_split_paths(
             bad, own, head_bytes = _unproduced(root, run_id, path)
         except Exception:  # noqa: BLE001 -- unreadable provenance names a peer only when one co-declares the path
             owner = _peer_owner(root, run_id, own_plan, path)
+            if owner is not None and not _may_name_owner(root, owner, path):
+                owner = None
             if owner is not None and not _own_chain(root, run_id, owner):
                 attributed = delta_attributed(root, owner, path)
                 if attributed is not None:

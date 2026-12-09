@@ -188,21 +188,21 @@ def _missing_evidence(mirror_name, receipt) -> str:
 
 
 def enqueue_state(outcome) -> str:
-    """`enqueued`, `not enqueued` or `unknown` for whether the receiver took the message, from the bridge's row.
+    """`handed`, `not_handed` or `unknown` for whether the receiver took the message, from the bridge's row.
 
     No row, a failed row flagged unconfirmed (the ssh leg broke after the write may have happened), or a
     failed row whose far router found no native receipt in the leg's reply (the leg may have taken it), is
-    `unknown`; any other failed row is a refusal or a pre-write failure, so `not enqueued`."""
+    `unknown`; any other failed row is a refusal or a pre-write failure, so `not_handed`."""
     if outcome is None:
         return "unknown"
     if outcome.get("ok"):
-        return "enqueued"
+        return "handed"
     error = str(outcome.get("error", ""))
     if NO_NATIVE_RECEIPT in error or _core_module("delivery_reason").delivery_unconfirmed(
         error, marked=bool(outcome.get("unconfirmed")), legacy_relay=True,
     ):
         return "unknown"
-    return "not enqueued"
+    return "not_handed"
 
 
 def _route_note(outcome) -> str:
@@ -214,13 +214,13 @@ def _route_note(outcome) -> str:
     return f" [box {box}, transport {transport}]"
 
 
-def _reached_note(resp):
-    """` (reached <session> on <box>)` when the router named the session it delivered to, else ''."""
+def _reached_note(resp) -> str:
+    """` (handed to <session> on <box>)` when the router named the session it handed the message to, else ''."""
     reached = resp.get("reached")
     if not isinstance(reached, str) or not reached:
         return ""
     box = resp.get("reached_box")
-    return f" (reached {reached} on {box})" if isinstance(box, str) and box else f" (reached {reached})"
+    return f" (handed to {reached} on {box})" if isinstance(box, str) and box else f" (handed to {reached})"
 
 
 _MUSE_ROUTE = re.compile(
@@ -232,6 +232,14 @@ def _muse_target(resp) -> bool:
     named = (resp.get("reached"), resp.get("resolved_to"))
     return (resp.get("delivery_state") is not None or resp.get("vendor") == "muse"
             or any(isinstance(n, str) and _MUSE_ROUTE.match(n) for n in named))
+
+
+def _sender_line(state, peer, resp) -> str:
+    """The sender line for observed `state` (an `observed_state.STATES` member) naming `peer` and the receipt's msg_id (`no msg_id` when it carries none)."""
+    mid = resp.get("msg_id") if isinstance(resp, dict) else None
+    mid = mid if isinstance(mid, str) and mid else "no msg_id"
+    words = _core_module("observed_state").render(state)
+    return f"{words} {peer}: {mid}" if state == "handed" else f"{words} for {peer}: {mid}"
 
 
 def _muse_state(resp, outcome=None) -> str:
@@ -257,14 +265,21 @@ def _age(seconds) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s" if s < 3600 else f"{s // 3600}h{s % 3600 // 60:02d}m"
 
 
+_LATE_OUTCOME_PREFIX = "queued-late"  # router LATE_OUTCOME (unimatrix-peer-router.py); test_unimatrix_codex_held_steer pins the match
+
+
 def held_line(to, resp) -> str:
-    """The sender's `held for` line, with the router's `deliver_by` time when it stated one."""
+    """The sender's `held for` line, with the time the hold ages out when the router stated one; the peer has not read it."""
     by = resp.get("deliver_by")
-    when = (f", delivers by {time.strftime('%H:%M:%S', time.localtime(by))} (next turn start)"
+    when = (f", not yet read; hold ages out at {time.strftime('%H:%M:%S', time.localtime(by))}"
             if isinstance(by, (int, float)) else "")
-    outcomes = resp.get("outcomes")
-    failed = f"; {len(outcomes)} earlier undelivered ({', '.join(sorted(set(outcomes.values())))})" if outcomes else ""
-    return f"held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}"
+    every = resp.get("outcomes") or {}
+    outcomes = {k: v for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX)}
+    failed = f"; {len(outcomes)} earlier not handed off ({', '.join(sorted(set(outcomes.values())))})" if outcomes else ""
+    latency = resp.get("late_latency_s") or {}
+    late = "".join(f"; {k} queued late, not seen ({latency[k]}s)" if k in latency else f"; {k} queued late, not seen"
+                   for k, v in sorted(every.items()) if str(v).startswith(_LATE_OUTCOME_PREFIX))
+    return f"held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}"
 
 
 def _pending_cell(pending) -> str:
@@ -373,7 +388,8 @@ def _grok_queued_only(name, row, owner) -> bool:
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
           "the peer's next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
           "session: a registered Claude session reached over its own socket as a next-priority "
-          "user message. ALIVE yes/no/unknown is process evidence on disk, never a read receipt; unverified: a far "
+          "user message. ALIVE yes is liveness the send path verifies now on this box (a far row or an unverifiable one reads unknown), "
+          "never a read receipt; unverified: a far "
           "Mistral row with no fresh origin liveness stamp, not a live session; unreachable: an off-box row whose "
           "own recent send missed with no registration, so a send returns unreachable naming a relay route.")
 
@@ -418,9 +434,11 @@ def _vibe_alive(name, target=None) -> str:
     if not sid:
         return "unknown"
     vibe = _core_module("adapters.vibe")
+    if vibe.root_live(sid):
+        return "yes"
     lock = vibe._active_dir() / f"{sid}.lock.json"
     if vibe._active_pid(lock, sid):
-        return "yes"
+        return "unknown"
     return "no" if ended or lock.exists() else "unknown"
 
 
@@ -459,10 +477,10 @@ def _claude_alive(name) -> str:
 
 
 def _far_alive(name, vendor=None) -> str:
-    """`yes` for a far row whose mirror entry carries a fresh relay liveness stamp here, else `unknown` (`unverified` for a Mistral row)."""
+    """`unknown` for a far row: this box cannot verify a far session's liveness now, and a fresh relay stamp is a recency window, not observation (`unverified` for a Mistral row with no fresh stamp)."""
     entry = _claude_entry(name)
     if entry and _core_module("protocol").far_liveness_fresh(entry):
-        return "yes"
+        return "unknown"
     return "unverified" if vendor in _ROW_TARGET_PROBE_VENDORS else "unknown"
 
 
@@ -517,10 +535,23 @@ def _member_ip_hosts():
     return out
 
 
-def _owning_box(name, box, local_box) -> str:
-    """The stamped box, except that a row with no box or this box's own stamped on a `...-on-<other>` name belongs to `<other>`.
+def _mirror_origin_box(entry) -> str:
+    """The box a pushed mirror's session runs on: the label after the first dot of its `unimatrixMirrorName`; '' when `entry` is no pushed mirror or its mirror name carries none.
+
+    trap: a pushed mirror's `unimatrixBox` and `box` name the box that holds the mirror, never the box the session runs on."""
+    if not isinstance(entry, dict) or entry.get("unimatrixMirror") is not True:
+        return ""
+    label = str(entry.get("unimatrixMirrorName") or "").partition(".")[2]
+    return _core_module("paths").box_id(label) if label else ""
+
+
+def _owning_box(name, box, local_box, entry=None) -> str:
+    """The box the session runs on: a pushed mirror `entry`'s own origin label, else the stamped box, except that a row with no box or this box's own stamped on a `...-on-<other>` name belongs to `<other>`.
 
     invariant: a name's `-on-<box>` suffix is minted on the owning box, so such a name stamped with this box is mislabelled."""
+    origin = _mirror_origin_box(entry)
+    if origin:
+        return origin
     stamped = box if isinstance(box, str) and box not in ("", "-") else ""
     if stamped and stamped != local_box:
         return stamped
@@ -639,17 +670,29 @@ def _doctor_command() -> str:
     return f"{sys.executable} {HERE / 'unimatrix-doctor.py'}"
 
 
+def _minted_memo() -> dict:
+    """The router's sessionId -> derived-name memo (empty when unreadable), so a retitled Claude row keeps its minted name."""
+    try:
+        protocol = _core_module("protocol")
+        return protocol.read_minted_memo(protocol.router_state_dir())
+    except Exception:
+        return {}
+
+
 def _list_from_sessions() -> None:
     c = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send")
     box = c.local_box()
-    rows = [c.agent_row(e, box) for e in _session_entries()]
+    memo = _minted_memo()
+    entries = _session_entries()
+    rows = [c.agent_row(e, box, memo) for e in entries]
     if any(c.is_ip_literal(r["box"]) for r in rows):
         ip_hosts = _member_ip_hosts()
         for r in rows:
             if c.is_ip_literal(r["box"]):
                 r["box"] = c.box_id(r["box"], ip_hosts)
+    by_minted_name = {c.minted_name(e, memo): e for e in entries if isinstance(e.get("name"), str)}
     for r in rows:
-        r["box"] = _owning_box(r["name"], r["box"], box)
+        r["box"] = _owning_box(r["name"], r["box"], box, by_minted_name.get(r["name"]))
     _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-", "-") for r in rows])
     _print_down_bridges()
     print("When the router is reachable, use unimatrix-send.py --to <listed-name> <message>.")
@@ -749,7 +792,8 @@ def own_session_name(entries=None, parent_of=None, start=None, max_depth: int = 
 
     The router stamps a CLI send with this name so a reply to the message's `from` reaches the sender."""
     try:
-        by_pid = {e["pid"]: e["name"] for e in (_session_entries() if entries is None else entries)}
+        contract, memo = _core_module("protocol"), _minted_memo()
+        by_pid = {e["pid"]: contract.minted_name(e, memo) for e in (_session_entries() if entries is None else entries)}
         step = parent_of or _sibling("unimatrix-peer-grok.py", "unimatrix_peer_grok_send").parent_pid
         pid, seen = os.getpid() if start is None else start, set()
         for _ in range(max_depth):
@@ -767,7 +811,8 @@ def own_session_name(entries=None, parent_of=None, start=None, max_depth: int = 
 def _parent_binding(env, entries) -> "tuple[str, str]":
     """(roster name, session id) of the one live row carrying the launching session id a headless worker inherits, else ('', id or '')."""
     parent = env.get("COORDINATOR_PARENT_SESSION_ID") or ""
-    rows = [e["name"] for e in entries if parent and e.get("sessionId") == parent]
+    memo = _minted_memo() if parent else {}
+    rows = [_core_module("protocol").minted_name(e, memo) for e in entries if parent and e.get("sessionId") == parent]
     return (rows[0], parent) if len(rows) == 1 else ("", parent)
 
 
@@ -815,16 +860,14 @@ def _vibe_shaped_reply(resp) -> bool:
 
 
 def _print_status(msg_id) -> int:
-    """Print `queued`, `drained at <time>` or `not found` for a Vibe message id; exit 1 only for `not found`."""
-    st = _core_module("adapters.vibe").message_status(msg_id)
-    if st["state"] == "queued":
-        print(f"queued, unread (in the spool of session {st['session']}; the leg has not drained it)")
-        return 0
-    if st["state"] == "drained":
-        print(f"drained at {st.get('drained_at') or 'unknown time'}")
-        return 0
-    print("not found")
-    return 1
+    """Print the furthest observed state of a message id or wire digest over every route, with the route and evidence file when one proves it; an id nothing proves prints `unknown`. Always exits 0."""
+    status = _core_module("message_status")
+    result = status.lookup(msg_id)
+    line = status.describe(result)
+    if result.get("evidence"):
+        line += f" [{result.get('route')}; evidence {result['evidence']}]"
+    print(line)
+    return 0
 
 
 def main(argv=None) -> int:
@@ -833,7 +876,7 @@ def main(argv=None) -> int:
     p.add_argument("--list", action="store_true", help="list the agents you can message")
     p.add_argument("--roles", action="store_true", help="with --list, add a ROLE column (em or agent, from session_role)")
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
-    p.add_argument("--status", metavar="MSG_ID", help="delivery state of a message id sent to a Vibe session")
+    p.add_argument("--status", metavar="MSG_ID", help="furthest observed state of a message id or wire digest (handed to, queued, seen at hook, replied; unknown when nothing on this box proves it)")
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("text", nargs="*")
     a = p.parse_args(argv)
@@ -871,6 +914,9 @@ def main(argv=None) -> int:
             req["as_session"] = me
         elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
             req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
+        wr = _core_module("worker_records")
+        if (run_id := os.environ.get(wr.RUN_ENV)) and (row_id := os.environ.get(wr.ROW_ENV)):
+            req["run"], req["row"] = run_id, row_id
     else:
         p.error("give --to NAME and the message text, or --list")
     try:
@@ -892,7 +938,7 @@ def main(argv=None) -> int:
         if not a.list and _core_module("delivery_reason").delivery_unconfirmed(
             error, marked=resp.get("unconfirmed") is True,
         ):
-            detail = error.removeprefix("delivery failed: ")
+            detail = error.removeprefix("not handed off: ").removeprefix("delivery failed: ")
             print(f"delivery unconfirmed: {a.to}: {detail}; check before resending", file=sys.stderr)
             return 0
         if resp.get("miss") is True and not a.list \
@@ -900,6 +946,11 @@ def main(argv=None) -> int:
             print(typed, file=sys.stderr)
             return 1
         prefix = "" if a.list else f"undelivered: {a.to}: "
+        if not a.list and req.get("run") and req.get("row"):
+            try:
+                _core_module("worker_records").write_refusal(req["run"], req["row"], error)
+            except Exception as exc:
+                print(f"warning: send refusal not recorded for the worker row: {exc}", file=sys.stderr)
         print(prefix + error, file=sys.stderr)
         if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) and not a.list \
                 and "no unique live sender binding" in str(resp.get("error", "")):
@@ -928,7 +979,10 @@ def main(argv=None) -> int:
         def entries() -> list:
             snapshot or snapshot.append(_session_entries())
             return snapshot[0]
-        owners = {name: _owning_box(name, agents.get(name, {}).get("box", "-"), local) for name in reachable}
+        def mirror_entry(name) -> "dict | None":
+            return next((e for e in entries() if e.get("name") == name), None) if "." in str(name) else None
+        owners = {name: _owning_box(name, agents.get(name, {}).get("box", "-"), local, mirror_entry(name))
+                  for name in reachable}
         _print_rows([(name, owners[name],
                       _yes_no(agents.get(name, {}).get("this_box")) if owners[name] == agents.get(name, {}).get("box", "-")
                       else _yes_no(False),
@@ -952,16 +1006,20 @@ def main(argv=None) -> int:
             path = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
             note = f" (delivers on the leg's next prompt; custody {path or 'not written'})"
         vibe_state = _core_module("adapters.vibe").message_status(resp.get("msg_id"))
-        if vibe_state["state"] == "drained":
-            print(f"drained for {a.to}: {resp['msg_id']} at {vibe_state.get('drained_at') or 'unknown time'}")
+        if vibe_state["state"] == "drained" and _core_module("observed_state").seen_rows(resp.get("msg_id")):
+            print(f"{_core_module('observed_state').render('seen')} for {a.to}: {resp['msg_id']} at {vibe_state.get('drained_at') or 'unknown time'}")
+        elif vibe_state["state"] == "drained":
+            print(_sender_line("queued", a.to, resp) + f" (drained at {vibe_state.get('drained_at') or 'unknown time'}; no seen receipt yet)")
         elif vibe_state["state"] == "queued":
-            print(f"queued, unread for {a.to}: {resp['msg_id']}")
+            print(_sender_line("queued", a.to, resp))
         elif _vibe_shaped_reply(resp):
-            print(f"queued, unread for {a.to}: {resp['msg_id']} (no spool or journal row found; the leg has not confirmed reading it)")
+            print(_sender_line("queued", a.to, resp) + " (no spool or journal row found)")
+        elif _muse_target(resp) or _MUSE_ROUTE.match(a.to or ""):
+            print(_sender_line("queued", a.to, resp) + note)
         else:
             print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
     elif resp.get("injected") is True:
-        print(f"injected for {a.to}: {resp.get('msg_id')}")
+        print(f"queued for {a.to}: {resp.get('msg_id')}")
     elif resp.get("held") is True:
         print(held_line(a.to, resp))
     elif resp.get("user_message_chunk") is True:
@@ -994,26 +1052,35 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 0 if _core_module("delivery_reason").delivery_unconfirmed(error) else 1
         elif outcome.get("side") == "mirror-out":
-            print(f"mirrored, not delivered: {shown}: the relay's mirror socket forwarded it onto the push channel; "
+            print(f"{_sender_line('handed', shown, resp)}; the relay's mirror socket forwarded it onto the push channel; "
                   "no session has confirmed reading it, so check the reply or resend")
         elif to_mirror_name and outcome.get("queued") is True and outcome.get("injected") is not True:
-            print(f"queued, not yet injected: {shown}: the live inbox took it and the recipient reads it at its next turn"
+            print(f"{_sender_line('queued', shown, resp)}; the live inbox took it and the recipient reads it at its next turn"
                   + _route_note(outcome) + _advisory_note(outcome))
         elif to_mirror_name and not (outcome.get("injected") is True and outcome.get("reached_session")):
-            print(f"not delivered/unknown: {shown}: the far relay wrote the message but gave no injection evidence "
+            print(f"unconfirmed: {shown}: the far relay wrote the message but gave no injection evidence "
                   "(no reached_session on the live session's inbox); verify a reply before relying on it"
                   + _route_note(outcome), file=sys.stderr)
             return 1
         elif to_mirror_name:
             muse = _muse_target(resp) or outcome.get("delivery_state") is not None
-            print(f"delivered to {shown}" + ("" if muse else _reached_note(resp))
-                  + (f": {_muse_state(resp, outcome)}" if muse else "") + _route_note(outcome) + _advisory_note(outcome))
+            state = resp.get("delivery_state") if isinstance(resp.get("delivery_state"), str) else outcome.get("delivery_state")
+            # trap: injected:true from a far relay only means the Muse adapter wrote its queue; only delivered-native is a native hand-off, and neither is seen.
+            word = "handed" if (not muse or state == "delivered-native") else "queued"
+            print(_sender_line(word, shown, resp) + ("" if muse else _reached_note(resp))
+                  + (f" ({_muse_state(resp, outcome)})" if muse and state not in ("delivered-native", "queued-until-next-turn") else "")
+                  + _route_note(outcome) + _advisory_note(outcome))
         elif _muse_target(resp):
-            print(f"sent to {shown}: {_muse_state(resp)}" + _advisory_note(outcome))
+            native = resp.get("delivery_state") == "delivered-native"
+            print(_sender_line("handed" if native else "queued", shown, resp)
+                  + (f" ({_muse_state(resp)})" if resp.get("delivery_state") not in ("delivered-native", "queued-until-next-turn") else "")
+                  + _advisory_note(outcome))
+        elif resp.get("channel") == "agent-inbox":
+            print(_sender_line("queued", shown, resp) + _advisory_note(outcome))
         else:
             print(f"sent to {shown}" + _reached_note(resp) + _advisory_note(outcome))
     else:
-        print(f"unconfirmed: router gave no delivery receipt for {a.to}; the message may have been delivered, "
+        print(f"unconfirmed: router gave no delivery receipt for {a.to}; the message may have reached it, "
               "check before resending", file=sys.stderr)
     return 0
 

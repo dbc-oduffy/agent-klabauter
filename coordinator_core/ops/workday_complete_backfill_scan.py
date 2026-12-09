@@ -584,8 +584,8 @@ _NO_ANCHOR_VALUES = frozenset({"", "none", "null"})
 
 
 def _day_anchor_tokens(root: str, day: str) -> Dict[str, List[str]]:
-    """Map each `archive/daily-summaries/<day>*.md` path to its live anchor
-    token (empty list when the file carries none or a none/null value)."""
+    """Map daily summary paths to their recorded coverage anchors."""
+    from coordinator_core.frontmatter.primitives import read_fm_field, split_frontmatter
     from coordinator_core.ops.changelog_ops import _recorded_anchor_sha
 
     found: Dict[str, List[str]] = {}
@@ -597,7 +597,14 @@ def _day_anchor_tokens(root: str, day: str) -> Dict[str, List[str]]:
             found[path] = []
             continue
         tok = _recorded_anchor_sha(text)
-        found[path] = [tok] if tok and tok.lower() not in _NO_ANCHOR_VALUES else []
+        anchors = [tok] if tok and tok.lower() not in _NO_ANCHOR_VALUES else []
+        frontmatter = split_frontmatter(text)
+        refs = read_fm_field(frontmatter.fm_text, "covered_ref_tips") if frontmatter else None
+        if refs and refs.startswith("[") and refs.endswith("]"):
+            tips = [tip.strip() for tip in refs[1:-1].split(",")]
+            if all(re.fullmatch(r"[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}", tip) for tip in tips):
+                anchors.extend(tips)
+        found[path] = anchors
     return found
 
 
@@ -640,15 +647,6 @@ def _commit_buckets(
             if first <= owner <= last:
                 buckets.setdefault(owner, []).append((ts, parts[1]))
     return buckets
-
-
-def _tips_of(buckets: Dict[str, List[Tuple[int, str]]], days: List[str]) -> Dict[str, str]:
-    tips: Dict[str, str] = {}
-    for day in days:
-        tip, _oldest = _tip_and_oldest(buckets.get(day, []))
-        if tip:
-            tips[day] = tip
-    return tips
 
 
 def _parent_graph(root: str, refs: List[str], anchors: List[str], since_day: str) -> Dict[str, List[str]]:
@@ -730,10 +728,10 @@ def _tip_gap_days(
     extra_tokens: Tuple[str, ...] = (),
     resolved_out: Optional[Dict[str, Optional[str]]] = None,
 ) -> Set[str]:
-    """Existence-covered days whose every resolvable summary anchor is a strict
-    ancestor of the day's union tip. Warns on stderr for a covered day with no
-    resolvable anchor. Spawns a fixed number of git processes (at most four,
-    counting the caller's `for-each-ref`) independent of `len(covered_days)`.
+    """Days with reachable commits absent from every summary anchor's history.
+
+    A day's commits can be spread across divergent refs. Reused summaries from
+    multiple branches jointly cover them. The ancestry read is shared across days.
     `extra_tokens` ride the same one `cat-file` resolution; the full token map
     lands in `resolved_out` when given."""
     if not covered_days:
@@ -754,7 +752,6 @@ def _tip_gap_days(
         shas = {resolved.get(t) for toks in files.values() for t in toks}
         day_anchors[day] = {s for s in shas if s}
 
-    tips = _tips_of(buckets, covered_days)
     graph: Optional[Dict[str, List[str]]] = None
     closures: Dict[str, Set[str]] = {}
 
@@ -775,8 +772,8 @@ def _tip_gap_days(
 
     gaps: Set[str] = set()
     for day in covered_days:
-        tip = tips.get(day)
-        if tip is None:
+        commits = {sha for _, sha in buckets.get(day, [])}
+        if not commits:
             continue
         anchors = day_anchors[day]
         if not anchors:
@@ -787,14 +784,22 @@ def _tip_gap_days(
                 file=sys.stderr,
             )
             continue
-        if tip in anchors:
+        missing = commits - anchors
+        if not missing:
             continue
         if graph is None:
             floor = _date_minus(min(covered_days), 2)
             all_anchors = sorted({a for s in day_anchors.values() for a in s})
             graph = _parent_graph(root, refs, all_anchors, floor or min(covered_days))
-        tip_closure = closure(tip)
-        if all(a in tip_closure for a in anchors):
+            if not graph:
+                print("workday_complete_backfill_scan: WARN commit ancestry unavailable", file=sys.stderr)
+        if not graph:
+            continue
+        for anchor in anchors:
+            missing.difference_update(closure(anchor))
+            if not missing:
+                break
+        if missing:
             gaps.add(day)
     return gaps
 

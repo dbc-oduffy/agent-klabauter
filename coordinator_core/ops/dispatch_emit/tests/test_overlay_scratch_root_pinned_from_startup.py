@@ -135,3 +135,85 @@ def test_child_without_the_pins_resolves_scratch_outside_the_holder(tmp_path, cl
     rows = _spawn(root, env, tmp_path / "probe-out", basetemp)
 
     assert all(not _under(r["scratch_root"], tmp / "child-scratch") for r in rows), rows
+
+
+_PROBE_PLUGIN = '''\
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from coordinator_core import run_scratch
+
+OUT = Path(os.environ["PROBE_OUT"])
+
+
+def _record(stage):
+    scratch, build = run_scratch.scratch_root(), run_scratch.build_root()
+    row = {"stage": stage, "scratch_root": str(scratch), "build_root": str(build),
+           "scratch_exists": scratch.is_dir(), "build_exists": build.is_dir()}
+    with OUT.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\\n")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    _record("configure")
+
+
+def pytest_collection_modifyitems(config, items):
+    _record("collection")
+'''
+
+_REPO_ROOT = Path(run_scratch.__file__).resolve().parents[1]
+_REPO_TEST = "coordinator_core/tests/test_run_scratch_contract.py"
+
+
+def _spawn_in_repo(tmp_path: Path, env: dict) -> list:
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    (plugins / "scratch_probe_plugin.py").write_text(_PROBE_PLUGIN, encoding="utf-8")
+    out = tmp_path / "repo-probe-out"
+    env = {**env, "PROBE_OUT": str(out), "PYTHONPATH": os.pathsep.join([str(plugins), str(_REPO_ROOT)])}
+    argv = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+            "-p", "scratch_probe_plugin", "-c", str(_REPO_ROOT / "pyproject.toml"), "--rootdir", str(_REPO_ROOT), _REPO_TEST]
+    done = subprocess.run(argv, cwd=_REPO_ROOT, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert [r["stage"] for r in rows] == ["configure", "collection"], rows
+    return rows
+
+
+def test_root_conftest_assigns_a_session_owned_root_before_collection_when_no_pin_is_set(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in _PIN_KEYS[:2]}
+    env["MACHINE_LOCAL_PATHS_SCRATCH_ROOT"] = os.environ["MACHINE_LOCAL_PATHS_SCRATCH_ROOT"]
+    configured_root = Path(os.environ["MACHINE_LOCAL_PATHS_SCRATCH_ROOT"])
+
+    rows = _spawn_in_repo(tmp_path, env)
+
+    session_parent = configured_root / _REPO_ROOT.name / "pytest-session"
+    for row in rows:
+        assert _under(row["scratch_root"], session_parent), row
+        assert _under(row["build_root"], session_parent), row
+        assert row["scratch_exists"] and row["build_exists"], row
+    claim_dirs = {session_parent / Path(row["scratch_root"]).resolve().relative_to(session_parent.resolve()).parts[0]
+                  for row in rows}
+    assert len(claim_dirs) == 1, claim_dirs
+    assert not next(iter(claim_dirs)).exists(), "this session's claim is released at exit"
+
+
+def test_root_conftest_leaves_a_startup_pin_alone(tmp_path):
+    pinned = tmp_path / "child-scratch"
+    env = {**os.environ,
+           run_scratch.SCRATCH_PIN_ENV: str(pinned / "scratch"),
+           run_scratch.BUILD_PIN_ENV: str(pinned / "build")}
+    (pinned / "scratch").mkdir(parents=True)
+    (pinned / "build").mkdir()
+
+    rows = _spawn_in_repo(tmp_path, env)
+
+    for row in rows:
+        assert Path(row["scratch_root"]) == pinned / "scratch", row
+        assert Path(row["build_root"]) == pinned / "build", row
+    assert not (Path(os.environ["MACHINE_LOCAL_PATHS_SCRATCH_ROOT"]) / _REPO_ROOT.name / "pytest-session").exists()

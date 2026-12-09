@@ -68,6 +68,7 @@ QUEUE_FLAG = "queue"
 BASELINE_DIRTY_KEY = "baseline_dirty"
 MINTED_KEY = "minted"
 SWEEP_FLAG = "sweep"
+SWEEP_ONLY_FLAG = "sweep-only"
 # Twinned by grind_rows run-record --sweep (the record) and grind_compose's run close (the hand-back).
 SWEEP_FAILED_HEAD = "drain sweep did not complete"
 RUN_RECORD_REQUIRED = ("profile", "run_id", "counts", "spend", "handed_back", "halted")

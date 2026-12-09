@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Idle live-delivery doorbell for an agy conversation: agy runs it as a background command.
+"""Idle live doorbell for an agy conversation: agy runs it as a background command.
 
 It blocks on `<state_dir()>/<conv>.doorbell/` (beside the leg's `<conv>.queue.jsonl`), claims the first
 `<id>.msg` by os.replace to `<id>.rung`, prints the message text, the sender's reply command and the
@@ -72,7 +72,7 @@ def claim_next(ddir) -> "Path | None":
         return None
     for _mtime, name in msgs:
         rung = ddir / (name[:-len(".msg")] + ".rung")
-        if rung.exists():  # the backstop already injected this id; drop the late message
+        if rung.exists():  # the backstop already printed this id; drop the late message
             try:
                 os.unlink(ddir / name)
             except OSError:
@@ -82,7 +82,7 @@ def claim_next(ddir) -> "Path | None":
             os.replace(ddir / name, rung)
         except OSError:  # a peer (the PreInvocation backstop) won the claim, or the file is mid-write
             continue
-        try:  # the rung's mtime is the claim time: the backstop re-delivers a claim never printed
+        try:  # the rung's mtime is the claim time: the backstop re-prints a claim never printed
             os.utime(rung)
         except OSError:
             pass
@@ -91,7 +91,7 @@ def claim_next(ddir) -> "Path | None":
 
 
 def mark_printed(rung) -> None:
-    """Rewrite the claimed `.rung` as `{"printed": true}` once its text reached stdout; the backstop reads that as delivered."""
+    """Rewrite the claimed `.rung` as `{"printed": true}` once its text was printed to stdout; the backstop reads that as printed. Ringing is `queued`: this writes no seen receipt."""
     tmp = rung.with_name(rung.name + ".tmp")
     try:
         tmp.write_text(json.dumps({"printed": True}), encoding="utf-8")

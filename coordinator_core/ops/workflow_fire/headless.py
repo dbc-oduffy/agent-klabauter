@@ -22,7 +22,8 @@ from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
-from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
+from coordinator_core.ops.workflow_fire.wait import (
+    DEFAULT_TIMEOUT_S, LANDED_VERIFY_INDETERMINATE, LANDED_VERIFY_INDETERMINATE_EXIT)
 
 
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -424,9 +425,11 @@ def _land(result, script: str, repo: Path, *, artifacts: Path | None = None, tim
 
 def _notify(record_path: Path, record: dict) -> dict:
     """Use workflow_fire's existing locked, stable-ID notification path."""
+    from coordinator_core.ops.workflow_fire import completion
     from coordinator_core.ops.workflow_fire.notify import refresh_record
 
-    return refresh_record(record_path, record)
+    refreshed = refresh_record(record_path, record)
+    return completion.start_if_due(record_path, refreshed)
 
 
 def _journal_event(event):
@@ -1386,6 +1389,28 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     return receipt
 
 
+def _landed_verify_indeterminate(result, landing) -> str | None:
+    """The verify-class halt reason when the product committed and the result's halt is tests-not-run,
+    criterion indeterminate/not_run, or a manifest with no test target; None for any other halt or no commit."""
+    if not (isinstance(landing, dict) and landing.get('sha') and landing.get('committed') is True):
+        return None
+    if not isinstance(result, dict):
+        return None
+    from coordinator_core.ops.dispatch_emit.ask_compose import HALT_TESTS_NOT_RUN
+
+    halted = result.get('halted')
+    if isinstance(halted, dict):
+        halted = halted.get('halted')
+    if halted == HALT_TESTS_NOT_RUN:
+        return HALT_TESTS_NOT_RUN
+    if result.get('criterion_status') in ('indeterminate', 'not_run'):
+        return 'criterion_status ' + result['criterion_status']
+    manifest = result.get('manifest')
+    if isinstance(manifest, dict) and manifest.get('no_test_target'):
+        return 'no_test_target'
+    return None
+
+
 def _result_failure(value, *, landing: bool = False) -> str | None:
     """Recognize engine failure envelopes, rather than grep arbitrary task data.
 
@@ -2228,8 +2253,13 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         record.update(landing=landing)
         failure = _result_failure(result) or _result_failure(landing, landing=True)
         if failure:
-            raise RuntimeError(failure)
-        record.update(exit_code=0, outcome='clean', outcome_basis='headless workflow returned and terminal action accepted')
+            unverified = None if _result_failure(landing, landing=True) else _landed_verify_indeterminate(result, landing)
+            if unverified is None:
+                raise RuntimeError(failure)
+            record.update(exit_code=LANDED_VERIFY_INDETERMINATE_EXIT, outcome=LANDED_VERIFY_INDETERMINATE,
+                          outcome_basis=f'product landed; verify indeterminate: {unverified}; {failure}')
+        else:
+            record.update(exit_code=0, outcome='clean', outcome_basis='headless workflow returned and terminal action accepted')
     except Exception as exc:
         record.update(exit_code=1, outcome='failed', error=f'{type(exc).__name__}: {exc}', outcome_basis='headless executor error')
         journal({'type': 'failed', 'error': record['error']})

@@ -669,6 +669,7 @@ def main():
     scratch_parent.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="host-guard-cost-probe-", dir=scratch_parent))
     start_cwd = os.getcwd()
+    saved_env = dict(os.environ)
     try:
         # Rows that carry no cwd (agy, the shim import) resolve the session hub from the process cwd.
         process_cwd = work / "process-cwd"
@@ -708,6 +709,8 @@ def main():
             print(json.dumps(imp))
         return 0
     finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
         os.chdir(start_cwd)
         shutil.rmtree(work, ignore_errors=True)
 

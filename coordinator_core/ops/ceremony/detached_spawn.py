@@ -83,7 +83,6 @@ the read/clear half of the surfacing mechanism:
 
 from __future__ import annotations
 
-import logging
 import os
 import shutil
 import subprocess
@@ -326,6 +325,14 @@ def _darwin_launchctl_exe() -> str | None:
     return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
 
 
+def _posix_nice_exe() -> str | None:
+    """Absolute path of the POSIX `nice` utility, or None when it is not installed."""
+    for cand in (os.path.join(os.sep, "usr", "bin", "nice"), shutil.which("nice")):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
 def spawn_detached(
     repo_root: str,
     script_path: str,
@@ -342,9 +349,10 @@ def spawn_detached(
 
     `low_priority=True` starts a CPU-bound child below the parent's priority so it cannot
     starve a latency-sensitive caller: Windows ORs BELOW_NORMAL_PRIORITY_CLASS into the
-    creation flags; POSIX calls `os.setpriority(PRIO_PROCESS, pid, 10)` after `Popen`
-    returns (never `preexec_fn`, unsafe in a multithreaded parent). A failed renice
-    logs a warning and the spawn still succeeds.
+    creation flags; POSIX prefixes the target argv with `nice -n 10`, so the child exec
+    chain lowers its own priority before the target runs (no post-spawn `setpriority`
+    that can EPERM, and no `preexec_fn`, unsafe in a multithreaded parent). Without a
+    `nice` binary the child runs at normal priority and the spawn still succeeds.
 
     `stderr_path`, when given, receives the child's stderr (file truncated per spawn) so a
     death before the child's own guard leaves a tail; an unopenable path falls back to DEVNULL.
@@ -441,6 +449,10 @@ def spawn_detached(
         paths = sysconfig.get_paths()
         for key in dict.fromkeys((paths["purelib"], paths["platlib"])):
             child_env["PYTHONPATH"] += os.pathsep + key
+    if low_priority and posix:
+        nice_exe = _posix_nice_exe()
+        if nice_exe is not None:
+            argv = [nice_exe, "-n", str(_POSIX_NICE_VALUE), *argv]
     if resolved_path.parent.name == "warm" and _darwin_lacks_graphic_session():
         launchctl = _darwin_launchctl_exe()
         if launchctl is not None and hasattr(os, "getuid"):
@@ -459,7 +471,7 @@ def spawn_detached(
         except OSError:
             stderr_fh = None
     try:
-        proc = subprocess.Popen(
+        subprocess.Popen(
             argv,
             cwd=repo_root,
             env=child_env,
@@ -469,13 +481,6 @@ def spawn_detached(
             close_fds=True,
             **popen_kwargs,
         )
-        if low_priority and posix:
-            try:
-                os.setpriority(os.PRIO_PROCESS, proc.pid, _POSIX_NICE_VALUE)
-            except Exception as exc:  # noqa: BLE001 -- a failed renice never fails the spawn
-                logging.getLogger(__name__).warning(
-                    "could not lower priority of detached child %s: %s", proc.pid, exc
-                )
     except Exception as exc:  # noqa: BLE001 -- helper contract is "never raise into caller"
         _log_spawn_failure(repo_root, script_path, args, exc)
         return False

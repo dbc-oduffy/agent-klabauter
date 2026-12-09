@@ -92,6 +92,14 @@ FIRE_RETRY_FIRST_S = 30.0
 FIRE_RETRY_MAX_S = 300.0
 PREDECESSOR_HOLD_CAP = 15
 PREDECESSOR_BACKOFF_MAX_S = 3600.0
+#: `recovery_obstruction` kind for a run under an active `run.hold`: a stop like "terminal" (the entry is cancelled
+#: and recorded, never launched), but temporary, so a caller that closes a flag on "terminal" must not close it.
+HELD_KIND = "held"
+_STOP_KINDS = ("terminal", HELD_KIND)
+#: `recovery_obstruction` kind for a run whose `held.json` cannot be read: a retryable wait (no launch, no retire,
+#: never counted toward the predecessor-never-cleared cap), distinct from held and terminal.
+HOLD_UNREADABLE_KIND = "hold-unreadable"
+_SHORT_BACKOFF_KINDS = ("owner", HOLD_UNREADABLE_KIND)
 PREDECESSOR_NEVER_CLEARED = "predecessor_never_cleared"
 
 Evaluate = Callable[[dict], dict]
@@ -300,7 +308,12 @@ def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor
     from coordinator_core.warm.live_runs import run_owner_holds
 
     marker = halted_run.read_strict(record_dir(root, predecessor)) or {}
+    held = unreadable = None
     stop = unlanded_ask._fresh_stop(root, predecessor, {})
+    if stop == unlanded_ask.HELD:
+        held, stop = predecessor, None
+    elif stop == unlanded_ask.HOLD_UNREADABLE:
+        unreadable, stop = predecessor, None
     if stop and stop not in ("abandoned", "retracted"):
         return "terminal", stop
     if marker.get("halted") == run_cancel.CANCELLED:
@@ -310,12 +323,23 @@ def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor
         return "terminal", info["status"]
     if successor and successor != predecessor:
         stop = unlanded_ask._fresh_stop(root, successor, {})
-        if stop:
+        if stop == unlanded_ask.HELD:
+            held = held or successor
+        elif stop == unlanded_ask.HOLD_UNREADABLE:
+            unreadable = unreadable or successor
+        elif stop:
             return "terminal", stop
     key = "sizing:" + sizing
     closed = _stale_reason(root, key)
     if closed:
         return "terminal", closed
+    if held:
+        hold = unlanded_ask._run_hold(root, held)
+        who = f" by {hold.holder_session}; releases when: {hold.release_condition}" if hold else ""
+        return HELD_KIND, f"{unlanded_ask.HELD}: run {held} is held{who}"
+    if unreadable:
+        detail = unlanded_ask._hold_state(root, unreadable).detail
+        return HOLD_UNREADABLE_KIND, f"{unlanded_ask.HOLD_UNREADABLE}: run {unreadable} held.json {detail}; retried on the next sweep"
     if predecessor != successor and (run_owner_holds(root, predecessor) or halted_run.fire_live(root, predecessor)):
         return "owner", predecessor
     live = _live_token_run(root, key, {successor} if successor else set())
@@ -722,7 +746,7 @@ def _predecessor_terminal(root: Path, predecessor: str, since: float) -> Optiona
 
     stop = unlanded_ask._fresh_stop(root, predecessor, {})
     if stop is not None:
-        return stop if stop not in ("landed", "complete", "unsafe-run-id") else None
+        return stop if stop not in ("landed", "complete", "unsafe-run-id", unlanded_ask.HELD, unlanded_ask.HOLD_UNREADABLE) else None
     marker = record_dir(root, predecessor) / halted_run.HALTED_FILE
     try:
         with marker.open("rb") as stream:
@@ -1500,7 +1524,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                         obstruction = ("terminal", disposition)
                     elif (
                         disposition == "halted"
-                        and (not obstruction or obstruction[0] != "terminal")
+                        and (not obstruction or obstruction[0] not in _STOP_KINDS)
                         and _same_handle_recovery_script(root, run_id, script, parsed)
                     ):
                         refusal = _same_handle_halt_refusal(root, header, parsed, script)
@@ -1517,9 +1541,10 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                         stop = _predecessor_terminal(root, predecessor, since) if predecessor != run_id else None
                         prior_holds = max(int(header.get("held_count") or 0), int(header.get("fire_attempts") or 0))
                         holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
-                        terminal = obstruction and obstruction[0] == "terminal"
-                        blocked = predecessor_gate and predecessor_gate[0] != "terminal" and not terminal
-                        if stop or (blocked and holds >= PREDECESSOR_HOLD_CAP):
+                        terminal = obstruction and obstruction[0] in _STOP_KINDS
+                        blocked = predecessor_gate and predecessor_gate[0] not in _STOP_KINDS and not terminal
+                        capped = blocked and predecessor_gate[0] != HOLD_UNREADABLE_KIND and holds >= PREDECESSOR_HOLD_CAP
+                        if stop or capped:
                             for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
                                 header.pop(field, None)
                             retired = _predecessor_disposition(header, predecessor, holds)
@@ -1529,12 +1554,13 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                             _notify_predecessor_retired(repo, sid, retired, payload, minted=True)
                             return False
                         if blocked:
-                            header["held_count"] = holds
-                            ceiling = FIRE_RETRY_MAX_S if obstruction[0] == "owner" else PREDECESSOR_BACKOFF_MAX_S
+                            if predecessor_gate[0] != HOLD_UNREADABLE_KIND:
+                                header["held_count"] = holds
+                            ceiling = FIRE_RETRY_MAX_S if obstruction[0] in _SHORT_BACKOFF_KINDS else PREDECESSOR_BACKOFF_MAX_S
                             hold_delay = _backoff(holds, ceiling)
                     if not obstruction:
                         return True
-                    if obstruction[0] == "terminal":
+                    if obstruction[0] in _STOP_KINDS:
                         if protected:
                             raise _Ambiguous(f"existing launch evidence; {obstruction[1]}")
                         header.pop("recovery_launch_claim", None)
@@ -2449,7 +2475,12 @@ def run(
                     stop = _predecessor_terminal(root, predecessor, float(header.get("spooled_at") or 0))
                     prior_holds = int(header.get("held_count") or 0)
                     holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
-                    if stop or (obstruction and obstruction[0] != "terminal" and holds >= PREDECESSOR_HOLD_CAP):
+                    if stop or (
+                        obstruction
+                        and obstruction[0] not in _STOP_KINDS
+                        and obstruction[0] != HOLD_UNREADABLE_KIND
+                        and holds >= PREDECESSOR_HOLD_CAP
+                    ):
                         retired = _predecessor_disposition(header, predecessor, holds)
                         _rewrite(path, retired, payload)
                         if not record.withdraw(
@@ -2460,11 +2491,12 @@ def run(
                         _notify_predecessor_retired(repo_root, sid, retired, payload, minted=False)
                         counts["withdrawn"] += 1
                         continue
-                if obstruction and (obstruction[0] != "terminal" or protected):
-                    holds = min(int(header.get("held_count") or 0) + 1, PREDECESSOR_HOLD_CAP)
-                    ceiling = FIRE_RETRY_MAX_S if obstruction[0] == "owner" else PREDECESSOR_BACKOFF_MAX_S
+                if obstruction and (obstruction[0] not in _STOP_KINDS or protected):
+                    prior = int(header.get("held_count") or 0)
+                    holds = min(prior + 1, PREDECESSOR_HOLD_CAP)
+                    ceiling = FIRE_RETRY_MAX_S if obstruction[0] in _SHORT_BACKOFF_KINDS else PREDECESSOR_BACKOFF_MAX_S
                     _rewrite(path, _held_notice(repo_root, sid, {
-                        **header, "held_count": holds, "next_attempt_at": clock + _backoff(holds, ceiling),
+                        **header, "held_count": prior if obstruction[0] == HOLD_UNREADABLE_KIND else holds, "next_attempt_at": clock + _backoff(holds, ceiling),
                         "recovery_wait": {"owner": obstruction[1], "cause": obstruction[0]},
                     }, payload, f"{obstruction[0]}: {obstruction[1]}", clock), payload)
                     record.release(repo_root, sid)

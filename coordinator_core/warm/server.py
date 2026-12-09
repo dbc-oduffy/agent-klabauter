@@ -3240,6 +3240,47 @@ def _is_hook_prefixed(method: Any) -> bool:
 #: Short ops that take a reserved slot like a hook, so heavy wedged holders cannot starve them.
 _LIGHT_MUTATING_OPS = frozenset({"memo.send", "ping", "groupem.roll_call", "groupem.roll_call_status"})
 
+#: Ops whose body runs a pytest subprocess: they take the long-op lane, never a dispatch-pool slot.
+_LONG_OP_OPS = frozenset(
+    {
+        "review.reverify",
+        "dispatch.test_leg",
+        "cutover.gate",
+        "repo_setup.copy_console_subprocess_tripwire",
+    }
+)
+
+#: Lane keys of the pool lifecycle helpers. The dispatch and guard lanes keep their bool keys
+#: (False / True) so a caller passing the historical `guard` flag still addresses the same lane.
+_LANE_DISPATCH = False
+_LANE_GUARD = True
+_LANE_LONG_OP = "long_op"
+
+
+def _is_long_op(method: Any) -> bool:
+    """True for a `_LONG_OP_OPS` member: runs on the long-op pool, off the dispatch pool."""
+    return isinstance(method, str) and method in _LONG_OP_OPS
+
+
+def _long_op_pool_workers() -> int:
+    """Worker count of the long-op pool; also the size of its admission gate. Half the dispatch
+    pool, at least 2."""
+    return max(2, int(DISPATCH_PROCESS_POOL_SIZE) // 2)
+
+
+def _long_op_pool_applies(ctx_state: Mapping) -> bool:
+    """Long ops get their own pool on a context that owns one, unless its heavy pool was replaced
+    by a non-process stand-in and no long-op pool was injected beside it."""
+    if "_long_op_pool_lock" not in ctx_state:
+        return False
+    heavy = ctx_state.get("_dispatch_pool")
+    return (
+        ctx_state.get("_long_op_pool") is not None
+        or heavy is None
+        or isinstance(heavy, concurrent.futures.ProcessPoolExecutor)
+    )
+
+
 #: Light ops that never take a dispatch claim: a claim create on a stalled svc dir would park the
 #: pool worker, and these ops have no withdrawal guarantee to arbitrate.
 _CLAIMLESS_OPS = frozenset({"ping"})
@@ -5364,6 +5405,8 @@ def _serve_line(
     rearm_spool_drain: Callable[[Any], None] = lambda repo_root: None,
     engine_root: Optional[Path] = None,
     transport_stream: Any = None,
+    legacy_token: Optional[str] = None,
+    server_token: Optional[str] = None,
 ) -> None:
     """Process one request frame for one connection: write exactly one
     response frame (or delegate that write to `warm.skew.evict_on_skew`'s
@@ -5484,6 +5527,16 @@ def _serve_line(
 
     if client_token is None:
         _write_and_release(_untrusted_caller_response(request_id))
+        return
+
+    # invariant: answered before the swap-window and eviction branches, so an old-derivation
+    # token never evicts this server; the stop ask keeps its evict path.
+    if (
+        legacy_token is not None
+        and client_token == legacy_token
+        and msg.get("method") != _STOP_PROBE_METHOD
+    ):
+        _write_and_release(_token_skew_reply_for(server_token or "")(request_id, client_token))
         return
 
     # A publish swap window: this pair keeps evaluating the requests bound to its own generation
@@ -5737,6 +5790,8 @@ def _handle_connection(
     rearm_spool_drain: Callable[[Any], None] = lambda repo_root: None,
     already_entered: bool = False,
     engine_root: Optional[Path] = None,
+    legacy_token: Optional[str] = None,
+    server_token: Optional[str] = None,
 ) -> None:
     """One connection's request/response lifecycle, run on its own thread.
 
@@ -5834,6 +5889,8 @@ def _handle_connection(
             rearm_spool_drain=rearm_spool_drain,
             engine_root=engine_root,
             transport_stream=io,
+            legacy_token=legacy_token,
+            server_token=server_token,
         )
     finally:
         _exit_once()
@@ -5955,9 +6012,15 @@ def _refuse_while_draining(conn: Any, *, server_sha: Optional[str]) -> None:
             pass
 
 
-def _refuse_over_io(io: Any, server_sha: Optional[str]) -> None:
+def _refuse_over_io(
+    io: Any,
+    server_sha: Optional[str],
+    *,
+    token_skew: Optional[Callable[[Any, str], dict]] = None,
+) -> None:
     """Read one request line from `io` and write the determinate ENGINE_SKEW answer (or the frame
-    error / untrusted-caller answer) back, without dispatching."""
+    error / untrusted-caller answer) back, without dispatching. `token_skew`, when given,
+    builds the answer for a tokened frame in place of ENGINE_SKEW."""
     line = io.readline()
     if not line:
         return
@@ -5970,13 +6033,20 @@ def _refuse_over_io(io: Any, server_sha: Optional[str]) -> None:
         client_token = msg.get("_engine_token")
         if client_token is None:
             response = _untrusted_caller_response(request_id)
+        elif token_skew is not None:
+            response = token_skew(request_id, client_token)
         else:
             response = skew.build_skew_response(request_id, server_sha, client_token)
     io.write(_encode(response))
     io.flush()
 
 
-def _refuse_pipe_while_draining(handle: int, *, server_sha: Optional[str]) -> None:
+def _refuse_pipe_while_draining(
+    handle: int,
+    *,
+    server_sha: Optional[str],
+    token_skew: Optional[Callable[[Any, str], dict]] = None,
+) -> None:
     """Windows counterpart of `_refuse_while_draining`: a client that connected to a pipe instance
     after `close_listener` is answered ENGINE_SKEW, never closed with zero bytes.
 
@@ -6005,7 +6075,7 @@ def _refuse_pipe_while_draining(handle: int, *, server_sha: Optional[str]) -> No
         try:
             io = _wrap_handle(handle)
             timer.start()
-            _refuse_over_io(io, server_sha)
+            _refuse_over_io(io, server_sha, token_skew=token_skew)
         except Exception:  # noqa: BLE001 -- a late caller must never cost a thread
             pass
         finally:
@@ -6150,6 +6220,11 @@ class _DrainTrigger:
         last drain ended, so an entry a drain failed and rewrote never re-arms it; a request's start compares against
         when it began, retrying such entries. `force` (the idle tick: a held entry released, or a fire retry due) skips
         the mtime re-arm test, which sees pending entries and never a `.minted` retry."""
+        if force:
+            from coordinator_core.warm.recovery_roots import idle_eligible
+
+            if not idle_eligible(Path(repo_root)):
+                return
         key = str(repo_root)
         with self._lock:
             now = self._clock()
@@ -6172,7 +6247,7 @@ class _DrainTrigger:
             self._running.add(key)
             self._last_start[key] = now
             self._last_continuation_check[key] = now
-        _spawn_background(self._drain, key, repo_root, now)
+        _spawn_background(self._drain, key, repo_root, now, force)
 
     def maintain_fire_owners(self, repo_roots: Any) -> None:
         with self._lock:
@@ -6203,14 +6278,215 @@ class _DrainTrigger:
 
         return continuation_fire.has_owed(repo_root, now)
 
-    def _drain(self, key: str, repo_root: Any, started: float) -> None:
+    def _drain(self, key: str, repo_root: Any, started: float, force: bool = False) -> None:
         try:
+            if force:
+                from coordinator_core.warm.recovery_roots import idle_eligible
+
+                if not idle_eligible(Path(repo_root)):
+                    return
             _run_ask_spool_drain(repo_root)
         finally:
             with self._lock:
                 if self._last_start.get(key) == started:
                     self._running.discard(key)
                     self._last_end[key] = self._clock()
+
+
+def _token_skew_reply_for(server_token: str) -> Callable[[Any, str], dict]:
+    """The typed token-skew answer builder for a client whose token derives from `_engine_stamp`."""
+
+    def _reply(request_id: Any, client_token: str) -> dict:
+        return skew.build_token_skew_response(
+            request_id,
+            client_token=client_token,
+            server_token=server_token,
+            client_derivation=skew.TOKEN_DERIVATION_LEGACY_STAMP,
+            server_derivation=skew.TOKEN_DERIVATION_SOURCE_HEAD,
+        )
+
+    return _reply
+
+
+def _refuse_token_skew(conn: Any, reply: Callable[[Any, str], dict]) -> None:
+    """Answer one alias-endpoint connection with the typed token-skew reply. Never raises."""
+    io = None
+    try:
+        conn.settimeout(_DRAIN_REFUSAL_READ_SECS)
+        io = _wrap_socket(conn)
+        _refuse_over_io(io, None, token_skew=reply)
+    except Exception:  # noqa: BLE001 -- an old bridge must never cost the alias thread
+        pass
+    finally:
+        try:
+            (io if io is not None else conn).close()
+        except OSError:
+            pass
+
+
+class _TokenSkewAlias:
+    """The legacy-derivation endpoint, bound beside the real one and serving typed refusals only.
+
+    An old bridge dials `<legacy token>.sock` / the legacy pipe name; without this it finds
+    nothing and reads as a timeout. This never dispatches, never counts in flight and never
+    triggers eviction. `close()` is idempotent and never raises."""
+
+    def __init__(self, *, listen_socket: Any = None, path: Optional[Path] = None) -> None:
+        self._sock = listen_socket
+        self._path = path
+        self._identity = election.socket_identity(path) if path is not None else None
+        self._closed = threading.Event()
+
+    def closed(self) -> bool:
+        return self._closed.is_set()
+
+    def close(self) -> None:
+        self._closed.set()
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if self._path is not None:
+            election.unlink_if_owned(self._path, self._identity)
+
+
+def _bind_token_skew_alias_unix(
+    repo_root: Path, legacy_token: str, server_token: str
+) -> Optional[_TokenSkewAlias]:
+    import errno as _errno
+    import socket as _socket
+
+    path = election.socket_path(legacy_token, engine_clone=repo_root)
+    election.ensure_private_dir(path.parent, base=breadcrumb.runtime_base())
+    sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    bound = False
+    try:
+        try:
+            sock.bind(str(path))
+        except OSError as exc:
+            if exc.errno != _errno.EADDRINUSE:
+                raise
+            if not election.reclaim_stale_socket(path):
+                print(
+                    f"[warm-server] token-skew alias {path.name} is owned by another server; skipping",
+                    file=sys.stderr,
+                )
+                sock.close()
+                return None
+            sock.bind(str(path))
+        bound = True
+        os.chmod(path, 0o600)
+        sock.listen(election.UNIX_LISTEN_BACKLOG)
+    except OSError as exc:
+        print(f"[warm-server] token-skew alias not bound: {exc!r}", file=sys.stderr)
+        try:
+            sock.close()
+        except OSError:
+            pass
+        if bound:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        return None
+    alias = _TokenSkewAlias(listen_socket=sock, path=path)
+    reply = _token_skew_reply_for(server_token)
+
+    def _accept_loop() -> None:
+        while True:
+            try:
+                conn, _ = sock.accept()
+            except OSError:
+                return
+            threading.Thread(
+                target=_refuse_token_skew,
+                args=(conn, reply),
+                daemon=True,
+                name="warm-token-skew-refusal",
+            ).start()
+
+    threading.Thread(target=_accept_loop, daemon=True, name="warm-token-skew-alias").start()
+    return alias
+
+
+def _bind_token_skew_alias_pipe(
+    repo_root: Path, legacy_token: str, server_token: str, sid: str
+) -> Optional[_TokenSkewAlias]:
+    import ctypes
+    import _winapi
+
+    from coordinator_core.warm.election import _PIPE_READMODE_BYTE, _build_security_attributes
+
+    name = election.pipe_name(legacy_token, engine_clone=repo_root, user_sid=sid)
+    security_attributes = _build_security_attributes(sid)
+    try:
+        first = _winapi.CreateNamedPipe(
+            name,
+            _winapi.PIPE_ACCESS_DUPLEX | _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE,
+            _winapi.PIPE_TYPE_MESSAGE | _PIPE_READMODE_BYTE | _winapi.PIPE_WAIT,
+            _winapi.PIPE_UNLIMITED_INSTANCES,
+            _PIPE_BUFFER_BYTES,
+            _PIPE_BUFFER_BYTES,
+            0,
+            ctypes.addressof(security_attributes),
+        )
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == election.ERROR_ACCESS_DENIED:
+            print(
+                f"[warm-server] token-skew alias pipe {name} is owned by another server; skipping",
+                file=sys.stderr,
+            )
+        else:
+            print(f"[warm-server] token-skew alias not bound: {exc!r}", file=sys.stderr)
+        return None
+    alias = _TokenSkewAlias()
+    reply = _token_skew_reply_for(server_token)
+
+    def _accept_loop() -> None:
+        handle = first
+        while not alias.closed():
+            try:
+                _connect_pipe(handle)
+            except OSError:
+                _close_handle(handle)
+                return
+            try:
+                nxt: Optional[int] = _create_pipe_instance(name, sid)
+            except OSError:
+                nxt = None
+            _refuse_pipe_while_draining(handle, server_sha=None, token_skew=reply)
+            if nxt is None:
+                return
+            handle = nxt
+
+    threading.Thread(target=_accept_loop, daemon=True, name="warm-token-skew-alias").start()
+    return alias
+
+
+def _bind_token_skew_alias(
+    repo_root: Path, legacy_token: Optional[str], server_token: str, sid: str
+) -> Optional[_TokenSkewAlias]:
+    """Bind the legacy-derivation endpoint and serve typed token-skew refusals on it.
+
+    None when there is no distinguishable legacy token, a live server already owns the
+    endpoint, or the bind fails -- the alias is best-effort and never costs the server."""
+    if not legacy_token or legacy_token == server_token:
+        return None
+    try:
+        if sys.platform == "win32":
+            return _bind_token_skew_alias_pipe(repo_root, legacy_token, server_token, sid)
+        return _bind_token_skew_alias_unix(repo_root, legacy_token, server_token)
+    except Exception as exc:  # noqa: BLE001 -- best-effort, see docstring
+        print(f"[warm-server] token-skew alias not bound: {exc!r}", file=sys.stderr)
+        return None
+
+
+def _boot_legacy_token(repo_root: Path) -> Optional[str]:
+    try:
+        return skew.legacy_stamp_token(repo_root)
+    except Exception:  # noqa: BLE001 -- no legacy token just means no typed pre-check
+        return None
 
 
 class _ServerContext:
@@ -6227,7 +6503,10 @@ class _ServerContext:
         endpoint_path: Optional[Path] = None,
         spawn_epoch: Optional[float] = None,
         listener_at: Optional[float] = None,
-    ):
+        legacy_token: Optional[str] = None,
+    ) -> None:
+        self.legacy_token = legacy_token
+        self.token_skew_alias: Optional[_TokenSkewAlias] = None
         self.name = name
         self.sid = sid
         self.listen_socket = listen_socket
@@ -6274,6 +6553,8 @@ class _ServerContext:
         self._dispatch_pool_lock = threading.Lock()
         self._guard_pool: Optional["concurrent.futures.ProcessPoolExecutor"] = None
         self._guard_pool_lock = threading.Lock()
+        self._long_op_pool: Optional["concurrent.futures.ProcessPoolExecutor"] = None
+        self._long_op_pool_lock = threading.Lock()
         self._worker_threads: "list[threading.Thread]" = []
         self._pool_size = WORKER_POOL_SIZE
         self._guard_queue: "queue.Queue[Any]" = queue.Queue()
@@ -6421,6 +6702,36 @@ class _ServerContext:
         _register_stack_pool(pool)
         return pool
 
+    def _ensure_long_op_pool(self) -> "concurrent.futures.ProcessPoolExecutor":
+        """The pool `_LONG_OP_OPS` run in, built on the first long op: a pytest-running op holds its
+        worker for minutes, so it never takes a dispatch-pool slot, and its overdue kill or rebuild
+        swaps out this pool only."""
+        if self._long_op_pool is None:
+            with self._long_op_pool_lock:
+                if self._long_op_pool is None:
+                    self._long_op_pool = self._build_long_op_pool()
+        return self._long_op_pool
+
+    def _build_long_op_pool(self) -> "concurrent.futures.ProcessPoolExecutor":
+        """A fresh, unstarted long-op pool (no worker exists until the first submit)."""
+        # Seeds `_worker_stderr_dir`/`_stall_dir`/`_claim_dir`, which only the dispatch-pool build sets; it
+        # builds the dispatch pool but never holds one of its slots.
+        self._ensure_dispatch_pool()
+        mp_context = multiprocessing.get_context()
+        forward_queue = mp_context.Queue(maxsize=_FORWARD_QUEUE_MAX)
+        live_stop = self.__dict__.get("_long_op_telemetry_drain_stop")
+        if live_stop is not None:
+            live_stop.set()
+        self._long_op_telemetry_drain_stop = _start_telemetry_drain(forward_queue)
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=_long_op_pool_workers(),
+            mp_context=mp_context,
+            initializer=_worker_process_init,
+            initargs=(str(self._worker_stderr_dir), str(self._stall_dir), forward_queue, False, False),
+        )
+        _register_stack_pool(pool)
+        return pool
+
     def _start_guard_standby(self) -> None:
         """Build and boot the next guard pool off the request path once every guard worker is overdue,
         so a recycle swaps to workers that have finished `_worker_process_init` instead of a cold pool
@@ -6466,35 +6777,43 @@ class _ServerContext:
                 if self._guard_pool is pool:
                     self._guard_pool = None
                     return True
+        if "_long_op_pool_lock" in self.__dict__:
+            with self._long_op_pool_lock:
+                if self._long_op_pool is pool:
+                    self._long_op_pool = None
+                    return True
         return False
 
-    def _heal_lost_pool(self, broken: Any, guard: bool) -> Optional[threading.Event]:
+    def _heal_lost_pool(self, broken: Any, lane: Any) -> Optional[threading.Event]:
         """After a worker death dropped `broken`, rebuild and prewarm its replacement off the request
-        path. Returns the event set when the replacement is ready; None when `broken` is not a real
-        process pool. One heal per pool class runs at a time: a concurrent loss gets the running event."""
+        path. `lane` is `_LANE_DISPATCH`, `_LANE_GUARD` or `_LANE_LONG_OP`. Returns the event set when
+        the replacement is ready; None when `broken` is not a real process pool. One heal per lane
+        runs at a time: a concurrent loss gets the running event."""
         if not isinstance(broken, concurrent.futures.ProcessPoolExecutor):
             return None
         healing = self.__dict__.setdefault("_pool_healing", {})
         with self._dispatch_pool_lock:
-            running = healing.get(guard)
+            running = healing.get(lane)
             if running is not None and not running.is_set():
                 return running
             done = threading.Event()
-            healing[guard] = done
+            healing[lane] = done
         threading.Thread(
-            target=self._heal_run, args=(guard, done), name="warm-pool-heal", daemon=True
+            target=self._heal_run, args=(lane, done), name="warm-pool-heal", daemon=True
         ).start()
         return done
 
-    def _prewarm_pool(self, guard: bool, guard_workers: int = _HEAL_PREWARM_WORKERS) -> "list[concurrent.futures.Future]":
-        """Build the guard or dispatch pool if absent and start its first workers; the futures resolve
-        once each worker has finished `_worker_process_init`."""
-        pool = self._ensure_guard_pool() if guard else self._ensure_dispatch_pool()
-        return [pool.submit(_prewarm_noop) for _ in range(guard_workers if guard else 1)]
+    def _prewarm_pool(self, lane: Any, guard_workers: int = _HEAL_PREWARM_WORKERS) -> "list[concurrent.futures.Future]":
+        """Build the lane's pool if absent and start its first workers; the futures resolve once each
+        worker has finished `_worker_process_init`."""
+        if lane == _LANE_LONG_OP:
+            return [self._ensure_long_op_pool().submit(_prewarm_noop)]
+        pool = self._ensure_guard_pool() if lane == _LANE_GUARD else self._ensure_dispatch_pool()
+        return [pool.submit(_prewarm_noop) for _ in range(guard_workers if lane == _LANE_GUARD else 1)]
 
-    def _heal_run(self, guard: bool, done: threading.Event) -> None:
+    def _heal_run(self, lane: Any, done: threading.Event) -> None:
         try:
-            concurrent.futures.wait(self._prewarm_pool(guard), timeout=_HEAL_PREWARM_WAIT_SECS)
+            concurrent.futures.wait(self._prewarm_pool(lane), timeout=_HEAL_PREWARM_WAIT_SECS)
         except Exception:  # noqa: BLE001 -- the next request rebuilds the pool lazily
             pass
         finally:
@@ -6555,6 +6874,14 @@ class _ServerContext:
         if gate is None:
             workers = _guard_pool_workers()
             gate = self.__dict__.setdefault("_guard_pool_gate", _AdmissionGate(workers, hook_cap=workers))
+        return gate
+
+    def _long_op_gate(self) -> "_AdmissionGate":
+        """Slot gate of the long-op pool, sized to its workers. A long op waits here when the lane is
+        full and never spills into the dispatch pool; it is never paced by a dispatch-pool recycle."""
+        gate = self.__dict__.get("_long_op_pool_gate")
+        if gate is None:
+            gate = self.__dict__.setdefault("_long_op_pool_gate", _AdmissionGate(_long_op_pool_workers()))
         return gate
 
     def _note_guard_overdue(self, future: "concurrent.futures.Future") -> None:
@@ -6652,6 +6979,7 @@ class _ServerContext:
         guard: bool = False,
         repo_root: Any = None,
         pool: Any = None,
+        long_op: bool = False,
     ) -> None:
         """Record `future` (op, submit time, dispatch key, repo root) until it resolves; feeds
         `_stalled_holders` and `_recycle_stalled_pool`. A `guard` future runs in the guard pool and is
@@ -6661,7 +6989,11 @@ class _ServerContext:
         tasks = self.__dict__.setdefault("_pool_tasks", {})
         tasks[future] = (op, time.monotonic(), dispatch_key, repo_root)
         future.add_done_callback(lambda f: tasks.pop(f, None))
-        if pool is not None and not guard:
+        if long_op:
+            long_futs = self.__dict__.setdefault("_long_futs", set())
+            long_futs.add(future)
+            future.add_done_callback(long_futs.discard)
+        if pool is not None and not guard and not long_op:
             homes = self.__dict__.setdefault("_task_pools", {})
             homes[future] = pool
             future.add_done_callback(lambda f: homes.pop(f, None))
@@ -6678,10 +7010,14 @@ class _ServerContext:
         """`(op, started, repo_root, dispatch_key)` of unresolved heavy-pool tasks older than `STALL_DUMP_SECS`."""
         now = time.monotonic()
         guard_futs = self.__dict__.get("_guard_futs", ())
+        long_futs = self.__dict__.get("_long_futs", ())
         return [
             (op, started, root, key)
             for fut, (op, started, key, root) in list(self.__dict__.get("_pool_tasks", {}).items())
-            if now - started > STALL_DUMP_SECS and fut not in guard_futs and _ServerContext._on_live_pool(self, fut)
+            if now - started > STALL_DUMP_SECS
+            and fut not in guard_futs
+            and fut not in long_futs
+            and _ServerContext._on_live_pool(self, fut)
         ]
 
     def _on_live_pool(self, future: Any) -> bool:
@@ -6691,19 +7027,28 @@ class _ServerContext:
         home = self.__dict__.get("_task_pools", {}).get(future)
         return home is None or home is self.__dict__.get("_dispatch_pool")
 
-    def _waits_only_on_capacity(self, phase: str, future: Any, pool: Any, guard: bool) -> bool:
+    def _waits_only_on_capacity(self, phase: str, future: Any, pool: Any, lane: Any) -> bool:
         """True when a request without a worker claim waits only for a free slot: parked at the
-        admission gate, or submitted while every worker of its pool holds another task. In memory;
-        the holders' stall records are the evidence, so the accept watcher stays quiet."""
+        admission gate, or submitted while every worker of its lane's pool holds another task. In
+        memory; the holders' stall records are the evidence, so the accept watcher stays quiet."""
         if phase == "gate":
             return True
         if phase != "result" or future is None:
             return False
         guard_futs = self.__dict__.get("_guard_futs", ())
+        long_futs = self.__dict__.get("_long_futs", ())
+        if lane == _LANE_LONG_OP:
+            others = sum(1 for task in list(self.__dict__.get("_pool_tasks", {})) if task is not future and task in long_futs)
+            workers = getattr(pool, "_max_workers", None) or _long_op_pool_workers()
+            return others >= workers
+        guard = lane == _LANE_GUARD
         others = sum(
             1
             for task in list(self.__dict__.get("_pool_tasks", {}))
-            if task is not future and (task in guard_futs) == guard and _ServerContext._on_live_pool(self, task)
+            if task is not future
+            and task not in long_futs
+            and (task in guard_futs) == guard
+            and _ServerContext._on_live_pool(self, task)
         )
         workers = getattr(pool, "_max_workers", None) or (_guard_pool_workers() if guard else _dispatch_pool_size())
         return others >= workers
@@ -6805,10 +7150,14 @@ class _ServerContext:
                 return
             tasks = self.__dict__.setdefault("_pool_tasks", {})
             guard_futs = self.__dict__.get("_guard_futs", ())
+            long_futs = self.__dict__.get("_long_futs", ())
             heavy = [
                 (fut, row)
                 for fut, row in list(tasks.items())
-                if fut not in guard_futs and not fut.done() and _ServerContext._on_live_pool(self, fut)
+                if fut not in guard_futs
+                and fut not in long_futs
+                and not fut.done()
+                and _ServerContext._on_live_pool(self, fut)
             ]
             size = _dispatch_pool_size()
             if spare_unless_all_stalled or len(holders) >= size:
@@ -6973,6 +7322,75 @@ class _ServerContext:
         except (OSError, ValueError):
             return None
 
+    def _long_op_kill_target(self, pool: Any, claim: Optional[Path]) -> Optional[tuple]:
+        """`(pid, process, descendant_pids)` of the long-op worker the claim names, or None. The claim
+        PID alone decides: a missing PID, a claim written before any worker took it (it names this
+        process), or a PID outside `pool._processes` targets nothing and logs a typed reason. The
+        descendants are those of that worker only, never of a pool peer."""
+        pid = _bounded_fs_step(f"long-op-claim:{claim}", lambda: self._claim_pid(claim), None)
+        if pid is None:
+            print("[warm-server] long-op-kill: no-target reason=claim-pid-absent", file=sys.stderr)
+            return None
+        if pid == os.getpid():
+            print(f"[warm-server] long-op-kill: no-target reason=claim-pre-dispatch pid={pid}", file=sys.stderr)
+            return None
+        proc = (getattr(pool, "_processes", None) or {}).get(pid)
+        if proc is None:
+            print(f"[warm-server] long-op-kill: no-target reason=claim-pid-not-member pid={pid}", file=sys.stderr)
+            return None
+        try:
+            import psutil
+
+            children = [child.pid for child in psutil.Process(pid).children(recursive=True)]
+        except Exception:  # noqa: BLE001 -- a vanished worker has no subtree to find
+            children = []
+        return pid, proc, children
+
+    @staticmethod
+    def _signal_long_op_tree(pids: list) -> None:
+        """Kill exactly `pids` (an owning worker's descendants, and the worker itself when it is
+        listed). Never raises."""
+        try:
+            import psutil
+        except Exception:  # noqa: BLE001 -- no psutil: the pool retirement still ends the worker
+            return
+        for victim in pids:
+            try:
+                psutil.Process(victim).kill()
+            except Exception:  # noqa: BLE001 -- an already-dead process is the goal state
+                pass
+
+    def _terminate_long_op_worker(
+        self,
+        pool: Any,
+        claim: Optional[Path],
+        dispatch_key: Optional[str],
+        overdue_future: Optional["concurrent.futures.Future"],
+    ) -> bool:
+        """Kill the overdue long-op worker with its own pytest subtree and swap out `pool` (the
+        long-op pool) only. Same order as `_terminate_overdue_worker`: kill fence, then
+        `stamp_killing`. False, nothing signalled, when `_long_op_kill_target` finds no target."""
+        target = self._long_op_kill_target(pool, claim)
+        if target is None:
+            return False
+        pid, proc, children = target
+        if dispatch_key is not None and claim is not None:
+            dispatch_fence.write(claim.parent, dispatch_key)
+            _ack_store.stamp_killing(dispatch_key, pid, proc.is_alive)
+        self._drop_pool(pool)
+        neighbours = _pool_neighbour_futures(pool, overdue_future)
+        # trap: a dead worker fails every neighbour future on its executor, so with neighbours still
+        # running only the subtree is killed now and the pool reap ends the worker once they drain.
+        self._signal_long_op_tree(children if neighbours else [*children, pid])
+        _reap_after_neighbours(
+            pool,
+            proc,
+            neighbours,
+            self.__dict__.setdefault("_retired_procs", []),
+            on_kill=self._record_reaped_neighbours,
+        )
+        return True
+
     def _retire_held_worker(
         self, pool: Any, claim: Optional[Path], future: Optional["concurrent.futures.Future"]
     ) -> bool:
@@ -7000,9 +7418,10 @@ class _ServerContext:
             if pool is None:
                 return False
             guard_futs = self.__dict__.get("_guard_futs", ())
+            long_futs = self.__dict__.get("_long_futs", ())
             now = time.monotonic()
             for fut, (_op, started, key, _root) in list(self.__dict__.get("_pool_tasks", {}).items()):
-                if now - started <= STALL_DUMP_SECS or fut in guard_futs or not fut.running():
+                if now - started <= STALL_DUMP_SECS or fut in guard_futs or fut in long_futs or not fut.running():
                     continue
                 if not _ServerContext._on_live_pool(self, fut):
                     continue
@@ -7023,7 +7442,17 @@ class _ServerContext:
         filesystem that does not answer reads as no worker found, so the caller takes the abandoned
         path instead of holding its thread. A real process pool with a peer worker still free parks
         the overdue worker instead (`_park_overdue_worker`): its death would break the executor and
-        fail every neighbour."""
+        fail every neighbour. A long-op future takes `_terminate_long_op_worker` instead."""
+        if (pool is not None and pool is self.__dict__.get("_long_op_pool")) or (
+            overdue_future is not None and overdue_future in self.__dict__.get("_long_futs", ())
+        ):
+            return bool(
+                _bounded_fs_step(
+                    f"long-op-kill:{claim or dispatch_key or id(overdue_future)}",
+                    lambda: self._terminate_long_op_worker(pool, claim, dispatch_key, overdue_future),
+                    False,
+                )
+            )
         if self._park_overdue_worker(pool, claim, dispatch_key, overdue_future):
             return True
         return bool(
@@ -7173,13 +7602,17 @@ class _ServerContext:
         try:
             _eff = _effective_method(msg)
             _guard_class = _guard_pool_applies(self.__dict__) and (_is_hook_lane(_eff) or _is_light_mutating(_eff))
+            _long_class = not _guard_class and _long_op_pool_applies(self.__dict__) and _is_long_op(_eff)
+            _lane = _LANE_GUARD if _guard_class else _LANE_LONG_OP if _long_class else _LANE_DISPATCH
             _drive_root = None if _guard_class else _op_repo_root(msg)
             _fault = _drive_verdict(_drive_root)
             if _fault is not None:
                 if dispatch_key is not None:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                 return _drive_fault_envelope(msg, _fault, started=False)
-            if _guard_class:
+            if _long_class:
+                pool = self._ensure_long_op_pool()
+            elif _guard_class:
                 pool = self._ensure_guard_pool()
                 if self._recycle_wedged_guard_pool(pool):
                     pool = self._ensure_guard_pool()
@@ -7267,9 +7700,9 @@ class _ServerContext:
                 _phase,
                 _op_repo_root(msg),
                 getattr(self, "engine_root", None),
-                capacity_wait=lambda: self._waits_only_on_capacity(_phase[0], future, pool, _guard_class),
+                capacity_wait=lambda: self._waits_only_on_capacity(_phase[0], future, pool, _lane),
             )
-            gate = self._guard_gate() if _guard_class else self._admission_gate()
+            gate = self._long_op_gate() if _long_class else self._guard_gate() if _guard_class else self._admission_gate()
             _resolved = _eff
             _hook = _is_hook_lane(_resolved)
             _light = _is_light_mutating(_resolved)
@@ -7344,13 +7777,21 @@ class _ServerContext:
                 except RuntimeError:
                     # A concurrent recycle shut `pool` down after this request picked it: nothing
                     # ran, so submit once to the live replacement instead of answering -32603.
-                    pool = self._ensure_guard_pool() if _guard_class else self._ensure_dispatch_pool()
+                    pool = (
+                        self._ensure_long_op_pool()
+                        if _long_class
+                        else self._ensure_guard_pool() if _guard_class else self._ensure_dispatch_pool()
+                    )
                     future = pool.submit(_pool_dispatch_worker, *_submit_args)
             except BaseException:
                 _release_slot()
                 raise
             future.add_done_callback(lambda _f: _release_slot())
-            if _guard_class:
+            if _long_class:
+                self._track_pool_task(
+                    future, msg.get("method"), dispatch_key, repo_root=_stall_probe_root(msg)[0], pool=pool, long_op=True
+                )
+            elif _guard_class:
                 self._track_pool_task(future, msg.get("method"), dispatch_key, guard=True, repo_root=_drive_root)
             else:
                 # The holder's root must match the stall record's probe root, or an op naming its
@@ -7366,7 +7807,7 @@ class _ServerContext:
                     _ack_store.bind_worker(dispatch_key, _worker_locator(claim, pool))
             _phase[0] = "result"
             try:
-                out = _await_pool_result(future, _wait_left, _drive_root, count_progress=not _guard_class)
+                out = _await_pool_result(future, _wait_left, _drive_root, count_progress=not (_guard_class or _long_class))
                 _offload_fs(_release_claim, claim)
                 return out
             except _DriveFault as fault:
@@ -7435,7 +7876,7 @@ class _ServerContext:
                     if not self._terminate_overdue_bounded(pool, claim, dispatch_key, future):
                         if dispatch_key is not None:
                             _ack_store.mark_withdrawn(dispatch_key)
-                        if not _guard_class:
+                        if not _guard_class and not _long_class:
                             self._abandon_stuck_pool(pool, future)
                     _release_slot()
                     self._take_recycled(future)
@@ -7446,7 +7887,7 @@ class _ServerContext:
                     if not self._terminate_overdue_bounded(pool, claim, dispatch_key, future):
                         if dispatch_key is not None:
                             _ack_store.mark_withdrawn(dispatch_key)
-                        if not _guard_class:
+                        if not _guard_class and not _long_class:
                             self._abandon_stuck_pool(pool, future)
                     _release_slot()
                     self._take_recycled(future)
@@ -7493,7 +7934,7 @@ class _ServerContext:
                 if not self._terminate_overdue_bounded(pool, claim, dispatch_key, future):
                     if dispatch_key is not None:
                         _ack_store.mark_withdrawn(dispatch_key)
-                    if not _guard_class:
+                    if not _guard_class and not _long_class:
                         self._abandon_stuck_pool(pool, future)
                 # The caller has its answer: the slot frees now, not when a worker blocked in the
                 # kernel (a create or read that survives terminate) finally returns.
@@ -7536,7 +7977,7 @@ class _ServerContext:
                     _pool_recycled_envelope(msg, recycled, getattr(self, "_stall_dir", None)), dispatch_key
                 )
             broken = pool
-            healed = self._heal_lost_pool(broken, _guard_class) if self._drop_pool(pool) else None
+            healed = self._heal_lost_pool(broken, _lane) if self._drop_pool(pool) else None
             diagnosis = _dead_worker_diagnosis(
                 broken, getattr(self, "_worker_stderr_dir", None), getattr(self, "_stall_dir", None)
             )
@@ -7581,6 +8022,9 @@ class _ServerContext:
                 and healed.wait(_HEAL_RETRY_WAIT_SECS)
             ):
                 return self._pool_dispatch_untimed(msg, caller=caller, _healed_retry=True)
+            if _long_class:
+                # trap: the in-process fallback below would run the pytest subprocess on the accept thread.
+                return _with_reconcile_route(_pool_broken_indeterminate_envelope(msg, diagnosis), dispatch_key)
             # `isolated=False`, explicitly: this fallback runs the op IN
             # THIS process, on this connection's own accept-thread -- the
             # exact threaded, unisolated shape the spike measured 8/8
@@ -7627,6 +8071,8 @@ class _ServerContext:
                 pass
         if self.endpoint_path is not None:
             election.unlink_if_owned(self.endpoint_path, self._endpoint_identity)
+        if self.token_skew_alias is not None:
+            self.token_skew_alias.close()
         queued = list(self.__dict__.get("_pool_tasks", {}))
         connections = self.in_flight()
         if self._dispatch_pool is not None:
@@ -7634,7 +8080,7 @@ class _ServerContext:
                 self._dispatch_pool.shutdown(wait=False, cancel_futures=True)
             except Exception:  # noqa: BLE001
                 pass
-        for name in ("_guard_pool", "_guard_standby"):
+        for name in ("_guard_pool", "_guard_standby", "_long_op_pool"):
             if self.__dict__.get(name) is not None:
                 try:
                     self.__dict__[name].shutdown(wait=False, cancel_futures=True)
@@ -7735,12 +8181,16 @@ class _ServerContext:
         retires the server otherwise.
         """
         from coordinator_core.ops.workflow_fire import completion
-
         from coordinator_core.session import external_registry
+        from coordinator_core.warm import recovery_roots
 
         push_cadence = _push_cadence()
+        registered = recovery_roots.registered_roots()
+        recoverable_repos = [
+            root for root in self.served_repos() if recovery_roots.eligible(root, registered)
+        ]
         with external_registry.tick_scope():
-            self._drain_trigger.maintain_fire_owners(self.served_repos())
+            self._drain_trigger.maintain_fire_owners(recoverable_repos)
             if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
@@ -7768,7 +8218,7 @@ class _ServerContext:
                 import importlib
 
                 staged_stall = importlib.import_module("coordinator_core.ops.dispatch_emit.staged_stall")
-                if staged_stall.on_idle_tick(self.served_repos()):
+                if staged_stall.on_idle_tick(recoverable_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no staged-stall failure may escape the tick
                 import logging
@@ -7778,7 +8228,7 @@ class _ServerContext:
                 import importlib
 
                 stranded_wait = importlib.import_module("coordinator_core.ops.dispatch_emit.stranded_wait")
-                if stranded_wait.on_idle_tick(self.served_repos()):
+                if stranded_wait.on_idle_tick(recoverable_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the tick
                 import logging
@@ -7788,7 +8238,7 @@ class _ServerContext:
                 from coordinator_core.ask_spool import drain as ask_drain
 
                 if ask_drain.held_tick(
-                    self.served_repos(), lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
+                    recoverable_repos, lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
                 ):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no held-ask failure may escape the tick
@@ -7799,7 +8249,7 @@ class _ServerContext:
                 import importlib
 
                 pending_oracle = importlib.import_module("coordinator_core.ops.dispatch_emit.pending_oracle")
-                if pending_oracle.on_idle_tick(self.served_repos()):
+                if pending_oracle.on_idle_tick(recoverable_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no pending-oracle failure may escape the tick
                 import logging
@@ -8263,6 +8713,8 @@ class _ServerContext:
                 rearm_spool_drain=self.rearm_spool_drain,
                 already_entered=True,
                 engine_root=self.engine_root,
+                legacy_token=self.legacy_token,
+                server_token=self.boot_token,
             )
         except Exception as exc:  # noqa: BLE001 -- see docstring: a dead worker is a permanent capacity loss, not a single lost response
             print(
@@ -8741,6 +9193,10 @@ def _run_guarded() -> int:
         endpoint_path=elected.endpoint_path,
         spawn_epoch=spawn_epoch,
         listener_at=listener_at,
+        legacy_token=_boot_legacy_token(repo_root),
+    )
+    ctx.token_skew_alias = _bind_token_skew_alias(
+        repo_root, ctx.legacy_token, token, elected.identity
     )
 
     if not_ready is not None:

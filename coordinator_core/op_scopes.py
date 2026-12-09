@@ -935,6 +935,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # dispatch.ask_gate / dispatch.ask_stage — keyed like dispatch.terminal_commit: the caller's own worktree.
     "dispatch.ask_gate":                        "common_dir",
     "dispatch.ask_stage":                       "common_dir",
+    # dispatch.stage_preview — COMPUTE_ONLY: renders a run's effective briefs into scratch/stage-preview/<run_id>/ under the caller's own worktree.
+    "dispatch.stage_preview":                   "common_dir",
     # dispatch.measured_rev — keyed like dispatch.terminal_commit: writes objects and a run record under the caller's own worktree.
     "dispatch.measured_rev":                    "common_dir",
     # dispatch.objective_write / objective_check / objective_calibrate — write state/warp/<run_id>/objective*.json(l) under the caller's own worktree.
@@ -951,6 +953,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.reap_abandoned_runs":             "common_dir",
     # dispatch.minted_run — starts or abandons one minted-only run under the caller's own worktree's state/warp/.
     "dispatch.minted_run":                      "common_dir",
+    # dispatch.emit_status — reads one run's emit liveness record, script and recorded refusal under the caller's own worktree's state/warp/ and scratch/warp/.
+    "dispatch.emit_status":                     "common_dir",
     # dispatch.reemit — writes one deferred script under the caller's own worktree's scratch/warp/.
     "dispatch.reemit":                          "common_dir",
     "dispatch.commit_halted_rows":              "common_dir",

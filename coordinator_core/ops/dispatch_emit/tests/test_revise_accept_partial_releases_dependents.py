@@ -178,6 +178,8 @@ def test_the_shipped_held_halt_names_the_accept_partial_form_and_keeps_the_reaso
     script = (
         "const _runId = 'ask-9', _sizingRel = 's.yaml', _needsDownstream = {};\n"
         "let _halted = 'dependents unstarted: Z (held by W)', _haltedByHold = true;\n"
+        "const _heldBy = {}, _holderOwed = {}, _manifest = null, _owedMeasurements = {};\n"
+        + emit._HOLDER_OWED_JS + "\n"
         + emit._held_halt_record_js() + "\n" + refire + "\n_refireNextAction();\n"
         "console.log(JSON.stringify({ h: _halted, text: String(_halted) }));"
     )

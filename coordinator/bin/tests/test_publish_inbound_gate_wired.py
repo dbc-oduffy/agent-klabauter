@@ -49,7 +49,7 @@ def test_the_default_gate_path_is_the_tracked_sibling_script():
 
 
 def test_every_box_arriving_passes_and_echoes_the_per_box_lines(tmp_path):
-    gate = _stub_gate(tmp_path, "print('mini: arrived')\nprint('example-fleet: queued-then-delivered')\n")
+    gate = _stub_gate(tmp_path, "print('mini: arrived')\nprint('example-fleet: queued-then-arrived')\n")
     ok, out, err = _run(gate)
     assert ok is True
     assert "[inbound-gate] mini: arrived" in out

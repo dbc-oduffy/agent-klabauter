@@ -1860,7 +1860,9 @@ def _dispatch_engine_stamp_bytes(engine_root: Path) -> bytes:
         return b""
 
 
-def _write_dispatch_root_bake(engine_root: Path, root: str, resolution_class: str) -> None:
+def _write_dispatch_root_bake(
+    engine_root: Path, root: str, resolution_class: str, check_only: bool = False
+) -> None:
     """Persist the gate-resolved `(root, resolution_class)` this install run
     already resolved, keyed on the engine build stamp PLUS
     `_registry_mtime_pair`'s float triple (AC17) -- a stamp alone misses a
@@ -1870,9 +1872,18 @@ def _write_dispatch_root_bake(engine_root: Path, root: str, resolution_class: st
     mechanism existed -- this is a fast-path accelerator for a later Python
     reader, never a required write. Writes NOTHING into any tracked
     `.cmd`/`.ps1` body; only this self-healing, never-synced `%LOCALAPPDATA%`
-    file carries the value (see this row's own plan body)."""
+    file carries the value (see this row's own plan body).
+
+    Under `check_only` nothing is created, written or replaced: the would-write
+    path and root are reported on stdout instead."""
     path = _dispatch_root_cache_path()
     if path is None:
+        return
+    if check_only:
+        print(
+            f"install-substrate: check-only: would write dispatch-root bake {path} "
+            f"(root={root}, resolution_class={resolution_class})"
+        )
         return
     ml_dir = machine_local_dir()
     payload = {
@@ -3249,7 +3260,18 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
         print(str(exc), file=sys.stderr)
         return 1
 
-    _write_dispatch_root_bake(agent_klabauter_root, _agent_klabauter_root_str, _resolution_class)
+    check_only = check_only or bool(os.environ.get("CHECK_ONLY"))
+    if check_only:
+        print(
+            f"install-substrate: check-only: engine root={_agent_klabauter_root_str} "
+            f"substrate module={Path(__file__).resolve()}"
+        )
+        print(f"install-substrate: check-only: templates root={plugin_root / 'templates'}")
+        from coordinator_core.install.resolver_family import child_path_census_lines
+
+        for _census_line in child_path_census_lines():
+            print(f"install-substrate: check-only: {_census_line}")
+    _write_dispatch_root_bake(agent_klabauter_root, _agent_klabauter_root_str, _resolution_class, check_only)
 
     agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib"
     if not agent_klabauter_lib.is_dir():
@@ -3270,6 +3292,15 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
     ml_bin = plugin_root / "templates" / "bin"
     ch_bin = agent_klabauter_lib / "claude-home"
     setup_src = plugin_root / "templates" / "setup"
+
+    if check_only:
+        _missing_required = [d for d in (ml_templates, ml_bin, ch_bin, setup_src) if not d.is_dir()]
+        for required in _missing_required:
+            print(f"install-substrate: check-only: missing required directory {required}", file=sys.stderr)
+        if _missing_required:
+            _print_check_only_family_plan(
+                settings_home() / "bin", _door_engine_root(), _static_bin_family_names(agent_klabauter_root),
+            )
 
     for required in (ml_templates, ml_bin, ch_bin, setup_src):
         if not required.is_dir():
@@ -3293,8 +3324,6 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
     except SubstrateFatalError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-
-    check_only = check_only or bool(os.environ.get("CHECK_ONLY"))
 
     # --- One-time idempotent migration (C1): before mkdir-p and seed ---
     try:
@@ -3323,12 +3352,13 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
     # --- Step 2: tracked machine-local files ---
     if check_only:
         missing = [f for f in _TRACKED_ML_FILES if not (ml_dst / f).is_file()]
-        if missing:
-            raise SubstrateFatalError(
-                f"install-substrate: check failed: tracked machine-local file(s) absent in "
-                f"{ml_dst}: {', '.join(missing)} (would seed from {ml_templates})"
+        for f in missing:
+            print(
+                f"[install-substrate] check-only: GAP: tracked machine-local file {ml_dst / f} "
+                f"absent (would seed from {ml_templates / f})"
             )
-        print(f"[install-substrate] check: tracked machine-local files present in {ml_dst} (no-op)")
+        if not missing:
+            print(f"[install-substrate] check: tracked machine-local files present in {ml_dst} (no-op)")
     else:
         # THE SOURCE READ IS GUARDED BEFORE ANY WRITE, and the diagnostic is
         # the one `check_only` above already emits. Neither `shutil.copyfile`
@@ -4267,6 +4297,57 @@ def _static_family_door_only_names(static_family_names: "frozenset[str]") -> "fr
     }
 
 
+def _print_door_only_skip(reason: str, engine_root: "Optional[Path]") -> None:
+    """Prints the loud stderr line for a skipped static-family `.exe` step."""
+    from coordinator_core.install.resolver_family import remedy_command
+
+    print(
+        f"[install-substrate] LOUD: static-family .exe images skipped: {reason}; "
+        f"remedy: {remedy_command(engine_root)}",
+        file=sys.stderr,
+    )
+
+
+def _assert_static_family_closure(
+    bin_dst: Path, engine_root: "Optional[Path]", static_family_names: "frozenset[str]",
+) -> None:
+    """Raises `SubstrateFatalError` listing every (name, form) missing from
+    `bin_dst` on the door-only platform. With a resolved engine root only the
+    names it serves are checked (an unserved name has its `.exe` retired by
+    design); with none, every reserved static-family name is."""
+    if not _door_only_platform():
+        return
+    from coordinator_core.install.resolver_family import (
+        expected_names, missing_forms, remedy_command,
+    )
+
+    names = expected_names(engine_root, _static_family_door_only_names(static_family_names))
+    missing = missing_forms(bin_dst, names, is_windows=True)
+    if not missing:
+        return
+    listing = ", ".join(f"{m.name}{m.form}" for m in missing)
+    raise SubstrateFatalError(
+        f"install-substrate: static resolver family incomplete in {bin_dst}: {listing}. "
+        f"Remedy: {remedy_command(engine_root)}"
+    )
+
+
+def _print_check_only_family_plan(
+    bin_dst: Path, engine_root: "Optional[Path]", static_family_names: "frozenset[str]",
+) -> None:
+    """Prints one stdout line per planned (reserved name, form) filename with
+    its present/missing state in `bin_dst`; writes nothing."""
+    from coordinator_core.install.resolver_family import expected_names, required_forms_for
+
+    is_windows = _door_only_platform()
+    names = expected_names(engine_root, _static_family_door_only_names(static_family_names))
+    for name in sorted(names):
+        for form in required_forms_for(name, is_windows):
+            path = bin_dst / f"{name}{form}"
+            state = "present" if path.exists() else "missing"
+            print(f"[install-substrate] check-only: resolver family {name}{form}: {state} ({path})")
+
+
 def _write_static_family_door_only_images(
     bin_dst: Path, engine_root: "Optional[Path]", static_family_names: "frozenset[str]",
     check_only: bool,
@@ -4283,12 +4364,17 @@ def _write_static_family_door_only_images(
     collected and raised as `SubstrateFatalError` after every name was tried.
     Under `check_only` nothing is written, so the returned set is empty;
     `SystemExit` is caught because the door build's CLI-style failure paths exit."""
-    if not _door_only_platform() or engine_root is None:
+    if not _door_only_platform():
         return frozenset()
     from coordinator_core.install import door_install
+    from coordinator_core.install.resolver_family import remedy_command
     from coordinator_core.warm.engine_root import is_engine_root
 
+    if engine_root is None:
+        _print_door_only_skip("engine root unresolved", None)
+        return frozenset()
     if not is_engine_root(engine_root):
+        _print_door_only_skip(f"{engine_root} is not an engine root", engine_root)
         return frozenset()
     written: "set[str]" = set()
     failed: "list[tuple[str, BaseException]]" = []
@@ -4310,7 +4396,7 @@ def _write_static_family_door_only_images(
             except (door_install.DoorInstallError, SystemExit) as exc:
                 print(
                     f"[install-substrate] {name}: no door-only .exe -- {exc}. "
-                    "Left on its .cmd.",
+                    f"Left on its .cmd. remedy: {remedy_command(engine_root)}",
                     file=sys.stderr,
                 )
                 continue
@@ -4464,6 +4550,11 @@ def _install_bin_resolvers(
         raise SubstrateFatalError(f"install-substrate: {exc}") from exc
 
     bin_manifest = _load_bin_templates_manifest(agent_klabauter_root_resolved)
+
+    if check_only:
+        _print_check_only_family_plan(
+            bin_dst, _door_engine_root(), _static_bin_family_names(agent_klabauter_root_resolved),
+        )
 
     # --- C2 (AC6/AC8): static-family interpreter substitution ---
     # The static bin-resolver families (ml_family, ml_explicit, ch_family,
@@ -4713,6 +4804,7 @@ def _install_bin_resolvers(
         resolution_journal.record_resolution(
             _WRITER_ID, _CLAUSE_PLATFORM_LOCALIZE, platform_localize_resolved,
         )
+        _assert_static_family_closure(bin_dst, engine_root, static_family_names)
 
     # --- Step 3e: general orphan prune (AC18) ---
     # `hook-sitepackages.txt` is absent from this union, so a box whose prior
@@ -6195,6 +6287,11 @@ free-text `reason` on clauses 5, 6, and 15 rather than left unstated, since
 those are the entries it actually attaches to."""
 
 
+def _same_root(a: str, b: str) -> bool:
+    """True when two engine-root selectors name the same directory (case/symlink-normalised)."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="install-substrate")
     parser.add_argument("--setup-only", action="store_true")
@@ -6227,6 +6324,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(
             f"install-substrate: --engine-root {args.engine_root!r} is not "
             "an existing directory",
+            file=sys.stderr,
+        )
+        return 1
+    pinned = os.environ.get("COORDINATOR_ENGINE_ROOT")
+    if args.engine_root is not None and pinned and not _same_root(pinned, args.engine_root):
+        print(
+            f"install-substrate: engine-root-conflict: pinned COORDINATOR_ENGINE_ROOT={pinned} "
+            f"differs from --engine-root={args.engine_root}; refusing before any write",
             file=sys.stderr,
         )
         return 1

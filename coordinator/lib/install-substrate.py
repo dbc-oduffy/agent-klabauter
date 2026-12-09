@@ -40,7 +40,18 @@ CLI flags (passed through to the agent-klabauter module's argparse):
     --setup-only  — machine-local substrate seeding only; skip machine-environment
                     ops (percolation setup/, claude-CLI PATH, fnm binary, Windows
                     health).
-    --check-only  — report would-do, write nothing.
+    --check-only  — report would-do, write nothing (no failure log either: a
+                    refusal prints to stderr only).
+    --engine-root — explicit engine root.
+
+Public check-only command (pin the root in the child env, name a published
+Agent-klabauter checkout, and suppress the bytecode cache):
+
+    COORDINATOR_ENGINE_ROOT=<published agent-klabauter checkout> PYTHONDONTWRITEBYTECODE=1 \\
+        python <root>/coordinator/lib/install-substrate.py --engine-root <same root> --check-only
+
+(or CHECK_ONLY=1 in place of the flag). The census prints the selected engine
+root, the substrate module __file__ and the Coordinator templates root.
 
 Ported to: coordinator_core.install.substrate [agent-klabauter repo] (T4a-g3b chunk).
 Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c09292;
@@ -65,6 +76,11 @@ from coordinator_data_root import content_root_or_private  # noqa: E402
 _AGENT_KLABAUTER_URL = "https://github.com/dbc-oduffy/agent-klabauter"
 
 
+def _check_only_requested() -> bool:
+    """True for `--check-only` in argv or a non-empty CHECK_ONLY env, read before any engine resolution."""
+    return "--check-only" in sys.argv[1:] or bool(os.environ.get("CHECK_ONLY"))
+
+
 def _engine_unavailable(cause: BaseException, resolved_root: str | None) -> NoReturn:
     """Fail loud on a missing/unreachable engine: name the hard dependency, say
     access is manual, say how to ask — never a raw exception or traceback.
@@ -76,7 +92,10 @@ def _engine_unavailable(cause: BaseException, resolved_root: str | None) -> NoRe
     """
     from engine_failure import EFFECT_NOT_RUN, message
 
-    print(message("install-substrate", cause, effect=EFFECT_NOT_RUN), file=sys.stderr)
+    print(
+        message("install-substrate", cause, effect=EFFECT_NOT_RUN, log=not _check_only_requested()),
+        file=sys.stderr,
+    )
     print(
         "  agent-klabauter (resolved through its published agent-klabauter mirror) "
         "is a HARD dependency of coordinator-claude; the installer cannot run without it.",
@@ -100,9 +119,33 @@ def _engine_unavailable(cause: BaseException, resolved_root: str | None) -> NoRe
 
 def _engine_root_or_exit() -> str:
     try:
-        return require_dispatch_engine_on_path()
+        root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        _engine_unavailable(exc, None)
+        _engine_unavailable(exc, os.environ.get("COORDINATOR_ENGINE_ROOT") or None)
+    explicit = _explicit_engine_root_arg()
+    if explicit is not None and not _same_root(root, explicit):
+        print(
+            f"install-substrate: engine-root-conflict: imported engine root={root} "
+            f"differs from --engine-root={explicit}; refusing before any write",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return root
+
+
+def _explicit_engine_root_arg() -> str | None:
+    """The `--engine-root` value from argv (`--engine-root X` or `--engine-root=X`), or None."""
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        if arg == "--engine-root":
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg.startswith("--engine-root="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def _same_root(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 def _import_from_engine(root: str, module: str, attr: str) -> object:

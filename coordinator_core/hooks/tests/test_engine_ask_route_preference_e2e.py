@@ -65,7 +65,7 @@ def _run_id(env: dict) -> str:
 def _deferred_emit(env: dict, root: Path) -> dict:
     """The hook defers the emit into a launcher script; run its `dispatch.emit` leg with the script's params."""
     script = Path(_hso(env)["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script, re.M).group(1)))
+    params_file = Path(json.loads(re.search(r"^const HEADLESS_PARAMS_FILE = (.*);$", script, re.M).group(1)))
     reply = mod._default_emit(json.loads(params_file.read_text(encoding="utf-8")), root)
     assert reply.get("run_id") and reply.get("path"), reply
     return reply

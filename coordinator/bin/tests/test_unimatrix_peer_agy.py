@@ -110,7 +110,7 @@ def test_turn_reports_failed_delivery_without_polling(env):
     transcript, make = env
     make({"ok": False, "status": 403, "body": "csrf"})
     out = asyncio.run(agy.agy_turn("leg.sock", transcript, "hi", interval=30))
-    assert out.startswith("[unimatrix-peer-agy] delivery failed") and "403" in out
+    assert out.startswith("[unimatrix-peer-agy] not handed off") and "403" in out
 
 
 def test_turn_waits_for_a_reply_that_lands_late(env):

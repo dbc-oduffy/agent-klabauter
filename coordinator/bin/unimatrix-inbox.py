@@ -23,7 +23,7 @@ reply addresses; use an advertised endpoint or an already reachable owner sessio
 
 With <deliver-endpoint> (a named pipe on Windows, a unix socket elsewhere; a session
 other than the bridges' own inbox), this process rewrites `from` itself and writes
-each frame straight into that endpoint. Otherwise each delivered frame is handed to
+each frame straight into that endpoint. Otherwise each frame from the far box is handed to
 the return leg of the bridge that mirrors its far sender (registry `injectPort`),
 which rewrites `from` into the local namespace and writes it into the local inbox;
 that bridge's pid is the one the mirror vouches for.
@@ -300,7 +300,7 @@ def _relay() -> object:
 
 
 def record_receipt(pid, line, box, endpoint=None) -> None:
-    """Receipt a frame just delivered into local session `pid` (sender `box`), so the receipts oracle sees
+    """Receipt a frame just written into local session `pid` (sender `box`), so the receipts oracle sees
     every transport. With `endpoint`, the row is the one carrying that endpoint (a shared-pid session's
     `<pid>.<tag>.json`), else `<pid>.json`. Never raises: a missing receipt must not undo a delivery."""
     try:
@@ -406,7 +406,7 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
     """Hand one far frame (with its preceding `auth` line) to the local session; return the next `auth`.
 
     `on_fail` is called with the exception when the session cannot be reached, so the caller can stop
-    advertising a mirror nobody reads. With `pid` (the local session) a delivered frame is receipted."""
+    advertising a mirror nobody reads. With `pid` (the local session) a written frame is receipted."""
     verdict = role_verdict(frame, box)
     if pid is not None and absorbs_probe(line):
         record_receipt(pid, line, box, deliver_endpoint)

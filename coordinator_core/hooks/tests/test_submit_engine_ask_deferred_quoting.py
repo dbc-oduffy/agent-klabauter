@@ -37,7 +37,7 @@ def test_deferred_emit_names_a_params_file_holding_the_ask_byte_for_byte(tmp_pat
     text = script.read_text(encoding="utf-8")
     assert "const PARAMS =" not in text
 
-    got = _node(script, tmp_path, [{"path": "", "run_id": "", "error": "stop here"}], [])
+    got = _node(script, tmp_path, [{"path": "", "run_id": "", "error": "stop here", "exit_code": 1}], [])
     (prompt,) = [c["agent"] for c in got["calls"] if "agent" in c]
     (params_file,) = re.findall(r'--params-file "([^"]+)"', prompt)
     assert json.loads(Path(params_file).read_text(encoding="utf-8"))["ask"] == NASTY
@@ -48,7 +48,7 @@ def test_deferred_emit_names_a_params_file_holding_the_ask_byte_for_byte(tmp_pat
 def test_relay_is_told_to_leave_the_params_file_in_place_after_the_emit_reads_it(tmp_path):
     """The relay's `rm -f` is refused by block-subagent-destructive-action, so the prompt forbids touching any file."""
     script = mod._write_deferred_script(tmp_path, {"ask": NASTY, "session_id": ""})
-    got = _node(script, tmp_path, [{"path": "", "run_id": "", "error": "stop here"}], [])
+    got = _node(script, tmp_path, [{"path": "", "run_id": "", "error": "stop here", "exit_code": 1}], [])
     (prompt,) = [c["agent"] for c in got["calls"] if "agent" in c]
     (params_file,) = re.findall(r'--params-file "([^"]+)"', prompt)
     assert Path(params_file).is_file()
@@ -63,20 +63,21 @@ def test_short_params_also_ride_a_params_file(tmp_path):
 
 
 @pytest.mark.spawns_process
-def test_chain_follow_command_feeds_the_params_on_stdin_byte_for_byte(tmp_path):
+def test_chain_follow_command_carries_the_params_in_one_escaped_argument_byte_for_byte(tmp_path):
     script = mod._write_deferred_script(tmp_path, {"ask": "go", "session_id": ""})
-    ask_reply = {"path": "scratch/warp/ask-1.workflow.mjs", "run_id": "ask-1", "fire_args": {}}
+    params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1))
+    ask_reply = {
+        "path": "scratch/warp/ask-1.workflow.mjs", "run_id": "ask-1", "fire_args": {},
+        "relay_argv": {"verdict": "MATCH", "params_file": params_file},
+    }
     handoff = {CHAIN_HANDOFF_KEY: {"ask": NASTY, "em_context": "don't"}}
-    got = _node(script, tmp_path, [ask_reply, {"path": "", "run_id": "", "error": "stop here"}], [handoff])
+    got = _node(script, tmp_path, [ask_reply, {"path": "", "run_id": "", "error": "stop here", "exit_code": 1}], [handoff])
 
     chain_prompts = [c["agent"] for c in got["calls"] if "agent" in c][1:]
     assert len(chain_prompts) == 1
     prompt = chain_prompts[0]
-    # A quoted heredoc does no expansion, so its body between the tag lines is exactly what the command reads on stdin.
-    opener = re.search(r"<<'(\w+)'[^\n]*\n", prompt)
-    assert opener, prompt
-    tag = opener.group(1)
-    body = prompt[opener.end() :].split(f"\n{tag}\n", 1)[0]
-    sent = json.loads(body)
+    # The command's one single-quoted argument holds no raw quote (each is \\u0027-escaped), so shell parsing cannot split or expand it.
+    (arg,) = re.findall(r"dispatch\.emit '([^']*)'", prompt)
+    sent = json.loads(arg)
     assert sent["ask"] == NASTY and sent["em_context"] == "don't"
     assert "'\\''" not in prompt

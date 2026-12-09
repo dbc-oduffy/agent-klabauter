@@ -250,17 +250,28 @@ def test_enclosing_checkout_without_publish_driver_is_not_a_clone(tmp_path):
     assert clone.name == _git(repo, "rev-parse", "HEAD")
 
 
-def _target_source(tmp_path: Path, repo: Path) -> tuple[Path, str]:
-    """A second repo holding one commit `repo` lacks, and a gate stub in `repo` naming it as the target's source."""
-    source = tmp_path / "target-source"
-    source.mkdir()
-    (source / "f.txt").write_text("target\n", encoding="utf-8")
-    _git(source, "init", "-q")
-    _git(source, "add", ".")
-    _git(source, "commit", "-qm", "target only")
+def _source_repo(root: Path, text: str) -> Path:
+    """A one-commit git repo at `root`."""
+    root.mkdir()
+    (root / "f.txt").write_text(text + "\n", encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", text)
+    return root
+
+
+def _gate_rows(repo: Path, rows: list[tuple[str, Path]]) -> None:
+    """A gate stub in `repo` answering `list-targets --source-dirs` with one `row|source_dir` line per row."""
+    lines = [f"{name}|{src}" for name, src in rows]
     (repo / "coordinator" / "bin" / "percolate-gate.py").write_text(
-        f"print('CONFIGURED:' + {str(source)!r})\n", encoding="utf-8"
+        f"print({chr(10).join(lines)!r})\n" if lines else "raise SystemExit(1)\n", encoding="utf-8"
     )
+
+
+def _target_source(tmp_path: Path, repo: Path) -> tuple[Path, str]:
+    """A second repo holding one commit `repo` lacks, and a gate stub in `repo` naming it as the sole row's source."""
+    source = _source_repo(tmp_path / "target-source", "target")
+    _gate_rows(repo, [("agent-coordinator", source)])
     return source, _git(source, "rev-parse", "HEAD")
 
 
@@ -281,9 +292,45 @@ def test_a_commit_absent_from_checkout_and_target_source_repo_refuses_naming_tha
     assert "DRIVER=" not in proc.stdout
 
 
-def test_a_target_commit_without_a_target_still_refuses(tmp_path):
+def test_a_target_commit_with_no_nameable_rows_still_refuses(tmp_path):
     repo = _real_repo(tmp_path / "repo")
     _source, target_sha = _target_source(tmp_path, repo)
+    _gate_rows(repo, [])
     proc = _run_dirty(repo, tmp_path, tmp_path, "--commit", target_sha)
     assert proc.returncode == 1
     assert "does not resolve to a commit" in proc.stderr
+
+
+def _two_repo_rows(tmp_path: Path, repo: Path) -> tuple[Path, Path, str]:
+    repo_a = _source_repo(tmp_path / "repo-a", "a")
+    repo_b = _source_repo(tmp_path / "repo-b", "b")
+    _gate_rows(repo, [("a", repo_a), ("b", repo_b)])
+    return repo_a, repo_b, _git(repo_b, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("mirror_flags", [(), ("--dest-root-override", "X", "--dest-root-live", "Y")])
+def test_a_commit_held_by_one_of_two_row_repos_runs_a_clone(tmp_path, mirror_flags):
+    repo = _real_repo(tmp_path / "repo")
+    head = _git(repo, "rev-parse", "HEAD")
+    _a, _b, b_sha = _two_repo_rows(tmp_path, repo)
+    proc = _run_dirty(repo, tmp_path, tmp_path, "a,b", "--percolate-root", "x", "--commit", b_sha, *mirror_flags)
+    assert _driver_clone(proc).name == head != b_sha
+    assert "does not resolve" not in proc.stderr
+
+
+@pytest.mark.parametrize("mirror_flags", [(), ("--dest-root-override", "X", "--dest-root-live", "Y")])
+def test_a_commit_held_by_no_row_repo_refuses_naming_every_row_and_repo(tmp_path, mirror_flags):
+    repo = _real_repo(tmp_path / "repo")
+    repo_a, repo_b, _b_sha = _two_repo_rows(tmp_path, repo)
+    proc = _run_dirty(repo, tmp_path, tmp_path, "a,b", "--percolate-root", "x", "--commit", "d" * 40, *mirror_flags)
+    assert proc.returncode == 1
+    assert f"row 'a' -> {repo_a}" in proc.stderr and f"row 'b' -> {repo_b}" in proc.stderr
+    assert "DRIVER=" not in proc.stdout
+
+
+def test_a_commit_held_by_a_row_repo_runs_a_clone_with_no_target_named(tmp_path):
+    repo = _real_repo(tmp_path / "repo")
+    head = _git(repo, "rev-parse", "HEAD")
+    _a, _b, b_sha = _two_repo_rows(tmp_path, repo)
+    proc = _run_dirty(repo, tmp_path, tmp_path, "--percolate-root", "x", "--commit", b_sha)
+    assert _driver_clone(proc).name == head != b_sha

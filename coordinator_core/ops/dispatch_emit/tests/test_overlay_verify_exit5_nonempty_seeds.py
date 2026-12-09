@@ -1,6 +1,6 @@
 """The e78426 shape: seeds holding real tests that the land tier markers deselect. The overlay must classify that
-as the tier exclusion it is, and a pytest exit 5 that stays empty over non-empty seeds is a named engine fault, never an
-inconclusive landing refusal."""
+as the tier exclusion it is, and a pytest exit 5 that stays empty over non-empty seeds is a named engine fault recorded
+as inconclusive with cause `zero_tests`, never a counted verdict."""
 
 from __future__ import annotations
 
@@ -45,16 +45,21 @@ def test_tier_excluded_seeds_are_the_tier_green_not_an_inconclusive_refusal(tmp_
     assert "excluded tier" in out.detail, out
 
 
-def test_a_seed_that_collects_nothing_is_a_named_engine_fault_not_a_refusal(tmp_path):
+def test_a_seed_that_collects_nothing_is_inconclusive_zero_tests_never_a_counted_verdict(tmp_path):
     root, _ = _repo(tmp_path)
     seeds = ["t/test_empty_a.py", "t/test_empty_b.py"]
     head = _commit(root, {s: "def helper():\n    return 1\n" for s in seeds})
 
     out = cov.verify(root, "run1", head, seeds)
 
-    assert out.verdict == cov.ENV_DEFECT and not out.red, out
+    assert out.verdict == "inconclusive" and out.cause == "zero_tests" and not out.red, out
     assert "engine fault" in out.detail and "collected zero tests" in out.detail, out
-    assert out.verdict != "inconclusive"
+    assert out.verdict != cov.ENV_DEFECT
+
+    measured = {"sha": head, "base_sha": head, "blobs": {}}
+    cov.write_verdict(root, "run1", measured, out)
+    stored = cov.check_verdict(root, "run1", measured)
+    assert stored.verdict == "inconclusive" and stored.cause == "zero_tests", stored
 
 
 def test_an_empty_seed_set_keeps_the_inconclusive_verdict(tmp_path):

@@ -6,8 +6,10 @@ at source and transformed, and prints:
   DIVERGES <rel>::<test>     passes at source, fails transformed
   SOURCE-FAILS <rel>         the module already fails at source, so parity is unmeasured
   TOUCHED <rel>:<line>       a literal line the transform rewrites
+  PARITY-SUMMARY ...         measured counts: modules, pass, source-fails, diverges, uncollected
 Exit 1 only when a DIVERGES line is printed; SOURCE-FAILS and TOUCHED are reported, never fatal.
-Exit 2 on an operational error. Run on the candidate before a round, never inside one.
+Exit 2 on an operational error, or when more than a tenth of the source modules fail to collect
+(parity unmeasured; stderr names the collection cause). Run on the candidate before a round, never inside one.
 """
 
 from __future__ import annotations
@@ -55,6 +57,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"DIVERGES {f.nodeid}")
     for rel, lineno, _before, _after in touched:
         print(f"TOUCHED {rel}:{lineno}")
+    counts = getattr(findings, "counts", None) or parity.ParityCounts()
+    print(f"PARITY-SUMMARY modules={counts.total} pass={counts.passed} source-fails={counts.source_fails} "
+          f"diverges={counts.diverges} uncollected={counts.uncollected}")
+    if parity.unmeasured(counts):
+        print(f"publish-test-parity: parity unmeasured, {counts.uncollected} of {counts.total} source modules "
+              f"failed to collect (collection cause: {counts.cause})", file=sys.stderr)
+        return 2
     return 1 if parity.fails_check(findings) else 0
 
 

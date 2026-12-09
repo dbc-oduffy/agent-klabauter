@@ -467,7 +467,7 @@ def test_real_launcher_script_carries_every_child_and_maps_each_result(tmp_path,
     assert emitted_params == []  # the hook pays no per-child emit; the launcher child emits
     deferred = sorted((tmp_path / "scratch" / "warp").glob("defer-*.workflow.mjs"))
     assert len(deferred) == len(ready)
-    sent = [json.loads(f.read_text(encoding="utf-8")) for f in (tmp_path / "scratch" / "warp").glob("defer-params-*.json")]
+    sent = [json.loads(f.read_text(encoding="utf-8")) for f in (tmp_path / "scratch" / "warp").glob("defer-params-*.json") if ".headless" not in f.name]
     assert len(sent) == len(ready) and all(p[LAUNCHER_CHILD_EMIT_PARAM] is True for p in sent)
     text = script.read_text(encoding="utf-8")
     assert all(r.run_id in text for r in ready)
@@ -493,7 +493,7 @@ def _spent_budget_launch(tmp_path, monkeypatch):
 
 def _params_file_text(root) -> str:
     """The payload the deferred script's relay reads: the one `defer-params-*.json` under `scratch/warp/`."""
-    files = list((root / "scratch" / "warp").glob("defer-params-*.json"))
+    files = [f for f in (root / "scratch" / "warp").glob("defer-params-*.json") if ".headless" not in f.name]
     assert len(files) == 1
     return files[0].read_text(encoding="utf-8")
 
@@ -735,24 +735,26 @@ def test_the_recompose_spawn_takes_the_windows_creation_flags_and_an_absolute_sc
     assert kw["cwd"] == str(tmp_path)
 
 
-@pytest.mark.parametrize("renice_raises", [False, True])
-def test_the_recompose_spawn_renices_a_posix_child_and_survives_a_failed_renice(tmp_path, monkeypatch, renice_raises):
+@pytest.mark.parametrize("nice_installed", [True, False])
+def test_the_recompose_spawn_prefixes_nice_on_a_posix_child_and_survives_a_missing_nice(tmp_path, monkeypatch, nice_installed):
     from coordinator_core.hooks import submit_engine_ask as hook
     from coordinator_core.ops.ceremony import detached_spawn as ds
 
     monkeypatch.setattr(os, "fork", lambda: None, raising=False)
-    monkeypatch.setattr(ds.subprocess, "Popen", lambda argv, **kw: type("P", (), {"pid": 4242})())
-    reniced: list = []
+    argvs: list = []
 
-    def fake_setpriority(which, pid, nice):
-        reniced.append((which, pid, nice))
-        if renice_raises:
-            raise PermissionError("no renice")
+    def fake_popen(argv, **kw):
+        argvs.append(list(argv))
+        return type("P", (), {"pid": 4242})()
 
-    monkeypatch.setattr(os, "setpriority", fake_setpriority, raising=False)
-    monkeypatch.setattr(os, "PRIO_PROCESS", 0, raising=False)
+    monkeypatch.setattr(ds.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ds, "_posix_nice_exe", lambda: "/usr/bin/nice" if nice_installed else None)
     assert hook._spawn_recompose(tmp_path, _RECOMPOSE_ID) is True
-    assert reniced == [(0, 4242, 10)]
+    assert len(argvs) == 1
+    if nice_installed:
+        assert argvs[0][:3] == ["/usr/bin/nice", "-n", "10"]
+    else:
+        assert "-n" not in argvs[0][:3] and not argvs[0][0].endswith("nice")
 
 
 def test_a_spawn_that_cannot_start_returns_false(tmp_path, monkeypatch):
@@ -873,3 +875,131 @@ def test_an_unwritable_receipt_never_fails_the_script_write(tmp_path, monkeypatc
     monkeypatch.setattr(emission_receipt, "_write_emission_receipt", boom)
     script = hook._write_minted_start_script(tmp_path, ["ask-20261111T070706-7fffa2"])
     assert script.is_file() and not script.with_name(script.name + ".emitted.json").exists()
+
+
+_MINTED_ID = "ask-20261208T043057-888e1b"
+_REVISE_PLAN = (
+    "---\ntitle: p\ncreated: 2026-10-29\ndeliverable_id: dlv-order-abc123\n"
+    "sizing_object: state/sizings/2026-10-29-resume-fixture.yaml\n---\n\n# p\n\n## Tasks\n\n"
+    "```yaml plan-tasks\n- id: C1\n  title: first\n  change_kind: code-edit\n  surface: pkg/a.py\n  writes:\n    - pkg/a.py\n"
+    "- id: C2\n  title: second\n  change_kind: code-edit\n  surface: pkg/b.py\n  writes:\n    - pkg/b.py\n```\n"
+)
+
+
+@pytest.fixture
+def refire_root(tmp_path, monkeypatch):
+    """A halted run of a tmp sizing, revised through the real ledger handler, driven through `op._engine_ask_submit`.
+
+    Returns (root, minted_params, envelopes); a minting emit writes a script and a run dir, never runs."""
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID, PLAN_REL, SIZING_REL, _repo
+    from coordinator_core.ops.workflow_fire import authority, op as fire_op
+
+    minted: list = []
+    envelopes: list = []
+
+    def mint(params, root):
+        minted.append(params)
+        (Path(root) / RECORD_DIR_ROOT / _MINTED_ID).mkdir(parents=True, exist_ok=True)
+        script = Path(root) / "emitted.js"
+        script.write_text("// emitted\n", encoding="utf-8")
+        return {"path": str(script), "run_id": _MINTED_ID, "fire_args": {}}
+
+    real_evaluate = hook.evaluate
+
+    def spy(payload, **kw):
+        env = real_evaluate(payload, **kw)
+        envelopes.append(env)
+        return env
+
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", _SESSION)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(_SESSION, "em", {}))
+    monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
+    monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
+    monkeypatch.setattr(hook, "_default_emit", mint)
+    monkeypatch.setattr(hook, "_start_emit_hand_off", lambda *a, **k: True)
+    monkeypatch.setattr(hook, "evaluate", spy)
+    monkeypatch.setattr(fire_op, "_workflow_fire", lambda params, cwd: {"fire_id": "f1", "run_id": params.get("run_id")})
+    repo = _repo(tmp_path, record=False)
+    (repo / PLAN_REL).write_text(_REVISE_PLAN, encoding="utf-8", newline="\n")
+    doc = {
+        "schema": "sizing-object", "name": "refire fixture", "intent": "revise then refire", "plan": PLAN_REL,
+        "estimate": {"tshirt": "M", "provisional": True}, "route": "dispatch", "detents": [],
+        "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        "deliverable_id": "dlv-order-abc123", "interaction_mode": "pm",
+        "exit_criterion": {"statement": "done", "accepted": {"pm_quote": "yes", "on": "2026-10-01", "mode": "pm"}},
+    }
+    (repo / SIZING_REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+    rl.start(repo, HALTED_ID)
+    rl.bind(repo, HALTED_ID, SIZING_REL)
+    assert rl._handler({"run_id": HALTED_ID, "note": "keep the second row small"}, repo_root=repo).get("ok") is True
+    return repo, minted, envelopes
+
+
+def _submit_refire(root, **extra):
+    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import SIZING_REL
+    from coordinator_core.ops import engine_ask_submit as op
+
+    params = {"sizing": SIZING_REL, "session_id": _SESSION, "caller": "claude-em", "cwd": str(root), "executor": "headless", **extra}
+    return op._engine_ask_submit(params, root)
+
+
+def test_an_immediate_deliberate_mint_names_the_halted_run_as_predecessor(refire_root):
+    from coordinator_core.hooks._engine_ask_gates import predecessor_run, successor_run
+    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID
+
+    root, minted, envelopes = refire_root
+    reply = _submit_refire(root, fresh=True)
+    assert "refused" not in reply, reply
+    hso = envelopes[-1]["hookSpecificOutput"]
+    assert len(minted) == 1
+    assert successor_run(hso) == _MINTED_ID
+    assert predecessor_run(hso) == HALTED_ID
+
+
+def test_an_over_budget_deliberate_mint_names_the_predecessor_and_carries_its_notes(refire_root, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.hooks._engine_ask_gates import predecessor_run, successor_run
+    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID
+
+    root, _, envelopes = refire_root
+
+    def overran(emit, params, root_, *args, **kwargs):
+        (Path(root_) / RECORD_DIR_ROOT / _MINTED_ID).mkdir(parents=True, exist_ok=True)
+        raise hook._EmitOverran("spent", minted=True, run_ids=[_MINTED_ID])
+
+    monkeypatch.setattr(hook, "_emit_within_budget", overran)
+    reply = _submit_refire(root, fresh=True)
+    assert "refused" not in reply, reply
+    envelope = envelopes[-1]
+    hso = envelope["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow"
+    assert successor_run(hso) == _MINTED_ID
+    assert predecessor_run(hso) == HALTED_ID
+    assert "keep the second row small" in hso["permissionDecisionReason"]
+    assert any("keep the second row small" in str(n.get("note")) for n in rl.carried_notes(root, _MINTED_ID))
+
+
+def test_a_same_id_resume_after_revise_carries_no_predecessor(refire_root):
+    from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY, successor_run
+    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID
+
+    root, minted, envelopes = refire_root
+    reply = _submit_refire(root)
+    assert "refused" not in reply, reply
+    hso = envelopes[-1]["hookSpecificOutput"]
+    assert minted == [] and successor_run(hso) == HALTED_ID
+    assert PREDECESSOR_RUN_KEY not in hso
+
+
+def test_an_over_budget_mint_that_retired_nothing_names_no_predecessor(tmp_path):
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY
+
+    envelope = hook._allow_rewrite({"scriptPath": "x"}, "ctx", "reason")
+    assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, envelope, [], [_MINTED_ID])["hookSpecificOutput"]
+    assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, envelope, ["a", "b"], [_MINTED_ID])["hookSpecificOutput"]
+    assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, envelope, ["a"], [_MINTED_ID, "other"])["hookSpecificOutput"]
+    denied = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}
+    assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, denied, ["a"], [_MINTED_ID])["hookSpecificOutput"]

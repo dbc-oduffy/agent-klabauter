@@ -99,6 +99,47 @@ def test_claim_creates_named_dir_with_owner_mark(roots) -> None:
     assert mark["startedAt"]
 
 
+def test_holder_mark_ok_true_for_own_claim_false_for_missing_and_foreign(roots, tmp_path: Path) -> None:
+    path = run_scratch.claim("repo", "k", "s")
+    assert run_scratch.holder_mark_ok(path) == (True, "")
+    mark = json.loads((path / ".owner.json").read_text(encoding="utf-8"))
+    mark["procStart"] = "someone-else"
+    (path / ".owner.json").write_text(json.dumps(mark), encoding="utf-8")
+    assert run_scratch.holder_mark_ok(path) == (False, "foreign")
+    (path / ".owner.json").unlink()
+    assert run_scratch.holder_mark_ok(path) == (False, "foreign")
+    shutil.rmtree(path)
+    assert run_scratch.holder_mark_ok(path) == (False, "missing")
+    assert not path.exists()
+
+
+def test_holder_mark_ok_refuses_another_pid(roots) -> None:
+    path = run_scratch.claim("repo", "k", "s", pid=DEAD_PID)
+    assert run_scratch.holder_mark_ok(path) == (False, "foreign")
+
+
+def test_claim_finish_and_sweep_append_bounded_identity_records(roots, tmp_path: Path) -> None:
+    log = tmp_path / "records" / "identity.jsonl"
+    record = run_scratch.identity_recorder(log)
+    kind_dir = roots["build"] / "repo" / "k"
+    dead = _dead_claim(kind_dir, "old", "20200101T000000Z")
+    path = run_scratch.claim("repo", "k", "s", root="build", record=record)
+    assert not dead.exists()
+    run_scratch.finish(path, record=record)
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [r["action"] for r in rows] == ["sweep", "claim", "finish"]
+    for row in rows:
+        assert row["pid"] == os.getpid() and row["procStart"] == run_scratch.proc_start(os.getpid())
+        assert row["path"] and row["at"]
+
+
+def test_identity_log_keeps_only_the_newest_lines(tmp_path: Path) -> None:
+    log = tmp_path / "identity.jsonl"
+    for n in range(7):
+        run_scratch.append_identity(log, {"n": n}, cap=3)
+    assert [json.loads(x)["n"] for x in log.read_text(encoding="utf-8").splitlines()] == [4, 5, 6]
+
+
 def test_claim_mark_is_readable_by_owner_mark(roots) -> None:
     path = run_scratch.claim("repo", "clones", "s")
     mark = owner_mark.read_mark(path)
@@ -342,7 +383,94 @@ def test_linux_procstart_is_field_22_even_when_comm_has_parens_and_spaces(monkey
     import io
 
     monkeypatch.setattr(run_scratch, "open", lambda *_a, **_k: io.StringIO(line), raising=False)
-    assert run_scratch._proc_start_linux(123) == "424242"
+    monkeypatch.setattr(os, "sysconf", lambda _name: 100, raising=False)
+    assert run_scratch._proc_start_linux(123) == str(424242 * 10**9 // 100)
+
+
+def _live_claim_with_scheme(roots, scheme) -> Path:
+    path = run_scratch.claim("repo", "k", "s")
+    mark = json.loads((path / ".owner.json").read_text(encoding="utf-8"))
+    if scheme is None:
+        mark.pop("procStartScheme")
+    else:
+        mark["procStartScheme"] = scheme
+    mark["procStart"] = "token-on-another-clock"
+    (path / ".owner.json").write_text(json.dumps(mark), encoding="utf-8")
+    return path
+
+
+def _other_scheme() -> str:
+    return next(s for s in run_scratch.SCHEMES if s != run_scratch.proc_start_scheme())
+
+
+def test_claim_mark_and_identity_carry_the_scheme(roots) -> None:
+    assert run_scratch.proc_start_scheme() in run_scratch.SCHEMES
+    path = run_scratch.claim("repo", "k", "s")
+    assert json.loads((path / ".owner.json").read_text(encoding="utf-8"))["procStartScheme"] == run_scratch.proc_start_scheme()
+    rec = run_scratch.identity("claim", path)
+    assert {"runId", "pid", "procStart", "procStartScheme", "site"} <= set(rec)
+    assert rec["procStartScheme"] == run_scratch.proc_start_scheme()
+    rec = run_scratch.identity("claim", path, run_id="r1", site="here")
+    assert rec["runId"] == "r1" and rec["site"] == "here"
+
+
+def test_recorder_injects_run_id_and_site_and_defaults_site_to_the_action(roots, tmp_path: Path) -> None:
+    log = tmp_path / "id.jsonl"
+    path = run_scratch.claim("repo", "k", "s", record=run_scratch.identity_recorder(log, run_id="r9", site="caller"))
+    run_scratch.finish(path, record=run_scratch.identity_recorder(log))
+    rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["runId"] == "r9" and rows[0]["site"] == "caller"
+    assert rows[1]["site"] == "finish" and rows[1]["runId"] == ""
+
+
+def test_foreign_scheme_live_pid_is_held_and_never_swept(roots) -> None:
+    path = _live_claim_with_scheme(roots, _other_scheme())
+    mark = run_scratch.read_mark(path)
+    assert run_scratch.owner_verdict(mark) == "held" and run_scratch.owner_alive(mark)
+    assert run_scratch.sweep(roots["scratch"]) == []
+    assert path.exists()
+
+
+@pytest.mark.parametrize("scheme", [None, "bogus-scheme"])
+def test_unknown_or_absent_scheme_live_pid_is_held(roots, scheme) -> None:
+    path = _live_claim_with_scheme(roots, scheme)
+    assert run_scratch.owner_verdict(run_scratch.read_mark(path)) == "held"
+    assert run_scratch.sweep(roots["scratch"]) == []
+    assert path.exists()
+
+
+def test_same_scheme_mismatched_token_is_dead_and_dead_pid_is_dead(roots) -> None:
+    if run_scratch.proc_start(os.getpid()) is None:
+        pytest.skip("procStart unreadable on this platform")
+    path = _live_claim_with_scheme(roots, run_scratch.proc_start_scheme())
+    assert run_scratch.owner_verdict(run_scratch.read_mark(path)) == "dead"
+    assert run_scratch.sweep(roots["scratch"]) == [str(path)]
+    assert run_scratch.owner_verdict({"pid": DEAD_PID, "procStartScheme": "bogus"}) == "dead"
+
+
+def test_holder_mark_ok_requires_a_matching_scheme(roots) -> None:
+    path = run_scratch.claim("repo", "k", "s")
+    assert run_scratch.holder_mark_ok(path) == (True, "")
+    mark = run_scratch.read_mark(path)
+    mark["procStartScheme"] = _other_scheme()
+    (path / ".owner.json").write_text(json.dumps(mark), encoding="utf-8")
+    assert run_scratch.holder_mark_ok(path) == (False, "foreign")
+
+
+def test_build_pin_env_wins_over_resolver_and_scratch_pin_feeds_the_build_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Resolver:
+        def registry_get(self, key: str):
+            return "/registry/" + key
+
+    monkeypatch.setattr(run_scratch, "_machine_resolver", lambda: _Resolver())
+    monkeypatch.delenv(run_scratch.BUILD_PIN_ENV, raising=False)
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, "/pin/s")
+    assert run_scratch.scratch_root() == Path("/pin/s")
+    assert run_scratch.build_root() == Path("/registry/paths.build_root")
+    monkeypatch.setenv(run_scratch.BUILD_PIN_ENV, "/pin/b")
+    assert run_scratch.build_root() == Path("/pin/b")
+    monkeypatch.delenv(run_scratch.SCRATCH_PIN_ENV)
+    assert run_scratch.scratch_root() == Path("/registry/paths.scratch_root")
 
 
 def test_pid_alive_reads_true_for_self_and_false_for_nonsense() -> None:
@@ -392,3 +520,22 @@ def test_module_entry_prints_json_naming_both_roots(roots) -> None:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert json.loads(proc.stdout) == {"scratch": str(roots["scratch"]), "build": str(roots["build"])}
+
+
+def test_env_pin_beats_a_resolver_registry_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Resolver:
+        def registry_get(self, key: str):
+            return "/registry/" + key
+
+    monkeypatch.setattr(run_scratch, "_machine_resolver", lambda: _Resolver())
+    monkeypatch.delenv(run_scratch.root_env_name(run_scratch.SCRATCH), raising=False)
+    assert run_scratch.scratch_root() == Path("/registry/paths.scratch_root")
+    monkeypatch.setenv(run_scratch.root_env_name(run_scratch.SCRATCH), "/pinned/s")
+    assert run_scratch.scratch_root() == Path("/pinned/s")
+
+
+def test_a_test_resolves_machine_local_roots_despite_the_session_pin(roots) -> None:
+    assert run_scratch.SCRATCH_PIN_ENV not in os.environ
+    assert run_scratch.BUILD_PIN_ENV not in os.environ
+    assert run_scratch.scratch_root() == roots["scratch"]
+    assert run_scratch.build_root() == roots["build"]

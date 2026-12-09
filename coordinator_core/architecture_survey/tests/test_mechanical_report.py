@@ -7,10 +7,29 @@ from types import SimpleNamespace
 
 from coordinator_core.architecture_survey import mechanical_report as mr
 from coordinator_core.architecture_survey import render
+from coordinator_core.ops import atlas_mechanical_report
 import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 ATLAS = "docs/architecture"
+
+
+def test_mechanical_report_resolves_worktree_and_engine_checker(tmp_path, monkeypatch):
+    common_dir = tmp_path / ".git"
+    common_dir.mkdir()
+    resolved_roots = []
+
+    def produce(root, _out, *, today):
+        resolved_roots.append(root)
+        return {"pages_changed": [], "dead_paths": [],
+                "tokens": {"narrative_payload": 0, "bytes": 0, "pages": 0}}
+
+    monkeypatch.setattr(mr, "produce", produce)
+    result = atlas_mechanical_report._run({}, common_dir)
+
+    assert resolved_roots == [tmp_path]
+    assert Path(result["report_path"]).parent == tmp_path / "scratch" / "atlas-mechanical"
+    assert Path(mr.load_checker().__file__) == REPO / mr.CHECKER_REL
 
 
 def _need(payload, covered: bool = True, reason=None):
@@ -102,6 +121,14 @@ def test_no_baseline_means_no_delta_not_everything_added(tmp_path: Path) -> None
     assert report["pages_changed"] == []
     assert "no committed baseline" in report["legs"]["file-index"]["detail"]
     assert "no committed baseline" in report["legs"]["connectivity-matrix"]["detail"]
+
+
+def test_ordered_prefix_baseline_counts_only_the_files_section() -> None:
+    assert mr._baseline_file_rows(
+        "## Directory → system rules\n\n## Files\n"
+        "coordinator/lib/sample.md -> lib-resolution\n"
+        "\n## [UNASSIGNED]\ncoordinator/orphan.md -> [UNASSIGNED]\n"
+    ) == {("coordinator/lib/sample.md", "lib-resolution")}
 
 
 def test_uncovered_needs_are_named_not_ran_and_drift_without_a_page_is_reported(tmp_path: Path) -> None:

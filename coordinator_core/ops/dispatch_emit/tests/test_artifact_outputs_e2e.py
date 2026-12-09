@@ -165,7 +165,12 @@ def test_row_with_tracked_writes_and_artifact_outputs_is_delivered_and_never_com
     )
     plan_text = FIXTURE.read_text(encoding="utf-8")
 
-    delivered, refused = land_run._artifact_delivered(repo, request, {"T1"}, set(), plan_text, repo / RECORD_DIR_ROOT / RUN)
+    pending: dict = {}
+    delivered, refused = land_run._artifact_delivered(
+        repo, request, {"T1"}, set(), plan_text, repo / RECORD_DIR_ROOT / RUN, pending
+    )
+    assert not (desktop / "reports" / "report.html").exists()
+    land_run._deliver_pending(repo, pending, {"committed": True})
 
     assert (desktop / "reports" / "report.html").read_text(encoding="utf-8") == PAYLOAD
     assert "T1" in delivered and not refused

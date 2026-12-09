@@ -194,6 +194,10 @@ def perform(request: dict) -> dict:
     entrypoint, argv = native_invocation(request)
     output = _run_entrypoint(entrypoint, argv, request["repo_root"])
     stdout = output.get("stdout", "")
+    if request["ceremony"] == "handoff" and request["phase"] == "brief" and output.get("stderr"):
+        output = {**output, "stderr": "".join(
+            line for line in output["stderr"].splitlines(keepends=True)
+            if not line.startswith("baton-assemble: apply with:"))}
     result = {**output, "ceremony": request["ceremony"], "phase": request["phase"],
               "state": "phase-done" if output.get("exit_code") == 0 else "phase-failed",
               "ceremony_completed": False, "decision_object": _decision_object(stdout)}
@@ -206,9 +210,19 @@ def perform(request: dict) -> dict:
             result["decision_object"] or {}, request.get("artifact_path") or "", request.get("title"),
             root=Path(request["repo_root"]), session_id=request.get("session_id"),
         )
+        template = advice["decisions_template"] if advice else None
         if advice:
-            result["decisions_template"] = advice["decisions_template"]
-            result["apply_command"] = advice["apply_command"]
+            result["decisions_template"] = template
+        apply_params = {"phase": "apply", "decisions": {}}
+        if request.get("session_id"):
+            apply_params["session_id"] = request["session_id"]
+        for key in ("artifact_path", "title"):
+            if request.get(key):
+                apply_params[key] = request[key]
+        result["follow_up"] = {
+            "op": "ceremony.handoff", "params": apply_params, "decisions_from": template,
+            "then": {"op": "ceremony.result", "params": {"run_id": "<run_id returned by the apply call>"}},
+        }
     scripts = re.findall(r'Workflow\(\{\s*scriptPath:\s*"([^"]+)"\s*\}\)', stdout)
     result["workflow_fires"] = []
     if scripts and request.get("fire", True):

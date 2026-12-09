@@ -516,6 +516,15 @@ def _attest_rows(exported_rows, inbox_ids, daemon_ids=frozenset()) -> None:
         exported[module.ROLE_FIELD] = role
 
 
+def _minted_memo() -> dict:
+    """The router's sessionId -> derived-name memo; {} when the settings home or memo is unreadable."""
+    try:
+        protocol = _core_module("protocol")
+        return protocol.read_minted_memo(protocol.router_state_dir())
+    except Exception:
+        return {}
+
+
 def roster(mirrors=False) -> None:
     """Print one JSON row per exportable local session. `mirrors` (read-only diagnosis) also lists the
     mirror rows, unmodified, that the export skips."""
@@ -524,6 +533,7 @@ def roster(mirrors=False) -> None:
     codex_cache = {}
     rows = []
     inbox_rows = set()
+    memo = None
     for pid, d, key in entries():
         reply_inbox = d.get("unimatrixMirror") is True and d.get("unimatrixReplyInbox") is True
         if mirrors and d.get("unimatrixMirror") and not reply_inbox:
@@ -534,6 +544,11 @@ def roster(mirrors=False) -> None:
         if codex_export_refused(d, codex_cache):
             continue
         exported = {**d, **helpers.session_identity(d)}
+        if not reply_inbox and exported.get("nameSource") not in (None, "derived"):
+            memo = _minted_memo() if memo is None else memo
+            minted = _core_module("protocol").minted_name(exported, memo)
+            if minted and minted != exported.get("name"):
+                exported.update(name=minted, nameSource="derived")
         if reply_inbox:
             # Advertise the hosted endpoint, not a remotely supplied mirror. Leaving
             # mirror markers would suppress its downstream mirror on the next poll.
@@ -1223,7 +1238,8 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                     reply = {"ok": True, "written": True,
                              "injected": _live_inbox_took(path, expected_session_id, reached.get("session"))}
             if advisory == FLUSH_UNCONFIRMED:
-                reply["advisory"] = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
+                reply["advisory"] = (_core_module("observed_state").render("queued")
+                                     + ": write completed, reader had not drained within the flush deadline")
             if expected_session_id:
                 if reached:
                     reply.update(reached=reached["name"], reached_session=reached["session"], reached_pid=pid,
@@ -1233,6 +1249,7 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
             reply = {"ok": False, "error": str(e)}
         except Exception as e:  # pywintypes.error is not an OSError subclass
             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        reply["observed"] = "not_handed" if reply.get("ok") is False else "queued" if reply.get("queued") else "handed"
         record_delivery({**reply, "pid": reached.get("host_pid") or pid, "session": reached.get("session") or expected_session_id,
                          "name": reached.get("name"), "ref": shown_ref(reached.get("name"))})
         if emit is None:

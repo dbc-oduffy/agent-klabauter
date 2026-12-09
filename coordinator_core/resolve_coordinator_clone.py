@@ -407,28 +407,32 @@ def resolve_content_root() -> str:
     )
 
 
-def _registry_content_root_spawn_free() -> Optional[str]:
-    return registry_get("repos.content_root")
+def _registry_content_root_spawn_free(environ=None) -> Optional[str]:
+    return registry_get("repos.content_root", environ=environ)
 
 
-def _registry_live_path_spawn_free() -> Optional[str]:
-    return registry_get("plugin.mirrors.coordinator-claude.live_path")
+def _registry_live_path_spawn_free(environ=None) -> Optional[str]:
+    return registry_get("plugin.mirrors.coordinator-claude.live_path", environ=environ)
 
 
-def resolve_content_root_spawn_free() -> Optional[str]:
+def resolve_content_root_spawn_free(*, environ=None) -> Optional[str]:
     """`resolve_content_root`'s ladder through in-process rungs only; None where it would
     raise or need the `machine-local` CLI. Trap: deliberately shares no code path with
-    `_machine_local_get` -- a hot-path caller's static reachability must stay spawn-free."""
+    `_machine_local_get` -- a hot-path caller's static reachability must stay spawn-free.
+
+    `environ` (default: process `os.environ`) is the mapping the root and source-mode variables
+    (CLAUDE_PLUGIN_ROOT, COORDINATOR_ROOT, COORDINATOR_SOURCE_MODE, MACHINE_LOCAL_*) are read from."""
+    env = os.environ if environ is None else environ
     claude_home = _claude_home_dir()
     flat = os.path.join(claude_home, "plugins", "coordinator-claude") if claude_home else None
     oss_present = bool(flat) and os.path.isfile(os.path.join(flat, ".claude-plugin", "plugin.json"))
 
     for env_key in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_ROOT"):
-        env_val = os.environ.get(env_key)
+        env_val = env.get(env_key)
         if env_val:
             return env_val if os.path.isdir(env_val) else None
 
-    mode_env = os.environ.get("COORDINATOR_SOURCE_MODE")
+    mode_env = env.get("COORDINATOR_SOURCE_MODE")
     if mode_env and mode_env not in ("dev", "oss"):
         return None
     if mode_env == "oss":
@@ -437,10 +441,10 @@ def resolve_content_root_spawn_free() -> Optional[str]:
             return newest
         return flat if oss_present else None
 
-    live = _registry_live_path_spawn_free()
+    live = _registry_live_path_spawn_free(environ)
     if not mode_env:
         candidate = (
-            _registry_content_root_spawn_free()
+            _registry_content_root_spawn_free(environ)
             or live
             or _read_content_root()
             or (flat if flat and not oss_present and _flat_evidences_coordinator_tree(flat) else "")
@@ -482,6 +486,48 @@ _FLAG_TO_VERB = {
 }
 
 
+def family_advisory() -> "tuple[str, str]":
+    """``(settings_home, advisory)`` for the running machine.
+
+    ``advisory`` is ``advisory: settings-home resolver family missing: <forms>; remedy: <cmd>``
+    when ``<settings-home>/bin`` lacks a required resolver form, else ``""``. Stat-only: spawns nothing.
+    """
+    from coordinator_core._settings_home import settings_home
+    from coordinator_core.install import resolver_family
+
+    home = settings_home()
+    try:
+        engine_root = Path(__file__).resolve().parents[1]
+        missing = resolver_family.missing_forms(
+            home / "bin", resolver_family.expected_names(engine_root), is_windows=os.name == "nt"
+        )
+        if not missing:
+            return str(home), ""
+        forms = ", ".join(f"{m.name}{m.form}" for m in missing)
+        remedy = resolver_family.remedy_command(engine_root)
+    except Exception as exc:
+        return str(home), f"advisory: family check failed: {exc!r}"
+    return str(home), f"advisory: settings-home resolver family missing: {forms}; remedy: {remedy}"
+
+
+def _content_root_fallback(args: List[str], error: ResolveCoordinatorCloneError) -> int:
+    from coordinator_core.ops import content_root_resolve
+
+    home, advisory = family_advisory()
+    path, _rung = content_root_resolve.resolve_plugin_content_root()
+    if path is None:
+        sys.stderr.write(str(error) + "\n")
+        tried = ", ".join(name for name, _fn in content_root_resolve._RUNGS)
+        sys.stderr.write(f"no content root resolved; rungs tried: {tried}\n")
+    sys.stderr.write(f"settings_home={home} argv={args!r}\n")
+    if advisory:
+        sys.stderr.write(advisory + "\n")
+    if path is None:
+        return 1
+    sys.stdout.write(path)
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
 
@@ -492,12 +538,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 2
 
+    is_content = _FLAG_TO_VERB[args[0]] == "content-root"
     try:
-        if _FLAG_TO_VERB[args[0]] == "clone-root":
-            path = resolve_clone_root()
-        else:
-            path = resolve_content_root()
+        path = resolve_content_root() if is_content else resolve_clone_root()
     except ResolveCoordinatorCloneError as exc:
+        if is_content:
+            return _content_root_fallback(args, exc)
         sys.stderr.write(str(exc) + "\n")
         return 1
 

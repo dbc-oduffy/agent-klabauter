@@ -1328,6 +1328,75 @@ def _spool_continuation(repo_root: Path, run_id: str) -> None:
         return
 
 
+def _read_run_record(flags: dict[str, str]) -> "tuple[Any, int | None]":
+    """The run record `cmd_run_record` was handed, parsed and checked for the required keys, or
+    `(None, exit_code)` after printing why it is unusable."""
+    from coordinator_core.ops.dispatch_emit import grind_commit_contract as contract
+
+    record_file = flags.get("record-file", "-")
+    if "record-urlenc" in flags:
+        from urllib.parse import unquote
+
+        raw_text = unquote(flags["record-urlenc"])
+    elif record_file == "-":
+        raw_text = sys.stdin.read()
+    else:
+        record_path = Path(record_file)
+        if not record_path.is_file():
+            return None, _usage(f"grind-row run-record: --record-file not found: {record_path}")
+        raw_text = record_path.read_text(encoding="utf-8")
+
+    if not raw_text.strip():
+        print(
+            "grind-row run-record: no record on stdin -- feed it with a heredoc: "
+            "`... --record-file - --repo-root D <<'RUN_RECORD_JSON'` + JSON line + `RUN_RECORD_JSON`",
+            file=sys.stderr,
+        )
+        return None, EXIT_USAGE
+
+    try:
+        record = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        source = "--record-urlenc" if "record-urlenc" in flags else ("stdin" if record_file == "-" else "--record-file")
+        print(f"grind-row run-record: {source} is not valid JSON: {exc}", file=sys.stderr)
+        return None, EXIT_USAGE
+
+    missing = [k for k in contract.RUN_RECORD_REQUIRED if not isinstance(record, dict) or k not in record]
+    if missing:
+        return None, _usage(f"grind-row run-record: record is missing required keys: {', '.join(missing)}")
+    return record, None
+
+
+def _write_run_record(record: dict, target: Path, repo_root: Path, profile: str, run_id: str) -> None:
+    """Write `record` (with its usage block) atomically to `target` and its handed-back rows' judgment evidence."""
+    if "usage" not in record:
+        block = _run_usage(repo_root, run_id)
+        if block is not None:
+            record["usage"] = block if "agents" in block else None
+            if "agents" not in block:
+                record["usage_reason"] = block["reason"]
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.parent / f".{target.name}.tmp-{os.getpid()}"
+    tmp_path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8", newline="\n")
+    os.replace(tmp_path, target)
+    _declare_under_repo_root(target, repo_root)
+
+    for entry in record["handed_back"] if isinstance(record["handed_back"], list) else []:
+        tradeoff = entry.get("tradeoff") if isinstance(entry, dict) else None
+        row_id = entry.get("row") if isinstance(entry, dict) else None
+        if not (isinstance(tradeoff, str) and tradeoff.strip() and isinstance(row_id, str)):
+            continue
+        try:
+            _check_row_id(row_id)
+        except RowIdEscapeError:
+            continue
+        judgment = repo_root / evidence_rel(profile, run_id, row_id, "judgment")
+        judgment.parent.mkdir(parents=True, exist_ok=True)
+        judgment.write_text(tradeoff, encoding="utf-8", newline="\n")
+        _declare_under_repo_root(judgment, repo_root)
+
+
 def cmd_run_record(rest: list[str]) -> int:
     """`run-record --profile P --run-id T [--record-file F|- | --record-urlenc E] --repo-root D`:
     atomically writes `<repo_root>/state/queue-grind/<P>/runs/<T>.json` from
@@ -1383,7 +1452,7 @@ def cmd_run_record(rest: list[str]) -> int:
             contract.RECORD_LEN_FLAG, contract.RECORD_SHA256_FLAG,
             contract.DECLARED_LEN_FLAG, contract.DECLARED_SHA256_FLAG,
         ),
-        bare=(contract.SWEEP_FLAG,),
+        bare=(contract.SWEEP_FLAG, contract.SWEEP_ONLY_FLAG),
     )
     if flags is None:
         return _usage(
@@ -1398,7 +1467,11 @@ def cmd_run_record(rest: list[str]) -> int:
         (contract.DECLARED_FLAG, contract.DECLARED_LEN_FLAG, contract.DECLARED_SHA256_FLAG),
     )
     from_transcript = contract.RECORD_FROM_TRANSCRIPT_FLAG in flags
-    if sum(f in flags for f in ("record-urlenc", "record-file", contract.RECORD_FROM_TRANSCRIPT_FLAG)) > 1:
+    sweep_only = contract.SWEEP_ONLY_FLAG in flags
+    record_flags = ("record-urlenc", "record-file", contract.RECORD_FROM_TRANSCRIPT_FLAG)
+    if sweep_only and any(f in flags for f in record_flags):
+        return _usage(f"grind-row run-record: --{contract.SWEEP_ONLY_FLAG} takes no record flag")
+    if sum(f in flags for f in record_flags) > 1:
         return _usage(
             "grind-row run-record: pass one of --record-file, --record-urlenc, "
             f"--{contract.RECORD_FROM_TRANSCRIPT_FLAG}"
@@ -1432,37 +1505,12 @@ def cmd_run_record(rest: list[str]) -> int:
         return _usage("grind-row run-record: --sweep needs --profile-dir and at least one --queue")
 
     repo_root = Path(flags["repo-root"])
-    record_file = flags.get("record-file", "-")
-    if "record-urlenc" in flags:
-        from urllib.parse import unquote
-
-        raw_text = unquote(flags["record-urlenc"])
-    elif record_file == "-":
-        raw_text = sys.stdin.read()
+    if sweep_only:
+        record: Any = {"handed_back": [], "counts": {}}
     else:
-        record_path = Path(record_file)
-        if not record_path.is_file():
-            return _usage(f"grind-row run-record: --record-file not found: {record_path}")
-        raw_text = record_path.read_text(encoding="utf-8")
-
-    if not raw_text.strip():
-        print(
-            "grind-row run-record: no record on stdin -- feed it with a heredoc: "
-            "`... --record-file - --repo-root D <<'RUN_RECORD_JSON'` + JSON line + `RUN_RECORD_JSON`",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
-
-    try:
-        record = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        source = "--record-urlenc" if "record-urlenc" in flags else ("stdin" if record_file == "-" else "--record-file")
-        print(f"grind-row run-record: {source} is not valid JSON: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-
-    missing = [k for k in contract.RUN_RECORD_REQUIRED if not isinstance(record, dict) or k not in record]
-    if missing:
-        return _usage(f"grind-row run-record: record is missing required keys: {', '.join(missing)}")
+        record, failure = _read_run_record(flags)
+        if failure is not None:
+            return failure
 
     run_id = flags["run-id"]
     if "/" in run_id or "\\" in run_id or run_id in (".", "..") or ".." in Path(run_id).parts:
@@ -1527,32 +1575,8 @@ def cmd_run_record(rest: list[str]) -> int:
         counts["by_type"] = by_type
         record["counts"] = counts
 
-    if isinstance(record, dict) and "usage" not in record:
-        block = _run_usage(repo_root, run_id)
-        if block is not None:
-            record["usage"] = block if "agents" in block else None
-            if "agents" not in block:
-                record["usage_reason"] = block["reason"]
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.parent / f".{target.name}.tmp-{os.getpid()}"
-    tmp_path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8", newline="\n")
-    os.replace(tmp_path, target)
-    _declare_under_repo_root(target, repo_root)
-
-    for entry in record["handed_back"] if isinstance(record["handed_back"], list) else []:
-        tradeoff = entry.get("tradeoff") if isinstance(entry, dict) else None
-        row_id = entry.get("row") if isinstance(entry, dict) else None
-        if not (isinstance(tradeoff, str) and tradeoff.strip() and isinstance(row_id, str)):
-            continue
-        try:
-            _check_row_id(row_id)
-        except RowIdEscapeError:
-            continue
-        judgment = repo_root / evidence_rel(flags["profile"], run_id, row_id, "judgment")
-        judgment.parent.mkdir(parents=True, exist_ok=True)
-        judgment.write_text(tradeoff, encoding="utf-8", newline="\n")
-        _declare_under_repo_root(judgment, repo_root)
+    if not sweep_only:
+        _write_run_record(record, target, repo_root, flags["profile"], run_id)
 
     land = _land_set(repo_root, flags["profile"], roots, tuple(declared), frozenset(baseline_dirty))
     if isinstance(land, str):
@@ -1580,7 +1604,7 @@ def cmd_run_record(rest: list[str]) -> int:
     print(
         json.dumps(
             {
-                "path": str(target),
+                "path": None if sweep_only else str(target),
                 "commit": sha,
                 "landed": land.paths,
                 "deleted": land.deleted,

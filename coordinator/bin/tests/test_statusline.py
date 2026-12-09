@@ -120,6 +120,22 @@ def test_a_long_id_like_label_is_printed_whole(tmp_path):
     assert folder in result.stdout.decode("utf-8")
 
 
+@pytest.mark.parametrize("memo,expected", [(None, "agent-klabauter-2cb8"), ("agent-klabauter-1d", "agent-klabauter-1d")])
+def test_a_retitled_session_with_no_footer_route_leads_with_its_minted_name(tmp_path, memo, expected):
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    title = "Recovery project agent-klabauter handoff pickup"
+    sessions = tmp_path / "no-claude-config" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / "4243.json").write_text(json.dumps(
+        {"pid": 4243, "sessionId": sid, "name": title, "nameSource": "auto", "cwd": "/work/agent-klabauter"}))
+    if memo:
+        router = tmp_path / "unimatrix" / "router"
+        router.mkdir(parents=True)
+        (router / "minted-names.json").write_text(json.dumps({sid: memo}))
+    line = _run(_payload(sid), tmp_path, engine_root=str(_SCRIPT.parents[2])).stdout.decode("utf-8").strip()
+    assert line.startswith(expected) and title not in line
+
+
 def test_sidecar_lands_under_the_settings_home(tmp_path):
     _run(_payload("sl-sidecar"), tmp_path)
     record = json.loads((tmp_path / "state" / "context-window" / "sl-sidecar.json").read_text())

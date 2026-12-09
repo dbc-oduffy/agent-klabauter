@@ -257,7 +257,7 @@ def test_fire_runs_after_admission(tmp_path, monkeypatch):
 
     _patch_admission_module(monkeypatch, _OrderedFakeAdmission())
 
-    def _fake_fire_workflow(path, cwd=None):
+    def _fake_fire_workflow(path, cwd=None, run_id=None):
         order.append("fire")
         return {"ok": True, "path": path}
 

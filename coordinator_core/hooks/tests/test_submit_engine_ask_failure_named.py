@@ -194,7 +194,9 @@ def test_retire_failure_is_named_in_the_rewrite_and_does_not_block(tmp_path: Pat
 
 def test_refusal_log_keeps_its_newest_half_past_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _submit_root(tmp_path)
-    monkeypatch.setattr(mod, "_REFUSAL_LOG_CAP_BYTES", 400)
+    from coordinator_core.ops.dispatch_emit import emit_failure
+
+    monkeypatch.setattr(emit_failure, "REFUSAL_LOG_CAP_BYTES", 400)
     log = tmp_path / mod.REFUSAL_LOG_REL
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("".join('{"old": %d}\n' % i for i in range(60)), encoding="utf-8")

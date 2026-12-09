@@ -114,5 +114,86 @@ def test_the_stage_refuses_the_same_unfinished_rows_once_the_snapshot_holds_no_r
     snap.write_text(json.dumps(body), encoding="utf-8")
     out = _restage(repo, spine, reply)
     assert out["error"].startswith("ROWS-DROPPED-WITHOUT-REASON"), out
-    assert "L1" in out["error"] and "L2" in out["error"]
+    assert "L2" in out["error"] and "L1" not in out["error"]
     assert not (repo / "state" / "warp" / RUN / "manifest.json").exists()
+
+
+def _omit(monkeypatch, row: str) -> None:
+    """The gate's verdict leaves `row` out of its resume rows, as a halted refire does; everything downstream is real."""
+    from dataclasses import replace
+
+    real = ask_gate.gate
+
+    def gate_without_row(*args, **kwargs):
+        verdict = real(*args, **kwargs)
+        return replace(verdict, resume_rows=[r for r in (verdict.resume_rows or ()) if r != row])
+
+    monkeypatch.setattr(ask_gate, "gate", gate_without_row)
+
+
+def _staged(repo, reply: dict) -> set:
+    return {r["id"] for r in read_reply(repo, reply["manifest_handle"])["rows"]}
+
+
+def _order(repo, row: str) -> dict:
+    """`workflow.revise {run_id, order_rows: [row]}` on the run the gate has bound."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+    from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
+
+    _put(repo, tshirt="S", route="spec-dispatch", plan=PLAN_REL)
+    write_run_scripts(repo, RUN)
+    requirements_ledger.start(repo, RUN)
+    requirements_ledger.bind(repo, RUN, REL)
+    return requirements_ledger._handler({"run_id": RUN, "order_rows": [row]}, repo_root=repo)
+
+
+def test_workflow_revise_order_rows_makes_the_refire_stage_the_named_unfinished_row(repo, monkeypatch):  # noqa: F811
+    _build(repo)
+    _omit(monkeypatch, "T2")
+    halted = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    assert halted["manifest"]["error"].startswith("ROWS-DROPPED-WITHOUT-REASON"), halted
+    refusal = halted["manifest"]["error"]
+    assert "T2" in refusal and "L1" not in refusal and "L2" not in refusal
+    assert "workflow.revise" in refusal and "order_rows" in refusal and "only_rows" not in refusal
+
+    revised = _order(repo, "T2")
+    assert revised["ok"] is True and "order_rows" in revised["applied"], revised
+    assert not revised.get("refused"), revised
+
+    refire = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    assert refire.get("halt") is None and "error" not in (refire.get("manifest") or {}), refire
+    assert "T2" in refire["resume_rows"]
+    snap = json.loads(_snapshot(repo).read_text(encoding="utf-8"))
+    assert "T2" in snap["resume_rows"] and "T2" not in snap["not_to_run"]
+    assert "T2" in _staged(repo, refire)
+    assert {"L1", "L2"} <= set(snap["not_to_run"])
+
+
+def test_an_ordered_row_the_snapshot_records_as_landed_is_not_resurrected(repo, monkeypatch):  # noqa: F811
+    _build(repo)
+    ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    _order(repo, "L1")
+    refire = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    snap = json.loads(_snapshot(repo).read_text(encoding="utf-8"))
+    assert "L1" in snap["not_to_run"] and "L1" not in snap["resume_rows"]
+    assert "L1" not in _staged(repo, refire)
+
+
+def test_a_row_added_to_the_plan_after_the_halt_is_staged_by_the_recommended_refire(repo, monkeypatch):  # noqa: F811
+    _build(repo)
+    ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    plan = repo / PLAN_REL
+    head, fence, tail = plan.read_text(encoding="utf-8").rpartition("```")
+    plan.write_text(
+        head + "- id: N1\n  title: TN1\n  disposition: open\n  writes:\n    - some/n1.py\n" + fence + tail,
+        encoding="utf-8", newline="\n",
+    )
+    _omit(monkeypatch, "N1")
+    halted = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    assert halted["manifest"]["error"].startswith("ROWS-DROPPED-WITHOUT-REASON") and "N1" in halted["manifest"]["error"]
+
+    revised = _order(repo, "N1")
+    assert revised["ok"] is True and not revised.get("refused"), revised
+    refire = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo)
+    assert "error" not in (refire.get("manifest") or {}), refire
+    assert "N1" in refire["resume_rows"] and "N1" in _staged(repo, refire)

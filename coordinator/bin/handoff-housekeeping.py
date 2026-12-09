@@ -295,9 +295,11 @@ def main(argv: "list[str] | None" = None) -> int:
         )
     if failed:
         print(
-            f"handoff-housekeeping: WARN: {len(failed)} move(s) failed — check agent-klabauter logs",
+            f"handoff-housekeeping: WARN: {len(failed)} move(s) failed",
             file=sys.stderr,
         )
+        for failure in failed:
+            print(f"  {failure['id']}: {failure['reason']}", file=sys.stderr)
     return 1 if (failed or result.get("close_error") or heal_failed) else 0
 
 

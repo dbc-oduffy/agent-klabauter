@@ -1443,3 +1443,94 @@ def test_emitted_workflow_lands_only_verified_writes_at_the_repo_root(real_repo,
     for case in open_cases:
         assert (real_repo / paths[case]).read_bytes() == minted_bytes[case]
     assert not failures, "\n".join(f"{kind}: {details}" for kind, details in failures.items())
+
+
+def _write_ids_parse(spec: TargetSpec) -> ParseResult:
+    from coordinator_core.bug_blitz.evidence import parse_targets
+
+    return parse_targets(spec)
+
+
+@pytest.mark.parametrize("targets", ["failing-tests: a/test_x.py::t1 a/test_y.py::t2", "failing-tests:\na/test_x.py::t1\na/test_y.py::t2"])
+def test_inline_failing_tests_are_written_to_the_run_dir_and_parsed(repo, targets) -> None:
+    env = _call(repo, {"targets": targets}, resolve=None, parse=_write_ids_parse)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    written = repo / "state" / "scratch" / "bug-blitz" / RUN_ID / "inline-targets.txt"
+    assert written.read_text(encoding="utf-8").splitlines() == ["a/test_x.py::t1", "a/test_y.py::t2"]
+    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
+    decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    assert decisions["parse"] == {"parsed": 2}
+
+
+def test_a_long_inline_failing_tests_string_never_raises_errno_and_parses(repo) -> None:
+    ids = [f"pkg/test_m{i}.py::test_case_{i}" for i in range(250)]
+    targets = "failing-tests: " + " ".join(ids)
+    assert len(targets) > 4096
+
+    env = _call(repo, {"targets": targets}, resolve=None, parse=_write_ids_parse)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert "Errno" not in json.dumps(env)
+    assert len((repo / "state/scratch/bug-blitz" / RUN_ID / "inline-targets.txt").read_text().splitlines()) == 250
+
+
+def test_a_long_string_matching_no_form_is_refused_with_the_forms_and_a_clipped_echo(repo) -> None:
+    env = _call(repo, {"targets": "z" * 5000}, resolve=None)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    reason = _reason(env)
+    assert "Errno" not in reason
+    assert len(reason) < 1500
+    for form in ("red-set", "backlog", "failing-tests:", "path to a file"):
+        assert form in reason
+
+
+def test_malformed_targets_are_refused_naming_the_four_forms(repo) -> None:
+    env = _call(repo, {"targets": "nonsense-form"}, resolve=None)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    reason = _reason(env)
+    assert "targets must be one of" in reason
+    for form in ("red-set", "backlog", "failing-tests:", "path to a file"):
+        assert form in reason
+
+
+def test_a_refusal_after_the_inline_write_leaves_no_stray_targets_file(repo) -> None:
+    def refuse(raw, root):
+        raise RuntimeError("refused after write")
+
+    env = _call(repo, {"targets": "failing-tests: a/test_x.py::t1"}, resolve=refuse)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert not (repo / "state" / "scratch" / "bug-blitz" / RUN_ID / "inline-targets.txt").exists()
+
+
+def test_a_failing_mint_after_the_inline_write_leaves_no_stray_targets_file(repo) -> None:
+    def bad_mint(root, stamp, tests, target_ref=None):
+        raise RuntimeError("mint failed")
+
+    env = _call(repo, {"targets": "failing-tests: a/test_x.py::t1"}, mint=bad_mint)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "mint failed" in _reason(env)
+    assert not (repo / "state" / "scratch" / "bug-blitz" / RUN_ID / "inline-targets.txt").exists()
+
+
+def test_an_empty_inline_list_is_refused_naming_the_forms(repo) -> None:
+    env = _call(repo, {"targets": "failing-tests:"}, resolve=None)
+
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "names no node ids" in _reason(env)
+    assert "backlog" in _reason(env)
+
+
+def test_backlog_and_a_file_path_targets_still_submit(repo) -> None:
+    ids = repo / "ids.txt"
+    ids.write_text("a/test_x.py::t1\n", encoding="utf-8")
+
+    backlog = _call(repo, {"targets": "backlog"}, resolve=None, run_id="20261015T120001Z")
+    by_file = _call(repo, {"targets": "ids.txt"}, resolve=None, parse=_write_ids_parse, run_id="20261015T120002Z")
+
+    assert backlog["hookSpecificOutput"]["permissionDecision"] == "allow", backlog
+    assert by_file["hookSpecificOutput"]["permissionDecision"] == "allow", by_file

@@ -84,10 +84,19 @@ def test_pm_decision_with_accept_multi_session_resolves_to_plan(repo):
     assert verdict.halt is None and verdict.arm == ARM_M_PLUS and verdict.baton
 
 
-def test_unresolved_pm_decision_still_refuses_as_room(repo):
+def test_unresolved_pm_decision_records_the_default_exit_instead_of_halting_as_room(repo):
+    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
     _put(repo, route="pm-decision", xl_exit=None)
+    verdict = gate(repo, REL)
+    assert verdict.halt is None
+    assert yaml.safe_load((repo / REL).read_text(encoding="utf-8"))["xl_exit"]
+
+
+def test_a_room_owned_route_still_refuses_as_room(repo):
+    subprocess.run(["git", "init", "-q", str(repo)], capture_output=True, **no_console_creationflags())
+    _put(repo, route="shape", xl_exit=None)
     halt = gate(repo, REL).halt
-    assert halt["kind"] == "room" and halt["route"] == "pm-decision"
+    assert halt["kind"] == "room" and halt["route"] == "shape"
 
 
 def test_composed_script_chains_gate_roadmap_plan_and_one_commit_in_order(repo):

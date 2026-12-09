@@ -1,5 +1,6 @@
 """A halted landing that credits a shared path (own print, or manifest ``review_declared_paths`` under an
-unanswerable peer claim) commits only the run's own hunks of it; the peer's hunks stay in the tree.
+unanswerable peer claim) commits records only: the product path stays uncommitted in the tree, the run's hunks
+and the peer's alike.
 
 Shape of run warp-2026-11-24-publish-engine-export-completion-marker-413cd9 (eaf37987fe7): the run halts at
 the ledger check with a peer's uncommitted hunks in a file it also edits, the refire's halted landing
@@ -17,9 +18,9 @@ import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
 from coordinator_core.ops.dispatch_emit.tests.test_halted_record_commit_peer_hunks_excluded import (  # noqa: F401
-    PEER_RUN,
     SHARED,
     _scene,
     _text,
@@ -79,46 +80,44 @@ def _declare(
     _marker_script(root, [("C1", [SHARED])], {"C1": "DONE: C1\n"})
 
 
-def _assert_own_hunks_only(root, out) -> None:
+def _assert_product_path_uncommitted(root, out, worktree=BOTH) -> None:
     assert out.get("committed") is True, out
-    assert SHARED in _landed(root, out, "--name-only"), out
-    assert _git(["show", f"HEAD:{SHARED}"], root) == OWN_ONLY, out
-    assert (root / SHARED).read_text(encoding="utf-8") == BOTH
+    assert out["withheld"][SHARED] == HALT_PRODUCT_REASON, out
+    assert SHARED not in _landed(root, out, "--name-only"), out
+    assert _git(["show", f"HEAD:{SHARED}"], root) == _text({}), out
+    assert (root / SHARED).read_text(encoding="utf-8") == worktree
 
 
-def test_print_credited_path_lands_only_the_runs_hunks(repo, unanswerable):
+def test_print_credited_path_stays_uncommitted(repo, unanswerable):
     _declare(repo, print_blob=True, review_declared=False)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    _assert_own_hunks_only(repo, out)
+    _assert_product_path_uncommitted(repo, out)
 
 
-def test_review_declared_credited_path_lands_only_the_runs_hunks(repo, unanswerable):
+def test_review_declared_credited_path_stays_uncommitted(repo, unanswerable):
     _declare(repo, print_blob=False, review_declared=True)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    _assert_own_hunks_only(repo, out)
+    _assert_product_path_uncommitted(repo, out)
 
 
-def test_whole_image_kept_blob_does_not_credit_a_peer_recorded_hunk(repo, unanswerable):
+def test_whole_image_kept_blob_stays_uncommitted(repo, unanswerable):
     _declare(repo, print_blob=True, review_declared=True, kept_whole=True)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    _assert_own_hunks_only(repo, out)
-    assert out["foreign_hunks"][SHARED] == [{"lines": "2", "owner": PEER_RUN}], out
+    _assert_product_path_uncommitted(repo, out)
 
 
-def test_whole_image_kept_blob_with_no_peer_record_still_lands_whole(repo, unanswerable):
+def test_whole_image_kept_blob_with_no_peer_record_stays_uncommitted(repo, unanswerable):
     _declare(repo, print_blob=True, review_declared=True, peer_recorded=False, kept_whole=True)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out.get("committed") is True, out
-    assert SHARED in _landed(repo, out, "--name-only"), out
-    assert _git(["show", f"HEAD:{SHARED}"], repo) == BOTH
+    _assert_product_path_uncommitted(repo, out)
 
 
 def test_unreadable_measured_evidence_is_recorded_not_silent(repo, monkeypatch):
@@ -137,13 +136,11 @@ def test_unreadable_measured_evidence_is_recorded_not_silent(repo, monkeypatch):
     assert reply["own_split_read_failed"][SHARED] == "ValueError: touched-blobs.json unreadable", reply
 
 
-def test_print_credited_path_no_peer_has_dirty_still_lands_whole(repo, unanswerable):
+def test_print_credited_path_no_peer_has_dirty_stays_uncommitted(repo, unanswerable):
     _declare(repo, print_blob=False, review_declared=True, peer_recorded=False)
     (repo / SHARED).write_text(OWN_ONLY, encoding="utf-8")
     _print(repo)
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out.get("committed") is True, out
-    assert SHARED in _landed(repo, out, "--name-only"), out
-    assert _git(["show", f"HEAD:{SHARED}"], repo) == OWN_ONLY
+    _assert_product_path_uncommitted(repo, out, worktree=OWN_ONLY)

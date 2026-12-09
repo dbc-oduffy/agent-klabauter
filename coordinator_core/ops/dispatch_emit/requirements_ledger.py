@@ -78,6 +78,8 @@ CHAIN_PARENT_FIELD = "chain_parent"
 CONTINUED_BY_FIELD = "continued_by"
 #: run.json key naming the walled or halted run a fresh id was minted to replace.
 SUPERSEDES_FIELD = "supersedes"
+#: run.json key naming the halted run a minted successor inherited from (`halt_refire.PREDECESSOR_FIELD`).
+PREDECESSOR_FIELD = "predecessor"
 #: run.json key: UTC second of the last explicit set of `all_of_pm_ask` (revise or emit flag); the
 #: latest one across a run's lineage is the value every run in it reads.
 ALL_OF_AT_FIELD = "all_of_pm_ask_at"
@@ -129,6 +131,11 @@ ORIGIN_PLAN_ROW = "plan-row"
 NOT_A_ROW_REASON = "names no requirement row"
 NOTE_NOT_MET_REASON = "revise note not met"
 UNJUDGED_REASON = "unjudged (arrived after the check, or skipped)"
+#: Failure reason (with `judgeable: True`) for an omitted row that arrived before the reopen-closed marker:
+#: the run can still reopen verify for it, so the commit gate refuses it typed instead of as unjudged.
+JUDGEABLE_REASON = "judgeable: arrived before the final read; the run reopens verify for it"
+#: Reply key of `workflow.late_rows` listing served register ids whose serving rows produced no change.
+REWORK_ROWS_FIELD = "rework_rows"
 #: An `open` row key and reason for a live revise note the verdict did not judge: EM context, carried
 #: to the delivery record, never a failure.
 LATE_NOTE_KEY = "late_note"
@@ -478,10 +485,15 @@ def carry_notes(repo_root: Path, from_run_ids: Iterable[str], to_run_id: str) ->
             key = (e["note"], e["at"])
             if key in have:
                 continue
-            line = json.dumps({"note": e["note"], "at": e["at"]}, ensure_ascii=False) + "\n"
+            origin_run = e.get("origin_run") or e["run"]
+            origin_id = e.get("origin_id") or e["id"]
+            line = json.dumps(
+                {"note": e["note"], "at": e["at"], "origin_run": origin_run, "origin_id": origin_id},
+                ensure_ascii=False,
+            ) + "\n"
             append_line(dest / NOTES_FILE, line.encode("utf-8"))
             have.add(key)
-            moved.append({**e, "run": source_id})
+            moved.append({**e, "run": source_id, "origin_run": origin_run, "origin_id": origin_id})
     if moved:
         declare_write(dest / NOTES_FILE)
         _write_view(repo_root, dest, to_run_id)
@@ -677,14 +689,40 @@ def _addition_route(run_id: str, paths: Sequence[str]) -> str:
     )
 
 
+def _attribute_widened(root: Path, dir_: Path, run_id: str, outcome: Optional[dict]) -> list[str]:
+    """Registers each path the run's widen record names in the run's write prints (`run_write_prints`),
+    so a later write of it by the run's own agent resolves to this run and lands like a planned write.
+    Only a path whose bytes are HEAD's is printed (spawn-free): a dirty or absent path carries bytes no
+    record can credit to the run yet, and the landing refuses it by name when they stay unattributed.
+    Returns the paths registered, also on `outcome["widened_attributed"]`; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import in_run_widen, kept_work, run_write_prints
+
+        held = run_write_prints.read(root, run_id) or {}
+        wanted = [p for p in in_run_widen.widened_paths(dir_) if p not in held]
+        if not wanted:
+            return []
+        at_head = kept_work._head_blob_shas(root, wanted)
+        clean = [p for p in wanted if p in at_head and kept_work.fingerprint(root, p) == at_head[p]]
+        if clean:
+            run_write_prints.record(root, run_id, clean)
+            if outcome is not None:
+                outcome.setdefault("widened_attributed", []).extend(clean)
+        return clean
+    except Exception:  # noqa: BLE001 -- attribution is advisory; the landing refuses an unattributed write
+        return []
+
+
 def _refuse_additions(
     root: Path, dir_: Path, run_id: str, run: Optional[Mapping], add_paths: Sequence,
-    outcome: Optional[dict] = None,
+    outcome: Optional[dict] = None, plan_covers_unstaged: bool = False,
 ) -> None:
     """Widens the plan by an engine-written row (`_widen_footprint`) for every `add_paths` entry outside
     the run's write set; LedgerRefused naming them when the sizing has no readable plan or the row is
-    refused. An unstaged run's write set is its sizing's `writes` alone. A note is not checked here
-    (`_note_uncovered_paths` handles it per note, never by raising)."""
+    refused. An unstaged run's write set is its sizing's `writes` alone, plus the plan's rows when
+    `plan_covers_unstaged` (a research pipeline run stages no manifest). A plain entry the write set
+    already covers is listed on `outcome["add_paths_covered"]`, never dropped. A note is not checked
+    here (`_note_uncovered_paths` handles it per note, never by raising)."""
     sizing_rel = run.get("sizing_rel") if run is not None and isinstance(run.get("sizing_rel"), str) else None
     declared: list[str] = []
     row_widens: list[dict] = []
@@ -699,9 +737,18 @@ def _refuse_additions(
     outside: list[str] = []
     if declared:
         footprint = run_footprint(root, dir_, sizing_rel)
-        files, dirs = footprint if footprint is not None else (_sizing_writes(root, sizing_rel), [])
+        if footprint is not None:
+            files, dirs = footprint
+        elif plan_covers_unstaged:
+            plan_files, dirs = _plan_row_writes(root, sizing_rel)
+            files = _sizing_writes(root, sizing_rel) | plan_files
+        else:
+            files, dirs = _sizing_writes(root, sizing_rel), []
         outside = [p for p in dict.fromkeys(declared) if p not in files and not any(p.startswith(d + "/") for d in dirs)]
     row_paths = {w["path"] for w in row_widens}
+    covered = [p for p in dict.fromkeys(declared) if p not in outside and p not in row_paths]
+    if covered and outcome is not None:
+        outcome["add_paths_covered"] = covered
     plain = [p for p in outside if p not in row_paths]
     refused_plain = _widen_or_record(root, dir_, run, run_id, plain, "add_paths: " + ", ".join(plain), outcome)
     if refused_plain:
@@ -1698,7 +1745,7 @@ def _all_of_stamp() -> str:
 
 
 _ALL_OF_LINKS = (RESUMED_FROM_FIELD, CHAIN_PARENT_FIELD, SUPERSEDES_FIELD, CONTINUED_BY_FIELD)
-_NOTE_LINKS = (RESUMED_FROM_FIELD, CHAIN_PARENT_FIELD, SUPERSEDES_FIELD)
+_NOTE_LINKS = (RESUMED_FROM_FIELD, CHAIN_PARENT_FIELD, SUPERSEDES_FIELD, PREDECESSOR_FIELD)
 
 
 def _linked_runs(
@@ -1958,6 +2005,8 @@ def start(
         data[SUPERSEDES_FIELD] = supersedes
     elif isinstance(prior.get(SUPERSEDES_FIELD), str):
         data[SUPERSEDES_FIELD] = prior[SUPERSEDES_FIELD]
+    if isinstance(prior.get(PREDECESSOR_FIELD), str):
+        data[PREDECESSOR_FIELD] = prior[PREDECESSOR_FIELD]
     own = {**data, "all_of_pm_ask": bool(prior.get("all_of_pm_ask"))}
     if all_of_pm_ask:
         own["all_of_pm_ask"], own[ALL_OF_AT_FIELD] = True, _all_of_stamp()
@@ -2491,19 +2540,6 @@ def _parsed_register_rows(register: Mapping) -> Optional[list]:
     return rows
 
 
-def _failed_run_refusal(dir_: Path, run_id: str) -> Optional[str]:
-    """The refusal for a run whose halt marker names `run_failed` (its fire exited failed), else None."""
-    from coordinator_core.ops.dispatch_emit import halted_run
-    from coordinator_core.ops.dispatch_emit.failed_fire_halt import HALT_RUN_FAILED
-
-    marker = halted_run._read(dir_)
-    if marker is None or marker.get("status") != halted_run.STATUS_HALTED or marker.get("halted") != HALT_RUN_FAILED:
-        return None
-    sizing_rel = marker.get("sizing_rel")
-    route = f"resubmit {sizing_rel}" if isinstance(sizing_rel, str) and sizing_rel else "resubmit its sizing"
-    return f"run {run_id!r} failed (halted: {HALT_RUN_FAILED}): revision not delivered. {route}."
-
-
 def _note_canvas_conflicts(root: Path, dir_: Path, sizing_rel: Optional[str], note: str) -> list[dict]:
     """Contradictions between `note` and the PM's words plus the SETTLED.md decisions of the canvases
     governing the run's footprint; [] when none or a source is unreadable. Pure reads, never raises."""
@@ -2766,9 +2802,6 @@ def revise(
     root = Path(repo_root)
     dir_ = run_dir(root, run_id)
     run = read_run(dir_)
-    failed = _failed_run_refusal(dir_, run_id)
-    if failed is not None:
-        raise LedgerRefused(failed)
     verbatim_only = not (
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
@@ -2804,9 +2837,15 @@ def revise(
             return revise(root, executing, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
     if unwiden_entries:
         _unwiden_rows(root, run_id, run, unwiden_entries, outcome)
-    _refuse_additions(root, dir_, run_id, run, add_paths, outcome)
+    pipeline_sizing = _live_pipeline_sizing(root, run_id) if add_paths and run is None else None
+    _refuse_additions(
+        root, dir_, run_id, run if pipeline_sizing is None else {"sizing_rel": pipeline_sizing}, add_paths, outcome,
+        plan_covers_unstaged=pipeline_sizing is not None,
+    )
     if widened and run is not None:
         _stamp_widened_rows(root, dir_, run_id, run, widened, outcome)
+    if add_paths or (widened and run is not None):
+        _attribute_widened(root, dir_, run_id, outcome)
     if run is None:
         from coordinator_core.ops.dispatch_emit import pipeline_run
         from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_ID_PREFIX
@@ -2818,6 +2857,11 @@ def revise(
             )
         if script is not None:
             pipeline_state = pipeline_run.pipeline_run_state(root, run_id)
+            if pipeline_state == "halted":
+                from coordinator_core.ops.dispatch_emit import halted_run
+
+                if _resumer_driving(root, run_id, dir_, halted_run):
+                    pipeline_state = "live"
             if pipeline_state == "finished":
                 if outcome is None:
                     raise LedgerRefused(f"research pipeline run {run_id!r} is finished: revision not delivered")
@@ -2858,6 +2902,8 @@ def revise(
                 if not body:
                     continue
                 pipeline_run.append_revision(root, run_id, body, who, kind)
+                if outcome is not None:
+                    outcome["pipeline_revision_appended"] = True
                 if pipeline_state == "halted":
                     continue
                 got, missed = pipeline_run.mail_revision(root, run_id, body, who, kind)
@@ -2906,6 +2952,7 @@ def revise(
             if outcome is not None:
                 outcome["mailed_stages"], outcome["unreached_stages"] = [], []
                 outcome["pipeline_revisions"] = blitz_revisions
+                outcome["pipeline_revision_appended"] = bool(text or has_note)
             return Ledger((), False), dir_, None
         if (
             named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
@@ -3128,7 +3175,30 @@ def revise(
     ledger = _write_view(root, dir_, run_id)
     if ledger is not None:
         declare_write(dir_ / LEDGER_VIEW_FILE)
+    if has_note or retraction is not None:
+        _refresh_successor_view(root, run_id)
     return ledger or Ledger((), bool(run.get("all_of_pm_ask"))), dir_, added
+
+
+def _refresh_successor_view(root: Path, run_id: str) -> None:
+    """Re-render the requirements view of the successor `run_id`'s halt marker names, so a note landing
+    after the mint reaches it; reads the marker only, never scans record dirs; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+
+        marker = halted_run._read(run_dir(root, run_id)) or {}
+        evidence = marker.get(halted_run.SUPERSEDED_EVIDENCE_FIELD)
+        successor = evidence.get("successor") if isinstance(evidence, dict) else None
+        if not isinstance(successor, str) or not safe_id(successor) or successor == run_id:
+            return
+        sdir = run_dir(root, successor)
+        srun = read_run(sdir) or {}
+        if srun.get(PREDECESSOR_FIELD) != run_id:
+            return
+        if _write_view(root, sdir, successor) is not None:
+            declare_write(sdir / LEDGER_VIEW_FILE)
+    except (OSError, ValueError, LedgerRefused):
+        return
 
 
 def _revise_exit_criterion(root: Path, sizing_rel: str, text: str, outcome: Optional[dict]) -> None:
@@ -3581,6 +3651,7 @@ def judge(
     code_paths: Sequence[str] = (), review_verdicts: Optional[int] = None,
     note_ids: Collection[str] = (), run_id: Optional[str] = None,
     measured_ids: Collection[str] = (), inline_review: Optional[Mapping] = None,
+    reopen_closed_at: Optional[str] = None,
 ) -> dict:
     """`{"pass": bool, "failures": [{"id", "reason"}], "open": [{"id", "reason"}]}` for a checker
     `verdict` (`{"items": [{"id", "status", "essential"?, "withheld_by"?, "superseded_by"?,
@@ -3618,7 +3689,10 @@ def judge(
 
     A register row the verdict omits is judged as the `criterion` item when that item is `met` and
     `plan_text` maps the row (spine `register_rows` or `register_claims.rows`); every other omitted row
-    fails `unjudged`.
+    fails `unjudged`. `reopen_closed_at` is the `verify-reopen-closed` marker's UTC stamp
+    (`reopen_closed_at_of`): an omitted row whose arrival `at` is strictly before it, or any omitted row when it
+    is None, fails `JUDGEABLE_REASON` with `judgeable: True` (the run can still reopen verify for it);
+    a row that arrived at or after it fails `UNJUDGED_REASON`.
 
     A design-conformance row (anchor `design-registry:<id>`) is always essential: `essential: false`
     is ignored, `post_commit` fails, and `met` passes only when `design_conformance.evidence_refusal`
@@ -3687,7 +3761,10 @@ def judge(
         if row is None and criterion is not None and item.id in credited:
             row = {**criterion, "id": item.id}
         if row is None:
-            failures.append({"id": item.id, "reason": UNJUDGED_REASON})
+            if reopen_closed_at is None or (item.at or "") < reopen_closed_at:
+                failures.append({"id": item.id, "reason": JUDGEABLE_REASON, "judgeable": True})
+            else:
+                failures.append({"id": item.id, "reason": UNJUDGED_REASON})
             continue
         status = row.get("status")
         design = _is_design(item.anchor)
@@ -4032,6 +4109,30 @@ def _pipeline_script_sizing(script: Path) -> Optional[str]:
         return None
 
 
+def _live_pipeline_sizing(root: Path, run_id: str) -> Optional[str]:
+    """The sizing an emitted, unfinished research pipeline run closes against, else None."""
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+
+    script = pipeline_run.emitted_pipeline_run(root, run_id)
+    if script is None or pipeline_run.pipeline_run_state(root, run_id) == "finished":
+        return None
+    return _pipeline_script_sizing(script)
+
+
+def _pipeline_add_paths_fields(outcome: Mapping) -> tuple[tuple, tuple]:
+    """`(applied, refused)` rows a research pipeline run's reply owes its `add_paths`: footprint_widened when
+    the plan was widened, one refused entry for the plain paths the footprint already covered."""
+    applied = ("footprint_widened",) if outcome.get("footprint_widened") else ()
+    covered = outcome.get("add_paths_covered")
+    refused = (
+        ({"input": "add_paths", "paths": list(covered), "reason": _ADD_PATHS_COVERED_REASON},) if covered else ()
+    )
+    return applied, refused
+
+
+_ADD_PATHS_COVERED_REASON = "already covered by the run's write footprint: nothing to widen"
+
+
 def _run_of_sizing(params: dict, root: Path) -> tuple[dict, Optional[dict]]:
     """Replace `sizing` in `params` by the `run_id` of that sizing's newest research pipeline run, else of its halted run;
     kept out of `_PARAMS` like the `notes` alias."""
@@ -4090,6 +4191,61 @@ def _read_verbatim_files(params: dict, repo_root: Path) -> tuple[dict, Optional[
                 break
         out[field] = text
     return out, None
+
+
+def _live_successor(root: Path, name: str) -> bool:
+    """True when run `name` can still read a revision: a `halted` or `resumed` marker, or a started run with no marker."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rd = root / RECORD_DIR_ROOT / name
+    marker = halted_run._read(rd)
+    if marker is None:
+        return not halted_run._is_shell(rd) and read_run(rd) is not None
+    return marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED)
+
+
+def _superseded_successor(
+    root: Path, run_id: str, _seen: frozenset = frozenset(),
+) -> tuple[Optional[str], Optional[str]]:
+    """`(successor, None)` for a superseded run with exactly one active successor, `(None, refusal)` when none or
+    several qualify, `(None, None)` for a run that is not superseded."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    if not safe_id(run_id) or run_id in _seen:
+        return None, None
+    marker = halted_run._read(root / RECORD_DIR_ROOT / run_id)
+    if not marker or marker.get("status") != halted_run.STATUS_SUPERSEDED:
+        return None, None
+    named: set[str] = set()
+    evidence = marker.get(halted_run.SUPERSEDED_EVIDENCE_FIELD)
+    for cand in (evidence.get("successor") if isinstance(evidence, dict) else None, marker.get("superseded_by")):
+        if isinstance(cand, str) and safe_id(cand) and cand != run_id:
+            named.add(cand)
+    sizing_rel = marker.get("sizing_rel")
+    if isinstance(sizing_rel, str) and sizing_rel:
+        for name in halted_run.bound_runs(root, sizing_rel):
+            if name != run_id and safe_id(name) and halted_run._resumes(root / RECORD_DIR_ROOT, name, run_id):
+                named.add(name)
+    live: set[str] = set()
+    for name in sorted(named):
+        if _live_successor(root, name):
+            live.add(name)
+            continue
+        further, _ = _superseded_successor(root, name, _seen | {run_id})
+        if further:
+            live.add(further)
+    if len(live) == 1:
+        return next(iter(live)), None
+    if live:
+        return None, (
+            f"workflow.revise: run {run_id} is superseded and has more than one active successor "
+            f"({', '.join(sorted(live))}); name the one to revise by `run_id`"
+        )
+    return None, (
+        f"workflow.revise: run {run_id} is superseded and has no active successor that would read the revision"
+        + (f" (checked {', '.join(sorted(named))})" if named else "")
+        + "; refire its sizing or name a live run by `run_id`"
+    )
 
 
 def _protest_reply(params: dict) -> dict:
@@ -4161,7 +4317,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `credit_chunks` (list of `{chunk, evidence}`: stranded chunks the EM rules complete, recorded to
     the run's `credit.jsonl` for the re-fired terminal commit to re-grade; needs an emitted run, no
     sizing, adds no row; replied as `credit_chunks`), `order_rows` (list of chunk ids: the rows a refire
-    schedules first, each a row of the bound plan's spine, recorded to the run's `order.jsonl`; `[]`
+    schedules first, and stages when the row is unfinished with no recorded reason; each a row of the bound
+    plan's spine, recorded to the run's `order.jsonl`; `[]`
     clears; needs an emitted run, adds no row; replied as `order_rows`; a `note` or `verbatim` naming an
     order with no `order_rows` replies `unapplied: [{kind: ordering, text, use: order_rows}]`), `retract_note` (`{note_id, reason}`: withdraws
     one of the run's notes as applied by hand, appended to the run's `notes.jsonl` and never deleted;
@@ -4253,6 +4410,17 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     root = main_worktree_root(Path(repo_root))
     if params.get("bind_plan") is not None:
         return _bind_plan(root, params)
+    successor, superseded_refusal = _superseded_successor(root, params["run_id"])
+    if superseded_refusal is not None:
+        return {"error": superseded_refusal}
+    if successor is not None:
+        reply = _handler({**params, "run_id": successor}, repo_root=repo_root)
+        if "error" in reply:
+            return reply
+        return {
+            **reply, "requested_run_id": params["run_id"], "superseded_run_id": params["run_id"],
+            "successor": successor, "resolved_to_successor": successor,
+        }
     outcome: dict = {}
     try:
         ledger, dir_, added = revise(
@@ -4276,12 +4444,17 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             _refire(outcome["pipeline_sizing"], root, halted=True)
             if kept and outcome.get("pipeline_sizing") else {}
         )
+        add_applied, add_refused = _pipeline_add_paths_fields(outcome)
+        appended = (
+            (f"revision appended to {outcome['pipeline_revisions']}",) if outcome.get("pipeline_revision_appended") else ()
+        )
         return _mutation_reply(
-            (f"revision appended to {outcome['pipeline_revisions']}",) if kept else ("run finished: nothing recorded",), (),
+            (appended + add_applied) if kept else ("run finished: nothing recorded",), add_refused if kept else (),
             params["run_id"],
             run_id=params["run_id"], delivered=False, run_live=False, item=None,
             **({"revisions": outcome["pipeline_revisions"], "pipeline_kept_for_refire": True} if kept else {}),
             **({"next": refire["next"]} if "next" in refire else {}),
+            **({"footprint_widened": outcome["footprint_widened"]} if kept and add_applied else {}),
             **_unapplied_fields(params),
             note=(
                 "run halted: the note is kept in the run's revisions file and no stage reads it until the refire "
@@ -4292,11 +4465,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         )
     if "pipeline_revisions" in outcome:
         executing = outcome.get("executing_run")
+        add_applied, add_refused = _pipeline_add_paths_fields(outcome)
+        appended = (
+            (f"revision appended to {outcome['pipeline_revisions']}",) if outcome.get("pipeline_revision_appended") else ()
+        )
         return _mutation_reply(
-            (f"revision appended to {outcome['pipeline_revisions']}",), (), params["run_id"],
+            appended + add_applied, add_refused, params["run_id"],
             run_id=executing or params["run_id"], delivered=True, revisions=outcome["pipeline_revisions"],
             run_live=True if executing else None, item=None,
             mailed_stages=outcome.get("mailed_stages", []), **_unapplied_fields(params),
+            **({"footprint_widened": outcome["footprint_widened"]} if add_applied else {}),
             **({"requested_run_id": params["run_id"]} if executing else {}),
             **({"warning": "revision not mailed to: " + ", ".join(outcome["unreached_stages"])}
                if outcome.get("unreached_stages") else {}),
@@ -4440,6 +4618,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                    ": add a row whose register_rows names them (next.call).")
             )
     refused: list[dict] = list(widen_refused)
+    refused.extend(_pipeline_add_paths_fields(outcome)[1])
     if outcome.get("order_refused"):
         out["order_rows"] = [c for c in out.get("order_rows", []) if c not in outcome["order_refused"]]
         refused.append({"input": "order_rows", "reason": f"not a row of the run's plan spine: {', '.join(outcome['order_refused'])}"})
@@ -4463,6 +4642,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["note"] = "Revision recorded. Reconcile the original submit receipt and fire registry before continuing this mint."
     elif not live:
         out.update(_refire(ledger.sizing_rel, root, unclaimed=refire_claims, halted=halted))
+    elif verify_staged(dir_) and not reopen_closed(dir_) and _script_has_late_leg(dir_) is True and _script_has_reopen_leg(dir_) is not False:
+        out["judged_in_run"] = True
+        out["note"] = (
+            "run live, verify already staged: the commit leg's final read has not closed, so the run reopens "
+            "verify for this row only (one row-scoped verify call, every other verdict unchanged) and judges "
+            "it in this run, with no halt and no second fire."
+        )
     elif verify_staged(dir_):
         out["lands_on_refire"] = True
         out.update(_refire(ledger.sizing_rel, root))
@@ -4581,14 +4767,22 @@ def _mutation_reply(applied: tuple, refused: tuple, target: str, **fields) -> di
     return out
 
 
-def late_rows(repo_root: Path, run_id: str, served: Optional[Sequence[str]] = None) -> list[str]:
+def late_rows(
+    repo_root: Path, run_id: str, served: Optional[Sequence[str]] = None,
+    judged: Optional[Sequence[str]] = None, rework: Optional[Sequence[str]] = None,
+) -> list[str]:
     """Ids of the run's live ledger items no work is held for, in arrival order. With `served` (the
     register ids of the rows the script dispatched) an item is late unless a dispatched row serves it
     or it is withheld; the manifest is not read. Without it, an item absent from `manifest.json`
     `ledger_item_ids` and not withheld; [] with no readable manifest.
+    `rework` (register ids whose serving rows produced no change) are subtracted from the served or
+    staged set, so they read as late. `judged` (the ids the verify verdict holds) replaces that test:
+    an item is late when live, not withheld and not judged; the manifest and `served` are not read.
     Two file reads, no spawn; LedgerRefused on an unsafe run_id or unreadable sizing."""
     dir_ = run_dir(repo_root, run_id)
-    if served is None:
+    if judged is not None:
+        staged = judged
+    elif served is None:
         try:
             staged = json.loads((dir_ / "manifest.json").read_text(encoding="utf-8")).get("ledger_item_ids")
         except (OSError, ValueError, AttributeError):
@@ -4598,9 +4792,24 @@ def late_rows(repo_root: Path, run_id: str, served: Optional[Sequence[str]] = No
     ledger = read_ledger(repo_root, dir_)
     if ledger is None:
         return []
-    held = {str(i) for i in staged or ()} | {w["id"] for w in ledger.withheld}
+    redo = {str(i) for i in rework or ()} if judged is None else set()
+    held = {str(i) for i in staged or ()} - redo | {w["id"] for w in ledger.withheld}
     held |= _proof_register_ids(repo_root, dir_)
     return [i.id for i in ledger.items if i.id not in held]
+
+
+def rework_rows(repo_root: Path, run_id: str, rework: Optional[Sequence[str]]) -> list[str]:
+    """The `rework` ids that are live ledger items of the run (not withheld, not served by an installed-build
+    proof row), in arrival order: the rows a follow-up execute wave owes. LedgerRefused as `late_rows`."""
+    if not rework:
+        return []
+    dir_ = run_dir(repo_root, run_id)
+    ledger = read_ledger(repo_root, dir_)
+    if ledger is None:
+        return []
+    held = {w["id"] for w in ledger.withheld} | _proof_register_ids(repo_root, dir_)
+    asked = {str(i) for i in rework}
+    return [i.id for i in ledger.items if i.id in asked and i.id not in held]
 
 
 _INSTALLED_BUILD_RE = re.compile(
@@ -4660,14 +4869,16 @@ def _proof_register_ids(root: Path, dir_: Path) -> set[str]:
 HALT_LEDGER_ROWS_UNSTARTED = "ledger_rows_unstarted"
 
 
-def halt_unstarted_rows(repo_root: Path, run_id: str, served: Optional[Sequence[str]] = None) -> list[str]:
+def halt_unstarted_rows(
+    repo_root: Path, run_id: str, served: Optional[Sequence[str]] = None, rework: Optional[Sequence[str]] = None,
+) -> list[str]:
     """Halt the run as `ledger_rows_unstarted` when `late_rows` finds live ledger items nothing dispatched for;
     return those ids ([] and no write when none). The marker names the rows in its reason and carries the
     stamped `resume_command`, so the run is a durable pause. A run already halted keeps its marker.
     LedgerRefused on an unsafe run_id."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
-    rows = late_rows(repo_root, run_id, served)
+    rows = late_rows(repo_root, run_id, served, rework=rework)
     if not rows:
         return []
     dir_ = run_dir(repo_root, run_id)
@@ -4702,6 +4913,7 @@ def _pause_ended_run(root: Path, run_id: str) -> bool:
 
 
 VERIFY_READ_MARKER = "verify-late-read"
+VERIFY_REOPEN_CLOSED_MARKER = "verify-reopen-closed"
 
 
 def verify_staged(dir_: Path) -> bool:
@@ -4711,38 +4923,86 @@ def verify_staged(dir_: Path) -> bool:
     return (dir_ / VERIFY_READ_MARKER).is_file()
 
 
+def reopen_closed(dir_: Path) -> bool:
+    """True once the commit leg's final read has closed the verify reopen (`verify-reopen-closed` in the run
+    dir, written by `close_reopen`): a row revised after that is judged by no leg of this run."""
+    return (dir_ / VERIFY_REOPEN_CLOSED_MARKER).is_file()
+
+
+def reopen_closed_at_of(dir_: Path) -> Optional[str]:
+    """The UTC stamp (`%Y-%m-%dT%H:%M:%SZ`) `close_reopen` wrote, the value `judge(reopen_closed_at=)` takes;
+    None when the marker is absent or unreadable and the emitted script may still carry the reopen leg; "" (earlier
+    than no arrival, so every omitted row reads closed) when the script is readable and lacks that leg."""
+    try:
+        stamp = (dir_ / VERIFY_REOPEN_CLOSED_MARKER).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        stamp = ""
+    if stamp:
+        return stamp
+    return "" if _script_has_reopen_leg(dir_) is False else None
+
+
+def close_reopen(root: Path, run_id: str) -> bool:
+    """Write the run's `verify-reopen-closed` marker (the UTC stamp, atomically); True when written, False
+    when the run dir does not exist. Rewriting moves the stamp forward. LedgerRefused on an unsafe run_id."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    dir_ = run_dir(root, run_id)
+    if not dir_.is_dir():
+        return False
+    atomic_write_bytes(dir_ / VERIFY_REOPEN_CLOSED_MARKER, (_now() + "\n").encode("ascii"), preserve_mode=False)
+    return True
+
+
 @register_op(OP_LATE_ROWS)
 def _late_rows_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "workflow.late_rows" (MUTATING only for `verify_read`): params `run_id`, optional
+    """JSON-RPC "workflow.late_rows" (MUTATING only for `verify_read` and `close`): params `run_id`, optional
     `verify_read` (the verify leg's read; stamps `verify-late-read` before reading, so a revise landing
-    after the read answers lands_on_refire), optional `served` (register ids of the dispatched rows).
-    Replies `{late_rows: [id]}`; a refused request replies
-    `{"error": str}`."""
+    after the read answers lands_on_refire, or judged_in_run when the script carries the reopen leg),
+    optional `served` (register ids of the dispatched rows), `rework` (register ids whose serving rows
+    produced no change: read as late and echoed as `rework_rows`), `after_verify` (the read after the verify
+    verdict: needs `judged`, never halts the run), `judged` (ids the verify verdict holds: an id is late
+    when live, not withheld, not judged) and `close` (with `after_verify`: stamps `verify-reopen-closed`
+    before reading, so a revise landing after it answers lands_on_refire).
+    Replies `{late_rows: [id], rework_rows: [id]}`; a refused request replies `{"error": str}`."""
     if repo_root is None:
         return {"error": f"{OP_LATE_ROWS} requires repo_root"}
     refusal = validate_params(
         OP_LATE_ROWS, params,
-        (Field("run_id", "nonempty_str", required=True), Field("verify_read", "bool"), Field("served", "str_list")),
+        (
+            Field("run_id", "nonempty_str", required=True), Field("verify_read", "bool"), Field("served", "str_list"),
+            Field("after_verify", "bool"), Field("judged", "str_list"), Field("rework", "str_list"), Field("close", "bool"),
+        ),
         strict=True,
     )
     if refusal is not None:
         return refusal
+    if params.get("after_verify") and params.get("judged") is None:
+        return {"error": f"{OP_LATE_ROWS}: after_verify needs judged (the ids the verify verdict holds)"}
+    if params.get("close") and not params.get("after_verify"):
+        return {"error": f"{OP_LATE_ROWS}: close needs after_verify"}
     try:
         root = main_worktree_root(Path(repo_root))
-        if params.get("verify_read"):
+        run_id, served, rework = params["run_id"], params.get("served"), params.get("rework")
+
+        def _reply(rows: list[str]) -> dict:
+            return {LATE_ROWS_FIELD: rows, REWORK_ROWS_FIELD: rework_rows(root, run_id, rework)}
+
+        dir_ = run_dir(root, run_id)
+        if params.get("close"):
+            close_reopen(root, run_id)
+        if params.get("verify_read") and dir_.is_dir():
             from coordinator_core.atomic_replace import atomic_write_bytes
 
-            dir_ = run_dir(root, params["run_id"])
-            if dir_.is_dir():
-                atomic_write_bytes(dir_ / VERIFY_READ_MARKER, b"1\n", preserve_mode=False)
-                # invariant: only this read pauses the run (the execute-time read precedes `_lateLeg` adopting
-                # rows); a script carrying the late leg may still serve them, a script not yet written (None) cannot.
-                if _script_has_late_leg(dir_) is not True:
-                    try:
-                        return {LATE_ROWS_FIELD: halt_unstarted_rows(root, params["run_id"], params.get("served"))}
-                    except OSError:
-                        return {LATE_ROWS_FIELD: late_rows(root, params["run_id"], params.get("served"))}
-        return {LATE_ROWS_FIELD: late_rows(root, params["run_id"], params.get("served"))}
+            atomic_write_bytes(dir_ / VERIFY_READ_MARKER, b"1\n", preserve_mode=False)
+            # invariant: only this read pauses the run (the execute-time read precedes `_lateLeg` adopting
+            # rows); a script carrying the late leg may still serve them, a script not yet written (None) cannot.
+            if _script_has_late_leg(dir_) is not True:
+                try:
+                    return _reply(halt_unstarted_rows(root, run_id, served, rework))
+                except OSError:
+                    return _reply(late_rows(root, run_id, served, rework=rework))
+        return _reply(late_rows(root, run_id, served, params.get("judged"), rework))
     except LedgerRefused as exc:
         return {"error": str(exc)}
 
@@ -4774,6 +5034,20 @@ def _script_has_late_leg(dir_: Path) -> Optional[bool]:
         return witness == "1"
     try:
         return _LATE_LEG_MARKER in (dir_ / COMPOSED_SCRIPT_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+_REOPEN_LEG_MARKER = "_reopenPass = async"
+
+
+def _script_has_reopen_leg(dir_: Path) -> Optional[bool]:
+    """True/False whether the run's emitted script text carries the row-only reopen leg; None with no readable
+    script (a run not yet emitted), which keeps the promise."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
+
+    try:
+        return _REOPEN_LEG_MARKER in (dir_ / COMPOSED_SCRIPT_FILE).read_text(encoding="utf-8")
     except OSError:
         return None
 
@@ -5257,21 +5531,23 @@ def _refire(
     will. `halted` words the note for a halted run, whose resume would replay its stages. When the
     sizing's plan omits register rows, `next.replans` names them: the refire's ledger re-plan leg claims
     them (any arm)."""
+    from coordinator_core.ops.dispatch_emit.halt_refire import detect_host, host_native_call
     from coordinator_core.warp_fire import fire_command
 
+    call = host_native_call(fire_command(sizing_rel), detect_host())
     plan_rel, missing = unclaimed or (_unclaimed_rows(root, sizing_rel) if root is not None else (None, []))
     if plan_rel:
         state = "run halted" if halted else "run finished"
         rows = ", ".join(missing)
         return {
-            "next": {"kind": "refire", "call": fire_command(sizing_rel), "replans": {"plan": plan_rel, "rows": missing}},
+            "next": {"kind": "refire", "call": call, "replans": {"plan": plan_rel, "rows": missing}},
             "note": (
                 f"{state}: {plan_rel} omits register row(s) {rows}; the refire's ledger re-plan leg adds rows "
                 "serving them and claims them before staging, on any arm. Fire next.call."
             ),
         }
     return {
-        "next": {"kind": "refire", "call": fire_command(sizing_rel)},
+        "next": {"kind": "refire", "call": call},
         "note": (
             "run halted: resumeFromRunId of its stored script replays its stages and never reads this revision; "
             "the refire with next.call carries it into the resumed run."

@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import stat
 import shlex
 import threading
+from coordinator_core.session import record_homes
 
 _ACTIVE = ContextVar('private_terminal_action', default=None)
 _LOCK = threading.RLock()
@@ -127,7 +128,7 @@ def snapshot_contract(repo, script, *, allow_retired=False, root_digest=None):
         from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
         sizing = record_sizing_rel(root, Path(manifest_path).parent.name)
         owners = [chunk for chunk in request.chunks if sizing in chunk.paths]
-        if (sizing.startswith('state/sizings/') and sizing.endswith('.yaml') and len(owners) == 1
+        if (sizing.startswith(record_homes.home_rel('sizings') + '/') and sizing.endswith('.yaml') and len(owners) == 1
                 and owners[0].id == 'sizing' and list(owners[0].paths) == [sizing]
                 and sizing not in manifest.review_declared_paths):
             # This is the original run input, bound at staging before any product worker.

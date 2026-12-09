@@ -446,6 +446,7 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_stamp import (  # noqa: 
     _subject,
     _regenerate_landing_allowlist,
 )
+from coordinator_core.session import record_homes
 
 
 _PARAM_FIELDS = (
@@ -1022,7 +1023,7 @@ def _undeclared_dirty(
 from coordinator_core.ops.dispatch_emit.own_drift import _own_drift_actuals, _own_record_dir  # noqa: E402,F401
 
 
-_CROSS_REPO_OUTBOX_RELDIR = "state/cross-repo/outbox"
+_CROSS_REPO_OUTBOX_RELDIR = f"{record_homes.home_rel('cross-repo')}/outbox"
 
 
 def _receipted_memo_drafts(worktree_root: Path, paths: Sequence[str]) -> set[str]:
@@ -2185,7 +2186,25 @@ def _terminal_commit_inner(
 
         if _is_grind_call(params):
             return _error("params carry both grind and halted_by", refused="mode-ambiguous")
-        return commit_halted_record(main_worktree_root(repo_root), repo_root, params)
+        from coordinator_core.ops.dispatch_emit import upstream_behind
+
+        diverged = upstream_behind.check(main_worktree_root(repo_root), params.get("run_id"), mutate=False)
+        if diverged.state == upstream_behind.DIVERGED:
+            from coordinator_core.ops.dispatch_emit import halted_record_deferred
+
+            kept = halted_record_deferred.defer(main_worktree_root(repo_root), str(params.get("run_id")), params)
+            return {
+                "committed": False, "deferred": "land-ref-diverged", "land_ref_ahead": diverged.ahead,
+                "land_ref_behind": diverged.behind, "upstream": diverged.upstream, "remedy": diverged.remedy,
+                "next_action": (diverged.remedy or {}).get("next_action"),
+                "deferred_record": str(kept) if kept else None,
+            }
+        reply = commit_halted_record(main_worktree_root(repo_root), repo_root, params)
+        if reply.get("committed") is True:
+            from coordinator_core.ops.dispatch_emit import halted_record_deferred
+
+            halted_record_deferred.discard(main_worktree_root(repo_root), str(params.get("run_id")))
+        return reply
 
     if _is_grind_call(params):
         from coordinator_core.ops.dispatch_emit.land_run_grind import commit_grind_rows
@@ -4254,6 +4273,7 @@ def _terminal_commit_inner(
 
     reach_reply_field: dict = {}
     shipped_reply_field: dict = {}
+    test_count_advisory: list = []
     ask_note_text: Optional[str] = None
     if ask_note_rel is not None:
         reach_withheld = {
@@ -4321,6 +4341,15 @@ def _terminal_commit_inner(
             return _error(
                 shipped_refused, refused=refused_code(shipped_reply_field), shipped_claims=shipped_reply_field,
             )
+        from coordinator_core.ops.dispatch_emit.test_count_citation import cited_count_gate
+
+        for count_text in (ask_note_text, *(_read_rel(worktree_root, rp) for rp in receipt_paths)):
+            count_refused, count_summary = cited_count_gate(worktree_root, count_text or "")
+            if count_refused is not None:
+                test_count_advisory.append({
+                    "path": "", "reason": count_refused.split(":", 1)[0], "detail": count_refused,
+                    "test_counts": count_summary,
+                })
 
     from coordinator_core.git import ref_cas_retry
 
@@ -5059,6 +5088,8 @@ def _terminal_commit_inner(
     for key in ("advisory", "provenance", "targeted_tests_foreign"):
         if integrity_extra.get(key):
             reply[key] = integrity_extra[key]
+    if test_count_advisory:
+        reply["advisory"] = [*reply.get("advisory", ()), *test_count_advisory]
     if unreviewed_rows:
         reply["provenance"] = [*reply.get("provenance", ()), *unreviewed_rows]
     reply["receipts"] = receipt_paths

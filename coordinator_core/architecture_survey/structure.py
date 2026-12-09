@@ -268,6 +268,18 @@ def fetch(
             )
     needs["dead-paths"] = dead
     needs["file-index"] = _file_index_need(repo_root)
+    file_index = needs["file-index"]
+    graph_map = needs["system-map"]
+    if file_index["covered"] and graph_map["covered"]:
+        mapped = {row["system"] for row in file_index["payload"]}
+        graph_names = {row["name"] for row in graph_map["payload"]["systems"]}
+        if mapped and mapped != graph_names:
+            reason = (
+                f"graph system scope differs from file-index: "
+                f"{len(mapped - graph_names)} atlas-only, {len(graph_names - mapped)} graph-only"
+            )
+            needs["edges"] = _need(False, edges_door, 1, reason, None)
+            needs["system-map"] = _need(False, edges_door, 0, reason, None)
     structure = {
         "run_id": _run_id(run_dir),
         "index": {"commit": "unstated", "commits_behind": 0, "state": "behind", "dropped_paths": 0, "unindexed": []},

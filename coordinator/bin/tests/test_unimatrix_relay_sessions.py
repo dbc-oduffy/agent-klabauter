@@ -122,3 +122,47 @@ def test_ps_snapshot_sets_locale_and_swallows_failure():
         raise OSError
 
     assert rs.ps_snapshot(boom) == ""
+
+
+def _relay_roster_rows(monkeypatch, capsys, entry, memo_dir):
+    import json
+    import types
+
+    spec = importlib.util.spec_from_file_location(
+        "unimatrix_relay_minted_under_test", Path(__file__).resolve().parents[1] / "unimatrix-relay.py")
+    relay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relay)
+    helpers = types.SimpleNamespace(session_identity=lambda d: {})
+    monkeypatch.setattr(relay._core_module("protocol"), "router_state_dir", lambda: memo_dir / "unimatrix" / "router")
+    monkeypatch.setattr(relay, "engine_fields", lambda: {})
+    monkeypatch.setattr(relay, "load_roster", lambda: helpers)
+    monkeypatch.setattr(relay, "entries", lambda: iter([(1, entry, "1.k.key")]))
+    monkeypatch.setattr(relay, "codex_export_refused", lambda d, cache: False)
+    monkeypatch.setattr(relay, "_daemon_entries", lambda physical: [])
+    monkeypatch.setattr(relay, "_attest_rows", lambda rows, inbox_rows, *_: None)
+    relay.roster()
+    return [json.loads(line)["entry"] for line in capsys.readouterr().out.splitlines()]
+
+
+def test_a_retitled_local_claude_row_is_pushed_far_under_its_minted_name(monkeypatch, capsys, tmp_path):
+    import json
+
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    title = "Recovery project agent-klabauter handoff pickup"
+    entry = {"name": title, "nameSource": "auto", "sessionId": sid, "pid": 1, "cwd": "/work/agent-klabauter"}
+    (tmp_path / "unimatrix" / "router").mkdir(parents=True)
+    assert _relay_roster_rows(monkeypatch, capsys, dict(entry), tmp_path)[0]["name"] == "agent-klabauter-2cb8"
+    (tmp_path / "unimatrix" / "router" / "minted-names.json").write_text(json.dumps({sid: "agent-klabauter-1d"}))
+    pushed = _relay_roster_rows(monkeypatch, capsys, dict(entry), tmp_path)[0]
+    assert pushed["name"] == "agent-klabauter-1d" and title not in json.dumps(pushed)
+    derived = {**entry, "name": "agent-klabauter-1d", "nameSource": "derived"}
+    assert _relay_roster_rows(monkeypatch, capsys, derived, tmp_path)[0]["name"] == "agent-klabauter-1d"
+
+
+def test_relay_pushes_the_projection_when_the_memo_is_unreadable(monkeypatch, capsys, tmp_path):
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    entry = {"name": "Some title", "nameSource": "user", "sessionId": sid, "pid": 1, "cwd": "/work/agent-klabauter"}
+    (tmp_path / "unimatrix" / "router").mkdir(parents=True)
+    (tmp_path / "unimatrix" / "router" / "minted-names.json").write_text("not json")
+    assert _relay_roster_rows(monkeypatch, capsys, dict(entry), tmp_path)[0]["name"] == "agent-klabauter-2cb8"
+    assert _relay_roster_rows(monkeypatch, capsys, dict(entry), tmp_path / "absent-home")[0]["name"] == "agent-klabauter-2cb8"

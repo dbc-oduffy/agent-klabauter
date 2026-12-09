@@ -67,7 +67,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY, SUCCESSOR_RUN_KEY
+from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY, PREDECESSOR_RUN_KEY, SUCCESSOR_RUN_KEY
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, rewrite_input
 from coordinator_core.hooks.sizing_scout_deny import (
     ARGS_SHAPE,
@@ -93,7 +93,7 @@ from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME, is_submit_name
 # Every `args` key this hook reads; a key outside it is refused by name. A key read below must be added here.
 _ARGS_KEYS: tuple[str, ...] = (
     "after_run", "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "cross_repo_approved", "em_context",
-    "em_rationale", "em_size", "family", "fresh", "join", "repo", "resume_in_place", "resume_run_id", "route_preference", "sender", "takeover",
+    "em_rationale", "em_size", "family", "fresh", "join", "repo", "resume_in_place", "resume_run_id", "review_only", "route_preference", "sender", "takeover",
     "sizing",
     "source", "stop_after", "supersedes", "writes",
 )
@@ -752,10 +752,30 @@ def _default_emit(params: dict, repo_root: Path) -> dict:
         FRESH_RUN_ID.set(None)
 
 
+#: Sizing routes whose composed script is over the Workflow cap unhoisted, so their one attempt composes hoisted.
+_HOIST_FIRST_ROUTES = frozenset({"plan", "roadmap"})
+
+
+def _hoists_first(params: dict, repo_root: Path) -> bool:
+    """True when `params` names (as `sizing_path`) a sizing on a `_HOIST_FIRST_ROUTES` route; False on any read failure (never raises)."""
+    rel = params.get("sizing_path")
+    if not rel:
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing
+
+        return str((load_sizing(Path(repo_root), str(rel)) or {}).get("route") or "").strip() in _HOIST_FIRST_ROUTES
+    except Exception:  # noqa: BLE001 - the unhoisted first attempt then decides, as before
+        return False
+
+
 def _emit_hoist_retry(params: dict, repo_root: Path) -> dict:
     from coordinator_core.ops.dispatch_emit.op import FRESH_RUN_ID, _dispatch_emit
 
     FRESH_RUN_ID.set(None)
+    if _hoists_first(params, repo_root):
+        with _hoisting(True):
+            return _dispatch_emit(params, repo_root)
     try:
         with _hoisting(False):
             result = _dispatch_emit(params, repo_root)
@@ -1307,12 +1327,24 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     """The rewrite onto a script that starts a minted run's own script with the op's fire_args through the
     stage loop, or onto the run script itself (with its fire_args) when it holds its own `workflow()` reader,
     so no wrapper puts that reader at a second nesting level; None when the run script is not on disk yet."""
-    def start() -> Any:
-        from coordinator_core.ops.dispatch_emit import minted_run
+    resumed_flag: list = []
 
+    def start() -> Any:
+        from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, minted_run
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
-        if not minted_run.is_minted_only(root / RECORD_DIR_ROOT / run_id):
+        run_dir = root / RECORD_DIR_ROOT / run_id
+        marker = halted_run._read(run_dir)
+        if isinstance(marker, dict) and marker.get("status") == halted_run.STATUS_HALTED:
+            resumed = halt_pauses.resume_paused({"run_id": run_id}, root)
+            if not (isinstance(resumed, dict) and resumed.get("exit_code") == 0 and resumed.get("script_path")):
+                return None
+            if halted_run.revised_halt(run_dir) and resumed.get("revision_applied") is not True:
+                return None
+            resumed_input = {"scriptPath": str(resumed["script_path"]), "args": resumed.get("fire_args") or {}}
+            resumed_flag.append(True)
+            return resumed_input
+        if not minted_run.is_minted_only(run_dir):
             return None
         reply = minted_run.start_args(root, run_id, wait=False)
         if not (isinstance(reply, dict) and reply.get("ok") and reply.get("script_path")):
@@ -1325,6 +1357,14 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     new_input = _quick(start, deadline)
     if new_input is None:
         return None
+    if resumed_flag:
+        return _names_run(_allow_rewrite(
+            new_input,
+            f"Submitted to the engine as run {run_id}: it was halted, so it is resumed from its resume script with its "
+            f"launch args. It runs to its commit in the background; its completion notification is your one wake. "
+            f"Do not re-submit. {_revise_hint(run_id)}",
+            f"Engine submission: halted run {run_id} resumed.",
+        ), [run_id])
     return _names_run(_allow_rewrite(
         new_input,
         f"Submitted to the engine as run {run_id}: its emit outran the hook budget after minting it, so the run starts "
@@ -1393,6 +1433,20 @@ def _append_reason(envelope: dict, tail: str) -> dict:
     return envelope
 
 
+def _halted_past_minted(root: Path, run_ids: Sequence[str]) -> list:
+    """The halted runs among `run_ids` that are past stage minted."""
+    from coordinator_core.ops.dispatch_emit import halted_run, minted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    out = []
+    for rid in run_ids:
+        run_dir = root / RECORD_DIR_ROOT / rid
+        marker = halted_run._read(run_dir)
+        if isinstance(marker, dict) and marker.get("status") == halted_run.STATUS_HALTED and not minted_run.is_minted_only(run_dir):
+            out.append(rid)
+    return out
+
+
 def _reader_holding_runs(root: Path, run_ids: Sequence[str]) -> list:
     """The minted-only runs among `run_ids` whose script is on disk and holds its own `workflow()` reader."""
     from coordinator_core.ops.dispatch_emit import minted_run
@@ -1432,6 +1486,12 @@ def _minted_start_envelope(
         if direct is not None:
             return _append_reason(direct, tail)
     else:
+        halted = _quick(lambda: _halted_past_minted(root, ids), min(deadline, time.monotonic() + _ENVELOPE_GRACE_S / 2))
+        if halted:
+            direct = _direct_start(root, halted[0], min(deadline, time.monotonic() + _ENVELOPE_GRACE_S / 2))
+            if direct is not None:
+                rest = [i for i in ids if i != halted[0]]
+                return _append_reason(direct, f" Run {halted[0]} was halted, so it alone resumes here. {_minted_remedy(rest)}{tail}")
         holders = _quick(lambda: _reader_holding_runs(root, ids), min(deadline, time.monotonic() + _ENVELOPE_GRACE_S / 2))
         if holders:
             # A reader-holding run started under the launcher would nest its `workflow()` reader a second level.
@@ -1492,6 +1552,19 @@ def _runner_less_run(
                 continue
             if warp_live.runner_unproven(root, run_id):
                 return run_id
+    return None
+
+
+def _abandon_dead_emit_of_sizing(root: Path, sizing_rel: str, session_id: Optional[str] = None) -> Optional[str]:
+    """Abandon the minted run of `sizing_rel` whose emit died without a script so this submit mints and emits afresh, from any submitting session; the abandoned run id, else None. Never raises."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    try:
+        dead = minted_run.dead_emit_run_of_sizing(root, sizing_rel)
+        if dead and minted_run.abandon_dead_emit(root, dead, adopt_by=session_id or None):
+            return dead
+    except Exception:  # noqa: BLE001 - recovery is best effort; the submit then meets the run as it stands
+        return None
     return None
 
 
@@ -1899,6 +1972,9 @@ for (const rid of RUN_IDS) {
   // A reader-holding staged twin of this run is also its own script.
   const _own = (p) => { const b = p.split('/').pop(); return b === ownBase || (b.startsWith(rid + '.staged-') && b.endsWith(RUN_SCRIPT_SUFFIX)); };
   const path = _own(sp) ? sp : (rs.split('/').pop() === ownBase ? rs : '');
+  if (path === '' && reply && typeof reply.refusal === 'string' && reply.refusal.startsWith('emit-failed:')) {
+    return { status: 'failed', run_id: rid, error: 'minted run ' + rid + ' did not start: ' + reply.refusal };
+  }
   if (path === '') {
     return {
       status: 'failed', run_id: rid,
@@ -2779,6 +2855,36 @@ def _carry_retired_revisions(root: Path, retired: Sequence[str], run_id: str) ->
     parts = [f"{n['run']} note: {n['note'].split(chr(10), 1)[0].strip()}" for n in notes]
     parts += [f"{q['source']} queued: {q['text'].split(chr(10), 1)[0].strip()}" for q in queued]
     return f" Carried from the retired halted run: {'; '.join(parts)}." if parts else ""
+
+
+def _carry_lineage(root: Path, predecessor: str, run_id: str) -> str:
+    """Re-apply `predecessor`'s ledger onto the minted `run_id` through `run_lineage.carry_over`, the one owner of
+    the ledger carry for every mint path; answers the reply sentence naming what moved or why nothing did."""
+    from coordinator_core.ops.dispatch_emit import run_lineage
+
+    carry = run_lineage.carry_over(root, predecessor, run_id)
+    return f"Lineage: successor of {predecessor}; " + (
+        f"ledger carried over ({', '.join(carry['copied'])})." if carry["carried"] else f"ledger not carried: {carry['reason']}."
+    )
+
+
+def _disclose_retired_predecessor(root: Path, envelope: dict, retired: Sequence[str], minted_ids: Sequence[str]) -> dict:
+    """`envelope`, the answer for a run minted past the emit budget, with the one halted run this submit
+    retired named under `PREDECESSOR_RUN_KEY`, its successor stamped and its notes carried into the minted run.
+
+    Only an allow that names exactly one minted run and exactly one retired run changes; a deny or a
+    multi-run answer names no single predecessor and is returned as it came."""
+    hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
+    if not retired or len(minted_ids) != 1 or not isinstance(hso, dict) or hso.get("permissionDecision") != "allow":
+        return envelope
+    minted = str(minted_ids[0])
+    predecessors = [i for i in dict.fromkeys(retired) if i != minted]
+    if len(predecessors) != 1:
+        return envelope
+    _stamp_refire_successor(root, predecessors, minted)
+    carried = _carry_retired_revisions(root, predecessors, minted)
+    hso[PREDECESSOR_RUN_KEY] = predecessors[0]
+    return _append_reason(envelope, f"{carried} {_carry_lineage(root, predecessors[0], minted)}")
 
 
 def _revise_hint(run_id: str) -> str:
@@ -3835,6 +3941,47 @@ def _spawn_recompose(root: Path, run_id: str) -> bool:
         return False
 
 
+def _hand_off_emit(root: Path, params: dict, run_id: str) -> bool:
+    """Hand the still-running emit of the minted `run_id` to a detached child that outlives this hook; False when it could not start (never raises).
+
+    One params spill and one spawn: the hook's daemon emit thread dies with this process, so the child
+    re-runs the emit under its own liveness record once this pid is gone (see `detached_emit`)."""
+    import json
+    import uuid
+
+    from coordinator_core.ops.ceremony.detached_spawn import _log_spawn_failure, spawn_detached
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    script = Path(__file__).resolve().parent.parent / "ops" / "dispatch_emit" / "detached_emit.py"
+    try:
+        spill = root / "scratch" / "warp" / f"defer-params-{uuid.uuid4().hex[:12]}.json"
+        spill.parent.mkdir(parents=True, exist_ok=True)
+        spill.write_text(
+            json.dumps(
+                {**params, "preminted_run_id": run_id, "target_root": root.as_posix(), "emit_kind": minted_run.emit_kind()},
+                default=str, ensure_ascii=True,
+            ),
+            encoding="utf-8", newline="\n",
+        )
+        started = bool(spawn_detached(str(root), str(script), [str(root), run_id, str(os.getpid()), str(spill)]))
+        if not started:
+            spill.unlink(missing_ok=True)
+        return started
+    except Exception as exc:  # noqa: BLE001 - the answer must still land
+        _log_spawn_failure(str(root), str(script), [str(root), run_id], exc)
+        return False
+
+
+#: Replaces `_hand_off_emit` when set; a test that overruns the emit budget must set it or stub `spawn_detached`.
+_EMIT_HAND_OFF: Optional[Callable[[Path, dict, str], bool]] = None
+
+
+def _start_emit_hand_off(root: Path, params: dict, run_id: str) -> bool:
+    if _EMIT_HAND_OFF is not None:
+        return bool(_EMIT_HAND_OFF(root, params, run_id))
+    return _hand_off_emit(root, params, run_id)
+
+
 _LOG_REL = "state/housekeeping-failures.log"
 
 
@@ -4137,6 +4284,7 @@ def _resume_route(
     ask_parent_id: Optional[str] = None,
     retired: Optional[list] = None,
     named_ask_form: bool = False,
+    lineage_notes: Optional[list] = None,
 ) -> tuple[Optional[dict], Optional[dict]]:
     """(envelope, emit result) for a refire of a halted sizing, else (None, None); a halt this call
     retires so the plain emit mints a fresh run is appended to `retired`.
@@ -4166,17 +4314,30 @@ def _resume_route(
     )
 
     named_id = _resume_run_id(payload.get("tool_input") or {})
+    lineage_original: Optional[str] = None
+    lineage_successors: tuple = ()
+    if named_id is None and not _fresh_flag(payload.get("tool_input") or {}):
+        from coordinator_core.ops.dispatch_emit import run_lineage
+
+        found = run_lineage.abandoned_successor_original(root, sizing_rel)
+        if found is not None:
+            lineage_original, lineage_successors = found
     try:
         halted_id = _bounded_call(
             ("halted", str(root), sizing_rel),
             lambda: halted_run_to_resume(
-                root, sizing_rel, build=False, run_id=named_id, caller_session=session_id or None
+                root, sizing_rel, build=False, run_id=named_id or lineage_original, caller_session=session_id or None
             ),
         )
     except AmbiguousHaltedRuns as exc:
         return _refuse(str(exc)), None
     except (OSError, ValueError):
         return None, None
+    if lineage_notes is not None and lineage_original and halted_id == lineage_original:
+        lineage_notes.append(
+            f"Lineage: resumed the original run {lineage_original}; its abandoned successor "
+            f"{', '.join(lineage_successors)} was not reused."
+        )
     if halted_id is hrr.STALLED:
         halted_id = hrr.read_hint(root, sizing_rel)
         if halted_id is not None:
@@ -4408,6 +4569,7 @@ def _resume_route(
         {"scriptPath": str(script)},
         f"Submitted to the engine as run {halted_id} under one launcher: "
         f"{_recompose_note(spawn, refusal, _prior_recompose_failure(root))} "
+        f"{' '.join(lineage_notes or ())}{' ' if lineage_notes else ''}"
         f"{_wall_note(root, halted_id)} "
         f"It runs to its commit in the background; its completion notification is your one wake. "
         f"Do not poll or verify this run meanwhile; unrelated work proceeds. {_revise_hint(halted_id)}",
@@ -4418,15 +4580,14 @@ def _resume_route(
     return _names_run(envelope, [halted_id]), None
 
 
-REFUSAL_LOG_REL = ".coordinator-local/engine-ask-refusals.jsonl"
+from coordinator_core.ops.dispatch_emit.emit_failure import REFUSAL_LOG_REL, append_refusal_log  # noqa: E402
+
 _LEAD_CHARS = 120
 _DENY_CAP = 280
-_REFUSAL_LOG_CAP_BYTES = 1 << 20  # past this the log keeps its newest half, whole lines only
 
 
 def _append_refusal_log(payload: Mapping[str, Any], full: str) -> bool:
     """Appends `full` to the repo's refusal log; True when it landed, False when no root resolves."""
-    import json
     from datetime import datetime, timezone
 
     root = _repo_root(None, dict(payload))
@@ -4435,25 +4596,11 @@ def _append_refusal_log(payload: Mapping[str, Any], full: str) -> bool:
         root = Path(cwd) if isinstance(cwd, str) and cwd else None
     if root is None:
         return False
-    log = root / REFUSAL_LOG_REL
-    log.parent.mkdir(parents=True, exist_ok=True)
-    if log.is_file() and log.stat().st_size > _REFUSAL_LOG_CAP_BYTES:
-        from coordinator_core.atomic_replace import atomic_write_bytes
-
-        # Atomic so a crash never empties the log; an append racing the trim can lose its one line.
-        tail = log.read_bytes()[-(_REFUSAL_LOG_CAP_BYTES // 2):]
-        atomic_write_bytes(log, tail[tail.find(b"\n") + 1:])
-    line = json.dumps(
-        {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "session_id": payload.get("session_id"),
-            "refusal": full,
-        },
-        ensure_ascii=False,
-    )
-    with log.open("a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
-    return True
+    return append_refusal_log(root, {
+        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "session_id": payload.get("session_id"),
+        "refusal": full,
+    })
 
 
 def _durable_refusal(payload: Mapping[str, Any], envelope: dict, deadline: Optional[float] = None) -> dict:
@@ -4897,6 +5044,21 @@ def _evaluate(
             sizing_cause = _sizing_cause(
                 run_token.normalize_sizing_rel(root, sizing_rel) or sizing_rel, reserved_run_id
             )
+            if not _fresh_flag(payload["tool_input"]):
+                from coordinator_core.ops.dispatch_emit import minted_run as _mr
+
+                held = _mr.unreconciled_deferred_abandon_of_sizing(root, sizing_rel)
+                if held is not None:
+                    return _refuse(
+                        f"Run {held.get('run_id')} was abandoned but its reap is deferred "
+                        f"({held.get('witness')}); it is not reused. Next: {held.get('remedy')}."
+                    )
+            from coordinator_core.ops.dispatch_emit import minted_run as _kind_mr
+
+            _kind_mr.set_emit_kind(
+                _kind_mr.EMIT_KIND_REFIRE if _abandon_dead_emit_of_sizing(root, sizing_rel, session_id)
+                else _kind_mr.EMIT_KIND_FIRST_SUBMIT
+            )
             stale = warp_live.unlaunched_run_for_sizing(root, sizing_rel, session_id)
             if stale:
                 _write_or_detach(
@@ -4950,6 +5112,7 @@ def _evaluate(
 
     retire_note = ""
     retired: list = []
+    lineage_notes: list = []
     if sizing_rel and reserved_run_id is None:
         from coordinator_core.ops.dispatch_emit.ask_gate import retire_token_spent_halt
 
@@ -5012,7 +5175,7 @@ def _evaluate(
         resume_envelope, result = _resume_route(
             root, sizing_rel, payload, params, session_id, launch,
             reserved_run_id=reserved_run_id, ask_parent_id=ask_parent_id, retired=retired,
-            named_ask_form=named_ask_form,
+            named_ask_form=named_ask_form, lineage_notes=lineage_notes,
         )
         if resume_envelope is not None:
             return resume_envelope
@@ -5067,7 +5230,14 @@ def _evaluate(
 
                 for minted_id in over.run_ids:
                     _note_minted(minted_id)
-                return _minted_start_envelope(root, over.run_ids, time.monotonic() + _ENVELOPE_GRACE_S)
+                hand_off_failed = emit is None and len(over.run_ids) == 1 and not _start_emit_hand_off(root, params, over.run_ids[0])
+                envelope = _minted_start_envelope(root, over.run_ids, time.monotonic() + _ENVELOPE_GRACE_S)
+                if hand_off_failed:
+                    envelope = _append_reason(
+                        envelope,
+                        f"The detached emit hand-off for {over.run_ids[0]} did not start (see {_LOG_REL}); the run may need `dispatch.minted_run` abandon or a resubmit.",
+                    )
+                return _disclose_retired_predecessor(root, envelope, retired, over.run_ids)
             return _refuse(over.message) if over.stalled or released else _deferred_envelope(root, params, over)
         except Exception as exc:  # the engine's refusal text is the whole message
             why = _unavailable(exc)
@@ -5192,10 +5362,14 @@ def _evaluate(
         if step not in detached_steps:
             detached_steps.append(step)
     detached_note = _detached_note(detached_steps) if detached_steps else ""
+    predecessors = [i for i in dict.fromkeys(retired) if i != str(run_id)]
+    if len(predecessors) == 1:
+        lineage_notes.append(_carry_lineage(root, predecessors[0], str(run_id)))
+    lineage_text = (" " + " ".join(lineage_notes)) if lineage_notes else ""
     envelope = rewrite_input(
         "PreToolUse",
         new_input,
-        f"{lead}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
+        f"{lead}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note}{lineage_text} {tail} {_revise_hint(str(run_id))}",
     )
     hso = envelope["hookSpecificOutput"]
     if detached_steps:
@@ -5203,6 +5377,8 @@ def _evaluate(
         hso["detachedSteps"] = detached_steps
     hso["permissionDecision"] = "allow"
     hso["permissionDecisionReason"] = f"Engine submission: emitted {Path(script).name} this call."
+    if len(predecessors) == 1:
+        hso[PREDECESSOR_RUN_KEY] = str(predecessors[0])
     return _names_run(envelope, [str(run_id)])
 
 

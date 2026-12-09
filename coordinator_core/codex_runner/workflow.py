@@ -36,7 +36,8 @@ from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext, cleanup_
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
 from coordinator_core.codex_runner.usage_index import IndexNeedsPreparation, open_usage_index
-from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
+from coordinator_core.codex_runner.codex_spawn_env import (
+    projection_receipt, shape_codex_child, writeback_codex_auth)
 from coordinator_core.codex_runner.resolve import (
     codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex, resolve_native_cli,
 )
@@ -212,6 +213,57 @@ def _environment() -> dict[str, str]:
     return env
 
 
+def _worker_key(run_id, request_id) -> tuple[str, str] | None:
+    """The (run, row) key a worker's attribution and refusal records share, else None."""
+    if run_id is None or request_id is None or isinstance(run_id, bool) or isinstance(request_id, bool):
+        return None
+    from coordinator_core.codex_runner import worker_attribution
+
+    try:
+        return (worker_attribution._slug(str(run_id), "run_id"), worker_attribution._slug(str(request_id), "row_id"))
+    except worker_attribution.WorkerRecordRefusal:
+        return None
+
+
+def _worker_send_refusal(backend: str, env: dict[str, str]) -> str | None:
+    """The halt text carrying the worker's recorded send refusal, else None."""
+    from coordinator_core.codex_runner import worker_attribution
+
+    run, row = env.get(worker_attribution.RUN_ENV), env.get(worker_attribution.ROW_ENV)
+    if not run or not row:
+        return None
+    try:
+        text = worker_attribution.read_refusal(run, row)
+    except worker_attribution.WorkerRecordRefusal:
+        return None
+    return f"{backend} worker send refused: {text}" if text else None
+
+
+def _record_worker_attribution(env, proc, parent_session_id, artifact_dir, thread_id=None) -> None:
+    """Write the (run, row) attribution record for a spawned worker; thread_id fills in once observed.
+
+    A failed write leaves worker-attribution-error.txt in the artifact dir and never halts the worker."""
+    from coordinator_core.codex_runner import worker_attribution
+
+    run, row = env.get(worker_attribution.RUN_ENV), env.get(worker_attribution.ROW_ENV)
+    if not run or not row:
+        return
+    try:
+        try:
+            worker_sid = os.getsid(proc.pid)
+        except (AttributeError, OSError):
+            worker_sid = None
+        if thread_id is None:
+            worker_attribution.clear_refusal(run, row)
+        worker_attribution.write_attribution(
+            thread_id, run, row, parent_session_id, pid=proc.pid, sid=worker_sid, run_dir=artifact_dir)
+    except (worker_attribution.WorkerRecordRefusal, OSError) as exc:
+        try:
+            (Path(artifact_dir) / "worker-attribution-error.txt").write_text(str(exc), encoding="utf-8")
+        except OSError:
+            pass
+
+
 def _cleanup(function, *args, **kwargs) -> None:
     try:
         function(*args, **kwargs)
@@ -377,6 +429,18 @@ def _child_birth(pid: int) -> float | None:
         return psutil.Process(pid).create_time()
     except Exception:
         return None
+
+
+def _attempt_recorder(artifact_dir: Path, records: list, attempt: int, ident: tuple[str, str] | None,
+                      inner: Callable[[int], None] | None) -> Callable[[int], None]:
+    """Spawn callback recording one attempt (index, pid, birth, projection launch_id and generation) into `attempts.json`."""
+    def record(pid: int) -> None:
+        records.append({"attempt": attempt, "pid": pid, "birth": _child_birth(pid),
+                        "launch_id": ident[0] if ident else None, "generation": ident[1] if ident else None})
+        (artifact_dir / "attempts.json").write_text(json.dumps(records), encoding="utf-8")
+        if inner:
+            inner(pid)
+    return record
 
 
 def _record_terminal_receipt(receipt: dict, proc, birth: float | None) -> None:
@@ -566,6 +630,7 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
     try:
         remaining()
         actual_peak_mb = admitted.peak_gib * 1024
+        grant_record = None
         if actual_peak_mb > slot_wait.SLOT_THRESHOLD_MB:
             if not slot_grant.check_slot_grant(sid, key, peak_mb=actual_peak_mb)[0]:
                 granted = slot_wait.request_and_wait(
@@ -574,7 +639,8 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                 if not granted.get("admitted"):
                     raise AgentFailed(f"Workflow slot admission refused: {granted.get('reason', 'unknown')}")
             # A grant can expire or cover less than the recorded memory peak.
-            if not slot_grant.check_slot_grant(sid, key, peak_mb=actual_peak_mb)[0]:
+            final_granted, grant_record = slot_grant.check_slot_grant(sid, key, peak_mb=actual_peak_mb)
+            if not final_granted:
                 raise AgentFailed("Workflow requires a live Group EM grant covering its recorded peak")
         (artifact_dir / "admission.json").write_text(json.dumps({
             "session_id": sid, "run": key, "stable_key": stable_key,
@@ -602,13 +668,21 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
             _agy_startup_settle(proc, backend)
         proc.birth_epoch = _child_birth(proc.pid)
         posted = admission_post.post("START", sid, pids=[proc.pid], run=key,
-                                     declared_peak_mb=actual_peak_mb)
+                                     declared_peak_mb=actual_peak_mb,
+                                     slot_id=(grant_record or {}).get("slot_id"))
         admission_post.record_undelivered(artifact_dir, {"phase": "START", **posted})
         if on_spawn:
             on_spawn(proc.pid)
+        _record_worker_attribution(env, proc, sid, artifact_dir)
         if on_native_thread is not None:
             facts = _native_child_facts(proc, repo_root, sid, fire_id, request_id, argv)
-            observer = _NativeThreadObserver(artifact_dir / 'stdout.jsonl', facts, on_native_thread, proc.kill,
+            caller_native_thread = on_native_thread
+
+            def _on_thread_observed(event, _proc=proc, _sid=sid) -> None:
+                caller_native_thread(event)
+                _record_worker_attribution(env, _proc, _sid, artifact_dir, thread_id=event.get('session_id'))
+
+            observer = _NativeThreadObserver(artifact_dir / 'stdout.jsonl', facts, _on_thread_observed, proc.kill,
                                              capture=observed_output, command_started=on_native_command)
             observer.start()
         stalled = threading.Event()
@@ -1953,7 +2027,7 @@ def _grok_cancellation(stdout: Path, stderr: Path) -> str | None:
 
 
 def _save_process(artifact_dir: Path, proc, backend: str, options: dict, requested_model,
-                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None) -> dict:
+                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None, projection_ident: tuple[str, str] | None = None) -> dict:
     if broker_root_session_id is None:
         try:
             admission = json.loads((artifact_dir / "admission.json").read_text(encoding="utf-8"))
@@ -1988,6 +2062,24 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
     private_audit = artifact_dir / 'private-cli.json'
     if private_audit.exists():
         receipt['private_cli'] = _private_json(private_audit, 1024*1024)
+    projection_record = artifact_dir / 'skills-projection.json'
+    if projection_record.exists():
+        try:
+            recorded = json.loads(projection_record.read_text(encoding='utf-8'))
+            if not isinstance(recorded, dict):
+                raise ValueError('record is not an object')
+            receipt['skills_projection'] = recorded
+            if projection_ident is not None and (recorded.get('launch_id'), recorded.get('generation')) != projection_ident:
+                receipt['skills_projection'] = {'status': 'unavailable', 'reason': 'record-not-this-launch'}
+        except (OSError, ValueError):
+            receipt['skills_projection'] = {'status': 'unavailable', 'reason': 'record-unreadable'}
+    attempts_record = artifact_dir / 'attempts.json'
+    if attempts_record.exists():
+        try:
+            attempts = json.loads(attempts_record.read_text(encoding='utf-8'))
+            receipt['attempts'] = attempts if isinstance(attempts, list) else []
+        except (OSError, ValueError):
+            receipt['attempts'] = []
     if agy_home_ctx is not None:
         receipt["agy_worker_home"] = {
             "status": agy_home_ctx.status,
@@ -2346,6 +2438,11 @@ def run_agent(
     env['COORDINATOR_AGENT_PROVIDER'] = backend
     env['COORDINATOR_AGENT_VENDOR'] = backend
     env['COORDINATOR_AGENT_ROLE'] = 'workflow-agent'
+    worker_key = _worker_key(run_id, request_id)
+    if worker_key is not None:
+        from coordinator_core.codex_runner.worker_attribution import ROW_ENV, RUN_ENV
+
+        env[RUN_ENV], env[ROW_ENV] = worker_key
     if backend == 'grok':
         env['PATH'] = _grok_child_path(env)
     for key, option in (("COORDINATOR_WORKFLOW_AGENT_TYPE", "agentType"), ("COORDINATOR_WORKFLOW_AGENT_LABEL", "label")):
@@ -2357,6 +2454,8 @@ def run_agent(
     last.unlink(missing_ok=True)
     (artifact_dir / "process.json").unlink(missing_ok=True)
     (artifact_dir / 'private-cli.json').unlink(missing_ok=True)
+    (artifact_dir / 'attempts.json').unlink(missing_ok=True)
+    projection_ident: tuple[str, str] | None = None
     if backend == "codex":
         from coordinator_core.warm import sandboxed_spawn
 
@@ -2387,10 +2486,16 @@ def run_agent(
             ):
                 raise AgentFailed("Worker policy must deny the provider evidence directory and descendants")
             worker_home_root = Path(tempfile.mkdtemp(prefix="native-", dir=root))
+        launch_projection: list = []
         try:
-            shape_codex_child(env, writable_root=repo_root, worker_home_root=worker_home_root)
+            shape_codex_child(env, writable_root=repo_root, worker_home_root=worker_home_root, projection_out=launch_projection)
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
+        (artifact_dir / 'skills-projection.json').unlink(missing_ok=True)
+        if launch_projection:
+            projection_ident = (launch_projection[0].launch_id, launch_projection[0].generation)
+            (artifact_dir / 'skills-projection.json').write_text(
+                json.dumps(projection_receipt(launch_projection[0])), encoding='utf-8')
         if _gate_reask or read_only:
             argv = [
                 *native_cli, "exec", "--json", "--ephemeral", "--ignore-user-config",
@@ -2500,11 +2605,13 @@ def run_agent(
         _record_execution(usage_owner_session_id or parent_session_id or os.environ.get('COORDINATOR_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                           fire_id, request_id, 'started')
         attempt = -1
+        attempt_records: list = []
         while True:
             attempt += 1
             with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
                 try:
-                    with _provider_stream(env, backend, repo_root, err, fire_id, request_id, attempt, on_spawn) as (
+                    with _provider_stream(env, backend, repo_root, err, fire_id, request_id, attempt,
+                                          _attempt_recorder(artifact_dir, attempt_records, attempt, projection_ident, on_spawn)) as (
                         child_env, child_err, child_spawn, provider_trace
                     ):
                         proc = _run_admitted(
@@ -2543,7 +2650,7 @@ def run_agent(
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
                   broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace,
-                  agy_home_ctx=agy_home_ctx)
+                  agy_home_ctx=agy_home_ctx, projection_ident=projection_ident)
     _record_execution(usage_owner_session_id or receipt.get('broker_root_session_id'), fire_id, request_id, 'completed', receipt=receipt)
     if proc.returncode != 0:
         msg = (
@@ -2660,6 +2767,9 @@ def run_agent(
                         )
                         jsonschema.validate(repaired, schema)
                     except (AgentFailed, OSError, ValueError, jsonschema.ValidationError) as second:
+                        refused = _worker_send_refusal(backend, env)
+                        if refused:
+                            raise AgentFailed(refused) from exc
                         raise AgentFailed(
                             f"{backend} returned no schema-valid result: {diag} "
                             f"(one repair re-ask also failed: {second})"
@@ -2669,6 +2779,9 @@ def run_agent(
                     )
                     return repaired
         if not codex_structured_reply or _gate_reask:
+            refused = _worker_send_refusal(backend, env)
+            if refused:
+                raise AgentFailed(refused) from exc
             raise AgentFailed(f"{backend} returned no schema-valid result: {_reply_diagnostic(exc)}") from exc
         diagnostic = _reply_diagnostic(exc)
         raw_path = None
@@ -2735,6 +2848,9 @@ def run_agent(
             except (AgentFailed, OSError):
                 pass
         if value is None:
+            refused = _worker_send_refusal(backend, env)
+            if refused:
+                raise AgentFailed(refused) from exc
             next_action = f"; next_action: inspect the raw reply at {raw_path}" if raw_path else ""
             raise StructuredReplyInvalid(
                 f"{StructuredReplyInvalid.cause}: {backend} returned no schema-valid result; "

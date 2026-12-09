@@ -8,11 +8,13 @@ from dataclasses import asdict, dataclass
 from fnmatch import fnmatchcase
 from typing import Any, NotRequired, Optional, TypedDict
 
+from coordinator_core.session import record_homes
+
 STATUS_ACCEPTED = "accepted"
 STATUS_SUPERSEDED = "superseded"
 STATUSES = (STATUS_ACCEPTED, STATUS_SUPERSEDED)
 
-REGISTER_DIR = "state/pm-rulings"
+REGISTER_DIR = record_homes.home_rel("pm-rulings")
 
 GATE_ROUTE = "coordinator:apm"
 

@@ -4,6 +4,7 @@ import io
 import os
 import subprocess
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -11,6 +12,13 @@ _spec = importlib.util.spec_from_file_location(
     "unimatrix_inbound_gate_t", Path(__file__).resolve().parents[1] / "unimatrix-inbound-gate.py")
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
+
+
+def gate_main(*args, **kw):
+    """gate.main with os.environ restored on exit: main pins COORDINATOR_SETTINGS_HOME for its children."""
+    with mock.patch.dict(os.environ):
+        return gate.main(*args, **kw)
+
 
 SID = "11111111-2222-3333-4444-555555555555"
 MEMBERS = [{"box": "machine-a", "host": "machine-a.local", "user": "me"},
@@ -55,7 +63,7 @@ def route(m):
 def run_main(world, **kw):
     out = io.StringIO()
     kw.setdefault("required", None)
-    rc = gate.main(["--timeout", "5", "--interval", "1"], out=out, run_ssh=world.run_ssh, fetch_receipts=world.fetch,
+    rc = gate_main(["--timeout", "5", "--interval", "1"], out=out, run_ssh=world.run_ssh, fetch_receipts=world.fetch,
                    route_for=kw.pop("route_for", route), members=MEMBERS, entries=ENTRIES, local_box=kw.pop("local_box", "machine-a"),
                    sleep=lambda s: None, **kw)
     return rc, out.getvalue()
@@ -72,10 +80,10 @@ def test_every_far_box_arrives_exits_zero_and_skips_this_box(local_box):
     assert w.ssh[0][1] == "key-mini"
 
 
-def test_a_receipt_after_the_first_poll_is_queued_then_delivered_and_still_passes():
+def test_a_receipt_after_the_first_poll_is_queued_then_arrived_and_still_passes():
     rc, out = run_main(World({"mini": "late", "example-fleet": "ok"}))
     assert rc == 0
-    assert out.splitlines()[0] == "mini: queued-then-delivered"
+    assert out.splitlines()[0] == "mini: queued-then-arrived"
 
 
 def test_a_probe_that_never_lands_exits_nonzero_naming_the_box(capsys):
@@ -298,7 +306,7 @@ def test_the_poll_budget_is_receipts_reads_not_a_clock():
 
 def test_no_local_target_session_is_a_usage_failure_not_a_pass(capsys):
     out = io.StringIO()
-    rc = gate.main([], out=out, run_ssh=None, fetch_receipts=lambda s, t: [], route_for=route,
+    rc = gate_main([], out=out, run_ssh=None, fetch_receipts=lambda s, t: [], route_for=route,
                    members=MEMBERS, entries=[ENTRIES[0]], local_box="machine-a", required=None)
     assert rc == 2
     assert "no live local session" in capsys.readouterr().err
@@ -317,7 +325,7 @@ def test_unusable_membership_exits_two(monkeypatch, capsys):
         raise mem.MembershipError("snapshot present but no signer pin")
 
     monkeypatch.setattr(mem, "verified_members", boom)
-    assert gate.main([], out=io.StringIO(), entries=ENTRIES, local_box="machine-a", required=None) == 2
+    assert gate_main([], out=io.StringIO(), entries=ENTRIES, local_box="machine-a", required=None) == 2
     assert "membership unusable" in capsys.readouterr().err
 
 
@@ -463,7 +471,7 @@ def test_a_required_box_absent_from_the_roster_fails(capsys):
 def _main_with_unset_key(monkeypatch, world):
     mux = gate._sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux")
     monkeypatch.setattr(mux, "machine_local_value", lambda name: "")
-    return gate.main(["--timeout", "5", "--interval", "1"], out=io.StringIO(), run_ssh=world.run_ssh,
+    return gate_main(["--timeout", "5", "--interval", "1"], out=io.StringIO(), run_ssh=world.run_ssh,
                      fetch_receipts=world.fetch, route_for=route, members=MEMBERS, entries=ENTRIES,
                      local_box="machine-a", sleep=lambda s: None)
 
@@ -598,7 +606,7 @@ class StaleWorld:
 
     def main(self, required=None, **kw):
         out = io.StringIO()
-        rc = gate.main(["--timeout", "1", "--interval", "1"], out=out, fetch_receipts=lambda sid, since: list(self.rows),
+        rc = gate_main(["--timeout", "1", "--interval", "1"], out=out, fetch_receipts=lambda sid, since: list(self.rows),
                        route_for=route, members=MACHINE_A_AND_MINI, entries=ENTRIES, local_box="machine-a",
                        sleep=lambda s: None, required=required, **kw)
         return rc, out.getvalue()

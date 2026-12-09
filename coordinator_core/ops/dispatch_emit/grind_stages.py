@@ -83,11 +83,9 @@ from coordinator_core.ops.dispatch_emit.grind_commit_contract import (
     HISTORICAL_RECORD_PREFIXES,
     IMAGE_VERB,
     QUEUE_FLAG,
-    RECORD_FROM_TRANSCRIPT_FLAG,
-    RECORD_OPEN_PREFIX,
-    RECORD_CLOSE_PREFIX,
     RELAY_CORRUPT_HEAD,
     SWEEP_FLAG,
+    SWEEP_ONLY_FLAG,
     UNLANDED_KEY,
 )
 from coordinator_core.ops.dispatch_emit.land_run_grind import CLOSE_REFUSED_KEY
@@ -1852,32 +1850,26 @@ def compose_ledger_sweep_call(
     agent_type_host: Optional[str] = None,
     run_key: str = DEFAULT_RUN_KEY,
     run_id_js: str,
-    record_js: str,
     declared_js: str,
     decisions_js: str,
 ) -> str:
-    """The drain's `ledger-sweep` op-runner call, and the run close: the declared paths are appended to a
-    scratch file in sub-``BASH_COMMAND_CAP`` Bash calls, then ONE `grind-row run-record --sweep`
-    command settles, out of band, every ledger whose row left the named queues, then writes the
-    run record whole and lands it -- the verb records a failed sweep instead of skipping the record.
-    The run record is never relayed by the agent: the prompt carries it once between run-unique markers,
-    behind a ``<len> <sha256>`` line the script computed, and the command passes only the open marker;
-    the verb reads the segment and checks it against that digest, both from the agent's own transcript.
-    ``record_js``/``declared_js`` name runtime expressions for
-    the record object and the declared-paths array; ``decisions_js`` names the decisions.json path, and the
+    """The drain's `ledger-sweep` op-runner call: the declared paths are appended to a scratch file in
+    sub-``BASH_COMMAND_CAP`` Bash calls, then ONE `grind-row run-record --sweep --sweep-only` command
+    settles, out of band, every ledger whose row left the named queues and lands the run's bookkeeping.
+    It writes no run record: the script returns the record in its result and the run's completion
+    seam writes it, so no agent carries record bytes. ``declared_js`` names the runtime expression for
+    the declared-paths array; ``decisions_js`` names the decisions.json path, and the
     `--decisions-file` flag is omitted when it evaluates empty. ``queue_dirs`` must be the FULL queue set
     the manifest was selected from: a queue left out reads as closed and its live rows' ledgers are
-    settled. With no ``queue_dirs`` the sweep flag is omitted and the reply reports ``swept: true``.
+    settled. With no ``queue_dirs`` the sweep flags are omitted and the reply reports ``swept: true``.
     Returns `recorded` or `record-failed` plus ``swept`` and ``sweep_reason``. This op-runner stages and
-    commits nothing. Each payload is encoded once and digested; the declared paths' command carries
+    commits nothing. The declared paths are encoded once and digested; their command carries
     ``--declared-len``/``--declared-sha256`` so the verb refuses a damaged read. Needs `_shq` and `_sha256Ascii`
-    in scope. Trap: the record segment rides the prompt, so it must be ASCII and contain neither marker."""
+    in scope."""
     queue_flags = "".join(f" --{QUEUE_FLAG} {q}" for q in queue_dirs)
     sweep_flags = f" --{SWEEP_FLAG} --profile-dir " if queue_dirs else ""
     dec_file: list[tuple[str, str]] = [("lit", "scratch/run-record-"), ("expr", run_id_js), ("lit", ".dec")]
     dec_file_js = f"'scratch/run-record-' + ({run_id_js}) + '.dec'"
-    open_marker_js = f"'{RECORD_OPEN_PREFIX}' + ({run_id_js})"
-    close_marker_js = f"'{RECORD_CLOSE_PREFIX}' + ({run_id_js})"
     parts: list[tuple[str, str]] = [
         *_REPO_ANCHOR_PARTS,
         (
@@ -1897,8 +1889,7 @@ def compose_ledger_sweep_call(
     parts += [
         ("lit", f" --profile {profile}{queue_flags} --run-id "),
         ("expr", run_id_js),
-        ("lit", f" --{RECORD_FROM_TRANSCRIPT_FLAG} "),
-        ("expr", open_marker_js),
+        ("lit", f" --{SWEEP_ONLY_FLAG}"),
         ("lit", f' --{DECLARED_FLAG} "$(cat '),
         *dec_file,
         ("lit", f')" --{DECLARED_LEN_FLAG} '),
@@ -1916,14 +1907,8 @@ def compose_ledger_sweep_call(
             "`recorded` when it exits 0, else `record-failed` with the verbatim stderr in `reason`; return "
             "`swept` and `sweep_reason` from its JSON output (`swept` true and `sweep_reason` empty when it "
             "prints none). If its stderr starts with `" + RELAY_CORRUPT_HEAD + "`, return `record-failed` "
-            "with that stderr verbatim in `reason` and do not retry by hand. " + _NO_STAGING_CLAUSE
-            + "\nThe run record and its digest are the text between the two marker lines below. Never copy, "
-            "retype or edit them: the command reads them from this prompt.\n",
+            "with that stderr verbatim in `reason` and do not retry by hand. " + _NO_STAGING_CLAUSE,
         ),
-        ("expr", open_marker_js + " + '\\n'"),
-        ("expr", "_recEnc.length + ' ' + _sha256Ascii(_recEnc) + '\\n'"),
-        ("expr", "_recEnc + '\\n'"),
-        ("expr", close_marker_js),
     ]
     schema = {
         "type": "object",
@@ -1935,10 +1920,9 @@ def compose_ledger_sweep_call(
             "reason": {"type": "string"},
         },
     }
-    rec_enc_js = f"encodeURIComponent({record_js}){_URLENC_SHELL_INERT_JS}"
     dec_enc_js = f"encodeURIComponent(JSON.stringify({{paths: {declared_js}}})){_URLENC_SHELL_INERT_JS}"
     return _agent_call(
-        f"((_recEnc, _decEnc) => {_join_prompt_parts(parts)})({rec_enc_js}, {dec_enc_js})",
+        f"((_decEnc) => {_join_prompt_parts(parts)})({dec_enc_js})",
         stage="ledger-sweep",
         models=models,
         label=label,

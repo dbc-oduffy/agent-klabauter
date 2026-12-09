@@ -22,6 +22,18 @@ _PID = 424242
 _TOKEN = "faketoken"
 
 
+def _short_runtime_base(request: pytest.FixtureRequest) -> str:
+    """A short on-disk runtime base: a pytest tmp_path overflows the 100-byte `sun_path` budget on macOS."""
+    import shutil
+    import sys
+    import tempfile
+
+    base = tempfile.mkdtemp(prefix="wrb-", dir=None if sys.platform == "win32" else "/tmp")
+    request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
+    return base
+
+
+
 class _StuckPipe:
     def write(self, data: bytes) -> None:
         pass
@@ -43,8 +55,8 @@ class _AnsweringPipe(_StuckPipe):
 
 
 @pytest.fixture()
-def engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path))
+def engine(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", _short_runtime_base(request))
     monkeypatch.setattr(client, "is_warm_enabled", lambda: True)
     monkeypatch.setattr(client, "engine_token", lambda: _TOKEN)
     monkeypatch.setattr(client.election, "pipe_name", lambda token: r"\\.\pipe\fake")

@@ -68,6 +68,9 @@ the chunk, not a detail):
     well-formed JSON-RPC response,
     including an error envelope      -- server up; USE the response.
     ENGINE_SKEW (-32002)             -- server up and stale: go cold.
+    ENGINE_TOKEN_SKEW (-32011)       -- server up, client token derives from a
+                                         different identity record: go cold,
+                                         provably undispatched like ENGINE_SKEW.
     read-deadline expiry             -- go cold.
     Backstop 1: ONE spawn attempt per client process, ever.
     Backstop 2: THIS PREAMBLE never fails the op -- every row in this table
@@ -194,6 +197,7 @@ from typing import Any, Callable, Optional
 __all__ = [
     "ERROR_PIPE_BUSY",
     "ENGINE_SKEW",
+    "ENGINE_TOKEN_SKEW",
     "READ_DEADLINE_SECS",
     "SERVER_ENTRY_SCRIPT",
     "engine_token",
@@ -214,6 +218,9 @@ _CONTENDED_ERRNOS = frozenset({errno.EAGAIN, errno.ECONNABORTED, errno.ECONNRESE
 #: it took the collision instead. Pinned distinct by
 #: `coordinator_core/warm/tests/test_client_fallback.py`.
 ENGINE_SKEW = -32002
+
+#: invariant: the server answers this before dispatch, so the op provably did not run.
+ENGINE_TOKEN_SKEW = -32011
 
 #: `engine_root.current_engine_clone` is imported lazily, at call time,
 #: inside `_engine_clone_root()` and `_cli_main` -- never at this module's
@@ -2578,7 +2585,7 @@ def _try_warm_dispatch_inner(
         if not isinstance(reply, dict) or "jsonrpc" not in reply:
             return None
         reply_error = reply.get("error")
-        if isinstance(reply_error, dict) and reply_error.get("code") in (ENGINE_SKEW, WARM_DISPATCH_INDETERMINATE):
+        if isinstance(reply_error, dict) and reply_error.get("code") in (ENGINE_SKEW, ENGINE_TOKEN_SKEW, WARM_DISPATCH_INDETERMINATE):
             return None
         resent_stderr = reply.pop("_stderr", None)
         if isinstance(resent_stderr, str) and resent_stderr.strip():
@@ -2848,7 +2855,7 @@ def _try_warm_dispatch_inner(
             print(op_stderr, file=sys.stderr, flush=True)
 
         error = response.get("error")
-        if isinstance(error, dict) and error.get("code") == ENGINE_SKEW:
+        if isinstance(error, dict) and error.get("code") in (ENGINE_SKEW, ENGINE_TOKEN_SKEW):
             # The ONE post-delivery cold fallback that stays safe for a
             # mutation, and it is safe by the server's own construction, not by
             # assumption: `server.py::_serve_one` performs its skew check and

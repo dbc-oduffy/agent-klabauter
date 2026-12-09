@@ -321,6 +321,18 @@ def resume_byte_parts(repo_root: str, resumed_from: str | None, plan_blitz_text:
     return out
 
 
+def _mint_plan_blitz_args(repo_root: str, sizing_rel: str) -> dict | None:
+    """The `plan_blitz_args` the real mint passes: `op._resolve_plan_blitz_args` for an M+ or roadmap sizing, else None."""
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit.op import _resolve_plan_blitz_args
+
+    arm = ask_compose._known_arm(Path(repo_root).as_posix(), sizing_rel)
+    if arm not in (ask_compose.ARM_M_PLUS, ask_compose.ARM_ROADMAP):
+        return None
+    return _resolve_plan_blitz_args((Path(repo_root) / sizing_rel).as_posix())
+
+
 def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | None = None) -> dict:
     """Compose `{sizing}` as a full-pass refire at the real `emit._WORKFLOW_SCRIPT_BYTE_CAP` with a staged-prompt sink.
 
@@ -345,8 +357,12 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
         review_stage_schemas=schemas,
     )
     state_kwargs: dict = {}
+    blitz_args = _mint_plan_blitz_args(repo_root, sizing_rel)
+    if blitz_args:
+        state_kwargs["plan_blitz_args"] = blitz_args
     if resumed_from:
         state_kwargs = dict(
+            state_kwargs,
             carried_notes=_live_carried_notes(Path(repo_root), _REFIRE_PROBE_RUN_ID, resumed_from),
             prior_run_ids=(resumed_from,),
         )
@@ -412,9 +428,63 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
         "compose_ms": real["compose_ms"],
         "default_floor_total_bytes": default_floor["total_bytes"],
         "defaulted_kwargs": [
-            k for k in _REFIRE_DEFAULTED_KWARGS if not (resumed_from and k in ("carried_notes", "prior_run_ids"))
+            k
+            for k in _REFIRE_DEFAULTED_KWARGS
+            if not (resumed_from and k in ("carried_notes", "prior_run_ids"))
+            and not (blitz_args and k == "plan_blitz_args")
         ],
     }
+
+
+def measure_resume_mint(
+    repo_root: str, sizing_rel: str, run_id: str = _REFIRE_PROBE_RUN_ID, plan_rel: str | None = None
+) -> dict:
+    """`{sizing}` composed as a halted run's resume script (`resume_script`, staged sink, mint `plan_blitz_args`) at the real cap.
+
+    Reports `total_bytes`, `refused`, `headroom` (cap less total; None when refused without a total), `staged_count`
+    and `resume_rows`, the ids `{plan_rel}`'s `resume-snapshot.json` hands the stage (empty with no plan or snapshot)."""
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit import resume_snapshot
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+
+    plugin_root = resolve_caller_context().plugin_root
+    fragment, schemas = _load_review_inputs("plan")
+    staged: dict[str, str] = {}
+    with (
+        mock.patch.object(prompt_fragments, "HOIST_ENABLED", True),
+        mock.patch.dict("os.environ", {"CLAUDE_PLUGIN_ROOT": plugin_root or ""}),
+    ):
+        try:
+            script = ask_compose.compose_ask_script(
+                staged_out=staged,
+                repo_root=Path(repo_root).as_posix(),
+                prompt=None,
+                sizing_rel=sizing_rel,
+                run_id=run_id,
+                session_id=None,
+                plan_blitz_args=_mint_plan_blitz_args(repo_root, sizing_rel),
+                in_run_commit=True,
+                resume_script=True,
+                run_base_sha="a" * 40,
+                review_roster_fragment=fragment,
+                review_stage_schemas=schemas,
+                roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(plugin_root),
+                plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(plugin_root),
+            )
+            out: dict = {"total_bytes": len(ask_staged_prompts.deliver_script(script).encode("utf-8")), "refused": False}
+        except ask_compose.AskComposeRefused as exc:
+            try:
+                out = {"total_bytes": parse_cap_refusal(str(exc))["total"], "refused": True}
+            except ValueError:
+                out = {"total_bytes": None, "refused": True, "refusal": str(exc)[:160]}
+    cap = emit._WORKFLOW_SCRIPT_BYTE_CAP
+    out["cap"] = cap
+    out["headroom"] = None if out["total_bytes"] is None else cap - out["total_bytes"]
+    out["staged_count"] = len(staged)
+    snap = resume_snapshot.read(Path(repo_root), run_id, plan_rel) if plan_rel else None
+    out["resume_rows"] = sorted(snap.resume_rows) if snap is not None else []
+    return out
 
 
 def flag_text(argv: list[str], flag: str) -> "str | None":
@@ -509,6 +579,15 @@ def main() -> int:
             return 2
         prior = flag_text(argv[i:], "--resumed-from")
         print(json.dumps(measure_sizing_refire(argv[i + 1], argv[i + 2], prior)))
+        return 0
+    if "--resume-mint" in argv:
+        i = argv.index("--resume-mint")
+        if len(argv) < i + 3:
+            print("usage: --resume-mint <repo_root> <sizing_rel> [--run-id <id>] [--plan <plan_rel>]", file=sys.stderr)
+            return 2
+        print(json.dumps(measure_resume_mint(
+            argv[i + 1], argv[i + 2], flag_text(argv, "--run-id") or _REFIRE_PROBE_RUN_ID, flag_text(argv, "--plan")
+        )))
         return 0
     if "--chain-hop" in argv:
         print(json.dumps(measure_chain_hop(root)))

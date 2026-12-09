@@ -28,7 +28,7 @@ def root(tmp_path, monkeypatch):
     def listing(argv, **kwargs):
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 0, json.dumps({"sessions": native}))
-    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setenv("MUSE_BIN", sys.executable)
     monkeypatch.setattr(muse.subprocess, "run", listing)
     return muse, sid, path, native, calls
 
@@ -195,6 +195,39 @@ def test_a_mismatched_owner_line_is_stranded_and_the_matching_line_still_deliver
     assert (custody / f"{stale}.stranded").is_file() and not (custody / f"{stale}.queued").exists()
     assert (custody / f"{good}.delivered").is_file() and not queue.exists()
     assert not hook(root, "UserPromptSubmit")
+
+
+def test_a_drain_writes_a_muse_seen_receipt_only_for_the_ids_it_emitted(root):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    stale = send(root, "stale")["msg_id"]
+    good = send(root, "good")["msg_id"]
+    queue = muse._legs() / f"{sid}.queue"
+    lines = [json.loads(line) for line in queue.read_bytes().splitlines()]
+    lines[0]["proc_start"] = "someone-else"
+    queue.write_bytes(b"".join(json.dumps(m).encode() + b"\n" for m in lines))
+    assert observed_state.seen_rows(good) == [] and observed_state.seen_rows(stale) == []
+    assert hook(root, "UserPromptSubmit")
+    rows = observed_state.seen_rows(good)
+    assert len(rows) == 1 and rows[0]["family"] == "muse" and rows[0]["session"] == sid
+    assert observed_state.seen_rows(stale) == []
+    assert not hook(root, "UserPromptSubmit") and len(observed_state.seen_rows(good)) == 1
+
+
+def test_a_queued_message_before_any_drain_and_a_failed_emit_write_no_seen_receipt(root):
+    from _unimatrix import observed_state
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    mid = send(root)["msg_id"]
+    assert observed_state.seen_rows(mid) == []
+
+    def broken(output):
+        raise BrokenPipeError()
+
+    with pytest.raises(BrokenPipeError):
+        hook(root, "UserPromptSubmit", broken)
+    assert observed_state.seen_rows(mid) == []
 
 
 def test_a_malformed_queue_line_is_kept_unparseable_and_the_matching_line_still_delivers(root):

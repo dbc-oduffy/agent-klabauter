@@ -1026,6 +1026,7 @@ static int ci_contains(const char *hay, const char *needle) {
 
 int door_hook_failure_kind(const char *detail) {
     if (!detail || !*detail) return DOOR_FAIL_OTHER;
+    if (strstr(detail, "token-skew")) return DOOR_FAIL_TOKEN_SKEW;
     if (ci_contains(detail, "routing key") || ci_contains(detail, "_origin_worktree") ||
         ci_contains(detail, "not a git")) return DOOR_FAIL_NOT_GIT;
     if (strncmp(detail, "server error", 12) == 0) return DOOR_FAIL_OTHER;
@@ -1043,6 +1044,7 @@ const char *door_hook_failure_kind_name(int kind) {
     case DOOR_FAIL_NOT_FOUND: return "not_found";
     case DOOR_FAIL_BROKEN: return "broken";
     case DOOR_FAIL_TIMEOUT: return "timeout";
+    case DOOR_FAIL_TOKEN_SKEW: return "token-skew";
     default: return "error";
     }
 }
@@ -1208,6 +1210,16 @@ void door_format_server_error_detail(char *dst, size_t cap, long code, const buf
         return;
     }
     snprintf(dst, cap, "server error %ld: %.*s", code, (int)n, message->data);
+}
+
+void door_format_token_skew_detail(char *dst, size_t cap, const buf_t *message) {
+    size_t n = message ? message->len : 0;
+    if (n > DOOR_SERVER_ERROR_MESSAGE_MAX) n = DOOR_SERVER_ERROR_MESSAGE_MAX;
+    if (n > 0) {
+        snprintf(dst, cap, "%.*s", (int)n, message->data);
+        if (strstr(dst, "token-skew")) return;
+    }
+    snprintf(dst, cap, "token-skew: %s", DOOR_TOKEN_SKEW_REMEDY);
 }
 
 /* Repo root for a spool write: the nearest ancestor of the payload's `cwd`
@@ -1404,7 +1416,7 @@ int build_hook_deny_envelope(buf_t *out, const char *reason) {
 int is_provably_undispatched(long code) {
     return code == JSONRPC_PARSE_ERROR || code == JSONRPC_INVALID_REQUEST ||
            code == JSONRPC_METHOD_NOT_FOUND || code == JSONRPC_ENGINE_SKEW ||
-           code == JSONRPC_UNTRUSTED_CALLER ||
+           code == JSONRPC_ENGINE_TOKEN_SKEW || code == JSONRPC_UNTRUSTED_CALLER ||
            code == JSONRPC_UNSTAMPED_ENGINE_ROOT || code == JSONRPC_OP_SUSPENDED ||
            code == JSONRPC_ENTRYPOINT_NOT_WARM_LOADABLE ||
            code == JSONRPC_SETTINGS_HOME_MISMATCH;

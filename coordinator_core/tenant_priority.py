@@ -91,6 +91,28 @@ def popen_kwargs(argv=None) -> dict:
         return {}
 
 
+def lowering_failure() -> "dict | None":
+    """Why this process is not at `PRIME_TENANT_NICE` on a prime box, else None.
+
+    A parent's `_lower_child` swallows its error between fork and exec, so the exec'd child calls this at
+    its first step: when its priority differs it retries the lowering and returns `{errno, strerror,
+    nice}` for the failed retry. None off-prime, on win32, for a serve-lineage argv, when already lowered
+    or when the retry succeeds. Never raises."""
+    try:
+        if sys.platform == "win32" or _names_serve(sys.argv) or not is_prime_tenant():
+            return None
+        nice = os.getpriority(os.PRIO_PROCESS, 0)
+        if nice >= PRIME_TENANT_NICE:
+            return None
+        try:
+            os.setpriority(os.PRIO_PROCESS, 0, PRIME_TENANT_NICE)
+        except OSError as exc:
+            return {"errno": exc.errno, "strerror": exc.strerror, "nice": nice}
+        return None
+    except Exception:
+        return None
+
+
 def is_serve_lineage(cmdline) -> bool:
     """True when a process cmdline (string or argv sequence) names a example-retrieval-repo serve marker; the bounce selector excludes these and their descendants."""
     if isinstance(cmdline, str):

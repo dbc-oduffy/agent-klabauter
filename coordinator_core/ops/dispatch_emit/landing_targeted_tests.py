@@ -43,6 +43,8 @@ ZERO_RUN_KILLED = "killed"
 ZERO_RUN_FOREIGN_DEPENDENCY = "uncommitted-foreign-dependency"
 #: Engine-side: every handed target was absent from disk (evicted or parked by the run itself), so no pytest ran.
 ZERO_RUN_MISSING_TARGET = "missing-target"
+#: A selected test file is absent at the measured tree (removed, or never there): the verdict is indeterminate.
+ZERO_RUN_SELECTED_TEST_MISSING = "selected-test-missing"
 #: The interpreter the leg runs cannot import a plugin the repo's own pytest ``addopts`` needs; no pytest spawned.
 ZERO_RUN_MISSING_PLUGIN = "missing-plugin"
 #: The repo-pinned interpreter cannot import a third-party module the repo's tests need, so no test ran.
@@ -54,6 +56,7 @@ _ZERO_RUN_CAUSES = {
     ZERO_RUN_INTERPRETER_MISMATCH: "the pinned test interpreter cannot import the repo's declared dependencies, so no test ran (test_infra: fix the interpreter pin, not a test failure)",
     ZERO_RUN_MISSING_PLUGIN: "the test interpreter lacks a pytest plugin the repo's addopts requires, so no pytest ran (test_infra: provision the plugin, not a test failure)",
     ZERO_RUN_MISSING_TARGET: "every target path was absent from disk, so no test ran (an engine-side fault, not a test failure)",
+    ZERO_RUN_SELECTED_TEST_MISSING: "a selected test file is absent at the measured tree, so the verdict is indeterminate (not a test failure)",
     ZERO_RUN_KILLED: "the test process was killed before any test completed",
     ZERO_RUN_BUDGET: "the verify budget was spent before any test ran",
     ZERO_RUN_COLLECTION: "pytest collection failed, so no test ran",

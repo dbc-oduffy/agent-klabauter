@@ -68,6 +68,9 @@ ATLAS_PARSED_ZERO_RULES = "atlas_parsed_zero_rules"
 
 _FILE_INDEX_RELPATH = "docs/architecture/file-index.md"
 _SYSTEMS_DIR_RELPATH = "docs/architecture/systems"
+ORDERED_PREFIX_HEADING = "## Directory → system rules"
+_ORDERED_PREFIX_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`([\w./-]+/)`\s*\|\s*([\w-]+)\s*\|\s*$")
+_PREFIX_TABLE_EXCLUDED_DIRS = frozenset({"tests", "test", "__pycache__", "node_modules", "dist"})
 
 #: Basenames the recorded input filter excludes outright (rule verbatim from
 #: file-index.md:19-21).
@@ -172,6 +175,7 @@ class RecordedAtlas:
     system_files: dict[str, int]
     error: str | None
     error_detail: str | None
+    ordered_prefix_table: bool = False
 
 
 def _empty_atlas(detail: str) -> RecordedAtlas:
@@ -274,6 +278,27 @@ def _build_rules(package_systems: dict[str, str]) -> tuple[MappingRule, ...]:
     return tuple(rules)
 
 
+def _parse_ordered_prefix_rules(text: str) -> tuple[MappingRule, ...] | None:
+    lines = iter(text.splitlines())
+    if not any(line.rstrip() == ORDERED_PREFIX_HEADING for line in lines):
+        return None
+    rules = []
+    for line in lines:
+        if line.startswith("## "):
+            break
+        match = _ORDERED_PREFIX_ROW.fullmatch(line)
+        if match:
+            ordinal, prefix, system = match.groups()
+            if int(ordinal) != len(rules) + 1:
+                raise ValueError("ordered prefix table has a missing or out-of-order rule")
+            rules.append(MappingRule(int(ordinal), (prefix,), system))
+        elif re.match(r"^\|\s*\d", line):
+            raise ValueError("invalid ordered prefix rule")
+    if not rules:
+        raise ValueError("ordered prefix table has no rules")
+    return tuple(rules)
+
+
 def load_recorded_atlas(root: str | Path) -> RecordedAtlas:
     """Parse the RECORDED atlas from ``<root>/docs/architecture/``.
 
@@ -292,8 +317,13 @@ def load_recorded_atlas(root: str | Path) -> RecordedAtlas:
 
         text = file_index_path.read_text(encoding="utf-8")
         last_mapped = _parse_last_mapped(text)
-        package_systems, section_found = _parse_package_systems(text)
-        rules = _build_rules(package_systems)
+        ordered_rules = _parse_ordered_prefix_rules(text)
+        if ordered_rules is None:
+            package_systems, section_found = _parse_package_systems(text)
+            rules = _build_rules(package_systems)
+        else:
+            package_systems, section_found = {}, True
+            rules = ordered_rules
 
         systems_dir = root_path / _SYSTEMS_DIR_RELPATH
         system_files: dict[str, int] = {}
@@ -325,6 +355,7 @@ def load_recorded_atlas(root: str | Path) -> RecordedAtlas:
             system_files=system_files,
             error=None,
             error_detail=None,
+            ordered_prefix_table=ordered_rules is not None,
         )
     except Exception as exc:  # noqa: BLE001
         return _empty_atlas(f"failed to parse atlas: {exc}")
@@ -367,6 +398,10 @@ def recorded_system_for_path(relpath: str, atlas: RecordedAtlas) -> str | None:
     path at all.
     """
     normalized = relpath.replace("\\", "/").lstrip("/")
+
+    if atlas.ordered_prefix_table:
+        normalized = normalized.removeprefix("coordinator-content-repo:")
+        return next((rule.system for rule in atlas.rules if _matches_prefix(normalized, rule.patterns[0])), None)
 
     for rule in atlas.rules:
         if rule.ordinal == 1:
@@ -446,7 +481,12 @@ def expand_recorded_mapping(
 
     for raw_path in tracked:
         relpath = raw_path.replace("\\", "/").lstrip("/")
-        if not is_source_candidate(relpath):
+        if atlas.ordered_prefix_table:
+            components = relpath.split("/")
+            if (components[0] != "coordinator" or components[-1].startswith(".")
+                    or _PREFIX_TABLE_EXCLUDED_DIRS.intersection(components[1:-1])):
+                continue
+        elif not is_source_candidate(relpath):
             continue
         considered_count += 1
 

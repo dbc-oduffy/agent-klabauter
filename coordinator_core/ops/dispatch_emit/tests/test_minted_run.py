@@ -1,4 +1,4 @@
-"""dispatch.minted_run: start hands back fire_args, abandon halts and reaps, both refuse a run past minted."""
+"""dispatch.minted_run: start hands back fire_args, abandon halts and reaps; start refuses a run past minted, abandon refuses only a landed, closed, live or ambiguous run."""
 
 from __future__ import annotations
 
@@ -181,12 +181,61 @@ def test_a_refused_start_records_no_driver(tmp_path):
     assert _drivers(rdir) is None
 
 
-def test_both_actions_refuse_a_run_past_minted(tmp_path):
+def _owned_stage(rdir, stage="staged"):
+    (rdir / "run-stage.json").write_text(json.dumps({"stage": stage, "session_id": "owner-sess"}), encoding="utf-8")
+
+
+def _owner_gone_witness(monkeypatch):
+    """Positive death witness: the stage names an owning session and the liveness probe reads it dead."""
+    from coordinator_core.warm import live_runs
+
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id: False)
+
+
+def test_start_refuses_a_staged_or_past_minted_run(tmp_path):
     rdir = _repo(tmp_path, stage="staged")
-    for action in ("start", "abandon"):
-        out = _call(tmp_path, action)
-        assert out["ok"] is False
-        assert out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    out = _call(tmp_path, "start")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert not (rdir / halted_run.HALTED_FILE).exists()
+
+
+def test_abandon_accepts_a_quiescent_staged_run_whose_owner_is_admitted_and_gone(tmp_path, monkeypatch):
+    rdir = _repo(tmp_path, stage="staged")
+    _owned_stage(rdir)
+    _owner_gone_witness(monkeypatch)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
+
+
+def test_abandon_refuses_a_staged_run_whose_owner_is_live(tmp_path, monkeypatch):
+    from coordinator_core.warm import live_runs
+
+    rdir = _repo(tmp_path, stage="staged")
+    _owned_stage(rdir)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id: True)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert not (rdir / halted_run.HALTED_FILE).exists()
+
+
+def test_abandon_refuses_a_staged_run_with_a_live_fire_though_its_owner_is_gone(tmp_path, monkeypatch):
+    rdir = _repo(tmp_path, stage="staged")
+    _owned_stage(rdir)
+    _owner_gone_witness(monkeypatch)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert not (rdir / halted_run.HALTED_FILE).exists()
+
+
+def test_abandon_refuses_a_run_whose_stage_reads_landed(tmp_path):
+    rdir = _repo(tmp_path, stage="landed")
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
     assert not (rdir / halted_run.HALTED_FILE).exists()
 
 
@@ -617,6 +666,32 @@ def test_abandon_refuses_a_live_owned_run(tmp_path, monkeypatch, closed):
     out = _call(tmp_path, "abandon")
     assert out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
     assert halted_run._read(rdir).get("halted") != "abandoned"
+
+
+def test_abandon_refuses_a_staged_run_whose_liveness_is_ambiguous(tmp_path, monkeypatch):
+    """Staged, no owner holding, but a live fire reads on the run: abandon refuses; once the fire is gone it is accepted."""
+    rdir = _repo(tmp_path, stage="staged")
+    halted_run.write_halt_marker(rdir, halted="x", sizing_rel=REFIRE_SIZING)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
+    out = _call(tmp_path, "abandon")
+    assert out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir).get("halted") != "abandoned"
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    assert _call(tmp_path, "abandon")["refusal"] is None
+
+
+def test_abandon_recovers_a_run_wedged_with_a_resumed_marker_and_a_halted_stage(tmp_path, monkeypatch):
+    """Marker status `resumed`, stage `halted`, no live fire: start refuses, abandon is accepted and halts the run."""
+    rdir = _repo(tmp_path, stage="halted")
+    (rdir / halted_run.HALTED_FILE).write_text(
+        json.dumps({"status": halted_run.STATUS_RESUMED, "halted": "run_failed: composed-script over-cap"}), encoding="utf-8")
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    assert _call(tmp_path, "start")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
 
 
 @pytest.mark.parametrize("name,source", [("ask.md", "pm"), ("relayed-ask.md", "relayed")])

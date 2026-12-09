@@ -43,4 +43,4 @@ def test_classes_and_scopes_pin_both_sides():
 def test_gate_schema_rejects_unknown_keys():
     schema = build_contract("rulings.gate").params_schema
     assert schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"body", "path"}
+    assert set(schema["properties"]) == {"body", "text", "path", "sizing", "run_id"}

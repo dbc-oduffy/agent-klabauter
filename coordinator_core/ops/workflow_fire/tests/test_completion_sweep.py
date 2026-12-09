@@ -13,6 +13,7 @@ import pytest
 from coordinator_core.agent_pipe import bridge
 from coordinator_core.ops import engine_ask_submit
 from coordinator_core.ops.workflow_fire import completion, fire, op
+from coordinator_core.ops.workflow_fire.tests.test_fire import repo  # noqa: F401
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -160,6 +161,112 @@ def test_busy_kernel_lock_skips_delivery_without_changing_record(tmp_path: Path,
     assert path.read_bytes() == persisted
 
 
+def _chained_parent(repo, run_id, **overrides):
+    from coordinator_core.ops.workflow_fire.tests.test_fire import (
+        _CLEAN_ENVELOPE, _chained_child, _exited_record, _stage_run,
+    )
+
+    _stage_run(repo, run_id, 'sizing')
+    child = _chained_child(repo, run_id)
+    record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id=run_id, repo_root=str(repo), **overrides)
+    path = fire._record_path(fire._registry_dir(str(repo)), record['fire_id'])
+    fire._write_record(path, record)
+    return child, path
+
+
+@pytest.fixture
+def launches(monkeypatch: pytest.MonkeyPatch) -> list:
+    calls: list = []
+    monkeypatch.setattr(fire, 'fire_workflow', lambda script, **kw: calls.append((script, kw)) or {'fire_id': 'c' * 32})
+    monkeypatch.setattr('coordinator_core.warm.live_runs.run_owner_holds', lambda root, name: False)
+    return calls
+
+
+@pytest.mark.parametrize('overrides', [{}, {'notified_at': 1.0, 'notify_to': 'codex-peer'}], ids=['no-notify-to', 'already-notified'])
+def test_watchdog_starts_an_exited_chained_parent_once_across_ticks(tmp_path, repo, launches, overrides) -> None:
+    child, path = _chained_parent(repo, 'run-tick', **overrides)
+    assert completion.on_idle_tick([repo]) is False
+    assert len(launches) == 1 and launches[0][1]['run_id'] == child
+    stamp = fire._read_record(path)['chained']
+    assert stamp['started'] is True and stamp['fire_id'] == 'c' * 32
+    completion._next_tick = 0.0
+    completion._scans.clear()
+    completion._scan_stamps.clear()
+    assert completion.on_idle_tick([repo]) is False
+    assert len(launches) == 1
+
+
+def test_two_refresh_and_notify_calls_start_the_child_once(repo, launches) -> None:
+    _, path = _chained_parent(repo, 'run-twice')
+    first = completion.refresh_and_notify(path)
+    second = completion.refresh_and_notify(path)
+    assert len(launches) == 1
+    assert first['chained']['started'] is True and second['chained']['started'] is True
+
+
+def test_headless_finalizer_starts_the_due_child_once(repo, launches) -> None:
+    from coordinator_core.ops.workflow_fire import headless
+
+    child, path = _chained_parent(repo, 'run-headless')
+    first = headless._notify(path, fire._read_record(path))
+    second = headless._notify(path, fire._read_record(path))
+    assert [kw['run_id'] for _, kw in launches] == [child]
+    assert first['chained']['started'] is True and second['chained']['started'] is True
+
+
+def test_a_live_child_is_already_live_with_no_launch(repo, launches, monkeypatch) -> None:
+    monkeypatch.setattr('coordinator_core.warm.live_runs.run_owner_holds', lambda root, name: True)
+    _, path = _chained_parent(repo, 'run-live')
+    stamp = completion.refresh_and_notify(path)['chained']
+    assert stamp['started'] is True and stamp['already_live'] is True
+    assert launches == []
+
+
+def test_a_failed_start_is_not_retried_by_the_watchdog(repo, monkeypatch) -> None:
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise fire.ChildSpawnFailedError('no claude')
+
+    monkeypatch.setattr(fire, 'fire_workflow', boom)
+    monkeypatch.setattr('coordinator_core.warm.live_runs.run_owner_holds', lambda root, name: False)
+    _, path = _chained_parent(repo, 'run-fail')
+    stamp = completion.refresh_and_notify(path)['chained']
+    assert stamp['started'] is False and stamp['start_error'] == 'ChildSpawnFailedError'
+    completion.refresh_and_notify(path)
+    assert len(calls) == 1
+    assert not completion._pending(fire._read_record(path))
+
+
+def test_a_dead_running_chained_fire_without_notify_to_is_refreshed_and_started(repo, launches) -> None:
+    child, path = _chained_parent(repo, 'run-dead', state='running')
+    assert completion._pending(fire._read_record(path))
+    assert completion.on_idle_tick([repo]) is False
+    record = fire._read_record(path)
+    assert record['state'] == 'exited' and record['chained']['started'] is True
+    assert [kw['run_id'] for _, kw in launches] == [child]
+
+
+def test_a_live_running_fire_without_notify_to_is_not_pending(repo) -> None:
+    import os
+    record = {'state': 'running', 'pid': os.getpid(), 'run_id': 'run-a', 'log_path': 'x.log'}
+    assert not completion._pending(record)
+    assert completion._pending({**record, 'pid': 999999})
+    assert not completion._pending({**record, 'pid': 999999, 'executor': 'headless'})
+
+
+def test_a_busy_lock_skips_the_start_until_the_next_tick(repo, launches, monkeypatch, tmp_path) -> None:
+    from coordinator_core import locked_write
+    monkeypatch.setattr(locked_write, '_machine_lock_dir', lambda: tmp_path / 'locks')
+    _, path = _chained_parent(repo, 'run-busy')
+    with locked_write.held_lock(path.resolve(), timeout=0, holder_label='active notifier'):
+        assert completion.refresh_and_notify(path)['chained']['started'] is False
+    assert launches == []
+    assert completion.refresh_and_notify(path)['chained']['started'] is True
+    assert len(launches) == 1
+
+
 def test_deployed_watchdog_keeps_pending_completion_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.warm import server
     calls = []
@@ -176,6 +283,8 @@ def test_deployed_watchdog_keeps_pending_completion_alive(monkeypatch: pytest.Mo
         telemetry=SimpleNamespace(served_count=lambda: 1),
         close_listener=lambda: None, drain_outstanding=lambda: 0,
         _ctx_shutdown=lambda: None, worker_pool_depth=lambda: 0, engine_root='test',
+        _drain_trigger=SimpleNamespace(maintain_fire_owners=lambda repos: None),
+        _land_resume_tick=lambda: False,
     )
     server._ServerContext._idle_tick(context)
     assert calls == ['completion', 'keep-alive', 'retirement']

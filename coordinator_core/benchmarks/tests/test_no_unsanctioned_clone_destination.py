@@ -160,6 +160,55 @@ _SANCTIONED_SITES: dict[tuple[str, str], str] = {
     ("coordinator_core/warm/tests/test_door_sidecar_root_is_compared.py", "mkdtemp"): (
         "same sun_path byte budget as the warm-door gate above; not an engine clone"
     ),
+    **{
+        (relpath, "mkdtemp"): "same sun_path byte budget as the warm-door gate above; not an engine clone"
+        for relpath in (
+            "coordinator_core/benchmarks/tests/test_guard_held_pool_degraded_verdict.py",
+            "coordinator_core/codex_status/tests/test_session_server.py",
+            "coordinator_core/warm/door/tests/test_cold_leg_kill_telemetry.py",
+            "coordinator_core/warm/door/tests/test_dead_engine_restart_spawn.py",
+            "coordinator_core/warm/door/tests/test_door_restart_marker_wait.py",
+            "coordinator_core/warm/door/tests/test_door_token_derivation.py",
+            "coordinator_core/warm/door/tests/test_native_guard_powershell_deny.py",
+            "coordinator_core/warm/door/tests/test_native_guard_rows_parity.py",
+            "coordinator_core/warm/door/tests/test_no_endpoint_restart_spawn.py",
+            "coordinator_core/warm/tests/test_client_cold_direct_while_reborn_unhealthy.py",
+            "coordinator_core/warm/tests/test_client_machine_local_stall.py",
+            "coordinator_core/warm/tests/test_client_single_delay_no_fail_open_burst.py",
+            "coordinator_core/warm/tests/test_client_unanswering_restart.py",
+            "coordinator_core/warm/tests/test_cold_hook_crowd_starts_one_server.py",
+        )
+    },
+    ("coordinator_core/codex_status/session_server.py", "mkdtemp"): (
+        "private app-server unix socket directory under the OS temp root, for the AF_UNIX "
+        "sun_path byte budget; not an engine clone"
+    ),
+    ("coordinator_core/benchmarks/tests/test_warm_write_stall_probe.py", "mkdtemp"): (
+        "slow-filesystem fixture scratch under pytest `tmp_path`; not an engine clone"
+    ),
+    ("coordinator_core/codex_runner/workflow.py", "mkdtemp"): (
+        "per-worker native home minted under the already-resolved provider evidence root; not an engine clone"
+    ),
+    ("coordinator_core/ops/percolate_identity_check.py", "mkdtemp"): (
+        "identity-scan view must sit beside the destination so hardlinks stay on one filesystem; "
+        "not an engine clone"
+    ),
+    ("coordinator_core/ops/tests/test_baton_bulk_set.py", "mkdtemp"): (
+        "fixture scratch under the OS `TEMP` root, falling back to the default temp dir; not an engine clone"
+    ),
+    ("coordinator_core/ops/tests/test_deliverable_cascade_kinds.py", "mkdtemp"): (
+        "repo-template scratch beside the fixture repo under pytest `tmp_path`; not an engine clone"
+    ),
+    ("coordinator_core/percolate/bench_shadow_discard.py", "mkdtemp"): (
+        "bench scratch under `coordinator_temp_root`, the managed temp root; not an engine clone"
+    ),
+    ("coordinator_core/percolate/test_transform_parity.py", "mkdtemp"): (
+        "fixture scratch under the registry `paths.scratch_root` key, else the default temp dir; "
+        "not an engine clone"
+    ),
+    ("coordinator_core/tui_status/status_read_scale.py", "mkdtemp"): (
+        "scenario scratch under the registry scratch-root key; not an engine clone"
+    ),
 }
 
 

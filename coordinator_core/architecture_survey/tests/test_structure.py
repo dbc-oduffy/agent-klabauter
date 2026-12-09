@@ -135,6 +135,21 @@ def test_edges_and_system_map_come_from_one_graph_call(tmp_path):
     assert post.calls.count("project_architecture_graph") == 1
 
 
+def test_graph_scope_must_match_the_recorded_file_index(tmp_path, monkeypatch):
+    from coordinator_core.architecture_survey import structure
+
+    rows = [{"path": "coordinator_core/cartography/atlas.py", "system": "cartography"}]
+    monkeypatch.setattr(structure, "_file_index_need", lambda _repo: structure._need(True, None, 0, None, rows))
+    post = FakePost(tmp_path)
+    result, _ = _run(tmp_path, post)
+
+    assert result["needs"]["file-index"]["covered"] is True
+    assert result["needs"]["edges"]["covered"] is False
+    assert result["needs"]["system-map"]["covered"] is False
+    assert "1 atlas-only, 2 graph-only" in result["needs"]["edges"]["reason"]
+    assert post.calls.count("project_architecture_graph") == 1
+
+
 def test_edges_without_the_fetch_opt_in_stay_door_over_bar_and_uncalled(tmp_path):
     post = FakePost(tmp_path)
     result, _ = _run(tmp_path, post, _costs(edges=False))

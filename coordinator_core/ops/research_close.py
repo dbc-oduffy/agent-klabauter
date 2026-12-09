@@ -136,6 +136,7 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.session_context import resolve_current_session_id
 from coordinator_core.repo_relative_text import relativize_text
 from coordinator_core.session import claim_index
+from coordinator_core.session import record_homes
 
 _RESEARCH_DIR = Path("docs") / "research"
 _WALK_LIMIT = 200
@@ -646,6 +647,45 @@ def _rulings_refusal(worktree: Path, sources: list, scratch: Path, sizing_rel: O
     return out
 
 
+_GAP_HEADING_RE = re.compile(r"^#{1,6}\s+(?!.*\b(?:no|zero|without|closed|resolved|none)\b).*\bgaps?\b", re.IGNORECASE)
+_HEADING_RE = re.compile(r"^#{1,6}\s")
+_DECISION_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?decision_required\s*[:=]\s*(?P<item>\S.*)$", re.IGNORECASE)
+_PM_NAMED_RE = re.compile(r"\bPM\b|\bproduct manager\b", re.IGNORECASE)
+_NOTES_CAP = 50
+
+
+def _synthesis_notes(sources: list[Path]) -> tuple[list[str], list[str]]:
+    """``(gaps, pm_decisions)`` read from the markdown outputs about to be kept.
+
+    ``gaps`` are the lines under a heading naming a gap (coverage, specialist or other); they are recorded on
+    the reply and never deferred. ``pm_decisions`` are ``decision_required:`` lines whose text names the PM; a
+    ``decision_required`` line that names no PM is a gap. Unreadable files contribute nothing.
+    """
+    gaps: list[str] = []
+    pm_decisions: list[str] = []
+    for src in sources:
+        if src.suffix.lower() != ".md":
+            continue
+        try:
+            lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        in_gap = False
+        for line in lines:
+            decision = _DECISION_LINE_RE.match(line)
+            if decision:
+                item = decision.group("item").strip()
+                (pm_decisions if _PM_NAMED_RE.search(item) else gaps).append(item)
+                continue
+            if _HEADING_RE.match(line):
+                in_gap = bool(_GAP_HEADING_RE.match(line))
+                continue
+            text = line.strip()
+            if in_gap and text:
+                gaps.append(text.lstrip("-* ").strip())
+    return gaps[:_NOTES_CAP], pm_decisions[:_NOTES_CAP]
+
+
 def _close_archived(
     worktree: Path,
     scratch: Path,
@@ -939,6 +979,12 @@ def _close_archived(
             open_rows=open_rows,
             next_action={"op": "engine-ask refire", "fire": fire_command(meta["sizing_rel"])},
         )
+    gaps, pm_decisions = _synthesis_notes(sources)
+    if gaps:
+        shared["gaps"] = gaps
+    if pm_decisions:
+        shared.update(exit_code=1, deliverable=False, pm_decisions=pm_decisions)
+        shared.setdefault("halted", "pm_decision_required")
     if local:
         return {
             **shared,
@@ -1263,7 +1309,7 @@ def _inherited_rows(worktree: Path, child, build) -> set[str]:
     from coordinator_core.ops.dispatch_emit.research_build_split import RESEARCH_EVIDENCE_ROW_ID
 
     def rows(sizing):
-        if contained_path(worktree / sizing, [worktree / "state/sizings"]) is None:
+        if contained_path(worktree / sizing, [worktree / record_homes.home_rel("sizings")]) is None:
             raise ResearchEvidenceRefused("wrong_family")
         doc = _yaml_mapping((worktree / sizing).read_bytes())
         register = doc.get("requirement_register")
@@ -1338,8 +1384,8 @@ def _recover_research(worktree: Path, params: dict) -> dict:
     sizing_rel = params.get("sizing")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or not isinstance(trail_rel, str):
         return _evidence_refusal("invalid_trail")
-    if (not isinstance(sizing_rel, str) or not sizing_rel.startswith("state/sizings/")
-            or contained_path(worktree / sizing_rel, [worktree / "state/sizings"]) is None):
+    if (not isinstance(sizing_rel, str) or not sizing_rel.startswith(record_homes.home_rel("sizings") + "/")
+            or contained_path(worktree / sizing_rel, [worktree / record_homes.home_rel("sizings")]) is None):
         return _evidence_refusal("wrong_family")
     try:
         with held_lock(worktree / sizing_rel, anchor_root=worktree, timeout=0):
@@ -1705,22 +1751,37 @@ def _close_sync(worktree: Path, params: dict) -> dict:
 
 
 def _halt_next_action(run_id: str, halted_by: dict, rerun_emit: object = None) -> "str | dict":
-    """The halt's ``next_action``: a ``dispatch.emit`` call with ``labels`` for a cadence halt carrying ``rerun_emit`` (original pipeline-route params), else prose."""
+    """The halt's ``next_action``: a ``dispatch.emit`` call with ``labels`` for a cadence halt carrying ``rerun_emit`` (original pipeline-route params), else prose.
+
+    Only fan-out agent labels (``pipeline_compose.rerun_label_shape_ok``) are named; a cadence halt whose agents are all
+    single-call stages gets the close-against-the-existing-synthesis recovery, never a rerun of the research.
+    """
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import rerun_label_shape_ok
+
     halted = halted_by.get("halted")
     if halted == "project_rag_cadence" and isinstance(rerun_emit, dict) and (
         rerun_emit.get("pipeline") or rerun_emit.get("research") is True or rerun_emit.get("from_sizing")
     ):
         chained = not rerun_emit.get("pipeline")
         labels = []
+        single_call = False
         for a in halted_by.get("agents") or ():
             if not (isinstance(a, dict) and a.get("label")):
                 continue
             segment = a.get("segment")
             if chained and not isinstance(segment, str):
                 return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
-            labels.append(f"{segment}/{a['label']}" if chained and segment else a["label"])
+            if rerun_label_shape_ok(a["label"]):
+                labels.append(f"{segment}/{a['label']}" if chained and segment else a["label"])
+            else:
+                single_call = True
         if labels:
             return {"op": "dispatch.emit", "params": {**rerun_emit, "labels": list(dict.fromkeys(labels))}}
+        if single_call:
+            return (
+                f"close run {run_id} against its existing synthesis.md: call research.close again with the same params; "
+                f"the single-call stages ({halted}) are not rerun and no research is repeated"
+            )
     return f"re-run stage {run_id} with example-retrieval-repo ({halted})"
 
 

@@ -5,7 +5,8 @@ Appends each Write/Edit/MultiEdit a subagent makes for a live warp run to that r
 from the hunks the run wrote rather than from a worktree snapshot.
 
 The run is resolved by ``run_write_prints.resolve_run`` (session_id + agent_id + path); a payload with
-no subagent, no unique live run, or a path outside the repo records nothing. The guard always returns
+no subagent, no unique live run, or a path outside the repo records nothing. Each entry carries the
+resolved ``run_id`` and the editing ``agent_id``. The guard always returns
 None: it never denies and never adds context. NotebookEdit is not matched, so a notebook path has no
 journal entry. Trap: PreToolUse sees intent, not outcome -- an edit another guard denies, or the user
 rejects, is still journaled, so a replay consumer must cross-check the worktree.
@@ -82,7 +83,7 @@ def check(payload: dict) -> None:
             return None
         directory = record_dir(root, run_id)
         for kind, old, new, replace_all in _fragments(str(payload.get("tool_name") or ""), tool_input):
-            own_edit_journal.append(directory, rel, kind, old, new, replace_all)
+            own_edit_journal.append(directory, rel, kind, old, new, replace_all, run_id=run_id, agent_id=agent_id)
     except Exception:  # noqa: BLE001 -- a recorder defect never reaches the edit
         return None
     return None

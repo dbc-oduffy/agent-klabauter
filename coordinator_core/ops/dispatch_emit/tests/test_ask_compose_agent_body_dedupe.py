@@ -103,7 +103,7 @@ def test_braces_inside_strings_and_comments_do_not_unbalance_the_scan(monkeypatc
 def test_production_ask_resolves_back_to_the_unhoisted_script(monkeypatch: pytest.MonkeyPatch) -> None:
     plain = _compose(monkeypatch, hoist=False)
     hoisted = _compose(monkeypatch, hoist=True)
-    assert "const _SC" not in plain and len(hoisted) < len(plain)
+    assert not re.search(r"const _SC\d+ = ", plain) and len(hoisted) < len(plain)
     resolved = prompt_fragments.resolve_fragment_refs(dedupe.resolve_schema_refs(hoisted))
     expected = dedupe.strip_code_indentation(prompt_fragments.fold_literals(plain))
     assert _single_quoted(resolved) == _single_quoted(expected)

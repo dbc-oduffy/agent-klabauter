@@ -402,7 +402,7 @@ def test_peer_held_path_withholds_its_whole_chunk_and_names_both(repo, monkeypat
     assert "done.py" not in names and "other.py" not in names
 
 
-def test_done_tracked_deletion_is_declared_and_never_tracked_path_is_not_staged(repo):
+def test_done_chunk_product_deletion_is_not_staged_by_a_halt_record_commit(repo):
     _write_record(repo, RUN)
     (repo / "product.py").unlink()
     _marker_script(repo, [("C1", ["product.py", "never-tracked.yaml"])], {"C1": "DONE: C1\n"})
@@ -410,9 +410,10 @@ def test_done_tracked_deletion_is_declared_and_never_tracked_path_is_not_staged(
     out = _call(repo, LEDGER, **PASSING)
 
     assert out["committed"] is True, out
-    assert "D\tproduct.py" in _landed(repo, out, "--name-status")
-    assert "product.py" not in out.get("withheld", {})
-    assert out.get("dropped", []) == []
+    assert not [line for line in _landed(repo, out, "--name-status") if "product.py" in line]
+    assert out["withheld"]["product.py"] in {"halt-record-commit-refuses-product-path", "foreign-hunk-unproduced"}
+    assert not (repo / "product.py").exists()
+    assert _git(["diff", "--cached", "--name-only"], repo) == ""
 
 
 def test_no_done_chunk_keeps_record_only_message(repo):
@@ -555,6 +556,29 @@ def test_halt_withholds_unclaimed_docs_stage_path(repo):
 
     assert out["withheld"] == {"docs/guide.md": "not-claimed"}
     assert "docs/guide.md" not in _landed(repo, out, "--name-only")
+
+
+def test_halt_record_commit_stages_no_product_path_even_when_one_is_named_as_a_record_path(repo):
+    _write_record(repo, RUN)
+    others = _dirty_elsewhere(repo)
+    (repo / "extra.py").write_text("y = 1\n", encoding="utf-8")
+    head = _git(["rev-parse", "HEAD"], repo).strip()
+
+    out = _call(
+        repo, **{HALTED_RECORD_PARAM: {"halted": "refusal", "reason": REASON, "plan": "product.py"}},
+        doc_paths=["product.py", "extra.py"],
+    )
+
+    assert out["committed"] is True, out
+    names = set(_landed(repo, out, "--name-only"))
+    assert not names & {"product.py", "extra.py", "run.mjs", "docs/guide.md"}, names
+    assert outcome_rel(RUN) in names
+    assert _git(["rev-parse", "HEAD~1"], repo).strip() == head
+    status = _status(repo)
+    assert {"product.py", "extra.py", "run.mjs", "docs/guide.md"} <= set(status)
+    assert (repo / "product.py").read_text(encoding="utf-8") == "x = 2000\n"
+    assert others <= set(status) | {outcome_rel(RUN)}
+    assert _git(["diff", "--cached", "--name-only"], repo) == ""
 
 
 def test_halt_lands_plan_handoff_and_delivery_note_the_halt_names(repo):

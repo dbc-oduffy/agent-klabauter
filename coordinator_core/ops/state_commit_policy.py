@@ -11,7 +11,7 @@ from typing import Callable, Iterable, Optional
 from coordinator_core.session.record_homes import home_rel
 
 #: Top-level files of `state/warp/<run_id>/` that are committed because another box needs them.
-CROSS_BOX_RECORD_FILES = frozenset({"halted.json", "kept.json"})
+CROSS_BOX_RECORD_FILES = frozenset({"halted.json", "kept.json", "returns.json"})
 #: A committed `state/` blob larger than this many bytes is refused.
 STATE_BLOB_MAX_BYTES = 262144
 #: An uncommitted `state/warp/<run_id>/` dir idle longer than this many seconds is prunable.

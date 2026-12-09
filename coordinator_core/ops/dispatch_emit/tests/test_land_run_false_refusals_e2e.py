@@ -42,7 +42,7 @@ def _write_overlay(root, verdict: str) -> None:
 
     measured = land_run._measured_record(root, RUN2)
     assert measured and not measured.get("unreadable"), measured
-    cov.write_verdict(root, RUN2, measured, cov.OverlayVerdict(verdict, "pytest tail", ("t.py",)))
+    cov.write_verdict(root, RUN2, measured, cov.OverlayVerdict(verdict, "pytest tail", ("t.py",), argv=("pytest",)))
 
 
 def _refused(root, head, out, code) -> None:

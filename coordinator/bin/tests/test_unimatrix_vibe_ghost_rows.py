@@ -130,6 +130,43 @@ def test_a_far_mistral_row_without_verified_origin_liveness_never_reads_live(tmp
     assert _surfaces(tmp_path, _far_mistral(mirror=mirror))["alive"] in UNVERIFIED_CELLS
 
 
-def test_a_far_mistral_row_with_a_fresh_origin_liveness_stamp_stays_reachable_and_alive(tmp_path):
+def test_a_far_mistral_row_with_a_fresh_origin_liveness_stamp_stays_reachable_and_alive_unknown(tmp_path):
     got = _surfaces(tmp_path, _far_mistral(live_at=time.time()))
-    assert got["reachable"] is True and got["alive"] == "yes"
+    assert got["reachable"] is True and got["alive"] == "unknown"
+
+
+def _lock(vibe, sid, tmp_path):
+    lock = vibe._active_dir() / f"{sid}.lock.json"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"session_id": sid, "process_id": os.getpid()}), encoding="utf-8")
+
+
+def _live_pid(monkeypatch):
+    vibe = _vibe()
+    monkeypatch.setattr(vibe._proc, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(vibe._proc, "agy_presence_held", lambda sid, presence_dir=None: True)
+    return vibe
+
+
+def test_a_this_box_vibe_row_whose_lock_pid_lives_but_fails_root_live_prints_alive_unknown(tmp_path, monkeypatch):
+    vibe = _live_pid(monkeypatch)
+    _lock(vibe, SID, tmp_path)
+    monkeypatch.setattr(vibe, "root_live", lambda sid: False)
+    row = {"name": "vibe-x", "vendor": "mistral", "this_box": True, "box": "mac-mini", "target": SID}
+    assert send._alive_cell(row) == "unknown"
+
+
+def test_a_this_box_vibe_row_the_relay_would_accept_prints_alive_yes(tmp_path, monkeypatch):
+    vibe = _live_pid(monkeypatch)
+    _lock(vibe, SID, tmp_path)
+    assert vibe.root_live(SID) is True
+    row = {"name": "vibe-x", "vendor": "mistral", "this_box": True, "box": "mac-mini", "target": SID}
+    assert send._alive_cell(row) == "yes"
+
+
+def test_a_this_box_vibe_row_with_a_dead_lock_pid_prints_alive_no_never_yes(tmp_path, monkeypatch):
+    vibe = _vibe()
+    monkeypatch.setattr(vibe._proc, "pid_alive", lambda pid: False)
+    _lock(vibe, SID, tmp_path)
+    row = {"name": "vibe-x", "vendor": "mistral", "this_box": True, "box": "mac-mini", "target": SID}
+    assert send._alive_cell(row) == "no"

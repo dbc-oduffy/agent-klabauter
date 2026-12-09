@@ -34,10 +34,10 @@ def test_inbound_to_a_leg_that_spooled_is_acknowledged(tmp_path):
 
 def test_inbound_the_leg_queue_refuses_is_not_acknowledged(tmp_path):
     async def refuse(peer, text):
-        return "[unimatrix-peer-agy] not delivered: no leg queue"
+        return "[unimatrix-peer-agy] not handed off: no leg queue"
     r = make_router(tmp_path, refuse, {NAME: {"name": NAME, "target": None}})
     answer = dispatch(r, NAME)
-    assert answer["ok"] is False and "not delivered" in answer["error"]
+    assert answer["ok"] is False and "not handed off" in answer["error"]
 
 
 def test_inbound_to_a_face_with_no_leg_endpoint_names_the_reason_to_the_sender(tmp_path):

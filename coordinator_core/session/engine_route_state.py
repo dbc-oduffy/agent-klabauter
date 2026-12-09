@@ -363,6 +363,17 @@ def is_non_em_worker_payload(payload) -> bool:
         cwd = payload.get("cwd")
         if not (isinstance(session_id, str) and session_id and isinstance(cwd, str) and cwd):
             return False
+        # Registry proof: the session's own SessionStart registration classified it from its
+        # launch env (the role stamp that may never reach a hook payload). One verified file
+        # read, no spawn; this is the same registry Claude/Codex classification uses.
+        try:
+            from coordinator_core.session import external_registry
+
+            row = external_registry.lookup(session_id)
+            if row and (row.get("role") in _WORKER_ROLES or row.get("parent_session_id")):
+                return True
+        except Exception:
+            pass
         root = Path(cwd)
         from coordinator_core import warp_live
 

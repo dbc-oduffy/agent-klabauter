@@ -372,6 +372,7 @@ from coordinator_core.hooks.nudge_harness_directive_dispatch import (
     last_assistant_text as _last_assistant_text,
 )
 from coordinator_core.lifecycle import git_common_dir
+from coordinator_core.session.record_homes import is_sizing_path
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
 from coordinator_core.session.scope import (
     _TOUCH_RECORD_FILENAME,
@@ -399,8 +400,6 @@ def _get_arrival_check():
 # gated) and the caveat that this rule's truth for goal-setting/roadmap rests on
 # another repo's frontmatter, unpinnable by any test here.
 _ROUTABLE_ROUTES = frozenset({"plan", "spec-dispatch", "dispatch"})
-
-_SIZING_PATH_RE = re.compile(r"^state/sizings/[^/]+\.ya?ml$")
 
 # The appetite<->estimate divergence signal. `coordinator_core.sizing_assemble.
 # route()` emits this detent and leaves `fork` null; `fork` is filled later, by
@@ -711,7 +710,7 @@ def _session_touched_lines(session_id: str, repo_root: str) -> list[str]:
 
 
 def _session_touched_sizing_files(session_id: str, repo_root: str) -> list[str]:
-    return [ln for ln in _session_touched_lines(session_id, repo_root) if _SIZING_PATH_RE.match(ln)]
+    return [ln for ln in _session_touched_lines(session_id, repo_root) if is_sizing_path(ln)]
 
 
 def _session_touched_plan_files(session_id: str, repo_root: str) -> list[str]:

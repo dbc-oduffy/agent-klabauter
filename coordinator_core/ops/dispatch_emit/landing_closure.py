@@ -1,6 +1,8 @@
 """The minimal closed landing set for a halted co-tenant run: its own delta plus the halted runs it imports from.
 
-`closure` seeds with the run's withheld own-delta (`land_run_joint._own_deltas`), reads the imports of every
+`closure` seeds with the run's withheld own-delta (`land_run_joint._own_deltas`) plus the worktree bytes of every path
+its own-edits journal names, finds halted suppliers by journal as well as by withheld index, names a mutual-import
+group of runs under `cycles`, reads the imports of every
 own-delta Python blob, and for each import of an uncommitted peer module that HEAD plus the set cannot satisfy
 adds the single halted owner's whole own-delta, to a fixed point. Each run enters once, so the set never
 exceeds the halted-run count. A run with no readable own-delta, a path with several owners or a live owner,
@@ -17,6 +19,7 @@ STATUS_UNREADABLE = "worktree-status-unreadable"
 NO_OWNER = "no-halted-owner"
 MANY_OWNERS = "several-owners"
 LIVE_OWNER = "live-owner"
+WORKTREE_REF = "worktree:"
 
 
 def _norm(path: str) -> str:
@@ -29,7 +32,66 @@ def _own_deltas(root: Path, run_id: str) -> dict:
     return land_run_joint._own_deltas(root, run_id)
 
 
+def _journal_paths(root: Path, run_id: str) -> list:
+    """Repo-relative paths `run_id`'s own-edits journal names that exist in the worktree."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        named = own_edit_journal.entries(record_dir(root, run_id))
+    except ValueError:
+        return []
+    return sorted(_norm(p) for p in named if (root / _norm(p)).is_file())
+
+
+def _run_deltas(root: Path, run_id: str) -> dict:
+    """``{path: blob ref}``: the withheld own-delta plus each journaled path's worktree bytes (a ``worktree:`` ref)."""
+    out = dict(_own_deltas(root, run_id))
+    for path in _journal_paths(root, run_id):
+        out.setdefault(path, WORKTREE_REF + path)
+    return out
+
+
+def _journal_owners(root: Path, path: str, seed: str) -> tuple:
+    """``(halted runs, live runs)`` other than `seed` whose own-edits journal names `path`; halted means the run stage reads halted."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, run_token
+
+    base = root / "state" / "warp"
+    try:
+        names = sorted(e.name for e in base.iterdir() if e.is_dir())
+    except OSError:
+        return [], []
+    halted, live = [], []
+    for name in names:
+        if name == seed or not (base / name / "own-edits.jsonl").is_file():
+            continue
+        if path not in _journal_paths_named(root, name):
+            continue
+        if run_token.is_live(root, name):
+            live.append(name)
+        elif (ask_contract.read_run_stage(root, name) or {}).get("stage") == "halted":
+            halted.append(name)
+    return halted, live
+
+
+def _journal_paths_named(root: Path, run_id: str) -> set:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        return {_norm(p) for p in own_edit_journal.entries(record_dir(root, run_id))}
+    except ValueError:
+        return set()
+
+
 def _blob_bytes(root: Path, sha: str) -> Optional[bytes]:
+    if sha.startswith(WORKTREE_REF):
+        target = (root / sha[len(WORKTREE_REF):]).resolve()
+        try:
+            target.relative_to(root.resolve())
+            return target.read_bytes()
+        except (OSError, ValueError):
+            return None
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
 
@@ -56,7 +118,10 @@ def _owner_state(root: Path, path: str, seed: str) -> tuple:
 
     named = co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=seed)
     live = [rid for rid in named if run_token.is_live(root, rid)]
-    return [rid for rid in named if rid not in live], live
+    halted = [rid for rid in named if rid not in live]
+    if not halted and not live:
+        halted, live = _journal_owners(root, path, seed)
+    return halted, live
 
 
 def _needs(root: Path, members: dict, uncommitted: set) -> list:
@@ -101,12 +166,49 @@ def _needs(root: Path, members: dict, uncommitted: set) -> list:
     return out
 
 
-def _result(runs: list, members: dict, edges: list, unresolved: list) -> dict:
+def _member_imports(root: Path, members: dict) -> list:
+    """``[importer_run, owner_run]`` for each import of one member's own-delta module by another member."""
+    from coordinator_core.ops.dispatch_emit import test_reach
+
+    held = {p: rid for rid, deltas in members.items() for p in deltas if p.endswith(".py")}
+    modules = test_reach._module_map(set(held))
+    out: list = []
+    for run_id, deltas in members.items():
+        for rel in sorted(p for p in deltas if p.endswith(".py")):
+            data = _blob_bytes(root, deltas[rel])
+            if data is None:
+                continue
+            records = test_reach._scan_imports(data.decode("utf-8", "replace"))
+            for base, names in test_reach._resolved_imports(rel, records):
+                for module in (base, *(f"{base}.{n}" for n in names)):
+                    owner = held.get(modules.get(module))
+                    if owner is not None and owner != run_id and [run_id, owner] not in out:
+                        out.append([run_id, owner])
+    return out
+
+
+def _cycles(runs: list, edges: list, pairs: list = ()) -> list:
+    """Groups of two or more runs that each reach the others through `edges` (``[importer_run, path, owner_run]``)
+    and `pairs` (``[importer_run, owner_run]``)."""
+    reach = {r: {e[2] for e in edges if e[0] == r and e[2] != r} | {p[1] for p in pairs if p[0] == r} for r in runs}
+    for _ in runs:
+        for r in runs:
+            reach[r] = reach[r].union(*(reach.get(n, set()) for n in reach[r]))
+    out: list = []
+    for r in runs:
+        group = [m for m in runs if m == r or (m in reach[r] and r in reach.get(m, set()))]
+        if len(group) > 1 and group not in out and not any(set(group) <= set(g) for g in out):
+            out.append(group)
+    return out
+
+
+def _result(runs: list, members: dict, edges: list, unresolved: list, pairs: list = ()) -> dict:
     return {
         "runs": list(runs),
         "paths": sorted({path for deltas in members.values() for path in deltas}),
         "edges": [list(e) for e in edges],
         "unresolved": [list(u) for u in unresolved],
+        "cycles": _cycles(list(runs), [list(e) for e in edges], list(pairs)),
     }
 
 
@@ -114,7 +216,7 @@ def _expand(root: Path, runs: list, edges: list, unresolved: list, extra: list) 
     """Grow `runs` to a fixed point over `extra` (needs in `_needs` shape) and the imports of every own-delta blob.
     An `unresolved` row's third field is the missing symbol, or the reason when no symbol applies."""
     seed = runs[0]
-    members = {run_id: _own_deltas(root, run_id) for run_id in runs}
+    members = {run_id: _run_deltas(root, run_id) for run_id in runs}
     seen_unresolved = {tuple(u) for u in unresolved}
     seen_edges = {tuple(e) for e in edges}
 
@@ -136,7 +238,7 @@ def _expand(root: Path, runs: list, edges: list, unresolved: list, extra: list) 
             reason = LIVE_OWNER if live else MANY_OWNERS if len(halted) > 1 else NO_OWNER if not halted else ""
             owner = halted[0] if not reason else None
             if owner is not None and owner not in members:
-                deltas = _own_deltas(root, owner)
+                deltas = _run_deltas(root, owner)
                 if target in deltas:
                     runs.append(owner)
                     members[owner] = deltas
@@ -155,7 +257,7 @@ def _expand(root: Path, runs: list, edges: list, unresolved: list, extra: list) 
         pending = []
         if not added:
             break
-    return _result(runs, members, edges, unresolved)
+    return _result(runs, members, edges, unresolved, _member_imports(root, members))
 
 
 def closure(root: Path, run_id: str) -> dict:
@@ -164,7 +266,7 @@ def closure(root: Path, run_id: str) -> dict:
     of the runs' own-delta paths; `edges` is ``[importer_run, path, owner_run]``; `unresolved` is
     ``[importer, module, symbol]`` (a run with no own delta is ``[run_id, "", "no-own-delta"]``)."""
     root = Path(root)
-    if not _own_deltas(root, run_id):
+    if not _run_deltas(root, run_id):
         return _result([run_id], {run_id: {}}, [], [[run_id, "", NO_DELTA]])
     return _expand(root, [run_id], [], [], [])
 

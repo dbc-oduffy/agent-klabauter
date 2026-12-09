@@ -41,6 +41,7 @@ def _mint_deferred(root: Path) -> tuple[dict, dict]:
     script = Path(updated["scriptPath"])
     literal = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)
     params = json.loads(Path(json.loads(literal)).read_text(encoding="utf-8"))
+    params.pop("_relay_expect", None)
     return updated, params
 
 

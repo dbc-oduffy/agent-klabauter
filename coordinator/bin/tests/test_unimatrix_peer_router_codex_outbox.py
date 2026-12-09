@@ -120,8 +120,10 @@ def test_a_codex_delivery_carries_the_compact_envelope_not_the_role_prose(tmp_pa
         fake = FakeCodex()
         r = _router(fake.adapter, tmp_path, monkeypatch)
         send = asyncio.create_task(_send(r, "compact-envelope check"))
-        for _ in range(20):
-            await asyncio.sleep(0)
+        for _ in range(200):
+            if fake.queue:
+                break
+            await asyncio.sleep(0.01)
         await fake.run_turn()
         assert (await send)["ok"]
         assert fake.turns[0] == ("[g-em] compact-envelope check\n\n"
@@ -197,7 +199,7 @@ def test_a_detached_turn_that_fails_after_the_echo_routes_the_failure_text(tmp_p
         assert ack["injected"] is True
         gate.set()
         await asyncio.gather(*r.tasks)
-        assert routed == ["delivery failed: boom"]
+        assert routed == ["not handed off: boom"]
         assert "TURN-FAILED" in (tmp_path / "unimatrix-peer-router.log").read_text(encoding="utf-8")
 
     asyncio.run(go())

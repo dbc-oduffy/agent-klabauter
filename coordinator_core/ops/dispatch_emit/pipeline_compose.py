@@ -613,6 +613,12 @@ def _segment_rerun_labels(rerun_labels: tuple[str, ...], name: str, nested: froz
     return tuple(bare for prefix, bare in (_split_rerun_label(x, nested) for x in rerun_labels) if prefix == want)
 
 
+def rerun_label_shape_ok(label: str) -> bool:
+    """True when `label` (after any `<segment>/` prefix) has the fan-out agent shape `[<subject>:]<stage>:<n>`; a single-agent stage label (`rag-prefetch`, `synthesize`) never does, so `_check_rerun_labels` always refuses it."""
+    parts = label.rpartition("/")[2].split(":")
+    return len(parts) >= 2 and bool(parts[-2]) and parts[-1].isdigit() and int(parts[-1]) >= 1
+
+
 def _check_rerun_labels(
     rerun_labels: tuple[str, ...], counts_by_segment: Mapping[str, Mapping[str, int | None]],
     nested: frozenset[str] = frozenset(),
@@ -629,7 +635,7 @@ def _check_rerun_labels(
         if fan_out_counts is None:
             continue
         parts = bare.split(":")
-        ok = len(parts) >= 2 and parts[-1].isdigit() and int(parts[-1]) >= 1 and parts[-2] in fan_out_counts
+        ok = rerun_label_shape_ok(bare) and parts[-2] in fan_out_counts
         if ok:
             limit = fan_out_counts[parts[-2]]
             ok = limit is None or int(parts[-1]) <= limit

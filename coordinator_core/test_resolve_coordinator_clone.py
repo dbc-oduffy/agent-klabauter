@@ -371,3 +371,107 @@ def test_main_accepts_legacy_aliases(isolated_home, monkeypatch: pytest.MonkeyPa
     root.mkdir()
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(root))
     assert rcc.main(["--for-content"]) == 0
+
+
+def _raise_unresolved() -> str:
+    raise rcc.ResolveCoordinatorCloneError("ladder exhausted")
+
+
+def _empty_settings_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    sh = tmp_path / "sh"
+    (sh / "bin").mkdir(parents=True)
+    monkeypatch.setattr("coordinator_core._settings_home.settings_home", lambda: sh)
+    return sh
+
+
+def test_main_content_root_falls_back_in_process_with_advisory_and_argv(
+    isolated_home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    import subprocess
+
+    sh = _empty_settings_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(rcc, "resolve_content_root", _raise_unresolved)
+
+    def _no_spawn(*a, **k):
+        raise AssertionError("the fallback must not spawn")
+
+    monkeypatch.setattr(subprocess, "run", _no_spawn)
+    monkeypatch.setattr(subprocess, "Popen", _no_spawn)
+
+    assert rcc.main(["--content-root"]) == 0
+    captured = capsys.readouterr()
+    assert os.path.isdir(captured.out)
+    assert "advisory: settings-home resolver family missing" in captured.err
+    assert "resolve-coordinator-clone" in captured.err
+    assert f"settings_home={sh}" in captured.err
+    assert "argv=['--content-root']" in captured.err
+
+
+def test_main_content_root_fallback_without_a_missing_family_still_records_argv(
+    isolated_home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    sh = _empty_settings_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(rcc, "resolve_content_root", _raise_unresolved)
+    monkeypatch.setattr(rcc, "family_advisory", lambda: (str(sh), ""))
+
+    assert rcc.main(["--for-content"]) == 0
+    err = capsys.readouterr().err
+    assert err == f"settings_home={sh} argv=['--for-content']\n"
+
+
+def test_main_content_root_clean_success_stays_silent_on_stderr(
+    isolated_home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    root = tmp_path / "plugin-root"
+    root.mkdir()
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(root))
+    _empty_settings_home(monkeypatch, tmp_path)
+
+    assert rcc.main(["--content-root"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == str(root)
+    assert captured.err == ""
+
+
+def test_main_content_root_exits_1_naming_every_rung_when_all_fail(
+    isolated_home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from coordinator_core.ops import content_root_resolve as crr
+
+    sh = _empty_settings_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(rcc, "resolve_content_root", _raise_unresolved)
+    monkeypatch.setattr(crr, "resolve_plugin_content_root", lambda: (None, "unresolved"))
+
+    assert rcc.main(["--content-root"]) == 1
+    err = capsys.readouterr().err
+    assert "ladder exhausted" in err
+    for rung in ("content-ladder", "clone-root", "engine-checkout"):
+        assert rung in err
+    assert f"settings_home={sh}" in err
+
+
+def test_main_clone_root_failure_is_unchanged_by_the_content_fallback(
+    isolated_home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SOURCE_MODE", "dev")
+    monkeypatch.setattr(rcc, "_read_content_root", lambda: "")
+    assert rcc.main(["--clone-root"]) == 1
+    err = capsys.readouterr().err
+    assert "settings_home=" not in err
+
+
+def test_family_advisory_failure_does_not_replace_the_resolved_answer(
+    isolated_home, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from coordinator_core.install import resolver_family
+
+    sh = _empty_settings_home(monkeypatch, tmp_path)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("stat exploded")
+
+    monkeypatch.setattr(resolver_family, "expected_names", _boom)
+    home, advisory = rcc.family_advisory()
+    assert home == str(sh)
+    assert advisory.startswith("advisory: family check failed:")
+    assert "stat exploded" in advisory

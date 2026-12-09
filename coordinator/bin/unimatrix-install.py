@@ -229,12 +229,13 @@ def __getattr__(name) -> tuple:
 
 # Copied when present beside this installer; the peer doctrine names its installed path.
 MUSE_DRAIN = "unimatrix-muse-hook-drain.py"
+MUSE_COORDINATOR = "muse-coordinator.py"
 VIBE_DRAIN = "unimatrix-vibe-hook-preagent-drain.py"
 VIBE_SESSIONSTART_SCRIPT = "unimatrix-vibe-hook-sessionstart.py"
 VIBE_WAKE_SCRIPT = "unimatrix-peer-vibe.py"
 VIBE_BOOT = "unimatrix-vibe-hook-boot.py"
 STATUS_COPY_SCRIPTS = ("statusline-copy.py", "statusline-copy.cmd")
-OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT, *STATUS_COPY_SCRIPTS)
+OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, MUSE_COORDINATOR, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT, *STATUS_COPY_SCRIPTS)
 SEND_SCRIPT = "unimatrix-send.py"
 
 PEER_DOCTRINE_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "unimatrix" / "peer-doctrine.md"
@@ -4398,6 +4399,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     hp = codex_hooks_path()
     from coordinator_core.install import host_install_codex
+    from coordinator_core.install.host_targets import MCP_SERVER_NAME
     if not host_present("codex"):
         print("Codex runtime: codex CLI absent; install Codex then rerun coordinator-install", file=out)
         return 7
@@ -4472,11 +4474,11 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
             print(f"Codex runtime: incomplete: {', '.join(missing)}", file=out)
             return 7
         mcp = host_install_codex.apply()
-        print(f"Codex runtime: example-retrieval-repo MCP {mcp.mcp}", file=out)
+        print(f"Codex runtime: {MCP_SERVER_NAME} MCP {mcp.mcp}", file=out)
         for line in mcp.notes:
             print(f"Codex runtime: {line}", file=out)
         if mcp.mcp == "drift":
-            print("Codex runtime: example-retrieval-repo MCP entry is operator-owned and left as found; confirm it reaches example-retrieval-repo", file=out)
+            print(f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}", file=out)
         if mcp.mcp not in ("written", "current", "present", "replaced", "drift"):
             return 7
         foreign_left = mcp.mcp == "drift"
@@ -4484,7 +4486,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Codex runtime: {exc}", file=out)
         return 7
-    print("Codex runtime enrolled; example-retrieval-repo MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
+    print(f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
     return 0
 
 
@@ -4955,6 +4957,269 @@ def _enroll_device_check(out, dest, agent_dir, skip=None, present=None) -> int:
     return rc
 
 
+REPROJECT_MANIFEST_DIRNAME = "reproject-manifests"
+
+INSTALL_ROUTES_EPILOG = """\
+Three routes reach Codex skills and doctrine (full page: docs/wiki/unimatrix-install-routes.md).
+
+1. full: --install --hosts codex
+   touches: shared scripts in <settings home>/unimatrix (install and upgrade), orphan daemon and stale relay
+            reaps, forced-command rewrites in the effective authorized_keys, a conditional router restart,
+            then the Codex host install (hooks, trust, status line, rules file, ~/.agents/skills).
+   rollback: re-run --install from the prior checkout, restore the authorized_keys lines, restart the autolink
+             (unimatrix-autolink.py); --uninstall removes what --install seeded for Codex.
+   use when: scripts, relay keys or the router must change on this box.
+
+2. runtime: --enroll-runtime --hosts codex
+   touches: returns before the SSH, reap and router steps, but still runs install_scripts, hooks and native
+            trust (hooks.json saved as .bak-<ts>), config.toml status line and title, the MCP entry, the rules
+            file doctrine, the exec rule and ~/.agents/skills.
+   rollback: --uninstall, plus the hooks.json .bak-<ts> file.
+   use when: the Codex runtime itself (hooks, trust, MCP) needs enrolling or updating.
+
+3. reproject: --reproject --hosts codex --plugin-root DIR [--check]
+   touches: only the Codex skill names the plugin projects under ~/.agents/skills (with their
+            .coordinator-managed markers), stale managed entries those markers show, the two managed blocks of
+            the Codex rules file, one manifest under <settings home>/unimatrix/reproject-manifests, and the
+            seeder's refresh lock .skills.unimatrix-skill.lock beside the skills directory (recorded in the
+            manifest). Never scripts, daemons, relays, authorized_keys, the router, hooks, trust, config or MCP.
+   rollback: --undo MANIFEST (the path apply prints as `manifest:`; apply also prints the exact `undo:` argv).
+             Undo restores link types and targets, tree bytes, markers, absences and the doctrine bytes, and
+             removes an apply-created lock only while it holds it, empty and unreplaced (on Windows it marks the
+             held handle for deletion, then unlocks and closes; never close then unlink); otherwise it names a
+             residual (lock busy, lock replaced, lock changed, lock not empty, lock delete refused) and leaves the lock;
+             lock replaced and lock changed also exit non-zero.
+   use when: Codex skills or doctrine need re-rendering from a plugin root and nothing shared should move.
+   --check lists every `would write:` and `would prune:` path and writes nothing. A host other than codex is
+   refused by name.
+"""
+
+
+def _reproject_inventory(seed, skills_root) -> dict:
+    """The pinned source inventory: the core list (None when absent), the selected names and a sha256 of each tree's
+    relative paths and bytes. Raises ValueError for an unreadable or incomplete source."""
+    core = seed._core_skill_names(skills_root)
+    trees = {}
+    for src in seed._skill_dirs(skills_root, core):
+        digest = hashlib.sha256()
+
+        def unreadable(exc):
+            raise exc
+
+        for parent, dirs, files in os.walk(src, onerror=unreadable):
+            dirs.sort()
+            for name in sorted(files):
+                path = Path(parent) / name
+                digest.update(path.relative_to(src).as_posix().encode("utf-8") + b"\0")
+                digest.update(path.read_bytes() + b"\0")
+            for name in dirs:
+                digest.update((Path(parent) / name).relative_to(src).as_posix().encode("utf-8") + b"/\0")
+        trees[src.name] = digest.hexdigest()
+    return {"core": core, "trees": trees}
+
+
+def _reproject_preflight(plugin_root, skills_dir, rules_path, link_ops) -> dict:
+    """Read-only plan for --reproject: the selected skill names, stale managed names, doctrine root, rendered
+    peer block and the captured preimage manifest. ValueError/OSError/CaptureError mean refuse with nothing written."""
+    from _unimatrix import reproject_manifest as rm
+    seed = _seed()
+    skills_root = resolve_skills_root(plugin_root)[0]
+    if skills_root is None or not Path(skills_root).is_dir():
+        raise ValueError(f"required skills source is not a directory: {skills_root}")
+    core = seed._core_skill_names(skills_root)
+    if core is not None:
+        incomplete = [n for n in core if not (Path(skills_root) / n).is_dir()
+                      or not os.path.lexists(Path(skills_root) / n / "SKILL.md")]
+        if incomplete:
+            raise ValueError("reproject-source-incomplete: the core skills list pins trees that are missing or lack "
+                             f"SKILL.md, nothing pruned: {', '.join(str(Path(skills_root) / n) for n in incomplete)}")
+    inventory = _reproject_inventory(seed, skills_root)
+    sources = seed._skill_dirs(skills_root, core)
+    live = {src.name: src for src in sources}
+    if core is not None and sorted(live) != sorted(set(core)):
+        raise ValueError("reproject-source-incomplete: selected skills differ from the core skills list: "
+                         f"{sorted(set(core) ^ set(live))}")
+    dest_root = Path(skills_dir).resolve()
+    markers = sorted(dest_root.glob("*" + rm.MANAGED_SUFFIX)) if dest_root.is_dir() else []
+    if core is None:
+        for marker in markers:
+            name = marker.name[: -len(rm.MANAGED_SUFFIX)]
+            if name not in live and os.path.lexists(Path(skills_root) / name):
+                raise ValueError(f"required skill source has no readable SKILL.md: {Path(skills_root) / name}")
+
+    def adoptable(dest_path, src) -> bool:
+        return seed._marker(dest_path).is_file() or (
+            seed._is_link(dest_path) and dest_path.is_dir() and dest_path.samefile(src))
+
+    conflicts = [n for n, src in live.items() if os.path.lexists(dest_root / n) and not adoptable(dest_root / n, src)]
+    if conflicts:
+        raise ValueError("required Codex skills unresolved (foreign destinations, no managed marker and not a link to "
+                         f"the plugin source): {', '.join(str(dest_root / n) for n in conflicts)}")
+    stale = [m.name[: -len(rm.MANAGED_SUFFIX)] for m in markers if m.name[: -len(rm.MANAGED_SUFFIX)] not in live]
+    root, _rung, detail = resolve_doctrine(plugin_root)
+    if root is None:
+        raise OSError(f"global-doctrine/ not found: {detail}")
+    for rel in ("CLAUDE.md", "rules/rules.md"):
+        (Path(root) / "global-doctrine" / rel).read_bytes()
+    peer_block = render_peer_doctrine(settings_home() / "unimatrix", _peer_doctrine_template(plugin_root, optional=True), skills_root)
+    seed_blocks = [(seed.DOCTRINE_BEGIN, seed.DOCTRINE_END), (DOCTRINE_BEGIN, DOCTRINE_END)]
+    names = [dest_root / n for n in sorted(live)] + [dest_root / n for n in stale]
+    lock = dest_root.with_name(f".{dest_root.name}.unimatrix-skill.lock")
+    manifest = rm.capture(names, Path(rules_path), seed_blocks, link_ops, lock=lock)
+    return {"dest_root": dest_root, "skills_root": skills_root, "live": sorted(live), "stale": stale,
+            "doctrine_root": Path(root), "peer_block": peer_block, "manifest": manifest, "rules": Path(rules_path),
+            "lock": lock, "inventory": inventory}
+
+
+class _InjectedReprojectFailure(RuntimeError):
+    """The fail_after test hook fired."""
+
+
+def _reproject_apply(plan, fail_after, out) -> None:
+    """Seed the skills (counting each written entry for the fail_after hook), then both Codex doctrine blocks."""
+    seed = _seed()
+    try:
+        current = _reproject_inventory(seed, plan["skills_root"])
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"reproject-inventory-stale: source unreadable at apply: {exc}") from exc
+    if current != plan["inventory"]:
+        raise RuntimeError("reproject-inventory-stale: the source list or tree bytes changed after the manifest was "
+                           "captured; nothing was written")
+    if fail_after == 0:
+        raise _InjectedReprojectFailure("simulated failure before any name was written")
+    written = []
+    original = seed._replace_skill_entry
+
+    def counted(root, target, *args, **kwargs) -> None:
+        original(root, target, *args, **kwargs)
+        written.append(target)
+        if fail_after is not None and len(written) >= fail_after:
+            raise _InjectedReprojectFailure(f"simulated failure after {len(written)} name(s) written")
+
+    if fail_after is not None:
+        seed._replace_skill_entry = counted
+    try:
+        names = seed.seed_codex_skills(plan["dest_root"], plan["skills_root"])
+    finally:
+        seed._replace_skill_entry = original
+    print(f"codex skills available {len(names)} in {plan['dest_root']}", file=out)
+    if fail_after is not None:
+        raise _InjectedReprojectFailure(f"simulated failure after {len(written)} name(s) written")
+    _put_engine_on_path(resolve_engine_root()[0])
+    slots = _doctrine_slots()
+    with tempfile.TemporaryDirectory(prefix="unimatrix-reproject-") as scratch:
+        slots.refresh_live_copy(plan["doctrine_root"] / "global-doctrine", scratch)
+        res = slots.apply_slots([CODEX_HOST], scratch, paths={CODEX_HOST: plan["rules"]})[0]
+    if res.status in ("refused", "error", "half-marker", "no-live-copy"):
+        raise OSError(f"codex coordinator doctrine {res.status}: {res.note}")
+    print(f"codex coordinator doctrine {res.status} in {res.path}", file=out)
+    print(f"codex peer doctrine {seed_peer_doctrine(plan['rules'], plan['peer_block'])} in {plan['rules']}", file=out)
+
+
+def reproject_codex(plugin_root, check, out, *, skills_dir=None, rules_path=None, manifest_root=None,
+                    fail_after=None, link_ops=None) -> int:
+    """Re-render only the Codex skills and the two managed doctrine blocks from `plugin_root`.
+
+    Runs no shared step. `check` lists `would write:` and `would prune:` paths and writes nothing. Apply
+    records the preimages as a manifest, rolls back on any failure (rc 7, or rc 6 with the undo argv when the
+    rollback itself failed) and prints `manifest:` and `undo:` on success. `fail_after=N` raises after N written
+    names, or after the skills seed when fewer were written (test hook); `link_ops` replaces the real link
+    primitives (test seam). Returns 0, 2 (refused), 6 or 7.
+    """
+    from _unimatrix import reproject_manifest as rm
+    try:
+        settings = settings_home()
+        root = Path(manifest_root) if manifest_root else settings / "unimatrix" / REPROJECT_MANIFEST_DIRNAME
+        skills_dir = Path(skills_dir) if skills_dir else Path.home() / ".agents" / "skills"
+        rules_path = Path(rules_path) if rules_path else codex_rules_path()
+        for probe in (root, *root.parents):
+            if os.path.lexists(probe):
+                if not probe.is_dir():
+                    raise OSError(f"{probe} is not a directory")
+                break
+    except (OSError, RuntimeError) as exc:
+        print(f"REFUSE: manifest root unresolved ({exc}); set COORDINATOR_SETTINGS_HOME", file=out)
+        return 2
+    try:
+        plan = _reproject_preflight(plugin_root, skills_dir, rules_path, link_ops)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"REFUSE: {exc}", file=out)
+        return 2
+    if check:
+        for name in plan["live"]:
+            print(f"would write: {plan['dest_root'] / name}", file=out)
+        print(f"would write: {plan['rules']}", file=out)
+        for name in plan["stale"]:
+            print(f"would prune: {plan['dest_root'] / name}", file=out)
+        print(rm.lock_check_line(plan["lock"]), file=out)
+        print("nothing written (--check)", file=out)
+        return 0
+    try:
+        manifest_path = rm.write_manifest(plan["manifest"], root)
+    except OSError as exc:
+        print(f"REFUSE: manifest not written ({exc}); nothing changed", file=out)
+        return 2
+    undo = _quote_argv([sys.executable, str(Path(__file__).resolve()), "--undo", str(manifest_path)])
+    try:
+        _reproject_apply(plan, fail_after, out)
+        rm.stamp_lock_identity(plan["manifest"])
+        _rewrite_manifest(manifest_path, plan["manifest"])
+    except BaseException as exc:
+        if not isinstance(exc, Exception):
+            print(f"interrupted ({type(exc).__name__}); rolling back; if that fails run: {undo}", file=out)
+        rm.stamp_lock_identity(plan["manifest"])
+        try:
+            _rewrite_manifest(manifest_path, plan["manifest"])
+        except OSError:
+            pass
+        try:
+            rm.restore(plan["manifest"], link_ops)
+        except rm.RestoreFailed as failed:
+            print(f"ROLLBACK FAILED: {failed}; run: {undo}", file=out)
+            return 6
+        lock = plan["manifest"].get("lock")
+        if lock and lock["kind"] == "absent" and os.path.lexists(lock["path"]):
+            print(f"residual: {lock['path']}: refresh lock created by the apply left in place (see --undo {manifest_path})",
+                  file=out)
+        print(f"reproject failed: {exc}; rolled back to the recorded preimage (manifest {manifest_path})", file=out)
+        if not isinstance(exc, Exception):
+            raise
+        return 7
+    print(f"manifest: {manifest_path}", file=out)
+    print(f"undo: {undo}", file=out)
+    return 0
+
+
+def _rewrite_manifest(path, manifest) -> None:
+    """Replace the manifest at `path` atomically (apply records the lock identity after the preimage was written)."""
+    from _unimatrix import reproject_manifest as rm
+    rm.atomic_write_bytes(Path(path), json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
+
+
+def undo_reproject(manifest_path, out, link_ops=None) -> int:
+    """Restore every name, marker and doctrine block a --reproject manifest recorded. Returns 0, 2 (unreadable) or 6
+    (restore failed, or the apply-created lock was replaced or changed and is left in place)."""
+    from _unimatrix import reproject_manifest as rm
+    try:
+        manifest = rm.load_manifest(Path(manifest_path))
+        rm.validate_undo_scope(manifest)
+    except (ValueError, KeyError, TypeError) as exc:
+        print(f"REFUSE: {exc}", file=out)
+        return 2
+    residuals: list = []
+    try:
+        restored = rm.restore(manifest, link_ops, residuals)
+    except rm.RestoreFailed as failed:
+        print(f"UNDO FAILED: {failed}", file=out)
+        return 6
+    print(f"restored {len(restored)} path(s) from {manifest_path}", file=out)
+    for residual in residuals:
+        print(f"residual: {residual}", file=out)
+    if any("lock replaced" in r or "lock changed" in r for r in residuals):
+        return 6
+    return 0
+
+
 def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
          codex_hooks=None, codex_trust=None, codex_rules=None, agy_rules=None, codex_exec_rule=None,
          agy_skills_json=None, codex_skills=None, agent_dir=None, schtasks=None, pair_run=None,
@@ -5021,8 +5286,14 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     codex_sd = Path(codex_skills) if codex_skills else (
         Path.home() / ".agents" / "skills" if hooks_path is None else Path(hooks_path).with_name("codex-agents-skills")
     )
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=INSTALL_ROUTES_EPILOG,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--install", action="store_true", help="copy the vendored scripts into the settings home")
+    ap.add_argument("--reproject", action="store_true", help="re-render only the Codex skills and the two managed doctrine "
+                    "blocks from --plugin-root (needs --hosts codex): no script install, reap, authorized_keys change or "
+                    "router restart; records a preimage manifest under <settings home>/unimatrix/reproject-manifests; "
+                    "--check lists the writes")
+    ap.add_argument("--undo", metavar="MANIFEST", help="restore the preimages a --reproject manifest recorded, byte for byte")
     ap.add_argument("--enroll-runtime", action="store_true", help="explicitly consent to strict Codex enrollment/update "
                     "(--hosts selects codex, agy or grok)")
     ap.add_argument("--enroll-device", action="store_true", help="enroll this device in Unimatrix: the --install relay, "
@@ -5030,7 +5301,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
                     "membership stays unimatrix-pair.py request/approve")
     ap.add_argument("--skip-hosts", metavar="A,B", help="with --enroll-device: hosts to leave out; replaces the recorded skips "
                     "(none given keeps them; `--skip-hosts ''` clears them; --enroll-runtime of a host clears its skip)")
-    ap.add_argument("--check", action="store_true", help="read-only drift report with --enroll-runtime or --enroll-device; with --install, the Vibe/Muse receiver refusals and one STALE line per installed copy that differs from the source")
+    ap.add_argument("--check", action="store_true", help="read-only drift report with --enroll-runtime, --enroll-device or --reproject; with --install, the Vibe/Muse receiver refusals and one STALE line per installed copy that differs from the source")
     ap.add_argument("--uninstall", action="store_true", help="remove everything --install seeded for Codex and agy")
     ap.add_argument("--refresh-hooks", action="store_true", help="re-render an already-installed Grok hook to the current emitter output "
                     "(session-start and adoption trigger; creates nothing, no script copy, no Claude gate)")
@@ -5065,6 +5336,27 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
                     "process at nice != 0 (example-retrieval-repo serve lineage excluded), then boot the autolink launchd agent out "
                     "and in so the messaging set relaunches at nice 0; no sudo")
     args = ap.parse_args(argv)
+    if args.undo is not None:
+        if args.reproject or args.install or args.check or args.uninstall or args.refresh_hooks \
+                or args.enroll_runtime or args.enroll_device:
+            ap.error("--undo cannot combine with --reproject, --install, --check, --uninstall, --refresh-hooks, "
+                     "--enroll-runtime or --enroll-device")
+        return undo_reproject(Path(args.undo), out)
+    if args.reproject:
+        if args.install or args.enroll_runtime or args.enroll_device or args.uninstall or args.refresh_hooks:
+            ap.error("--reproject cannot combine with --install, --enroll-runtime, --enroll-device, --uninstall or --refresh-hooks")
+        if not args.plugin_root or not args.hosts:
+            print("REFUSE: --reproject requires --plugin-root DIR and --hosts codex", file=out)
+            return 2
+        named = [h.strip() for h in args.hosts.split(",") if h.strip()]
+        other = [h for h in dict.fromkeys(named) if h != "codex"]
+        if other or not named:
+            for host in other or ["(none)"]:
+                print(f"REFUSE: --reproject supports codex only; {host} needs shared steps (use --install)", file=out)
+            return 2
+        return reproject_codex(Path(args.plugin_root), args.check, out,
+                               skills_dir=codex_sd, rules_path=codex_rp,
+                               manifest_root=Path(dest_dir) / REPROJECT_MANIFEST_DIRNAME if dest_dir else None)
     if args.enroll_device:
         if args.hosts is not None or args.uninstall or args.enroll_runtime or args.refresh_hooks:
             print("REFUSE: --enroll-device names no host and combines with none of --hosts, --uninstall, "

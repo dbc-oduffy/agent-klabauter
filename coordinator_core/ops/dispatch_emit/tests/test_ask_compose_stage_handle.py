@@ -151,8 +151,12 @@ run(cfg.args ?? { runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map
 )
 
 
+_GATE_SLOT = "gate_slot_filled_by_run"
+
+
 def _script(monkeypatch) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {_GATE_SLOT: True})
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -172,11 +176,12 @@ def _run(
     }
     cfg = {
         "token": _TOKEN, "verify": {**{"items": _MET["items"]}}, "commit": _LANDED,
-        "replies": {"gate": gate, "gate-stage": gate}, **readers_cfg(),
+        "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}}, **readers_cfg(),
         **({"args": {"runToken": _TOKEN, **args}} if args is not None else {}),
     }
     if tamper is not None:
         tamper()
+    script = script.replace(json.dumps({_GATE_SLOT: True}), json.dumps({**gate, "run_id": "run-1"}, sort_keys=True))
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),

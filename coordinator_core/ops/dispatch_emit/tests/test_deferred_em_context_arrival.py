@@ -87,7 +87,9 @@ def _deferred_params(root: Path, args: dict, monkeypatch) -> dict:
     (script,) = (root / "scratch" / "warp").glob("defer-*.workflow.mjs")
     text = script.read_text(encoding="utf-8")
     params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", text, re.M).group(1))
-    return json.loads(Path(params_file).read_text(encoding="utf-8"))
+    params = json.loads(Path(params_file).read_text(encoding="utf-8"))
+    params.pop("_relay_expect", None)
+    return params
 
 
 def _emit_script(root: Path, params: dict) -> str:
@@ -211,7 +213,7 @@ def test_deferred_chain_hop_carries_the_brief_and_digest(repo, monkeypatch):
     (script,) = (repo / "scratch" / "warp").glob("defer-*.workflow.mjs")
     stem = script.name.removesuffix(".workflow.mjs")
     assert re.search(rf"^const _carryId = {re.escape(json.dumps(stem))};$", script.read_text(encoding="utf-8"), re.M)
-    (params_file,) = (repo / "scratch" / "warp").glob("defer-params-*.json")
+    (params_file,) = (p for p in (repo / "scratch" / "warp").glob("defer-params-*.json") if not p.name.endswith(".headless.json"))
     carry = json.loads(params_file.read_text(encoding="utf-8"))
     assert carry["_bind_chain_carry"] == stem
     assert carry["ask_brief_file"] == params["ask_brief_file"]

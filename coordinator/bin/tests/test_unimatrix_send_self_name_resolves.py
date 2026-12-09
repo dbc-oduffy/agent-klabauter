@@ -108,3 +108,40 @@ def test_prefix_stops_at_a_name_boundary_not_mid_number(tmp_path):
     got = r.resolve_send_target("claude-unreal-holode-codex-gipsy-1")
     assert not got["ok"] and "no session is registered under the name" in got["error"]
     assert r.resolve_send_target("claude-unreal-holode-codex-gipsy")["ok"]
+
+
+TITLE = "Recovery project agent-klabauter handoff pickup"
+BG_SID = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+
+
+def _retitled_entry(name=TITLE, source="auto"):
+    return {"pid": 4242, "name": name, "nameSource": source, "sessionId": BG_SID, "cwd": "/work/agent-klabauter"}
+
+
+def test_own_session_name_of_a_retitled_claude_session_is_its_minted_name(monkeypatch):
+    send = _load("unimatrix-send.py", "self_name_send")
+    monkeypatch.setattr(send, "_minted_memo", lambda: {})
+    step = {4243: 4242}.get
+    assert send.own_session_name([_retitled_entry()], parent_of=lambda pid: step(pid), start=4243) == "agent-klabauter-2cb8"
+    monkeypatch.setattr(send, "_minted_memo", lambda: {BG_SID: "agent-klabauter-1d"})
+    assert send.own_session_name([_retitled_entry()], parent_of=lambda pid: step(pid), start=4243) == "agent-klabauter-1d"
+    derived = _retitled_entry("agent-klabauter-1d", "derived")
+    assert send.own_session_name([derived], parent_of=lambda pid: step(pid), start=4243) == "agent-klabauter-1d"
+
+
+def test_parent_binding_names_a_retitled_session_by_its_minted_name(monkeypatch):
+    send = _load("unimatrix-send.py", "self_name_send_binding")
+    monkeypatch.setattr(send, "_minted_memo", lambda: {BG_SID: "agent-klabauter-1d"})
+    bound = send._parent_binding({"COORDINATOR_PARENT_SESSION_ID": BG_SID}, [_retitled_entry()])
+    assert bound == ("agent-klabauter-1d", BG_SID)
+
+
+def test_send_minted_memo_degrades_to_empty_when_unreadable(monkeypatch, tmp_path):
+    send = _load("unimatrix-send.py", "self_name_send_unreadable")
+    protocol = send._core_module("protocol")
+    monkeypatch.setattr(protocol, "router_state_dir", lambda: tmp_path / "unimatrix" / "router")
+    (tmp_path / "unimatrix" / "router").mkdir(parents=True)
+    (tmp_path / "unimatrix" / "router" / "minted-names.json").write_text("not json")
+    assert send._minted_memo() == {}
+    monkeypatch.setattr(protocol, "router_state_dir", lambda: (_ for _ in ()).throw(OSError("no home")))
+    assert send._minted_memo() == {}

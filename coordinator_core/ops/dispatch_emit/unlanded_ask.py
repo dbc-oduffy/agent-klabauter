@@ -55,7 +55,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git.run import run_git
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
+from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, run_hold
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
 from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_FILE as _STATE_FILE
 
@@ -115,6 +115,25 @@ REGISTRY_TTL_S = 90.0
 
 #: Notice causes of a run the engine never refires; a run holding one is not re-evaluated by the candidate sweep.
 _NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded"})
+
+#: Notice cause of a halt on a diverged land ref whose refire is withheld until the ref is reconciled.
+DIVERGED_REF_CAUSE = "diverged-ref"
+
+#: invariant: a held run is never settled, since a cleared hold makes it eligible again.
+HELD = "held"
+
+#: invariant: an unreadable `held.json` is never settled and never absent: the run keeps eligibility, launches
+#: nothing, and the next sweep re-reads it.
+HOLD_UNREADABLE = "hold-unreadable"
+
+#: Notice cause of a queued refire that has no successor run after `SUCCESSOR_DEADLINE_S`.
+SILENT_REFIRE_CAUSE = "refire-silent"
+
+#: Seconds a queued refire may go without a successor run before it is reported.
+SUCCESSOR_DEADLINE_S = 3600.0
+
+#: A halt kind or reason naming a land ref that is diverged from (or behind) its upstream.
+_DIVERGED_HALT = re.compile(r"land-ref-diverged|land-ref-behind-upstream|\d+ ahead of and \d+ behind|has unique local commits")
 
 _cpu_clock = time.process_time
 
@@ -183,6 +202,7 @@ class _Repo:
         self.settled: dict = state.get("settled") or {}
         self.landed: dict = state.get("landed") or {}
         self.landed_scan: dict = state.get("landed_scan") or {}
+        self.refused: dict = state.get("refused") or {}
         self._dirty_runs = False
         self._dirty_state = False
         for entry in self.notified.values():
@@ -217,6 +237,7 @@ class _Repo:
                             "settled": self.settled,
                             "landed": self.landed,
                             "landed_scan": self.landed_scan,
+                            "refused": self.refused,
                         },
                         separators=(",", ":"),
                     ).encode("utf-8"),
@@ -684,6 +705,57 @@ def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None)
     return rows
 
 
+#: Refusal recorded in `repo.refused[stem]` for a marker commit that names a stem's tag but carries none of its runs' writes.
+MARKER_LACKS_WRITES = "landing-marker-lacks-run-writes"
+
+_RUN_TRAILER = re.compile(r"^(?:Run-Id|Sizing|Sizing-Shipped):\s*(\S+)", re.MULTILINE)
+
+
+def _declared_writes(root: Path, run_id: str) -> set:
+    """Repo-relative product paths the run's manifest declares (row writes and review paths); empty when none is recoverable."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        manifest = _read_json(record_dir(root, run_id) / "manifest.json")
+    except (OSError, ValueError):
+        return set()
+    paths: set = set()
+    for row in manifest.get("rows") or ():
+        if isinstance(row, dict):
+            paths.update(_norm(p) for p in row.get("writes") or () if isinstance(p, str))
+    paths.update(_norm(p) for p in manifest.get("review_declared_paths") or () if isinstance(p, str))
+    return paths
+
+
+def _commit_files(root: Path, sha: str) -> Optional[set]:
+    """Paths the commit touches, None when git cannot answer."""
+    done = run_git(["-C", str(root), "--no-optional-locks", "diff-tree", "--root", "-r", "-m", "--no-commit-id", "--name-only", sha])
+    if done.returncode != 0:
+        return None
+    return {_norm(line.strip()) for line in done.stdout.splitlines() if line.strip()}
+
+
+def _marker_verdict(repo: _Repo, stem: str, runs: set, sha: str, body: str, files: dict) -> Optional[str]:
+    """None when commit `sha` may stand as `stem`'s landing marker, else the refusal naming why not. A marker stands
+    when it carries a run's own `Run-Id`/`Sizing` trailer or touches a path a run declares; a stem with no run
+    declaring recoverable writes is refused, a bare tag mention is never a marker. One `git diff-tree`
+    per sha, shared by every stem the sha names."""
+    trailers = set(_RUN_TRAILER.findall(body))
+    if trailers & (runs | {stem}) or any(Path(t).stem == stem for t in trailers):
+        return None
+    declared = {run: writes for run in runs if (writes := _declared_writes(repo.root, run))}
+    if not declared:
+        return f"{MARKER_LACKS_WRITES}: {sha[:12]} no declared writes recoverable"
+    if sha not in files:
+        files[sha] = _commit_files(repo.root, sha)
+    touched = files[sha]
+    if touched is None:
+        return f"{MARKER_LACKS_WRITES}: {sha[:12]} files unreadable"
+    if any(touched & writes for writes in declared.values()):
+        return None
+    return f"{MARKER_LACKS_WRITES}: {sha[:12]} touches none of the run's declared writes"
+
+
 def _settle_landed_stems(repo: _Repo) -> None:
     """Record in `repo.landed` every notified ask stem whose 6-hex tag a landed commit names: in its subject (a
     hand-landed commit) or anywhere in a body carrying `Lands-Chunks:`. 'checkpoint' and 'warp: record halted'
@@ -693,9 +765,13 @@ def _settle_landed_stems(repo: _Repo) -> None:
     window back to the oldest open ask costs ~600ms process time on this repo's history (the 500ms brightline)."""
     tags: dict = {}
     ended_of: dict = {}
+    runs_of: dict = {}
+    files: dict = {}
     for key, entry in repo.notified.items():
         stem = key.split("|", 1)[0]
         if stem not in repo.landed:
+            if isinstance(entry, dict) and isinstance(entry.get("run"), str):
+                runs_of.setdefault(stem, set()).add(entry["run"])
             for tag in _STEM_TAG.findall(stem):
                 tags.setdefault(tag, set()).add(stem)
             if isinstance(entry, dict) and isinstance(entry.get("ended"), (int, float)) and not isinstance(entry.get("ended"), bool):
@@ -731,7 +807,14 @@ def _settle_landed_stems(repo: _Repo) -> None:
         text = subject + "\n" + body if "Lands-Chunks:" in body else subject
         for tag in set(_HEX6.findall(text)) & tags.keys():
             for stem in tags[tag]:
-                repo.landed.setdefault(stem, sha[:12])
+                if stem in repo.landed:
+                    continue
+                refusal = _marker_verdict(repo, stem, runs_of.get(stem, set()), sha, body, files)
+                if refusal:
+                    repo.refused[stem] = refusal
+                else:
+                    repo.landed[stem] = sha[:12]
+                    repo.refused.pop(stem, None)
     repo.landed_scan = scan
     repo.touch_state()
 
@@ -827,7 +910,107 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
     state = run_artifacts.read_tracked_outcome(root, run_id).get("state")
     if state in _STOP_OUTCOMES:
         return str(state)
+    hold = _hold_state(root, run_id)
+    if hold.kind == run_hold.ACTIVE:
+        return HELD
+    if hold.kind == run_hold.UNREADABLE:
+        return HOLD_UNREADABLE
     return None
+
+
+def _hold_state(root: Path, run_id: str) -> run_hold.HoldState:
+    """The run's `run_hold.HoldState` (absent | held | unreadable); an unsafe run id reads absent."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        return run_hold.read_hold_state(record_dir(root, run_id))
+    except ValueError:
+        return run_hold.HoldState(run_hold.ABSENT)
+
+
+def _run_hold(root: Path, run_id: str) -> Optional[object]:
+    """The run's active `run.hold` record (`held.json`), or None when it is not held, unreadable or its id is unsafe."""
+    return _hold_state(root, run_id).hold
+
+
+def _record_hold_unreadable(repo: _Repo, stem: str, run_id: str, detail: str, now: float, via: Optional[str] = None) -> bool:
+    """Record once on the sizing's queue record (`hold_unreadable`) that `run_id`'s (or its research run `via`'s)
+    `held.json` cannot be read; True when the record changed. The run is neither refired nor settled."""
+    sstate = repo.sizings.setdefault(stem, {})
+    record = {"run": run_id, "detail": detail[:200]}
+    if via:
+        record["via"] = via
+    previous = sstate.get("hold_unreadable") or {}
+    if {k: v for k, v in previous.items() if k != "at"} == record:
+        return False
+    sstate["hold_unreadable"] = {**record, "at": now}
+    repo.touch_state()
+    return True
+
+
+def _record_held(repo: _Repo, stem: str, run_id: str, hold, now: float, via: Optional[str] = None) -> bool:
+    """Record once on the sizing's queue record (`held`) that `run_id` (or its research run `via`) is held, and
+    return True when the record changed. A held run is never refired; the record names the holder and release."""
+    sstate = repo.sizings.setdefault(stem, {})
+    record = {"run": run_id, "holder": hold.holder_session, "release": hold.release_condition}
+    if via:
+        record["via"] = via
+    previous = sstate.get("held") or {}
+    if {k: v for k, v in previous.items() if k != "at"} == record:
+        return False
+    sstate["held"] = {**record, "at": now}
+    repo.touch_state()
+    return True
+
+
+def _cancel_held_refires(repo: _Repo, root: Path, now: float) -> list:
+    """Withdraw each pending refire entry of ours whose predecessor run is held, and record the cancellation on the
+    sizing's queue record (`refire_cancelled_held`). An entry whose launch may already have started
+    (`fire_indeterminate`, or a recovery-launch receipt in the run's record dir) is left to the drain's reconcile
+    branch and never recorded as cancelled. Returns the cancelled `{run_id, spool_id}` pairs."""
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    directory = spool.spool_dir(str(root))
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(spool.PENDING_SUFFIX)]
+    except OSError:
+        return []
+    cancelled = []
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            header, payload = spool.read_entry(path)
+            args = ((json.loads(payload).get("tool_input") or {}).get("args")) or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not header.get("recovery_event") or not str(header.get("reason") or "").startswith(SOURCE + ":"):
+            continue
+        run_id, sizing = args.get("resume_run_id"), args.get("sizing")
+        if not isinstance(run_id, str) or header.get("fire_indeterminate"):
+            continue
+        hold = _run_hold(root, run_id)
+        if hold is None:
+            continue
+        try:
+            if (record_dir(root, run_id) / "recovery-launch.jsonl").exists():
+                continue
+        except ValueError:
+            continue
+        spool_id = name[: -len(spool.PENDING_SUFFIX)]
+        reason = f"held: run {run_id} is held by {hold.holder_session}; releases when: {hold.release_condition}"
+        try:
+            if not spool.withdraw(str(root), spool_id, reason, by="hook")["withdrawn"]:
+                continue
+        except (OSError, ValueError):
+            continue
+        stem = Path(_norm(sizing)).stem if isinstance(sizing, str) and sizing else run_id
+        repo.sizings.setdefault(stem, {})["refire_cancelled_held"] = {
+            "run": run_id, "spool_id": spool_id, "reason": reason[:400], "at": now,
+        }
+        repo.touch_state()
+        cancelled.append({"run_id": run_id, "spool_id": spool_id})
+    return cancelled
 
 
 def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: list, spooled: set) -> None:
@@ -1219,7 +1402,81 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
         return held is not None and held[0] == cause
     if cause == "landed-not-closed":
         return landed_work(main, run_id, info.get("plan"))
+    if cause == DIVERGED_REF_CAUSE:
+        state = _land_ref_state(main, run_id)
+        return None if state == "unknown" else state == "diverged"
+    if cause == SILENT_REFIRE_CAUSE:
+        return True
     return False
+
+
+def _land_ref_state(main: Path, run_id: str) -> str:
+    """`diverged`, `unknown` (the check could not answer) or `clear`: the land ref's state against its upstream now."""
+    from coordinator_core.ops.dispatch_emit import upstream_behind
+
+    try:
+        state = upstream_behind.check(main, run_id).state
+    except Exception:  # noqa: BLE001 -- an unanswerable check never suppresses a refire
+        return "unknown"
+    if state == upstream_behind.DIVERGED:
+        return "diverged"
+    return "unknown" if state == upstream_behind.UNKNOWN else "clear"
+
+
+def _diverged_halt_suppressed(
+    repo: _Repo, main: Path, stem: str, run_id: str, sizing: Optional[str], sstate: dict, halted: str, text: str,
+    summary: dict, now: float,
+) -> bool:
+    """True when `run_id` halted on a diverged land ref and the land ref is still diverged: the refire is withheld, the
+    reason is recorded on the sizing's queue record (`suppressed`) and a `diverged-ref` notice names the reconcile
+    route. A halt of another kind, or a land ref no longer diverged, is False and refires as before."""
+    if not _DIVERGED_HALT.search(f"{halted} {text}"):
+        return False
+    if _land_ref_state(main, run_id) != "diverged":
+        if sstate.pop("suppressed", None) is not None:
+            repo.touch_state()
+        return False
+    from coordinator_core.ops.dispatch_emit import upstream_behind
+
+    verdict = upstream_behind.check(main, run_id)
+    route = ((verdict.remedy or {}).get("next_action")) or "reconcile the land ref in the run's isolated checkout"
+    reason = (
+        f"land ref {verdict.ahead or '?'} ahead of and {verdict.behind or '?'} behind {verdict.upstream or 'its upstream'}"
+        f"; no automatic refire until it is reconciled in the run's isolated checkout"
+    )
+    record = {"run": run_id, "cause": DIVERGED_REF_CAUSE, "reason": reason}
+    if sstate.get("suppressed") != {**record, "at": (sstate.get("suppressed") or {}).get("at", now)}:
+        sstate["suppressed"] = {**record, "at": now}
+        repo.touch_state()
+    line = f"ask {stem} run {run_id} ended without landing ({text}); the engine holds its refire: {reason}. Instead: {route}"
+    key = f"{stem}|{run_id}|{DIVERGED_REF_CAUSE}"
+    _enqueue_notice(repo, key, stem, run_id, DIVERGED_REF_CAUSE, "unlanded_ask_diverged_ref", line, summary)
+    _record_wait_status(repo, key, halted, sizing, reason, "dispatch", (record_dir_of(main, run_id) / _HALTED_FILE).as_posix())
+    return True
+
+
+def record_dir_of(main: Path, run_id: str) -> Path:
+    """The run's record dir (the halt record the suppression names as its evidence)."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    return record_dir(main, run_id)
+
+
+def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, summary: dict, now: float) -> None:
+    """Notice, once per attempt, a refire queued for `run_id` that has produced no successor run `SUCCESSOR_DEADLINE_S`
+    after it was queued: the run is still the newest of its sizing, so no successor fire id exists."""
+    published = sstate.get("published")
+    queued_at = float(sstate.get("last_refire_at") or 0.0)
+    if not (isinstance(published, list) and published and published[0] == run_id and queued_at):
+        return
+    if now - queued_at < SUCCESSOR_DEADLINE_S:
+        return
+    attempt = int(sstate.get("attempts") or 0)
+    line = (
+        f"ask {stem} run {run_id}: the engine queued a refire (attempt {attempt}) {int(now - queued_at)}s ago and no "
+        f"successor fire id exists. Instead: read the spool entry and the bridge for that sizing, then refire by hand."
+    )
+    _enqueue_notice(repo, f"{stem}|{run_id}|{SILENT_REFIRE_CAUSE}|{attempt}", stem, run_id, SILENT_REFIRE_CAUSE, "unlanded_ask_silent_refire", line, summary)
 
 
 def _successor_live(repo: _Repo, main: Path, run_id: str, summary: dict, now: float, tokens: list) -> bool:
@@ -1293,7 +1550,9 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
         if keep and repo.settled.get(run_id):
             keep = False
         stop = _fresh_stop(main, run_id, summary) if keep else None
-        if stop:
+        if stop in (HELD, HOLD_UNREADABLE):
+            keep = False
+        elif stop:
             repo.settled[run_id] = stop
             keep = False
         if keep and sizing:
@@ -1389,6 +1648,8 @@ def _tick_body(root: Path, now: float) -> list:
         cands = cands[at:] + cands[:at]
     spent_from = _cpu_clock()
 
+    for cancelled in _cancel_held_refires(repo, main, now):
+        actions.append({"action": "cancel-held", **cancelled})
     sizings_spooled, ours_outstanding, recovering = _spooled(main)
     flags = {f["run_id"]: f for f in pending_oracle.open_flags(main) if isinstance(f.get("run_id"), str)}
     tokens = run_token.held_records(main)
@@ -1425,10 +1686,34 @@ def _tick_body(root: Path, now: float) -> list:
                 continue
         evaluated += 1
         stop = _fresh_stop(main, run_id, summary)
+        if stop == HELD:
+            if _record_held(repo, stem, run_id, _run_hold(main, run_id), now):
+                actions.append({"action": "held", "run_id": run_id, "sizing": sizing})
+            continue
+        if stop == HOLD_UNREADABLE:
+            if _record_hold_unreadable(repo, stem, run_id, _hold_state(main, run_id).detail, now):
+                actions.append({"action": HOLD_UNREADABLE, "run_id": run_id, "sizing": sizing})
+            continue
         if stop:
             repo.settled[run_id] = stop
             repo.touch_state()
             continue
+        research, research_state = None, None
+        if sizing:
+            research = _research_run_of(main, run_id, sizing, _sizing_info(main, sizing) or {})
+            research_state = _hold_state(main, research) if research else None
+        if research_state is not None and research_state.kind == run_hold.ACTIVE:
+            if _record_held(repo, stem, run_id, research_state.hold, now, via=research):
+                actions.append({"action": "held", "run_id": run_id, "sizing": sizing})
+            continue
+        if research_state is not None and research_state.kind == run_hold.UNREADABLE:
+            if _record_hold_unreadable(repo, stem, run_id, research_state.detail, now, via=research):
+                actions.append({"action": HOLD_UNREADABLE, "run_id": run_id, "sizing": sizing})
+            continue
+        for stale in ("held", "hold_unreadable"):
+            if sstate.get(stale, {}).get("run") == run_id:
+                del sstate[stale]
+                repo.touch_state()
         if sizing:
             info = _sizing_info(main, sizing)
             if info is not None and info["status"] in _STOP_SIZINGS:
@@ -1483,6 +1768,10 @@ def _tick_body(root: Path, now: float) -> list:
                 "Instead: re-submit the ask."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|no-sizing", stem, run_id, "no-sizing", "unlanded_ask_no_sizing", line, summary)
+            continue
+        _report_silent_refire(repo, stem, run_id, sstate, summary, now)
+        if _diverged_halt_suppressed(repo, main, stem, run_id, sizing, sstate, halted, text, summary, now):
+            actions.append({"action": "suppressed", "run_id": run_id, "sizing": sizing, "reason": DIVERGED_REF_CAUSE})
             continue
         if sizing in sizings_spooled:
             continue
@@ -1603,10 +1892,13 @@ def _tick_body(root: Path, now: float) -> list:
             ours_outstanding = ours_outstanding or old
             action = "resume" if pause_cause else "gate-refire" if gate_cleared else "refire"
             actions.append({"action": action, "run_id": run_id, "sizing": sizing, "attempt": attempt})
+    refused = _reconcile_refused_refires(repo, main, sizings_spooled)
     for notice_key, entry in list(repo.notified.items()):
         run_id = entry["run"]
         summary = repo.runs.get(run_id)
         cause = entry.get("cause")
+        if cause == "refired" and run_id in refused:
+            entry["rem"] = 1
         obsolete_refire = cause == "refired" and (entry.get("rem") or run_id not in recovering)
         stopped = repo.settled.get(run_id) or (summary is not None and _ended_kind(summary) is None)
         if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent", "landed", "shipped")):
@@ -1616,6 +1908,49 @@ def _tick_body(root: Path, now: float) -> list:
     actions += _notify(repo, now) if repo.notified else []
     repo.save()
     return actions
+
+
+def _reconcile_refused_refires(repo: _Repo, root: Path, active: set) -> dict:
+    """Record each withdrawn refire entry of ours in `state.json` (`sizings[stem]["refire_refused"]`) and return
+    `{run_id: reason}`, so a refused queued refire never reads as a pending one.
+
+    The `refired` notice of such a run is retired by the caller; the durable record names the withdrawal reason
+    (a `SizingFireRefused` text rides in the drain's `unfireable:` reason). An entry still pending or claimed
+    is not refused and is left alone; a sizing in `active` (a later entry outstanding) keeps no refusal record.
+    Returns `{run_id: withdraw reason}`."""
+    from coordinator_core.ask_spool import record as spool
+
+    directory = spool.spool_dir(str(root))
+    try:
+        names = [n for n in os.listdir(directory) if n.endswith(spool.WITHDRAWN_SUFFIX)]
+    except OSError:
+        return {}
+    out: dict = {}
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            header, payload = spool.read_entry(path)
+            args = ((json.loads(payload).get("tool_input") or {}).get("args")) or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not header.get("recovery_event") or not str(header.get("reason") or "").startswith(SOURCE + ":"):
+            continue
+        run_id, sizing = args.get("resume_run_id"), args.get("sizing")
+        reason = str(header.get("withdraw_reason") or "").strip()
+        if not isinstance(run_id, str) or not isinstance(sizing, str) or not reason:
+            continue
+        stem = Path(_norm(sizing)).stem
+        if _norm(sizing) in active:
+            if repo.sizings.get(stem, {}).pop("refire_refused", None) is not None:
+                repo.touch_state()
+            continue
+        out[run_id] = reason
+        record = {"run_id": run_id, "reason": reason[:400], "spool_id": name[: -len(spool.WITHDRAWN_SUFFIX)]}
+        sstate = repo.sizings.setdefault(stem, {})
+        if sstate.get("refire_refused") != record:
+            sstate["refire_refused"] = record
+            repo.touch_state()
+    return out
 
 
 def _quiet_after() -> float:

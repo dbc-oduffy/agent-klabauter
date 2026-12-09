@@ -383,3 +383,57 @@ def test_blank_ask_pre_planning_prompt_demands_ue_store_query_only_for_a_declare
     assert "ask: " in prompt
     kept = legs._pre_prompt_js("REPO", "the task text", "RUNDIR")
     assert "the task text" in kept
+
+
+def _compose_blank_ask(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ue: bool, prompt: str) -> str:
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug")])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: ue)
+    monkeypatch.setattr("coordinator_core.ue_project_detection.declared_ue", lambda _root: ue)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "load_sizing_effective", lambda *_a, **_k: {})
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    staged: dict = {}
+    script = ask_compose.compose_ask_script(
+        repo_root="REPO", prompt=prompt, sizing_rel=None if prompt else "state/sizings/s.yaml", run_id="run-1",
+        session_id=None, script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=False, staged_out=staged, **_STUB_KW,
+    )
+    return script + "\n" + "\n".join(str(v) for v in staged.values())
+
+
+@pytest.mark.parametrize("ue", [True, False])
+def test_composed_blank_ask_script_orders_ue_store_query_and_miss_envelope_record_only_for_a_declared_ue_repo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ue: bool
+) -> None:
+    script = _compose_blank_ask(monkeypatch, tmp_path, ue, "")
+    assert ("ue-store-queries.json" in script) is ue
+    assert ("empty or miss envelopes included" in script) is ue
+    assert (legs.BLANK_ASK_NOTE in script) is True
+
+
+def test_composed_pre_planning_prompt_keeps_the_task_text_beside_the_ue_store_query_duty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = _compose_blank_ask(monkeypatch, tmp_path, True, "wire the grapple hook")
+    assert "wire the grapple hook" in script
+    assert "ue-store-queries.json" in script
+    assert legs.BLANK_ASK_NOTE not in script
+
+
+def _no_change_re() -> re.Pattern[str]:
+    body, flags = ask_compose._NO_CHANGE_REPLY_JS[1:].rsplit("/", 1)
+    return re.compile(body, (re.I if "i" in flags else 0) | (re.M if "m" in flags else 0))
+
+
+@pytest.mark.parametrize("reply", [
+    "I made no changes; the row was already served.",
+    "- Produced no edits",
+    "Nothing to change here.",
+    "Files changed: none",
+])
+def test_no_change_reply_regex_matches_a_reply_that_records_no_change(reply: str) -> None:
+    assert _no_change_re().search(reply)
+
+
+def test_no_change_reply_regex_ignores_prose_that_only_mentions_it() -> None:
+    reply = "DONE: r1\nImplemented the parser, which now ships a path with no change to callers.\nFiles changed: a.py"
+    assert not _no_change_re().search(reply)

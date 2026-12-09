@@ -321,6 +321,27 @@ def stamp_token(stamp_bytes: bytes) -> str:
     return _sha1(b"engine-stamp:" + stamp_bytes).hexdigest()[:16]
 
 
+TOKEN_DERIVATION_SOURCE_HEAD = "_engine_source_head"
+TOKEN_DERIVATION_LEGACY_STAMP = "_engine_stamp"
+
+TOKEN_SKEW_REMEDY = "re-run the door/forwarder install so the bridge and server come from one build"
+
+
+def legacy_stamp_token(repo_root: Optional[Path] = None) -> Optional[str]:
+    """The token an older bridge derives from `_engine_stamp` bytes, or None
+    when the stamp is absent/empty or yields the same token as
+    `compute_client_token` (nothing distinguishes a legacy client)."""
+    root = Path(repo_root) if repo_root is not None else _default_engine_clone()
+    stamp = read_engine_stamp_bytes(root)
+    if not stamp:
+        return None
+    legacy = stamp_token(stamp)
+    try:
+        return None if legacy == compute_client_token(root) else legacy
+    except UnstampedEngineRootError:
+        return legacy
+
+
 #: Set only on a handover successor's spawn, `"<successor token>:<superseded token>"`. While the
 #: live source-head record still yields the superseded token, `compute_client_token` returns the successor's
 #: token in that process, so the successor binds and serves its own generation before the stamp
@@ -1033,6 +1054,40 @@ def build_skew_response(request_id, server_sha: Optional[str], client_token: str
             "code": ENGINE_SKEW,
             "message": "engine skew: this warm server is running stale source",
             "data": {"server_sha": server_sha, "client_token": client_token},
+        },
+    }
+
+
+def build_token_skew_response(
+    request_id,
+    *,
+    client_token: str,
+    server_token: str,
+    client_derivation: str,
+    server_derivation: str,
+) -> dict:
+    """JSON-RPC 2.0 error envelope for a client whose token derives from a
+    different identity record than the server's -- `ENGINE_TOKEN_SKEW`
+    (-32011). The message starts "token-skew:"; `data` names both tokens, both
+    derivations and the `remedy`."""
+    from coordinator_core.warm.client import ENGINE_TOKEN_SKEW
+
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {
+            "code": ENGINE_TOKEN_SKEW,
+            "message": (
+                f"token-skew: client token derives from {client_derivation}, "
+                f"server token from {server_derivation}; {TOKEN_SKEW_REMEDY}"
+            ),
+            "data": {
+                "client_token": client_token,
+                "server_token": server_token,
+                "client_derivation": client_derivation,
+                "server_derivation": server_derivation,
+                "remedy": TOKEN_SKEW_REMEDY,
+            },
         },
     }
 

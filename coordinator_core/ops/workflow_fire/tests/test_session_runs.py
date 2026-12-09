@@ -573,7 +573,7 @@ def test_fire_outcome_reads_the_exited_record_only(record, expected):
     assert fire_outcome(record) == expected
 
 
-def test_fire_records_by_run_picks_the_newest_fire_and_follows_registry_changes(tmp_path, registry):
+def test_fire_records_by_run_types_two_records_as_ambiguous_and_follows_registry_changes(tmp_path, registry):
     from coordinator_core.ops.workflow_fire.session_runs import fire_records_by_run
 
     put(registry, "old", run_id="r1", started_at="2026-01-01T00:00:00+00:00", state="exited", exit_code=1)
@@ -581,7 +581,9 @@ def test_fire_records_by_run_picks_the_newest_fire_and_follows_registry_changes(
     put(registry, "other", run_id="r2")
     put(registry, "no-run")
     index = fire_records_by_run(tmp_path)
-    assert index["r1"]["fire_id"] == "new" and set(index) == {"r1", "r2"}
+    assert index["r1"].status == "ambiguous" and index["r1"].record is None
+    assert index["r1"].candidates == ("new", "old") and set(index) == {"r1", "r2"}
+    assert index["r2"].status == "unique" and index["r2"].record["fire_id"] == "other"
     put(registry, "newer", run_id="r3")
     assert "r3" in fire_records_by_run(tmp_path)
 
@@ -600,11 +602,11 @@ def test_fire_records_by_run_sees_a_replace_that_leaves_the_directory_mtime_unch
     from coordinator_core.ops.workflow_fire.session_runs import fire_records_by_run
 
     put(registry, "f1", run_id="r1")
-    assert fire_records_by_run(tmp_path)["r1"].get("state") != "exited"
+    assert fire_records_by_run(tmp_path)["r1"].record.get("state") != "exited"
     before = registry.stat()
     put(registry, "f1", run_id="r1", state="exited", exit_code=1)
     __import__("os").utime(registry, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert fire_records_by_run(tmp_path)["r1"]["state"] == "exited"
+    assert fire_records_by_run(tmp_path)["r1"].record["state"] == "exited"
 
 
 def test_fire_records_by_run_hands_out_copies_not_the_cached_index(tmp_path, registry):
@@ -613,9 +615,9 @@ def test_fire_records_by_run_hands_out_copies_not_the_cached_index(tmp_path, reg
     put(registry, "f1", run_id="r1")
     for _ in range(2):
         index = fire_records_by_run(tmp_path)
-        index["r1"]["state"] = "poisoned"
+        index["r1"].record["state"] = "poisoned"
         index["junk"] = {}
-        assert fire_records_by_run(tmp_path)["r1"]["state"] == "running"
+        assert fire_records_by_run(tmp_path)["r1"].record["state"] == "running"
         assert "junk" not in fire_records_by_run(tmp_path)
 
 

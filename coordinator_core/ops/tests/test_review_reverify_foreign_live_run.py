@@ -95,3 +95,39 @@ def test_red_owned_by_nobody_is_not_foreign(world):
     assert out["foreign"] == []
     assert out["unattributed"] == []
     assert out["foreign_red"] == {"tests/test_nobody.py::test_d": ["tests/test_nobody.py"]}
+
+
+def test_red_green_on_the_live_tree_is_overlay_only_in_one_batched_rerun(world, monkeypatch):
+    nodes = ["tests/test_nobody.py::test_d", "tests/test_own.py::test_c"]
+    calls: list = []
+    monkeypatch.setattr(rr, "_rerun_alone", lambda _root, ids: (calls.append(list(ids)), [nodes[0]])[1])
+
+    out = _revert(world, nodes)
+
+    assert out["overlay_only"] == [nodes[0]]
+    assert len(calls) == 1 and set(calls[0]) == set(nodes)
+    assert nodes[1] not in out["overlay_only"]
+
+
+def test_owned_red_green_on_the_live_tree_leaves_owned_red(world, monkeypatch):
+    node = "tests/test_nobody.py::test_d"
+    monkeypatch.setattr(rr, "read_owned_red", lambda *_a, **_k: [node])
+    monkeypatch.setattr(rr, "ruled_pre_existing", lambda *_a, **_k: {})
+    monkeypatch.setattr(rr, "_rerun_alone", lambda _root, ids: list(ids))
+
+    live = rr.review_reverify(world, base=BASE, slice_prefix=PREFIX, session_id=SESSION, failing=[node], run_key="r")
+    assert live["overlay_only"] == [node] and live["owned_red"] == []
+
+    monkeypatch.setattr(rr, "_rerun_alone", lambda _root, _ids: [])
+    red = rr.review_reverify(world, base=BASE, slice_prefix=PREFIX, session_id=SESSION, failing=[node], run_key="r")
+    assert red["overlay_only"] == [] and red["owned_red"] == [node]
+
+
+def test_no_live_rerun_when_no_red_remains(world, monkeypatch):
+    node = "tests/test_nobody.py::test_d"
+    monkeypatch.setattr(rr, "_rerun_alone", lambda *_a: pytest.fail("rerun spawned with no red left"))
+
+    out = rr.review_reverify(world, base=BASE, slice_prefix=PREFIX, session_id=SESSION, failing=[node], failing_at_base=[node])
+
+    assert out["overlay_only"] == []
+    assert out["pre_existing"] == [node]

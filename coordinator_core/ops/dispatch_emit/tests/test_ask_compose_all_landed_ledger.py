@@ -67,12 +67,19 @@ run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())
 """
 
 
-def _script(monkeypatch) -> str:
+def _gate_reply(resume=_RESUME) -> dict:
+    return {
+        "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": resume,
+        "tshirt": "M", "route": "spec-dispatch", "run_id": "run-1", "stage_reply": stage_reply(_DISK),
+    }
+
+
+def _script(monkeypatch, resume=_RESUME) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
-        script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
+        script_path="scratch/warp/x.mjs", in_run_commit=True, gate_reply=_gate_reply(resume), **REVIEW_KW,
     )
 
 
@@ -80,10 +87,7 @@ def _run(script: str, *, verify=_MET, resume=_RESUME) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    gate_reply = {
-        "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": resume,
-        "tshirt": "M", "route": "spec-dispatch", "stage_reply": stage_reply(_DISK),
-    }
+    gate_reply = _gate_reply(resume)
     cfg = {
         "token": _TOKEN, "verify": verify, "commit": _LANDED, **readers_cfg(),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, "late-rows-read": {"late_rows": []}},
@@ -122,7 +126,7 @@ def test_the_all_landed_judge_prompt_omits_the_halt_diff_clause(monkeypatch: pyt
 def test_a_ledger_check_resume_keeps_the_halt_diff_clause(monkeypatch: pytest.MonkeyPatch) -> None:
     resume = {k: v for k, v in _RESUME.items() if k != RESUME_LEDGER_KIND_FIELD}
     resume.update(run_id="ask-prior", halt_sha="a" * 40)
-    out = _run(_script(monkeypatch), resume=resume)
+    out = _run(_script(monkeypatch, resume), resume=resume)
     verify = next(c for c in out["calls"] if c["label"] == "verify")["prompt"]
     assert "met on work changed since the halt commit " + "a" * 40 in verify
     assert "against the current tree: R1" in verify

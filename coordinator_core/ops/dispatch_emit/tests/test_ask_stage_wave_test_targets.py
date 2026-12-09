@@ -86,3 +86,48 @@ def test_declared_terminal_targets_preserve_wave_scope(three_wave: Path) -> None
         "0": ("pkg/tests/test_a.py",),
         "1": ("pkg/tests/test_a.py", "pkg/tests/test_b.py"),
     }
+
+
+_POSIX_MUTEX_CMD = (
+    "/opt/py/bin/python3 /repo/coordinator/bin/with-suite-mutex -- "
+    "/opt/py/bin/python3 -m pytest pkg/tests/test_x.py"
+)
+_WIN_ROOT = "".join(["Z", ":", "\\"])
+_WINDOWS_MUTEX_CMD = (
+    f"{_WIN_ROOT}py\\python.exe {_WIN_ROOT}repo\\coordinator\\bin\\with-suite-mutex.cmd -- "
+    f"{_WIN_ROOT}py\\python.exe -m pytest pkg/tests/test_x.py"
+)
+
+
+def _staged_with_sections(root: Path, sections: str):
+    (root / "pkg" / "tests" / "test_x.py").write_text("", encoding="utf-8")
+    plan = (root / PLAN_REL).read_text(encoding="utf-8")
+    head, tasks = plan.split("## Tasks", 1)
+    (root / PLAN_REL).write_text(head + sections + "\n## Tasks" + tasks, encoding="utf-8", newline="\n")
+    return stage(root, run_id="r1", plan_rel=PLAN_REL)
+
+
+@pytest.mark.parametrize("command", [_POSIX_MUTEX_CMD, _WINDOWS_MUTEX_CMD])
+def test_exit_criteria_absolute_mutex_command_is_discovered(three_wave: Path, command: str) -> None:
+    manifest = _staged_with_sections(
+        three_wave, f"\n## Exit criteria — verification\n\nRun `{command}`.\n"
+    )
+    assert manifest.test_targets == ("pkg/tests/test_x.py",)
+    assert manifest.no_test_target is None
+
+
+def test_test_surface_wins_over_exit_criteria(three_wave: Path) -> None:
+    (three_wave / "pkg" / "tests" / "test_y.py").write_text("", encoding="utf-8")
+    manifest = _staged_with_sections(
+        three_wave,
+        "\n## Test surface\n\n`python3 -m pytest pkg/tests/test_y.py`\n"
+        f"\n## Exit criteria — verification\n\n`{_POSIX_MUTEX_CMD}`\n",
+    )
+    assert manifest.test_targets == ("pkg/tests/test_y.py",)
+
+
+def test_command_under_other_section_is_not_discovered(three_wave: Path) -> None:
+    manifest = _staged_with_sections(
+        three_wave, f"\n## Notes\n\nRun `{_POSIX_MUTEX_CMD}`.\n"
+    )
+    assert "pkg/tests/test_x.py" not in manifest.test_targets

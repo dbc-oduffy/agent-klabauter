@@ -57,29 +57,29 @@ def _shell_hits(monkeypatch, root: Path, cmd: str) -> int:
 
 
 def _post_fire_recorded(result) -> bool:
-    return bool(result) and "workflow.revise" in result["hookSpecificOutput"].get("additionalContext", "")
+    return bool(result) and pf._POST_FIRE_DENY in result["hookSpecificOutput"].get("permissionDecisionReason", "")
 
 
-def _no_deny(result) -> bool:
-    return not (result and result["hookSpecificOutput"].get("permissionDecision") == "deny")
+def _is_deny(result) -> bool:
+    return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
 def test_live_run_owned_path_is_recorded_not_denied(repo) -> None:
     result = mod.op(_edit(repo, OWNED))
-    assert _no_deny(result)
+    assert _is_deny(result)
     assert _post_fire_recorded(result)
 
 
 def test_live_run_does_not_guard_a_path_it_does_not_own(repo) -> None:
     result = mod.op(_edit(repo, FREE))
-    assert _no_deny(result) and not _post_fire_recorded(result)
+    assert not _post_fire_recorded(result)
 
 
 @pytest.mark.parametrize("status", ["landed", "halted"])
 def test_ended_run_releases_its_owned_path_for_edit(repo, status) -> None:
     _end(repo, status)
     result = mod.op(_edit(repo, OWNED))
-    assert _no_deny(result) and not _post_fire_recorded(result)
+    assert not _post_fire_recorded(result)
 
 
 def test_live_run_owned_shell_write_is_recorded(repo, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -62,11 +62,11 @@ def _reply(*items):
     return "DONE: A did it\nrevise_items: " + json.dumps([{"id": i, "status": s, "evidence": "e"} for i, s in items])
 
 
-def test_a_reply_missing_n2_surfaces_n2_with_its_verbatim_text(repo, monkeypatch):  # noqa: F811
+def test_a_reply_missing_n2_surfaces_n2_with_its_staged_note_pointer(repo, monkeypatch):  # noqa: F811
     gaps = _gaps(_script(repo, monkeypatch), [{"id": "A"}], {"A": _reply(("N1", "met"))})
     assert [g["id"] for g in gaps] == ["N2"]
     assert gaps[0]["why"] == "unreported" and gaps[0]["row"] == "A"
-    assert gaps[0]["item"] == "N2: N2-MARK update the readers too\n  second line of N2"
+    assert gaps[0]["item"] == f"N2: the note quoted as `{ASK} N2` in the revise-notes file named above"
 
 
 def test_an_unmet_item_surfaces_and_a_complete_reply_passes(repo, monkeypatch):  # noqa: F811

@@ -110,6 +110,41 @@ def test_pending_agy_send_prints_queue_id(monkeypatch, capsys):
     assert rc == 0 and capsys.readouterr().out.strip() == "queued for agy-local: m1"
 
 
+def test_muse_queued_receipt_prints_queued_not_seen_never_delivered(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m1", "delivers_on": "next-prompt",
+                               "custody": "/c/m1.queued", "delivery_state": "queued-until-next-turn"},
+                 ["--to", "muse-abc", "ping"])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.startswith("queued, not seen for muse-abc: m1") and "/c/m1.queued" in out
+    assert "delivered" not in out
+
+
+@pytest.mark.parametrize("state,line", [("queued-until-next-turn", "queued, not seen for muse-abc: m"),
+                                        ("delivered-native", "handed to muse-abc: m")])
+def test_cross_box_muse_injected_true_is_handed_only_for_a_native_push_and_never_seen(monkeypatch, capsys, state, line):
+    monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {
+        "ok": True, "injected": True, "reached_session": "s1", "delivery_state": state})
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "muse-abc", "hi"])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.startswith(line) and "delivered" not in out and "seen at hook" not in out
+
+
+def test_status_reads_muse_custody_and_a_delivered_file_as_seen(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    custody = tmp_path / "unimatrix" / "muse-legs" / "custody"
+    custody.mkdir(parents=True)
+    (custody / "m-q.queued").write_text("{}")
+    (custody / "m-old.delivered").write_text("{}")
+    (custody / "m-s.stranded").write_text("{}")
+    for mid, word in (("m-q", "queued, not seen"), ("m-old", "seen at hook"), ("m-s", "not handed")):
+        assert us.main(["--status", mid]) == 0
+        out = capsys.readouterr().out
+        assert out.startswith(word) and "muse" in out and "delivered" not in out.replace("m-old.delivered", "")
+    assert us.main(["--status", "m-none"]) == 0
+    assert capsys.readouterr().out.strip() == "unknown"
+
+
 @pytest.mark.parametrize("registered", [True, False])
 def test_held_grok_send_uses_the_router_sender_binding(monkeypatch, tmp_path, capsys, registered):
     import json
@@ -152,7 +187,7 @@ def test_grok_native_receipt_reports_the_named_session(monkeypatch, capsys):
 def test_send_receipt_names_the_session_the_router_reached(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "reached": "em.macmini",
                                "reached_box": "macmini"}, ["--to", "em", "hi"])
-    assert rc == 0 and "sent to em (reached em.macmini on macmini)" in capsys.readouterr().out
+    assert rc == 0 and "sent to em (handed to em.macmini on macmini)" in capsys.readouterr().out
 
 
 def test_send_ok_with_msg_id_is_confirmed_even_without_written_marker(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -165,7 +200,7 @@ def test_send_unconfirmed_is_worded_unconfirmed_and_exits_zero_so_no_retry_block
     rc, _ = _run(monkeypatch, {"ok": True}, ["--to", "x", "hi"])
     cap = capsys.readouterr()
     assert rc == 0 and "sent to" not in cap.out
-    assert "unconfirmed" in cap.err and "may have been delivered" in cap.err
+    assert "unconfirmed" in cap.err and "may have reached it" in cap.err
     assert "not delivered" not in cap.err and "not confirmed" not in cap.err
 
 
@@ -467,7 +502,8 @@ def test_send_to_a_mirror_the_relay_delivered_is_sent(monkeypatch: pytest.Monkey
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "delivered to fe" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert rc == 0 and "handed to fe: m" in out and "delivered" not in out and "seen at hook" not in out
 
 
 def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -482,18 +518,19 @@ def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPa
 
 def test_queued_muse_send_prints_pending_condition_and_custody_path(monkeypatch, capsys):
     rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "custody": "/c/m9.queued",
-                               "delivers_on": "next-prompt"}, ["--to", "muse-leg", "ping"])
-    assert rc == 0
-    assert capsys.readouterr().out.strip() == (
-        "queued for muse-leg: m9 (delivers on the leg's next prompt; custody /c/m9.queued)")
-
-
-def test_queued_muse_send_without_custody_string_prints_custody_not_written(monkeypatch, capsys):
-    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "delivers_on": "next-prompt"},
+                               "delivers_on": "next-prompt", "delivery_state": "queued-until-next-turn"},
                  ["--to", "muse-leg", "ping"])
     assert rc == 0
     assert capsys.readouterr().out.strip() == (
-        "queued for muse-leg: m9 (delivers on the leg's next prompt; custody not written)")
+        "queued, not seen for muse-leg: m9 (delivers on the leg's next prompt; custody /c/m9.queued)")
+
+
+def test_queued_muse_send_without_custody_string_prints_custody_not_written(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "delivers_on": "next-prompt",
+                               "delivery_state": "queued-until-next-turn"}, ["--to", "muse-leg", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == (
+        "queued, not seen for muse-leg: m9 (delivers on the leg's next prompt; custody not written)")
 
 
 def test_queued_non_muse_send_keeps_bare_line_even_with_a_custody_key(monkeypatch, capsys):
@@ -650,23 +687,23 @@ def test_list_prints_pending_for_a_far_mirrored_pending_agy_row_projected_by_age
     assert rc == 0 and rows == {row["name"]: ("farbox", "no", "pending")}
 
 
-def test_send_over_a_mirror_only_forward_says_mirrored_not_delivered_and_no_reached(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_send_over_a_mirror_only_forward_says_handed_never_seen_and_no_reached(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"side": "mirror-out", "ok": True, "transport": "push", "reached": "fe"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "reached": "fe", "reached_box": "gipsy"},
                  ["--to", "fe", "hi"])
     cap = capsys.readouterr()
-    assert rc == 0 and "mirrored, not delivered: fe" in cap.out
+    assert rc == 0 and "handed to fe: m; the relay's mirror socket" in cap.out and "delivered" not in cap.out
     assert "reached" not in cap.out and "sent to" not in cap.out
 
 
-def test_send_to_a_mirror_a_bridge_delivered_keeps_its_reached_note(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_send_to_a_mirror_a_bridge_handed_off_keeps_its_session_and_box_note(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "machine-a", "transport": "ssh", "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "reached": "fe", "reached_box": "machine-a"},
                  ["--to", "fe", "hi"])
     out = capsys.readouterr().out
-    assert rc == 0 and "delivered to fe (reached fe on machine-a)" in out and "mirrored" not in out
+    assert rc == 0 and "handed to fe: m (handed to fe on machine-a)" in out and "mirrored" not in out
 
 
 def test_send_whose_reader_had_not_drained_carries_the_relay_advisory(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -674,7 +711,7 @@ def test_send_whose_reader_had_not_drained_carries_the_relay_advisory(monkeypatc
     adv = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "advisory": adv, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and f"delivered to fe{us._route_note({})} [{adv}]" in capsys.readouterr().out
+    assert rc == 0 and f"handed to fe: m{us._route_note({})} [{adv}]" in capsys.readouterr().out
 
 
 def test_send_to_a_mirror_with_no_recorded_outcome_is_undelivered_and_exits_one(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -689,12 +726,12 @@ def test_send_to_a_mirror_with_no_recorded_outcome_is_undelivered_and_exits_one(
 
 def test_a_refused_row_says_not_enqueued_and_an_unconfirmed_row_says_unknown(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    for row, state in (({"ok": False, "error": "relay: target mismatch"}, "not enqueued"),
+    for row, state in (({"ok": False, "error": "relay: target mismatch"}, "not_handed"),
                        ({"ok": False, "error": "ssh exit 255: x; far write unconfirmed; check", "unconfirmed": True}, "unknown")):
         monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt, row=row: row)
         rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
         assert rc == 1 and f"receiver enqueue: {state}" in capsys.readouterr().err
-    assert us.enqueue_state({"ok": True}) == "enqueued" and us.enqueue_state(None) == "unknown"
+    assert us.enqueue_state({"ok": True}) == "handed" and us.enqueue_state(None) == "unknown"
 
 
 def test_a_far_codex_steer_loss_does_not_signal_retry(monkeypatch, capsys):
@@ -715,11 +752,11 @@ def test_a_far_row_with_no_native_receipt_is_unknown_never_not_enqueued(monkeypa
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: row)
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
     cap = capsys.readouterr()
-    assert rc == 1 and "receiver enqueue: unknown" in cap.err and "not enqueued" not in cap.err
+    assert rc == 1 and "receiver enqueue: unknown" in cap.err and "not_handed" not in cap.err
     assert cap.err.startswith("delivery unconfirmed:") and "undelivered" not in cap.err
     assert "a retry may duplicate" in cap.err
     refusal = {"ok": False, "error": "delivery failed: not-receiving: Muse leg not live"}
-    assert us.enqueue_state(refusal) == "not enqueued"
+    assert us.enqueue_state(refusal) == "not_handed"
 
 
 def test_hostless_mirror_rows_still_count_as_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -826,14 +863,14 @@ def test_a_mirror_unmirrored_during_the_send_still_reports_the_bridges_failed_ro
 def test_a_mirror_unmirrored_during_the_send_still_confirms_the_bridges_ok_row(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _mirror_unmirrored_by_the_send(monkeypatch, tmp_path, {"ok": True, "injected": True, "reached_session": "s1"})
     assert us.main(["--to", "grp", "hi"]) == 0
-    assert "delivered to grp" in capsys.readouterr().out
+    assert "handed to grp:" in capsys.readouterr().out
 
 
 def test_sent_and_undelivered_lines_name_the_recorded_box_and_transport(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "macmini", "transport": "tunnel", "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "delivered to fe [box macmini, transport tunnel]" in capsys.readouterr().out
+    assert rc == 0 and "handed to fe: m [box macmini, transport tunnel]" in capsys.readouterr().out
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": False, "error": "boom", "box": "macmini", "transport": "ssh"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
     assert rc == 1 and "undelivered: fe: boom [box macmini, transport ssh]" in capsys.readouterr().err
@@ -843,7 +880,7 @@ def test_a_row_from_an_older_bridge_prints_box_unknown(monkeypatch: pytest.Monke
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "delivered to fe [box unknown]" in capsys.readouterr().out
+    assert rc == 0 and "handed to fe: m [box unknown]" in capsys.readouterr().out
 
 
 def test_settle_wait_outlasts_the_bridges_far_leg() -> None:
@@ -1007,7 +1044,7 @@ def test_list_alive_for_a_far_row_is_unknown_without_a_fresh_relay_stamp(monkeyp
         assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unknown"
     for vendor in ("vibe", "mistral"):
         assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unverified"
-    assert _alive_for(monkeypatch, capsys, "claude", "far-fresh", this_box=False) == "yes"
+    assert _alive_for(monkeypatch, capsys, "claude", "far-fresh", this_box=False) == "unknown"
 
 
 def _vibe_lock(tmp_path: Path, pid: int, held: bool, monkeypatch) -> None:
@@ -1194,9 +1231,9 @@ def test_muse_route_is_the_roster_name_of_the_ancestor_root(monkeypatch, tmp_pat
 def test_enqueue_state_no_native_receipt_is_unknown_and_a_plain_refusal_is_not_enqueued() -> None:
     unconfirmed = {"ok": False, "error": f"relay: delivery to p {us.NO_NATIVE_RECEIPT}"}
     assert us.enqueue_state(unconfirmed) == "unknown"
-    assert us.enqueue_state({"ok": False, "error": "relay: refused by far router"}) == "not enqueued"
+    assert us.enqueue_state({"ok": False, "error": "relay: refused by far router"}) == "not_handed"
     assert us.enqueue_state({"ok": False, "unconfirmed": True, "error": "ssh broke"}) == "unknown"
-    assert us.enqueue_state({"ok": True}) == "enqueued"
+    assert us.enqueue_state({"ok": True}) == "handed"
     assert us.enqueue_state(None) == "unknown"
 
 

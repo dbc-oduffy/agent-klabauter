@@ -26,6 +26,18 @@ def _is_post_publish(row: Dict[str, Any]) -> bool:
     return _POST_PUBLISH_RE.search(text) is not None
 
 
+_QUOTED_RE = re.compile(r'"[^"\n]*"|`[^`\n]*`|“[^”\n]*”')
+
+
+def _acceptance_witness(acceptance: str, post: Set[str]) -> Optional[str]:
+    """The post-publish id `acceptance` names by explicit phrasing ("after C5", "depends on C5"), else None."""
+    text = _QUOTED_RE.sub(" ", acceptance)
+    for p in sorted(post):
+        if re.search(rf"\b(?:after|depends?\s+on)\s+{re.escape(p)}(?![\w-])", text, re.IGNORECASE):
+            return p
+    return None
+
+
 def _edge_ids(row: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     edges = row.get("depends_on")
@@ -55,7 +67,7 @@ def _reaches_post_publish(
 
 def coupling_findings(rows: Iterable[Any]) -> List[Dict[str, Any]]:
     """Findings for each open non-em row whose ``depends_on`` reaches (transitively) a
-    post-publish em row, or whose ``acceptance`` names one by id. Pure: reads only ``rows``."""
+    post-publish em row, or whose ``acceptance`` states one by explicit phrasing ("after C5", "depends on C5"). Pure: reads only ``rows``."""
     dict_rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]
     by_id = {r["id"]: r for r in dict_rows}
     post = {r["id"] for r in dict_rows if _is_post_publish(r)}
@@ -67,11 +79,7 @@ def coupling_findings(rows: Iterable[Any]) -> List[Dict[str, Any]]:
             continue
         witness = _reaches_post_publish(row["id"], by_id, post)
         if witness is None:
-            acceptance = str(row.get("acceptance") or "")
-            witness = next(
-                (p for p in sorted(post) if re.search(rf"(?<![\w-]){re.escape(p)}(?![\w-])", acceptance)),
-                None,
-            )
+            witness = _acceptance_witness(str(row.get("acceptance") or ""), post)
         if witness is None:
             continue
         findings.append({

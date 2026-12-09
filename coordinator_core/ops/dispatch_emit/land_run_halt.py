@@ -804,6 +804,24 @@ def _peer_only_after_checkpoint(
         return set()
 
 
+def _owed_proofs(repo_root: Path, halted: dict, params: dict, done_ids: set) -> list:
+    """``[{id, recheck}]`` of the installed-build proof rows a qualifying halt owes (see
+    ``halt_owed_proof.owed_proof_only``), else ``[]``. Reads the halt's contained plan; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halt_owed_proof
+
+        plan_rel = halted.get(HALT_PLAN_FIELD)
+        if not isinstance(plan_rel, str) or not plan_rel or Path(plan_rel).is_absolute():
+            return []
+        plan_path = contained_path(repo_root / plan_rel, [repo_root])
+        if plan_path is None:
+            return []
+        plan_text = Path(plan_path).read_text(encoding="utf-8")
+        return halt_owed_proof.owed_proof_only(halted, plan_text, params.get("run_outcome"), frozenset(done_ids)) or []
+    except Exception:  # noqa: BLE001 -- an unreadable plan owes nothing and lands nothing
+        return []
+
+
 def _land(
     worktree_root: Path, repo_root: Path, params: dict, run_id: str, record_dir_rel: str, halted: dict
 ) -> dict:
@@ -844,7 +862,9 @@ def _land(
     owner: dict = {}  # declared path -> owning chunk id, first declarer wins
     cache: dict = {}
     inband = row_returns.inband_reports(params)
+    done_ids: set = set()
     for chunk in done_chunks(root, params):
+        done_ids.add(chunk.id)
         row_returns.seed_report_cache(root, [chunk], inband, cache)
         for path in [*chunk.paths, *_own_prefix_files(root, chunk, cache)]:
             owner.setdefault(path, chunk.id)
@@ -968,13 +988,20 @@ def _land(
     land_deadline.check("land_run_halt._land.integrity")
     # A halt commit carries no product: a resumed run lands it, and its bytes may be a peer's.
     unexecuted = unexecuted_withholds(root, params.get("script_path"), halted, record_dir_rel, inband)
-    withheld.update({p: unexecuted.get(p, HALT_RECORD_ONLY) for p in product + removed if p not in withheld})
-    paths = paths + art_paths
-    deleted = deleted + art_deleted
+    owed_proofs = _owed_proofs(repo_root, halted, params, done_ids)
+    landing = (
+        {p for p in product + removed if p not in withheld and p not in unexecuted} if owed_proofs else set()
+    )
+    withheld.update({
+        p: unexecuted.get(p, HALT_RECORD_ONLY) for p in product + removed if p not in withheld and p not in landing
+    })
+    paths = paths + art_paths + [p for p in product if p in landing]
+    deleted = deleted + art_deleted + [p for p in removed if p in landing]
     # Final allowlist, applied to the commit's whole path list: own record-dir files or a run-doc class.
     stray = {
         p: HALT_RECORD_ONLY for p in (*paths, *deleted)
         if not p.startswith(record_dir_rel + "/") and artifacts.class_of(p) not in run_artifacts.HALT_LANDABLE_CLASSES
+        and p not in landing
     }
     withheld.update(stray)
     paths = [p for p in paths if p not in stray]
@@ -1082,7 +1109,13 @@ def _land(
             return _defer_on_peer_merge(root, repo_root, run_id, params, base, raced_owner)
         return _error(str(exc), refused="commit-refused", **base)
     _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
-    out: dict = {"committed": True, "sha": outcome.sha, "error": None, "refused": None, **peer_held_by, **baton_reply, **kept_reply, **sync_report(outcome)}
+    owed_reply: dict = {}
+    if owed_proofs and landing:
+        from coordinator_core.ops.dispatch_emit import land_run
+
+        land_run.record_post_land_proofs(repo_root, run_id, plan_rel or halted.get(HALT_PLAN_FIELD), owed_proofs)
+        owed_reply = {"owed_post_land_proofs": [p["id"] for p in owed_proofs]}
+    out: dict = {"committed": True, "sha": outcome.sha, "error": None, "refused": None, **peer_held_by, **baton_reply, **kept_reply, **owed_reply, **sync_report(outcome)}
     left_over = run_artifacts.residue(artifacts, changed - set(paths) - set(deleted), paths + deleted, withheld)
     if left_over:
         out["run_artifact_residue"] = left_over

@@ -19,6 +19,7 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(_mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(leaf, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
+    monkeypatch.setattr(leaf, "_outside_session_repo", lambda payload, file_path: False)
     monkeypatch.setattr(_mod, "_session_sizing_state", lambda payload, sid: (False, False))
     monkeypatch.setattr(leaf, "_session_sizing_state", lambda payload, sid: (False, False))
     monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)

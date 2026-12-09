@@ -211,3 +211,63 @@ def test_bridge_imports_no_coordinator_core_module(engine, tmp_path):
     assert _degraded(proc.stdout)
     imported = [line.rpartition("|")[2].strip() for line in proc.stderr.splitlines() if "|" in line]
     assert [name for name in imported if name.startswith("coordinator_core")] == []
+
+
+def _message(proc) -> str:
+    return json.loads(proc.stdout)["systemMessage"]
+
+
+def test_new_bridge_new_server_succeeds(engine, tmp_path):
+    root, token = engine
+    output = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "ctx"}}
+    server = FakeServer(root, token, {"jsonrpc": "2.0", "id": 1, "result": {"output": output}})
+    proc = run_bridge(root, event="Stop", cwd=tmp_path)
+    server.thread.join(5)
+    assert proc.returncode == 0 and json.loads(proc.stdout) == output
+
+
+def test_old_derivation_bridge_gets_typed_token_skew_under_deadline(engine, tmp_path):
+    from coordinator_core.warm import skew
+    root, new_token = engine
+    # A bridge on the old derivation yields the legacy token: its source-head bytes hash like the stamp's.
+    (root / "coordinator_core" / "_engine_source_head").write_bytes(STAMP)
+    legacy_token = skew.stamp_token(STAMP)
+    assert legacy_token != new_token
+    reply = skew.build_token_skew_response(
+        1, client_token=legacy_token, server_token=new_token,
+        client_derivation=skew.TOKEN_DERIVATION_LEGACY_STAMP, server_derivation=skew.TOKEN_DERIVATION_SOURCE_HEAD)
+    server = FakeServer(root, legacy_token, reply)
+    started = time.monotonic()
+    proc = run_bridge(root, cwd=tmp_path)
+    elapsed = time.monotonic() - started
+    server.thread.join(5)
+    message = _message(proc)
+    assert proc.returncode == 0 and _degraded(proc.stdout)
+    assert message.startswith("coordinator-external-session: degraded: token-skew: ")
+    assert f"bridge {legacy_token}(_engine_stamp) vs server {new_token}(_engine_source_head)" in message
+    assert f"remedy: {skew.TOKEN_SKEW_REMEDY}" in message
+    assert message.split("degraded: ", 1)[1] in proc.stderr
+    assert "late-response" not in message
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("coordinator_external_session_bridge", BRIDGE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    from coordinator_core.warm.client import ENGINE_TOKEN_SKEW
+    assert module.ENGINE_TOKEN_SKEW == ENGINE_TOKEN_SKEW
+    assert module.TOKEN_SKEW_REMEDY == skew.TOKEN_SKEW_REMEDY
+    assert module.DERIVATION_SOURCE_HEAD == skew.TOKEN_DERIVATION_SOURCE_HEAD
+    assert module.DERIVATION_LEGACY_STAMP == skew.TOKEN_DERIVATION_LEGACY_STAMP
+    # The in-process import above is after the timed subprocess: the typed reply, not the deadline, ended the dial.
+    assert elapsed < module.DEADLINE_SECS + 1.0
+
+
+def test_matching_bridge_slow_handler_is_late_response(engine, tmp_path):
+    root, token = engine
+    server = FakeServer(root, token, None)
+    proc = run_bridge(root, cwd=tmp_path)
+    server.thread.join(10)
+    message = _message(proc)
+    assert proc.returncode == 0
+    assert message.startswith("coordinator-external-session: degraded: late-response: ")
+    assert "token-skew" not in message
+    assert "late-response: no warm response within" in proc.stderr

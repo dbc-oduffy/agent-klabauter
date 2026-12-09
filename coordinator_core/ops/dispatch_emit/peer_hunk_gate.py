@@ -27,9 +27,13 @@ only at module top (land_run cold-import pin); the readers are imported lazily.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Iterator, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import land_deadline
 
@@ -50,29 +54,164 @@ def _norm(path: object) -> str:
     return text
 
 
-def _plan_spine_writes(root: Path, plan_rel: str) -> set:
-    """`writes` of every row in `plan_rel`'s spine. Empty when the plan file or spine block is absent;
-    raises when the spine is malformed or unparseable."""
-    import yaml
+#: The landing's wanted paths while `co_declared_peer_holds` reads sibling spines; None reads whole spines.
+_WANTED: ContextVar[Optional[frozenset]] = ContextVar("peer_hunk_gate_wanted", default=None)
 
-    from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
-    from coordinator_core.frontmatter.yaml_load import SAFE_LOADER as loader
+#: `(blob_sha, wanted)` -> rows-touching-wanted writes (or the parse exception) for reads outside a release scope.
+_BLOB_SPINES: "OrderedDict[tuple, object]" = OrderedDict()
+_BLOB_SPINES_MAX = 512
 
-    out: set = set()
+
+@contextmanager
+def _spine_wanted(wanted: Iterable[str]) -> Iterator[None]:
+    """Bind `wanted` so `_sibling_spines` reads only the rows touching those paths."""
+    token = _WANTED.set(frozenset(wanted))
     try:
-        located = locate_fenced_block((root / plan_rel).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return out
+        yield
+    finally:
+        _WANTED.reset(token)
+
+
+def _row_writes(row: object) -> set:
+    writes = row.get("writes") if isinstance(row, dict) else None
+    out = {_norm(w) for w in writes if isinstance(w, str)} if isinstance(writes, list) else set()
+    out.discard("")
+    return out
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """The git blob id of `data`, computed in-process."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _spine_body(text: str, plan_rel: str) -> Optional[str]:
+    """The plan-tasks block body of `text`; None when absent; raises when malformed."""
+    from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
+
+    located = locate_fenced_block(text)
     if located.status is LocateStatus.ABSENT:
-        return out
+        return None
     if located.status is not LocateStatus.LOCATED:
         raise ValueError(f"plan spine of {plan_rel} is malformed")
-    rows = yaml.load(located.body, Loader=loader) or []
+    return located.body
+
+
+def _writes_fragment(row_lines: list) -> str:
+    """The `writes:` key of one column-0 spine row (its key lines dedented to column 0), "" when the
+    row has none. Only the row's own key indent counts, so a `writes:` inside a block scalar is never read."""
+    first = row_lines[0]
+    indent = len(first) - len(first[1:].lstrip(" "))
+    key = "writes:"
+    start = None
+    for i, ln in enumerate(row_lines):
+        if (ln[indent:] if i == 0 else ln).startswith(" " * indent + key if i else key):
+            start = i
+            break
+    if start is None:
+        return ""
+    out = [row_lines[start][indent:]]
+    for ln in row_lines[start + 1:]:
+        text = ln.strip()
+        pad = len(ln) - len(ln.lstrip(" "))
+        if text and pad < indent:
+            break
+        if text and pad == indent and not text.startswith("- "):
+            break
+        out.append(ln[indent:])
+    return "\n".join(out)
+
+
+def _rows_touching(body: str, wanted: frozenset) -> set:
+    """`writes` of the spine rows whose `writes` name a `wanted` path. A top-level `- ` row is sliced
+    from the block text; a row whose text mentions a wanted path (backslashes read as `/`) is parsed
+    whole, any other row only through its own `writes:` key, so no row's other keys are loaded. A
+    block that does not open as a column-0 row list is parsed whole. A `writes` that does not
+    parse raises."""
+    import yaml
+
+    from coordinator_core.frontmatter.yaml_load import SAFE_LOADER as loader
+
+    lines = body.split("\n")
+    first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
+    out: set = set()
+    if first.startswith("- ") or first == "-":
+        starts = [i for i, ln in enumerate(lines) if ln.startswith("- ") or ln == "-"]
+        for a, b in zip(starts, starts[1:] + [len(lines)]):
+            row_lines = lines[a:b]
+            chunk = "\n".join(row_lines)
+            if any(w in chunk.replace("\\", "/") for w in wanted):
+                rows = yaml.load(chunk, Loader=loader) or []
+            else:
+                fragment = _writes_fragment(row_lines)
+                rows = [yaml.load(fragment, Loader=loader)] if fragment else []
+            for row in rows if isinstance(rows, list) else []:
+                writes = _row_writes(row)
+                if writes & wanted:
+                    out |= writes
+        return out
+    rows = yaml.load(body, Loader=loader) or []
     for row in rows if isinstance(rows, list) else []:
-        writes = row.get("writes") if isinstance(row, dict) else None
-        if isinstance(writes, list):
-            out.update(_norm(w) for w in writes if isinstance(w, str))
-    out.discard("")
+        writes = _row_writes(row)
+        if writes & wanted:
+            out |= writes
+    return out
+
+
+def _plan_rows_touching(root: Path, plan_rel: str, wanted: frozenset) -> set:
+    """Rows-touching-`wanted` writes of `plan_rel`, parsed once per (git blob sha, wanted): the sha is
+    stat-cached per plan path, and the answer (a parse exception too) is held in the release scope's
+    state, else in a bounded process-wide table."""
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, run_dir_stat_cache
+
+    def _blob_of(p: str) -> str:
+        return _git_blob_sha(Path(p).read_bytes())
+
+    path = root / plan_rel
+    try:
+        blob = run_dir_stat_cache.cached("sibling-plan-blob", path, _blob_of)
+    except FileNotFoundError:
+        return set()
+    state = halted_hold_release._SCOPE.get()
+    memo = state.setdefault("sibling_blob_spines", {}) if state is not None else _BLOB_SPINES
+    key = (blob, wanted)
+    if key not in memo:
+        try:
+            body = _spine_body(path.read_bytes().decode("utf-8"), plan_rel)
+            value: object = set() if body is None else _rows_touching(body, wanted)
+        except OSError:
+            raise  # a transient read failure must not be remembered
+        except Exception as exc:  # noqa: BLE001 -- a parse failure is cached and carried to every sharing run
+            value = exc
+        if state is None and len(memo) >= _BLOB_SPINES_MAX:
+            memo.popitem(last=False)
+        memo[key] = value
+    value = memo[key]
+    if isinstance(value, Exception):
+        raise value
+    return set(value)
+
+
+def _plan_spine_writes(root: Path, plan_rel: str) -> set:
+    """`writes` of every row in `plan_rel`'s spine, or, while a landing's wanted paths are bound
+    (`_spine_wanted`), only the rows whose `writes` name one of them. Empty when the plan file or
+    spine block is absent; raises when the spine is malformed or unparseable."""
+    import yaml
+
+    from coordinator_core.frontmatter.yaml_load import SAFE_LOADER as loader
+
+    wanted = _WANTED.get()
+    if wanted is not None:
+        return _plan_rows_touching(root, plan_rel, wanted)
+    out: set = set()
+    try:
+        body = _spine_body((root / plan_rel).read_text(encoding="utf-8"), plan_rel)
+    except FileNotFoundError:
+        return out
+    if body is None:
+        return out
+    rows = yaml.load(body, Loader=loader) or []
+    for row in rows if isinstance(rows, list) else []:
+        out |= _row_writes(row)
     return out
 
 
@@ -82,7 +221,9 @@ def _sibling_spines(root: Path, run_ids: Iterable[str]) -> dict:
     One pass: each sizing is read once and each distinct plan path is parsed once, however many runs
     share it. Sizing and plan reads are answered from `run_dir_stat_cache` while the file's stat is
     unchanged (a parse Exception is cached too). Inside a `halted_hold_release.release_scope()` the
-    answers are also memoised per (root, run_id) and per plan path in the scope's state."""
+    answers are also memoised per (root, run_id) and per plan path in the scope's state. Under
+    `_spine_wanted`, a plan answers only the rows touching the wanted paths, cached by blob sha
+    (`_plan_rows_touching`), and the memos are keyed by the wanted set as well."""
     import yaml
 
     from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
@@ -90,6 +231,7 @@ def _sibling_spines(root: Path, run_ids: Iterable[str]) -> dict:
     from coordinator_core.ops.dispatch_emit import halted_hold_release, run_dir_stat_cache
 
     state = halted_hold_release._SCOPE.get()
+    wanted = _WANTED.get()
     if state is None:
         runs_memo: dict = {}
         plans_memo: dict = {}
@@ -98,11 +240,11 @@ def _sibling_spines(root: Path, run_ids: Iterable[str]) -> dict:
         plans_memo = state.setdefault("sibling_plan_spines", {})
     run_ids = list(run_ids)
     sizings_memo = state.setdefault("sibling_sizing_plans", {}) if state is not None else {}
-    if any((str(root), r) not in runs_memo for r in run_ids):
+    if any((str(root), r, wanted) not in runs_memo for r in run_ids):
         land_deadline.check("peer_hunk_gate.sibling_spine")  # once per call: a per-run check costs a ledger entry each
     out: dict = {}
     for run_id in run_ids:
-        key = (str(root), run_id)
+        key = (str(root), run_id, wanted)
         if key not in runs_memo:
             try:
                 sizing_rel = warp_run_deliverable.record_sizing_rel(root, run_id)
@@ -122,7 +264,7 @@ def _sibling_spines(root: Path, run_ids: Iterable[str]) -> dict:
                         )
                     plan_rel = sizings_memo[sizing_key]
                     if plan_rel:
-                        plan_key = (str(root), plan_rel)
+                        plan_key = (str(root), plan_rel, wanted)
                         if plan_key not in plans_memo:
                             def _read_plan_spine(_p: str, _plan_rel: str = plan_rel) -> object:
                                 try:
@@ -132,8 +274,9 @@ def _sibling_spines(root: Path, run_ids: Iterable[str]) -> dict:
                                 except Exception as exc:  # noqa: BLE001 -- a parse failure is cached and carried to every sharing run
                                     return exc
 
-                            plans_memo[plan_key] = run_dir_stat_cache.cached(
-                                "sibling-plan-spine", root / plan_rel, _read_plan_spine,
+                            plans_memo[plan_key] = (
+                                _read_plan_spine(plan_rel) if wanted is not None
+                                else run_dir_stat_cache.cached("sibling-plan-spine", root / plan_rel, _read_plan_spine)
                             )
                         spine = plans_memo[plan_key]
             except Exception as exc:  # noqa: BLE001 -- this run's spine unknown: the caller holds
@@ -154,6 +297,24 @@ def _spine_writes(root: Path, run_id: str) -> set:
 
 
 def co_declared_peer_holds(
+    worktree_root: Path,
+    own_run_id: Optional[str],
+    landing_paths: Iterable[str],
+    own_declared: Iterable[str],
+    *,
+    own_plan: Optional[str] = None,
+    minted_before: Optional[tuple] = None,
+) -> list:
+    """`_co_declared_peer_holds` with the landing paths bound as the wanted set, so every sibling
+    spine read inside the gate answers only the rows touching them."""
+    paths = list(landing_paths)
+    with _spine_wanted({_norm(p) for p in paths if p} - {""}):
+        return _co_declared_peer_holds(
+            worktree_root, own_run_id, paths, own_declared, own_plan=own_plan, minted_before=minted_before,
+        )
+
+
+def _co_declared_peer_holds(
     worktree_root: Path,
     own_run_id: Optional[str],
     landing_paths: Iterable[str],

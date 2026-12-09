@@ -35,7 +35,18 @@ def _populate_full_settings_home(root: Path) -> Path:
     (sh / ".coordinator-venv").mkdir()
     (sh / "settings-manifest.md").write_text("x")
     (sh / ".percolate-identity").write_text("x")
+    _land_static_family(sh)
     return sh
+
+
+def _land_static_family(sh: Path, *, is_windows: bool | None = None) -> None:
+    from coordinator_core.install import resolver_family
+
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    for name in resolver_family.reserved_names():
+        for form in resolver_family.required_forms_for(name, is_windows):
+            (sh / "bin" / f"{name}{form}").write_text("x")
 
 
 @pytest.fixture
@@ -829,3 +840,37 @@ def test_a_full_install_replaces_a_present_legacy_doe_launcher_with_agent_klabau
     substrate._install_bin_resolvers(ml_bin, ch_bin, bin_dst, check_only=False, python3_cmd_resolved_bin=sys.executable)
 
     assert substrate._AGENT_FORWARDER_MARKER in (bin_dst / _LAUNCHER).read_text()
+
+
+@pytest.mark.parametrize("form", ["", ".cmd", ".exe"])
+def test_a_deleted_family_form_is_reported_with_its_remedy(
+    tmp_path: Path, agent_klabauter_root: Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    sh = _populate_full_settings_home(tmp_path)
+    _land_static_family(sh, is_windows=True)
+    engine = tmp_path / "engine"
+    _give_engine_a_shim(engine, sh, "_resolve_klabauter.py")
+    _pin_engine_root(monkeypatch, engine)
+    victim = sh / "bin" / f"resolve-coordinator-clone{form}"
+    victim.unlink()
+
+    report = check_settings_home(sh, agent_klabauter_root, is_windows=True)
+    lines = format_report_lines(report)
+
+    label = f"bin/resolve-coordinator-clone{form} (static resolver family)"
+    assert [m.label for m in report.fixed_missing if "static resolver family" in m.label] == [label]
+    expected_remedy = f"{sys.executable} -m coordinator_core.install.substrate --engine-root {engine}"
+    (line,) = [ln for ln in lines if label in ln]
+    assert line.lstrip().startswith("FAIL")
+    assert f"remedy: {expected_remedy}" in line
+    assert not report.complete
+
+
+def test_a_complete_family_adds_no_missing_member_and_no_remedy(tmp_path: Path, agent_klabauter_root: Path) -> None:
+    sh = _populate_full_settings_home(tmp_path)
+    _land_static_family(sh, is_windows=True)
+
+    report = check_settings_home(sh, agent_klabauter_root, is_windows=True)
+
+    assert not [m for m in report.fixed_missing if "static resolver family" in m.label]
+    assert not any("remedy:" in ln for ln in format_report_lines(report) if "static resolver family" in ln)

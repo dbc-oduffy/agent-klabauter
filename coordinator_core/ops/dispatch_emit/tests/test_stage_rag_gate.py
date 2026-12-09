@@ -259,6 +259,123 @@ def test_web_only_arms_nothing_but_a_research_stage_flagged_true(env, over):
     assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
 
 
+PINNED_FIRE = "5" * 32
+
+
+def _fire_reader(monkeypatch, evidence):
+    calls: list[dict] = []
+
+    def read(root, run_id, **kw):
+        calls.append({"run": run_id, **kw})
+        return evidence
+
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", read)
+    return calls
+
+
+def _fire_worker(agent_id, calls):
+    return dict(agent_id=agent_id, label=f"scout-{agent_id}", agent_type="coordinator:scout", rag_calls=calls)
+
+
+def test_explicit_fire_reads_only_that_fire_despite_a_same_run_legacy_dir(env, monkeypatch):
+    env.add("legacy1", "scout-legacy", 3)
+    calls = _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(
+        PINNED_FIRE, "codex", (_fire_worker("f1", 1),)))
+
+    out = env(headless_fire_id=PINNED_FIRE)
+
+    assert calls == [{"run": RUN_ID, "expected_fire": PINNED_FIRE}]
+    assert [w["agent_id"] for w in out["per_worker"]] == ["f1"]
+    assert out["rag_calls"] == 1 and out["fire_id"] == PINNED_FIRE
+
+
+def test_unavailable_explicit_fire_is_typed_and_carries_no_legacy_rows(env, monkeypatch):
+    env.add("legacy1", "scout-legacy", 3)
+    calls = _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no such fire record"))
+
+    out = env(headless_fire_id=PINNED_FIRE)
+
+    assert calls == [{"run": RUN_ID, "expected_fire": PINNED_FIRE}]
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE
+    assert out["unavailable_reason"] == gate.FIRE_UNAVAILABLE and out["headless_fire_id"] == PINNED_FIRE
+    assert PINNED_FIRE in out["reason"] and "no such fire record" in out["reason"]
+    assert out["per_worker"] == [] and "legacy1" not in json.dumps(out)
+
+
+def test_pinned_fire_with_no_readable_workers_is_typed_unavailable(env, monkeypatch):
+    env.add("legacy1", "scout-legacy", 3)
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(PINNED_FIRE, "codex", (), "journal unreadable"))
+
+    out = env(headless_fire_id=PINNED_FIRE)
+
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE
+    assert out["unavailable_reason"] == gate.FIRE_UNAVAILABLE
+    assert "legacy1" not in json.dumps(out)
+
+
+def test_pinned_fire_judges_its_own_counts_not_the_legacy_directory(env, monkeypatch):
+    env.add("legacy1", "scout-legacy", 3)
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(
+        PINNED_FIRE, "codex", (_fire_worker("f1", 2), _fire_worker("f2", 0))))
+
+    out = env(headless_fire_id=PINNED_FIRE)
+
+    assert out["verdict"] == rag_use.RAG_NOT_USED and out["rag_calls"] == 2
+    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["f2"]
+    assert "unavailable_reason" not in out
+
+
+def test_unpinned_call_still_reads_the_legacy_directory_first(env, monkeypatch):
+    env.add("legacy1", "scout-legacy", 3)
+    calls = _fire_reader(monkeypatch, None)
+
+    out = env()
+
+    assert calls == []
+    assert [w["agent_id"] for w in out["per_worker"]] == ["legacy1"] and out["rag_calls"] == 3
+
+
+def _same_run_registry(env, readable, unread=None, *, unread_kind="oversized"):
+    registry = env.tmp / "repo" / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    lane = registry / "owners" / "session-1" / "_legacy"
+    lane.mkdir(parents=True, exist_ok=True)
+    for fire in readable:
+        (registry / f"{fire}.json").write_text(json.dumps({"run_id": RUN_ID}), encoding="utf-8")
+    for fire in unread or ():
+        body = "{changed" if unread_kind == "changed" else json.dumps(
+            {"run_id": RUN_ID, "pad": "x" * (headless_transcript._RECORD_BYTES + 1)})
+        (registry / f"{fire}.json").write_text(body, encoding="utf-8")
+        (lane / fire).write_text(json.dumps({"fire_id": fire, "run_id": RUN_ID}), encoding="utf-8")
+
+
+def test_unpinned_ambiguous_same_run_records_are_unreadable_never_a_judged_fire(env, monkeypatch):
+    _same_run_registry(env, ["a" * 32, "b" * 32])
+    seen = []
+    real = headless_transcript.read_headless_evidence
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence",
+                        lambda *a, **kw: seen.append(real(*a, **kw)) or seen[-1])
+
+    out = env()
+
+    assert seen[0].fire_id is None and seen[0].reason == "multiple matching headless fires"
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and out["per_worker"] == []
+
+
+@pytest.mark.parametrize("kind", ["oversized", "changed"])
+def test_unpinned_readable_record_beside_an_unreadable_same_run_record_is_unproven_not_selected(env, monkeypatch, kind):
+    _same_run_registry(env, ["a" * 32], ["e" * 32], unread_kind=kind)
+    seen = []
+    real = headless_transcript.read_headless_evidence
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence",
+                        lambda *a, **kw: seen.append(real(*a, **kw)) or seen[-1])
+
+    out = env()
+
+    assert seen[0].fire_id is None
+    assert "ownership unproven" in seen[0].reason and "multiple" not in seen[0].reason
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and "fire_id" not in out
+
+
 def test_op_is_registered_compute_only_common_dir():
     from coordinator_core.authz.classification import OpClass, OP_CLASSIFICATION
     from coordinator_core.op_scopes import OP_KEY_SCOPE

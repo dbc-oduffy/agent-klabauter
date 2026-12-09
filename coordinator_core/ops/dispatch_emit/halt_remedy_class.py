@@ -151,6 +151,16 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "halt-no-cause": (MECHANICAL, "refusal-names-fields-to-re-halt-with"),
     # Direction-class and landed-state kinds stay DECISION rows; IRREVERSIBLE_KINDS cites each harm.
     "plan-not-continuable": (DECISION, None),
+    # A re-verify whose JS/TS target met no declared test runner: the declaration to add is the user's, and a refire alone re-halts.
+    "test_runner_undeclared": (DECISION, None),
+    # The stage agent's harness refusal: a refire reproduces it, so the permission is the user's.
+    "stage_agent_refused": (DECISION, None),
+    # The halt record commit withholds a product path: the run's landing carries the product, and the record commit keeps docs only.
+    "halt-record-commit-refuses-product-path": (MECHANICAL, "land-carries-product-paths"),
+    # An empty test verdict: the pause kinds above (co_tenant_*, test_infra_failure, collection failure) carry the remedy; the residual retests.
+    "test_verdict_empty": (MECHANICAL, "landing-runs-targeted-retest"),
+    "land-deadline": (MECHANICAL, "refire-resumes-kept-work"),
+    "closure_unresolved": (DECISION, None),
 }
 
 #: Class label of a kind whose continuing would do irreversible harm or commit an unasked direction.
@@ -197,6 +207,9 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     "research_belt": "a declared research-belt agent could not do its job: continuing plans or lands UE work from model memory, unchecked against the research",
     # Direction-class: the answer rewrites the sizing's or plan's own scope, which no engine step owns.
     "nothing-executable": "the bound plan's spine derives zero dispatchable rows: a refire re-derives the same spine, and dispatching anyway claims rows complete that no one executed",
+    "test_runner_undeclared": "no declared test runner covers the JS/TS target: the declaration to add is the user's, and a refire alone re-halts",
+    "stage_agent_refused": "the harness refused the stage agent: a refire reproduces the refusal, and the permission is the user's",
+    "closure_unresolved": "the closure imports names no halted run supplies: landing it ships code whose imports do not resolve",
     "plan-not-continuable": "the sizing cites an ended or missing plan: resuming it revives finished work, and dropping the `plan:` edge rewrites the sizing's scope",
     # Landed state: the commit stands and cannot be un-landed by a refire.
     "post_land_tripwire_red": "a tripwire the land skipped went red on the landed sha: the commit stands, and continuing builds on a sha a guard flagged",

@@ -7,7 +7,9 @@ Example-retrieval-repo call yields `rag_not_used`, and an unlocatable or unreada
 `transcript_unreadable`: neither is an outage, and each reply carries `branch` naming which fired.
 Otherwise every `[rag:]`/`[live:]` citation in the checker's final text
 must be backed by a tool call in any agent transcript of the run (`citation_unbacked` if not).
-Precedence: rag_corpus_down > transcript_unreadable > citation_unbacked > rag_not_used > degraded > ok.
+A delivery note or checker report stating a test count with no matching `[verdict: <path> sha256:<hex>]`
+citation yields `test_count_uncited` in every repo, ranking after `citation_unbacked`.
+Precedence: rag_corpus_down > transcript_unreadable > citation_unbacked > test_count_uncited > rag_not_used > degraded > ok.
 """
 
 from __future__ import annotations
@@ -265,7 +267,41 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     return out
 
 
+_COUNT_YIELDS = frozenset({"not_applicable", "ok", "degraded", "rag_not_used"})
+
+
+def _test_count_refusal(root: str, run_id: str, label: str) -> Optional[dict]:
+    """`{verdict: test_count_uncited, test_counts, message}` when the run's delivery note or the checker report states an unbacked test count; else None."""
+    if not run_id:
+        return None
+    from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_locate
+    from coordinator_core.ops.dispatch_emit.test_count_citation import cited_count_gate
+
+    texts: list[str] = []
+    try:
+        texts.append((Path(root) / delivery_note_locate(root, run_id)).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        pass
+    texts.append(_sidecar_report(root, run_id, label)[1] if label else "")
+    for text in texts:
+        refused, summary = cited_count_gate(Path(root), text)
+        if refused is not None:
+            return {"verdict": "test_count_uncited", "test_counts": summary, "message": refused}
+    return None
+
+
 def _verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """`_rag_verdict`, replaced by `test_count_uncited` when the verdict ranks below it and the run's
+    delivery note or checker report states a test count no cited verdict file backs (any repo)."""
+    out = _rag_verdict(params, repo_root)
+    if out.get("verdict") not in _COUNT_YIELDS:
+        return out
+    root = str(params.get("repo_root") or repo_root or Path.cwd())
+    refusal = _test_count_refusal(root, str(params.get("run_id") or ""), str(params.get("label") or ""))
+    return {**out, **refusal} if refusal is not None else out
+
+
+def _rag_verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Verdict for the docs-checker leg `label` of run `run_id`.
 
     Params: ``repo_root``, ``run_id``, ``label``, optional ``session_id`` (else the caller's

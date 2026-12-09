@@ -76,6 +76,7 @@ from coordinator_core.hooks.support.posture import resolve_posture
 from coordinator_core.hooks.support.touch_record import _touch_lines
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
+from coordinator_core.session.record_homes import is_sizing_path
 from coordinator_core.session_hub_path import session_dir_for
 
 GUARD_NAME = "guard-manufactured-blocker"
@@ -294,8 +295,6 @@ _AUTHORSHIP_ADMISSION_RE = re.compile(
 _RATIFICATION_VOCAB_RE = re.compile(
     r"\bsign[- ]?off\b|\bratif\w*\b|\bapprove\b", re.IGNORECASE
 )
-
-_SIZING_PATH_RE = re.compile(r"^state/sizings/[^/]+\.ya?ml$")
 
 _APPETITE_DIVERGENCE_DETENT = "appetite_exceeded"
 _POST_SIZE_PROMPT_DETENT = "post_size_prompt_pending"
@@ -574,7 +573,7 @@ def _sizing_exemption_applies(payload: Mapping) -> bool:
     if not git_dir:
         return False
     sizing_paths = [
-        rel for rel in _touch_lines(git_dir, session_id) if _SIZING_PATH_RE.match(rel)
+        rel for rel in _touch_lines(git_dir, session_id) if is_sizing_path(rel)
     ]
 
     return any(_sizing_object_exempts(repo_root, rel) for rel in sizing_paths)

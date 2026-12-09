@@ -43,10 +43,10 @@ def _send(monkeypatch, resp):
     return us.main(["--to", "grok-example-retrieval-repo", "nonce"])
 
 
-def test_a_grok_agent_inbox_ack_prints_queued_unconfirmed_not_sent(monkeypatch, capsys) -> None:
+def test_a_grok_agent_inbox_ack_prints_queued_not_seen_not_sent(monkeypatch, capsys) -> None:
     rc = _send(monkeypatch, {"ok": True, "written": True, "msg_id": "m-1", "channel": "agent-inbox"})
     out = capsys.readouterr().out
-    assert out.startswith("queued, unconfirmed for grok-example-retrieval-repo: m-1")
+    assert out.startswith("queued, not seen for grok-example-retrieval-repo: m-1")
     assert "sent to" not in out
     assert rc == 0
 

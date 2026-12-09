@@ -235,7 +235,7 @@ def _arguments(flags: Mapping[str, Any] | None) -> str:
     return " ".join(parts)
 
 
-def front_door(flags: Mapping[str, Any] | None = None) -> tuple[StepSpec, ...]:
+def front_door(flags: Mapping[str, Any] | None = None, **_context: Any) -> tuple[StepSpec, ...]:
     """The grant, the cross-machine guard, then the envelope step.
 
     The guard gates: a non-zero exit fails the run with the mismatch as its reason. The grant is
@@ -273,7 +273,7 @@ def front_door(flags: Mapping[str, Any] | None = None) -> tuple[StepSpec, ...]:
     )
 
 
-def residue(flags: Mapping[str, Any] | None = None) -> tuple[StepSpec, ...]:
+def residue(flags: Mapping[str, Any] | None = None, **_context: Any) -> tuple[StepSpec, ...]:
     """The DoE body's steps the brief does not emit, in body order; `--only` drops the sweeps."""
     repo_root = _repo_root(flags)
     steps: list[StepSpec] = [
@@ -734,7 +734,7 @@ SPEC = CeremonySpec(
     front_door=front_door,
     envelope_step=ENVELOPE_STEP_ID,
     stage_of=stage_of,
-    residue=residue,
+    residue=(residue,),
     rules=RULES,
     spec_points=spec_points,
     agent_groups=agent_groups,

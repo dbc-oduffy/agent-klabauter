@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -113,7 +112,9 @@ def main(argv=None) -> int:
         print('refusing: --events must be comma-separated integers', file=sys.stderr)
         return 2
     from coordinator_core.codex_runner import workflow
-    base = Path(tempfile.mkdtemp(prefix='bench-', dir=Path(home))) if Path(home).is_dir() else Path(home)
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    base = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix='bench-') if Path(home).is_dir() else Path(home)
     try:
         for size in sizes:
             print(json.dumps(run_size(workflow, base, size)), flush=True)

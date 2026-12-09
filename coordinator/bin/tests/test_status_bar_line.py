@@ -159,6 +159,34 @@ def test_registered_row_without_a_name_is_not_given_a_guessed_one(env):
     assert sbl.line_for_pid("grok", me) == "grok @testbox · unnamed"
 
 
+def test_a_retitled_claude_row_leads_with_its_minted_name(env, monkeypatch, tmp_path):
+    me = os.getpid()
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    title = "Recovery project agent-klabauter handoff pickup"
+    from _unimatrix import protocol
+    monkeypatch.setattr(protocol, "router_state_dir", lambda: tmp_path / "unimatrix" / "router")
+    row = {**_row(sid, me, provider="claude", name=title), "nameSource": "auto", "cwd": "/work/agent-klabauter"}
+    env["registry"] = FakeRegistry([row])
+    assert sbl.line_for_pid("claude", me).startswith("agent-klabauter-2cb8")
+    (tmp_path / "unimatrix" / "router").mkdir(parents=True)
+    (tmp_path / "unimatrix" / "router" / "minted-names.json").write_text('{"%s": "agent-klabauter-1d"}' % sid)
+    sbl._lines.clear()
+    line = sbl.line_for_pid("claude", me)
+    assert line.startswith("agent-klabauter-1d") and title not in line
+    env["registry"] = FakeRegistry([{**row, "name": "agent-klabauter-1d", "nameSource": "derived"}])
+    sbl._lines.clear()
+    assert sbl.line_for_pid("claude", me).startswith("agent-klabauter-1d")
+
+
+def test_a_non_claude_row_keeps_its_registered_name_whatever_its_nameSource(env, monkeypatch, tmp_path):
+    me = os.getpid()
+    from _unimatrix import protocol
+    monkeypatch.setattr(protocol, "router_state_dir", lambda: tmp_path / "unimatrix" / "router")
+    row = {**_row("s9", me, provider="grok", name="grok-route"), "nameSource": "engine", "cwd": "/work/agent-klabauter"}
+    env["registry"] = FakeRegistry([row])
+    assert sbl.line_for_pid("grok", me).startswith("grok-route")
+
+
 def test_result_is_cached_for_one_second_then_refreshed(env):
     me = os.getpid()
     reg = env["registry"] = FakeRegistry([])

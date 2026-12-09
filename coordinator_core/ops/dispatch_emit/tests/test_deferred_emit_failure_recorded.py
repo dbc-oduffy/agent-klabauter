@@ -47,6 +47,18 @@ def test_premint_body_raise_is_recorded_and_start_names_it(tmp_path, monkeypatch
     assert len(rows) == 1 and rows[0]["run_id"] == PREMINT and "plan state broke" in rows[0]["refusal"]
 
 
+def test_premint_refusal_is_not_written_to_the_housekeeping_log(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+
+    def body(*_a, **_k):
+        raise ValueError("plan state broke")
+
+    monkeypatch.setattr(op, "_dispatch_emit_body", body)
+    with pytest.raises(ValueError, match="plan state broke"):
+        op._dispatch_emit(_params(root, preminted_run_id=PREMINT), root)
+    assert not (root / "state" / "housekeeping-failures.log").exists()
+
+
 def test_premint_error_reply_is_recorded_and_returned_unchanged(tmp_path, monkeypatch):
     root = _root(tmp_path)
     monkeypatch.setattr(op, "_dispatch_emit_body", lambda *_a, **_k: {"error": "sizing gate refused"})
@@ -116,3 +128,50 @@ def test_plain_plan_emit_failure_names_no_run_and_records_nothing(tmp_path, monk
     monkeypatch.setattr(op, "_dispatch_emit_body", lambda *_a, **_k: {"error": "plan refused"})
     assert op._dispatch_emit({"plan_path": "docs/plans/x.md", "target_root": str(root)}, root) == {"error": "plan refused"}
     assert _log_lines(root) == []
+
+
+def _detached(root, emit):
+    import subprocess
+    import sys
+
+    from coordinator_core.ops.dispatch_emit import detached_emit
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    params = root / "params.json"
+    params.write_text(json.dumps({"ask": True, "sizing_path": SIZING, "target_root": str(root)}), encoding="utf-8")
+    return detached_emit.run(root, MINTED, gone.pid, params, emit=emit, wait_cap_s=2.0, poll_s=0.01)
+
+
+def test_detached_emit_exception_is_typed_with_its_stderr_and_a_repeat_names_an_emit_defect(tmp_path):
+    from coordinator_core.ops.dispatch_emit import detached_emit
+
+    root = _root(tmp_path)
+    log = detached_emit._run_dir(root, MINTED) / detached_emit.STDERR_FILE
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("Traceback: _OverCap sentinel-line\n", encoding="utf-8")
+
+    def boom(_params, _root):
+        raise ValueError("over cap: 629906 bytes against 524288")
+
+    assert _detached(root, boom) == 1
+    first = emit_failure.read(root, MINTED)
+    assert "sentinel-line" in first
+    assert "ValueError" in first and "over cap: 629906" in first and "emit defect" in first
+    assert "re-submitting repeats it" in first and "outran" not in first
+    assert _detached(root, boom) == 1
+    assert "failed again" in emit_failure.read(root, MINTED)
+
+
+def test_detached_emit_nondeterministic_failure_keeps_the_resubmit_recovery(tmp_path):
+    root = _root(tmp_path)
+    assert _detached(root, lambda _p, _r: {"run_id": MINTED}) == 1
+    text = emit_failure.read(root, MINTED)
+    assert "without writing the run script" in text and "emit defect" not in text
+    assert minted_run.dead_emit_recovery(MINTED) in text
+
+
+def test_detached_emit_error_reply_over_cap_is_an_emit_defect(tmp_path):
+    root = _root(tmp_path)
+    assert _detached(root, lambda _p, _r: {"error": "composed script is over cap: 629906 bytes"}) == 1
+    assert "emit defect" in emit_failure.read(root, MINTED)

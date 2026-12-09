@@ -1859,3 +1859,85 @@ def test_rulings_class_passes_when_a_plan_tasks_row_cites_the_ruling(tmp_path):
         "```yaml plan-tasks\n- id: C1\n  traces_to_brief: no-pending-pm\n  body: apply it\n```\n"
     )
     assert pg._rulings(text, tmp_path)["status"] == "PASS"
+
+
+# ---------------------------------------------------------------------------
+# Applying an issued ruling: gated placement, real deferral, starved spine
+# ---------------------------------------------------------------------------
+
+_APPLY_FIXTURES = Path(__file__).parent / "fixtures" / "ruling_apply"
+_APPLIED_RULING = "2026-11-21-pending-pm-ruling-is-not-a-state"
+
+
+def _apply_plan(root: Path, fixture: str, *, edit=lambda text: text) -> Path:
+    from coordinator_core.rulings import store
+    from coordinator_core.rulings.contract import Ruling
+
+    (root / ".git").mkdir(exist_ok=True)
+    (root / "coordinator_core").mkdir(exist_ok=True)
+    store.append(
+        root,
+        Ruling(
+            id=_APPLIED_RULING,
+            pm_turn="state/sizings/2026-11/2026-11-21-accepted-pm-rulings-register-be7f82.yaml R2",
+            scope=("plan.prep_gate",),
+            text="a pending PM ruling is not a state",
+            recorded="2026-11-21",
+        ),
+    )
+    plans = root / "docs" / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    out = plans / "2026-09-07-fixture.md"
+    text = (_APPLY_FIXTURES / fixture).read_text(encoding="utf-8")
+    out.write_text(edit(text), encoding="utf-8")
+    return out
+
+
+def test_applying_a_ruling_with_a_separate_gated_placement_row_is_prepped(tmp_path):
+    report = _gate(tmp_path, _apply_plan(tmp_path, "apply_with_gated_placement.md"))
+    assert report["classes"]["RULINGS"]["status"] == "PASS"
+    assert report["classes"]["SPINE"]["status"] == "PASS"
+
+
+def test_a_recording_row_depending_on_the_gated_placement_still_refuses(tmp_path):
+    def depend(text: str) -> str:
+        return text.replace(
+            "  disposition: open\n- id: P1",
+            "  disposition: open\n  depends_on:\n    - chunk: P1\n"
+            "      gate_kind: output-consumption-runtime\n      note: needs the placement\n- id: P1",
+        )
+
+    report = _gate(tmp_path, _apply_plan(tmp_path, "apply_with_gated_placement.md", edit=depend))
+    assert report["classes"]["RULINGS"]["status"] == "DEFECT"
+    assert report["classes"]["RULINGS"]["kind"] == pg.RULINGS_KIND
+
+
+def test_a_plan_that_really_defers_the_ruling_still_refuses(tmp_path):
+    report = _gate(tmp_path, _apply_plan(tmp_path, "real_deferral.md"))
+    assert report["classes"]["RULINGS"]["status"] == "DEFECT"
+    assert report["classes"]["RULINGS"]["kind"] == pg.RULINGS_KIND
+    assert _APPLIED_RULING in report["classes"]["RULINGS"]["detail"]
+
+
+def test_a_plan_that_contradicts_the_ruling_still_refuses(tmp_path):
+    def contradict(text: str) -> str:
+        return text.replace(
+            "applies here is pending a PM ruling?",
+            "is overridden here; we are not honouring it.",
+        )
+
+    report = _gate(tmp_path, _apply_plan(tmp_path, "real_deferral.md", edit=contradict))
+    assert report["classes"]["RULINGS"]["status"] == "DEFECT"
+    assert report["classes"]["RULINGS"]["kind"] == pg.RULINGS_KIND
+
+
+def test_zero_dispatchable_rows_names_the_starving_prerequisite_chain(tmp_path):
+    plan = _apply_plan(tmp_path, "all_rows_on_prerequisite.md")
+    spine = pg._spine(plan, plan.read_text(encoding="utf-8"), tmp_path)
+    assert spine["status"] == "DEFECT"
+    assert spine["kind"] == pg.ZERO_DISPATCHABLE_KIND
+    assert spine["detail"].startswith("the spine derives zero dispatchable rows")
+    assert "root C0" in spine["detail"]
+    assert "starves C1" in spine["detail"]
+    assert "C2 (via C1 -> C0)" in spine["detail"]
+    assert "split the gated execution row off" in spine["detail"]

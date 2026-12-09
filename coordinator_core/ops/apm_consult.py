@@ -34,10 +34,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import CallerFacingValidationError, register_op
+from coordinator_core.session import record_homes
 
 SCRATCH_KEY = "paths.scratch_root"
 CONSULT_DIRNAME = "apm-consult"
-RULINGS_DIR = ("state", "apm-rulings")
+RULINGS_DIR = tuple(record_homes.home_rel("apm-rulings").split("/"))
 READ_ONLY_FAMILIES = ("claude", "codex")
 _CONSULT_TIMEOUT_S = 1800
 _STALE_GRACE_S = 300

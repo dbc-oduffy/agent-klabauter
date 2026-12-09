@@ -18,6 +18,7 @@ from coordinator_core.hooks.tests.test_submit_engine_ask_mint_or_refuse import R
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.fan_launcher import MAX_STAGE_ROUNDS, _twin_affixes
+from coordinator_core.ops.dispatch_emit.reply_sidecar import LOOP_HOST_ARG
 from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX, STAGE_PENDING_KEY
 
 repo = real.repo
@@ -78,7 +79,8 @@ def test_direct_start_answers_stage_pending_with_the_staged_twin(repo, tmp_path)
     got = _node(_direct_script(repo), tmp_path, [], [_pending(), {"done": True}])
     starts = _starts(got)
     assert [s["scriptPath"] for s in starts] == [f"{repo.as_posix()}/{RUN_REL}", _twin(repo)]
-    assert all(s["args"] == FIRE_ARGS for s in starts)
+    assert starts[0]["args"] == FIRE_ARGS
+    assert starts[1]["args"] == {**FIRE_ARGS, LOOP_HOST_ARG: True}  # the staged twin is started by the loop, so its reader defers to it
     assert got["out"] == {"done": True}
 
 

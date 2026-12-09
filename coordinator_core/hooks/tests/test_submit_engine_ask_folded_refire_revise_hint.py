@@ -11,7 +11,7 @@ import pytest
 from coordinator_core import warp_fire, warp_live
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.ops import baton_pm_turns as pm_turns
-from coordinator_core.ops.dispatch_emit import ask_compose, requirements_ledger as rl, run_token
+from coordinator_core.ops.dispatch_emit import ask_compose, relay_argv, requirements_ledger as rl, run_token
 
 SID = "sess-folded-refire"
 ASK = "add the widget"
@@ -67,6 +67,7 @@ def _emit_deferred(env: dict, root: Path) -> str:
     script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
     literal = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)
     params = json.loads(Path(json.loads(literal)).read_text(encoding="utf-8"))
+    params.pop(relay_argv.EXPECT_KEY, None)
     return mod._default_emit(params, root)["run_id"]
 
 

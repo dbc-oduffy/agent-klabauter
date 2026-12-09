@@ -202,6 +202,79 @@ def replan_input(halted: object) -> dict:
     }
 
 
+PREDECESSOR_FIELD = "predecessor"
+_INHERITED_LINE_FILES = ("notes.jsonl", "own-edits.jsonl")
+
+
+def refire_target_run_id(halted_run_id: str, minted_successor: str | None = None) -> str:
+    """The run a refire of `halted_run_id` resumes: the halted run itself, unless `minted_successor` was deliberately minted."""
+    return minted_successor or halted_run_id
+
+
+def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
+    """Carry `predecessor`'s requirements ledger, completed rows, own-edits and provenance into the minted successor `run_id`.
+
+    Copies `requirements.md` when the successor has none, adds each DONE row return and each journal line
+    (`notes.jsonl`, `own-edits.jsonl`) the successor lacks, records `predecessor` on the successor's `run.json`
+    (with the predecessor's `register_baseline` and `all_of_pm_ask` when unset), then marks the predecessor
+    superseded by `run_id`. Idempotent; never overwrites a successor entry. Reply `{ok, inherited: [..], superseded}`
+    or `{ok: False, error}`."""
+    import json
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, row_returns
+
+    root = Path(root)
+    if run_id == predecessor:
+        return {"ok": False, "error": f"{run_id} cannot inherit from itself"}
+    try:
+        mine, theirs = ask_contract.record_dir(root, run_id), ask_contract.record_dir(root, predecessor)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not theirs.is_dir() or not mine.is_dir():
+        return {"ok": False, "error": "both run records must exist"}
+    try:
+        run = json.loads((mine / "run.json").read_text(encoding="utf-8"))
+        prev = json.loads((theirs / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"ok": False, "error": "a run.json is missing or unreadable"}
+    if not isinstance(run, dict) or not isinstance(prev, dict):
+        return {"ok": False, "error": "a run.json is not an object"}
+    inherited: list = []
+    view = theirs / "requirements.md"
+    if view.is_file() and not (mine / "requirements.md").is_file():
+        (mine / "requirements.md").write_bytes(view.read_bytes())
+        inherited.append("requirements.md")
+    for name in _INHERITED_LINE_FILES:
+        try:
+            have = (mine / name).read_text(encoding="utf-8").splitlines() if (mine / name).is_file() else []
+            lines = (theirs / name).read_text(encoding="utf-8").splitlines() if (theirs / name).is_file() else []
+        except OSError:
+            continue
+        fresh = [ln for ln in lines if ln and ln not in have]
+        if fresh:
+            (mine / name).write_text("\n".join([*have, *fresh]) + "\n", encoding="utf-8")
+            inherited.append(name)
+    done = {row: entry for row, entry in row_returns.read(theirs).items() if row_returns.is_done(entry["text"])}
+    kept = row_returns.read(mine)
+    added = {row: entry for row, entry in done.items() if row not in kept}
+    if added:
+        (mine / "returns.json").write_text(json.dumps({**kept, **added}, sort_keys=True), encoding="utf-8")
+        inherited.append("returns.json")
+    for key in ("register_baseline", "all_of_pm_ask"):
+        if key in prev and key not in run:
+            run[key] = prev[key]
+    run[PREDECESSOR_FIELD] = predecessor
+    (mine / "run.json").write_text(json.dumps(run, sort_keys=True) + "\n", encoding="utf-8")
+    inherited.append("run.json")
+    from datetime import datetime, timezone
+
+    superseded = halted_run.mark_superseded_by_refire(
+        theirs, prior_engine=None, engine=None, at=datetime.now(timezone.utc).isoformat(), successor=run_id
+    )
+    return {"ok": True, "inherited": inherited, "superseded": superseded}
+
+
 def refire_reply(envelope: dict) -> MutationReply:
     """The MutationReply for a refire envelope: its `applied`/`refused` lists, `target` the halted run."""
     resume = envelope.get("resume") if isinstance(envelope, dict) else None

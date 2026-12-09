@@ -7,7 +7,7 @@ from coordinator_core.ops import state_commit_policy as p
 
 
 def test_constants():
-    assert p.CROSS_BOX_RECORD_FILES == frozenset({"halted.json", "kept.json"})
+    assert p.CROSS_BOX_RECORD_FILES == frozenset({"halted.json", "kept.json", "returns.json"})
     assert p.STATE_BLOB_MAX_BYTES == 262144
     assert p.STATE_RUN_RETENTION_SECONDS == 14 * 86400
 
@@ -88,3 +88,11 @@ def test_binary_is_refused_even_when_tracked_at_head():
 def test_blob_paths_normalised_and_deduped():
     got = p.state_blob_violations(["state\\x.bin", "state/x.bin"], lambda q: b"\x00")
     assert got == ["state/x.bin: binary"]
+
+
+def test_oversize_returns_json_is_refused_though_a_cross_box_record():
+    rel = "state/warp/run-1/returns.json"
+    assert p.is_cross_box_record(rel)
+    size = p.STATE_BLOB_MAX_BYTES + 1
+    got = p.state_blob_violations([rel], lambda q: b"x" * size, head_size=lambda q: None)
+    assert got == [f"{rel}: {size} bytes > STATE_BLOB_MAX_BYTES"]

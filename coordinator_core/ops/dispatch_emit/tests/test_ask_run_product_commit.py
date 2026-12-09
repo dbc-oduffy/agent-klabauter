@@ -226,8 +226,18 @@ def test_a_ledgered_run_without_a_verdict_is_refused(repo) -> None:
     assert _git(repo, "log", "--format=%s").splitlines() == ["seed"]
 
 
-def test_a_revision_the_checker_never_saw_refuses_the_commit(repo) -> None:
+def test_a_revision_recorded_before_the_reopen_closed_refuses_judgeable(repo) -> None:
     rl.revise(repo, RUN, verbatim="and b.py too")
+    out = _call(repo)
+    assert out["refused"] == "ledger-row-judgeable"
+    assert out["judgeable_ids"] == ["R2"]
+    assert out["ledger_failures"] == [{"id": "R2", "reason": rl.JUDGEABLE_REASON, "judgeable": True}]
+
+
+def test_a_revision_recorded_after_the_reopen_closed_refuses_unjudged(repo) -> None:
+    rl.revise(repo, RUN, verbatim="and b.py too")
+    marker = rl.run_dir(repo, RUN) / rl.VERIFY_REOPEN_CLOSED_MARKER
+    marker.write_text("2000-01-01T00:00:00Z\n", encoding="ascii")
     out = _call(repo)
     assert out["refused"] == "ledger-unmet"
     assert out["ledger_failures"] == [{"id": "R2", "reason": "unjudged (arrived after the check, or skipped)"}]
@@ -458,7 +468,7 @@ def _composed_digest(ledger_js: str) -> dict:
         "_reviewIntegration={fixes_applied:0,sidecar_path:'x'}, _reviewReverify=null, _reviewPrep={slices:[1]}, _reviewWave=[], "
         "_deliveryVerdict=null, _deliveryNotRun=null, _waveNotRun=[], _ragDegraded=[], _checkpointFixIds=[], _haltCommit=null, _commitHaltRecord=async () => null, _testResult=null, _halted=null, _splitExit=null, _viaRoadmap=false, _RUN_TOKEN=null, "
         "_sizingRel='s', _planRel=null, _resumeLedger=false, REPO_ROOT='/r', _gate={arm:'xs'}, _runId='r', _heldBy=[], _unansweredBriefs=[], "
-        f"_stoppedBy=[], _rows={{}}, _haltedByHold=false, _consumedReturns={{}}, _alreadyDelivered=null, _blockedChunks=[], _recoveryWithheld=[], _recoveryRecordDoc={{}}, _docs=null, _commit=null, _refireNextAction=() => {{}}, _haltNextActionText=() => '', _owedHandback=() => '', _refireCmd=() => '', _terminalCommitParamsLine=(p) => JSON.stringify(p), _falsifierResult=null, _falsifierSpec=null, _memoCloseOnly=false, _preHaltCredit=false, _emptyStageResume=false, _fhDeferred=null, _runRagUse=null, _ueUncited=null, log=() => {{}}; let _nextAction=null; const _ledger={ledger_js};\n"
+        f"_stoppedBy=[], _rows={{}}, _haltedByHold=false, _consumedReturns={{}}, _alreadyDelivered=null, _blockedChunks=[], _recoveryWithheld=[], _recoveryRecordDoc={{}}, _docs=null, _commit=null, _refireNextAction=() => {{}}, _haltNextActionText=() => '', _owedHandback=() => '', _refireCmd=() => '', _terminalCommitParamsLine=(p) => JSON.stringify(p), _workerRepliesResult=() => ({{}}), _workerEvidence=() => [], _falsifierResult=null, _falsifierSpec=null, _memoCloseOnly=false, _preHaltCredit=false, _emptyStageResume=false, _fhDeferred=null, _runRagUse=null, _ueUncited=null, log=() => {{}}; let _nextAction=null; const _ledger={ledger_js};\n"
     )
     body = script[start:ret] + script[ret:stop].replace("return { arm:", "const _out = { arm:", 1)
     prog = f"(async () => {{\n{stubs}{body}\nconsole.log(JSON.stringify(_out));\n}})();"

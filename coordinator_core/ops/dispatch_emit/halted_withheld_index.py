@@ -6,7 +6,10 @@ staged write footprint) and `at_ns` (when the entry was written), all repo-relat
 are omitted when empty. Per-run files make a write or `remove_run` one atomic replace or unlink, so
 concurrent peer sessions never lose each other's update. Not DoE's `state/withheld-paths` PM-hold
 records. `entries` is the one reader: every run's entry from a single directory listing, running
-`rebuild` once under the `.built-v2` sentinel so runs recorded before the fields existed enter it.
+`rebuild` once under the `.built-v3` sentinel so runs recorded before the fields existed enter it.
+`<index>/by-path/<sha1(path)>/<run_id>` is one empty marker per (withheld path, run): `owners_for` lists
+one such directory per wanted path instead of reading every run file. A marker is only a hint; the run
+file must still name the path.
 `<repo>/.coordinator-local/halt-withheld-cache.json` persists every parsed entry with the `(mtime_ns, size)` it
 was parsed under, so a cold process reads one file and re-parses only the run files whose stat moved.
 Stdlib plus the atomic writer; no subprocess, no git.
@@ -14,6 +17,7 @@ Stdlib plus the atomic writer; no subprocess, no git.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -29,7 +33,8 @@ from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, STATUS_SUPERSEDED, _read, _withheld_of
 
 INDEX_DIR = ".coordinator-local/halt-withheld"
-SENTINEL = ".built-v2"
+SENTINEL = ".built-v3"
+BY_PATH_DIR = "by-path"
 _PRINTS_FILE = "withheld-prints.json"
 _MANIFEST_FILE = "manifest.json"
 PERSIST_DEADLINE_MS = 150.0
@@ -210,9 +215,37 @@ def _parse_file(file) -> Optional[RunEntry]:
     )
 
 
+def _marker_dir(repo_root: Path, path: str) -> Path:
+    return _dir(repo_root) / BY_PATH_DIR / hashlib.sha1(_norm(path).encode("utf-8")).hexdigest()
+
+
+def _post_markers(repo_root: Path, run_id: str, paths: Iterable[str]) -> None:
+    """Create the (path, run) marker for each path: one create each, never a shared read-modify-write."""
+    for path in paths:
+        marker = _marker_dir(repo_root, path) / run_id
+        for _ in range(3):  # trap: a concurrent unpost may remove the directory between mkdir and open
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                os.close(os.open(marker, os.O_WRONLY | os.O_CREAT, 0o644))
+                break
+            except FileNotFoundError:
+                continue
+
+
+def _unpost_markers(repo_root: Path, run_id: str, paths: Iterable[str]) -> None:
+    for path in paths:
+        try:
+            (_marker_dir(repo_root, path) / run_id).unlink()
+        except OSError:
+            pass
+
+
 def _store(repo_root: Path, run_id: str, entry: RunEntry, *, bulk: bool = False) -> None:
     """Write `entry`, or drop the file when it holds neither paths nor declared. `bulk` (a `rebuild` of
-    a directory made for it) creates the file by `_publish_bare` and seeds the parse cache with `entry`."""
+    a directory made for it) creates the file by `_publish_bare` and seeds the parse cache with `entry`.
+    The entry's by-path markers are created before the file is written; markers for paths a prior entry
+    held and this one drops are unlinked after."""
+    prior = None if bulk else _parse(_run_file(repo_root, run_id))
     if not bulk:  # `rebuild` drops the scope's parses once, and a replaced file's cached stat itself
         call_io_scope.invalidate(_PARSED)
         _drop_cached(repo_root, run_id)
@@ -220,6 +253,9 @@ def _store(repo_root: Path, run_id: str, entry: RunEntry, *, bulk: bool = False)
     if not entry.paths and not entry.declared:
         remove_run(repo_root, run_id)
         return
+    _post_markers(repo_root, run_id, entry.paths)
+    if prior is not None:
+        _unpost_markers(repo_root, run_id, set(prior.paths) - set(entry.paths))
     body: dict = {"paths": list(entry.paths)}
     if entry.sizing_rel:
         body["sizing_rel"] = entry.sizing_rel
@@ -327,7 +363,10 @@ def record_declared(
 
 
 def remove_run(repo_root: Path, run_id: str) -> None:
-    """Drop the run's entry; absent is a no-op."""
+    """Drop the run's entry and its by-path markers; absent is a no-op."""
+    prior = _parse(_run_file(repo_root, run_id))
+    if prior is not None:
+        _unpost_markers(repo_root, run_id, prior.paths)
     call_io_scope.invalidate(_PARSED)
     _drop_cached(repo_root, run_id)
     forget_fresh()
@@ -400,6 +439,15 @@ def rebuild(repo_root: Path) -> None:
     call_io_scope.invalidate(_PARSED)
     forget_fresh()
     _drop_snapshot(root)
+    try:
+        held_files = sorted(os.listdir(_dir(root)))
+    except OSError:
+        held_files = []
+    for file_name in held_files:
+        if file_name.endswith(".json") and safe_id(file_name[:-5]):
+            held = _parse(_run_file(root, file_name[:-5]))
+            if held is not None:
+                _post_markers(root, file_name[:-5], held.paths)
     atomic_write_bytes(_dir(root) / SENTINEL, b"")
     for _ in _scan(_dir(root)):  # parses what the bulk write left unkeyed
         pass
@@ -677,6 +725,30 @@ def run_ids(repo_root: Path) -> list[str]:
     """Sorted run ids whose entry holds withheld paths; empty when the index is unreadable. A run
     indexed only for its declared footprint is not listed."""
     return [run_id for run_id, entry in _scan(_dir(Path(repo_root))) if entry is not None and entry.paths]
+
+
+def owners_for(repo_root: Path, paths: Iterable[str]) -> dict[str, str]:
+    """`{normalised path: run id}` for each of `paths` some indexed run withholds; a path held by two runs
+    maps to the lexically last run id, as `withheld_by_path` does. Lists one by-path directory per path,
+    and an owner counts only when its run file still names the path. Runs `rebuild` once when the sentinel
+    is absent."""
+    root = Path(repo_root)
+    if not (_dir(root) / SENTINEL).exists():
+        rebuild(root)
+    out: dict[str, str] = {}
+    for path in dict.fromkeys(_norm(p) for p in paths if isinstance(p, str) and p):
+        try:
+            owners = sorted(os.listdir(_marker_dir(root, path)), reverse=True)
+        except OSError:
+            continue
+        for run_id in owners:
+            if not safe_id(run_id):
+                continue
+            entry = _parse(_run_file(root, run_id))
+            if entry is not None and path in entry.paths:
+                out[path] = run_id
+                break
+    return out
 
 
 def withheld_by_path(repo_root: Path) -> dict[str, str]:

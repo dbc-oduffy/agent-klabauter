@@ -25,6 +25,7 @@ from pathlib import Path
 def _outside_f7_carveout_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(leaf, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
+    monkeypatch.setattr(leaf, "_outside_session_repo", lambda payload, file_path: False)
 
 
 def _set_sizing(monkeypatch, state: tuple[bool, bool]) -> None:
@@ -369,6 +370,10 @@ def test_gradient_nags_then_denies_an_undirected_em_product_write_in_every_sizin
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, sizing)
     _level(monkeypatch, "strict")
+    if sizing[0]:
+        # A sized session keeps its route deny; the gradient governs the unsized case.
+        assert _is_hard_deny(op(_payload()))
+        return
     results = [op(_payload()) for _ in range(4)]
     assert all(_is_advisory(r) for r in results[:3]) and _is_hard_deny(results[3])
 
@@ -382,6 +387,7 @@ def test_gradient_nags_with_no_recorded_turn_log(monkeypatch: pytest.MonkeyPatch
 
 def test_gradient_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
+    _set_sizing(monkeypatch, (False, False))
     _level(monkeypatch, "strict")
     monkeypatch.setattr(_mod, "resolve_mode", lambda k, sid: True)
     with open(_mod.dispatch_nudge_sentinel_path("sess-sizing-1"), "w", encoding="utf-8") as fh:
@@ -392,9 +398,26 @@ def test_gradient_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkey
 
 def test_terminal_recovery_admits_the_em_write(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
+    _set_sizing(monkeypatch, (False, False))
     assert _is_advisory(op(_payload()))
     monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: True)
     assert op(_payload()) is None
+
+
+def test_tool_write_to_a_coordination_artifact_is_admitted_and_product_is_gradient_denied(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _undirected(monkeypatch)
+    sys_tmp = tmp_path / "sys-tmp"
+    sys_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(sys_tmp))
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    for rel in (".coordinator-local/memo-outbox/d.py", ".coordinator-local/x.py", "scratch/s.py"):
+        payload = _payload()
+        payload["tool_input"]["file_path"] = str(repo / rel)
+        assert not _is_hard_deny(op(payload)), rel
+    payload = _payload()
+    payload["tool_input"]["file_path"] = str(repo / "coordinator_core" / "zz.py")
+    assert _is_hard_deny(op(payload))
 
 
 @pytest.mark.parametrize("extra", [{"agent_id": "a"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "workflow-agent"}}])

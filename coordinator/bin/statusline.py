@@ -506,8 +506,22 @@ def _name_in(entry: Path, session_id: str) -> str | None:
         return None
     if not isinstance(record, dict) or record.get("sessionId") != session_id:
         return None
-    name = record.get("name")
+    name = _minted_label(record)
     return name.strip() if isinstance(name, str) and name.strip() else None
+
+
+def _minted_label(record: dict) -> object:
+    """The record's minted Unimatrix roster name, else its raw `name` when the protocol is unavailable."""
+    try:
+        bin_dir = str(Path(__file__).resolve().parent)
+        if "_unimatrix" not in sys.modules:
+            _on_path(Path(bin_dir))
+        import importlib
+
+        protocol = importlib.import_module("_unimatrix.protocol")
+        return protocol.minted_name(record, protocol.read_minted_memo(protocol.router_state_dir())) or record.get("name")
+    except Exception:  # noqa: BLE001 -- the status line must never crash
+        return record.get("name")
 
 
 def _peer_name(session_id: str) -> str | None:

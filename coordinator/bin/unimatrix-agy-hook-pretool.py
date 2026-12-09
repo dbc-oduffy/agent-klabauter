@@ -12,12 +12,13 @@ A pending CLI leg is served by the PreInvocation spool below. agy fails closed o
 invalid JSON, or a reply without `decision`, so every path emits one JSON object with `decision`.
 
 `--event PreInvocation` runs the same script as the PreInvocation hook: it drains the advisories the
-adapter stashed at PreToolUse (agy documents no `injectSteps` on a PreToolUse answer) and injects them as
+adapter stashed at PreToolUse (agy documents no `injectSteps` on a PreToolUse answer) and emits them as
 `systemMessage` steps; stash format is `coordinator_core/host_hooks/agy_adapter.py :: stash_advisory`.
 
 PreInvocation also drains a pending leg's `<conv>.queue.jsonl` (the leg's spool, claimed by atomic rename
 before emit and deleted after) into the same `injectSteps`, each message with its sender's reply command;
-a live leg's spool is left to the leg. Every hook invocation appends one `hook <event>` line to `<conv>.log`.
+a live leg's spool is left to the leg. Each id the reply emits gets one receiver-written `seen` receipt
+(`observed_state.write_seen`); the doorbell's claim writes none, ringing is `queued`. Every hook invocation appends one `hook <event>` line to `<conv>.log`.
 
 Leg record (STATE/<conversationId>.json, written by the launcher, read here and by the router):
   {"pid": <leg pid>, "conversation": <id>, "endpoint": <leg socket>, "ls_address": "host:port",
@@ -165,7 +166,7 @@ def agy_ancestor_pid(read=None, start=None, max_depth=MAX_ANCESTOR_DEPTH) -> int
     """Pid of the nearest ancestor of `start` (default: this process) whose exe is agy, else None.
 
     The hook's direct parent is an intermediate launcher that exits with the hook, so getppid() is
-    never taken. `read(pid)` returns (parent pid, name) or None; it is the injected process table.
+    never taken. `read(pid)` returns (parent pid, name) or None; it is the supplied process table.
     An ancestor whose exe is the agy CLI (AGY_EXE_NAMES) wins over a nearer daemon; a daemon-named
     ancestor (agy-*, agy_*, antigravity*) is the fallback when no CLI ancestor exists within max_depth.
     No agy ancestor within max_depth, or no table: None, silently; stderr stays empty on every path.
@@ -319,18 +320,18 @@ CLAIM_STALE_SECS = 30
 SENDER_RE = re.compile(r"\[from ([A-Za-z0-9_.@-]+) on ")
 _CLAIM_SEQ = 0
 _CLAIMS = []  # claimed spool files already emitted by this process, unlinked by release_claims() after the reply is written
-_DELIVERIES = {}
+_MARKERS = {}
 RUNG_TTL_SECS = 6 * 3600
 
 
-_ROWS = {}  # invariant: claimed path -> {"conv", "state", "rows": [{"id", "line", "marker", "outcome"}]}; outcome: unemitted | emitted | skip-delivered | invalid
+_ROWS = {}  # invariant: claimed path -> {"conv", "state", "rows": [{"id", "line", "marker", "outcome"}]}; outcome: unemitted | emitted | skip-printed | invalid
 
 
 def log_hook(conv, event, state=None) -> None:
     """One `HH:MM:SS hook <event>` line in the conversation's leg log; never raises.
 
-    Spool lines: `drain <n> ids=<id>:<emitted|skip-delivered|unemitted>,... bytes=<reply bytes>`,
-    `drop <id> reason=<why>` (one per row not delivered) and `owner-refused <reason>`."""
+    Spool lines: `drain <n> ids=<id>:<emitted|skip-printed|unemitted>,... bytes=<reply bytes>`,
+    `drop <id> reason=<why>` (one per row not emitted) and `owner-refused <reason>`."""
     try:
         if isinstance(conv, str) and CONV_RE.match(conv):
             folder = state or state_dir()
@@ -464,9 +465,9 @@ def spool_steps(conv, state=None) -> list:
             marker = delivery.delivery_marker(state / f"{conv}.doorbell", row)
             entry["marker"] = marker
             if marker is not None:
-                _DELIVERIES.setdefault(path, []).append(marker)
+                _MARKERS.setdefault(path, []).append(marker)
             if delivery.already_delivered(marker):
-                entry["outcome"] = "skip-delivered"
+                entry["outcome"] = "skip-printed"
                 continue
             entry["outcome"] = "emitted"
             sender = row.get("from")
@@ -511,28 +512,44 @@ def _restore_rows(conv, state, lines) -> bool:
         return False
 
 
+def _write_seen_receipts(entries, conv, state) -> None:
+    """One `observed_state.write_seen` row per emitted entry with a spool id; never raises."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix import observed_state
+        home = state.parent.parent if state is not None else None
+        for e in entries:
+            if e["id"] != "-":
+                observed_state.write_seen(e["id"], "agy", conv, home)
+    except Exception:
+        pass
+
+
 def release_claims(emitted=True, reply_bytes=0) -> None:
     """Retire the claimed spool files this process handled; a crash before this leaves them for the next hook.
 
-    A claim is deleted only when every row in it was emitted, was already delivered, or is unparseable
-    (logged `drop <id> reason=invalid-row`). With `emitted=False` (the reply never reached stdout) or for a row
+    A claim is deleted only when every row in it was emitted, was already printed, or is unparseable
+    (logged `drop <id> reason=invalid-row`). With `emitted=False` (the reply was never written to stdout) or for a row
     never emitted, the row goes back to `<conv>.queue.jsonl` and is logged `drop <id> reason=not-emitted`;
-    a claim whose rows cannot be restored is kept for the stale-claim recovery. Logs one `drain` line per claim."""
+    a claim whose rows cannot be restored is kept for the stale-claim recovery. Each row emitted in a reply that
+    was written gets one seen receipt. Logs one `drain` line per claim."""
     if not emitted:
         _unstage()
     while _CLAIMS:
         path = _CLAIMS.pop()
         meta = _ROWS.pop(path, None) or {"conv": None, "state": None, "rows": []}
-        _DELIVERIES.pop(path, None)
+        _MARKERS.pop(path, None)
         delivery = load_sibling("unimatrix-agy-leg")._delivery()
         rows, conv, state = meta["rows"], meta["conv"], meta["state"]
-        done = [e for e in rows if e["outcome"] in ("emitted", "skip-delivered", "invalid")]
+        done = [e for e in rows if e["outcome"] in ("emitted", "skip-printed", "invalid")]
         undone = [e for e in rows if e["outcome"] == "unemitted"]
         try:
             if undone and not _restore_rows(conv, state, [e["line"] for e in undone]):
                 for e in undone:
                     log_hook(conv, f"drop {e['id']} reason=restore-failed-claim-kept", state)
                 continue
+            _write_seen_receipts([e for e in done if e["outcome"] == "emitted"], conv, state)
             markers = [e["marker"] for e in done if e["marker"] is not None]
             for e in done:
                 if e["marker"] is not None and e["outcome"] == "emitted":

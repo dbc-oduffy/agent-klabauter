@@ -21,6 +21,7 @@ Public surface (pinned contract — do not change without updating consumers):
 
     def home_dir() -> Path: ...
     def settings_home() -> Path: ...
+    def settings_home_selection() -> SettingsHomeSelection: ...  # root + reason + drift note
     SETTINGS_DIR_NAME: str
     LEGACY_SETTINGS_DIR_NAME: str
     def default_settings_home(base: Path) -> Path: ...
@@ -28,6 +29,7 @@ Public surface (pinned contract — do not change without updating consumers):
     def stale_legacy_override(override: str) -> Optional[Path]: ...  # census/uninstall/sandbox callers
     def warn_legacy_settings_home_beside_new() -> bool: ...
     def machine_local_dir() -> Path: ...
+    def read_registry_dirs() -> list[Path]: ...  # canonical-first, legacy fallback
     def normalize_native_path(raw) -> Path: ...
     def native_path_form(raw: str) -> str: ...
     def legacy_machine_local_dir() -> Path: ...
@@ -102,6 +104,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -296,6 +299,21 @@ def _stale_legacy_override(override: str) -> Optional[Path]:
 stale_legacy_override = _stale_legacy_override
 
 
+def classify_override(override: str) -> tuple[Optional[Path], str]:
+    """``(canonical, reason)`` for a present ``COORDINATOR_SETTINGS_HOME`` value: the one classifier every helper uses.
+
+    ``drift`` carries the canonical root; ``legacy-fallback`` (last segment is the legacy name, not drift) and
+    ``override`` carry None. Pure: no rooted check, so a census of another process's value cannot raise.
+    """
+    canonical = _stale_legacy_override(override)
+    if canonical is not None:
+        return canonical, "drift"
+    norm = os.path.normcase(os.path.normpath(override))
+    if os.path.basename(norm) == os.path.normcase(LEGACY_SETTINGS_DIR_NAME):
+        return None, "legacy-fallback"
+    return None, "override"
+
+
 def settings_home_under(base: Path) -> Path:
     """The `COORDINATOR_SETTINGS_HOME` override (a stale legacy default mapped to the new directory), else `default_settings_home(base)`.
 
@@ -320,14 +338,59 @@ def settings_home() -> Path:
     `FORBID_REAL_SETTINGS_HOME_ENV`. A no-op outside pytest: the env var this
     checks is set by nothing but `conftest.py::_quarantine_real_home`.
     """
-    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
-        resolved = _require_rooted("COORDINATOR_SETTINGS_HOME", override)
-        resolved = _stale_legacy_override(override) or resolved
-    else:
-        resolved = default_settings_home(_home_dir())
+    resolved = settings_home_selection().root
     _check_not_the_forbidden_real_home(resolved)
     return resolved
+
+
+@dataclass(frozen=True)
+class SettingsHomeSelection:
+    """The settings-home root chosen, why, and any drift.
+
+    ``reason`` is one of ``canonical`` (no override; the canonical directory, existing or the default for a
+    fresh box), ``legacy-fallback`` (no override resolving to the legacy directory, or any override whose
+    last segment is the legacy name and that did not resolve as drift, including one under another base), ``override`` (an explicit ``COORDINATOR_SETTINGS_HOME`` honoured verbatim)
+    or ``drift`` (an inherited ``COORDINATOR_SETTINGS_HOME`` naming the legacy home while the canonical one
+    exists; canonical chosen). ``env_value`` is the raw ``COORDINATOR_SETTINGS_HOME`` when set, else None.
+    """
+
+    root: Path
+    reason: str
+    env_value: Optional[str] = None
+
+    @property
+    def drift(self) -> bool:
+        return self.reason == "drift"
+
+    @property
+    def note(self) -> str:
+        """One-line, human-readable form: the root, the reason, and the env value on drift or override."""
+        base = f"settings-home root={self.root} reason={self.reason}"
+        if self.reason == "drift":
+            return (
+                f"{base}; drift: COORDINATOR_SETTINGS_HOME={self.env_value!r} names the legacy "
+                f"settings home, the canonical home was used instead"
+            )
+        if self.reason == "override":
+            return f"{base}; COORDINATOR_SETTINGS_HOME={self.env_value!r} honoured as an explicit override"
+        return base
+
+
+def settings_home_selection() -> SettingsHomeSelection:
+    """Resolve the settings home like `settings_home()` and report why that root was chosen.
+
+    An override equal to the legacy default while the canonical directory exists is inherited drift and
+    resolves to canonical. Any other override, an isolated or private home included, is kept verbatim and
+    reported as ``override``. No leak guard here: `settings_home()` applies it.
+    """
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override:
+        rooted = _require_rooted("COORDINATOR_SETTINGS_HOME", override)
+        canonical, reason = classify_override(override)
+        return SettingsHomeSelection(canonical or rooted, reason, override)
+    root = default_settings_home(_home_dir())
+    reason = "legacy-fallback" if root.name == LEGACY_SETTINGS_DIR_NAME else "canonical"
+    return SettingsHomeSelection(root, reason, None)
 
 
 def settings_home_child_env(base_env: dict) -> dict:
@@ -347,17 +410,65 @@ def settings_home_child_env(base_env: dict) -> dict:
     scoped operator shell) is NEVER overwritten. This only fills a gap the
     child env does not already carry — the wrong-root failure mode Anti-scope
     refuses for a persisted variable applies just as much to an overwritten
-    child-env one.
+    child-env one. The one exception is inherited drift: a value naming the
+    legacy settings home while the canonical home exists is replaced by the
+    canonical root (see `settings_home_child_env_with_selection`).
     """
-    if base_env.get("COORDINATOR_SETTINGS_HOME"):
-        return dict(base_env)
+    return settings_home_child_env_with_selection(base_env)[0]
+
+
+def settings_home_child_env_with_selection(base_env: dict) -> tuple[dict, SettingsHomeSelection]:
+    """`settings_home_child_env(base_env)` plus the selection that produced the child's home.
+
+    A raw inherited legacy value with the canonical home present yields the canonical home and a
+    ``drift`` selection (``env_value`` is the raw value); any other present value is kept as-is and
+    reported with `classify_override`'s reason; an absent value is filled from `settings_home()`.
+    """
     env = dict(base_env)
-    env["COORDINATOR_SETTINGS_HOME"] = str(settings_home())
-    return env
+    raw = base_env.get("COORDINATOR_SETTINGS_HOME")
+    if raw:
+        rooted = _require_rooted("COORDINATOR_SETTINGS_HOME", raw)
+        canonical, reason = classify_override(raw)
+        if canonical is not None:
+            env["COORDINATOR_SETTINGS_HOME"] = str(canonical)
+        return env, SettingsHomeSelection(canonical or rooted, reason, raw)
+    selection = settings_home_selection()
+    settings_home()
+    env["COORDINATOR_SETTINGS_HOME"] = str(selection.root)
+    return env, selection
 
 
 def machine_local_dir() -> Path:
     return settings_home() / "machine-local"
+
+
+def read_registry_dirs() -> list[Path]:
+    """Ordered machine-local registry dirs a per-key read tries: canonical first, legacy as fallback.
+
+    `MACHINE_LOCAL_REGISTRY_DIR` set means exactly that one dir. Otherwise
+    `<base>/.agent-coordinator-settings/machine-local`, then
+    `<base>/.coordinator-claude-settings/machine-local`, with the active
+    `machine_local_dir()` first when an override home makes it differ; entries
+    are de-duplicated by normcase. Never `legacy_machine_local_dir()`
+    (`~/.claude/machine-local`), a different layer.
+    """
+    override = os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
+    if override:
+        return [Path(override)]
+    base = _home_dir()
+    ordered = [
+        machine_local_dir(),
+        base / SETTINGS_DIR_NAME / "machine-local",
+        base / LEGACY_SETTINGS_DIR_NAME / "machine-local",
+    ]
+    seen: set[str] = set()
+    out: list[Path] = []
+    for d in ordered:
+        key = os.path.normcase(os.path.normpath(str(d)))
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
 
 
 def resolve_machine_local_cli() -> Optional[str]:

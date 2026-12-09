@@ -326,7 +326,7 @@ def test_the_verdict_follows_the_verify_agents_own_scoped_test_run():
     assert "Run the scoped test targets: [" in script and "_manifest.test_targets" in script
     assert "_testLeg" not in script and "await _testLeg" not in script
     assert script.count("_testResult = _verify.test") == 2 and "_testResult = await agent(" not in script
-    assert script.count("_verify = await _runVerify();") == 3
+    assert script.count("_verify = await _runVerify();") == 4
     flat = ask_compose._LEDGER_ITEMS_RULES.replace("\n", " ")
     assert "set tests_ran_at to that run's finish time (ISO-8601 UTC)" in flat
     assert "an earlier run, or an existing test not re-run, is not evidence and the item is 'not_met'" in flat

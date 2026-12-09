@@ -28,16 +28,34 @@ class HeldRun:
     held_at: str = ""
 
 
-def read_hold(record_dir: Path) -> Optional[HeldRun]:
-    """The run's hold, or None when absent; a malformed file reads as None plus a logged advisory."""
+#: `HoldState.kind` values: no hold file, a valid hold, a hold file that cannot be read as a hold.
+ABSENT = "absent"
+ACTIVE = "held"
+UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True)
+class HoldState:
+    """`kind` is ABSENT, ACTIVE (`hold` set) or UNREADABLE (`detail` names why)."""
+
+    kind: str
+    hold: Optional[HeldRun] = None
+    detail: str = ""
+
+
+def read_hold_state(record_dir: Path) -> HoldState:
+    """Tri-state read for any path that launches or closes on the answer.
+
+    ABSENT only when `held.json` does not exist. A directory, an unreadable file, invalid UTF-8, malformed
+    JSON, a wrong shape or a missing holder is UNREADABLE: the caller keeps eligibility and launches nothing.
+    """
     path = Path(record_dir) / HELD_FILE
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
-    except OSError as exc:
-        logging.getLogger(__name__).warning("held record %s unreadable: %s", path, exc)
-        return None
+        return HoldState(ABSENT)
+    except (OSError, ValueError) as exc:
+        return HoldState(UNREADABLE, detail=f"unreadable: {exc}")
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
@@ -47,10 +65,31 @@ def read_hold(record_dir: Path) -> Optional[HeldRun]:
         hold = HeldRun(*(data.get(k, "") for k in _FIELDS))
         if not hold.holder_session:
             raise ValueError("no holder_session")
-        return hold
     except ValueError as exc:
-        logging.getLogger(__name__).warning("held record %s malformed: %s", path, exc)
-        return None
+        return HoldState(UNREADABLE, detail=f"malformed: {exc}")
+    return HoldState(ACTIVE, hold)
+
+
+def read_hold(record_dir: Path) -> Optional[HeldRun]:
+    """The run's hold for display readers: None when absent, unreadable or malformed (a logged advisory).
+
+    A path that launches or closes reads `read_hold_state`, where unreadable is not absent."""
+    state = read_hold_state(record_dir)
+    if state.kind == UNREADABLE:
+        logging.getLogger(__name__).warning("held record %s %s", Path(record_dir) / HELD_FILE, state.detail)
+    return state.hold
+
+
+def blocks_launch(root: Path, run_id: str) -> bool:
+    """True when `run_id` has an active hold or an unreadable `held.json`: nothing launches, wakes or closes it.
+
+    Only an absent file (or an unsafe run id) reads False."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        return read_hold_state(record_dir(Path(root), run_id)).kind != ABSENT
+    except ValueError:
+        return False
 
 
 def write_hold(record_dir: Path, hold: HeldRun) -> Path:

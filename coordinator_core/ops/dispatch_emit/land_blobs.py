@@ -198,6 +198,75 @@ def _own_cleared(root: Path, common: Path, run_id: str, rows: dict, suspects: se
     return cleared, named
 
 
+def _live_sibling_holders(root: Path, run_id: str, rels) -> dict:
+    """`{path: [run id]}` of the live sibling runs (not `run_id`, not its chain kin) whose own-edits or write
+    prints already hold the path; empty when nothing is held or the evidence is unreadable."""
+    from coordinator_core.ops.dispatch_emit import run_lineage, run_token, run_write_prints
+
+    try:
+        live = sorted({r["run_id"] for r in run_token.live_records(root)} - {run_id})
+        kin = run_lineage.chain_kin(root, run_id, live)
+        live = [r for r in live if r not in kin]
+        out: dict = {}
+        for rel in rels:
+            held = [r for r in live if run_write_prints._run_holds(root, r, rel)]
+            if held:
+                out[rel] = held
+        return out
+    except Exception:  # noqa: BLE001 -- unreadable evidence names no sibling
+        return {}
+
+
+def _own_image(root: Path, common: Path, run_id: str, rel: str, head_entry, data: bytes) -> Optional[bytes]:
+    """HEAD's `rel` plus only `run_id`'s journaled edits that the worktree `data` still holds, in the form of
+    `data`; None when the run journaled nothing for `rel` or the edits do not replay onto HEAD."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    entries = own_edit_journal.entries(record_dir(root, run_id)).get(rel)
+    if not entries:
+        return None
+    head = None
+    if head_entry is not None:
+        stored = read_object(common, head_entry[1])
+        if stored is None or stored[0] != "blob":
+            return None
+        head = stored[1]
+    lf = data.replace(b"\r\n", b"\n")
+
+    def held(entry: dict) -> bool:
+        new = entry.get("new", "").encode("utf-8").replace(b"\r\n", b"\n")
+        if new:
+            return new in lf
+        old = entry.get("old", "").encode("utf-8").replace(b"\r\n", b"\n")
+        return not old or old not in lf
+
+    image = own_edit_journal.replay(head, [e for e in entries if held(e)], root=root, path=rel)
+    if image is None:
+        return None
+    return image.replace(b"\n", b"\r\n") if b"\r\n" in data else image
+
+
+def _own_hunks_only(root: Path, common: Path, run_id: str, staged: dict, recorded: dict) -> tuple:
+    """`(rows, refused)`: for each staged path a live sibling run also holds, the row re-cut to HEAD plus only
+    this run's journaled hunks, and the paths whose own delta cannot be named (the worktree file would carry
+    the sibling's hunks). A path whose worktree bytes already equal HEAD, or that the run recorded in
+    `kept.json`, is left alone."""
+    suspects = [rel for rel, row in staged.items() if rel not in recorded and (row[5] is None or row[5][1] != row[3])]
+    holders = _live_sibling_holders(root, run_id, suspects)
+    rows: dict = {}
+    refused: dict = {}
+    for rel, siblings in holders.items():
+        name, d, data, _sha_, st, head_entry = staged[rel]
+        image = _own_image(root, common, run_id, rel, head_entry, data)
+        if image is None:
+            refused[rel] = siblings
+        elif image != data:
+            rows[rel] = (name, d, image, _sha(image), st, head_entry)
+    return rows, refused
+
+
 # --- one landing attempt ---------------------------------------------------------------------------------
 
 
@@ -297,6 +366,16 @@ def _attempt(root: Path, params: dict, request, script_text: str, landing: list,
                              foreign_paths=sorted(foreign_paths), foreign_runs=sorted(foreign_runs),
                              foreign_hunks={rel: foreign_hunks[rel] for rel in sorted(foreign_paths) if rel in foreign_hunks})
 
+        own_rows, sibling_held = _own_hunks_only(root, common, run_id, staged, recorded)
+        if sibling_held:
+            shown = ", ".join(sorted(sibling_held)[:5])
+            runs = sorted({r for held in sibling_held.values() for r in held})
+            return rl._error(f"{len(sibling_held)} staged path(s) carry a live sibling's hunks and run {run_id} "
+                             f"journaled no own delta that replays onto HEAD: {shown}; held by {', '.join(runs)}; "
+                             f"landing the worktree file would take them",
+                             refused=FOREIGN_HUNK, foreign_paths=sorted(sibling_held), foreign_runs=runs)
+        staged.update(own_rows)
+
         for rel, (name, d, data, sha, st, head_entry) in staged.items():
             rl._stage(rel, name, d, data, sha, st, head_entry, trees, pending, index_new, buffers, spine)
 
@@ -309,6 +388,10 @@ def _attempt(root: Path, params: dict, request, script_text: str, landing: list,
 
     message = rl._message(root, params, request, chunk_ids, deleted, script_text, run_id, None)
     if old_head is None or symlinked or rl._needs_fallback(root, gitdir, {}):
+        if own_rows:
+            return rl._error("the in-process writer is unavailable and the fallback commit takes worktree files, "
+                             f"which carry a live sibling's hunks: {', '.join(sorted(own_rows)[:5])}",
+                             refused=FOREIGN_HUNK, foreign_paths=sorted(own_rows))
         reply = rl._fallback_commit(root, present, deleted, message, {})
         if reply.get("committed"):
             reply.update(landed_paths=sorted([*present, *deleted]), changed_paths=sorted([*buffers, *deleted]),

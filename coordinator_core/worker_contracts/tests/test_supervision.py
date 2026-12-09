@@ -48,6 +48,14 @@ def test_six_real_provider_children_receive_identity_and_fresh_session_environme
     assert start["declared_peak_mb"] == 2048
 
 
+def test_start_echoes_slot_id_from_the_final_grant_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admitted) -> None:
+    monkeypatch.setattr(worker.slot_grant, "check_slot_grant", lambda *a, **kw: (True, {"slot_id": "slot-echo-2"}))
+    assert worker.supervise(tmp_path, "probe", ASSIGNMENT, [sys.executable, "-c", "pass"],
+                            provider="codex", mode="persona") == 0
+    start = next(data for phase, data in (e for e in admitted if isinstance(e, tuple)) if phase == "START")
+    assert start["slot_id"] == "slot-echo-2"
+
+
 @pytest.mark.parametrize("stage", ["spawn", "callback", "start-refused", "start-raises", "communicate"])
 def test_primary_failure_reaps_child_and_runs_all_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admitted, stage) -> None:
     class Process:

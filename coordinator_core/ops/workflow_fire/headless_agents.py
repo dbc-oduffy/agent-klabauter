@@ -21,7 +21,7 @@ import jsonschema
 
 from coordinator_core import tenant_priority
 from coordinator_core.agent_pipe.start_context import reduction
-from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
+from coordinator_core.codex_runner.codex_spawn_env import projection_receipt, shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
 from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 from coordinator_core.codex_runner.review import _unattended_env
@@ -348,8 +348,17 @@ def _cleanup(function, *args, **kwargs) -> None:
         pass
 
 
+def _child_birth(pid: int) -> float | None:
+    """Create time of a just-spawned child, or None when it cannot be read."""
+    try:
+        import psutil
+        return psutil.Process(pid).create_time()
+    except Exception:
+        return None
+
+
 def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
-                  options, parent_session_id, timeout_s, on_spawn, stdout, stderr):
+                  options, parent_session_id, timeout_s, on_spawn, stdout, stderr) -> "subprocess.Popen":
     """Reserve checked memory for this worker until its actual child exits."""
     deadline = time.monotonic() + timeout_s
 
@@ -391,6 +400,7 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
     try:
         remaining()
         actual_peak_mb = admitted.peak_gib * 1024
+        grant_record = None
         if actual_peak_mb > slot_wait.SLOT_THRESHOLD_MB:
             if not slot_grant.check_slot_grant(sid, key, peak_mb=actual_peak_mb)[0]:
                 granted = slot_wait.request_and_wait(
@@ -399,7 +409,8 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
                 if not granted.get("admitted"):
                     raise AgentFailed(f"Workflow slot admission refused: {granted.get('reason', 'unknown')}")
             # A grant can expire or cover less than the recorded memory peak.
-            if not slot_grant.check_slot_grant(sid, key, peak_mb=actual_peak_mb)[0]:
+            final_granted, grant_record = slot_grant.check_slot_grant(sid, key, peak_mb=actual_peak_mb)
+            if not final_granted:
                 raise AgentFailed("Workflow requires a live Group EM grant covering its recorded peak")
         (artifact_dir / "admission.json").write_text(json.dumps({
             "session_id": sid, "run": key, "stable_key": stable_key,
@@ -414,8 +425,10 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             **tenant_priority.popen_kwargs(argv),
         )
+        proc.birth_epoch = _child_birth(proc.pid)
         posted = admission_post.post("START", sid, pids=[proc.pid], run=key,
-                                     declared_peak_mb=actual_peak_mb)
+                                     declared_peak_mb=actual_peak_mb,
+                                     slot_id=(grant_record or {}).get("slot_id"))
         admission_post.record_undelivered(artifact_dir, {"phase": "START", **posted})
         if on_spawn:
             on_spawn(proc.pid)
@@ -668,6 +681,7 @@ def run_agent(
     last = artifact_dir / "last.txt"
     # A reused directory must not let stale successful output mask a failure.
     last.unlink(missing_ok=True)
+    launch_projection: list = []
     if backend == "codex":
         preflight_auth(env=env, requested=False)
         argv = codex_family_stage_argv(
@@ -684,7 +698,7 @@ def run_agent(
             argv += ["--model", model]
         argv += ["-"]
         try:
-            shape_codex_child(env, writable_root=repo_root)
+            shape_codex_child(env, writable_root=repo_root, projection_out=launch_projection)
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
     elif backend == "claude":
@@ -716,6 +730,7 @@ def run_agent(
         raise AgentFailed(f"unknown agent backend: {backend}")
     try:
         attempt = 0
+        attempts: list[dict[str, Any]] = []
         while True:
             with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
                 proc = _run_admitted(
@@ -723,6 +738,10 @@ def run_agent(
                     backend=backend, options=options, parent_session_id=parent_session_id,
                     timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
                 )
+            attempts.append({
+                "attempt": attempt + 1, "pid": proc.pid,
+                "birth": getattr(proc, "birth_epoch", None), "exit_code": proc.returncode,
+            })
             if proc.returncode == 0 or attempt >= _PROVIDER_STREAM_RETRIES:
                 break
             keep = f".attempt{attempt + 1}"
@@ -746,8 +765,15 @@ def run_agent(
     finally:
         if backend == "codex":
             writeback_codex_auth(env)
-    (artifact_dir / "process.json").write_text(json.dumps({"pid": proc.pid, "exit_code": proc.returncode,
-        "backend": backend, "label": options.get("label")}), encoding="utf-8")
+    receipt = {"pid": proc.pid, "exit_code": proc.returncode, "backend": backend, "label": options.get("label")}
+    if launch_projection:
+        receipt["skills_projection"] = projection_receipt(launch_projection[0])
+    receipt["attempts"] = [
+        {**a, "launch_id": launch_projection[0].launch_id, "generation": launch_projection[0].generation}
+        if launch_projection else a
+        for a in attempts
+    ]
+    (artifact_dir / "process.json").write_text(json.dumps(receipt), encoding="utf-8")
     denial = policy_denial(artifact_dir) if backend != "claude" else None
     if denial and proc.returncode != 0:
         raise AgentPolicyDenied(denial)

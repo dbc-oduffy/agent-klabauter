@@ -864,7 +864,7 @@ def _close_block(ctx: dict, reply: dict) -> dict:
         )
         if siblings is not None:
             block["siblings"] = siblings
-    return with_validation(block, sizing_text, root)
+    return with_validation(block, sizing_text, root, test_run_id=ctx.get("sibling_run_id") or ctx["run_id"])
 
 
 def _release_siblings_at_landing(close_ctx: Optional[dict], sha: str) -> None:

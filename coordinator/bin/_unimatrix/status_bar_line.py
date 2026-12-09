@@ -193,9 +193,24 @@ def _named(shown: str, name: object) -> str:
     return f"{name}{sep}{rest}" if first == "unknown" else shown
 
 
+def _minted(row: dict) -> object:
+    """The row's registered name; for a Claude row, its minted Unimatrix `<repo>-<id>` rather than a harness title.
+
+    One read of the router's memo file; any failure leaves the registered name."""
+    name = row.get("name")
+    if row.get("provider") != "claude" or not isinstance(name, str):
+        return name
+    try:
+        from _unimatrix import protocol
+        memo = protocol.read_minted_memo(protocol.router_state_dir())
+        return protocol.minted_name({**row, "sessionId": row.get("sessionId") or row.get("session_id")}, memo) or name
+    except Exception:  # noqa: BLE001 -- the status line must never crash
+        return name
+
+
 def _text(row: dict, label: str, render: Callable[[str], str] | None) -> str:
     sid = row["session_id"]
-    name = row.get("name")
+    name = _minted(row)
     if render is not None:
         try:
             shown = render(sid)

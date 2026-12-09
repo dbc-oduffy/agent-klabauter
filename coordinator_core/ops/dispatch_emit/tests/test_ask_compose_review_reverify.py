@@ -652,3 +652,60 @@ def test_base_measure_holds_on_an_identical_repeated_error_instead_of_looping(mo
 def test_tests_not_run_check_follows_the_reconcile_in_the_script():
     script = _compose()
     assert script.index(ask_compose._WAVE_DIFF_RECONCILE_JS) < script.index(ask_compose._TESTS_NOT_RUN_JS)
+
+
+_UNDECLARED_REVERIFY = {
+    "tests_run": 0,
+    "status_before": "indeterminate",
+    "status_after": "error",
+    "zero_run_cause": "test-runner-undeclared",
+    "failing_detail": [{"node_id": "test_leg_run", "message": ask_compose.MISSING_DECLARATION}],
+}
+
+
+def test_the_undeclared_halt_kind_and_cause_are_the_runner_module_values():
+    assert ask_compose.HALT_TEST_RUNNER_UNDECLARED == "test_runner_undeclared"
+    assert ask_compose.ZERO_RUN_UNDECLARED == "test-runner-undeclared"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_undeclared_runner_halts_test_runner_undeclared_with_the_missing_declaration_not_test_infra_failure():
+    halted = _review_halt_for(_UNDECLARED_REVERIFY)
+
+    assert halted["halted"] == ask_compose.HALT_TEST_RUNNER_UNDECLARED
+    assert "fast_test_cmd" in halted["reason"] and "package.json" in halted["reason"]
+    assert halted["run_id"] == "r"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_undeclared_runner_halts_before_tests_not_run_on_an_empty_selection():
+    out = _tests_not_run(_UNDECLARED_REVERIFY, {"test_targets": []})
+
+    assert out["halted"]["halted"] == ask_compose.HALT_TEST_RUNNER_UNDECLARED
+    assert "tests_not_run" not in out["rv"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_js_runner_reverify_that_ran_tests_halts_neither_undeclared_nor_tests_not_run():
+    rv = {"status_before": "pass", "status_after": "pass", "tests_run": 9, "failing": []}
+
+    assert _tests_not_run(rv, {"test_targets": []})["halted"] is None
+    assert _review_halt_for(rv) is None
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_python_zero_run_still_halts_test_infra_failure():
+    assert _review_zero_halt("import-error", None)["halted"] == "test_infra_failure"
+
+
+def test_the_undeclared_branch_precedes_every_infra_halt_in_the_review_block():
+    js = ask_compose._review_test_infra_halt_js(None)
+    assert js.index(ask_compose.HALT_TEST_RUNNER_UNDECLARED) < js.index("'test_infra_failure'")
+    assert js.index(ask_compose.HALT_TEST_RUNNER_UNDECLARED) < js.index(ask_compose.HALT_REVIEW_SCOPE_EMPTY)
+    assert ask_compose._TESTS_NOT_RUN_JS.index(ask_compose.HALT_TEST_RUNNER_UNDECLARED) < ask_compose._TESTS_NOT_RUN_JS.index(
+        ask_compose.HALT_TESTS_NOT_RUN
+    )

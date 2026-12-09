@@ -88,4 +88,6 @@ def test_dead_emit_record_keeps_an_existing_non_run_failed_halt_marker(tmp_path)
 def test_dead_emit_record_on_a_run_with_no_marker_still_records_the_failure(tmp_path):
     _repo(tmp_path)
     minted_run._record_dead_emit(tmp_path, RUN, {"pid": 1})
-    assert "pid 1" in emit_failure.read(tmp_path, RUN)
+    recorded = emit_failure.read(tmp_path, RUN)
+    assert "pid 1" in recorded and recorded.endswith(minted_run.dead_emit_recovery(RUN))
+    assert "resume_paused" in recorded and "dispatch.emit_status" in recorded

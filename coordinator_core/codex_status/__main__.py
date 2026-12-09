@@ -100,26 +100,41 @@ def _profile_layer(base: Path, config: dict, profile) -> dict | None:
     return {**(legacy if isinstance(legacy, dict) else {}), **v2}
 
 
+def _usable(value) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _configured_setting(row: dict | None, key: str) -> tuple[str | None, bool]:
+    """`key` from the selected profile, else top-level Codex config; the flag is False when config or profile is unresolvable."""
+    row = row or {}
+    home = os.environ.get("CODEX_HOME")
+    base = Path(home) if home else Path.home() / ".codex"
+    config = _read_toml(base / "config.toml")
+    if config is None:
+        return None, False
+    profile = row.get("profile", config.get("profile"))
+    if profile is not None:
+        selected = _profile_layer(base, config, profile)
+        if selected is None:
+            return None, False
+        found = _usable(selected.get(key))
+        if found:
+            return found, True
+    return _usable(config.get(key)), True
+
+
+def _configured_model(row: dict | None) -> str | None:
+    """Codex's fallback for a session model the rollout has not recorded yet: profile, then top-level config `model`."""
+    return _configured_setting(row, "model")[0]
+
+
 def _configured_effort(row: dict | None) -> str | None:
     """Codex's fallback for a session effort the rollout omits: profile or top-level config, then the version-matched model default."""
     row = row or {}
     home = os.environ.get("CODEX_HOME")
     base = Path(home) if home else Path.home() / ".codex"
-    def usable(value) -> str | None:
-        return value if isinstance(value, str) and value.strip() else None
-    config = _read_toml(base / "config.toml")
-    if config is None:
-        return None
-    profile = row.get("profile", config.get("profile"))
-    if profile is not None:
-        selected = _profile_layer(base, config, profile)
-        if selected is None:
-            return None
-        found = usable(selected.get("model_reasoning_effort"))
-        if found:
-            return found
-    found = usable(config.get("model_reasoning_effort"))
-    if found:
+    found, resolvable = _configured_setting(row, "model_reasoning_effort")
+    if found or not resolvable:
         return found
     try:
         with (base / "models_cache.json").open("rb") as handle:
@@ -127,7 +142,7 @@ def _configured_effort(row: dict | None) -> str | None:
         if row.get("cli_version") and catalog.get("client_version") == row["cli_version"]:
             for model in catalog.get("models", []):
                 if model.get("slug") == row.get("model"):
-                    return usable(model.get("default_reasoning_level"))
+                    return _usable(model.get("default_reasoning_level"))
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return None
@@ -219,9 +234,13 @@ def cached_snapshot(sid: str) -> dict:
 
 
 def _snapshot_value(state: dict, sid: str, cache: Path) -> dict:
-    value = summary(state, registered_alias(sid))
+    thread_ids = [t for t in dict.fromkeys(
+        [state["root"], *(i for i, row in state["threads"].items() if not row.get("parent"))]) if t != sid]
+    value = summary(state, registered_alias(sid, *thread_ids) if thread_ids else registered_alias(sid))
     if value.get("effort") is None:
         value["effort"] = _configured_effort(state["threads"].get(state["root"]))
+    if value.get("model") is None:
+        value["model"] = _configured_model(state["threads"].get(state["root"]))
     limit, basis = _auto_compact_limit(state["threads"].get(sid))
     window = value.get("context_window")
     if limit and isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:

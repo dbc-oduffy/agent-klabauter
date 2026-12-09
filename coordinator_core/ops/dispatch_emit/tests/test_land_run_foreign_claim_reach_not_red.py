@@ -55,7 +55,7 @@ def _land_red(halted, failing: tuple) -> dict:
     _track_importer(halted)
     resume, token = _stage(halted)
     measured = mr.measured_rev(RUN2, LANDING, repo_root=halted)
-    cov.write_verdict(halted, RUN2, measured, cov.OverlayVerdict("red", "boom", (LANE_TEST,), failing=failing))
+    cov.write_verdict(halted, RUN2, measured, cov.OverlayVerdict("red", "boom", (LANE_TEST,), failing=failing, argv=("pytest",)))
     _write(halted, FIXTURE, '{"a": 9, "dirty": true}\n')
     _write(halted, SYNTH, "VALUE = 2\n")
     return _terminal_with(halted, token, resume, _VERDICT)

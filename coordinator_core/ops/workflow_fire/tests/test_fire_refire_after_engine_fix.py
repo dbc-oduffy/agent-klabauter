@@ -146,8 +146,98 @@ def test_op_fire_of_a_succeeded_resume_script_says_it_started_nothing(target, tm
     _, _, started = target
     script, digest = _ask_script(tmp_path)
     previous = _op_fire(script, digest, tmp_path)
-    path = fire._record_path(fire._registry_dir(), previous["fire_id"])
-    fire._write_record(path, {**previous, "state": "exited", "execution_started": True, "exit_code": 0})
+    _clean_exit(previous, tmp_path, "landed")
     again = _op_fire(script, digest, tmp_path)
     assert again["fire_id"] == previous["fire_id"] and again["started"] is False
     assert len(started) == 1
+
+
+ASK_RUN = "ask-20261203T203209-e2633e"
+
+
+def _clean_exit(previous: dict, tmp_path: Path, stage: "str | None") -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if stage is not None:
+        rd = record_dir(tmp_path, ASK_RUN)
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "run-stage.json").write_text(json.dumps({"stage": stage}), encoding="utf-8")
+    path = fire._record_path(fire._registry_dir(), previous["fire_id"])
+    fire._write_record(path, {**previous, "state": "exited", "execution_started": True, "exit_code": 0,
+                              "run_id": ASK_RUN, "repo_root": str(tmp_path)})
+
+
+@pytest.mark.parametrize("stage", ["halted", None])
+def test_default_retry_of_a_clean_exit_not_landed_ask_fire_starts_a_new_fire(target, tmp_path: Path, stage) -> None:
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    _clean_exit(previous, tmp_path, stage)
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] != previous["fire_id"]
+    assert not again.get("already_fired") and again.get("started") is not False
+    assert len(started) == 2
+
+
+def test_default_retry_of_a_chained_clean_exit_ask_fire_still_dedupes(
+        target, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    monkeypatch.setattr(minted_run, "pending_chained_child", lambda root, run_id: "ask-child")
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    _clean_exit(previous, tmp_path, "halted")
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] == previous["fire_id"] and again["already_fired"] is True and again["started"] is False
+    assert len(started) == 1
+
+
+def test_an_unreadable_chained_child_check_dedupes_rather_than_refires(
+        target, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    def _unreadable(root, run_id):
+        raise OSError("registry unreadable")
+
+    monkeypatch.setattr(minted_run, "pending_chained_child", _unreadable)
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    _clean_exit(previous, tmp_path, "halted")
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] == previous["fire_id"] and again["already_fired"] is True
+    assert len(started) == 1
+
+
+def test_default_retry_of_a_landed_ask_fire_still_dedupes(target, tmp_path: Path) -> None:
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    _clean_exit(previous, tmp_path, "landed")
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] == previous["fire_id"] and again["already_fired"] is True and again["started"] is False
+    assert len(started) == 1
+
+
+def test_a_terminal_match_texts_name_the_one_recovery(target, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    _clean_exit(previous, tmp_path, "landed")
+    again = _op_fire(script, digest, tmp_path)
+    assert "refire: true" in again["not_started"] and "refire: true" in again["refire_hint"]
+    assert "coordinator-invoke" in again["refire_hint"]
+
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.workflow_fire import headless, op
+
+    monkeypatch.setattr(headless, "start", lambda *a, **kw: {"fire_id": "f9", "state": "exited",
+                                                              "execution_started": False, "exit_code": 2})
+    halted = op._fire_authorized({"script_path": str(script), "executor": "headless", "backend": "codex",
+                                  "run_id": ASK_RUN}, tmp_path, SimpleNamespace(role="em", session_id="s"))
+    assert "refire: true" in halted["halt_cause"]
+    assert "not cleared by a refire" not in halted["halt_cause"]

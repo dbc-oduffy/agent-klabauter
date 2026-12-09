@@ -19,7 +19,7 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
 from coordinator_core.ops.dispatch_emit import op
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import stage
-from coordinator_core.ops.dispatch_emit.fan_launcher import _INVOKE
+from coordinator_core.ops.dispatch_emit.fan_launcher import _invoke_command
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 from coordinator_core.ops.dispatch_emit.tests import test_ask_ledger_seed, test_cli_research_route
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_seed import repo as ask_repo  # noqa: F401
@@ -112,9 +112,11 @@ def test_a_hand_off_without_emit_error_still_sends_its_params():
 def _relay_params(out: dict) -> dict:
     (prompt,) = out["prompts"]
     command = prompt.splitlines()[1]
-    prefix = f"{_INVOKE} dispatch.emit '"
+    prefix = f"{_invoke_command()} dispatch.emit '"
     assert command.startswith(prefix) and command.endswith("'"), command
-    return json.loads(command[len(prefix):-1])
+    params = json.loads(command[len(prefix):-1])
+    assert re.fullmatch(r"[0-9a-f]{64}", params.pop("_relay_expect")["params_sha256"])
+    return params
 
 
 @pytest.mark.parametrize("run_json", [False, True])
@@ -133,6 +135,7 @@ def test_deferred_carry_relay_prepares_params_in_dispatch_emit(tmp_path, monkeyp
     })
     params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(), re.M)[1])
     initial = json.loads(Path(params_file).read_text(encoding="utf-8"))
+    assert initial.pop("_relay_expect")["params_file"] == params_file
     calls = []
 
     def emit_body(params, *args, **kwargs):
@@ -229,7 +232,9 @@ def test_deferred_relay_starts_the_script_written_by_the_registered_emit(ask_rep
     script = des.write_deferred_script(ask_repo, parent_params)
     params_path = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(), re.M)[1]))
     emit = _REGISTRY["dispatch.emit"]
-    initial = emit(json.loads(params_path.read_text(encoding="utf-8")))
+    written = json.loads(params_path.read_text(encoding="utf-8"))
+    written.pop("_relay_expect")
+    initial = {**emit(written), "relay_argv": {"verdict": "MATCH", "params_file": str(params_path)}}
     assert initial["ok"], initial
     assert initial["receipt_verdict"]["verdict"] == "MATCH"
     handoff = {"chain_parent": initial["run_id"], "session_id": "stale", "target_root": "/stale"}
@@ -255,7 +260,9 @@ def test_deferred_relay_starts_the_script_written_by_the_registered_emit(ask_rep
     else:
         assert receipt["sizing_path"] == sizing
         assert receipt["em_brief"] == json.loads(Path(initial["receipt"]).read_text(encoding="utf-8"))["em_brief"]
-    started = _run_deferred_relay(script, initial, handoff, chained)
+    from coordinator_core.ops.dispatch_emit import relay_argv
+    stamped = {**chained, "relay_argv": {"verdict": "MATCH", "params_sha256": relay_argv.canonical_sha256(params)}}
+    started = _run_deferred_relay(script, initial, handoff, stamped)
     assert started["prompts"] == captured["prompts"]
     assert started["starts"] == [Path(initial["path"]).as_posix(), Path(chained["path"]).as_posix()]
     assert started["result"] == {"started": True, "chained_from": initial["run_id"]}

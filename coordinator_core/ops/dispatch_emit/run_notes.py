@@ -55,11 +55,14 @@ def entries(path: Path, run_id: str) -> list[dict]:
         if not isinstance(note, str):
             continue
         at = obj.get("at")
+        origin_run, origin_id = obj.get("origin_run"), obj.get("origin_id")
         out.append({
             "id": f"{NOTE_ID_PREFIX}{len(out) + 1}",
             "note": note,
             "at": at if isinstance(at, str) else "",
             "run": run_id,
+            "origin_run": origin_run if isinstance(origin_run, str) and origin_run else None,
+            "origin_id": origin_id if isinstance(origin_id, str) and origin_id else None,
             "retracted": None,
             "canvas_conflicts": [
                 c.get("source_ref") for c in obj.get("canvas_conflicts") or []
@@ -178,7 +181,10 @@ def render_section(items: list[dict]) -> list[str]:
     for e in items:
         r = e.get("retracted")
         if r is None:
-            lines += [f"{e['run']} {e['id']} at {e['at']}:", ""]
+            origin = (
+                f" (from {e['origin_run']} {e['origin_id']})" if e.get("origin_run") and e.get("origin_id") else ""
+            )
+            lines += [f"{e['run']} {e['id']}{origin} at {e['at']}:", ""]
             lines += [f"> {part}" if part else ">" for part in e["note"].splitlines() or [""]]
             if e.get("canvas_conflicts"):
                 lines += ["", f"(flagged: contradicts {', '.join(e['canvas_conflicts'])})"]

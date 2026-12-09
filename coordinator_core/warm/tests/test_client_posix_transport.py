@@ -158,8 +158,17 @@ def test_the_client_never_unlinks_a_refusing_socket(monkeypatch: pytest.MonkeyPa
     unlinked: list = []
     import os as _os
 
-    monkeypatch.setattr(_os, "unlink", lambda p: unlinked.append(p))
-    monkeypatch.setattr(_os, "remove", lambda p: unlinked.append(p))
+    real_unlink, real_remove = _os.unlink, _os.remove
+
+    def _record(real):
+        def _wrapped(p, *args, **kwargs):
+            unlinked.append(p)
+            return real(p, *args, **kwargs)
+
+        return _wrapped
+
+    monkeypatch.setattr(_os, "unlink", _record(real_unlink))
+    monkeypatch.setattr(_os, "remove", _record(real_remove))
 
     assert client.try_warm_dispatch(_MSG) is None
     assert unlinked == []
@@ -226,7 +235,9 @@ def test_an_unclassified_connect_error_goes_cold_LOUDLY(
 
     assert client.try_warm_dispatch(_MSG) is None
     noisy = capsys.readouterr().err
-    assert "too many open files" in noisy
+    from coordinator_core import engine_failure
+
+    assert engine_failure.MARKER in noisy
 
     # The contrast, in the same test so neither half can rot alone: a
     # CLASSIFIED outcome takes the same cold exit without the diagnostic.
@@ -235,7 +246,7 @@ def test_an_unclassified_connect_error_goes_cold_LOUDLY(
 
     monkeypatch.setattr(client, "_open_pipe", _raise_refused)
     assert client.try_warm_dispatch(_MSG) is None
-    assert "connection refused" not in capsys.readouterr().err
+    assert engine_failure.MARKER not in capsys.readouterr().err
 
 
 def test_endpoint_name_is_the_production_derivation_for_this_platform() -> None:

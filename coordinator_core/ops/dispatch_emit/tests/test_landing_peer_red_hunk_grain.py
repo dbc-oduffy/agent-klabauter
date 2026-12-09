@@ -27,7 +27,7 @@ def _record(root, peers=PEERS, *, verdict="green", seeds=(TEST,)):
     path = measured_rev_record_path(root, "r1")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record), encoding="utf-8")
-    cov.write_verdict(root, "r1", record, cov.OverlayVerdict(verdict, "tail", tuple(seeds), False))
+    cov.write_verdict(root, "r1", record, cov.OverlayVerdict(verdict, "tail", tuple(seeds), False, argv=("pytest",)))
 
 
 def _red_on(monkeypatch, test_file=TEST):

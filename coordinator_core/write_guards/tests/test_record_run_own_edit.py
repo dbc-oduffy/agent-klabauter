@@ -39,7 +39,17 @@ def test_edit_appends_one_entry_to_the_runs_journal(repo: Path) -> None:
 
     assert out is None
     assert _journal(repo) == {
-        "a.py": [{"path": "a.py", "kind": "edit", "old": "x = 1", "new": "x = 2", "replace_all": False}]
+        "a.py": [
+            {
+                "path": "a.py",
+                "kind": "edit",
+                "old": "x = 1",
+                "new": "x = 2",
+                "replace_all": False,
+                "run_id": RUN,
+                "agent_id": "agent1",
+            }
+        ]
     }
 
 

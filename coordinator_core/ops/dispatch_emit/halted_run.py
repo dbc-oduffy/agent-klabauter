@@ -72,6 +72,7 @@ HALT_RELEASED_FIELD = "released"
 HALT_NEXT_ACTION_FIELD = "next_action"
 HALT_POST_LAND_TRIPWIRE_RED = "post_land_tripwire_red"
 HALT_REFUSED_PATHS_FIELD = "refused_paths"
+HALT_RULING_LOCATIONS_FIELD = "ruling_locations"
 #: Halt-record field carrying the test-leg's flagged fixture edits (key `HALT_FIXTURE_EDITS_KEY` in `test-leg.json`).
 HALT_FIXTURE_EDITS_FIELD = "fixture_edits"
 HALT_FIXTURE_EDITS_KEY = "flagged_fixture_edits"
@@ -134,17 +135,55 @@ def _marker_text(record_dir: Path) -> str:
     return raw.decode("utf-8")
 
 
+SIZING_REPAIR_SOURCES = ("run.json", "manifest.json")
+_SIZING_REPAIRED_STATUSES = (STATUS_HALTED, STATUS_RESUMED)
+
+
+def _record_sizing(record_dir: Path) -> Optional[str]:
+    """The sizing a run's own record names (`run.json`, then `manifest.json`), only when that file is present
+    under the repo root; None when no source names one."""
+    root = _root_of(Path(record_dir))
+    for name in SIZING_REPAIR_SOURCES:
+        try:
+            data = json.loads((Path(record_dir) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        named = data.get("sizing_rel") if isinstance(data, dict) else None
+        if isinstance(named, str) and named and (root is None or (root / named).is_file()):
+            return _norm(named)
+    return None
+
+
+def _with_sizing(record_dir: Path, data: dict, prior: Optional[dict] = None) -> dict:
+    """`data` with a missing `sizing_rel` filled from `prior` (the marker already on disk), else the run's own
+    record; `data` itself when it holds one, is not a halted or resumed marker, or no source names a sizing."""
+    if data.get("sizing_rel") or data.get("status") not in _SIZING_REPAIRED_STATUSES:
+        return data
+    carried = (prior or {}).get("sizing_rel")
+    named = _norm(carried) if isinstance(carried, str) and carried else _record_sizing(record_dir)
+    return {**data, "sizing_rel": named} if named else data
+
+
+def unrepaired_sizing_detail(record_dir: Path) -> str:
+    """The sources a marker with no `sizing_rel` was checked against, for a refusal that names them."""
+    names = ", ".join(("halted.json",) + SIZING_REPAIR_SOURCES)
+    return f"run {Path(record_dir).name}: no present sizing is named by {names}"
+
+
 def _read(record_dir: Path) -> Optional[dict]:
+    """The marker, with a null `sizing_rel` repaired from the run's `run.json` or `manifest.json` (in memory; the
+    next `_write` persists it)."""
     try:
         data = json.loads(_marker_text(record_dir))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    return _with_sizing(Path(record_dir), data) if isinstance(data, dict) else None
 
 
 def read_strict(record_dir: Path) -> Optional[dict]:
     """The marker, None when `halted.json` is absent; ValueError when it exists but is unreadable,
-    not JSON, or not an object. For hold computations, where a corrupt marker must hold."""
+    not JSON, or not an object. For hold computations, where a corrupt marker must hold. A null `sizing_rel`
+    is repaired as `_read` does."""
     try:
         data = json.loads(_marker_text(record_dir))
     except FileNotFoundError:
@@ -153,6 +192,45 @@ def read_strict(record_dir: Path) -> Optional[dict]:
         raise ValueError(f"unreadable halt marker in {record_dir}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"halt marker in {record_dir} is not an object")
+    return _with_sizing(Path(record_dir), data)
+
+
+def resumed_marker_is_wedged(record_dir: Path, root: Optional[Path] = None) -> bool:
+    """True when the run's stage is `halted` (a resume that never moved it) and neither a live headless fire nor a live
+    owning session holds the run: its `resumed` marker contradicts the stage and nothing is running. Trap: an
+    unreadable fire registry counts as a live fire, and `root` defaults to the repo root two levels above the run dir's
+    `state/warp` (or `scratch/warp`) home."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    rd = Path(record_dir)
+    root = Path(root) if root is not None else rd.parents[2]
+    stage = read_run_stage(root, rd.name) or {}
+    if stage.get("stage") != "halted":
+        return False
+    return not fire_live(root, rd.name) and not run_owner_holds(root, rd.name)
+
+
+def repair_marker(record_dir: Path, root: Optional[Path] = None) -> Optional[dict]:
+    """Rewrite a halted or resumed marker whose on-disk `sizing_rel` is null with the repaired value, and a `resumed`
+    marker the run stage contradicts (`resumed_marker_is_wedged`) back to `halted`; the repaired marker, or None when
+    the marker is absent, unreadable, already names a sizing and agrees with the stage, or no source can repair it."""
+    try:
+        data = json.loads(_marker_text(record_dir))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    wedged = data.get("status") == STATUS_RESUMED and resumed_marker_is_wedged(Path(record_dir), root)
+    if wedged:
+        data = {**data, "status": STATUS_HALTED}
+    if not data.get("sizing_rel"):
+        data = _with_sizing(Path(record_dir), data)
+        if not data.get("sizing_rel") and not wedged:
+            return None
+    elif not wedged:
+        return None
+    _write(Path(record_dir), data)
     return data
 
 
@@ -197,10 +275,95 @@ def _fixture_edits(record_dir: Path, record: object = None) -> list:
     return [e for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
 
 
+#: Halt-record field naming the sha256 of the staged `manifest.json` a REGISTER-ROWS-UNCLAIMED reason was judged against.
+HALT_JUDGED_MANIFEST_FIELD = "judged_manifest_sha256"
+#: Halt-record field listing the register rows an earlier unclaimed reason named that the current stage now claims.
+HALT_UNCLAIMED_RESOLVED_FIELD = "register_rows_now_claimed"
+_UNCLAIMED_IDS = re.compile(r"register row\(s\)\s*(\[[^\]]*\]|[^:;]*?)(?=\s+(?:still|omits|in register_claims)\b|[;:.]|$)")
+
+
+def _unclaimed_ids_named(reason: str) -> tuple[list, Optional["re.Match"]]:
+    """`(ids, match)`: the register row ids a REGISTER-ROWS-UNCLAIMED `reason` names and the span they sit in."""
+    m = _UNCLAIMED_IDS.search(reason)
+    if m is None:
+        return [], None
+    raw = m.group(1).strip()
+    if raw.startswith("["):
+        try:
+            ids = [str(i) for i in json.loads(raw)]
+        except ValueError:
+            ids = []
+    else:
+        ids = [p.strip() for p in raw.split(",") if p.strip()]
+    return ids, m
+
+
+def _stage_claimed_rows(record_dir: Path, plan_rel: object) -> tuple[Optional[str], set]:
+    """`(manifest_sha256, claimed ids)` of the run's current staged `manifest.json` (every row's `register_rows`) and the
+    plan's `register_claims.rows`; `(None, set())` when no manifest is staged, so nothing can be judged against it."""
+    try:
+        raw = (Path(record_dir) / "manifest.json").read_bytes()
+        manifest = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return None, set()
+    claimed: set = set()
+    for row in (manifest.get("rows") if isinstance(manifest, dict) else None) or []:
+        if isinstance(row, dict):
+            claimed.update(str(r) for r in row.get("register_rows") or ())
+    root = _root_of(Path(record_dir))
+    if root is not None and isinstance(plan_rel, str) and plan_rel:
+        from coordinator_core.frontmatter.primitives import split_frontmatter
+        from coordinator_core.ops import requirement_register as rr
+
+        try:
+            split = split_frontmatter((root / plan_rel).read_text(encoding="utf-8"))
+        except OSError:
+            split = None
+        if split is not None:
+            claimed.update(rr.plan_claims(split.fm_text)[1])
+    return hashlib.sha256(raw).hexdigest(), claimed
+
+
+def _judge_unclaimed_reason(record_dir: Path, payload: dict) -> dict:
+    """`payload` with a REGISTER-ROWS-UNCLAIMED reason judged against the current staged manifest and plan claims: only
+    rows still unclaimed stay named; rows the stage now claims drop out (listed under `register_rows_now_claimed`), and
+    when none remain the reason is the halt kind's own, never the resolved refusal. Stamps `judged_manifest_sha256`.
+    A reason that is not that refusal, or a run with no staged manifest, is returned unchanged."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import REGISTER_ROWS_UNCLAIMED_REFUSAL
+
+    reason = payload.get(HALT_REASON_FIELD)
+    if not (isinstance(reason, str) and REGISTER_ROWS_UNCLAIMED_REFUSAL in reason):
+        return payload
+    ids, match = _unclaimed_ids_named(reason)
+    if not ids or match is None:
+        return payload
+    prior = _read(Path(record_dir)) or {}
+    sha, claimed = _stage_claimed_rows(record_dir, payload.get(HALT_PLAN_FIELD) or prior.get(HALT_PLAN_FIELD))
+    if sha is None:
+        return payload
+    out = {**payload, HALT_JUDGED_MANIFEST_FIELD: sha}
+    still = [i for i in ids if i not in claimed]
+    if len(still) == len(ids):
+        return out
+    out[HALT_UNCLAIMED_RESOLVED_FIELD] = [i for i in ids if i in claimed]
+    if still:
+        out[HALT_REASON_FIELD] = reason[: match.start(1)] + ", ".join(still) + reason[match.end(1):]
+    else:
+        out[HALT_REASON_FIELD] = (
+            f"{halt_reason_for(str(payload.get('halted') or ''))}; the register rows an earlier reason named as unclaimed "
+            f"({', '.join(ids)}) are claimed by the current staged manifest {sha[:12]}"
+        )
+    return out
+
+
 def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
-    """Write `halted.json`; a `halted` payload with withheld paths is mirrored to the index unless `mirror=False`."""
+    """Write `halted.json`; a `halted` payload with withheld paths is mirrored to the index unless `mirror=False`.
+    A halted payload's REGISTER-ROWS-UNCLAIMED reason is judged against the current staged manifest first."""
     target = record_dir / HALTED_FILE
+    if not payload.get("sizing_rel"):
+        payload = _with_sizing(Path(record_dir), payload, _read(Path(record_dir)))
     if payload.get("status") == STATUS_HALTED:
+        payload = _judge_unclaimed_reason(Path(record_dir), payload)
         from coordinator_core.ops.dispatch_emit import test_leg_freshness
 
         leg = _read_test_leg(record_dir)
@@ -237,6 +400,11 @@ def _lookup_key(sizing_rel: str) -> str:
 
 _ROOT_OF: dict = {}  # str(record dir) -> repo root; a layout answer, stable for the process
 _ROOT_OF_CAP = 8192
+
+
+def _root_or_parent(record_dir: Path) -> Path:
+    """`_root_of`, else the record dir's parent: a nonstandard layout never resolves against the cwd."""
+    return _root_of(record_dir) or record_dir.parent
 
 
 def _root_of(record_dir: Path) -> Optional[Path]:
@@ -677,6 +845,18 @@ def halt_reason_for(halted: str) -> str:
     return _KIND_REASONS.get(halted) or f"run halted at stage {halted}; the halting stage gave no detail"
 
 
+def _reason_with_no_token_recovery(reason: object, resume_command: object) -> object:
+    """`reason` with the one-call recovery appended when it is the no-run-token commit skip: that call recomposes the
+    run's resume script and carries a token, and the finished rows stay credited. Any other reason is returned as is."""
+    from coordinator_core.ops.dispatch_emit.ask_compose import NO_RUN_TOKEN_COMMIT_REASON
+
+    if not (isinstance(reason, str) and reason.startswith(NO_RUN_TOKEN_COMMIT_REASON)):
+        return reason
+    if not (isinstance(resume_command, str) and resume_command) or resume_command in reason:
+        return reason
+    return f"{reason}; one-call recovery that keeps the finished rows: {resume_command}, then fire the reply's script_path with its fire_args whole"
+
+
 def nested_refusal_fields(halt: dict) -> dict:
     """Return the nested refusal evidence, including explicitly unknown values."""
     if not isinstance(halt.get("leg"), str) or not halt["leg"]:
@@ -701,8 +881,11 @@ def write_halt_marker(
     marker_only: bool = False,
     waits_on: object = None,
     nested_refusal: Optional[dict] = None,
+    ruling_locations: Optional[list] = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
+
+    `ruling_locations` (a rulings-gate refusal's hits) lands as `ruling_locations` only when non-empty.
 
     A `parked` halt always lands `reason`, `waits_on` (blocker run ids, else `{stop_after: plan}`) and a refire
     `next_action` carrying the human text as `detail`; a given `reason` or `waits_on` is kept. Only a stage-wait
@@ -732,6 +915,8 @@ def write_halt_marker(
         payload[HALT_HELD_ROWS_FIELD] = list(held_rows)
     if reason:
         payload[HALT_REASON_FIELD] = reason
+    if ruling_locations:
+        payload[HALT_RULING_LOCATIONS_FIELD] = [dict(loc) for loc in ruling_locations]
     if refused_paths:
         entries = refused_path_entries(Path(record_dir), refused_paths)
         if entries:
@@ -760,9 +945,15 @@ def write_halt_marker(
     if run_base_sha:
         payload[HALT_RUN_BASE_FIELD] = run_base_sha
     from coordinator_core.ops.dispatch_emit import halt_resume_record
-    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+    from coordinator_core.ops.dispatch_emit.halt_pauses import recovery_command_for
 
-    payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(Path(record_dir).name)
+    payload[HALT_RESUME_COMMAND_FIELD] = recovery_command_for(
+        _root_or_parent(Path(record_dir)), Path(record_dir).name,
+        sizing_rel or _record_sizing(Path(record_dir)), plan_rel,
+    )
+    payload[HALT_REASON_FIELD] = _reason_with_no_token_recovery(
+        payload.get(HALT_REASON_FIELD), payload[HALT_RESUME_COMMAND_FIELD]
+    )
 
     running_engine = halt_resume_record.engine_sha()
     if running_engine is not None:
@@ -1639,9 +1830,12 @@ def mark_halted(record_dir: Path, sizing_rel: str, marker: Optional[dict] = None
     norm = _norm(sizing_rel)
     payload = {**marker, "status": STATUS_HALTED} if marker is not None else {"status": STATUS_HALTED, "sizing_rel": norm}
     if not payload.get(HALT_RESUME_COMMAND_FIELD):
-        from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+        from coordinator_core.ops.dispatch_emit.halt_pauses import recovery_command_for
 
-        payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(record_dir.name)
+        payload[HALT_RESUME_COMMAND_FIELD] = recovery_command_for(
+            _root_or_parent(record_dir), record_dir.name, payload.get("sizing_rel") or norm,
+            payload.get(HALT_PLAN_FIELD),
+        )
     _write(record_dir, payload)
     _index_call("add_run", record_dir, halted_withheld(record_dir), sizing_rel=norm)
 

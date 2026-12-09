@@ -63,7 +63,12 @@ def _make(tmp_path, *, halted, needs=None):
     (tmp_path / PLAN_REL).write_text(_PLAN, encoding="utf-8")
     (tmp_path / SIZING_REL).parent.mkdir(parents=True)
     (tmp_path / SIZING_REL).write_text(
-        yaml.safe_dump({"schema": "sizing-object", "intent": "x", "plan": PLAN_REL}), encoding="utf-8"
+        yaml.safe_dump({
+            "schema": "sizing-object", "intent": "x", "plan": PLAN_REL,
+            "estimate": {"tshirt": "S", "provisional": True}, "route": "dispatch", "detents": [], "fork": None,
+            "xl_exit": None, "status": "sized", "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        }),
+        encoding="utf-8",
     )
     _git(["add", "."], tmp_path)
     rl.start(tmp_path, RUN)
@@ -97,7 +102,7 @@ def test_a_suffix_quoted_path_resolves_to_its_real_repo_relative_file(tmp_path):
 
 def test_the_default_revise_widen_writes_the_real_path_never_the_root_path(tmp_path):
     repo = _make(tmp_path, halted=True)
-    reply = rl._handler({"run_id": RUN, "note": "Please fix tests/test_colour_guards.py."}, repo)
+    reply = rl._handler({"run_id": RUN, "verbatim": "Please fix tests/test_colour_guards.py."}, repo)
     assert reply["ok"] is True
     writes = _spine_writes(repo)
     assert REAL_COLOUR in writes and "tests/test_colour_guards.py" not in writes

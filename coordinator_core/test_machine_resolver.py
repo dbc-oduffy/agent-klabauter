@@ -750,3 +750,61 @@ def test_registry_set_lands_first_try_while_a_shared_reader_holds_the_file(monke
 
     assert mr.registry_get("repos.b") == "/b"
     assert mr.registry_get("repos.a") == "/a"
+
+
+# --- canonical-first, per-key legacy fallback under a legacy-home environment ---
+
+
+def _legacy_home_env(monkeypatch, tmp_path):
+    base = tmp_path / "home"
+    canonical = base / ".agent-coordinator-settings" / "machine-local"
+    legacy = base / ".coordinator-claude-settings" / "machine-local"
+    canonical.mkdir(parents=True)
+    legacy.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(legacy.parent))
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", raising=False)
+    return canonical, legacy
+
+
+def test_registry_get_legacy_home_env_resolves_key_only_in_canonical(monkeypatch, tmp_path):
+    canonical, legacy = _legacy_home_env(monkeypatch, tmp_path)
+    (canonical / "registry.local.toml").write_text('"paths.scratch_root" = "/canon/scratch"\n', encoding="utf-8")
+    assert mr.registry_get("paths.scratch_root") == "/canon/scratch"
+    assert [str(d) for d in mr.registry_dirs_checked()] == [str(canonical), str(legacy)]
+
+
+def test_registry_get_resolves_key_only_in_legacy(monkeypatch, tmp_path):
+    canonical, legacy = _legacy_home_env(monkeypatch, tmp_path)
+    (legacy / "registry.local.toml").write_text('"paths.scratch_root" = "/legacy/scratch"\n', encoding="utf-8")
+    assert mr.registry_get("paths.scratch_root") == "/legacy/scratch"
+
+
+def test_registry_get_canonical_beats_legacy_when_both_set(monkeypatch, tmp_path):
+    canonical, legacy = _legacy_home_env(monkeypatch, tmp_path)
+    (canonical / "registry.local.toml").write_text('"paths.scratch_root" = "/canon"\n', encoding="utf-8")
+    (legacy / "registry.local.toml").write_text('"paths.scratch_root" = "/legacy"\n', encoding="utf-8")
+    assert mr.registry_get("paths.scratch_root") == "/canon"
+
+
+def test_registry_get_key_in_neither_is_none_and_both_dirs_are_checked(monkeypatch, tmp_path):
+    canonical, legacy = _legacy_home_env(monkeypatch, tmp_path)
+    assert mr.registry_get("paths.scratch_root") is None
+    assert {str(canonical), str(legacy)} <= {str(d) for d in mr.registry_dirs_checked()}
+
+
+def test_registry_dir_override_is_the_only_dir_checked(monkeypatch, tmp_path):
+    _legacy_home_env(monkeypatch, tmp_path)
+    only = tmp_path / "only"
+    only.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(only))
+    assert mr.registry_dirs_checked() == [only]
+
+
+def test_registry_get_reads_the_passed_environ_not_os_environ(monkeypatch, tmp_path):
+    _empty_registry(monkeypatch, tmp_path)
+    monkeypatch.setenv("MACHINE_LOCAL_REPOS_CONTENT_ROOT", "/ambient/doe")
+    assert mr.registry_get("repos.content_root") == "/ambient/doe"
+    assert mr.registry_get("repos.content_root", environ={"MACHINE_LOCAL_REPOS_CONTENT_ROOT": "/child/doe"}) == "/child/doe"
+    assert mr.registry_get("repos.content_root", environ={}) is None
+    assert mr.registry_get("repos.content_root", environ={"MACHINE_LOCAL_REPOS_CONTENT_ROOT": ""}) is None

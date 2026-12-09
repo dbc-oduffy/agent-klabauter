@@ -1468,14 +1468,46 @@ def test_a_reply_that_never_reached_stdout_restores_the_rows(home, capsys, monke
     assert f"hook drop {ids[0]} reason=not-emitted" in _log_lines(d)
 
 
-def test_an_already_printed_row_is_logged_skip_delivered_and_not_restored(home, capsys, monkeypatch):
+def test_an_already_printed_row_is_logged_skip_printed_and_not_restored(home, capsys, monkeypatch):
     d, ids = _spooled_pending(home, ["rung already"])
     delivery = pre.load_sibling("unimatrix-agy-leg")._delivery()
     marker = delivery.delivery_marker(d / f"{CONV}.doorbell", {"id": ids[0]})
     delivery.finish_delivery(marker)
     assert _preinvocation(monkeypatch, capsys) == {}
-    assert any(ln.startswith("hook drain 1 ids=") and f"{ids[0]}:skip-delivered" in ln for ln in _log_lines(d))
+    assert any(ln.startswith("hook drain 1 ids=") and f"{ids[0]}:skip-printed" in ln for ln in _log_lines(d))
     assert _spool_ids(d) == []
+    assert _seen_ids(home) == []
+
+
+def _seen_ids(home):
+    path = home / "unimatrix" / "seen.jsonl"
+    return [json.loads(x)["msg_id"] for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_the_preinvocation_drain_writes_one_seen_receipt_per_surfaced_id(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["one", "two"])
+    assert len(_preinvocation(monkeypatch, capsys)["injectSteps"]) == 2
+    rows = [json.loads(x) for x in (home / "unimatrix" / "seen.jsonl").read_text().splitlines()]
+    assert sorted(r["msg_id"] for r in rows) == sorted(ids)
+    assert {(r["family"], r["session"]) for r in rows} == {("agy", CONV)}
+
+
+def test_a_suppressed_emission_writes_no_seen_receipt(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["one"])
+    monkeypatch.setattr(pre, "reply_hint", lambda sender: (_ for _ in ()).throw(RuntimeError("no reply command")))
+    assert _preinvocation(monkeypatch, capsys) == {}
+    assert _seen_ids(home) == []
+
+
+def test_the_doorbell_claim_writes_no_seen_receipt(home):
+    bell = load("unimatrix-agy-doorbell")
+    ddir = home / "unimatrix" / "agy-legs" / f"{CONV}.doorbell"
+    ddir.mkdir(parents=True)
+    (ddir / "abc123.msg").write_text(json.dumps({"id": "abc123", "text": "[doe-b9] hi"}), encoding="utf-8")
+    rung = bell.claim_next(ddir)
+    assert rung is not None and "hi" in bell.render(rung, CONV)
+    bell.mark_printed(rung)
+    assert _seen_ids(home) == []
 
 
 def test_owner_guard_refusal_is_logged_and_leaves_the_spool(home, capsys, monkeypatch):

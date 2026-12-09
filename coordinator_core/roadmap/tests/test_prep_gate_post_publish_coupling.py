@@ -53,7 +53,7 @@ def test_a_transitive_edge_is_flagged():
 
 def test_acceptance_naming_the_post_publish_row_id_is_flagged():
     rows = [
-        {"id": "C1", "acceptance": "passes once C5 has run"},
+        {"id": "C1", "acceptance": "passes after C5 has run"},
         {"id": "C5", "em_run": True, "body": "installed witness"},
     ]
     assert [f["row"] for f in coupling_findings(rows)] == ["C1"]

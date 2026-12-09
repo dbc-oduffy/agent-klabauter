@@ -74,24 +74,24 @@ def test_a_run_manifest_json_resolves_its_plan_id(tmp_path):
     assert (out["verdict"], out["findings"]) == ("REQUIRES_CHANGES", 2)
 
 
-def test_absent_record_is_approved_with_one_note(tmp_path):
+def test_absent_record_is_a_typed_measure_refusal(tmp_path):
     root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
-    out = _call(root, sha)
-    assert (out["verdict"], out["findings"]) == ("APPROVED_WITH_NOTES", 1)
-    assert "unmeasured" in (root / out["sidecar_path"]).read_text(encoding="utf-8")
+    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict newer than the run base"):
+        _call(root, sha)
 
 
 def test_record_older_than_the_run_base_is_not_fresh(tmp_path):
     root, sha = _repo(tmp_path, date="2099-01-01T00:00:00Z")
     _record(root, "fail", failed=2)
-    out = _call(root, sha)
-    assert (out["verdict"], out["findings"]) == ("APPROVED_WITH_NOTES", 1)
+    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict newer than the run base"):
+        _call(root, sha)
 
 
 def test_errored_record_is_unmeasured_not_a_pass(tmp_path):
     root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
     _record(root, "errored")
-    assert _call(root, sha)["verdict"] == "APPROVED_WITH_NOTES"
+    with pytest.raises(CallerFacingValidationError, match="carries no measurement"):
+        _call(root, sha)
 
 
 @pytest.mark.parametrize(
@@ -170,11 +170,13 @@ def test_worker_scoped_test_failure_requires_changes(tmp_path):
 def test_worker_record_older_than_base_or_zero_run_is_not_a_verdict(tmp_path):
     root, sha = _repo(tmp_path, date="2099-01-01T00:00:00Z")
     manifest = _worker_leg(root, status="pass", tests_run=11, failing=[], measured_at="2026-12-04T02:41:04+00:00")
-    assert _call_manifest(root, manifest, sha)["verdict"] == "APPROVED_WITH_NOTES"
+    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict"):
+        _call_manifest(root, manifest, sha)
     (tmp_path / "b").mkdir()
     root2, sha2 = _repo(tmp_path / "b", date="2020-01-01T00:00:00Z")
     manifest2 = _worker_leg(root2, status="pass", tests_run=0, failing=[], measured_at="2026-12-04T02:41:04+00:00")
-    assert _call_manifest(root2, manifest2, sha2)["verdict"] == "APPROVED_WITH_NOTES"
+    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict|carries no measurement"):
+        _call_manifest(root2, manifest2, sha2)
 
 
 def test_a_plan_path_that_is_not_a_run_manifest_ignores_a_sibling_leg_file(tmp_path):
@@ -182,4 +184,5 @@ def test_a_plan_path_that_is_not_a_run_manifest_ignores_a_sibling_leg_file(tmp_p
     (root / "test-leg.json").write_text(
         '{"status": "pass", "tests_run": 3, "failing": [], "measured_at": "2026-12-04T02:41:04+00:00"}',
         encoding="utf-8")
-    assert _call(root, sha)["verdict"] == "APPROVED_WITH_NOTES"
+    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict"):
+        _call(root, sha)

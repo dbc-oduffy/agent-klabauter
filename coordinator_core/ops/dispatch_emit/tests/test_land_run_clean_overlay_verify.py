@@ -608,7 +608,7 @@ def test_a_red_over_the_cap_with_no_parseable_failing_id_names_its_cause_before_
     out = cov.verify(root, "run1", head, [READER], touched=["t/widget.py"])
 
     assert out.verdict == "red", out
-    assert out.detail.startswith("pytest exit 1; "), out.detail
+    assert out.detail.startswith("infrastructure: pytest ended with no failed test id"), out.detail
     assert out.detail.index("pytest exit 1") < out.detail.index("importer cap")
 
 
@@ -645,7 +645,7 @@ def test_a_red_with_no_base_sha_stays_red(tmp_path):
 def test_pre_existing_is_a_readable_verdict_that_is_not_red(tmp_path):
     root, head = _repo(tmp_path)
     measured = {"blobs": {"a": "1"}, "base_sha": "b" * 40, "sha": head}
-    cov.write_verdict(root, "run1", measured, cov.OverlayVerdict("pre_existing", "ids", ("t/x.py",)))
+    cov.write_verdict(root, "run1", measured, cov.OverlayVerdict("pre_existing", "ids", ("t/x.py",), argv=("pytest t/x.py",)))
 
     out = cov.check_verdict(root, "run1", measured)
 
@@ -696,7 +696,7 @@ def _no_spawn(monkeypatch):
 
 
 def _verdict(root, measured, verdict, **over):
-    cov.write_verdict(root, RUN2, {**measured, **over}, cov.OverlayVerdict(verdict, "boom", ("t/x.py",)))
+    cov.write_verdict(root, RUN2, {**measured, **over}, cov.OverlayVerdict(verdict, "boom", ("t/x.py",), argv=("pytest t/x.py",)))
 
 
 def _dirty_land(halted, verdict, *, mutate=None):
@@ -912,7 +912,7 @@ _REVERIFY_STALE = cov.OverlayVerdict("mismatch", "keyed to a different landing s
 
 @pytest.mark.parametrize("fresh,expect", [("green", "green"), ("red", "red"), ("pre_existing", "pre_existing")])
 def test_reverify_returns_a_fresh_verdict_already_on_disk_without_spawning(tmp_path, monkeypatch, fresh, expect):
-    cov.write_verdict(tmp_path, "run1", _REVERIFY_MEASURED, cov.OverlayVerdict(fresh, "d", ("t/x.py",)))
+    cov.write_verdict(tmp_path, "run1", _REVERIFY_MEASURED, cov.OverlayVerdict(fresh, "d", ("t/x.py",), argv=("pytest t/x.py",)))
     spawned = []
     monkeypatch.setattr(time, "sleep", lambda s: spawned.append("slept"))
 
@@ -1040,7 +1040,7 @@ def test_cli_writes_a_verdict_land_run_reads(tmp_path, monkeypatch):
 
 def test_reading_the_verdict_stays_inside_the_brightline(tmp_path):
     measured = {"sha": "a" * 40, "base_sha": "b" * 40, "blobs": {"p": "c" * 40}}
-    cov.write_verdict(tmp_path, RUN2, measured, cov.OverlayVerdict("green", "", ("t.py",)))
+    cov.write_verdict(tmp_path, RUN2, measured, cov.OverlayVerdict("green", "", ("t.py",), argv=("pytest t.py",)))
     start = time.process_time()
     for _ in range(20):
         assert cov.check_verdict(tmp_path, RUN2, measured).verdict == "green"
@@ -2191,7 +2191,7 @@ def test_a_plan_row_marker_replaces_the_override_and_the_rerun_outcome_is_the_ve
     assert out.verdict == "red" and out.failing == ("t/test_slow_only.py::test_bad",), out
     assert out.argv[-1].count("-m cadence") == 1, out.argv
     wrong = cov.verify(root, "run2", head, ["t/test_slow_only.py"], marker="not cadence")
-    assert wrong.verdict == cov.ENV_DEFECT, wrong
+    assert wrong.verdict == "inconclusive" and wrong.cause == "zero_tests", wrong
 
 
 def test_verify_runs_two_or_more_targets_serially_and_still_reports_the_red(tmp_path, monkeypatch):

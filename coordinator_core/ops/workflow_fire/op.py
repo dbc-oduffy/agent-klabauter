@@ -112,9 +112,12 @@ Wire params -- workflow.fire_status:
                                   -- the ``fire_id`` from a prior
                                       ``workflow.fire`` reply.
     run_id (str, optional)        -- used when ``fire_id`` is absent: the
-                                      newest registry record carrying this
-                                      ``run_id`` is read; none gives
-                                      ``{"run_id": ..., "found": False}``.
+                                      run's unique owner (its stage fire
+                                      binding, else its only record) is
+                                      read; no record, several records
+                                      or unreadable ones give
+                                      ``{"run_id": ..., "found": False,
+                                      "ownership": "unavailable"|"ambiguous"}``.
 
 Reply fields -- workflow.fire_status:
     the refreshed registry record, or ``{"fire_id": ..., "found": False}``
@@ -143,12 +146,15 @@ Negative-spec:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
+
+if TYPE_CHECKING:
+    from coordinator_core.ops.workflow_fire.session_runs import FireOwnership
 
 
 @register_op("workflow.fire")
@@ -259,6 +265,19 @@ def _fire_plan(params: dict) -> dict:
     }
 
 
+def _chained_child_pending(record: dict) -> bool:
+    """True when the record's run chained to a pending child run: a clean exit that handed off is not a stale halt to re-fire. An unreadable check counts as pending (fail closed)."""
+    run_id, repo_root = record.get("run_id"), record.get("repo_root")
+    if not run_id or not repo_root:
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit import minted_run
+
+        return bool(minted_run.pending_chained_child(Path(repo_root), run_id))
+    except (OSError, ValueError):
+        return True
+
+
 def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _plan: Optional[dict] = None) -> dict:
     """The body of `_workflow_fire` after `require_fire_authority`: validate `params` (unless `_plan` carries the
     result), then fire as `principal`. The caller owns the authority decision; the sessionless engine drain passes
@@ -330,12 +349,16 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
         raise
     if (issued_bound is None and record.get("already_fired") and params.get("refire") is not True
             and Path(script_path).match("scratch/warp/ask-*.workflow.mjs")
-            and record.get("state") == "exited" and record.get("exit_code") not in (0, None)):
+            and record.get("state") == "exited"
+            and (record.get("exit_code") not in (0, None)
+                 or (record.get("exit_code") == 0 and fire._not_landed_basis(record) is not None
+                     and not _chained_child_pending(record)))):
         record = _spawn(True)
     if record.get("already_fired"):
         record = {**record, "started": False,
                   "not_started": "no new fire started: this script's earlier fire is the one returned "
-                                 "(already_fired); repeat workflow.fire with refire: true to start a new one"
+                                 "(already_fired; its run landed or it is not a re-checkable ask fire); "
+                                 "repeat workflow.fire with refire: true to start a new one"
                                  if record.get("state") == "exited" else
                                  "no new fire started: this script's earlier fire is still live (already_fired)"}
     if notify_to is not None and not record.get("notify_to"):
@@ -353,7 +376,7 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             f"the fire returned no live launcher (state {record.get('state')!r}, "
             f"execution_started {record.get('execution_started')!r}, exit_code {record.get('exit_code')!r}"
             + (", already_fired: an earlier fire of this script is the one returned" if record.get("already_fired") else "")
-            + f"; fire_id {record.get('fire_id')}). Instead: submit the ask again as a new run; this halt marker is not cleared by a refire."
+            + f"; fire_id {record.get('fire_id')}). Instead: start a new fire with workflow.fire refire: true through coordinator-invoke; the halt marker records this launch failure and the new fire re-runs its own checks."
         )
         record = {**record, "halted": _halt_without_launcher(repo_root, run_id, session, cause), "halt_cause": cause}
     return record
@@ -408,9 +431,10 @@ def _workflow_fire_status(params: dict, repo_root: Optional[Path] = None) -> dic
     if not fire_id:
         if not run_id:
             raise ValueError("workflow.fire_status requires param: fire_id (or run_id)")
-        fire_id = _fire_id_for_run(str(run_id), cwd)
-        if fire_id is None:
-            return {"run_id": run_id, "found": False}
+        ownership = _fire_id_for_run(str(run_id), cwd)
+        if ownership.fire_id is None:
+            return {"run_id": run_id, "found": False, **ownership.as_reply()}
+        fire_id = ownership.fire_id
 
     record = fire.fire_status(fire_id, cwd=cwd)
     if record is None:
@@ -418,13 +442,8 @@ def _workflow_fire_status(params: dict, repo_root: Optional[Path] = None) -> dic
     return record
 
 
-def _fire_id_for_run(run_id: str, cwd: Optional[str]) -> Optional[str]:
-    """The ``fire_id`` of the newest registry record carrying ``run_id``, or ``None`` when no fire recorded it."""
-    try:
-        records = fire._list_records(fire._registry_dir(cwd))
-    except RuntimeError:
-        return None
-    matches = [r for r in records if r.get("run_id") == run_id and r.get("fire_id")]
-    if not matches:
-        return None
-    return str(max(matches, key=lambda r: str(r.get("started_at") or ""))["fire_id"])
+def _fire_id_for_run(run_id: str, cwd: Optional[str]) -> FireOwnership:
+    """Typed owner of ``run_id``: ``unique`` carries its ``fire_id``; ``ambiguous`` and ``unavailable`` carry none."""
+    from coordinator_core.ops.workflow_fire.session_runs import resolve_run_fire
+
+    return resolve_run_fire(cwd, run_id)

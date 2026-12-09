@@ -191,6 +191,19 @@ def _spool_status(spool_id: str, base: Path, moment: float) -> dict:
     }
 
 
+def _abandoned_reply(run_id: str, view: dict) -> dict:
+    """A retired (accepted) abandonment replies status ``none`` with no blockers and no remedy; a deferred reap
+    replies status ``deferred`` with its ``remedy``."""
+    deferred = view["abandonment"] == "deferred"
+    out: dict[str, Any] = {
+        "exit_code": 0, "applied": False, "run_id": run_id,
+        "status": "deferred" if deferred else "none", "blockers": [],
+    }
+    if deferred:
+        out.update({"abandonment": "deferred", "witness": view.get("witness"), "remedy": view.get("remedy")})
+    return out
+
+
 def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> dict:
     """Return the parked run's status, its blockers' states and the resume the engine recorded.
 
@@ -206,6 +219,11 @@ def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> 
     if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
         return _err(f"dispatch.stage_wait_status: run_id {run_id!r} is not a single safe path segment")
     base = Path(root)
+    from coordinator_core.ops.dispatch_emit import emit_status
+
+    abandoned = emit_status.abandonment_view(base, run_id)
+    if abandoned is not None:
+        return _abandoned_reply(run_id, abandoned)
     record = stage_wait.read(base, run_id)
     if record is None:
         return _err(f"dispatch.stage_wait_status: no stage wait record for run {run_id}")

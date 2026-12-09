@@ -131,3 +131,66 @@ def test_a_pm_revision_with_no_readable_turn_log_records_nothing(tmp_path: Path,
     monkeypatch.setattr(pm_turns, "read_turns", _boom)
     rl._record_pm_revision(tmp_path, _revision("Never add a new file."))
     assert store.load(tmp_path) == []
+
+
+_BUILD_GATE = Ruling(
+    id="2026-12-01-build-gate",
+    pm_turn="state/sizings/s.yaml R1",
+    scope=("build", "gate"),
+    text="The build gate must run before every merge; never skip the build gate.",
+    recorded="2026-12-01",
+)
+_K1 = "K1 build gate before merge: confirm with the PM that the build gate must run before every merge?"
+_PLAN_REL = "docs/plans/p.md"
+_PLAN_SOURCE = (
+    "# Plan\n"
+    "\n"
+    "- id: C1\n"
+    f"  body: |\n    {_K1}\n"
+    "- id: C2\n"
+    f"  body: |\n    {_K1}\n"
+)
+
+
+def test_a_refusal_names_the_plan_file_line_of_the_row_record_and_question(tmp_path: Path) -> None:
+    assert store.append(tmp_path, _BUILD_GATE).get("applied") == [_BUILD_GATE.id]
+    row_text = f"C2\n\n{_K1}"
+    out = ask_brief.ruling_refusal(
+        tmp_path, row_text, source_path=_PLAN_REL, source_text=_PLAN_SOURCE, row_id="C2",
+    )
+    assert out is not None
+    assert f"{_PLAN_REL}:8 k_decision_rewrite [2026-12-01-build-gate]" in out
+    assert f"{_PLAN_REL}:5" not in out and "the named question" not in out
+    assert "rewrites standing ruling 2026-12-01-build-gate" in out and "fulfil it verbatim" in out
+    import hashlib
+
+    assert hashlib.sha256(row_text.encode("utf-8")).hexdigest() in out
+
+
+def test_a_refusal_with_an_unfound_line_falls_back_to_the_row_line_and_a_clean_row_passes(tmp_path: Path) -> None:
+    store.append(tmp_path, _BUILD_GATE)
+    out = ask_brief.ruling_refusal(
+        tmp_path, f"C2\n\n{_K1}", source_path=_PLAN_REL, source_text="# nothing here\n", row_id="C2",
+    )
+    assert out is not None and f"{_PLAN_REL}#row line 3 k_decision_rewrite" in out
+    assert ask_brief.ruling_refusal(
+        tmp_path, "Write the module.", source_path=_PLAN_REL, source_text=_PLAN_SOURCE, row_id="C2",
+    ) is None
+
+
+def test_a_brief_file_refusal_names_the_brief_file_line(tmp_path: Path) -> None:
+    store.append(tmp_path, _BUILD_GATE)
+    (tmp_path / "brief.md").write_text(f"# Brief\n\n{_K1}\n", encoding="utf-8")
+    with pytest.raises(ask_brief.EmBriefRefused, match=r"brief\.md:3 k_decision_rewrite"):
+        ask_brief.load_em_brief(tmp_path, brief=None, brief_file="brief.md")
+
+
+def test_the_rulings_gate_path_form_renders_path_line(tmp_path: Path) -> None:
+    from coordinator_core.ops.rulings import gate
+
+    (tmp_path / ".git").mkdir()
+    store.append(tmp_path, _BUILD_GATE)
+    (tmp_path / "plan.md").write_text(f"# Plan\n\n{_K1}\n", encoding="utf-8")
+    reply = gate._handler({"path": "plan.md"}, repo_root=tmp_path)
+    assert reply["citation_defects"][0]["path"] == "plan.md"
+    assert "plan.md:3 k_decision_rewrite" in reply["message"]

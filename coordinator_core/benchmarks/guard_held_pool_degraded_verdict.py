@@ -33,7 +33,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import types
@@ -347,9 +346,12 @@ def run(
 
     report = Report()
     source = Path(source_root) if source_root is not None else Path(__file__).resolve().parents[2]
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    scratch = mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="g-")
     base = temp_layout.scratch_root()
     base.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="g-", dir=str(base)))
+    runtime = temp_layout.mkdtemp_in("gr-", base)
     proc = None
     saved_home = os.environ.get("COORDINATOR_SETTINGS_HOME")
     try:
@@ -370,7 +372,6 @@ def run(
         from coordinator_core.warm import server
 
         report.guard_workers = server._guard_pool_workers()
-        runtime = scratch / "r"
         stderr_log = scratch / "server.err"
         if sys.platform != "win32" and len(str(runtime)) + _SOCKET_TAIL_BYTES > _SUN_PATH_BUDGET:
             report.missing.append(
@@ -424,7 +425,10 @@ def run(
             os.environ.pop("COORDINATOR_SETTINGS_HOME", None)
         else:
             os.environ["COORDINATOR_SETTINGS_HOME"] = saved_home
-        rmtree_or_raise(scratch, label="guard-held-pool-degraded-verdict")
+        try:
+            rmtree_or_raise(scratch, label="guard-held-pool-degraded-verdict")
+        finally:
+            rmtree_or_raise(runtime, label="guard-held-pool-degraded-verdict-runtime")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

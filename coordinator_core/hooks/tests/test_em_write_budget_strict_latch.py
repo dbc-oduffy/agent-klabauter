@@ -65,6 +65,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
         monkeypatch.setattr(target, "_session_sizing_state", lambda payload, sid: (True, False))
     monkeypatch.setattr(mod, "resolve_mode", lambda key, sid: False)
+    monkeypatch.setattr(leaf._em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: True)
     _set_level(monkeypatch, "strict")
     root, sha = _make_repo(tmp_path, {"a.py": _lines(10), "b.py": _lines(10), "c.py": _lines(10)})
     assert xb.open_xs_lane(root, SID, sha)
@@ -88,13 +89,8 @@ def _is_deny(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
-def _is_advisory(result) -> bool:
-    hso = (result or {}).get("hookSpecificOutput") or {}
-    return hso.get("permissionDecision") == "allow" and str(hso.get("additionalContext", "")).startswith("Advisory: ")
-
-
 def _reason(result) -> str:
-    return result["hookSpecificOutput"]["additionalContext"]
+    return result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("cmd", [R74, R75], ids=["r74", "r75"])
@@ -104,8 +100,7 @@ def test_strict_unmeasurable_write_makes_later_edits_over_budget(env, cmd):
     assert xb.is_advised(xb.read_lane(root, SID))
     for rel, old in (("a.py", "l1\n"), ("b.py", "l2\n"), ("c.py", "l3\n")):
         result = _edit(root, rel, old, "v = 1\n")
-        assert not _is_deny(result), rel
-        assert _is_advisory(result), rel
+        assert _is_deny(result), rel
         assert "engine-ask" in _reason(result)
 
 
@@ -114,7 +109,7 @@ def test_strict_unmeasurable_advisory_latches_in_budget_writes_until_engine_ask_
     assert _shell(root, R75) is None
     assert xb.is_advised(xb.read_lane(root, SID))
     latched = _edit(root, "a.py", "l1\n", "v = 1\n")
-    assert _is_advisory(latched) and "engine-ask" in _reason(latched)
+    assert _is_deny(latched) and "engine-ask" in _reason(latched)
     monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
     assert _shell(root, "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF") is None
 
@@ -123,7 +118,7 @@ def test_strict_latched_lane_denies_a_measured_in_budget_write_naming_engine_ask
     root, _ = env
     xb.latch_advised(root, SID)
     result = _edit(root, "a.py", "l1\n", "v = 1\n")
-    assert not _is_deny(result) and _is_advisory(result)
+    assert _is_deny(result)
     assert "closed until engine-ask fires" in _reason(result) and "engine-ask" in _reason(result)
 
 

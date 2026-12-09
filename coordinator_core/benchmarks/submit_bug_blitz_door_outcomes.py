@@ -41,7 +41,6 @@ import socket
 import statistics
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -138,9 +137,9 @@ def _unique_engine_root(parent: Path) -> Path:
 
 def _short_runtime_base() -> Path:
     """A runtime base short enough for `sockaddr_un.sun_path` (`/tmp` before the long macOS `$TMPDIR`)."""
-    roots = [r for r in ("/tmp", tempfile.gettempdir()) if os.path.isdir(r)]
-    roots.sort(key=lambda r: len(os.fsencode(os.path.realpath(r))))
-    return Path(os.path.realpath(tempfile.mkdtemp(prefix="bb-", dir=roots[0])))
+    from coordinator_core.benchmarks.isolated_clone import mkdtemp_for_clone
+
+    return Path(os.path.realpath(mkdtemp_for_clone(Path(__file__).resolve().parents[2], prefix="bb-")))
 
 
 def _socket_path(runtime_base: Path, engine_root: Path) -> Path:

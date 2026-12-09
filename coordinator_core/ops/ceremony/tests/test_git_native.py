@@ -1409,16 +1409,19 @@ def test_commit_authored_content_issues_its_git_sequence_through_the_shared_git_
         "and an AC1 that reads <=3" % (run_git_argvs,)
     )
     verbs = [argv[0] for argv in git_argvs]
-    assert verbs == ["update-index"], (
-        "AC1: only the bound-6 shared update-index should remain through "
-        "_git() on the fast, in-process path. The `interpret-trailers` spawn "
-        "that used to sit ahead of it is gone -- `_apply_trailers` formats "
-        "trailers in process for any message inside "
-        "`commit_trailers.can_format_trailers_in_process` (no `#` comment "
-        "line), which this fixture's message is. A message OUTSIDE that "
-        "envelope still spawns git, so this list growing an "
-        "`interpret-trailers` back means the envelope narrowed -- not that "
-        "the replacement was reverted"
+    assert verbs == [], (
+        "AC1: the fast, in-process path issues no git spawn through _git(). "
+        "The shared-index sync is the in-process `sync_shared_index` splice "
+        "and `_apply_trailers` formats trailers in process for any message "
+        "inside `commit_trailers.can_format_trailers_in_process` (no `#` "
+        "comment line), which this fixture's message is. A verb reappearing "
+        "here means a spawn came back (an `update-index` = the sync reverted "
+        "to a spawn; an `interpret-trailers` = the envelope narrowed)"
+    )
+    staged = _real_git_out(repo, "diff", "--cached", "--name-only")
+    assert staged.strip() == "", (
+        "the in-process sync must leave the shared index at the landed "
+        "commit, not at the pre-commit blob (a staged reversal)"
     )
     assert _committed_content_at_head(repo, "file.txt") == "AUTHORED CONTENT\n"
     fsck = subprocess.run(

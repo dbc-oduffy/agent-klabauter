@@ -1,4 +1,4 @@
-"""A flush timeout after a completed pipe write is delivered-unconfirmed, never a failure that invites a resend."""
+"""A flush timeout after a completed pipe write is queued-not-seen, never a failure that invites a resend."""
 import importlib.util
 import io
 import json
@@ -50,7 +50,7 @@ def timing_out(*a, **k):
     raise TimeoutError("pipe flush: no live reader drained the write")
 
 
-LINE = b'{"from":"uds:/mini-a","message":"one"}\n'
+LINE = b'{"from":"uds:/mini-a","message":{"text":"one"}}\n'
 
 
 def test_flush_timeout_after_a_completed_write_is_ok_with_an_advisory(relay, monkeypatch, capsys):
@@ -58,7 +58,7 @@ def test_flush_timeout_after_a_completed_write_is_ok_with_an_advisory(relay, mon
     monkeypatch.setattr(relay, "_flush_bounded", timing_out)
     (reply,) = batch(relay, monkeypatch, capsys, LINE)
     assert wrote == [LINE]
-    assert reply["ok"] is True and reply["advisory"].startswith("delivered-unconfirmed")
+    assert reply["ok"] is True and reply["advisory"].startswith("queued, not seen")
     assert "error" not in reply
 
 

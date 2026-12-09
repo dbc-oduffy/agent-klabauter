@@ -247,7 +247,7 @@ def test_spool_no_leg_full_queue_returns_refusal_without_wake(missing_leg):
     spool = state / f"{CONV}.queue.jsonl"
     spool.write_bytes(b"x" * _adapter().agy_spool._leg().SPOOL_MAX_BYTES)
     size = spool.stat().st_size
-    assert "delivery failed: spool full" in deliver()
+    assert "not handed off: spool full" in deliver()
     assert spool.stat().st_size == size and not (state / f"{CONV}.queue.wake").exists()
 
 

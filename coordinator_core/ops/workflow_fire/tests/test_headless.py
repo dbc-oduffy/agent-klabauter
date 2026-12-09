@@ -256,6 +256,40 @@ def test_noncomplete_landing_cannot_report_success(tmp_path: Path, landing) -> N
     assert result['landing'] == landing
 
 
+@pytest.mark.parametrize('value, reason', [
+    ({'halted': 'tests_not_run'}, 'tests_not_run'),
+    ({'halted': {'halted': 'tests_not_run'}}, 'tests_not_run'),
+    ({'criterion_status': 'indeterminate'}, 'criterion_status indeterminate'),
+    ({'criterion_status': 'not_run'}, 'criterion_status not_run'),
+    ({'halted': 'other', 'manifest': {'no_test_target': {'reason': 'none declared'}}}, 'no_test_target'),
+])
+def test_landed_run_with_verify_indeterminate_has_its_own_outcome_and_exit(tmp_path: Path, value, reason) -> None:
+    path = record(tmp_path, 'return ' + json.dumps(value) + ';')
+    result = headless.execute(path, terminal_runner=lambda *a: {'committed': True, 'sha': 'abc'})
+    assert result['outcome'] == 'landed-verify-indeterminate'
+    assert result['exit_code'] == headless.LANDED_VERIFY_INDETERMINATE_EXIT
+    assert headless.LANDED_VERIFY_INDETERMINATE_EXIT not in (0, 1)
+    assert reason in result['outcome_basis'] and 'error' not in result
+
+
+@pytest.mark.parametrize('landing', [
+    None,
+    {'committed': False},
+    {'committed': True},
+    {'refused': 'ledger'},
+])
+def test_unlanded_verify_indeterminate_keeps_exit_one(tmp_path: Path, landing) -> None:
+    path = record(tmp_path, 'return {halted:"tests_not_run"};')
+    result = headless.execute(path, terminal_runner=lambda *a: landing)
+    assert (result['exit_code'], result['outcome']) == (1, 'failed')
+
+
+def test_landed_run_with_a_non_verify_halt_keeps_exit_one(tmp_path: Path) -> None:
+    path = record(tmp_path, 'return {halted:"ledger-check"};')
+    result = headless.execute(path, terminal_runner=lambda *a: {'committed': True, 'sha': 'abc'})
+    assert (result['exit_code'], result['outcome']) == (1, 'failed')
+
+
 def test_not_started_fan_child_is_a_failure_naming_its_leg_reason() -> None:
     reason = 'start leg: no run dir'
     failed = headless._result_failure(
@@ -985,3 +1019,41 @@ def test_terminal_refresh_failure_lands_on_the_fire_record(tmp_path, monkeypatch
     headless._refresh_owner_terminal(path, data)
     saved = json.loads(path.read_text())
     assert saved["owner_refresh"]["state"] == "refresh_failed" and saved["owner_refresh"]["reason"]
+
+
+@pytest.mark.xfail(strict=True, reason="mechanism (a) budget-too-tight: a warm engine that answers after "
+                   "WARM_DIAL_BUDGET_SECS reads as refresh_failed on the headless path; C2 owns the fix")
+def test_codex_owner_refresh_survives_a_warm_engine_slower_than_the_hook_budget(tmp_path, monkeypatch):
+    import time
+    from coordinator_core.warm import client
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+
+    def slow_answer(*args, **kwargs):
+        time.sleep(0.4)
+        return {"jsonrpc": "2.0", "id": 1, "result": {"accepted": True}}
+
+    monkeypatch.setattr(client, "try_warm_dispatch_no_spawn", slow_answer)
+    assert headless._refresh_owner_workflow(data) == {"state": "ok"}
+    assert not _marker(data).exists()
+
+
+@pytest.mark.xfail(strict=True, reason="mechanism (a) warm-engine-absent: no warm server answers (the client "
+                   "returns None) and the headless path marks refresh_failed with no other route; C2 owns the fix")
+def test_codex_owner_refresh_with_no_warm_engine_does_not_mark_the_fire_failed(tmp_path, monkeypatch):
+    from coordinator_core.warm import client
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(client, "try_warm_dispatch_no_spawn", lambda *a, **k: None)
+    assert headless._refresh_owner_workflow(data) == {"state": "ok"}
+    assert not _marker(data).exists()
+
+
+def test_codex_owner_refresh_inside_the_budget_is_ok_with_the_real_warm_wrapper(tmp_path, monkeypatch):
+    from coordinator_core.warm import client
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(client, "try_warm_dispatch_no_spawn",
+                        lambda *a, **k: {"jsonrpc": "2.0", "id": 1, "result": {"accepted": True}})
+    assert headless._refresh_owner_workflow(data) == {"state": "ok"}
+    assert not _marker(data).exists()

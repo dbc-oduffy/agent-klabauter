@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
-from coordinator_core.ops.dispatch_emit import rag_prefetch, rag_use, stage_rag_gate_op, ue_edit_citations, ue_phase_map
+from coordinator_core.ops.dispatch_emit import headless_transcript, rag_prefetch, rag_use, stage_rag_gate_op, ue_edit_citations, ue_phase_map
 
 _LOG = logging.getLogger(__name__)
 
@@ -169,6 +169,61 @@ def _uncited_rows(wf_dirs: list[Path], labels: Optional[set], root: str) -> list
     return sorted(rows, key=lambda r: (r["path"], r["agent_id"], r["reason"]))
 
 
+_TERMINAL_BYTES = 128 * 1024
+
+
+def _terminal_record(root: str, fire_id: Optional[str]) -> tuple[Optional[dict], Optional[dict]]:
+    """`(terminal_status, error)` from one bounded exact-identity read of the fire record; never the journal.
+
+    `terminal_status` is the record's own status, copied verbatim and read-only; `pre_sizing` is True when
+    `result.sizing` is empty. `(None, None)` when no fire id is known or no record exists. A record that cannot be
+    read within the size and stability bounds is `(None, {error: terminal_record_unreadable})`; one whose embedded
+    `fire_id` is not the requested id is `(None, {error: terminal_record_conflict})`, never returned under the name.
+    """
+    if not fire_id or not re.fullmatch(r"[0-9a-f]{32}", str(fire_id)):
+        return None, None
+    try:
+        path = Path(root).resolve(strict=True) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
+        record = headless_transcript._object(headless_transcript._ReadBudget(_TERMINAL_BYTES).read(path, _TERMINAL_BYTES))
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as exc:
+        return None, {"error": "terminal_record_unreadable", "fire_id": fire_id, "reason": str(exc)}
+    if record.get("fire_id") != fire_id:
+        return None, {"error": "terminal_record_conflict", "fire_id": fire_id,
+                      "reason": "the fire record's embedded fire_id is not the requested fire",
+                      "embedded_fire_id": record.get("fire_id") if isinstance(record.get("fire_id"), str) else None}
+    return _terminal_fields(record, fire_id), None
+
+
+def _terminal_status(root: str, fire_id: Optional[str]) -> Optional[dict]:
+    """The verified terminal status of `fire_id`, or None when it is absent, unreadable or conflicting."""
+    return _terminal_record(root, fire_id)[0]
+
+
+def _terminal_fields(record: dict, fire_id: str) -> dict:
+    result = record.get("result")
+    sizing = result.get("sizing") if isinstance(result, dict) else None
+    return {
+        "fire_id": fire_id,
+        "state": record.get("state"),
+        "exit_code": record.get("exit_code"),
+        "outcome": record.get("outcome"),
+        "outcome_basis": record.get("outcome_basis"),
+        "error": record.get("error"),
+        "status_checked_at": record.get("status_checked_at"),
+        "pre_sizing": not sizing,
+        "source": "fire_record",
+    }
+
+
+def _attach_terminal(reply: dict, status: Optional[dict], error: Optional[dict]) -> None:
+    if status:
+        reply["terminal_status"] = status
+    if error:
+        reply["terminal_status_error"] = error
+
+
 def _unreadable(reason: str) -> dict:
     return {"error": "transcript_unreadable", "reason": reason}
 
@@ -178,7 +233,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """The `rag_use` receipt for the workers of run `run_id`, plus the run's `halted_by` when one applies.
 
     Params: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session), optional
-    ``labels``, ``plugin_root`` (gated-roles file home). Returns ``{rag_use, halted_by?}``; an
+    ``labels``, ``plugin_root`` (gated-roles file home), optional ``headless_fire_id`` (reads that
+    headless fire alone, never the run's legacy workflow directories; an unreadable named fire is
+    ``{error: "transcript_unreadable", unavailable_reason, headless_fire_id, reason}``). Returns ``{rag_use, halted_by?, terminal_status?}``
+    where `terminal_status` is the headless fire record's own state/exit_code/outcome, copied apart from the
+    journal-derived receipt and never rewritten or masked by it (a fire record that is over its cap, changes
+    during the read or embeds another fire id is ``terminal_status_error``, with no ``terminal_status``); an
     unreadable run (no run id, session dir or workflow dir) is ``{error: "transcript_unreadable",
     reason}``, never zero counts. Tier none returns the receipt with no agents and never halts.
     """
@@ -189,13 +249,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     raw_labels = params.get("labels")
     labels = {str(x) for x in raw_labels} if isinstance(raw_labels, list) and raw_labels else None
     headless: dict[str, Any] = {}
+    terminal_status: Optional[dict] = None
+    terminal_error: Optional[dict] = None
     try:
         from coordinator_core.session import core
         from coordinator_core.usage import run_locate
 
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
-        wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id) if session_dir is not None else []
+        pinned = stage_rag_gate_op.pinned_fire(params)
+        wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id) if session_dir is not None and not pinned else []
         rows: list[dict[str, Any]] = []
         for wf in wf_dirs:
             rows.extend(stage_rag_gate_op._worker_rows(wf, labels))
@@ -207,15 +270,21 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                        and r.get("agent_type") != stage_rag_gate_op._RELAY_AGENT_TYPE
                        and (not labels or r.get("label") in labels)]
             rows = [r for r in workers if r.get("rag_calls") is not None]
+            terminal_status, terminal_error = _terminal_record(root, evidence.fire_id)
             if evidence.fire_id:
                 headless = {"fire_id": evidence.fire_id, "backend": evidence.backend, "unknown_workers": [
                     {k: r.get(k) for k in ("agent_id", "label", "agent_type", "reason")}
                     for r in workers if r.get("rag_calls") is None
                 ]}
+            if not rows and pinned:
+                reply = {"error": "transcript_unreadable", **stage_rag_gate_op.fire_unavailable(pinned, evidence.reason)}
+                _attach_terminal(reply, terminal_status, terminal_error)
+                return {**reply, "headless_evidence": headless} if headless else reply
             if not rows:
                 native = (f"session dir not located for session {session_id!r} under {run_locate.projects_root()}"
                           if session_dir is None else f"no workflow run names {run_id!r}")
                 reply = _unreadable(f"{native}; {evidence.reason or 'no readable headless worker evidence'}")
+                _attach_terminal(reply, terminal_status, terminal_error)
                 return {**reply, "headless_evidence": headless} if headless else reply
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero
         return _unreadable(f"transcript unreadable: {type(exc).__name__}: {exc}")
@@ -228,6 +297,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     }
     if headless:
         out["headless_evidence"] = headless
+    _attach_terminal(out, terminal_status, terminal_error)
     ue_halt = None
     if rag_use.is_ue_repo(root):
         metrics = ue_phase_map.read_gate_metrics(root, run_id)

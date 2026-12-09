@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import yaml
 
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import LATE_ROWS_FIELD, OP_LATE_ROWS, record_dir
@@ -67,7 +69,7 @@ def test_op_replies_late_rows_and_refuses_unsafe_id(tmp_path: Path, monkeypatch:
     _stage_manifest(root, [])
     ids = [i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items]
     assert first in ids
-    assert rl._late_rows_handler({"run_id": RUN}, repo_root=root) == {LATE_ROWS_FIELD: ids}
+    assert rl._late_rows_handler({"run_id": RUN}, repo_root=root) == {LATE_ROWS_FIELD: ids, rl.REWORK_ROWS_FIELD: []}
     assert "error" in rl._late_rows_handler({"run_id": "../x"}, repo_root=root)
     assert OP_LATE_ROWS == "workflow.late_rows"
 
@@ -76,6 +78,80 @@ def test_late_rows_op_declares_a_repo_scope() -> None:
     from coordinator_core.op_scopes import OP_KEY_SCOPE
 
     assert OP_KEY_SCOPE.get(OP_LATE_ROWS) == "common_dir"
+
+
+def _two_rows(root, monkeypatch):
+    first = _revise(root, monkeypatch, "first")
+    second = _revise(root, monkeypatch, "second")
+    return first, second
+
+
+def test_judged_makes_an_unjudged_live_row_late_and_served_does_not_hide_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    first, second = _two_rows(root, monkeypatch)
+    every = [i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items]
+    assert rl.late_rows(root, RUN, served=every, judged=[first]) == [i for i in every if i != first]
+    assert rl.late_rows(root, RUN, judged=every) == []
+    assert rl.late_rows(root, RUN, judged=[]) == every
+
+
+def test_a_withheld_row_is_never_late_whatever_judged_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    first, second = _two_rows(root, monkeypatch)
+    every = [i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items]
+    ledger = rl.read_ledger(root, record_dir(root, RUN))
+    held = dataclasses.replace(ledger, withheld=[{"id": second}])
+    monkeypatch.setattr(rl, "read_ledger", lambda *_a, **_k: held)
+    assert second not in rl.late_rows(root, RUN, judged=[])
+    assert second not in rl.late_rows(root, RUN, served=[], rework=[second])
+    assert rl.rework_rows(root, RUN, [second]) == []
+    assert first in every
+
+
+def test_rework_ids_are_subtracted_from_served_and_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    first, second = _two_rows(root, monkeypatch)
+    every = [i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items]
+    assert rl.late_rows(root, RUN, served=every) == []
+    assert rl.late_rows(root, RUN, served=every, rework=[second]) == [second]
+    _stage_manifest(root, every)
+    assert rl.late_rows(root, RUN) == []
+    assert rl.late_rows(root, RUN, rework=[first, second]) == [first, second]
+    assert rl.rework_rows(root, RUN, [second, "R99"]) == [second]
+    assert rl.rework_rows(root, RUN, None) == []
+
+
+def test_op_replies_rework_rows_and_the_after_verify_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    first, second = _two_rows(root, monkeypatch)
+    every = [i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items]
+    out = rl._late_rows_handler({"run_id": RUN, "served": every, "rework": [second]}, repo_root=root)
+    assert out == {LATE_ROWS_FIELD: [second], rl.REWORK_ROWS_FIELD: [second]}
+    out = rl._late_rows_handler({"run_id": RUN, "after_verify": True, "judged": [first]}, repo_root=root)
+    assert out[LATE_ROWS_FIELD] == [i for i in every if i != first]
+    assert not rl.verify_staged(record_dir(root, RUN)) and not rl.reopen_closed(record_dir(root, RUN))
+
+
+def test_after_verify_never_halts_the_run_and_needs_judged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _two_rows(root, monkeypatch)
+    out = rl._late_rows_handler({"run_id": RUN, "after_verify": True, "judged": []}, repo_root=root)
+    assert out[LATE_ROWS_FIELD] and not (record_dir(root, RUN) / "halted.json").exists()
+    assert "judged" in rl._late_rows_handler({"run_id": RUN, "after_verify": True}, repo_root=root)["error"]
+    assert "after_verify" in rl._late_rows_handler({"run_id": RUN, "close": True}, repo_root=root)["error"]
+    assert "error" in rl._late_rows_handler({"run_id": RUN, "judged": "R1"}, repo_root=root)
+    assert "error" in rl._late_rows_handler({"run_id": RUN, "rework": [1]}, repo_root=root)
+
+
+def test_close_stamps_the_reopen_closed_marker_before_the_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    dir_ = record_dir(root, RUN)
+    assert rl.reopen_closed(dir_) is False and rl.reopen_closed_at_of(dir_) is None
+    rl._late_rows_handler({"run_id": RUN, "after_verify": True, "judged": [], "close": True}, repo_root=root)
+    assert rl.reopen_closed(dir_) is True
+    assert (dir_ / rl.VERIFY_REOPEN_CLOSED_MARKER).name == "verify-reopen-closed"
+    assert rl.reopen_closed_at_of(dir_).endswith("Z")
+    assert rl.close_reopen(root, "ask-20261015T000000-nodir00") is False
 
 
 def test_verify_staged_follows_the_verify_leg_read_not_the_prompt_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,9 +177,16 @@ _PASS = {"status": "pass", "tests_run": 1, "tests_failed": 0, "summary": "ok"}
 
 
 def _fold_run(monkeypatch, *, manifest, verify, replies=None):
+    resume_phases = {"verdicts": {"review": {"wave": [_floor._CARRIED]}}}
+    composed_gate = {
+        "arm": "m_plus", "halt": None, "baton": None, "run_id": "run-1", "resume_ledger": _floor._RESUME,
+        "tshirt": "M", "route": "spec-dispatch", "stage_reply": _floor.stage_reply(manifest),
+        "resume_phases": resume_phases,
+    }
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *_a, **_k: composed_gate)
     out = _floor._resumed(
         _floor._script(monkeypatch), prep_reply=_floor._prep(1), manifest=manifest, verify=verify,
-        resume_phases={"verdicts": {"review": {"wave": [_floor._CARRIED]}}}, replies_extra=replies,
+        resume_phases=resume_phases, replies_extra=replies,
     )
     return out, [c["label"] for c in out["calls"]]
 
@@ -143,3 +226,15 @@ def test_a_verify_reply_with_no_valid_late_rows_halts_ledger_check(monkeypatch):
 def test_a_fresh_late_id_reruns_the_verify_agent_once_and_never_spawns_a_read_leg(monkeypatch):
     out, labels = _fold_run(monkeypatch, manifest=_floor._MANIFEST, verify={**_floor._MET, LATE_ROWS_FIELD: ["R9"]})
     assert labels.count("verify") == 2 and "late-rows-read" not in labels
+
+
+def test_reopen_stamp_reads_closed_when_the_emitted_script_lacks_the_reopen_leg(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
+
+    dir_ = tmp_path / "run"
+    dir_.mkdir()
+    assert rl.reopen_closed_at_of(dir_) is None
+    (dir_ / COMPOSED_SCRIPT_FILE).write_text("// no leg", encoding="utf-8")
+    assert rl.reopen_closed_at_of(dir_) == ""
+    (dir_ / COMPOSED_SCRIPT_FILE).write_text(f"const {rl._REOPEN_LEG_MARKER} (x) => x", encoding="utf-8")
+    assert rl.reopen_closed_at_of(dir_) is None

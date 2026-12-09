@@ -62,12 +62,18 @@ def _events(home, msg_id):
     return [row["event"] for row in rows if row["msg_id"] == msg_id], rows
 
 
-async def _spin(n=40):
-    for _ in range(n):
-        await asyncio.sleep(0)
+async def _spin(seconds=0.2):
+    await asyncio.sleep(seconds)
 
 
-def test_an_echoed_and_answered_send_leaves_enqueued_injected_harvested_and_lookup_reads_consumed(tmp_path, monkeypatch):
+async def _until(predicate):
+    for _ in range(int(BOUND_S / 0.01)):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+
+
+def test_an_echoed_and_answered_send_leaves_enqueued_injected_harvested_and_lookup_reads_replied(tmp_path, monkeypatch):
     async def go():
         gate = asyncio.Event()
 
@@ -81,14 +87,14 @@ def test_an_echoed_and_answered_send_leaves_enqueued_injected_harvested_and_look
         msg_id = out["msg_id"]
         events, _ = _events(home, msg_id)
         assert events == ["enqueued", "injected"]
-        assert message_status.lookup(msg_id, home)["state"] == "delivered"
+        assert message_status.lookup(msg_id, home)["state"] == "queued"
         gate.set()
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
         events, rows = _events(home, msg_id)
         assert events == ["enqueued", "injected", "harvested"]
         assert all(set(row) == {"at", "peer", "msg_id", "event"} for row in rows)
         found = message_status.lookup(msg_id, home)
-        assert found["state"] == "consumed" and found["route"] == "codex"
+        assert found["state"] == "replied" and found["route"] == "codex"
         assert "codex-outcomes.jsonl" in found["evidence"]
 
     asyncio.run(go())
@@ -112,10 +118,11 @@ def test_a_held_send_journals_held_then_injected_and_harvested_when_flushed(tmp_
         assert held["held"] is True
         held_id = next(row["msg_id"] for row in _events(home, "x")[1] if row["event"] == "held")
         assert _events(home, held_id)[0] == ["enqueued", "held"]
-        assert message_status.lookup(held_id, home)["state"] == "enqueued"
+        assert message_status.lookup(held_id, home)["state"] == "queued"
         gate.set()
         await asyncio.wait_for(first, BOUND_S)
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        await _until(lambda: _events(home, held_id)[0][-1:] == ["harvested"])
         events, _ = _events(home, held_id)
         assert events[:2] == ["enqueued", "held"] and "injected" in events and events[-1] == "harvested"
 
@@ -140,7 +147,7 @@ def test_a_turn_that_fails_before_the_echo_journals_failed_never_harvested(tmp_p
     asyncio.run(go())
 
 
-def test_enqueue_and_injection_alone_never_read_consumed(tmp_path, monkeypatch):
+def test_enqueue_and_injection_alone_never_read_seen_or_replied(tmp_path, monkeypatch):
     async def go():
         gate = asyncio.Event()
 
@@ -153,10 +160,10 @@ def test_enqueue_and_injection_alone_never_read_consumed(tmp_path, monkeypatch):
         await _spin()
         msg_id = _events(home, "x")[1][0]["msg_id"]
         assert _events(home, msg_id)[0] == ["enqueued"]
-        assert message_status.lookup(msg_id, home)["state"] == "enqueued"
+        assert message_status.lookup(msg_id, home)["state"] == "queued"
         path = message_status.codex_outcomes_path(home)
         pr._core_module("journal").append(path, {"at": 1.0, "peer": NAME, "msg_id": msg_id, "event": "injected"})
-        assert message_status.lookup(msg_id, home)["state"] == "delivered"
+        assert message_status.lookup(msg_id, home)["state"] == "queued"
         sending.cancel()
         gate.set()
         await asyncio.wait_for(asyncio.gather(*r.tasks, return_exceptions=True), BOUND_S)
@@ -164,7 +171,7 @@ def test_enqueue_and_injection_alone_never_read_consumed(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-def test_an_unknown_id_or_one_the_router_never_journaled_reads_unknown_never_not_delivered(tmp_path, monkeypatch):
+def test_an_unknown_id_or_one_the_router_never_journaled_reads_unknown_never_not_handed(tmp_path, monkeypatch):
     async def go():
         async def adapter(peer, text):
             peer["on_echoed"]()
@@ -178,7 +185,7 @@ def test_an_unknown_id_or_one_the_router_never_journaled_reads_unknown_never_not
         for key in ("000000000000", msg_id[:6], "deadbeefdeadbeef"):
             found = message_status.lookup(key, home)
             assert found["state"] == "unknown" and found["evidence"] is None
-        assert message_status.lookup(msg_id, home)["state"] == "consumed"
+        assert message_status.lookup(msg_id, home)["state"] == "replied"
 
     asyncio.run(go())
 

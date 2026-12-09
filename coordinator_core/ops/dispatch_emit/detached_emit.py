@@ -1,0 +1,237 @@
+"""Detached owner of a post-mint emit that outran the submit hook's budget.
+
+The hook's emit thread dies with the hook process, so a minted run whose emit is still running at the
+answer is handed here: `main` takes `<root> <run_id> <hook_pid> <params_file>`, waits for the hook pid to
+exit, claims the run's emit liveness record under its own pid and re-runs `dispatch.emit` with the
+spilled params. `ops.ceremony.detached_spawn` runs a script by absolute path, hence the `__main__`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+#: Longest the child waits for the hook pid to exit before it records a failure.
+HOOK_EXIT_WAIT_CAP_S = 60.0
+POLL_S = 0.05
+
+
+def _script_exists(root: Path, run_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
+
+    return (root / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file()
+
+
+STDERR_FILE = "emit-stderr.log"
+FAILURES_FILE = "emit-failures.jsonl"
+STDERR_TAIL_CHARS = 600
+
+
+def _run_dir(root: Path, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    return record_dir(root, run_id)
+
+
+def capture_stderr(root: Path, run_id: str) -> None:
+    """Point this process's fd 2 and `sys.stderr` at `emit-stderr.log` in the run dir, so an emit's traceback survives its death. Never raises."""
+    try:
+        path = _run_dir(root, run_id) / STDERR_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sink = open(path, "a", encoding="utf-8", buffering=1)
+        os.dup2(sink.fileno(), 2)
+        sys.stderr = sink
+    except OSError:
+        return
+
+
+def _stderr_tail(root: Path, run_id: str) -> str:
+    try:
+        text = (_run_dir(root, run_id) / STDERR_FILE).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return text[-STDERR_TAIL_CHARS:]
+
+
+def _repeated(root: Path, run_id: str, reason: str) -> bool:
+    """True when `reason` was already recorded as a failure of this run's emit (an identical failure is deterministic); appends it."""
+    path = _run_dir(root, run_id) / FAILURES_FILE
+    seen = False
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if json.loads(line).get("reason") == reason:
+                seen = True
+    except (OSError, ValueError):
+        pass
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"reason": reason, "at": round(time.time(), 2)}) + "\n")
+    except OSError:
+        pass
+    return seen
+
+
+def _fail(root: Path, run_id: str, reason: str, *, deterministic: bool = False) -> int:
+    """Record a refusal `dispatch.minted_run start` replies as `emit-failed` and a `housekeeping-failures.log` line; returns 1.
+
+    The refusal quotes the tail of the run's `emit-stderr.log`. An identical `reason` seen before for this run (or a `deterministic` one, an exception or `_OverCap`) is typed `emit defect` and names the exception, with no re-submit remedy: a re-submit repeats it."""
+    from coordinator_core.ops.dispatch_emit import emit_failure, minted_run
+
+    again = _repeated(root, run_id, reason)
+    tail = _stderr_tail(root, run_id)
+    quoted = f"; stderr: {tail!r}" if tail else ""
+    if again or deterministic:
+        refusal = (
+            f"emit defect: the detached emit of {run_id} failed{' again' if again else ''} with {reason}{quoted}; "
+            f"re-submitting repeats it: fix that cause, then dispatch.minted_run start {run_id}"
+        )
+    else:
+        refusal = f"the detached emit of {run_id} failed: {reason}{quoted}; recovery: {minted_run.dead_emit_recovery(run_id)}"
+    try:
+        emit_failure.record(root, run_id, sizing_rel=minted_run._run_sizing(root, run_id), session_id=None, refusal=refusal)
+    except (OSError, ValueError):
+        pass
+    emit_failure.log_housekeeping(root, __file__, refusal)
+    return 1
+
+
+PRIORITY_EVENT = "emit-priority-lower-failed"
+
+
+def record_priority_failure(root: Path, run_id: str, hook_pid: int, started_at: float) -> Optional[dict]:
+    """Log `emit-priority-lower-failed` (errno, emit pid, child pid, mint run_id, seconds since mint) when this child is not at the prime-tenant priority; the event, else None. Never raises."""
+    try:
+        from coordinator_core import tenant_priority
+
+        failure = tenant_priority.lowering_failure()
+        if failure is None:
+            return None
+        from coordinator_core.ops.dispatch_emit import emit_failure, run_token
+
+        minted = run_token.minted_at(root, run_id)
+        event = {
+            "event": PRIORITY_EVENT, "errno": failure.get("errno"), "strerror": failure.get("strerror"),
+            "emit_pid": hook_pid, "child_pid": os.getpid(), "run_id": run_id,
+            "elapsed_s": round(time.time() - (minted if isinstance(minted, (int, float)) else started_at), 3),
+        }
+        emit_failure.log_housekeeping(root, __file__, f"{PRIORITY_EVENT} {json.dumps(event, sort_keys=True)}")
+        return event
+    except Exception:  # noqa: BLE001 - measuring the lowering never fails the emit
+        return None
+
+
+def _wait_for_hook_exit(root: Path, run_id: str, hook_pid: int, cap_s: float, poll_s: float) -> str:
+    """`exited` once the hook pid is gone, `done` when the run script appears first, `timeout` at the cap."""
+    from coordinator_core.group_em.session_registry import pid_alive
+
+    deadline = time.monotonic() + cap_s
+    while True:
+        if _script_exists(root, run_id):
+            return "done"
+        if not pid_alive(hook_pid):
+            return "exited"
+        if time.monotonic() >= deadline:
+            return "timeout"
+        time.sleep(poll_s)
+
+
+def run(
+    root: Path,
+    run_id: str,
+    hook_pid: int,
+    params_file: Path,
+    *,
+    emit=None,
+    wait_cap_s: float = HOOK_EXIT_WAIT_CAP_S,
+    poll_s: float = POLL_S,
+) -> int:
+    """Re-run the emit of `run_id` under this pid's liveness record; 0 when the script stands afterwards, else 1 with the failure recorded.
+
+    `emit(params, root)` defaults to the hook's own emit. A claim another live holder keeps is a recorded failure, never an unmarked emit."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    record_priority_failure(root, run_id, hook_pid, time.time())
+    waited = _wait_for_hook_exit(root, run_id, hook_pid, wait_cap_s, poll_s)
+    if waited == "done":
+        return 0
+    if waited == "timeout":
+        return _fail(root, run_id, f"the submitting hook (pid {hook_pid}) still held the emit after {wait_cap_s:.0f}s")
+    try:
+        params = json.loads(Path(params_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return _fail(root, run_id, f"the spilled emit params are unreadable: {exc}")
+    if not isinstance(params, dict):
+        return _fail(root, run_id, "the spilled emit params are not an object")
+    minted_run.set_emit_kind(params.pop("emit_kind", None))
+    params = {**params, "preminted_run_id": run_id}
+    if emit is None:
+        from coordinator_core.hooks.submit_engine_ask import _default_emit as emit
+    with minted_run.emit_scope(root, run_id):
+        path = minted_run._emit_record_path(root, run_id)
+        record: Optional[dict] = minted_run._read_emit_record(path) if path is not None else None
+        if not record or record.get("pid") != os.getpid():
+            return _fail(root, run_id, "another live process holds the emit record of this run")
+        from coordinator_core.session.core import session_identity_override
+
+        sid = params.get("session_id")
+        try:
+            with session_identity_override(sid if isinstance(sid, str) else None):
+                reply = emit(params, root)
+        except Exception as exc:  # noqa: BLE001 - the emit's own refusal types vary; the record names it
+            import traceback
+
+            traceback.print_exc()
+            return _fail(root, run_id, f"{type(exc).__name__}: {exc}", deterministic=True)
+    if isinstance(reply, dict) and reply.get("error"):
+        text = str(reply["error"])
+        return _fail(root, run_id, text, deterministic="over cap" in text.lower() or "_OverCap" in text)
+    return 0 if _script_exists(root, run_id) else _fail(root, run_id, "the emit returned without writing the run script")
+
+
+def install_exit_recorders(root: Path, run_id: str) -> None:
+    """On SIGTERM/SIGHUP/SIGINT write the signal into this child's emit record (kept for the next reader) and exit 128+signo; a SIGKILL cannot be caught and stays `exit-cause-unobserved`."""
+    import signal
+
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    def _on(signo: int, _frame: object) -> None:
+        minted_run.record_emit_exit(root, run_id, exit_code=128 + signo, signal_name=signal.Signals(signo).name)
+        os._exit(128 + signo)
+
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        signo = getattr(signal, name, None)
+        if signo is not None:
+            try:
+                signal.signal(signo, _on)
+            except (ValueError, OSError):
+                pass
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 4:
+        print("usage: detached_emit.py <root> <run_id> <hook_pid> <params_file>", file=sys.stderr)
+        return 2
+    capture_stderr(Path(argv[0]), argv[1])
+    install_exit_recorders(Path(argv[0]), argv[1])
+    try:
+        return run(Path(argv[0]), argv[1], int(argv[2]), Path(argv[3]))
+    except Exception as exc:  # noqa: BLE001 -- a detached child reports through the shared failures log
+        from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
+
+        record_child_failure(argv[0], __file__, exc=exc)
+        return 1
+    finally:
+        try:
+            Path(argv[3]).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

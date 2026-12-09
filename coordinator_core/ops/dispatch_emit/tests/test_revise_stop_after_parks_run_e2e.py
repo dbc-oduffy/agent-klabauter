@@ -68,8 +68,13 @@ def repo(tmp_path, monkeypatch):
     return root
 
 
-def _script(monkeypatch) -> str:
+def _script(monkeypatch, stage_reply: dict) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    gate = {
+        "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": handle._RESUME, "tshirt": "M",
+        "route": "spec-dispatch", "stage_reply": stage_reply, "run_id": RUN,
+    }
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: gate)
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=SIZING, run_id=RUN, session_id=None,
         wrap_stage=lambda _t: (handle._BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -96,7 +101,7 @@ def test_revised_run_parks_at_stage_halts_parked_and_commits_its_artifacts(repo,
     stage_reply[PARK_SOURCE_REPLY_KEY] = park_source
     assert not (rec / "manifest.json").exists()
 
-    out = handle._run(_script(monkeypatch), stage_reply)
+    out = handle._run(_script(monkeypatch, stage_reply), stage_reply)
     halt = out["result"]["halted_by"]
     assert halt["halted"] == HALT_PARKED == "parked", halt
     assert halt["run_id"] == RUN and halt["plan"] == PLAN and halt["sizing"] == SIZING

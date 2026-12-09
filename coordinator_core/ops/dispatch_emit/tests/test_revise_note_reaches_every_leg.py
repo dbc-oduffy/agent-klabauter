@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import run_notes
@@ -42,12 +43,23 @@ def test_every_ledger_reading_leg_carries_the_note_as_binding_em_context(repo, m
     text = seen["script"] + "\n".join((seen["kw"].get("staged_out") or {}).values())
     legs = _ledger_legs(text.replace("\\'", "'"))
     assert len(legs) >= 4
+    staged = {n: t for n, t in (seen["kw"].get("staged_out") or {}).items() if "revise-notes" in n}
     for leg in legs:
         assert run_notes.HEADING in leg
-        assert f"> {LIVE_A}" in leg and f"> {LIVE_B}" in leg
+        if f"> {LIVE_A}" not in leg:
+            (path,) = [n for n in staged if n in leg]
+            assert f"> {LIVE_A}" in staged[path] and f"> {LIVE_B}" in staged[path]
+            assert f"> {GONE}" not in staged[path]
+        else:
+            assert f"> {LIVE_B}" in leg
         assert f"> {GONE}" not in leg
         assert not any(u in leg for u in UNFRAMED)
-    assert run_notes.HEADING in _executor_prompt(seen["script"])
+    executor = _executor_prompt(seen["script"])
+    staged_id = re.search(r"_readStagedPrompt\('([^']+)'\)", executor).group(1)
+    briefs = seen["kw"]["staged_out"]
+    assert run_notes.HEADING in executor or run_notes.HEADING in next(
+        t for n, t in briefs.items() if staged_id in n
+    )
 
 
 def test_a_note_accepted_after_compose_reaches_the_view_the_legs_read(repo, composed) -> None:  # noqa: F811

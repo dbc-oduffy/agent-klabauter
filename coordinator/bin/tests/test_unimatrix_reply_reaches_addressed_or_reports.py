@@ -60,8 +60,8 @@ def test_a_reply_that_reached_a_differently_named_session_is_refused_and_reporte
     assert [r["ok"] for r in rows] == [False]
     assert "example-retrieval-repo-ue-addon-38" in rows[0]["error"] and "Machine-b" in rows[0]["error"] and "coordinator-content-repo-9f" in rows[0]["error"]
     assert rows[0]["error"].startswith(env.TARGET_MISMATCH)
-    assert len(env.sent) == 1 and "Misdelivered" in env.sent[0] and "example-retrieval-repo-ue-addon-38" in env.sent[0]
-    assert "It was not delivered" not in env.sent[0]
+    assert len(env.sent) == 1 and "Wrong session" in env.sent[0] and "example-retrieval-repo-ue-addon-38" in env.sent[0]
+    assert "was not handed to the far box" not in env.sent[0]
     assert (Path(env.SESSIONS) / f"{os.getpid()}.misroute").exists()
 
 
@@ -69,7 +69,7 @@ def test_a_reply_that_reached_a_differently_named_session_is_refused_and_reporte
 def test_a_reply_that_reached_the_addressed_session_acks_the_receiver(env, monkeypatch: pytest.MonkeyPatch, reached) -> None:
     rows = drive(env, monkeypatch, {"reached": reached, "reached_box": "Machine-b"})
     assert [r["ok"] for r in rows] == [True] and rows[0]["reached"] == reached
-    assert env.sent == [f"Delivered to {reached} on Machine-b."]
+    assert env.sent == [f"Handed to {reached} on Machine-b; a reply from it is the proof it was read."]
     assert not (Path(env.SESSIONS) / f"{os.getpid()}.misroute").exists()
 
 
@@ -83,4 +83,4 @@ def test_a_far_relay_that_does_not_name_the_receiver_acks_it_unconfirmed(env, mo
 def test_a_failed_line_gets_the_not_delivered_notice_not_an_ack(env, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(env, "_ssh_relay", lambda command, data: subprocess.CompletedProcess([], 255, b"", b"down"))
     env.serve_one(Conn())
-    assert len(env.sent) == 1 and "It was not delivered" in env.sent[0]
+    assert len(env.sent) == 1 and "Hand-off unconfirmed" in env.sent[0]

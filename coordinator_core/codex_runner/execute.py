@@ -11,6 +11,7 @@ guarantee over shell writes. No git is spawned and nothing is reverted.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -36,7 +37,7 @@ from coordinator_core.codex_runner.sandbox_preflight import (
 )
 from coordinator_core import tenant_priority
 from coordinator_core.agent_pipe.start_context import reduction
-from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
+from coordinator_core.codex_runner.codex_spawn_env import projection_receipt, shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.review import _LIMIT_MARKERS, _build_env, _usage
 
 class ChunkRefused(ValueError):
@@ -163,12 +164,17 @@ def run(req: RunRequest, run_dir: Path, on_spawn: OnSpawn) -> RunResult:
         preflight_auth(requested=req.allow_api_key)
     except ApiKeyRefused as exc:
         return RunResult(run_id=run_id, status=STATUS_FAILED, error=f"refused: {exc}")
+    launch_projection: list = []
     try:
-        child_env = shape_codex_child(_child_env(req.allow_api_key), writable_root=req.repo_root)
+        child_env = shape_codex_child(
+            _child_env(req.allow_api_key), writable_root=req.repo_root, projection_out=launch_projection)
     except SandboxSetupRefused as exc:
         return RunResult(run_id=run_id, status=STATUS_FAILED, error=str(exc))
     try:
-        return _run_shaped(req, run_id, run_dir, on_spawn, child_env)
+        result = _run_shaped(req, run_id, run_dir, on_spawn, child_env)
+        if launch_projection:
+            result = dataclasses.replace(result, skills_projection=projection_receipt(launch_projection[0]))
+        return result
     finally:
         writeback_codex_auth(child_env)
 

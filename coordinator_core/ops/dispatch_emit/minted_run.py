@@ -31,8 +31,8 @@ with no token, ``run-not-found``. While the run's emit holds its liveness record
 A run is startable only while it is minted-only (``halted_run._is_shell``: no halt marker, progress record
 absent or at ``minted``); a run past ``minted`` is refused. A staged run whose successorless refire close is voided
 by the start is not started: the reply carries ``next_action``, the engine-ask refire of its sizing, which resumes
-it in place. ``abandon`` also admits a ``halted`` run, or a voidable refire close, with no live owner; a landed,
-closed or live-owned run is refused. In-process file
+it in place. ``abandon`` also admits any run that has not landed (a ``halted`` or ``resumed`` marker, or none), or a
+voidable refire close, with no live owner; a landed, closed or live-owned run is refused. In-process file
 reads only on the refusal path; ``start`` waits up to ``SCRIPT_WAIT_SECS`` for a script an emit is still writing,
 mints and escrows a run token when none is escrowed, and also writes one ``scratch/warp/defer-*.workflow.mjs`` file
 (``dry_run`` does not apply to it) and appends the caller's session to run-stage ``driver_session_ids``
@@ -53,7 +53,7 @@ from typing import Iterator, Optional
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.dispatch_emit import em_context_record
+from coordinator_core.ops.dispatch_emit import em_context_record, emit_failure
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halted_run import (
     _is_shell, is_unstarted_mint_halt, revive_unstarted_supersede, write_halt_marker,
@@ -88,9 +88,11 @@ ABANDON_REASON = "minted-run-abandoned-by-em"
 
 def reply(run_id: str, action: Optional[str], *, fire_args: Optional[dict] = None,
           landed_sha: Optional[str] = None, refusal: Optional[str] = None,
-          script_path: Optional[str] = None, note: Optional[str] = None) -> dict:
-    """The one reply shape; ``ok`` is false exactly when ``refusal`` is set. ``script_path`` and
-    ``note`` appear only when given."""
+          script_path: Optional[str] = None, note: Optional[str] = None,
+          abandonment: Optional[str] = None, skip_reason: Optional[str] = None,
+          remedy: Optional[str] = None) -> dict:
+    """The one reply shape; ``ok`` is false exactly when ``refusal`` is set. ``script_path``, ``note``,
+    ``abandonment`` (``accepted`` or ``deferred``), ``skip_reason`` and ``remedy`` appear only when given."""
     out = {
         "ok": refusal is None,
         "run_id": run_id,
@@ -103,6 +105,12 @@ def reply(run_id: str, action: Optional[str], *, fire_args: Optional[dict] = Non
         out["script_path"] = script_path
     if note is not None:
         out["note"] = note
+    if abandonment is not None:
+        out["abandonment"] = abandonment
+    if skip_reason is not None:
+        out["skip_reason"] = skip_reason
+    if remedy is not None:
+        out["remedy"] = remedy
     return out
 
 
@@ -185,12 +193,75 @@ def _read_emit_record(path: Path) -> Optional[dict]:
 def _holder_live(record: Optional[dict]) -> bool:
     from coordinator_core.group_em.session_registry import pid_alive
 
-    return record is not None and (not record or pid_alive(record.get("pid")))
+    if record is None:
+        return False
+    if not record:
+        return True
+    if not pid_alive(record.get("pid")):
+        return False
+    recorded, now = record.get("birth"), process_birth(record.get("pid"))
+    return not (isinstance(recorded, (int, float)) and now is not None and abs(now - recorded) > 2.0)
+
+
+EMIT_KIND_FIRST_SUBMIT = "first-submit"
+EMIT_KIND_REFIRE = "refire"
+_EMIT_KIND = EMIT_KIND_FIRST_SUBMIT
+EXIT_CAUSE_UNOBSERVED = "exit-cause-unobserved"
+
+
+def set_emit_kind(kind: Optional[str]) -> None:
+    """Name the emit the next liveness records of this process belong to: ``first-submit`` (default) or ``refire`` (a dead emit was abandoned and this one replaces it)."""
+    global _EMIT_KIND
+    _EMIT_KIND = kind if kind in (EMIT_KIND_FIRST_SUBMIT, EMIT_KIND_REFIRE) else EMIT_KIND_FIRST_SUBMIT
+
+
+def emit_kind() -> str:
+    """The kind the emit records of this process carry."""
+    return _EMIT_KIND
+
+
+def process_birth(pid: object) -> Optional[float]:
+    """Epoch seconds the process ``pid`` was created, else None (no reading, or the process is gone). Never raises."""
+    try:
+        import psutil
+
+        return round(float(psutil.Process(int(pid)).create_time()), 2)  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 - a missing birth only leaves the record without one
+        return None
+
+
+def record_emit_exit(repo_root: Path, run_id: str, *, exit_code: Optional[int] = None, signal_name: Optional[str] = None, error: Optional[str] = None) -> None:
+    """Write the observed exit of this process's emit into its own liveness record (kept past exit), so a later reader names the cause instead of guessing. Never raises; a record another pid owns is left alone."""
+    path = _emit_record_path(repo_root, run_id)
+    if path is None:
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("pid") != os.getpid():
+            return
+        data["exit"] = {"code": exit_code, "signal": signal_name, "error": error, "at": round(time.time(), 2)}
+        from coordinator_core.atomic_replace import atomic_write_bytes
+
+        atomic_write_bytes(path, json.dumps(data).encode("utf-8"))
+    except (OSError, ValueError):
+        return
+
+
+def observed_exit_cause(record: Optional[dict]) -> str:
+    """The cause text of a dead emit's ``record``: its recorded exit, else ``exit-cause-unobserved`` (never a guessed cause)."""
+    seen = (record or {}).get("exit")
+    if not isinstance(seen, dict):
+        return EXIT_CAUSE_UNOBSERVED
+    parts = [f"{k} {seen[k]}" for k in ("signal", "code", "error") if seen.get(k) not in (None, "")]
+    return "exit observed: " + (", ".join(parts) if parts else "no code or signal")
 
 
 def _claim_emit_record(path: Path, run_id: str) -> Optional[str]:
     """Create the record for this call stack; its token, or None when a live holder (or an unwritable home) keeps it."""
-    mine = {"pid": os.getpid(), "tid": threading.get_ident(), "run_id": run_id, "token": uuid.uuid4().hex}
+    mine = {
+        "pid": os.getpid(), "tid": threading.get_ident(), "run_id": run_id, "token": uuid.uuid4().hex,
+        "birth": process_birth(os.getpid()), "kind": _EMIT_KIND,
+    }
     for _ in range(2):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,10 +291,17 @@ def emit_scope(repo_root: Path, run_id: str) -> Iterator[None]:
     holder (or this call stack, nested) owns is never overwritten, and only the claimant's own token removes it."""
     path = _emit_record_path(repo_root, run_id)
     token = _claim_emit_record(path, run_id) if path is not None else None
+    keep = False
     try:
         yield
+    except (SystemExit, KeyboardInterrupt) as exc:
+        code = exc.code if isinstance(exc, SystemExit) else None
+        if token is not None and not (Path(repo_root) / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file():
+            record_emit_exit(repo_root, run_id, exit_code=code if isinstance(code, int) else None, error=type(exc).__name__)
+            keep = True
+        raise
     finally:
-        if token is not None and path is not None:
+        if token is not None and path is not None and not keep:
             try:
                 if (_read_emit_record(path) or {}).get("token") == token:
                     path.unlink(missing_ok=True)
@@ -239,9 +317,121 @@ def emit_live(repo_root: Path, run_id: str) -> bool:
     record = _read_emit_record(path)
     if _holder_live(record):
         return True
+    if record:
+        _record_dead_emit(repo_root, run_id, record)
     if record is not None or _emit_record_aged(path):
         path.unlink(missing_ok=True)
     return False
+
+
+EMIT_STATUS_OP = "dispatch.emit_status"
+DEAD_EMIT_RECOVERY = (
+    'query {status_op} {{"run_id":"{run_id}"}}; then either {op} {{"run_id":"{run_id}","action":"abandon"}} '
+    "followed by resume_paused, or re-submit the sizing refire (it resumes the same run)"
+)
+
+
+def dead_emit_recovery(run_id: str) -> str:
+    """The exact recovery of a run whose post-mint emit died: query ``dispatch.emit_status``, then abandon and ``resume_paused``, or re-submit the sizing refire."""
+    return DEAD_EMIT_RECOVERY.format(status_op=EMIT_STATUS_OP, op=OP_NAME, run_id=run_id)
+
+
+def dead_emit_refusal(run_id: str, pid: object, record: Optional[dict] = None) -> str:
+    """The refusal text of a run whose emit holder (``pid``) is gone with no script written: names the emit kind (``first-submit`` or ``refire``) and the observed exit cause or ``exit-cause-unobserved``; ends with ``dead_emit_recovery``."""
+    kind = (record or {}).get("kind") or EMIT_KIND_FIRST_SUBMIT
+    birth = (record or {}).get("birth")
+    born = f", born {birth}" if birth else ""
+    return (
+        f"the {kind} emit of {run_id} ended without writing its script: its process (pid {pid}{born}) is gone, "
+        f"{observed_exit_cause(record)}; recovery: {dead_emit_recovery(run_id)}"
+    )
+
+
+def _record_dead_emit(repo_root: Path, run_id: str, record: dict) -> None:
+    """Record the refusal of a run whose dead emit holder left no script, and append it to the housekeeping-failures log; a script on disk or any halt marker is left alone.
+    Trap: ``emit_live`` removes the dead record, so this must run before the unlink."""
+    if (repo_root / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file():
+        return
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if halted_run._read(record_dir(repo_root, run_id)) or live_resume_holder(repo_root, run_id):
+            return
+    except ValueError:
+        return
+    refusal = dead_emit_refusal(run_id, record.get("pid"), record)
+    try:
+        emit_failure.record(
+            repo_root, run_id, sizing_rel=_run_sizing(repo_root, run_id), session_id=None, refusal=refusal,
+        )
+    except (OSError, ValueError):
+        pass
+    emit_failure.log_housekeeping(repo_root, __file__, refusal)
+
+
+def dead_emit_run_of_sizing(repo_root: Path, sizing_rel: str) -> Optional[str]:
+    """The run id of a token-held run of ``sizing_rel`` whose emit died without writing its script: its emit record names a gone pid (or the failure is already recorded as ``run_failed``), the run never staged, and no run script stands. None when there is none, a live emit holds the run, or a read fails."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    rel = run_token.normalize_sizing_rel(Path(repo_root), sizing_rel)
+    if not rel:
+        return None
+    try:
+        for rec in run_token.live_records(Path(repo_root)):
+            named, run_id = rec.get("sizing_rel"), rec["run_id"]
+            if not isinstance(named, str) or run_token.normalize_sizing_rel(Path(repo_root), named) != rel:
+                continue
+            if (Path(repo_root) / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file():
+                continue
+            run_dir = record_dir(Path(repo_root), run_id)
+            if not run_dir.is_dir() or not _never_staged(run_dir):
+                continue
+            path = _emit_record_path(Path(repo_root), run_id)
+            held = _read_emit_record(path) if path is not None else None
+            if held is not None and _holder_live(held):
+                continue
+            if held is not None or emit_failure.read(Path(repo_root), run_id):
+                return run_id
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _adopt_dead_emit_stage(repo_root: Path, run_id: str, session_id: str) -> None:
+    """Adopt the stage of a dead-emit run to ``session_id`` and log the takeover; a missing stage or a failed write is left as it stands."""
+    from coordinator_core.ops.dispatch_emit import resume_gate
+    from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at, read_run_stage, record_dir
+
+    stage = read_run_stage(repo_root, run_id) or {}
+    driver = stage.get("session_id")
+    if not isinstance(driver, str) or not driver or driver == session_id:
+        return
+    rd = record_dir(repo_root, run_id)
+    try:
+        adopt_run_stage_at(rd, session_id)
+        resume_gate.record_takeover(rd, driver, session_id, "the run's emit died before any script was written; nothing was driven")
+    except (OSError, ValueError):
+        return
+
+
+def abandon_dead_emit(repo_root: Path, run_id: str, adopt_by: Optional[str] = None) -> bool:
+    """Abandon the run ``run_id`` whose emit died (the ``abandon`` action, in-process) and drop its dead emit record; True when the abandon landed.
+
+    ``adopt_by``: the submitting session. A run whose emit died never had a script to drive, so a recorded
+    driver other than ``adopt_by`` (a chained second handoff resubmits from its own session) holds nothing:
+    the run's stage is adopted by ``adopt_by`` and the takeover logged, so the resume gate does not refuse the re-emit."""
+    path = _emit_record_path(repo_root, run_id)
+    try:
+        result = _abandon(repo_root, run_id, False)
+    except (OSError, ValueError):
+        return False
+    if adopt_by:
+        _adopt_dead_emit_stage(repo_root, run_id, adopt_by)
+    if path is not None:
+        path.unlink(missing_ok=True)
+    return bool(isinstance(result, dict) and result.get("ok"))
 
 
 def emit_held_by_other(repo_root: Path, run_id: str) -> bool:
@@ -253,6 +443,45 @@ def emit_held_by_other(repo_root: Path, run_id: str) -> bool:
     if not _holder_live(record):
         return False
     return not (record and record.get("pid") == os.getpid() and record.get("tid") == threading.get_ident())
+
+
+STATUS_RESUME_LIVE = "resume_live"
+
+
+def live_resume_holder(repo_root: Path, run_id: str) -> Optional[dict]:
+    """``{pid, fire_id, script_path}`` of a live fire executing ``run_id``'s ``resume-script.workflow.mjs``, else None.
+
+    A fire is live only on a positive witness: its record is ``running`` and its pid is alive; a ``pending`` reservation
+    (no pid) and an elapsed-time window are never a witness. ``script_path`` is repo-relative
+    when it sits under ``repo_root``. Reads fire records only; never raises on an unreadable registry."""
+    from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+    from coordinator_core.group_em.session_registry import pid_alive
+
+    for _, record in fire_records_for_run(Path(repo_root), run_id):
+        script = record.get("script_path")
+        if not isinstance(script, str) or script.replace("\\", "/").rsplit("/", 1)[-1] != RESUME_SCRIPT_FILE:
+            continue
+        state, pid = record.get("state"), record.get("pid")
+        if state == "running" and pid_alive(pid):
+            try:
+                script = Path(script).relative_to(Path(repo_root)).as_posix()
+            except ValueError:
+                pass
+            return {"pid": pid, "fire_id": record.get("fire_id"), "script_path": script}
+    return None
+
+
+def resume_live_reply(run_id: str, holder: dict) -> dict:
+    """The typed answer for a refire that reaches a run whose resume script is executing: no script is composed."""
+    return {
+        "run_id": run_id, "path": "", "status": STATUS_RESUME_LIVE, "pid": holder.get("pid"),
+        "script_path": holder.get("script_path"),
+        "message": (
+            f"run {run_id} is resuming: {holder.get('script_path')} is executing (pid {holder.get('pid')}); "
+            f"no second script is emitted for it. Wait for that fire to end, then refire."
+        ),
+    }
 
 
 def emit_pending_reply(run_id: str, action: Optional[str] = ACTION_START) -> dict:
@@ -294,9 +523,16 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
     script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
     script = repo_root / script_rel
     present = script.is_file()
+    if not present:
+        failed = emit_failure.read(repo_root, run_id)
+        if failed:
+            return reply(run_id, ACTION_START, refusal=f"{emit_failure.REFUSAL_EMIT_FAILED}: {failed}")
     if not present and wait:
         if emit_live(repo_root, run_id):
             return emit_pending_reply(run_id)
+        failed = emit_failure.read(repo_root, run_id)
+        if failed and not script.is_file():
+            return reply(run_id, ACTION_START, refusal=f"{emit_failure.REFUSAL_EMIT_FAILED}: {failed}")
         present = _wait_for_script(script)
     if not present:
         return reply(run_id, ACTION_START, refusal=(
@@ -643,10 +879,18 @@ def _resume_in_place(repo_root: Path, run_id: str, action: str) -> dict:
     return out
 
 
+def _stage_landed(repo_root: Path, run_id: str) -> bool:
+    """True when the run's stage record reads ``landed``; an absent or unreadable record is not landed."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    return (read_run_stage(repo_root, run_id) or {}).get("stage") == "landed"
+
+
 def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool) -> bool:
-    """True when ``run_dir`` holds a ``halted`` marker, or a successorless ``superseded-by-refire`` close that
-    ``revive_unstarted_supersede`` voids back to ``halted`` (not on a dry run), with no live owner.
-    A landed, closed or other-superseded marker, and a run an owning session holds, read False."""
+    """True when ``run_dir`` is any run that has not landed and no owner holds: a ``halted`` or ``resumed`` marker or
+    none (a run stranded past ``minted``), or a successorless ``superseded-by-refire`` close that
+    ``revive_unstarted_supersede`` voids back to ``halted`` (not on a dry run).
+    A landed or closed marker or stage, an other-superseded marker, and a run an owning session holds, read False."""
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.warm.live_runs import run_owner_holds
 
@@ -654,8 +898,10 @@ def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool
     status = marker.get("status")
     if run_owner_holds(repo_root, run_id):
         return False
-    if status == halted_run.STATUS_HALTED:
-        return True
+    if status in (halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED):
+        return False
+    if status in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED, None):
+        return not _stage_landed(repo_root, run_id) and not halted_run.fire_live(repo_root, run_id)
     evidence = halted_run._refire_evidence(marker)
     if status != halted_run.STATUS_SUPERSEDED or evidence is None:
         return False
@@ -748,7 +994,136 @@ def _abandon(repo_root: Path, run_id: str, dry_run: bool) -> dict:
     sha = reaped.get("committed_sha")
     skip = next((x for x in reaped.get("skipped") or () if isinstance(x, dict) and x.get("run_id") == run_id), None)
     note = f"reap skipped: {skip.get('reason')}" if skip and not sha else None
-    return reply(run_id, ACTION_ABANDON, landed_sha=sha, note=note)
+    live = _positive_liveness(repo_root, run_id, skip)
+    if live is None:
+        _clear_deferred_abandon(repo_root, run_id)
+        return reply(run_id, ACTION_ABANDON, landed_sha=sha, note=note, abandonment=ABANDONMENT_ACCEPTED,
+                     skip_reason=skip.get("reason") if skip and not sha else None)
+    remedy = deferred_abandon_remedy(run_id, live)
+    marked = _write_deferred_abandon(repo_root, run_id, live, skip.get("reason") if skip else None)
+    note = note or f"reap deferred: {live}"
+    if not marked:
+        note += "; the deferred-abandon marker could not be written, so the id is not refused for reuse"
+    return reply(run_id, ACTION_ABANDON, landed_sha=sha, note=note,
+                 abandonment=ABANDONMENT_DEFERRED, skip_reason=live, remedy=remedy)
+
+
+ABANDONMENT_ACCEPTED = "accepted"
+ABANDONMENT_DEFERRED = "deferred"
+DEFERRED_MARKER = "abandon-deferred.json"
+
+
+def _positive_liveness(repo_root: Path, run_id: str, skip: Optional[dict]) -> Optional[str]:
+    """The positive liveness witness that defers an abandon's reap, else None: a live workflow stage, or a live emit holder. A recency window alone is never one; a recorded emit pid that is gone is a death verdict."""
+    if isinstance(skip, dict) and skip.get("reason") == "live-workflow":
+        return "live-workflow"
+    path = _emit_record_path(repo_root, run_id)
+    record = _read_emit_record(path) if path is not None else None
+    if record is not None and _holder_live(record):
+        return "live-emit-holder"
+    return None
+
+
+def deferred_abandon_remedy(run_id: str, witness: str) -> str:
+    """The reconcile remedy named on a deferred abandonment: end the live witness, then repeat the abandon; the id is refused for reuse until then."""
+    return (
+        f"{run_id} still has a {witness}; stop its Workflow task or wait for it to end, then repeat "
+        f'{OP_NAME} {{"run_id":"{run_id}","action":"abandon"}}; the id is refused for reuse until it is reconciled'
+    )
+
+
+def _deferred_marker_path(repo_root: Path, run_id: str) -> Path:
+    return repo_root / RECORD_DIR_ROOT / run_id / DEFERRED_MARKER
+
+
+def _write_deferred_abandon(repo_root: Path, run_id: str, witness: str, skip_reason: Optional[str]) -> bool:
+    """Write the deferred-abandon marker; False when it could not be written, so the id-reuse refusal has no marker to read."""
+    import json
+    import time
+
+    path = _deferred_marker_path(repo_root, run_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"run_id": run_id, "witness": witness, "skip_reason": skip_reason, "at": time.time(),
+                        "sizing_rel": _run_sizing(repo_root, run_id)}),
+            encoding="utf-8",
+        )
+    except OSError:
+        return False
+    return True
+
+
+def _clear_deferred_abandon(repo_root: Path, run_id: str) -> None:
+    try:
+        _deferred_marker_path(repo_root, run_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def read_deferred_abandon(repo_root: Path, run_id: str) -> Optional[dict]:
+    """The recorded deferred-abandon marker of ``run_id``, else None (absent or unreadable)."""
+    import json
+
+    try:
+        data = json.loads(_deferred_marker_path(repo_root, run_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def reconcile_deferred_abandon(repo_root: Path, run_id: str) -> Optional[dict]:
+    """Reconcile the run token, launcher record and durable run state of a deferred abandonment: the marker (with its ``remedy``) while a live workflow or live emit holder remains, else None after the marker and any stray run token are dropped, so the id is retired."""
+    marker = read_deferred_abandon(repo_root, run_id)
+    if marker is None:
+        return None
+    witness = _positive_liveness(
+        repo_root, run_id, {"reason": "live-workflow"} if _stage_live(repo_root, run_id) else None
+    )
+    if witness is not None:
+        return {**marker, "witness": witness, "remedy": deferred_abandon_remedy(run_id, witness)}
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    try:
+        if run_token._read_rec(repo_root, run_id) is not None:
+            run_token.discard(repo_root, run_id)
+    except (OSError, ValueError):
+        pass
+    _clear_deferred_abandon(repo_root, run_id)
+    return None
+
+
+def _stage_live(repo_root: Path, run_id: str) -> bool:
+    from coordinator_core.warm.live_runs import run_stage_live
+
+    try:
+        return bool(run_stage_live(repo_root, run_id))
+    except Exception:  # noqa: BLE001 - an unreadable liveness read is no witness
+        return False
+
+
+def unreconciled_deferred_abandon_of_sizing(repo_root: Path, sizing_rel: str) -> Optional[dict]:
+    """The first run bound to ``sizing_rel`` whose deferred abandonment is still unreconciled (its marker with ``remedy``), else None. Reconciles each marker it meets."""
+    import os
+
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    rel = run_token.normalize_sizing_rel(Path(repo_root), sizing_rel) or sizing_rel
+    try:
+        entries = [e.name for e in os.scandir(Path(repo_root) / RECORD_DIR_ROOT) if e.is_dir()]
+    except OSError:
+        return None
+    for name in sorted(entries):
+        marker = read_deferred_abandon(Path(repo_root), name)
+        if marker is None:
+            continue
+        named = marker.get("sizing_rel")
+        if isinstance(named, str) and (run_token.normalize_sizing_rel(Path(repo_root), named) or named) != rel:
+            continue
+        held = reconcile_deferred_abandon(Path(repo_root), name)
+        if held is not None:
+            return held
+    return None
 
 
 def _clear_dirless_mint(repo_root: Path, run_id: str, dry_run: bool) -> Optional[dict]:

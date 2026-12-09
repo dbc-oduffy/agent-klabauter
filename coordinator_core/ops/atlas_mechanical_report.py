@@ -20,6 +20,7 @@ from typing import Optional
 
 from coordinator_core.architecture_survey import mechanical_report
 from coordinator_core.ipc import register_op
+from coordinator_core.lifecycle import main_worktree_root
 
 _DEFAULT_REL = Path("scratch") / "atlas-mechanical"
 
@@ -45,7 +46,7 @@ def _run(params: dict, repo_root: Optional[Path] = None) -> dict:
     root = params.get("repo_root") or repo_root
     if not root or not Path(str(root)).is_dir():
         return {"exit_code": 2, "error": "not-a-git-repo"}
-    root = Path(str(root)).resolve()
+    root = main_worktree_root(Path(str(root)).resolve())
     out = params.get("out")
     stamp = date.today()
     report = mechanical_report.produce(root, out, today=stamp)

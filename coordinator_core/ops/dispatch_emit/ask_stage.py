@@ -163,6 +163,7 @@ from coordinator_core.ops._brief_premise import (
 )
 from coordinator_core.ops.sizing_intake_contract import read_em_brief
 from coordinator_core.telemetry import op_row_fields
+from coordinator_core.session import record_homes
 
 # Writes per-run staging files (manifest, commit-request) under a run dir, not a stamped artifact.
 GENERATES = []
@@ -382,40 +383,56 @@ def _widen_with_existing_tests(paths: Sequence[str], root: Path, probes: Optiona
     ]
 
 
+_PY_INTERP = r"(?:[^\s`]*[/\\])?(?:python[\d.]*|py)(?:\.exe)?"
+_SUITE_MUTEX_PREFIX = (
+    rf"(?:{_PY_INTERP}[ \t]+)?(?:[^\s`]*[/\\])?with-suite-mutex(?:\.cmd|\.ps1)?"
+    r"(?:[ \t]+--?[\w-]+(?:[ \t]+[^-\s`][^\s`]*)?)*[ \t]+--[ \t]+"
+)
 _PYTEST_COMMAND = re.compile(
-    r"(?:^|`)[ \t]*(?:\$[ \t]+)?(?:(?:python(?:3)?[ \t]+-m|uv[ \t]+run)[ \t]+)?"
+    r"(?:^|`)[ \t]*(?:\$[ \t]+)?"
+    rf"(?:{_SUITE_MUTEX_PREFIX})?"
+    rf"(?:(?:{_PY_INTERP}[ \t]+-m|uv[ \t]+run)[ \t]+)?"
     r"pytest[ \t]+([^`\n;&|]+)",
     re.MULTILINE,
 )
+_EXIT_CRITERIA_HEADING = re.compile(r"^##\s+(Exit criteria\b[^\n]*?)\s*$", re.MULTILINE)
 
 
 def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
-    """Return repo-relative pytest files named by commands in the plan's Test surface."""
-    surface = _plan_section_body(plan_text, "Test surface")
-    if not surface:
-        return ()
+    """Return repo-relative pytest files named by commands in the plan's Test surface,
+    else in its first `## Exit criteria...` section; the first section yielding targets wins."""
     from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
 
-    targets: dict[str, None] = {}
-    for args in _PYTEST_COMMAND.findall(re.sub(r"\\[ \t]*\n[ \t]*", " ", surface)):
-        lexer = shlex.shlex(args, posix=True)
-        lexer.whitespace_split = True
-        lexer.escape = ""
-        try:
-            operands = _pytest_targets(list(lexer))
-        except ValueError:
+    headings = ["Test surface"]
+    exit_heading = _EXIT_CRITERIA_HEADING.search(plan_text)
+    if exit_heading:
+        headings.append(exit_heading.group(1))
+    for heading in headings:
+        section = _plan_section_body(plan_text, heading)
+        if not section:
             continue
-        for token in operands:
-            rel = token.split("::", 1)[0].replace("\\", "/")
-            if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
+        targets: dict[str, None] = {}
+        for args in _PYTEST_COMMAND.findall(re.sub(r"\\[ \t]*\n[ \t]*", " ", section)):
+            lexer = shlex.shlex(args, posix=True)
+            lexer.whitespace_split = True
+            lexer.escape = ""
+            try:
+                operands = _pytest_targets(list(lexer))
+            except ValueError:
                 continue
-            path = PurePosixPath(rel)
-            target = path.as_posix()
-            if target in targets:
-                continue
-            if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
-                targets[target] = None
-    return tuple(targets)
+            for token in operands:
+                rel = token.split("::", 1)[0].replace("\\", "/")
+                if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
+                    continue
+                path = PurePosixPath(rel)
+                target = path.as_posix()
+                if target in targets:
+                    continue
+                if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
+                    targets[target] = None
+        if targets:
+            return tuple(targets)
+    return ()
 
 
 def _test_scope(waves, root: Path, probes: Optional[dict] = None) -> tuple[tuple[str, ...], Optional[dict]]:
@@ -545,10 +562,25 @@ def _write(path: Path, text: str) -> None:
 def _row_ruling_refusal(root: Path, raw: Mapping, sizing_rel: Optional[str]) -> Optional[str]:
     """The refusal when a plan row's own title, body or acceptance (not the PM words the brief quotes)
     tells the worker to relax, contradict or mis-cite a standing PM verbatim or ruling."""
+    return _row_ruling_judgement(root, raw, sizing_rel)[0]
+
+
+def _row_ruling_judgement(
+    root: Path, raw: Mapping, sizing_rel: Optional[str], *,
+    source_path: Optional[str] = None, source_text: Optional[str] = None, row_id: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """`(refusal, text_sha256)` for a plan row: the hash is sha256 of the joined title/body/acceptance
+    text the gate judged (utf-8), present on a pass as well as a refusal, None for a row with no text."""
     from coordinator_core.ops.dispatch_emit.ask_brief import ruling_refusal
 
     text = "\n\n".join(str(raw.get(k) or "") for k in ("title", "body", "acceptance") if raw.get(k))
-    return ruling_refusal(root, text, sizing=sizing_rel) if text.strip() else None
+    if not text.strip():
+        return None, None
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    refusal = ruling_refusal(
+        root, text, sizing=sizing_rel, source_path=source_path, source_text=source_text, row_id=row_id,
+    )
+    return refusal, digest
 
 
 def materialise_briefs(root: Path, run_id: str, wave: int) -> int:
@@ -701,6 +733,19 @@ def _note_names_row(notes: Sequence[dict], row_id: str, writes: object) -> bool:
     token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(row_id) + r"(?![A-Za-z0-9_])")
     paths = [w for w in writes if isinstance(w, str)] if isinstance(writes, (list, tuple)) else []
     return any(token.search(n["note"]) or any(p in n["note"] for p in paths) for n in notes)
+
+
+def _notes_for_row(notes: Sequence[dict], row_id: str, writes: object, raw_by_id: Mapping[str, Mapping]) -> list[dict]:
+    """`notes` less each one that names another row (by id or write path) and not this row; a note naming no row is general and reaches every row."""
+    out = []
+    for n in notes:
+        if _note_names_row([n], row_id, writes):
+            out.append(n)
+        elif not any(
+            oid != row_id and _note_names_row([n], oid, (raw or {}).get("writes")) for oid, raw in raw_by_id.items()
+        ):
+            out.append(n)
+    return out
 
 
 def _revise_notes_block(notes: Sequence[dict], run_id: str) -> str:
@@ -1899,9 +1944,12 @@ def _kept_review_paths(
         shared = kept_work.shared_drift(
             root, drifted, run_id, (*kin, *prior), checkpoint_writes=checkpoint_writes,
         )
+        for p in drifted:
+            if p not in shared and (holder := _live_attributed_holder(root, p, run_id, (*kin, *prior))):
+                shared[p] = holder
         if known_scope:
             for p in drifted:
-                if kept_work._norm(p) not in checkpoint_writes:
+                if p not in shared and kept_work._norm(p) not in checkpoint_writes:
                     shared.setdefault(p, FOREIGN_DRIFT_OWNER)
         if shared:
             _record_shared_kept_drift(record, run_id, shared)
@@ -1917,6 +1965,26 @@ def _kept_review_paths(
         )
         raise AskStageError(f"{KEPT_HUNKS_DRIFTED}: recorded post-checkpoint hunks changed since the halt: {named}. Restore the recorded bytes (or land them), then re-fire.")
     return tuple(sorted(holding)), repinned
+
+
+def _live_attributed_holder(root: Path, path: str, run_id: str, kin: Iterable[str]) -> Optional[str]:
+    """The id of another live run whose own-edits journal or write prints name `path`, else None.
+    Excludes `run_id` and `kin`. Reads only; an unreadable record names no holder."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token, run_write_prints
+
+    key = kept_work._norm(path)
+    if key is None:
+        return None
+    skip = {run_id, *kin}
+    try:
+        for rid in sorted(co_tenant_owner._live_footprints(root, run_id)):
+            if rid in skip or not run_token.is_live(root, rid):
+                continue
+            if run_write_prints._run_holds(root, rid, key):
+                return rid
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def _record_shared_kept_drift(record: Path, run_id: str, shared: Mapping[str, str]) -> None:
@@ -2132,9 +2200,11 @@ def stage(
     classify_receiver: Optional[Callable[[str, bool], object]] = None,
     plan_parse: Optional["_PlanParse"] = None,
     family_report: Optional[dict] = None,
+    gate_hashes: Optional[dict] = None,
 ) -> StageManifest:
     """Stage the run for `plan_rel`, or for the XS sizing `sizing_rel` (minted to X1 over `writes`).
 
+    `gate_hashes`, when given, is filled with `{row_id: sha256}` of each row text the ruling gate judged.
     `family_report`, when given, is filled with `_family_routing_report`'s `family_routes` / `warnings`.
 
     `only_rows` (a resume: the halted plan's incomplete row ids) stages just those rows; the rest
@@ -2340,7 +2410,7 @@ def stage(
     # Row-only writes (absent from the sizing freeze) are frozen here too, not skipped: a partial
     # first freeze must not leave them captured live after a stage-owned collision.
     preimages.update(_freeze_write_preimages(
-        root, run_sizing_rel, record, [w for r in rows for w in r.writes if w not in preimages]
+        root, run_sizing_rel, record, [w for r in rows for w in _declared_writes(r) if w not in preimages]
     ))
     # Split, not refuse: runtime_cap is CPU-dependent and a refusal would halt hands-off runs.
     with leg("waves"):
@@ -2477,6 +2547,17 @@ def stage(
     kept_ids: set[str] = set()
     served_widen_rows: set[str] = set()
     refire_prior = _refire_prior(record, resume_snap)
+    if refire_prior and refire_prior != run_id:
+        try:
+            from coordinator_core.ops.dispatch_emit import halt_refire
+
+            inherited = halt_refire.inherit_predecessor_state(root, run_id, refire_prior)
+            if not inherited.get("ok"):
+                logging.getLogger(__name__).warning(
+                    "run %s did not inherit from %s: %s", run_id, refire_prior, inherited.get("error")
+                )
+        except Exception:  # noqa: BLE001 -- the stage proceeds on its own record, but the lost inheritance is logged
+            logging.getLogger(__name__).warning("run %s inheriting from %s failed", run_id, refire_prior, exc_info=True)
     refire_notes = _refire_notes(root, run_id, refire_prior) if refire_prior or ledger_resume else []
     fresh_rows: dict[str, tuple[tuple[str, ...], str]] = {}
     try:
@@ -2626,8 +2707,9 @@ def stage(
                         text = intent + "\n" + text
                     if row.id in clauses:
                         text = text.rstrip() + "\n\n" + clauses[row.id] + "\n"
-                    if refire_notes:
-                        text = text.rstrip() + "\n\n" + _revise_notes_block(refire_notes, run_id)
+                    row_notes = _notes_for_row(refire_notes, row.id, row.writes, raw_by_id)
+                    if row_notes:
+                        text = text.rstrip() + "\n\n" + _revise_notes_block(row_notes, run_id)
                     scratch_clause = scratch_delete.brief_clause(run_id, row.id, row.writes)
                     if scratch_clause:
                         text = text.rstrip() + "\n\n" + scratch_clause + "\n"
@@ -2664,9 +2746,15 @@ def stage(
                             stage_family.family_scratch_dir(row.id, run_id),
                         )
                     text = runner + "\n" + text
-                row_refusal = _row_ruling_refusal(root, raw_by_id.get(row.id) or {}, sizing_rel)
+                row_refusal, row_gate_sha = _row_ruling_judgement(
+                    root, raw_by_id.get(row.id) or {}, sizing_rel,
+                    source_path=plan_rel.replace(chr(92), "/") if plan_rel else None,
+                    source_text=plan_text if plan_rel else None, row_id=row.id,
+                )
                 if row_refusal:
                     raise AskStageError(f"row {row.id}: {row_refusal}")
+                if gate_hashes is not None and row_gate_sha:
+                    gate_hashes[row.id] = row_gate_sha
                 text = text.replace(stage_family.RUN_ID_TOKEN, run_id)
                 _put_brief(brief_name, brief_rel, text, wave_no)
                 brief_sizes[row.id] = len(text.encode("utf-8"))
@@ -2784,6 +2872,8 @@ def stage(
             },
             resume_snap=resume_snap,
             plan_posix=plan_posix,
+            record=record,
+            run_id=run_id,
         )
 
     closed_ids = {str(e.get("id")) for e in parse.exclusions if _is_closed_exclusion(e)}
@@ -2897,6 +2987,7 @@ def stage(
     em_owed = em_owed_test_criterion(list(raw_by_id.values()), declared, read_em_discharges(plan_path))
     if em_owed:
         test_targets = tuple(t for t in test_targets if not _is_cpp_target(t))
+        declared_targets = tuple(t for t in declared_targets if not _is_cpp_target(t))
         wave_test_targets = {
             k: v for k, v in ((k, tuple(t for t in v if not _is_cpp_target(t))) for k, v in wave_test_targets.items()) if v
         }
@@ -2924,6 +3015,7 @@ def stage(
         owed=tuple(owed),
         engine_rows=_engine_rows(root, plan_path, raw_by_id, gated, run_sizing, sibling_roots),
         test_targets=test_targets,
+        declared_test_targets=tuple(declared_targets),
         no_test_target=no_test_target,
         em_owed_test_criterion=em_owed,
         wave_test_targets=wave_test_targets,
@@ -3214,10 +3306,13 @@ def _unstaged_row_reasons(
     reported: set,
     resume_snap: Optional[resume_snapshot.Snapshot],
     plan_posix: str,
+    record: Optional[Path] = None,
+    run_id: str = "",
 ) -> tuple[dict[str, str], ...]:
     """`{id, reason}` for each unfinished spine row a refire neither staged nor reports under a
     manifest category. Refuses ROWS-DROPPED-WITHOUT-REASON, naming the rows, when one has no reason:
-    the snapshot's, the exclusion's, or (no snapshot) the caller's exact `only_rows`."""
+    the snapshot's, the exclusion's, a PARTIAL return red only on ruled pre_existing tests (needs
+    `record` and `run_id`), or (no snapshot) the caller's exact `only_rows`."""
     excl = {str(e.get("id")): e for e in parse_exclusions}
     dropped: list[dict[str, str]] = []
     unreasoned: list[str] = []
@@ -3235,18 +3330,143 @@ def _unstaged_row_reasons(
             reason = _held_behind_reason(raw, raw_by_id, resume_snap)
         if not reason and resume_snap is None:
             reason = "outside the caller's only_rows"
+        if not reason and record is not None:
+            reason = _accepted_partial_reason(root, run_id, rid)
+        if not reason and record is not None:
+            reason = _engine_row_done_reason(root, record, resume_snap, raw, rid)
+        if not reason and record is not None:
+            reason = _done_unlanded_reason(root, record, resume_snap, raw, rid)
+        if not reason and record is not None:
+            reason = _ruled_pre_existing_reason(root, record, resume_snap, run_id, rid)
         if reason:
             dropped.append({"id": rid, "reason": reason})
         else:
             unreasoned.append(rid)
     if unreasoned:
+        ids = sorted(unreasoned)
         raise AskStageError(
             f"{ROWS_DROPPED_WITHOUT_REASON}: refire of {plan_posix} leaves unfinished row(s) "
-            f"{sorted(unreasoned)} unstaged with no recorded reason; add each id to only_rows, or "
-            "rewrite the resume snapshot with a reason for it",
+            f"{ids} unstaged with no recorded reason; stage them with "
+            f"`coordinator-invoke workflow.revise '{json.dumps({'run_id': run_id or '<run>', 'order_rows': ids})}'`, "
+            "or, for a row landed elsewhere, record it with workflow.revise credit_chunks "
+            "(a list of {chunk, evidence}), then refire",
             plan_path=plan_posix,
         )
     return tuple(dropped)
+
+
+_ENGINE_ROW_LINEAGE_HOPS = 8
+
+
+def _accepted_partial_reason(root: Path, run_id: str, rid: str) -> str:
+    """The carry-forward reason for a row an EM accepted as partial in `run_id`'s `resumed_from` chain (`workflow.revise accept_partial`), else "".
+
+    A recorded acceptance is a disposition: the row is not an unfinished row a later stage must be ordered to re-run."""
+    if not run_id:
+        return ""
+    from coordinator_core.ops.dispatch_emit import run_accept_partial
+
+    try:
+        why = run_accept_partial.read_chain(root, run_id).get(rid)
+    except (OSError, ValueError):
+        return ""
+    return f"accepted as partial ({why}); carried forward" if why else ""
+
+
+def _engine_row_created(raw: Mapping, rid: str) -> bool:
+    """True for a row the engine minted: a widen row (`ENGINE_WIDEN_MARKER` body) or a `scope-` row."""
+    body = raw.get("body")
+    return rid.startswith("scope-") or (isinstance(body, str) and body.lstrip().startswith(requirements_ledger.ENGINE_WIDEN_MARKER))
+
+
+def _engine_row_done_reason(
+    root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], raw: Mapping, rid: str
+) -> str:
+    """The carry-forward reason for an engine-created row that came back DONE in the run's `resumed_from` lineage, else "".
+
+    A completed engine row is never an unfinished row a later stage must be ordered to re-run; an
+    unreadable record, a non-DONE head or a row the engine did not create leaves it unreasoned."""
+    if not _engine_row_created(raw, rid):
+        return ""
+    done_run = _lineage_done_run(root, record, snap, rid)
+    return f"engine-created row completed (DONE) in run {done_run}; carried forward" if done_run else ""
+
+
+def _done_unlanded_reason(
+    root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], raw: Mapping, rid: str
+) -> str:
+    """The carry-forward reason for a plan row that returned DONE in the run's `resumed_from` lineage while its declared writes still carry uncommitted changes, else "".
+
+    Both facts are required: a row with no DONE return, no declared writes, clean writes (delta landed
+    or gone) or an unreadable tree stays unreasoned and the drop guard refuses it."""
+    declared = raw.get("writes")
+    writes = [w for w in declared if isinstance(w, str) and w.strip()] if isinstance(declared, (list, tuple)) else []
+    if not writes:
+        return ""
+    done_run = _lineage_done_run(root, record, snap, rid)
+    if not done_run:
+        return ""
+    from coordinator_core.git.run import run_git
+
+    res = run_git(["status", "--porcelain", "--", *writes], cwd=str(root))
+    if res.returncode != 0 or not res.stdout.strip():
+        return ""
+    dirty = sorted({line[3:].strip() for line in res.stdout.splitlines() if len(line) > 3})
+    return (
+        f"returned DONE in run {done_run}; delta still uncommitted in {', '.join(dirty)}; "
+        "carried forward for landing, not re-run"
+    )
+
+
+def _lineage_done_run(root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], rid: str) -> str:
+    """The first run in the `resumed_from` lineage whose persisted return for `rid` heads DONE, else "" (also on any unreadable record)."""
+    cur = _refire_prior(record, snap)
+    seen: set = set()
+    for _ in range(_ENGINE_ROW_LINEAGE_HOPS):
+        if not cur or cur in seen or not safe_id(cur):
+            break
+        seen.add(cur)
+        try:
+            text = (row_returns.read(record_dir(root, cur)).get(rid) or {}).get("text") or ""
+            head = row_returns._STATUS_RE.search(text)
+            if head is not None and head.group(1).upper() == "DONE":
+                return cur
+            prev = (requirements_ledger.read_run(record_dir(root, cur)) or {}).get(requirements_ledger.RESUMED_FROM_FIELD)
+        except (ValueError, OSError, requirements_ledger.LedgerRefused):
+            return ""
+        cur = prev if isinstance(prev, str) else ""
+    return ""
+
+
+_NODEID_RE = re.compile(r"[\w./\\-]+\.py::[\w.:]+(?:\[[^\]\s]*\])?")
+
+
+def _ruled_pre_existing_reason(
+    root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], run_id: str, rid: str
+) -> str:
+    """The reason for a row whose halted run's PARTIAL return names failing pytest nodeids that the EM
+    ruled all pre_existing, else "". Fails closed: no halted run, no PARTIAL head, no nodeid, any
+    unruled nodeid or an unsafe run key leaves the row unreasoned."""
+    from coordinator_core.ops.pre_existing_ruling import ruled_pre_existing
+
+    prior = _refire_prior(record, snap)
+    if not prior or not run_id:
+        return ""
+    try:
+        text = (row_returns.read(record_dir(root, prior)).get(rid) or {}).get("text") or ""
+        head = row_returns._STATUS_RE.search(text)
+        if head is None or head.group(1).upper() != "PARTIAL":
+            return ""
+        failing = list(dict.fromkeys(m.rstrip(".:") for m in _NODEID_RE.findall(text)))
+        if not failing:
+            return ""
+        ruled = ruled_pre_existing(root, run_id, failing)
+    except (ValueError, OSError, requirements_ledger.LedgerRefused):
+        return ""
+    if any(n not in ruled for n in failing):
+        return ""
+    first = failing[0]
+    return f"PARTIAL; only red is ruled pre_existing: {first}: {ruled[first]}"
 
 
 def _run_started_at(root: Path, run_id: str) -> float:
@@ -4087,7 +4307,7 @@ def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_Pla
     ]
     if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, tshirt, writes):
         return None
-    belt_dir = root / "state" / "warp" / run_id
+    belt_dir = root / record_homes.home_rel("warp") / run_id
     answered_before_stage = (belt_dir / FOUND_FILE).is_file() and (belt_dir / ANSWERS_DIR).is_dir()
     return _gate({
         "run_id": run_id, "slot": slot, "sizing": sizing_rel, "tshirt": tshirt, "writes": writes,
@@ -4170,6 +4390,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             return {ask_stage_receipt.STAGE_IN_FLIGHT_KEY: ask_stage_receipt.in_flight(prior_dir, digest) or {}}
     stamp = None
     family_report: dict = {}
+    gate_hashes: dict = {}
     ledger_retired = params.get("retired_rows") if params.get("ledger_resume") is True else None
     try:
         with leg("research_belt"):
@@ -4182,6 +4403,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         stage(
             root,
             family_report=family_report,
+            gate_hashes=gate_hashes,
             run_id=run_id,
             plan_rel=params.get("plan_path") or None,
             sizing_rel=params.get("sizing_path") or None,
@@ -4209,7 +4431,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             handle, twin_rel = reply_sidecar.handle_and_twin(
                 root, record_dir(root, run_id) / "manifest.json", source_receipt=source_receipt
             )
-            ask_stage_receipt.write(record_dir(root, run_id), digest, handle, spine_sha)
+            ask_stage_receipt.write(record_dir(root, run_id), digest, handle, spine_sha, gate_text_sha256=gate_hashes)
         engine_identity.append_stage_start_receipt(root, run_id, "ask_stage")
     except StageWaiting as exc:
         if prior_dir is not None and ask_stage_receipt.partial(prior_dir):

@@ -169,6 +169,10 @@ REGISTER: tuple[LegDecl, ...] = (
         "ask", "owed-run", "performs the work an em-performed or memo-send owed row names, then records it with em-discharge",
         "performs real work with its own tools that no relay or script can do, so it runs on the executor tier",
     ),
+    _earns(
+        "dispatch", "walk-leg:",
+        "writes a Playwright spec for one click-through row and runs it through the walk-leg door on the box's walk lease",
+    ),
     _earns("ask", "ledger-fix:", "fixes one reopened chunk behind a not_met ledger row inside its footprint; the chunks run in parallel"),
     _earns("ask", "ledger-reverify", "re-judges only the reopened rows and re-runs only the reopened chunks' scoped tests"),
     _earns("ask", "halt-fix", "closes the owned failing tests and blocked-slice findings inside the review footprint before the review_blocked halt"),

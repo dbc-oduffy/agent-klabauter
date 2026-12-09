@@ -12,6 +12,7 @@ reads only, no spawn.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -28,18 +29,33 @@ REFUSE_SUPERSEDED = "resume-superseded"
 REFUSE_CLOSED = "resume-closed"
 REFUSE_FOREIGN_DRIVER = "resume-foreign-driver"
 REFUSE_BATON_UNRESOLVED = "resume-baton-unresolved"
+REFUSE_RUN_TOKEN_IN_FLIGHT = "run-token-in-flight"
 BATON_CHAIN_MAX = 8
 BOOT_MARGIN_S = 120
 _PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded", "host-gone")
 TERMINAL_RECEIPT_BASIS = "terminal-receipt-pid-gone"
+TERMINAL_FIRE_BASIS = "terminal-prior-fire"
 
 
 class ResumeRefused(ValueError):
     """A resume the gate refuses; `reason` is one of the `REFUSE_*` codes, `str(exc)` the agent-facing text."""
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(self, reason: str, message: str, holder_session: Optional[str] = None) -> None:
         super().__init__(message)
         self.reason = reason
+        self.holder_session = holder_session
+
+
+def run_in_flight_refusal(exc: BaseException) -> ResumeRefused:
+    """The typed `run-token-in-flight` refusal for a `run_token.RunInFlight`, naming the holder session."""
+    run_id = getattr(exc, "run_id", "")
+    holder = getattr(exc, "holder_session", None)
+    return ResumeRefused(
+        REFUSE_RUN_TOKEN_IN_FLIGHT,
+        f"Run {run_id} is held by a live launcher (session {holder}); a second launcher of the same run id "
+        "is not started and nothing is minted. Wait for its completion notification.",
+        holder_session=holder if isinstance(holder, str) else None,
+    )
 
 
 def takeover_reason(args: object) -> Optional[str]:
@@ -166,6 +182,48 @@ def _terminal_receipt_evidence(root: Path, sid: str, run_id: str) -> dict | None
     return {"receipt": str(path), "pid": pid, "exit_code": receipt["exit_code"]}
 
 
+def _own_fire(record_path: Path, record: dict) -> bool:
+    """True when `record` is the fire this process runs in: its pid is this process or an ancestor, or the
+    fire token in the environment matches the digest stamped on its script's emission receipt. Never raises
+    on an unreadable receipt: that is "not own"."""
+    import psutil
+
+    pid = record.get("pid")
+    if type(pid) is int and pid > 0:
+        me = psutil.Process()
+        if pid in {me.pid, *(p.pid for p in me.parents())}:
+            return True
+    try:
+        from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, fire_token_matches
+
+        script = record.get("script_path")
+        if isinstance(script, str) and script and os.environ.get(FIRE_TOKEN_ENV):
+            receipt = json.loads(Path(script + ".emitted.json").read_text(encoding="utf-8"))
+            fire = receipt.get("fire") if isinstance(receipt, dict) else None
+            return (isinstance(fire, dict) and fire.get("fire_id") == record.get("fire_id")
+                    and fire_token_matches(receipt, os.environ))
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _terminal_fire_evidence(root: Path, run_id: str) -> dict | None:
+    """`{fire_id, pid, exit_code}` when, ignoring the caller's own in-flight fire, the newest fire record of
+    `run_id` is exited with a dead pid and no other record is running or pending; else None."""
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+    from coordinator_core.ops.workflow_fire.fire import _pid_alive
+
+    others = [(p, r) for p, r in fire_records_for_run(root, run_id) if not _own_fire(p, r)]
+    if not others or any(r.get("state") in ("running", "pending") for _, r in others):
+        return None
+    path, record = others[0]
+    pid = record.get("pid")
+    if (record.get("state") != "exited" or not isinstance(record.get("fire_id"), str)
+            or type(pid) is not int or pid <= 0 or _pid_alive(pid)):
+        return None
+    return {"fire_id": record["fire_id"], "pid": pid, "exit_code": record.get("exit_code")}
+
+
 def driver_verdict(root: Path, sid: str, run_id: str | None = None) -> dict:
     """Is `sid`, a recorded driver, proven dead on this box? `{session, live, basis, dead, evidence}`.
 
@@ -185,10 +243,19 @@ def driver_verdict(root: Path, sid: str, run_id: str | None = None) -> dict:
         if basis in _PROCESS_GONE_BASES:
             out.update(dead=True, evidence=_process_evidence(root, sid))
             return out
+        from coordinator_core.session import external_registry
+
+        if external_registry.lookup(sid) is not None:
+            out.update(live=True, basis="external-registry")
+            return out
         if run_id:
             receipt = _terminal_receipt_evidence(Path(root), sid, run_id)
             if receipt is not None:
                 out.update(dead=True, basis=TERMINAL_RECEIPT_BASIS, evidence=receipt)
+                return out
+            fired = _terminal_fire_evidence(Path(root), run_id)
+            if fired is not None:
+                out.update(dead=True, basis=TERMINAL_FIRE_BASIS, evidence=fired)
                 return out
         boot, last = _boot_epoch(), _last_activity(root, sid)
         if boot is not None and last is not None and last < boot - BOOT_MARGIN_S:
@@ -246,6 +313,14 @@ def resolve_resume(
         return None, None
     if takeover:
         return driver, None
+    ancestor = _ancestor_takeover(Path(root), run_id, caller_session, driver)
+    if ancestor is not None:
+        return driver, {
+            "reason": f"inherited parent takeover from {ancestor['run_id']}",
+            "liveness_basis": "inherited-parent-takeover",
+            "evidence": {"parent": ancestor["run_id"], "from_session": ancestor.get("from_session"),
+                         "reason": ancestor.get("reason")},
+        }
     adopted = stage.get("adopted_from")
     lost = {s for s in adopted if isinstance(s, str)} if isinstance(adopted, list) else set()
     others = sorted(_owners(stage, Path(root), run_id) - lost - {driver})
@@ -262,6 +337,45 @@ def resolve_resume(
         auto["other_dead_drivers"] = [
             {"session": v["session"], "liveness_basis": v["basis"], "evidence": v["evidence"]} for v in verdicts[1:]]
     return driver, auto
+
+
+def _ancestor_takeover(root: Path, run_id: str, caller_session: str, driver: Optional[str] = None) -> Optional[dict]:
+    """The nearest takeover-log row (plus `run_id` of the ancestor holding it) that hands an ancestor of
+    `run_id` to `caller_session` (and, when `driver` is given, away from that same driver), walking the `LINEAGE_KEYS` links in run.json (depth `BATON_CHAIN_MAX`,
+    cycle-safe); None when none does or any read fails."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import LINEAGE_KEYS, record_dir
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import read_run
+
+    try:
+        seen = {run_id}
+        frontier = [run_id]
+        for _ in range(BATON_CHAIN_MAX):
+            nxt: list = []
+            for rid in frontier:
+                run = read_run(record_dir(root, rid)) or {}
+                for key in LINEAGE_KEYS:
+                    parent = run.get(key)
+                    if not isinstance(parent, str) or not parent or parent in seen or not safe_id(parent):
+                        continue
+                    seen.add(parent)
+                    nxt.append(parent)
+                    log = record_dir(root, parent) / TAKEOVER_LOG
+                    if not log.is_file():
+                        continue
+                    for line in reversed(log.read_text(encoding="utf-8").splitlines()):
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row, dict) and row.get("to_session") == caller_session and (
+                                driver is None or row.get("from_session") == driver):
+                            return {**row, "run_id": parent}
+            if not nxt:
+                return None
+            frontier = nxt
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
 
 
 def takeover_recorded(rd: Path) -> bool:
@@ -378,5 +492,7 @@ def gate_resume(
                 session_id=caller_session, sizing_rel=sizing_rel, carry_prior=True,
             )
             run_token.escrow(Path(root), run_id, token)
+    except run_token.RunInFlight as exc:
+        raise run_in_flight_refusal(exc) from exc
     except (OSError, ValueError):
         pass

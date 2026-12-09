@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from functools import cache
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 DOCTRINE_BEGIN = "<!-- BEGIN coordinator-doctrine (managed by unimatrix-install; edits inside are overwritten) -->"
 DOCTRINE_END = "<!-- END coordinator-doctrine -->"
@@ -34,6 +35,13 @@ MANAGED_SUFFIX = ".coordinator-managed"
 CORE_SKILLS_LIST = "codex-core-skills.txt"
 PROJECT_STEER = "<!-- EXAMPLE-RETRIEVAL-REPO-STEER: wording owned by example-retrieval-repo; placeholder until its surface supplies it -->"
 PER_PROJECT_STEER = "Project-specific rules belong in that repo's own AGENTS.md, never in this global file."
+SEND_STATES = (
+    "Unimatrix send states. Report a send only as the furthest state you observed: `handed to` (the router or relay "
+    "accepted it), `queued, not seen` (it sits in the peer's inbox or spool), `seen at hook` (the receiver's own drain "
+    "wrote a receipt to its seen.jsonl), `replied` (a reply row cites the id). `seen at hook` needs that "
+    "receiver-written receipt; a router, relay, bridge or Codex event never proves it. Any other word for a send's "
+    "outcome claims more than was observed. Check with `unimatrix-send.py --status <msg_id>`."
+)
 DOCTRINE_SOURCES = ("global-doctrine/CLAUDE.md", "global-doctrine/rules/rules.md")
 
 
@@ -188,7 +196,7 @@ def render_coordinator_doctrine(plugin_root, cap_bytes) -> str:
 def render_doctrine_block(claude_text, rules_text, cap_bytes) -> str:
     """Return the managed block of the two doctrine texts; ValueError above cap_bytes UTF-8 bytes."""
     body = "\n\n".join(t.strip("\n") for t in (claude_text, rules_text))
-    block = f"{DOCTRINE_BEGIN}\n{body}\n\n{PER_PROJECT_STEER}\n{PROJECT_STEER}\n{DOCTRINE_END}\n"
+    block = f"{DOCTRINE_BEGIN}\n{body}\n\n{SEND_STATES}\n\n{PER_PROJECT_STEER}\n{PROJECT_STEER}\n{DOCTRINE_END}\n"
     size = len(block.encode("utf-8")) + len(_EXISTING) + 2
     if size > cap_bytes:
         raise ValueError(f"coordinator doctrine block is {size} bytes, over the {cap_bytes}-byte host cap")
@@ -336,6 +344,321 @@ def _skill_dirs(skills_root, names=None, allow_empty=False) -> list[Path]:
             for name in files:
                 (Path(parent) / name).read_bytes()
     return sources
+
+
+MANIFEST_RELPATH = Path(".coordinator") / "expected-manifest.json"
+_PIN_IGNORED = frozenset({"__pycache__", ".DS_Store"})
+
+
+class CoreSkillsRefused(ValueError):
+    """The pinned core skills cannot be projected; `reason` is one of list-missing, list-empty, manifest-missing,
+    unverifiable (no manifest and no git checkout), unpinned, source-missing, hash-mismatch, stale (a required name is not listed), drift (the source differs from the
+    verified selection at apply) or failed (generation staging failed; the prior generations are untouched)."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(f"core skills refused ({reason}): {detail}")
+        self.reason = reason
+        self.detail = detail
+
+
+def _blob_sha1(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _pinned_files(skills_root, name) -> "dict[str, bytes]":
+    base = Path(skills_root) / name
+    found = {}
+    for parent, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in _PIN_IGNORED)
+        for fname in sorted(files):
+            if fname not in _PIN_IGNORED:
+                path = Path(parent) / fname
+                found[PurePosixPath(Path(skills_root).name, name, *path.relative_to(base).parts).as_posix()] = path.read_bytes()
+    return found
+
+
+def _git_checkout_pins(root) -> "dict[str, str] | None":
+    """Blob pins of the tracked files under `root` from one `git ls-files -s`, keyed `<root name>/<rel>`; None when
+    git is unavailable or `root` is not inside a work tree. Untracked files get no pin."""
+    import subprocess
+
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-s", "-z", "--", "."],
+            capture_output=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    pins = {}
+    for entry in done.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        meta, _, rel = entry.partition("\t")
+        fields = meta.split()
+        if rel and len(fields) == 3:
+            pins[PurePosixPath(Path(root).name, *PurePosixPath(rel).parts).as_posix()] = fields[1]
+    return pins
+
+
+class Selection(NamedTuple):
+    """The verified core-skill selection: `names` in list order, `root` the real source skills dir, `source` and
+    `manifest_arg` as the caller gave them, `hashes` the sorted (`<name>/<rel>` or the list file, blob sha) pairs, `contents`
+    the bytes read once at verify time, and `pin` the digest of `hashes` that names the generation directory."""
+
+    names: tuple
+    root: str
+    source: str
+    manifest_arg: "str | None"
+    pin: str
+    hashes: tuple
+    contents: tuple
+
+
+def _selection_pin(hashes) -> str:
+    import hashlib
+
+    return hashlib.sha1("".join(f"{rel}\t{sha}\n" for rel, sha in sorted(hashes)).encode("utf-8")).hexdigest()
+
+
+def _load_pins(root, manifest_path) -> "tuple[dict[str, str], Path]":
+    manifest = Path(manifest_path) if manifest_path else root.parent / MANIFEST_RELPATH
+    try:
+        return json.loads(manifest.read_text(encoding="utf-8"))["paths"], manifest
+    except FileNotFoundError as exc:
+        pins = _git_checkout_pins(root) if root.is_dir() else None
+        if pins is None:
+            raise CoreSkillsRefused("unverifiable", f"no manifest {manifest} and no git checkout to pin from: {exc}") from exc
+        return pins, manifest
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise CoreSkillsRefused("manifest-missing", f"{manifest}: {exc}") from exc
+
+
+def verify_core_skill_pins(skills_root, manifest_path=None, required=()) -> Selection:
+    """Check the CORE_SKILLS_LIST file and every file of each listed skill tree against the manifest's git blob pins.
+
+    `manifest_path` defaults to `<plugin root>/.coordinator/expected-manifest.json`. Returns the frozen Selection
+    (each file read once); raises CoreSkillsRefused for an absent list or manifest, a listed skill with no SKILL.md or
+    a pinned file gone from disk, a file with no pin, a file whose blob hash differs from its pin, or (`stale`) a
+    `required` name the list lacks. No file is written.
+    A manifest file that is absent (not malformed) inside a git work tree pins from the tracked blobs instead,
+    one git spawn; with no manifest and no git work tree the source is `unverifiable` (a list alone proves nothing),
+    distinct from a malformed manifest (manifest-missing) or a failed pin.
+    """
+    root = Path(skills_root)
+    pins, manifest = _load_pins(root, manifest_path)
+    names = _core_skill_names(root)
+    if names is None:
+        raise CoreSkillsRefused("list-missing", str(root / CORE_SKILLS_LIST))
+    if not names:
+        raise CoreSkillsRefused("list-empty", str(root / CORE_SKILLS_LIST))
+    absent = [n for n in required if n not in names]
+    if absent:
+        raise CoreSkillsRefused("stale", f"{root / CORE_SKILLS_LIST} lacks required skills: {', '.join(absent)}")
+    list_key = f"{root.name}/{CORE_SKILLS_LIST}"
+    expected = {list_key: (root / CORE_SKILLS_LIST).read_bytes()}
+    for name in names:
+        if not os.path.lexists(root / name / "SKILL.md"):
+            raise CoreSkillsRefused("source-missing", str(root / name / "SKILL.md"))
+        expected.update(_pinned_files(root, name))
+    for key, data in expected.items():
+        if key not in pins:
+            raise CoreSkillsRefused("unpinned", f"{key} has no pin in {manifest}")
+        if _blob_sha1(data) != pins[key]:
+            raise CoreSkillsRefused("hash-mismatch", f"{key}: {_blob_sha1(data)} != pin {pins[key]}")
+    for name in names:
+        prefix = f"{root.name}/{name}/"
+        gone = sorted(k for k in pins if k.startswith(prefix) and k not in expected)
+        if gone:
+            raise CoreSkillsRefused("source-missing", f"{gone[0]} is pinned but absent from {root}")
+    strip = len(root.name) + 1
+    contents = tuple(sorted((key[strip:], data) for key, data in expected.items()))
+    hashes = tuple((rel, _blob_sha1(data)) for rel, data in contents)
+    return Selection(
+        tuple(names), os.path.realpath(root), str(skills_root),
+        None if manifest_path is None else str(manifest_path), _selection_pin(hashes), hashes, contents,
+    )
+
+
+GENERATIONS_DIRNAME = ".gen"
+
+
+def _assert_no_drift(selection) -> None:
+    """Re-read the source and raise CoreSkillsRefused("drift") when its list, root, pins or file bytes differ from `selection`."""
+    root = Path(selection.source)
+
+    def drift(what) -> "NoReturn":
+        raise CoreSkillsRefused("drift", f"{what} changed after verify: {root}")
+
+    try:
+        if os.path.realpath(root) != selection.root:
+            drift("source root")
+        pins, _manifest = _load_pins(root, selection.manifest_arg)
+        names = _core_skill_names(root)
+        if names is None or tuple(names) != selection.names:
+            drift("core skills list")
+        now = {CORE_SKILLS_LIST: _blob_sha1((root / CORE_SKILLS_LIST).read_bytes())}
+        strip = len(root.name) + 1
+        for name in names:
+            for key, data in _pinned_files(root, name).items():
+                now[key[strip:]] = _blob_sha1(data)
+    except CoreSkillsRefused as exc:
+        if exc.reason == "drift":
+            raise
+        raise CoreSkillsRefused("drift", f"pins changed after verify: {exc.detail}") from exc
+    except (OSError, ValueError) as exc:
+        raise CoreSkillsRefused("drift", f"source unreadable after verify: {exc}") from exc
+    if now != dict(selection.hashes):
+        drift("file bytes")
+    if any(pins.get(f"{root.name}/{rel}") != sha for rel, sha in now.items()):
+        drift("pins")
+
+
+def _write_synced(path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _tree_hashes(base) -> "dict[str, str] | None":
+    """`{rel posix path: blob sha}` of every file under `base`, None when `base` is not a real directory or holds a link."""
+    base = Path(base)
+    if _is_link(base) or not base.is_dir():
+        return None
+    found = {}
+    for parent, dirs, files in os.walk(base):
+        if any(_is_link(Path(parent) / d) for d in dirs):
+            return None
+        for fname in files:
+            path = Path(parent) / fname
+            if path.is_symlink():
+                return None
+            found[path.relative_to(base).as_posix()] = _blob_sha1(path.read_bytes())
+    return found
+
+
+def _generation_holds(gen, selection) -> bool:
+    try:
+        return _tree_hashes(gen) == dict(selection.hashes)
+    except OSError:
+        return False
+
+
+def _drop_tree(path) -> None:
+    try:
+        _remove_entry(Path(path))
+    except OSError:
+        pass
+
+
+def apply_core_selection(dest, selection, wait_seconds=30.0) -> Path:
+    """Write `selection`'s captured bytes once into `dest/.gen/<pin>/` and return that generation directory.
+
+    A source that differs from the selection (list, root, pins, bytes), checked before and again after any lock
+    wait, raises CoreSkillsRefused("drift") with nothing written. The generation is staged in a sibling tmp dir,
+    verified against its blob pins, then made visible by one directory rename; an existing complete generation is reused
+    and never rewritten. A failure while staging removes the tmp dir, leaves every other generation untouched and
+    raises CoreSkillsRefused("failed"). No link into the source is made and no shared pointer is re-pointed, so a
+    running worker's generation path never changes. A caller that meets a held lock retries until `wait_seconds`,
+    then raises the lock's OSError.
+    """
+    import time
+
+    dest_root = Path(dest).resolve()
+    gen = dest_root / GENERATIONS_DIRNAME / selection.pin
+    deadline = time.monotonic() + wait_seconds
+    _assert_no_drift(selection)
+    if _generation_holds(gen, selection):
+        return gen
+    while True:
+        try:
+            with _skill_refresh_lock(dest_root):
+                _assert_no_drift(selection)
+                if _generation_holds(gen, selection):
+                    return gen
+                return _stage_generation(dest_root, gen, selection)
+        except OSError as exc:
+            if "refresh in progress" not in str(exc) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _stage_generation(dest_root, gen, selection) -> Path:
+    gens = gen.parent
+    try:
+        gens.mkdir(parents=True, exist_ok=True)
+        for leftover in gens.glob("*.tmp-*"):
+            _drop_tree(leftover)
+        if os.path.lexists(gen):
+            raise OSError(f"generation exists but does not hold the verified bytes: {gen}")
+    except OSError as exc:
+        raise CoreSkillsRefused("failed", f"generation staging failed: {exc}") from exc
+    tmp = gens / f"{selection.pin}.tmp-{os.getpid()}"
+    try:
+        for rel, data in selection.contents:
+            _write_synced(tmp.joinpath(*rel.split("/")), data)
+        if _tree_hashes(tmp) != dict(selection.hashes):
+            raise OSError(f"staged generation does not match the pinned blobs: {tmp}")
+        try:
+            os.replace(tmp, gen)
+        except OSError:
+            if not _generation_holds(gen, selection):
+                raise
+    except BaseException as exc:
+        _drop_tree(tmp)
+        if not isinstance(exc, Exception):
+            raise
+        raise CoreSkillsRefused("failed", f"generation staging failed: {exc}") from exc
+    _drop_tree(tmp)
+    return gen
+
+
+def seed_pinned_core_skills(dest, skills_root, manifest_path=None, wait_seconds=30.0, required=()) -> "list[str]":
+    """verify_core_skill_pins, then apply_core_selection under `dest`/.gen/<pin>: the pinned core names or a CoreSkillsRefused.
+
+    Applies the selection verified here and nothing re-read from the source. Safe for overlapping callers on one dest.
+    """
+    selection = verify_core_skill_pins(skills_root, manifest_path, required)
+    apply_core_selection(dest, selection, wait_seconds)
+    return list(selection.names)
+
+
+def last_verified_generation(dest) -> "Path | None":
+    """The newest complete generation under `dest`/.gen whose bytes still hash to its directory-name pin, else None."""
+    gens = Path(dest).resolve() / GENERATIONS_DIRNAME
+    try:
+        candidates = sorted((d for d in gens.iterdir() if ".tmp-" not in d.name), key=lambda d: d.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    for gen in candidates:
+        try:
+            tree = _tree_hashes(gen)
+        except OSError:
+            continue
+        if tree and _selection_pin(tuple(tree.items())) == gen.name:
+            return gen
+    return None
+
+
+def reap_core_generations(dest, in_use=()) -> "list[str]":
+    """Best effort: remove each `dest`/.gen generation whose name or path is not in `in_use`; never blocks on a held lock."""
+    dest_root = Path(dest).resolve()
+    keep = {Path(str(g)).name for g in in_use}
+    reaped = []
+    try:
+        with _skill_refresh_lock(dest_root):
+            for gen in sorted((dest_root / GENERATIONS_DIRNAME).glob("*")):
+                if gen.name not in keep:
+                    _drop_tree(gen)
+                    reaped.append(gen.name)
+    except OSError:
+        pass
+    return reaped
 
 
 def _marker(dest):

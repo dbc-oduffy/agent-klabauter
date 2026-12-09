@@ -1428,8 +1428,8 @@ def test_a_hand_landed_stem_is_settled_and_open_asks_drops_it(repo, monkeypatch)
              "2026-12-01-halted-record-222222", "2026-12-01-still-open-333333"]
     _seed_notified(repo, now, stems, monkeypatch)
     calls = _landed_commits(monkeypatch, [
-        ("a" * 40, "feat(dispatch-emit): UE repos owe the belt (07b71f)", "plain body"),
-        ("c" * 40, "fix: something", "Plan: x\nLands-Chunks: C1\nstem warp-2026-12-01-lands-chunks-229f16-2026"),
+        ("a" * 40, "feat(dispatch-emit): UE repos owe the belt (07b71f)", "plain body\nRun-Id: run-2026-12-01-hand-landed-07b71f"),
+        ("c" * 40, "fix: something", "Plan: x\nLands-Chunks: C1\nstem warp-2026-12-01-lands-chunks-229f16-2026\nRun-Id: run-2026-12-01-lands-chunks-229f16"),
         ("d" * 40, "checkpoint: wave 1 (111111)", "Lands-Chunks: C1"),
         ("e" * 40, "warp: record halted ask-x-222222 run artifacts", "Lands-Chunks: C1"),
         ("f" * 40, "docs: unrelated", "mentions 333333 in a body with no Lands-Chunks"),
@@ -1479,7 +1479,7 @@ def test_a_new_stem_scans_its_window_and_the_commits_since_the_last_head(repo, m
 def test_a_date_hex_slug_stem_is_settled_by_its_mid_stem_tag(repo, monkeypatch) -> None:
     now = _now()
     _seed_notified(repo, now, ["2026-10-24-8d3c12-1-revise-widen-writes", "2026-10-24-541dab-2-refusal-force-arg"], monkeypatch)
-    _landed_commits(monkeypatch, [("a" * 40, "fix(x): revise widen writes (8d3c12)", "")])
+    _landed_commits(monkeypatch, [("a" * 40, "fix(x): revise widen writes (8d3c12)", "Run-Id: run-2026-10-24-8d3c12-1-revise-widen-writes")])
 
     unlanded_ask.tick(repo, now)
 
@@ -1551,7 +1551,10 @@ def _roster(monkeypatch: pytest.MonkeyPatch, rows: list) -> None:
 
 
 def _idle_tick(repo: Path, now: float) -> None:
-    stranded_wait.on_idle_tick([str(repo)], now)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo.resolve()}))
+        stranded_wait.on_idle_tick([str(repo)], now)
 
 
 def test_the_idle_tick_sends_a_gone_session_reminder_to_the_same_repo_session_only(repo, gem, live, mail, monkeypatch) -> None:

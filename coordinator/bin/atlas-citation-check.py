@@ -472,7 +472,11 @@ def check_file_index_coverage(
     if not file_index_path.exists():
         report.degraded.append(f"{rel} absent — cannot check file coverage")
         return
+    from coordinator_core.architecture_survey.render import BEGIN_MARKER
+    from coordinator_core.cartography.atlas_record import is_source_candidate
+
     text = file_index_path.read_text(encoding="utf-8")
+    generated = BEGIN_MARKER in text
     indexed: set[str] = set()
     for line in text.splitlines():
         if not line.startswith("coordinator/"):
@@ -487,6 +491,8 @@ def check_file_index_coverage(
     missing: list[str] = []
     for rel_path in files:
         if not rel_path.startswith(scoped_prefixes) or rel_path in indexed:
+            continue
+        if generated and not is_source_candidate(rel_path):
             continue
         parts = rel_path.split("/")[1:]
         if any(p in EXCLUDED_DIR_NAMES or p.startswith(".") for p in parts):

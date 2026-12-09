@@ -167,7 +167,7 @@ class _Rig:
         return int(self.ctx._admission_gate()._heavy_cap)
 
     def prewarm(self) -> None:
-        """Boot every worker of both pools the way the engine's boot prewarm does, before anything is held."""
+        """Boot every worker of the heavy, guard and long-op pools before anything is held."""
         ctx = self.ctx
         guard_workers = self.server._guard_pool_workers()
         guard_futs = ctx._prewarm_pool(True, guard_workers)
@@ -175,7 +175,9 @@ class _Rig:
         heavy_futs = [heavy.submit(_bench_noop) for _ in range(self.heavy_cap())]
         guard = ctx._ensure_guard_pool()
         guard_futs += [guard.submit(_bench_noop) for _ in range(guard_workers)]
-        concurrent.futures.wait(guard_futs + heavy_futs, timeout=_READY_WAIT_SECS)
+        long_op = ctx._ensure_long_op_pool()
+        long_op_futs = [long_op.submit(_bench_noop) for _ in range(self.server._long_op_pool_workers())]
+        concurrent.futures.wait(guard_futs + heavy_futs + long_op_futs, timeout=_READY_WAIT_SECS)
 
     def hold_heavy_slots(self, count: int) -> None:
         """Submit `count` `HOLD_OP` calls through `_pool_dispatch` and wait until each worker reports it is parked."""
@@ -216,7 +218,7 @@ class _Rig:
 
     def _live_procs(self) -> list:
         procs = list(self.ctx.__dict__.get("_retired_procs", []))
-        for name in ("_dispatch_pool", "_guard_pool"):
+        for name in ("_dispatch_pool", "_guard_pool", "_long_op_pool"):
             procs += list((getattr(getattr(self.ctx, name, None), "_processes", None) or {}).values())
         return procs
 
@@ -225,14 +227,14 @@ class _Rig:
         ctx = self.ctx
         if ctx is not None:
             procs = self._live_procs()
-            for name in ("_telemetry_drain_stop", "_guard_telemetry_drain_stop"):
+            for name in ("_telemetry_drain_stop", "_guard_telemetry_drain_stop", "_long_op_telemetry_drain_stop"):
                 stop = ctx.__dict__.get(name)
                 if stop is not None:
                     stop.set()
             for proc in procs:
                 with contextlib.suppress(Exception):
                     proc.kill()
-            for name in ("_dispatch_pool", "_guard_pool"):
+            for name in ("_dispatch_pool", "_guard_pool", "_long_op_pool"):
                 pool = getattr(ctx, name, None)
                 if pool is not None:
                     with contextlib.suppress(Exception):

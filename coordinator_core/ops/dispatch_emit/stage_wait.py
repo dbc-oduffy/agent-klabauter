@@ -335,7 +335,14 @@ def _drop_cleared(root: Path, path: Path, record: dict, typed: list, cleared: li
 
 
 def _start_cleared(root: Path, path: Path, record: dict) -> Optional[dict]:
-    """Start a cleared waiter and return it only when its legacy resume action is still needed."""
+    """Start a cleared waiter and return it only when its legacy resume action is still needed.
+
+    A `refire` waiter whose run is held (or whose `held.json` is unreadable) is not started: no `.started`, no
+    start notice, nothing written, so the next `sweep_terminal` after the clear starts it once."""
+    from coordinator_core.ops.dispatch_emit import run_hold
+
+    if record.get("resume_action", "refire") == "refire" and run_hold.blocks_launch(root, record["run_id"]):
+        return None
     recovery = _admit_halted_waiter(root, record)
     if recovery is False:
         return None

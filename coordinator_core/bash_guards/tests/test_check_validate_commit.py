@@ -366,9 +366,9 @@ class TestCheckFiveScopedStaging:
 
         assert result is not None
         out = result["hookSpecificOutput"]
-        # validate-commit is ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403): strict scope warns.
-        assert out["permissionDecision"] == "allow"
-        assert "scratch.txt" in out["additionalContext"]
+        # validate-commit is a registered DISRUPTIVE deny (deny_registry.GUARD_DENY_CLASS): strict scope denies.
+        assert out["permissionDecision"] == "deny"
+        assert "scratch.txt" in out["permissionDecisionReason"]
 
 
 # ---------------------------------------------------------------------------
@@ -431,9 +431,9 @@ class TestCheckFiveStrictModePromotion:
 
         assert result is not None
         out = result["hookSpecificOutput"]
-        # validate-commit is ADVISORY_BY_RULING (b17ec35251; DR-475, 307ea22403): strict scope warns.
-        assert out["permissionDecision"] == "allow"
-        assert "sibling.txt" in out["additionalContext"]
+        # validate-commit is a registered DISRUPTIVE deny (deny_registry.GUARD_DENY_CLASS): strict scope denies.
+        assert out["permissionDecision"] == "deny"
+        assert "sibling.txt" in out["permissionDecisionReason"]
 
     def test_non_strict_mode_only_warns_same_shape(self, tmp_path, monkeypatch):
         # C6b item 3: `COORDINATOR_SCOPE_STRICT` no longer controls

@@ -112,12 +112,14 @@ def test_a_verbatim_requirement_naming_a_path_still_widens(tmp_path: Path) -> No
     assert reply["footprint_widened"][0]["paths"] == [OUTSIDE]
 
 
-def test_a_verbatim_naming_a_path_no_plan_row_can_cover_is_refused_and_not_stored(tmp_path: Path) -> None:
+def test_a_verbatim_naming_an_edit_guarded_path_no_plan_row_can_cover_is_refused_and_not_stored(tmp_path: Path) -> None:
     repo = _make(tmp_path)
+    guarded = "CLAUDE.md"
+    (repo / guarded).write_text("x\n", encoding="utf-8")
     (repo / SIZING_REL).write_text(yaml.safe_dump({"schema": "sizing-object", "intent": "x"}), encoding="utf-8")
-    reply = rl._handler({"run_id": RUN, "verbatim": f"please fix {OUTSIDE}"}, repo)
+    reply = rl._handler({"run_id": RUN, "verbatim": f"widen to {guarded}"}, repo)
     assert "footprint_widened" not in reply
     refused = [r for r in reply["refused"] if r["input"] == "verbatim"]
-    assert refused and refused[0]["paths"] == [OUTSIDE]
+    assert refused and refused[0]["paths"] == [guarded]
     assert "next" not in reply and "not stored" in reply["note"]
     assert _spine_ids(repo) == ["C1"]

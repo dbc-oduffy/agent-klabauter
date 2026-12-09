@@ -38,7 +38,10 @@ NESTED_HALT_JS = """function _nestedHalt(result, leg) {
   const halt = typeof hb?.halted === 'string' && hb.halted !== '' ? hb : null;
   const exits = [halt?.exit_code, result.exit_code].filter(Number.isInteger);
   const exitCode = exits.find((code) => code !== 0) ?? exits[0] ?? null;
-  const commits = [halt?.committed, result.committed];
+  // Trap: an emit commits nothing, and its relay agent still reports `committed: false`; an emit reply naming a path (a script, or the L-sized hand-off doc) is no refusal.
+  const emitted = (leg === 'emit' || leg === 'chain-emit') && typeof result.path === 'string'
+    && result.path.replace(/["'\\s]/g, '') !== '' && exits.every((code) => code === 0);
+  const commits = emitted ? [] : [halt?.committed, result.committed];
   const committed = commits.includes(false) ? false : commits.includes(true) ? true : null;
   if (!(exitCode !== null && exitCode !== 0) && committed !== false) return null;
   return {
@@ -55,7 +58,7 @@ const EMIT_OP = __EMIT_OP__;
 const EMIT_SCHEMA = {
   type: 'object',
   required: ['path', 'run_id', 'fire_args'],
-  properties: { path: { type: 'string' }, run_id: { type: 'string' }, fire_args: { type: 'object' }, receipt_verdict: { type: 'object' }, error: { type: 'string' }, status: { type: 'string' }, retry_after: { type: 'number' }, retry_safe: { type: 'boolean' }, exit_code: { type: 'integer' }, committed: { type: 'boolean' }, reply: { type: 'string' } },
+  properties: { path: { type: 'string' }, run_id: { type: 'string' }, fire_args: { type: 'object' }, receipt_verdict: { type: 'object' }, relay_argv: { type: 'object' }, error: { type: 'string' }, status: { type: 'string' }, retry_after: { type: 'number' }, retry_safe: { type: 'boolean' }, exit_code: { type: 'integer' }, committed: { type: 'boolean' }, reply: { type: 'string' } },
 };
 // Trap: the relay can answer a quoted-empty path (`""` or `''`), which is not the empty string.
 function _blankPath(p) {
@@ -65,7 +68,62 @@ function _blankPath(p) {
 function _halted(r) {
   return { ...r, halted_by: { halted: r.error, reason: r.error } };
 }
-""" + NESTED_HALT_JS
+""" + NESTED_HALT_JS + r"""// Trap: the relay agent retypes the command it runs, so the engine's `relay_argv` stamp (or its relay-argv-mismatch refusal) is the only witness of what ran; it still crosses the agent's text channel, so it is a second line behind the CLI's pre-dispatch refusal.
+// _relayCanon mirrors relay_argv.canonical_sha256: sorted keys by code point, compact separators, every char outside space..~ as a lowercase \uXXXX.
+function _relayCodePointCmp(a, b) {
+  const x = Array.from(a);
+  const y = Array.from(b);
+  for (let i = 0; i < x.length && i < y.length; i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d !== 0) return d;
+  }
+  return x.length - y.length;
+}
+function _relayCanonJson(v) {
+  if (Array.isArray(v)) return '[' + v.map(_relayCanonJson).join(',') + ']';
+  if (v !== null && typeof v === 'object') {
+    return '{' + Object.keys(v).sort(_relayCodePointCmp).map((k) => JSON.stringify(k) + ':' + _relayCanonJson(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v);
+}
+async function _relayParamsSha(params) {
+  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle) throw new Error('relay-argv: globalThis.crypto.subtle is absent at this runtime, so the chain-emit params cannot be hashed for the engine check');
+  const plain = JSON.parse(JSON.stringify(params));
+  if (plain !== null && typeof plain === 'object' && !Array.isArray(plain)) delete plain._relay_expect;
+  const text = _relayCanonJson(plain).replace(/[\u007f-￿]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function _relayPathNorm(p) {
+  return String(p).replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/private(?=\/)/, '').replace(/^([A-Za-z]):\//, (m, d) => d.toLowerCase() + ':/');
+}
+function _relayReceived(text) {
+  const m = /received:?\s+([^\s;,]+)/.exec(text) || /--params-file\s+'([^']+)'/.exec(text) || /--params-file\s+"([^"]+)"/.exec(text);
+  return m ? m[1] : 'unknown (see the relay error)';
+}
+// null: the relay reply is no argv finding. A string: the relay-argv-mismatch message naming the expected and received argument.
+function _relayArgvVerdict(r, expectedFile, expectedSha) {
+  if (!r || typeof r !== 'object') return null;
+  const expected = expectedFile !== null ? expectedFile : 'params_sha256 ' + expectedSha;
+  const err = typeof r.error === 'string' ? r.error : '';
+  if (/relay-argv-mismatch|Cannot read --params-file|params file not found/.test(err)) {
+    return 'relay-argv-mismatch: expected ' + expected + ', received ' + _relayReceived(err) + ' (relay error: ' + err + ')';
+  }
+  if (err !== '' || _blankPath(r.path)) return null;
+  const s = r.relay_argv;
+  if (s === null || typeof s !== 'object' || s.verdict !== 'MATCH') {
+    return 'relay-argv-mismatch: expected ' + expected + ', received no engine relay_argv MATCH stamp on the reply';
+  }
+  if (expectedFile !== null && (typeof s.params_file !== 'string' || _relayPathNorm(s.params_file) !== _relayPathNorm(expectedFile))) {
+    return 'relay-argv-mismatch: expected ' + expectedFile + ', received ' + String(s.params_file);
+  }
+  if (expectedSha !== null && s.params_sha256 !== expectedSha) {
+    return 'relay-argv-mismatch: expected params_sha256 ' + expectedSha + ', received ' + String(s.params_sha256);
+  }
+  return null;
+}
+"""
 
 
 # Trap: an agent leg's text channel carries ask context, which can talk it out of hashing; the receipt is never read here.
@@ -113,6 +171,8 @@ async function _verifiedScriptPath(reply) {
 _DEFERRED_JS = r"""export const meta = { name: 'engine-ask-deferred-emit', description: __DESCRIPTION__ }
 const REPO_ROOT = __REPO_ROOT__;
 const PARAMS_FILE = __PARAMS_FILE__;
+// Trap: only the agent relay's CLI strips the relay-argv expect block from PARAMS_FILE; a headless engineOp feeds dispatch.emit in-process and reads the copy without it.
+const HEADLESS_PARAMS_FILE = __HEADLESS_PARAMS_FILE__;
 """ + _EMIT_RELAY_JS + _RECEIPT_PATH_JS + r"""// Trap: ask text carries quotes and `$(`; the command names a params file and never inlines the payload. Trap: a subagent relay is denied recursive or forced removal, so the prompt carries no removal and the file is left in scratch/warp.
 const EMIT_PROMPT = __AUTHORITY__
   + ' Run `' + INVOKE + ' ' + EMIT_OP + ' --params-file "' + PARAMS_FILE + '"` once, with the command word exactly as written. '
@@ -164,7 +224,7 @@ let _handoverNoticeAtS = -HANDOVER_NOTICE_PERIOD_S;
 for (let attempt = 1; ; attempt++) {
   // Trap: a headless runner supplies engineOp and calls the op in-process; the agent relay is the harness path.
   reply = typeof engineOp === 'function'
-    ? await engineOp(EMIT_OP, { paramsFile: PARAMS_FILE })
+    ? await engineOp(EMIT_OP, { paramsFile: HEADLESS_PARAMS_FILE })
     : await agent(
       _declines > 0 ? RESEND_FRAMING + EMIT_PROMPT : EMIT_PROMPT,
       { label: 'deferred-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
@@ -200,6 +260,11 @@ if (_isEmitPending(reply) && typeof reply.run_id === 'string' && /^[A-Za-z0-9][A
   const _prid = reply.run_id.trim();
   return _halted({ status: 'minted_not_started', run_id: _prid, error: 'minted, not started: the emit of ' + _prid + ' was still running after ' + EMIT_PENDING_TOTAL_WAIT_S + 's; dispatch.minted_run start ' + _prid + ' once it lands' });
 }
+// Trap: never re-sent: a relay that ran another argv is no declined or indeterminate reply. A headless engineOp reads the file itself, so there is no retyped argv.
+if (typeof engineOp !== 'function') {
+  const _argvMismatch = _relayArgvVerdict(reply, PARAMS_FILE, null);
+  if (_argvMismatch !== null) return _halted({ status: 'relay-argv-mismatch', error: _argvMismatch });
+}
 const _emitHalt = _nestedHalt(reply, 'emit');
 if (_emitHalt !== null) return { status: 'emit_refused', halted_by: _emitHalt };
 if (!reply || _blankPath(reply.path)) {
@@ -208,7 +273,20 @@ if (!reply || _blankPath(reply.path)) {
 if (typeof reply.error === 'string' && reply.error.trim() !== '') {
   return _halted({ status: 'emit_refused', error: reply.error });
 }
-const _verified = await _verifiedScriptPath(reply);
+let _verified = await _verifiedScriptPath(reply);
+// Trap: a relay that drops `receipt_verdict` from a reply that names a script is no mismatch; the idempotent emit is re-run once and the verdict of that run decides, so only a non-MATCH verdict (or none again) keeps the error.
+if (_verified.error && typeof engineOp !== 'function' && _receiptCandidates(reply).length > 0
+    && !(reply.receipt_verdict !== null && typeof reply.receipt_verdict === 'object')) {
+  const _recheck = await agent(
+    RESEND_FRAMING + EMIT_PROMPT,
+    { label: 'deferred-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
+  );
+  const _recheckOk = !!_recheck && !_blankPath(_recheck.path) && !(typeof _recheck.error === 'string' && _recheck.error.trim() !== '')
+    && _relayArgvVerdict(_recheck, PARAMS_FILE, null) === null;
+  if (_recheckOk && _recheck.receipt_verdict !== null && typeof _recheck.receipt_verdict === 'object') {
+    _verified = await _verifiedScriptPath({ ...reply, receipt_verdict: _recheck.receipt_verdict });
+  }
+}
 if (_verified.error) {
   const _rid = (typeof reply.run_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(reply.run_id.trim())) ? reply.run_id.trim() : '';
   return _halted(_rid
@@ -311,7 +389,9 @@ if (_firstHandoff === null || typeof _firstHandoff !== 'object') return first.re
 const _fail = (why) => _halted({ status: 'failed', run_id: ASK_RUN_ID, error: 'the chained run did not complete (' + why + '); the ask run ' + ASK_RUN_ID + ' stays resumable' });
 // Trap: at most MAX_CHAIN_HOPS hand-offs are followed (the ask's, then the chained run's); a third fails by name, and a hop naming a run already started in this chain is refused, so a chain can never loop.
 const MAX_CHAIN_HOPS = 2;
-const _seenRuns = [ASK_RUN_ID, _pathRunId(ASK_SCRIPT_PATH)].filter((id) => typeof id === 'string' && id !== '');
+// Trap: _seenRuns holds the run the first leg actually started (the script's own id); an ask run id the script is not named for is unstarted, so a hop naming it is a fresh run.
+const _seenRuns = [_pathRunId(ASK_SCRIPT_PATH) || ASK_RUN_ID].filter((id) => typeof id === 'string' && id !== '');
+const _resumedRuns = [];
 let _handoff = _firstHandoff;
 let _parentId = _pathRunId(ASK_SCRIPT_PATH) || ASK_RUN_ID;
 for (let _hopNo = 1; _hopNo <= MAX_CHAIN_HOPS; _hopNo++) {
@@ -337,13 +417,24 @@ if (_carryId !== '') {
     _chain_carry: { id: _carryId, owner, ...(_fromRunJson ? { run_json_parent: _askId } : {}) },
   };
 }
+// Trap: the relay retypes the inline JSON; _relay_expect carries its canonical sha so the CLI refuses an altered argument before dispatch.
+let _relayShaErr = null;
+let _relayExpectSha = null;
+try {
+  _relayExpectSha = await _relayParamsSha(_emitParams);
+  _emitParams = { ..._emitParams, _relay_expect: { params_sha256: _relayExpectSha } };
+} catch (e) {
+  _relayShaErr = String(e && e.message ? e.message : e);
+}
 const _chainJson = JSON.stringify(_emitParams);
 const _chainArg = "'" + _chainJson.replace(/[\u007f-￿]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0')).replace(/'/g, '\\u0027') + "'";
 const _emitCmd = INVOKE + ' ' + EMIT_OP + ' ' + _chainArg;
 let chain;
 if (typeof _re === 'string' && _re !== '') return _fail('emit failed: ' + _re);
-function _relayEmit() {
-  return agent(
+let _relayMismatch = null;
+async function _relayEmit() {
+  if (_relayShaErr !== null) return { path: '', run_id: '', fire_args: {}, error: _relayShaErr };
+  const _got = await agent(
     __AUTHORITY__
     + ' Run this command once, with the command word exactly as written and the single-quoted JSON argument copied byte for byte:\n'
     + _emitCmd + '\n\n'
@@ -354,6 +445,8 @@ function _relayEmit() {
     + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.',
     { label: _hopNo === 1 ? 'chain-emit' : 'chain-emit-' + _hopNo, phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
   );
+  _relayMismatch = _relayArgvVerdict(_got, null, _relayExpectSha);
+  return _got;
 }
 // Trap: the path basename is the trusted run id; the emit's minted run_id stands in only when the basename yields none (a path the
 // suffix/staged check rejects), and the ask-equal refusal below still catches a relay that copied the ask's own id.
@@ -370,12 +463,16 @@ if (!_blankPath(_rp) && _isScriptPath(_rp)) {
 } else {
   chain = await _relayEmit();
 }
+if (_relayMismatch !== null) return _halted({ status: 'relay-argv-mismatch', error: _relayMismatch });
 const _chainEmitHalt = _nestedHalt(chain, 'chain-emit');
 if (_chainEmitHalt !== null) return { status: 'emit_refused', halted_by: _chainEmitHalt };
 if (!chain || _blankPath(chain.path)) return _fail((chain && chain.error) || 'the chain emit returned no script path');
 if (!_isScriptPath(chain.path)) return _fail('the chain emit returned a non-script path ' + JSON.stringify(chain.path));
 const _chainRun = _runIdOf(chain);
-if (_chainRun === '' || _askNamed(_chainRun)) return _fail('chain emit path run id ' + JSON.stringify(_chainRun) + ' is not a fresh run id (path ' + JSON.stringify(chain.path) + ')');
+// Trap: a later hop naming the ask's own first-leg run is a resume of that run, once; the same run named again after its resume (or any other started run) still fails by name.
+const _isResume = _hopNo > 1 && _chainRun !== '' && _chainRun === _seenRuns[0] && _resumedRuns.indexOf(_chainRun) === -1;
+if (_chainRun === '' || (_askNamed(_chainRun) && !_isResume)) return _fail('chain emit path run id ' + JSON.stringify(_chainRun) + ' is not a fresh run id (path ' + JSON.stringify(chain.path) + ')' + (_resumedRuns.indexOf(_chainRun) !== -1 ? '; it was already resumed once in this chain' : ''));
+if (_isResume) _resumedRuns.push(_chainRun);
 const chained = await _startLoop(_normPath(chain.path));
 if (!chained.ok) return _fail(chained.error);
 const r = chained.result;
@@ -383,10 +480,11 @@ const _chainHalt = _nestedHalt(r, 'chain-start');
 if (_chainHalt !== null) return { ...r, halted_by: _chainHalt, chained_from: ASK_RUN_ID };
 const _next = (r !== null && typeof r === 'object') ? r.__CHAIN_KEY__ : null;
 if (_next === null || _next === undefined || typeof _next !== 'object') {
-  return (r !== null && typeof r === 'object') ? { ...r, chained_from: ASK_RUN_ID } : { chained: r, chained_from: ASK_RUN_ID };
+  const _resumedTag = _resumedRuns.length > 0 ? { resumed: _resumedRuns.slice() } : {};
+  return (r !== null && typeof r === 'object') ? { ...r, chained_from: ASK_RUN_ID, ..._resumedTag } : { chained: r, chained_from: ASK_RUN_ID, ..._resumedTag };
 }
 if (_hopNo === MAX_CHAIN_HOPS) return _fail('the chained run returned a third hand-off');
-_seenRuns.push(_chainRun);
+if (!_isResume) _seenRuns.push(_chainRun);
 _parentId = _chainRun;
 _handoff = _next;
 }
@@ -562,16 +660,23 @@ def write_deferred_script(root: Path, params: dict, *, branch: Optional[str] = N
             "__MINTED_RUN_OP__": json.dumps(minted_run.OP_NAME),
         }
         start = re.sub("|".join(start_values), lambda m: start_values[m.group(0)], _DEFERRED_START_JS)
-    params_json = json.dumps(params, default=str, ensure_ascii=True)
+    from coordinator_core.ops.dispatch_emit import relay_argv
+
     spill = root / "scratch" / "warp" / f"defer-params-{uuid.uuid4().hex[:12]}.json"
+    headless_spill = spill.with_name(spill.stem + ".headless.json")
+    headless_json = json.dumps(params, default=str, ensure_ascii=True)
+    params = relay_argv.expect_block(params, params_file=spill.as_posix())
+    params_json = json.dumps(params, default=str, ensure_ascii=True)
     spill.parent.mkdir(parents=True, exist_ok=True)
     spill.write_text(params_json, encoding="utf-8", newline="\n")
+    headless_spill.write_text(headless_json, encoding="utf-8", newline="\n")
     params_file = spill.as_posix()
     values = {
         "__DESCRIPTION__": json.dumps(BRANCH_DESCRIPTIONS[branch]),
         "__START__": start,
         "__REPO_ROOT__": json.dumps(Path(root).as_posix()),
         "__PARAMS_FILE__": json.dumps(params_file),
+        "__HEADLESS_PARAMS_FILE__": json.dumps(headless_spill.as_posix()),
         "__INVOKE__": json.dumps(_INVOKE),
         "__EMIT_OP__": json.dumps(_EMIT_OP),
         "__AUTHORITY__": json.dumps(EMIT_RELAY_AUTHORITY),

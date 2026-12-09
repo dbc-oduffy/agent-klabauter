@@ -1685,6 +1685,27 @@ def _run_script_gone_or_landed(record: Mapping[str, Any]) -> bool:
         return False
 
 
+def _abandonment_of_record(record: Mapping[str, Any]) -> "dict | None":
+    """The abandonment view (`emit_status.abandonment_view`) of the run a Workflow record names, resolved under
+    `args.repoRoot` (else the root above its `state|scratch/warp` script path); None when not abandoned. Never raises."""
+    try:
+        run_id = record.get("run_id")
+        args = record.get("args")
+        root = args.get("repoRoot") if isinstance(args, dict) else None
+        if not isinstance(root, str) or not root:
+            from coordinator_core.ops.dispatch_emit import ask_contract
+
+            script = str(record.get("scriptPath") or "").replace("\\", "/")
+            root, sep, _ = script.rpartition("/" + ask_contract.RUN_DIR_ROOT + "/")
+            if not sep:
+                return None
+        from coordinator_core.ops.dispatch_emit import emit_status
+
+        return emit_status.abandonment_view(Path(root), run_id) if isinstance(run_id, str) else None
+    except Exception:
+        return None
+
+
 def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float) -> str:
     """One register-shaped line naming this session's first stalled Workflow run
     and the exact resume call, or "" when none is stalled, the record's
@@ -1760,6 +1781,23 @@ def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float
                     _workflow_run_record_path(tmpdir, session_id, task_id)
                 )
                 continue
+            view = _abandonment_of_record(record)
+            if view is not None and view["abandonment"] == "accepted":
+                _remove_workflow_run_record(
+                    _workflow_run_record_path(tmpdir, session_id, task_id)
+                )
+                continue
+            if view is not None:
+                told = os.path.join(tmpdir, f"workflow-stall-told-{session_id}-{task_id}")
+                try:
+                    if now - os.stat(told).st_mtime < _STALL_ADVISORY_WINDOW_SECONDS:
+                        continue
+                except OSError:
+                    pass
+                with open(told, "a", encoding="utf-8"):
+                    pass
+                os.utime(told, (now, now))
+                return f"Workflow run {run_id} abandonment deferred: {view.get('remedy')}"
             status = session_runs.classify_workflow_run(
                 record, records, tail_text, transcript_path, now,
                 marker_present=False, horizon=True,
@@ -1824,9 +1862,10 @@ def _run_grind_bookkeep_on_completion_sync(session_id: str, transcript_path: str
         from coordinator_core.workflow_watch.tail import TailReader
 
         text = TailReader(transcript_path, seek_to_tail=True).poll() or ""
-        if "queue-grind-handback/1" not in text:
-            return
         from coordinator_core.ops.dispatch_emit import grind_bookkeep
+
+        if grind_bookkeep.HANDBACK_SCHEMA not in text and grind_bookkeep.RUN_CLOSE_KEY not in text:
+            return
 
         tmpdir = _managed_tmpdir()
         for action in grind_bookkeep.completed_next_actions(text):

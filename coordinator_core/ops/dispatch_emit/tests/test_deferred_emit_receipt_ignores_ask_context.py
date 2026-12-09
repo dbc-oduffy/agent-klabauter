@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,7 +27,8 @@ def _run(tmp_path: Path, verdict: dict | None, verdict_path: str | None = None) 
     script = des.write_deferred_script(tmp_path, {"ask_brief": "x", "context": [_CONTEXT]})
     body = "\n".join(ln for ln in script.read_text(encoding="utf-8").splitlines() if not ln.startswith("export const meta"))
     emitted = (tmp_path / "scratch" / "warp" / "ok-r1.workflow.mjs").as_posix()
-    reply = {"path": emitted, "run_id": "ok-r1", "fire_args": {}}
+    params_file = json.loads(re.search(r"^const PARAMS_FILE = (.+);$", body, re.M).group(1))
+    reply = {"path": emitted, "run_id": "ok-r1", "fire_args": {}, "relay_argv": {"verdict": "MATCH", "params_file": params_file}}
     if verdict is not None:
         reply["receipt_verdict"] = {"path": verdict_path or emitted, "sha256": _SHA, **verdict}
     code = (

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+from datetime import date, timedelta
 
 import pytest
 
@@ -57,10 +58,26 @@ def test_defer_refuses_and_names_route(root):
     assert res["route"] == "coordinator:apm"
 
 
+OVERRIDE_TURN = "pm: this overrides the earlier call; a pending ruling is a state now."
+
+
 def test_newer_pm_turn_passes(root):
-    (root / "turn.md").write_text("pm", encoding="utf-8")
+    (root / "turn.md").write_text(OVERRIDE_TURN, encoding="utf-8")
     body = DEFERRING + "\npm_turn: turn.md 2026-11-22 no-pending-pm\n"
     assert _call(root, {"body": body})["result"]["verdict"] == "pass"
+
+
+def test_newer_turn_rule_is_relative_to_the_recorded_date_not_the_clock(root):
+    recorded = date.fromisoformat(next(r for r in store.load(root) if r.id == "no-pending-pm").recorded)
+    (root / "turn.md").write_text(OVERRIDE_TURN, encoding="utf-8")
+
+    def verdict(turn_date: date) -> str:
+        body = DEFERRING + f"\npm_turn: turn.md {turn_date.isoformat()} no-pending-pm\n"
+        return _call(root, {"body": body})["result"]["verdict"]
+
+    assert verdict(recorded + timedelta(days=1)) == "pass"
+    assert verdict(recorded) == "refuse"
+    assert verdict(recorded - timedelta(days=1)) == "refuse"
 
 
 def test_contradicting_body_refuses(root):

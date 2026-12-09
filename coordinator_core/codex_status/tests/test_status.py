@@ -862,3 +862,38 @@ def test_oversized_config_is_ignored_and_falls_to_the_model_default(tmp_path, mo
     padding = "# " + "x" * (256 * 1024) + "\n"
     value = _effort_snapshot(tmp_path, monkeypatch, config=padding + 'model_reasoning_effort = "high"\n')
     assert value["effort"] == "medium"
+
+
+def test_alias_registered_under_a_rollout_thread_id_resolves(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import _snapshot_value
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    (tmp_path / "unimatrix" / "router").mkdir(parents=True)
+    (tmp_path / "unimatrix" / "router" / "footer-routes.json").write_text(json.dumps({"codex": {ROOT: "thread-route"}}))
+    other = "01a1b63c-040a-76f2-a9b9-929d9a0d0001"
+    state = empty(other)
+    ingest(state, metadata(ROOT), {})
+    state["root"] = other
+    assert registered_alias(other) is None
+    assert registered_alias(other, ROOT) == "thread-route"
+    assert _snapshot_value(state, other, tmp_path / "cache.json")["alias"] == "thread-route"
+    assert _snapshot_value(empty(other), other, tmp_path / "cache.json")["alias"] is None
+
+
+def test_model_falls_back_to_codex_config_when_rollout_has_none(tmp_path, monkeypatch):
+    from coordinator_core.codex_status.__main__ import _snapshot_value
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    (tmp_path / "codex").mkdir()
+    cache = tmp_path / "c.json"
+    assert _snapshot_value(empty(ROOT), ROOT, cache)["model"] is None
+    assert "model not yet observed" in _snapshot_value(empty(ROOT), ROOT, cache)["text"]
+    (tmp_path / "codex" / "config.toml").write_text('model = "gpt-top"\n[profiles.work]\nmodel = "gpt-profile"\n', encoding="utf-8")
+    value = _snapshot_value(empty(ROOT), ROOT, cache)
+    assert value["model"] == "gpt-top" and "gpt-top" in value["text"]
+    (tmp_path / "codex" / "config.toml").write_text('profile = "work"\nmodel = "gpt-top"\n[profiles.work]\nmodel = "gpt-profile"\n', encoding="utf-8")
+    assert _snapshot_value(empty(ROOT), ROOT, cache)["model"] == "gpt-profile"
+
+
+def test_observed_rollout_model_beats_the_config_model(tmp_path, monkeypatch):
+    value = _effort_snapshot(tmp_path, monkeypatch, config='model = "gpt-config"\n')
+    assert value["model"] == "gpt-6.1-sol"

@@ -167,7 +167,11 @@ def test_bad_context_refusal_reaches_the_deny_reason_whole(tmp_path: Path) -> No
 def test_in_repo_context_alone_is_admitted(tmp_path: Path) -> None:
     (tmp_path / "ctx.md").write_text("x", encoding="utf-8")
     b = load_em_brief(tmp_path, brief=None, brief_file=None, context=["ctx.md"])
-    assert b == EmBrief(text="", source="inline", context=("ctx.md",))
+    assert b.context == ("ctx.md",)
+    assert b.session_provenance == "unresolved"
+    assert b.context_checks == (
+        {"path": "ctx.md", "precheck_exists": True, "bound_to_caller": None, "reason": "in-repo"},
+    )
 
 
 def test_roadmap_arm_refusal_names_the_workflow_args(monkeypatch: pytest.MonkeyPatch) -> None:

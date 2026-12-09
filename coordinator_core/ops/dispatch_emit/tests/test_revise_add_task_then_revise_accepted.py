@@ -78,7 +78,7 @@ def _add_task(repo) -> None:
 
 def test_a_note_naming_an_uncovered_path_widens_the_footprint_through_an_engine_written_row(repo) -> None:
     note = f"add a constant to {ADDED}"
-    before = _call(repo, note=note)
+    before = _call(repo, note=note, add_paths=[ADDED])
     assert "note" in before["applied"] and "footprint_widened" in before["applied"] and before["ok"] is True
     assert before["refused"] == []
     (widened,) = before["footprint_widened"]
@@ -97,13 +97,14 @@ def test_add_task_row_covering_the_path_needs_no_widening(repo) -> None:
     assert "footprint_widened" not in after["applied"] and "footprint_widened" not in after
 
 
-def test_a_run_with_no_readable_plan_refuses_the_note_naming_the_add_task_call(repo) -> None:
+def test_a_run_with_no_readable_plan_refuses_an_edit_guarded_add_path_and_records_an_ordinary_one(repo) -> None:
     (repo / PLAN_REL).unlink()
-    reply = _call(repo, note=f"add a constant to {ADDED}")
-    assert "note" not in reply["applied"] and reply["ok"] is False
-    (entry,) = [r for r in reply["refused"] if r.get("input") == "note"]
-    assert "add-task" in entry["reason"] and "sizing `writes`" not in entry["reason"]
-    assert entry["paths"] == [ADDED]
+    guarded = "CLAUDE.md"
+    (repo / guarded).write_text("x\n", encoding="utf-8")
+    reply = _call(repo, add_paths=[guarded])
+    assert guarded in reply["error"] and "new ask" in reply["error"] and "resize the sizing" in reply["error"]
+    ordinary = _call(repo, add_paths=[ADDED])
+    assert ordinary["ok"] is True and ordinary["footprint_widened"] == [{"row": "revise", "paths": [ADDED]}]
 
 
 def test_plan_row_writes_under_widens_the_footprint(repo) -> None:
@@ -115,7 +116,7 @@ def test_plan_row_writes_under_widens_the_footprint(repo) -> None:
 
 def test_a_path_no_plan_row_covers_is_widened_by_its_own_engine_row_after_add_task(repo) -> None:
     _add_task(repo)
-    reply = _call(repo, note=f"add a field to {UNCOVERED}")
+    reply = _call(repo, note=f"add a field to {UNCOVERED}", add_paths=[UNCOVERED])
     assert "note" in reply["applied"] and "footprint_widened" in reply["applied"]
     (widened,) = reply["footprint_widened"]
     assert widened["paths"] == [UNCOVERED]

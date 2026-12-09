@@ -1250,7 +1250,7 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
     try:
         from coordinator_core.ops.dispatch_emit import run_stage_lookup
         from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, stamp_run_phase_at
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, stamp_agent_dispatch_at
 
         found = run_stage_lookup.resolve(payload)
         phase = _run_phase_for_stage(found[1]["stage"]) if found else ""
@@ -1261,7 +1261,7 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
         match = _RUN_ID_IN_PROMPT_RE.search(prompt.replace("\\", "/")) if prompt else None
         if not root or not match:
             return
-        stamp_run_phase_at(record_dir(Path(root), match.group(1)), phase)
+        stamp_agent_dispatch_at(record_dir(Path(root), match.group(1)), phase)
     except Exception:
         return
 

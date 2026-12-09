@@ -310,6 +310,14 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     # moved, the receipt or terminal marker is forged, or the finalizer is replayed.
     _OPS + "workflow_fire.finalizer:FinalizerRefused": HEAD_INTEGRITY,
     _OPS + "workflow_fire.headless:FinalizerRefused": HEAD_INTEGRITY,
+    _OPS + "workflow_fire.finalizer:RootPinRefused": HEAD_INTEGRITY,
+    # A fire whose issued deadline binding is invalid, from another boot, or disagrees across
+    # its context, durable record and params is not the fire that was issued.
+    **{f"{_OPS}{m}:DeadlineRefused": MALFORMED_REQUEST for m in (
+        "dispatch_emit.run_token", "workflow_fire.headless", "workflow_fire.issued_deadline", "workflow_fire.op",
+    )},
+    # Research close refuses a stale reservation, missing outputs, or credit another producer holds.
+    _OPS + "research_close:ResearchEvidenceRefused": HEAD_INTEGRITY,
     # A run landing refuses to move the ref on an unreadable HEAD, a malformed or escaping
     # request, an unreviewed staged path, or a path that changed while it was read.
     _OPS + "dispatch_emit.run_landing:_Refused": HEAD_INTEGRITY,
@@ -350,7 +358,7 @@ LANDING_REFUSAL_CLASS: Dict[str, str] = {
         "both-markers", "close-job-plan-mismatch", "credited-chunk-uncommitted",
         "credited-prefix-row-zero-paths", "empty-subject", "fanout-no-sizing", "fanout-parent-sizing",
         "fanout-plan-empty", "fanout-plan-path", "fanout-waves", "grind-params", "halt-no-cause", "halted-by-malformed-json", "halted-run",
-        "malformed-request", "manifest-escapes-run-root", "mode-ambiguous", "needed-path-omitted",
+        "ledger-row-judgeable", "malformed-request", "manifest-escapes-run-root", "mode-ambiguous", "needed-path-omitted",
         "no-close-job", "reach-claim-unreachable", "record-dir-escapes", "run-id-unsafe",
         "script-missing", "subject-declared-write-unattributed", "work-root",
     )},

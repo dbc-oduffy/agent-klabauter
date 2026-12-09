@@ -357,6 +357,7 @@ from coordinator_core.ops.dispatch_emit.spine_read import (
     read_spine,
     with_leg_slot,
     SELF_ADMIT_KILL_CAP_GIB,
+    WALK_BLOCKED_HOSTED_REASON,
 )
 from coordinator_core.ops.dispatch_emit import sibling_split as _sibling_split
 from coordinator_core.ops.dispatch_emit.wave_map import (
@@ -452,6 +453,7 @@ from coordinator_core.ops.dispatch_emit.route_dispatch_js import (
     routed_run_js as _routed_run_js,
 )
 from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
+from coordinator_core.session import record_homes
 
 # Back-compat alias: this module's own review-composition refusal surfaced
 # under this name before the C1/C2 extraction (task C4,
@@ -2979,7 +2981,7 @@ def _test_runner_clause(repo_root: Optional[str | Path] = None, scoped_changes: 
 
     cap = _vitest_cap_clause()
     changed = _SCOPED_CHANGED_FILES_CLAUSE if scoped_changes else _CHANGED_FILES_CLAUSE
-    base = f"{_SKIP_REPORT_CLAUSE} {changed} {_SCOPED_FOREGROUND_CLAUSE}"
+    base = f"{_SKIP_REPORT_CLAUSE} {changed} {_SCOPED_FOREGROUND_CLAUSE} {TEST_SCRATCH_CLAUSE}"
     base = f"{base} {cap}" if cap else base
     return f"{base} {interpreter_clause(repo_root)}"
 
@@ -4321,7 +4323,7 @@ def _verify_test_launch_js(test_call: str) -> str:
     return (
         f"  let {_VERIFY_TEST_RUN_VAR} = null;\n"
         "  if (!_halted) {\n"
-        f"    {_VERIFY_TEST_RUN_VAR} = (async () => {{ try {{ return await {test_call}; }} catch (e) {{\n"
+        f"    {_VERIFY_TEST_RUN_VAR} = (async () => {{ try {{ return await {guard_retry_call_js(test_call)}; }} catch (e) {{\n"
         "      const reason = String(e && e.message || e);\n"
         "      log('scoped test leg threw: ' + reason);\n"
         f"      if ({_AGENT_EXIT_JS}.test(reason)) return {{ status: 'error', tests_run: 0, tests_failed: 0, "
@@ -4335,6 +4337,32 @@ def _verify_test_launch_js(test_call: str) -> str:
 #: `zero_run_cause` of a leg whose command a guard refused, and the halt kind it maps to (never `test_infra_failure`).
 GUARD_REFUSED_CAUSE = "guard_refused"
 GUARD_REFUSED_HALT = "guard_refused"
+
+#: JS parameter name a guard-retried test leg's prompt reads (guarded with `typeof`, so an unwrapped leg reads false).
+GUARD_RETRY_VAR = "_guardRetry"
+#: Appended to the test-leg prompt on the one retry after a guard refused the first attempt.
+GUARD_RETRY_CLAUSE = (
+    "\n\nA guard refused the previous attempt of this leg, which is an infrastructure fault and not a result. "
+    "Run the command once more, alone: chain nothing after it, and run no rm, rmdir, Remove-Item or other delete "
+    "on any path. The engine reaps the run's --basetemp."
+)
+#: In every test-leg brief: the runner never improvises a delete of the run's scratch.
+TEST_SCRATCH_CLAUSE = (
+    "The test run's --basetemp is under the run-temp root, outside any git working tree, and the engine reaps it: "
+    "never run rm, rmdir, Remove-Item or any delete on it or on other scratch, and never chain a delete after a test command."
+)
+
+
+def guard_retry_call_js(call_expr: str) -> str:
+    """JS promise expression: run the test leg `call_expr` (its prompt may read `_guardRetry`) and, when a guard
+    refused it with zero tests run, run it once more with `_guardRetry` true. The retry's verdict is the one
+    returned, so a second refusal still reaches the `guard_refused` halt as the typed infrastructure outcome."""
+    cause = json.dumps(GUARD_REFUSED_CAUSE)
+    return (
+        f"(async () => {{ const _run = ({GUARD_RETRY_VAR}) => {call_expr}; let _gr = await _run(false); "
+        f"if (_gr && typeof _gr === 'object' && _gr.tests_run === 0 && _gr.zero_run_cause === {cause}) "
+        "{ log('test leg refused by a guard; one infrastructure retry'); _gr = await _run(true); } return _gr; })()"
+    )
 
 
 def _zero_run_halt_js() -> str:
@@ -4532,7 +4560,10 @@ def _verify_test_call_expr(
         + (f", effort: {_js_string_literal(judge.effort)}" if judge.effort is not None else "")
         + f", schema: {json.dumps(schema, sort_keys=True)}"
     )
-    return f"agent({_resolve_markers_plus(prompt)}, {{ {opts} }})"
+    retry = (
+        f"(typeof {GUARD_RETRY_VAR} !== 'undefined' && {GUARD_RETRY_VAR} ? {json.dumps(GUARD_RETRY_CLAUSE)} : '')"
+    )
+    return f"agent(({_resolve_markers_plus(prompt)}) + {retry}, {{ {opts} }})"
 
 
 def _test_agent_call_expr(
@@ -5615,6 +5646,50 @@ def _family_status_js() -> str:
     )
 
 
+FOOTPRINT_JS = r"""  function _fpNorm(p) { return String(p).replace(/\\/g, '/').replace(/^\.\//, ''); }
+  function _fpTouches(p, w, u) {
+    p = _fpNorm(p);
+    for (const x of (Array.isArray(w) ? w : []).map(_fpNorm)) if (p === x || p.endsWith('/' + x) || x.endsWith('/' + p)) return true;
+    for (const d0 of (Array.isArray(u) ? u : []).map(_fpNorm)) { const d = d0.replace(/\/+$/, '') + '/'; if (p.startsWith(d) || p.includes('/' + d)) return true; }
+    return false;
+  }
+  function _fpPathsOf(text) {
+    const out = [];
+    for (const m of String(text).matchAll(/(?<![\w.\/-])(?:[\w.-]+\/)*[\w.-]+\.(?:py|md|json|jsonl|js|ts|tsx|yaml|yml|toml|sh|cpp|h|hpp|cs|txt|rs|go)(?![\w])/g)) if (!out.includes(m[0])) out.push(m[0]);
+    return out;
+  }
+  function _fpRemainderElsewhere(t, depId) {
+    const me = _rowOwn[depId];
+    if (!me) return false;
+    const units = [];
+    let inBlock = false;
+    for (const raw of String(t).split(/\\n|\n/)) {
+      const l = raw.replace(/^[\s"]+/, '').replace(/[\s"}\]\\]+$/, '');
+      const m = /^(?:[*_`-]+\s*)?(?:not done|remaining|remainder|outstanding|left undone)\b[^:]*:\s*(.*)$/i.exec(l);
+      if (m) { inBlock = true; if (m[1].trim()) units.push(m[1]); }
+      else if (inBlock && /^(?:[-*]|\d+[.)])\s/.test(l)) units.push(l);
+      else inBlock = false;
+    }
+    if (!units.length) return false;
+    return units.every((u) => {
+      const ps = _fpPathsOf(u);
+      return ps.length > 0 && ps.every((p) => !_fpTouches(p, me.w, me.u)
+        && Object.keys(_rowOwn).some((k) => k !== depId && _fpTouches(p, _rowOwn[k].w, _rowOwn[k].u)));
+    });
+  }
+"""
+
+
+def owner_seed_with_footprints(rows, row_plans) -> dict:
+    """`owner_seed` plus each row's declared `w` (writes) and `u` (writes_under) lists for the emitted row gate."""
+    seed = owner_seed(rows, row_plans)
+    for row in rows:
+        w = getattr(row, "writes", None)
+        seed[row.id]["w"] = [str(x) for x in w] if isinstance(w, (list, tuple)) else []
+        seed[row.id]["u"] = [str(x) for x in (getattr(row, "writes_under", None) or ())]
+    return seed
+
+
 def _run_row_helper_js(
     agent_type_host: Optional[str] = None,
     default_plan: Optional[str] = None,
@@ -5760,6 +5835,7 @@ def _run_row_helper_js(
         "    return l ? 'gate-blocker: outside-footprint: pre-existing red routed to the fixer leg: ' + l.replace(/[\\s\\\"}\\]\\\\]+$/, '').slice(0, 300) : null;\n"
         "  }\n"
         + LATER_OWNER_JS
+        + FOOTPRINT_JS
         + "  function _gateOwedOrPytestOf(t) {\n"
         "    const m = _gateOwedOf(t);\n"
         "    if (m || _DEP_BLOCKED_RE.test(t)) return m;\n"
@@ -5898,6 +5974,7 @@ def _run_row_helper_js(
         "      if (_o && _owedReleases(_o, id)) continue;\n"
         "      if (_o && await _owedDischarged(_o, id, _rowIdOf.get(deps[i]))) continue;\n"
         "      if (r != null && Object.hasOwn(_acceptPartial, _rowIdOf.get(deps[i])) && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t)) continue;\n"
+        "      if (r != null && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t) && _fpRemainderElsewhere(t, _rowIdOf.get(deps[i]))) continue;\n"
         "      if (r != null && (Object.hasOwn(_satisfiedSeed, _rowIdOf.get(deps[i])) || _satisfiedReply(r))) continue;\n"
         "      if (r == null || _DEP_NON_DONE_RE.test(t) || "
         "(!settled && !_DEP_ANY_STATUS_RE.test(t) && _trVerdictOf(t) !== 'pass')) {\n"
@@ -7216,6 +7293,90 @@ def _absorb_prompt_js(
     return f"  function _absorbPrompt(id, title) {{ return {expr}; }}"
 
 
+_WALK_PHASE_TITLE = "Walk"
+_WALK_VAR = "_walkResults"
+
+
+def _walk_prompt(plan_path: Optional[str], row_id: str, title: str) -> str:
+    """One walk-leg agent's prompt: write the row's Playwright spec, run it through the walk-leg
+    door and return the door's verdict. The login and dev-server commands are the repo's declared
+    setting, resolved by the door; this prompt names none."""
+    plan = plan_path or "<plan>"
+    return (
+        f"Walk row {row_id} ({title}) of {plan}: drive its click-through in a browser. "
+        f"Read the row in the plan's task spine, then write a Playwright spec for it into your sidecar directory "
+        f"(named below) as `walk-{row_id}.spec.ts`; assert what the row's acceptance and body say a person would "
+        "see, and take a screenshot at each step. Then run "
+        f"`python3 coordinator/bin/walk-leg.py run --plan {plan} --row {row_id} "
+        "--spec <that spec path> --run-dir <your sidecar directory> [--role <role the row names>]` and wait for it; "
+        "the door takes the box's walk lease, signs in through the repo's declared debug login, runs the spec, "
+        "appends the result to the plan's evidence file and em-discharges the row on PASS. "
+        "Never start a dev server, sign in or discharge by hand, and never hardcode a login command: the door and "
+        "the repo's walk setting own them. A row needing a real external vendor or production is BLOCKED, never PASS. "
+        "If the door refuses naming a missing setting key, report BLOCKED naming that key. "
+        f"Reply with `Status: PASS|FAIL|BLOCKED` copied from the door's verdict line, then one line of evidence."
+        + _emit_sidecar_clause(plan_path, f"walk-leg-{row_id}")
+    )
+
+
+def _walk_wave_js(
+    plan_path: Optional[str],
+    walk_rows: Sequence[Mapping],
+    walk_blocked: Sequence[tuple],
+    *,
+    guard: Optional[str],
+) -> str:
+    """The trailing walk wave: one ``walk-leg:<id>`` executor per walk row, awaited in turn (the
+    box-wide walk lease serializes them anyway), and a BLOCKED line per hosted row, which gets no
+    agent. ``guard`` is a JS condition the wave runs under, or None."""
+    lines = [f"  phase({_js_string_literal(_WALK_PHASE_TITLE)});", f"  const {_WALK_VAR} = {{}};"]
+    for rid, detail in walk_blocked:
+        lines.append(f"  {_WALK_VAR}[{_js_string_literal(str(rid))}] = 'BLOCKED';")
+        lines.append(
+            "  log("
+            + _js_string_literal(f"Walk row {rid} BLOCKED, no walk leg dispatched: {detail}")
+            + ");"
+        )
+    for row in walk_rows:
+        rid = str(row["id"])
+        prompt = _walk_prompt(plan_path, rid, str(row.get("title") or ""))
+        lines.append(
+            f"  {_WALK_VAR}[{_js_string_literal(rid)}] = await agent("
+            f"{_js_string_literal(prompt)}, "
+            "{ "
+            f"label: {_js_string_literal('walk-leg:' + rid)}, "
+            f"phase: {_js_string_literal(_WALK_PHASE_TITLE)}, "
+            f"agentType: {_js_string_literal(_EXECUTOR_AGENT_TYPE)}, "
+            f"{_model_opt(_EXECUTOR_AGENT_TYPE)}, "
+            f"effort: {_js_string_literal(_EXECUTOR_EFFORT)}, "
+            f"stallMs: {_EXECUTOR_STALL_MS} "
+            "});"
+        )
+    body = "\n".join(lines)
+    if guard is None:
+        return body
+    return "\n".join([f"  if ({guard}) {{", body, "  }"])
+
+
+def compose_walk_only_script(
+    *,
+    name: str,
+    description: str,
+    plan_path: Optional[str],
+    walk_rows: Sequence[Mapping],
+    walk_blocked: Sequence[tuple] = (),
+    excluded_rows: Optional[list] = None,
+) -> str:
+    """A workflow script carrying only a walk wave, for a plan whose open rows are all walks."""
+    blocks = []
+    if excluded_rows:
+        blocks.append(_excluded_rows_narration(excluded_rows))
+    blocks.append(_walk_wave_js(plan_path, walk_rows, walk_blocked, guard=None))
+    blocks.append(f"  return {{ walk: {_WALK_VAR} }};")
+    meta_block = _meta_block(name, description, [_WALK_PHASE_TITLE])
+    return f"{_NODE_CHECK_DOES_NOT_APPLY_COMMENT}\n{meta_block}\n" + "\n\n".join(blocks) + "\n"
+
+
 def _absorb_block(
     plan_path: str,
     run_id: str,
@@ -7545,7 +7706,7 @@ def _prior_pre_planning_belt_halt(repo_root: str | Path, run_id: Optional[str]) 
         r"\b(?:" + "|".join(re.escape(c) for c in sorted(pre_causes)) + r"|research[_ ]belt)\b",
         re.IGNORECASE,
     )
-    run_dir = Path(repo_root) / "state" / "warp" / run_id
+    run_dir = Path(repo_root) / record_homes.home_rel("warp") / run_id
     try:
         raw_json = (run_dir / "halted.json").read_text(encoding="utf-8")
     except OSError:
@@ -7591,7 +7752,7 @@ def _found_material_present(repo_root: Path, run_id: str) -> bool:
     """Whether the run dir already holds a parseable `research-found-material.json` carrying a `findings` or `thin_corpus` list: a completed
     pre-planning pass, even one whose lists are both empty (a degraded index), not invalidated by a prior pre-planning research-belt refusal halt."""
     try:
-        doc = json.loads((repo_root / "state" / "warp" / run_id / "research-found-material.json").read_text(encoding="utf-8"))
+        doc = json.loads((repo_root / record_homes.home_rel("warp") / run_id / "research-found-material.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     if not (isinstance(doc, dict) and any(isinstance(doc.get(k), list) for k in ("findings", "thin_corpus"))):
@@ -7732,9 +7893,15 @@ def compose_script(
     commit_retry: Optional[Mapping[int, str]] = None,
     widen_run_dir: Optional[Path] = None,
     belts: Optional[object] = None,
+    walk_rows: Sequence[Mapping] = (),
+    walk_blocked: Sequence[tuple] = (),
 ) -> str:
     """Compose one Workflow ``.mjs`` script text from already-derived ``waves``
     (§ Design D4).
+
+    ``walk_rows`` (``{"id", "title"}`` per click-through row) append one trailing walk wave after
+    every code wave settles; ``walk_blocked`` (``(id, detail)`` per hosted walk row) logs BLOCKED
+    and dispatches no agent. With empty ``waves`` and either set, the script is walk-only.
 
     ``belts`` (``resolve_plan_belts``' result; ``None`` or an inactive one leaves every emitted byte
     unchanged) runs the plugin-declared pre-planning leg before the first row, carries its basis
@@ -7821,6 +7988,15 @@ def compose_script(
     """
     if review_specs and not predispatch:
         raise ValueError("review_specs requires predispatch=True")
+    if not waves and (walk_rows or walk_blocked):
+        return compose_walk_only_script(
+            name=name,
+            description=description,
+            plan_path=plan_path,
+            walk_rows=walk_rows,
+            walk_blocked=walk_blocked,
+            excluded_rows=excluded_rows,
+        )
     if not waves:
         raise NoWavesError(
             "spine derives zero waves — refusing to emit an empty script "
@@ -8048,7 +8224,7 @@ def compose_script(
                 },
                 satisfied_seed=_satisfied_seed(widen_run_dir, repo_root, absorb_run_id, plan_text),
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
-                owner_rows=owner_seed(flat_rows, _row_plans),
+                owner_rows=owner_seed_with_footprints(flat_rows, _row_plans),
             )
         )
 
@@ -8351,6 +8527,9 @@ def compose_script(
                 "  if (_seamFailures.length) log('Seam legs that returned no verdict (their "
                 "waves were not checked): ' + _seamFailures.join('; '));"
             )
+        if walk_rows or walk_blocked:
+            phase_titles.append(_WALK_PHASE_TITLE)
+            body_blocks.append(_walk_wave_js(plan_path, walk_rows, walk_blocked, guard="!_halted"))
         if absorb_run_id and plan_path:
             body_blocks.append(
                 _absorb_block(
@@ -8786,7 +8965,7 @@ def compose_script(
             body_blocks[row_helper_index] = _run_row_helper_js(
                 agent_type_host, plan_path if seam_leg else None, "false", repo_root=repo_root,
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
-                owner_rows=owner_seed(flat_rows, _row_plans),
+                owner_rows=owner_seed_with_footprints(flat_rows, _row_plans),
             )
         body_blocks.append(
             "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) { _halted = _r; _haltedByHold = true; } }"
@@ -8846,7 +9025,7 @@ def compose_script(
             meta_block,
             _fanout.FanoutCost(
                 units=len(flat_rows),
-                agents=agent_count + leg_agents + belt_agents + sum(len(_fanout.AGENT_CALL_RE.findall(b)) for b in [*review_blocks, *([groups_block] if groups_block else [])]),
+                agents=agent_count + leg_agents + belt_agents + len(walk_rows) + sum(len(_fanout.AGENT_CALL_RE.findall(b)) for b in [*review_blocks, *([groups_block] if groups_block else [])]),
                 basis="lower-bound" if run_time_legs else "exact",
                 groups=groups,
             ),
@@ -9875,10 +10054,28 @@ def emit_script(
     # silently dropped one leaves a plan reading fully executed with a step
     # nobody performed.
     exclusions: list = []
+    walk_rows: list = []
     rows = read_spine(
-        plan_path, exclusions=exclusions, keep_coded=frozenset(review_only_rows or ())
+        plan_path,
+        exclusions=exclusions,
+        keep_coded=frozenset(review_only_rows or ()),
+        walk_rows=None if review_only_rows or landed_rows is not None or sibling is not None else walk_rows,
     )
+    walk_blocked = [
+        (e["id"], e.get("detail") or "hosted")
+        for e in exclusions
+        if e.get("reason") == WALK_BLOCKED_HOSTED_REASON
+    ]
     review_only = bool(review_only_rows)
+    if not rows and (walk_rows or walk_blocked) and not review_only and landed_rows is None and sibling is None:
+        return compose_walk_only_script(
+            name=name or plan_path.stem,
+            description=description or f"Emitted walk-leg workflow for {plan_path.stem}",
+            plan_path=_spec_path_for_prompt(plan_path, repo_root).as_posix(),
+            walk_rows=walk_rows,
+            walk_blocked=walk_blocked,
+            excluded_rows=exclusions,
+        )
     review_terminal_sha: Optional[str] = None
     if review_only:
         if landed_rows:
@@ -10156,6 +10353,8 @@ def emit_script(
         review_terminal_sha=review_terminal_sha,
         routes=routes,
         route_notes=route_notes,
+        walk_rows=walk_rows,
+        walk_blocked=walk_blocked,
         split_note=None if sibling is None else {
             k: sibling[k]
             for k in ("index", "count", "stage", "stages", "cap", "plan_width", "achieved_width")

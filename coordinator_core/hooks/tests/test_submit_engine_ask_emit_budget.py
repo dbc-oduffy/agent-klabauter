@@ -329,9 +329,9 @@ def _stall_record_write(monkeypatch):
 
     real_publish = run_token._publish_record
 
-    def publish(path, text):
+    def publish(path, text, **kwargs):
         try:
-            real_publish(path, text)
+            real_publish(path, text, **kwargs)
         finally:
             done.set()
 
@@ -578,13 +578,22 @@ const cfg = JSON.parse(process.argv[3]);
 const calls = [];
 const agent = async (prompt, opts) => {
   calls.push({ agent: prompt });
-  return _withReceipt(cfg.replies.shift());
+  return _withRelayArgv(prompt, _withReceipt(cfg.replies.shift()));
 };
 const workflow = async (o) => { calls.push({ workflow: o }); return cfg.results.shift(); };
 const run = new (Object.getPrototypeOf(async function () {}).constructor)('agent', 'workflow', src);
 run(agent, workflow).then((out) => console.log(JSON.stringify({ out, calls })));
 """
-_NODE_HARNESS = _RECEIPT_FAKE_JS + _NODE_HARNESS
+_RELAY_ARGV_FAKE_JS = r"""
+function _withRelayArgv(prompt, reply) {
+  if (reply === null || typeof reply !== 'object' || reply.relay_argv || (typeof reply.error === 'string' && reply.error !== '')) return reply;
+  const f = /--params-file "([^"]+)"/.exec(prompt);
+  if (f) return Object.assign({}, reply, { relay_argv: { verdict: 'MATCH', params_file: f[1] } });
+  const s = /"params_sha256":"([0-9a-f]{64})"/.exec(prompt);
+  return s ? Object.assign({}, reply, { relay_argv: { verdict: 'MATCH', params_sha256: s[1] } }) : reply;
+}
+"""
+_NODE_HARNESS = _RECEIPT_FAKE_JS + _RELAY_ARGV_FAKE_JS + _NODE_HARNESS
 
 
 def _run_deferred(tmp_path, params, replies, results):
@@ -633,7 +642,7 @@ def test_default_deferred_script_hops_the_chain_at_depth_one(tmp_path):
     starts = [c["workflow"]["scriptPath"] for c in got["calls"] if "workflow" in c]
     assert [Path(s).name for s in starts] == ["ask-1.workflow.mjs", "chain-2.workflow.mjs"]
     chain_emit = [c["agent"] for c in got["calls"] if "agent" in c][1]
-    params_files = list((tmp_path / "scratch" / "warp").glob("defer-params-*.json"))
+    params_files = [f for f in (tmp_path / "scratch" / "warp").glob("defer-params-*.json") if not f.name.endswith(".headless.json")]
     assert len(params_files) == 1
     carry_id = json.loads(params_files[0].read_text(encoding="utf-8"))["_bind_chain_carry"]
     assert re.fullmatch(r"defer-[0-9a-f]{12}", carry_id)

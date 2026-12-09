@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -113,47 +114,81 @@ def test_windows_uses_detached_flags(
     assert not kwargs["creationflags"] & getattr(subprocess, "DETACHED_PROCESS", 0)
 
 
-def test_low_priority_posix_renices_child_after_popen(repo_root: str, existing_script: str) -> None:
+def test_low_priority_posix_prefixes_argv_with_nice_and_never_setpriority(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(detached_spawn, "_posix_nice_exe", lambda: "/usr/bin/nice")
     with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
-         mock.patch.object(detached_spawn.os, "PRIO_PROCESS", 0, create=True), \
          mock.patch.object(detached_spawn.os, "setpriority", create=True) as setprio, \
          mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
-        mock_popen.return_value.pid = 4242
-        ok = detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True)
+        ok = detached_spawn.spawn_detached(repo_root, existing_script, ["--x"], low_priority=True)
 
     assert ok is True
-    setprio.assert_called_once_with(0, 4242, 10)
+    argv = mock_popen.call_args[0][0]
+    assert argv[:3] == ["/usr/bin/nice", "-n", "10"]
+    assert argv[3] == detached_spawn._resolve_python_exe()
+    assert argv[4].endswith(existing_script) and argv[5:] == ["--x"]
+    setprio.assert_not_called()
     assert "preexec_fn" not in mock_popen.call_args.kwargs
 
 
-def test_default_priority_is_never_reniced(repo_root: str, existing_script: str) -> None:
-    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
-         mock.patch.object(detached_spawn.os, "setpriority", create=True) as setprio, \
-         mock.patch.object(detached_spawn.subprocess, "Popen"):
-        assert detached_spawn.spawn_detached(repo_root, existing_script) is True
-    setprio.assert_not_called()
-
-
-def test_low_priority_renice_failure_does_not_fail_the_spawn(repo_root: str, existing_script: str) -> None:
-    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
-         mock.patch.object(detached_spawn.os, "PRIO_PROCESS", 0, create=True), \
-         mock.patch.object(detached_spawn.os, "setpriority", create=True, side_effect=PermissionError), \
-         mock.patch.object(detached_spawn.subprocess, "Popen"):
-        assert detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True) is True
-
-
-def test_low_priority_renice_failure_logs_the_child_pid(
-    repo_root: str, existing_script: str, caplog: pytest.LogCaptureFixture
+def test_default_priority_argv_has_no_nice_prefix(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(detached_spawn, "_posix_nice_exe", lambda: "/usr/bin/nice")
     with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
-         mock.patch.object(detached_spawn.os, "PRIO_PROCESS", 0, create=True), \
-         mock.patch.object(detached_spawn.os, "setpriority", create=True, side_effect=PermissionError("denied")), \
-         mock.patch.object(detached_spawn.subprocess, "Popen") as popen:
-        popen.return_value.pid = 4242
-        assert detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True) is True
+         mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(repo_root, existing_script) is True
+    assert mock_popen.call_args[0][0][0] == detached_spawn._resolve_python_exe()
 
-    assert "could not lower priority of detached child 4242: denied" in caplog.text
-    assert not detached_spawn.housekeeping_failures_log_path(repo_root).exists()
+
+def test_low_priority_without_nice_binary_still_spawns_at_normal_priority(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(detached_spawn, "_posix_nice_exe", lambda: None)
+    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
+         mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(repo_root, existing_script, low_priority=True) is True
+    assert mock_popen.call_args[0][0][0] == detached_spawn._resolve_python_exe()
+
+
+def test_low_priority_nice_wraps_the_target_inside_launchctl_asuser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    script = warm / "server.py"
+    script.write_text("# warm placeholder\n", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+    monkeypatch.setattr(detached_spawn, "_posix_nice_exe", lambda: "/usr/bin/nice")
+    monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: True)
+    monkeypatch.setattr(detached_spawn, "_darwin_launchctl_exe", lambda: "/bin/launchctl")
+    monkeypatch.setattr(detached_spawn.os, "getuid", lambda: 501, raising=False)
+    with mock.patch.object(detached_spawn.os, "fork", create=True, new=lambda: 0), \
+         mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(str(tmp_path), str(script), low_priority=True) is True
+    argv = mock_popen.call_args[0][0]
+    assert argv[:6] == ["/bin/launchctl", "asuser", "501", "/usr/bin/nice", "-n", "10"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX nice integration check")
+def test_low_priority_child_runs_niced_without_stderr(tmp_path: Path) -> None:
+    script = tmp_path / "probe.py"
+    out = tmp_path / "nice.txt"
+    script.write_text(
+        "import os, sys\nopen(sys.argv[1], 'w').write(str(os.nice(0)))\n", encoding="utf-8"
+    )
+    err = tmp_path / "err.txt"
+    base = os.nice(0)
+    assert detached_spawn.spawn_detached(
+        str(tmp_path), str(script), [str(out)], stderr_path=err, low_priority=True
+    ) is True
+    deadline = time.time() + 20
+    while time.time() < deadline and not out.exists():
+        time.sleep(0.1)
+    time.sleep(0.2)
+    assert int(out.read_text()) == min(base + 10, 19)
+    assert err.read_text() == ""
 
 
 def test_low_priority_windows_ors_below_normal_class(

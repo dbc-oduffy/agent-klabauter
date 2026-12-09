@@ -787,6 +787,9 @@ def run_admission(
                 reason = f"{reason}; {_NOT_UNDONE_PEER}: {', '.join(undo_set)}"
             _handback(row, htype, reason + left_note, tradeoff, ruling)
             return
+        shared = _entangle_peers(row, undo_set)
+        if shared:
+            htype, reason = "entangled", f"{reason}; its undo would revert paths a peer queued for the terminal commit: {shared}"
         if undo_paths_sink is not None:
             undo_paths_sink.append({"row": row.row_id, "paths": list(undo_set)})
         try:
@@ -813,24 +816,26 @@ def run_admission(
         pending_commit.append({"row_id": row.row_id, "outcome": "settled", "paths": paths, "deleted_paths": deleted})
         run_dirty.update(paths, deleted)
 
-    def _entangle(row: Row, written: Sequence[str]) -> bool:
-        hit = {p for p in written if p in run_dirty}
-        if not hit:
-            return False
-        row.done = True
+    def _entangle_peers(row: Row, undo_paths: Sequence[str]) -> str:
+        hit = {p for p in undo_paths if p in run_dirty}
+        collided = [
+            q for q in pending_commit
+            if q["row_id"] != row.row_id and hit & {*q["paths"], *q["deleted_paths"]}
+        ]
+        if not collided:
+            return ""
         shared = ", ".join(sorted(hit))
-        collided = [q for q in pending_commit if hit & {*q["paths"], *q["deleted_paths"]}]
         for q in collided:
             pending_commit.remove(q)
-            _handback_row(
-                rows[q["row_id"]], "entangled",
-                f"a later fix wrote paths this row queued for the terminal commit: {shared}",
-            )
         run_dirty.clear()
         for q in pending_commit:
             run_dirty.update(q["paths"], q["deleted_paths"])
-        _handback_row(row, "entangled", f"this fix wrote paths already queued for the terminal commit: {shared}")
-        return True
+        for q in collided:
+            _handback_row(
+                rows[q["row_id"]], "entangled",
+                f"a co-file row's undo would revert paths this row queued for the terminal commit: {shared}",
+            )
+        return shared
 
     def _halt_reason(grind_err: Optional[BaseException]) -> Optional[str]:
         if exhausted:
@@ -1132,6 +1137,7 @@ def run_admission(
         """Put back this row's writes through the undo-only verify call; False once handed back stage-dead."""
         if undo_paths_sink is not None:
             undo_paths_sink.append({"row": row.row_id, "paths": _undo_scope(row)[0]})
+        _entangle_peers(row, _undo_scope(row)[0])
         undo_result = (_record_call("verify", row.row_id) or {}).get("undo") or {}
         if undo_result.get("outcome") != "undone":
             _handback(row, "stage-dead", _undo_failed_reason(undo_result, head))
@@ -1173,14 +1179,6 @@ def run_admission(
             _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
             return
         row.declared_files = declared
-        overlap = [p for p in row.declared_files if p in run_dirty]
-        if overlap:
-            _handback(
-                row, "overlap-deferred",
-                "declared files overlap rows queued for the terminal commit: "
-                + ", ".join(overlap) + "; its ledger is left for the next grind",
-            )
-            return
         prior_node = row.node
         result = _record_call("fix", row.row_id) or {}
         tradeoff = result.get("tradeoff", "") if result.get("has_tradeoff") else ""
@@ -1253,8 +1251,6 @@ def run_admission(
         ):
             _close_covered(row, covered)
             return
-        if _entangle(row, written):
-            return
         if outcome == "NOT_REPRODUCED":
             by_triage_check["fix_not_reproduced"] += 1
         row.fix_node = prior_node
@@ -1303,6 +1299,7 @@ def run_admission(
                 if undo_result.get("outcome") != "undone":
                     _handback(row, "stage-dead", _undo_failed_reason(undo_result))
                     return
+                _entangle_peers(row, _undo_scope(row)[0])
             _handback(row, "rejected-after-retry", _verify_failed_twice(result.get("reason")))
             return
         _apply_route_row(row, follow_edge(routing, row.node, outcome, row), f"verify outcome {outcome!r}")
@@ -2195,10 +2192,10 @@ _ISSUE_GATE_JS = (
 
 #: The queue-and-land half of the run: finished rows queue on `_pendingCommit`, one
 #: `_terminalCommit` lands them after the grind. `_runDirty` is the union of queued
-#: rows' paths; a fix that collides with it is undone together with the rows it
-#: collided with, which leave the queue first, so the undo never reverts a row
-#: still queued.
-#: Twin: `run_admission`'s `_queue_commit` / `_entangle` / `_terminal_commit`.
+#: rows' paths; co-file rows queue side by side and land as one union. A row
+#: whose undo would revert a queued peer's paths hands that peer back entangled
+#: first, so the undo never reverts a row still queued.
+#: Twin: `run_admission`'s `_queue_commit` / `_entangle_peers` / `_terminal_commit`.
 _TERMINAL_COMMIT_JS = (
     "function _queueCommit(rowId) {\n"
     "  const row = _rows[rowId];\n"
@@ -2214,12 +2211,11 @@ _TERMINAL_COMMIT_JS = (
     "  paths.concat(deleted).forEach((p) => _runDirty.add(p));\n"
     "  _checkpoint();\n"
     "}\n"
-    "async function _entangle(rowId, written) {\n"
-    "  const hit = new Set(written.filter((p) => _runDirty.has(p)));\n"
-    "  if (hit.size === 0) return false;\n"
-    "  _rows[rowId].done = true;\n"
-    "  const shared = Array.from(hit).join(', ');\n"
-    "  const collided = _pendingCommit.filter((q) => q.paths.concat(q.deleted_paths).some((p) => hit.has(p)));\n"
+    "async function _entanglePeers(rowId, undoPaths) {\n"
+    "  const hit = new Set(undoPaths.filter((p) => _runDirty.has(p)));\n"
+    "  const collided = _pendingCommit.filter((q) => q.row_id !== rowId && q.paths.concat(q.deleted_paths).some((p) => hit.has(p)));\n"
+    "  if (collided.length === 0) return '';\n"
+    "  const shared = Array.from(hit).sort().join(', ');\n"
     "  for (const q of collided) {\n"
     "    _pendingCommit.splice(_pendingCommit.indexOf(q), 1);\n"
     "    _bookkeepIds.delete(q.row_id);\n"
@@ -2228,10 +2224,9 @@ _TERMINAL_COMMIT_JS = (
     "  _runDirty.clear();\n"
     "  for (const q of _pendingCommit) { q.paths.concat(q.deleted_paths).forEach((p) => _runDirty.add(p)); }\n"
     "  for (const q of collided) {\n"
-    "    await _handBackRow(q.row_id, 'entangled', 'a later fix wrote paths this row queued for the terminal commit: ' + shared);\n"
+    "    await _handBackRow(q.row_id, 'entangled', 'a co-file row\\'s undo would revert paths this row queued for the terminal commit: ' + shared);\n"
     "  }\n"
-    "  await _handBackRow(rowId, 'entangled', 'this fix wrote paths already queued for the terminal commit: ' + shared);\n"
-    "  return true;\n"
+    "  return shared;\n"
     "}\n"
     "function _terminalReason(reply) {\n"
     "  const why = reply && (reply.refused || reply.error);\n"
@@ -2516,8 +2511,9 @@ def _run_close_block(
     models: Optional[Mapping[str, str]] = None,
     preamble_expr: Optional[str] = None,
 ) -> str:
-    """`_runClose()`: one drain call (`grind-row run-record --sweep`) that sweeps and writes the run
-    record whole, retried once if it throws. Twin: ``run_admission``'s ``_run_close``."""
+    """`_runClose()`: one drain call (`grind-row run-record --sweep --sweep-only`) that sweeps the ledgers
+    and writes no run record, retried once if it throws; the record rides the HANDBACK's `run_record`.
+    Twin: ``run_admission``'s ``_run_close``."""
     drain_raw = stages.compose_ledger_sweep_call(
         models=models,
         label="ledger-sweep:drain",
@@ -2525,7 +2521,6 @@ def _run_close_block(
         profile=profile_name,
         queue_dirs=queue_dirs,
         run_id_js="RUN_ID",
-        record_js="JSON.stringify(_runCostRecord())",
         declared_js="_declaredWrites()",
         decisions_js="args.decisions_file || ''",
         agent_type_host=agent_type_host, run_key=run_key,
@@ -2533,6 +2528,12 @@ def _run_close_block(
     record_path = f"state/queue-grind/{profile_name}/runs/${{RUN_ID}}.json"
     sweep_dead = f"{contract.SWEEP_FAILED_HEAD}: {record_path}"
     return (
+        "function _runRecordFields() {\n"
+        "  return { run_record: _runCostRecord(), run_close: { repo_root: REPO_ROOT, run_id: RUN_ID, "
+        "profile: PROFILE_NAME, profile_dir: PROFILE_DIR, run_stamp: RUN_ID, "
+        f"queue: {json.dumps(list(queue_dirs))}, declared: _declaredWrites(), "
+        "decisions_file: args.decisions_file || '' } };\n"
+        "}\n"
         "async function _drainCall() {\n" + _indent_block(_capture(drain_raw, "ledger-sweep"), "  ") + "\n}\n"
         "async function _runClose() {\n"
         "  const _bk = _bookkeepNextAction();\n"
@@ -2756,7 +2757,12 @@ def compose_grind_script(
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         reverify=True,
     )
-    review_blocks = _restore_ticks(review_blocks)
+    review_blocks = [
+        (title, block.replace("return { halted:", "return { ..._runRecordFields(), halted:"))
+        for title, block in _restore_ticks(review_blocks)
+    ]
+    if not any("_runRecordFields()" in block for _, block in review_blocks):
+        raise NoReviewStageError("no review block carries a `return { halted:` hand-back to attach run_record to")
     review_phase_titles = [title for title, _ in review_blocks]
     run_dir_s = Path(run_dir).as_posix()
     triaged: tuple[dict[str, Any], ...] = ()
@@ -3079,6 +3085,8 @@ def compose_grind_script(
         f"    if (type === 'peer-dirty' && _hasWrites(row) && _left.length > 0) {{ reason = reason + '; ' + {json.dumps(_NOT_UNDONE_PEER)} + ': ' + _left.join(', '); }}\n"
         "    _handBack(rowId, type, reason + _leftNote, tradeoff, ruling); return;\n"
         "  }\n"
+        "  const _shared = await _entanglePeers(rowId, _undoPaths(row));\n"
+        "  if (_shared) { type = 'entangled'; reason = reason + '; its undo would revert paths a peer queued for the terminal commit: ' + _shared; }\n"
         "  row.undoReason = `the row was handed back ${type}: ${reason}`;\n"
         "  let _undone;\n"
         "  try { _undone = ((await _issue(row.batchId, rowId, () => withLock(_lockKeysFor(row, rowId), async () => _rejectUndoCall(row)))) || {}).undo || {}; }\n"
@@ -3102,6 +3110,7 @@ def compose_grind_script(
         "  const _route = routeCoveredRetire(row.node);\n"
         "  if (_route === null) { await _handBackRow(rowId, 'needs-judgment', 'already covered at ' + cb + '; no retire route in this profile avoids fix'); return; }\n"
         "  if (_hasWrites(row) && _undoPaths(row).length > 0) {\n"
+        "    await _entanglePeers(rowId, _undoPaths(row));\n"
         "    row.undoReason = 'the row is already covered at ' + cb;\n"
         "    const _undone = ((await _issue(row.batchId, rowId, () => withLock(_lockKeysFor(row, rowId), async () => _rejectUndoCall(row)))) || {}).undo || {};\n"
         "    if (_undone.outcome !== 'undone') { row.done = true; _handBack(rowId, 'stage-dead', '" + _COVERED_UNDO_FAILED_HEAD + "' + (_undone.reason ? ` (${_undone.reason})` : (_undone.outcome ? '' : ' (the verify stage returned no undo reply)')) + '" + _UNDO_FAILED_TAIL + "'); return; }\n"
@@ -3425,8 +3434,6 @@ def compose_grind_script(
         "  const _fenced = _outOfRootPaths(row.declaredFiles, _declared);\n"
         "  if (_fenced.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fenced.join(', ')); return; }\n"
         "  row.declaredFiles = _union(_declared);\n"
-        "  const _overlap = row.declaredFiles.filter((p) => _runDirty.has(p));\n"
-        "  if (_overlap.length) { row.done = true; _handBack(rowId, 'overlap-deferred', 'declared files overlap rows queued for the terminal commit: ' + _overlap.join(', ') + '; its ledger is left for the next grind'); return; }\n"
         "  const lockKeys = _lockKeysFor(row, rowId);\n"
         "  const _priorNode = row.node;\n"
         "  const result = await _issue(row.batchId, rowId, () => withLock(lockKeys, async () => _fixCall(row)));\n"
@@ -3468,13 +3475,13 @@ def compose_grind_script(
         "  const _historical = _historicalPaths(_written);\n"
         "  if (_historical.length) {\n"
         "    row.done = true;\n"
+        "    await _entanglePeers(rowId, _undoPaths(row));\n"
         "    row.undoReason = 'the fix wrote historical records';\n"
         "    const _undone = ((await _issue(row.batchId, rowId, () => withLock(lockKeys, async () => _rejectUndoCall(row)))) || {}).undo || {};\n"
         "    if (_undone.outcome !== 'undone') { _handBack(rowId, 'stage-dead', '" + _HISTORICAL_UNDO_FAILED_HEAD + "' + (_undone.reason ? ` (${_undone.reason})` : (_undone.outcome ? '' : ' (the verify stage returned no undo reply)')) + '" + _UNDO_FAILED_TAIL + "'); return; }\n"
         "    _handBack(rowId, 'needs-judgment', 'fix wrote historical records, undone: ' + _historical.join(', ')); return;\n"
         "  }\n"
         "  if (outcome === 'done' && result.covered_by && !row.dedupeFlipped && row.origin !== 'triage:dedupe' && !_coveredIsOwnEdit(row, result.covered_by)) { await _closeCovered(row, rowId, result.covered_by); return; }\n"
-        "  if (await _entangle(rowId, _written)) return;\n"
         "  if (outcome === 'NOT_REPRODUCED') { _byTriageCheck.fix_not_reproduced += 1; }\n"
         "  row.fixNode = _priorNode;\n"
         "  row.fixOutcome = outcome;\n"
@@ -3527,6 +3534,7 @@ def compose_grind_script(
         "    if (VERIFY_PRE_FIX.includes(row.node)) { _handBack(rowId, 'rejected-after-retry', _why); return; }\n"
         "    const _undone = result.undo || {};\n"
         "    if (_undone.outcome !== 'undone') { _handBack(rowId, 'stage-dead', '" + _UNDO_FAILED_HEAD + "' + (_undone.reason ? ` (${_undone.reason})` : (_undone.outcome ? '' : ' (the verify stage returned no undo reply)')) + '" + _UNDO_FAILED_TAIL + "'); return; }\n"
+        "    await _entanglePeers(rowId, _undoPaths(row));\n"
         "    _handBack(rowId, 'rejected-after-retry', _why); return;\n"
         "  }\n"
         "  await _applyRouteRow(row, rowId, followEdge(row.node, result.outcome, row), `verify outcome ${result.outcome}`);\n"
@@ -3800,6 +3808,7 @@ def compose_grind_script(
         "  counts: _counts(),\n"
         "  spend: _spend(),\n"
         "  next_action: _bookkeepNextAction(),\n"
+        "  ..._runRecordFields(),\n"
         "};"
     )
     lines.append("return HANDBACK;")

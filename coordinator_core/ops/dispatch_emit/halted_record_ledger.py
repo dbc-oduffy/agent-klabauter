@@ -277,6 +277,23 @@ def _persist_blobs(root: Path, common_dir: Optional[Path], post: dict) -> set:
     return written
 
 
+def _sibling_held(root: Path, run_id: str, paths: Iterable[str]) -> set:
+    """Paths of `paths` a live sibling run holds and `run_id` never wrote (no own-edits or write-print
+    attribution): a dirty sibling file is not this run's kept hunk. Never raises; unknown is own."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_write_prints
+
+    out: set = set()
+    for rel in paths:
+        try:
+            if run_write_prints._run_holds(root, run_id, rel):
+                continue
+            if co_tenant_owner.owner_of(root, rel, exclude_run_id=run_id).get("run_id"):
+                out.add(rel)
+        except Exception:  # noqa: BLE001 -- unknown ownership keeps the path
+            continue
+    return out
+
+
 def _record_kept(
     root: Path, record_dir_rel: str, owner: dict, withheld: dict, halted: dict, paths: list,
     consumed_returns: Optional[dict] = None, post_candidates: Iterable[str] = (), landed: Iterable[str] = (),
@@ -291,7 +308,7 @@ def _record_kept(
     persisted too; a chunk with a path that could not be is left out of ``kept.json`` and its
     unpersisted paths are named under ``kept_unpersisted``.
     Returns ``{"kept": {...}}`` (plus ``"returns": [ids]``) when anything was recorded, else ``{}``."""
-    from coordinator_core.git import kept_pin
+    from coordinator_core.git import call_io_scope, kept_pin
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.ops.dispatch_emit import kept_work, row_returns
 
@@ -307,19 +324,20 @@ def _record_kept(
     persisted: dict = {}
     if returns:
         returns = _carried_returns(root, record_dir, returns)
-        if row_returns.write(record_dir, returns) is not None:
+        written_returns = row_returns.write(record_dir, returns)
+        if written_returns is not None:
+            call_io_scope.invalidate(path=written_returns)
             persisted = {k: v["sha256"] for k, v in row_returns.read(record_dir).items()}
             returns_rel = row_returns.persisted_path(record_dir_rel)
             if returns_rel not in paths:
                 paths.append(returns_rel)
-    owning = set(owner.values())
     from coordinator_core.ops.dispatch_emit import write_baseline
 
     baseline = write_baseline.without_carried(root, record_dir, _manifest_baseline(record_dir, manifest_doc))
     chunks = kept_work.kept_chunks(
         root, owner, withheld, baseline,
         returns=persisted,
-        finished=[r for r in persisted if r not in owning and r not in (halted.get("stopped_rows") or ())],
+        finished=[r for r in persisted if r not in (halted.get("stopped_rows") or ())],
     )
     # A row whose own return is not DONE never finished: its bytes ride post_checkpoint, not a kept chunk.
     chunks = {c: e for c, e in chunks.items() if c not in returns or row_returns.is_done(returns[c])}
@@ -334,6 +352,8 @@ def _record_kept(
         ).items()
         if p in withheld
     }
+    foreign = _sibling_held(root, PurePosixPath(record_dir_rel).name, wanted)
+    wanted = {p: blob for p, blob in wanted.items() if p not in foreign}
     stored = _persist_blobs(root, common_dir, wanted)
     post = {p: blob for p, blob in wanted.items() if p in stored}
     kept_paths = {p: fp for entry in chunks.values() for p, fp in entry["paths"].items()}
@@ -345,14 +365,20 @@ def _record_kept(
         unpinned = sorted(set(post) | kept_stored)
     if unpersisted:
         chunks = {c: e for c, e in chunks.items() if not unpersisted.intersection(e["paths"])}
+    chunks = kept_work.inherit_predecessor_chunks(root, PurePosixPath(record_dir_rel).name, chunks)
+    empty_declared = kept_work.empty_kept_declared_writes(record_dir, root, chunks)
     written = kept_work.write(record_dir, chunks, gate, post)
     reply: dict = {"returns": sorted(persisted)} if persisted else {}
+    if empty_declared:
+        reply[kept_work.KEPT_SET_EMPTY_DECLARED_WRITES] = empty_declared
     if unpersisted:
         reply["kept_unpersisted"] = sorted(unpersisted)
     if unpinned:
         reply["kept_unpinned"] = unpinned
     if len(post) != len(wanted):
         reply["post_checkpoint_unpersisted"] = sorted(set(wanted) - set(post))
+    if foreign:
+        reply["post_checkpoint_foreign"] = sorted(foreign)
     if written is None:
         return reply
     rel = f"{record_dir_rel}/{kept_work.KEPT_FILE}"

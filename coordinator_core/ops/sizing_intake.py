@@ -39,6 +39,7 @@ from coordinator_core.ops.sizing_intake_contract import (
     intake_record,
     relayed_intake_record,
 )
+from coordinator_core.ops.sizing_verbatim_citation import dump_sizing
 from coordinator_core.session import output_tree_layout
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.session_baton import store
@@ -139,7 +140,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if target.exists():
         return _err(f"sizing already exists: {rel}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = yaml.safe_dump(record, sort_keys=False, allow_unicode=True)
+    text = dump_sizing(record)
 
     def mutate(old_text: str) -> str:
         if old_text:

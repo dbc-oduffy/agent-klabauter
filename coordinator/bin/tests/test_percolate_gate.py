@@ -892,6 +892,40 @@ def test_list_targets_with_target_prints_only_dest_path(tmp_path):
     assert out.strip() == str(expected_dest)
 
 
+def test_list_targets_source_dirs_prints_row_and_source_dir_for_a_comma_list(tmp_path):
+    percolate_root = _make_multi_target_percolate_root(tmp_path)
+
+    rc, out = _run_cli(
+        ["list-targets", "--percolate-root", str(percolate_root), "--target", "alpha,gamma", "--source-dirs"]
+    )
+
+    assert rc == 0
+    assert out.strip().splitlines() == [
+        f"alpha|{tmp_path / 'source' / 'alpha'}",
+        f"gamma|{tmp_path / 'source' / 'gamma'}",
+    ]
+
+
+def test_list_targets_source_dirs_without_target_lists_every_row(tmp_path):
+    percolate_root = _make_multi_target_percolate_root(tmp_path)
+
+    rc, out = _run_cli(["list-targets", "--percolate-root", str(percolate_root), "--source-dirs"])
+
+    assert rc == 0
+    assert [line.split("|")[0] for line in out.strip().splitlines()] == ["alpha", "beta", "gamma"]
+
+
+def test_list_targets_source_dirs_unknown_row_exits_nonzero(tmp_path):
+    percolate_root = _make_multi_target_percolate_root(tmp_path)
+
+    rc, out = _run_cli(
+        ["list-targets", "--percolate-root", str(percolate_root), "--target", "alpha,nope", "--source-dirs"]
+    )
+
+    assert rc == 1
+    assert out == ""
+
+
 def test_list_targets_unknown_target_exits_nonzero_no_stdout(tmp_path):
     percolate_root = _make_multi_target_percolate_root(tmp_path)
 

@@ -1,6 +1,17 @@
 """coordinator_core.install.door_install -- installs the native warm-engine
 door as the on-PATH `coordinator-invoke` entrypoint.
 
+Usage (`python -m coordinator_core.install.door_install`):
+
+  --bin-dst BIN --engine-root ROOT --check-only   print the footprint (writes, relinks,
+                                                  removals, mapped images renamed aside); write nothing
+  --bin-dst BIN --engine-root ROOT [--apply]      snapshot BIN to .door-install-backup-<UTC>/,
+                                                  install; a failure rolls back and reports
+  --undo BIN/.door-install-backup-<UTC>/manifest.json
+                                                  restore names, bytes and hardlink grouping
+
+The install never starts or stops the warm engine.
+
 Spec backlink: state/handoffs/2026-08-21_103635_reaching-the-warm-engine.md
 
 WHY A DEDICATED STEP, NOT THE GENERIC `coordinator/bin/` SCAN. The
@@ -249,27 +260,102 @@ def _under_test_or_sandbox() -> bool:
     )
 
 
+def _is_windows() -> bool:
+    """True on Windows; the seam `_real_settings_homes` branches on, so tests patch it and never `os.name`."""
+    return os.name == "nt"
+
+
+def _account_profile_dir() -> Optional[Path]:
+    """This account's profile directory from the OS account API (SHGetKnownFolderPath(FOLDERID_Profile),
+    then GetUserProfileDirectoryW on the process token); never USERPROFILE or HOME, which a caller can
+    redirect. None off Windows or when both calls fail. Tests monkeypatch this as the profile seam."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    try:
+        class _Guid(ctypes.Structure):
+            _fields_ = [
+                ("Data1", ctypes.c_uint32),
+                ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        ident = uuid.UUID("5E6C858F-0E22-4760-9AFE-EA3317B67173")
+        guid = _Guid(ident.time_low, ident.time_mid, ident.time_hi_version, (ctypes.c_ubyte * 8)(*ident.bytes[8:]))
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        out = ctypes.c_void_p()
+        try:
+            if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) == 0 and out.value:
+                found = ctypes.wstring_at(out.value)
+                if found:
+                    return Path(found)
+        finally:
+            if out.value:
+                ole32.CoTaskMemFree(out)
+    except (OSError, AttributeError, ValueError):
+        pass
+    try:
+        kernel32 = ctypes.WinDLL("kernel32")
+        advapi32 = ctypes.WinDLL("advapi32")
+        userenv = ctypes.WinDLL("userenv")
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        userenv.GetUserProfileDirectoryW.argtypes = [
+            wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD),
+        ]
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+            return None
+        try:
+            size = wintypes.DWORD(0)
+            userenv.GetUserProfileDirectoryW(token, None, ctypes.byref(size))
+            if not size.value:
+                return None
+            buf = ctypes.create_unicode_buffer(size.value)
+            if userenv.GetUserProfileDirectoryW(token, buf, ctypes.byref(size)) and buf.value:
+                return Path(buf.value)
+        finally:
+            kernel32.CloseHandle(token)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
 def _real_settings_homes() -> "list[str]":
-    """This operator's live settings homes, derived from the account home and never from
-    `COORDINATOR_SETTINGS_HOME`, so an env override cannot hide the live tree."""
+    """This operator's live settings homes, derived from the account profile and never from
+    `COORDINATOR_SETTINGS_HOME`, HOME or USERPROFILE, so an env override cannot hide the live tree.
+    The forbid path, when set, is added to them, never substituted for them."""
     homes = []
     forbidden = os.environ.get(_FORBID_REAL_SETTINGS_HOME_ENV)
     if forbidden:
         homes.append(forbidden)
-    if os.name != "nt":
+    if _is_windows():
+        profile = _account_profile_dir()
+        if profile is None:
+            print(
+                "[door-install] account profile directory unavailable: the live settings homes are "
+                "not guarded on this run",
+                file=sys.stderr,
+            )
+        else:
+            homes.extend(str(profile / n) for n in _SETTINGS_DIR_NAMES)
+    else:
         try:
             import pwd
 
             account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
             homes.extend(str(account_home / n) for n in _SETTINGS_DIR_NAMES)
         except (KeyError, ImportError, OSError):
-            pass
-    elif not forbidden:
-        # No account-home database on Windows; a quarantined run names the live home through
-        # the forbid env above, so only an unquarantined run falls back to the profile.
-        try:
-            homes.extend(str(Path.home() / n) for n in _SETTINGS_DIR_NAMES)
-        except (RuntimeError, KeyError):
             pass
     return [os.path.normcase(os.path.realpath(h)) for h in homes]
 
@@ -286,6 +372,67 @@ def _refuse_live_bin_under_test(bin_dst: Path) -> None:
                 f"door_install: refusing to write {bin_dst}: it is under the live settings home "
                 f"{home} while a test or sandbox marker is set. Point bin_dst at tmp_path."
             )
+
+
+def _live_bin_identities() -> set:
+    """File identities of the regular files in each existing live settings bin."""
+    from coordinator_core.install import door_install_crossbin as crossbin
+
+    identities: set = set()
+    for home in _real_settings_homes():
+        for path in crossbin.regular_files(Path(home) / "bin"):
+            ident = crossbin.file_identity(path)
+            if ident is not None:
+                identities.add(ident)
+    return identities
+
+
+def _live_homes_unknown() -> bool:
+    """True on Windows when the account profile cannot be discovered, so no live settings home is known.
+    The forbid path never counts as a discovered live home."""
+    return _is_windows() and _account_profile_dir() is None
+
+
+def _refuse_live_alias_writes(paths) -> None:
+    """Raises `DoorInstallError` when a test or sandboxed run would write a name hardlinked to a file in
+    a live settings bin: writing through the name rewrites the live inode. Path-prefix checks miss it."""
+    if not _under_test_or_sandbox():
+        return
+    if _live_homes_unknown():
+        raise DoorInstallError(
+            "door_install: refusing to write: the live settings homes are unknown (both account-profile "
+            "lookups, SHGetKnownFolderPath and GetUserProfileDirectoryW, failed) while a test or sandbox "
+            "marker is set, so a write through a live alias cannot be ruled out."
+        )
+    from coordinator_core.install import door_install_crossbin as crossbin
+
+    live = _live_bin_identities()
+    if not live:
+        return
+    for path in paths:
+        if crossbin.file_identity(path) in live:
+            raise DoorInstallError(
+                f"door_install: refusing to write {path}: it is hardlinked to a file in a live settings "
+                "bin while a test or sandbox marker is set."
+            )
+
+
+def _refuse_outside_bound_roots(record: dict, roots) -> None:
+    """Raises `DoorInstallError` when a manifest names a destination outside `roots`: its `bin_dst`, an
+    entry name that escapes `bin_dst`, or a cross-bin member whose bin is not a bound root."""
+    bound = {os.path.normcase(os.path.realpath(r)) for r in roots}
+    recorded = os.path.normcase(os.path.realpath(record["bin_dst"]))
+    if recorded not in bound:
+        raise DoorInstallError(f"door_install: manifest bin {record['bin_dst']} is outside the bound roots")
+    for name in record.get("entries") or {}:
+        target = os.path.normcase(os.path.realpath(Path(record["bin_dst"]) / name))
+        if target != recorded and not target.startswith(recorded + os.sep):
+            raise DoorInstallError(f"door_install: manifest entry {name!r} resolves outside {record['bin_dst']}")
+    for rec in record.get("cross_bin") or []:
+        for member in rec["members"]:
+            parent = os.path.normcase(os.path.realpath(Path(member).parent))
+            if parent not in bound:
+                raise DoorInstallError(f"door_install: manifest member {member} is outside the bound roots")
 
 
 def rebuild_and_verify_prebuilt(
@@ -1045,6 +1192,70 @@ def read_forwarder_route() -> Optional[str]:
     return value.strip().lower() or None
 
 
+class _DisplacementRecorder(NamedTuple):
+    record: "Callable[[Path, Path], None]"
+    drop: "Callable[[Path], None]"
+
+
+# invariant: set only by `_run_apply` around `install_door`; while set, every rename-aside is
+# manifest-recorded and `_sweep_displaced_images` unlinks nothing.
+_displacement_recorder: "Optional[_DisplacementRecorder]" = None
+
+
+def _rename_aside(path: Path) -> Path:
+    """Renames `path` to a `.stale-<pid>-<ts>` sibling and returns that sibling.
+
+    Raises OSError when the rename fails. While `_displacement_recorder` is set the
+    displacement is recorded in the manifest as apply-owned.
+    """
+    path = Path(path)
+    displaced = path.with_name(f"{path.name}.stale-{os.getpid()}-{int(time.time())}")
+    os.replace(path, displaced)
+    recorder = _displacement_recorder
+    if recorder is not None:
+        try:
+            recorder.record(displaced, path)
+        except BaseException:
+            os.replace(displaced, path)
+            raise
+    return displaced
+
+
+def _drop_displacement(displaced: Path) -> None:
+    """Un-records a displacement the apply has already removed or moved back."""
+    recorder = _displacement_recorder
+    if recorder is not None:
+        recorder.drop(displaced)
+
+
+def _unlink_displaced(displaced: Path, dest: Path) -> bool:
+    """Unlinks a displaced stale image; False (with a note) when it stays mapped."""
+    try:
+        displaced.unlink()
+    except OSError:
+        print(
+            f"[door-install] could not remove displaced stale image {displaced} "
+            f"(likely still mapped by a running process) -- left for a later "
+            f"sweep; {dest.name} is current",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _drop_displacement_quietly(displaced: Path) -> None:
+    """Drops the record of an already-unlinked displacement; a failed manifest
+    write leaves a record whose file is gone, which restore tolerates."""
+    try:
+        _drop_displacement(displaced)
+    except (OSError, ValueError, KeyError) as exc:
+        print(
+            f"[door-install] removed displaced stale image {displaced} but could "
+            f"not update the install manifest: {exc}",
+            file=sys.stderr,
+        )
+
+
 def retire_native_images(bin_dst: Path, names: "Iterable[str]") -> "list[Path]":
     """Takes each `<name>.exe` at `bin_dst` out of PATHEXT's way. An image a
     running process maps cannot be unlinked, so it is renamed to a `.stale-`
@@ -1058,7 +1269,7 @@ def retire_native_images(bin_dst: Path, names: "Iterable[str]") -> "list[Path]":
             image.unlink()
         except OSError:
             try:
-                os.replace(image, image.with_name(f"{image.name}.stale-{os.getpid()}-{int(time.time())}"))
+                _rename_aside(image)
             except OSError:
                 print(f"[door-install] could not retire native image {image}", file=sys.stderr)
                 continue
@@ -1158,6 +1369,7 @@ def install_door(
     check_only: bool = False,
     launch_probe: Optional[LaunchProbe] = None,
     forwarder_route: Optional[str] = None,
+    record_degrade: bool = True,
 ) -> Path:
     """Installs the door at `bin_dst / DOOR_INSTALLED_NAME` plus its
     engine-root sidecar. Prefers the committed prebuilt binary (see
@@ -1199,6 +1411,9 @@ def install_door(
     other value probes the chosen image once before placing it. Either a `py`
     route or a Smart App Control block raises `DoorRouteDeclined` with the
     Python shim left as the bare name.
+
+    `record_degrade=False` keeps a Smart App Control decline out of the degrade
+    sink (the `--check-only` footprint simulation runs against a mirror).
 
     Returns the path to the installed (or verified) executable.
     """
@@ -1290,7 +1505,7 @@ def install_door(
                 return
             print(f"[door-install] {SAC_DIAGNOSIS}", file=sys.stderr)
             raise _decline_native_door(
-                bin_dst, f"launch probe saw a Smart App Control block ({detail})", degrade=True
+                bin_dst, f"launch probe saw a Smart App Control block ({detail})", degrade=record_degrade
             )
 
         # SELF-HEAL ON DRIFT (incident: the committed door.exe sat 11 days
@@ -1473,13 +1688,13 @@ def _link_over(source: Path, dest: Path) -> None:
     try:
         os.replace(tmp, dest)
     except OSError:
-        displaced = dest.with_name(f"{dest.name}.stale-{os.getpid()}-{int(time.time())}")
-        os.replace(dest, displaced)
+        displaced = _rename_aside(dest)
         os.replace(tmp, dest)
         try:
             displaced.unlink()
         except OSError:
-            pass
+            return
+        _drop_displacement_quietly(displaced)
 
 
 _NEVER_RELINKED = frozenset({door_build.SIDECAR_FILENAME, door_build.PYTHON_SIDECAR_FILENAME})
@@ -1679,9 +1894,8 @@ def install_named_forwarder(
         try:
             dest.unlink()
         except OSError:
-            displaced = dest.with_name(f"{dest.name}.stale-{os.getpid()}-{int(time.time())}")
             try:
-                os.replace(dest, displaced)
+                displaced = _rename_aside(dest)
             except OSError:
                 displaced = None
 
@@ -1691,15 +1905,8 @@ def install_named_forwarder(
         shutil.copy2(source, dest)
 
     if displaced is not None:
-        try:
-            displaced.unlink()
-        except OSError:
-            print(
-                f"[door-install] could not remove displaced stale image {displaced} "
-                f"(likely still mapped by a running process) -- left for a later "
-                f"sweep; {dest.name} is current",
-                file=sys.stderr,
-            )
+        if _unlink_displaced(displaced, dest):
+            _drop_displacement_quietly(displaced)
 
     return dest
 
@@ -1764,23 +1971,16 @@ def _replace_possibly_running_image(source: Path, dest: Path) -> None:
         if not dest.exists():
             raise
 
-    displaced = dest.with_name(f"{dest.name}.stale-{os.getpid()}-{int(time.time())}")
-    os.replace(dest, displaced)
+    displaced = _rename_aside(dest)
     try:
         shutil.copy2(source, dest)
     except BaseException:
         os.replace(displaced, dest)
+        _drop_displacement(displaced)
         raise
 
-    try:
-        displaced.unlink()
-    except OSError:
-        print(
-            f"[door-install] could not remove displaced stale image {displaced} "
-            f"(likely still mapped by a running process) -- left for a later "
-            f"sweep; {dest.name} is current",
-            file=sys.stderr,
-        )
+    if _unlink_displaced(displaced, dest):
+        _drop_displacement_quietly(displaced)
 
 
 def _sweep_displaced_images(bin_dst: Path) -> "list[Path]":
@@ -1808,7 +2008,7 @@ def _sweep_displaced_images(bin_dst: Path) -> "list[Path]":
     """
     bin_dst = Path(bin_dst)
     removed: "list[Path]" = []
-    if not bin_dst.is_dir():
+    if _displacement_recorder is not None or not bin_dst.is_dir():
         return removed
     for candidate in bin_dst.glob("*.stale-*"):
         try:
@@ -2260,9 +2460,33 @@ def main(argv: Optional[list] = None) -> int:
             "PM sign-off to touch the live one."
         )
     )
-    parser.add_argument("--bin-dst", type=Path, required=True, help="Destination bin directory.")
-    parser.add_argument("--engine-root", type=Path, required=True, help="Published engine root.")
-    parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--bin-dst", type=Path, help="Destination bin directory (required except with --undo).")
+    parser.add_argument("--engine-root", type=Path, help="Published engine root (required except with --undo).")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check-only", action="store_true",
+        help=(
+            "Print the footprint an --apply would have (paths written, slots relinked, "
+            "forwarders/.ps1 removed, mapped images renamed to .stale-), by running the "
+            "install against a throwaway mirror of the bin; writes nothing to the bin."
+        ),
+    )
+    mode.add_argument(
+        "--apply", action="store_true",
+        help=(
+            "Install (the default). First snapshots the bin to "
+            f"{_manifest_backup_prefix()}<UTC>/ and prints the manifest path; a failure "
+            "rolls back everything already changed."
+        ),
+    )
+    mode.add_argument(
+        "--undo", type=Path, metavar="MANIFEST",
+        help=(
+            "Restore the bin recorded in MANIFEST (the manifest.json an --apply printed): "
+            "every name back to its bytes, hardlink grouping and symlinks, or to absent. "
+            "Never touches the warm engine."
+        ),
+    )
     parser.add_argument(
         "--verify-reproducible", action="store_true",
         help="Also rebuild from source and hash-compare against the committed prebuilt.",
@@ -2277,7 +2501,20 @@ def main(argv: Optional[list] = None) -> int:
             "path the prebuilt was built with to compare like with like."
         ),
     )
+    parser.add_argument(
+        "--also-bin", type=Path, action="append", default=[], metavar="PATH",
+        help=(
+            "An extra bin directory to search for hardlink-group members outside --bin-dst "
+            "(repeatable). Both settings homes' bin directories are always searched."
+        ),
+    )
     args = parser.parse_args(argv)
+
+    if args.undo is not None:
+        return _run_undo(args.undo, args.bin_dst, args.also_bin)
+    if args.bin_dst is None or args.engine_root is None:
+        parser.error("--bin-dst and --engine-root are required unless --undo is given")
+    from coordinator_core.install import door_install_crossbin as crossbin
 
     if args.verify_reproducible:
         # `python_bin` is threaded through rather than left to default. Without
@@ -2303,16 +2540,329 @@ def main(argv: Optional[list] = None) -> int:
             )
             return 1
 
-    try:
-        dest = install_door(args.bin_dst, args.engine_root, check_only=args.check_only)
-    except DoorRouteDeclined as exc:
-        print(f"[door-install] {exc}")
+    others = crossbin.known_bin_dirs(args.bin_dst, args.also_bin)
+    groups = crossbin.discover_cross_bin_groups(args.bin_dst, others)
+
+    if args.check_only:
+        if _live_homes_unknown():
+            print(
+                "[door-install] live settings homes: unknown (account profile lookups "
+                "SHGetKnownFolderPath and GetUserProfileDirectoryW failed); check-only writes nothing"
+            )
+            print(
+                "[door-install] remedy: run from a normal interactive account session so the Windows "
+                "account profile resolves, then re-run --check-only; no footprint was simulated"
+            )
+            return 0
+        _print_check_footprint(args.bin_dst, args.engine_root, groups, others)
+        try:
+            dest = install_door(args.bin_dst, args.engine_root, check_only=True)
+        except DoorInstallError as exc:
+            print(f"[door-install] {exc}", file=sys.stderr)
+            return 1
+        print(f"[door-install] installed at {dest}")
         return 0
+    return _run_apply(args.bin_dst, args.engine_root, groups, others, args.also_bin)
+
+
+def _manifest_backup_prefix() -> str:
+    from coordinator_core.install.door_install_manifest import BACKUP_PREFIX
+
+    return BACKUP_PREFIX
+
+
+def _footprint_lines(footprint: dict, bin_dst: Path) -> "list[str]":
+    """Footprint counts plus one path line per write, relink and removal; a path whose image is
+    mapped (refuses a write open) is flagged as renamed aside."""
+    counts = footprint["counts"]
+    lines = [
+        f"[door-install] footprint: written={counts['written']} "
+        f"relinked={counts['relinked']} removed={counts['removed']}"
+    ]
+    for verb, key in (("write", "written"), ("relink", "relinked"), ("remove", "removed")):
+        for name in footprint[key]:
+            lines.append(f"[door-install]   {verb} {bin_dst / name}")
+    for name in sorted(set(footprint["written"]) | set(footprint["removed"])):
+        path = bin_dst / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            with open(path, "r+b"):
+                pass
+        except PermissionError:
+            # invariant: only Windows refuses a write to a mapped image; elsewhere a refusal is a mode/ownership fact.
+            cause = "mapped image" if sys.platform == "win32" else "write refused"
+            lines.append(f"[door-install]   rename-aside ({cause}) {path}.stale-<pid>-<ts>")
+        except OSError:
+            continue
+    return lines
+
+
+def _link_count(path: Path) -> int:
+    """Link count the filesystem reports for `path` (NumberOfLinks on NTFS, st_nlink on POSIX).
+    Module-level so tests seam it."""
+    return os.lstat(path).st_nlink
+
+
+def _cross_bin_problems(groups, bin_dst: Path, others=()) -> "list[str]":
+    """One line per reason apply must refuse, decided from metadata only: an outside member that is
+    not writable or sits on another volume, and any identity among `bin_dst`'s files whose reported
+    link count exceeds the names found across `bin_dst` and `others` (an unaccounted alias, even one
+    that formed no group)."""
+    from coordinator_core.install import door_install_crossbin as crossbin
+
+    bin_dst = Path(bin_dst)
+    problems = [f"{reason} {member}" for member, reason in crossbin.uncoverable(groups, bin_dst)]
+    inside: dict = {}
+    for path in crossbin.regular_files(bin_dst):
+        ident = crossbin.file_identity(path)
+        if ident is not None:
+            inside.setdefault(ident, []).append(path)
+    outside_count = {g.identity: len(g.outside) for g in groups}
+    for ident, paths in sorted(inside.items()):
+        try:
+            reported = _link_count(paths[0])
+        except OSError:
+            continue
+        found = len(paths) + outside_count.get(ident, 0)
+        if reported > found:
+            found += crossbin.residue_link_count(ident, [bin_dst, *others])
+        if reported > found:
+            problems.append(
+                f"unaccounted alias {ident[0]}:{ident[1]}: {reported - found} link(s) not found in known bins"
+            )
+    return problems
+
+
+def _cross_bin_members(groups, bin_dst: Path) -> "list[str]":
+    members: list = []
+    for g in groups:
+        members.extend(str(Path(bin_dst) / n) for n in g.in_bin)
+        members.extend(str(m) for m in g.outside)
+    return members
+
+
+def _cross_bin_lines(groups, bin_dst: Path, others=()) -> "list[str]":
+    lines = [
+        f"[door-install]   cross-bin group {g.identity[0]}:{g.identity[1]} ({len(g.in_bin)} in bin): "
+        + ", ".join(str(m) for m in g.outside)
+        for g in groups
+    ]
+    lines.extend(f"[door-install]   cross-bin group cannot be covered: {p}" for p in _cross_bin_problems(groups, bin_dst, others))
+    return lines
+
+
+def _print_check_footprint(bin_dst: Path, engine_root: Path, groups=(), others=()) -> None:
+    """Runs the install against a throwaway mirror of `bin_dst` and prints what it changed, then
+    the cross-bin hardlink groups `groups` and any that apply would refuse; the real bin is only read."""
+    from coordinator_core.install import door_install_manifest as manifest_mod
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    bin_dst = Path(bin_dst)
+    if not bin_dst.is_dir():
+        print(f"[door-install] footprint: {bin_dst} does not exist; an --apply would create it")
+        return
+    with managed_temp_dir("door-footprint-") as tmp:
+        sim = manifest_mod.mirror(bin_dst, tmp / "bin")
+        before = manifest_mod.fingerprint(sim)
+        try:
+            install_door(
+                sim, engine_root, launch_probe=lambda _image: (True, "check-only: probe skipped"), record_degrade=False
+            )
+        except DoorRouteDeclined:
+            pass
+        except (DoorInstallError, OSError, SystemExit) as exc:
+            print(f"[door-install] footprint unavailable: simulated install failed: {exc}")
+            return
+        footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(sim))
+    for line in _footprint_lines(footprint, bin_dst):
+        print(line)
+    for line in _cross_bin_lines(groups, bin_dst, others):
+        print(line)
+
+
+def _undo_command(manifest: Path, also_bin=()) -> str:
+    roots = "".join(f' --also-bin "{p}"' for p in also_bin)
+    return f'python -m coordinator_core.install.door_install --undo "{manifest}"{roots}'
+
+
+def _run_undo(manifest: Path, bin_dst: Optional[Path], also_bin=()) -> int:
+    from coordinator_core.install import door_install_manifest as manifest_mod
+
+    try:
+        record = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        recorded = Path(record["bin_dst"])
+        recorded_members = [m for rec in record.get("cross_bin") or [] for m in rec["members"]]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[door-install] cannot read manifest {manifest}: {exc}", file=sys.stderr)
+        return 1
+    if bin_dst is not None and os.path.normcase(os.path.realpath(bin_dst)) != os.path.normcase(os.path.realpath(recorded)):
+        print(f"[door-install] manifest {manifest} records bin {recorded}, not {bin_dst}", file=sys.stderr)
+        return 1
+    try:
+        from coordinator_core.install import door_install_crossbin as crossbin
+
+        bound = Path(bin_dst) if bin_dst is not None else recorded
+        _refuse_outside_bound_roots(record, [bound, *crossbin.known_bin_dirs(bound, also_bin)])
+        _refuse_live_bin_under_test(recorded)
+        for member in recorded_members:
+            _refuse_live_bin_under_test(Path(member))
+        _refuse_live_alias_writes(
+            [recorded / name for name in record.get("entries") or {}]
+            + crossbin.regular_files(recorded)
+            + [Path(m) for m in recorded_members]
+        )
+        count = manifest_mod.restore(manifest)
+    except manifest_mod.RestoreResidual as exc:
+        for kind, path in exc.residuals:
+            print(f"[door-install] undo: {kind} {path}")
+        return 3
+    except (DoorInstallError, manifest_mod.ManifestError, OSError) as exc:
+        print(f"[door-install] undo failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"[door-install] undo: restored {count} names")
+    return 0
+
+
+def _run_apply(bin_dst: Path, engine_root: Path, groups=(), others=(), also_bin=()) -> int:
+    from coordinator_core.install import door_install_manifest as manifest_mod
+
+    bin_dst, engine_root = Path(bin_dst), Path(engine_root)
+    try:
+        # invariant: every refusal install_door makes before writing runs here first, so a refused install leaves no backup dir.
+        if not is_engine_root(engine_root):
+            raise DoorInstallError(
+                f"door_install: {engine_root} is not a valid engine root "
+                "(no readable, non-empty coordinator_core/_engine_stamp)"
+            )
+        if is_scratch_engine_root(engine_root):
+            raise ScratchEngineRootRefused(
+                f"door_install: refusing to install from {engine_root}: it is inside a repo scratch/ dir"
+            )
+        _refuse_live_bin_under_test(bin_dst)
+        for group in groups:
+            for member in group.outside:
+                _refuse_live_bin_under_test(Path(member))
+        from coordinator_core.install import door_install_crossbin as crossbin
+
+        _refuse_live_alias_writes(
+            crossbin.regular_files(bin_dst) + [Path(m) for g in groups for m in g.outside]
+        )
+        problems = _cross_bin_problems(groups, bin_dst, others)
+        if problems:
+            raise DoorInstallError(
+                "refusing: cross-bin hardlink group cannot be covered: "
+                + "; ".join(problems)
+                + "; members: "
+                + ", ".join(_cross_bin_members(groups, bin_dst))
+            )
     except DoorInstallError as exc:
         print(f"[door-install] {exc}", file=sys.stderr)
         return 1
-    print(f"[door-install] installed at {dest}")
+    bin_dst.mkdir(parents=True, exist_ok=True)
+    manifest = manifest_mod.snapshot(bin_dst, cross_bin=groups)
+    before = json.loads(manifest.read_text(encoding="utf-8"))["fingerprint"]
+    undo = _undo_command(manifest, also_bin)
+    print(f"[door-install] manifest: {manifest}")
+    declined = False
+    dest = None
+    # invariant: the guard spans install, fingerprint, footprint and the durable applied mark; nothing after the mark rolls back.
+    global _displacement_recorder
+    _displacement_recorder = _DisplacementRecorder(
+        lambda stale, name: manifest_mod.record_displacement(manifest, stale, name),
+        lambda stale: manifest_mod.drop_displacement(manifest, stale),
+    )
+    try:
+        try:
+            dest = install_door(bin_dst, engine_root)
+        except DoorRouteDeclined as exc:
+            print(f"[door-install] {exc}")
+            declined = True
+        footprint = manifest_mod.footprint(before, manifest_mod.fingerprint(bin_dst))
+        manifest_mod.mark(manifest, "applied", footprint)
+    except BaseException as exc:
+        _displacement_recorder = None
+        _roll_back(manifest, undo, exc)
+        if isinstance(exc, DoorInstallError):
+            print(f"[door-install] {exc}", file=sys.stderr)
+            return 1
+        raise
+    finally:
+        _displacement_recorder = None
+    try:
+        for pruned in manifest_mod.prune(bin_dst, keep=manifest_mod.KEEP_APPLIED_BACKUPS, current=manifest.parent):
+            print(f"[door-install] pruned old backup {pruned}")
+    except Exception as exc:  # noqa: BLE001 -- the apply is committed; housekeeping never undoes it
+        print(f"[door-install] housekeeping failed ({exc!r}); install stays applied", file=sys.stderr)
+    try:
+        counts = footprint["counts"]
+        print(
+            f"[door-install] footprint: written={counts['written']} "
+            f"relinked={counts['relinked']} removed={counts['removed']}"
+        )
+        aliases = _non_target_aliases(groups, bin_dst, footprint)
+        for line in _alias_receipt_lines(aliases, footprint, bin_dst):
+            print(line)
+        print(f"[door-install] undo with: {undo}")
+        if not declined:
+            print(f"[door-install] installed at {dest}")
+    except Exception as exc:  # noqa: BLE001 -- the apply is committed; receipt printing never undoes it
+        print(f"[door-install] housekeeping failed ({exc!r}); install stays applied", file=sys.stderr)
     return 0
+
+
+def _non_target_aliases(groups, bin_dst: Path, footprint: dict) -> "list[tuple[Path, tuple]]":
+    """`(path, pre-apply identity)` for every name sharing a touched group's identity that the install
+    does not target: each outside-bin member, and each in-bin name the footprint neither wrote nor
+    relinked. Reads only; apply never unlinks, renames or retargets these."""
+    touched = set(footprint["written"]) | set(footprint["relinked"]) | set(footprint["removed"])
+    out: list = []
+    for g in groups:
+        out.extend((Path(bin_dst) / n, g.identity) for n in g.in_bin if n not in touched)
+        out.extend((Path(m), g.identity) for m in g.outside)
+    return sorted(out, key=lambda item: str(item[0]))
+
+
+def _alias_receipt_lines(aliases, footprint: dict, bin_dst: Path) -> "list[str]":
+    """One `non-target alias` line per alias, then the canonical-launch evidence: the in-bin names the
+    install wrote or relinked, with every alias path excluded."""
+    lines = [
+        f"[door-install]   non-target alias {path} (identity {ident[0]}:{ident[1]})" for path, ident in aliases
+    ]
+    excluded = {os.path.normcase(str(p)) for p, _ in aliases}
+    names = sorted(
+        n
+        for n in set(footprint["written"]) | set(footprint["relinked"])
+        if os.path.normcase(str(Path(bin_dst) / n)) not in excluded
+    )
+    lines.append(f"[door-install] canonical-launch evidence: {len(names)} name(s): {', '.join(names)}")
+    return lines
+
+
+def _roll_back(manifest: Path, undo: str, exc: BaseException) -> None:
+    """Marks the manifest failed and restores the snapshot; when the restore itself fails the
+    manifest stays and the undo command is printed."""
+    from coordinator_core.install import door_install_manifest as manifest_mod
+
+    try:
+        manifest_mod.mark(manifest, "failed")
+    except OSError:
+        pass
+    print(f"[door-install] install failed ({exc!r}); rolling back", file=sys.stderr)
+    try:
+        count = manifest_mod.restore(manifest)
+    except manifest_mod.RestoreResidual as residual:
+        for kind, path in residual.residuals:
+            print(f"[door-install] rollback residual: {kind} {path}", file=sys.stderr)
+        print(f"[door-install] rollback incomplete; finish with: {undo}", file=sys.stderr)
+        return
+    except BaseException as restore_exc:  # noqa: BLE001 -- the original failure still propagates
+        print(
+            f"[door-install] rollback failed ({restore_exc!r}); restore by hand with: {undo}",
+            file=sys.stderr,
+        )
+        return
+    print(f"[door-install] rolled back: restored {count} names", file=sys.stderr)
 
 
 if __name__ == "__main__":

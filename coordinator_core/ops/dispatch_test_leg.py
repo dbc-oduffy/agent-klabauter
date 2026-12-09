@@ -146,8 +146,12 @@ def _newer(a: Optional[dict], b: Optional[dict]) -> Optional[dict]:
     return b if when(b) > when(a) else a
 
 
-def _plan_test_targets(plan_file: Path) -> "list[str]":
-    """The plan's scoped test files: `writes:` paths of its `plan-tasks` spine that are test modules, in order."""
+def _plan_test_targets(plan_file: Path, root: Optional[Path] = None) -> "list[str]":
+    """The plan's scoped test files: `writes:` paths of its `plan-tasks` spine that are test modules, in order.
+
+    `plan_file` a run `manifest.json` (a no-op refire's review wave passes it) carries no spine: the targets
+    come from the plan its `resume.json` names (`resume_plan_rel`, resolved under `root`), else the manifest's own
+    `declared_test_targets`/`test_targets`, else the test modules among its `review_declared_paths` (the landed rows' paths)."""
     from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _is_test_path
     from coordinator_core.plan_completion_ledger import spine_writes
 
@@ -155,7 +159,86 @@ def _plan_test_targets(plan_file: Path) -> "list[str]":
         text = plan_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    return [p for p in spine_writes(text) if _is_test_path(p)]
+    if plan_file.suffix != ".json":
+        return [p for p in spine_writes(text) if _is_test_path(p)]
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return []
+    if not isinstance(doc, dict):
+        return []
+    base = root if root is not None else plan_file.parent
+    try:
+        resume = json.loads((plan_file.parent / "resume.json").read_text(encoding="utf-8"))
+        rel = resume.get("resume_plan_rel") if isinstance(resume, dict) else None
+        spine = [p for p in spine_writes((base / rel).read_text(encoding="utf-8", errors="replace")) if _is_test_path(p)] if isinstance(rel, str) and rel else []
+    except (OSError, ValueError):
+        spine = []
+    if spine:
+        return spine
+    for key in ("declared_test_targets", "test_targets"):
+        held = [t for t in doc.get(key) or [] if isinstance(t, str) and t] if isinstance(doc.get(key), list) else []
+        if held:
+            return held
+    declared = doc.get("review_declared_paths")
+    return [p for p in declared if isinstance(p, str) and _is_test_path(p)] if isinstance(declared, list) else []
+
+
+#: Bound on one measuring subprocess, in seconds.
+_LEG_TIMEOUT_S = 1800
+
+
+def _matches_head(root: Path, targets: "list[str]") -> bool:
+    """True when every named test file exists and equals HEAD (no dirty or untracked difference)."""
+    if not targets or not all((root / t).is_file() for t in targets):
+        return False
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--", *targets], capture_output=True, text=True,
+            timeout=60, **no_console_creationflags(),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    if done.returncode != 0 or done.stdout.strip():
+        return False
+    try:
+        tracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", *targets], capture_output=True, text=True,
+            timeout=60, **no_console_creationflags(),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return tracked.returncode == 0
+
+
+def _subprocess_leg(root: Path, plan_file: Path, targets: "list[str]") -> dict:
+    """Measure `targets` with `test_leg_run` and return its result object; a failed or unreadable run raises."""
+    import sys
+
+    out = plan_file.parent / "test-leg.measure.json"
+    out.unlink(missing_ok=True)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(root), "--out", str(out), "--", *targets],
+            capture_output=True, text=True, timeout=_LEG_TIMEOUT_S, cwd=str(root), **no_console_creationflags(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"test_leg_run timed out after {exc.timeout}s") from exc
+    result = json.loads(out.read_text(encoding="utf-8"))
+    if not isinstance(result, dict):
+        raise ValueError(f"test_leg_run wrote no result object (exit {done.returncode})")
+    return result
+
+
+#: The measuring door of the matched-head leg; a test swaps it for a recorded result.
+_RUN_LEG = _subprocess_leg
+
+
+def _record_matched_head_leg(plan_file: Path, result: dict) -> dict:
+    """Write the run's `test-leg.json` (the record `_worker_leg_record` reads) from the matched-head `result`."""
+    stamped = {**result, "measured_at": datetime.now(timezone.utc).isoformat()}
+    atomic_write_bytes(plan_file.parent / _WORKER_LEG_FILE, json.dumps(stamped, indent=2).encode("utf-8"))
+    return {"test_verdict": stamped.get("status_after", stamped.get("status"))}
 
 
 def _measure_command(targets: "list[str]") -> str:
@@ -193,10 +276,24 @@ def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
     base_at = _committed_at(root, sha)
     record = _newer(latest_tests_record(root, plan_id, base_at), _worker_leg_record(plan_file, root, base_at))
     judged = _judge(record)
+    leg_reason = None
+    if judged is None and plan_file.name == "manifest.json":
+        targets = _plan_test_targets(plan_file, root)
+        from coordinator_core.ops.dispatch_emit.refire_noop import matched_head_leg
+
+        leg = matched_head_leg(
+            {"id": plan_id}, outcome="DONE", edited_paths=[], matches_head=_matches_head(root, targets), targets=targets,
+            run_leg=lambda t: _RUN_LEG(root, plan_file, t), record_verdict=lambda r: _record_matched_head_leg(plan_file, r),
+        )
+        if leg["ran"]:
+            record = _newer(latest_tests_record(root, plan_id, base_at), _worker_leg_record(plan_file, root, base_at))
+            judged = _judge(record)
+        else:
+            leg_reason = leg["reason"]
     if judged is None:
         why = ("no recorded test verdict newer than the run base" if record is None
                else "the recorded test verdict carries no measurement")
-        raise _measure_refusal(plan_id, _plan_test_targets(plan_file), why)
+        raise _measure_refusal(plan_id, _plan_test_targets(plan_file, root), why + (f" (matched-head leg: {leg_reason})" if leg_reason else ""))
     verdict, findings, note = judged
     return {
         "sidecar_path": _write_sidecar(root, plan_id, sha, verdict, findings, note),

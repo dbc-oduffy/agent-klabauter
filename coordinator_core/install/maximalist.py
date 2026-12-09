@@ -1006,6 +1006,46 @@ class _Orchestrator:
         self.skip_records.append((phase, reason, mandatory))
 
 
+def resolver_family_skip_line(cause: str, engine_root: "Optional[Path]") -> str:
+    """The named line printed when install-substrate leaves the resolver family uninstalled."""
+    from coordinator_core.install.resolver_family import remedy_command
+
+    return (
+        f"install-substrate did not install the resolver family: {cause}; "
+        f"remedy: {remedy_command(engine_root)}"
+    )
+
+
+def _announce_resolver_family_skip(cause: str) -> None:
+    """Print `resolver_family_skip_line` to stderr, resolving the engine root when possible."""
+    print(resolver_family_skip_line(cause, _resolve_engine_root_or_none()), file=sys.stderr)
+
+
+def _resolve_engine_root_or_none() -> "Optional[Path]":
+    """The resolved engine root, or None when it cannot be resolved."""
+    try:
+        from coordinator_core.engine_root import coordinator_engine_root_with_class
+
+        root, _cls = coordinator_engine_root_with_class()
+        return Path(root) if root else None
+    except Exception:  # noqa: BLE001 -- callers must proceed when the root is unresolvable
+        return None
+
+
+def resolver_family_gap_cause(
+    bin_dir: Path, *, is_windows: bool, engine_root: "Optional[Path]" = None
+) -> "Optional[str]":
+    """A cause string naming every expected (name, form) absent from `bin_dir`, or None when complete.
+    Names `engine_root` does not serve are not expected (their `.exe` is retired by design)."""
+    from coordinator_core.install.resolver_family import expected_names, missing_forms
+
+    missing = missing_forms(bin_dir, expected_names(engine_root), is_windows=is_windows)
+    if not missing:
+        return None
+    listing = ", ".join(f"{m.name}{m.form}" for m in missing)
+    return f"install-substrate returned success but {bin_dir} lacks: {listing}"
+
+
 def _defender_offer(check_only: bool, non_interactive: bool, orch: _Orchestrator) -> None:
     """Phase 3 Step 1c -- Windows Defender process-exclusion offer.
 
@@ -1776,7 +1816,24 @@ def _run_body(
         substrate_rc = _substrate.run(setup_only=False, check_only=check_only)
     except _substrate.SubstrateFatalError as exc:
         print(str(exc), file=sys.stderr)
+        _announce_resolver_family_skip(str(exc))
         substrate_rc = 1
+    except Exception as exc:  # noqa: BLE001 -- name the skipped family, then let the failure propagate
+        _announce_resolver_family_skip(f"install-substrate raised {type(exc).__name__}: {exc}")
+        raise
+    else:
+        if substrate_rc != 0:
+            _announce_resolver_family_skip(
+                f"install-substrate exited {substrate_rc} before installing the family (see its stderr above)"
+            )
+        elif not check_only:
+            _gap = resolver_family_gap_cause(
+                settings_home() / "bin",
+                is_windows=_is_windows_host(),
+                engine_root=_resolve_engine_root_or_none(),
+            )
+            if _gap:
+                _announce_resolver_family_skip(_gap)
     if substrate_rc != 0:
         print(file=sys.stderr)
         print(

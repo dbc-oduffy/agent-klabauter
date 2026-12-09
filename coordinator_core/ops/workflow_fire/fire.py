@@ -823,7 +823,7 @@ _LOG_SCAN_WINDOW_BYTES = 64 * 1024
 #: and re-stamped -- which is how a record settled by an earlier version
 #: picks up a field that version never wrote, without a migration pass and
 #: without re-reading its log on every subsequent sweep.
-_ANNOTATION_VERSION = 7
+_ANNOTATION_VERSION = 8
 
 _STALENESS_NOTE = (
     "`state`, `exit_code` and `outcome` are only valid as of `status_checked_at` -- "
@@ -1037,6 +1037,89 @@ def _not_landed_basis(record: dict) -> Optional[str]:
     return None
 
 
+def _landing_sha(record: dict) -> Optional[str]:
+    """The record's own landing sha (``landing.sha``), else ``None``."""
+    landing = record.get("landing")
+    if isinstance(landing, dict) and landing.get("sha") and landing.get("committed") is not False:
+        return str(landing["sha"])
+    return None
+
+
+def _result_object(envelope: Optional[dict]) -> dict:
+    """The workflow's return value when the driver's terminal ``result`` is a JSON object, else ``{}``."""
+    result = (envelope or {}).get("result")
+    if isinstance(result, dict):
+        return result
+    if isinstance(result, str):
+        text = result.strip()
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(text[start:end + 1])
+            except ValueError:
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _segment_halts(record: dict, envelope: Optional[dict]) -> tuple:
+    """``(entries, next_action)``: the durable ``segment_halts`` of the run, from the fire record, else its run-stage, else the workflow's return value in the terminal envelope; ``([], None)`` when none."""
+    sources = [record]
+    run_id, repo_root = record.get("run_id"), record.get("repo_root")
+    if run_id and repo_root:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+        stage = read_run_stage(Path(repo_root), run_id)
+        if isinstance(stage, dict):
+            sources.append(stage)
+    sources.append(_result_object(envelope))
+    for source in sources:
+        entries = source.get("segment_halts")
+        if isinstance(entries, list):
+            entries = [e for e in entries if isinstance(e, dict) and not e.get("skipped")] or [
+                e for e in entries if isinstance(e, dict)]
+            if entries:
+                return entries, source.get("next_action")
+    return [], None
+
+
+def _tool_gate_halt(record: dict, envelope: Optional[dict]) -> Optional[dict]:
+    """The `segment_halts` entry of a nested tool gate that returned `ok: false`, else None.
+
+    The gate result is the workflow's return value itself or its `tool_gate` member. A refusal is landed through
+    `minted_bound.halt_on_tool_gate_refusal` (halted marker, minted entry and token cleared) and the entry carries
+    the typed refusal's message; an unlanded marker write never hides the refusal."""
+    result = _result_object(envelope)
+    gate = result.get("tool_gate") if isinstance(result.get("tool_gate"), dict) else result
+    run_id, repo_root = record.get("run_id"), record.get("repo_root")
+    from coordinator_core.ask_spool import minted_bound
+
+    refusal = minted_bound.tool_gate_refusal(gate)
+    if refusal is None:
+        return None
+    message = str(refusal.get("message", ""))
+    if run_id and repo_root:
+        try:
+            minted_bound.halt_on_tool_gate_refusal(Path(repo_root), run_id, gate)
+        except Exception:  # noqa: BLE001 - the outcome below still reports the refusal
+            pass
+    return {"segment": "tool-gate", "leg": "tool-gate", "halted": minted_bound.HALT_TOOL_GATE_REFUSED,
+            "decision_required": [message]}
+
+
+def _segment_halt_basis(halts: list, next_action: object, landed_basis: str) -> str:
+    """Basis text naming each halted segment, its halt kind and the remedy."""
+    named = ", ".join(
+        f"{h.get('segment') or h.get('leg') or '?'}"
+        + (f" ({h['halted']})" if h.get("halted") else "")
+        for h in halts
+    )
+    basis = f"a nested segment halted and nothing landed: {named}; {landed_basis}"
+    if next_action:
+        basis += f"; remedy: {json.dumps(next_action, sort_keys=True) if not isinstance(next_action, str) else next_action}"
+    return basis
+
+
 def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -> dict:
     """Start a minted-unfired chained child once through ``fire_workflow``: ``{started: True}`` (plus ``already_live`` when a
     live owner holds it, never fired twice), else ``{started: False, start_error: <class>}`` with the handoff left as the fallback.
@@ -1071,8 +1154,9 @@ def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -
 
 
 def _chained_stamp(record: dict) -> Optional[dict]:
-    """``{child_run_id, started, start_handoff}`` when the record's run chained to a pending child run (live or minted-unfired), else None.
-    A minted-unfired child is started here; ``start_handoff`` stays on the stamp as the fallback when the start failed.
+    """``{child_run_id, due: True, started, start_handoff}`` when the record's run chained to a pending child run (live or minted-unfired), else None.
+    Records only; it never starts the child (``start_due_chained_child`` does, from the finalizer/watchdog). ``started`` carries
+    forward from the prior stamp so a re-read keeps the once-per-parent mark.
     Never raises: a lookup failure reads as "no child", its exception class is stamped on the record as ``chained_lookup_error``."""
     run_id = record.get("run_id")
     repo_root = record.get("repo_root")
@@ -1085,17 +1169,42 @@ def _chained_stamp(record: dict) -> Optional[dict]:
         if not child:
             return None
         handoff = minted_run.chain_start_handoff(Path(repo_root), child)
-        stamp = {"child_run_id": child, **_start_chained_child(Path(repo_root), child, handoff)}
-        if not stamp["started"]:
-            stamp["start_handoff"] = handoff
+        prior = record.get("chained")
+        prior = prior if isinstance(prior, dict) and prior.get("child_run_id") == child else {}
+        stamp = {"child_run_id": child, "due": True, "started": bool(prior.get("started")), "start_handoff": handoff}
+        for key in ("already_live", "fire_id", "start_error"):
+            if key in prior:
+                stamp[key] = prior[key]
         return stamp
     except Exception as exc:
         record["chained_lookup_error"] = type(exc).__name__
         return None
 
 
+def start_due_chained_child(repo_root: Path, record: dict) -> Optional[dict]:
+    """Start the record's due, unstarted chained child once through ``fire_workflow`` and return the updated ``chained`` stamp
+    (``started``, plus ``fire_id``/``already_live``, or ``start_error`` with ``start_handoff`` kept); None when nothing is due.
+    The caller holds the record lock and persists the stamp. Never raises."""
+    try:
+        stamp = record.get("chained")
+        if not isinstance(stamp, dict) or not stamp.get("due") or stamp.get("started"):
+            return None
+        child = stamp.get("child_run_id")
+        if not child:
+            return None
+        result = _start_chained_child(Path(repo_root), child, stamp.get("start_handoff"))
+        updated = {**stamp, **result}
+        if updated.get("started"):
+            updated.pop("start_error", None)
+        else:
+            updated.pop("fire_id", None)
+        return updated
+    except Exception as exc:
+        return {**(record.get("chained") or {}), "started": False, "start_error": type(exc).__name__}
+
+
 def _classify_outcome(record: dict) -> tuple:
-    """Classify a fire as ``clean`` / ``chained`` / ``not_landed`` / ``failed`` / ``denied`` /
+    """Classify a fire as ``clean`` / ``chained`` / ``not_landed`` / ``halted`` / ``failed`` / ``denied`` /
     ``truncated`` / ``unknown`` from the child's own log, returning ``(outcome, basis, driver_session_id,
     failure_subtype)``.
 
@@ -1118,6 +1227,8 @@ def _classify_outcome(record: dict) -> tuple:
     a clean envelope (see ``fire_status``'s docstring for that separate,
     still-live hazard). ``not_landed`` is a would-be ``clean`` whose record
     carries a ``run_id`` and whose run-stage is absent or not ``landed``.
+    ``halted`` is a not-landed fire whose durable ``segment_halts`` hold an entry: the annotation reports a
+    nonzero ``exit_code`` (the driver's own stays in ``driver_exit_code``) and the basis names the segment and remedy.
 
     The session id and failure subtype are ``None`` whenever no envelope was
     recovered (or, for the subtype, when the envelope reported no error).
@@ -1148,11 +1259,21 @@ def _classify_outcome(record: dict) -> tuple:
                 basis += f", errors={errors!r}"
             return "failed", basis, session_id, subtype
         landed_basis = _not_landed_basis(record)
+        halts, halt_next = _segment_halts(record, envelope)
+        gate_halt = _tool_gate_halt(record, envelope)
+        if gate_halt is not None:
+            halts = [gate_halt, *halts]
+            halt_next = halt_next or "; ".join(gate_halt["decision_required"])
+            landed_basis = landed_basis or "the nested tool gate refused: " + "; ".join(gate_halt["decision_required"])
+        if halts and not landed_basis and not record.get("run_id") and not _landing_sha(record):
+            landed_basis = "the driver exited cleanly but the record carries no landing sha"
         if landed_basis:
             chained = _chained_stamp(record)
             if chained:
                 record["chained"] = chained
                 return "chained", f"{landed_basis}; the sizing chained to child run {chained['child_run_id']}", session_id, None
+            if halts:
+                return "halted", _segment_halt_basis(halts, halt_next, landed_basis), session_id, None
             lookup_error = record.pop("chained_lookup_error", None)
             if lookup_error:
                 landed_basis += f"; the chained-child lookup raised {lookup_error}"
@@ -1202,7 +1323,10 @@ def _annotate_record(record: dict) -> dict:
     outcome_now = annotated.get("outcome")
     # An ``unknown`` computed while the run was live is NOT settled once the record reads
     # ``exited``: the transition must classify from the log, else it stays unknown forever.
-    settled = outcome_now in ("clean", "chained", "not_landed", "failed", "truncated", "denied") or (
+    if outcome_now == "landed-verify-indeterminate" and annotated.get("state") == "exited":
+        annotated["_annotation_version"] = _ANNOTATION_VERSION
+        return annotated
+    settled = outcome_now in ("clean", "chained", "not_landed", "halted", "failed", "truncated", "denied") or (
         outcome_now == "unknown"
         and annotated.get("state") == "exited"
         and annotated.get("outcome_basis") != _NOT_ENDED_BASIS
@@ -1213,6 +1337,12 @@ def _annotate_record(record: dict) -> dict:
         outcome, basis, driver_session_id, failure_subtype = _classify_outcome(annotated)
         annotated["outcome"] = outcome
         annotated["outcome_basis"] = basis
+        if outcome == "halted":
+            annotated.setdefault("driver_exit_code", annotated.get("exit_code"))
+            if annotated.get("exit_code") in (0, None):
+                annotated["exit_code"] = 1
+        elif "driver_exit_code" in annotated:
+            annotated["exit_code"] = annotated.pop("driver_exit_code")
         if driver_session_id:
             annotated["driver_session_id"] = driver_session_id
         if failure_subtype:
@@ -1317,8 +1447,8 @@ _HEADLESS_WARNING = (
 
 
 REFIRE_HINT = (
-    "this digest's fire already ended; to start a new fire of the same script after an engine fix, "
-    "repeat workflow.fire with refire: true"
+    "this digest's fire already ended; to start a new fire of the same script (after an engine fix or a "
+    "cleared halt cause), repeat workflow.fire with refire: true through coordinator-invoke"
 )
 
 

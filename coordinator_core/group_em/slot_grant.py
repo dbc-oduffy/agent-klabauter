@@ -9,8 +9,14 @@ NEGATIVE SPEC:
 
   - The issuer is the CALLING session (``core.resolve_session_id``), never an argument. Issue
     refuses unless that sid is the verified, live box holder (``nomination.box_holder``).
-  - The reader names ONE path under the CURRENT verified live holder's key. No glob, no scan, no
-    spawn. A displaced or departed holder's grants stop authorizing with no revocation sweep.
+  - The reader names the grant path under the CURRENT verified live holder's key and that grant's
+    receipt path. No glob, no scan, no spawn. A displaced or departed holder's grants stop
+    authorizing with no revocation sweep, receipt or not.
+  - ``slot_id`` is echoed on the holder's START line (``admission_post.post``) as an audit field the
+    Group EM reads from the admission ledger; no in-process reader compares it to the grant.
+    Receipts of expired grants are swept on the grantee's next issue.
+  - A receipt (``slot-receipts/<grantee>/<slot_id>.json``) is written only by the grantee's own
+    session on its first read, first write wins. An observer never plants one.
   - Fail closed: any error, malformed record, or unresolvable sid reads UNGRANTED. ``check`` never
     raises.
   - ``expires_at - issued_at`` above ``TTL_CEILING_MINUTES`` reads UNGRANTED.
@@ -21,7 +27,9 @@ NEGATIVE SPEC:
 from __future__ import annotations
 
 import json
+import os
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -51,6 +59,9 @@ SCHEMA_VERSION = 1
 KIND = "group-em-slot-grant"
 TTL_DEFAULT_MINUTES = 60
 TTL_CEILING_MINUTES = 240
+#: Seconds after the grantee's first observation of a grant during which its slot may still start.
+START_WINDOW_S = 900
+RECEIPT_KIND = "group-em-slot-receipt"
 
 RUN_INVALID = "RUN_INVALID"
 PEAK_INVALID = "PEAK_INVALID"
@@ -66,6 +77,80 @@ def _grants_dir(directory: Optional[Path]) -> Path:
 
 def _grant_path(issuer_sid: str, grantee_sid: str, run: str, directory: Optional[Path]) -> Path:
     return _grants_dir(directory) / issuer_sid / f"{grantee_sid}.{run}.json"
+
+
+def _receipt_path(grantee_sid: str, slot_id: str, directory: Optional[Path]) -> Path:
+    return _grants_dir(directory).parent / "slot-receipts" / grantee_sid / f"{slot_id}.json"
+
+
+def _drop_receipt(record: object, directory: Optional[Path]) -> None:
+    """Best-effort unlink of the receipt belonging to ``record``'s slot id."""
+    try:
+        if isinstance(record, dict) and _safe_sid(record.get("slot_id")) and _safe_sid(record.get("grantee_session_id")):
+            _receipt_path(record["grantee_session_id"], record["slot_id"], directory).unlink()
+    except Exception:
+        pass
+
+
+def _sweep_receipts(grantee_sid: str, current: float, directory: Optional[Path]) -> None:
+    """Best-effort unlink of ``grantee_sid``'s receipts no grant can still honor (received more than
+    ``TTL_CEILING_MINUTES * 60 + START_WINDOW_S`` ago, or unreadable). Never raises."""
+    try:
+        folder = _receipt_path(grantee_sid, "x", directory).parent
+        for path in folder.glob("*.json"):
+            try:
+                received = _parse_iso(json.loads(path.read_text(encoding="utf-8")).get("received_at"))
+            except Exception:
+                received = None
+            if received is None or current > received + TTL_CEILING_MINUTES * 60 + START_WINDOW_S:
+                path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _record_receipt(grantee_sid: str, slot_id: str, current: float, directory: Optional[Path]) -> None:
+    """Write the grantee's first-observation receipt once (O_EXCL; an existing file wins). Never raises."""
+    path = _receipt_path(grantee_sid, slot_id, directory)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": RECEIPT_KIND,
+            "slot_id": slot_id,
+            "grantee_session_id": grantee_sid,
+            "received_at": _iso(current),
+        }
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except Exception:
+        return
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write((json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+    except Exception:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _read_receipt(grantee_sid: str, slot_id: str, directory: Optional[Path]) -> tuple[bool, Optional[float]]:
+    """``(valid, received_at)``: ``(True, None)`` when no receipt exists, ``(False, None)`` when malformed."""
+    try:
+        data = json.loads(_receipt_path(grantee_sid, slot_id, directory).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True, None
+    except (OSError, ValueError):
+        return False, None
+    if not (
+        isinstance(data, dict)
+        and data.get("schema_version") == SCHEMA_VERSION
+        and data.get("kind") == RECEIPT_KIND
+        and data.get("slot_id") == slot_id
+        and data.get("grantee_session_id") == grantee_sid
+    ):
+        return False, None
+    received = _parse_iso(data.get("received_at"))
+    return (received is not None), received
 
 
 def issue_slot_grant(
@@ -115,6 +200,7 @@ def issue_slot_grant(
         "grantee_session_id": grantee_sid,
         "grantee_name": row.name if row is not None else "",
         "run": run,
+        "slot_id": uuid.uuid4().hex,
         "declared_peak_mb": peak,
         "box_id": box_registry.local_box_id(),
         "issued_at": _iso(issued),
@@ -123,7 +209,13 @@ def issue_slot_grant(
     }
     target = _grant_path(sid, grantee_sid, run, directory)
     target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        previous = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = None
     atomic_write_bytes(target, (json.dumps(record, indent=2) + "\n").encode("utf-8"))
+    _drop_receipt(previous, directory)
+    _sweep_receipts(grantee_sid, issued, directory)
     return IssueResult(True, "issued", record)
 
 
@@ -139,10 +231,16 @@ def revoke_slot_grant(grantee: str, run: str, *, directory: Optional[Path] = Non
         return IssueResult(False, GRANTEE_UNRESOLVED, None)
     if not _safe_sid(run):
         return IssueResult(False, RUN_INVALID, None)
+    path = _grant_path(sid, grantee_sid, run, directory)
     try:
-        _grant_path(sid, grantee_sid, run, directory).unlink()
+        previous = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = None
+    try:
+        path.unlink()
     except FileNotFoundError:
         return IssueResult(True, "absent", None)
+    _drop_receipt(previous, directory)
     return IssueResult(True, "revoked", None)
 
 
@@ -155,7 +253,10 @@ def check_slot_grant(
 ) -> tuple[bool, Optional[dict]]:
     """``(granted, record)``: does the current live verified box holder's grant name ``session_id``
     for ``run``? ``record`` is the parsed grant whenever one was read, granted or not. With
-    ``peak_mb`` given the grant's ``declared_peak_mb`` must cover it. Reads one path; never raises."""
+    ``peak_mb`` given the grant's ``declared_peak_mb`` must cover it. A grant with a ``slot_id`` stays
+    valid until ``max(expires_at, received_at + START_WINDOW_S)``, ``received_at`` being the grantee's
+    first read (first read within ``TTL_CEILING_MINUTES`` of issue); a grant without one keeps the
+    nominal window. Only the grantee's own session writes the receipt. Never raises."""
     try:
         if not _safe_sid(session_id) or not _safe_sid(run):
             return False, None
@@ -173,6 +274,27 @@ def check_slot_grant(
             return False, None
         current = time.time() if now is None else now
         issued, expires = _parse_iso(record.get("issued_at")), _parse_iso(record.get("expires_at"))
+        ceiling_s = TTL_CEILING_MINUTES * 60
+        slot_id = record.get("slot_id")
+        window_ok = issued is not None and expires is not None and issued <= current < expires
+        if slot_id is not None and issued is not None and expires is not None:
+            if not _safe_sid(slot_id) or not (issued <= current < issued + ceiling_s):
+                window_ok = False
+            else:
+                if core.resolve_session_id() == session_id:
+                    _record_receipt(session_id, slot_id, current, directory)
+                receipt_ok, received = _read_receipt(session_id, slot_id, directory)
+                if not receipt_ok:
+                    window_ok = False
+                elif received is None:
+                    window_ok = issued <= current < expires
+                else:
+                    effective = max(expires, received + START_WINDOW_S)
+                    window_ok = (
+                        issued <= received < issued + ceiling_s
+                        and received <= current < effective
+                        and effective - received <= ceiling_s
+                    )
         ok = (
             record.get("schema_version") == SCHEMA_VERSION
             and record.get("kind") == KIND
@@ -182,10 +304,8 @@ def check_slot_grant(
             and _box_ok(record)
             and valid_peak_mb(record.get("declared_peak_mb")) is not None
             and (peak_mb is None or record["declared_peak_mb"] >= peak_mb)
-            and issued is not None
-            and expires is not None
-            and issued <= current < expires
-            and expires - issued <= TTL_CEILING_MINUTES * 60
+            and window_ok
+            and expires - issued <= ceiling_s
             and session_live(session_id)
         )
         return bool(ok), record

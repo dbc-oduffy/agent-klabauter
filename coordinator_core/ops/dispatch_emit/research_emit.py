@@ -39,8 +39,9 @@ from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_route
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
-    FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs,
+    FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs, ResearchRouteIneligible,
 )
+from coordinator_core.ops.dispatch_emit.research_eligibility import FALLBACK_ROUTE, NO_PIPELINE_REASON, eligible_pipelines
 
 __all__ = ["bind_seed_briefs", "REPO_PIPELINE", "REPO_COMPARE_PIPELINE", "bind_repo_targets", "compare_output", "ASK_FILE", "BRIEF_FILE", "CORPUS_DEFAULT_LISTS", "LIST_KEY_SHAPES", "corpus_default_lists", "list_key_refusals", "MAX_SLUG_LEN", "multi_ask_preamble", "normalize_scout_questions", "notebook_slot_map", "notebooks_roster", "probe_allowlist", "ask_digest", "run_id_for", "WEBSEARCH_BUDGET", "live_research_runs", "websearch_budget_warning", "bind_context", "bind_output_paths", "claims_output", "gate_notebooklm", "halt_legs", "scout_slugs", "segments_for", "write_ask", "research_block"]
 
@@ -1141,9 +1142,9 @@ def segments_for(
     seed_briefs = {**(seed_briefs or {}), **(gap_briefs or {})}
     shaped_flags = shape.get("flags") or {}
     segments: list[tuple[str, PipelineInputs]] = []
-    pipelines = [p for p in shape["pipelines"] if not (ue_route and p == "web")]
+    pipelines = eligible_pipelines(shape, ue_route)
     if not pipelines:
-        raise PipelineEmitRefused(["UE repo research composes no web pipeline, and the shape names no other"])
+        raise ResearchRouteIneligible([NO_PIPELINE_REASON], FALLBACK_ROUTE)
     for pipeline in pipelines:
         flags: dict[str, str | bool] = dict(shaped_flags.get(pipeline) or {})
         lists: dict[str, tuple] = {}

@@ -411,8 +411,10 @@ function _handoffOf(result) {
 const MAX_CHAIN_HOPS = 2;
 async function _chainHop(child, firstHandoff, firstRun) {
   const named = (v) => typeof v === 'string' && v !== '';
-  const seen = [child.run_id];
-  if (named(firstRun)) seen.push(firstRun);
+  // Trap: seen holds the runs actually started; a first leg started under another id (a recompose) leaves the child's minted id unstarted, so a hop naming it is a fresh run.
+  const seen = [named(firstRun) ? firstRun : child.run_id];
+  // Trap: a later hop naming the child's own first-leg run is a resume of that child, once; a run named again after its resume (or any other started run) still fails by name.
+  const resumedRuns = [];
   let startedRun = firstRun || true;
   let parentId = child.run_id;
   let handoff = firstHandoff;
@@ -432,22 +434,32 @@ async function _chainHop(child, firstHandoff, firstRun) {
     // Trap: without chain_parent the emit rebinds the sibling sizing to the child's own run id, which _emitRefusal refuses as not fresh. A hand-off's own chain_parent wins.
     let emitted;
     if (typeof _re === 'string' && _re !== '') return fail('emit failed: ' + _re);
-    if (named(_rp)) {
+    // Trap: a carried path naming a run already started in this chain (the gate resent the child's own run) is never started; the hop emits its own chained run, and an emit naming a started run again still fails below.
+    const selfNamed = named(_rp) && seen.indexOf(_pathRunId(_rp)) !== -1;
+    const selfWhy = selfNamed ? 'chain emit reply path run id ' + JSON.stringify(_pathRunId(_rp)) + ' is not a fresh run id; the hop emit did not yield a fresh run: ' : '';
+    if (named(_rp) && !selfNamed) {
       emitted = { path: _rp, run_id: _pathRunId(_rp) || (named(_rr) ? _rr : ''), fire_args: (_rf !== null && typeof _rf === 'object') ? _rf : {} };
     } else {
       try {
         emitted = await _emitLeg(child, { chain_parent: parentId, ...params, __LAUNCHER_PARAM__: true }, (hopNo === 1 ? 'chain-emit-' : 'chain-emit-' + hopNo + '-') + child.run_id);
       } catch (e) {
-        return fail('emit threw: ' + String(e && e.message ? e.message : e));
+        return fail(selfWhy + 'emit threw: ' + String(e && e.message ? e.message : e));
       }
     }
     const emitHalt = _nestedHalt(emitted, 'chain-emit');
     if (emitHalt !== null) return { run_id: child.run_id, status: 'halted', result: { halted_by: emitHalt } };
     emitted = _handoffScript(emitted);
     const refusal = _emitRefusal(child, emitted, startedRun);
-    if (refusal !== null) return fail(refusal);
+    if (refusal !== null) return fail(selfWhy + refusal);
     emitted = { ...emitted, run_id: _pathRunId(emitted.path) };
-    if (seen.indexOf(emitted.run_id) !== -1) return fail('chain hop names run ' + emitted.run_id + ' already started in this chain');
+    let resume = false;
+    if (seen.indexOf(emitted.run_id) !== -1) {
+      if (emitted.run_id !== seen[0] || resumedRuns.indexOf(emitted.run_id) !== -1) {
+        return fail('chain hop names run ' + emitted.run_id + ' already started in this chain' + (resumedRuns.indexOf(emitted.run_id) !== -1 ? ' and resumed once' : ''));
+      }
+      resume = true;
+      resumedRuns.push(emitted.run_id);
+    }
     const chained = await _startLoop(child, _normEmitPath(emitted.path), 'chain-start');
     if (_isStartHandoffEntry(chained)) {
       const { started: _cs, ...handedOut } = chained;
@@ -457,14 +469,15 @@ async function _chainHop(child, firstHandoff, firstRun) {
       return { run_id: child.run_id, status: 'halted', result: { ...chained.result, chained_from: child.run_id } };
     }
     if (chained.status !== 'ok') {
-      if (!chained.started) _abandonId(emitted.run_id, parentId);
+      if (!chained.started && !resume) _abandonId(emitted.run_id, parentId);
       return fail(chained.error);
     }
-    seen.push(emitted.run_id);
+    if (!resume) seen.push(emitted.run_id);
     const next = _handoffOf(chained.result);
     if (next === null) {
       const r = chained.result;
-      const tagged = (r !== null && typeof r === 'object') ? { ...r, chained_from: child.run_id } : { chained: r, chained_from: child.run_id, sizing: sizing };
+      const resumedTag = resumedRuns.length > 0 ? { resumed: resumedRuns.slice() } : {};
+      const tagged = (r !== null && typeof r === 'object') ? { ...r, chained_from: child.run_id, ...resumedTag } : { chained: r, chained_from: child.run_id, sizing: sizing, ...resumedTag };
       return { run_id: child.run_id, status: 'ok', result: tagged };
     }
     if (hopNo === MAX_CHAIN_HOPS) return fail('the chained run returned a third hand-off');
