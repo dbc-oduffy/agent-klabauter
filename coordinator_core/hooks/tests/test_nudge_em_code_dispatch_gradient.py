@@ -1,0 +1,50 @@
+"""PM gradient live path: a main-EM muse payload nags on code edits 1-3, denies on the 4th
+consecutive one, and never denies or counts prose. Entry point: nudge_em_code_dispatch.op."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.hooks import _em_post_fire
+from coordinator_core.hooks import _em_write_budget as leaf
+from coordinator_core.hooks import nudge_em_code_dispatch as _mod
+from coordinator_core.hooks.nudge_em_code_dispatch import op
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(_mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
+    monkeypatch.setattr(leaf, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
+    monkeypatch.setattr(_mod, "_session_sizing_state", lambda payload, sid: (False, False))
+    monkeypatch.setattr(leaf, "_session_sizing_state", lambda payload, sid: (False, False))
+    monkeypatch.setattr(_em_post_fire, "pm_directed_hand_work", lambda sid, cwd=None: False)
+    import coordinator_core.machine_profile as mp
+
+    monkeypatch.setattr(mp, "guard_level", lambda name: "strict")
+
+
+def _payload(path: str = "/repo/pkg/module.py", sid: str = "sess-gradient") -> dict:
+    return {"tool_name": "Edit", "session_id": sid,
+            "tool_input": {"file_path": path, "old_string": "def f(): pass",
+                           "new_string": "def f(): return compute(a, b, c)"}}
+
+
+def _kind(result) -> str:
+    if result is None:
+        return "none"
+    out = result["hookSpecificOutput"]
+    return "deny" if out.get("permissionDecision") == "deny" else "nag"
+
+
+def test_four_consecutive_code_edits_nag_nag_nag_deny() -> None:
+    assert [_kind(op(_payload())) for _ in range(4)] == ["nag", "nag", "nag", "deny"]
+
+
+def test_prose_and_data_edits_are_never_denied_or_counted() -> None:
+    for path in ("/repo/notes.md", "/repo/data.json", "/repo/cfg.yaml"):
+        assert op(_payload(path)) is None
+    assert [_kind(op(_payload())) for _ in range(4)] == ["nag", "nag", "nag", "deny"]

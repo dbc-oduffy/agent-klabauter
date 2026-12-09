@@ -544,7 +544,9 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     if host in (HOST_MUSE, HOST_MISTRAL):
         _ensure_launch_anchor(event)
     previous = os.environ.get(_SESSION_ENV)
-    if event.session_id:
+    # An explicitly set session env wins over the hook payload: the payload names the harness
+    # session, but a launcher-stamped env identity is the caller's durable binding.
+    if event.session_id and previous is None:
         os.environ[_SESSION_ENV] = event.session_id
     started = time.monotonic()
     try:

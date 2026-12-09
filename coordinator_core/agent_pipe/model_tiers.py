@@ -51,6 +51,29 @@ def _load_table() -> dict:
 
 
 _TABLE = _load_table()
+
+#: Compaction cap for muse launches, mirroring the Claude/Codex 400k auto-compact cap: a 1M-window
+#: model compacts at 400k; a smaller window compacts late, at the window minus RESERVE_TOKENS
+#: (the existing _AUTO_COMPACT_RESERVE_TOKENS precedent: capped output + buffer), never at a flat
+#: fraction of a small window. Windows come from the provider catalog recorded in model-tiers.json.
+CAP_TOKENS = 400_000
+RESERVE_TOKENS = 33_000
+MUSE_CONTEXT_WINDOWS: dict[str, int] = dict(_TABLE.get("muse_context_windows") or {})
+
+
+def compaction_flags(model: object) -> list[str]:
+    """`--context-compaction-*` flags for a muse launch of `model`; [] when the window is unknown
+    or too small to leave the reserve. Hard threshold stays at the window edge (1.0)."""
+    if not isinstance(model, str):
+        return []
+    window = MUSE_CONTEXT_WINDOWS.get(model)
+    if not isinstance(window, int) or isinstance(window, bool) or window <= RESERVE_TOKENS:
+        return []
+    frac = min(CAP_TOKENS, window - RESERVE_TOKENS) / window
+    text = f"{frac:.6f}".rstrip("0").rstrip(".")
+    return ["--context-compaction-soft-threshold", text, "--context-compaction-hard-threshold", "1.0"]
+
+
 FALLBACK_TIER: int = _TABLE["fallback_tier"]
 LAUNCH_TIERS: dict[str, int] = dict(_TABLE["launch_tiers"])
 TIER_NUMBERS: tuple[int, ...] = tuple(sorted(int(n) for n in _TABLE["tiers"]))

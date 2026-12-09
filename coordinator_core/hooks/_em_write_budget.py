@@ -304,6 +304,61 @@ def _in_live_reconcile_manifest(root: str, file_path: str) -> bool:
         return False
 
 
+def _reset_streak_for_engine_evidence(root: str, session_id: str) -> None:
+    """Reset the code-edit streak when this session has a distinct bound engine submission/fire.
+
+    Evidence is the session's own status-store binding (`SessionStatusStore.bound_run`, O(1), no
+    spawn); the fire/run id is the one-shot reset marker, so the same evidence never resets twice.
+    """
+    try:
+        from pathlib import Path
+
+        from coordinator_core.session import xs_lane_budget as xlb
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+
+        binding = SessionStatusStore().bound_run(session_id, Path(root))
+        if binding is not None:
+            _owner, run_id, fire_id = binding
+            xlb.reset_code_streak(root, session_id, fire_id or run_id)
+    except Exception:
+        pass
+
+
+def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str | None, root: str) -> dict | None:
+    """The PM gradient for a main EM's code write: XS-measured edits only nag; counted edits nag
+    on streaks 1-3 and deny on the 4th consecutive one (CONSECUTIVE_LIMIT). None when no repo
+    root resolves (the caller's previous deny then stands)."""
+    if not root:
+        return None
+    from coordinator_core._hook_envelope import context_only
+    from coordinator_core.session import xs_lane_budget as xlb
+
+    _reset_streak_for_engine_evidence(root, session_id)
+    rec = xlb.read_lane(root, session_id)
+    if rec is not None and not rec.get("corrupt"):
+        try:
+            projected = xlb.project(file_path, payload.get("tool_input") or {})
+        except Exception:
+            projected = None
+        if projected is not None:
+            usage = xlb.measure(root, rec, file_path, projected)
+            if not usage.over:
+                return context_only("PreToolUse",
+                    "Engine-first reminder: this edit is inside the XS lane, so it is trusted and "
+                    "only nagged. The EM's job is engine submission, not DIY hand work. "
+                    + _fire(host=host, session_id=session_id))
+    streak = xlb.increment_code_streak(root, session_id)
+    if streak >= xlb.CONSECUTIVE_LIMIT:
+        text = (f"{streak} consecutive code edits without an engine submission. "
+                + _fire(host=host, session_id=session_id)
+                + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
+        return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
+    return context_only("PreToolUse",
+        f"Engine-first reminder ({streak}/{xlb.CONSECUTIVE_LIMIT} consecutive code edits): the EM's "
+        "job is engine submission, not DIY hand work; a quick XS tweak in context is trusted. "
+        + _fire(host=host, session_id=session_id))
+
+
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
     """The hard deny for a main-EM hand write to a product code path, or None when it is admitted:
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
@@ -322,6 +377,9 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
             return None
         if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
             return None
+        gradient = _gradient_verdict(payload, session_id, file_path, host, root)
+        if gradient is not None:
+            return gradient
         sized = _session_sizing_state(payload, session_id)[0]
         route = (
             route_unfired_deny(host, session_id)

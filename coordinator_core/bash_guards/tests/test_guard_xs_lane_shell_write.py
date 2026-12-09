@@ -356,16 +356,18 @@ def _denied(record) -> bool:
     return record is not None and record.verdict_kind == "deny"
 
 
-def test_em_product_shell_write_is_hard_denied_with_no_lane_and_no_ask(undirected) -> None:
+def test_em_product_shell_write_nags_then_denies_on_the_fourth_consecutive_write(undirected) -> None:
     root, _ = undirected
-    assert _denied(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
-    assert xb.read_lane(root, SID) is None
+    assert not _denied(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+    assert xb.code_streak(xb.read_lane(root, SID)) == 1
+    assert _denied([_run(root, _heredoc(str(root / "pkg" / "mod.py"))) for _ in range(3)][-1])
 
 
 @pytest.mark.parametrize("cmd", list(_WRITE_SHAPES.values()), ids=list(_WRITE_SHAPES))
-def test_em_interpreter_body_write_to_product_path_is_hard_denied(undirected, cmd) -> None:
+def test_em_interpreter_body_write_to_product_path_nags_then_denies(undirected, cmd) -> None:
     root, _ = undirected
-    assert _denied(_run(root, cmd))
+    assert not _denied(_run(root, cmd))
+    assert _denied([_run(root, cmd) for _ in range(3)][-1])
 
 
 @pytest.mark.parametrize("target", ["notes.md", "scratch/probe.py", "data.json"])
@@ -384,7 +386,8 @@ def test_worker_env_payload_is_not_denied_as_an_em(undirected) -> None:
 def test_terminal_engine_failure_recovery_admits_the_em_write(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
     root, _ = undirected
     cmd = _heredoc(str(root / "pkg" / "mod.py"))
-    assert _denied(_run(root, cmd))
+    assert not _denied(_run(root, cmd))
+    assert _denied([_run(root, cmd) for _ in range(3)][-1])
     monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda r, s: True)
     assert _run(root, cmd) is None
 

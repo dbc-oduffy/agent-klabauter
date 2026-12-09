@@ -29,6 +29,9 @@ from typing import NamedTuple, Optional
 BUDGET_FILES = 2
 BUDGET_LINES = 30
 GOLF_DENY_LIMIT = 2
+#: Consecutive non-XS code edits an EM may make (each nagged) before the next is denied;
+#: four lets a small multi-file tweak finish while still catching a hand-work streak.
+CONSECUTIVE_LIMIT = 4
 
 KIND_XS = "xs"
 KIND_RESIDUE = "residue"
@@ -87,6 +90,10 @@ def read_lane(repo_root, sid: str) -> Optional[dict]:
         d = rec["denies"]
         if not isinstance(d, int) or isinstance(d, bool) or d < 0:
             return _corrupt_record()
+    if "code_streak" in rec:
+        s = rec["code_streak"]
+        if not isinstance(s, int) or isinstance(s, bool) or s < 0:
+            return _corrupt_record()
     return rec
 
 
@@ -113,6 +120,59 @@ def record_deny(repo_root, sid: str, usage: Optional[Usage] = None, files: Optio
         rec["deny_usage"] = {"files": list(dict.fromkeys(rels)), "lines": usage.lines}
     _write(repo_root, sid, rec)
     return rec["denies"]
+
+
+def code_streak(rec: dict) -> int:
+    """Consecutive counted code edits in the record. Absent reads 0; a corrupt record reads
+    CONSECUTIVE_LIMIT (fails closed, mirroring `deny_count`)."""
+    if rec.get("corrupt"):
+        return CONSECUTIVE_LIMIT
+    return rec.get("code_streak", 0)
+
+
+def increment_code_streak(repo_root, sid: str) -> int:
+    """Increment the session's consecutive-code-edit streak and return the new count.
+
+    A lane-less session opens an XS lane at HEAD first (as `arm_advised` does) so the streak
+    persists; a corrupt record writes nothing and returns CONSECUTIVE_LIMIT. Serialisation:
+    hook calls for one session are serialised by the harness, so the read-modify-write needs
+    no lane lock (the same assumption `record_deny` already makes). Zero spawns.
+    """
+    rec = read_lane(repo_root, sid)
+    if rec is None:
+        try:
+            from coordinator_core.git import git_state
+
+            head = git_state.head_sha(repo_root)
+        except Exception:
+            head = None
+        if not head or not open_xs_lane(repo_root, sid, head):
+            return 0
+        rec = read_lane(repo_root, sid)
+        if rec is None:
+            return 0
+    if rec.get("corrupt"):
+        return CONSECUTIVE_LIMIT
+    rec["code_streak"] = code_streak(rec) + 1
+    _write(repo_root, sid, rec)
+    return rec["code_streak"]
+
+
+def reset_code_streak(repo_root, sid: str, reset_id: Optional[str] = None) -> bool:
+    """Clear the streak after a distinct engine submission/fire. The same `reset_id` never
+    resets twice; a distinct one does. Returns False when nothing was reset."""
+    rec = read_lane(repo_root, sid)
+    if rec is None or rec.get("corrupt"):
+        return False
+    if reset_id is not None and rec.get("code_streak_reset_id") == reset_id:
+        return False
+    if not code_streak(rec) and (reset_id is None or rec.get("code_streak_reset_id") == reset_id):
+        return False
+    rec["code_streak"] = 0
+    if reset_id is not None:
+        rec["code_streak_reset_id"] = reset_id
+    _write(repo_root, sid, rec)
+    return True
 
 
 def discard_fresh_xs_lane(repo_root, sid: str) -> bool:

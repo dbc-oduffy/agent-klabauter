@@ -1773,6 +1773,9 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
                     "--prompt-file", str(artifact_dir / "prompt.txt"), *reduction("muse", profile_for(agent_type))]
             if model:
                 argv += ["--model", model]
+                from coordinator_core.agent_pipe.model_tiers import compaction_flags
+
+                argv += compaction_flags(model)
             if effort:
                 argv += ["--reasoning-effort", effort]
             return argv

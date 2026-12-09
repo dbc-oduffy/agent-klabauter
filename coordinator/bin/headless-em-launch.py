@@ -281,16 +281,22 @@ def _muse_launch_args(extra: list[str], environ, cwd=None, session_id=None) -> l
 
     _ensure_catalogue_on_path()
     try:
-        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, resolve
+        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, compaction_flags, resolve
     except Exception:
-        MUSE_EM_EFFORT = LAUNCH_TIERS = resolve = None
+        MUSE_EM_EFFORT = LAUNCH_TIERS = resolve = compaction_flags = None
     rest = list(extra[1:] if extra and extra[0] == "exec" else extra)
     flags: list[str] = ["exec"]
     if not any(a == "--contributor-mode" or a.startswith("--contributor-mode=") for a in rest):
         flags += ["--contributor-mode", "off"]
     if resolve is not None:
-        if not any(a in ("--model", "-m") or a.startswith("--model=") for a in rest):
-            flags += ["--model", resolve("muse", LAUNCH_TIERS["em"])[1]]
+        caller_model = next((rest[i + 1] for i, a in enumerate(rest[:-1]) if a in ("--model", "-m")), None)
+        caller_model = caller_model or next((a.split("=", 1)[1] for a in rest if a.startswith("--model=")), None)
+        if caller_model is None:
+            caller_model = resolve("muse", LAUNCH_TIERS["em"])[1]
+            flags += ["--model", caller_model]
+        if compaction_flags is not None and not any(
+                a.startswith("--context-compaction-") for a in rest):
+            flags += compaction_flags(caller_model)
         if not any(a == "--reasoning-effort" or a.startswith("--reasoning-effort=") for a in rest):
             flags += ["--reasoning-effort", MUSE_EM_EFFORT]
     if cwd and not any(a == "--workspace" or a.startswith("--workspace=") for a in rest):

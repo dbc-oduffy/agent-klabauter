@@ -390,6 +390,33 @@ def test_latch_advised_absent_and_corrupt_write_nothing(repo):
     assert xb.read_lane(root, "bad")["corrupt"]
 
 
+def test_code_streak_increments_resets_once_and_opens_a_lane_when_absent(repo, monkeypatch):
+    root, sha = repo
+    from coordinator_core.git import git_state
+
+    monkeypatch.setattr(git_state, "head_sha", lambda repo_root: sha)
+    assert xb.increment_code_streak(root, "fresh") == 1
+    assert xb.read_lane(root, "fresh")["base_sha"] == sha
+    assert xb.increment_code_streak(root, "fresh") == 2
+    assert xb.reset_code_streak(root, "fresh", "fire-1") is True
+    assert xb.code_streak(xb.read_lane(root, "fresh")) == 0
+    assert xb.reset_code_streak(root, "fresh", "fire-1") is False
+    xb.increment_code_streak(root, "fresh")
+    assert xb.reset_code_streak(root, "fresh", "fire-2") is True
+    assert xb.reset_code_streak(root, "absent", "fire-1") is False
+
+
+def test_a_bad_code_streak_field_reads_corrupt_and_fails_closed(repo):
+    root, sha = repo
+    xb.open_xs_lane(root, "s", sha)
+    path = xb.lane_path(root, "s")
+    rec = xb.read_lane(root, "s")
+    path.write_text(__import__("json").dumps({**rec, "code_streak": "four"}))
+    assert xb.read_lane(root, "s")["corrupt"]
+    assert xb.code_streak(xb.read_lane(root, "s")) == xb.CONSECUTIVE_LIMIT
+    assert xb.increment_code_streak(root, "s") == xb.CONSECUTIVE_LIMIT
+
+
 def test_project_supports_agy_edit_write_and_multi_replace_inputs(tmp_path):
     target = tmp_path / "mod.py"
     target.write_text("x = 1\ny = 1\n", encoding="utf-8")

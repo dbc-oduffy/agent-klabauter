@@ -50,7 +50,9 @@ def test_muse_argv_and_reply(tmp_path, stub):
     call, = seen
     prompt = str(tmp_path / "art" / "prompt.txt")
     assert call["argv"] == ["/bin/muse", "exec", "--json", "--contributor-mode", "off", "--prompt-file", prompt,
-                            *reduction("muse", "code"), "--model", "muse-wonder-1.0"]
+                            *reduction("muse", "code"), "--model", "muse-wonder-1.0",
+                            "--context-compaction-soft-threshold", "0.396827",
+                            "--context-compaction-hard-threshold", "1.0"]
     assert "--disable-web-tools" in call["argv"]
     assert "--yolo" not in call["argv"]
     assert call["stdin"] == ""

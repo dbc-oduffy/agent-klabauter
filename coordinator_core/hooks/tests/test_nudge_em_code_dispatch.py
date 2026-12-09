@@ -365,32 +365,34 @@ def _is_hard_deny(result) -> bool:
 
 
 @pytest.mark.parametrize("sizing", [(False, False), (True, False), (True, True)], ids=["unsized", "sized", "plan-pending"])
-def test_hard_deny_of_an_undirected_em_product_write_in_every_sizing_state(monkeypatch: pytest.MonkeyPatch, sizing) -> None:
+def test_gradient_nags_then_denies_an_undirected_em_product_write_in_every_sizing_state(monkeypatch: pytest.MonkeyPatch, sizing) -> None:
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, sizing)
-    for level in ("warn", "strict"):
-        _level(monkeypatch, level)
-        assert _is_hard_deny(op(_payload()))
+    _level(monkeypatch, "strict")
+    results = [op(_payload()) for _ in range(4)]
+    assert all(_is_advisory(r) for r in results[:3]) and _is_hard_deny(results[3])
 
 
-def test_hard_deny_holds_with_no_recorded_turn_log(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gradient_nags_with_no_recorded_turn_log(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, (False, False))
     monkeypatch.setattr(_mod, "_ask_behind_session", lambda sid, cwd: False)
-    assert _is_hard_deny(op(_payload()))
+    assert _is_advisory(op(_payload()))
 
 
-def test_hard_deny_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gradient_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
+    _level(monkeypatch, "strict")
     monkeypatch.setattr(_mod, "resolve_mode", lambda k, sid: True)
     with open(_mod.dispatch_nudge_sentinel_path("sess-sizing-1"), "w", encoding="utf-8") as fh:
         fh.write("a reason\n")
-    assert _is_hard_deny(op(_payload()))
+    assert _is_advisory(op(_payload()))
+    assert _is_hard_deny([op(_payload()) for _ in range(3)][-1])
 
 
 def test_terminal_recovery_admits_the_em_write(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
-    assert _is_hard_deny(op(_payload()))
+    assert _is_advisory(op(_payload()))
     monkeypatch.setattr(_em_post_fire, "terminal_recovery_authorized", lambda root, sid: True)
     assert op(_payload()) is None
 

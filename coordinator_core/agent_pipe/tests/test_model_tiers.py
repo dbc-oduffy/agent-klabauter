@@ -354,6 +354,28 @@ def test_model_for_agent_reads_the_installed_definition_or_falls_back(monkeypatc
     assert model_tiers.model_for_agent("claude", "coordinator:missing") == "sonnet"
 
 
+def test_compaction_flags_cap_a_1m_window_at_400k_and_go_late_on_a_small_window(monkeypatch):
+    from coordinator_core.agent_pipe import model_tiers
+
+    monkeypatch.setitem(model_tiers.MUSE_CONTEXT_WINDOWS, "synthetic-1m", 1_000_000)
+    assert model_tiers.compaction_flags("synthetic-1m") == [
+        "--context-compaction-soft-threshold", "0.4", "--context-compaction-hard-threshold", "1.0"]
+    monkeypatch.setitem(model_tiers.MUSE_CONTEXT_WINDOWS, "synthetic-200k", 200_000)
+    flags = model_tiers.compaction_flags("synthetic-200k")
+    assert float(flags[1]) == (200_000 - model_tiers.RESERVE_TOKENS) / 200_000 >= 0.80
+    monkeypatch.setattr(model_tiers, "RESERVE_TOKENS", 10_000)
+    assert float(model_tiers.compaction_flags("synthetic-200k")[1]) == 0.95
+    assert model_tiers.compaction_flags("unknown-model") == []
+    assert model_tiers.compaction_flags(None) == []
+
+
+def test_compaction_flags_use_the_recorded_provider_windows():
+    from coordinator_core.agent_pipe import model_tiers
+
+    assert model_tiers.MUSE_CONTEXT_WINDOWS["muse-wonder-1.0"] == 1_007_997
+    assert model_tiers.compaction_flags("muse-wonder-1.0")[1] == "0.396827"
+
+
 def test_model_tier_and_agent_follow_the_one_table(monkeypatch):
     from coordinator_core.agent_pipe import model_tiers
     monkeypatch.setitem(model_tiers._TABLE["tiers"]["3"], "agy", "gemini-test-opus")

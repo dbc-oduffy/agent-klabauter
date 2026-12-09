@@ -79,8 +79,12 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "deploy-dirty-tree": IRREVERSIBLE_EXTERNAL,
     "validate-commit": DISRUPTIVE,
     "stale-write": BOX_DEGRADING,
-    #: PM verbatim 2026-12-05 (DR-607): an EM hand-writing product code outside an active engine
-    #: run is denied; it unlocks via an engine run or a terminal engine failure, never a PM sentinel.
+    #: PM verbatim 2026-12-05 (DR-607), narrowed by the PM gradient ruling 2026-12-08: an EM
+    #: hand-writing product code is nagged, not denied, on the first CONSECUTIVE_LIMIT-1 counted
+    #: edits; prose/data never count, an XS-measured edit only nags, and a distinct engine
+    #: submission/fire resets the streak. Only the CONSECUTIVE_LIMITth consecutive counted edit
+    #: (or a corrupt lane) denies, unlocking via an engine run or a terminal engine failure,
+    #: never a PM sentinel.
     "nudge-em-code-dispatch": DISRUPTIVE,
     "block-em-post-fire-product-write": DISRUPTIVE,
     "xs-lane-shell-write": DISRUPTIVE,
