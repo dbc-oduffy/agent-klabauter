@@ -81,7 +81,7 @@ def _ensure_launch_anchor(event: HostEvent) -> None:
 
 
 #: invariant: caller-owned identity only; the warm engine must never answer from its own os.environ.
-_CALLER_ENV_KEYS = ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID")
+_CALLER_ENV_KEYS = ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID", "MUSE_SESSION_ID")
 
 
 def _with_caller_env(engine_event: Mapping[str, Any]) -> Dict[str, Any]:

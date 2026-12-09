@@ -30,6 +30,21 @@ def test_worker_fallback_needs_a_distinct_parent_with_a_bound_or_live_run(monkey
     assert is_non_em_worker_payload(payload) is True
 
 
+def test_executor_main_session_with_a_foreign_submitted_live_run_is_a_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    payload = {"session_id": "executor-1", "cwd": str(tmp_path), "env": {}}
+    monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: "run-9")
+    monkeypatch.setattr(ask_contract, "read_run_stage", lambda root, run: {"session_id": "em-1"})
+    assert is_non_em_worker_payload(payload) is True
+    monkeypatch.setattr(ask_contract, "read_run_stage", lambda root, run: {"session_id": "executor-1"})
+    assert is_non_em_worker_payload(payload) is False
+    muse_parent = {"session_id": "child-1", "cwd": str(tmp_path), "env": {"MUSE_SESSION_ID": "executor-1"}}
+    monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: "run-9" if sid == "executor-1" else None)
+    monkeypatch.setattr(ask_contract, "read_run_stage", lambda root, run: {"session_id": "em-1"})
+    assert is_non_em_worker_payload(muse_parent) is True
+
+
 def test_worker_fallback_never_admits_a_self_parent_or_a_plain_em(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(SessionStatusStore, "bound_run", lambda self, sid, root: (object(), "run-1", None))
     self_parent = {"session_id": "s-1", "cwd": str(tmp_path), "env": {"COORDINATOR_PARENT_SESSION_ID": "s-1"}}

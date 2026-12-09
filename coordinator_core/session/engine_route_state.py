@@ -359,20 +359,32 @@ def is_non_em_worker_payload(payload) -> bool:
             return True
         if env.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES:
             return True
-        parent = env.get("COORDINATOR_PARENT_SESSION_ID")
         session_id = payload.get("session_id")
         cwd = payload.get("cwd")
-        if not (isinstance(parent, str) and parent and isinstance(session_id, str) and session_id
-                and parent != session_id and isinstance(cwd, str) and cwd):
+        if not (isinstance(session_id, str) and session_id and isinstance(cwd, str) and cwd):
             return False
         root = Path(cwd)
-        from coordinator_core.tui_status.session_status import SessionStatusStore
-
-        if SessionStatusStore().bound_run(parent, root) is not None:
-            return True
         from coordinator_core import warp_live
 
-        return warp_live.live_run_for_session(root, parent) is not None
+        parent = env.get("COORDINATOR_PARENT_SESSION_ID") or env.get("MUSE_SESSION_ID")
+        if isinstance(parent, str) and parent and parent != session_id:
+            from coordinator_core.tui_status.session_status import SessionStatusStore
+
+            if SessionStatusStore().bound_run(parent, root) is not None:
+                return True
+            if warp_live.live_run_for_session(root, parent) is not None:
+                return True
+        # An executor main session editing directly: its own live run, submitted by another
+        # session, is durable proof it is a worker of that run, not an EM.
+        live = warp_live.live_run_for_session(root, session_id)
+        if live is not None:
+            from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+
+            stage = read_run_stage(root, live) or {}
+            submitter = stage.get(SUBMITTER_FIELD, stage.get("session_id"))
+            if isinstance(submitter, str) and submitter and submitter != session_id:
+                return True
+        return False
     except Exception:
         return False
 
