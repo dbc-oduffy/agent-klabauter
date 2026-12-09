@@ -14,7 +14,6 @@ and lands with it; the import-closure gate is the backstop for that class.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence
@@ -97,62 +96,6 @@ def _live_peer_held(root: Path, paths: List[str]) -> set:
     holds: list = []
     _peer_claim_warnings(root, paths, peer_holds=holds)
     return {p for p, _sid in holds}
-
-
-def refresh_stale_post(main_root, run_id: str, row_id: str, paths: Sequence[str]) -> List[str]:
-    """Re-image ``post`` from the worktree for each of the row's own ``paths`` whose image record shows
-    ``pre == post`` while the worktree differs (a ``--phase post`` taken before the edit reached disk).
-    Only a path the run's fix-leg record (``grind_fix_paths``) names as touched or created and no live
-    peer holds is re-imaged; no record, a corrupt one or an absent worktree file re-images nothing.
-    Returns the re-imaged paths."""
-    from coordinator_core.backlog_grind_assemble import grind_fix_paths
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-
-    root = Path(main_root)
-    rec = _load_images(root, run_id, row_id)
-    if not isinstance(rec, dict):
-        return []
-    try:
-        fix = grind_fix_paths.read(root / RUN_DIR_ROOT / run_id, row_id)
-    except ValueError:
-        return []
-    named = set(fix["touched"]) | set(fix["created"])
-    common = resolve_git_common_dir(root)
-    stale: Dict[str, bytes] = {}
-    for path in dict.fromkeys(paths):
-        pre, post = rec["pre"].get(path), rec["post"].get(path)
-        if path not in named or path not in rec["pre"] or path not in rec["post"] or pre != post:
-            continue
-        try:
-            wt = (root / path).read_bytes()
-        except OSError:
-            continue
-        got = read_object(common, pre) if pre else None
-        pre_raw = got[1] if got is not None and got[0] == "blob" else b""
-        if pre and got is None:
-            continue
-        if (_checkin(root, path, wt) or wt) != (_checkin(root, path, pre_raw) or pre_raw):
-            stale[path] = wt
-    if not stale:
-        return []
-    held = _live_peer_held(root, list(stale))
-    fresh = {p: write_object(common, b"blob", b) for p, b in stale.items() if p not in held}
-    if not fresh:
-        return []
-    f = root / contract.row_images_rel(run_id, row_id) / contract.IMAGE_RECORD_FILE
-    try:
-        full = json.loads(f.read_text(encoding="utf-8"))
-        full["post"].update(fresh)
-        tmp = f.with_name(f.name + f".tmp{os.getpid()}")
-        tmp.write_text(json.dumps(full, sort_keys=True, indent=2) + "\n", encoding="utf-8", newline="\n")
-        os.replace(tmp, f)
-    except (OSError, ValueError, KeyError, AttributeError):
-        try:
-            tmp.unlink()
-        except (OSError, NameError, UnboundLocalError):
-            pass
-        return []
-    return sorted(fresh)
 
 
 def select(main_root, run_id: str, owners: Mapping[str, Sequence[str]]) -> Selection:

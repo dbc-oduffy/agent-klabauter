@@ -294,27 +294,3 @@ def test_the_engine_stamp_refuses_a_plan_with_a_deviation_or_a_deferred_ruling(t
     assert _engine_rule_refusal(clean, tmp_path, "state/sizings/x.yaml") is None
     assert "deviation" in _engine_rule_refusal(deviating, tmp_path, "state/sizings/x.yaml")
     assert _RULING.id in _engine_rule_refusal(deferring, tmp_path, "state/sizings/x.yaml")
-
-
-_NEG_RULING = Ruling(
-    id="fix-dont-file",
-    pm_turn="state/sizings/x.yaml R1",
-    scope=("grind",),
-    text="fix, don't file.",
-    recorded="2026-12-08",
-)
-
-
-def test_a_plan_quoting_a_negated_ruling_verbatim_passes_rulings(tmp_path):
-    common = _repo(tmp_path)
-    assert store.append(tmp_path, _NEG_RULING).get("applied") == [_NEG_RULING.id]
-    rel = _plan_with(tmp_path, "## PM brief\n\n> Fix, don't file.\n\n> if you did not get a reply, then unimatrix is not working.")
-    assert _gate({"plan": rel}, common)["classes"]["RULINGS"]["status"] == "PASS"
-
-
-@pytest.mark.parametrize("prose", ["We will not do fix-dont-file.", "We defer fix-dont-file to the PM."])
-def test_a_plan_negating_or_deferring_the_ruling_still_fails_rulings(tmp_path, prose):
-    common = _repo(tmp_path)
-    assert store.append(tmp_path, _NEG_RULING).get("applied") == [_NEG_RULING.id]
-    rel = _plan_with(tmp_path, prose)
-    assert _gate({"plan": rel}, common)["classes"]["RULINGS"]["status"] == "DEFECT"

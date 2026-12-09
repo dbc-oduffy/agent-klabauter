@@ -1,9 +1,8 @@
 """coordinator_core.hooks.submit_bug_blitz — PreToolUse(Workflow): the EM's submission of a bug blitz
 IS the running Workflow.
 
-The EM's one act is `Workflow({name: "coordinator:bug-blitz", args: {targets: "red-set | backlog |
-failing-tests: <node ids> | <path to a file or dir>"}})`. An inline node-id list is written one id per line to a file
-in the run's own dir and parsed through the same parser as a file target. The harness resolves `name` to the plugin's `workflows/bug-blitz.js` stub before any
+The EM's one act is `Workflow({name: "coordinator:bug-blitz", args: {targets: "<red-set dir | failing-tests
+file | backlog>"}})`. The harness resolves `name` to the plugin's `workflows/bug-blitz.js` stub before any
 PreToolUse hook runs; this hook then parses the targets, mints one TF row per failing test file, emits the
 bug grind through `dispatch.emit`'s queue route (run token, receipt, script), writes `decisions.json`
 beside the receipt and answers allow + `updatedInput` = `{scriptPath, args}`, so the call the EM made
@@ -51,7 +50,7 @@ DECISIONS_FILE = "decisions.json"
 SUBMIT_KEY_FILE = "submit-key.json"
 _ALLOWED_ARGS = frozenset({"targets", "appetite", "limit", "budget_tokens", "rulings"})
 _ARGS_SHAPE = (
-    'args: {targets: "red-set | backlog | failing-tests: <node ids> | <path>"}, optional appetite, limit, budget_tokens, '
+    'args: {targets: "<path>"}, optional appetite, limit, budget_tokens, '
     'rulings ("<text>" | [{match, ruling}])'
 )
 
@@ -129,34 +128,6 @@ def _default_resolve(raw: str, root: Path) -> TargetSpec:
     from coordinator_core.bug_blitz.evidence import resolve_target
 
     return resolve_target(raw, root)
-
-
-def _inline_ids(raw: str) -> Optional[list[str]]:
-    from coordinator_core.bug_blitz.evidence import inline_node_ids
-
-    return inline_node_ids(raw)
-
-
-def _inline_file_name() -> str:
-    from coordinator_core.bug_blitz.evidence import INLINE_FILE
-
-    return INLINE_FILE
-
-
-def _write_inline(ids: list[str], run_dir: Path) -> Path:
-    from coordinator_core.bug_blitz.evidence import write_inline_targets
-
-    return write_inline_targets(ids, run_dir)
-
-
-def _no_inline_ids_text() -> str:
-    from coordinator_core.bug_blitz.evidence import INLINE_PREFIX, accepted_forms
-
-    return f"`{INLINE_PREFIX}` names no node ids. {accepted_forms()}"
-
-
-def _clip(text: str, limit: int = 120) -> str:
-    return text if len(text) <= limit else f"{text[:limit]}... ({len(text)} chars)"
 
 
 def _default_parse(spec: TargetSpec) -> ParseResult:
@@ -629,39 +600,6 @@ def _evaluate_locked(
     run_id: Optional[str],
     continuation: Optional[Mapping[str, Any]] = None,
 ) -> dict:
-    """Run the submission; a deny drops the inline-targets file this call wrote."""
-    stamp = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    inline_path: Optional[Path] = None
-    if continuation is None and is_submission(payload):
-        root = _repo_root(payload.get("cwd"))
-        args = payload["tool_input"].get("args")
-        raw = args.get("targets") if isinstance(args, dict) else None
-        if root is not None and isinstance(raw, str):
-            try:
-                is_inline = _inline_ids(raw) is not None
-            except Exception:
-                is_inline = False
-            candidate = _run_dir(root, stamp) / _inline_file_name()
-            if is_inline and not candidate.exists():
-                inline_path = candidate
-    envelope = _evaluate_body(
-        payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=stamp, continuation=continuation
-    )
-    if inline_path is not None and _is_deny(envelope):
-        inline_path.unlink(missing_ok=True)
-    return envelope
-
-
-def _evaluate_body(
-    payload: Mapping[str, Any],
-    *,
-    parse: Optional[ParseTargets],
-    mint: Optional[MintRows],
-    emit: Optional[EmitFn],
-    resolve: Optional[ResolveFn],
-    run_id: Optional[str],
-    continuation: Optional[Mapping[str, Any]] = None,
-) -> dict:
     if not is_submission(payload):
         return no_advisory()
     if payload.get("agent_id"):
@@ -680,7 +618,6 @@ def _evaluate_body(
 
     stamp = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     target_raw = args["targets"]
-    key_target = ""
     parsed: Optional[ParseResult] = None
     minted: list[str] = []
     overrides: dict = {}
@@ -694,15 +631,9 @@ def _evaluate_body(
         spec = TargetSpec(kind="continuation", path="")
     else:
         try:
-            ids = _inline_ids(target_raw)
-            if ids is not None:
-                if not ids:
-                    return _refuse(_no_inline_ids_text())
-                key_target = f"failing-tests: {' '.join(ids)}"
-                target_raw = _write_inline(ids, _run_dir(root, stamp)).as_posix()
             spec = (resolve or _default_resolve)(target_raw, root)
         except Exception as exc:  # the resolve refusal text is the whole message
-            return _refuse(f"{exc} [targets: {_clip(target_raw)}]")
+            return _refuse(f"{exc} [targets: {target_raw}]")
     # The resolved absolute path, so a relative spelling and its absolute one reach mint and decisions.json alike.
     if spec.path and Path(spec.path).is_absolute():
         target_raw = Path(spec.path).as_posix()
@@ -712,13 +643,11 @@ def _evaluate_body(
     if continuation is None and session_id:
         target_digest = _target_digest(spec.path)
         submit_key = _submit_key(
-            session_id, key_target or target_raw, rulings, args.get("appetite"), args.get("limit"),
-            args.get("budget_tokens"), target_digest,
+            session_id, target_raw, rulings, args.get("appetite"), args.get("limit"), args.get("budget_tokens"),
+            target_digest,
         )
         prior = _find_unfired_mint(root, session_id, submit_key)
         if prior is not None:
-            if key_target:
-                (_run_dir(root, stamp) / _inline_file_name()).unlink(missing_ok=True)
             return _reuse_envelope(root, prior[0], prior[1], session_id)
         _write_submit_key(_run_dir(root, stamp), submit_key, session_id, stamp)
     applied: list[str] = []

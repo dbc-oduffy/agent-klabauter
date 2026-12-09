@@ -103,65 +103,9 @@ def test_a_shared_path_the_run_cannot_split_carries_no_override(mm_repo, monkeyp
     assert cov.own_hunk_overrides(mm_repo, RUN, [SHARED]) == {}
 
 
-def test_an_unsplit_shared_path_stays_in_the_dirty_writes_at_worktree_bytes_and_names_the_mismatch(mm_repo, monkeypatch, capsys):
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
-    monkeypatch.setattr(checkpoint_hunks, "checkpoint_own_blobs", lambda *_a, **_k: ({}, [SHARED]))
-    head = _git(mm_repo, "rev-parse", "HEAD").strip()
-
-    paths, overrides = cov.own_dirty_tracked_writes(mm_repo, RUN, head)
-
-    assert paths == [SHARED] and SHARED not in overrides
-    assert f"SIBLING_HUNK_MISMATCH {SHARED}" in capsys.readouterr().err
-
-
-def test_a_split_shared_path_is_overlaid_with_its_own_hunks_and_names_no_mismatch(mm_repo, capsys):
-    head = _git(mm_repo, "rev-parse", "HEAD").strip()
-
-    paths, overrides = cov.own_dirty_tracked_writes(mm_repo, RUN, head)
-
-    assert paths == [SHARED] and overrides == {SHARED: "".join(OWN_LINES).encode("utf-8")}
-    assert "SIBLING_HUNK_MISMATCH" not in capsys.readouterr().err
-
-
-def test_a_shared_path_wholly_the_run_s_own_is_overlaid_silently(mm_repo, monkeypatch, capsys):
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
-    monkeypatch.setattr(checkpoint_hunks, "checkpoint_own_blobs", lambda *_a, **_k: ({}, []))
-    head = _git(mm_repo, "rev-parse", "HEAD").strip()
-
-    paths, _overrides = cov.own_dirty_tracked_writes(mm_repo, RUN, head)
-
-    assert paths == [SHARED]
-    assert "SIBLING_HUNK_MISMATCH" not in capsys.readouterr().err
-
-
 def test_an_unsplittable_shared_path_the_run_declares_stays_in_the_delta_at_worktree_bytes(mm_repo, monkeypatch):
     monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
 
     paths, overrides = cov.own_delta(mm_repo, RUN, [])
 
     assert paths == [SHARED] and overrides == {}
-
-
-def test_a_live_sibling_s_hunk_stays_in_the_verdict_tree_and_no_exclusion_is_named(mm_repo, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner
-
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ("peer-run",))
-    monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *_a, **_k: {"run_id": "peer-run", "state": "live"})
-
-    paths, overrides, excluded = cov.own_delta_detail(mm_repo, RUN, [SHARED])
-
-    assert paths == [SHARED]
-    assert SHARED not in overrides, "a live sibling's hunk must reach the tree at worktree bytes"
-    assert excluded == {}
-
-
-def test_a_halted_peer_s_hunk_is_cut_and_the_exclusion_names_its_holder(mm_repo, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner
-
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ("peer-run",))
-    monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *_a, **_k: {"run_id": None, "state": None})
-
-    _paths, overrides, excluded = cov.own_delta_detail(mm_repo, RUN, [SHARED])
-
-    assert overrides == {SHARED: "".join(OWN_LINES).encode("utf-8")}
-    assert excluded == {SHARED: ["peer-run"]}

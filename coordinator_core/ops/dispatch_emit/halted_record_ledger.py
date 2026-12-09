@@ -291,7 +291,7 @@ def _record_kept(
     persisted too; a chunk with a path that could not be is left out of ``kept.json`` and its
     unpersisted paths are named under ``kept_unpersisted``.
     Returns ``{"kept": {...}}`` (plus ``"returns": [ids]``) when anything was recorded, else ``{}``."""
-    from coordinator_core.git import call_io_scope, kept_pin
+    from coordinator_core.git import kept_pin
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.ops.dispatch_emit import kept_work, row_returns
 
@@ -307,20 +307,19 @@ def _record_kept(
     persisted: dict = {}
     if returns:
         returns = _carried_returns(root, record_dir, returns)
-        written_returns = row_returns.write(record_dir, returns)
-        if written_returns is not None:
-            call_io_scope.invalidate(path=written_returns)
+        if row_returns.write(record_dir, returns) is not None:
             persisted = {k: v["sha256"] for k, v in row_returns.read(record_dir).items()}
             returns_rel = row_returns.persisted_path(record_dir_rel)
             if returns_rel not in paths:
                 paths.append(returns_rel)
+    owning = set(owner.values())
     from coordinator_core.ops.dispatch_emit import write_baseline
 
     baseline = write_baseline.without_carried(root, record_dir, _manifest_baseline(record_dir, manifest_doc))
     chunks = kept_work.kept_chunks(
         root, owner, withheld, baseline,
         returns=persisted,
-        finished=[r for r in persisted if r not in (halted.get("stopped_rows") or ())],
+        finished=[r for r in persisted if r not in owning and r not in (halted.get("stopped_rows") or ())],
     )
     # A row whose own return is not DONE never finished: its bytes ride post_checkpoint, not a kept chunk.
     chunks = {c: e for c, e in chunks.items() if c not in returns or row_returns.is_done(returns[c])}

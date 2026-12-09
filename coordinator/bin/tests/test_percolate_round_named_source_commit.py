@@ -181,23 +181,6 @@ def test_a_source_ref_that_is_no_object_in_the_target_repo_refuses(publish_mod, 
         publish_mod._resolve_target_source_ref([_row(target)], "f" * 40)
 
 
-def test_an_unheld_ref_refusal_names_each_row_and_its_toplevel(publish_mod, two_repos):
-    engine, target, _first = two_repos
-    rows = [SimpleNamespace(name="row-a", source_dir=engine), SimpleNamespace(name="row-b", source_dir=target)]
-    with pytest.raises(RuntimeError) as exc:
-        publish_mod._resolve_target_source_ref(rows, "f" * 40)
-    text = str(exc.value)
-    assert f"row-a -> {Path(_git(engine, 'rev-parse', '--show-toplevel'))}" in text
-    assert f"row-b -> {Path(_git(target, 'rev-parse', '--show-toplevel'))}" in text
-
-
-def test_a_ref_held_by_one_of_two_row_repos_pins_only_that_repo(publish_mod, two_repos):
-    engine, target, target_first = two_repos
-    rows = [SimpleNamespace(name="row-a", source_dir=engine), SimpleNamespace(name="row-b", source_dir=target)]
-    pins = publish_mod._resolve_target_source_ref(rows, target_first)
-    assert list(pins.values()) == [target_first]
-
-
 def test_a_sha_of_another_repo_refuses_for_the_target(publish_mod, two_repos):
     engine, target, _first = two_repos
     with pytest.raises(RuntimeError):

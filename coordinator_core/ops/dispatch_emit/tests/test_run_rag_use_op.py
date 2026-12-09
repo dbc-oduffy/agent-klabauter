@@ -122,63 +122,6 @@ def test_headless_receipt_keeps_unknown_workers_out_of_measured_totals(env, monk
     assert unknown["headless_evidence"]["backend"] == "codex"
 
 
-FIRE = "4154a18d" + "0" * 24
-
-
-def _fire_record(env, **over):
-    record = {"fire_id": FIRE, "run_id": RUN_ID, "state": "exited", "exit_code": 1, "outcome": "failed",
-              "outcome_basis": "headless executor error", "error": "RuntimeError: refused before sizing",
-              "status_checked_at": 1.5, "result": {"sizing": None}, **over}
-    registry = env.tmp / "repo" / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
-    registry.mkdir(parents=True, exist_ok=True)
-    path = registry / f"{FIRE}.json"
-    path.write_text(json.dumps(record), encoding="utf-8")
-    return path
-
-
-def _headless(monkeypatch, workers):
-    from coordinator_core.ops.dispatch_emit import headless_transcript
-
-    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run, **kw: (
-        headless_transcript.HeadlessEvidence(FIRE, "codex", tuple(workers))
-    ))
-
-
-def test_pre_sizing_terminal_status_is_reported_apart_and_unchanged(env, monkeypatch):
-    env.tmp.joinpath("repo").mkdir(exist_ok=True)
-    path = _fire_record(env)
-    before = path.read_bytes()
-    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 0}])
-
-    out = env(session_id="no-claude-session")
-
-    assert out["terminal_status"] == {
-        "fire_id": FIRE, "state": "exited", "exit_code": 1, "outcome": "failed",
-        "outcome_basis": "headless executor error", "error": "RuntimeError: refused before sizing",
-        "status_checked_at": 1.5, "pre_sizing": True, "source": "fire_record"}
-    assert "halted_by" in out and "terminal_status" not in out["halted_by"]
-    assert "terminal_status" not in out["rag_use"] and "terminal_status" not in out["headless_evidence"]
-    assert path.read_bytes() == before
-
-
-def test_sized_fire_is_not_pre_sizing_and_unreadable_run_keeps_terminal_status(env, monkeypatch):
-    _fire_record(env, result={"sizing": "state/sizings/x.yaml"})
-    _headless(monkeypatch, [{"agent_id": "u", "label": "u", "agent_type": "coordinator:scout",
-                             "rag_calls": None, "reason": "incomplete transcript"}])
-
-    out = env(session_id="no-claude-session")
-
-    assert out["error"] == "transcript_unreadable"
-    assert out["terminal_status"]["pre_sizing"] is False
-    assert out["terminal_status"]["exit_code"] == 1
-
-
-def test_missing_fire_record_omits_terminal_status(env, monkeypatch):
-    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 1}])
-
-    assert "terminal_status" not in env(session_id="no-claude-session")
-
-
 def _ue(env, monkeypatch, ue=True):
     monkeypatch.setattr(rag_use, "is_ue_repo", lambda _root: ue)
     env.state["tier"] = "ue"

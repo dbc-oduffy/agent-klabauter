@@ -50,19 +50,6 @@ def _unmeasured_cause(result: Mapping) -> Optional[str]:
     return None
 
 
-def _foreign_dependency(result: Mapping) -> Optional[dict]:
-    """`{"peer_path": ...}` when `result` is a zero-run caused only by a peer's dirty file, else None."""
-    from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_FOREIGN_DEPENDENCY
-
-    if result.get("zero_run_cause") != ZERO_RUN_FOREIGN_DEPENDENCY or result.get("over_budget"):
-        return None
-    split = result.get("foreign_split")
-    peer = split.get("peer_path") if isinstance(split, Mapping) else None
-    if not isinstance(peer, str) or not peer or result.get("failing"):
-        return None
-    return {"peer_path": peer}
-
-
 def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[str]) -> dict:
     """Run the tests scoped to `writes` and, when green, stamp a `test-leg.json` for `run_id`.
 
@@ -91,8 +78,7 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable rerun is a refusal, never a crash
         return _refusal(f"the rerun could not run: {type(exc).__name__}: {exc}"[:300])
     failing = [str(i) for i in result.get("failing") or []]
-    foreign = _foreign_dependency(result)
-    cause = None if foreign else _unmeasured_cause(result)
+    cause = _unmeasured_cause(result)
     if cause is not None:
         return _refusal(f"{cause} (run {run_id}, dir {run_dir})", failing)
     mirror = result.get("own_tree")
@@ -104,9 +90,6 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
         out.write_text(json.dumps(record) + "\n", encoding="utf-8")
     except OSError as exc:
         return _refusal(f"the rerun was green but its leg record could not be written: {exc}"[:300])
-    if foreign:
-        return {"green": True, "failing": [], "foreign_dependency": foreign,
-                "detail": f"no test ran: depends on a peer's uncommitted {foreign['peer_path']} (zero_run_cause {result.get('zero_run_cause')})"}
     return {"green": True, "failing": [], "detail": f"{record['tests_run']} test(s) green over {', '.join(py)}"}
 
 

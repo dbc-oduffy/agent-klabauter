@@ -122,18 +122,6 @@ def test_pid_probe_states(monkeypatch):
     assert owner_mark.owner_alive(_pid_mark(0)) is None
 
 
-def test_pid_mark_with_a_foreign_scheme_is_kept_but_same_scheme_is_judged(monkeypatch):
-    from coordinator_core import run_scratch
-
-    monkeypatch.setattr(record, "pid_state", lambda pid: True)
-    other = next(s for s in run_scratch.SCHEMES if s != run_scratch.proc_start_scheme())
-    assert owner_mark.owner_alive({**_pid_mark(4242), "procStartScheme": other}) is None
-    assert owner_mark.owner_alive({**_pid_mark(4242), "procStartScheme": "bogus"}) is None
-    assert owner_mark.owner_alive({**_pid_mark(4242), "procStartScheme": run_scratch.proc_start_scheme()}) is True
-    monkeypatch.setattr(record, "pid_state", lambda pid: False)
-    assert owner_mark.owner_alive({**_pid_mark(4242), "procStartScheme": other}) is False
-
-
 def test_pid_reused_after_mark_reads_dead(monkeypatch):
     now = datetime.now(timezone.utc)
     monkeypatch.setattr(record, "pid_state", lambda pid: True)

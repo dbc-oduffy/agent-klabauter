@@ -18,7 +18,6 @@ from typing import Any, Iterable, Mapping, Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.session import record_homes
 from coordinator_core.win_portability import no_console_creationflags
 
 REQUIRED_FIELDS = ("owner", "closing_check", "requester_citation")
@@ -31,7 +30,7 @@ ACCEPTED_PARTIAL_REFUSAL = "accepted_partial is not a state"
 CLOSING_CHECK_TIMEOUT_S = 0.5
 
 #: PM-facing flag records, one file per (run, row), under the main worktree.
-PM_FLAGS_DIR = record_homes.home_rel("pm-flags")
+PM_FLAGS_DIR = "state/pm-flags"
 
 #: Row-id prefixes of the stage-wait holds (`stranded_wait`: a dead blocker, a refused `close_landed`). The engine
 #: resolves these itself, so `write_pm_flag` writes no flag and sends no notice for them: the returned path never

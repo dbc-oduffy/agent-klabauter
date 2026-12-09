@@ -47,9 +47,9 @@ _CONSUMER_DIRS = (
     "docs/plans",
     Path(record_homes.home_dir("", "handoffs")).as_posix(),
     "scratch/subagent-sandbox",
-    f"{record_homes.home_rel('cross-repo')}/inbox",
+    "state/cross-repo/inbox",
 )
-_AUTHOR_DIRS = ("docs", "scratch/subagent-sandbox", f"{record_homes.home_rel('cross-repo')}/inbox")
+_AUTHOR_DIRS = ("docs", "scratch/subagent-sandbox", "state/cross-repo/inbox")
 _ORIENTATION_CACHE = "## Active workstreams\n\n## Branch\n\n## Pinboard\n"
 _TRIPWIRE_BASE = (
     "test_machine_local_state_tracked.py",

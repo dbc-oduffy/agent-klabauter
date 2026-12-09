@@ -38,7 +38,6 @@ def test_row_with_undeclared_writes_behind_an_open_premise_stages_without_a_type
     manifest = stage(tmp_path, run_id="r1", plan_rel=PLAN_REL)
     assert [r.id for r in manifest.rows] == ["C1"]
     assert "C2" not in {r.id for r in manifest.rows}
-    assert "C2" in {d["id"] for d in manifest.remaining_rows}
 
 
 @pytest.mark.parametrize("kind", ["code-edit", "doc-edit", "script-edit"])
@@ -51,7 +50,6 @@ def test_row_with_undeclared_writes_behind_a_closed_premise_does_not_crash(tmp_p
         assert [(o.id, o.reason) for o in manifest.owed] == [("C2", "writes-undeclared-at-dispatch")]
     else:
         assert [r.id for r in manifest.rows] == ["C2"]
-        assert manifest.rows[0].writes == ()
 
 
 def test_declared_writes_row_still_stages(tmp_path: Path) -> None:

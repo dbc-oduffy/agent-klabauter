@@ -220,29 +220,6 @@ def test_touched_s_or_larger(tmp_path, monkeypatch):
     assert xb.touched_s_or_larger("s", root) is True
 
 
-def test_touched_s_or_larger_reads_month_layout_sizings(tmp_path, monkeypatch):
-    root, _ = _make_repo(tmp_path, {"a.py": "x\n"})
-    from coordinator_core.session import scope
-
-    def fake(touched):
-        monkeypatch.setattr(
-            scope, "_read_touch_record_as_legacy_lines", lambda sink: ([f"T 2026-01-01T00:00:00+00:00 {t}" for t in touched], False)
-        )
-
-    z = root / "state" / "sizings" / "2026-12"
-    z.mkdir(parents=True)
-    (z / "xs.yaml").write_text("estimate:\n  tshirt: XS\n")
-    (z / "m.yaml").write_text("estimate:\n  tshirt: M\n")
-    fake(["state/sizings/2026-12/xs.yaml"])
-    assert xb.touched_s_or_larger("s", root) is False
-    fake(["state/sizings/2026-12/xs.yaml", "state/sizings/2026-12/m.yaml"])
-    assert xb.touched_s_or_larger("s", root) is True
-    fake(["state/sizings/2026-12/gone.yaml"])
-    assert xb.touched_s_or_larger("s", root) is True
-    fake(["state/sizings/2026-12/sub/m.yaml"])
-    assert xb.touched_s_or_larger("s", root) is False
-
-
 def test_lf_file_stays_byte_exact_and_eol_only_change_is_free(repo):
     root, sha = repo
     xb.open_xs_lane(root, "s", sha)

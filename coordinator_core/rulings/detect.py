@@ -285,44 +285,11 @@ def _citation_spans(line: str, rid: str) -> list[tuple[int, int]]:
     ]
 
 
-_QUOTE_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(?:PM[ \t]+(?:brief|intent|verbatims?)|verbatim\b)", re.IGNORECASE)
-_ANY_HEADING_RE = re.compile(r"^(#{1,6})[ \t]")
-
-
-def _quotation_lines(lines: list[str]) -> set[int]:
-    """1-based numbers of `lines` inside a `> ` blockquote or a PM-brief / verbatim section: the
-    plan quotes someone there, so a ruling in it is cited, never negated by the plan's own prose."""
-    out: set[int] = set()
-    level = 0
-    for n, raw in enumerate(lines, 1):
-        h = _ANY_HEADING_RE.match(raw)
-        if h:
-            q = _QUOTE_HEADING_RE.match(raw)
-            if q:
-                level = len(q.group(1))
-            elif level and len(h.group(1)) <= level:
-                level = 0
-            continue
-        if level or raw.lstrip().startswith(">"):
-            out.add(n)
-    return out
-
-
-def _ruling_text_re(ruling: Ruling) -> re.Pattern[str] | None:
-    words = ruling.text.split()
-    if not words:
-        return None
-    return re.compile(r"\s+".join(re.escape(w) for w in words), re.IGNORECASE)
-
-
 def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     """The citation of `ruling` on `line` (its id, else its quoted text) whose own clause holds a
     negation, or None. A trailing parenthetical id behind a negative sentence is exempt unless that
-    sentence rejects the rule. Negation inside the ruling's own verbatim text is its wording, not
-    the plan's, and is not counted."""
-    text_re = _ruling_text_re(ruling)
-    own = line if text_re is None else text_re.sub(lambda m: " " * len(m.group(0)), line)
-    ident = _blank_idents(own)
+    sentence rejects the rule."""
+    ident = _blank_idents(line)
     for start, end in _citation_spans(line, ruling.id):
         masked = ident[:start] + " " * (end - start) + ident[end:]
         cs, ce = _clause_of(masked, start, end, _CLAUSE_BREAK_RE)
@@ -341,7 +308,6 @@ def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     pos = nline.find(text) if text else -1
     if pos >= 0:
         nident = _blank_idents(nline)
-        nident = nident[:pos] + " " * len(text) + nident[pos + len(text) :]
         cs, ce = _clause_of(nident, pos, pos + len(text), _CLAUSE_BREAK_RE)
         if NEGATION_RE.search(nident[cs:ce]):
             return text
@@ -717,7 +683,6 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
             contradicted_locs.append({**loc, "ruling": rid, "reason": reason})
 
     kept: list[int] = []
-    quoted_lines = _quotation_lines([ln.rstrip("\r") for ln in text.split("\n")])
     for n, raw in enumerate(text.split("\n"), 1):
         line = raw.rstrip("\r")
         if _PM_TURN_RE.match(line):
@@ -731,12 +696,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
                 continue
             if explicit and explicit.group(1).strip().rstrip(".,;") == r.id:
                 _flag(r.id, "explicit_contradicts", where.loc("contradicted", line.strip(), line_no=n))
-            elif (
-                n not in quoted_lines
-                and _prose_negation(line)
-                and not _scope_out(line)
-                and not _applied_citation(line, r.id)
-            ):
+            elif _prose_negation(line) and not _scope_out(line) and not _applied_citation(line, r.id):
                 cited = _negated_citation(line, nline, r)
                 if cited:
                     _flag(r.id, "cited_with_negation", where.loc("contradicted", cited, line_no=n))

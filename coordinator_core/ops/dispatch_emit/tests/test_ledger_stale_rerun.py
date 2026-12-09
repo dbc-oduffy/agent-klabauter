@@ -162,31 +162,3 @@ def test_deferred_dead_child_past_the_ttl_is_replaced_by_a_fresh_one(tmp_path, m
     pending.write_text(json.dumps({"writes": ["pkg/mod.py"], "started_at": old.isoformat()}), encoding="utf-8")
     ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
     assert len(spawned) == 2
-
-
-FOREIGN = {"status_after": "indeterminate", "status": "error", "tests_run": 0, "failing": [],
-           "zero_run_cause": "uncommitted-foreign-dependency", "foreign_split": {"peer_path": "pkg/peer.py"}}
-
-
-def test_foreign_dependency_zero_run_is_green_and_keeps_its_cause(tmp_path, monkeypatch):
-    _stale_row(tmp_path)
-    monkeypatch.setattr(test_leg_run, "run", _fake_run(FOREIGN))
-    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
-    assert out["green"] is True and out["foreign_dependency"] == {"peer_path": "pkg/peer.py"}
-    record = landing_integrity.test_leg_record(tmp_path, RUN)
-    assert record["zero_run_cause"] == "uncommitted-foreign-dependency" and record["tests_run"] == 0
-
-
-@pytest.mark.parametrize("result", [
-    {**FOREIGN, "zero_run_cause": "pytest-process-error"},
-    {**FOREIGN, "foreign_split": {}},
-    {**FOREIGN, "failing": ["pkg/test_mod.py::test_a"]},
-    {**FOREIGN, "over_budget": True},
-])
-def test_other_zero_runs_still_refuse(tmp_path, monkeypatch, result):
-    _stale_row(tmp_path)
-    before = landing_integrity.test_leg_record(tmp_path, RUN)
-    monkeypatch.setattr(test_leg_run, "run", _fake_run(result))
-    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
-    assert out["green"] is False and "foreign_dependency" not in out
-    assert landing_integrity.test_leg_record(tmp_path, RUN) == before

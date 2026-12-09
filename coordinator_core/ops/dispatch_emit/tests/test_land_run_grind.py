@@ -441,45 +441,6 @@ def test_fix_path_with_differing_images_lands(repo) -> None:
     assert out["committed"] is True and out["unlanded"] == [] and _head_files(repo) == {"a.py"}
 
 
-def _record_fix_paths(root: Path, row_id: str, touched) -> None:
-    from coordinator_core.backlog_grind_assemble import grind_fix_paths
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-
-    grind_fix_paths.write(root / RUN_DIR_ROOT / RUN, row_id, touched, [], [])
-
-
-def _stale_row(repo: Path, named: bool = True) -> dict:
-    _record_images(repo, "r1", {"a.py": b"x = 1\n"}, {"a.py": b"x = 1\n"})
-    if named:
-        _record_fix_paths(repo, "r1", ["a.py"])
-    return {**_row("r1", ["a.py"]), "fix_paths": ["a.py"]}
-
-
-def test_stale_post_image_with_a_named_dirty_fix_path_is_reimaged_and_lands(repo) -> None:
-    out = _call(repo, [_stale_row(repo)])
-    assert out["committed"] is True and out["unlanded"] == []
-    assert out["post_reimaged"] == [{"row_id": "r1", "path": "a.py"}]
-    assert _git(["show", "HEAD:a.py"], repo) == "x = 2\n"
-
-
-def test_stale_post_image_held_by_a_live_peer_stays_held(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.ops.dispatch_emit import grind_landing_select
-
-    monkeypatch.setattr(grind_landing_select, "_live_peer_held", lambda _root, paths: {"a.py"} & set(paths))
-    head = _git(["rev-parse", "HEAD"], repo)
-    out = _call(repo, [_stale_row(repo)])
-    assert out["committed"] is False and _git(["rev-parse", "HEAD"], repo) == head
-    assert out["unlanded"] == [{"row_id": "r1", "reason": "no fix path changed; the row stays open"}]
-    assert out["post_reimaged"] == []
-
-
-def test_stale_post_image_without_a_fix_paths_record_stays_held(repo) -> None:
-    out = _call(repo, [_stale_row(repo, named=False)])
-    assert out["committed"] is False
-    assert out["unlanded"] == [{"row_id": "r1", "reason": "no fix path changed; the row stays open"}]
-    assert out["post_reimaged"] == []
-
-
 @pytest.mark.parametrize("extra", [{}, {"per_row": True}])
 def test_a_grind_carrying_work_root_is_refused_before_the_token_redeem_or_any_write(repo, tmp_path: Path, extra) -> None:
     token = run_token.mint(repo, RUN, "run.mjs")

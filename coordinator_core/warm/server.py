@@ -6150,11 +6150,6 @@ class _DrainTrigger:
         last drain ended, so an entry a drain failed and rewrote never re-arms it; a request's start compares against
         when it began, retrying such entries. `force` (the idle tick: a held entry released, or a fire retry due) skips
         the mtime re-arm test, which sees pending entries and never a `.minted` retry."""
-        if force:
-            from coordinator_core.warm.recovery_roots import idle_eligible
-
-            if not idle_eligible(Path(repo_root)):
-                return
         key = str(repo_root)
         with self._lock:
             now = self._clock()
@@ -6177,7 +6172,7 @@ class _DrainTrigger:
             self._running.add(key)
             self._last_start[key] = now
             self._last_continuation_check[key] = now
-        _spawn_background(self._drain, key, repo_root, now, force)
+        _spawn_background(self._drain, key, repo_root, now)
 
     def maintain_fire_owners(self, repo_roots: Any) -> None:
         with self._lock:
@@ -6208,13 +6203,8 @@ class _DrainTrigger:
 
         return continuation_fire.has_owed(repo_root, now)
 
-    def _drain(self, key: str, repo_root: Any, started: float, force: bool = False) -> None:
+    def _drain(self, key: str, repo_root: Any, started: float) -> None:
         try:
-            if force:
-                from coordinator_core.warm.recovery_roots import idle_eligible
-
-                if not idle_eligible(Path(repo_root)):
-                    return
             _run_ask_spool_drain(repo_root)
         finally:
             with self._lock:
@@ -7745,16 +7735,12 @@ class _ServerContext:
         retires the server otherwise.
         """
         from coordinator_core.ops.workflow_fire import completion
+
         from coordinator_core.session import external_registry
-        from coordinator_core.warm import recovery_roots
 
         push_cadence = _push_cadence()
-        registered = recovery_roots.registered_roots()
-        recoverable_repos = [
-            root for root in self.served_repos() if recovery_roots.eligible(root, registered)
-        ]
         with external_registry.tick_scope():
-            self._drain_trigger.maintain_fire_owners(recoverable_repos)
+            self._drain_trigger.maintain_fire_owners(self.served_repos())
             if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
@@ -7782,7 +7768,7 @@ class _ServerContext:
                 import importlib
 
                 staged_stall = importlib.import_module("coordinator_core.ops.dispatch_emit.staged_stall")
-                if staged_stall.on_idle_tick(recoverable_repos):
+                if staged_stall.on_idle_tick(self.served_repos()):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no staged-stall failure may escape the tick
                 import logging
@@ -7792,7 +7778,7 @@ class _ServerContext:
                 import importlib
 
                 stranded_wait = importlib.import_module("coordinator_core.ops.dispatch_emit.stranded_wait")
-                if stranded_wait.on_idle_tick(recoverable_repos):
+                if stranded_wait.on_idle_tick(self.served_repos()):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the tick
                 import logging
@@ -7802,7 +7788,7 @@ class _ServerContext:
                 from coordinator_core.ask_spool import drain as ask_drain
 
                 if ask_drain.held_tick(
-                    recoverable_repos, lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
+                    self.served_repos(), lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
                 ):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no held-ask failure may escape the tick
@@ -7813,7 +7799,7 @@ class _ServerContext:
                 import importlib
 
                 pending_oracle = importlib.import_module("coordinator_core.ops.dispatch_emit.pending_oracle")
-                if pending_oracle.on_idle_tick(recoverable_repos):
+                if pending_oracle.on_idle_tick(self.served_repos()):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no pending-oracle failure may escape the tick
                 import logging

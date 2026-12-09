@@ -2472,8 +2472,6 @@ class StageManifest:
     plan_id: str | None = None
     gated: tuple[GatedRow, ...] = ()
     test_targets: tuple[str, ...] = ()
-    #: The subset of ``test_targets`` the plan itself names (its Test surface); never pruned silently by the test leg.
-    declared_test_targets: tuple[str, ...] = ()
     no_test_target: dict[str, Any] | None = None
     #: `{row, kind, tests}` when the run's only test obligation is an EM-performed UE automation
     #: criterion (`em_test_criterion.em_owed_test_criterion`); None otherwise.
@@ -2551,8 +2549,6 @@ class StageManifest:
             out["foreign_at_baseline"] = dict(self.foreign_at_baseline)
         if self.session_adopted:
             out["session_adopted"] = list(self.session_adopted)
-        if self.declared_test_targets:
-            out["declared_test_targets"] = list(self.declared_test_targets)
         if self.wave_test_targets:
             out["wave_test_targets"] = {k: list(v) for k, v in self.wave_test_targets.items()}
         if self.memo_close:
@@ -2596,7 +2592,6 @@ class StageManifest:
             plan_id=data.get("plan_id"),
             gated=tuple(GatedRow.from_json(g) for g in data.get("gated") or ()),
             test_targets=tuple(data.get("test_targets") or ()),
-            declared_test_targets=tuple(data.get("declared_test_targets") or ()),
             no_test_target=data.get("no_test_target"),
             em_owed_test_criterion=data.get("em_owed_test_criterion"),
             doc_writes=tuple(data.get("doc_writes") or ()),

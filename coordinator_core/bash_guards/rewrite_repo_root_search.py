@@ -158,19 +158,9 @@ def _same_dir(a: str, b: Optional[str]) -> bool:
     return bool(b) and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
-def _pipe_fed(cmd: str, start: int) -> bool:
-    """True when the segment starting at `start` follows an unquoted `|` or `|&` (not `||`)."""
-    if start < 1:
-        return False
-    prev = cmd[start - 1]
-    before = cmd[start - 2] if start >= 2 else ""
-    return (prev == "|" and before != "|") or (prev == "&" and before == "|")
-
-
-def _plan_segment(body: str, eff: Optional[str], piped: bool = False) -> Optional[Tuple[str, Optional[str]]]:
+def _plan_segment(body: str, eff: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
     """(kind, replacement body) for one segment: kind `rewrite` carries the new text, `advise` may
-    carry an `--exclude-dir` text edit; None when the segment is not a repo-root search or is a
-    pipe-fed rg/grep naming no path (it reads stdin, not the repo)."""
+    carry an `--exclude-dir` text edit; None when the segment is not a repo-root search."""
     if not _PRE_FILTER_RE.search(body):
         return None
     if exceeds_tokenizable_ceiling(body):
@@ -191,8 +181,6 @@ def _plan_segment(body: str, eff: Optional[str], piped: bool = False) -> Optiona
         return ("advise", None) if any(_repo_root_of(r, eff) for r in roots) else None
 
     is_rg = token_matches_binary(head, "rg")
-    if piped and not _search_roots(head, args):
-        return None
     if is_rg:
         targets = _search_roots(head, args) or ["."]
     else:
@@ -264,7 +252,7 @@ def _check(payload: Dict[str, Any], tool_input: Dict[str, Any], cmd: str) -> Any
     for s, e in _segments(cmd):
         raw = cmd[s:e]
         body = raw.strip()
-        plan = _plan_segment(body, eff, _pipe_fed(cmd, s))
+        plan = _plan_segment(body, eff)
         if plan is None:
             continue
         kind, new_body = plan

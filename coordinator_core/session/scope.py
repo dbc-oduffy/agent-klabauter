@@ -55,7 +55,6 @@ import os
 import posixpath
 import re
 import shutil
-import stat
 import sys
 import time
 import types
@@ -1571,11 +1570,9 @@ def contested_by_live_peers(
 ) -> "Optional[Dict[str, List[str]]]":
     """Which of *paths* a LIVE peer session (not ``sid``) still holds an
     unreleased TOUCH on. Returns ``{path: [peer_sid, ...]}`` -- empty when
-    nothing is contested (including a checkout whose sessions dir does not
-    exist: no session can hold it), and ``None`` when contest could not be
-    established at all (no resolvable ``sid``, a sessions dir that exists
-    but cannot be read, not a git repo, or an exception in either read pass
-    below). ``None`` is
+    nothing is contested, and ``None`` when contest could not be
+    established at all (no resolvable ``sid``, an unreadable/absent
+    sessions dir, or an exception in either read pass below). ``None`` is
     distinct from ``{}`` on purpose: "could not establish contest" is not
     "genuinely uncontested", and a caller that treats them the same cannot
     tell a swallowed read failure from a clean pathspec.
@@ -1642,13 +1639,7 @@ def contested_by_live_peers(
         return None
     try:
         base = core.sessions_dir(cwd)
-        if not base:
-            return None
-        try:
-            hub_is_dir = stat.S_ISDIR(os.stat(base).st_mode)
-        except FileNotFoundError:
-            return {}
-        if not hub_is_dir:
+        if not base or not os.path.isdir(base):
             return None
     except Exception:
         return None

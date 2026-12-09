@@ -61,15 +61,3 @@ choices, and no Mistral execution adapter is implied by the registry. `vibe-coor
 (and alias `coordinator-vibe`) launch the Mistral CLI `vibe` with coordinator EM defaults
 (frontier model `mistral-large-4`, thinking high) via `os.execvp` on POSIX, leaving bare
 `vibe` unchanged.
-
-## Unimatrix send states
-
-A send to any worker family reports only the furthest state it observed, in these words
-(`coordinator/bin/_unimatrix/observed_state.py`): `handed to` (the router or relay accepted it),
-`queued, not seen` (it sits in the peer's inbox or spool), `seen at hook` (the receiver's own drain wrote
-a receipt) and `replied` (a reply row cites the id). `seen at hook` is claimed only from a row the
-receiver appended to `<settings home>/unimatrix/seen.jsonl`; a router, relay, bridge or Codex event never
-proves it. The file is local to the receiver's box, so a send to a peer on another box reads `handed to`
-or `queued, not seen` until a reply cites the id. A family with no proven receiver drain reads `queued,
-not seen (no receiver receipt for this family)`. `unimatrix-send.py --status <msg_id>` prints the furthest
-state across every route.

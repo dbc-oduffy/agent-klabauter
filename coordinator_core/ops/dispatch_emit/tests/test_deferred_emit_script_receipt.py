@@ -313,29 +313,12 @@ def test_the_chain_emit_relay_names_the_carry_by_reference_and_pipes_nothing(tmp
     assert "em_context_digest" not in arg and "warp_home" not in arg
 
 
-def _fold(result: dict, leg: str = "leg-x") -> object:
+def _fold(result: dict) -> object:
     import subprocess
 
-    program = des.NESTED_HALT_JS + f"\nconsole.log(JSON.stringify(_nestedHalt(JSON.parse(process.argv[1]), {json.dumps(leg)})));\n"
+    program = des.NESTED_HALT_JS + "\nconsole.log(JSON.stringify(_nestedHalt(JSON.parse(process.argv[1]), 'leg-x')));\n"
     out = subprocess.run(["node", "-e", program, json.dumps(result)], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
-
-
-@pytest.mark.parametrize("leg", ["emit", "chain-emit"])
-def test_an_emit_reply_naming_its_script_is_not_a_halt_though_the_relay_reports_committed_false(leg) -> None:
-    # 2026-12-08: every relayed emit reported committed:false at exit 0, so successful emits halted nested_refused.
-    reply = {"path": "/r/scratch/warp/ask-x.workflow.mjs", "run_id": "ask-x", "exit_code": 0, "committed": False, "reply": "ok=true"}
-    assert _fold(reply, leg) is None
-
-
-@pytest.mark.parametrize("leg", ["emit", "chain-emit"])
-def test_an_emit_result_with_no_script_and_committed_false_is_still_a_halt(leg) -> None:
-    halt = _fold({"status": "emit_refused", "exit_code": 0, "committed": False}, leg)
-    assert halt["halted"] == "nested_refused" and halt["leg"] == leg
-
-
-def test_a_start_result_with_a_script_path_and_committed_false_is_still_a_halt() -> None:
-    assert _fold({"path": "/r/x.workflow.mjs", "exit_code": 0, "committed": False}, "start")["committed"] is False
 
 
 @pytest.mark.parametrize("result", [{"exit_code": 0, "committed": True}, {"exit_code": 0}, {"committed": True}, {}])

@@ -169,36 +169,6 @@ def _uncited_rows(wf_dirs: list[Path], labels: Optional[set], root: str) -> list
     return sorted(rows, key=lambda r: (r["path"], r["agent_id"], r["reason"]))
 
 
-def _terminal_status(root: str, fire_id: Optional[str]) -> Optional[dict]:
-    """The fire record's own terminal status, copied verbatim and read-only; never derived from the journal.
-
-    `pre_sizing` is True when the record's `result.sizing` is empty. Returns None when no fire id is
-    known or the record is unreadable.
-    """
-    if not fire_id or not re.fullmatch(r"[0-9a-f]{32}", str(fire_id)):
-        return None
-    path = Path(root) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(record, dict):
-        return None
-    result = record.get("result")
-    sizing = result.get("sizing") if isinstance(result, dict) else None
-    return {
-        "fire_id": fire_id,
-        "state": record.get("state"),
-        "exit_code": record.get("exit_code"),
-        "outcome": record.get("outcome"),
-        "outcome_basis": record.get("outcome_basis"),
-        "error": record.get("error"),
-        "status_checked_at": record.get("status_checked_at"),
-        "pre_sizing": not sizing,
-        "source": "fire_record",
-    }
-
-
 def _unreadable(reason: str) -> dict:
     return {"error": "transcript_unreadable", "reason": reason}
 
@@ -208,9 +178,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """The `rag_use` receipt for the workers of run `run_id`, plus the run's `halted_by` when one applies.
 
     Params: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session), optional
-    ``labels``, ``plugin_root`` (gated-roles file home). Returns ``{rag_use, halted_by?, terminal_status?}``
-    where `terminal_status` is the headless fire record's own state/exit_code/outcome, copied apart from the
-    journal-derived receipt and never rewritten or masked by it; an
+    ``labels``, ``plugin_root`` (gated-roles file home). Returns ``{rag_use, halted_by?}``; an
     unreadable run (no run id, session dir or workflow dir) is ``{error: "transcript_unreadable",
     reason}``, never zero counts. Tier none returns the receipt with no agents and never halts.
     """
@@ -221,7 +189,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     raw_labels = params.get("labels")
     labels = {str(x) for x in raw_labels} if isinstance(raw_labels, list) and raw_labels else None
     headless: dict[str, Any] = {}
-    terminal_status: Optional[dict] = None
     try:
         from coordinator_core.session import core
         from coordinator_core.usage import run_locate
@@ -240,7 +207,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                        and r.get("agent_type") != stage_rag_gate_op._RELAY_AGENT_TYPE
                        and (not labels or r.get("label") in labels)]
             rows = [r for r in workers if r.get("rag_calls") is not None]
-            terminal_status = _terminal_status(root, evidence.fire_id)
             if evidence.fire_id:
                 headless = {"fire_id": evidence.fire_id, "backend": evidence.backend, "unknown_workers": [
                     {k: r.get(k) for k in ("agent_id", "label", "agent_type", "reason")}
@@ -250,8 +216,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 native = (f"session dir not located for session {session_id!r} under {run_locate.projects_root()}"
                           if session_dir is None else f"no workflow run names {run_id!r}")
                 reply = _unreadable(f"{native}; {evidence.reason or 'no readable headless worker evidence'}")
-                if terminal_status:
-                    reply["terminal_status"] = terminal_status
                 return {**reply, "headless_evidence": headless} if headless else reply
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero
         return _unreadable(f"transcript unreadable: {type(exc).__name__}: {exc}")
@@ -264,8 +228,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     }
     if headless:
         out["headless_evidence"] = headless
-    if terminal_status:
-        out["terminal_status"] = terminal_status
     ue_halt = None
     if rag_use.is_ue_repo(root):
         metrics = ue_phase_map.read_gate_metrics(root, run_id)

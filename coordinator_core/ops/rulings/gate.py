@@ -21,7 +21,6 @@ from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.rulings import store
 from coordinator_core.rulings.detect import detect
-from coordinator_core.session import record_homes
 
 _SCHEMA = {
     "type": "object",
@@ -47,7 +46,7 @@ def gate_text(
     """
     root = Path(worktree_root)
     sizing_path = contained_path(root / sizing, [root]) if sizing else None
-    run_dir = contained_path(root / record_homes.home_rel("warp") / run_id, [root]) if run_id else None
+    run_dir = contained_path(root / "state" / "warp" / run_id, [root]) if run_id else None
     rulings = store.load_with_verbatims(root, sizing_path=sizing_path, run_dir=run_dir)
     return detect(text, rulings, root)
 

@@ -170,9 +170,8 @@ def kept_chunks(
     """``{chunk: {"paths": {rel: fingerprint}}}`` for each chunk all of whose withheld paths carry
     ``halt-record-only``; ``owner`` maps path to chunk, ``withheld`` maps path to reason.
     With ``baseline``, a chunk any of whose paths still equals it (this run never wrote it) is not kept.
-    A ``finished`` chunk with a persisted return (``returns``: row to sha256) is kept with
-    ``"return": sha256`` and the fingerprints of its own halt-record-only withheld paths the run wrote;
-    with none it is ``{"paths": {}, "return": sha256}``."""
+    A ``finished`` chunk with no withheld path but a persisted return (``returns``: row to sha256)
+    is kept as ``{"paths": {}, "return": sha256}``."""
     unwritten: set[str] = set()
     if baseline:
         # Deferred: write_baseline imports this module's `fingerprint`.
@@ -191,17 +190,8 @@ def kept_chunks(
             if all(v is not None for v in prints.values()):
                 out[chunk] = {"paths": prints}
     for chunk in finished:
-        if chunk not in (returns or {}):
-            continue
-        if chunk in out:
-            out[chunk]["return"] = returns[chunk]
-            continue
-        own = {
-            p: fingerprint(root, p)
-            for p, reason in by_chunk.get(chunk, {}).items()
-            if reason == HALT_RECORD_ONLY and p not in unwritten
-        }
-        out[chunk] = {"paths": {p: v for p, v in own.items() if v is not None}, "return": returns[chunk]}
+        if chunk not in by_chunk and chunk in (returns or {}):
+            out[chunk] = {"paths": {}, "return": returns[chunk]}
     return out
 
 
@@ -740,10 +730,7 @@ def still_kept(
     got = row_returns.read(record_dir).get(row_id) if record_dir is not None else None
     if got is not None and not row_returns.is_done(got["text"]):
         return False
-    returned_done = (
-        got is not None and isinstance(entry.get("return"), str) and got["sha256"] == entry["return"]
-    )
-    if paths and record_dir is not None and not returned_done:
+    if paths and record_dir is not None:
         declared = declared_writes(record_dir, root, row_id)
         if declared and not set(declared) <= {_norm(p) for p in paths}:
             return False

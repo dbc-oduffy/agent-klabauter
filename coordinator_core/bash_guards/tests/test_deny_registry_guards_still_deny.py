@@ -22,7 +22,7 @@ from coordinator_core.session_hub_path import hub_for_common
 
 import pytest
 
-from coordinator_core import deny_registry, machine_profile, machine_resolver
+from coordinator_core import deny_registry, machine_resolver
 from coordinator_core.bash_guards import dispatch
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -60,16 +60,6 @@ _BASH_CASES = {
     "block-subagent-destructive-action": ("chmod -R 777 .", True),
     "xs-lane-shell-write": ("echo x > {repo}/pkg/mod.py", False),
     "block-em-post-fire-product-write": ("echo x > {repo}/pkg/owned.py", False),
-    "validate-commit": ('git commit -m "add foo" -- foo.txt', False),
-    "stale-write": ("echo hi > F.txt", False),
-    "deploy-dirty-tree": ("firebase deploy", False),
-    "block-clone-shaped-cruft": ("git clone {repo} {repo}-copy", True),
-    "block-drive-root-new-dir-bash-write": ("mkdir {other}/new-top-level", True),
-    "block-symlink-escape-bash-write": (
-        "ln -s $(command -v nosuchtool) scratch/a && echo x > scratch/a",
-        False,
-    ),
-    "refuse-unrecordable-detached-spawn": ("nohup $CMD &", False),
 }
 
 #: Registered guards that are hook handlers, not Bash-dispatcher entries.
@@ -80,8 +70,6 @@ _HOOK_GUARDS = frozenset(
         "block-workflow-foreign-emission",
         "guard-doctrine-surface-edits",
         "nudge-em-code-dispatch",
-        "block-drive-root-new-dir-write",
-        "branch-creation",
     }
 )
 
@@ -162,8 +150,6 @@ def _stale_scratch_index(repo: Path, tmp_path: Path) -> Path:
 
 
 def _deny_reason(out) -> str:
-    if (out or {}).get("decision") == "deny":
-        return str(out.get("reason", ""))
     hso = (out or {}).get("hookSpecificOutput", {})
     if hso.get("permissionDecision") != "deny":
         return ""
@@ -180,33 +166,7 @@ def _doctrine_payload(claude_md: Path, cwd: Path) -> dict:
     }
 
 
-def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
-    if name == "block-drive-root-new-dir-write":
-        from coordinator_core.write_guards import block_drive_root_new_dir_write as mod
-
-        return mod.check(
-            {
-                "tool_name": "Write",
-                "tool_input": {"file_path": str(other / "new-top-level" / "f.txt")},
-                "agent_id": _AGENT_ID,
-                "cwd": str(tmp_path),
-            }
-        )
-    if name == "branch-creation":
-        from coordinator_core.host_hooks import branch_creation
-        from coordinator_core.host_hooks.contract import HostEvent
-
-        (tmp_path / ".coordinator-local").mkdir(exist_ok=True)
-        return branch_creation.match(
-            HostEvent(
-                "codex",
-                "PreToolUse",
-                "sess-deny-branch-creation",
-                "Bash",
-                {"command": "git checkout -b topic-live-deny"},
-                str(tmp_path),
-            )
-        )
+def _hook_output(name: str, tmp_path: Path) -> dict:
     if name == "block-worktree-tool":
         from coordinator_core.hooks import block_worktree_tool as mod
 
@@ -265,20 +225,7 @@ def test_every_registered_guard_has_a_case():
 def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, monkeypatch):
     if guard in _HOOK_GUARDS:
         monkeypatch.chdir(world["repo"])
-        if guard == "block-drive-root-new-dir-write":
-            home = tmp_path / "home"
-            home.mkdir()
-            monkeypatch.setenv("COORDINATOR_DRIVE_ROOTS", str(world["other"]))
-            monkeypatch.setenv("HOME", str(home))
-            monkeypatch.setenv("USERPROFILE", str(home))
-            monkeypatch.delenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", raising=False)
-            monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-            machine_profile.reset_cache()
-        out = _hook_output(guard, Path(world["repo"]), Path(world["other"]))
-        if guard == "block-drive-root-new-dir-write":
-            monkeypatch.undo()
-            machine_profile.reset_cache()
-            assert out.get("guardLevel") == "floor", json.dumps(out)[:300]
+        out = _hook_output(guard, Path(world["repo"]))
     else:
         cmd, subagent = _BASH_CASES[guard]
         if guard == "p4-verb-fence":
@@ -289,53 +236,6 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             from coordinator_core import push_hold
 
             assert push_hold.set_hold(world["repo"], None, "pr freeze")
-        if guard == "validate-commit":
-            from datetime import datetime, timezone
-
-            from coordinator_core.session import core, touch_record
-            from coordinator_core.session_hub_path import session_dir_for
-
-            sid = f"sess-deny-{guard}"
-            repo = Path(world["repo"])
-            _git(repo, "checkout", "-q", "-b", "example-operator/box/2026-12-08")
-            assert core.init(sid, cwd=str(repo))
-            future = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() + 3600, tz=timezone.utc)
-            (session_dir_for(repo / ".git", sid) / "started_at").write_text(
-                future.strftime("%Y-%m-%dT%H:%M:%SZ"), encoding="utf-8"
-            )
-            (repo / "foo.txt").write_text("hello\n", encoding="utf-8")
-            _git(repo, "add", "foo.txt")
-            peer_dir = hub_for_common(repo / ".git") / "peer-session"
-            peer_dir.mkdir(parents=True, exist_ok=True)
-            touch_record.append_event(
-                touch_record.sink_path(peer_dir),
-                session_id="peer-session",
-                agent_id=None,
-                verb=touch_record.VERB_TOUCH,
-                path="foo.txt",
-                name=None,
-            )
-        if guard == "stale-write":
-            from coordinator_core.session import touch_record
-
-            f_path = Path(world["repo"]) / "F.txt"
-            f_path.write_text("original\n", encoding="utf-8")
-            touch_record.append_touch_claims(
-                ["F.txt"],
-                f"sess-deny-{guard}",
-                str(world["repo"]),
-                content_hashes={"F.txt": touch_record.compute_content_hash(str(f_path))},
-            )
-            f_path.write_text("peer changed this\n", encoding="utf-8")
-        if guard == "block-drive-root-new-dir-bash-write":
-            home = tmp_path / "home"
-            home.mkdir()
-            monkeypatch.setenv("COORDINATOR_DRIVE_ROOTS", str(world["other"]))
-            monkeypatch.setenv("HOME", str(home))
-            monkeypatch.setenv("USERPROFILE", str(home))
-            monkeypatch.delenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", raising=False)
-            monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-            machine_profile.reset_cache()
         if guard == "block-em-post-fire-product-write":
             from coordinator_core.hooks import flag_em_poll_in_flight
 
@@ -362,9 +262,6 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             payload["agent_id"] = _AGENT_ID
             payload["agent_type"] = "executor"
         out = dispatch.evaluate_payload_json(json.dumps(payload))
-        if guard == "block-drive-root-new-dir-bash-write":
-            monkeypatch.undo()
-            machine_profile.reset_cache()
     reason = _deny_reason(out)
     assert reason, f"{guard}: a live harmful input was not denied: {json.dumps(out)[:300]}"
     if guard not in _HOOK_GUARDS:

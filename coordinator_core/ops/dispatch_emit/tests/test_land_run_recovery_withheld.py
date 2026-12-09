@@ -83,36 +83,6 @@ def test_an_unbacked_param_refuses_and_nothing_lands(repo):
     assert base._git(repo, "rev-parse", "HEAD") == head
 
 
-_BLOCKED = {"rows": ["R1"], "attempts": 1, "status": "blocked", "paths": [], "last_reason": "foreign hunk"}
-
-
-def test_the_engine_record_param_backs_a_withheld_chunk_with_no_file_entry(repo):
-    base._write(repo, "c.py", "c\n")
-    _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
-    assert not (repo / RUN_DIR_ROOT / base.RUN / lr.RECOVERY_RECORD_FILE).exists()
-
-    out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"], lr.RECOVERY_RECORD_PARAM: {"chunks": {"C3": _BLOCKED}}})
-
-    assert out.get("refused") != "recovery-withheld-unbacked", out
-    assert out["committed"] is True, out
-    assert out["recovery"]["withheld"] == {"C3": "recovery-fix-blocked (1 attempts): foreign hunk"}
-    assert "c.py" not in base._names(repo, out["sha"])
-    on_disk = json.loads((repo / RUN_DIR_ROOT / base.RUN / lr.RECOVERY_RECORD_FILE).read_text("utf-8"))
-    assert on_disk["chunks"]["C3"]["status"] == "blocked"
-
-
-def test_an_unbacked_refusal_names_an_em_invocable_remedy(repo):
-    base._write(repo, "c.py", "c\n")
-    _chunks(repo, {"C1": ["a.py"], "C3": ["c.py"]})
-
-    out = _call(repo, **{lr.RECOVERY_WITHHELD_PARAM: ["C3"], lr.RECOVERY_RECORD_PARAM: {"chunks": {"C9": _BLOCKED}}})
-
-    assert out["refused"] == "recovery-withheld-unbacked", out
-    assert out["unbacked"] == ["C3"]
-    assert "workflow.revise" in out["error"] and "resume_paused" not in out["error"]
-    assert "drop them from the param" not in out["error"]
-
-
 def test_an_exhausted_record_backs_the_param_at_any_positive_attempt_count(repo):
     base._write(repo, "b.py", "b\n")
     base._write(repo, "c.py", "c\n")

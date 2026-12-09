@@ -10,7 +10,6 @@ import yaml
 from coordinator_core.git.git_objects import PackReadDeadline, PackReadStalled
 from coordinator_core.ops.dispatch_emit import ask_compose, halt_resume_build as hrb, halt_resume_record as hrr, halted_run, op
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
 from pathlib import Path
 
 REL = "state/sizings/2026-10-16-refire-c2.yaml"
@@ -24,8 +23,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / ".git").mkdir()
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
-    for name in SESSION_ENV_PRECEDENCE:
-        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: BLITZ)
     doc = {
         "schema": "sizing-object", "intent": "build the op", "estimate": {"tshirt": "XS", "provisional": True},

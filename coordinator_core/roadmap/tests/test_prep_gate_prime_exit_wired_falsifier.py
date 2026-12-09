@@ -19,9 +19,7 @@ _SPINE = """- id: C1
 _WIRED = "`coordinator-invoke plan.prep_gate` shows no defect and `python -m pytest coordinator_core/roadmap/tests/test_x.py` passes"
 
 
-def _plan(
-    root: Path, *, falsifier: str = "", verification: str = "", spine: str = _SPINE
-) -> Path:
+def _plan(root: Path, *, falsifier: str = "", verification: str = "") -> Path:
     fm = [
         "title: fixture",
         "status: draft",
@@ -38,7 +36,7 @@ def _plan(
     body = ["", "# Fixture", "", "Prose that names nothing.", ""]
     if verification:
         body += ["## Exit criteria — verification", "", verification, ""]
-    body += ["## Tasks", "", "```yaml plan-tasks", spine.strip(), "```", ""]
+    body += ["## Tasks", "", "```yaml plan-tasks", _SPINE.strip(), "```", ""]
     plans = root / "docs" / "plans"
     plans.mkdir(parents=True, exist_ok=True)
     path = plans / "2026-12-02-fixture.md"
@@ -76,47 +74,3 @@ def test_wiring_in_other_prose_is_still_refused(tmp_path):
         encoding="utf-8",
     )
     assert _kind(tmp_path, path) == ("prime-exit-unwired", "DEFECT")
-
-
-def _spine(*, acceptance: str = "", body: str = "Add the predicate.") -> str:
-    row = _SPINE.replace("body: Add the predicate.", "body: " + repr(body))
-    if acceptance:
-        row += "  acceptance: " + repr(acceptance) + "\n"
-    return row
-
-
-def test_wired_row_acceptance_is_accepted(tmp_path):
-    path = _plan(tmp_path, spine=_spine(acceptance=f"Run {_WIRED}."))
-    assert _kind(tmp_path, path)[0] != "prime-exit-unwired"
-
-
-def test_wired_row_body_is_accepted(tmp_path):
-    path = _plan(tmp_path, spine=_spine(body=f"Check: {_WIRED}."))
-    assert _kind(tmp_path, path)[0] != "prime-exit-unwired"
-
-
-def test_row_naming_only_the_entry_point_is_still_refused(tmp_path):
-    path = _plan(tmp_path, spine=_spine(acceptance="The entry point is plan.prep_gate."))
-    assert _kind(tmp_path, path) == ("prime-exit-unwired", "DEFECT")
-
-
-def test_row_naming_only_the_check_is_still_refused(tmp_path):
-    path = _plan(
-        tmp_path,
-        spine=_spine(acceptance="Run `python -m pytest coordinator_core/roadmap/tests/test_x.py`."),
-    )
-    assert _kind(tmp_path, path) == ("prime-exit-unwired", "DEFECT")
-
-
-def test_unreadable_spine_adds_no_companion_text_and_is_refused(tmp_path):
-    path = _plan(tmp_path, spine="- id: C1\n  body: [unclosed\n")
-    assert _kind(tmp_path, path) == ("prime-exit-unwired", "DEFECT")
-
-
-def test_entry_and_check_split_across_rows_are_accepted(tmp_path):
-    two = _spine(acceptance="Run `coordinator-invoke plan.prep_gate`.") + (
-        "- id: C2\n  body: 'Second.'\n  acceptance: 'Run `python -m pytest "
-        "coordinator_core/roadmap/tests/test_x.py`.'\n"
-    )
-    path = _plan(tmp_path, spine=two)
-    assert _kind(tmp_path, path)[0] != "prime-exit-unwired"

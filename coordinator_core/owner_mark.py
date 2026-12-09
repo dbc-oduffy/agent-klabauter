@@ -163,12 +163,6 @@ def _pid_alive(mark: dict) -> Optional[bool]:
     state = record.pid_state(pid)
     if state is not True:
         return state
-    scheme = mark.get("procStartScheme")
-    if scheme is not None:
-        from coordinator_core import run_scratch
-
-        if scheme != run_scratch.proc_start_scheme():
-            return None
     created = _parse_stamp(mark.get("created"))
     started = record.pid_create_time(pid)
     if created is not None and started is not None and started > created.timestamp() + _PID_REUSE_SLACK_SECS:

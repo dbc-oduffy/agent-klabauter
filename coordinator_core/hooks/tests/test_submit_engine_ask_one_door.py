@@ -137,12 +137,11 @@ def test_em_size_m_against_a_smaller_engine_size_does_not_halt_on_misalignment(r
 def test_no_em_size_against_xxl_halts_nothing_terminal_at_sizing(repo) -> None:
     script = _fire(repo, {"ask": "add the widget", "source": "pm"})
     assert ", em_size: " not in script and '"em_size"' not in script
-    assert "apm_xl_exit" not in script
-    for mode in ("pm", "ceo", "hands-on"):
-        _put_sizing(repo, tshirt="XL", route="pm-decision", mode=mode)
-        reply = gate(repo, REL)
-        assert (reply.halt or {}).get("kind") != HALT_ROOM, (mode, reply.halt)
-        assert yaml.safe_load((repo / REL).read_text(encoding="utf-8"))["xl_exit"] == "accept_multi_session", mode
+    assert "_gate.halt.apm_xl_exit === true" in script and "phase('xl-exit')" in script
+    for mode in ("pm", "ceo"):
+        _put_sizing(repo, route="pm-decision", mode=mode)
+        halt = gate(repo, REL).halt
+        assert halt["kind"] == HALT_ROOM and halt.get("apm_xl_exit") is True, (mode, halt)
     _put_sizing(repo)
     assert gate(repo, REL).halt is None
 

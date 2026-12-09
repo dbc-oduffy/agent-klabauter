@@ -21,7 +21,6 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core._settings_home import SETTINGS_DIR_NAME
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
@@ -390,7 +389,7 @@ def absorb_tail_js(
     `_absorbPrompt(id, title)`, which the emitting script defines. Drift ids are logged and left
     to the pin-drift path. `row_opts` is a JS object-literal fragment; `phase_expr` is a JS expression.
     """
-    invoke = f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{SETTINGS_DIR_NAME}}}/bin/coordinator-invoke"'
+    invoke = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
     plan_js = _js_string_literal(plan_path)
     run_js = _js_string_literal(run_id)
     pending_params = json.dumps({"run_id": run_id, "plan": plan_path}, separators=(",", ":"))

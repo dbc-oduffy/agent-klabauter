@@ -138,14 +138,14 @@ def land_green_rows(main_root: Path, repo_root: Path, params: dict, ledger_paths
         return _error(bad, refused="grind-params")
     base_grind = {k: v for k, v in grind.items() if k != PER_ROW_KEY}
     commits: list = []
-    merged: dict = {"dropped": [], "stranded": [], "rows": [], UNLANDED_KEY: [], "reopened": [], "post_reimaged": []}
+    merged: dict = {"dropped": [], "stranded": [], "rows": [], UNLANDED_KEY: [], "reopened": []}
     refused: list = []
     error: Optional[dict] = None
     for row in grind["rows"]:
         reply = commit_grind_rows(
             main_root, repo_root, {**params, GRIND_COMMIT_PARAM: {**base_grind, "rows": [row]}}, ledger_paths,
         )
-        for key in ("dropped", "stranded", "rows", UNLANDED_KEY, "reopened", "post_reimaged"):
+        for key in ("dropped", "stranded", "rows", UNLANDED_KEY, "reopened"):
             merged[key] += reply.get(key) or []
         refused += reply.get(CLOSE_REFUSED_KEY) or []
         for receipt in reply.get("rows") or []:
@@ -378,13 +378,6 @@ def _land(
                 dropped.append({"row_id": row_id, "path": p, "reason": DROP_UNSEEN_DELETION})
         staged.append((row, live, removed))
 
-    post_reimaged: list = []
-    for row, live, _removed in staged:
-        fix_set = set(row.get("fix_paths") or [])
-        own_fix = [p for p in live if p in fix_set]
-        for p in grind_landing_select.refresh_stale_post(main_root, run_id, row["row_id"], own_fix):
-            post_reimaged.append({"row_id": row["row_id"], "path": p})
-
     owners: dict = {}
     for row, live, _removed in staged:
         for p in live:
@@ -440,10 +433,7 @@ def _land(
         for i in sorted(held)
     ]
     reopened = _reopen_held_rows(main_root, repo_root, [(r, p, d) for r, p, d in plans if r["row_id"] in held])
-    base = {
-        "dropped": dropped, "stranded": stranded, "rows": [], UNLANDED_KEY: unlanded, "reopened": reopened,
-        "post_reimaged": post_reimaged,
-    }
+    base = {"dropped": dropped, "stranded": stranded, "rows": [], UNLANDED_KEY: unlanded, "reopened": reopened}
     if not landing:
         return {"committed": False, "sha": None, "nothing_to_commit": True, **base}
 
@@ -490,7 +480,6 @@ def _land(
     return {
         "committed": True, "sha": sha, "paths": commit_files + commit_deleted, "rows": rows,
         "dropped": dropped, "stranded": stranded, UNLANDED_KEY: unlanded, "reopened": reopened,
-        "post_reimaged": post_reimaged,
         **({"settle_error": settle_error} if settle_error else {}),
     }
 

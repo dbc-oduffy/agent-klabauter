@@ -263,8 +263,6 @@ _CLASSES: dict = {
                                  _q("run-dirt-uncommitted"), denies=False),
     "missing-target": _bug("refusal", _e("landing_targeted_tests", "zero_run_cause_note"), "3c236b-1",
                            "every target path absent from disk, so no test ran"),
-    "selected-test-missing": _bug("refusal", _e("landing_targeted_tests", "zero_run_cause_note"), "3c236b-1",
-                                  "a selected test file absent at the measured tree: indeterminate, not a test failure"),
     # -- Parks.
     "land-deadline": _bug("park", _e("land_deadline", "halt_reply"), "d0fa7d",
                           "parks a land on a non-verifying step"),

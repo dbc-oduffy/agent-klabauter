@@ -134,55 +134,17 @@ def _marker_text(record_dir: Path) -> str:
     return raw.decode("utf-8")
 
 
-SIZING_REPAIR_SOURCES = ("run.json", "manifest.json")
-_SIZING_REPAIRED_STATUSES = (STATUS_HALTED, STATUS_RESUMED)
-
-
-def _record_sizing(record_dir: Path) -> Optional[str]:
-    """The sizing a run's own record names (`run.json`, then `manifest.json`), only when that file is present
-    under the repo root; None when no source names one."""
-    root = _root_of(Path(record_dir))
-    for name in SIZING_REPAIR_SOURCES:
-        try:
-            data = json.loads((Path(record_dir) / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        named = data.get("sizing_rel") if isinstance(data, dict) else None
-        if isinstance(named, str) and named and (root is None or (root / named).is_file()):
-            return _norm(named)
-    return None
-
-
-def _with_sizing(record_dir: Path, data: dict, prior: Optional[dict] = None) -> dict:
-    """`data` with a missing `sizing_rel` filled from `prior` (the marker already on disk), else the run's own
-    record; `data` itself when it holds one, is not a halted or resumed marker, or no source names a sizing."""
-    if data.get("sizing_rel") or data.get("status") not in _SIZING_REPAIRED_STATUSES:
-        return data
-    carried = (prior or {}).get("sizing_rel")
-    named = _norm(carried) if isinstance(carried, str) and carried else _record_sizing(record_dir)
-    return {**data, "sizing_rel": named} if named else data
-
-
-def unrepaired_sizing_detail(record_dir: Path) -> str:
-    """The sources a marker with no `sizing_rel` was checked against, for a refusal that names them."""
-    names = ", ".join(("halted.json",) + SIZING_REPAIR_SOURCES)
-    return f"run {Path(record_dir).name}: no present sizing is named by {names}"
-
-
 def _read(record_dir: Path) -> Optional[dict]:
-    """The marker, with a null `sizing_rel` repaired from the run's `run.json` or `manifest.json` (in memory; the
-    next `_write` persists it)."""
     try:
         data = json.loads(_marker_text(record_dir))
     except (OSError, ValueError):
         return None
-    return _with_sizing(Path(record_dir), data) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else None
 
 
 def read_strict(record_dir: Path) -> Optional[dict]:
     """The marker, None when `halted.json` is absent; ValueError when it exists but is unreadable,
-    not JSON, or not an object. For hold computations, where a corrupt marker must hold. A null `sizing_rel`
-    is repaired as `_read` does."""
+    not JSON, or not an object. For hold computations, where a corrupt marker must hold."""
     try:
         data = json.loads(_marker_text(record_dir))
     except FileNotFoundError:
@@ -191,23 +153,7 @@ def read_strict(record_dir: Path) -> Optional[dict]:
         raise ValueError(f"unreadable halt marker in {record_dir}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"halt marker in {record_dir} is not an object")
-    return _with_sizing(Path(record_dir), data)
-
-
-def repair_marker(record_dir: Path) -> Optional[dict]:
-    """Rewrite a halted or resumed marker whose on-disk `sizing_rel` is null with the repaired value; the repaired
-    marker, or None when the marker is absent, unreadable, already names a sizing, or no source can repair it."""
-    try:
-        data = json.loads(_marker_text(record_dir))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or data.get("sizing_rel"):
-        return None
-    fixed = _with_sizing(Path(record_dir), data)
-    if not fixed.get("sizing_rel"):
-        return None
-    _write(Path(record_dir), fixed)
-    return fixed
+    return data
 
 
 UNREADABLE_HALT_RECORD = "unreadable-halt-record"
@@ -254,8 +200,6 @@ def _fixture_edits(record_dir: Path, record: object = None) -> list:
 def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
     """Write `halted.json`; a `halted` payload with withheld paths is mirrored to the index unless `mirror=False`."""
     target = record_dir / HALTED_FILE
-    if not payload.get("sizing_rel"):
-        payload = _with_sizing(Path(record_dir), payload, _read(Path(record_dir)))
     if payload.get("status") == STATUS_HALTED:
         from coordinator_core.ops.dispatch_emit import test_leg_freshness
 
@@ -293,11 +237,6 @@ def _lookup_key(sizing_rel: str) -> str:
 
 _ROOT_OF: dict = {}  # str(record dir) -> repo root; a layout answer, stable for the process
 _ROOT_OF_CAP = 8192
-
-
-def _root_or_parent(record_dir: Path) -> Path:
-    """`_root_of`, else the record dir's parent: a nonstandard layout never resolves against the cwd."""
-    return _root_of(record_dir) or record_dir.parent
 
 
 def _root_of(record_dir: Path) -> Optional[Path]:
@@ -821,12 +760,9 @@ def write_halt_marker(
     if run_base_sha:
         payload[HALT_RUN_BASE_FIELD] = run_base_sha
     from coordinator_core.ops.dispatch_emit import halt_resume_record
-    from coordinator_core.ops.dispatch_emit.halt_pauses import recovery_command_for
+    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
 
-    payload[HALT_RESUME_COMMAND_FIELD] = recovery_command_for(
-        _root_or_parent(Path(record_dir)), Path(record_dir).name,
-        sizing_rel or _record_sizing(Path(record_dir)), plan_rel,
-    )
+    payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(Path(record_dir).name)
 
     running_engine = halt_resume_record.engine_sha()
     if running_engine is not None:
@@ -1703,12 +1639,9 @@ def mark_halted(record_dir: Path, sizing_rel: str, marker: Optional[dict] = None
     norm = _norm(sizing_rel)
     payload = {**marker, "status": STATUS_HALTED} if marker is not None else {"status": STATUS_HALTED, "sizing_rel": norm}
     if not payload.get(HALT_RESUME_COMMAND_FIELD):
-        from coordinator_core.ops.dispatch_emit.halt_pauses import recovery_command_for
+        from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
 
-        payload[HALT_RESUME_COMMAND_FIELD] = recovery_command_for(
-            _root_or_parent(record_dir), record_dir.name, payload.get("sizing_rel") or norm,
-            payload.get(HALT_PLAN_FIELD),
-        )
+        payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(record_dir.name)
     _write(record_dir, payload)
     _index_call("add_run", record_dir, halted_withheld(record_dir), sizing_rel=norm)
 

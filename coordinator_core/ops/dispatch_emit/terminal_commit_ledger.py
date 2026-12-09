@@ -63,15 +63,6 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_refusals import (
 _parse_prefix_claims = parse_prefix_claims
 
 
-def recovery_unbacked_error(unbacked: Sequence[str]) -> str:
-    """The ``recovery-withheld-unbacked`` refusal text, shared by the commit leg and ``dispatch.land_run``."""
-    return (
-        "params.recovery_withheld names chunks the run's recovery.json does not record as exhausted, "
-        f"blocked or held: {', '.join(unbacked)}. Send workflow.revise for the run (run_id, note: the chunk "
-        "landed DONE and its ledger recovery record is missing) so the engine re-runs ledger recovery"
-    )
-
-
 def _own_prefix_files(worktree_root: Path, chunk, report_cache: dict) -> Optional[list]:
     """Files ``chunk``'s own report claims under ITS OWN declared prefixes.
 
@@ -682,7 +673,11 @@ def _ledger_gate(
         recovery_reasons, unbacked = _recovery_withheld_reasons(run_dir, list(recovery_withheld))
         if unbacked:
             return _error(
-                recovery_unbacked_error(unbacked), refused="recovery-withheld-unbacked", unbacked=unbacked,
+                f"params.recovery_withheld names chunks the run's recovery.json does not record as "
+                f"exhausted, blocked or held: {', '.join(unbacked)}. Re-run the ledger recovery or "
+                "drop them from the param",
+                refused="recovery-withheld-unbacked",
+                unbacked=unbacked,
             ), None, []
     try:
         ledger = requirements_ledger.read_ledger(worktree_root, run_dir)

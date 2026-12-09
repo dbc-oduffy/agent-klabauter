@@ -639,26 +639,3 @@ def test_research_block_sizing_is_not_discharged_by_an_unrelated_script(tmp_path
     repo_root = _open_route(tmp_path, "sid-res-neg", _RESEARCH_BLOCK)
     _post(repo_root, "sid-res-neg", "Workflow", {"scriptPath": "scratch/fire-0-1.mjs"})
     assert _sizing_open(repo_root, "sid-res-neg")
-
-
-@pytest.mark.parametrize(
-    "rel_path",
-    ["state/sizings/thing.yaml", "state/sizings/2026-12/thing.yaml", "state/sizings/2026-12/thing.yml"],
-)
-def test_newest_touched_sizing_path_accepts_flat_and_month_layout(tmp_path, rel_path) -> None:
-    from coordinator_core.hooks.watchdog_undischarged_next_move import _newest_touched_sizing_path
-
-    repo_root = _make_repo(tmp_path)
-    session_id = "sid-layout"
-    _write_touch_record(repo_root, session_id, rel_path)
-
-    assert _newest_touched_sizing_path(os.path.join(repo_root, ".git"), session_id) == rel_path
-
-
-def test_newest_touched_sizing_path_rejects_a_nested_month_dir(tmp_path) -> None:
-    from coordinator_core.hooks.watchdog_undischarged_next_move import _newest_touched_sizing_path
-
-    repo_root = _make_repo(tmp_path)
-    _write_touch_record(repo_root, "sid-nested", "state/sizings/2026-12/sub/thing.yaml")
-
-    assert _newest_touched_sizing_path(os.path.join(repo_root, ".git"), "sid-nested") is None

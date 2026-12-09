@@ -366,42 +366,16 @@ def _non_empty(flat: dict, key: str) -> Optional[str]:
     return str(val) or None
 
 
-def registry_dirs_checked() -> list:
-    """Ordered registry dirs a per-key read tries: canonical first, legacy as fallback.
-
-    ``MACHINE_LOCAL_REGISTRY_DIR`` names exactly one dir. A ``registry_dir`` replaced
-    away from the settings-home default (test seam) is likewise the only dir.
-    """
-    primary = registry_dir()
-    dirs = _settings_home.read_registry_dirs()
-    if not dirs or os.path.normcase(os.path.normpath(str(dirs[0]))) != os.path.normcase(
-        os.path.normpath(str(primary))
-    ):
-        return [primary]
-    if dirs[0].parent.name != _settings_home.LEGACY_SETTINGS_DIR_NAME:
-        return list(dirs)
-    canonical = [d for d in dirs if d.parent.name == _settings_home.SETTINGS_DIR_NAME]
-    return canonical + [d for d in dirs if d not in canonical]
-
-
 def _registry_get_exact(key: str) -> Optional[str]:
-    """env -> per registry dir (canonical, then legacy): <c>.local.toml -> <c>.toml ->
-    registry.local.toml -> registry.toml, where <c> is a concern listed in that dir's
-    registry.toml `concerns` (the machine-local CLI's layer order,
-    ``_build_resolution_layers``). The first non-empty hit wins, so a key set only in
-    the legacy dir still resolves. Only the concern files named by the key's first
-    segment are read."""
+    """env -> <c>.local.toml -> <c>.toml -> registry.local.toml -> registry.toml, where
+    <c> is a concern listed in registry.toml `concerns` (the machine-local CLI's layer
+    order, ``_build_resolution_layers``). A registry key under a concern prefix never
+    resolves. Only the concern files named by the key's first segment are read."""
     env_override = os.environ.get(_env_override_key(key))
     if env_override:
         return env_override
-    for reg_dir in registry_dirs_checked():
-        found = _registry_get_in_dir(key, reg_dir)
-        if found is not None:
-            return found
-    return None
 
-
-def _registry_get_in_dir(key: str, reg_dir: Path) -> Optional[str]:
+    reg_dir = registry_dir()
     registry = _load_toml(reg_dir / "registry.toml")
     concerns = registry.get("concerns", [])
     concerns = [str(c) for c in concerns] if isinstance(concerns, list) else []

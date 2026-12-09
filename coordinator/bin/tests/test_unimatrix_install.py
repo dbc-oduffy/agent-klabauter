@@ -1182,68 +1182,6 @@ def test_runtime_enrollment_rerun_preserves_foreign_handlers(runtime_box):
     assert 'model = "operator-choice"\n' in config.read_text()
 
 
-def _codex_toml_beside(hp):
-    return hp.with_name("config.toml")
-
-
-def test_runtime_status_names_the_server_constant_when_written_and_ready(runtime_box):
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
-    root, hp = runtime_box
-    out = io.StringIO()
-    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP written" in out.getvalue()
-    assert "Codex runtime ready" in out.getvalue()
-
-
-def test_runtime_status_names_the_server_constant_when_entry_present(runtime_box):
-    from coordinator_core.install import host_install_codex
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
-    root, hp = runtime_box
-    _codex_toml_beside(hp).parent.mkdir(parents=True, exist_ok=True)
-    _codex_toml_beside(hp).write_text(f'[mcp_servers.{MCP_SERVER_NAME}]\nurl = "{host_install_codex.expected_url(os.environ)}"\n', encoding="utf-8")
-    out = io.StringIO()
-    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP present" in out.getvalue()
-
-
-def test_runtime_status_names_the_server_constant_when_entry_is_operator_owned(runtime_box):
-    from coordinator_core.install.host_targets import MCP_SERVER_NAME
-    root, hp = runtime_box
-    _codex_toml_beside(hp).parent.mkdir(parents=True, exist_ok=True)
-    foreign = f'[mcp_servers.{MCP_SERVER_NAME}]\nurl = "http://operator.invalid:1/mcp"\n'
-    _codex_toml_beside(hp).write_text(foreign, encoding="utf-8")
-    out = io.StringIO()
-    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
-    text = out.getvalue()
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP drift" in text
-    assert f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}" in text
-    assert f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" in text
-    config = _codex_toml_beside(hp).read_text(encoding="utf-8")
-    assert config.endswith(foreign) and "coordinator-managed" not in config
-
-
-def test_runtime_enrolled_config_bytes_are_the_managed_block_on_the_operator_text(runtime_box, monkeypatch):
-    from coordinator_core.install import host_install_codex
-    monkeypatch.delenv("PROJECT_RAG_HTTP_HOST", raising=False)
-    monkeypatch.delenv("PROJECT_RAG_HTTP_PORT", raising=False)
-    root, hp = runtime_box
-    _codex_toml_beside(hp).parent.mkdir(parents=True, exist_ok=True)
-    _codex_toml_beside(hp).write_text('model = "operator-choice"\n', encoding="utf-8")
-    assert ui.enroll_codex_runtime(root, consent=True, out=io.StringIO()) == 0
-    block = host_install_codex.render_block(host_install_codex.expected_url(os.environ))
-    config = _codex_toml_beside(hp).read_text(encoding="utf-8")
-    assert config == (
-        'tui.terminal_title = ["thread-name"]\ntui.status_line = ["thread-name"]\n'
-        'model = "operator-choice"\n\n' + block
-    )
-    assert block == (
-        "# >>> coordinator-managed mcp_servers.project-rag >>>\n"
-        "[mcp_servers.project-rag]\n"
-        'url = "http://127.0.0.1:8767/mcp"\n'
-        "# <<< coordinator-managed mcp_servers.project-rag <<<\n"
-    )
-
-
 def test_runtime_enrollment_names_each_drifted_hook_entry(runtime_box):
     root, hp = runtime_box
     assert ui.enroll_codex_runtime(root, consent=True) == 0

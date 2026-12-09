@@ -136,53 +136,13 @@ def test_root_match_is_case_and_separator_insensitive_on_windows(tmp_path):
     assert rag_health.repo_verdict(str(repo).upper().replace("\\", "/"), home) is None
 
 
-def _semantic(tmp_path, block):
+@pytest.mark.parametrize("verdict", ["ok", "indexing"])
+def test_a_zero_of_zero_semantic_block_is_mid_recount_whatever_its_verdict(tmp_path, verdict):
+    block = {"verdict": verdict, "indexed_files": 0, "eligible_files": 0, "checked_at": "2026-12-04T10:00:00Z"}
     home, repo = _home(tmp_path, {"semantic_served_set": OK}, extra={"semantic_search": block})
-    return rag_health.repo_verdict(repo, home)
-
-
-def test_a_completed_zero_eligible_ok_block_is_ok_empty_not_mid_recount_or_degraded(tmp_path):
-    entry = _semantic(tmp_path, {"verdict": "ok", "reason": "no embed-eligible files",
-                                 "indexed_files": 0, "eligible_files": 0, "checked_at": "2026-12-08T14:54:06Z"})
-    assert entry is not None and entry["verdict"] == rag_health.OK_EMPTY
-    assert rag_health.is_ok_empty(entry) and not rag_health.is_mid_recount(entry)
-    assert entry["verdict"] not in ("degraded", rag_health.MID_RECOUNT)
-    assert "mid_recount" not in entry and "no semantic evidence" in entry["reason"]
-
-
-@pytest.mark.parametrize("block", [
-    {"verdict": "ok", "reason": "census_in_progress_retry", "indexed_files": 0, "eligible_files": 0},
-    {"verdict": "ok", "reason": "census_running", "indexed_files": 12, "eligible_files": 880},
-    {"verdict": "ok", "indexed_files": 0, "eligible_files": 0},
-    {"verdict": "indexing", "indexed_files": 0, "eligible_files": 0},
-    {"verdict": "unknown", "reason": "census_in_progress_retry"},
-    {"verdict": "unknown", "indexed_files": 0, "eligible_files": 0},
-])
-def test_an_in_progress_census_stays_mid_recount_and_distinct_from_ok_empty(tmp_path, block):
-    entry = _semantic(tmp_path, block)
-    assert rag_health.is_mid_recount(entry) and not rag_health.is_ok_empty(entry)
-    assert entry["verdict"] != rag_health.OK_EMPTY
-
-
-def test_an_ok_zero_block_with_a_census_reason_is_mid_recount_not_ok_empty(tmp_path):
-    entry = _semantic(tmp_path, {"verdict": "ok", "reason": "census_in_progress_retry",
-                                 "indexed_files": 0, "eligible_files": 0})
-    assert entry["verdict"] == rag_health.MID_RECOUNT and "0/0 files indexed" in entry["reason"]
-
-
-@pytest.mark.parametrize("verdict", ["broken", "no_collection"])
-def test_failure_verdicts_keep_their_own_verdict(tmp_path, verdict):
-    for counts in ({}, {"indexed_files": 0, "eligible_files": 0}):
-        root = tmp_path / f"{verdict}-{len(counts)}"
-        root.mkdir()
-        entry = _semantic(root, {"verdict": verdict, "reason": "x", **counts})
-        assert entry["verdict"] == verdict and not rag_health.is_ok_empty(entry)
-
-
-def test_a_zero_eligible_non_ok_verdict_with_the_empty_reason_is_not_ok_empty(tmp_path):
-    entry = _semantic(tmp_path, {"verdict": "broken", "reason": "no embed-eligible files",
-                                 "indexed_files": 0, "eligible_files": 0})
-    assert entry["verdict"] == "broken" and not rag_health.is_ok_empty(entry)
+    entry = rag_health.repo_verdict(repo, home)
+    assert rag_health.is_mid_recount(entry)
+    assert "0/0 files indexed" in entry["reason"]
 
 
 def test_a_fully_indexed_ok_semantic_block_is_not_mid_recount(tmp_path):

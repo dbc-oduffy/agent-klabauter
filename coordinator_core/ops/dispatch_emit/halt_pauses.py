@@ -25,7 +25,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halt_resume_build, halt_resume_record, halted_run, halted_withheld_index
-from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD, RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 
 PAUSED_RUNS_OP = "dispatch.paused_runs"
@@ -209,82 +209,6 @@ def resume_command_for(run_id: str) -> str:
     return f"coordinator-invoke {RESUME_PAUSED_OP} '{json.dumps({'run_id': run_id}, separators=(',', ':'))}'"
 
 
-SUBMIT_OP = "engine_ask.submit"
-REVISE_OP = "workflow.revise"
-UNSIZED_HEAD = "unsized halt"
-_ASK_RECORDS = (("relayed-ask.md", "relayed"), ("ask.md", "pm"))
-
-
-def _shell_json(obj: dict) -> str:
-    return json.dumps(obj, separators=(",", ":")).replace("'", "'\\''")
-
-
-def _ask_record(root: Path, run_id: str) -> Optional[tuple]:
-    """`(repo-relative record path, ask text, source, sha256)` of the run's recorded ask, else None."""
-    import hashlib
-
-    for name, source in _ASK_RECORDS:
-        try:
-            raw = (record_dir(root, run_id) / name).read_bytes()
-            text = raw.decode("utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if text:
-            return f"{RECORD_DIR_ROOT}/{run_id}/{name}", text, source, hashlib.sha256(raw).hexdigest()
-    return None
-
-
-def _read_stage(root: Path, run_id: str) -> dict:
-    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
-
-    return read_run_stage(root, run_id) or {}
-
-
-def _fire_and_worker(stage: dict) -> tuple:
-    fire, worker = stage.get("fire_id"), stage.get("session_id")
-    return (fire if isinstance(fire, str) and fire else None, worker if isinstance(worker, str) and worker else None)
-
-
-def unsized_recovery_for(root, run_id: str, plan_rel: Optional[str] = None) -> str:
-    """The advisory line for a halted run with no sizing: `resume_paused` cannot run, so it names a fresh
-    `engine_ask.submit` carrying the run's recorded ask (source, sender, record path and sha256), or
-    `workflow.revise` `bind_plan` when an approved plan exists. Advisory only: it resubmits nothing."""
-    base = Path(root)
-    stage = _read_stage(base, run_id)
-    fire, worker = _fire_and_worker(stage)
-    sender = stage.get("submitter_session_id") or "unrecorded"
-    parts = [
-        f"{UNSIZED_HEAD}: run {run_id} has no sizing, so it cannot be resumed. Advisory only, nothing "
-        f"is resubmitted automatically; a resubmit needs fresh authorization from the original authority."
-    ]
-    if fire or worker:
-        parts.append(f"fire_id={fire or 'unrecorded'} worker={worker or 'unrecorded'}.")
-    if isinstance(plan_rel, str) and plan_rel:
-        parts.append(
-            f"Approved plan exists: coordinator-invoke {REVISE_OP} "
-            f"'{_shell_json({'run_id': run_id, 'bind_plan': plan_rel})}'."
-        )
-    record = _ask_record(base, run_id)
-    if record is None:
-        parts.append(f"No ask record under {RECORD_DIR_ROOT}/{run_id}/ ({', '.join(n for n, _ in _ASK_RECORDS)}): "
-                     f"resubmit the original ask with coordinator-invoke {SUBMIT_OP} from its author.")
-    else:
-        rel, text, source, digest = record
-        parts.append(
-            f"Original ask provenance: source={source} sender={sender} record={rel} sha256={digest}. "
-            f"Fresh submit: coordinator-invoke {SUBMIT_OP} '{_shell_json({'ask': text, 'ask_source': source})}'"
-        )
-    return " ".join(parts)
-
-
-def recovery_command_for(root, run_id: str, sizing_rel: object, plan_rel: Optional[str] = None) -> str:
-    """The one sizing-aware recovery line shared by the halt writer and `_pause_of`: `resume_command_for` when the
-    run holds a sizing, else `unsized_recovery_for`; never `resume_paused` for an unsized run."""
-    if isinstance(sizing_rel, str) and sizing_rel:
-        return resume_command_for(run_id)
-    return unsized_recovery_for(root, run_id, plan_rel)
-
-
 def repair_hint_for(run_id: str) -> str:
     """The line listed for a run whose halt marker is unreadable: resume refuses until the marker is repaired."""
     return f"halt marker unreadable: repair or remove {RECORD_DIR_ROOT}/{run_id}/{halted_run.HALTED_FILE}, then resume"
@@ -314,19 +238,11 @@ def _pause_of(root: Path, run_id: str, entry) -> Optional[Pause]:
     kind = marker.get("halted")
     sizing = marker.get("sizing_rel") or getattr(entry, "sizing_rel", None)
     stamped = marker.get("resume_command")
-    sizing = sizing if isinstance(sizing, str) and sizing else None
-    plan = marker.get(HALT_PLAN_FIELD)
-    marker_sized = isinstance(marker.get("sizing_rel"), str) and bool(marker["sizing_rel"])
-    custom = isinstance(stamped, str) and stamped and RESUME_PAUSED_OP not in stamped and not stamped.startswith(UNSIZED_HEAD)
-    if not marker_sized and not custom:
-        sizing = None
-        command = unsized_recovery_for(root, run_id, plan if isinstance(plan, str) else None)
-    else:
-        command = stamped if isinstance(stamped, str) and stamped else resume_command_for(run_id)
+    command = stamped if isinstance(stamped, str) and stamped else resume_command_for(run_id)
     return Pause(
         run_id,
         kind if isinstance(kind, str) and kind else UNKNOWN_KIND,
-        sizing,
+        sizing if isinstance(sizing, str) and sizing else None,
         command,
         halted_at,
     )
@@ -433,10 +349,8 @@ def paused_runs(root) -> dict:
         cause = CAUSE_CLEARED.get(pause.halt_kind, pause.halt_kind)
         if pause.halt_kind == "usage_limit":
             cause = "quota clearance unverified"
-        fire, worker = _fire_and_worker(_read_stage(base, run))
         rows[run] = {
             **pause._asdict(), "cause": cause,
-            **({"fire_id": fire} if fire else {}), **({"worker": worker} if worker else {}),
             "owner": "workflow-fire launcher" if pause.halt_kind == "usage_limit" else "dispatch",
             "evidence": (record_dir(base, run) / halted_run.HALTED_FILE).as_posix(),
         }
@@ -460,7 +374,6 @@ def resume_paused(params: dict, root) -> dict:
     if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
         return _err(f"{RESUME_PAUSED_OP}: run_id {run_id!r} is not a single safe path segment")
     try:
-        halted_run.repair_marker(record_dir(base, run_id))
         marker = halted_run.read_strict(record_dir(base, run_id))
     except ValueError as exc:
         return _err(f"{RESUME_PAUSED_OP}: {UNREADABLE_KIND}: {exc}")
@@ -468,13 +381,7 @@ def resume_paused(params: dict, root) -> dict:
     if marker is None or marker.get("status") != STATUS_HALTED:
         return _err(f"{RESUME_PAUSED_OP}: run {run_id} has no halted marker (already resumed, landed or superseded)")
     if not isinstance(sizing, str) or not sizing:
-        return _err(
-            f"{RESUME_PAUSED_OP}: run {run_id}'s halted marker names no sizing "
-            f"({halted_run.unrepaired_sizing_detail(record_dir(base, run_id))})"
-        )
-    refused = _identity_refusal(base, run_id, params)
-    if refused:
-        return _err(refused)
+        return _err(f"{RESUME_PAUSED_OP}: run {run_id}'s halted marker names no sizing")
     if halted_run.halted_run_named(base, run_id, sizing) != run_id:
         return _err(f"{RESUME_PAUSED_OP}: run {run_id} is not halted")
     journaled = _journaled_provider_hash(base, run_id)
@@ -501,33 +408,6 @@ def resume_paused(params: dict, root) -> dict:
             f"`Workflow(...)` call."
         )
     return {**reply, **route}
-
-
-def _identity_refusal(base: Path, run_id: str, params: dict) -> Optional[str]:
-    """Refusal text when a caller-named `fire_id` or `worker` does not match the halt record's run stage (named by
-    field), or is indeterminate (record absent, or the stage is not `halted`, so the evidence is still changing);
-    None when none is named or all match."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
-
-    expected = {key: params.get(key) for key in ("fire_id", "worker") if params.get(key) is not None}
-    if not expected:
-        return None
-    stage = read_run_stage(base, run_id)
-    fire, worker = _fire_and_worker(stage or {})
-    actual = {"fire_id": fire, "worker": worker}
-    missing = [key for key in expected if actual[key] is None]
-    if stage is None or missing:
-        names = ", ".join(missing or expected)
-        return (f"{RESUME_PAUSED_OP}: indeterminate for run {run_id}: the halt record's run-stage names no {names}; "
-                f"nothing is resumed until it does")
-    for key, value in expected.items():
-        if value != actual[key]:
-            return (f"{RESUME_PAUSED_OP}: refused for run {run_id}: {key} {value!r} does not match the halt record's "
-                    f"{key} {actual[key]!r}")
-    if stage.get("stage") != STATUS_HALTED:
-        return (f"{RESUME_PAUSED_OP}: indeterminate for run {run_id}: run-stage is {stage.get('stage')!r}, not "
-                f"{STATUS_HALTED!r}, so the native evidence is still changing; nothing is resumed")
-    return None
 
 
 JOURNAL_PROVIDER_PIN_FILE = "journal-provider-pin.json"

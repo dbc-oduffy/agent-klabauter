@@ -17,11 +17,6 @@ from coordinator_core.session.record_homes import home_dir
 from coordinator_core.testing.suite_run_record import parse_failed_ids, strip_ansi
 
 BACKLOG = "backlog"
-RED_SET = "red-set"
-RED_SET_DIR = "state/red-set"
-INLINE_PREFIX = "failing-tests:"
-INLINE_FILE = "inline-targets.txt"
-MAX_PATH_CHARS = 1024
 BACKLOG_DIR = Path(home_dir("", "bug-backlog")).as_posix()
 _DIR_LIST = "failing-tests.txt"
 
@@ -59,57 +54,19 @@ class NoFailingTests(EvidenceError):
     """A non-backlog target parsed to zero failing tests."""
 
 
-def accepted_forms() -> str:
-    """The four documented `targets` forms, as the lead sentence of every refusal."""
-    return (
-        f"targets must be one of: `{RED_SET}` (the {RED_SET_DIR} directory) | `{BACKLOG}` | "
-        f"`{INLINE_PREFIX} <node id> <node id> ...` | a path to a file or directory"
-    )
-
-
-def inline_node_ids(text: str) -> list[str] | None:
-    """The node ids of a `failing-tests: <ids>` string (newline-separated when it has newlines, else
-    whitespace-separated), or None when `text` is not that form. Decided by prefix alone, never a filesystem call."""
-    stripped = (text or "").strip()
-    if not stripped.startswith(INLINE_PREFIX):
-        return None
-    body = stripped[len(INLINE_PREFIX):]
-    parts = body.splitlines() if "\n" in body else body.split()
-    return [p.strip() for p in parts if p.strip()]
-
-
-def write_inline_targets(ids: list[str], run_dir: Path) -> Path:
-    """Write `ids` one per line to `INLINE_FILE` under `run_dir`; the existing `parse_targets` reads it back."""
-    run_dir.mkdir(parents=True, exist_ok=True)
-    path = run_dir / INLINE_FILE
-    path.write_text("\n".join(ids) + "\n", encoding="utf-8")
-    return path
-
-
 def resolve_target(raw: str, repo_root: Path) -> TargetSpec:
-    """Resolve a raw `targets` arg: `backlog`, `red-set`, the bug-backlog dir, a directory, or a file.
+    """Resolve a raw `targets` arg: `backlog`, the bug-backlog dir, a red-set directory, or a file.
 
     The bug-backlog dir (`BACKLOG_DIR` under `repo_root`, in any spelling) is the backlog itself,
     never a red-set dir. A relative path must stay inside `repo_root`; an absolute path is accepted
-    when it exists (the red-set may live in a sibling checkout). `failing-tests: <ids>` is written to
-    a file by the submit hook, not resolved here; a string that is multi-line or longer than a path
-    can be never reaches the filesystem.
+    when it exists (the red-set may live in a sibling checkout).
     """
     text = (raw or "").strip()
     if not text:
-        raise TargetRefused(f"{accepted_forms()}. Got an empty targets.")
+        raise TargetRefused("targets is empty")
     if text == BACKLOG:
         return TargetSpec(kind="backlog")
-    if text.startswith(INLINE_PREFIX):
-        raise TargetRefused(f"{accepted_forms()}. An inline `{INLINE_PREFIX}` list is written to a file by the submit hook, not resolved here.")
-    if len(text) > MAX_PATH_CHARS or "\n" in text:
-        raise TargetRefused(f"{accepted_forms()}. The targets string ({len(text)} chars) matches no form.")
     root = Path(repo_root).resolve()
-    if text == RED_SET:
-        red_dir = root / RED_SET_DIR
-        if red_dir.is_dir():
-            return TargetSpec(kind="dir", path=str(red_dir))
-        raise TargetRefused(f"{accepted_forms()}. No red-set: {RED_SET_DIR} is the expected directory and does not exist.")
     candidate = Path(text)
     if candidate.is_absolute():
         resolved = candidate.resolve()
@@ -123,7 +80,7 @@ def resolve_target(raw: str, repo_root: Path) -> TargetSpec:
         return TargetSpec(kind="dir", path=str(resolved))
     if resolved.is_file():
         return TargetSpec(kind="file", path=str(resolved))
-    raise TargetRefused(f"{accepted_forms()}. Targets path does not exist: {text}")
+    raise TargetRefused(f"targets path does not exist: {text}")
 
 
 def parse_targets(spec: TargetSpec) -> ParseResult:

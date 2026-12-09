@@ -2491,6 +2491,19 @@ def _parsed_register_rows(register: Mapping) -> Optional[list]:
     return rows
 
 
+def _failed_run_refusal(dir_: Path, run_id: str) -> Optional[str]:
+    """The refusal for a run whose halt marker names `run_failed` (its fire exited failed), else None."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.failed_fire_halt import HALT_RUN_FAILED
+
+    marker = halted_run._read(dir_)
+    if marker is None or marker.get("status") != halted_run.STATUS_HALTED or marker.get("halted") != HALT_RUN_FAILED:
+        return None
+    sizing_rel = marker.get("sizing_rel")
+    route = f"resubmit {sizing_rel}" if isinstance(sizing_rel, str) and sizing_rel else "resubmit its sizing"
+    return f"run {run_id!r} failed (halted: {HALT_RUN_FAILED}): revision not delivered. {route}."
+
+
 def _note_canvas_conflicts(root: Path, dir_: Path, sizing_rel: Optional[str], note: str) -> list[dict]:
     """Contradictions between `note` and the PM's words plus the SETTLED.md decisions of the canvases
     governing the run's footprint; [] when none or a source is unreadable. Pure reads, never raises."""
@@ -2753,6 +2766,9 @@ def revise(
     root = Path(repo_root)
     dir_ = run_dir(root, run_id)
     run = read_run(dir_)
+    failed = _failed_run_refusal(dir_, run_id)
+    if failed is not None:
+        raise LedgerRefused(failed)
     verbatim_only = not (
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
@@ -4145,8 +4161,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `credit_chunks` (list of `{chunk, evidence}`: stranded chunks the EM rules complete, recorded to
     the run's `credit.jsonl` for the re-fired terminal commit to re-grade; needs an emitted run, no
     sizing, adds no row; replied as `credit_chunks`), `order_rows` (list of chunk ids: the rows a refire
-    schedules first, and stages when the row is unfinished with no recorded reason; each a row of the bound
-    plan's spine, recorded to the run's `order.jsonl`; `[]`
+    schedules first, each a row of the bound plan's spine, recorded to the run's `order.jsonl`; `[]`
     clears; needs an emitted run, adds no row; replied as `order_rows`; a `note` or `verbatim` naming an
     order with no `order_rows` replies `unapplied: [{kind: ordering, text, use: order_rows}]`), `retract_note` (`{note_id, reason}`: withdraws
     one of the run's notes as applied by hand, appended to the run's `notes.jsonl` and never deleted;
@@ -5242,23 +5257,21 @@ def _refire(
     will. `halted` words the note for a halted run, whose resume would replay its stages. When the
     sizing's plan omits register rows, `next.replans` names them: the refire's ledger re-plan leg claims
     them (any arm)."""
-    from coordinator_core.ops.dispatch_emit.halt_refire import detect_host, host_native_call
     from coordinator_core.warp_fire import fire_command
 
-    call = host_native_call(fire_command(sizing_rel), detect_host())
     plan_rel, missing = unclaimed or (_unclaimed_rows(root, sizing_rel) if root is not None else (None, []))
     if plan_rel:
         state = "run halted" if halted else "run finished"
         rows = ", ".join(missing)
         return {
-            "next": {"kind": "refire", "call": call, "replans": {"plan": plan_rel, "rows": missing}},
+            "next": {"kind": "refire", "call": fire_command(sizing_rel), "replans": {"plan": plan_rel, "rows": missing}},
             "note": (
                 f"{state}: {plan_rel} omits register row(s) {rows}; the refire's ledger re-plan leg adds rows "
                 "serving them and claims them before staging, on any arm. Fire next.call."
             ),
         }
     return {
-        "next": {"kind": "refire", "call": call},
+        "next": {"kind": "refire", "call": fire_command(sizing_rel)},
         "note": (
             "run halted: resumeFromRunId of its stored script replays its stages and never reads this revision; "
             "the refire with next.call carries it into the resumed run."

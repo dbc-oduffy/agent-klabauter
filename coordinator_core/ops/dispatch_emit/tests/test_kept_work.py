@@ -132,30 +132,9 @@ def test_kept_chunks_records_finished_writes_empty_row_with_return(tmp_path: Pat
     out = k.kept_chunks(
         tmp_path, {"a": "C1"}, {"a": "halt-record-only"}, returns={"C1": "x", "C2": "sha"}, finished=["C1", "C2", "C3"]
     )
-    assert out["C1"] == {"paths": {"a": k.blob_sha(b"a")}, "return": "x"}
+    assert out["C1"] == {"paths": {"a": k.blob_sha(b"a")}}
     assert out["C2"] == {"paths": {}, "return": "sha"}
     assert "C3" not in out
-
-
-def test_kept_chunks_finished_row_keeps_only_its_own_halt_record_only_paths(tmp_path: Path) -> None:
-    for name in ("own", "other", "peer"):
-        (tmp_path / name).write_bytes(name.encode())
-    out = k.kept_chunks(
-        tmp_path,
-        {"own": "C1", "other": "C1", "peer": "P"},
-        {"own": "halt-record-only", "other": "released", "peer": "halt-record-only"},
-        returns={"C1": "x"},
-        finished=["C1"],
-    )
-    assert out["C1"] == {"paths": {"own": k.blob_sha(b"own")}, "return": "x"}
-    assert out["P"] == {"paths": {"peer": k.blob_sha(b"peer")}}
-
-
-def test_kept_chunks_finished_row_with_only_non_halt_record_only_paths_is_return_only(tmp_path: Path) -> None:
-    (tmp_path / "a").write_bytes(b"a")
-    out = k.kept_chunks(tmp_path, {"a": "C1"}, {"a": "released"}, returns={"C1": "x"}, finished=["C1"])
-    assert out == {"C1": {"paths": {}, "return": "x"}}
-    assert k.kept_chunks(tmp_path, {"a": "C1"}, {"a": "released"}, returns={}, finished=["C1"]) == {}
 
 
 def test_writes_empty_entry_kept_then_unkept_by_note_and_sha_drift(tmp_path: Path) -> None:
@@ -172,19 +151,3 @@ def test_writes_empty_entry_needs_done_return(tmp_path: Path) -> None:
     e = _returned(tmp_path, "BLOCKED: no")
     assert not k.still_kept(tmp_path, e, [], "C2", record_dir=tmp_path)
     assert not k.still_kept(tmp_path, {"paths": {}}, [], "C2", record_dir=tmp_path)
-
-
-def test_done_row_with_partial_recorded_paths_stays_kept_only_with_its_return_sha(tmp_path: Path) -> None:
-    from coordinator_core.ops.dispatch_emit import row_returns as rr
-
-    (tmp_path / "a").write_bytes(b"a")
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"rows": [{"id": "C2", "writes": ["a", "b"]}]}), encoding="utf-8"
-    )
-    text = "DONE: partial landing"
-    rr.write(tmp_path, {"C2": text})
-    fp = k.blob_sha(b"a")
-    with_return = {"paths": {"a": fp}, "return": rr.digest(text)}
-    assert k.still_kept(tmp_path, with_return, [], "C2", record_dir=tmp_path)
-    assert not k.still_kept(tmp_path, {"paths": {"a": fp}}, [], "C2", record_dir=tmp_path)
-    assert not k.still_kept(tmp_path, {"paths": {"a": fp}, "return": "stale"}, [], "C2", record_dir=tmp_path)

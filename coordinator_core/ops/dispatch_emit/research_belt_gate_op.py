@@ -33,7 +33,6 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_ID_PREFIX
 from coordinator_core.ops.dispatch_emit.pipeline_run import mark_halted
 from coordinator_core.ops.dispatch_emit.research_belts import SLOT_END_OF_RUN, SLOT_PRE_PLANNING
 from coordinator_core.ops.sizing_intake_contract import read_em_context_paths
-from coordinator_core.session import record_homes
 
 OP_NAME = "dispatch.research_belt_gate"
 VERDICT_OK = "ok"
@@ -661,7 +660,7 @@ _LINEAGE_FIELDS = ("resumed_from", "adopted_from", "supersedes")
 
 
 def _run_json(root: Path, run_id: str) -> Optional[dict]:
-    for base in (record_homes.home_rel("warp"), "scratch/warp"):
+    for base in ("state/warp", "scratch/warp"):
         try:
             data = json.loads((root / base / run_id / "run.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -678,7 +677,7 @@ def _same_sizing_runs(run_dir: Path, root: Path, sizing: str, cap: int) -> list[
     if not want:
         return []
     hits: list[tuple[float, str]] = []
-    for base in (record_homes.home_rel("warp"), "scratch/warp"):
+    for base in ("state/warp", "scratch/warp"):
         try:
             with scandir(root / base) as entries:
                 names = [e.name for e in entries if e.name != run_dir.name and e.is_dir(follow_symlinks=False)]
@@ -717,7 +716,7 @@ def _lineage_chain(run_dir: Path, root: Path) -> list[str]:
     while queue and len(seen) <= cap:
         cur = queue.pop(0)
         data = None
-        for base in (record_homes.home_rel("warp"), "scratch/warp"):
+        for base in ("state/warp", "scratch/warp"):
             try:
                 data = json.loads((root / base / cur / "run.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -745,7 +744,7 @@ def _lineage_cap() -> int:
 def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path, sizing: str = "") -> Optional[bytes]:
     """Copy the nearest lineage or same-sizing run's `pre-planning/<plugin>` found file (and its basis file, when present) into `base`; return the found bytes, else None."""
     for prev in _lineage_runs(run_dir, root, sizing):
-        for top in (record_homes.home_rel("warp"), "scratch/warp"):
+        for top in ("state/warp", "scratch/warp"):
             src = root / top / prev / SLOT_PRE_PLANNING / plugin
             raw = _read(src / FOUND_FILE)
             if raw is None:
@@ -1403,7 +1402,7 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
         miss = _mandatory_miss(slot, rows, mandatory)
         if miss is not None:
             return miss
-    run_dir = root / record_homes.home_rel("warp") / run_id
+    run_dir = root / "state" / "warp" / run_id
     if slot == SLOT_PRE_PLANNING and params.get("carry_only") is True:
         return _carry_only(run_dir, rows, sizing, root)
     if slot == SLOT_PRE_PLANNING:

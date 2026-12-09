@@ -101,14 +101,6 @@ def test_both_settings_directory_spellings_render_the_same(tmp_path):
     assert _POSIX_FORM != _LEGACY_POSIX_FORM
 
 
-def test_absorb_tail_names_the_canonical_launcher_not_the_legacy_one():
-    from coordinator_core.ops.dispatch_emit import revise_absorb as ra
-
-    js = ra.absorb_tail_js(plan_path="docs/plans/p.md", run_id="r1").replace('\\"', '"')
-    assert _POSIX_FORM in js
-    assert ".coordinator-claude-settings" not in js
-
-
 def test_host_shell_follows_os():
     assert host_shell("nt") == POWERSHELL
     assert host_shell("posix") == POSIX
@@ -117,37 +109,20 @@ def test_host_shell_follows_os():
 @pytest.mark.spawns_process
 @pytest.mark.cadence
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not on PATH")
-def test_rendered_command_parses_in_powershell_and_posix_form_does_not(tmp_path):
+def test_rendered_command_parses_in_powershell_and_posix_form_does_not():
     script = (
         "$e=$null; $t=$null; "
         "[void][System.Management.Automation.Language.Parser]::ParseInput($env:PARSE_CMD,[ref]$t,[ref]$e); $e.Count"
     )
-    dotnet_home = tmp_path / "dotnet-home"
-    dotnet_home.mkdir()
 
     def errors(cmd: str) -> int:
         r = subprocess.run(["pwsh", "-NoProfile", "-Command", script], capture_output=True, text=True,
-                           env={**os.environ, "PARSE_CMD": cmd, "DOTNET_CLI_HOME": str(dotnet_home),
-                                "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1", "DOTNET_NOLOGO": "1"})
+                           env={**os.environ, "PARSE_CMD": cmd})
         return int(r.stdout.strip())
 
     posix = f"{_POSIX_FORM} dispatch.checkpoint_reds --repo C:/x {_PARAMS}"
     assert errors(posix) > 0
     assert errors(render_invoke_for_shell(posix, POWERSHELL)) == 0
-
-
-@pytest.mark.spawns_process
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not on PATH")
-def test_pwsh_spawn_with_pinned_dotnet_home_leaves_no_dotnet_under_home(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    dotnet_home = tmp_path / "dotnet-home"
-    dotnet_home.mkdir()
-    r = subprocess.run(["pwsh", "-NoProfile", "-Command", "1+1"], capture_output=True, text=True,
-                       env={**os.environ, "HOME": str(home), "DOTNET_CLI_HOME": str(dotnet_home),
-                            "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1", "DOTNET_NOLOGO": "1"})
-    assert r.stdout.strip() == "2"
-    assert not (home / ".dotnet").exists()
 
 
 def test_run_agent_hands_the_worker_the_host_shell_form(tmp_path, monkeypatch):

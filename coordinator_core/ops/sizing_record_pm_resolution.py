@@ -58,7 +58,7 @@ _OWNED_KEYS = {
     "decided_on": "decided_on is pm_resolution's own reserved key",
     "xl_exit": (
         "xl_exit has an authoritative top-level field — use sizing.record_xl_exit "
-        "with xl_exit, em_rationale and ruling_ref"
+        "(sizing-assemble --xl-exit)"
     ),
     "fork": "the top-level `fork` field is authoritative; this op does not write it",
 }

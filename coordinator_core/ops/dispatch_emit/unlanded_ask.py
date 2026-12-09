@@ -183,7 +183,6 @@ class _Repo:
         self.settled: dict = state.get("settled") or {}
         self.landed: dict = state.get("landed") or {}
         self.landed_scan: dict = state.get("landed_scan") or {}
-        self.refused: dict = state.get("refused") or {}
         self._dirty_runs = False
         self._dirty_state = False
         for entry in self.notified.values():
@@ -218,7 +217,6 @@ class _Repo:
                             "settled": self.settled,
                             "landed": self.landed,
                             "landed_scan": self.landed_scan,
-                            "refused": self.refused,
                         },
                         separators=(",", ":"),
                     ).encode("utf-8"),
@@ -686,57 +684,6 @@ def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None)
     return rows
 
 
-#: Refusal recorded in `repo.refused[stem]` for a marker commit that names a stem's tag but carries none of its runs' writes.
-MARKER_LACKS_WRITES = "landing-marker-lacks-run-writes"
-
-_RUN_TRAILER = re.compile(r"^(?:Run-Id|Sizing|Sizing-Shipped):\s*(\S+)", re.MULTILINE)
-
-
-def _declared_writes(root: Path, run_id: str) -> set:
-    """Repo-relative product paths the run's manifest declares (row writes and review paths); empty when none is recoverable."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
-    try:
-        manifest = _read_json(record_dir(root, run_id) / "manifest.json")
-    except (OSError, ValueError):
-        return set()
-    paths: set = set()
-    for row in manifest.get("rows") or ():
-        if isinstance(row, dict):
-            paths.update(_norm(p) for p in row.get("writes") or () if isinstance(p, str))
-    paths.update(_norm(p) for p in manifest.get("review_declared_paths") or () if isinstance(p, str))
-    return paths
-
-
-def _commit_files(root: Path, sha: str) -> Optional[set]:
-    """Paths the commit touches, None when git cannot answer."""
-    done = run_git(["-C", str(root), "--no-optional-locks", "diff-tree", "--root", "-r", "-m", "--no-commit-id", "--name-only", sha])
-    if done.returncode != 0:
-        return None
-    return {_norm(line.strip()) for line in done.stdout.splitlines() if line.strip()}
-
-
-def _marker_verdict(repo: _Repo, stem: str, runs: set, sha: str, body: str, files: dict) -> Optional[str]:
-    """None when commit `sha` may stand as `stem`'s landing marker, else the refusal naming why not. A marker stands
-    when it carries a run's own `Run-Id`/`Sizing` trailer or touches a path a run declares; a stem with no run
-    declaring recoverable writes is refused, a bare tag mention is never a marker. One `git diff-tree`
-    per sha, shared by every stem the sha names."""
-    trailers = set(_RUN_TRAILER.findall(body))
-    if trailers & (runs | {stem}) or any(Path(t).stem == stem for t in trailers):
-        return None
-    declared = {run: writes for run in runs if (writes := _declared_writes(repo.root, run))}
-    if not declared:
-        return f"{MARKER_LACKS_WRITES}: {sha[:12]} no declared writes recoverable"
-    if sha not in files:
-        files[sha] = _commit_files(repo.root, sha)
-    touched = files[sha]
-    if touched is None:
-        return f"{MARKER_LACKS_WRITES}: {sha[:12]} files unreadable"
-    if any(touched & writes for writes in declared.values()):
-        return None
-    return f"{MARKER_LACKS_WRITES}: {sha[:12]} touches none of the run's declared writes"
-
-
 def _settle_landed_stems(repo: _Repo) -> None:
     """Record in `repo.landed` every notified ask stem whose 6-hex tag a landed commit names: in its subject (a
     hand-landed commit) or anywhere in a body carrying `Lands-Chunks:`. 'checkpoint' and 'warp: record halted'
@@ -746,13 +693,9 @@ def _settle_landed_stems(repo: _Repo) -> None:
     window back to the oldest open ask costs ~600ms process time on this repo's history (the 500ms brightline)."""
     tags: dict = {}
     ended_of: dict = {}
-    runs_of: dict = {}
-    files: dict = {}
     for key, entry in repo.notified.items():
         stem = key.split("|", 1)[0]
         if stem not in repo.landed:
-            if isinstance(entry, dict) and isinstance(entry.get("run"), str):
-                runs_of.setdefault(stem, set()).add(entry["run"])
             for tag in _STEM_TAG.findall(stem):
                 tags.setdefault(tag, set()).add(stem)
             if isinstance(entry, dict) and isinstance(entry.get("ended"), (int, float)) and not isinstance(entry.get("ended"), bool):
@@ -788,14 +731,7 @@ def _settle_landed_stems(repo: _Repo) -> None:
         text = subject + "\n" + body if "Lands-Chunks:" in body else subject
         for tag in set(_HEX6.findall(text)) & tags.keys():
             for stem in tags[tag]:
-                if stem in repo.landed:
-                    continue
-                refusal = _marker_verdict(repo, stem, runs_of.get(stem, set()), sha, body, files)
-                if refusal:
-                    repo.refused[stem] = refusal
-                else:
-                    repo.landed[stem] = sha[:12]
-                    repo.refused.pop(stem, None)
+                repo.landed.setdefault(stem, sha[:12])
     repo.landed_scan = scan
     repo.touch_state()
 

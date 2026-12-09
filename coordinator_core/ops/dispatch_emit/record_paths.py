@@ -8,7 +8,6 @@ Pure string work: no git, no filesystem, no subprocess.
 from __future__ import annotations
 
 from pathlib import Path
-from coordinator_core.session import record_homes
 
 #: Top-level directories whose files are records, never product. Order is the emitted regex order.
 RECORD_PREFIXES: tuple[str, ...] = (
@@ -64,7 +63,7 @@ def evidence_rel(profile: str, run_id: str, item_id: str, kind: str) -> str:
     in `cmd_append`. Pure string work."""
     if kind not in ("done", "verify", "judgment", "size"):
         raise ValueError(f"grind-row: evidence kind must be 'done', 'verify', 'judgment' or 'size': {kind!r}")
-    return f"{record_homes.home_rel('queue-grind')}/{profile}/evidence/{run_id}/{item_id}.{kind}.md"
+    return f"state/queue-grind/{profile}/evidence/{run_id}/{item_id}.{kind}.md"
 
 
 def is_item_live(repo_root: Path, path: str) -> bool:

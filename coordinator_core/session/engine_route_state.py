@@ -340,7 +340,15 @@ _FAILURE_RECORD_TTL_S = 6 * 3600
 def is_non_em_worker_payload(payload) -> bool:
     """True when the hook payload is a subagent or inside-engine worker call: ``agent_id`` set, or
     ``payload["env"]`` carries a truthy ``COORDINATOR_AGENT_WORKER`` or a worker-role
-    ``COORDINATOR_AGENT_ROLE``. Reads only the payload, never ``os.environ``. Zero spawns."""
+    ``COORDINATOR_AGENT_ROLE``. Reads only the payload, never ``os.environ``. Zero spawns.
+
+    Fallback for engine-fired workers whose payload carries neither marker (a harness-native
+    executor projects no `env` role): the payload env's `COORDINATOR_PARENT_SESSION_ID`, distinct
+    from the payload's own session, plus durable proof the parent owns a bound or live run under
+    the payload's repo (`SessionStatusStore.bound_run` / `warp_live.live_run_for_session` — the
+    same registries Claude/Codex workers are classified from). Parent alone, a self-parent, or
+    any read failure is not proof.
+    """
     try:
         if payload.get("agent_id"):
             return True
@@ -349,7 +357,22 @@ def is_non_em_worker_payload(payload) -> bool:
             return False
         if env.get("COORDINATOR_AGENT_WORKER"):
             return True
-        return env.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES
+        if env.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES:
+            return True
+        parent = env.get("COORDINATOR_PARENT_SESSION_ID")
+        session_id = payload.get("session_id")
+        cwd = payload.get("cwd")
+        if not (isinstance(parent, str) and parent and isinstance(session_id, str) and session_id
+                and parent != session_id and isinstance(cwd, str) and cwd):
+            return False
+        root = Path(cwd)
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+
+        if SessionStatusStore().bound_run(parent, root) is not None:
+            return True
+        from coordinator_core import warp_live
+
+        return warp_live.live_run_for_session(root, parent) is not None
     except Exception:
         return False
 

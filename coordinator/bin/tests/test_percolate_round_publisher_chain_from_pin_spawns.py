@@ -136,11 +136,10 @@ def test_source_ref_names_the_commit_the_clone_is_cut_at(rnd, repo, head_sha, de
     assert delegations[0][0].name == first
 
 
-def test_a_ref_this_repo_lacks_refuses_rather_than_falling_back_to_head(rnd, repo, head_sha, delegations, capsys):
-    assert _main(rnd, ["alpha", "--source-ref", "no-such-branch"]) == rnd._EXIT_FAIL
-    err = capsys.readouterr().err
-    assert "is not a commit in this checkout" in err and "nothing staged" in err
-    assert delegations == []
+def test_a_ref_this_repo_lacks_falls_back_to_head(rnd, repo, head_sha, delegations):
+    head = head_sha
+    assert _main(rnd, ["alpha", "--source-ref", "no-such-branch"]) == 7
+    assert delegations[0][0].name == head
 
 
 def test_clone_failure_refuses_before_any_step(rnd, repo, delegations, monkeypatch, capsys):

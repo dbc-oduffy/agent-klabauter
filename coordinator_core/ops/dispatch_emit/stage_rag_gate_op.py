@@ -300,12 +300,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 def _semantic_lane_down(root: str) -> bool:
-    """True when project_health judges the repo's semantic lane down, partial or mid-recount; an unjudgeable health read and an ok-empty corpus are not down, so structural calls earn no retrieval credit there."""
+    """True when project_health judges the repo's semantic lane down, partial or mid-recount; any other unjudgeable health read is not down."""
     from coordinator_core.ops.dispatch_emit import rag_health
 
     entry = rag_health.repo_verdict(root)
-    if rag_health.is_ok_empty(entry):
-        return False
     return bool(entry) and (entry.get("verdict") not in _HEALTH_UNJUDGED or rag_health.is_mid_recount(entry))
 
 

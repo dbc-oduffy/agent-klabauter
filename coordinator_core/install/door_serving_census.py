@@ -106,7 +106,6 @@ SERVES = "SERVES"
 DEFECT = "DEFECT"
 DELIBERATE_NO_IMAGE = "DELIBERATE_NO_IMAGE"
 PENDING_CUTOVER = "PENDING_CUTOVER"
-MISSING_FORM = "MISSING_FORM"
 
 
 @dataclass(frozen=True)
@@ -116,7 +115,6 @@ class CensusRow:
     has_image: bool
     resolves_in_engine: bool
     in_generator_bin: bool
-    remedy: str = ""
 
 
 def _settings_home_root() -> Path:
@@ -294,7 +292,6 @@ def build_census(
     generator_bin_dir: Optional[Path] = None,
     engine_bin_dir: Optional[Path] = None,
     settings_home_bin: Optional[Path] = None,
-    is_windows: Optional[bool] = None,
 ) -> "list[CensusRow]":
     """Resolution-based census over the union of every name any of the
     three trackers (installed images, this repo's `coordinator/bin/`, the
@@ -304,12 +301,9 @@ def build_census(
 
     if engine_bin_dir is None:
         resolved = resolve_engine_root_for_install()
-        engine_root = resolved.root
         engine_bin_dir = (
             (resolved.root / "coordinator" / "bin") if resolved.root is not None else None
         )
-    else:
-        engine_root = engine_bin_dir.parent.parent
 
     generator_names = _generator_bin_names(generator_bin_dir)
     static_family_names = _static_family_bare_names()
@@ -340,44 +334,17 @@ def build_census(
                 in_generator_bin=in_generator_bin,
             )
         )
-    rows.extend(_missing_form_rows(settings_home_bin, engine_root, is_windows))
     return rows
-
-
-def _missing_form_rows(
-    settings_home_bin: Path, engine_root: "Optional[Path]", is_windows: Optional[bool] = None
-) -> "list[CensusRow]":
-    """One MISSING_FORM row per absent (reserved name, required form), named ``<name><form>``,
-    each carrying the runnable remedy."""
-    from coordinator_core.install import resolver_family
-
-    remedy = resolver_family.remedy_command(engine_root)
-    if is_windows is None:
-        is_windows = os.name == "nt"
-    missing = resolver_family.missing_forms(
-        settings_home_bin, resolver_family.expected_names(engine_root), is_windows=is_windows
-    )
-    return [
-        CensusRow(
-            name=f"{m.name}{m.form}",
-            bucket=MISSING_FORM,
-            has_image=False,
-            resolves_in_engine=False,
-            in_generator_bin=False,
-            remedy=remedy,
-        )
-        for m in missing
-    ]
 
 
 def render_census(rows: Iterable[CensusRow]) -> str:
     rows = list(rows)
     lines: "list[str]" = []
-    for bucket in (SERVES, DEFECT, DELIBERATE_NO_IMAGE, PENDING_CUTOVER, MISSING_FORM):
-        bucket_rows = sorted((r for r in rows if r.bucket == bucket), key=lambda r: r.name)
-        lines.append(f"{bucket} ({len(bucket_rows)}):")
-        for r in bucket_rows:
-            lines.append(f"  {r.name}" + (f"  remedy: {r.remedy}" if r.remedy else ""))
+    for bucket in (SERVES, DEFECT, DELIBERATE_NO_IMAGE, PENDING_CUTOVER):
+        names = sorted(r.name for r in rows if r.bucket == bucket)
+        lines.append(f"{bucket} ({len(names)}):")
+        for n in names:
+            lines.append(f"  {n}")
     total = len(rows)
     defects = sum(1 for r in rows if r.bucket == DEFECT)
     lines.append("")
@@ -385,8 +352,7 @@ def render_census(rows: Iterable[CensusRow]) -> str:
         f"total={total} serves={sum(1 for r in rows if r.bucket == SERVES)} "
         f"defect={defects} deliberate_no_image="
         f"{sum(1 for r in rows if r.bucket == DELIBERATE_NO_IMAGE)} "
-        f"pending_cutover={sum(1 for r in rows if r.bucket == PENDING_CUTOVER)} "
-        f"missing_form={sum(1 for r in rows if r.bucket == MISSING_FORM)}"
+        f"pending_cutover={sum(1 for r in rows if r.bucket == PENDING_CUTOVER)}"
     )
     return "\n".join(lines)
 
@@ -439,7 +405,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
 
     rows = build_census()
     print(render_census(rows))
-    return 1 if any(r.bucket in (DEFECT, MISSING_FORM) for r in rows) else 0
+    return 1 if any(r.bucket == DEFECT for r in rows) else 0
 
 
 if __name__ == "__main__":

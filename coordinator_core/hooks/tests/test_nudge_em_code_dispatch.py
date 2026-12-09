@@ -395,22 +395,6 @@ def test_terminal_recovery_admits_the_em_write(monkeypatch: pytest.MonkeyPatch) 
     assert op(_payload()) is None
 
 
-def test_tool_write_to_a_coordination_artifact_is_admitted_and_product_is_denied(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    _undirected(monkeypatch)
-    sys_tmp = tmp_path / "sys-tmp"
-    sys_tmp.mkdir()
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(sys_tmp))
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    for rel in (".coordinator-local/memo-outbox/d.py", ".coordinator-local/x.py", "scratch/s.py"):
-        payload = _payload()
-        payload["tool_input"]["file_path"] = str(repo / rel)
-        assert not _is_hard_deny(op(payload)), rel
-    payload = _payload()
-    payload["tool_input"]["file_path"] = str(repo / "coordinator_core" / "zz.py")
-    assert _is_hard_deny(op(payload))
-
-
 @pytest.mark.parametrize("extra", [{"agent_id": "a"}, {"env": {"COORDINATOR_AGENT_WORKER": "1"}}, {"env": {"COORDINATOR_AGENT_ROLE": "workflow-agent"}}])
 def test_worker_payloads_are_never_denied_or_nagged_as_an_em(monkeypatch: pytest.MonkeyPatch, extra) -> None:
     _undirected(monkeypatch)

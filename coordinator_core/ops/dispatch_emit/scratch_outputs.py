@@ -64,16 +64,6 @@ def parse(row_id: str, raw: Optional[Sequence[object]]) -> tuple:
     return tuple(_parse_one(row_id, e) for e in raw)
 
 
-def _checked_suffix() -> str:
-    """`; checked: <dir>, <dir>` naming every registry dir the read tried; empty if unresolvable."""
-    try:
-        from coordinator_core import machine_resolver
-
-        return "; checked: " + ", ".join(str(d) for d in machine_resolver.registry_dirs_checked())
-    except (ImportError, OSError, RuntimeError):
-        return ""
-
-
 def resolve(entry: ScratchOutput, *, run_dir: Path, get: Optional[Callable[[str], Optional[str]]] = None) -> Path:
     """Return the absolute path of `entry`, guaranteed to stay under its root after symlink resolution.
 
@@ -89,7 +79,7 @@ def resolve(entry: ScratchOutput, *, run_dir: Path, get: Optional[Callable[[str]
             get = machine_resolver.registry_get
         raw = get(SCRATCH_ROOT_KEY)
         if not raw:
-            raise ScratchOutputError(f"settings-key-missing: {SCRATCH_ROOT_KEY}{_checked_suffix()}")
+            raise ScratchOutputError(f"settings-key-missing: {SCRATCH_ROOT_KEY}")
         base = Path(raw)
     else:
         raise ScratchOutputError(f"scratch_outputs entry {entry!r}: unknown root")

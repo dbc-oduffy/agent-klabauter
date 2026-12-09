@@ -197,13 +197,6 @@ def test_fired_session_scratch_write_is_not_recorded(repo, monkeypatch: pytest.M
     assert fires == []
 
 
-def test_fired_session_memo_outbox_draft_write_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
-    _fire(monkeypatch, ["run-1"])
-    assert _check(repo, "printf x >> .coordinator-local/memo-outbox/release-pin.md") is None
-    assert fires == []
-    assert _denied(_check(repo, "echo x > a.py"))
-
-
 def test_fired_session_write_to_a_path_no_run_owns_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, ["run-1"])
     assert _check(repo, "echo x > unowned.py") is None

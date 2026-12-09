@@ -76,31 +76,6 @@ def test_an_all_ok_health_fixture_composes_no_entry(tmp_path, monkeypatch):
     assert _PUSH not in _compose(repo_root=repo, **_named_fragment())
 
 
-def _semantic_repo(tmp_path, monkeypatch, block):
-    import json
-
-    repo = _health_repo(tmp_path, monkeypatch, {"semantic_served_set": _OK_LANE})
-    path = tmp_path / "settings" / "project-rag" / "corpus-state.json"
-    state = json.loads(path.read_text(encoding="utf-8"))
-    state["repos"]["demo"]["semantic_search"] = block
-    path.write_text(json.dumps(state), encoding="utf-8")
-    return repo
-
-
-def test_an_ok_empty_semantic_block_composes_an_ok_empty_entry_not_mid_recount_or_degraded(tmp_path, monkeypatch):
-    block = {"verdict": "ok", "reason": "no embed-eligible files", "indexed_files": 0, "eligible_files": 0}
-    script = _compose(repo_root=_semantic_repo(tmp_path, monkeypatch, block), **_named_fragment())
-    assert _PUSH in script and "verdict: 'ok_empty'" in script
-    assert "verdict: 'mid_recount'" not in script and "verdict: 'degraded'" not in script
-    assert "no semantic evidence" in script
-
-
-def test_an_in_progress_census_composes_a_distinct_mid_recount_entry(tmp_path, monkeypatch):
-    block = {"verdict": "ok", "reason": "census_in_progress_retry", "indexed_files": 0, "eligible_files": 0}
-    script = _compose(repo_root=_semantic_repo(tmp_path, monkeypatch, block), **_named_fragment())
-    assert _PUSH in script and "verdict: 'mid_recount'" in script and "verdict: 'ok_empty'" not in script
-
-
 def test_an_unknown_repo_fixture_composes_a_health_unknown_repo_entry(tmp_path, monkeypatch):
     repo = _health_repo(tmp_path, monkeypatch, {"semantic_served_set": _OK_LANE}, mapped=False)
     script = _compose(repo_root=repo, **_named_fragment())

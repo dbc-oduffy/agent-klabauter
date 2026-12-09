@@ -171,9 +171,3 @@ def test_entrypoint_reader_selection_canonical_unset_and_stale_legacy_env(
     assert entry.main(["get", "repos.content_root"]) == 0
     assert Path(capsys.readouterr().out.strip()) == content_dir
 
-
-
-def test_machine_local_launchers_ship_in_the_source_bin():
-    bin_dir = _ENTRY.parent
-    assert (bin_dir / "machine-local.py").is_file()
-    assert (bin_dir / "machine-local.cmd").is_file()

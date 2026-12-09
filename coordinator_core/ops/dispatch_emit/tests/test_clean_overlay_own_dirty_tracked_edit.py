@@ -59,14 +59,14 @@ def test_a_candidate_that_already_carries_the_edit_names_nothing(tmp_path):
     assert cov.own_dirty_tracked_writes(root, RUN, carrying) == ([], {})
 
 
-def test_a_peer_named_path_the_run_cannot_split_keeps_its_worktree_bytes(tmp_path, monkeypatch):
+def test_a_peer_named_path_the_run_cannot_split_stays_at_the_candidate(tmp_path, monkeypatch):
     root, head = _world(tmp_path, declared=[TRACKED, TEST])
     monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
     monkeypatch.setattr(
         "coordinator_core.ops.dispatch_emit.review_edits.live_sibling_declared", lambda *_a, **_k: {TRACKED: "peer-run"},
     )
 
-    assert cov.own_dirty_tracked_writes(root, RUN, head) == ([TRACKED], {})
+    assert cov.own_dirty_tracked_writes(root, RUN, head) == ([], {})
 
 
 def test_a_peer_named_path_carries_only_the_run_s_own_hunks(tmp_path, monkeypatch):

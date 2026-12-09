@@ -104,9 +104,6 @@ Optional ``export_failing_path`` names a saved ``clean_overlay_verify --export-r
 from its reds (green with peer dirt removed) and not otherwise skipped lands in ``peer_dirt``, never reverted
 or ``unattributed``. A missing or invalid file sets ``export_unmeasured`` and classes nothing. ``peer_dirt``
 is merged into the record.
-Overlay-only red (revert mode): one batched ``_rerun_alone`` over the still-red ids, ``owned_red`` and ``not_base_red``
-included, runs once on the live tree; a green id lands in ``overlay_only`` and leaves ``owned_red`` / ``not_base_red``,
-so a red that exists only in the verdict overlay never blocks.
 Mirror-only red (revert mode): a failing id with an empty ``failing_output`` message (absent ``failing_output``
 counts as empty), or one in optional ``leg_passed`` (ids the run's own test leg passed), that passes when
 ``_rerun_alone`` runs it in the real tree is a mirror artefact, not a verdict on the run: it lands in
@@ -214,7 +211,7 @@ def _fail(message: str, revert: bool, probe: Optional[str] = None) -> dict:
     if revert:
         return {
             "reverted": [], "unattributed": [], "pre_existing": [], "owned_red": [], "peer_dirt": [],
-            "kept": [], "flaky": [], "overlay_only": [], "record": None, "error": message,
+            "kept": [], "flaky": [], "record": None, "error": message,
         }
     return {"edited": [], "created": [], "snapshot": None, "error": message}
 
@@ -1811,14 +1808,7 @@ def review_reverify(
                 export_own = {n for n in ids if n not in skip and n in export_red}
         base_measured = (failing_at_base is not None or bool(base_export_path)) and not base_unmeasured
         base_green = {n for n in ids if (base_measured or n in base_green_here) and n not in skip}
-        held_red = set(owned_red) | set(not_base_red)
-        still_red = [n for n in ids if n not in skip or n in held_red]
-        live_green = set(_rerun_alone(repo_root, still_red)) if still_red else set()
-        overlay_only = sorted(live_green)
-        flaky = sorted(live_green - held_red)
-        if overlay_only:
-            owned_red = [n for n in owned_red if n not in live_green]
-            not_base_red = [n for n in not_base_red if n not in live_green]
+        flaky = _rerun_alone(repo_root, [n for n in ids if n not in skip])
         suspect = {n for n in ids if not str((failing_output or {}).get(n) or "").strip()} | set(leg_passed or [])
         mirror_only = [n for n in flaky if n in suspect]
         skip |= set(flaky)
@@ -1829,7 +1819,6 @@ def review_reverify(
         head_red, head_record, head_measure_error = set(), None, None
         peer_dirt = []
         flaky = []
-        overlay_only = []
         mirror_only = []
         export_own = set()
         ruled = {}
@@ -2030,7 +2019,6 @@ def review_reverify(
         "owned_red": sorted(set(prior["owned_red"]) | set(owned_red)),
         "peer_dirt": sorted(set(prior["peer_dirt"]) | set(peer_dirt)),
         "flaky": sorted(set(prior["flaky"]) | set(flaky)),
-        "overlay_only": sorted(set(prior.get("overlay_only") or []) | set(overlay_only)),
         "kept": [*prior["kept"], *kept],
     }
     if base_red or base_green_here:
@@ -2051,7 +2039,6 @@ def review_reverify(
         "owned_red": owned_red,
         "peer_dirt": peer_dirt,
         "flaky": flaky,
-        "overlay_only": overlay_only,
         "renamed_node": renamed_node,
         "recollect": sorted({_node_file(n) for n in renamed_node}),
         "ruled_pre_existing": {n: ruled[n] for n in pre_existing if n in ruled},

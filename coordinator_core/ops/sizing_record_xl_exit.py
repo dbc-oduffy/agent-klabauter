@@ -1,14 +1,16 @@
 """
 coordinator_core.ops.sizing_record_xl_exit — JSON-RPC "sizing.record_xl_exit".
 
-Purpose: the single addressable writer for a sizing-object's `xl_exit` field. The EM
-records its pick here with an `em_rationale`; the PM is never asked. When the EM picks
-nothing, the caller records `recommended_xl_exit(sizing)` through this same writer.
+Purpose: the single addressable writer for a sizing-object's `xl_exit` field and the
+PM's verbatim words behind it. The engine never auto-selects an XL exit (a null
+`xl_exit` on a `pm-decision` route is a legitimate open state); the PM's pick is
+recorded here, with their own quote, instead of a hand-edited YAML field.
 
-What it writes: `xl_exit = <pick>`, `pm_resolution.xl_exit_em = "<ruling_ref>: <em_rationale>"`
-and `pm_resolution.decided_on = <decided_on>`. Nothing else changes.
+What it writes: `xl_exit = <pick>`, `pm_resolution.xl_exit = <pm_quote>` and
+`pm_resolution.decided_on = <decided_on>` (the same `pm_resolution` shape
+`sizing.discharge_surfaced` writes). Nothing else changes.
 
-Re-record invariant (a recorded exit is a decision; a later call must not
+Re-record invariant (a recorded exit is the PM's decision; a later call must not
 silently displace it):
   - no prior `xl_exit`           -> write.
   - same pick as recorded        -> idempotent no-op; the first quote is kept.
@@ -18,7 +20,7 @@ silently displace it):
   - any other change             -> refused; a settled exit is not re-decided here.
 
 Negative-spec:
-  - Does NOT accept a PM quote or an APM ruling; both are refused naming `em_rationale`.
+  - Does NOT compose or infer `pm_quote`; it is the caller's verbatim transcription.
   - Does NOT alter `route`, `status`, `fork`, or any other field, does NOT git-commit,
     spawns no process.
 
@@ -64,21 +66,14 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _PARAMS_HINT = (
     "params: sizing (required, path under the sizings home), "
-    f"xl_exit (required, one of {list(XL_EXIT_PICKS)}), em_rationale (required), "
-    "ruling_ref (required), decided_on"
+    f"xl_exit (required, one of {list(XL_EXIT_PICKS)}), pm_quote or apm_ruling+ruling_ref "
+    "(exactly one), decided_on"
 )
 
-_EM_RESOLUTION_KEY = "xl_exit_em"
-
-
-def recommended_xl_exit(sizing: dict) -> str:
-    """The exit the engine records when the EM picks none: the one `plan` routing resolves to.
-
-    Pure; `sizing` is accepted for a future per-sizing recommendation and not read today.
-    """
-    from coordinator_core.roadmap.plan_gate import _XL_EXIT_RESOLVING_TO_PLAN
-
-    return _XL_EXIT_RESOLVING_TO_PLAN
+#: The APM picks only exits that carry the work on to execution; `shape` needs the PM's JTBD.
+_APM_PICKS = frozenset({"roadmap", "accept_multi_session", "split", "fan_out"})
+#: The `pm_resolution` key an APM pick is recorded under: never `xl_exit`, which is the PM's words.
+_APM_RESOLUTION_KEY = "xl_exit_apm"
 
 
 def _err(msg: str) -> dict:
@@ -106,10 +101,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     Params:
         sizing     (str) — path to the sizing-object under the sizings home. Required.
         xl_exit    (str) — shape | roadmap | accept_multi_session | split | fan_out. Required.
-        em_rationale (str) — why the EM picked this exit. Required, non-empty.
-        ruling_ref (str) — the run id or sizing path the pick belongs to. Required, non-empty.
-        decided_on (str) — YYYY-MM-DD the pick was made. Defaults to today.
-        pm_quote / apm_ruling are refused: the EM decides, naming em_rationale.
+        pm_quote   (str) — the PM's verbatim words picking the exit.
+        apm_ruling (str) — in place of pm_quote: the APM's verbatim ruling, admitted only when the
+                           sizing's `interaction_mode` delegates the XL exit
+                           (`sizing_acceptance.apm_picks_xl_exit`) and the pick is roadmap,
+                           accept_multi_session, split or fan_out. Recorded under `pm_resolution.xl_exit_apm`.
+        ruling_ref (str) — required with apm_ruling: the run id that ruled.
+        decided_on (str) — YYYY-MM-DD the PM decided. Defaults to today.
 
     Returns: {exit_code, applied, message|error}.
 
@@ -122,7 +120,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """
     sizing_raw: str = (params.get("sizing") or "").strip()
     pick: str = (params.get("xl_exit") or "").strip()
-    em_rationale: str = (params.get("em_rationale") or "").strip()
+    pm_quote: str = (params.get("pm_quote") or "").strip()
+    apm_ruling: str = (params.get("apm_ruling") or "").strip()
     ruling_ref: str = (params.get("ruling_ref") or "").strip()
     decided_on: str = (params.get("decided_on") or "").strip() or date.today().isoformat()
 
@@ -130,12 +129,22 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _err(f"missing required param: sizing — {_PARAMS_HINT}")
     if pick not in XL_EXIT_PICKS:
         return _err(f"xl_exit must be one of {list(XL_EXIT_PICKS)!r}, got {pick!r}")
-    if params.get("pm_quote") or params.get("apm_ruling"):
-        return _err(f"pm_quote and apm_ruling are refused: the EM decides, record em_rationale; {_PARAMS_HINT}")
-    if not em_rationale:
-        return _err(f"missing required param: em_rationale; {_PARAMS_HINT}")
-    if not ruling_ref:
-        return _err(f"missing required param: ruling_ref; {_PARAMS_HINT}")
+    if pm_quote and apm_ruling:
+        return _err(f"pass exactly one of pm_quote / apm_ruling; {_PARAMS_HINT}")
+    if apm_ruling:
+        from coordinator_core.ops.signoff_provenance import apm_admissible
+
+        if not ruling_ref:
+            return _err(f"missing required param: ruling_ref with apm_ruling; {_PARAMS_HINT}")
+        if pick not in _APM_PICKS:
+            return _err(f"an APM ruling picks only {sorted(_APM_PICKS)}, got {pick!r}")
+        if not apm_admissible(apm_ruling):
+            return _err("refusing: the APM ruling names an irreversible or external act; that is the PM's")
+    elif not pm_quote:
+        return _err(
+            "missing required param: pm_quote — the PM's verbatim pick; this op never "
+            f"composes or infers one; {_PARAMS_HINT}"
+        )
     if not _DATE_RE.match(decided_on):
         return _err(f"decided_on must be YYYY-MM-DD, got {decided_on!r}")
     if repo_root is None:
@@ -164,6 +173,15 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if not isinstance(doc, dict):
             raise MutateAbort("record_xl_exit: sizing-object is not a YAML mapping")
 
+        if apm_ruling:
+            from coordinator_core.ops.sizing_acceptance import apm_picks_xl_exit
+
+            mode = doc.get("interaction_mode")
+            if not apm_picks_xl_exit(mode):
+                raise MutateAbort(
+                    f"refusing to record on {p}: interaction_mode {mode!r} is not ceo, pm or hands-on; "
+                    "an APM ruling records the XL exit only in those modes"
+                )
         prior = doc.get("xl_exit")
         if prior == pick:
             return old_text
@@ -181,7 +199,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         prior_res = doc.get("pm_resolution")
         mapping: dict = dict(prior_res) if isinstance(prior_res, dict) else {}
         mapping.pop("decided_on", None)
-        mapping[_EM_RESOLUTION_KEY] = f"{ruling_ref}: {em_rationale}"
+        if apm_ruling:
+            mapping[_APM_RESOLUTION_KEY] = f"{ruling_ref}: {apm_ruling}"
+        else:
+            mapping["xl_exit"] = pm_quote
         text = write_fm_nested_field(
             text, "pm_resolution", _render_pm_resolution({"decided_on": decided_on, **mapping})
         )
@@ -214,7 +235,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {
             "exit_code": 0,
             "applied": True,
-            "message": f"recorded xl_exit {pick!r} with the EM's rationale on {sizing_raw}",
+            "message": f"recorded xl_exit {pick!r} with the PM's quote on {sizing_raw}",
         }
     return {
         "exit_code": 0,

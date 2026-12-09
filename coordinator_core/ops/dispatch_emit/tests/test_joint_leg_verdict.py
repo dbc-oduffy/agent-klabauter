@@ -18,7 +18,6 @@ IDS = ["run-b", "run-a"]
 def root(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     (tmp_path / "w.py").write_text("w\n", encoding="utf-8", newline="\n")
-    (tmp_path / "t.py").write_text("t\n", encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -120,23 +119,6 @@ def test_main_exit_codes_follow_the_verdict(root, monkeypatch):
     for verdict, code in (("red", 1), ("pre_existing", 0), ("inconclusive", 2)):
         monkeypatch.setattr(joint, "run_leg", lambda *a, v=verdict: (v, "d"))
         assert jlv.main(["--repo-root", str(root), "--joint", *IDS]) == code
-
-
-def test_main_records_indeterminate_naming_an_absent_seed_and_never_runs_the_leg(root, monkeypatch):
-    _stub_prepare(monkeypatch, seeds=("t.py", "gone/test_x.py::t1"))
-
-    def boom(*a):
-        raise AssertionError("run_leg must not run")
-
-    monkeypatch.setattr(joint, "run_leg", boom)
-    assert jlv.main(["--repo-root", str(root), "--joint", *IDS]) == 2
-    rec = json.loads(jlv.record_path(root, IDS).read_text(encoding="utf-8"))
-    assert rec["verdict"] == "indeterminate" and rec["detail"] == "selected-test-missing: gone/test_x.py"
-    assert rec["head_sha"] is not None or rec["measured_at"]
-
-
-def test_missing_seeds_skips_options_composed_and_present_files(root):
-    assert jlv.missing_seeds(root, ["-q", "t.py", "c.py", "gone.py::a", "gone.py"], {"c.py": b"c"}) == ["gone.py"]
 
 
 def test_main_with_no_seeds_records_green_without_running_the_leg(root, monkeypatch):

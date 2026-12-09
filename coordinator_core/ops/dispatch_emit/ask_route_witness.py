@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 import yaml
-from coordinator_core.session import record_homes
 
 CLASSES = ("build", "research", "mixed", "XS", "question")
 BUILD_ROUTES = ("dispatch", "spec-dispatch", "plan")
@@ -70,7 +69,7 @@ def classify(repo_root, run_id: str) -> dict:
     `submitted_as` is `ask` when the run dir holds relayed-ask.md or pm-intent.md and the sizing stem
     ends in the run id's trailing stamp token (sized in-run), else `sizing`."""
     root = Path(repo_root)
-    run_dir = root / record_homes.home_rel("warp") / run_id
+    run_dir = root / "state" / "warp" / run_id
     try:
         run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -143,7 +142,7 @@ def write_witness(repo_root, entries: Sequence[tuple[str, str]], out_path) -> di
     rows = []
     for cls, run_id in entries:
         row = {"class": cls, "run_id": run_id,
-               "source_ask_path": _ask_path(root / record_homes.home_rel("warp") / run_id, root)}
+               "source_ask_path": _ask_path(root / "state" / "warp" / run_id, root)}
         row.update(classify(root, run_id))
         rows.append(row)
     doc = {"entries": rows}

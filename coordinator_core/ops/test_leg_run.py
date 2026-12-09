@@ -43,7 +43,6 @@ from coordinator_core.ops import reverify_base_measure, reverify_scope
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import test_leg_freshness
-from coordinator_core.ops.dispatch_emit.test_selection_prune import prune_selection
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
 from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 from coordinator_core.ops.review_reverify import _RED_LINE
@@ -152,33 +151,6 @@ def _declared_writes(root: Path, run_id: Optional[str]) -> list[str]:
         return []
 
 
-def _declared_test_targets(root: Path, run_id: Optional[str]) -> list[str]:
-    """The pytest targets the run's manifest records as plan-declared (explicit); empty with no `run_id`, an
-    unreadable manifest or no such key."""
-    if not run_id:
-        return []
-    try:
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-        from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
-
-        held = _manifest_doc(record_dir(root, run_id)).get("declared_test_targets")
-    except (OSError, ValueError):
-        return []
-    return [t for t in held if isinstance(t, str)] if isinstance(held, list) else []
-
-
-def _stamp_selected_test_missing(result: dict, dropped: Sequence[dict]) -> None:
-    """Indeterminate verdict: a selected test is absent at the measured tree. One `selected-test-missing: <path>`
-    detail per path; never `pass`, never a test failure."""
-    lines = [f"selected-test-missing: {d['path']}" for d in dropped]
-    result["status_after"] = "indeterminate"
-    result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_SELECTED_TEST_MISSING
-    result["summary"] = "; ".join(lines)
-    result["failing_detail"] = [*result.get("failing_detail", []),
-                                *({"node_id": "test_leg_run", "message": ln} for ln in lines)]
-    result["status"] = "error"
-
-
 def _declared_overlay(root: Path, run_id: Optional[str]) -> tuple[list[str], dict[str, bytes]]:
     """`(paths, overrides)` the mirror carries for the run: its declared writes plus its own written paths
     (`cov.own_delta`), each at its worktree bytes, and a path a live peer run also declared at HEAD plus only
@@ -227,51 +199,8 @@ def _live_only(root: Path, dest: Path, targets: Sequence[str], declared: Sequenc
 _CLOSURE_DEPTH = 3
 
 
-_PAIR_CAP = 40
-
-
-def _foreign_pairs(root: Path, changed: Collection[str], carried: Collection[str], partial: Collection[str],
-                   seed: str) -> Optional[list[str]]:
-    """The dirty files that must travel with the foreign dirty file `seed`: its connected component in the
-    dirty-import graph (each dirty file that imports it or that it imports, transitively), minus paths already
-    carried. None when a member cannot be carried (deleted, a shared path held to its own hunks, or past `_PAIR_CAP`)."""
-    from coordinator_core.ops.dispatch_emit import test_reach
-
-    modules = test_reach._module_map(frozenset(changed))
-    edges: dict[str, set[str]] = {}
-    for rel in changed:
-        if not (root / rel).is_file():
-            continue
-        for base, names in test_reach._resolved_imports(rel, test_reach._records_for(root, rel)):
-            for name in (base, *(f"{base}.{n}" for n in names)):
-                hit = modules.get(name)
-                if hit is not None and hit != rel:
-                    edges.setdefault(rel, set()).add(hit)
-                    edges.setdefault(hit, set()).add(rel)
-    group = {seed}
-    frontier = [seed]
-    while frontier:
-        for nxt in sorted(edges.get(frontier.pop(), ())):
-            if nxt not in group:
-                group.add(nxt)
-                frontier.append(nxt)
-    if len(group) > _PAIR_CAP:
-        return None
-    out: list[str] = []
-    for rel in sorted(group):
-        if rel in partial or not (root / rel).is_file():
-            return None
-        if rel not in carried:
-            out.append(rel)
-    return out
-
-
-def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEPTH,
-                   own: Optional[Collection[str]] = None, partial: Collection[str] = ()) -> list[str]:
-    """Dirty modules (and their dirty package inits) the overlay's Python files import within `depth` hops, outside `overlay`.
-    With `own` (the run's whole-overlaid paths) a dirty module outside it is a peer's and travels only with every
-    dirty file it pairs with (`_foreign_pairs`); when the pair cannot all be carried it stays at HEAD. `partial`
-    are overlay paths carried at the run's own hunks only. `own=None` carries every dirty module alone."""
+def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEPTH) -> list[str]:
+    """Dirty modules (and their dirty package inits) the overlay's Python files import within `depth` hops, outside `overlay`."""
     seeds = [p.replace("\\", "/") for p in overlay if p.endswith(".py")]
     if not seeds:
         return []
@@ -301,16 +230,6 @@ def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEP
         frontier = nxt
         if not frontier:
             break
-    if own is not None:
-        mine = {p.replace("\\", "/") for p in own}
-        every = {p.replace("\\", "/") for p in changed}
-        for rel in [r for r in found if r not in mine]:
-            pairs = _foreign_pairs(root, every, carried, partial, rel)
-            if pairs is None:
-                del found[rel]
-                continue
-            for pair in pairs:
-                found.setdefault(pair)
     for rel in list(found):
         parent = rel
         while "/" in parent:
@@ -322,12 +241,9 @@ def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEP
 
 
 def _prepare_live(root: Path, mroot: Path, sha: str, overlay: Sequence[str],
-                  overrides: Optional[dict[str, bytes]], carried: Optional[list[str]] = None,
-                  own: Optional[Collection[str]] = None, hold: Collection[str] = ()) -> Path:
-    """The mirror with `overlay` and its `_dirty_closure` laid over `sha`; `carried` receives the closure paths added.
-    `own` and `hold` as `_dirty_closure`'s `own` and the closure paths kept at `sha`."""
-    held = {p.replace("\\", "/") for p in hold}
-    extra = [p for p in _dirty_closure(root, overlay, own=own, partial=tuple(overrides or ())) if p not in held]
+                  overrides: Optional[dict[str, bytes]], carried: Optional[list[str]] = None) -> Path:
+    """The mirror with `overlay` and its `_dirty_closure` laid over `sha`; `carried` receives the closure paths added."""
+    extra = _dirty_closure(root, overlay)
     if extra:
         overlay = [*overlay, *extra]
         if carried is not None:
@@ -749,22 +665,19 @@ def _red_at_head(dest: Path, mroot: Path, root: Path, base: str, post: str, left
 
 
 def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], post_rev: str, root: Path,
-               left, run_id: Optional[str] = None, hold: Collection[str] = (), drop: Collection[str] = ()) -> dict:
+               left, run_id: Optional[str] = None) -> dict:
     """The new-red verdict: touched-file tests, `targets` and the direct importers of each touched module run in
     the shared-clone mirror at `post_rev`; the red ids, normalized by `failing_ids`, are re-run at `base_sha` in
     the same mirror. `new_red` is red post-land and not red at base; an unmeasured base excuses nothing.
-    A peer's dirty module travels only with its dirty pairs; `hold` paths stay at `post_rev` and `drop` files leave the selection.
     Raises ExportError when the mirror cannot be prepared, TimeoutExpired past the deadline."""
     run_holder = None
-    dropped = {p.replace("\\", "/") for p in drop}
     with cov._mirror_lock(root, "test-leg-run") as mroot:
         post = cov._commit_sha(root, post_rev)
         owned, overrides = _declared_overlay(root, run_id)
-        mine = _own_whole_paths(root, run_id)
-        dest = _prepare_live(root, mroot, post, owned, overrides, own=mine, hold=hold)
+        dest = _prepare_live(root, mroot, post, owned, overrides)
         live = _live_only(root, dest, targets, _reviewed_scope(root, run_id))
         if live:
-            dest = _prepare_live(root, mroot, post, [*owned, *live], overrides, own=mine, hold=hold)
+            dest = _prepare_live(root, mroot, post, [*owned, *live], overrides)
         rels = [t.replace("\\", "/") for t in touched]
         own = [t for t in rels if cov._is_test_path(t) and (dest / t).is_file()]
         targets, not_a_test = _split_not_a_test(targets, dest)
@@ -777,7 +690,6 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
         except cov.ExportError:
             base_rev = None
         picked = cov.narrow_touched_tests(root, dest, base_rev, post, picked, rels)
-        picked = [p for p in picked if _file_part(p).replace("\\", "/") not in dropped]
         out: dict = {"importer_targets": importers, "note": note, "new_red": [], "targets_run": list(picked),
                      "not_a_test": not_a_test}
         if absent:
@@ -1072,41 +984,6 @@ def _awaiting_mirror(call: Callable, left: Callable[[], float]):
                 raise
 
 
-def _foreign_aware_clone(result: dict, targets: list[str], touched: list[str], base_sha: Optional[str],
-                         post_rev: str, root: Path, left: Callable[[], float], decl: Optional[str]) -> None:
-    """Fold `_clone_leg`'s verdict into `result`. A `ForeignSplitError` on a peer's module (outside the run's own
-    whole paths) whose importer is also a peer's holds that module at `post_rev`, drops the importer from the
-    selection and retries once (`foreign_dropped`); a peer's module under the run's own importer, or a second split,
-    stamps `uncommitted-foreign-dependency` with `foreign_split.peer_path`. Any other ExportError propagates."""
-    own = {p.replace("\\", "/") for p in _own_whole_paths(root, decl)}
-    hold: list[str] = []
-    drop: list[str] = []
-    for attempt in (0, 1):
-        try:
-            out = _awaiting_mirror(lambda: _clone_leg(targets, touched, base_sha, post_rev, root, left, decl,
-                                                      hold=tuple(hold), drop=tuple(drop)), left)
-        except cov.ForeignSplitError as exc:
-            importer, target = exc.importer.replace("\\", "/"), exc.target.replace("\\", "/")
-            if target in own:
-                raise
-            if attempt == 0 and importer not in own:
-                hold.append(target)
-                drop.append(importer)
-                continue
-            summary = (f"ran zero tests (uncommitted-foreign-dependency): {importer} needs names {', '.join(exc.missing)} "
-                       f"that uncommitted {target} no longer defines")
-            result.update(summary=summary, failing_detail=[{"node_id": "test_leg_run", "message": summary}],
-                          new_red=[], failing=[], foreign_split={"importer": importer, "target": target,
-                                                                 "peer_path": target})
-            _tally(result, 2, ())
-            result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_FOREIGN_DEPENDENCY
-            return
-        if drop:
-            out["foreign_dropped"] = list(drop)
-        result.update(out)
-        return
-
-
 def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], result: dict,
               run_id: Optional[str] = None, measured: bool = False,
               targets: Sequence[str] = (), declared_run: Optional[str] = None,
@@ -1299,14 +1176,14 @@ def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> boo
 def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
         run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
-        declared_run: Optional[str] = None, removed: Sequence[str] = ()) -> dict:
+        declared_run: Optional[str] = None) -> dict:
     """`_run_once`, plus one rerun in place (the live tree, no mirror) when the first pass collected zero tests
     on targets that exist; the rerun's verdict stands and carries `leg_retried`. A rerun that still collects
     nothing is the leg's red, never a halt cause here."""
     started = time.monotonic()
     kwargs = dict(base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out, cwd=cwd,
                   touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
-                  declared_run=declared_run, removed=removed)
+                  declared_run=declared_run)
     result = _run_once(targets, budget_s=budget_s, **kwargs)
     again = budget_s - (time.monotonic() - started)
     if again <= 0 or not _retry_in_place(result, touched, measured or measured_tree):
@@ -1339,12 +1216,8 @@ def _collected_before_deadline(credit: Optional[dict]) -> bool:
 def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
               base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
               run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
-              declared_run: Optional[str] = None, in_place: bool = False,
-              removed: Sequence[str] = ()) -> dict:
-    """The `test`-shaped verdict for `targets`; `over_budget` true when the deadline expired. With a run id the
-    selection is pruned: a derived target in `removed` or absent at the measured tree is dropped and recorded in
-    `pruned_targets`; a plan-declared one is never dropped silently and makes the verdict indeterminate
-    (`selected-test-missing`), as does a selection pruned to nothing. With `touched`
+              declared_run: Optional[str] = None, in_place: bool = False) -> dict:
+    """The `test`-shaped verdict for `targets`; `over_budget` true when the deadline expired. With `touched`
     (the landing's changed paths) the leg runs in the shared-clone mirror instead of `cwd` and adds `new_red`,
     `importer_targets`, `targets_run`; `head_sha` is then the post-land rev (default HEAD). `run_id` limits the run-owned overlay to that run's
     record; None overlays every run record. The untracked paths the manifest of `declared_run` (default `run_id`)
@@ -1365,12 +1238,12 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     mirror_leg = bool(touched) and not in_place
     phase_one: Optional[tuple[int, list[str], str]] = None
     unreached: list[str] = []
-    selection_gone: list[dict] = []
     stack = contextlib.ExitStack()
     try:
         if mirror_leg:
             try:
-                _foreign_aware_clone(result, list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl)
+                result.update(_awaiting_mirror(lambda: _clone_leg(
+                    list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl), left))
             except cov.ExportError as exc:
                 result["summary"] = f"clone unavailable: {exc}"
                 result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
@@ -1392,26 +1265,6 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
             result["elapsed_s"] = round(time.monotonic() - started, 3)
             result["budget_s"] = budget_s
             return result
-        if decl:
-            tree = Path(run_cwd)
-            sel = prune_selection(targets, declared=_declared_test_targets(Path(cwd), decl), removed=removed,
-                                  exists=lambda rel: (tree / rel).exists())
-            if sel.pruned:
-                result["pruned_targets"] = list(sel.pruned)
-            kept = set(sel.kept)
-            dropped = [t for t in targets if t not in kept]
-            if dropped:
-                result["missing_targets"] = dropped
-            targets = list(sel.kept)
-            nothing_left = bool(dropped) and all(t.startswith("-") for t in targets)
-            selection_gone = [*sel.pruned, *sel.missing_explicit] if nothing_left else list(sel.missing_explicit)
-            if nothing_left:
-                _tally(result, 5, (), missing_only=True)
-                _stamp_selected_test_missing(result, selection_gone)
-                result["over_budget"] = False
-                result["elapsed_s"] = round(time.monotonic() - started, 3)
-                result["budget_s"] = budget_s
-                return result
         present, absent = _partition(targets, Path(run_cwd))
         if absent:
             result["missing_targets"] = absent
@@ -1532,8 +1385,6 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         _tally(result, 2, ())
     finally:
         stack.close()
-    if selection_gone and not (result.get("status_after") == "fail" and result.get("failing")):
-        _stamp_selected_test_missing(result, selection_gone)
     if "own_tree" in result and not _imports_from_overlaid_target(result, targets):
         result.pop(_MISSING_KEY, None)
     else:
@@ -1687,21 +1538,14 @@ def main(argv: list[str]) -> int:
     budget_s = args.budget_s if args.budget_s is not None else TEST_LEG_MINUTES_BUDGET * 60.0
     root, root_error = _leg_root(args.repo_root)
     if root is None:
-        refused = test_leg_freshness.stamp(
-            {"status": "error", "status_after": "error", "tests_run": 0, "zero_run_cause": ZERO_RUN_NO_REPO,
-             "error": root_error, "over_budget": False},
-            measured_at=datetime.now(timezone.utc).isoformat(), head_sha=None)
+        refused = {"status": "error", "status_after": "error", "tests_run": 0, "zero_run_cause": ZERO_RUN_NO_REPO,
+                   "error": root_error, "over_budget": False}
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(refused) + "\n", encoding="utf-8")
         print(json.dumps(refused))
         return EXIT_USAGE
     cwd = str(root)
-    removed: list[str] = []
-    if args.measured:
-        measured_at, head_at_start = datetime.now(timezone.utc).isoformat(), None
-    else:
-        measured_at, head_at_start = test_leg_freshness.started_stamp(root, args.head_sha)
     if args.measured:
         from coordinator_core.ops._path_guard import safe_id
         from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
@@ -1713,13 +1557,9 @@ def main(argv: list[str]) -> int:
             sha = record.get("sha") if isinstance(record, dict) else None
             if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
                 raise ValueError("missing measured commit SHA")
-            args.head_sha = head_at_start = sha
-            held = record.get("removed")
-            removed = [r for r in held if isinstance(r, str)] if isinstance(held, list) else []
+            args.head_sha = sha
         except (OSError, ValueError) as exc:
-            error = test_leg_freshness.stamp(
-                {"status": "error", "tests_run": 0, "tests_failed": 0, "summary": str(exc)},
-                measured_at=measured_at, head_sha=None)
+            error = {"status": "error", "tests_run": 0, "tests_failed": 0, "summary": str(exc)}
             dest = Path(args.out)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(error) + "\n", encoding="utf-8")
@@ -1728,22 +1568,20 @@ def main(argv: list[str]) -> int:
     if derived:
         targets = _derive_targets(args.base_sha, args.head_sha, cwd)
     if not targets:
-        refused = test_leg_freshness.stamp(
-            {"status": "error", "status_after": "fail", "tests_run": 0, "zero_run_cause": ltt.ZERO_RUN_EMPTY,
-             "failing_detail": [{"node_id": "test_leg_run", "message": "no test target given and none derivable "
-                                 f"from the diff {args.base_sha}..{args.head_sha or 'HEAD'}"}],
-             "over_budget": False},
-            measured_at=measured_at, head_sha=head_at_start)
+        refused = {"status": "error", "status_after": "fail", "tests_run": 0, "zero_run_cause": ltt.ZERO_RUN_EMPTY,
+                   "failing_detail": [{"node_id": "test_leg_run", "message": "no test target given and none derivable "
+                                       f"from the diff {args.base_sha}..{args.head_sha or 'HEAD'}"}],
+                   "over_budget": False}
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(refused) + "\n", encoding="utf-8")
         print(json.dumps(refused))
         return EXIT_USAGE
+    measured_at, head_at_start = test_leg_freshness.started_stamp(root, args.head_sha)
     prior = _prior_record(Path(args.out))
     result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
                  base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
-                 run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args),
-                 removed=removed)
+                 run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args))
     if derived:
         result["derived_targets"] = targets
     _flag_fixture_edits(result, prior, root, _run_id(args) or _declared_run(args), measured_at)

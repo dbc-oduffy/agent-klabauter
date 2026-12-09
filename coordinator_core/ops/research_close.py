@@ -136,7 +136,6 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.session_context import resolve_current_session_id
 from coordinator_core.repo_relative_text import relativize_text
 from coordinator_core.session import claim_index
-from coordinator_core.session import record_homes
 
 _RESEARCH_DIR = Path("docs") / "research"
 _WALK_LIMIT = 200
@@ -1264,7 +1263,7 @@ def _inherited_rows(worktree: Path, child, build) -> set[str]:
     from coordinator_core.ops.dispatch_emit.research_build_split import RESEARCH_EVIDENCE_ROW_ID
 
     def rows(sizing):
-        if contained_path(worktree / sizing, [worktree / record_homes.home_rel("sizings")]) is None:
+        if contained_path(worktree / sizing, [worktree / "state/sizings"]) is None:
             raise ResearchEvidenceRefused("wrong_family")
         doc = _yaml_mapping((worktree / sizing).read_bytes())
         register = doc.get("requirement_register")
@@ -1339,8 +1338,8 @@ def _recover_research(worktree: Path, params: dict) -> dict:
     sizing_rel = params.get("sizing")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or not isinstance(trail_rel, str):
         return _evidence_refusal("invalid_trail")
-    if (not isinstance(sizing_rel, str) or not sizing_rel.startswith(record_homes.home_rel("sizings") + "/")
-            or contained_path(worktree / sizing_rel, [worktree / record_homes.home_rel("sizings")]) is None):
+    if (not isinstance(sizing_rel, str) or not sizing_rel.startswith("state/sizings/")
+            or contained_path(worktree / sizing_rel, [worktree / "state/sizings"]) is None):
         return _evidence_refusal("wrong_family")
     try:
         with held_lock(worktree / sizing_rel, anchor_root=worktree, timeout=0):

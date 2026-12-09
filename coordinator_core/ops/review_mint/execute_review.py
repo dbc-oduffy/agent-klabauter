@@ -447,7 +447,6 @@ from coordinator_core.ops.review_slice_id import (  # noqa: E402,F401  (prep_sli
     RUN_PREP_PLAN_STEM,
     prep_slice_id_for,
     run_prep_slice_prefix,
-    run_prep_slice_own_stem,
 )
 
 
@@ -675,25 +674,15 @@ _CLOSED_ROWS_JS = (
 FOREIGN_PREP_VERDICT = "foreign-prep-prefix"
 
 
-def _foreign_prep_helper_js(expected_prefix: str, own_run_id: Optional[str] = None) -> str:
+def _foreign_prep_helper_js(expected_prefix: str) -> str:
     """JS defining ``_foreignPrepOf(prep)``: strips whitespace inside each ``manifest-`` file name of
     the reply in place (an agent's text can split the hex suffix), then returns the first file name
-    under a prep prefix other than ``expected_prefix``, else null. ``own_run_id`` also accepts this
-    run's prefix at any 12-hex (or ``nobase``) base: the runtime base can differ from the compose-time one."""
-    own_stem = run_prep_slice_own_stem(own_run_id) if own_run_id else ""
-    own_check = (
-        f"    const _own = {_js_string_literal(own_stem)};\n"
-        "    const _isOwn = (b) => b.startsWith(_own + '-') && "
-        "/^(?:[0-9a-f]{12}|nobase)-prep(?:[-.]|$)/.test(b.slice(_own.length + 1));\n"
-        if own_stem
-        else "    const _isOwn = (b) => false;\n"
-    )
+    under a prep prefix other than ``expected_prefix``, else null."""
     return (
         "  const _foreignPrepOf = (_rp) => {\n"
         "    if (!_rp) return null;\n"
         f"    const _ep = {_js_string_literal(expected_prefix)};\n"
-        + own_check
-        + "    const _flat = (p) => { if (typeof p !== 'string' || !p) return p; "
+        "    const _flat = (p) => { if (typeof p !== 'string' || !p) return p; "
         "const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\\\')); const base = p.slice(cut + 1); "
         "const flat = base.replace(/\\s+/g, ''); "
         "return (flat !== base && flat.startsWith('manifest-')) ? p.slice(0, cut + 1) + flat : p; };\n"
@@ -710,7 +699,7 @@ def _foreign_prep_helper_js(expected_prefix: str, own_run_id: Optional[str] = No
         "? _rp.whole_diff_sidecars.personas : []);\n"
         "    for (const p of _ps) { if (typeof p !== 'string' || !p) continue; "
         "const b = p.replace(/\\\\/g, '/').split('/').pop(); "
-        "if (b.startsWith('manifest-') && b !== _ep && !b.startsWith(_ep + '-') && !b.startsWith(_ep + '.') && !_isOwn(b)) return b; }\n"
+        "if (b.startsWith('manifest-') && b !== _ep && !b.startsWith(_ep + '-') && !b.startsWith(_ep + '.')) return b; }\n"
         "    return null; };\n"
     )
 
@@ -727,9 +716,7 @@ _FOREIGN_PREP_WAVE_RERUN_JS = (
 )
 
 
-def _foreign_prep_guard_js(
-    expected_prefix: str, rerun_prep: bool = False, define_helper: bool = True, own_run_id: Optional[str] = None
-) -> str:
+def _foreign_prep_guard_js(expected_prefix: str, rerun_prep: bool = False, define_helper: bool = True) -> str:
     """JS that empties a reply whose slice, sidecar or whole-diff path names a prep prefix other than
     ``expected_prefix``, so the slices guard halts it (verdict names the foreign file). Runs before
     any guard that synthesises a slice from ``whole_diff_path``. ``rerun_prep`` (the caller binds
@@ -743,7 +730,7 @@ def _foreign_prep_guard_js(
         else ""
     )
     return (
-        (_foreign_prep_helper_js(expected_prefix, own_run_id) if define_helper else "")
+        (_foreign_prep_helper_js(expected_prefix) if define_helper else "")
         + "  let _foreignPrepName = _foreignPrepOf(_reviewPrep);\n"
         + rerun
         + "  if (_foreignPrepName !== null) { _reviewPrep.slices = []; "
@@ -753,15 +740,12 @@ def _foreign_prep_guard_js(
 
 
 def _prep_guards_js(
-    expected_prefix: Optional[str] = None,
-    rerun_prep: bool = False,
-    define_helper: bool = True,
-    own_run_id: Optional[str] = None,
+    expected_prefix: Optional[str] = None, rerun_prep: bool = False, define_helper: bool = True
 ) -> str:
     """The prep guards; a run-mode compose passes its prep prefix to refuse a sibling run's reply.
     ``rerun_prep`` is true only where the composed JS binds ``_prepAsk`` (the prep phase)."""
     return (
-        _foreign_prep_guard_js(expected_prefix, rerun_prep, define_helper, own_run_id) if expected_prefix else ""
+        _foreign_prep_guard_js(expected_prefix, rerun_prep, define_helper) if expected_prefix else ""
     ) + _PREP_GUARDS_JS
 
 
@@ -2308,7 +2292,7 @@ def compose_execute_review(
                     if slice_filter_js
                     else ""
                 )
-                + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, rerun_prep=True, own_run_id=prep_run_id)
+                + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, rerun_prep=True)
                 + group_merge,
             )
         )
@@ -2688,7 +2672,7 @@ def compose_execute_review(
         wave_lines.append(_WAVE_RETRY_EMPTY_JS.rstrip("\n"))
         wave_lines.append("  const _reviewWave = _waveRaw.map(r => (r ? (r.review ?? null) : null));")
         if prep_run_id is not None:
-            wave_lines.append(_foreign_prep_helper_js(prep_slice_id, prep_run_id).rstrip("\n"))
+            wave_lines.append(_foreign_prep_helper_js(prep_slice_id).rstrip("\n"))
             wave_lines.append(_FOREIGN_PREP_WAVE_RERUN_JS.rstrip("\n"))
     elif active_groups:
         wave_lines.append(f"  const _wholeWave = await parallel([\n{map_lines}\n  ]);")

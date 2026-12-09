@@ -987,9 +987,8 @@ def _closure_scoped_resume(repo_root: Path, resume: Any, run_id: Optional[str]) 
 
 def _unnarrowable_rows(repo_root: Path, run_id: str, resume: Any, settled: Any) -> list[str]:
     """Incomplete rows an EM note's row-id narrowing must not drop: kept, finished-unlanded (a `kept.json`
-    chunk of the bound or kept run) and rows the bound run's manifest never staged (added since the halt).
-    A halted bound run whose manifest is unreadable proves no row was staged, so every unsettled row stays."""
-    from coordinator_core.ops.dispatch_emit import halted_run, kept_work
+    chunk of the bound or kept run) and rows the bound run's manifest never staged (added since the halt)."""
+    from coordinator_core.ops.dispatch_emit import kept_work
     from coordinator_core.ops.dispatch_emit.requirements_ledger import LedgerRefused, run_dir
 
     done: set[str] = set(resume.kept)
@@ -1007,8 +1006,6 @@ def _unnarrowable_rows(repo_root: Path, run_id: str, resume: Any, settled: Any) 
                 rows = None
             if isinstance(rows, list):
                 staged = {r.get("id") for r in rows if isinstance(r, dict)}
-            elif (record / halted_run.HALTED_FILE).is_file():
-                staged = set()
     return [
         r for r in resume.incomplete
         if r not in settled and (r in done or (staged is not None and r not in staged))
@@ -1200,30 +1197,16 @@ def _arm_verdict(
         )
     if arm != ARM_ROADMAP and route == "research" and not (isinstance(research, dict) and research):
         return _refuse(no_research_block_message(sizing_rel))
-    if arm != ARM_ROADMAP and route == "pm-decision" and not sizing.get("xl_exit"):
-        from coordinator_core.ops.sizing_record_xl_exit import _handler as xl_writer, recommended_xl_exit
-
-        reply = xl_writer(
-            {
-                "sizing": sizing_rel,
-                "xl_exit": recommended_xl_exit(sizing),
-                "em_rationale": "engine default: recommended exit, no EM pick recorded",
-                "ruling_ref": run_id or sizing_rel,
-            },
-            repo_root,
-        )
-        if reply.get("exit_code") != 0:
-            return _refuse(f"recording the default XL exit on {sizing_rel} was refused: {reply.get('error')}")
-        return _arm_verdict(
-            repo_root, sizing_rel, writes=writes, baton=baton, landed_sink=landed_sink, run_id=run_id,
-            kept_sink=kept_sink, phase_sink=phase_sink, held_sink=held_sink, reasons_sink=reasons_sink,
-            em_size=em_size, declined_sink=declined_sink, _derived=_derived,
-        )
     if arm != ARM_ROADMAP and route in sa._ROOM_ENTRY:
+        extra = {}
+        if route == "pm-decision":
+            # The script's xl-exit stage records the APM's pick and re-gates, in every interaction mode.
+            extra["apm_xl_exit"] = True
         return _halt(
             HALT_ROOM,
             f"route {route!r} is room-owned: {sa._ROOM_ENTRY[route]}",
             route=route,
+            **extra,
         )
 
     resume_sink: list = []
@@ -1231,7 +1214,6 @@ def _arm_verdict(
         sizing, sizing_rel=sizing_rel, arm=arm, writes=writes, repo_root=repo_root,
         resume_sink=resume_sink,
     )
-    refusals.extend(sa.verbatim_gate_refusals(repo_root, sizing))
     route_payload, route_bad = design_route.read(sizing, sizing_rel)
     if route_bad:
         refusals.append(route_bad)
@@ -1976,7 +1958,7 @@ def _record_refusal(record: dict) -> Optional[str]:
             if not isinstance(record.get(name), str) or not record[name].strip():
                 return f"dispatch.ask_gate params.record.{name} must be a non-empty string"
         return None
-    for name in ("em_rationale" if kind == "xl_exit" else "apm_ruling", "ruling_ref"):
+    for name in ("apm_ruling", "ruling_ref"):
         if not isinstance(record.get(name), str) or not record[name].strip():
             return f"dispatch.ask_gate params.record.{name} must be a non-empty string"
     statement = record.get("statement")
@@ -1997,19 +1979,16 @@ def _write_record(repo_root: Path, sizing_rel: str, record: dict) -> dict:
         if reply.get("exit_code") == 0:
             return {"ok": True, "pm_ruling": record["pm_ruling"], "ruling_ref": record["ruling_ref"]}
         return {"ok": False, "error": str(reply.get("error") or "record refused")}
+    base = {"sizing": sizing_rel, "apm_ruling": record["apm_ruling"], "ruling_ref": record["ruling_ref"]}
     if record["kind"] == "exit_criterion":
         from coordinator_core.ops.sizing_accept_exit_criterion import _handler as writer
 
-        base = {"sizing": sizing_rel, "apm_ruling": record["apm_ruling"], "ruling_ref": record["ruling_ref"]}
         if record.get("statement"):
             base["statement"] = record["statement"]
     else:
         from coordinator_core.ops.sizing_record_xl_exit import _handler as writer
 
-        base = {
-            "sizing": sizing_rel, "xl_exit": record["xl_exit"],
-            "em_rationale": record["em_rationale"], "ruling_ref": record["ruling_ref"],
-        }
+        base["xl_exit"] = record["xl_exit"]
     reply = writer(base, repo_root)
     if reply.get("exit_code") == 0:
         return {"ok": True}
@@ -2298,8 +2277,7 @@ def _queue_index_refresh(root: Path) -> None:
 
 def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.ask_gate": params `sizing_path` (str, required), `writes` (list[str]), `baton` (str),
-    `record` (object: kind exit_criterion, apm_ruling, ruling_ref, statement?; or kind xl_exit, xl_exit,
-    em_rationale, ruling_ref; or kind
+    `record` (object: kind exit_criterion|xl_exit, apm_ruling, ruling_ref, statement?, xl_exit?; or kind
     design_approval, board_url, pm_ruling, ruling_ref: the canvas board link and the PM's verbatim approval,
     echoed in `recorded` and not stored),
     `run_id` (str: the warp run asking), `cross_repo_approved` (bool) and `session_id` (str): the stage params
@@ -2441,18 +2419,10 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
     if landed and verdict.halt is None and verdict.resume_plan and verdict.resume_rows:
         _stamp_landed_rows(root, verdict.resume_plan, landed)
     if params.get("run_id"):
-        promoted = _record_resume_snapshot(
+        _record_resume_snapshot(
             root, params["run_id"], verdict, *(kept[0] if kept and verdict.halt is None else ((), None)),
-            held=held, reasons=reasons, sizing_rel=sizing_rel,
+            held=held, reasons=reasons,
         )
-        if promoted:
-            if verdict.resume_ledger is not None and not verdict.resume_rows:
-                unlanded = list(verdict.resume_ledger.get(RESUME_LEDGER_UNLANDED_FIELD) or ())
-                verdict = replace(verdict, resume_ledger={
-                    **verdict.resume_ledger, RESUME_LEDGER_UNLANDED_FIELD: [*unlanded, *promoted],
-                })
-            else:
-                verdict = replace(verdict, resume_rows=[*(verdict.resume_rows or ()), *promoted])
         # XS carries the caller's baton (validated in _arm_verdict) instead of minting one.
         if verdict.baton:
             claimed = verdict.baton["path"]
@@ -3126,20 +3096,14 @@ def _clear_resume_snapshot(root: Path, run_id: str) -> None:
 
 def _record_resume_snapshot(
     root: Path, run_id: str, verdict: GateVerdict, kept: Sequence[str] = (), kept_run: Optional[str] = None,
-    held: Sequence = (), reasons: Sequence = (), sizing_rel: str = "",
-) -> list[str]:
+    held: Sequence = (), reasons: Sequence = (),
+) -> None:
     """Write the run's resume snapshot (the plan's row ids minus `resume_rows`, plus `held`) for a row
     or a ledger resume, else clear it, so a snapshot from an earlier gate call never outlives its
-    verdict. Every spine entry counts, owed and gated rows included. One plan read, no git spawn.
-    Returns the ids promoted into `resume_rows`: a row the EM named in `order_rows` (`run_order`) that
-    is unfinished, held by no one and carries no reason, which the stage guard would otherwise refuse."""
+    verdict. Every spine entry counts, owed and gated rows included. One plan read, no git spawn."""
     from coordinator_core.frontmatter.body_blocks import LocateStatus
-    from coordinator_core.ops.dispatch_emit import resume_snapshot, run_order
-    from coordinator_core.ops.dispatch_emit.spine_read import (
-        NON_DISPATCHABLE_DISPOSITIONS,
-        load_rows_memo,
-        with_canonical_disposition,
-    )
+    from coordinator_core.ops.dispatch_emit import resume_snapshot
+    from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
 
     plan_rel = verdict.resume_plan or ((verdict.resume_ledger or {}).get("plan") if verdict.resume_ledger else None)
     row_resume = bool(verdict.resume_plan and verdict.resume_rows)
@@ -3155,26 +3119,12 @@ def _record_resume_snapshot(
             # call, so an empty resume set would drop every row from the stage.
             rows = verdict.resume_rows or tuple((verdict.resume_ledger or {}).get(RESUME_LEDGER_UNLANDED_FIELD) or ())
             not_to_run = ids - set(rows)
-            reasoned = {i for i, _ in reasons} | {i for i, _ in held}
-            dispatchable = {
-                r["id"] for r in result.rows
-                if isinstance(r, dict) and isinstance(r.get("id"), str)
-                and with_canonical_disposition(r).get("disposition", "open") not in NON_DISPATCHABLE_DISPOSITIONS
-            }
-            promoted = [
-                i for i in (run_order.read_for_sizing(root, run_id, sizing_rel) if sizing_rel else ())
-                if i in not_to_run and i in dispatchable and i not in reasoned
-            ]
-            promoted = list(dict.fromkeys(promoted))
-            rows = (*rows, *promoted)
-            not_to_run -= set(promoted)
             resume_snapshot.write(
                 root, run_id, plan_rel, not_to_run, rows, kept=kept, kept_run=kept_run, held=held,
                 reasons={i: r for i, r in reasons if i in not_to_run},
             )
-            return promoted
+            return
     resume_snapshot.clear(root, run_id)
-    return []
 
 
 def _bind_run(

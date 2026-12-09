@@ -12,7 +12,6 @@ depending on today's live population (which changes as C3/C5 land).
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -354,78 +353,3 @@ def test_the_windowless_door_image_is_not_a_cli_image(monkeypatch, tmp_path):
 
     monkeypatch.setattr(dsc.sys, "platform", "win32")
     assert dsc._installed_image_names(settings_home_bin) == {"static-check"}
-
-
-def _census_fixture(tmp_path: Path) -> "tuple[Path, Path, Path]":
-    generator = tmp_path / "generator" / "coordinator" / "bin"
-    engine = tmp_path / "engine" / "coordinator" / "bin"
-    settings_home_bin = tmp_path / "settings-home" / "bin"
-    generator.mkdir(parents=True, exist_ok=True)
-    engine.mkdir(parents=True, exist_ok=True)
-    settings_home_bin.mkdir(parents=True, exist_ok=True)
-    return generator, engine, settings_home_bin
-
-
-def _land_family(settings_home_bin: Path) -> None:
-    from coordinator_core.install import resolver_family
-
-    for name in resolver_family.reserved_names():
-        for form in resolver_family.required_forms_for(name, True):
-            _touch(settings_home_bin / f"{name}{form}")
-
-
-@pytest.mark.parametrize("form", ["", ".cmd", ".exe"])
-def test_a_missing_family_form_gets_a_row_with_the_remedy(tmp_path, form):
-    generator, engine, settings_home_bin = _census_fixture(tmp_path)
-    _land_family(settings_home_bin)
-    (settings_home_bin / f"resolve-coordinator-clone{form}").unlink()
-
-    rows = dsc.build_census(
-        generator_bin_dir=generator,
-        engine_bin_dir=engine,
-        settings_home_bin=settings_home_bin,
-        is_windows=True,
-    )
-    missing = [r for r in rows if r.bucket == dsc.MISSING_FORM]
-    assert [r.name for r in missing] == [f"resolve-coordinator-clone{form}"]
-    expected_remedy = (
-        f"{sys.executable} -m coordinator_core.install.substrate --engine-root {engine.parent.parent}"
-    )
-    assert missing[0].remedy == expected_remedy
-    out = dsc.render_census(rows)
-    assert f"  resolve-coordinator-clone{form}  remedy: {expected_remedy}" in out
-    assert "missing_form=1" in out
-
-
-def test_a_complete_family_yields_no_missing_form_rows(tmp_path):
-    generator, engine, settings_home_bin = _census_fixture(tmp_path)
-    _land_family(settings_home_bin)
-
-    rows = dsc.build_census(
-        generator_bin_dir=generator,
-        engine_bin_dir=engine,
-        settings_home_bin=settings_home_bin,
-        is_windows=True,
-    )
-    assert not [r for r in rows if r.bucket == dsc.MISSING_FORM]
-
-
-def test_main_exits_one_on_a_missing_form_and_zero_when_complete(tmp_path, monkeypatch):
-    generator, engine, settings_home_bin = _census_fixture(tmp_path)
-    monkeypatch.setattr(dsc, "DEFAULT_GENERATOR_BIN_DIR", generator)
-    monkeypatch.setattr(dsc, "_settings_home_root", lambda: settings_home_bin.parent)
-
-    class _FakeInstallEngineRoot:
-        root = engine.parent.parent
-
-    monkeypatch.setattr(dsc, "resolve_engine_root_for_install", lambda: _FakeInstallEngineRoot())
-    monkeypatch.setattr(dsc, "_static_bin_family_names", lambda: frozenset())
-
-    assert dsc.main([]) == 1
-
-    from coordinator_core.install import resolver_family
-
-    for name in resolver_family.reserved_names():
-        for form in resolver_family.required_forms_for(name, os.name == "nt"):
-            _touch(settings_home_bin / f"{name}{form}")
-    assert dsc.main([]) == 0

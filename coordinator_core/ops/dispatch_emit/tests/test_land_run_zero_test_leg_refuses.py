@@ -84,18 +84,6 @@ def test_missing_target_leg_record_halts_mechanical_and_names_the_path(repo):
     assert hrc.is_mechanical(findings[0].reason) and findings[0].reason != "criterion_not_met"
 
 
-def test_selected_test_missing_leg_record_refuses_naming_the_cause_and_the_path(repo):
-    from coordinator_core.ops.dispatch_emit import land_refusal_registry as reg
-
-    _leg_record(repo, status="error", tests_run=0, tests_failed=0, status_after="indeterminate",
-                zero_run_cause="selected-test-missing",
-                summary="selected-test-missing: tests/retrieval/test_gone.py")
-    findings, check = li.landing_test_gate(repo, {}, RUN_ID)
-    assert _refused(findings, check)
-    assert "selected-test-missing" in findings[0].detail
-    assert reg.LAND_REFUSAL_REGISTRY["selected-test-missing"].kind == "refusal"
-
-
 def test_pass_with_zero_tests_run_in_the_leg_record_refuses(repo):
     _leg_record(repo, status="pass", tests_run=0)
     assert _refused(*li.landing_test_gate(repo, {}, RUN_ID))

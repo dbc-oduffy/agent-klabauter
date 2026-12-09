@@ -46,7 +46,6 @@ from coordinator_core.ops.dispatch_emit.em_family import em_family as _em_family
 from coordinator_core.ops.dispatch_emit.em_family import mixed_markers_unresolved as _mixed_markers_unresolved
 from coordinator_core.ops.workflow_fire.backends import BACKENDS
 from coordinator_core.ops.workflow_fire.native_route import NativeRoute
-from coordinator_core.session import record_homes
 
 CANONICAL_PARAMS_PATH = ".coordinator-local/em-submit.json"
 _SCAFFOLD = {"ask": "", "ask_source": "pm"}
@@ -317,7 +316,7 @@ def _active_fire_for(reply: dict, cwd: object) -> Optional[str]:
 _PATH_TOKEN = re.compile(r"[A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]+")
 _WRITES_INLINE = re.compile(r"^\s*(?:-\s*)?writes:\s*\[([^\]]*)\]", re.MULTILINE)
 _WRITES_BLOCK = re.compile(r"^[ \t]*writes:[ \t]*\n((?:[ \t]*-[ \t]*\S+[ \t]*\n?)+)", re.MULTILINE)
-_SPEC_ROOTS = ("docs/plans/", record_homes.home_rel("sizings") + "/")
+_SPEC_ROOTS = ("docs/plans/", "state/sizings/")
 
 
 def _spec_writes(root: Path, rel: str) -> list:

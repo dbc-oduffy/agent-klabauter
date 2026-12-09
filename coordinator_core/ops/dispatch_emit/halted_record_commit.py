@@ -1032,7 +1032,6 @@ def _land(
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
     chunk_writes = tuple(declared)
     land_only: set = set()
-    marker_shared: set = set()
     if not params.get("script_path"):
         # Land-only ask: no script names the product, so the marker's withheld paths are it. Not put
         # in ``owner``: no chunk owns them, so the record-only/closure legs never re-withhold them.
@@ -1044,20 +1043,9 @@ def _land(
         except halted_run.UnreadableHaltRecord as exc:
             return _error(f"halt marker unreadable, its paths are held: {exc.reason}", refused=exc.reason, **base)
         recorded, _ = split_sibling_paths(withheld_recorded, worktree_root)
-        from coordinator_core.ops.dispatch_emit.sibling_claims import SIBLING_WITHHELD_REASON
         # Only the run's own product held for the halt; a peer-held marker path stays unowned.
         land_only = {p for p in recorded if recorded_reasons.get(p) == kept_work.HALT_RECORD_ONLY}
         declared += [p for p in recorded if p not in declared and not p.startswith(record_dir_rel + "/")]
-        # Trap: a re-landed marker lists the shared worktree's dirt (a sibling's paths included) under the
-        # shared-dirt reasons; only a chunk-declared or measured own write attributes such a path to this run.
-        marker_shared = {
-            p for p in recorded
-            if recorded_reasons.get(p) in (RUN_DIRT_UNCOMMITTED, SIBLING_WITHHELD_REASON, "peer-held")
-        }
-        # Trap: a rewritten marker keeps no reasons, so the earlier own-delta record's ``excluded`` names
-        # the paths this run already could not attribute to itself.
-        marker_shared |= set(_prior_excluded(worktree_root, record_dir_rel)) & set(recorded)
-        marker_shared -= set(chunk_writes)
     code_writes = {
         CODE_WRITES_KEY: sorted(p for p in {*chunk_writes, *land_only} if not halt_product_gates.is_scratch(p))
     }
@@ -1457,9 +1445,6 @@ def _land(
         halt_kind=halted.get("halted") if isinstance(halted, dict) else None,
         credited={*touch_written, *owner, *declared, *request_owned, *review_literals},
     )
-    own_attributed = {
-        *touch_written, *owner, *(p for p in declared if p not in marker_shared), *request_owned, *review_literals,
-    }  # not measured_only: stage-dirt is shared
     # Kept off ``paths`` until a commit is due: the record file alone must not turn a no-op halt into a commit.
     touched_paths: list = []
     ownerless = record_touched_blobs(
@@ -1487,7 +1472,7 @@ def _land(
             outcome_snap = _worktree_snapshot(worktree_root, [outcome_path], [], [])
             outcome_changed = outcome_snap is not None and outcome_path in outcome_snap.changed
 
-    def nothing_to_commit() -> dict:
+    if not paths and not deleted and not outcome_changed and not record_paths:
         _stamp_ignored_excluded(worktree_root / record_dir_rel, ignored_excluded)
         if (worktree_root / record_dir_rel).is_dir():
             halted_run.record_withheld(worktree_root / record_dir_rel, withheld)
@@ -1503,7 +1488,7 @@ def _land(
         if (worktree_root / record_dir_rel).is_dir():
             _record_withheld_own_delta(
                 worktree_root, record_dir_rel, withheld, own_delta_written, run_id,
-                kept=_kept_paths(worktree_root, record_dir_rel), own=own_attributed,
+                kept=_kept_paths(worktree_root, record_dir_rel),
             )
         _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
         return {
@@ -1520,9 +1505,6 @@ def _land(
             **_baton_cascade(worktree_root, repo_root, run_id), **base,
         }
 
-    if not paths and not deleted and not outcome_changed and not record_paths:
-        return nothing_to_commit()
-
     paths.extend(p for p in touched_paths if p not in paths)
     if (worktree_root / record_dir_rel).is_dir():
         halted_run.record_withheld(worktree_root / record_dir_rel, withheld)
@@ -1537,7 +1519,7 @@ def _land(
         _record_withheld_prints(worktree_root, record_dir_rel, withheld, paths)
         _record_withheld_own_delta(
             worktree_root, record_dir_rel, withheld, paths, run_id,
-            kept=_kept_paths(worktree_root, record_dir_rel), own=own_attributed,
+            kept=_kept_paths(worktree_root, record_dir_rel),
         )
     paths[:], kept_state = _split_run_state(paths, record_dir_rel, record_ignored)
     ignored_excluded.extend(kept_state)
@@ -1628,7 +1610,7 @@ def _land(
                 _stamp_ignored_excluded(worktree_root / record_dir_rel, ignored_excluded)
                 _record_withheld_own_delta(
                     worktree_root, record_dir_rel, withheld, paths, run_id,
-                    kept=_kept_paths(worktree_root, record_dir_rel), own=own_attributed,
+                    kept=_kept_paths(worktree_root, record_dir_rel),
                 )
             commit_params["paths"] = paths
             commit_params["message"] = compose_message(deleted)
@@ -1763,29 +1745,14 @@ def _kept_paths(root: Path, record_dir_rel: str) -> list:
     return sorted(kept_work.kept_fingerprints(root / record_dir_rel))
 
 
-def _prior_excluded(root: Path, record_dir_rel: str) -> list:
-    """The paths an earlier ``WITHHELD_OWN_DELTA_FILE`` named under ``excluded``; [] when absent or unreadable."""
-    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
-
-    try:
-        doc = json.loads((root / record_dir_rel / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    excluded = doc.get("excluded") if isinstance(doc, dict) else None
-    return [p for p in excluded if isinstance(p, str)] if isinstance(excluded, dict) else []
-
-
 def _record_withheld_own_delta(
     root: Path, record_dir_rel: str, withheld: dict, paths: list, run_id: str, kept: Iterable[str] = (),
-    own: Iterable[str] = (),
 ) -> None:
-    """Write ``WITHHELD_OWN_DELTA_FILE`` beside the marker: per withheld or ``kept`` path attributable to
-    this run (its ``own`` paths, write baseline or own-edit journal), the persisted blob of HEAD's LF
-    bytes plus only this run's pre->post change (``own_delta_merge``), so a hand land commits the run's
-    hunks and never the whole-image blob a peer's hunks or CRLF ride in (``kept.json`` blobs are the
-    staged worktree image, peer dirt included). A path with no landable delta is named under
-    ``unlandable``; a path the run cannot attribute to itself, a sibling's included, is named with its
-    reason under ``excluded`` and never lands. The file joins ``paths`` (in place)."""
+    """Write ``WITHHELD_OWN_DELTA_FILE`` beside the marker: per withheld or ``kept`` path the run
+    baselined, the persisted blob of HEAD's LF bytes plus only this run's pre->post change
+    (``own_delta_merge``), so a hand land commits the run's hunks and never the whole-image blob a
+    peer's hunks or CRLF ride in (``kept.json`` blobs are the staged worktree image, peer dirt included).
+    A path with no landable delta is named under ``unlandable``. The file joins ``paths`` (in place)."""
     import json
     from pathlib import PurePosixPath
 
@@ -1799,21 +1766,10 @@ def _record_withheld_own_delta(
 
     baseline = halted_hunk_attribution._baseline(root, run_id) or {}
     journal = own_edit_journal.entries(root / record_dir_rel)
-    candidates = run_artifacts.split_run_state(
+    wanted = run_artifacts.split_run_state(
         [p for p in sorted({*withheld, *kept}) if isinstance(p, str)]
     )[0]
-    from coordinator_core.ops.dispatch_emit.sibling_claims import SIBLING_WITHHELD_REASON
-
-    claimed = {halted_hunk_attribution._norm(p) for p, why in withheld.items() if why == SIBLING_WITHHELD_REASON}
-    attributed = ({halted_hunk_attribution._norm(p) for p in own} | set(baseline)) - claimed | {
-        halted_hunk_attribution._norm(p) for p in journal
-    }
-    wanted = [p for p in candidates if halted_hunk_attribution._norm(p) in attributed]
-    excluded = {
-        p: (withheld.get(p) if isinstance(withheld.get(p), str) else "unattributed-to-run")
-        for p in candidates if p not in wanted
-    }
-    if not wanted and not excluded:
+    if not wanted:
         return
     common = resolve_git_common_dir(root)
     head = HeadView(root, wanted)
@@ -1833,15 +1789,11 @@ def _record_withheld_own_delta(
                 deltas[p] = {"blob": write_object(common, b"blob", image)}
         except OSError:
             unlandable.append(p)
-    if not deltas and not unlandable and not excluded:
+    if not deltas and not unlandable:
         return
     kept_pin.pin_kept(common, PurePosixPath(record_dir_rel).name, [d["blob"] for d in deltas.values()])
     rel = f"{record_dir_rel}/{WITHHELD_OWN_DELTA_FILE}"
-    doc = {
-        "paths": deltas,
-        **({"unlandable": unlandable} if unlandable else {}),
-        **({"excluded": excluded} if excluded else {}),
-    }
+    doc = {"paths": deltas, **({"unlandable": unlandable} if unlandable else {})}
     try:
         atomic_write_bytes(root / rel, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
     except OSError:

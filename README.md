@@ -119,33 +119,6 @@ Every stage is an artifact that the plugin's doctrine reads and advances:
 
 ---
 
-## A software factory, across model families
-
-An ask goes in and the engine sizes it, plans it, reviews the plan, executes it through
-delegates and reviews the result before it lands. That is a software factory built from
-artifacts and gates, not from one model's memory of the process.
-
-The factory is not tied to one vendor. These model families are compatible, each with a session
-driver under [`coordinator_core/agent_pipe/`](coordinator_core/agent_pipe/):
-
-- **Claude** (Claude Code), the home family of the plugin's doctrine.
-- **Codex** — [`codex.py`](coordinator_core/agent_pipe/codex.py).
-- **Grok** (Grok Build) — [`grok.py`](coordinator_core/agent_pipe/grok.py).
-- **Agy** (Antigravity) — [`agy.py`](coordinator_core/agent_pipe/agy.py).
-- **Muse** — [`muse.py`](coordinator_core/agent_pipe/muse.py).
-
-The families also talk to one another. A Claude session addresses a peer with SendMessage, and
-where the host supports cross-session messaging natively, that is the route. Where it does not,
-a thin shim carries the call: [`unimatrix-send.py`](coordinator/bin/unimatrix-send.py) gives a
-Codex, Agy, Muse or Grok session one command to message a peer by name, and the per-box thin
-server [`unimatrix-peer-router.py`](coordinator/bin/unimatrix-peer-router.py) routes the message
-to the session, stamping the sender and its box. Between machines, a forced-command relay
-([`unimatrix-relay.py`](coordinator/bin/unimatrix-relay.py)) moves the message over ssh and does
-nothing else. Setup and boundaries:
-[`docs/wiki/cross-box-sessions.md`](docs/wiki/cross-box-sessions.md).
-
----
-
 ## Release channels
 
 - **`main`** — the release channel. Install from this.

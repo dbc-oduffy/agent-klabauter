@@ -452,7 +452,6 @@ from coordinator_core.ops.dispatch_emit.route_dispatch_js import (
     routed_run_js as _routed_run_js,
 )
 from coordinator_core.write_guards.block_subagent_plan_body_write import _PLAN_BODY_RE
-from coordinator_core.session import record_homes
 
 # Back-compat alias: this module's own review-composition refusal surfaced
 # under this name before the C1/C2 extraction (task C4,
@@ -7546,7 +7545,7 @@ def _prior_pre_planning_belt_halt(repo_root: str | Path, run_id: Optional[str]) 
         r"\b(?:" + "|".join(re.escape(c) for c in sorted(pre_causes)) + r"|research[_ ]belt)\b",
         re.IGNORECASE,
     )
-    run_dir = Path(repo_root) / record_homes.home_rel("warp") / run_id
+    run_dir = Path(repo_root) / "state" / "warp" / run_id
     try:
         raw_json = (run_dir / "halted.json").read_text(encoding="utf-8")
     except OSError:
@@ -7592,7 +7591,7 @@ def _found_material_present(repo_root: Path, run_id: str) -> bool:
     """Whether the run dir already holds a parseable `research-found-material.json` carrying a `findings` or `thin_corpus` list: a completed
     pre-planning pass, even one whose lists are both empty (a degraded index), not invalidated by a prior pre-planning research-belt refusal halt."""
     try:
-        doc = json.loads((repo_root / record_homes.home_rel("warp") / run_id / "research-found-material.json").read_text(encoding="utf-8"))
+        doc = json.loads((repo_root / "state" / "warp" / run_id / "research-found-material.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     if not (isinstance(doc, dict) and any(isinstance(doc.get(k), list) for k in ("findings", "thin_corpus"))):

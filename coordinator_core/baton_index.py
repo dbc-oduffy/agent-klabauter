@@ -20,14 +20,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple, Optional
-from coordinator_core.session import record_homes
 
 INDEX_REL = Path(".coordinator-local") / "baton-index.json"
 PAGE_AFTER_S = 14400
 _VERSION = 2
-_HANDOFFS_REL = record_homes.home_rel("handoffs")
+_HANDOFFS_REL = "state/handoffs"
 _PLANS_REL = "docs/plans"
-_RUNS_REL = record_homes.home_rel("run-evidence")
+_RUNS_REL = "state/run-evidence"
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _ELIGIBLE_PLAN_STATUSES = frozenset({"reviewed", "approved"})
 _LANDED_RUN_STATES = frozenset({"landed", "shipped"})

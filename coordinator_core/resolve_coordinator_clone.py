@@ -482,48 +482,6 @@ _FLAG_TO_VERB = {
 }
 
 
-def family_advisory() -> "tuple[str, str]":
-    """``(settings_home, advisory)`` for the running machine.
-
-    ``advisory`` is ``advisory: settings-home resolver family missing: <forms>; remedy: <cmd>``
-    when ``<settings-home>/bin`` lacks a required resolver form, else ``""``. Stat-only: spawns nothing.
-    """
-    from coordinator_core._settings_home import settings_home
-    from coordinator_core.install import resolver_family
-
-    home = settings_home()
-    try:
-        engine_root = Path(__file__).resolve().parents[1]
-        missing = resolver_family.missing_forms(
-            home / "bin", resolver_family.expected_names(engine_root), is_windows=os.name == "nt"
-        )
-        if not missing:
-            return str(home), ""
-        forms = ", ".join(f"{m.name}{m.form}" for m in missing)
-        remedy = resolver_family.remedy_command(engine_root)
-    except Exception as exc:
-        return str(home), f"advisory: family check failed: {exc!r}"
-    return str(home), f"advisory: settings-home resolver family missing: {forms}; remedy: {remedy}"
-
-
-def _content_root_fallback(args: List[str], error: ResolveCoordinatorCloneError) -> int:
-    from coordinator_core.ops import content_root_resolve
-
-    home, advisory = family_advisory()
-    path, _rung = content_root_resolve.resolve_plugin_content_root()
-    if path is None:
-        sys.stderr.write(str(error) + "\n")
-        tried = ", ".join(name for name, _fn in content_root_resolve._RUNGS)
-        sys.stderr.write(f"no content root resolved; rungs tried: {tried}\n")
-    sys.stderr.write(f"settings_home={home} argv={args!r}\n")
-    if advisory:
-        sys.stderr.write(advisory + "\n")
-    if path is None:
-        return 1
-    sys.stdout.write(path)
-    return 0
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
 
@@ -534,12 +492,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return 2
 
-    is_content = _FLAG_TO_VERB[args[0]] == "content-root"
     try:
-        path = resolve_content_root() if is_content else resolve_clone_root()
+        if _FLAG_TO_VERB[args[0]] == "clone-root":
+            path = resolve_clone_root()
+        else:
+            path = resolve_content_root()
     except ResolveCoordinatorCloneError as exc:
-        if is_content:
-            return _content_root_fallback(args, exc)
         sys.stderr.write(str(exc) + "\n")
         return 1
 

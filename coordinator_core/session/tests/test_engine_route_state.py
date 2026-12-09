@@ -8,10 +8,35 @@ import time
 
 import pytest
 
+from coordinator_core import warp_live
 from coordinator_core.hooks import flag_em_poll_in_flight as poll
 from coordinator_core.hooks import nudge_unrouted_sizing as sizing
-from coordinator_core.session.engine_route_state import ProbeFault, session_route_phase, session_sizing_state
+from coordinator_core.session import engine_route_state
+from coordinator_core.session.engine_route_state import ProbeFault, is_non_em_worker_payload, session_route_phase, session_sizing_state
+from coordinator_core.tui_status.session_status import SessionStatusStore
 from pathlib import Path
+
+
+def test_worker_fallback_needs_a_distinct_parent_with_a_bound_or_live_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    payload = {"session_id": "worker-1", "cwd": str(tmp_path),
+               "env": {"COORDINATOR_PARENT_SESSION_ID": "parent-1"}}
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda self, sid, root: None)
+    monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: None)
+    assert is_non_em_worker_payload(payload) is False
+    monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: "run-1")
+    assert is_non_em_worker_payload(payload) is True
+    monkeypatch.setattr(warp_live, "live_run_for_session", lambda root, sid: None)
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda self, sid, root: (object(), "run-1", None))
+    assert is_non_em_worker_payload(payload) is True
+
+
+def test_worker_fallback_never_admits_a_self_parent_or_a_plain_em(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda self, sid, root: (object(), "run-1", None))
+    self_parent = {"session_id": "s-1", "cwd": str(tmp_path), "env": {"COORDINATOR_PARENT_SESSION_ID": "s-1"}}
+    assert is_non_em_worker_payload(self_parent) is False
+    assert is_non_em_worker_payload({"session_id": "em-1", "cwd": str(tmp_path), "env": {}}) is False
+    assert is_non_em_worker_payload({"session_id": "em-1", "env": {"COORDINATOR_AGENT_ROLE": "workflow-agent"}}) is True
+    assert engine_route_state.is_non_em_worker_payload({"agent_id": "a-1"}) is True
 
 
 def _touched(monkeypatch, rels, route: str = "dispatch", plans=()) -> None:

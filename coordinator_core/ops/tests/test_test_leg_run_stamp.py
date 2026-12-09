@@ -61,44 +61,11 @@ def test_an_explicit_head_sha_is_stamped_as_given(tmp_path, monkeypatch):
     assert _main(_repo(tmp_path), tmp_path / "o.json", "--head-sha", "d" * 40)["head_sha"] == "d" * 40
 
 
-def test_a_no_repo_record_carries_measured_at_and_a_null_head(tmp_path):
+def test_a_refused_leg_that_measured_nothing_carries_no_stamp(tmp_path):
     out = tmp_path / "o.json"
     tlr.main(["--repo-root", str(tmp_path / "nowhere"), "--out", str(out), "--", "tests/test_x.py"])
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert datetime.fromisoformat(data["measured_at"]) and data["head_sha"] is None
-
-
-def test_a_measured_record_error_stamps_measured_at_and_never_the_live_head(tmp_path, monkeypatch):
-    _advancing_head(monkeypatch)
-    out = tmp_path / "o.json"
-    tlr.main(["--repo-root", str(_repo(tmp_path)), "--measured", "--run-id", "no-such-run",
-              "--out", str(out), "--", "tests/test_x.py"])
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["status"] == "error" and datetime.fromisoformat(data["measured_at"])
-    assert data["head_sha"] is None
-
-
-def test_an_empty_selection_record_carries_the_stamp_of_the_head_it_read(tmp_path, monkeypatch):
-    _advancing_head(monkeypatch)
-    monkeypatch.setattr(tlr, "_derive_targets", lambda *_a, **_k: [])
-    out = tmp_path / "o.json"
-    tlr.main(["--repo-root", str(_repo(tmp_path)), "--base-sha", "e" * 40, "--out", str(out), "--"])
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["status"] == "error" and data["status_after"] == "fail"
-    assert data["head_sha"] == OLD and datetime.fromisoformat(data["measured_at"])
-
-
-def test_a_measured_empty_selection_carries_the_measured_sha(tmp_path, monkeypatch):
-    _advancing_head(monkeypatch)
-    monkeypatch.setattr(tlr, "_derive_targets", lambda *_a, **_k: [])
-    repo = _repo(tmp_path)
-    record = repo / "state" / "warp" / "r1"
-    record.mkdir(parents=True)
-    (record / "measured-rev.json").write_text(json.dumps({"sha": MIRROR}), encoding="utf-8")
-    out = tmp_path / "o.json"
-    tlr.main(["--repo-root", str(repo), "--measured", "--run-id", "r1", "--base-sha", "e" * 40,
-              "--out", str(out), "--"])
-    assert json.loads(out.read_text(encoding="utf-8"))["head_sha"] == MIRROR
+    assert "measured_at" not in data and "head_sha" not in data
 
 
 def _stamped(tmp_path, monkeypatch, result: dict) -> dict:

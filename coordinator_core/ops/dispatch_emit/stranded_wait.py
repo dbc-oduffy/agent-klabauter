@@ -29,7 +29,6 @@ from typing import Iterable, Optional
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
-from coordinator_core.warm import recovery_roots
 
 SOURCE = "stranded-wait"
 
@@ -532,12 +531,12 @@ def _recorded_repos(path: Path) -> set:
     return {r for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
 
 
-def _roster(served: list, registered: frozenset[Path]) -> list:
-    """Remember eligible served roots and revalidate before sweeping.
-    Ineligible remembered roots stay in the on-disk roster without being swept.
-    """
+def _roster(served: list) -> list:
+    """Served repos plus the ones recorded in the settings-home `unlanded-repos.json`; a served repo not yet
+    recorded is added there (atomic, written on change). Recorded roots that no longer exist are skipped, not
+    dropped."""
     path = _roster_path()
-    names = {str(root) for root in served}
+    names = {str(r) for r in served}
     if path is None:
         return sorted(names)
     recorded = _recorded_repos(path)
@@ -548,9 +547,7 @@ def _roster(served: list, registered: frozenset[Path]) -> list:
             )
         except OSError:
             _log.warning("unlanded-repos roster write failed", exc_info=True)
-    return sorted(names | {
-        name for name in recorded - names if recovery_roots.eligible(Path(name), registered)
-    })
+    return sorted(r for r in recorded | names if os.path.isdir(r))
 
 
 def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
@@ -570,8 +567,7 @@ def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
 def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
     """Run `sweep` over each served repo, then `unlanded_ask.tick` over the served plus recorded repos; True when
     any wait was acted on or the tick acted. Never raises."""
-    registered = recovery_roots.registered_roots()
-    served = [root for root in map(Path, repos) if recovery_roots.eligible(root, registered)]
+    served = list(repos)
     any_acted = False
     for repo in served:
         try:
@@ -580,7 +576,7 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
         except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the idle tick
             _log.warning("stranded-wait sweep failed for %s", repo, exc_info=True)
     try:
-        if _unlanded_pass(_roster(served, registered), now):
+        if _unlanded_pass(_roster(served), now):
             any_acted = True
     except Exception:  # noqa: BLE001 -- no unlanded-ask failure may escape the idle tick
         _log.warning("unlanded-ask pass failed", exc_info=True)

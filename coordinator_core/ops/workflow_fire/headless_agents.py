@@ -664,6 +664,7 @@ def run_agent(
     (artifact_dir / "prompt.txt").write_text(full_prompt, encoding="utf-8")
     env = _environment()
     env['COORDINATOR_AGENT_PROVIDER'] = backend
+    env['COORDINATOR_AGENT_ROLE'] = 'workflow-agent'
     last = artifact_dir / "last.txt"
     # A reused directory must not let stale successful output mask a failure.
     last.unlink(missing_ok=True)
