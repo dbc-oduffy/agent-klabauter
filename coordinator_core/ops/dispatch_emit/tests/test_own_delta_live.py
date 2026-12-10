@@ -132,14 +132,15 @@ def test_a_journaled_edit_the_worktree_no_longer_holds_is_dropped(repo: Path) ->
     assert _derive(repo, SHARED)[SHARED].image == _text({8: "OWN"})
 
 
-def test_a_whole_file_write_then_an_unjournaled_bash_rewrite_elsewhere_carries_the_worktree(repo: Path) -> None:
+def test_a_whole_file_write_derives_the_replayed_journal_never_a_peers_later_hunk_in_the_shared_file(repo: Path) -> None:
     _journal(repo, SHARED, "write", "", _text({8: "OWN"}).decode())
     _journal(repo, SHARED, "edit", "OWN", "FIXED")
-    _put(repo, SHARED, _text({3: "FORMATTED", 8: "FIXED"}))
+    _put(repo, SHARED, _text({3: "PEER_LATER", 8: "FIXED"}))
 
     got = _derive(repo, SHARED)[SHARED]
 
-    assert got.image == (repo / SHARED).read_bytes()
+    assert got.source == own_delta_live.SOURCE_JOURNAL
+    assert got.image == _text({8: "FIXED"})
 
 
 def test_a_path_present_at_base_with_no_journal_baseline_or_record_has_no_own_delta(repo: Path) -> None:

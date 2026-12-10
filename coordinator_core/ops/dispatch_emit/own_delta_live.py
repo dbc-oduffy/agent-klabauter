@@ -170,7 +170,9 @@ def _journal_image(
         if image is None:
             return None, "the journaled edits do not replay onto HEAD"
     if used and used[0].get("kind") == own_edit_journal.KIND_WRITE:
-        return worktree, ""
+        # invariant: a whole-file write makes every line one journaled block, so the worktree would win everywhere and
+        # carry a peer's later hunks in the shared file; the replayed journal is the run's own image.
+        return image, ""
     return _worktree_wins_in_blocks(image, worktree, used), ""
 
 
