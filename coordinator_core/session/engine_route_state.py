@@ -385,6 +385,36 @@ def is_non_em_worker_payload(payload) -> bool:
                 return True
             if warp_live.live_run_for_session(root, parent) is not None:
                 return True
+        # Admission proof (mid-flight): the worker's native session record names its pid; a
+        # broker attempts record with that pid, beside an admission naming another session as
+        # the broker root, proves the worker while it is still running (its process receipt
+        # only exists after it exits).
+        try:
+            import json as _json
+            import os as _os
+
+            data_home = _os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+            native = Path(data_home) / "muse" / "runtime" / "muse" / "sessions" / f"{session_id}.json"
+            hint = _json.loads(native.read_text(encoding="utf-8")).get("process_generation_hint", "")
+            pid = int(str(hint).removeprefix("pid=")) if str(hint).startswith("pid=") else None
+            if pid:
+                base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
+                if base.is_dir():
+                    attempts_files = sorted(base.glob("*/agents/*/attempts.json"),
+                                            key=lambda p: p.stat().st_mtime, reverse=True)[:64]
+                    for attempts_path in attempts_files:
+                        try:
+                            attempts = _json.loads(attempts_path.read_text(encoding="utf-8"))
+                            admission = _json.loads((attempts_path.parent / "admission.json").read_text(encoding="utf-8"))
+                        except (OSError, ValueError, TypeError):
+                            continue
+                        broker = admission.get("session_id") if isinstance(admission, dict) else None
+                        if (isinstance(attempts, list)
+                                and any(isinstance(a, dict) and a.get("pid") == pid for a in attempts)
+                                and isinstance(broker, str) and broker and broker != session_id):
+                            return True
+        except Exception:
+            pass
         # Broker receipt proof: a headless workflow agent receipt naming this session as its
         # native thread under another session's broker root (the muse-workflow multiplexor
         # registers no registry row for its workers, so the receipt is the durable record).

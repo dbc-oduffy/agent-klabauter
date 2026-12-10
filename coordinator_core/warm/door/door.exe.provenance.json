@@ -1,6 +1,6 @@
 {
   "builder": "01a25534-fb68-7922-ac9d-7be8a5dc68ba",
-  "built_at": "2026-12-09T23:20:33+00:00",
+  "built_at": "2026-12-10T00:19:33+00:00",
   "command": [
     "python3.15",
     "-m",
@@ -11,7 +11,7 @@
   "compiler": "clang",
   "compiler_version": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
   "door_c_sha256": "c81ba82de87fc322d5bc5f5e66a0e2c27ba8eae42987dd5536843580489237b5",
-  "engine_stamp": "sha:d5440238e3225318b0f299093b95f76aa215188e",
+  "engine_stamp": "sha:bbb4d1bfb1521b15ab37234f8dfca0edad8c4c5c",
   "image_sha256": "c88890b15dfbd406fb4f96224a5631187c9ef774a1a04824b0007018993ccf41",
   "python_bin": "/opt/homebrew/Cellar/python@3.15/3.15.0/Frameworks/Python.framework/Versions/3.15/bin/python3.15",
   "rendered_source_sha256": null,

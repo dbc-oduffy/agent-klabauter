@@ -45,6 +45,23 @@ def test_executor_main_session_with_a_foreign_submitted_live_run_is_a_worker(mon
     assert is_non_em_worker_payload(muse_parent) is True
 
 
+def test_admission_attempts_pid_proves_a_mid_flight_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import json as _json
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    native = tmp_path / "data/muse/runtime/muse/sessions/worker-2.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(_json.dumps({"process_generation_hint": "pid=4242"}))
+    agent = tmp_path / ".coordinator-local/coordinator-sessions/workflow-fires/headless/fire-1/agents/0"
+    agent.mkdir(parents=True)
+    (agent / "attempts.json").write_text(_json.dumps([{"attempt": 0, "pid": 4242}]))
+    (agent / "admission.json").write_text(_json.dumps({"session_id": "em-1"}))
+    payload = {"session_id": "worker-2", "cwd": str(tmp_path), "env": {}}
+    assert is_non_em_worker_payload(payload) is True
+    (agent / "admission.json").write_text(_json.dumps({"session_id": "worker-2"}))
+    assert is_non_em_worker_payload(payload) is False
+
+
 def test_worker_fallback_never_admits_a_self_parent_or_a_plain_em(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(SessionStatusStore, "bound_run", lambda self, sid, root: (object(), "run-1", None))
     self_parent = {"session_id": "s-1", "cwd": str(tmp_path), "env": {"COORDINATOR_PARENT_SESSION_ID": "s-1"}}
