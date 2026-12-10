@@ -476,6 +476,7 @@ def mint(
     ask_sha256: Optional[str] = None,
     retired_cause: Optional[dict] = None,
     launcher_pid: Optional[int] = None,
+    launcher_id: Optional[str] = None,
 ) -> str:
     """Write the run's record and return the token. Raises ValueError when no git dir resolves,
     the run id is malformed, `script_path` is empty or `kind` is not one of `KINDS`: an unbound
@@ -509,7 +510,15 @@ def mint(
     and whose recorded `launcher_pid` is a different, live process, raises `RunInFlight` before any
     write: two launchers never hold one run id. The holder's own re-emit carries as before; a record
     with no `launcher_pid` (a marker mint, an older record) names no holder and is not refused. A
-    replaced record that predates a halt marker is not carried: the halted launcher's digest dies."""
+    replaced record that predates a halt marker is not carried: the halted launcher's digest dies.
+
+    `launcher_id` (the launcher's run-parent id, `resume-<run>-<hex>`) is recorded on a full record. A
+    `carry_prior` mint presenting the same `launcher_id` as the live holder is that launcher's own nested
+    emit and is never refused; a different or absent id, and any session id, never matches.
+
+    A mint under `COORDINATOR_EXECUTION_ROUTE=warm_server` records `minted_route: warm_server` and no
+    `launcher_pid`, even when the caller passes one. A record with `minted_route: warm_server` and no
+    `launcher_id` names an engine process, not a launcher: its pid is never a holder."""
     cause_path = _frame_path(sys._getframe(1))
     if not isinstance(script_path, str) or not script_path.strip():
         raise ValueError("run token: script_path is required")
@@ -555,13 +564,26 @@ def mint(
     replaced = _read_rec(repo_root, run_id)
     if not ask_sha256 and replaced is not None and isinstance(replaced.get("ask_sha256"), str):
         record["ask_sha256"] = replaced["ask_sha256"]
-    mine = launcher_pid if isinstance(launcher_pid, int) and launcher_pid > 0 else _own_launcher_pid()
+    own_launcher_id = launcher_id if isinstance(launcher_id, str) and launcher_id else None
+    from_warm_server = os.environ.get(_ROUTE_ENV) == _WARM_SERVER_ROUTE
+    if from_warm_server:
+        record["minted_route"] = _WARM_SERVER_ROUTE
+        mine = None
+    else:
+        mine = launcher_pid if isinstance(launcher_pid, int) and launcher_pid > 0 else _own_launcher_pid()
     if mine is not None:
         record["launcher_pid"] = mine
+    if own_launcher_id is not None:
+        record["launcher_id"] = own_launcher_id
     replaced_halted = replaced is not None and _predates_halt(repo_root, replaced)
     if carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted:
         holder = replaced.get("launcher_pid")
-        if isinstance(holder, int) and holder > 0 and holder != mine and _holder_alive(holder):
+        is_own_launcher = own_launcher_id is not None and replaced.get("launcher_id") == own_launcher_id
+        is_engine_minted = replaced.get("minted_route") == _WARM_SERVER_ROUTE and not replaced.get("launcher_id")
+        if (
+            isinstance(holder, int) and holder > 0 and holder != mine and not is_own_launcher
+            and not is_engine_minted and _holder_alive(holder)
+        ):
             session = replaced.get("session_id")
             raise RunInFlight(run_id, session if isinstance(session, str) else None, holder)
     if (
@@ -835,14 +857,40 @@ def _canonical_script(repo_root: Optional[Path], script: str) -> str:
     return os.path.normcase(os.path.realpath(os.path.join(str(base), script)))
 
 
-def _same_script(repo_root: Optional[Path], recorded: str, script_path: object) -> bool:
-    """True when `script_path` names the script the record was minted for: the identical string, or a
-    spelling that resolves to the same file. A different file never matches."""
+def _engine_spellings(repo_root: Optional[Path], run_id: object) -> frozenset:
+    """Canonical paths of the two scripts the engine runs `run_id` under: `scratch/warp/<run>.workflow.mjs`
+    and the record dir's `resume-script.workflow.mjs`. Empty for an unsafe or missing run id."""
+    if repo_root is None or not isinstance(run_id, str) or not run_id:
+        return frozenset()
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+        from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
+
+        base = Path(repo_root)
+        base = base.parent if base.name == ".git" else base
+        resume = record_dir(base, run_id) / RESUME_SCRIPT_FILE
+        return frozenset(
+            _canonical_script(repo_root, str(p))
+            for p in (base / RUN_DIR_ROOT / f"{run_id}.workflow.mjs", resume)
+        )
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def _same_script(repo_root: Optional[Path], recorded: str, script_path: object, run_id: object = None) -> bool:
+    """True when `script_path` names the script the record was minted for: the identical string, a
+    spelling that resolves to the same file, or (given `run_id`) the other of that run's two engine
+    spellings. A different file, or another run's script, never matches."""
     if not isinstance(script_path, str):
         return False
     if script_path == recorded:
         return True
-    return _canonical_script(repo_root, script_path) == _canonical_script(repo_root, recorded)
+    want = _canonical_script(repo_root, script_path)
+    have = _canonical_script(repo_root, recorded)
+    if want == have:
+        return True
+    spellings = _engine_spellings(repo_root, run_id)
+    return want in spellings and have in spellings
 
 
 def _matches(
@@ -938,6 +986,52 @@ def halt_own_token(repo_root: Path, run_id: object, token: object, script_path: 
     return isinstance(plain, str) and hmac.compare_digest(plain, str(token))
 
 
+def refire_own_token(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
+    """Read-only: True when `token` is one this run minted and `script_path` names the script its newest
+    refire launched (`halt_resume_record.latest_launcher`), though the record was minted for the run's own
+    `scratch/warp/<run>.workflow.mjs`. A refire's commit prompt names the launched resume script; `halt_own_token`
+    binds the recorded one and refuses it.
+
+    Trap: only the token's digest on this run's own record (any state, any age) and the run's own
+    newest launcher script open this; another run's token, a forged one, or any other script never match.
+    Spends and claims nothing."""
+    if not _well_formed(run_id, token, script_path):
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit import halt_resume_record
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        launcher = halt_resume_record.latest_launcher(record_dir(Path(repo_root), str(run_id)))
+    except (OSError, ValueError):
+        return False
+    if launcher is None or not _same_script(repo_root, launcher["script_path"], script_path):
+        return False
+    for kind in ({}, {"claimed": True}, {"retired": True}, {"spent": True}, {"halted": True}):
+        record = _read_rec(repo_root, run_id, **kind)
+        recorded = record.get("script_path") if record else None
+        if isinstance(recorded, str) and _matches(record, run_id, token, recorded, repo_root, any_age=True):
+            return True
+    return False
+
+
+def _bound_script(repo_root: Path, run_id: object, token: object, script_path: object) -> object:
+    """The script the run's record was minted for when `script_path` is its newest refire launcher script
+    and `token` is the run's own (`refire_own_token`), else `script_path` unchanged. The op's claim,
+    release and pending checks bind the recorded script; a refire's commit names the launched one. The
+    run's other engine spelling (scratch script vs resume script) binds the recorded one too."""
+    if not _well_formed(run_id, token, script_path):
+        return script_path
+    for kind in ({}, {"claimed": True}):
+        record = _read_rec(repo_root, run_id, **kind)
+        recorded = record.get("script_path") if record else None
+        if isinstance(recorded, str) and recorded and not _same_script(repo_root, recorded, script_path):
+            if _same_script(repo_root, recorded, script_path, run_id) or refire_own_token(
+                repo_root, run_id, token, script_path
+            ):
+                return recorded
+    return script_path
+
+
 def readmit_reviewed(repo_root: Path, run_id: object, token: object, script_path: object) -> bool:
     """Restore the run's retired receipt to a live record so `redeem` can claim it. True only for
     the caller that created the live record.
@@ -988,6 +1082,7 @@ def redeem_claim(
     past it the claim is adoptable by a later call even while its holder lives."""
     if not _well_formed(run_id, token, script_path):
         return None
+    script_path = _bound_script(repo_root, run_id, token, script_path)
     live = _record_path(repo_root, run_id)
     claimed = _record_path(repo_root, run_id, claimed=True)
     if live is None or claimed is None:
@@ -1028,6 +1123,7 @@ def holds_claim(repo_root: Path, run_id: object, token: object, script_path: obj
     `release` removes it. Never raises."""
     if not isinstance(identity, dict) or not _well_formed(run_id, token, script_path):
         return False
+    script_path = _bound_script(repo_root, run_id, token, script_path)
     record = _read_rec(repo_root, run_id, claimed=True)
     return _matches(record, run_id, token, script_path, repo_root) and all(
         record.get(k) == identity.get(k) for k in _IDENTITY_KEYS
@@ -1044,6 +1140,10 @@ def _write_claim(fd: int, record: dict, budget_secs: Optional[float] = None) -> 
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({**record, **identity}, fh, sort_keys=True)
     return identity
+
+
+_ROUTE_ENV = "COORDINATOR_EXECUTION_ROUTE"
+_WARM_SERVER_ROUTE = "warm_server"
 
 
 def _own_launcher_pid() -> Optional[int]:
@@ -1145,6 +1245,7 @@ def release(repo_root: Path, run_id: object, token: object, script_path: object)
     already exists, so a release never revives a spent token or overwrites a fresh mint."""
     if not _well_formed(run_id, token, script_path):
         return False
+    script_path = _bound_script(repo_root, run_id, token, script_path)
     live = _record_path(repo_root, run_id)
     claimed = _record_path(repo_root, run_id, claimed=True)
     if live is None or claimed is None:
@@ -1305,6 +1406,7 @@ def claim_pending(repo_root: Path, run_id: object, token: object, script_path: o
     An expirable claim (`_claim_expirable`) is not pending: `redeem` adopts it. Claims nothing."""
     if not _well_formed(run_id, token, script_path):
         return False
+    script_path = _bound_script(repo_root, run_id, token, script_path)
     path = _record_path(repo_root, run_id, claimed=True)
     record = _read_rec(repo_root, run_id, claimed=True)
     return _matches(record, run_id, token, script_path, repo_root) and not _claim_expirable(record, path)
@@ -1673,6 +1775,25 @@ def bind_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> bool:
 
     record["sizing_rel"] = sizing_rel
     record["sizing_stamp"] = stamp
+    atomic_write_bytes(path, json.dumps(record, sort_keys=True).encode("utf-8"), preserve_mode=False)
+    return True
+
+
+def bind_launcher(repo_root: Path, run_id: str, launcher_id: str) -> bool:
+    """Record `launcher_id` (a launcher's run-parent id) on the run's live record this process holds, so that
+    launcher's own nested emit is never refused as a second launcher. True on a write.
+
+    Trap: only a fresh record whose `launcher_pid` is this process's launcher pid (`_own_launcher_pid`) and that
+    names no launcher yet is bound; a record another live launcher holds keeps its identity."""
+    path = _record_path(repo_root, run_id)
+    record = _read_rec(repo_root, run_id)
+    if path is None or record is None or not _fresh(record) or not isinstance(launcher_id, str) or not launcher_id:
+        return False
+    if record.get("launcher_id") or record.get("launcher_pid") != _own_launcher_pid():
+        return False
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    record["launcher_id"] = launcher_id
     atomic_write_bytes(path, json.dumps(record, sort_keys=True).encode("utf-8"), preserve_mode=False)
     return True
 

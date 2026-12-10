@@ -25,7 +25,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ipc import register_op
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halt_resume_build, halt_resume_record, halted_run, halted_withheld_index
-from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD, RECORD_DIR_ROOT, RUN_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PLAN_FIELD, RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 
 PAUSED_RUNS_OP = "dispatch.paused_runs"
@@ -712,13 +712,14 @@ def _carried_token(base: Path, run_id: str, sizing_rel: str) -> Optional[str]:
     the returned `fire_args`; the escrow alone never reaches it."""
     from coordinator_core.ops.dispatch_emit import run_token
 
+    script_rel = (record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(base).as_posix()
     held = run_token.escrowed(base, run_id)
-    if held:
+    if held and run_token.halt_admits(base, run_id, held, script_rel):
         return held
     prior = run_token._read_rec(base, run_id) or {}
     try:
         token = run_token.mint(
-            base, run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",
+            base, run_id, script_rel,
             session_id=prior.get("session_id"), sizing_rel=sizing_rel, carry_prior=True,
         )
     except (OSError, ValueError):

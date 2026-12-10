@@ -22,15 +22,15 @@ from coordinator_core.ops.dispatch_emit.own_records_resume import own_written_pa
 _LEADING_PATH = re.compile(r"[`'\"(\s]*([^\s:`'\")]+)")
 
 
-_RUN_STATUSES = frozenset({"halted", "resumed", "landed"})
+_RUN_STATUSES = frozenset({"halted", "resumed", "landed", "superseded"})
 #: The ``<%Y%m%dT%H%M%S>-<hex6>`` tail of a warp-lane run id.
 _STAMP = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}")
 
 
 def _newest_run_for(root: Path, sizing_rel: str) -> Optional[tuple]:
     """``(run_id, status)`` of the newest ``ask-<stamp>`` or ``warp-<stem>-<stamp>`` run whose marker
-    names ``sizing_rel`` and is halted, resumed or landed (the refire's predecessor, whatever its
-    fate); None when none."""
+    names ``sizing_rel`` and is halted, resumed, landed or superseded (the refire's predecessor,
+    whatever its fate); None when none."""
     from coordinator_core.ops.dispatch_emit.halted_run import _norm, _read
 
     norm = _norm(sizing_rel)

@@ -1014,8 +1014,11 @@ def _resent_live_emit(
 
         if warp_live._unfired(root, record, warp_live._launch_dirs(None)):
             try:
-                token = run_token.mint(
-                    root, holder, script, session_id=record.get("session_id"),
+                from coordinator_core.ops.dispatch_emit.run_token_retire import mint_retiring_terminal_holder
+
+                token = mint_retiring_terminal_holder(
+                    root, holder, script, caller_session=_receipt_session_id(params) or None, params=params,
+                    session_id=record.get("session_id"),
                     sizing_rel=record.get("sizing_rel"), carry_prior=True,
                     ask_sha256=record.get("ask_sha256"),
                 )
@@ -1633,7 +1636,7 @@ _UNTYPED_PARAM_KEYS = frozenset({
     "scout_mode", "scout_questions", "lanes", "lane_count", "hot_files", "resume_missing", "labels",
     "cloud_spawn", "cross_repo_approved", "reserved_run_id", "chatty", "max_rows", "skip_landed",
     "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "out_path", "session_id", "repo_root",
-    "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover",
+    "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover", "launcher_id",
 })
 
 
@@ -3701,12 +3704,15 @@ def _dispatch_emit_body(
             predecessor = halted_run_to_resume(
                 ask_root, sizing_rel, caller_session=_receipt_session_id(params) or None
             )
+            closed_predecessor = None
             if predecessor != run_id and _closed_for_fresh_refire(ask_root, predecessor, run_id):
-                predecessor = None
+                closed_predecessor, predecessor = predecessor, None
             resumed_from = predecessor if predecessor != run_id else None
             resumed_real = resumed_from
             if resumed_from is None:
-                resumed_from = notes_predecessor(ask_root, sizing_rel, exclude=run_id)
+                resumed_from = (
+                    None if closed_predecessor == chain_parent else closed_predecessor
+                ) or notes_predecessor(ask_root, sizing_rel, exclude=run_id)
         elif sizing_rel:
             from coordinator_core.ops.dispatch_emit.halted_run import (
                 halted_ask_run_for, halted_run_base, halted_run_for, notes_predecessor, preferred_halted_run,
@@ -4304,8 +4310,11 @@ def _dispatch_emit_body(
         _hold_emit_liveness(Path(ask_ctx["root"]), ask_ctx["run_id"])
         try:
             try:
-                ask_run_token = _run_token.mint(
+                from coordinator_core.ops.dispatch_emit.run_token_retire import mint_retiring_terminal_holder
+
+                ask_run_token = mint_retiring_terminal_holder(
                     Path(ask_ctx["root"]), ask_ctx["run_id"], ask_script_path or "",
+                    caller_session=emitting_session_id or None, params=params,
                     session_id=emitting_session_id, sizing_rel=ask_ctx["sizing_rel"], carry_prior=True,
                     ask_sha256=(
                         ask_identity_hash(ask_ctx["prompt"], params)

@@ -140,7 +140,8 @@ def _measured_rev_command(powershell: bool, paths: "list[str]", repo: str) -> st
 
     prefix = ask_compose._measured_instruction_js(repo)
     launcher = next(
-        p for p in guard._MEASURED_REV_INVOKE_PREFIXES if p in prefix.replace("\\'", "'")
+        p for p in guard._MEASURED_REV_INVOKE_PREFIXES + (guard._native_measured_rev_prefix(),)
+        if p in prefix.replace("\\'", "'")
     )
     params = json.dumps({"run_id": _RUN_ID, "paths": paths}, separators=(",", ":"))
     esc = (lambda v: v.replace("'", "''")) if powershell else (lambda v: v.replace("'", "'\"'\"'"))

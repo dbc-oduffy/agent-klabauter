@@ -1,0 +1,46 @@
+{
+  "run_id": "warp-2026-12-10-muse-em-fleet-display-name-0dbe0e-20261210T123048-3624d3",
+  "halted": "review prep returned no slices (prep reply incomplete: no verdict or error)",
+  "landed": {
+    "C2": {
+      "paths": [],
+      "declared": [
+        "coordinator/bin/_unimatrix/adapters/muse.py",
+        "coordinator/bin/tests/test_unimatrix_roster_muse_rename.py",
+        "coordinator/bin/tests/test_unimatrix_vibe_muse_name_resolves.py",
+        "coordinator/bin/tests/test_unimatrix_peer_contract.py"
+      ]
+    }
+  },
+  "prep": {
+    "reconstructed": true,
+    "observed": "halt cause only: halted.json records 'prep reply incomplete: no verdict or error'; the review-wave-9.md prompt carries the _NO_SLICES_REFUSAL text.",
+    "inferred": "the raw prep reply was not retained; slices empty, verdict null, error null, foreign_claims empty, product_files absent are inferred from that cause string.",
+    "slices": [],
+    "verdict": null,
+    "error": null,
+    "foreign_claims": [],
+    "product_files": null
+  },
+  "prior_review": {
+    "reconstructed": true,
+    "observed": "kept.json records the paths and blob shas the refire carries for C1 and C2; C2 changed none of its 4 examined paths in-run (examined 4, changed 0).",
+    "inferred": "a per-blob review verdict for these kept blobs is not retained in the run record; consumers treat the kept blob as the carried-review key.",
+    "kept": {
+      "C1": {
+        "coordinator_core/session/external_registry.py": "b54e932eac21dc60068bf6d208393b6bcf18555c"
+      },
+      "C2": {
+        "coordinator/bin/tests/test_unimatrix_peer_contract.py": "cc16efb062c0cb7695988fd1439311af93dec33d",
+        "coordinator/bin/tests/test_unimatrix_vibe_muse_name_resolves.py": "5bbd3488c4ec75ede3202d41df972729cb4a6dec"
+      }
+    }
+  },
+  "no_slices_refusal": "review prep returned no slices (it failed, refused, or froze nothing); refusing to continue unreviewed. Re-run the review prep, then resume.",
+  "source": {
+    "halted": "state/warp/warp-2026-12-10-muse-em-fleet-display-name-0dbe0e-20261210T123048-3624d3/halted.json",
+    "kept": "state/warp/warp-2026-12-10-muse-em-fleet-display-name-0dbe0e-20261210T123048-3624d3/kept.json",
+    "refusal": "state/warp/warp-2026-12-10-muse-em-fleet-display-name-0dbe0e-20261210T123048-3624d3/prompts/review-wave-9.md",
+    "declared": "state/warp/warp-2026-12-10-muse-em-fleet-display-name-0dbe0e-20261210T123048-3624d3/manifest.json"
+  }
+}

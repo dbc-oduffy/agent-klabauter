@@ -446,6 +446,11 @@ _GROUPED_SLICES_CLAUSE = (
 #: Prefix of the `halted` string the emitted script returns when review prep yields nothing
 #: to review over a diff that has product files. Fails the run closed before anything lands.
 NO_SLICES_HALT = "review prep returned no slices"
+#: Verdict stamped on an incomplete prep reply whose run left no unreviewed own diff; the run proceeds
+#: verify-only to commit instead of halting.
+NOTHING_NEW_VERDICT = "nothing-new-to-review"
+#: Appended to the incomplete-reply cause once prep was re-asked.
+PREP_RETRY_CAUSE_SUFFIX = " after 1 retry"
 TEST_LEG_REFUSED_HALT = "review prep refused by dispatch.test_leg"
 _TEST_LEG_REFUSED_REASON = (
     "The review prep was refused by dispatch.test_leg (its typed refusal is named in the halt); "
@@ -690,6 +695,79 @@ _CLOSED_ROWS_JS = (
     "? _settled.filter(s => s && s.outcome === 'committed' && (_rows[s.row] || {}).closeResult).length : 0)"
 )
 
+
+def _prep_incomplete_js(prep: str) -> str:
+    """JS predicate over the prep expression ``prep``: a reply with no slices, verdict or error, no
+    peer claim and no product files (a `product_files` of 0 or absent), the shape the no-slices halt names."""
+    return (
+        f"({prep} && {prep}.verdict == null && {prep}.error == null && "
+        f"({prep}.slices === undefined || Array.isArray({prep}.slices)) && "
+        f"!(Array.isArray({prep}.slices) ? {prep}.slices : []).length && "
+        f"!({prep}.foreign_claims ?? []).length && ({prep}.product_files ?? 0) === 0 && !{prep}.review_skip)"
+    )
+
+
+#: Paths a carried prior review verdict (`_phaseVerdict('review')`, seeded by a refire) covers: the files
+#: of every prep slice whose wave entry holds a non-empty verdict that is not BLOCKED with unapplied
+#: findings. A composer binding no `_phaseVerdict` covers nothing.
+_PRIOR_REVIEWED_PATHS_JS = (
+    "(() => { const s = new Set(); if (typeof _phaseVerdict !== 'function') return s; "
+    "const v = _phaseVerdict('review'); const wave = Array.isArray(v?.wave) ? v.wave : []; "
+    "const slices = Array.isArray(v?.prep?.slices) ? v.prep.slices : []; "
+    "const done = new Set(wave.filter(w => w && typeof w.verdict === 'string' && w.verdict.trim() && "
+    "!(w.verdict === 'BLOCKED' && (w.findings ?? 0) > (w.applied ?? 0))).flatMap(w => "
+    "String(w.slice_id ?? '').split('+').filter(Boolean))); "
+    "for (const sl of slices) if (sl && done.has(sl.id)) for (const f of (Array.isArray(sl.files) ? sl.files : [])) "
+    "s.add(String(f)); return s; })()"
+)
+
+#: True on positive evidence that the run's own diff holds nothing unreviewed: the plan route's `_landed`
+#: is non-empty and every entry names a `paths` array whose every path a carried prior review covers (an
+#: empty array is an empty own diff). An entry with no `paths` array is unknown, never nothing-new. A
+#: declared product path (`_reviewPaths`) that no landed row declares is unaccounted for: a freeze reports
+#: no product over a dirty uncommitted write, so it is never nothing-new.
+_OWN_DIFF_CLEAR_JS = (
+    "(() => { if (typeof _landed === 'undefined') return false; const rows = Object.values(_landed); "
+    "if (!rows.length) return false; const done = " + _PRIOR_REVIEWED_PATHS_JS + "; "
+    f"const isP = (p) => !/{record_prefix_js_regex()}/.test(String(p)) && !/\\.md$/.test(String(p)); "
+    "const own = new Set(rows.flatMap(l => (l && Array.isArray(l.declared)) ? l.declared.map(String) : [])); "
+    "if (typeof _reviewPaths !== 'undefined' && (Array.isArray(_reviewPaths) ? _reviewPaths : [])"
+    ".some(p => isP(p) && !own.has(String(p)))) return false; "
+    "return rows.every(l => l && Array.isArray(l.paths) && l.paths.every(p => done.has(String(p)))); })()"
+)
+
+
+def _prep_retryable_js(prep: str) -> str:
+    """JS predicate: ``prep`` is incomplete and nothing else already lets the run past the no-slices
+    guard (a clean zero-file reply, a run with no product landed, an empty or reviewed own diff)."""
+    return (
+        f"({_prep_incomplete_js(prep)} && !(typeof {prep}.basis === 'string' && {prep}.basis !== '' && "
+        f"!{prep}.whole_diff_path) && !{_OWN_DIFF_CLEAR_JS} && "
+        f"!({_NO_PRODUCT_LANDED_JS} && !{_DECLARED_PRODUCT_WRITE_JS}))"
+    )
+
+
+#: Follows the prep binding in the prep phase: an incomplete reply is re-asked once, `_reviewPrep` replaced in place.
+_PREP_INCOMPLETE_RETRY_JS = (
+    "  let _prepRetried = false;\n"
+    f"  if ({_prep_retryable_js('_reviewPrep')}) {{ _prepRetried = true; const _prepAgain = await _prepAsk(); "
+    "if (_prepAgain) { for (const k of Object.keys(_reviewPrep)) delete _reviewPrep[k]; "
+    "Object.assign(_reviewPrep, _prepAgain); } }\n"
+)
+
+#: Follows `_WAVE_RETRY_EMPTY_JS` in the wave: when no reply carries a slice and every incomplete reply
+#: would halt the run, those wave agents are re-dispatched once (prep reruns inside each).
+_WAVE_PREP_INCOMPLETE_RETRY_JS = (
+    "  let _prepRetried = false;\n"
+    "  const _incompleteAt = _waveRaw.some(r => r && r.prep && Array.isArray(r.prep.slices) && r.prep.slices['length']) ? [] "
+    f": _waveRaw.flatMap((r, i) => (r && {_prep_retryable_js('r.prep')}) ? [i] : []);\n"
+    "  if (_incompleteAt.length) {\n"
+    "    _prepRetried = true;\n"
+    "    const _prepAgainRaw = await parallel(_incompleteAt.map(i => _waveThunks[i]));\n"
+    "    _incompleteAt.forEach((i, k) => { const n = _prepAgainRaw[k]; if (n && n.prep) _waveRaw[i] = n; });\n"
+    "  }\n"
+)
+
 #: Verdict a run-mode prep reply carries once its paths sit under another run's prep prefix.
 FOREIGN_PREP_VERDICT = "foreign-prep-prefix"
 
@@ -832,7 +910,10 @@ _PREP_GUARDS_JS = (
     # The same clean-prep predicate as the no-op halt, minus its
     # landed-rows condition; a refused prep fails `verdict`, and a prep
     # with product files fails `product_files`, so both still throw.
-    "  const _verifyOnly = !!(_reviewPrep?.review_skip?.kind === 'records-only' || (_prepNothing && "
+    # An incomplete reply (no slices, verdict or error) over a run whose own diff is empty or already
+    # reviewed has nothing new to review: it proceeds verify-only under NOTHING_NEW_VERDICT.
+    f"  const _nothingNew = !!({_prep_incomplete_js('_reviewPrep')} && {_OWN_DIFF_CLEAR_JS});\n"
+    "  const _verifyOnly = !!(_reviewPrep?.review_skip?.kind === 'records-only' || _nothingNew || (_prepNothing && "
     "(_reviewPrep.product_files ?? 0) === 0 && !(_reviewPrep.foreign_claims ?? []).length && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).some(s => (s?.files ?? []).length)) || "
     # A wave whose landed rows wrote no product path and whose declared paths hold none has nothing
@@ -843,6 +924,7 @@ _PREP_GUARDS_JS = (
     "((_reviewPrep.product_files ?? 0) === 0 && _reviewPrep.verdict !== 'PARTITION-MANDATORY' && "
     "!(_reviewPrep.foreign_claims ?? []).length && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).some(s => (s?.files ?? []).length)))));\n"
+    f"  if (_nothingNew) _reviewPrep.verdict = {_js_string_literal(NOTHING_NEW_VERDICT)};\n"
     # A failed or refused prep yields no slices -- a refusal reports
     # product_files 0, so the guard keys on the slices alone. The wave's
     # `?? []` would otherwise expand to no sliced reviewer and land the
@@ -858,7 +940,8 @@ _PREP_GUARDS_JS = (
     "if (_reviewPrep?.verdict) _prepCause.push('prep verdict: ' + _reviewPrep.verdict); "
     "if (_reviewPrep?.error) _prepCause.push('prep error: ' + "
     "(typeof _reviewPrep.error === 'string' ? _reviewPrep.error : JSON.stringify(_reviewPrep.error))); "
-    "if (!_prepCause.length) _prepCause.push(_reviewPrep ? 'prep reply incomplete: no verdict or error' "
+    "if (!_prepCause.length) _prepCause.push(_reviewPrep ? 'prep reply incomplete: no verdict or error' + "
+    f"(typeof _prepRetried !== 'undefined' && _prepRetried ? {_js_string_literal(PREP_RETRY_CAUSE_SUFFIX)} : '') "
     ": typeof _prepAgentRejection !== 'undefined' && _prepAgentRejection "
     "? 'prep agent rejected: ' + _prepAgentRejection : 'prep reply absent'); "
     "const _prepTyped = typeof _reviewPrep?.error === 'string' && _reviewPrep.error.includes('dispatch.test_leg:'); "
@@ -922,6 +1005,10 @@ _PREP_EMPTY_RETRY_JS = (
     "  const _prepEmptyNullError = (p) => !!(p && p.error == null && Array.isArray(p.slices) && !p.slices.length && "
     "p.verdict !== 'single-reviewer-ok' && (p.product_files ?? 0) > 0);\n"
     "  let _prepEmptyAttempts = 1;\n"
+    "  const _prepIncomplete = (p) => !!(p && typeof p === 'object' && p.error == null && !p.verdict && "
+    "!(Array.isArray(p.slices) && p.slices.length) && !_prepEmptyNullError(p));\n"
+    "  if (_prepIncomplete(_reviewPrep)) { const _prepAgain = await _prepAsk(); if (_prepAgain) { "
+    "for (const k of Object.keys(_reviewPrep)) delete _reviewPrep[k]; Object.assign(_reviewPrep, _prepAgain); } }\n"
     "  while (_prepEmptyNullError(_reviewPrep)) { "
     f"await new Promise((res) => setTimeout(res, Math.min({_PREP_EMPTY_BACKOFF_BASE_MS} * 2 ** Math.min(_prepEmptyAttempts - 1, 20), "
     f"{_PREP_EMPTY_BACKOFF_CEILING_MS}))); "
@@ -1135,6 +1222,10 @@ _WAVE_GROUP_CLAUSE = (
 )
 
 
+_PATH_FILTER_CLAUSE = (
+    "Review only the slices of your group whose files include a listed path; ignore every other slice "
+    "the reply lists. When your prep reply lists none of them, review nothing: return `prep` alone."
+)
 _SLICE_FILTER_CLAUSE = (
     "Review only the listed slice ids of your group; ignore every other slice the reply lists. "
     "When your prep reply lists none of them, review nothing: return `prep` alone."
@@ -1699,7 +1790,7 @@ def _reverify_phase(
     agent_opts = {agent_type: {"effort": _REVERIFY_EFFORT}}
     from coordinator_core.ops.dispatch_emit.emit import resolve_agent_model
 
-    agent_opts[agent_type]["model"] = resolve_agent_model(_REVERIFY_AGENT_TYPE)
+    agent_opts[agent_type]["model"] = resolve_agent_model(agent_type)
     call = _agent_call_literal(
         agent_type,
         prompt,
@@ -1860,6 +1951,7 @@ def compose_execute_review(
     review_groups: Optional[Sequence[ReviewGroup]] = None,
     verify_scope_targets: Optional[Mapping[str, Sequence[str]]] = None,
     slice_filter_js: Optional[str] = None,
+    path_filter_js: Optional[str] = None,
     owned_red_path: str = "",
     prep_run_id: Optional[str] = None,
     share_prompt_head: Optional[bool] = None,
@@ -1874,6 +1966,11 @@ def compose_execute_review(
     ``prep_in_wave`` it narrows ``_reviewPrep.slices`` before the prep guards; with it, each
     grouped agent's prompt carries a ``review_slice_ids:`` line and the agent count is capped at
     the id count. A non-array or empty value filters nothing.
+
+    ``path_filter_js`` (a JS expression for an array of repo paths; ``None`` emits nothing) restricts
+    the wave to the slices whose files intersect those paths when it is a non-empty array at fire
+    time. Without ``prep_in_wave`` it narrows ``_reviewPrep.slices``; with it, a single grouped agent
+    carries a ``review_paths:`` line and keeps only the slices covering those paths.
 
     ``review.integration is None`` is the 2026-09-28 no-integration-pass path
     (step b'): no integration call is emitted at all. Each review-wave
@@ -2328,12 +2425,21 @@ def compose_execute_review(
                 + f"  const _prepAsk = () => {_degrading(prep_call, '_prepAgentRejection = String(e?.message ?? e);')};\n"
                 + "  const _reviewPrep = await _prepAsk();\n"
                 + _PREP_EMPTY_RETRY_JS
+                + _PREP_INCOMPLETE_RETRY_JS
                 + (
                     f"  if (Array.isArray({slice_filter_js}) && {slice_filter_js}.length && _reviewPrep && "
                     f"Array.isArray(_reviewPrep.slices) && _reviewPrep.slices.some(s => {slice_filter_js}.includes(s?.id))) "
                     f"{{ _reviewPrep.slices = _reviewPrep.slices.filter("
                     f"s => {slice_filter_js}.includes(s?.id)); }}\n"
                     if slice_filter_js
+                    else ""
+                )
+                + (
+                    f"  if (Array.isArray({path_filter_js}) && {path_filter_js}.length && _reviewPrep && "
+                    f"Array.isArray(_reviewPrep.slices)) "
+                    f"{{ _reviewPrep.slices = _reviewPrep.slices.filter("
+                    f"s => (Array.isArray(s?.files) ? s.files : []).some(f => {path_filter_js}.includes(f))); }}\n"
+                    if path_filter_js
                     else ""
                 )
                 + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, rerun_prep=True, own_run_id=prep_run_id)
@@ -2384,6 +2490,13 @@ def compose_execute_review(
                     if slice_filter_js
                     else ""
                 )
+                + (
+                    f" + (Array.isArray({path_filter_js}) && {path_filter_js}.length ? "
+                    f"{_js_string_literal(chr(10) + 'review_paths: ')} + JSON.stringify({path_filter_js}) + "
+                    f"{_js_string_literal(chr(10) + _PATH_FILTER_CLAUSE)} : '')"
+                    if path_filter_js
+                    else ""
+                )
                 + ", "
                 + slice_call[len(slice_prefix):]
             )
@@ -2397,6 +2510,8 @@ def compose_execute_review(
                     f"Math.min({count_js}, Array.isArray({slice_filter_js}) && {slice_filter_js}.length "
                     f"? {slice_filter_js}.length : Infinity)"
                 )
+            if path_filter_js:
+                count_js = f"(Array.isArray({path_filter_js}) && {path_filter_js}.length ? 1 : {count_js})"
             slice_items = (
                 f"(() => {{ const n = {count_js}; "
                 f"return Array.from({{ length: n }}, (_, i) => {{ const _at = _reviewSlotSeq++; "
@@ -2715,6 +2830,7 @@ def compose_execute_review(
         wave_lines.append(f"  const _waveThunks = [\n{map_lines}\n  ];")
         wave_lines.append("  const _waveRaw = await parallel(_waveThunks);")
         wave_lines.append(_WAVE_RETRY_EMPTY_JS.rstrip("\n"))
+        wave_lines.append(_WAVE_PREP_INCOMPLETE_RETRY_JS.rstrip("\n"))
         wave_lines.append("  const _reviewWave = _waveRaw.map(r => (r ? (r.review ?? null) : null));")
         if prep_run_id is not None:
             wave_lines.append(_foreign_prep_helper_js(prep_slice_id, prep_run_id).rstrip("\n"))

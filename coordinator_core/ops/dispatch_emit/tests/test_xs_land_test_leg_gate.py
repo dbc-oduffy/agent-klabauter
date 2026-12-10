@@ -115,3 +115,46 @@ def test_terminal_commit_entry_refuses_not_run(tmp_path: Path) -> None:
     reply = tc._terminal_commit(params, root / ".git", {}, {})
     assert "refused" in str(reply) and tc.REFUSED_TESTS_NOT_RUN in str(reply)
     assert _git(root, "rev-parse", "HEAD") == head
+
+
+def _retest_repo(root: Path, **record) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit.landing_retest import fresh_verdict_path
+
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@t.example")
+    _git(root, "config", "user.name", "t")
+    (root / "keep.txt").write_text("k\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "seed")
+    body = {"run_id": RUN_ID, "status": "pass", "head": _git(root, "rev-parse", "HEAD"), "covered": {},
+            "tests": ["pkg/tests/test_a.py::test_x"], **record}
+    path = fresh_verdict_path(root, RUN_ID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+
+def _not_run_reply(root: Path):
+    return tc._tests_not_run_refusal(
+        root, {"arm": "xs", "run_id": RUN_ID}, _request(["pkg/tests/test_a.py"]), _review({"status": "not_run"})
+    )
+
+
+def test_not_run_status_is_cleared_by_a_fresh_passing_retest_of_the_declared_tests(tmp_path: Path) -> None:
+    _retest_repo(tmp_path)
+    assert _not_run_reply(tmp_path) is None
+
+
+@pytest.mark.parametrize("record", [{"status": "fail"}, {"tests": ["pkg/tests/test_other.py::test_y"]}, {"tests": []}])
+def test_not_run_status_still_refuses_on_a_failing_or_non_covering_retest(tmp_path: Path, record) -> None:
+    _retest_repo(tmp_path, **record)
+    reply = _not_run_reply(tmp_path)
+    assert reply is not None and reply["refused"] == tc.REFUSED_TESTS_NOT_RUN
+
+
+def test_not_run_status_still_refuses_on_a_stale_retest(tmp_path: Path) -> None:
+    _retest_repo(tmp_path)
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "moved head")
+    reply = _not_run_reply(tmp_path)
+    assert reply is not None and reply["refused"] == tc.REFUSED_TESTS_NOT_RUN

@@ -776,6 +776,34 @@ def _ignored_among_left(
     return ignored
 
 
+def _paths_held_by_live_agent(worktree_root: Path, session_id: str, left: Sequence[str]) -> list:
+    """The ``left`` paths a dispatched agent of ``session_id`` still claims and wrote within the
+    abandonment window: its touch record is reaped at agent stop, so a surviving agent source with
+    a recent claim timestamp is a writer mid-run. A claim lookup that cannot answer withholds every
+    path. Index-served; no spawn."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.session import claim_index
+    from coordinator_core.session.liveness import _ABANDONMENT_WINDOW_SEC
+
+    try:
+        found = claim_index.lookup(list(left), cwd=str(worktree_root))
+    except Exception:  # noqa: BLE001 -- a doubt withholds
+        return sorted(left)
+    if not found.complete:
+        return sorted(left)
+    now = datetime.now(timezone.utc)
+    live = []
+    for path in left:
+        sources = (found.agent_claims or {}).get(path, {}).get(session_id, ())
+        if not any(src is not None for src in sources):
+            continue
+        ts = (found.edit_ts or {}).get(path, {}).get(session_id)
+        if ts is None or (now - ts).total_seconds() < _ABANDONMENT_WINDOW_SEC:
+            live.append(path)
+    return sorted(live)
+
+
 def _land_own_left_behind(
     reply: dict, product_sha: str, session_id: str, worktree_root: Path, repo_root: Optional[Path],
     left: Sequence[str], withheld: Sequence[str] = (), snapshot: Optional[_Snapshot] = None,
@@ -783,7 +811,8 @@ def _land_own_left_behind(
     """Land the session's uncontested ``left`` claims in a follow-on commit and record it under
     ``own_carry.REPLY_KEY``. A refusal is recorded as ``{"error": ...}`` and never un-lands the
     product commit; nothing left makes no call. ``withheld`` paths (foreign-excluded, or beside a
-    live sibling run's declared path) are never carried. Gitignored paths are dropped before the
+    live sibling run's declared path) are never carried; a path a live agent of the
+    session still writes is withheld and named under ``withheld_live``. Gitignored paths are dropped before the
     call: the snapshot answers for paths it covers, one batched ``check-ignore`` for the
     non-machine-local rest."""
     from coordinator_core.ops.dispatch_emit import own_carry
@@ -791,6 +820,10 @@ def _land_own_left_behind(
 
     if not left:
         return
+    live_agent = _paths_held_by_live_agent(worktree_root, session_id, left)
+    if live_agent:
+        reply["withheld_live"] = live_agent
+        withheld = [*withheld, *live_agent]
     contested = session_scope.contested_by_live_peers(list(left), session_id, cwd=str(worktree_root))
     if contested is None:
         return

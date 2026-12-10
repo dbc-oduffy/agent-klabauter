@@ -330,6 +330,9 @@ class _LookupResult(dict):
     abort_cause: Optional[str] = None
     edit_ts: Dict[str, Dict[str, datetime]] = None  # type: ignore[assignment]
     recorded_name: Dict[str, Dict[str, str]] = None  # type: ignore[assignment]
+    #: path (caller's original string) -> ``{claimant_sid: [source, ...]}``: ``None`` is the
+    #: session's own record, a string a dispatched agent's directory name. Attribution only.
+    agent_claims: Dict[str, Dict[str, List[Optional[str]]]] = None  # type: ignore[assignment]
     recorded_kind: Dict[str, Dict[str, str]] = None  # type: ignore[assignment]
 
     @property
@@ -759,6 +762,7 @@ def lookup(
         result.edit_ts = {}
         result.recorded_name = {}
         result.recorded_kind = {}
+        result.agent_claims = {}
         result.held_by = {}
         return result
 
@@ -783,6 +787,7 @@ def lookup(
         state.complete,
         state.abort_cause,
         held,
+        state.agent_claims,
     )
 
 
@@ -795,13 +800,18 @@ def _assemble(
     complete: bool,
     abort_cause: Optional[str],
     held_by,
+    agent_claims=None,
 ) -> "_LookupResult":
     result = _LookupResult()
     result_edit_ts: Dict[str, Dict[str, datetime]] = {}
     result_recorded_name: Dict[str, Dict[str, str]] = {}
     result_recorded_kind: Dict[str, Dict[str, str]] = {}
+    result_agent_claims: Dict[str, Dict[str, List[Optional[str]]]] = {}
     for path in paths:
         normalized = _normalize_key(path)
+        path_agent_claims = (agent_claims or {}).get(normalized)
+        if path_agent_claims:
+            result_agent_claims[path] = {sid: list(src) for sid, src in path_agent_claims.items()}
         claimants = claims.get(normalized)
         if claimants:
             result[path] = list(claimants)
@@ -823,6 +833,7 @@ def _assemble(
     result.edit_ts = result_edit_ts
     result.recorded_name = result_recorded_name
     result.recorded_kind = result_recorded_kind
+    result.agent_claims = result_agent_claims
     result.held_by = held_by
     return result
 
@@ -938,7 +949,7 @@ def _lookup_from_index(base: str, paths: List[str]) -> "Optional[_LookupResult]"
                 event = stream_claims.get(key)
                 if event is not None:
                     rows.append((event, key, sid, agent_id, stream_held))
-        claims, edit_ts, recorded_name, recorded_kind, _held, _agent = _fold_rows(rows)
+        claims, edit_ts, recorded_name, recorded_kind, _held, agent_claims = _fold_rows(rows)
         found = {path: sorted(sids) for path, sids in claims.items() if sids}
         wanted = {sid for sids in found.values() for sid in sids}
     except OSError:
@@ -986,6 +997,8 @@ def _lookup_from_index(base: str, paths: List[str]) -> "Optional[_LookupResult]"
         state["complete"],
         state["cause"],
         None,
+        {p: {sid: sorted(src, key=lambda x: (x is not None, x or "")) for sid, src in v.items() if src}
+         for p, v in agent_claims.items()},
     )
     if wanted:
         result._held_by_thunk = _fold_held

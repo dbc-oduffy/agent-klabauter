@@ -436,6 +436,23 @@ def test_a_retired_token_from_an_existing_file_names_the_later_launcher(repo) ->
     assert _LATER_SCRIPT in _reason(verdict)
 
 
+def test_a_refire_token_in_an_existing_file_is_admitted_under_the_launchers_script(repo) -> None:
+    token = run_token.mint(repo, _RUN, _SCRIPT)
+    _record_launcher(repo, _LATER_SCRIPT)
+    path = chan.params_path(repo, _RUN)
+    assert chan.materialize(path, {"script_path": _LATER_SCRIPT, "run_id": _RUN, "run_token": token})
+    assert _check(_land_run_argv(repo), _no_block_transcript(repo)) is None
+
+
+@pytest.mark.parametrize("token, script", [("0" * 32, _LATER_SCRIPT), (None, "scratch/warp/c.workflow.mjs")], ids=["forged-token", "other-script"])
+def test_a_refire_token_in_an_existing_file_is_refused_when_forged_or_for_another_script(repo, token, script) -> None:
+    minted = run_token.mint(repo, _RUN, _SCRIPT)
+    _record_launcher(repo, _LATER_SCRIPT)
+    path = chan.params_path(repo, _RUN)
+    assert chan.materialize(path, {"script_path": script, "run_id": _RUN, "run_token": token or minted})
+    assert _check(_land_run_argv(repo), _no_block_transcript(repo)) is not None
+
+
 def test_an_admit_clears_the_note_a_prior_refusal_left(repo) -> None:
     path = chan.params_path(repo, _RUN)
     path.parent.mkdir(parents=True)

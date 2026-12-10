@@ -98,3 +98,20 @@ def test_unlanded_or_unclean_prep_still_halts_on_no_slices(blocking, landed_rows
     result = _run(blocking=blocking, landed_rows=landed_rows, prep=prep, chain_differs=chain_differs)
     assert result["skipped"] is None
     assert result["halted"]["halted"].startswith(NO_SLICES_HALT)
+
+
+@pytest.mark.spawns_process
+@_node
+@pytest.mark.parametrize("prep", [None, {"product_files": None, "slices": None}])
+def test_absent_or_incomplete_prep_with_landed_rows_and_kept_at_head_skips_the_halt(prep) -> None:
+    result = _run(blocking=["C1"], landed_rows={"C1": _SHA}, prep=prep)
+    assert result["halted"] is None
+    assert result["skipped"]["shas"] == [_SHA]
+
+
+@pytest.mark.spawns_process
+@_node
+def test_absent_prep_with_kept_differing_from_head_still_halts() -> None:
+    result = _run(blocking=["C1"], landed_rows={"C1": _SHA}, prep=None, chain_differs=True)
+    assert result["skipped"] is None
+    assert result["halted"]["halted"].startswith(NO_SLICES_HALT)

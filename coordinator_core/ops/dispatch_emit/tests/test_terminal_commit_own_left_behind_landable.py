@@ -44,6 +44,7 @@ def calls(monkeypatch):
 
     monkeypatch.setattr(terminal_commit, "reentrant_dispatch", fake)
     monkeypatch.setattr(session_scope, "contested_by_live_peers", lambda paths, sid, cwd=None: {})
+    monkeypatch.setattr(terminal_commit, "_paths_held_by_live_agent", lambda root, sid, left: [])
     return seen
 
 
@@ -92,3 +93,46 @@ def test_snapshot_covered_paths_take_no_spawn(repo, calls, monkeypatch):
 def test_only_landable_paths_refuse_nothing_when_all_ignored(repo, calls):
     terminal_commit._land_own_left_behind({}, SHA, SID, repo, repo / ".git", ["junk/f1.txt"])
     assert calls == []
+
+
+class _Found:
+    def __init__(self, agent_claims, edit_ts, complete=True):
+        self.agent_claims, self.edit_ts, self.complete = agent_claims, edit_ts, complete
+
+
+def _stub(monkeypatch, found):
+    from coordinator_core.session import claim_index
+
+    seen: list = []
+    monkeypatch.setattr(claim_index, "lookup", lambda paths, sessions_dir=None, cwd=None: found)
+    monkeypatch.setattr(
+        terminal_commit, "reentrant_dispatch",
+        lambda op, params, repo_root=None: seen.append(dict(params)) or {"committed": True, "sha": "b" * 40},
+    )
+    monkeypatch.setattr(session_scope, "contested_by_live_peers", lambda paths, sid, cwd=None: {})
+    return seen
+
+
+def test_path_a_live_agent_writes_is_withheld_and_reported(repo, monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    seen = _stub(monkeypatch, _Found(
+        {"tools/live.py": {SID: [None, "agent-1"]}, "state/own.yaml": {SID: [None]}},
+        {"tools/live.py": {SID: now}, "state/own.yaml": {SID: now}},
+    ))
+    reply: dict = {}
+    terminal_commit._land_own_left_behind(reply, SHA, SID, repo, repo / ".git", ["tools/live.py", "state/own.yaml"])
+    assert seen[0]["paths"] == ["state/own.yaml"]
+    assert reply["withheld_live"] == ["tools/live.py"]
+
+
+def test_agent_claim_past_the_abandonment_window_is_swept(repo, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    old = datetime.now(timezone.utc) - timedelta(hours=3)
+    seen = _stub(monkeypatch, _Found({"tools/dead.py": {SID: ["agent-1"]}}, {"tools/dead.py": {SID: old}}))
+    reply: dict = {}
+    terminal_commit._land_own_left_behind(reply, SHA, SID, repo, repo / ".git", ["tools/dead.py"])
+    assert seen[0]["paths"] == ["tools/dead.py"]
+    assert "withheld_live" not in reply

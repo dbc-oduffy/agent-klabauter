@@ -22,7 +22,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from coordinator_core._settings_home import settings_home_basename
+from coordinator_core._settings_home import settings_home_basename, settings_home_selection
 from coordinator_core.git.git_state import head_sha
 from coordinator_core.git.residue_classes import REPLY_KEY as _RESIDUE_REPLY_KEY, RESIDUE_DIRECTIVE as _RESIDUE_DIRECTIVE
 from coordinator_core.session.output_tree_layout import plan_sidecar_rel
@@ -2601,13 +2601,18 @@ def _verifier_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'" if _VERIFIER_POWERSHELL else shlex.quote(value)
 
 
+def measured_rev_native_launcher() -> str:
+    """Absolute, forward-slash, unquoted launcher path: bash and PowerShell both run it as a bare command word.
+    trap: a `& (Join-Path ...)` call form is a bash syntax error, and the worker may run this through the Bash tool."""
+    return settings_home_selection().root.as_posix() + "/bin/coordinator-invoke.exe"
+
+
 def _measured_instruction_js(repo_root: Optional[str]) -> str:
     from coordinator_core.ops.dispatch_emit.ask_contract import MEASURED_REV_OP
 
     invoke = _invoke()
     if _VERIFIER_POWERSHELL:
-        invoke = ("& (Join-Path $(if ($env:COORDINATOR_SETTINGS_HOME) { $env:COORDINATOR_SETTINGS_HOME } "
-                  f"else {{ Join-Path $HOME '{settings_home_basename()}' }}) 'bin/coordinator-invoke.exe')")
+        invoke = measured_rev_native_launcher()
     repo = " --repo " + _verifier_quote(Path(repo_root).as_posix()) if repo_root else ""
     params = "JSON.stringify({run_id: _runId, paths: _manifest.review_declared_paths ?? []})"
     command = _lit(f"{invoke} {MEASURED_REV_OP} ") + " + " + _verifier_arg_js(params) + " + " + _lit(repo)
@@ -6457,7 +6462,8 @@ RESUME_LEDGER_LANDED_ROWS_FIELD = "landed_rows"
 def _met_by_skip_fn() -> str:
     """`function _metBySinceHaltSkip()`: the no-slices guard's second hook, true when the review has nothing to do.
 
-    True only for a clean empty prep (no error, no product file, no file-bearing slice) on a resume where every
+    True only for a clean empty prep (no error, no product file, no file-bearing slice; an absent or verdict-less
+    reply counts as empty) on a resume where every
     blocking row is owed nothing: it has a `landed_met_by` sha or is em-discharged. Nothing blocking passes only
     when a row was credited as landed since the halt (the product is then already at HEAD, so the diff is empty by
     construction). It spawns nothing and leaves `_alreadyDelivered` unset, so the ledger re-judge runs;
@@ -6471,10 +6477,10 @@ def _met_by_skip_fn() -> str:
         f"    const _cr = {rl}?.{RESUME_LEDGER_CREDITED_FIELD} ?? [];\n"
         f"    const _lr = {rl}?.{RESUME_LEDGER_LANDED_ROWS_FIELD} ?? {{}};\n"
         "    for (const [_id, _s] of Object.entries(_lr)) { if (typeof _s === 'string' && _s && !(typeof _mb[_id] === 'string' && _mb[_id])) _mb[_id] = _s; }\n"
-        "    if (!_reviewPrep || _reviewPrep.error) return false;\n"
+        "    if (_reviewPrep?.error) return false;\n"
         f"    if ({rl}?.{_ask_gate.CHAIN_KEPT_DIFFERS_KEY} !== false) return false;\n"
-        "    if ((_reviewPrep.product_files ?? 0) !== 0 || "
-        "(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).some((s) => (s?.files ?? []).length)) return false;\n"
+        "    if ((_reviewPrep?.product_files ?? 0) !== 0 || "
+        "(Array.isArray(_reviewPrep?.slices) ? _reviewPrep.slices : []).some((s) => (s?.files ?? []).length)) return false;\n"
         "    if (!_blk.length && !_cr.length) return false;\n"
         "    if (!_blk.every((id) => (typeof _mb[id] === 'string' && _mb[id]) || _em.includes(id))) return false;\n"
         "    _metBySkipped = { shas: [...new Set(_blk.map((id) => _mb[id]).filter((s) => typeof s === 'string' && s))] };\n"

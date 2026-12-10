@@ -192,15 +192,64 @@ def _run_records(root: Path, run_id: str, shared: Optional[dict]) -> tuple[dict,
     return recs
 
 
+def run_landed_by_hand(root: Union[str, Path], run_id: str) -> bool:
+    """True when a `staged`, unhalted run with no live fire has every declared path (index footprint, else
+    manifest paths) at a HEAD blob that differs from its blob at the manifest's `head_sha`: the work was
+    committed outside the run, so the run claims nothing. A declared prefix, an unreadable record or tree, or
+    one path still equal to its base answers False. In-process tree reads only (`read_commit`,
+    `read_tree_spine`, `head_blobs`): no git spawn. Never raises."""
+    try:
+        from coordinator_core.git import git_state
+        from coordinator_core.ops import warp_run_deliverable as wrd
+        from coordinator_core.ops.dispatch_emit import halted_run
+
+        root = Path(root)
+        record_dir = warp_live._ask_record_dir(root, run_id)
+        stage = warp_live._read_json(record_dir / "run-stage.json") or {}
+        if stage.get("stage") != "staged" or (record_dir / warp_live._HALTED_FILE).exists():
+            return False
+        base = (warp_live._read_json(record_dir / "manifest.json") or {}).get("head_sha")
+        if not (isinstance(base, str) and len(base) == 40):
+            return False
+        path = index_path(root)
+        entry = _load(root, path).get(run_id) if path is not None else None
+        paths = entry.get("footprint") if isinstance(entry, dict) else None
+        if not paths:
+            declared, prefixes, unreadable = wrd._manifest_declared(run_id, root)
+            if prefixes or unreadable:
+                return False
+            paths = declared
+        paths = sorted({p for p in paths if isinstance(p, str) and p})
+        if not paths or any(p.endswith("/") for p in paths):
+            return False
+        if halted_run.fire_live(root, run_id):
+            return False
+        commit = git_state.read_commit(root, base)
+        spine = git_state.read_tree_spine(root, paths, root_tree_sha=commit.tree) if commit else None
+        if spine is None:
+            return False
+        head = git_state.head_blobs(root, paths)
+        for p in paths:
+            was = spine.get(p.rpartition("/")[0], {}).get(p.rpartition("/")[2])
+            if (head.get(p) or None) == (was or None):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def run_is_stale(
     root: Union[str, Path], run_id: str, now: Optional[float] = None, _shared: Optional[dict] = None
 ) -> bool:
     """True when the run's owner session has exited (`warp_live._owner_exited`) and its last activity
     (`run-stage.json` `last_activity_at`, else the token's or index entry's `minted_at`, else the stage's
     `started_at`/`staged_at`) is more than `STALE_RUN_SECONDS` old. The owner is the submission's, else the
-    token's, else `run-stage.json`'s `session_id`. An unknown owner or an unknown activity time answers False; never raises."""
+    token's, else `run-stage.json`'s `session_id`. A run `run_landed_by_hand` also answers True, whatever its
+    owner or age. An unknown owner or an unknown activity time answers False; never raises."""
     try:
         root = Path(root)
+        if run_landed_by_hand(root, run_id):
+            return True
         record, submission = _run_records(root, run_id, _shared)
         stage = warp_live._read_json(warp_live._ask_record_dir(root, run_id) / "run-stage.json") or {}
         owner = submission.get("session_id") or record.get("session_id") or stage.get("session_id")

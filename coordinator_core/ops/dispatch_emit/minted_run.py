@@ -514,7 +514,26 @@ def _start_token(repo_root: Path, run_id: str, script_rel: str) -> Optional[str]
     return token
 
 
-def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = True) -> dict:
+REFUSAL_STALE_ENGINE = "script-stale-engine"
+
+
+def script_emitted_under_other_engine(repo_root: Path, script_rel: str) -> bool:
+    """True when the script's ``.emitted.json`` receipt stamps no ``engine_sha`` or one that differs from the running engine's.
+    A script with no receipt, or an unknown running engine, answers False: nothing proves it stale."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt
+
+    receipt = _read_receipt(repo_root / script_rel)
+    if receipt is None:
+        return False
+    try:
+        current = halt_resume_record.engine_sha()
+    except Exception:  # noqa: BLE001 - an unresolvable engine proves nothing stale
+        return False
+    return bool(current) and receipt.get("engine_sha") != current
+
+
+def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = True, check_engine: bool = True) -> dict:
     """``fire_args`` and ``script_path`` of the run's own script, waiting up to ``SCRIPT_WAIT_SECS`` for an emit still
     writing it. Carries ``runToken``: the escrowed token, else one minted and escrowed here.
     A predicate caller passes ``wait=False, mint=False``: no sleep, no token write, the escrowed token only."""
@@ -540,6 +559,10 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
             f"retry the start if the emit is still running, else abandon: {OP_NAME} "
             f'{{"run_id":"{run_id}","action":"abandon"}}'
         ))
+    if mint and check_engine and script_emitted_under_other_engine(repo_root, script_rel):
+        return reply(run_id, ACTION_START, refusal=(
+            f"{REFUSAL_STALE_ENGINE}: {script_rel} was emitted under another engine; recompose it: {OP_NAME} "
+            f'{{"run_id":"{run_id}","action":"{ACTION_RECOMPOSE}"}}'))
     fire_args = {"repoRoot": repo_root.as_posix()}
     token = _start_token(repo_root, run_id, script_rel) if mint else run_token.escrowed(repo_root, run_id)
     if token:
@@ -625,7 +648,7 @@ def _no_criterion_refusal(repo_root: Path, run_id: str, action: str) -> Optional
         f"coordinator-invoke sizing.accept_exit_criterion with a statement for {rel}"))
 
 
-def _start(repo_root: Path, run_id: str) -> dict:
+def _start(repo_root: Path, run_id: str, *, recomposed: bool = False) -> dict:
     """The stage-loop start script for the run: ``script_path`` is that script, ``run_script`` the run's own.
     A run whose script (or staged twin) holds its own ``workflow()`` reader is the start script itself, fired with ``fire_args``.
     Trap: firing a launcher-child ``run_script`` directly ends at ``stage_pending`` with nothing starting the staged twin."""
@@ -634,8 +657,10 @@ def _start(repo_root: Path, run_id: str) -> dict:
     refused = _no_criterion_refusal(repo_root, run_id, ACTION_START)
     if refused is not None:
         return refused
-    args = start_args(repo_root, run_id)
+    args = start_args(repo_root, run_id, check_engine=not recomposed)
     if not args["ok"]:
+        if not recomposed and str(args.get("refusal") or "").startswith(REFUSAL_STALE_ENGINE):
+            return _recompose(repo_root, run_id, False)
         return args
     _record_caller_as_driver(repo_root, run_id)
     reader = reader_script_rel(repo_root, run_id, args["script_path"])
@@ -841,7 +866,7 @@ def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
     except (OSError, ValueError) as exc:
         return reply(run_id, ACTION_RECOMPOSE, refusal=f"{REFUSAL_BAD_PARAMS}: token re-mint failed: {exc}")
     run_token.escrow(repo_root, run_id, token)
-    out = _start(repo_root, run_id)
+    out = _start(repo_root, run_id, recomposed=True)
     if out.get("ok"):
         out["action"] = ACTION_RECOMPOSE
         out["note"] = "emit re-run with the recorded EM context; token rebound to the rewritten run script; run id kept"

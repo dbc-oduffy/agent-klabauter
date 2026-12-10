@@ -1,0 +1,50 @@
+{
+  "run_id": "warp-2026-12-10-publish-test-parity-bounded-default-scope-667ee4-20261210T122826-68f93d",
+  "halted": "review prep returned no slices (it failed, refused, or froze nothing); refusing to continue unreviewed. Re-run the review prep, then resume.",
+  "halted_provenance": "run 68f93d has no halted.json; this is the _NO_SLICES_REFUSAL text recorded verbatim in prompts/review-wave-11.md. The parenthesised halt cause (the 3624d3-style 'prep reply incomplete' suffix) is not recorded for this run and is not invented here.",
+  "landed": {
+    "C1": {
+      "paths": [],
+      "declared": [
+        "coordinator_core/percolate/test_transform_parity.py",
+        "coordinator_core/percolate/tests/test_test_transform_parity.py"
+      ]
+    },
+    "C2": {
+      "paths": [],
+      "declared": [
+        "coordinator/bin/publish-test-parity.py",
+        "coordinator/bin/tests/test_publish_test_parity_cli.py"
+      ]
+    }
+  },
+  "prep": {
+    "reconstructed": true,
+    "observed": "review-wave-11.md carries the _NO_SLICES_REFUSAL; C1 and C2 changed nothing (work already in the tree from prior runs).",
+    "inferred": "the raw prep reply was not retained; slices empty, verdict null, error null, foreign_claims empty, product_files absent are inferred from the refusal.",
+    "slices": [],
+    "verdict": null,
+    "error": null,
+    "foreign_claims": [],
+    "product_files": null
+  },
+  "prior_review": {
+    "reconstructed": true,
+    "observed": "no kept.json exists for this run; stage-dirt.json pre_stage lists the four already-dirty paths with blob shas.",
+    "inferred": "no carried review verdict is recorded; every landed row has empty paths, so nothing-new rests on the empty own diff.",
+    "kept": {},
+    "pre_stage": {
+      "coordinator/bin/publish-test-parity.py": "9a70df88afc868275cbccb0574233f9e72f10133",
+      "coordinator/bin/tests/test_publish_test_parity_cli.py": "257b41ec65e0ef49cb0757317b983ac6918b579b",
+      "coordinator_core/percolate/test_transform_parity.py": "d25f92158b8451bc76000754d3eca03f1320f080",
+      "coordinator_core/percolate/tests/test_test_transform_parity.py": "5e3f08eba20d87b18c4c3a748a2354a490724e1c"
+    }
+  },
+  "no_slices_refusal": "review prep returned no slices (it failed, refused, or froze nothing); refusing to continue unreviewed. Re-run the review prep, then resume.",
+  "source": {
+    "refusal": "state/warp/warp-2026-12-10-publish-test-parity-bounded-default-scope-667ee4-20261210T122826-68f93d/prompts/review-wave-11.md",
+    "manifest": "state/warp/warp-2026-12-10-publish-test-parity-bounded-default-scope-667ee4-20261210T122826-68f93d/manifest.json",
+    "run": "state/warp/warp-2026-12-10-publish-test-parity-bounded-default-scope-667ee4-20261210T122826-68f93d/run.json",
+    "stage_dirt": "state/warp/warp-2026-12-10-publish-test-parity-bounded-default-scope-667ee4-20261210T122826-68f93d/stage-dirt.json"
+  }
+}

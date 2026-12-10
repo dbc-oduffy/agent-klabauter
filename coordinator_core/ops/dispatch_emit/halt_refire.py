@@ -13,7 +13,13 @@ import re
 
 from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_DESIGN_REVIEW
-from coordinator_core.ops.dispatch_emit.phase_ledger import HALT_PHASE, PHASES
+from coordinator_core.ops.dispatch_emit.phase_ledger import (
+    HALT_PHASE,
+    NO_SLICES_HALT_PREFIX,
+    PHASES,
+    REVIEW_NO_SLICES_HALT,
+    halt_kind_of,
+)
 from coordinator_core.ops.dispatch_emit.write_baseline import (
     DIRTY_BEFORE_RUN_KEY,
     MEANT_TO_LAND_KEY,
@@ -33,8 +39,6 @@ ROUTE_REVISE = "revise"
 ROUTE_ADOPT = "adopt"
 ROUTE_LANDED = "landed"
 EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED)
-# Twin of review_mint.execute_review.NO_SLICES_HALT (this leaf cannot import it); a test pins equality.
-NO_SLICES_HALT_PREFIX = "review prep returned no slices"
 # plan-blitz's `agentIncidents[].kind` for a roster it could not read: a refire re-enters the same read.
 ROSTER_UNREADABLE_KIND = "roster-unreadable"
 # plan-blitz `trackAgent` labels and incident kinds of a reviewer reply with no usable verdict; a refire can clear it,
@@ -134,8 +138,8 @@ def refire_next_action(
     if rendered != call and (refusal := identity_refusal(native_host)):
         detail = refusal if detail is None else f"{refusal} | {detail}"
     call = rendered
-    resume ={"run_id": run_id, "sizing": sizing, "halted": halted, "stage": stage}
-    phase = HALT_PHASE.get(halted)
+    resume = {"run_id": run_id, "sizing": sizing, "halted": halted, "stage": stage}
+    phase = HALT_PHASE.get(halt_kind_of(halted))
     if phase is not None:
         resume[RESUME_PHASE_KEY] = phase
     return {
@@ -666,6 +670,7 @@ def refire_next_action_js(
             f"  const _legacyKind = {j(LEGACY_INPUT_KIND)};",
             f"  const _byHalt = {j(INPUT_BY_HALT)};",
             f"  const _haltPhase = {j(HALT_PHASE)};",
+            f"  const _phaseKey = (_k) => (typeof _k === 'string' && _k.startsWith({j(NO_SLICES_HALT_PREFIX)}) ? {j(REVIEW_NO_SLICES_HALT)} : _k);",
             "  let _input = null;",
             "  let _detail = null;",
             "  if (typeof _legacy === 'string') {",
@@ -681,7 +686,7 @@ def refire_next_action_js(
             f"    kind: _rk ? {j(REPLAN_KIND)} : {j(REFIRE_KIND)},",
             f"    op: _hk === {j(HALT_USAGE_LIMIT)} ? {j(OP_WORKFLOW_RESUME)} : {j(OP_ENGINE_ASK)},",
             f"    call: {'_hostNativeCall(' if native else ''}_withFootprint({call_js}){')' if native else ''},",
-            f"    resume: Object.assign({{ run_id: {run_id_js}, sizing: {sizing_js}, halted: _hk, stage: {stage_js} }}, Object.prototype.hasOwnProperty.call(_haltPhase, _hk) ? {{ {j(RESUME_PHASE_KEY)}: _haltPhase[_hk] }} : {{}}),",
+            f"    resume: Object.assign({{ run_id: {run_id_js}, sizing: {sizing_js}, halted: _hk, stage: {stage_js} }}, Object.prototype.hasOwnProperty.call(_haltPhase, _phaseKey(_hk)) ? {{ {j(RESUME_PHASE_KEY)}: _haltPhase[_phaseKey(_hk)] }} : {{}}),",
             "    input: _input,",
             *(
                 [f"    detail: {j(refusal)} + (_detail === undefined || _detail === null ? '' : ' | ' + _detail),"]
@@ -689,7 +694,7 @@ def refire_next_action_js(
                 else ["    detail: _detail === undefined ? null : _detail,"]
             ),
             f"    {EM_RULE_KEY}: {j(EM_ACTION_AFTER_HALT_RULE)},",
-            f"    {APPLIED_KEY}: [(_rk ? 'replan ' : 're-arm ') + _hk + ' halt of run ' + {run_id_js} + (Object.prototype.hasOwnProperty.call(_haltPhase, _hk) ? ' at phase ' + _haltPhase[_hk] : ' as a full pass')],",
+            f"    {APPLIED_KEY}: [(_rk ? 'replan ' : 're-arm ') + _hk + ' halt of run ' + {run_id_js} + (Object.prototype.hasOwnProperty.call(_haltPhase, _phaseKey(_hk)) ? ' at phase ' + _haltPhase[_phaseKey(_hk)] : ' as a full pass')],",
             f"    {REFUSED_KEY}: [],",
             "  };",
             "}",

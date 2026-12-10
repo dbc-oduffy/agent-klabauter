@@ -253,3 +253,50 @@ def test_large_claim_skips_markers_yet_still_refuses_and_is_refused(tmp_path, mo
     assert idx.claim(root, "small", ["f3.py"]) == {"big": ["f3.py"]}
     assert idx.claim(root, "other", ["unrelated.py"]) == {}
     assert idx.claim(root, "big2", big) == {"big": sorted(big)}
+
+
+def _git(root, *args):
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _hand_landed_repo(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+
+    root = tmp_path
+    _git(root, "init", "-q")
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    _git(root, "add", "a.txt")
+    _git(root, "commit", "-qm", "base")
+    base = _git(root, "rev-parse", "HEAD")
+    _staged_run(root, "r1", "s1")
+    record = warp_live._ask_record_dir(root, "r1")
+    (record / "manifest.json").write_text(json.dumps({"head_sha": base, "rows": [{"writes": ["a.txt"]}]}), encoding="utf-8")
+    assert idx.stage(root, "r1", ["a.txt"])
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda sid, m: False)
+    return root
+
+
+def test_run_whose_footprint_was_hand_landed_holds_no_claim(tmp_path, monkeypatch):
+    root = _hand_landed_repo(tmp_path, monkeypatch)
+    assert not idx.run_is_stale(root, "r1")
+    assert not idx.run_holds_no_claim(root, "r1")
+    (root / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(root, "commit", "-aqm", "hand land")
+    assert idx.run_is_stale(root, "r1")
+    assert idx.run_holds_no_claim(root, "r1")
+    assert idx.claim(root, "r2", ["a.txt"]) == {}
+
+
+def test_hand_landed_run_with_a_live_fire_still_holds_its_claim(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    root = _hand_landed_repo(tmp_path, monkeypatch)
+    (root / "a.txt").write_text("two\n", encoding="utf-8")
+    _git(root, "commit", "-aqm", "hand land")
+    monkeypatch.setattr(halted_run, "fire_live", lambda r, rid: True)
+    assert not idx.run_is_stale(root, "r1")

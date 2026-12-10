@@ -503,13 +503,35 @@ REFUSED_TESTS_NOT_RUN = "tests-not-run"
 REFUSED_REVIEW_OWED = "review-owed"
 
 
+def _fresh_retest_covers_declared_tests(worktree_root: Path, run_id: Optional[str], tests: Sequence[str]) -> bool:
+    """True when the run's fresh retest record (``landing_retest.fresh_targeted_verdict``: the targeted gate's
+    staleness rules) passed and ran every declared test file, less the files it lists under ``dropped``. A
+    declared directory prefix is covered by any ran file under it."""
+    if not run_id or worktree_root is None:
+        return False
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+    from coordinator_core.ops.dispatch_emit import landing_retest
+
+    fresh = landing_retest.fresh_targeted_verdict(worktree_root, run_id)
+    if fresh is None or fresh.get("status") != "pass":
+        return False
+    ran = {li._node_file(t) for t in (fresh.get("tests") or []) if isinstance(t, str)}
+    dropped = {li._node_file(str(t)) for t in (fresh.get("dropped") or [])}
+    if not ran:
+        return False
+    return all(
+        t in dropped or t in ran or (t.endswith("/") and any(r.startswith(t) for r in ran)) for t in tests
+    )
+
+
 def _tests_not_run_refusal(
     worktree_root: Path, params: dict, request: CommitRequest, inline_review: dict
 ) -> Optional[dict]:
     """The ``review-owed`` refusal (any arm) when a ``REQUIRES_CHANGES`` reviewer's findings are not
     all in the landed tree or no ledger resolves a standing verdict
     (``terminal_commit_review.review_owed_refusal``). Else the ``tests-not-run`` refusal, at every
-    arm, when the run declares a test file yet its ``inline_review.tests.status`` is ``not_run`` or
+    arm, when the run declares a test file yet its ``inline_review.tests.status`` is ``not_run`` (unless a fresh
+    passing retest record ran every declared test file) or
     its ledger verdict calls an item ``met`` on evidence that says the tests were not run, else
     None. Runs declaring no test file are not gated. The ledger-text arm is skipped when
     ``inline_review.tests.owed_to`` is ``em`` and no declared path is ``.py`` (a UE automation
@@ -535,7 +557,9 @@ def _tests_not_run_refusal(
     if not any(_TEST_PATH.search(p) for p in declared):
         return None
     tests = inline_review.get("tests") if isinstance(inline_review.get("tests"), dict) else {}
-    if tests.get("status") == "not_run":
+    if tests.get("status") == "not_run" and not _fresh_retest_covers_declared_tests(
+        worktree_root, run_id, [p for p in declared if _TEST_PATH.search(p)]
+    ):
         return _error(
             "inline_review.tests.status is not_run and the diff declares a test file; "
             "run the scoped tests (named test files only) and re-fire with their result",

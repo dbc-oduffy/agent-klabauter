@@ -87,11 +87,11 @@ def test_a_receipt_after_the_first_poll_is_queued_then_arrived_and_still_passes(
 
 
 def test_a_probe_that_never_lands_exits_nonzero_naming_the_box(capsys):
-    rc, out = run_main(World({"mini": "silent", "example-fleet": "ok"}), required={"mini", "example-fleet"})
+    rc, out = run_main(World({"mini": "silent", "example-fleet": "silent"}), required={"mini", "example-fleet"})
     assert rc == 1
     assert "mini: missing (hop relay-in" in out
-    assert "example-fleet: arrived" in out
-    assert "mini" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "mini" in err and "example-fleet" in err
 
 
 def test_an_ssh_failure_is_missing_at_the_ssh_hop_and_every_missing_box_is_named(capsys):
@@ -327,6 +327,52 @@ def test_target_default_skips_mirrors_and_an_explicit_pair_wins():
     assert gate.local_target([ENTRIES[0]]) is None
 
 
+TITLE = "Muse EM handoff and Unimatrix naming"
+TITLED_SID = "abcd1234-2222-3333-4444-555555555555"
+TITLED = {"name": TITLE, "sessionId": TITLED_SID, "nameSource": "auto", "cwd": "/work/agent-klabauter"}
+
+
+def test_the_default_target_is_the_roster_name_not_the_display_title(monkeypatch):
+    relay = gate._relay()
+    monkeypatch.setattr(relay, "_minted_memo", lambda: {})
+    assert gate.local_target([TITLED]) == ("agent-klabauter-abcd", TITLED_SID)
+    monkeypatch.setattr(relay, "_minted_memo", lambda: {TITLED_SID: "agent-klabauter-em-9f"})
+    assert gate.local_target([TITLED]) == ("agent-klabauter-em-9f", TITLED_SID)
+    assert gate.local_target([TITLED], TITLE, "sid-x") == (TITLE, "sid-x")
+
+
+def test_the_uniqueness_preference_counts_roster_names_not_titles(monkeypatch):
+    for var in gate._OWN_SESSION_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    twin = {**TITLED, "name": "Another title", "sessionId": "ef561234-2222-3333-4444-555555555555"}
+    loner = {**TITLED, "name": "Third title", "sessionId": "99991234-2222-3333-4444-555555555555"}
+    # TITLED and twin have distinct titles but share one roster name; only loner's roster name is unique.
+    memo = {TITLED_SID: "shared-name", twin["sessionId"]: "shared-name", loner["sessionId"]: "loner-name"}
+    monkeypatch.setattr(gate._relay(), "_minted_memo", lambda: memo)
+    assert gate.local_target([TITLED, twin, loner]) == ("loner-name", loner["sessionId"])
+
+
+def test_a_far_resolver_knowing_only_the_roster_name_receives_the_default_probe(monkeypatch):
+    monkeypatch.setattr(gate._relay(), "_minted_memo", lambda: {})
+    sent, rows = [], []
+
+    def run_ssh(member, key, command):
+        assert TITLE not in command
+        known = {"agent-klabauter-abcd"}
+        ok = any(f"--to {a} " in command + " " for a in known)
+        if ok:
+            rows.append({"digest": "d-new"})
+        sent.append(command)
+        return subprocess.CompletedProcess([command], 0 if ok else 1, b"", b"" if ok else b"no session is registered")
+
+    out = io.StringIO()
+    rc = gate_main([], out=out, run_ssh=run_ssh, fetch_receipts=lambda s, t: list(rows), route_for=route,
+                   members=[MEMBERS[0], MEMBERS[1]], entries=[TITLED], local_box="machine-a", required=None)
+    assert rc == 0 and "mini: arrived" in out.getvalue()
+    assert len(sent) == 1 and sent[0].index("--to agent-klabauter-abcd.machine-a") < sent[0].index(TITLED_SID)
+    assert "--to agent-klabauter-abcd " in sent[0] and "--to agent-klabauter-abcd-machine-a " in sent[0]
+
+
 def test_unusable_membership_exits_two(monkeypatch, capsys):
     mem = gate._sibling("unimatrix-membership.py", "unimatrix_inbound_gate_membership")
 
@@ -374,7 +420,7 @@ def test_a_box_with_no_control_key_is_missing_at_the_route_hop_never_a_fake_arri
     w = World({"mini": "ok", "example-fleet": "ok"})
     rc, out = run_main(w, required={"mini", "example-fleet"},
                        route_for=lambda m: reason if m["box"] == "example-fleet" else route(m))
-    assert rc == 1 and "example-fleet: missing (hop route: no control key" in out and "mini: arrived" in out
+    assert rc == 0 and "example-fleet: missing (hop route: no control key" in out and "mini: arrived" in out
     assert [b for b, _, _ in w.ssh] == ["mini"]
 
 
@@ -463,18 +509,123 @@ def test_the_target_suffix_is_the_lowercased_local_box_id():
     assert "; s --to n.machine-a " in seen[0] and "n.Machine-a" not in seen[0]
 
 
-def test_only_required_boxes_fail_the_exit_code(capsys):
+def test_only_required_boxes_count_and_one_delivering_required_box_passes(capsys):
     rc, out = run_main(World({"mini": "ok", "example-fleet": "silent"}), required={"mini"})
     assert rc == 0
     assert "example-fleet: missing (hop relay-in: no receipt for " in out and out.splitlines()[-1].endswith("[not required]")
-    rc, _ = run_main(World({"mini": "ok", "example-fleet": "silent"}), required={"mini", "example-fleet"})
-    assert rc == 1 and "example-fleet" in capsys.readouterr().err
+    rc, out = run_main(World({"mini": "ok", "example-fleet": "silent"}), required={"mini", "example-fleet"})
+    err = capsys.readouterr().err
+    assert rc == 0 and "example-fleet: missing (hop relay-in" in out and "missing required: example-fleet" in err
+    rc, _ = run_main(World({"mini": "silent", "example-fleet": "silent"}), required={"mini", "example-fleet"})
+    assert rc == 1 and "FAILED" in capsys.readouterr().err
 
 
-def test_a_required_box_absent_from_the_roster_fails(capsys):
+def test_a_required_box_absent_from_the_roster_is_printed_but_a_delivering_box_still_passes(capsys):
     rc, out = run_main(World({"mini": "ok", "example-fleet": "ok"}), required={"mini", "ghost"})
-    assert rc == 1 and "ghost: missing (hop roster" in out
+    assert rc == 0 and "ghost: missing (hop roster" in out
     assert "ghost" in capsys.readouterr().err
+    rc, out = run_main(World({"mini": "ok", "example-fleet": "ok"}), required={"ghost"})
+    assert rc == 1 and "ghost: missing (hop roster" in out
+    assert "FAILED" in capsys.readouterr().err
+
+
+def test_with_four_required_boxes_only_one_delivering_passes_and_names_the_rest(capsys):
+    members = [{"box": b, "host": f"{b}.local", "user": "me"} for b in ("Mac-mini", "machine-a", "Machine-c", "gipsy-windows", "machine-b")]
+    keyless = {"machine-c", "gipsy-windows"}
+    world = World({"Mac-mini": "silent", "machine-a": "ok", "Machine-c": "ok", "gipsy-windows": "ok"})
+    out = io.StringIO()
+    rc = gate_main(["--timeout", "2", "--interval", "1"], out=out, run_ssh=world.run_ssh, fetch_receipts=world.fetch,
+                   route_for=lambda m: "no control key" if m["box"].lower() in keyless else route(m), members=members,
+                   entries=ENTRIES, local_box="machine-b", sleep=lambda s: None,
+                   required={"mac-mini", "machine-a", "machine-c", "gipsy-windows"})
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "machine-a: arrived" in out.getvalue() and "Machine-c: missing (hop route" in out.getvalue()
+    assert all(b in err for b in ("Mac-mini", "Machine-c", "gipsy-windows"))
+    world = World({"Mac-mini": "silent", "machine-a": "silent", "Machine-c": "ok", "gipsy-windows": "ok"})
+    rc = gate_main(["--timeout", "2", "--interval", "1"], out=io.StringIO(), run_ssh=world.run_ssh,
+                   fetch_receipts=world.fetch,
+                   route_for=lambda m: "no control key" if m["box"].lower() in keyless else route(m), members=members,
+                   entries=ENTRIES, local_box="machine-b", sleep=lambda s: None,
+                   required={"mac-mini", "machine-a", "machine-c", "gipsy-windows"})
+    assert rc == 1
+
+
+class FarResolver:
+    """Runs the probe command under bash against a far `unimatrix-send` that knows only `known` names."""
+
+    def __init__(self, tmp_path, known):
+        import shutil
+        self.bash = shutil.which("bash")
+        if not self.bash or "system32" in self.bash.lower():
+            pytest.skip("no bash on PATH")
+        (tmp_path / "bin").mkdir()
+        send = tmp_path / "bin" / "unimatrix-send"
+        accepted = "|".join(f"'{k}'" for k in known)
+        send.write_text(f'case "$2" in {accepted}) echo SENT "$2";; '
+                        f'*) echo "no session is registered under the name $2" >&2; exit 1;; esac\n')
+        send.chmod(0o755)
+        self.home, self.commands, self.rows = tmp_path, [], []
+
+    def run_ssh(self, member, key, command):
+        self.commands.append(command)
+        res = subprocess.run([self.bash, "-c", command], capture_output=True,
+                             env={**os.environ, "COORDINATOR_SETTINGS_HOME": self.home.as_posix()})
+        if res.returncode == 0:
+            self.rows.append({"digest": "probe"})
+        return res
+
+
+@pytest.mark.parametrize("known", [[SID], ["Muse EM handoff.machine-a"], ["Muse EM handoff"]], ids=["session-id", "legacy-qualified", "legacy-bare"])
+def test_a_far_resolver_that_knows_one_spelling_receives_the_probe_in_one_ssh_call(tmp_path, known):
+    far = FarResolver(tmp_path, known)
+    _, status, hop, _ = gate.probe_box({"box": "mini"}, ("Muse EM handoff", SID), run_ssh=far.run_ssh,
+                                       fetch_receipts=lambda s, t: list(far.rows), key="k", timeout=1, interval=1,
+                                       sleep=lambda s: None, local_box="machine-a")
+    assert (status, hop) == (gate.ARRIVED, "relay-in")
+    assert len(far.commands) == 1
+
+
+def test_a_far_resolver_that_knows_none_of_the_spellings_is_missing_at_the_send_hop(tmp_path):
+    far = FarResolver(tmp_path, ["something-else"])
+    _, status, hop, detail = gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=far.run_ssh,
+                                            fetch_receipts=lambda s, t: list(far.rows), key="k", timeout=1,
+                                            interval=1, sleep=lambda s: None, local_box="machine-a")
+    assert (status, hop) == (gate.MISSING, "send") and "no session is registered" in detail
+
+
+def test_the_probe_chain_orders_qualified_name_bare_name_then_session_id_without_duplicates():
+    seen = []
+
+    def run_ssh(member, key, command):
+        seen.append(command)
+        return subprocess.CompletedProcess([command], 0, b"", b"")
+
+    gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=run_ssh, fetch_receipts=lambda s, t: [], key="k", timeout=1,
+                   interval=1, sleep=lambda s: None, local_box="machine-a", send_command="my-send")
+    import re
+    assert re.findall(r"--to (\S+) ", seen[0]) == ["n.machine-a", "n", "n-machine-a", SID]
+    assert seen[0].count("my-send --to ") == 4
+    seen.clear()
+    gate.probe_box({"box": "mini"}, (SID, SID), run_ssh=run_ssh, fetch_receipts=lambda s, t: [], key="k", timeout=1,
+                   interval=1, sleep=lambda s: None, send_command="my-send")
+    assert seen[0].count("my-send --to ") == 1
+
+
+def test_the_windows_probe_tries_the_session_id_after_the_legacy_names(monkeypatch):
+    import base64
+    mux = gate._sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux")
+    monkeypatch.setattr(mux, "far_platform", lambda box: "win32")
+    seen = []
+
+    def run_ssh(member, key, command):
+        seen.append(command)
+        return subprocess.CompletedProcess([command], 0, b"", b"")
+
+    gate.probe_box({"box": "machine-a"}, ("n", SID), run_ssh=run_ssh, fetch_receipts=lambda s, t: [], key="k", timeout=1,
+                   interval=1, sleep=lambda s: None, local_box="machine-b")
+    script = base64.b64decode(seen[0].rsplit(" ", 1)[1]).decode("utf-16le")
+    assert f"@('n.machine-b', 'n', 'n-machine-b', '{SID}')" in script
 
 
 def _main_with_unset_key(monkeypatch, world):

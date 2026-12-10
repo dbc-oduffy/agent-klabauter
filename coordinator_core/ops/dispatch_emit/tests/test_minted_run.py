@@ -707,3 +707,50 @@ def test_recorded_emit_params_without_a_spill_or_ask_file_record_nothing(tmp_pat
     rdir = _repo(tmp_path)
     (rdir / "x.carry.json").write_text(json.dumps({"target_root": str(tmp_path)}), encoding="utf-8")
     assert minted_run._recorded_emit_params(tmp_path, RUN) is None
+
+
+def _stamp_receipt(tmp_path, **fields):
+    scr = tmp_path / "scratch" / "warp" / f"{RUN}.workflow.mjs"
+    (scr.parent / (scr.name + ".emitted.json")).write_text(json.dumps(fields), encoding="utf-8")
+
+
+@pytest.fixture
+def running_engine(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    monkeypatch.setattr(halt_resume_record, "engine_sha", lambda: "b" * 40)
+
+
+@pytest.mark.parametrize("fields", [{"engine_sha": "a" * 40}, {"script_sha256": "x"}])
+def test_start_args_refuses_a_script_emitted_under_another_or_no_engine(tmp_path, running_engine, fields):
+    _repo(tmp_path)
+    _stamp_receipt(tmp_path, **fields)
+    out = minted_run.start_args(tmp_path, RUN)
+    assert out["ok"] is False
+    assert out["refusal"].startswith(minted_run.REFUSAL_STALE_ENGINE) and '"action":"recompose"' in out["refusal"]
+    assert run_token.escrowed(tmp_path, RUN) is None
+
+
+def test_start_args_starts_a_script_emitted_under_the_running_engine_or_without_receipt(tmp_path, running_engine):
+    _repo(tmp_path)
+    assert minted_run.start_args(tmp_path, RUN)["ok"] is True
+    _stamp_receipt(tmp_path, engine_sha="b" * 40)
+    assert minted_run.start_args(tmp_path, RUN)["ok"] is True
+
+
+def test_start_of_a_stale_script_recomposes_instead_of_starting_it(tmp_path, running_engine, monkeypatch):
+    _repo(tmp_path)
+    _stamp_receipt(tmp_path, engine_sha="a" * 40)
+    seen = []
+    monkeypatch.setattr(minted_run, "_recompose", lambda root, rid, dry: seen.append(rid) or minted_run.reply(rid, "recompose"))
+    out = _call(tmp_path, "start")
+    assert seen == [RUN] and out["action"] == "recompose"
+    assert run_token.escrowed(tmp_path, RUN) is None
+
+
+def test_direct_start_does_not_start_a_stale_script(tmp_path, running_engine):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    _repo(tmp_path)
+    _stamp_receipt(tmp_path, engine_sha="a" * 40)
+    assert hook._direct_start(tmp_path, RUN, time.monotonic() + 5) is None

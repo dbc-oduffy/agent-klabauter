@@ -7231,7 +7231,7 @@ def _prompt_sourced_params_admit_leg(
     """
     from pathlib import Path
 
-    from coordinator_core.ops.dispatch_emit import run_token, terminal_commit_params_channel as chan
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
     prompt = chan.read_spawn_prompt(transcript_path)
     params = chan.prompt_params(prompt)
@@ -7257,7 +7257,7 @@ def _prompt_sourced_params_admit_leg(
             leg = _superseded_leg(git_root, params["run_id"], params["script_path"]) or leg
         return leg
     rid, tok, script = params["run_id"], params["run_token"], params["script_path"]
-    if not (run_token.halt_own_token(git_root, rid, tok, script) or run_token.spent_receipt(git_root, rid, tok, script) is not None):
+    if not chan.token_admitted(git_root, rid, tok, script):
         return _superseded_leg(git_root, rid, script) or _LEG_PARAMS_TOKEN
     return None
 
@@ -7343,7 +7343,7 @@ def _loose_params_file_value(cmd_for_scan: str) -> Optional[str]:
     Covers a redirect or extra flag beside the params file in the one segment: `apply_guard_level`
     can demote the shape's deny, the op then reads the file, and the strict extractor never wrote it.
     Trap: only the file write is widened; the shape verdict is unchanged, and the write still
-    needs the canonical path plus a token `halt_own_token` accepts. A command of more than one
+    needs the canonical path plus a token `chan.token_admitted` accepts. A command of more than one
     segment (pipe, `&&`, `;`) never qualifies, and the path must be absolute.
     """
     tokens = _tokenize_full_command(cmd_for_scan)

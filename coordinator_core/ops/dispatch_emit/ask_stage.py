@@ -442,7 +442,21 @@ def _test_scope(waves, root: Path, probes: Optional[dict] = None) -> tuple[tuple
     see. Never a crash and never a silent pass: the run reads its tests as degraded.
     `probes` is the caller's call-scoped stat memo, shared with the other test-scope passes."""
     try:
-        return tuple(terminal_test_scope(waves, repo_root=root, probes=probes)), None
+        scope = tuple(terminal_test_scope(waves, repo_root=root, probes=probes))
+        if scope:
+            return scope, None
+        from coordinator_core.ops.dispatch_emit.pathspec import _declared_paths
+
+        # trap: a C++ write keeps the `tests_not_run` halt unless an EM-owed criterion discharges it.
+        if any(_is_cpp_target(p) for wave in waves for row in wave for p in _declared_paths(row)):
+            return (), None
+        # invariant: an empty scope without a raise means no testable surface was written; the compose
+        # gate halts `tests_not_run` on empty targets with no record, so the legitimate empty carries one.
+        return (), {
+            "reason": "spine writes no testable surface; no test is in scope",
+            "unmapped_paths": [],
+            "testable_omissions": [],
+        }
     except NoTestTargetError as exc:
         return (), {
             "reason": str(exc),

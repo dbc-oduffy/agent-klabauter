@@ -43,6 +43,7 @@ from coordinator_core.ops import js_test_runner as jtr
 from coordinator_core.ops import reverify_base_measure, reverify_scope
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+from coordinator_core.ops.dispatch_emit import repo_gate_env
 from coordinator_core.ops.dispatch_emit import test_leg_freshness
 from coordinator_core.ops.dispatch_emit.test_selection_prune import prune_selection
 from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
@@ -106,6 +107,28 @@ _MIRRORS: set[str] = set()
 _LEG_ROOT: list[Path] = []
 #: The interpreter the last pytest of this leg ran under; `_tally` records it as `interpreter`.
 _RAN_PY: list[str] = []
+
+
+#: The repo gate env resolved this leg, keyed on (leg root, leg interpreter); cleared by `run`.
+_GATE_CACHE: dict[tuple[str, str], Optional[dict]] = {}
+#: The leg's monotonic deadline, set by `run`; bounds the gate script's timeout.
+_LEG_DEADLINE: list[float] = []
+
+
+def _gate_env(env: dict, fallback_root: Optional[Path] = None) -> dict:
+    """`env` with the leg repo's declared gate env applied. Call it as the last env step, after any step that sets
+    PYTHONPATH. The script runs once per leg from the live leg root; RepoGateEnvRefused propagates to `run`."""
+    root = _LEG_ROOT[0] if _LEG_ROOT else fallback_root
+    if root is None:
+        return env
+    py = _python(root)
+    key = (str(root), py)
+    if key not in _GATE_CACHE:
+        timeout = repo_gate_env.GATE_ENV_TIMEOUT_S
+        if _LEG_DEADLINE:
+            timeout = max(1.0, min(timeout, _LEG_DEADLINE[0] - time.monotonic()))
+        _GATE_CACHE[key] = repo_gate_env.resolve(root, py, timeout_s=timeout)
+    return repo_gate_env.apply(env, _GATE_CACHE[key])
 
 
 def _python(root: Path) -> str:
@@ -415,7 +438,7 @@ def _pytest(targets: list[str], cwd: str, remaining: float) -> tuple[int, list[s
     py = _RAN_PY[0] if _RAN_PY else _python(_LEG_ROOT[0] if _LEG_ROOT else Path(cwd))
     _RAN_PY[:] = [py]
     session, basetemp, tmp = scoped_pytest.per_run_dirs(Path(cwd), f"test-leg-{scoped_pytest.new_run_slug()}")
-    env = scoped_pytest.tmp_env(env, tmp)
+    env = _gate_env(scoped_pytest.tmp_env(env, tmp), Path(cwd))
     try:
         with tempfile.TemporaryDirectory(prefix="test-leg-ids-") as holder:
             id_file = _write_ids(Path(holder), targets)
@@ -908,7 +931,7 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
             return out
         try:
             run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, f"test-leg-{os.getpid()}")
-            env = _mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+            env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest), root)
             if left() <= 0:
                 raise subprocess.TimeoutExpired("pytest", 0)
             ran, overrun = _run_phased(root, dest, basetemp, picked, importers, env, left)
@@ -1356,7 +1379,7 @@ def _overlay_fallback(result: dict, targets: Sequence[str], base_sha: Optional[s
             if not present:
                 return
             run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, f"test-leg-{os.getpid()}")
-            env = _mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+            env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest), root)
             ran = cov._tier_empty_as_green(cov._run_pytest_retrying(_argv(root, dest, basetemp, present), dest, env))
             rerun_ids = _with_junit(cov.failing_ids(ran.stdout + ran.stderr), basetemp.parent, dest)
     except (cov.ExportError, subprocess.SubprocessError, OSError) as exc:
@@ -1607,6 +1630,8 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     _LEG_ROOT[:] = [Path(cwd)]
     _RAN_PY.clear()
     _RAW.clear()
+    _GATE_CACHE.clear()
+    _LEG_DEADLINE[:] = [started + budget_s]
 
     def left() -> float:
         return budget_s - (time.monotonic() - started)
@@ -1768,6 +1793,16 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
     except InterpreterPinDefect as exc:
         _stamp_pin_defect(result, exc, touched)
+    except repo_gate_env.RepoGateEnvRefused as exc:
+        result["status_after"] = "fail"
+        result["over_budget"] = False
+        result["summary"] = f"repo_gate_env_refused: {exc.reason}"
+        result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
+        if mirror_leg:
+            result.setdefault("new_red", [])
+        _tally(result, 2, ())
+        result[LEG_INFRA_FAULT_KEY] = result["summary"]
+        _stamp_leg_infra(result)
     except RuntimeError as exc:
         if str(exc) != pyresolve.engine_root_unresolved_message():
             raise

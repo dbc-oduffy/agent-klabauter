@@ -7,9 +7,12 @@ shell) and run its `unimatrix-send` to a live local session with a unique probe 
 box's relay `receipts <session-id> <since>` for a new delivery digest within a per-box poll budget. One
 line per box: `arrived`, `queued-then-arrived` or `missing` (with the hop that lost it). Every box is
 probed and printed. With the machine-local key `unimatrix.inbound_gate_boxes` unset, one arrived or
-queued-then-arrived box passes. With it set, every listed box must pass and the others print
-`[not required]`. Exit 1 names the missing boxes that failed the gate; exit 2 when the roster is unusable
-or no local target session exists.
+queued-then-arrived box passes. With it set, one arrived listed box passes (a listed box with no control key or
+a dead host stays printed and is named on stderr) and the others print `[not required]`. Exit 1 names the
+missing boxes when none delivered; exit 2 when the roster is unusable or no local target session exists. The
+probe addresses the target `<name>.<box>`, `<name>`, `<repo>-<id>-<box>`, then its session id, in one ssh call. `<name>` is the
+name this box's relay roster publishes for the session (the minted name of a retitled Claude session), never the
+harness display title.
 
     unimatrix-inbound-gate.py [--to NAME --session-id SID] [--timeout SECONDS] [--interval SECONDS] [--send-command CMD] [--key PATH]
     (required boxes: machine-local key unimatrix.inbound_gate_boxes)
@@ -105,24 +108,64 @@ def new_probe(box: str) -> str:
     return f"inbound-gate-probe from {box} {uuid.uuid4().hex[:12]}"
 
 
-def local_target(entries: Any, name: str | None = None, session_id: str | None = None) -> tuple[str, str] | None:
+def _relay() -> Any:
+    return _sibling("unimatrix-relay.py", "unimatrix_inbound_gate_relay")
+
+
+def _roster_namer() -> Any:
+    """row -> the name this box's relay roster publishes for it (`protocol.minted_name` over the router's minted
+    memo, the same pair the relay's `_with_minted_name` uses); the harness display title never comes back for a
+    non-derived Claude row. A load failure degrades to the registry name."""
+    try:
+        relay = _relay()
+        protocol, memo = relay._core_module("protocol"), relay._minted_memo()
+
+        def roster(row: dict) -> str:
+            try:
+                return protocol.minted_name(row, memo) or row["name"]
+            except Exception:
+                return row["name"]
+
+        return roster
+    except Exception as exc:
+        print(f"inbound gate: relay roster names unavailable ({exc}); probing by registry name", file=sys.stderr)
+        return lambda row: row["name"]
+
+
+def _listed_name(name: str, box: str | None) -> str:
+    """The `<repo>-<id>-<box>` form of roster `name` (`protocol.listed_name`), else "" when it cannot be built."""
+    if not box:
+        return ""
+    try:
+        return str(_relay()._core_module("protocol").listed_name(name, box) or "")
+    except Exception as exc:
+        print(f"inbound gate: no <repo>-<id>-<box> name for {name!r} ({exc})", file=sys.stderr)
+        return ""
+
+
+def local_target(entries: Any, name: str | None = None, session_id: str | None = None,
+                 roster_name: Any = None) -> tuple[str, str] | None:
     """(name, session id) of the local session the probes go to, or None.
 
-    An explicit name+id wins; else the entry named `name`, else the first live non-mirror, non-transport entry."""
+    An explicit name+id wins; else the entry named `name`, else the first live non-mirror, non-transport entry,
+    named as `roster_name(row)` (default `_roster_namer()`) publishes it: far senders resolve that name, never
+    the harness display title."""
     if name and session_id:
         return name, session_id
+    roster_name = roster_name or _roster_namer()
     rows = [e for e in entries if isinstance(e, dict) and isinstance(e.get("name"), str)
             and isinstance(e.get("sessionId"), str) and not any(e.get(k) for k in _MIRROR_MARKERS)
             and not e.get("unimatrixTransport") and e.get("vendor") != "transport"]
     if name:
-        rows = [e for e in rows if name in (e["name"], _roster_name(e))]
+        rows = [e for e in rows if e["name"] == name]
     else:
         # A far box resolves `<name>.<box>` and refuses a name two sessions share, so prefer a unique one.
         counts: dict[str, int] = {}
         for e in entries:
             if isinstance(e, dict) and isinstance(e.get("name"), str):
-                counts[e["name"]] = counts.get(e["name"], 0) + 1
-        rows = [e for e in rows if counts[e["name"]] == 1] or rows
+                rn = roster_name(e)
+                counts[rn] = counts.get(rn, 0) + 1
+        rows = [e for e in rows if counts[roster_name(e)] == 1] or rows
         # An external-vendor leg (agy/grok/codex) is the wrong probe sink: far boxes carry extra mirror rows
         # for it (2026-11-26: every probe refused "ambiguous" on an agy leg) and a pending leg may not listen.
         # trap: an arbitrary first row is some peer's live EM inbox (2026-11-28: probes landed in example-game-repo's EM);
@@ -134,17 +177,11 @@ def local_target(entries: Any, name: str | None = None, session_id: str | None =
                 return False
             return e["sessionId"] in own_ids or (isinstance(e.get("target"), str) and e["target"] in own_ids)
 
-        rows.sort(key=lambda e: (not _is_own(e), not e["name"].startswith("group-em"),
+        rows.sort(key=lambda e: (not _is_own(e), not roster_name(e).startswith("group-em"),
                                  e.get("vendor") not in (None, "claude"), bool(e.get("leg_mode"))))
-    return (_roster_name(rows[0]), rows[0]["sessionId"]) if rows else None
-
-
-def _roster_name(row: dict) -> str:
-    """The name a far box addresses `row` by: its minted Unimatrix roster name, never a session's display title."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from _unimatrix.protocol import minted_name
-
-    return minted_name(row) or row["name"]
+    if not rows:
+        return None
+    return (name or roster_name(rows[0]), rows[0]["sessionId"])
 
 
 def _digests(rows: Any) -> set:
@@ -202,12 +239,12 @@ def far_send_command() -> str:
             'exec "$PY" "$F" "$@"; fi; exec "$F" "$@"); s')
 
 
-def _windows_probe_command(addressed: str, name: str, text: str) -> str:
-    """Carry literal arguments across either Windows SSH login shell."""
+def _windows_probe_command(addresses: Any, text: str) -> str:
+    """Carry literal arguments across either Windows SSH login shell; `addresses` are tried in order until one sends."""
     def literal(value):
         return "'" + value.replace("'", "''") + "'"
 
-    recipients = ", ".join(literal(target) for target in dict.fromkeys((addressed, name)))
+    recipients = ", ".join(literal(target) for target in dict.fromkeys(addresses))
     script = f"""
 $root = $env:COORDINATOR_SETTINGS_HOME
 $new = Join-Path $HOME '.agent-coordinator-settings'
@@ -243,24 +280,30 @@ def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_rece
     `live_routes(member)` (None = no fallback) yields `(address, [ssh option, ...])` after a dial that failed
     before its command ran; the first redial that connects is the result, and a redial carries the options as
     `member["ssh_options"]`. `run_ssh(member, key, command)` -> CompletedProcess, dialling `member["alias"]`; `fetch_receipts(session_id,
-    since)` -> rows. The poll budget is `timeout / interval` receipts reads, never a clock deadline. With
-    `local_box` the target is addressed `<name>.<local_box>`: a far box that mirrors two same-named sessions
-    treats the bare name as ambiguous. `send_command` None runs `far_send_command()`."""
+    since)` -> rows. The poll budget is `timeout / interval` receipts reads, never a clock deadline. The target
+    is addressed by an ordered chain inside the one far command: `<name>.<local_box>` (a far box that mirrors
+    two same-named sessions treats the bare name as ambiguous), the bare name, `<repo>-<id>-<local_box>`, then
+    the session id; the first the far box resolves sends. `send_command` None runs `far_send_command()`."""
     box = member["box"]
     name, sid = target
     since = now() - 1
     baseline = _digests(fetch_receipts(sid, since))
-    addressed = f"{name}.{_fold(local_box)}" if local_box else name
+    # Legacy spellings first (the oldest published sender resolves only these), the session id last: a far
+    # router resolves a bare session id only for some vendors' rows. A far box may also know this box under
+    # another label (an address, `<box>-lan`), hence the bare name before the id.
+    addresses = list(dict.fromkeys([*([f"{name}.{_fold(local_box)}"] if local_box else []), name,
+                                    _listed_name(name, local_box), sid]))
+    addresses = [a for a in addresses if a]
     probe = new_probe(box)
     if send_command is None and _sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux").far_platform(box) == "win32":
-        command = _windows_probe_command(addressed, name, probe)
+        command = _windows_probe_command(addresses, probe)
     else:
         text = shlex.quote(probe)
         base = send_command or far_send_command()
-        command = f"{base} --to {shlex.quote(addressed)} {text}"
-        if addressed != name:
-            # A far box may know this box under another label (an address, `<box>-lan`): fall back to the bare name.
-            command += f" || {'s' if send_command is None else base} --to {shlex.quote(name)} {text}"
+        again = "s" if send_command is None else base
+        command = f"{base} --to {shlex.quote(addresses[0])} {text}"
+        for address in addresses[1:]:
+            command += f" || {again} --to {shlex.quote(address)} {text}"
     res = run_ssh(member, key, command)
     retried = False
     reached = None
@@ -463,16 +506,19 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
     missing = [n for n in sorted(required or ()) if n != _fold(local_box) and not any(_fold(m["box"]) == n for m in far)]
     for n in missing:
         print(f"{n}: missing (hop roster: required box is not enrolled)", file=out)
-    missing += run_gate(far, target, run_ssh=run_ssh or _ssh_runner(), fetch_receipts=fetch_receipts,
-                        route_for=route_for, out=out, required=required, send_command=a.send_command,
-                        timeout=a.timeout, interval=a.interval, sleep=sleep, local_box=local_box,
-                        live_routes=live_routes or _DEFAULT_LIVE_ROUTES)
-    if required is None and len(missing) < len(far):
-        missing = []
-    if missing:
-        print(f"inbound gate FAILED: no probe arrived from {', '.join(missing)}", file=sys.stderr)
-        return 1
-    return 0
+    probed = run_gate(far, target, run_ssh=run_ssh or _ssh_runner(), fetch_receipts=fetch_receipts,
+                      route_for=route_for, out=out, required=required, send_command=a.send_command,
+                      timeout=a.timeout, interval=a.interval, sleep=sleep, local_box=local_box,
+                      live_routes=live_routes or _DEFAULT_LIVE_ROUTES)
+    missing += probed
+    # One required far box that delivered passes the gate; the others (no control key, host down) stay printed.
+    delivered = any(b not in probed for b in (m["box"] for m in far) if required is None or _fold(b) in required)
+    if delivered or not missing:
+        if missing:
+            print(f"inbound gate: passed on a delivering box; missing required: {', '.join(missing)}", file=sys.stderr)
+        return 0
+    print(f"inbound gate FAILED: no probe arrived from {', '.join(missing)}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

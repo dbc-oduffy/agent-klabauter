@@ -884,6 +884,22 @@ def test_empty_prep_reasks_never_cover_errored_refused_or_whole_diff_preps():
         assert not str(result.get("halted", "")).startswith(EMPTY_PREP_HALT)
 
 
+_INCOMPLETE_PREP = {"product_files": 3, "slices": None}
+
+
+def test_incomplete_prep_reply_is_asked_again_once_and_recovers():
+    result = _run_prep_block_with_replies([_INCOMPLETE_PREP, _PARTITIONED_PREP])
+    assert "halted" not in result and "error" not in result
+    assert result["slices"] == _PARTITIONED_PREP["slices"] and result["calls"] == 2
+
+
+def test_incomplete_prep_reply_is_asked_again_only_once():
+    result = _run_prep_block_with_replies([_INCOMPLETE_PREP])
+    assert result["calls"] == 2
+    assert result["halted"].startswith(NO_SLICES_HALT)
+    assert "prep reply incomplete" in result["halted"]
+
+
 def test_prep_prompt_says_single_reviewer_ok_returns_one_whole_diff_slice():
     _, phases = _compose()
     assert "return exactly ONE slice spanning every product file" in phases[0][1]
@@ -1460,7 +1476,9 @@ def test_prep_in_wave_slice_agent_without_a_ratio_raises():
         _in_wave(plain)
 
 
-def _run_in_wave(prep_full: dict, rows: int, *, landed=None, fail_all=False, ratio_review=None, patch=None) -> dict:
+def _run_in_wave(
+    prep_full: dict, rows: int, *, landed=None, fail_all=False, ratio_review=None, patch=None, prelude: str = ""
+) -> dict:
     """Run the prep_in_wave wave block under node with every agent stubbed to return what the
     op would: the whole reply for a whole-diff agent, one group of slices for a slice agent."""
     import shutil
@@ -1491,6 +1509,7 @@ def _run_in_wave(prep_full: dict, rows: int, *, landed=None, fail_all=False, rat
         "const parallel = (fns) => Promise.all(fns.map(f => f()));\n"
         "(async () => { try { const _out = await (async () => {\n"
         + (f"const _landed = {json.dumps(landed)};\n" if landed is not None else "")
+        + prelude
         + body
         + "\n return { prep: _reviewPrep, wave: _reviewWave, verifyOnly: _verifyOnly, spawned: _spawned,"
         " delivery: _deliveryVerdict }; })();\n console.log(JSON.stringify({ ..._out, notRun: _waveNotRun }));\n"
@@ -1900,7 +1919,7 @@ def test_wave_prep_halt_preserves_a_verdict_and_exclusions_beside_a_terminal_err
 
 def test_wave_prep_halt_distinguishes_an_incomplete_reply_from_absence():
     result = _run_in_wave(_FULL, 4, landed=_LANDED, patch="() => ({ prep: { slices: [], error: null } })")
-    assert result["halted"] == NO_SLICES_HALT + " (prep reply incomplete: no verdict or error)"
+    assert result["halted"] == NO_SLICES_HALT + " (prep reply incomplete: no verdict or error after 1 retry)"
     assert result["prep"]["slices"] == []
 
 

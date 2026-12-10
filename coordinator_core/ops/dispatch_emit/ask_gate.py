@@ -896,12 +896,44 @@ def _xs_baton_is_own(repo_root: Path, sizing_rel: str, baton: str) -> bool:
 HALT_NOTHING_EXECUTABLE = "nothing-executable"
 
 
-def _nothing_executable_halt(repo_root: Path, plan_rel: str, incomplete: Sequence[str]) -> Optional[GateVerdict]:
+def _done_unlanded_execute(repo_root: Path, sizing_rel: str, resume: Any) -> bool:
+    """True when the halted predecessor of `resume` kept finished execute chunks (`kept.json`) that no commit landed."""
+    from coordinator_core.ops.dispatch_emit import phase_ledger
+    from coordinator_core.ops.dispatch_emit.halted_run import halted_ask_run_for, halted_run_to_resume
+
+    root = Path(repo_root)
+    try:
+        pred = resume.kept_run or halted_run_to_resume(root, sizing_rel) or halted_ask_run_for(root, sizing_rel)
+    except Exception:  # noqa: BLE001 -- an unresolvable predecessor is no evidence of done work
+        return False
+    return bool(pred and phase_ledger.derive(root, pred).get("execute"))
+
+
+def _em_owed_incomplete(repo_root: Path, plan_rel: str, incomplete: Sequence[str]) -> frozenset:
+    """Ids of `incomplete` rows the spine withholds because only the EM owes them; empty when the plan is unreadable."""
+    from coordinator_core.ops.dispatch_emit.spine_read import EM_OWNED_REASONS, read_spine
+
+    root = Path(repo_root)
+    try:
+        exclusions: list = []
+        read_spine(root / plan_rel, exclusions=exclusions, keep_coded=frozenset(incomplete))
+    except Exception:  # noqa: BLE001 -- an unreadable spine is the stage's refusal to name
+        return frozenset()
+    return frozenset(
+        e["id"] for e in exclusions
+        if e.get("reason") in EM_OWNED_REASONS and isinstance(e.get("id"), str) and e["id"] in set(incomplete)
+    )
+
+
+def _nothing_executable_halt(
+    repo_root: Path, plan_rel: str, incomplete: Sequence[str], *, done_unlanded: Any = None
+) -> Optional[GateVerdict]:
     """A `nothing-executable` halt when none of the bound plan's `incomplete` rows is dispatchable, else None.
 
     One in-process `read_spine`, the reader `ask_stage` uses, so the gate and the stage-time
     zero-dispatchable refusal agree. An unreadable plan, or a spine whose every exclusion is a memo
-    close, defers to the stage."""
+    close, defers to the stage. With `done_unlanded` (a callable: the halted run kept finished chunks no commit landed),
+    rows only the EM owes never halt: the run resumes past execute to the commit stage."""
     from coordinator_core.ops._path_guard import contained_path
     from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import own_gate_owners, provisioned_sibling_roots
     from coordinator_core.ops.dispatch_emit.memo_rows import memo_close_only
@@ -925,6 +957,11 @@ def _nothing_executable_halt(repo_root: Path, plan_rel: str, incomplete: Sequenc
     except Exception:  # noqa: BLE001 -- an unreadable spine is the stage's refusal to name
         return None
     dropped = [e for e in exclusions if e.get("id") in incomplete_ids]
+    if dropped and callable(done_unlanded) and done_unlanded():
+        from coordinator_core.ops.dispatch_emit.spine_read import EM_OWNED_REASONS
+
+        if all(e.get("reason") in EM_OWNED_REASONS for e in dropped):
+            return None
     named = "; ".join(f"{e['id']} ({e.get('reason')}: {e.get('detail') or ''})" for e in dropped)
     return _halt(
         HALT_NOTHING_EXECUTABLE,
@@ -1305,7 +1342,10 @@ def _arm_verdict(
         if landed_exit is not None:
             return landed_exit
         resume = _without_accepted_partial(repo_root, resume, run_id)
-        idle = _nothing_executable_halt(repo_root, resume.plan_rel, resume.incomplete)
+        idle = _nothing_executable_halt(
+            repo_root, resume.plan_rel, resume.incomplete,
+            done_unlanded=lambda: _done_unlanded_execute(repo_root, sizing_rel, resume),
+        )
         if idle is not None:
             return idle
     try:
@@ -1440,20 +1480,40 @@ def _resume_phases(repo_root: Path, sizing_rel: str, resume, resume_ledger: Opti
         pred = ledger.run_id
     pred = pred or resume.kept_run or halted_ask_run_for(root, sizing_rel)
     kind = ledger.halted if ledger is not None else None
-    if kind is None and pred:
+    marker = None
+    if pred and (kind is None or kind == "commit"):
         try:
             marker = _read(record_dir(root, pred))
         except ValueError:
             marker = None
-        kind = marker.get("halted") if marker else None
+        if kind is None:
+            kind = marker.get("halted") if marker else None
     landed = phase_ledger.derive(root, pred) if pred else {}
+    # A commit refused verdict-pin-stale judged other bytes: its review verdict is void, execute stays valid.
+    review_paths = None
+    if kind == "commit" and landed.get("execute"):
+        stale_paths = phase_ledger.verdict_pin_stale_paths(marker)
+        if stale_paths is not None:
+            kind = phase_ledger.VERDICT_PIN_STALE_HALT
+            review_paths = stale_paths
     # A refusal that kept executed chunks halted past the plan gate, at the review leg onward.
     if kind == "refusal" and landed.get("execute"):
         kind = "refusal_after_execute"
     # An execute-phase halt (or later) passed its plan gate: readiness of a refused plan is not its question.
-    past_plan_gate = kind == "refusal_after_execute" or phase_ledger.HALT_PHASE.get(kind or "unknown") == "execute"
+    past_plan_gate = kind == "refusal_after_execute" or phase_ledger.past_plan_gate(kind)
     # A refusal that kept a plan gate record is a plan-gate halt; any other refusal stays unmapped.
     refusal_at_plan_gate = kind == "refusal" and bool(landed.get("plan"))
+    # A halt past the plan gate whose every row is done (or owed only to the EM) resumes at the halted phase:
+    # the approved plan is carried, never re-planned, even when `kept.json` holds no plan-gate record.
+    done_chunks = set((landed.get("execute") or {}).get("chunks") or ())
+    if (
+        past_plan_gate and done_chunks and not pending and not landed.get("plan")
+        and all(i in done_chunks for i in set(resume.incomplete) - _em_owed_incomplete(root, resume.plan_rel, resume.incomplete))
+    ):
+        stood = {"plan": resume.plan_rel, "plan_sha256": None}
+        landed["plan"] = stood
+        landed["plan_review"] = {"plan": resume.plan_rel, "reviews": [], "coverage": None}
+        landed["plan_gate_rulings"] = {"plan": resume.plan_rel, "coverage": None}
     ready = None
     if landed.get("plan") and not pending and not past_plan_gate:
         ready = plan_ready(resume.plan_rel)
@@ -1469,7 +1529,10 @@ def _resume_phases(repo_root: Path, sizing_rel: str, resume, resume_ledger: Opti
     if resume_ledger and (resume_ledger.get(RESUME_LEDGER_NOTES_FIELD) or resume_ledger.get(RESUME_LEDGER_REVISED_FIELD)):
         revised.append("requirement")
     halt_kind = "plan_gate" if refusal_at_plan_gate else (kind or "unknown")
-    return phase_ledger.resume_phases(landed, halt_kind, revised, cleared=cleared)
+    phases = phase_ledger.resume_phases(landed, halt_kind, revised, cleared=cleared)
+    if review_paths and "execute" in phases["reuse"]:
+        phases["review_paths"] = review_paths
+    return phases
 
 
 def _delta_keeps_reviews(gate_record: Mapping, repo_root: Path, plan_rel: str) -> bool:

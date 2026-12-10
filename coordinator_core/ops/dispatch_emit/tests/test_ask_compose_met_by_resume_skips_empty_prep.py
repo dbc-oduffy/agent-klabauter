@@ -106,7 +106,6 @@ def test_all_blocking_rows_met_skips_review_names_the_shas_and_leaves_the_rejudg
         (["R1"], {}, _EMPTY_PREP),
         (["R1", "R2"], {"R1": _SHA_A}, _EMPTY_PREP),
         (["R1"], {"R1": _SHA_A}, {**_EMPTY_PREP, "error": "prep refused"}),
-        (["R1"], {"R1": _SHA_A}, None),
         ([], {"R1": _SHA_A}, _EMPTY_PREP),
         (["R1"], {"R1": _SHA_A}, {**_EMPTY_PREP, "product_files": 2}),
         (["R1"], {"R1": _SHA_A}, {**_EMPTY_PREP, "slices": [{"id": "s", "files": ["a.py"]}]}),

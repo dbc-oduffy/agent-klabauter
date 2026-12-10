@@ -1756,10 +1756,19 @@ def _journal_own_delta(root: Path, head, path: str, journaled: list, post_raw: b
         old = e.get("old", "").encode("utf-8").replace(b"\r\n", b"\n")
         return not old or old not in worktree  # a deletion is held once its old text is gone
 
-    applied = [e for e in journaled if _held(e)]
     head_raw = head.head_bytes(path) if head.entry(path) is not None else None
     if head.entry(path) is not None and head_raw is None:
         return None
+    # Trap: an edit a later edit of the same text superseded is not held, yet the later edit's old text is its new
+    # text; dropping it breaks the chain. The whole journal wins when it applies and no unheld edit survives in it.
+    full = own_edit_journal.replay(head_raw, journaled, root=root, path=path)
+    if full is not None and all(
+        _held(e) or (e.get("old", "").encode("utf-8").replace(b"\r\n", b"\n") in full if not e.get("new") else
+                     e.get("new", "").encode("utf-8").replace(b"\r\n", b"\n") not in full)
+        for e in journaled
+    ):
+        return full
+    applied = [e for e in journaled if _held(e)]
     return own_edit_journal.replay(head_raw, applied, root=root, path=path)
 
 

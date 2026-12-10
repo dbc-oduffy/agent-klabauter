@@ -189,7 +189,11 @@ def live_run_ids(session_id: str, root: str) -> list:
                     if wrd._landed(Path(root), engine_id):
                         _LANDED.add(key)
                         continue
-                    skip = bool(wrd._halted(Path(root), engine_id))
+                    from coordinator_core.ops.dispatch_emit import live_run_index
+
+                    skip = bool(wrd._halted(Path(root), engine_id)) or live_run_index.run_landed_by_hand(
+                        Path(root), engine_id
+                    )
                     _VERDICTS[key] = (stamp, skip)
                 if skip:
                     continue

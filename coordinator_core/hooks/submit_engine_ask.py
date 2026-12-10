@@ -4255,6 +4255,16 @@ def _record_refire(rd: Path, script, kind: str, composed_by: Optional[str]) -> N
         pass
 
 
+def _bind_launcher_id(root: Path, run_id: str, launcher_id: str) -> None:
+    """Name `launcher_id` on the run token this launcher's hook holds, so its child emit is not refused as a second launcher. Never raises."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    try:
+        run_token.bind_launcher(root, run_id, launcher_id)
+    except (OSError, ValueError):
+        pass
+
+
 def _mint_resume_parent(root: Path, run_id: str) -> None:
     """Best-effort run-parent record for a launcher-resumed run so `workflow.revise` accepts its id; an
     OSError or a conflicting record never blocks the resume."""
@@ -4436,10 +4446,13 @@ def _resume_route(
             if _resubmitted_as(root, halted_id, sizing_rel)
             else f" If its run is dead, release its token: {_release_call(halted_id)}."
         )
-        first = hrr.latest_launcher(rd)
-        by = f" (launcher {first['script_path']})" if first else ""
+        try:
+            first = hrr.latest_launcher(rd)
+        except (OSError, ValueError):
+            first = None
+        named = f" (launcher script: {first['script_path']})" if first else ""
         return _refuse(
-            f"Run {halted_id} is live{by}; a second launcher is not started. Wait for its completion notification.{release}"
+            f"Run {halted_id} is live{named}; a second launcher is not started. Wait for its completion notification.{release}"
         ), None
     from coordinator_core.ops.dispatch_emit import resume_gate
 
@@ -4449,8 +4462,23 @@ def _resume_route(
         if "takeover" in gate_input and not (isinstance(gate_args, dict) and "takeover" in gate_args):
             gate_args = {**(gate_args if isinstance(gate_args, dict) else {}), "takeover": gate_input["takeover"]}
         resume_gate.gate_resume(root, halted_id, session_id or None, gate_args, sizing_rel)
+        if session_id:
+            from coordinator_core.ops.dispatch_emit import resume_refusal_backoff
+
+            resume_refusal_backoff.clear(Path(root), halted_id, session_id)
     except resume_gate.ResumeRefused as exc:
         if not _fresh_flag(payload.get("tool_input") or {}):
+            if session_id and exc.reason == resume_gate.REFUSE_FOREIGN_DRIVER:
+                import time
+
+                from coordinator_core.ops.dispatch_emit import resume_refusal_backoff as backoff
+
+                if backoff.capped(Path(root), halted_id, session_id, time.time()):
+                    return _refuse(
+                        f"Run {halted_id}: resume refused {backoff.REFUSAL_REPEAT_CAP} times for this session in the last hour; "
+                        f"{backoff.CAPPED_MARK}. Pass `takeover: {{reason}}` (`args.takeover` of a Workflow call) or `args.fresh: true`."
+                    ), None
+                backoff.note_refusal(Path(root), halted_id, session_id)
             return _refuse(_takeover_hint(str(exc))), None
         if exc.reason not in (resume_gate.REFUSE_FOREIGN_DRIVER, resume_gate.REFUSE_CANCELLED):
             # Trap: the gate's refusal names `args.fresh` as its remedy; refusing a fresh refire here loops.
@@ -4571,16 +4599,17 @@ def _resume_route(
             spawn = "failed"
     from coordinator_core.ops.dispatch_emit.fan_launcher import LaunchChild
 
-    emit_params = {**params, "target_root": str(root)}
+    parent_id = f"resume-{halted_id}-{uuid.uuid4().hex[:6]}"
+    emit_params = {**params, "target_root": str(root), "launcher_id": parent_id}
     if _run_script_holds_reader(root, halted_id):
         emit_params["reserved_run_id"] = halted_id
     child = LaunchChild(run_id=halted_id, sizing_rel=sizing_rel, emit_params=emit_params)
-    parent_id = f"resume-{halted_id}-{uuid.uuid4().hex[:6]}"
     try:
         script = (launch or _default_launch)(root, parent_id, [child], session_id)
     except Exception as exc:  # the launcher's refusal text is the whole message
         return _refuse(f"The engine wrote no launcher: {exc}"), None
     _ensure_launcher_run_token(root, halted_id, sizing_rel, session_id)
+    _bind_launcher_id(root, halted_id, parent_id)
     if call_specific and _spent_after_ensure(root, halted_id):
         # A call carrying `writes` recomposes the run, and a recomposed gate refuses a run whose token is not live;
         # retire the halt so the plain emit below mints a fresh run id and token.
@@ -4659,6 +4688,10 @@ def _durable_refusal(payload: Mapping[str, Any], envelope: dict, deadline: Optio
         return envelope
     full = str(hso.get("permissionDecisionReason") or "")
     if not full:
+        return envelope
+    from coordinator_core.ops.dispatch_emit.resume_refusal_backoff import CAPPED_MARK
+
+    if CAPPED_MARK in full and "resume refused" in full:
         return envelope
     if deadline is None:
         deadline = time.monotonic() + _ENVELOPE_GRACE_S

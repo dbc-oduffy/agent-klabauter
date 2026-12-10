@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
 from coordinator_core.ops._path_guard import contained_path, safe_id
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import (
+    ALL_LANDED_HALT_KIND,
+    LEDGER_HALT_KIND,
+    RUN_DIR_ROOT,
+    UNCLAIMED_ROWS_HALT_KIND,
+    record_dir,
+)
 
 PHASES = (
     "gate",
@@ -41,9 +47,22 @@ DEPENDS = {
     "commit": ("criterion",),
 }
 
+#: Synthetic halt kind of a `commit` halt refused `verdict-pin-stale` (land_run.VERDICT_PIN_STALE).
+VERDICT_PIN_STALE_HALT = "verdict_pin_stale"
+_VERDICT_PIN_REFUSED = "verdict-pin-stale"
+_VERDICT_PIN_REASON_PREFIX = "verdict-pin-stale:"
+#: The lead-in `terminal_commit_review.verdict_pin_refusal` writes before the paths.
+_VERDICT_PIN_PATHS_MARKER = "re-review only: "
+
+# Twin of review_mint.execute_review.NO_SLICES_HALT (this leaf cannot import it); a test pins equality.
+NO_SLICES_HALT_PREFIX = "review prep returned no slices"
+#: Synthetic halt kind of a free-text halt starting with NO_SLICES_HALT_PREFIX; see `halt_kind_of`.
+REVIEW_NO_SLICES_HALT = "review_no_slices"
+
 #: halt kind -> the phase that halted. An unlisted kind invalidates every phase.
 HALT_PHASE = {
     "review_blocked": "review",
+    REVIEW_NO_SLICES_HALT: "review",
     "review_floor": "review",
     "test_infra_failure": "test",
     "footprint_gap": "execute",
@@ -60,6 +79,37 @@ HALT_PHASE = {
     # frozen footprint cannot hold the fix, so only a replan (plan phase on) mints the rows that can.
     "premise_widened": "plan",
     "outside_footprint": "plan",
+    # Post-approval kinds the writers emit; each literal is pinned to its writer's constant in test_phase_ledger.
+    # Stage leg: the plan is approved, execute has not landed.
+    "stage_agent_refused": "execute",
+    "stage_pending_unresolved": "execute",
+    "staged_stall": "execute",
+    # Verify leg, test side.
+    "test_verdict_empty": "test",
+    "test_indeterminate": "test",
+    "test_leg_over_budget": "test",
+    "tests_not_run": "test",
+    "test_runner_undeclared": "test",
+    "test_relay_invalid": "test",
+    "test_relay_hook_denied": "test",
+    "uncommitted_foreign_dependency": "test",
+    "run_owned_collection_failure": "test",
+    "guard_refused": "test",
+    "co_tenant_wait": "test",
+    "co_tenant_cycle": "test",
+    "co_tenant_dependency": "test",
+    # Verify leg, criterion side, and the ledger checks that follow it.
+    "verify_reply_missing": "criterion",
+    LEDGER_HALT_KIND: "criterion",
+    ALL_LANDED_HALT_KIND: "criterion",
+    UNCLAIMED_ROWS_HALT_KIND: "criterion",
+    # Commit leg.
+    "commit": "commit",
+    "commit_stage": "commit",
+    "completion-gate": "commit",
+    # Synthetic: `ask_gate._resume_phases` derives it from a `commit` marker whose refusal is verdict-pin-stale
+    # plus landed execute; the review judged other bytes, so review reruns and execute is reused.
+    VERDICT_PIN_STALE_HALT: "review",
 }
 
 #: A revise-changed input -> the first phase that consumes it. An unlisted input invalidates every phase.
@@ -88,6 +138,15 @@ def _dependents(phase: str) -> set:
     return out
 
 
+def halt_kind_of(halted: object) -> object:
+    """The HALT_PHASE key of a `halted` value: a free-text no-slices halt maps to REVIEW_NO_SLICES_HALT.
+
+    Every other value is returned unchanged. Every HALT_PHASE lookup goes through it; `resume.halted` stays verbatim."""
+    if isinstance(halted, str) and halted.startswith(NO_SLICES_HALT_PREFIX):
+        return REVIEW_NO_SLICES_HALT
+    return halted
+
+
 def invalidated(halt_kind: Optional[str], revised: Iterable[str] = ()) -> frozenset:
     """The halted phase, its transitive dependents, and the phases a revise's changed inputs feed.
 
@@ -95,7 +154,7 @@ def invalidated(halt_kind: Optional[str], revised: Iterable[str] = ()) -> frozen
     every phase: a safe full pass."""
     out: set = set()
     if halt_kind is not None:
-        phase = HALT_PHASE.get(halt_kind)
+        phase = HALT_PHASE.get(halt_kind_of(halt_kind))
         if phase is None:
             return frozenset(PHASES)
         out |= _dependents(phase)
@@ -105,6 +164,38 @@ def invalidated(halt_kind: Optional[str], revised: Iterable[str] = ()) -> frozen
             return frozenset(PHASES)
         out |= _dependents(phase)
     return frozenset(out)
+
+
+def past_plan_gate(halt_kind: Optional[str]) -> bool:
+    """True when the halt landed at `execute` or later, so the approved plan stands.
+
+    An unmapped or None kind is False: nothing proves the plan gate passed."""
+    phase = HALT_PHASE.get(halt_kind_of(halt_kind)) if isinstance(halt_kind, str) else None
+    return phase is not None and PHASES.index(phase) >= PHASES.index("execute")
+
+
+def verdict_pin_stale_paths(marker: object) -> Optional[list]:
+    """The drifted paths of a verdict-pin-stale commit refusal in a halt marker, else None.
+
+    None: the marker is not a verdict-pin-stale halt. A list: it is one, and the list names the files to
+    re-review. An empty list means the paths are unreadable (a truncated `...` list, no marker text, a
+    non-string entry): the caller re-reviews everything, never nothing. A structured `refused` plus
+    `refused_paths` wins over the `reason` text."""
+    if not isinstance(marker, Mapping):
+        return None
+    reason = marker.get("reason") if isinstance(marker.get("reason"), str) else ""
+    structured = marker.get("refused") == _VERDICT_PIN_REFUSED
+    if not structured and not reason.startswith(_VERDICT_PIN_REASON_PREFIX):
+        return None
+    entries = marker.get("refused_paths") if structured else None
+    if isinstance(entries, list) and entries:
+        paths = [e.get("path") if isinstance(e, Mapping) else e for e in entries]
+        return paths if all(isinstance(p, str) and p for p in paths) else []
+    _, sep, tail = reason.partition(_VERDICT_PIN_PATHS_MARKER)
+    if not sep or tail.rstrip().endswith("..."):
+        return []
+    paths = [p.strip() for p in tail.split(",")]
+    return paths if all(paths) else []
 
 
 def _run_dirs(repo_root: Path, run_id: str) -> list:

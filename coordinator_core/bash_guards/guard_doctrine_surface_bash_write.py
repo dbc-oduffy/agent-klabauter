@@ -3632,17 +3632,12 @@ def _levelled_deny(
     return record if leveled == envelope else leveled
 
 
-#: The two launcher prefixes ``ask_compose._measured_instruction_js`` emits (bash
-#: and PowerShell), spelled out here rather than imported so the guard stays
-#: free of the dispatch_emit package; a drift test renders both from the source.
+#: The bash launcher prefix ``ask_compose._measured_instruction_js`` emits, spelled out here rather than
+#: imported so the guard stays free of the dispatch_emit package; a drift test renders it from the source.
+#: The Windows form is the resolved settings-home path (`_native_measured_rev_prefix`).
 _MEASURED_REV_INVOKE_PREFIXES = tuple(
-    prefix
+    '"${COORDINATOR_SETTINGS_HOME:-$HOME/' + name + '}/bin/coordinator-invoke"'
     for name in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
-    for prefix in (
-        '"${COORDINATOR_SETTINGS_HOME:-$HOME/' + name + '}/bin/coordinator-invoke"',
-        "& (Join-Path $(if ($env:COORDINATOR_SETTINGS_HOME) { $env:COORDINATOR_SETTINGS_HOME } "
-        "else { Join-Path $HOME '" + name + "' }) 'bin/coordinator-invoke.exe')",
-    )
 )
 #: Operand forms the engine emits: a run of single-quoted spans (PowerShell
 #: ``''`` and bash ``'"'"'`` escapes both decompose into these), or a bare path.
@@ -3653,6 +3648,12 @@ _MEASURED_REV_TAIL_RE = re.compile(
 )
 
 
+def _native_measured_rev_prefix() -> str:
+    from coordinator_core._settings_home import settings_home_selection
+
+    return settings_home_selection().root.as_posix() + "/bin/coordinator-invoke.exe"
+
+
 def _is_engine_measured_rev_invoke(cmd: str) -> bool:
     """Is ``cmd`` exactly the ``dispatch.measured_rev`` invoke the engine tells
     its test-leg runner to run: a fixed launcher prefix, the op, one
@@ -3661,7 +3662,7 @@ def _is_engine_measured_rev_invoke(cmd: str) -> bool:
     run's declared paths is data here; any chaining, redirect or extra word
     falls out of this shape and is judged by the full predicate."""
     text = cmd.strip()
-    for prefix in _MEASURED_REV_INVOKE_PREFIXES:
+    for prefix in _MEASURED_REV_INVOKE_PREFIXES + (_native_measured_rev_prefix(),):
         if text.startswith(prefix):
             return _MEASURED_REV_TAIL_RE.fullmatch(text, len(prefix)) is not None
     return False

@@ -2061,9 +2061,11 @@ _OVERLAID_NOTE_CAP = 8
 
 
 def _own_worktree_files(root: Path, run_id: str) -> list:
-    """The run's own write-set paths that are files inside the worktree; [] when the write record is unreadable."""
+    """The run's own write-set paths, plus its resumed chain's recorded paths still at their recorded bytes, that are
+    files inside the worktree; [] when the write record is unreadable. A chain path is the lineage's delta: it
+    reaches the mirror as tree bytes, so the dirty-import check never calls it absent."""
     try:
-        owned = dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id)])
+        owned = dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id), *sorted(_chain_own_paths(root, run_id))])
     except (OSError, ValueError):  # an unreadable write record overlays nothing; any other error is a bug and surfaces
         return []
     wanted = []

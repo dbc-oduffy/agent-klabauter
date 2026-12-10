@@ -373,6 +373,7 @@ def is_steering_or_read_only(cmd: str) -> bool:
 
 
 _PATH_TOKEN_SPLIT_RE = re.compile(r"[\s'\"()|;&=,{}]+")
+_URL_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> List[Any]:
@@ -386,7 +387,8 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
         return []
     tokens = redirect_targets(cmd)
     if "<<" in cmd or _interpreter_body_write(cmd):
-        tokens.extend(_PATH_TOKEN_SPLIT_RE.split(cmd))
+        # invariant: a `scheme://` token (gs://, s3://, https://) names a remote object, never an in-repo file.
+        tokens.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(cmd) if not _URL_TOKEN_RE.match(t.lstrip("<>&|")))
     seen = {t.abs_path for t in found}
     out: List[Any] = []
     for raw in tokens:

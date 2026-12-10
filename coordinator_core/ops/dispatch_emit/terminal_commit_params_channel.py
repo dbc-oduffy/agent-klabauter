@@ -455,6 +455,22 @@ def materialize(path: Path, params: dict) -> bool:
     return True
 
 
+def token_admitted(repo_root: object, run_id: object, token: object, script_path: object) -> bool:
+    """True when `token` is one this run minted for `script_path`: a halted or retired own token, a spent receipt,
+    or a refire's token under the launcher script the run's newest refire started.
+
+    The one predicate the params writer (`materialize_from_prompt`) and the commit guard's existing-file read
+    (`block_subagent_commit._prompt_sourced_params_admit_leg`) share, so neither can admit what the other refuses.
+    Read-only; another run's token, a forged one or any other script never match.
+    """
+    root = str(repo_root)
+    return bool(
+        run_token.halt_own_token(root, run_id, token, script_path)
+        or run_token.spent_receipt(root, run_id, token, script_path) is not None
+        or run_token.refire_own_token(root, run_id, token, script_path)
+    )
+
+
 def materialize_from_prompt(repo_root: object, prompt: object) -> tuple[Optional[Path], Optional[str]]:
     """Write the run's params file from `prompt`'s params block; (written_path, None) or (canonical_or_None, leg).
 
@@ -470,8 +486,7 @@ def materialize_from_prompt(repo_root: object, prompt: object) -> tuple[Optional
     if canonical is None:
         return None, "params-path"
     rid, tok, script = params["run_id"], params["run_token"], params["script_path"]
-    root = str(repo_root)
-    if not (run_token.halt_own_token(root, rid, tok, script) or run_token.spent_receipt(root, rid, tok, script) is not None):
+    if not token_admitted(repo_root, rid, tok, script):
         return canonical, "params-token"
     if not materialize(canonical, params):
         return canonical, "params-write"
