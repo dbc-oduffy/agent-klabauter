@@ -12948,6 +12948,7 @@ def _finish_script(
 
 
 _RESIDUAL_MIN_BODY_BYTES = 70
+_STAGED_READER_DECL = "const _readStagedPrompt = "
 #: A run carrying a staged-prompt pointer sentence stays inline: the pointer is what the agent reads.
 _RESIDUAL_POINTER_MARK = ".md in full and follow it as the rest of this brief."
 
@@ -12992,9 +12993,12 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
     or command is split across the file. A run occurring more than once is left to the fragment hoist."""
     edits: list[tuple[int, int, str]] = []
     meta_end = max(script.find(ASK_MANIFEST_MARKER), 0)
+    # invariant: the staged-prompt reader's own declaration is never staged; a pointer there makes the reader call itself.
+    reader = script.find(_STAGED_READER_DECL)
+    reader_end = script.find("\n", reader) if reader >= 0 else -1
     for run in literal_runs(script):
         start, end = run[0][0], run[-1][1]
-        if start < meta_end:
+        if start < meta_end or (reader >= 0 and reader <= start and (reader_end < 0 or start < reader_end)):
             continue
         texts = [_decode_literal(script[s + 1 : e - 1]) for s, e in run]
         if any(t is None for t in texts) or (len(run) > 1 and script[end : end + 1] in (".", "[", "(")):
