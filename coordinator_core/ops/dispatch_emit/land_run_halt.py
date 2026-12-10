@@ -1029,6 +1029,27 @@ def _land(
         own_differ, own_gone = _differs(root, written_entries, run_written)
         own_changed = own_differ | own_gone
     _withhold_run_dirt(withheld, run_written, own_changed, set(paths) | set(deleted))
+    own_delta_reply: dict = {}
+    if (root / record_dir_rel).is_dir():
+        from coordinator_core.ops.dispatch_emit.halted_record_commit import (
+            _kept_paths,
+            _record_withheld_own_delta,
+            own_delta_receipt_reply,
+        )
+
+        own_delta_written: list = []
+        try:
+            own_delta_error = _record_withheld_own_delta(
+                root, record_dir_rel, withheld, own_delta_written, run_id,
+                kept=_kept_paths(root, record_dir_rel),
+                own=sorted(own_changed - set(paths) - set(deleted)),
+            )
+        except Exception as exc:
+            own_delta_error = f"write error: {exc}"
+        own_delta_reply = own_delta_receipt_reply(
+            own_delta_written[0] if own_delta_written else "", written=bool(own_delta_written),
+            write_error=own_delta_error, committed=False,
+        )
     from coordinator_core.ops.dispatch_emit.halted_record_eviction import plan_tree_eviction
 
     eviction = plan_tree_eviction(
@@ -1041,7 +1062,7 @@ def _land(
         return {
             "committed": False, "sha": None, "nothing_to_commit": True,
             **({"withheld": withheld} if withheld else {}), **peer_held_by,
-            **baton_reply, **code_writes, **base,
+            **baton_reply, **code_writes, **own_delta_reply, **base,
         }
 
     land_deadline.check("land_run_halt._land.commit")
@@ -1102,7 +1123,7 @@ def _land(
             blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=root),
         )
     except NothingToCommit:
-        return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **base}
+        return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **base}
     except CommitRefused as exc:
         raced_owner = peer_merge_hold.peer_merge_open(root, run_id)
         if raced_owner is not None:
@@ -1122,4 +1143,4 @@ def _land(
     out["run_artifacts"] = {"landed": sorted(paths + deleted), "withheld": withheld}
     if withheld:
         out["withheld"] = withheld
-    return {**out, "paths": paths + deleted, **code_writes, **base}
+    return {**out, "paths": paths + deleted, **code_writes, **own_delta_reply, **base}

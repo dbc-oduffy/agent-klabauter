@@ -37,10 +37,15 @@ def _ue_route_of(root: Path) -> Optional[dict]:
     return None if isinstance(route, str) else route
 
 
-def research_eligibility(root: Path, research: Mapping[str, Any]) -> Eligibility:
-    """Eligibility of the `research` block at repo `root`; raises ValueError as `research_shape.shape` does on an invalid block."""
+def web_restricted(topic: str) -> bool:
+    """Whether the UE no-web rule applies to research on `topic`: an Unreal topic, or no topic text at all (restricted, as before)."""
+    return not topic.strip() or _ue_route.topic_is_ue(topic)
+
+
+def research_eligibility(root: Path, research: Mapping[str, Any], topic: str = "") -> Eligibility:
+    """Eligibility of the `research` block at repo `root` for research on `topic` (the ask, intent and question text); raises ValueError as `research_shape.shape` does on an invalid block."""
     shape = research_shape.shape(research)
-    pipelines = eligible_pipelines(shape, _ue_route_of(root))
+    pipelines = eligible_pipelines(shape, _ue_route_of(root) if web_restricted(topic) else None)
     dropped = [p for p in shape["pipelines"] if p not in pipelines]
     if pipelines:
         return {"eligible": True, "pipelines": pipelines, "dropped": dropped, "reason": "", "fallback_route": None}

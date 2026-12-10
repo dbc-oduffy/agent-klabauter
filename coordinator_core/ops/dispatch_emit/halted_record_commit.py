@@ -1844,8 +1844,15 @@ def _record_withheld_own_delta(
 
     baseline = halted_hunk_attribution._baseline(root, run_id) or {}
     journal = own_edit_journal.entries(root / record_dir_rel)
+    own = list(own)
+    landing = {halted_hunk_attribution._norm(p) for p in paths if isinstance(p, str)}
+    own_probe = HeadView(root, [p for p in own if isinstance(p, str)])
+    own_dirty = {
+        p for p in own_probe.candidate_paths
+        if halted_hunk_attribution._norm(p) not in landing and own_probe.worktree_differs(p)
+    }
     candidates = run_artifacts.split_run_state(
-        [p for p in sorted({*withheld, *kept}) if isinstance(p, str)]
+        [p for p in sorted({*withheld, *kept, *own_dirty}) if isinstance(p, str)]
     )[0]
     from coordinator_core.ops.dispatch_emit.sibling_claims import SIBLING_WITHHELD_REASON
 

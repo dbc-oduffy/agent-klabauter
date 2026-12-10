@@ -41,7 +41,7 @@ from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_route
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs, ResearchRouteIneligible,
 )
-from coordinator_core.ops.dispatch_emit.research_eligibility import FALLBACK_ROUTE, NO_PIPELINE_REASON, eligible_pipelines
+from coordinator_core.ops.dispatch_emit.research_eligibility import FALLBACK_ROUTE, NO_PIPELINE_REASON, eligible_pipelines, web_restricted
 
 __all__ = ["bind_seed_briefs", "REPO_PIPELINE", "REPO_COMPARE_PIPELINE", "bind_repo_targets", "compare_output", "ASK_FILE", "BRIEF_FILE", "CORPUS_DEFAULT_LISTS", "LIST_KEY_SHAPES", "corpus_default_lists", "list_key_refusals", "MAX_SLUG_LEN", "multi_ask_preamble", "normalize_scout_questions", "notebook_slot_map", "notebooks_roster", "probe_allowlist", "ask_digest", "run_id_for", "WEBSEARCH_BUDGET", "live_research_runs", "websearch_budget_warning", "bind_context", "bind_output_paths", "claims_output", "gate_notebooklm", "halt_legs", "scout_slugs", "segments_for", "write_ask", "research_block"]
 
@@ -380,11 +380,13 @@ def _normalize_target(
     allowlist: Mapping[str, bool] | None,
     ue: Optional[Mapping] = None,
     ue_unroutable: bool = False,
+    ue_web: bool = True,
 ) -> tuple[rc.ScoutTarget | None, str]:
     """One target entry as a `ScoutTarget` and "", or None and the refusal.
 
     With `ue` (a UE repo's route) a web target is the UE target; the UE target is refused without it.
     With `ue_unroutable` (a UE repo whose route cannot resolve) the UE target is admitted and a web target stays web.
+    With `ue_web` false (a non-Unreal topic) a web target stays web under `ue`.
     """
     target, ref = _split_entry(entry)
     if not isinstance(target, str) or not isinstance(ref, str):
@@ -396,7 +398,7 @@ def _normalize_target(
     if target in ("web", rc.UE_SOURCE):
         if ref:
             return None, f"a {target} target takes no ref"
-        return {"target": rc.UE_SOURCE if ue else target, "ref": ""}, ""
+        return {"target": rc.UE_SOURCE if ue and ue_web else target, "ref": ""}, ""
     if target == "repo":
         path = Path(ref) if ref and Path(ref).is_absolute() else root / ref
         if not ref.strip() or not path.exists():
@@ -418,6 +420,8 @@ def normalize_scout_questions(
 ) -> list[rc.ScoutQuestion]:
     """Each question as a `ScoutQuestion`: a str is one web target; a mapping is validated.
 
+    In a UE repo the default and web target become the UE target only for a question whose text is an Unreal topic or empty (`web_restricted`).
+
     In a UE repo whose route cannot resolve (`ue_route_state`) each UE target (a bare question's, or an
     explicit `unreal` one) is dropped and appended to `skipped` (question number, target, reason, remedy),
     a question left with no target going whole; the call refuses when a UE target has `need: required`
@@ -433,12 +437,14 @@ def normalize_scout_questions(
     out: list[rc.ScoutQuestion] = []
     reasons: list[str] = []
     ue, unroutable = ue_route_state(root)
-    default_target = rc.UE_SOURCE if ue or unroutable else rc.DEFAULT_SCOUT_TARGET
     pending: list[rc.SkippedTarget] = []
     for index, raw in enumerate(questions):
         label = f"scout question {index + 1}"
+        qtext = raw if isinstance(raw, str) else raw.get("text") if isinstance(raw, Mapping) else None
+        ue_q = web_restricted(qtext if isinstance(qtext, str) else "")
+        default_target = rc.UE_SOURCE if (ue or unroutable) and ue_q else rc.DEFAULT_SCOUT_TARGET
         if isinstance(raw, str):
-            if unroutable:
+            if unroutable and ue_q:
                 pending.append(_skipped(index, rc.UE_SOURCE, unroutable))
             else:
                 out.append({"text": raw, "targets": [{"target": default_target, "ref": ""}]})
@@ -468,7 +474,7 @@ def normalize_scout_questions(
                 reasons.append(f"{label} need {need!r} is not one of {', '.join(rc.TARGET_NEEDS)}")
                 bad = True
                 continue
-            normal, reason = _normalize_target(root, entry, allowlist, ue, bool(unroutable))
+            normal, reason = _normalize_target(root, entry, allowlist, ue, bool(unroutable), ue_q)
             if normal is None:
                 reasons.append(f"{label} {reason}")
                 bad = True
@@ -1122,6 +1128,7 @@ def segments_for(
     seed_briefs: Mapping[str, str] | None = None,
     gap_briefs: Mapping[str, str] | None = None,
     ue_route: Mapping[str, str] | None = None,
+    topic: str = "",
 ) -> list[tuple[str, PipelineInputs]]:
     """One `(pipeline, PipelineInputs)` per manifest in `shape["pipelines"]`, in order.
 
@@ -1138,7 +1145,10 @@ def segments_for(
     `seed_briefs` binds that brief in place of `brief_rel`; one in `gap_briefs` binds that brief
     over both. With `ue_route` (a UE repo's route) the `web` pipeline is dropped, and the unblock
     roster's specialist is the route's agent in place of the web one; a shape left with no pipeline is refused.
+    `ue_route` applies only when `web_restricted(topic)`: a non-Unreal `topic` keeps the web pipeline in a UE repo.
     """
+    if not web_restricted(topic):
+        ue_route = None
     seed_briefs = {**(seed_briefs or {}), **(gap_briefs or {})}
     shaped_flags = shape.get("flags") or {}
     segments: list[tuple[str, PipelineInputs]] = []

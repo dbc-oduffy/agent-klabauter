@@ -248,6 +248,9 @@ def test_nothing_changed_commits_nothing(repo):
 
     assert out["committed"] is False and out["nothing_to_commit"] is True
     assert _git(repo, "rev-parse", "HEAD") == head
+    assert "withheld_own_delta" not in out and "withheld_own_delta_receipt" not in out
+    assert not [n for n in _git(repo, "ls-tree", "-r", "--name-only", "HEAD").split() if n.endswith("withheld-own-delta.json")]
+    assert not (repo / RECORD_DIR_ROOT / RUN / "withheld-own-delta.json").exists()
 
 
 @pytest.mark.deliberate_wall_clock(reason="bounds a stalled sibling status write that must not hold the landing past its deadline")

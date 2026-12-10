@@ -2177,6 +2177,9 @@ def _research_route_setup(
             seed_briefs=seed_briefs,
             gap_briefs=gap_briefs,
             ue_route=research_emit.ue_route_state(root)[0],
+            topic="\n".join(
+                [str(ask or ""), sizing_intent, *(q["text"] if isinstance(q, dict) else str(q) for q in questions)]
+            ),
         )
     except ResearchRouteIneligible as ineligible:
         from coordinator_core.ops.dispatch_emit.sizing_fire import SizingHandBack

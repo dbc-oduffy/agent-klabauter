@@ -443,6 +443,38 @@ def test_shell_write_to_a_memo_outbox_draft_is_admitted_and_product_py_is_denied
     assert _denied(_run(root, _heredoc(str(root / "coordinator_core" / "zz.py"))))
 
 
+def test_shell_write_to_state_cross_repo_is_admitted(undirected) -> None:
+    root, _ = undirected
+    draft = str(root / "state" / "cross-repo" / "outbox" / "x.md")
+    assert _run(root, _heredoc(draft)) is None
+    assert _run(root, "printf x >> state/cross-repo/outbox/x.md") is None
+
+
+@pytest.mark.parametrize("dest", [".coordinator-local/memo-outbox/m.md", "state/cross-repo/outbox/m.md"])
+def test_memo_drafting_body_naming_product_paths_is_admitted(undirected, dest) -> None:
+    root, _ = undirected
+    body = "see coordinator_core/foo.py and python -c write\n"
+    assert _run(root, _heredoc(str(root / dest), body)) is None
+    cmd = f"python3 - > {dest} <<'EOF'\nimport sys; sys.stdout.write('see coordinator_core/foo.py')\nEOF"
+    assert _run(root, cmd) is None
+
+
+def test_product_writes_beside_or_without_a_memo_target_stay_denied(undirected) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, "printf x >> pkg/mod.py"))
+    assert _denied(_run(root, "printf x >> state/cross-repo/o.md && printf x >> pkg/mod.py"))
+    body_write = "python3 - <<'EOF'\nopen('pkg/mod.py','w').write('y')\nEOF"
+    assert _denied(_run(root, body_write))
+
+
+def test_a_nested_state_cross_repo_exempts_nothing(undirected, tmp_path: Path) -> None:
+    root, _ = undirected
+    assert hook._is_cross_repo_state(str(root / "state" / "cross-repo" / "x.md"))
+    assert not hook._is_cross_repo_state(str(root / "pkg" / "state" / "cross-repo" / "x.py"))
+    assert not hook._is_cross_repo_state(str(tmp_path / "state" / "cross-repo" / "x.py"))
+    assert _denied(_run(root, "printf x >> pkg/state/cross-repo/x.py"))
+
+
 def test_a_coordinator_local_above_the_repo_root_exempts_nothing(undirected, tmp_path: Path) -> None:
     root, _ = undirected
     assert not hook._is_local_state_dir(str(tmp_path / ".coordinator-local" / "x.py"))

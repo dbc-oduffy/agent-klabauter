@@ -7,6 +7,7 @@ over the router's own row. No spawn, no network, no real settings home.
 import importlib.util
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -77,7 +78,8 @@ def surfaces(tmp_path: Path, row: dict) -> dict:
     (sessions / f"{row['name']}.json").write_text(json.dumps(row), encoding="utf-8")
     r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=tmp_path / "eps")
     reachable, rows = r.roster_rows()
-    agent = next((x for x in rows if x["name"] == row["name"]), None)
+    listed = f"{row['name']}-{FAR_BOX}" if row["vendor"] == "claude" else row["name"]
+    agent = next((x for x in rows if x["name"] in (row["name"], listed)), None)
     return {"listed": roster.entry_listed(row), "reachable": row["name"] in reachable,
             "mirror_only": bool(agent and agent.get("mirror_only")),
             "alive": send._alive_cell(agent) if agent else None}
@@ -94,14 +96,23 @@ def test_a_bridge_mirror_with_a_fresh_far_seen_stamp_is_listed_and_reachable(tmp
     assert got["mirror_only"] is False
 
 
-@pytest.mark.parametrize("vendor", VENDORS)
-def test_a_bridge_mirror_prints_alive_unknown_never_yes(tmp_path, vendor):
-    assert surfaces(tmp_path, bridge_relayed(vendor))["alive"] == "unknown"
+SEEN = re.compile(r"seen \d+s")
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_bridge_mirror_with_a_fresh_far_live_stamp_prints_alive_unknown_never_yes(tmp_path, vendor):
-    assert surfaces(tmp_path, bridge_relayed(vendor, live_at=_fresh()))["alive"] == "unknown"
+def test_a_bridge_mirror_prints_how_recently_its_roster_poll_saw_it_never_yes(tmp_path, vendor):
+    assert SEEN.fullmatch(surfaces(tmp_path, bridge_relayed(vendor))["alive"])
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_bridge_mirror_with_a_fresh_far_live_stamp_still_prints_its_seen_age(tmp_path, vendor):
+    assert SEEN.fullmatch(surfaces(tmp_path, bridge_relayed(vendor, live_at=_fresh()))["alive"])
+
+
+@pytest.mark.parametrize("vendor", VENDORS)
+def test_a_seen_age_counts_seconds_since_the_roster_poll(tmp_path, vendor):
+    row = {**bridge_relayed(vendor), "unimatrixFarSeen": int((time.time() - 40) * 1000)}
+    assert surfaces(tmp_path, row)["alive"] in ("seen 40s", "seen 41s")
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
@@ -126,8 +137,8 @@ def test_a_hand_started_relay_row_with_a_fresh_far_seen_stamp_is_listed_and_reac
 
 
 @pytest.mark.parametrize("vendor", VENDORS)
-def test_a_hand_started_relay_row_prints_alive_unknown_never_yes(tmp_path, vendor):
-    assert surfaces(tmp_path, hand_started(vendor))["alive"] == "unknown"
+def test_a_hand_started_relay_row_prints_its_seen_age_never_yes(tmp_path, vendor):
+    assert SEEN.fullmatch(surfaces(tmp_path, hand_started(vendor))["alive"])
 
 
 @pytest.mark.parametrize("vendor", VENDORS)

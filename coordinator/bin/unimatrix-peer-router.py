@@ -3124,6 +3124,7 @@ class Router:
                         receipt = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                     if receipt.get("ok") is not True:
                         self.log("TURN-FAILED-AFTER-ACK", "msg_id", msg_id, "peer", peer, "error", receipt.get("error"))
+                    self._journal_after_ack(peer, msg_id, receipt)
 
                 t = asyncio.create_task(_turn_after_ack())
                 self.tasks.add(t)
@@ -3441,7 +3442,12 @@ class Router:
             # resolve_send_target refuses a mirror the listing predicate hides; listing it would print a name --to cannot reach.
             if (entry.get(roster.FAR_SOCKET_FIELD) or entry.get("unimatrixRemote")) and not roster.listed_row(entry, loaded):
                 continue
-            if not _push_only_mirror(entry) or _contract().far_liveness_fresh(entry):
+            if self._misrouted_mirror(entry):
+                continue
+            verdict = roster.far_session_verdict(entry) if _push_only_mirror(entry) else None
+            if verdict is False:
+                continue
+            if not _push_only_mirror(entry) or verdict or _contract().far_liveness_fresh(entry):
                 backed.add(name)
             if name in entries and (entry.get("startedAt") or 0) < (entries[name].get("startedAt") or 0):
                 continue
@@ -3470,6 +3476,12 @@ class Router:
                 rows.append({"name": n, "box": marker["box"], "vendor": "claude", "stale": True,
                              "this_box": marker["box"] == box})
         return sorted(names), rows
+
+    def _misrouted_mirror(self, entry) -> bool:
+        """True when `entry` is the registry row of a shared mirror route whose send drew a target mismatch."""
+        route = self.mirror_routes.get((entry.get("unimatrixRemote"), entry.get(_roster().FAR_SOCKET_FIELD)))
+        return (route is not None and entry.get("unimatrixSharedMirror") is True
+                and route.misrouted.is_set() and route.endpoint == entry.get("messagingSocketPath"))
 
     mirror_stale_dir = os.environ.get("UNIMATRIX_LOOPBACK_SOCKS") or "/tmp/cc-socks"  # where the relay's `mirror-stale` mode writes its markers
 
@@ -3627,6 +3639,21 @@ class Router:
         pending = list(getattr(self, "_journal_pending", ()))
         if pending:
             await asyncio.gather(*(asyncio.wrap_future(f) for f in pending), return_exceptions=True)
+
+    def _journal_after_ack(self, peer, msg_id, receipt) -> None:
+        """Append the outcome of a native-discovery turn that ran after the router acked `msg_id` to `after-ack-outcomes.jsonl`; no row without a msg_id; never raises."""
+        if not isinstance(msg_id, str) or not msg_id.strip():
+            return
+        try:
+            row = self.peers.get(peer) or {}
+            ok = receipt.get("ok") is True
+            entry = {"at": time.time(), "peer": peer, "vendor": row.get("vendor"), "target": row.get("target"),
+                     "msg_id": msg_id, "event": "turn-ok" if ok else "turn-failed"}
+            if not ok:
+                entry["error"] = str(receipt.get("error"))
+            _core_module("journal").append(_core_module("message_status").after_ack_outcomes_path(), entry)
+        except Exception as e:
+            self.log("OUTCOME-JOURNAL-FAILED", peer, "after-ack", type(e).__name__, e)
 
     def _journal_codex_write(self, peer, msg_ids, event, detail=None) -> None:
         try:
@@ -4282,7 +4309,7 @@ class Router:
                 _unlink(reg.endpoint)
         self.transport_servers = {name: (None, reg) for name, (_, reg) in self.transport_servers.items()}
 
-    async def _sync_mirrors(self, req):
+    async def _sync_mirrors(self, req) -> dict:
         if self.draining or self.lease is None or not self.owner_start:
             return {"ok": False, "error": "router generation cannot reconcile mirrors"}
         remote, key, tunnel = req.get("remote"), req.get("key"), req.get("tunnel_remote")
@@ -4309,6 +4336,10 @@ class Router:
                 continue
             target[sock] = entry
 
+        for locator, route in list(self.mirror_routes.items()):
+            if route.owner == generation and route.misrouted.is_set() and locator[1] in target:
+                self._close_mirror_route(route)
+                del self.mirror_routes[locator]
         added = {}
         try:
             for sock, entry in target.items():

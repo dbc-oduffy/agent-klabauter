@@ -274,8 +274,34 @@ FAR_SEEN_MAX_AGE_SECONDS = 5 * POLL_SECONDS
 AGY_FACE_GRACE_SECONDS = 5 * POLL_SECONDS
 
 
-def mirror_unbacked(d):
+def far_session_verdict(d) -> bool | None:
+    """True/False when the far box's published peer_roster snapshot holds / lacks the far session behind mirror row `d`.
+
+    None when no verdict exists: the row names no box, the snapshot is absent or unreachable, or it cannot be read.
+    A row is matched by sessionId when it has one, else by name."""
+    box = d.get("box") if isinstance(d, dict) else None
+    if not isinstance(box, str) or not box:
+        return None
+    try:
+        from coordinator_core.group_em import box_registry, remote_roster
+        snap = remote_roster.read_snapshot(box_registry._group_em_dir()).get(box)
+    except Exception:
+        return None
+    if not isinstance(snap, dict) or not snap.get("reachable"):
+        return None
+    sessions = [s for s in snap.get("sessions") or [] if isinstance(s, dict)]
+    sid, name = d.get("sessionId"), d.get("name")
+    if isinstance(sid, str) and sid:
+        return any(s.get("session_id") == sid for s in sessions)
+    if isinstance(name, str) and name:
+        return any(s.get("name") == name for s in sessions)
+    return None
+
+
+def mirror_unbacked(d) -> bool:
     """True for a bridge-relay mirror whose far row the roster supervisor has not confirmed lately.
+
+    When the far box publishes a peer_roster snapshot, its verdict on the far session decides instead of the stamp.
 
     The bridge process alone proves nothing about the far session: each poll that still sees the far
     row stamps `unimatrixFarSeen`, and a mirror without a fresh stamp has no session behind it. A
@@ -283,6 +309,9 @@ def mirror_unbacked(d):
     held to the same stamp: only a roster poll can vouch for the session behind it."""
     if not isinstance(d, dict) or not (d.get(FAR_SOCKET_FIELD) or d.get("unimatrixRemote")):
         return False
+    verdict = far_session_verdict(d)
+    if verdict is not None:
+        return not verdict
     return not _liveness().stamp_fresh(d, FAR_SEEN_FIELD, FAR_SEEN_MAX_AGE_SECONDS)
 
 

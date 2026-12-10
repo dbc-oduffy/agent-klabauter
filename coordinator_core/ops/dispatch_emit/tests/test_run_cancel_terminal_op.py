@@ -1,0 +1,139 @@
+"""dispatch.cancel_run: terminal cancel of a minted, re-armed or halted run; refusal on a live fire or withheld path."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.frontmatter.primitives import read_fm_field_unquoted
+from coordinator_core.ops.dispatch_emit import halted_run, run_cancel_terminal, run_token
+from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir, write_run_stage_at
+from coordinator_core.ops.tests.test_sizing_ship import _init_repo, _sizing_body
+from coordinator_core.session import record_homes
+
+pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
+
+RUN = "ask-20261210T121411-398708"
+NAME = "20261210-hair-service.yaml"
+
+
+@pytest.fixture
+def repo(tmp_path) -> Path:
+    r = tmp_path / "repo"
+    _init_repo(r)
+    return r
+
+
+def _sizing(repo: Path, status: str = "routed") -> tuple:
+    path = Path(record_homes.record_path(str(repo), "sizings", NAME))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_sizing_body(status=status), encoding="utf-8")
+    return path, Path(os.path.relpath(path, repo)).as_posix()
+
+
+def _run(repo: Path, marker: dict | None = None, stage: str = "minted") -> Path:
+    _, rel = _sizing(repo)
+    rd = record_dir(repo, RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run.json").write_text(json.dumps({"sizing_rel": rel}), encoding="utf-8")
+    write_run_stage_at(rd, stage)
+    if marker is not None:
+        (rd / halted_run.HALTED_FILE).write_text(json.dumps({"sizing_rel": rel, **marker}), encoding="utf-8")
+    return rd
+
+
+def _cancel(repo: Path, **over) -> dict:
+    params = {"run_id": RUN, "reason": "duplicate mint", **over}
+    return run_cancel_terminal._handler(params, repo_root=repo / ".git")
+
+
+def _marker(rd: Path) -> dict:
+    return json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+
+
+def _sizing_status(repo: Path) -> str:
+    path = Path(record_homes.record_path(str(repo), "sizings", NAME))
+    return read_fm_field_unquoted(path.read_text(encoding="utf-8"), "status")
+
+
+def _assert_cancelled(repo: Path, rd: Path, reply: dict, sizing_status: str) -> None:
+    assert reply["ok"] is True and reply["already_cancelled"] is False, reply
+    marker = _marker(rd)
+    assert marker["status"] == halted_run.STATUS_CLOSED
+    assert marker[run_cancel_terminal.CANCELLED_FIELD]["reason"] == "duplicate mint"
+    assert (read_run_stage(repo, RUN) or {}).get("stage") == "halted"
+    assert not run_token.is_live(repo, RUN)
+    assert _sizing_status(repo) == sizing_status
+    assert halted_run.read_strict_run(rd)["status"] == halted_run.STATUS_CLOSED
+
+
+def test_minted_run_without_marker_cancels_declined(repo):
+    rd = _run(repo)
+    _assert_cancelled(repo, rd, _cancel(repo), "declined")
+
+
+def test_rearmed_run_without_halt_record_cancels_superseded(repo):
+    rd = _run(repo, stage="staged")
+    reply = _cancel(repo, superseded_by="ask-20261210T130000-aaaaaa")
+    _assert_cancelled(repo, rd, reply, "superseded")
+    assert reply["superseded_by"] == "ask-20261210T130000-aaaaaa"
+    assert _marker(rd)["cancelled"]["superseded_by"] == "ask-20261210T130000-aaaaaa"
+
+
+def test_resumed_marker_cancels(repo):
+    rd = _run(repo, marker={"status": halted_run.STATUS_RESUMED, "halted": "research_belt"}, stage="staged")
+    _assert_cancelled(repo, rd, _cancel(repo), "declined")
+
+
+def test_halted_run_withholding_nothing_cancels_and_leaves_the_pause_listing(repo):
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    rd = _run(repo, marker={"status": halted_run.STATUS_HALTED, "halted": "research_belt", "run_artifacts": {"withheld": {}}}, stage="halted")
+    _assert_cancelled(repo, rd, _cancel(repo), "declined")
+    assert RUN not in {p["run_id"] for p in halt_pauses.paused_runs(repo)["pauses"]}
+
+
+def test_repeat_cancel_is_a_noop(repo):
+    _run(repo)
+    _cancel(repo)
+    again = _cancel(repo)
+    assert again["ok"] is True and again["already_cancelled"] is True
+
+
+def test_live_fire_refuses_and_writes_nothing(repo, monkeypatch):
+    rd = _run(repo)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
+    reply = _cancel(repo)
+    assert reply["ok"] is False and "live fire" in reply["error"]
+    assert not (rd / halted_run.HALTED_FILE).exists()
+    assert _sizing_status(repo) == "routed"
+
+
+def test_withheld_paths_refuse(repo):
+    rd = _run(repo, marker={"status": halted_run.STATUS_HALTED, "halted": "research_belt", "run_artifacts": {"withheld": {"src/a.py": "kept"}}}, stage="halted")
+    reply = _cancel(repo)
+    assert reply["ok"] is False and "src/a.py" in reply["error"] and "close_halted_run_superseded" in reply["error"]
+    assert _marker(rd)["status"] == halted_run.STATUS_HALTED
+
+
+def test_landed_run_refuses(repo):
+    _run(repo, marker={"status": halted_run.STATUS_LANDED, "halted": "x"}, stage="landed")
+    assert _cancel(repo)["ok"] is False
+
+
+def test_reason_is_required(repo):
+    _run(repo)
+    assert _cancel(repo, reason="  ")["ok"] is False
+
+
+def test_unknown_run_refuses(repo):
+    assert _cancel(repo)["ok"] is False
+
+
+def test_op_is_resolvable_through_the_registry():
+    from coordinator_core.ipc import get_op_handler
+
+    assert get_op_handler(run_cancel_terminal.OP_NAME) is not None

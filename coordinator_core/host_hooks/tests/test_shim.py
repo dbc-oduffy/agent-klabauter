@@ -76,6 +76,105 @@ def test_session_identity_comes_from_payload(monkeypatch: pytest.MonkeyPatch) ->
     assert "COORDINATOR_SESSION_ID" not in os.environ
 
 
+def _shell(host: str, session: str, **extra) -> dict:
+    """A shell-call payload for `host` carrying `session` plus any worker or subagent marker in `extra`."""
+    if host == "agy":
+        return {"conversationId": session, "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}, **extra}
+    tool = {"codex": "exec_command"}.get(host, "bash")
+    return {"hook_event_name": "PreToolUse", "session_id": session, "cwd": "/nonexistent-shim-cwd",
+            "tool_name": tool, "tool_input": {"command": "ls"}, **extra}
+
+
+#: The subagent shape each host's adapter folds into engine metadata; agy carries `agentId`.
+_WORKER_MARKERS = {
+    "codex": {"agent_id": "sub-1"},
+    "grok": {"subagentType": "worker"},
+    "agy": {"agentId": "sub-1"},
+    "mistral": {"parent_session_id": "parent-1"},
+    "muse": {"subagentType": "worker"},
+}
+_ALL_HOSTS = ["codex", "grok", "agy", "mistral", "muse"]
+
+
+def _watch_identity(monkeypatch: pytest.MonkeyPatch, response=None) -> list:
+    """(identity visible during the dial, request) per dial; the launch anchor never writes."""
+    import os
+
+    seen: list = []
+    monkeypatch.setattr(shim, "_ensure_launch_anchor", lambda event: None)
+    monkeypatch.setattr(shim, "_dial", lambda request: seen.append((os.environ.get("COORDINATOR_SESSION_ID"), request)) or response)
+    return seen
+
+
+@pytest.mark.parametrize("host", _ALL_HOSTS)
+def test_explicit_env_session_wins_during_the_dial_and_is_kept(monkeypatch: pytest.MonkeyPatch, host) -> None:
+    import os
+
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "env-sess")
+    seen = _watch_identity(monkeypatch)
+    shim.run(host, json.dumps(_shell(host, "payload-sess")))
+    assert [identity for identity, _ in seen] == ["env-sess"]
+    assert os.environ["COORDINATOR_SESSION_ID"] == "env-sess"
+
+
+@pytest.mark.parametrize("host", _ALL_HOSTS)
+def test_payload_session_is_the_fallback_and_the_env_is_unset_after(monkeypatch: pytest.MonkeyPatch, host) -> None:
+    import os
+
+    seen = _watch_identity(monkeypatch)
+    shim.run(host, json.dumps(_shell(host, "payload-sess")))
+    assert [identity for identity, _ in seen] == ["payload-sess"]
+    assert "COORDINATOR_SESSION_ID" not in os.environ
+
+
+@pytest.mark.parametrize("host", _ALL_HOSTS)
+def test_a_raising_dial_still_restores_the_env(monkeypatch: pytest.MonkeyPatch, host) -> None:
+    import os
+
+    monkeypatch.setattr(shim, "_ensure_launch_anchor", lambda event: None)
+
+    def boom(request):
+        raise RuntimeError("dial exploded")
+
+    monkeypatch.setattr(shim, "_dial", boom)
+    shim.run(host, json.dumps(_shell(host, "payload-sess")))
+    assert "COORDINATOR_SESSION_ID" not in os.environ
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "env-sess")
+    shim.run(host, json.dumps(_shell(host, "payload-sess")))
+    assert os.environ["COORDINATOR_SESSION_ID"] == "env-sess"
+
+
+@pytest.mark.parametrize("env_sess", [None, "env-sess"])
+@pytest.mark.parametrize("host", _ALL_HOSTS)
+def test_worker_payload_reaches_the_engine_with_its_marker_whichever_identity_is_installed(
+    monkeypatch: pytest.MonkeyPatch, host, env_sess
+) -> None:
+    import os
+
+    if env_sess:
+        monkeypatch.setenv("COORDINATOR_SESSION_ID", env_sess)
+    seen = _watch_identity(monkeypatch)
+    shim.run(host, json.dumps(_shell(host, "payload-sess", **_WORKER_MARKERS[host])))
+    (identity, request), = seen
+    assert identity == (env_sess or "payload-sess")
+    assert request["params"]["payload"].get("agent_id")
+    assert request["params"]["payload"]["session_id"] == "payload-sess"
+    assert os.environ.get("COORDINATOR_SESSION_ID") == env_sess
+
+
+@pytest.mark.parametrize("route", ["warm", "cold"])
+@pytest.mark.parametrize("host", ["codex", "grok", "agy", "mistral"])
+def test_non_muse_answers_are_identical_with_the_env_set_or_unset(monkeypatch: pytest.MonkeyPatch, host, route) -> None:
+    response = {"result": {"permissionDecision": "deny", "permissionDecisionReason": "no"}} if route == "warm" else None
+    payload = _shell(host, "payload-sess")
+    monkeypatch.setattr(shim, "_ensure_launch_anchor", lambda event: None)
+    monkeypatch.setattr(shim, "_dial", lambda request: response)
+    fallback = shim.run(host, json.dumps(payload))
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "env-sess")
+    assert shim.run(host, json.dumps(payload)) == fallback
+    assert "env-sess" not in json.dumps(fallback)
+
+
 @pytest.mark.parametrize("response", [None, {"error": {"code": -32601}}, {"result": "x"}, "junk"])
 def test_engine_down_or_error_is_neutral_fallback_with_degrade_row(monkeypatch: pytest.MonkeyPatch, rows, response) -> None:
     _engine(monkeypatch, response)

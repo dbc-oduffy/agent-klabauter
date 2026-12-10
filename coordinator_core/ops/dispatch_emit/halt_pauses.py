@@ -531,6 +531,8 @@ def resume_paused(params: dict, root) -> dict:
 
 
 _IDENTITY_FIELDS = ("fire_id", "worker", "stage", "run_stage_sha256")
+# trap: every tool call of the submitting session, the resume call included, re-stamps this heartbeat.
+_HEARTBEAT_FIELDS = frozenset({"last_activity_at"})
 _RESTORE_SKIP = frozenset({"run-stage.json", halted_run.HALTED_FILE})
 
 
@@ -556,6 +558,8 @@ def _stage_identity(base: Path, run_id: str) -> dict:
         return {**empty, "run_stage_sha256": digest, "valid": False}
     if not isinstance(data, dict):
         return {**empty, "run_stage_sha256": digest, "valid": False}
+    stable = {k: v for k, v in data.items() if k not in _HEARTBEAT_FIELDS}
+    digest = hashlib.sha256(json.dumps(stable, sort_keys=True).encode("utf-8")).hexdigest()
     fire, worker = _fire_and_worker(data)
     stage = data.get("stage")
     return {"fire_id": fire, "worker": worker, "stage": stage if isinstance(stage, str) else None,

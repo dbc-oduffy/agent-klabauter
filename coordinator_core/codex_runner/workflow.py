@@ -1562,6 +1562,7 @@ _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
 # grok's; a rejected pattern surfaces as the named cancel error. Literals match ask_compose's.
 _INVOKE_ONLY_AGENT_TYPES = frozenset({_OP_RELAY_AGENT_TYPE, _COMMIT_AGENT_TYPE})
 _RELAY_ALLOW = "Bash(coordinator-invoke:*)"
+_RELAY_POWERSHELL_ALLOW = ("PowerShell(coordinator-invoke:*)", "PowerShell(coordinator-invoke.exe:*)")
 # Trap: a headless grok cannot approve a prompt, and it names its shell tool Execute (Bash covers neither it
 # nor the PowerShell shell Windows runs); each tool the stage prompt tells it to call is pre-approved here.
 _SHELL_ALLOW = ("Bash", "PowerShell", "Execute")
@@ -1664,8 +1665,10 @@ def _stderr_tail(stderr_path: Path, limit: int = 600) -> str:
 def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
     """`--allowedTools` argv for a Claude child whose agent options declare one engine `op_id`; none when undeclared.
 
-    Two rules admit `coordinator-invoke <op_id>` and nothing else: the bare command word and the quoted
-    settings-home path ask_compose's `_INVOKE` emits (a prefix rule on the bare word never matches it).
+    Each launcher form (the bare command word, the quoted settings-home path ask_compose's `_INVOKE` emits,
+    the resolved launcher path) admits `coordinator-invoke <op_id>` and nothing else under both the Bash and
+    PowerShell shell tools; on Windows the `.exe` and backslash-native launcher spellings join the PowerShell
+    rules (a prefix rule on the bare word never matches the path forms).
     A malformed `op_id` fails the agent. A staged prompt (`ask_staged_prompts`) is a pointer the agent
     must Read, so every record-dir prompt file the prompt itself names is admitted exactly - the
     halt-commit leg burned with "read_file on .../prompts/halt-commit.md was denied by approval
@@ -1678,11 +1681,31 @@ def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
         raise AgentFailed(f"invalid op_id: {op_id!r}")
     from coordinator_core.ops.dispatch_emit.invoke_form import resolved_launcher_path
 
-    allow = [flag for word in ("coordinator-invoke", _settings_home_invoke(), resolved_launcher_path())
-             for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
+    words = ("coordinator-invoke", _settings_home_invoke(), resolved_launcher_path())
+    shell_words = list(words)
+    if os.name == "nt":
+        launcher = words[2]
+        for form in ("coordinator-invoke.exe", f"{launcher}.exe", launcher.replace("/", "\\"),
+                     f"{launcher.replace('/', chr(92))}.exe"):
+            shell_words.append(form)
+    rules = [f"Bash({word} {op_id}:*)" for word in words]
+    rules += [f"PowerShell({word} {op_id}:*)" for word in shell_words]
+    allow = [flag for rule in rules for flag in ("--allowedTools", rule)]
     for pointer in sorted(set(_STAGED_PROMPT_PTR.findall(prompt or ""))):
         allow += ["--allowedTools", f"Read({pointer})"]
     return allow
+
+
+def _sidecar_write_allow(options: dict, prompt: str, repo_root: Path) -> list[str]:
+    """`--allowedTools` argv admitting Write/Edit on the leg's own declared sidecar dir and report files; none when `read_only`."""
+    if _read_only_declared(options):
+        return []
+    from coordinator_core.ops.dispatch_emit.agent_sidecar import own_write_rules
+
+    windows = os.name == "nt"
+    root = str(repo_root) if windows else str(Path(repo_root).absolute())
+    rules = own_write_rules(prompt, root, windows=windows)
+    return [flag for rule in rules for flag in ("--allowedTools", rule)]
 
 
 READ_ONLY_ALLOWED_TOOLS = ("Read", "Grep", "Glob")
@@ -1820,10 +1843,11 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             if agent_type in _INVOKE_ONLY_AGENT_TYPES:
                 permission_mode = "acceptEdits"
                 if os.name == "nt":
-                    allows = (_RELAY_ALLOW,)
+                    allows = (_RELAY_ALLOW, *_RELAY_POWERSHELL_ALLOW)
                 else:
                     launcher = (settings_home() / "bin" / "coordinator-invoke").as_posix()
-                    allows = (f"Bash({launcher}:*)", _RELAY_ALLOW)
+                    allows = (f"Bash({launcher}:*)", _RELAY_ALLOW, f"PowerShell({launcher}:*)",
+                              _RELAY_POWERSHELL_ALLOW[0])
             else:
                 permission_mode = "bypassPermissions"
                 # A sizing scout only reads the tree and runs the sizing tools; a code stage is
@@ -2561,6 +2585,7 @@ def run_agent(
         if claude_effort is not None:
             argv += ["--effort", claude_effort]
         argv += _operation_allow(options, prompt)
+        argv += _sidecar_write_allow(options, prompt, repo_root)
         argv += _read_only_tools(options)
     elif backend in _FAMILY_BACKENDS:
         family_model = {"agy": _agy_model, "grok": _grok_model,

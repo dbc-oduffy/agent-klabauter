@@ -7,8 +7,8 @@ it. No percentage default is written. The statusline payload carries no threshol
 consumers derive it here from the configured inputs.
 
 Installer helper: `python3 compaction_defaults.py --apply <settings.json>` writes the top-level
-`autoCompactWindow = DEFAULT_AUTOCOMPACT_WINDOW` when the key is absent and never overwrites an
-operator value.
+`autoCompactWindow = DEFAULT_AUTOCOMPACT_WINDOW` and `askUserQuestionTimeout = "10m"` when the
+key is absent and never overwrites an operator value (an explicit "never" stays).
 """
 from __future__ import annotations
 
@@ -24,6 +24,12 @@ PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
 WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 WINDOW_KEY = "autoCompactWindow"
 BUFFER_TOKENS = 13000
+QUESTION_TIMEOUT_KEY = "askUserQuestionTimeout"
+DEFAULT_QUESTION_TIMEOUT = "10m"
+_INSTALL_DEFAULTS = (
+    (WINDOW_KEY, DEFAULT_AUTOCOMPACT_WINDOW),
+    (QUESTION_TIMEOUT_KEY, DEFAULT_QUESTION_TIMEOUT),
+)
 
 
 def _number(value: object) -> float | None:
@@ -191,11 +197,13 @@ def threshold_tokens(
 
 
 def apply_default(settings: dict) -> bool:
-    """Set the default window in `settings` when the key is absent. True when changed."""
-    if WINDOW_KEY in settings:
-        return False
-    settings[WINDOW_KEY] = DEFAULT_AUTOCOMPACT_WINDOW
-    return True
+    """Set each installer default in `settings` whose key is absent. True when changed."""
+    changed = False
+    for key, value in _INSTALL_DEFAULTS:
+        if key not in settings:
+            settings[key] = value
+            changed = True
+    return changed
 
 
 def apply_default_to_file(path: Path) -> bool:

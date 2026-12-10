@@ -458,10 +458,21 @@ def _is_local_state_dir(file_path: str) -> bool:
     return os.path.relpath(abs_path, root).replace("\\", "/").split("/", 1)[0] == ".coordinator-local"
 
 
+def _is_cross_repo_state(file_path: str) -> bool:
+    """The first two components below the enclosing repo root are `state/cross-repo` (the cross-repo
+    inbox/outbox/archive). A `state/cross-repo` nested deeper, or above the repo root, exempts nothing."""
+    abs_path = os.path.abspath(file_path)
+    root = _enclosing_repo_root(abs_path)
+    if not root:
+        return False
+    return os.path.relpath(abs_path, root).replace("\\", "/").split("/")[:2] == ["state", "cross-repo"]
+
+
 def is_coordination_artifact(file_path: str) -> bool:
-    """True for a non-product coordination path: `.coordinator-local/**`, a `scratch` path or the temp
-    dir. The one classification every DR-607 hand-write guard (Edit/Write and shell) admits."""
-    return _is_local_state_dir(file_path) or _is_scratch_or_tmp(file_path)
+    """True for a non-product coordination path: `.coordinator-local/**`, `state/cross-repo/**`, a
+    `scratch` path or the temp dir. The one classification every DR-607 hand-write guard (Edit/Write
+    and shell) admits."""
+    return _is_local_state_dir(file_path) or _is_cross_repo_state(file_path) or _is_scratch_or_tmp(file_path)
 
 
 def _budget_text(prefix: str, usage) -> str:
@@ -627,7 +638,7 @@ def _judged_target(root: str, file_path: str) -> str:
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
     """The hard deny for a main-EM hand write to a product code path, or None when it is admitted:
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
-    a live reconcile conflict manifest path, a `.coordinator-local` path, authorized terminal
+    a live reconcile conflict manifest path, a `.coordinator-local` or `state/cross-repo` path, authorized terminal
     engine-failure recovery, or a recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
     Fail-open: any error answers None."""
     try:

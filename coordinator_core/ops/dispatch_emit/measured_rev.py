@@ -394,25 +394,34 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
         who = f"{name} <{email}> {commit._stamp()}"
         body = f"tree {root_tree}\nparent {base}\nauthor {who}\ncommitter {who}\n\nmeasured-rev {run_id}\n"
         cand = write_object(gitdir, b"commit", body.encode("utf-8", "surrogateescape"))
-        from coordinator_core.ops.dispatch_emit.hunk_provenance import FOREIGN_OWNER_UNDETERMINED, peer_split
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import UNKNOWN_OWNER, peer_split
 
         untouched: list = []
         undetermined: list = []
-        split, unsettled = peer_split(root, run_id, changed, untouched=untouched, undetermined=undetermined)
+        unattributable: dict = {}
+        split, unsettled = peer_split(
+            root, run_id, changed, untouched=untouched, undetermined=undetermined, unattributable=unattributable,
+        )
         from coordinator_core.ops.dispatch_emit.unclaimed_dirt_stage import touched_own_split
 
         for p, e in touched_own_split(root, run_id, [c for c in changed if c not in split and c not in untouched]).items():
             split[p] = e
             unsettled.pop(p, None)
         undetermined = sorted(p for p in undetermined if p not in split)
-        if undetermined:
-            raise MeasuredRevRefused(
-                f"{FOREIGN_OWNER_UNDETERMINED}: provenance of {', '.join(undetermined)} is unreadable and no run owns it"
-            )
+        absent_at_head: dict = {}
+        for p in undetermined:
+            head_entry = spine.get(p.rpartition("/")[0], {}).get(p.rpartition("/")[2])
+            unattributable[p] = "unreadable"
+            if head_entry is None:
+                absent_at_head[p] = _ABSENT
+            else:
+                split[p] = {"blob": head_entry[1], "owner": UNKNOWN_OWNER, "lines": "unreadable"}
+            unsettled.pop(p, None)
         overlay_sha = None
-        if split:
+        if split or absent_at_head:
             tree = _rewrite_head_spine(
-                gitdir, filled, {**assembled, **{p: (assembled[p][0], e["blob"]) for p, e in split.items()}},
+                gitdir, filled,
+                {**assembled, **{p: (assembled[p][0], e["blob"]) for p, e in split.items()}, **absent_at_head},
             )
             if tree is not None:
                 obody = f"tree {tree}\nparent {base}\nauthor {who}\ncommitter {who}\n\nmeasured-rev {run_id} peer-free overlay\n"
@@ -435,6 +444,8 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
             **{p: {"owner": e["owner"], "lines": e["lines"], "split": False} for p, e in unsettled.items()},
             **{p: {"owner": e["owner"], "lines": e["lines"], "split": True} for p, e in split.items()},
         }
+    if unattributable:
+        result["unattributable_hunks"] = dict(sorted(unattributable.items()))
     if overlay_sha:
         result["overlay_sha"] = overlay_sha
     if split:

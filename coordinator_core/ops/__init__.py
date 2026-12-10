@@ -219,6 +219,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.halt_pauses", 'registers "dispatch.paused_runs", "dispatch.resume_paused"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_superseded", 'registers "dispatch.close_halted_run_superseded"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_rejected", 'registers "dispatch.close_halted_run_rejected"'),
+    ("coordinator_core.ops.dispatch_emit.run_cancel_terminal", 'registers "dispatch.cancel_run"'),
     ("coordinator_core.ops.dispatch_emit.plan_base_rebind", 'registers "dispatch.rebind_plan_base"'),
     ("coordinator_core.ops.dispatch_emit.adopt_predecessor_work", 'registers "dispatch.adopt_predecessor_work"'),
     ("coordinator_core.ops.dispatch_emit.plan_checkpoints_close", 'registers "dispatch.close_plan_checkpoints"'),

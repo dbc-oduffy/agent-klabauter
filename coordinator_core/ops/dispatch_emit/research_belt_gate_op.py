@@ -8,6 +8,7 @@ On ok the pre-planning gate merges the providers' files into `<run>/corpus-basis
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import re
@@ -875,9 +876,19 @@ def _pre_planning(
             return _reply(
                 VERDICT_OK, written=_publish(run_dir, found, basis, sizing, root, carried=carried), carried=carried,
                 **{**shared, "commissions": [], "gap_ids": [], "thin": _thin_rows(found)})
+        prior, rows = _answered_by_question(run_dir, rows, root, sizing)
+        if not rows:
+            written = _publish(run_dir, found, basis, sizing, root, prior, carried)
+            return _reply(
+                VERDICT_OK, written=written, answered_ids=[r["id"] for r, _ in prior],
+                answers_dir=(run_dir / ANSWERS_DIR).relative_to(root).as_posix(), carried=carried,
+                **{**shared, "commissions": [], "gap_ids": []})
+        shared["commissions"] = rows
+        shared["gap_ids"] = [r["id"] for r in rows]
         _clear_answers(run_dir, rows)
+        _record_issued(run_dir, rows)
         return _reply(VERDICT_RESEARCH_LEG, carried=carried, **shared)
-    answered, missing = _read_answers(run_dir, rows)
+    answered, missing = _read_answers(run_dir, rows, root, sizing)
     if missing:
         unproven = _unproven_bands(found, root, providers)
         if unproven is not None:
@@ -890,7 +901,9 @@ def _pre_planning(
                 answers_dir=(run_dir / ANSWERS_DIR).relative_to(root).as_posix(), carried=carried,
                 **{**shared, "commissions": [], "gap_ids": [], "thin": _thin_rows(found)})
         ids = [r["id"] for r in missing]
-        text = f"the research leg left commissions unanswered: {ids}"
+        _clear_answers(run_dir, [r for r in missing if _issued_elsewhere(run_dir, r)])
+        _record_issued(run_dir, missing)
+        text = f"{ac.BELT_COMMISSIONS_UNANSWERED}: {ids}"
         return _halt(
             ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(sorted({r["plugin"] for r in missing})), text,
             **{**shared, "commissions": missing, "reason": text})
@@ -1148,29 +1161,110 @@ def _clear_answers(run_dir: Path, rows: list[dict]) -> None:
             path.unlink(missing_ok=True)
 
 
-def _read_answers(run_dir: Path, rows: list[dict]) -> tuple[list[tuple[dict, dict]], list[dict]]:
-    """`(row, answer doc)` for each commission with a valid answer file, and the rows without one."""
+ISSUED_FILE = "issued.json"
+BY_QUESTION_DIR = "by-question"
+
+
+def _question_key(row: dict) -> str:
+    """A commission's identity across passes: its question, whitespace- and case-folded, hashed.
+    invariant: a belt pass renumbers commission ids (`G<n>` is positional), so an id never identifies a question."""
+    text = " ".join(str(row.get("question") or "").split()).casefold()
+    return hashlib.sha256(f"{row.get('plugin') or ''}\n{text}".encode("utf-8")).hexdigest()[:16]
+
+
+def _issued(run_dir: Path) -> dict:
+    raw = _read(run_dir / ANSWERS_DIR / ISSUED_FILE)
+    try:
+        doc = json.loads(raw.decode("utf-8")) if raw else {}
+    except (ValueError, UnicodeDecodeError):
+        doc = {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _record_issued(run_dir: Path, rows: list[dict]) -> None:
+    """Record, per commission id, the question it was issued for, so an answer filed under that id is read against it."""
+    issued = {**_issued(run_dir), **{r["id"]: _question_key(r) for r in rows}}
+    (run_dir / ANSWERS_DIR).mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(run_dir / ANSWERS_DIR / ISSUED_FILE, (json.dumps(issued, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _issued_elsewhere(run_dir: Path, row: dict, issued: Optional[dict] = None) -> bool:
+    """Whether `row`'s id was last issued for a different question: its answer file answers that one, not this."""
+    held = (_issued(run_dir) if issued is None else issued).get(row["id"])
+    return isinstance(held, str) and held != _question_key(row)
+
+
+def _answer_doc(raw: Optional[bytes], ids: Optional[tuple[str, ...]]) -> Optional[dict]:
+    """The parsed answer when it is a valid `research-answer` (naming one of `ids`, when given), else None."""
+    try:
+        doc = json.loads(raw.decode("utf-8")) if raw else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+    cites = doc.get("cites") if isinstance(doc, dict) else None
+    valid = (
+        isinstance(doc, dict) and doc.get("schema") == ANSWER_SCHEMA
+        and (ids is None or doc.get("commission_id") in ids)
+        and isinstance(doc.get("answer"), str) and doc["answer"].strip()
+        and isinstance(cites, list) and bool(cites)
+        and all(isinstance(c, str) and c.strip() for c in cites)
+    )
+    return doc if valid else None
+
+
+def _answer_dirs(run_dir: Path, root: Path, sizing: str) -> list[Path]:
+    """This run's answers dir, then each lineage or same-sizing run's, nearest first."""
+    dirs = [run_dir / ANSWERS_DIR]
+    for prev in _lineage_runs(run_dir, root, sizing):
+        dirs.extend(root / top / prev / ANSWERS_DIR for top in (record_homes.home_rel("warp"), "scratch/warp"))
+    return dirs
+
+
+def _answered_by_question(
+    run_dir: Path, rows: list[dict], root: Path, sizing: str,
+) -> tuple[list[tuple[dict, dict]], list[dict]]:
+    """`(row, answer doc)` for each row whose question this run or its lineage already answered, and the rest."""
+    answered: list[tuple[dict, dict]] = []
+    rest: list[dict] = []
+    dirs = _answer_dirs(run_dir, root, sizing)
+    for row in rows:
+        key = _question_key(row)
+        raw = next((r for r in (_read(d / BY_QUESTION_DIR / f"{key}.json") for d in dirs) if r is not None), None)
+        doc = _answer_doc(raw, None)
+        if doc is None:
+            rest.append(row)
+            continue
+        if not (run_dir / ANSWERS_DIR / BY_QUESTION_DIR / f"{key}.json").is_file():
+            (run_dir / ANSWERS_DIR / BY_QUESTION_DIR).mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(run_dir / ANSWERS_DIR / BY_QUESTION_DIR / f"{key}.json", raw)
+        answered.append((row, doc))
+    return answered, rest
+
+
+def _read_answers(
+    run_dir: Path, rows: list[dict], root: Optional[Path] = None, sizing: str = "",
+) -> tuple[list[tuple[dict, dict]], list[dict]]:
+    """`(row, answer doc)` for each commission with a valid answer, and the rows without one.
+
+    An answer is its id's file in this run, unless that id was last issued for a different question,
+    else one filed for the same question by this run or its lineage (`by-question/<key>.json`). Each
+    accepted id-file answer is also kept under its question key, so a refire that renumbers finds it."""
+    issued = _issued(run_dir)
     answered: list[tuple[dict, dict]] = []
     missing: list[dict] = []
     for row in rows:
         path = _answer_path(run_dir, row["id"])
         raw = _read(path) if path is not None else None
-        try:
-            doc = json.loads(raw.decode("utf-8")) if raw else None
-        except (ValueError, UnicodeDecodeError):
-            doc = None
-        cites = doc.get("cites") if isinstance(doc, dict) else None
-        valid = (
-            isinstance(doc, dict) and doc.get("schema") == ANSWER_SCHEMA
-            and doc.get("commission_id") in (row["id"], _bare_id(row["id"]))
-            and isinstance(doc.get("answer"), str) and doc["answer"].strip()
-            and isinstance(cites, list) and bool(cites)
-            and all(isinstance(c, str) and c.strip() for c in cites)
-        )
-        if valid:
+        doc = None if _issued_elsewhere(run_dir, row, issued) else _answer_doc(raw, (row["id"], _bare_id(row["id"])))
+        if doc is not None:
+            key = _question_key(row)
+            (run_dir / ANSWERS_DIR / BY_QUESTION_DIR).mkdir(parents=True, exist_ok=True)
+            atomic_write_bytes(run_dir / ANSWERS_DIR / BY_QUESTION_DIR / f"{key}.json", raw)
             answered.append((row, doc))
         else:
             missing.append(row)
+    if missing and root is not None:
+        prior, missing = _answered_by_question(run_dir, missing, root, sizing)
+        answered.extend(prior)
     return answered, missing
 
 

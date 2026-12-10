@@ -41,7 +41,7 @@ def test_ue_default_scout_target_is_the_addon_route(ue, tmp_path: Path) -> None:
 
 
 def test_ue_explicit_web_target_is_rerouted_not_kept(ue, tmp_path: Path) -> None:
-    out = re_.normalize_scout_questions(tmp_path, [{"text": "q", "target": "web"}])
+    out = re_.normalize_scout_questions(tmp_path, [{"text": "How does Lumen work?", "target": "web"}])
     assert out[0]["targets"] == [{"target": rc.UE_SOURCE, "ref": ""}]
 
 
@@ -65,14 +65,14 @@ def test_non_ue_refuses_the_unreal_target(plain, tmp_path: Path) -> None:
 
 def test_ue_without_a_resolvable_route_refuses_never_falls_back_to_web(ue_unroutable, tmp_path: Path) -> None:
     with pytest.raises(PipelineEmitRefused) as err:
-        re_.normalize_scout_questions(tmp_path, ["q"])
+        re_.normalize_scout_questions(tmp_path, ["How does Lumen work?"])
     text = " ".join(err.value.reasons)
     assert "cannot route" in text and "--amend-research" in text
 
 
 def test_ue_unroutable_keeps_an_explicit_web_target_as_web_and_skips_the_bare_question(ue_unroutable, tmp_path: Path) -> None:
     skipped: list = []
-    out = re_.normalize_scout_questions(tmp_path, [{"text": "w", "target": "web"}, "bare"], skipped=skipped)
+    out = re_.normalize_scout_questions(tmp_path, [{"text": "w", "target": "web"}, "How does Nanite cull?"], skipped=skipped)
     assert out == [{"text": "w", "targets": [{"target": "web", "ref": ""}]}]
     assert [s["question"] for s in skipped] == [2]
 

@@ -85,11 +85,11 @@ def test_landed_rows_come_from_coded_spine_rows(tmp_path: Path) -> None:
     assert cr.closure_evidence(tmp_path, RUN).landed_rows == (("C1", "abc1234"),)
 
 
-def test_owed_rows_drops_landed_and_narrows_to_named_rows() -> None:
+def test_owed_rows_drops_landed_and_never_narrows_to_named_rows() -> None:
     ev = cr.ClosureEvidence(landed_rows=(("C1", "abc1234"),))
     assert cr.owed_rows(ev, ["C1", "C2", "C3"]) == ("C2", "C3")
     named = cr.ClosureEvidence(em_notes=("Finish C3 only.",), landed_rows=(("C1", "abc1234"),))
-    assert cr.owed_rows(named, ["C1", "C2", "C3"]) == ("C3",)
+    assert cr.owed_rows(named, ["C1", "C2", "C3"]) == ("C2", "C3")
     unrelated = cr.ClosureEvidence(em_notes=("make test_x green",))
     assert cr.owed_rows(unrelated, ["C2"]) == ("C2",)
 

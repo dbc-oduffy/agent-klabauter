@@ -272,6 +272,9 @@ from coordinator_core.ops.dispatch_emit.judgment_halt import pull_split_prompt, 
 from coordinator_core.ops.dispatch_emit.ask_plan_blitz import STAGE_FN as _PLAN_BLITZ_FN
 from coordinator_core.ops.dispatch_emit.ask_plan_blitz import strip_comment_lines as _strip_comment_lines
 from coordinator_core.ops.dispatch_emit.requirements_ledger import (
+    BLOCKING_RUNS_KEY,
+    DEFERRAL_REASON_KEY,
+    DEFERRER_KEY,
     DEPARTURE_REASON_KEY,
     EVIDENCE_KEY,
     HandoverPending,
@@ -1683,11 +1686,15 @@ _LEDGER_CHECK_SCHEMA = _obj(
         "all_of_pm_ask": {"type": "boolean"},
         "items": {
             "type": "array",
-            "items": _obj(
+            "items": {
+                **_obj(
                 ["id", "status"],
                 {
                     "id": _STR,
                     "status": {"type": "string", "enum": list(LEDGER_STATUSES)},
+                    DEFERRER_KEY: _STR,
+                    DEFERRAL_REASON_KEY: _STR,
+                    BLOCKING_RUNS_KEY: {"type": "array", "items": _STR},
                     "essential": {"type": "boolean"},
                     "withheld_by": _STR,
                     "owed_by": {"type": "array", "items": _STR},
@@ -1710,12 +1717,27 @@ _LEDGER_CHECK_SCHEMA = _obj(
                     GAPS_CLOSED_FIELD: {"type": "array", "items": _obj(["gap", "how"], {"gap": _STR, "how": _STR})},
                     "anchor": _STR,
                 },
-            ),
+                ),
+                "allOf": [{
+                    "if": {"properties": {"status": {"const": "deferred"}}, "required": ["status"]},
+                    "then": {
+                        "required": [DEFERRER_KEY, DEFERRAL_REASON_KEY, BLOCKING_RUNS_KEY],
+                        "properties": {
+                            DEFERRER_KEY: {"type": "string", "minLength": 1},
+                            DEFERRAL_REASON_KEY: {"type": "string", "minLength": 1},
+                            BLOCKING_RUNS_KEY: {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                        },
+                    },
+                }],
+            },
         },
         "conflicts": {"type": "array", "items": _STR},
     },
 )
 _LEDGER_ITEMS_RULES = (
+    f"Status 'deferred' carries {DEFERRER_KEY}, {DEFERRAL_REASON_KEY} and {BLOCKING_RUNS_KEY} (the run ids it waits on), "
+    "all three; a row whose origin is pm_verbatims takes only 'met' or 'not_met' from you, because only a recorded "
+    "ruling may defer a verbatim row. "
     "Rows under the ledger's Out of scope heading are ruled out: give them no item. "
     "A row citing an external design original (claude.ai artifact or board URL) is met only after you "
     "read the original itself, named in originals_read; a capture on disk is not the original. "
@@ -1877,19 +1899,45 @@ VERIFY_ITEMS_SCHEMA_JS = (
     "const _verifyItemsSchema = (_s) => { const _o = _vOwedIds(); return _o.length ? { ..._s, minItems: _o.length, "
     "allOf: _o.map((id) => ({ contains: { type: 'object', properties: { id: { const: id } }, required: ['id'] } })) } : _s; };"
 )
+#: JS refusing a judge `deferred` item lacking its three fields or on a `pm_verbatims` row: `_vBad` names them for the
+#: shared single re-ask; `VERIFY_DEFERRED_REFUSE_JS` turns any still refused after it into `not_met`.
+_VERIFY_DEFERRED_FIELDS_JS = f"['{DEFERRER_KEY}', '{DEFERRAL_REASON_KEY}', '{BLOCKING_RUNS_KEY}']"
+VERIFY_DEFERRED_GUARD_JS = (
+    "const _vFilled = (v) => Array.isArray(v) ? v.some((s) => typeof s === 'string' && s.trim()) : typeof v === 'string' && !!v.trim();\n"
+    "      const _vPmv = typeof _pmVerbatimIds !== 'undefined' ? _pmVerbatimIds : [];\n"
+    "      const _vWhy = (i) => { if (!i || i.status !== 'deferred') return null; "
+    "if (_vPmv.includes(i.id)) return 'a pm_verbatims row takes only met or not_met from the judge; only a recorded ruling may defer it'; "
+    f"const _m = {_VERIFY_DEFERRED_FIELDS_JS}.filter((k) => !_vFilled(i[k])); return _m.length ? 'deferred without ' + _m.join(', ') : null; }};\n"
+    "      const _vBad = () => (Array.isArray(_verify?.items) ? _verify.items : []).filter((i) => _vWhy(i));\n"
+)
+VERIFY_DEFERRED_ASK_JS = (
+    "(_vBad().length ? ' The previous reply refused at the judge: ' + _vBad().map((i) => i.id + ' (' + _vWhy(i) + ')').join('; ') "
+    "+ '. A deferred item carries deferred_by, deferral_reason and blocking_run_ids (all three); a pm_verbatims row is met or not_met only.' : '')"
+)
+VERIFY_DEFERRED_REFUSE_JS = (
+    "      if (!_halted && _verify) _vBad().forEach((i) => { const _r = _vWhy(i); "
+    "log('verify item ' + i.id + ' refused after the re-ask: ' + _r); "
+    "i.status = 'not_met'; i.requirement = i.requirement || (_reqText[i.id] ?? i.id); "
+    "i.remaining = [...(Array.isArray(i.remaining) ? i.remaining : []), 'judge refused deferred: ' + _r]; "
+    "i.evidence = 'refused at the judge: ' + _r; });\n"
+)
 #: JS re-asking `_runVerify` once when the reply holds no item for some owed ledger row (an empty list is
-#: the whole-list case), naming the missing ids in `_vMissing`; all-ruled-out stays a pass. `judge.status`
-#: never stands in for a row.
+#: the whole-list case) or holds a refused `deferred` item, naming both in `_vMissing`; all-ruled-out stays a pass.
+#: `judge.status` never stands in for a row.
 VERIFY_EMPTY_RETRY_JS = (
-    "{ const _vOwed = _vOwedIds();\n"
+    "{ " + VERIFY_DEFERRED_GUARD_JS
+    + "      const _vOwed = _vOwedIds();\n"
     "      const _vHave = new Set(Array.isArray(_verify?.items) ? _verify.items.map((i) => i && i.id) : []);\n"
     "      const _vGap = _vOwed.filter((id) => !_vHave.has(id));\n"
-    "      if (!_halted && _vGap.length && _verify && Array.isArray(_verify.items)) "
-    "{ log('verify leg returned no item for owed rows ' + _vGap.join(', ') + ': re-asking once'); "
-    "_vMissing = '\\n\\nRE-ASK: the previous reply held no item in items for owed ledger row(s) ' + _vGap.join(', ') "
-    "+ '. Return one item for EACH of these ids; judge.status is a whole-run verdict and never stands in for a row.'; "
-    "_verify = await _runVerify(); } }\n"
-    f"    {{ const _vLanded = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_FIELD} ?? {{}};\n"
+    "      if (!_halted && (_vGap.length || _vBad().length) && _verify && Array.isArray(_verify.items)) "
+    "{ log('verify leg returned no item or a refused deferred item for owed rows ' + _vGap.join(', ') + ': re-asking once'); "
+    "_vMissing = '\\n\\nRE-ASK:' + (_vGap.length ? ' the previous reply held no item in items for owed ledger row(s) ' + _vGap.join(', ') "
+    "+ '. Return one item for EACH of these ids; judge.status is a whole-run verdict and never stands in for a row.' : '') + "
+    + VERIFY_DEFERRED_ASK_JS + "; "
+    "_verify = await _runVerify(); }\n"
+    + VERIFY_DEFERRED_REFUSE_JS
+    + "    }\n"
+    + f"    {{ const _vLanded = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_FIELD} ?? {{}};\n"
     f"      const _vProof = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD} ?? {{}};\n"
     "      const _vWired = (id) => { const p = _vProof[id]; return p && typeof p.command === 'string' && p.command.trim() "
     "&& typeof p.output === 'string' && p.output.trim() ? { wired: true, command: p.command, observed: p.output } : null; };\n"
@@ -6468,7 +6516,8 @@ def _placed_leg_js(run_id: str, repo_root_abs: str, run_abs: str) -> str:
         "js:_out",
         "` and a non-null `reply`, a box already ran this leg: your whole result is that `reply`, returned unchanged, and you "
         "do nothing else (edit nothing, do not read the brief). In every other case, an error or `placed: false` included, "
-        "disregard the command and do the brief below as written.\n\n",
+        "disregard the command and do the brief below as written. The command's own exit status, nonzero included, is never your "
+        "result: only the placed `reply` or your own contract status line is.\n\n",
         "js:" + command,
         "\n\n----\n\n",
     )
@@ -6476,7 +6525,13 @@ def _placed_leg_js(run_id: str, repo_root_abs: str, run_abs: str) -> str:
         "    const _placeLeg = async (leg, extra, localCall) => {\n"
         "      if (typeof engineOp === 'function' && engineOp.directRun) return localCall('');\n"
         f"      const _out = {out_path};\n"
-        f"      return localCall({prefix});\n"
+        "      try {\n"
+        f"        return await localCall({prefix});\n"
+        "      } catch (e) {\n"
+        "        const _m = String((e && e.message) || e);\n"
+        "        if (" + _emit._ANY_STATUS_JS_RE + ".test(_m)) return _m;\n"
+        "        throw e;\n"
+        "      }\n"
         "    };"
     )
 
@@ -12414,13 +12469,14 @@ def _join_code_lines(script: str) -> str:
 
 _IDIOM_PATH = r"[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*"
 _IDIOM = re.compile(
-    rf"(?<![\w$.])(?:(?P<arr>Array\.isArray\((?P<ap>{_IDIOM_PATH})\)\?(?P=ap):\[\])(?![\w$.\[(])"
+    rf"(?<![\w$.])(?:(?P<arr>Array\.isArray\((?P<ap>{_IDIOM_PATH})\)\?(?P=ap):\[\])(?![\w$.\[(]|\s*[+\-*/%<>=!&|^?])"
     r"|(?P<pr>_[A-Za-z0-9$]{1,3})\(\)\+_readStagedPrompt\("
     r"|(?P<err>String\(\(e&&e\.message\)\?\?e\))"
     r"|(?P<q>String\.fromCharCode\(39\))(?![\w$])"
     r"|typeof (?P<tp>" + _IDIOM_PATH + r")(?P<op>===|!==)$"
     r"|(?P<call>Array\.isArray|JSON\.stringify|String|new Set|Object\.keys|Object\.entries|_readStagedPrompt)\()"
 )
+_IDIOM_BINARY_BEFORE = re.compile(r"(?:[&|+\-*/%<^~!]|(?<!=)>|\?\?|[=!<>]=|\b(?:in|instanceof|typeof|await|void|delete|new))\s*$")
 _IDIOM_TYPE_LITERAL = re.compile(r"'(?:string|object|number|function|boolean)'")
 _IDIOM_DECLS = (
     ("_ZL", "(x)=>Array.isArray(x)?x:[]"),
@@ -12444,9 +12500,9 @@ _IDIOM_CALLS = {
 
 
 def _alias_code_idioms(script: str) -> str:
-    """Replace each code-mode `Array.isArray(`, `JSON.stringify(`, `String(`, `new Set(`, `Object.keys(`, `Array.isArray(x)?x:[]`, `String.fromCharCode(39)` and `typeof x==='<type>'` (`!==` as a negated call, the type literal kept in place) by a call to one top-level const declared ahead of the manifest marker line.
+    """Replace each code-mode `Array.isArray(`, `JSON.stringify(`, `String(`, `new Set(`, `Object.keys(`, `Array.isArray(x)?x:[]`, `String.fromCharCode(39)` and `typeof x.k==='<type>'` (`!==` as a negated call, the type literal kept in place) by a call to one top-level const declared ahead of the manifest marker line.
 
-    Trap: only code gaps (template `${}` included) are rewritten, so a literal that spells an idiom is untouched; a `typeof` test is aliased only where the gap ends on its operator and a quoted type literal follows, and a rewrite before the declaration line is skipped so no use precedes its const.
+    Trap: only code gaps (template `${}` included) are rewritten, so a literal that spells an idiom is untouched; a `typeof` test is aliased only where the gap ends on its operator and a quoted type literal follows, never on a bare identifier but `engineOp` (an argument is evaluated, so `typeof undeclared` would throw), and a rewrite before the declaration line is skipped so no use precedes its const.
     """
     marker = script.find(ASK_MANIFEST_MARKER)
     if marker < 0 or any(re.search(rf"(?<![\w$]){name}(?![\w$])", script) for name, _ in _IDIOM_DECLS):
@@ -12464,6 +12520,8 @@ def _alias_code_idioms(script: str) -> str:
             continue
         for m in _IDIOM.finditer(script, a, b):
             if m.group("arr"):
+                if _IDIOM_BINARY_BEFORE.search(script, max(a, m.start() - 14), m.start()):
+                    continue
                 new, end = f"_ZL({m.group('ap')})", m.end()
                 used.add("_ZL")
             elif m.group("pr"):
@@ -12481,7 +12539,7 @@ def _alias_code_idioms(script: str) -> str:
                 used.add("_ZQ")
             elif m.group("tp"):
                 lit = _IDIOM_TYPE_LITERAL.match(script, b)
-                if lit is None or m.end() != b:
+                if lit is None or m.end() != b or ("." not in m.group("tp") and m.group("tp") != "engineOp"):
                     continue
                 fn, arg = ("_ZG", lit.group()) if m.group("tp") == "engineOp" else ("_ZV", f"{m.group('tp')},{lit.group()}")
                 new = ("" if m.group("op") == "===" else "!") + f"{fn}({arg})"
@@ -12807,7 +12865,9 @@ def _finish_script(
     script = _share_pure_exprs(script)
     script = _share_body_blocks(script)
     script = _share_overflow_text(script)
-    unhoisted = script
+    stager = _ACTIVE_STAGER.get()
+    if stager is not None:
+        script = _stage_residual_runs(script, stager)
     script = _hoist_invoke(script)
     _SCAN_SLOT[:] = [None, None]
     script = _hoist_stage(script)
@@ -12817,15 +12877,6 @@ def _finish_script(
     runner_cap = _emit.runner_byte_cap()
     cap = _emit._WORKFLOW_SCRIPT_BYTE_CAP if runner_cap is None else runner_cap
     total = len(deliver_script(script).encode("utf-8"))
-    stager = _ACTIVE_STAGER.get()
-    if (total > _compose_size.ASK_SCRIPT_CEILING_BYTES or _DEGRADED.get()) and stager is not None:
-        script = _hoist_invoke(_stage_residual_runs(unhoisted, stager))
-        _SCAN_SLOT[:] = [None, None]
-        script = _hoist_stage(script)
-        unfolded = refuse_unfolded_legs("ask", script)
-        if unfolded:
-            raise AskComposeRefused("; ".join(unfolded))
-        total = len(deliver_script(script).encode("utf-8"))
     can_stage_more = stager is not None and any(f < _STAGE_FLOOR.get() for f in _OVERFLOW_STAGE_FLOORS)
     exceeds_runner = runner_cap is not None and total > runner_cap
     if exceeds_runner or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES)):
@@ -12834,7 +12885,7 @@ def _finish_script(
     return script
 
 
-_RESIDUAL_MIN_BODY_BYTES = 250
+_RESIDUAL_MIN_BODY_BYTES = 150
 
 
 def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tuple[int, int]]:
@@ -12858,6 +12909,18 @@ def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tu
     return a, b
 
 
+_RESIDUAL_OPEN_BEFORE = ("(", ", ", " + ", ": ", " = ", "[", "return ", "? ")
+_RESIDUAL_OPEN_AFTER = (")", ",", ";", " + ", " :", " ?", "]", "}", "\n")
+
+
+def _residual_needs_no_parens(script: str, start: int, end: int, parts: int) -> bool:
+    """trap: a replaced run followed by member access or a tighter operator needs its parentheses."""
+    if parts == 1 and script[end : end + 1] not in (".", "[", "("):
+        return True
+    before = script[max(0, start - 8) : start]
+    return before.endswith(_RESIDUAL_OPEN_BEFORE) and script.startswith(_RESIDUAL_OPEN_AFTER, end)
+
+
 def _stage_residual_runs(script: str, stager: Stager) -> str:
     """``script`` with each large single-quoted static run that `stage_literal_runs` left inline cut to record-file pointers.
 
@@ -12867,7 +12930,7 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
     for run in literal_runs(script):
         start, end = run[0][0], run[-1][1]
         texts = [_decode_literal(script[s + 1 : e - 1]) for s, e in run]
-        if any(t is None for t in texts) or script.count(script[start:end]) > 1:
+        if any(t is None for t in texts) or (len(run) > 1 and script[end : end + 1] in (".", "[", "(")):
             continue
         text = "".join(texts)  # type: ignore[arg-type]
         if _route_pref.SCOUT_BLOCK_HEADING in text:
@@ -12875,14 +12938,15 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
         window = _residual_window(
             text, script[max(0, start - 3) : start] == " + ", script[end : end + 3] == " + "
         )
-        if window is None:
+        if window is None or script.count(script[start:end]) > 1:
             continue
         a, b = window
         parts = [_js_string_literal(text[:a])] if a else []
         parts.append(stager("residual", text[a:b]))
         if b < len(text):
             parts.append(_js_string_literal(text[b:]))
-        edits.append((start, end, "(" + " + ".join(parts) + ")"))
+        joined = " + ".join(parts)
+        edits.append((start, end, joined if _residual_needs_no_parens(script, start, end, len(parts)) else f"({joined})"))
     out: list[str] = []
     last = 0
     for start, end, expr in edits:

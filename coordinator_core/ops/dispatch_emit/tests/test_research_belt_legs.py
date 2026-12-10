@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.hooks.block_unenumerated_agent_type as guard
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import research_belt_legs as legs
+from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
 from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
 
 NODE = shutil.which("node")
@@ -27,10 +29,11 @@ def _prov(plugin: str, agent: str = "worker", *, missing: bool = False, model: s
     }
 
 
-def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=()) -> dict:
+def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=(), alias: bool = False) -> dict:
     script = "\n".join(
         [
             "(async () => {",
+            *([ASK_MANIFEST_MARKER] if alias else []),
             "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/s.yaml'; const REPO_ROOT = " + json.dumps(REPO) + ";",
             "const _changedPaths = ['Source/A.cpp', 'Source/B.h']; const calls = [];",
             stubs,
@@ -40,6 +43,10 @@ def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=
             "})().catch((e) => { console.error(e); process.exit(1); });",
         ]
     )
+    if alias:
+        minified = ask_compose._script_minify.minify_code(script, ask_compose._minify_protected)
+        script = ask_compose._join_code_lines(ask_compose._alias_code_idioms(minified))
+        assert "typeof _beltSidecar===" in script
     path = tmp_path / "leg.js"
     path.write_text(script, encoding="utf-8")
     proc = subprocess.run(
@@ -96,6 +103,14 @@ def test_two_providers_both_run_natively_and_the_basis_points_at_the_files_ask_s
     assert "dispatch.ask_stage" in out["basis"]
     assert out["found"].startswith(legs.FOUND_MARK) and f"{REPO}/state/warp/r1/research-found-material.json" in out["found"]
     assert out["report"]["thin"] == [] and out["report"]["findings"] == []
+
+
+@needs_node
+def test_an_idiom_aliased_leg_with_no_sidecar_declared_runs_without_a_reference_error(tmp_path: Path) -> None:
+    provs = [_prov("alpha")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs, alias=True)
+    assert out["halted"] is None, out["halted"]
+    assert [c["opts"]["agentType"] for c in out["calls"]] == ["alpha:worker"]
 
 
 @needs_node

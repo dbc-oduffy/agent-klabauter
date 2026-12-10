@@ -70,9 +70,9 @@
     "mirror_blob": "ebeea6b9ca9879e2fc92f7c0470c39e67a7c864c"
   },
   "handoff.schema.json": {
-    "blob": "d2f15d6c95a6b031270b2b0c89a9af727e8330f6",
-    "doe_commit": "242febf982c896b9efead65134b16de6734b3b7e",
-    "mirror_blob": "4aacf2f997b607fb24f6cb383695558e5cf5616a"
+    "blob": "3c15dfe29dace29d570957993013afb60d249a05",
+    "doe_commit": "7d9bf110e921480b89e9cc95af94e69743035ea3",
+    "mirror_blob": "d3c8201d95f431b56ff19e4dbfb5064af59a47c2"
   },
   "health-status.schema.json": {
     "blob": "d31ddbff5b35ca0c760aabe3d02de903d19550d8",

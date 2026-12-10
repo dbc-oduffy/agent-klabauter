@@ -33,6 +33,7 @@ tiers (path fields) or absent from the on-disk handoff_id index (ID fields).
 from __future__ import annotations
 
 import os
+import posixpath
 import subprocess
 from pathlib import Path
 
@@ -88,17 +89,46 @@ def parsed_corpus() -> list[tuple[str, str, dict]]:
     return records
 
 
-@pytest.fixture(scope='module')
-def git_history_cache():
-    """One whole-history path set shared by every corpus test in the module.
+_LINEAGE_PATH_FIELDS = ('predecessor', 'forked_from', 'origin_handoff', 'continued_into')
 
-    Built with an unbounded `git log`, not `build_git_history_cache`: that helper's
-    2s local-plumbing budget is shorter than a walk of this repo's history, so it
-    returns None and every reference falls back to its own per-path history probe.
-    """
+
+def _history_pathspecs(records: list[tuple[str, str, dict]], repo_root: str) -> list[str] | None:
+    """trap: None (walk all history) when a reference climbs out via `..` or is absolute
+    outside the repo, because tier 3's lookup keys are then unbounded."""
+    specs = {'state/handoffs', 'archive/handoffs'}
+    root = repo_root.replace('\\', '/').rstrip('/')
+    for _abs, _rel, frontmatter in records:
+        if not frontmatter:
+            continue
+        values = [frontmatter.get(f) for f in _LINEAGE_PATH_FIELDS]
+        additional = frontmatter.get('additional_predecessors')
+        if isinstance(additional, list):
+            values.extend(additional)
+        for raw in values:
+            value = str(raw).strip().replace('\\', '/') if raw is not None else ''
+            if not value or value in ('none', 'null'):
+                continue
+            if value.startswith(root + '/'):
+                value = value[len(root) + 1:]
+            norm = posixpath.normpath(value)
+            if norm.startswith('..') or posixpath.isabs(norm) or norm == '.':
+                return None
+            if not norm.startswith(('state/handoffs/', 'archive/handoffs/')):
+                specs.add(norm)
+    return sorted(specs)
+
+
+@pytest.fixture(scope='module')
+def git_history_cache(parsed_corpus):
+    """trap: not `build_git_history_cache`; its 2s budget returns None on this repo's history."""
     repo_root = str(_REPO_ROOT)
+    specs = _history_pathspecs(parsed_corpus, repo_root)
+    argv = ['git', '--no-optional-locks', '--literal-pathspecs', 'log', '--all', '--name-only',
+            '--no-renames', '--pretty=format:']
+    if specs is not None:
+        argv += ['--', *specs]
     out = subprocess.run(
-        ['git', '--no-optional-locks', 'log', '--all', '--name-only', '--no-renames', '--pretty=format:'],
+        argv,
         cwd=repo_root, capture_output=True, text=True, encoding='utf-8', errors='replace', check=True,
         timeout=300,
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -137,11 +167,22 @@ def test_no_dangling_handoff_lineage_references_in_corpus(parsed_corpus, git_his
     )
 
 
-def test_no_dangling_successor_edges_in_corpus(parsed_corpus, git_history_cache):
+@pytest.fixture(scope='module')
+def id_index() -> _LazyHandoffIdIndex:
+    """Corpus handoff_id index for the resolver, built once on first lookup."""
+    return _LazyHandoffIdIndex(str(_REPO_ROOT))
+
+
+@pytest.fixture(scope='module')
+def handoff_id_index() -> dict[str, str]:
+    """handoff_id -> logical path index for the ID-field checks, built once per module."""
+    return _build_handoff_id_index(str(_REPO_ROOT))
+
+
+def test_no_dangling_successor_edges_in_corpus(parsed_corpus, git_history_cache, id_index):
     """No continued/superseded handoff may point at a successor that is absent
     or still a raw scaffold; a failure names each predecessor and its reversal."""
     repo_root = str(_REPO_ROOT)
-    id_index = _LazyHandoffIdIndex(repo_root)
 
     failures: list[str] = []
     for abs_path, repo_rel, frontmatter in parsed_corpus:
@@ -340,13 +381,10 @@ def test_id_warning_filter_drops_an_id_whose_path_companion_is_set():
     assert _id_warnings_without_path_companion(fm, warnings) == []
 
 
-def test_no_dangling_handoff_id_references_in_corpus(parsed_corpus):
+def test_no_dangling_handoff_id_references_in_corpus(parsed_corpus, handoff_id_index):
     """Every predecessor_id / origin_handoff_id reference must resolve to a
     known handoff_id in the local corpus, and must agree with its path-field
     companion when both are set (never-silently-disagree)."""
-    repo_root = str(_REPO_ROOT)
-    handoff_id_index = _build_handoff_id_index(repo_root)
-
     dangling: list[str] = []
     disagreeing: list[str] = []
     for abs_path, repo_rel, frontmatter in parsed_corpus:
@@ -371,3 +409,28 @@ def test_no_dangling_handoff_id_references_in_corpus(parsed_corpus):
         'a DIFFERENT artifact than its path-field companion names:\n  '
         + '\n  '.join(disagreeing)
     )
+
+
+_BASE_SPECS = ['archive/handoffs', 'state/handoffs']
+
+
+def _rec(**frontmatter) -> list[tuple[str, str, dict]]:
+    return [('/abs/x.md', 'state/handoffs/x.md', frontmatter)]
+
+
+def test_history_pathspecs_baseline_is_the_two_handoff_shelves():
+    assert _history_pathspecs(_rec(predecessor='state/handoffs/a.md'), '/repo') == _BASE_SPECS
+    assert _history_pathspecs(_rec(predecessor='none', forked_from=None), '/repo') == _BASE_SPECS
+
+
+def test_history_pathspecs_adds_non_handoff_path_and_strips_repo_root_prefix():
+    got = _history_pathspecs(
+        _rec(predecessor='docs/other/a.md', additional_predecessors=['/repo/plans/b.md']), '/repo'
+    )
+    assert got == sorted(_BASE_SPECS + ['docs/other/a.md', 'plans/b.md'])
+
+
+@pytest.mark.parametrize('ref', ['../outside/a.md', '/elsewhere/a.md', 'state/../../a.md', '.'])
+def test_history_pathspecs_unbounded_reference_walks_all_history(ref):
+    assert _history_pathspecs(_rec(predecessor=ref), '/repo') is None
+    assert _history_pathspecs(_rec(additional_predecessors=[ref]), '/repo') is None

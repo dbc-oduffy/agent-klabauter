@@ -38,7 +38,13 @@ def _drive(handoff: dict, agent_reply: dict | None = None) -> dict:
         "const started = [];\n"
         "const _normPath = (p) => p;\n"
         "const _startLoop = async (p) => { started.push(p); return { ok: true, result: { done: true } }; };\n"
-        f"const agent = async () => ({json.dumps(agent_reply)});\n"
+        f"const reply = {json.dumps(agent_reply)};\n"
+        "const agent = async (prompt) => {\n"
+        "  const prefix = \"dispatch.emit '\";\n"
+        "  const line = prompt.split('\\n').find((l) => l.indexOf(prefix) !== -1);\n"
+        "  const sha = JSON.parse(line.slice(line.indexOf(prefix) + prefix.length, line.lastIndexOf(\"'\")))._relay_expect.params_sha256;\n"
+        "  return { ...reply, relay_argv: { verdict: 'MATCH', params_sha256: sha } };\n"
+        "};\n"
         "(async () => {\n" + chain_js + "\n})().then((result) => console.log(JSON.stringify({ result, started })));\n"
     )
     out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,

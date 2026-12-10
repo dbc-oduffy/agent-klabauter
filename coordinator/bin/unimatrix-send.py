@@ -388,7 +388,8 @@ def _grok_queued_only(name, row, owner) -> bool:
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
           "the peer's next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
           "session: a registered Claude session reached over its own socket as a next-priority "
-          "user message. ALIVE yes is liveness the send path verifies now on this box (a far row or an unverifiable one reads unknown), "
+          "user message. ALIVE yes is liveness the send path verifies now on this box; seen <n>s: a far row the "
+          "bridge's roster poll saw on its own box n seconds ago; unknown: no such evidence, "
           "never a read receipt; unverified: a far "
           "Mistral row with no fresh origin liveness stamp, not a live session; unreachable: an off-box row whose "
           "own recent send missed with no registration, so a send returns unreachable naming a relay route.")
@@ -454,18 +455,23 @@ def _muse_alive(name) -> str:
     return "no" if leg and muse._gone(leg) else "unknown"
 
 
-def _claude_entry(name) -> dict:
-    """The raw Claude session-registry entry named `name`, dead or alive; {} when none."""
+def _claude_entry(name, box=None) -> dict:
+    """The raw Claude session-registry entry named `name`, dead or alive; {} when none.
+
+    `name` is the registry name or, given `box`, the roster NAME (`<repo>-<id>-<box slug>`) the entry lists under."""
     sess = _sibling("unimatrix-roster.py", "unimatrix_roster_send").sessions_dir()
     try:
         files = sorted(os.listdir(sess))
     except OSError:
         return {}
+    fallback = {}
     for f in files:
         d = _read_json(os.path.join(sess, f)) if f.endswith(".json") else {}
         if d.get("name") == name:
             return d
-    return {}
+        if box and d.get("name") and _core_module("protocol").agent_row(d, box).get("name") == name:
+            fallback = fallback or d
+    return fallback
 
 
 def _claude_alive(name) -> str:
@@ -476,9 +482,18 @@ def _claude_alive(name) -> str:
     return "yes" if _core_module("proc").pid_alive(pid) else "no"
 
 
-def _far_alive(name, vendor=None) -> str:
-    """`unknown` for a far row: this box cannot verify a far session's liveness now, and a fresh relay stamp is a recency window, not observation (`unverified` for a Mistral row with no fresh stamp)."""
-    entry = _claude_entry(name)
+def _far_alive(name, vendor=None, box=None) -> str:
+    """`seen <n>s` for a far Claude or Muse row a roster poll saw on its own box within the far-seen window, else
+    `unknown` (`unverified` for a Mistral row with no fresh stamp): a relay-pushed stamp is a recency window, not observation.
+
+    invariant: a Mistral or Vibe row needs its origin liveness stamp; a roster sighting is not evidence for it."""
+    entry = _claude_entry(name, box)
+    roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
+    seen = entry.get(roster.FAR_SEEN_FIELD)
+    if type(seen) is int and vendor not in _ROW_TARGET_PROBE_VENDORS:
+        age = int(time.time() - seen / 1000)
+        if 0 <= age <= roster.FAR_SEEN_MAX_AGE_SECONDS:
+            return f"seen {age}s"
     if entry and _core_module("protocol").far_liveness_fresh(entry):
         return "unknown"
     return "unverified" if vendor in _ROW_TARGET_PROBE_VENDORS else "unknown"
@@ -500,7 +515,7 @@ def _alive_cell(row) -> str:
     if vendor in _ALIVE_PROBES or vendor in _ROW_TARGET_PROBE_VENDORS:
         try:
             if row.get("this_box") is False:
-                return _far_alive(name, vendor)
+                return _far_alive(name, vendor, row.get("box"))
             if vendor in _ROW_TARGET_PROBE_VENDORS:
                 return _vibe_alive(name, row.get("target"))
             return _ALIVE_PROBES[vendor](name)
@@ -557,6 +572,24 @@ def _owning_box(name, box, local_box, entry=None) -> str:
         return stamped
     owner = _core_module("paths").box_id(str(name).split(".")[0].rpartition("-on-")[2]) if "-on-" in str(name) else ""
     return owner if owner and owner != local_box else (stamped or box)
+
+
+def _listed_claude_names(reachable, agents, owners) -> dict:
+    """`{router name: printed NAME}`: a Claude row prints `<repo>-<id>-<box slug>` (owning box, any `.<Box>` mirror suffix dropped); every other row, and a Claude row whose printed name would collide, keeps the router's name.
+
+    invariant: idempotent over a router that already lists the suffixed name; the router name stays the lookup key."""
+    protocol = _core_module("protocol")
+    shown = {}
+    for name in reachable:
+        row = agents.get(name, {})
+        listed = name
+        if row.get("vendor") == "claude" and isinstance(name, str) and protocol.BOX_QUALIFIED_MARK not in name:
+            listed = protocol.listed_name(name, owners.get(name))
+        shown[name] = listed
+    taken = {}
+    for name, listed in shown.items():
+        taken.setdefault(listed, []).append(name)
+    return {name: (listed if len(taken[listed]) == 1 else name) for name, listed in shown.items()}
 
 
 MISS_RECENCY_SECONDS = 15 * 60
@@ -690,7 +723,7 @@ def _list_from_sessions() -> None:
         for r in rows:
             if c.is_ip_literal(r["box"]):
                 r["box"] = c.box_id(r["box"], ip_hosts)
-    by_minted_name = {c.minted_name(e, memo): e for e in entries if isinstance(e.get("name"), str)}
+    by_minted_name = {r["name"]: e for e, r in zip(entries, rows) if isinstance(e.get("name"), str)}
     for r in rows:
         r["box"] = _owning_box(r["name"], r["box"], box, by_minted_name.get(r["name"]))
     _print_rows([(r["name"], r["box"], _yes_no(r["box"] == box), r["vendor"], "local record", "-", "-") for r in rows])
@@ -983,7 +1016,8 @@ def main(argv=None) -> int:
             return next((e for e in entries() if e.get("name") == name), None) if "." in str(name) else None
         owners = {name: _owning_box(name, agents.get(name, {}).get("box", "-"), local, mirror_entry(name))
                   for name in reachable}
-        _print_rows([(name, owners[name],
+        shown = _listed_claude_names(reachable, agents, owners)
+        _print_rows([(shown[name], owners[name],
                       _yes_no(agents.get(name, {}).get("this_box")) if owners[name] == agents.get(name, {}).get("box", "-")
                       else _yes_no(False),
                       agents.get(name, {}).get("vendor", "-"),

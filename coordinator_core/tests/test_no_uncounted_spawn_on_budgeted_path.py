@@ -8660,6 +8660,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 1 -> 2 each, 2026-12-08: `run_token._wake_stage_waiters` -> `halt_split_tree.send_live_gem` -> `spawn_detached`.
     "dispatch.close_halted_run_superseded": 2,
     "dispatch.close_halted_run_rejected": 2,
+    "dispatch.cancel_run": 2,
     # Enrolled 2026-11-24: plan-base rebind, one git site (`_resolve_stamp`: rev-parse HEAD or ancestry rev-list).
     "dispatch.rebind_plan_base": 1,
     # 2 -> 3, 2026-12-08: `halted_run_landed._launch` -> `spawn_detached` and `coverage._run_sites` via the re-judge.

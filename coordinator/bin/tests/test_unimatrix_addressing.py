@@ -189,9 +189,72 @@ def test_minted_name_keeps_a_derived_or_unsourced_row_and_a_non_claude_row():
 def test_agent_row_names_the_minted_name_and_carries_the_title():
     p = _protocol()
     row = p.agent_row(_claude_row(), "mac-mini", {SID: "agent-klabauter-1d"})
-    assert row["name"] == "agent-klabauter-1d" and row["title"] == TITLE
+    assert row["name"] == "agent-klabauter-1d-mac-mini" and row["title"] == TITLE
     assert "title" not in p.agent_row({"name": "em-1", "sessionId": "abc"}, "mac-mini")
     assert p.agent_row(_claude_row(vendor="codex"), "mac-mini")["name"] == TITLE
+
+
+def test_a_task_titled_claude_row_lists_as_repo_id_box_never_the_title():
+    p = _protocol()
+    for source in ("user", "auto"):
+        row = p.agent_row(_claude_row(nameSource=source), "machine-b")
+        assert row["name"] == "agent-klabauter-2cb8-machine-b"
+        assert TITLE not in row["name"] and row["title"] == TITLE
+
+
+def test_agent_row_suffix_is_the_short_box_slug_for_every_claude_row():
+    p = _protocol()
+    assert p.agent_row(_claude_row(), "Machine-b.local")["name"] == "agent-klabauter-2cb8-machine-b"
+    far = p.agent_row(_claude_row(**{p.BOX_FIELD: "other-box"}), "mac-mini")
+    assert far["name"] == "agent-klabauter-2cb8-other-box" and far["this_box"] is False
+    assert p.minted_name(_claude_row()) == "agent-klabauter-2cb8"
+    assert p.agent_row(_claude_row(vendor="codex"), "mac-mini")["name"] == TITLE
+
+
+def test_agent_row_leaves_a_box_qualified_minted_name_without_a_second_box_suffix():
+    p = _protocol()
+    row = p.agent_row(_claude_row(name="grok-agent-klabauter-1a2b3c4d-on-machine-b", nameSource="derived"), "mac-mini")
+    assert row["name"] == "grok-agent-klabauter-1a2b3c4d-on-machine-b"
+    assert p.agent_row(_claude_row(nameSource="derived", name="agent-klabauter-1d"), "mac-mini")["name"] == "agent-klabauter-1d-mac-mini"
+
+
+@pytest.mark.parametrize("box", ["Machine-b.local", "mac-mini", "Box_With Spaces!", "x" * 40, "a.b.c", "---", "Δ"])
+def test_box_slug_agrees_with_the_slug_the_external_registry_mints(box):
+    from coordinator_core.session import external_registry as registry
+    assert (addressing.box_slug(box) or "box") == registry._slug(box.split(".")[0], addressing.BOX_SLUG_CAP, "box")
+
+
+def test_roster_lists_a_local_and_a_bridged_claude_row_as_repo_id_box_and_both_old_names_resolve():
+    p = _protocol()
+    local = p.agent_row({"name": "agent-klabauter-ca", "nameSource": "derived", "sessionId": "ca00"}, "Machine-b.local")
+    bridged = p.agent_row({"name": "agent-klabauter-2cb8.Mac-mini", "nameSource": "derived", "sessionId": "2cb8",
+                           p.BOX_FIELD: "Mac-mini"}, "Machine-b.local")
+    assert local["name"] == "agent-klabauter-ca-machine-b"
+    assert bridged["name"] == "agent-klabauter-2cb8-mac-mini" and bridged["this_box"] is False
+    assert "." not in bridged["name"] and p.listed_name(bridged["name"], "Mac-mini") == bridged["name"]
+    cands = [("a1", "o1", "agent-klabauter-ca"), ("a2", "o2", "agent-klabauter-2cb8.Mac-mini"), ("a3", "o3", "other-1")]
+    for typed, want in (("agent-klabauter-ca-machine-b", "agent-klabauter-ca"), ("agent-klabauter-ca", "agent-klabauter-ca"),
+                        ("agent-klabauter-2cb8-mac-mini", "agent-klabauter-2cb8.Mac-mini"),
+                        ("agent-klabauter-2cb8.Mac-mini", "agent-klabauter-2cb8.Mac-mini")):
+        assert addressing.fold_unique(typed, cands, own_box="Machine-b.local")[0] == want, typed
+    assert addressing.fold_unique("agent-klabauter-2cb8-machine-a", cands, own_box="Machine-b.local")[0] is None
+
+
+def test_a_bridged_listed_name_shared_by_two_owners_is_ambiguous():
+    cands = [("a1", "o1", "x-1.Mac-mini"), ("a2", "o2", "X-1.mac-mini")]
+    canonical, matches = addressing.fold_unique("x-1-mac-mini", cands, own_box="machine-b")
+    assert canonical is None and len(matches) == 2
+
+
+def test_listed_and_bare_claude_names_both_resolve_on_the_own_box():
+    minted = "agent-klabauter-2cb8"
+    cands = [("a1", "o1", minted), ("a2", "o2", "other-1")]
+    listed = _protocol().agent_row(_claude_row(), "machine-b")["name"]
+    assert addressing.fold_unique(listed, cands, own_box="machine-b") == (minted, [minted])
+    assert addressing.fold_unique(minted, cands, own_box="machine-b") == (minted, [minted])
+    assert addressing.fold_unique(listed.upper(), cands, own_box="machine-b")[0] == minted
+    assert addressing.fold_unique(listed, cands, own_box="other-box")[0] is None
+    assert addressing.fold_unique(listed, cands)[0] is None
 
 
 def test_auto_title_address_stays_the_projection_only_for_unaddressable_auto_names():

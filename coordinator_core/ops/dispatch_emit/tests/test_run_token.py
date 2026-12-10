@@ -465,7 +465,36 @@ def test_a_carry_prior_remint_keeps_the_params_file_and_a_plain_one_drops_it(tmp
     assert not params.exists()
     params.write_text("{}", encoding="utf-8")
     run_token.mint(repo, "ask-1", "b.mjs", carry_prior=True)
+    assert params.exists()
+    run_token.mint(repo, "ask-1", "c.mjs")
     assert not params.exists()
+
+
+def test_a_prior_stays_bound_to_the_script_it_was_minted_for(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    first = run_token.mint(repo, "ask-1", "a.mjs")
+    second = run_token.mint(repo, "ask-1", "b.mjs", carry_prior=True)
+    third = run_token.mint(repo, "ask-1", "c.mjs", carry_prior=True)
+    assert run_token.admits(repo, "ask-1", first, "a.mjs")
+    assert run_token.admits(repo, "ask-1", second, "b.mjs")
+    assert run_token.admits(repo, "ask-1", third, "c.mjs")
+    assert not run_token.admits(repo, "ask-1", first, "b.mjs")
+    assert not run_token.admits(repo, "ask-1", second, "c.mjs")
+    assert not run_token.admits(repo, "ask-1", "f" * 32, "a.mjs")
+    run_token.discard(repo, "ask-1")
+    assert run_token.halt_admits(repo, "ask-1", first, "a.mjs")
+    assert not run_token.halt_admits(repo, "ask-1", first, "c.mjs")
+
+
+def test_a_legacy_bare_digest_prior_is_bound_to_the_records_own_script(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    legacy = run_token.mint(repo, "ask-1", "a.mjs")
+    run_token.mint(repo, "ask-1", "a.mjs")
+    record = run_token._read_rec(repo, "ask-1")
+    record[run_token._PRIOR] = [run_token._digest(legacy)]
+    assert not run_token._matches(run_token._read_rec(repo, "ask-1"), "ask-1", legacy, "a.mjs", repo)
+    assert run_token._matches(record, "ask-1", legacy, "a.mjs", repo)
+    assert not run_token._matches(record, "ask-1", legacy, "b.mjs", repo)
 
 
 def test_a_plain_remint_removes_stale_land_params(tmp_path: Path) -> None:

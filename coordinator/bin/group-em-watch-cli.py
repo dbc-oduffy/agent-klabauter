@@ -27,6 +27,7 @@ Spec backlink: docs/plans/2026-09-18-doe-holds-no-scripts.md, chunk W2-C7.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import sys
 from typing import Optional
@@ -45,6 +46,27 @@ def _resolve_module():
     return watch_heartbeat
 
 
+def _holder(c: dict) -> str:
+    return f"{c['name'] or c['address'] or 'unnamed'} on {c['box'] or 'unknown box'}"
+
+
+def _seat_verdict() -> str:
+    """The seat state `unimatrix-send.py --gem` resolves (gem_holder over the roster); vacant only when no box holds it."""
+    spec = importlib.util.spec_from_file_location(
+        "unimatrix_send_gem", os.path.join(os.path.dirname(os.path.abspath(__file__)), "unimatrix-send.py"))
+    send = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(send)
+    found = send._core_module("gem_holder").resolve(send._session_entries())
+    state, cands = found["state"], found["candidates"]
+    if state == "live" and len(cands) == 1:
+        return f"held by {_holder(cands[0])}"
+    if state == "ambiguous":
+        return "ambiguous — several live sessions hold the seat: " + ", ".join(_holder(c) for c in cands)
+    if state == "unknown":
+        return "unknown — the holder record could not be read and no live session is named group-em-*"
+    return "vacant — no box holds the seat"
+
+
 def _parse_args(argv: list) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument(
@@ -60,7 +82,7 @@ def main(argv: Optional[list] = None) -> int:
     repo_root = args.repo_root if args.repo_root else os.getcwd()
     watch_heartbeat = _resolve_module()
     liveness = watch_heartbeat.read_liveness(repo_root)
-    print(f"GROUP EM WATCH: {watch_heartbeat.human_verdict(liveness)}")
+    print(f"GROUP EM WATCH: {_seat_verdict()}")
     trace = watch_heartbeat.destroyed_tick_trace(liveness)
     if trace:
         print(trace)

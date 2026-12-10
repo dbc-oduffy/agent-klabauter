@@ -36,6 +36,10 @@ PROSE_ONLY_OWED = "prose-only-owed"
 _STATUS_ACCEPTED_RE = re.compile(r"^status:[ \t]*['\"]?accepted['\"]?[ \t]*$", re.MULTILINE)
 _PM_HEADING_RE = re.compile(r"^##[ \t]+PM verbatim[ \t]*$", re.MULTILINE | re.IGNORECASE)
 _SCOPE_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_./-]{2,}")
+_SCOPE_STOPWORDS = frozenset(
+    "the and are not its for with one only all any but can from has have into new now off our out "
+    "own per than that them then this was were who why yet".split()
+)
 _FM_HEAD_BYTES = 6000
 _READ_BOUND_S = 0.15
 _MAX_STALLS = 2
@@ -81,7 +85,9 @@ def _title_scope(*parts: str) -> list[str]:
     seen: dict[str, None] = {}
     for p in parts:
         for tok in _SCOPE_WORD_RE.findall(p.lower()):
-            seen.setdefault(tok.rstrip("./-"), None)
+            tok = tok.rstrip("./-")
+            if tok not in _SCOPE_STOPWORDS:
+                seen.setdefault(tok, None)
     return list(seen)
 
 

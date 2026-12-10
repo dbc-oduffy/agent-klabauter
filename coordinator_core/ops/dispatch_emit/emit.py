@@ -7770,6 +7770,8 @@ def _prior_pre_planning_belt_halt(repo_root: str | Path, run_id: Optional[str]) 
                 or reason_lower.lstrip().startswith("end-of-run research belt:")
             ):
                 return False
+            if _commissions_open(cause, reason_lower):
+                return False
             if halted == _ac.HALT_RESEARCH_BELT:
                 return True
             if halted == _ac.HALT_REFUSAL:
@@ -7783,7 +7785,17 @@ def _prior_pre_planning_belt_halt(repo_root: str | Path, run_id: Optional[str]) 
         return False
     if not raw_md or raw_md == _ac.BELT_CAUSE_ALIGNMENT_FINDING or _BELT_END_OF_RUN_SLOT in raw_md:
         return False
+    if _commissions_open(raw_md, raw_md):
+        return False
     return raw_md == _ac.HALT_RESEARCH_BELT or raw_md in pre_causes or cause_re.search(raw_md) is not None
+
+
+def _commissions_open(cause: str, reason_lower: str) -> bool:
+    """Whether a halt only left research commissions unanswered: its found material is valid, so a refire keeps it."""
+    from coordinator_core.ops.dispatch_emit import ask_contract as _ac
+
+    return cause == _ac.BELT_CAUSE_KNOWLEDGE_GAP or any(
+        p in reason_lower for p in (_ac.BELT_COMMISSIONS_OPEN, _ac.BELT_COMMISSIONS_UNANSWERED))
 
 
 def _found_material_present(repo_root: Path, run_id: str) -> bool:

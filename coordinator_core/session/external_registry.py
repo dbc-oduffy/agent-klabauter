@@ -118,6 +118,7 @@ _GROK_ROUTER_NAME = re.compile(r"grok-[A-Za-z0-9._-]{1,60}")
 _MISTRAL_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-mistral-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _MISTRAL_ROUTER_NAME = re.compile(r"mistral-[A-Za-z0-9._-]{1,60}")
 _MUSE_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-muse-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
+_MUSE_FLEET_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-muse-([0-9]{2,19})-[a-z0-9][a-z0-9-]{0,11}")
 _MUSE_ROUTER_NAME = re.compile(r"muse-[A-Za-z0-9._-]{1,60}")
 _MAX_SEQUENCE = (1 << 63) - 1
 
@@ -138,8 +139,17 @@ def _valid_address_name(name: object, provider: str) -> bool:
     if provider == "mistral":
         return _MISTRAL_ADDRESS.fullmatch(name) is not None or _MISTRAL_ROUTER_NAME.fullmatch(name) is not None
     if provider == "muse":
-        return _MUSE_ADDRESS.fullmatch(name) is not None or _MUSE_ROUTER_NAME.fullmatch(name) is not None
+        return (_MUSE_FLEET_ADDRESS.fullmatch(name) is not None or _MUSE_ADDRESS.fullmatch(name) is not None
+                or _MUSE_ROUTER_NAME.fullmatch(name) is not None)
     return False
+
+
+def _muse_sequence(name: object) -> int | None:
+    """Sequence of a Muse address: the fleet shape wins where the legacy shape also matches."""
+    if not isinstance(name, str):
+        return None
+    match = _MUSE_FLEET_ADDRESS.fullmatch(name) or _MUSE_ADDRESS.fullmatch(name)
+    return int(match[1]) if match else None
 
 
 def _retained_address(row, sid, provider: str = "codex"):
@@ -152,12 +162,16 @@ def _retained_address(row, sid, provider: str = "codex"):
 def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", preferred_name: str | None = None) -> dict:
     """Caller holds record lock; sequence lock is always acquired second."""
     box = socket.gethostname()
-    if provider in ("agy", "grok", "mistral", "muse") and _valid_address_name(preferred_name, provider):
+    if provider == "muse":
+        honored = isinstance(preferred_name, str) and len(preferred_name) <= 64 \
+            and _MUSE_FLEET_ADDRESS.fullmatch(preferred_name) is not None
+    else:
+        honored = provider in ("agy", "grok", "mistral") and _valid_address_name(preferred_name, provider)
+    if honored:
         return {"address_version": 1, "name": preferred_name, "box": box}
     pattern = (_AGY_ADDRESS if provider == "agy"
                else _GROK_ADDRESS if provider == "grok"
-               else _MISTRAL_ADDRESS if provider == "mistral"
-               else _MUSE_ADDRESS if provider == "muse" else _ADDRESS)
+               else _MISTRAL_ADDRESS if provider == "mistral" else _ADDRESS)
     counter = directory / ".alias-sequence"
     with held_lock(counter, timeout=_RMW_TIMEOUT, holder_label="external-registry-alias-sequence"):
         try:
@@ -169,6 +183,11 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
         for path in directory.glob("*.json"):
             try:
                 name = json.loads(path.read_text(encoding="utf-8")).get("name")
+                if provider == "muse":
+                    found = _muse_sequence(name)
+                    if found is not None:
+                        sequence = max(sequence, found)
+                    continue
                 match = pattern.fullmatch(name) if isinstance(name, str) else None
                 if match:
                     sequence = max(sequence, int(match[1]))
@@ -177,7 +196,11 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
         if sequence >= _MAX_SEQUENCE:
             raise ValueError("external session alias sequence exhausted")
         sequence += 1
-        name = f"{_slug(Path(cwd).name, 20, 'repo')}-{provider}-{_slug(box, 12, 'box')}-{sequence}"
+        repo = _slug(Path(cwd).name, 20, 'repo')
+        if provider == "muse":
+            name = f"{repo}-muse-{sequence:02d}-{_slug(box.split('.')[0], 12, 'box')}"
+        else:
+            name = f"{repo}-{provider}-{_slug(box, 12, 'box')}-{sequence}"
         atomic_write_bytes(counter, f"{sequence}\n".encode("ascii"))
         return {"address_version": 1, "name": name, "box": box}
 

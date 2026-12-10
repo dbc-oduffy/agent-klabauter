@@ -20,7 +20,7 @@ _FIXTURE = Path(__file__).parent / "fixtures" / "pipeline_research"
 _NAME = "2026-12-08-ri.yaml"
 _UE_ROUTE = {"agent_type": "example-retrieval-repo-ue-addon:ue-research-belt", "source": "unreal"}
 _DRAFT = """schema: sizing-object
-intent: "Research the thing"
+intent: "Research Niagara emitter budgets in UE5"
 estimate:
   tshirt: XS
   provisional: true

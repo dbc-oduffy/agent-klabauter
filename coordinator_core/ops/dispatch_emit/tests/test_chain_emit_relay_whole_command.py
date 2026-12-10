@@ -61,7 +61,11 @@ def test_the_relay_prompt_keeps_the_command_head_params_and_tail_after_staging()
     assert sink, "the large head run must still be staged"
     assert all("dispatch.emit" not in text for text in sink.values())
     assert "dispatch.emit '\" + JSON.stringify(" in call
-    assert "\"'` once and return path and run_id" in call
+    assert "Read rec/prompts/chain-emit.md in full and follow it" in call
+    assert "\"'` once. " in call
+    assert "Return path and run_id from its JSON reply verbatim" in call
+    (staged,) = sink.values()
+    assert staged.startswith(_HEAD) and "anchor line" in staged
 
 
 def test_the_relay_receives_the_complete_command_when_the_prompt_is_evaluated():
@@ -73,7 +77,7 @@ def test_the_relay_receives_the_complete_command_when_the_prompt_is_evaluated():
         f"(async () => {{ await {call}; }})();\n"
     )
     prompt = json.loads(_run_node(code))
-    assert re.search(r"coordinator-invoke\" dispatch\.emit '\{.*\}'` once and return path and run_id", prompt, re.S), prompt
+    assert re.search(r"coordinator-invoke\" dispatch\.emit '\{.*\}'` once\. .*Return path and run_id", prompt, re.S), prompt
 
 
 def _drive_hop(handoff: dict, carry_id: str = "", root: str = "/r") -> dict:

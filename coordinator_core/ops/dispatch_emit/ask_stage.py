@@ -41,6 +41,7 @@ from coordinator_core.ops.dispatch_emit import (
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_TEXT_FILE,
+    BELT_COMMISSIONS_OPEN,
     HALT_PARKED,
     PARK_SOURCE_REPLY_KEY,
     PARKED_REPLY_KEY,
@@ -4436,7 +4437,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         if belt is not None and belt.get("verdict") != "ok":
             if belt.get("verdict") != "research_leg":
                 _end_refused_run(root, run_id)
-            reason = belt.get("message") or "research belt commissions still need answers"
+            reason = belt.get("message") or BELT_COMMISSIONS_OPEN
             return {"error": reason, "research_belt": belt}
         stage(
             root,

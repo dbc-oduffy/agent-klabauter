@@ -1761,7 +1761,7 @@ def step_settings_env(ctx: Ctx) -> StepResult:
         return _fail_run("load", rc_c, out_c.strip() or "compaction_defaults --apply failed")
     if out_c.strip() == "applied":
         ctx.restart_needed = True
-        ctx.next_session.append("40% auto-compact default applies next session")
+        ctx.next_session.append("auto-compact and question-timeout defaults apply next session")
     rc0, _ = run(_py(str(script)), timeout=60)
     if rc0 == 0:
         return StepResult(INHERITED, "env values already correct")

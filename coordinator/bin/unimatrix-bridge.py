@@ -406,6 +406,7 @@ def _roster_wrote_name(addressed, far_name, remote, entry_box=None):
 
 #: The prefix unimatrix-relay.py puts on every wrong-target refusal; a match unmirrors the mirror.
 TARGET_MISMATCH = "target mismatch"
+NAME_GONE = "name gone:"
 #: Marks a send whose far write may have happened with no receipt readable: the bridge never resends it.
 UNCONFIRMED_NOTE = "far write unconfirmed; check the far inbox before resending"
 #: ssh failures that occur before any byte reaches the far relay: the write cannot have happened, so no UNCONFIRMED_NOTE.
@@ -575,6 +576,12 @@ def _relay_deliver(buf, on_custody=None) -> None:
     ms = round((time.monotonic() - started) * 1000)
     transport = getattr(r, "transport", "ssh")
     stderr = r.stderr.decode(errors="replace").strip()
+    if r.returncode and stderr.startswith(NAME_GONE):
+        error = f"{NAME_GONE} {far_name}"
+        log.write(f"relay refused: {error}\n")
+        for line in lines:
+            _record_outcome(line, target, ts, ms, error, box, transport, ref)
+        return
     if r.returncode and stderr.startswith((TARGET_MISMATCH, "ambiguous")):
         log.write(f"relay refused: {stderr}\n")
         for line in lines:
@@ -610,7 +617,8 @@ def _relay_deliver(buf, on_custody=None) -> None:
             reached = replies[i].get("reached") if isinstance(replies[i].get("reached"), str) else None
             reached_session = replies[i].get("reached_session") if isinstance(replies[i].get("reached_session"), str) else None
             reached_box = replies[i].get("reached_box") if isinstance(replies[i].get("reached_box"), str) else None
-        if reached and not _roster_wrote_name(reached, far_name, cfg.remote, mine.get("box")):
+        if (reached and reached_session != far_sid
+                and not _roster_wrote_name(reached, far_name, cfg.remote, mine.get("box"))):
             error = f"{TARGET_MISMATCH}: handed to {reached} on {reached_box or 'the far box'}, addressed {far_name}"
         if not ok:
             if i < len(replies):

@@ -2664,6 +2664,33 @@ _REMOTE_MUTATING_SUBCOMMANDS = frozenset(
     }
 )
 
+#: Config-only remote edits: recoverable, so a repo under scratch admits them.
+_REMOTE_SCRATCH_ADMITTED = frozenset({"add", "remove", "rm", "set-url"})
+
+
+def _remote_target_in_scratch(seg: str) -> bool:
+    """The repo a `git [-C <path>] remote ...` segment acts on (`-C` operand, else the payload cwd)
+    resolves under scratch by the `rm` route's rule (`_operand_is_in_repo_scratch`). A second `-C`,
+    `--git-dir`/`--work-tree` or an unparseable segment is not judged."""
+    if _REPOINT_OTHER_RE.search(seg):
+        return False
+    try:
+        toks = shlex.split(seg, posix=False)
+    except ValueError:
+        return False
+    idx = next((i for i, t in enumerate(toks) if t == "remote"), len(toks))
+    pre = toks[:idx]
+    if pre.count("-C") > 1:
+        return False
+    if "-C" in pre:
+        at = pre.index("-C") + 1
+        if at >= len(pre):
+            return False
+        operand = pre[at].strip("\"'")
+    else:
+        operand = _RM_CWD.get() or ""
+    return bool(operand) and _operand_is_in_repo_scratch(operand.replace("\\", "/"))
+
 
 #: SCRATCH-CLONE MERGE ROUTE. With the worktree ban and peers' files staged in the main tree,
 #: a clone under `<repo>/scratch/` is a subagent's only place to merge a branch. While a
@@ -3404,6 +3431,8 @@ def _evaluate_git_segment_anchored(
     if subcmd == "remote":
         second = remaining[0] if remaining else None
         if second is None or second in _REMOTE_READONLY_SUBCOMMANDS:
+            return None
+        if second in _REMOTE_SCRATCH_ADMITTED and _remote_target_in_scratch(seg):
             return None
         if second in _REMOTE_MUTATING_SUBCOMMANDS:
             return f"git remote {second}"

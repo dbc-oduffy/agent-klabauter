@@ -162,7 +162,8 @@ def test_a_refire_that_finds_nothing_to_commit_still_leaves_the_own_delta_record
     assert (repo / rel).is_file()
     assert SHARED in _recorded(repo)["paths"]
     assert out["nothing_to_commit"] is True
-    assert out["withheld_own_delta"] == rel
+    assert "withheld_own_delta" not in out
+    assert out["withheld_own_delta_receipt"] == {"receipt": "unavailable", "reason": "not staged in the halt commit"}
 
 
 def test_a_no_op_refire_with_the_own_delta_already_recorded_still_names_it(repo) -> None:
@@ -175,7 +176,9 @@ def test_a_no_op_refire_with_the_own_delta_already_recorded_still_names_it(repo)
 
     assert not out.get("error")
     assert out["nothing_to_commit"] is True
-    assert out["withheld_own_delta"] == rel
+    assert "withheld_own_delta" not in out
+    assert out["withheld_own_delta_receipt"] == {"receipt": "unavailable", "reason": "not staged in the halt commit"}
+    assert (repo / rel).is_file()
     assert SHARED in out["withheld"]
 
 
@@ -194,6 +197,27 @@ def test_a_withheld_new_file_off_the_run_baseline_records_its_whole_post_image(r
 
     assert _blob(repo, doc["paths"][fresh]["blob"]) == b"print('own')\n"
     assert fresh not in doc.get("unlandable", [])
+
+
+def test_an_own_dirty_new_file_neither_withheld_nor_landing_is_still_recorded(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({}))
+    fresh = "src/own_only_product.py"
+    _put(repo, fresh, b"print('own')\r\n")
+
+    doc = _record_withheld(repo, {SHARED: "halt-record-only"}, own=[fresh])
+
+    assert _blob(repo, doc["paths"][fresh]["blob"]) == b"print('own')\n"
+
+
+def test_an_own_path_that_is_landing_is_not_recorded_as_withheld_delta(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({8: "OWN"}))
+    fresh = "src/own_landing.py"
+    _put(repo, fresh, b"x\n")
+    paths = [fresh]
+
+    halted_record_commit._record_withheld_own_delta(repo, RECORD, {SHARED: "halt-record-only"}, paths, RUN, own=[fresh])
+
+    assert fresh not in _recorded(repo)["paths"]
 
 
 def test_a_withheld_head_file_off_the_run_baseline_is_named_unlandable(repo) -> None:

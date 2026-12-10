@@ -502,6 +502,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.resume_paused":                  "coordinator_core.ops.dispatch_emit.halt_pauses",
     "dispatch.close_halted_run_superseded":    "coordinator_core.ops.dispatch_emit.halted_run_superseded",
     "dispatch.close_halted_run_rejected":      "coordinator_core.ops.dispatch_emit.halted_run_rejected",
+    "dispatch.cancel_run":                     "coordinator_core.ops.dispatch_emit.run_cancel_terminal",
     "dispatch.rebind_plan_base":               "coordinator_core.ops.dispatch_emit.plan_base_rebind",
     "dispatch.adopt_predecessor_work":         "coordinator_core.ops.dispatch_emit.adopt_predecessor_work",
     "dispatch.close_plan_checkpoints":         "coordinator_core.ops.dispatch_emit.plan_checkpoints_close",

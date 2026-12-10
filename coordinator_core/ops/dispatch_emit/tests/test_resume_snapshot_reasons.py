@@ -146,26 +146,3 @@ def test_ledger_resume_promotes_too(tmp_path: Path) -> None:
     promoted, snap = _snapshot_after(tmp_path, ["B"], [], ledger={"plan": _PLAN_REL, "unlanded": ["A"]})
     assert promoted == ["B"]
     assert "B" in snap.resume_rows
-
-
-def _unnarrowable(tmp_path: Path, *, halted: bool) -> list:
-    from types import SimpleNamespace
-
-    from coordinator_core.ops.dispatch_emit import ask_gate, halted_run
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
-    run = "ask-20261001T000000-aaaaaa"
-    record = record_dir(tmp_path, run)
-    record.mkdir(parents=True)
-    if halted:
-        halted_run.write_halt_marker(record, halted="commit", sizing_rel="s.json", plan_rel="p.md")
-    resume = SimpleNamespace(incomplete=("C1", "C2", "C3"), kept=(), kept_run=None)
-    return ask_gate._unnarrowable_rows(tmp_path, run, resume, {"C1"})
-
-
-def test_halted_run_with_no_manifest_keeps_every_unsettled_row(tmp_path: Path) -> None:
-    assert _unnarrowable(tmp_path, halted=True) == ["C2", "C3"]
-
-
-def test_unhalted_run_with_no_manifest_keeps_no_unproven_row(tmp_path: Path) -> None:
-    assert _unnarrowable(tmp_path, halted=False) == []

@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -317,3 +318,74 @@ def test_sizing_brief_states_usage_so_worker_never_probes_help():
         text = with_worker_preamble(backend, f"Run {SIZING_ASSEMBLE_CMD} --tshirt X")
         assert text.endswith(SIZING_USAGE) and "--exit-criterion" in SIZING_USAGE and "never run it with --help" in SIZING_USAGE
         assert SIZING_USAGE not in with_worker_preamble(backend, "no sizing here")
+
+
+_BASH_TEXT = "FIRST run exactly this one command as its own Bash call: python -m coordinator_core.ops.agent_leg_remote --leg executor"
+_PS_TEXT = "Run supplied commands with PowerShell: python -m coordinator_core.ops.agent_leg_remote --leg executor"
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    """Patch the module-local `os` so `os.name` is chosen per case without touching the global one."""
+    import types
+
+    from coordinator_core.ops.workflow_fire import worker_preamble
+
+    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", Path("/eng")))
+    monkeypatch.setattr(worker_preamble, "settings_home", lambda: tmp_path / "home")
+
+    def set_os(name: str):
+        monkeypatch.setattr(worker_preamble, "os", types.SimpleNamespace(name=name, environ=os.environ))
+        return worker_preamble
+
+    return set_os
+
+
+@pytest.mark.parametrize("os_name", ("posix", "nt"))
+@pytest.mark.parametrize("shell", ("posix", "powershell"))
+def test_bind_engine_commands_explicit_shell_picks_the_call_form(host, os_name, shell):
+    out = host(os_name).bind_engine_commands(_BASH_TEXT, shell)
+    assert out.count("& '") == (1 if shell == "powershell" else 0)
+    assert "run_engine_module.py" in out
+
+
+def test_shell_for_names_powershell_only_on_windows_and_never_for_a_bash_prompt(host):
+    wp = host("nt")
+    assert wp.shell_for(_BASH_TEXT) == "posix"
+    assert wp.shell_for(_PS_TEXT) == "powershell"
+    assert wp.shell_for("a PowerShell call, though the command runs as its own Bash call") == "posix"
+    assert wp.shell_for("no tool named") == "posix"
+    assert host("posix").shell_for(_PS_TEXT) == "posix"
+
+
+def test_bind_on_windows_binds_a_bash_naming_prompt_posix_and_a_powershell_naming_prompt_ps(host):
+    wp = host("nt")
+    bash = wp.bind_engine_commands(_BASH_TEXT)
+    assert "& '" not in bash and "/py/python /eng/coordinator_core/run_engine_module.py" in bash
+    ps = wp.bind_engine_commands(_PS_TEXT)
+    assert "& '/py/python' '/eng/coordinator_core/run_engine_module.py'" in ps
+
+
+def test_posix_host_binding_is_unchanged_whatever_the_text_names(host):
+    wp = host("posix")
+    for text in (_BASH_TEXT, _PS_TEXT, "python -m coordinator_core.x"):
+        assert "& '" not in wp.bind_engine_commands(text)
+
+
+def test_with_worker_preamble_on_windows_stays_powershell_even_when_the_body_names_bash(host):
+    wp = host("nt")
+    for backend in WORKER_BACKENDS:
+        assert "& '/py/python'" in wp.with_worker_preamble(backend, _BASH_TEXT)
+    assert "& '/py/python'" in wp.with_worker_preamble("codex", "python -m coordinator_core.x")
+
+
+def test_a_prompt_bound_posix_on_windows_is_not_rebound_by_the_headless_preamble(host):
+    wp = host("nt")
+    staged = wp.bind_engine_commands(_BASH_TEXT)
+    assert not wp.needs_binding(staged)
+    assert wp.with_worker_preamble("codex", staged) == PREAMBLE + "\n\n" + staged
+
+
+def test_bind_engine_commands_refuses_an_unknown_shell(host):
+    with pytest.raises(ValueError, match="unknown shell"):
+        host("posix").bind_engine_commands(_BASH_TEXT, "cmd")

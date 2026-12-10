@@ -54,7 +54,7 @@ def test_list_without_router_lists_sessions_dir_and_succeeds(monkeypatch: pytest
     cap = capsys.readouterr()
     rows = _rows(cap.out)
     assert rc == 0 and cap.out.split("\n")[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
-    assert [r[0] for r in rows] == ["mac-claude", "codex-x", "dp-claude"]
+    assert [r[0] for r in rows] == ["mac-claude-mac", "codex-x", "dp-claude-machine-b"]
     assert [r[3] for r in rows] == ["claude", "codex", "claude"]
     assert rows[2][1] == "machine-b" and rows[0][1] == rows[1][1] != "machine-b"
     assert [r[2] for r in rows] == ["yes", "yes", "no"]
@@ -287,10 +287,51 @@ def test_list_prints_agents_rows_with_box_and_vendor(monkeypatch: pytest.MonkeyP
     rc, fake = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
     assert out[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
-    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-\t-", "sess\tmachine-b\tyes\tclaude\tsession\tunknown\t-"]
+    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-\t-", "sess-machine-b\tmachine-b\tyes\tclaude\tsession\tunknown\t-"]
     assert "stale" not in "".join(out) and "q" not in out
     assert "unimatrix-send.py --to <listed-name> <message>" in out[-2]
     assert fake.reqs[0]["as"] == "cli"
+
+
+def _claude_names(out) -> list:
+    return [r[0] for r in _rows(out) if r[3] == "claude"]
+
+
+def test_list_names_every_claude_row_repo_id_box_from_a_router_that_lists_old_names(monkeypatch, capsys) -> None:
+    resp = {"ok": True, "peers": [], "reachable": ["agent-klabauter-ca", "agent-klabauter-2cb8.Mac-mini", "grok-r-1a2b3c4d-on-machine-a"],
+            "agents": [{"name": "agent-klabauter-ca", "box": "Machine-b.local", "vendor": "claude", "this_box": True},
+                       {"name": "agent-klabauter-2cb8.Mac-mini", "box": "Mac-mini", "vendor": "claude", "this_box": False},
+                       {"name": "grok-r-1a2b3c4d-on-machine-a", "box": "machine-a", "vendor": "grok", "this_box": False}]}
+    monkeypatch.setattr(us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send"), "local_box", lambda: "Machine-b.local")
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = _rows(capsys.readouterr().out)
+    assert rc == 0 and [r[0] for r in rows] == ["agent-klabauter-ca-machine-b", "agent-klabauter-2cb8-mac-mini",
+                                                "grok-r-1a2b3c4d-on-machine-a"]
+    for r in rows:
+        if r[3] == "claude":
+            assert r[0].endswith("-" + r[1].split(".")[0].lower()) and "." not in r[0], r
+
+
+def test_list_is_unchanged_for_a_router_that_already_lists_the_suffixed_name(monkeypatch, capsys) -> None:
+    resp = {"ok": True, "peers": [], "reachable": ["agent-klabauter-ca-machine-b"],
+            "agents": [{"name": "agent-klabauter-ca-machine-b", "box": "machine-b", "vendor": "claude", "this_box": True}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    assert rc == 0 and _claude_names(capsys.readouterr().out) == ["agent-klabauter-ca-machine-b"]
+
+
+def test_list_from_sessions_names_a_local_and_a_bridged_claude_row_repo_id_box(monkeypatch, capsys) -> None:
+    entries = [{"name": "agent-klabauter-ca", "nameSource": "derived", "pid": 1, "sessionId": "ca00"},
+               {"name": "agent-klabauter-2cb8.Mac-mini", "nameSource": "derived", "pid": 2, "sessionId": "2cb8",
+                "unimatrixBox": "Mac-mini"}]
+    monkeypatch.setattr(us, "_session_entries", lambda: entries)
+    contract = us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send")
+    monkeypatch.setattr(contract, "local_box", lambda: "Machine-b.local")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: contract)
+    with tempfile.TemporaryDirectory() as d:
+        assert us.main(["--list", "--endpoint-dir", d]) == 0
+    names = _claude_names(capsys.readouterr().out)
+    assert names == ["agent-klabauter-ca-machine-b", "agent-klabauter-2cb8-mac-mini"]
+    assert not [n for n in names if n in ("agent-klabauter-ca", "agent-klabauter-2cb8.Mac-mini") or "." in n]
 
 
 def test_list_renders_each_codex_peers_pending_count_and_oldest_age(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -513,7 +554,7 @@ def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPa
                        {"name": "live", "box": "machine-a", "vendor": "claude"}]}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     rows = {r[0]: r[4] for r in _rows(capsys.readouterr().out)}
-    assert rc == 0 and rows == {"p": "ready", "m": "mirror-only", "live": "session"}
+    assert rc == 0 and rows == {"p": "ready", "m-gipsy": "mirror-only", "live-machine-a": "session"}
 
 
 def test_queued_muse_send_prints_pending_condition_and_custody_path(monkeypatch, capsys):
@@ -660,7 +701,7 @@ def test_list_marks_a_stale_row_not_alive_and_a_far_agy_row_unprobed(monkeypatch
                        {"name": "far", "box": "b", "vendor": "agy", "this_box": False}]}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
-    assert rc == 0 and rows == {"gone": ("stale", "no"), "far": ("session", "-")}
+    assert rc == 0 and rows == {"gone-b": ("stale", "no"), "far": ("session", "-")}
 
 
 def test_list_prints_pending_for_a_far_mirrored_pending_agy_row_projected_by_agent_row(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

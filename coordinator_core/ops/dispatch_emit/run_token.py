@@ -504,7 +504,7 @@ def mint(
     `retired_cause` ({by_run_id, matching_key}) is recorded on the receipt of the record this mint
     replaces, with the caller's `module:function` as `path`.
 
-    `launcher_pid` (default: this process) is recorded on a full record as the launcher instance that
+    `launcher_pid` (default: this process, none inside the warm server or its pool) is recorded on a full record as the launcher instance that
     holds the run. A `carry_prior` mint over a fresh record that was not minted before a halt marker,
     and whose recorded `launcher_pid` is a different, live process, raises `RunInFlight` before any
     write: two launchers never hold one run id. The holder's own re-emit carries as before; a record
@@ -555,8 +555,9 @@ def mint(
     replaced = _read_rec(repo_root, run_id)
     if not ask_sha256 and replaced is not None and isinstance(replaced.get("ask_sha256"), str):
         record["ask_sha256"] = replaced["ask_sha256"]
-    mine = launcher_pid if isinstance(launcher_pid, int) and launcher_pid > 0 else os.getpid()
-    record["launcher_pid"] = mine
+    mine = launcher_pid if isinstance(launcher_pid, int) and launcher_pid > 0 else _own_launcher_pid()
+    if mine is not None:
+        record["launcher_pid"] = mine
     replaced_halted = replaced is not None and _predates_halt(repo_root, replaced)
     if carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted:
         holder = replaced.get("launcher_pid")
@@ -565,10 +566,10 @@ def mint(
             raise RunInFlight(run_id, session if isinstance(session, str) else None, holder)
     if (
         carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted
-        and replaced.get("script_path") == script_path and isinstance(replaced.get("sha256"), str)
+        and isinstance(replaced.get("sha256"), str) and isinstance(replaced.get("script_path"), str)
     ):
-        earlier = [d for d in (replaced.get(_PRIOR) or ()) if isinstance(d, str)]
-        record[_PRIOR] = [replaced["sha256"], *earlier][:MAX_PRIOR]
+        carried = _prior_entries(replaced, include_own=True)
+        record[_PRIOR] = [{"sha256": d, "script_path": sc} for d, sc in carried][:MAX_PRIOR]
     if replaced is not None:
         _write_retired(repo_root, run_id, replaced, _cause(cause_path, retired_cause))
     else:
@@ -682,22 +683,41 @@ def _write_retired(repo_root: Path, run_id: str, record: Optional[dict], cause: 
         pass
 
 
-def _retired_chain(record: dict, earlier: Optional[dict]) -> list[str]:
-    """The digests a retired receipt keeps admitting besides its own `sha256`, newest first and at
-    most `MAX_PRIOR`: the record's `_PRIOR`, then the earlier receipt's own digest and `_PRIOR`.
-    An earlier receipt is folded in only while fresh and naming the same script, so one overwrite
-    never drops a token the run still holds."""
+def _prior_entries(record: dict, *, include_own: bool = False) -> list[tuple[str, str]]:
+    """`(sha256, script_path)` pairs a record admits besides its own digest, newest first, with the
+    record's own pair first when `include_own`. An entry is `{sha256, script_path}`; a legacy bare
+    digest is bound to the record's own script. Malformed entries are dropped, never admitted."""
+    script = record.get("script_path")
+    out: list[tuple[str, str]] = []
+    if include_own and isinstance(record.get("sha256"), str) and isinstance(script, str) and script:
+        out.append((record["sha256"], script))
+    for entry in record.get(_PRIOR) or ():
+        if isinstance(entry, str):
+            digest, bound = entry, script
+        elif isinstance(entry, dict):
+            digest, bound = entry.get("sha256"), entry.get("script_path")
+        else:
+            continue
+        if isinstance(digest, str) and isinstance(bound, str) and bound:
+            out.append((digest, bound))
+    return out
+
+
+def _retired_chain(record: dict, earlier: Optional[dict]) -> list[dict]:
+    """The `{sha256, script_path}` entries a retired receipt keeps admitting besides its own
+    `sha256`, newest first and at most `MAX_PRIOR`: the record's `_PRIOR`, then the earlier receipt's
+    own pair and `_PRIOR`. An earlier receipt is folded in only while fresh; each entry keeps its own
+    script, so one overwrite never drops a token the run still holds."""
     own = record.get("sha256")
-    chain = [d for d in (record.get(_PRIOR) or ()) if isinstance(d, str)]
-    if earlier is not None and _fresh(earlier) and earlier.get("script_path") == record.get("script_path"):
-        chain.append(earlier.get("sha256"))
-        chain.extend(earlier.get(_PRIOR) or ())
-    seen: set[str] = set()
-    kept: list[str] = []
-    for digest in chain:
-        if isinstance(digest, str) and digest != own and digest not in seen:
-            seen.add(digest)
-            kept.append(digest)
+    chain = _prior_entries(record)
+    if earlier is not None and _fresh(earlier):
+        chain.extend(_prior_entries(earlier, include_own=True))
+    seen: set[tuple[str, str]] = set()
+    kept: list[dict] = []
+    for digest, bound in chain:
+        if digest != own and (digest, bound) not in seen:
+            seen.add((digest, bound))
+            kept.append({"sha256": digest, "script_path": bound})
     return kept[:MAX_PRIOR]
 
 
@@ -837,12 +857,11 @@ def _matches(
     """`any_age` skips the `TTL_SECONDS` test; only `halt_own_token` passes it."""
     if record is None or record.get("run_id") != run_id or not (any_age or _fresh(record)):
         return False
-    recorded_script = record.get("script_path")
-    if not isinstance(recorded_script, str) or not recorded_script or not _same_script(repo_root, recorded_script, script_path):
-        return False
     want = _digest(str(token))
-    admitted = [record.get("sha256"), *(record.get(_PRIOR) or ())]
-    return any(isinstance(d, str) and hmac.compare_digest(d, want) for d in admitted)
+    for digest, bound in _prior_entries(record, include_own=True):
+        if hmac.compare_digest(digest, want) and _same_script(repo_root, bound, script_path):
+            return True
+    return False
 
 
 def _well_formed(run_id: object, token: object, script_path: object) -> bool:
@@ -1025,6 +1044,21 @@ def _write_claim(fd: int, record: dict, budget_secs: Optional[float] = None) -> 
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({**record, **identity}, fh, sort_keys=True)
     return identity
+
+
+def _own_launcher_pid() -> Optional[int]:
+    """This process's pid as a run's launcher, or None inside the warm server or one of its pool workers.
+
+    Trap: a warm process outlives every run it serves, so recording its pid made `_holder_alive` hold the
+    run forever and every resume refused `RunInFlight` (bug 2026-12-10-minted-run-launcher-is-warm-pool-worker).
+    """
+    import multiprocessing
+
+    from coordinator_core.session.core import in_warm_served_request
+
+    if in_warm_served_request() or multiprocessing.parent_process() is not None:
+        return None
+    return os.getpid()
 
 
 def _holder_alive(pid: object) -> bool:

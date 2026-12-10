@@ -226,7 +226,7 @@ def test_operation_allow_admits_the_staged_prompt_pointer_it_names() -> None:
     with 'read_file on .../prompts/halt-commit.md was denied by approval policy'."""
     options = {"op_id": "dispatch.land_run"}
     bare = workflow._operation_allow(options, "Run the command.")
-    assert all(rule.startswith("Bash(") for rule in bare if rule != "--allowedTools")
+    assert all(rule.startswith(("Bash(", "PowerShell(")) for rule in bare if rule != "--allowedTools")
     prompt = ("Read /Users/example-operator/X/agent-klabauter/state/warp/ask-20261202T231245-13ce60/prompts/halt-commit.md "
               "in full and follow it as the rest of this brief.")
     allow = workflow._operation_allow(options, prompt)

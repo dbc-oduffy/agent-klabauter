@@ -14,6 +14,7 @@ from _unimatrix.adapters import vibe
 
 CODEX_OUTCOMES = "codex-outcomes.jsonl"
 DELIVERIES = "deliveries.jsonl"
+AFTER_ACK_OUTCOMES = "after-ack-outcomes.jsonl"
 NO_NATIVE_RECEIPT = "returned no native receipt"
 SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 
@@ -44,6 +45,11 @@ def delivery_home() -> Path:
 def codex_outcomes_path(settings_home=None) -> Path:
     """`<settings home>/unimatrix/codex-outcomes.jsonl`, the router's Codex outcome journal."""
     return paths.state_dir(settings_home if settings_home is not None else delivery_home()) / CODEX_OUTCOMES
+
+
+def after_ack_outcomes_path(settings_home=None) -> Path:
+    """`<settings home>/unimatrix/after-ack-outcomes.jsonl`, the router's journal of native-discovery turns that ran after it acked the sender."""
+    return paths.state_dir(settings_home if settings_home is not None else delivery_home()) / AFTER_ACK_OUTCOMES
 
 
 def deliveries_path(settings_home=None) -> Path:
@@ -143,6 +149,19 @@ def _codex_candidates(key, home) -> list:
     return found
 
 
+def _after_ack_candidates(key, home) -> list:
+    path = after_ack_outcomes_path(home)
+    found = []
+    for row in _rows(path, key):
+        if row.get("msg_id") != key:
+            continue
+        if row.get("event") == "turn-ok":
+            found.append(("handed", "after-ack", f"{path} (turn-ok)", row))
+        elif row.get("event") == "turn-failed":
+            found.append(("not_handed", "after-ack", f"{path} (turn-failed)", row))
+    return found
+
+
 def muse_custody(msg_id, settings_home=None) -> "dict | None":
     """`{"state": queued|in-model|stranded, "path": <custody file>}` for a Muse message id on this box, else None.
 
@@ -180,6 +199,13 @@ def describe(result) -> str:
     state = result.get("state", "unknown")
     if state == "handed" and result.get("far_box"):
         return f"handed to {result['far_box']}, seen not observable from this box"
+    if result.get("route") == "after-ack":
+        detail = result.get("detail") or {}
+        who = f"{detail.get('vendor')} {detail.get('target')}"
+        if state == "not_handed":
+            return f"not handed: the turn to {who} failed after the router acked: {detail.get('error')}"
+        if state == "handed":
+            return f"delivered to {who}, seen not observable"
     if state == "handed":
         return "handed to a session on this box, seen not observable"
     return observed_state.render(state, result.get("route"))
@@ -199,13 +225,14 @@ def lookup(key, settings_home=None) -> dict:
     key = key.strip()
     home = Path(settings_home) if settings_home is not None else delivery_home()
     best = None
-    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates):
+    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates):
         try:
             candidates = source(key, home)
         except OSError:
             continue
         for state, route, evidence, detail in candidates:
-            if best is None or RANK[state] >= RANK[best[0]]:
+            if best is None or RANK[state] >= RANK[best[0]] or (
+                    route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]):
                 best = (state, route, evidence, detail)
     if best is None:
         return unknown

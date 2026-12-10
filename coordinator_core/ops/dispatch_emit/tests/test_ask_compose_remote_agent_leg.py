@@ -69,6 +69,80 @@ def test_a_local_call_failure_propagates_unchanged():
     assert out[0]["threw"].endswith("usage limit reached")
 
 
+def test_the_prefix_says_the_command_exit_status_is_never_the_row_result():
+    out = _node_run(_ROW + _PREFIX_OF + "console.log(JSON.stringify({ p: await prefixOf('executor', '') }));")[0]["p"]
+    assert "exit status, nonzero included, is never your result" in out
+
+
+def test_a_local_call_error_carrying_a_done_status_line_settles_as_that_reply():
+    out = _node_run(
+        _ROW + "const res = await _placeLeg('executor', '', () => { throw new Error('Exit code 2\\nsyntax error near `&\\'\\nDONE: x.py'); });\n"
+        "console.log(JSON.stringify({ res }));"
+    )
+    assert out[0]["res"].endswith("DONE: x.py")
+
+
+def test_a_local_call_error_with_no_status_line_still_propagates():
+    out = _node_run(_ROW + "await _placeLeg('executor', '', () => { throw new Error('Exit code 2 syntax error'); });")
+    assert out[0]["threw"].endswith("Exit code 2 syntax error")
+
+
+_RUN_ROW_HARNESS = r"""
+(async () => {
+  const _incompleteChunks = [], _blockedChunks = [], _unansweredBriefs = [], _stoppedBy = [],
+    _notStarted = [], _verifications = [], _landed = {};
+  const _gateOwed = {}, _chunkReason = {}, _planHeld = {}, _stoppedText = {};
+  let _halted = null;
+  const _rowPlan = {};
+  const _haltedPlans = new Set(), _haltedPlanReasons = new Map();
+  const _ROW_VERIFY_SCHEMA = {};
+  const agent = () => { throw new Error('no agent'); };
+%(helper)s
+%(place)s
+  const replyC1 = %(reply)s;
+  const dispatched = [];
+  const _rows = {};
+  const r = { id: 'C1', brief_path: 'scratch/b.md', model: 'sonnet', writes: ['a.py'] };
+  _rows.C1 = _runRow('C1', [], null, () => _placeLeg('executor', '', async () => {
+    if (%(throws)s) throw new Error(replyC1);
+    return replyC1;
+  }));
+  _rows.C2 = _runRow('C2', [_rows.C1], null, async () => { dispatched.push('C2'); return 'DONE: y'; });
+  await Promise.all([_rows.C1, _rows.C2]);
+  console.log(JSON.stringify({ dispatched, halted: _halted, notStarted: _notStarted, stoppedBy: _stoppedBy,
+    incomplete: _incompleteChunks }));
+})();
+"""
+_EXIT2_DONE = "Exit code 2\nbash: syntax error near unexpected token `&'\nbash: `& 'python.exe' 'run.py'`\nDONE: coordinator_core/x.py"
+_EXIT2_PARTIAL = "Exit code 2\nbash: syntax error near unexpected token `&'\nPARTIAL: the brief half done"
+
+
+def _run_row(reply: str, throws: bool) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    program = _RUN_ROW_HARNESS % {
+        "helper": emit._run_row_helper_js(), "place": _PLACE, "reply": json.dumps(reply),
+        "throws": "true" if throws else "false",
+    }
+    out = subprocess.run([node, "-"], input=program, capture_output=True, text=True, encoding="utf-8", timeout=60, **no_console_creationflags())
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize("throws", [False, True])
+def test_a_done_reply_with_the_placement_exit_2_output_settles_done_and_starts_dependents(throws):
+    out = _run_row(_EXIT2_DONE, throws)
+    assert out["dispatched"] == ["C2"]
+    assert out["halted"] is None and out["notStarted"] == [] and out["incomplete"] == [] and out["stoppedBy"] == []
+
+
+@pytest.mark.parametrize("throws", [False, True])
+def test_a_partial_reply_with_the_placement_exit_2_output_stays_partial(throws):
+    out = _run_row(_EXIT2_PARTIAL, throws)
+    assert out["incomplete"] == ["C1"]
+
+
 @pytest.fixture(scope="module")
 def script() -> str:
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
@@ -101,6 +175,6 @@ def test_the_composed_ask_has_no_placement_leg_and_the_executor_label_stays_work
 
 
 def test_only_the_default_row_arm_is_placed(script):
-    assert "r.group ? _groupRun(r) : _placeLeg('executor'" in script
+    assert "r.group ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor'" in script
     assert script.count("_placeLeg('executor'") == 1
     assert script.count("_placeLeg('review'") == 1

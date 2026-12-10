@@ -466,10 +466,26 @@ def _owner_records_deny(root: Path, owner: str, path: str) -> bool:
         return False
 
 
+def _delta_in_head(root: Path, owner: str, path: str) -> bool:
+    """`owner`'s recorded own delta for `path` is the blob HEAD already holds: its change is committed.
+    False when no delta is recorded or any read fails; never raises."""
+    try:
+        blob = recorded_own_delta(root, owner).get(path)
+        return bool(blob) and blob == _head_blob_sha(root, path)
+    except Exception:  # noqa: BLE001 -- unreadable evidence is not in HEAD
+        return False
+
+
+def _co_owner_live(root: Path, owner: str, path: str) -> bool:
+    """`owner` can still hold hunks of `path` in the worktree: it has not landed and its recorded delta for
+    `path` is not already in HEAD."""
+    return not _owner_landed(root, owner) and not _delta_in_head(root, owner, path)
+
+
 def _may_name_owner(root: Path, owner: str, path: str) -> bool:
-    """`owner` may be named the owner of `path`'s unreadable-provenance hunks: it has not landed and its
+    """`owner` may be named the owner of `path`'s unreadable-provenance hunks: it still co-owns `path` and its
     own records do not show it never wrote `path`. Otherwise the path stays unattributed."""
-    return not _owner_landed(root, owner) and not _owner_records_deny(root, owner, path)
+    return _co_owner_live(root, owner, path) and not _owner_records_deny(root, owner, path)
 
 
 def _halted_holder(root: Path, run_id: str, own_plan: Optional[str], path: str) -> Optional[str]:
@@ -485,7 +501,9 @@ def _halted_holder(root: Path, run_id: str, own_plan: Optional[str], path: str) 
             holder = batch["halted"].get(path)
         else:
             holder = land_run.foreign_halted_withheld(root, run_id, own_plan, [path]).get(path)
-        return None if holder in (None, land_run.UNREADABLE_HALT_RECORD) else str(holder)
+        if holder in (None, land_run.UNREADABLE_HALT_RECORD) or not _co_owner_live(root, str(holder), path):
+            return None
+        return str(holder)
     except Exception:  # noqa: BLE001 -- an unreadable hold is no named holder
         return None
 
@@ -599,7 +617,7 @@ def landable_under_hold(
 
 def peer_split(
     root: Path, run_id: str, paths: Sequence[str], *, own_plan: Optional[str] = None,
-    untouched: Optional[list] = None, undetermined: Optional[list] = None,
+    untouched: Optional[list] = None, undetermined: Optional[list] = None, unattributable: Optional[dict] = None,
 ) -> tuple:
     """`(split, unsettled)` over `paths` the run declares. `split[path] = {"blob", "owner", "lines"}`: the sha
     of HEAD plus only the run's own hunks, for a path whose worktree bytes also carry hunks outside the run's
@@ -608,11 +626,13 @@ def peer_split(
     be split, naming the probable owner run. A path with no peer evidence appears in neither, nor does a
     declared path the run never rewrote (`untouched_declared`); a list passed as `untouched` receives those
     paths. A list passed as `undetermined` receives each path whose recorded baseline could not be read
-    against its bytes and that no run owns: the caller must not treat it as own. Zero spawn; never raises."""
+    against its bytes and that no run owns: the caller must not treat it as own. Such a path whose records
+    (`attribute_run_hunks`) are readable instead splits to the run's own hunks, and a dict passed as
+    `unattributable` receives `{path: line spans}` for each hunk no record attributes. Zero spawn; never raises."""
     from coordinator_core.ops.dispatch_emit import halted_hold_release
 
     with invariants_scope(root, run_id), halted_hold_release.release_scope():  # one scope: the owner scan and the halted-holder scan share each run's records
-        return _peer_split(Path(root), run_id, paths, own_plan, untouched, undetermined)
+        return _peer_split(Path(root), run_id, paths, own_plan, untouched, undetermined, unattributable)
 
 
 def untouched_declared(root: Path, run_id: str, paths: Sequence[str]) -> list:
@@ -668,7 +688,7 @@ def _never_rewritten(root: Path, run_id: str, path: str) -> bool:
 
 def _peer_split(
     root: Path, run_id: str, paths: Sequence[str], own_plan: Optional[str], untouched: Optional[list] = None,
-    undetermined: Optional[list] = None,
+    undetermined: Optional[list] = None, unattributable: Optional[dict] = None,
 ) -> tuple:
     split: dict = {}
     unsettled: dict = {}
@@ -681,7 +701,7 @@ def _peer_split(
         pass
     token = _OWNER_BATCH.set({"paths": frozenset(batch), "holds": None, "halted": None})
     try:
-        _peer_split_paths(root, run_id, paths, own_plan, untouched, split, unsettled, undetermined)
+        _peer_split_paths(root, run_id, paths, own_plan, untouched, split, unsettled, undetermined, unattributable)
     finally:
         _OWNER_BATCH.reset(token)
     return split, unsettled
@@ -689,7 +709,7 @@ def _peer_split(
 
 def _peer_split_paths(
     root: Path, run_id: str, paths: Sequence[str], own_plan: Optional[str], untouched: Optional[list],
-    split: dict, unsettled: dict, undetermined: Optional[list] = None,
+    split: dict, unsettled: dict, undetermined: Optional[list] = None, unattributable: Optional[dict] = None,
 ) -> None:
     for raw in paths:
         path = str(raw or "").replace("\\", "/")
@@ -715,7 +735,13 @@ def _peer_split_paths(
                 not isinstance(exc, NoWriteBaseline) and _baseline_names(root, run_id, path)
                 and not (_predecessor_measured(root, run_id, path) or _is_run_own_artifact(root, run_id, path))
             ):
-                undetermined.append(path)
+                attributed = attribute_run_hunks(root, run_id, path)
+                if attributed is None:
+                    undetermined.append(path)
+                elif attributed["unattributable"]:
+                    split[path] = {"blob": attributed["blob"], "owner": UNKNOWN_OWNER, "lines": attributed["unattributable"]}
+                    if unattributable is not None:
+                        unattributable[path] = attributed["unattributable"]
             continue
         if not bad:
             continue
@@ -808,7 +834,10 @@ def _parked_holder(root: Path, run_id: str, own_plan: Optional[str], path: str) 
         for rid in unlanded:
             if warp_run_deliverable._halted(root, rid) or _own_chain(root, run_id, rid):
                 continue
-            if path in _inv(root, run_id).kept(rid) and peer_hunks_present(root, rid, path):
+            if (
+                path in _inv(root, run_id).kept(rid) and _co_owner_live(root, rid, path)
+                and peer_hunks_present(root, rid, path)
+            ):
                 return str(rid)
         return None
     except Exception:  # noqa: BLE001 -- an unreadable scan names no parked holder
@@ -831,9 +860,9 @@ def _owners(root: Path, run_id: str, path: str, own_plan: Optional[str]) -> list
                     root, run_id, everything, everything, own_plan=own_plan,
                 ):
                     grouped.setdefault(held_path, []).append(str(holder))
-            return list(batch["holds"].get(path, []))
+            return [h for h in batch["holds"].get(path, []) if _co_owner_live(root, h, path)]
         holds = peer_hunk_gate.co_declared_peer_holds(root, run_id, [path], [path], own_plan=own_plan)
-        return [str(holder) for _p, holder in holds]
+        return [str(holder) for _p, holder in holds if _co_owner_live(root, str(holder), path)]
     except Exception:  # noqa: BLE001
         return []
 
@@ -1096,6 +1125,82 @@ def _hunk_ops(head: list, committed: list) -> list:
         return rhc.changed_opcodes(head, committed)
     ops, _coarse = rhc.anchored_opcodes(head, committed, line_budget=rhc.MAX_DIFFLIB_LINES)
     return [op for op in ops if op[0] != "equal"]
+
+
+def attribute_run_hunks(root: Path, run_id: str, path: str) -> Optional[dict]:
+    """`{"blob", "own", "unattributable"}` for `path`'s worktree hunks against HEAD: `blob` is the sha of HEAD
+    plus only the hunks `run_id` wrote (a block in its replayed own-edits journal or in a write-print blob),
+    `own` and `unattributable` are `start,count` line spans of the worktree hunks it did and did not write
+    (empty when none). None when the worktree, HEAD or the run's records cannot be read. Zero spawn; never raises."""
+    try:
+        from coordinator_core.git import git_objects
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_state import head_blobs
+        from coordinator_core.ops.dispatch_emit import kept_work, own_edit_journal, run_write_prints
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        root = Path(root)
+        path = str(path or "").replace("\\", "/")
+        if not path:
+            return None
+        common = resolve_git_common_dir(root)
+        raw = (root / path).read_bytes()
+        form = kept_work.checkin_form(root, path, raw)
+        if form is None:
+            return None
+        entry = head_blobs(root, [path]).get(path)
+        head_bytes = b""
+        if entry is not None:
+            obj = git_objects.read_object(common, entry[1])
+            if obj is None or obj[0] != "blob":
+                return None
+            head_bytes = obj[1]
+        head_form = kept_work.checkin_form(root, path, head_bytes)
+        if head_form is None:
+            return None
+        head = head_form.splitlines(keepends=True)
+        committed = form.splitlines(keepends=True)
+        hunks = _hunk_ops(head, committed)
+
+        rdir = record_dir(root, run_id)
+        mine: set = set()
+        journal = own_edit_journal.journal_path(rdir)
+        if journal.exists():
+            entries = own_edit_journal.entries(rdir)
+            if not entries and journal.stat().st_size:
+                return None
+            if path in entries:
+                image, _bad = own_edit_journal.replay_path(
+                    path, head_bytes if entry is not None else None, entries[path], root=root,
+                )
+                replayed = kept_work.checkin_form(root, path, image) if image is not None else None
+                if replayed is None:
+                    return None
+                kept = replayed.splitlines(keepends=True)
+                for _tag, i1, i2, j1, j2 in _hunk_ops(head, kept):
+                    mine.add((tuple(head[i1:i2]), tuple(kept[j1:j2])))
+        printed = (run_write_prints.read(root, run_id) or {}).get(path)
+        if printed:
+            mine |= _kept_blocks(root, common, path, head, [printed])
+
+        own: list = []
+        own_ranges: list = []
+        other_ranges: list = []
+        for _tag, i1, i2, j1, j2 in hunks:
+            span = f"{j1 + 1}-{j2}" if j2 > j1 + 1 else str(j1 + 1)
+            if (tuple(head[i1:i2]), tuple(committed[j1:j2])) in mine:
+                own.append((i1, i2, j1, j2))
+                own_ranges.append(span)
+            else:
+                other_ranges.append(span)
+        blob = _settled_blob(root, path, head_bytes, own)
+        return {
+            "blob": blob,
+            "own": _line_spans(", ".join(own_ranges)),
+            "unattributable": _line_spans(", ".join(other_ranges)),
+        }
+    except Exception:  # noqa: BLE001 -- unreadable evidence is None, never a verdict
+        return None
 
 
 def _line_spans(ranges: str) -> str:

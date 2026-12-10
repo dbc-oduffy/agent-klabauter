@@ -954,12 +954,12 @@ def _memo_lifecycle_ids(repo_root: Path, plan_rel: str, incomplete: Sequence[str
 def _closure_scoped_resume(repo_root: Path, resume: Any, run_id: Optional[str]) -> "tuple[Any, Optional[GateVerdict]]":
     """`(resume, landed exit halt)`: the row resume scoped to the rows still owed per the bound run's closure evidence.
 
-    Rows evidenced landed leave `resume.incomplete`, EM notes naming rows narrow it, and memo-close rows
-    stay out. Every incomplete row landed or memo-close replies a `landed` exit halt instead of a resume."""
+    Rows evidenced landed leave `resume.incomplete` and memo-close rows stay out; an EM note
+    never narrows it (only `workflow.revise order_rows` drops a row). Every incomplete row landed or memo-close replies a `landed` exit halt instead of a resume."""
     if not run_id or not resume.incomplete:
         return resume, None
     evidence = _closure_recovery.closure_evidence(Path(repo_root), run_id)
-    if not evidence.landed_rows and not evidence.em_notes:
+    if not evidence.landed_rows:
         return resume, None
     memo = _memo_lifecycle_ids(repo_root, resume.plan_rel, resume.incomplete)
     owed = tuple(r for r in _closure_recovery.owed_rows(evidence, resume.incomplete) if r not in memo)
@@ -978,9 +978,6 @@ def _closure_scoped_resume(repo_root: Path, resume: Any, run_id: Optional[str]) 
                 call=f"dispatch.record_halted_run_landed {{run_id: {run_id}, sha: {sha}}}",
             ),
         )
-    landed = {r for r, _ in evidence.landed_rows}
-    unnamed = set(_unnarrowable_rows(repo_root, run_id, resume, landed | set(memo)))
-    owed = tuple(r for r in resume.incomplete if r in owed or r in unnamed)
     if not owed or owed == tuple(resume.incomplete):
         return resume, None
     return resume._replace(incomplete=owed), None
@@ -998,36 +995,6 @@ def _without_accepted_partial(repo_root: Path, resume: Any, run_id: Optional[str
         return resume
     owed = tuple(r for r in resume.incomplete if r not in accepted)
     return resume if len(owed) == len(resume.incomplete) else resume._replace(incomplete=owed)
-
-
-def _unnarrowable_rows(repo_root: Path, run_id: str, resume: Any, settled: Any) -> list[str]:
-    """Incomplete rows an EM note's row-id narrowing must not drop: kept, finished-unlanded (a `kept.json`
-    chunk of the bound or kept run) and rows the bound run's manifest never staged (added since the halt).
-    A halted bound run whose manifest is unreadable proves no row was staged, so every unsettled row stays."""
-    from coordinator_core.ops.dispatch_emit import halted_run, kept_work
-    from coordinator_core.ops.dispatch_emit.requirements_ledger import LedgerRefused, run_dir
-
-    done: set[str] = set(resume.kept)
-    staged: Optional[set[str]] = None
-    for rid in dict.fromkeys(r for r in (run_id, resume.kept_run) if r):
-        try:
-            record = run_dir(Path(repo_root), rid)
-        except LedgerRefused:
-            continue
-        done.update(kept_work.read(record)["chunks"])
-        if rid == run_id:
-            try:
-                rows = json.loads((record / "manifest.json").read_text(encoding="utf-8")).get("rows")
-            except (OSError, ValueError, AttributeError):
-                rows = None
-            if isinstance(rows, list):
-                staged = {r.get("id") for r in rows if isinstance(r, dict)}
-            elif (record / halted_run.HALTED_FILE).is_file():
-                staged = set()
-    return [
-        r for r in resume.incomplete
-        if r not in settled and (r in done or (staged is not None and r not in staged))
-    ]
 
 
 _FAMILY_DIRECTIVE = re.compile(

@@ -64,11 +64,11 @@ def test_without_evidence_the_resume_keeps_every_incomplete_row(repo, monkeypatc
     ]
 
 
-def test_an_em_note_naming_rows_narrows_the_owed_set(repo, monkeypatch):  # noqa: F811
+def test_an_em_note_naming_rows_never_narrows_the_owed_set(repo, monkeypatch):  # noqa: F811
     _put(repo, tshirt="S", route="spec-dispatch")
     _evidence(repo, notes=["run only A3: the falsifier was revised"])
     _resumes(monkeypatch, ["A1", "A2", "A3"])
-    assert ask_gate.gate(repo, REL, run_id=RUN).resume_rows == ["A3"]
+    assert ask_gate.gate(repo, REL, run_id=RUN).resume_rows == ["A2", "A3"]
 
 
 def test_every_incomplete_row_landed_replies_the_landed_exit(repo, monkeypatch):  # noqa: F811

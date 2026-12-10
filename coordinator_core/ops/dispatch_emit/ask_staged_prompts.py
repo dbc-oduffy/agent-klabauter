@@ -292,6 +292,48 @@ def _is_tagged(js: str, start: int) -> bool:
     return False
 
 
+_OBJECT_OPENERS = frozenset("(,:=[?!&|")
+
+
+def _in_object_literal(js: str, skips: list[tuple[int, int]], starts: list[int]) -> set[int]:
+    """The subset of ``starts`` that sit inside an object literal's braces (a `{` after `( , : = [ ? ! & |`, `...` or
+    `return`), not a block's. Trap: such a literal is a data value, often serialized into an agent's params, so
+    staging it swaps the value for a pointer sentence (a run's `script_path`, refused as a foreign run token)."""
+    out: set[int] = set()
+    want = sorted(starts)
+    stack: list[bool] = []
+    spans = sorted(skips)
+    si = wi = i = 0
+    n = len(js)
+    while wi < len(want):
+        if i >= want[wi]:
+            if i == want[wi] and any(stack):
+                out.add(i)
+            wi += 1
+            continue
+        while si < len(spans) and spans[si][1] <= i:
+            si += 1
+        if si < len(spans) and spans[si][0] <= i:
+            i = spans[si][1]
+            continue
+        if i >= n:
+            break
+        nxt = want[wi]
+        stop = min(nxt, spans[si][0] if si < len(spans) else n)
+        while i < stop:
+            c = js[i]
+            if c == "{":
+                j = i
+                while j > 0 and js[j - 1].isspace():
+                    j -= 1
+                before = js[:j]
+                stack.append(j == 0 or before[-1] in _OBJECT_OPENERS or before.endswith(("...", "return")))
+            elif c == "}" and stack:
+                stack.pop()
+            i += 1
+    return out
+
+
 def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_STAGE_BYTES) -> str:
     """``js`` with each large static run of at least ``floor`` bytes replaced by its pointer literal.
 
@@ -301,7 +343,11 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
     """
     literals, dead = _scan(js)
     edits: list[tuple[int, int, Callable[[str], str]]] = []
-    for run in _literal_runs(js, literals):
+    runs = _literal_runs(js, literals)
+    data = _in_object_literal(js, [*literals, *dead], [run[0][0] for run in runs])
+    for run in runs:
+        if run[0][0] in data:
+            continue
         texts = [_decode(js[s + 1 : e - 1]) for s, e in run]
         if any(t is None for t in texts):
             continue

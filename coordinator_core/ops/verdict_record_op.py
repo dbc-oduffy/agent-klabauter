@@ -29,7 +29,7 @@ def _rel(root: Path, path: Path) -> str:
 
 
 def _plan_id(root: Path, plan: str) -> Optional[str]:
-    """The plan's frontmatter `plan_id`; None when the file, frontmatter or field is absent."""
+    """The plan's frontmatter `plan_id` (a mise spine's `run_id`); None when the file, frontmatter or field is absent."""
     plan_file = Path(plan)
     if not plan_file.is_absolute():
         plan_file = root / plan_file
@@ -37,7 +37,10 @@ def _plan_id(root: Path, plan: str) -> Optional[str]:
         split = split_frontmatter(plan_file.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return None
-    return read_fm_field_unquoted(split.fm_text, "plan_id") or None if split else None
+    if not split:
+        return None
+    # A mise run's minted spine carries `run_id` in place of `plan_id`.
+    return read_fm_field_unquoted(split.fm_text, "plan_id") or read_fm_field_unquoted(split.fm_text, "run_id") or None
 
 
 def _record(root: Path, result: dict, plan: Optional[str]) -> dict:

@@ -514,6 +514,9 @@ def _check(
         for r in redirect_targets(cmd)
     }
     body_writes = _interpreter_body_write(cmd)
+    in_repo_writes = [p for p in real | redirected if _rel_if_inside(p, root) is not None]
+    if in_repo_writes and all(is_coordination_artifact(p) for p in in_repo_writes):
+        body_writes = False
     plain_own_write = _is_git_stage_commit_only(cmd) or _reverts_only_own_writes(cmd, base, root, session_id)
     if not plain_own_write:
         owed = _ceremony_owed_paths(root, session_id)

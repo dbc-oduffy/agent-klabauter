@@ -304,6 +304,22 @@ def _cli_repo_root(sizing: Optional[str]) -> Path:
     return Path.cwd()
 
 
+def _topic_text(root: Path, write_path: Optional[str], decision: dict[str, Any]) -> str:
+    """The sizing's intent: this call's `--intent`, else the intent of the record already on disk, else ""."""
+    if str(decision.get("intent") or "").strip():
+        return str(decision["intent"])
+    if not write_path:
+        return ""
+    import yaml
+
+    target = Path(write_path) if Path(write_path).is_absolute() else root / write_path
+    try:
+        doc = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return ""
+    return str(doc.get("intent") or "") if isinstance(doc, dict) else ""
+
+
 def _derive_register_cli(
     prog: str, write_path: str, scout_path: Optional[str], supersede: bool
 ) -> int:
@@ -3079,13 +3095,13 @@ def _route_to_research(decision: dict[str, Any], write_path: str) -> None:
 
 
 def _research_block_if_eligible(
-    root: Path, decision: dict[str, Any], research_block: dict[str, Any]
+    root: Path, decision: dict[str, Any], research_block: dict[str, Any], topic: str = ""
 ) -> Optional[dict[str, Any]]:
-    """`research_block` when the emitter can compose it at `root`, else None with `decision["research_ineligible"]` set."""
+    """`research_block` when the emitter can compose it at `root` for `topic`, else None with `decision["research_ineligible"]` set."""
     from coordinator_core.ops.dispatch_emit.research_eligibility import research_eligibility
 
     try:
-        verdict = research_eligibility(root, research_block)
+        verdict = research_eligibility(root, research_block, topic)
     except ValueError:
         return research_block
     if verdict["eligible"]:
@@ -4270,7 +4286,10 @@ def main(argv: list[str]) -> int:
             return EXIT_USAGE
 
     if research_block is not None:
-        research_block = _research_block_if_eligible(_cli_repo_root(write_path), decision, research_block)
+        research_root = _cli_repo_root(write_path)
+        research_block = _research_block_if_eligible(
+            research_root, decision, research_block, _topic_text(research_root, write_path, decision)
+        )
     if research_block is not None:
         _route_to_research(decision, write_path)
 

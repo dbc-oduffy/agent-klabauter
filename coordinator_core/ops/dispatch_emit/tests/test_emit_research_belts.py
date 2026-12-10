@@ -147,7 +147,6 @@ def test_found_material_already_in_the_run_dir_gates_without_spawning(monkeypatc
         {"status": "halted", "halted": "research_belt", "cause": "output_missing"},
         {"status": "halted", "halted": "research_belt", "cause": "agent_failed"},
         {"status": "halted", "halted": "research_belt", "cause": "agent_missing"},
-        {"status": "halted", "halted": "research_belt", "cause": "knowledge_gap"},
         {"status": "halted", "halted": "research_belt", "cause": "declaration_missing"},
         {
             "status": "halted",
@@ -158,11 +157,6 @@ def test_found_material_already_in_the_run_dir_gates_without_spawning(monkeypatc
             "status": "resumed",
             "halted": "refusal",
             "reason": "stage refused: pre-planning failed (research_belt cause output_malformed)",
-        },
-        {
-            "status": "halted",
-            "halted": "refusal",
-            "reason": "stage refused: research belt commissions still need answers",
         },
     ],
 )
@@ -207,6 +201,17 @@ def test_belt_refusal_halt_refire_ignores_stale_found_material_and_forces_pre_ru
         {"status": "halted", "halted": "research_belt", "cause": "alignment_finding"},
         {"status": "landed", "halted": "research_belt", "cause": "ue_bands_unsearched"},
         {"status": "closed", "halted": "research_belt", "cause": "ue_bands_unsearched"},
+        {"status": "halted", "halted": "research_belt", "cause": "knowledge_gap"},
+        {
+            "status": "halted",
+            "halted": "refusal",
+            "reason": "stage refused: exit 1: dispatch.ask_stage FAILED in-band: research belt commissions still need answers (game-dev/G1 skin)",
+        },
+        {
+            "status": "halted",
+            "halted": "refusal",
+            "reason": "stage refused: the research leg left commissions unanswered: ['game-dev/G3']",
+        },
     ],
 )
 def test_unrelated_later_halt_refire_keeps_valid_found_material_cached_as_pre_gate_only(

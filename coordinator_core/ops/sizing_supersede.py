@@ -37,6 +37,39 @@ from coordinator_core.session import record_homes
 _SUPERSEDABLE_FROM = frozenset({"routed", "draft"})
 
 
+def retire_sizing(path: Path, status: str, note: str, repo_root: Path, allowed_from: frozenset) -> dict:
+    """Move the sizing at *path* from one of *allowed_from* to terminal *status* (``superseded`` or ``declined``),
+    writing *note* into ``<status>_note``. Already at *status*: file untouched. Returns ``{applied, from}``;
+    raises ``MutateAbort`` (refusal, schema failure), ``LockTimeout`` or ``FileNotFoundError``."""
+    state = {"applied": False, "from": ""}
+    field = f"{status}_note"
+    verb = "supersede" if status == "superseded" else "decline"
+
+    def mutate(old_text: str) -> str:
+        current = read_fm_field_unquoted(old_text, "status")
+        if current == status:
+            return old_text
+        if current not in allowed_from:
+            expected = " or ".join(repr(x) for x in sorted(allowed_from, reverse=True))
+            raise MutateAbort(f"refusing to {verb} {path}: status is {current!r}, not {expected}")
+        state["from"] = current
+        new_text = replace_fm_field(old_text, "status", status)
+        quoted = json.dumps(note, ensure_ascii=False)
+        if read_fm_field_unquoted(new_text, field) is None:
+            sep = "" if new_text.endswith("\n") else "\n"
+            new_text = f"{new_text}{sep}{field}: {quoted}\n"
+        else:
+            new_text = replace_fm_field_raw(new_text, field, quoted)
+        errors = _validate_sizing_fm(new_text)
+        if errors:
+            raise MutateAbort(f"{verb}: post-mutation schema validation failed: {format_validation_errors(errors)}")
+        state["applied"] = True
+        return new_text
+
+    locked_rmw(path, mutate, repo_root=repo_root)
+    return state
+
+
 @register_op("sizing.supersede")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Params: `sizing_path` (under state/sizings/), `note`. Both required.
@@ -69,33 +102,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if not p.is_file():
         return _err(f"sizing-object not found on disk: {sizing_path_raw}")
 
-    state = {"applied": False, "from": ""}
-
-    def mutate(old_text: str) -> str:
-        status = read_fm_field_unquoted(old_text, "status")
-        if status == "superseded":
-            return old_text
-        if status not in _SUPERSEDABLE_FROM:
-            raise MutateAbort(f"refusing to supersede {p}: status is {status!r}, not 'routed' or 'draft'")
-        state["from"] = status
-        new_text = replace_fm_field(old_text, "status", "superseded")
-        quoted = json.dumps(note, ensure_ascii=False)
-        if read_fm_field_unquoted(new_text, "superseded_note") is None:
-            sep = "" if new_text.endswith("\n") else "\n"
-            new_text = f"{new_text}{sep}superseded_note: {quoted}\n"
-        else:
-            new_text = replace_fm_field_raw(new_text, "superseded_note", quoted)
-        errors = _validate_sizing_fm(new_text)
-        if errors:
-            raise MutateAbort(
-                f"supersede: post-mutation schema validation failed: "
-                f"{format_validation_errors(errors)}"
-            )
-        state["applied"] = True
-        return new_text
-
     try:
-        locked_rmw(p, mutate, repo_root=repo_root)
+        state = retire_sizing(p, "superseded", note, repo_root, _SUPERSEDABLE_FROM)
     except FileNotFoundError:
         return _err(f"sizing-object not found: {p}")
     except LockTimeout as exc:

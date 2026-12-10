@@ -87,36 +87,55 @@ def needs_binding(text: str) -> bool:
     return bool(_PORTABLE_MODULE.search(text) or _BARE_PYTEST.search(text)) or any(_absent_argv0(m) for m in _BARE_ARGV0.finditer(text))
 
 
-def _quoted(value: str) -> str:
-    return "& '" + value.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(value)
+SHELLS = ("posix", "powershell")
+_NAMES_POWERSHELL = re.compile(r"\bPowerShell (?:call|tool|command)\b|\b(?:with|via|through|using|in) PowerShell\b", re.IGNORECASE)
+_NAMES_BASH = re.compile(r"\bBash (?:call|tool)\b|\b(?:with|via|through|using) Bash\b")
 
 
-def bind_engine_commands(prompt: str) -> str:
+def shell_for(text: str) -> str:
+    """The shell `text` tells its reader to run commands in: "powershell" only on a Windows host when `text`
+    names the PowerShell tool and not the Bash tool; "posix" otherwise."""
+    if os.name == "nt" and _NAMES_POWERSHELL.search(text) and not _NAMES_BASH.search(text):
+        return "powershell"
+    return "posix"
+
+
+def _quoted(value: str, shell: str = "posix") -> str:
+    return "& '" + value.replace("'", "''") + "'" if shell == "powershell" else shlex.quote(value)
+
+
+def bind_engine_commands(prompt: str, shell: str | None = None) -> str:
     """Bind portable module commands at delivery, keeping committed scripts host-neutral. A bare interpreter
-    argv0 absent from this host's PATH is bound to the same stamped interpreter."""
+    argv0 absent from this host's PATH is bound to the same stamped interpreter. `shell` (one of SHELLS)
+    picks the call syntax; None takes `shell_for(prompt)`."""
     if not needs_binding(prompt):
         return prompt
+    if shell is None:
+        shell = shell_for(prompt)
+    if shell not in SHELLS:
+        raise ValueError(f"unknown shell {shell!r}; expected one of {SHELLS}")
     python, root = _engine_command_runtime()
     argv = (python, str(root.joinpath(*_RUNNER_REL)), str(root), "--home", str(settings_home()))
-    if os.name == "nt":
+    if shell == "powershell":
         prefix = "& " + " ".join("'" + value.replace("'", "''") + "'" for value in argv)
     else:
         prefix = shlex.join(argv)
     prompt = _PORTABLE_MODULE.sub(lambda match: f"{prefix} {match[1]}", prompt)
-    prompt = _BARE_ARGV0.sub(lambda m: m[0] if not _absent_argv0(m) else _quoted(python), prompt)
-    return _BARE_PYTEST.sub(lambda _m: f"{_quoted(python)} -m pytest", prompt)
+    prompt = _BARE_ARGV0.sub(lambda m: m[0] if not _absent_argv0(m) else _quoted(python, shell), prompt)
+    return _BARE_PYTEST.sub(lambda _m: f"{_quoted(python, shell)} -m pytest", prompt)
 
 
 def with_worker_preamble(backend: str, prompt: str) -> str:
     """Bind engine commands; then PREAMBLE, a blank line and prompt for a codex/agy/grok backend, else prompt."""
-    prompt = bind_engine_commands(prompt)
+    shell = "powershell" if os.name == "nt" else "posix"
+    prompt = bind_engine_commands(prompt, shell)
     if backend not in WORKER_BACKENDS:
         return prompt
     from coordinator_core.ops.dispatch_emit.ask_contract import SIZING_ASSEMBLE_CMD
 
     if SIZING_ASSEMBLE_CMD in prompt:
         name = "sizing-assemble.exe" if os.name == "nt" else "sizing-assemble"
-        prompt = prompt.replace(SIZING_ASSEMBLE_CMD, _quoted((settings_home() / "bin" / name).resolve().as_posix()))
+        prompt = prompt.replace(SIZING_ASSEMBLE_CMD, _quoted((settings_home() / "bin" / name).resolve().as_posix(), shell))
         prompt += "\n\n" + SIZING_USAGE
     text = PREAMBLE + "\n\n" + prompt
     # Grok allow rules do not expand ${COORDINATOR_SETTINGS_HOME:-...}. Rewrite both

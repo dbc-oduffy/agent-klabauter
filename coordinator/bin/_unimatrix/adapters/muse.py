@@ -298,8 +298,9 @@ def _live_sids() -> list:
 
 
 def roster_row(sid, shown=None) -> dict:
-    """The roster row for `sid`: Muse's own name when it is unique among live roots and collides with no other
-    root's registry name, raw address or UUID, with the former name and the raw address kept as aliases.
+    """The roster row for `sid`: the registry name when the root has one, else Muse's own name when it is unique
+    among live roots and collides with no other root's registry name, raw address or UUID. Muse's own name and
+    the raw address stay send aliases.
 
     `shown` maps each live sid to its display_name; omitted, it is read for every live root.
     """
@@ -316,6 +317,8 @@ def roster_row(sid, shown=None) -> dict:
         base["workspace"] = workspace
     if not name or name == base["name"]:
         return base
+    if base["name"] != f"muse-{sid}":
+        return {**base, "aliases": list(dict.fromkeys((*base.get("aliases", ()), name)))}
     aliases = [a for a in dict.fromkeys((base["name"], f"muse-{sid}")) if a != name]
     return {**base, "name": name, "vendor": "muse", "target": sid, "aliases": aliases}
 

@@ -8,12 +8,10 @@ receipts and its chain predecessors. It spawns nothing; `predecessor_landed` spa
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
-_ROW_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _RECEIPT_KEYS = ("receipt", "receipt_slug", "closure_key")
 _LANDED_DISPOSITIONS = ("coded", "delivered_elsewhere")
 
@@ -262,9 +260,6 @@ def closure_evidence(root: Path, run_id: str) -> ClosureEvidence:
 
 
 def owed_rows(evidence: ClosureEvidence, incomplete: Sequence[str]) -> tuple:
-    """`incomplete` minus the landed rows, narrowed to the row ids an EM note names (when any is named)."""
+    """`incomplete` minus the landed rows; an EM note never narrows it."""
     landed = {rid for rid, _sha in evidence.landed_rows}
-    remaining = [r for r in incomplete if r not in landed]
-    named = {t.rstrip("._-") for note in evidence.em_notes for t in _ROW_TOKEN.findall(note)}
-    narrowed = [r for r in remaining if r in named]
-    return tuple(narrowed or remaining)
+    return tuple(r for r in incomplete if r not in landed)

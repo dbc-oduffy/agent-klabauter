@@ -310,7 +310,7 @@ def _slugify_heading(heading: str) -> str:
     """GitHub-style heading-to-anchor slug (lowercase, strip punctuation, spaces->hyphens)."""
     slug = heading.strip().lower()
     slug = re.sub(r"[^\w\s-]", "", slug)
-    slug = re.sub(r"\s+", "-", slug)
+    slug = re.sub(r"\s", "-", slug)
     return slug
 
 

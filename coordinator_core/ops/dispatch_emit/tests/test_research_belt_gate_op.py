@@ -586,6 +586,50 @@ def test_a_non_json_answer_counts_as_unanswered(tmp_path):
     assert _run(tmp_path, [_provider()], answers=True)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
 
 
+def _asked(root: Path, questions: dict, run: str = RUN) -> None:
+    """One provider basis whose commissions are `{id: question}`, each on its own low decision."""
+    decisions = tuple((f"D{i}", "low") for i in range(1, len(questions) + 1))
+    basis = _basis(decisions=decisions, commissions=tuple((g, f"D{i}") for i, g in enumerate(questions, 1)))
+    for g, q in questions.items():
+        basis = basis.replace(f"{{id: {g}, decision_id:", f"{{id: {g}, question: {q!r}, decision_id:", 1)
+    basis = basis.replace("question: q, ", "")
+    d = root / "state" / "warp" / run / "pre-planning" / "game-dev"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "research-found-material.json").write_text(json.dumps(_found()))
+    (d / "corpus-basis.md").write_text(basis)
+
+
+def test_a_renumbered_pass_never_reads_an_answer_filed_for_another_question(tmp_path):
+    _asked(tmp_path, {"G1": "skin and iris binding"})
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    _answer(tmp_path, "game-dev/G1", answer="bind the skin and iris")
+    assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
+    _asked(tmp_path, {"G1": "head_checks adjudication", "G2": "skin and iris binding"})
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
+    assert not (_run_dir(tmp_path) / "pre-planning" / "research-leg" / "game-dev__G1.json").exists()
+    _answer(tmp_path, "game-dev/G1", answer="adjudicate head_checks by vote")
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["verdict"] == "ok" and out["answered_ids"] == ["game-dev/G1", "game-dev/G2"]
+    section = (_run_dir(tmp_path) / "corpus-basis.md").read_text().split("## Research answers")[1]
+    g1, g2 = section.split("### game-dev/G2")
+    assert "head_checks by vote" in g1 and "skin and iris" in g2
+
+
+def test_a_refire_reuses_its_lineage_answers_by_question_and_asks_nothing(tmp_path):
+    _asked(tmp_path, {"G1": "skin and iris binding"})
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    _answer(tmp_path, "game-dev/G1")
+    assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
+    refire = RUN + "-refire"
+    (tmp_path / "state" / "warp" / refire).mkdir(parents=True)
+    (tmp_path / "state" / "warp" / refire / "run.json").write_text(json.dumps({"resumed_from": RUN}))
+    _asked(tmp_path, {"G1": "head_checks adjudication", "G3": "Skin and  iris binding"}, run=refire)
+    out = gate._handler({"run_id": refire, "slot": "pre-planning", "sizing": SIZING, "providers": [_provider()]}, repo_root=tmp_path)
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"]
+
+
 def test_an_unsafe_commission_id_is_unanswered_and_its_path_is_never_built(tmp_path):
     for bad in ("game-dev/a b", "game-dev\\..\\x", "game-dev/a:b", ".."):
         assert gate._answer_path(_run_dir(tmp_path), bad) is None, bad

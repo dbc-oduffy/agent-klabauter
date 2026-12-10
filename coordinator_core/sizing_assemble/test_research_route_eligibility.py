@@ -12,7 +12,7 @@ from coordinator_core.session import record_homes
 
 _NAME = "2026-12-08-rre.yaml"
 _DRAFT = """schema: sizing-object
-intent: "Research the thing"
+intent: "Research Niagara emitter budgets in UE5"
 estimate:
   tshirt: M
   provisional: true
@@ -60,6 +60,20 @@ def test_ue_web_source_keeps_size_room_and_records_reason(repo: Path, monkeypatc
         "fallback_route": "plan",
         "dropped_pipelines": ["web"],
     }
+
+
+@pytest.mark.parametrize("sources", [("web",), ("web", "repo")])
+def test_ue_repo_non_ue_topic_routes_to_research_with_web(repo: Path, monkeypatch: pytest.MonkeyPatch, sources: tuple) -> None:
+    _set_ue(monkeypatch, dict(_UE_ROUTE))
+    path = Path(record_homes.record_path(str(repo), "sizings", _NAME))
+    path.write_text(_DRAFT.replace("Research Niagara emitter budgets in UE5", "Research hair sub-type labelling from photos (ue-addon band)"), encoding="utf-8")
+    rel = path.relative_to(repo).as_posix()
+    flags = [f for s in sources for f in ("--research-source", s)]
+    code = sa.main(["--tshirt", "M", "--route", "plan", "--interaction-mode", "pm", "--write", rel, "--research-class", "corpus", *flags])
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert code == sa.EXIT_OK
+    assert doc["route"] == "research" and "research_ineligible" not in doc
+    assert "web" in doc["research"]["sources"]
 
 
 def test_ue_repo_source_still_routes_to_research(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -971,6 +971,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.resume_paused":                   "common_dir",
     "dispatch.close_halted_run_superseded":     "common_dir",
     "dispatch.close_halted_run_rejected":       "common_dir",
+    "dispatch.cancel_run":                      "common_dir",
     "dispatch.rebind_plan_base":                "common_dir",
     "dispatch.adopt_predecessor_work":          "common_dir",
     "dispatch.close_plan_checkpoints":          "common_dir",

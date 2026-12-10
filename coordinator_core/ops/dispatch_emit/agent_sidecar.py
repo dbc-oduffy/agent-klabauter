@@ -114,6 +114,47 @@ def sidecar_dir(workflow: str, run_key: str, label: str) -> str:
     return f"{SIDECAR_ROOT}/{'/'.join(parts)}/"
 
 
+_OWN_DIR_RE = re.compile(r"^sidecar_dir:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+_OWN_FILE_RE = re.compile(r"^(?:sidecar_path|output_path):[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+_UNSAFE_PATH_RE = re.compile(r"[*?\[\]{}!\\]|(?:^|/)\.\.(?:/|$)|^/|^[A-Za-z]:|^~")
+
+
+def own_write_rules(prompt: str, repo_root: str, *, windows: bool) -> list[str]:
+    """`Write(...)`/`Edit(...)` allow rules for the sidecar dir and report files `prompt` declares for its own leg.
+
+    The dir is the `sidecar_dir:` marker (it must sit under ``SIDECAR_ROOT``) and admits only its own subtree;
+    each `sidecar_path:`/`output_path:` line admits that one file. A declared path that is absolute, climbs
+    with `..`, or carries a glob character is ignored, so a prompt never widens its own grant. Each rule is
+    spelled with the absolute `repo_root`: POSIX gets the `//abs` form; Windows gets the drive-letter
+    forward-slash, drive-letter backslash and `//c/...` forms.
+    """
+    targets: list[tuple[str, bool]] = []
+    for raw in _OWN_DIR_RE.findall(prompt):
+        rel = raw.rstrip("/")
+        if rel.startswith(SIDECAR_ROOT + "/") and not _UNSAFE_PATH_RE.search(rel):
+            targets.append((rel + "/**", True))
+    for raw in _OWN_FILE_RE.findall(prompt):
+        if not raw.endswith("/") and not _UNSAFE_PATH_RE.search(raw):
+            targets.append((raw, False))
+    root = str(repo_root).replace("\\", "/").rstrip("/")
+    rules: list[str] = []
+    for rel, _is_dir in dict.fromkeys(targets):
+        full = f"{root}/{rel}"
+        if windows:
+            drive = re.match(r"^([A-Za-z]):/", full)
+            if drive is None:
+                continue
+            spellings = [full, full.replace("/", "\\"), f"//{drive.group(1).lower()}/{full[3:]}"]
+        else:
+            spellings = [f"/{full}" if full.startswith("/") else full]
+        for spelling in spellings:
+            for tool in ("Write", "Edit"):
+                rule = f"{tool}({spelling})"
+                if rule not in rules:
+                    rules.append(rule)
+    return rules
+
+
 def sidecar_clause(dir: str) -> str:  # noqa: A002 - name fixed by the plan contract
     """Literal prompt tail starting ``\\n\\n``; its last line is ``sidecar_dir: <dir>``."""
     return f"{_clause_head()}{SIDECAR_DIR_MARKER_PREFIX}{dir}"

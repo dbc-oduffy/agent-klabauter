@@ -119,7 +119,7 @@ def test_plan_stage_uses_declared_writes_and_carries_pending_commissions(tmp_pat
     assert not (record / "manifest.json").exists()
 
     answer = record / "pre-planning" / "research-leg" / "tools__G1.json"
-    answer.parent.mkdir()
+    answer.parent.mkdir(exist_ok=True)
     answer.write_text(json.dumps({
         "schema": "research-answer", "commission_id": "tools/G1", "answer": "Use the current API",
         "cites": ["https://example.com/current"],

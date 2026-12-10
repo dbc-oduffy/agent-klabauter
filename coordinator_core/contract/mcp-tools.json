@@ -1764,6 +1764,13 @@
       "name": "dispatch__backfill_run_records"
     },
     {
+      "description": "JSON-RPC \"dispatch.cancel_run\": refuse a live fire or withheld path, else cancel the run terminally.\n\n``dispatch.cancel_run``: terminally cancels a run that holds no halt record, no live fire and no withheld path.\n\nParams: ``run_id`` (required), ``reason`` (required, non-empty), ``superseded_by`` (optional: a full commit sha or a\nrun id). For a minted, re-armed (``resumed`` or marker-less) or halted run that no fire holds and that withholds no\npath: ``halted.json`` is rewritten ``status: closed`` carrying ``cancelled: {reason, at, superseded_by?}`` (the\nterminal marker every closed-status reader already honours), the run-stage stamps ``halted``, the run token is\nretired, the run leaves the live-run index, the halt-withheld index and the live listings, and the run's sizing\nmoves to ``superseded`` (``superseded_by`` given, which also writes the ``dispatch.supersede_slice`` fire-block\nmarker) or ``declined``. A sizing already terminal stays as it is; one in another status is reported under\n``sizing.error`` and left unwritten. Repeating a cancel replies ``already_cancelled``.\nRefuses, writing nothing, when a headless fire is pending or running for the run, a path is withheld\n(``dispatch.close_halted_run_superseded`` / ``dispatch.close_halted_run_rejected`` own those), a terminal commit holds the run's\nclaimed token, or the run already landed, closed or superseded. No git spawn and no closure commit.\nReply: ``{ok, run_id, recorded, sizing, token_retired, already_cancelled, superseded_by?}`` or ``{ok: false, error}``.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "name": "dispatch__cancel_run"
+    },
+    {
       "description": "JSON-RPC \"dispatch.checkpoint_reds\": classify reds, mint fix rows for introduced ones, render the commit block.\n\n``dispatch.checkpoint_reds``: classify a checkpoint's red tests and mint fix rows for the introduced ones.\n\nParams: ``{\"run_id\": str, \"failing\": [str], \"base_red\": [str]}``.\nReply: ``{ok, classified: [{id, class}], fix_ids, fix_paths, commit_block}``. ``class`` is\n``red_at_base`` for an id in ``base_red`` and ``introduced`` otherwise. Each introduced id gets one\n``state/bug-backlog/<date>-introduced-red-<slug>-<id12>.yaml`` row (``introduced_red: true``,\n``status: open``); an id that already has an open row reuses it. ``fix_paths`` are the repo-relative\nrows the caller adds to its commit pathspec. ``open_introduced_fix_rows`` is the publish gate's one\nlisting. Stdlib plus lazy yaml; no git, no spawn.",
       "inputSchema": {
         "type": "object"

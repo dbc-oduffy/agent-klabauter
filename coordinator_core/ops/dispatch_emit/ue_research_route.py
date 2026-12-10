@@ -176,6 +176,16 @@ _UE_TOPIC = re.compile(
     r"|\bNanite\b|\bGameplay Ability\b|\bGAS\b|\.uproject\b|\.uplugin\b|\bUnrealBuildTool\b|\bMetaHuman\b",
     re.IGNORECASE,
 )
+_UE_TOPIC_STANDALONE = re.compile(
+    r"(?<![\w-])(?:unreal-engine|" + _UE_TOPIC.pattern + r")(?![\w-])", re.IGNORECASE
+)
+
+
+def topic_is_ue(text: Any) -> bool:
+    """Whether `text` names an Unreal topic as a standalone term; a hyphenated identifier (`ue-addon`, `example-game-workbench-repo`) is not a topic mention."""
+    return isinstance(text, str) and _UE_TOPIC_STANDALONE.search(text) is not None
+
+
 _WEB_TOOL = re.compile(r"\bWebSearch\b|\bWebFetch\b|\bweb[- ]?search\b|\bsearch the web\b|\bbrowse the web\b|\bthe open web\b|https?://", re.IGNORECASE)
 _NEGATED_WEB = re.compile(
     r"\b(?:no|never|not|without|don't|do not|must not|avoid)\b[^.\n]{0,60}(?:WebSearch|WebFetch|web[- ]?search|the web|open web)",

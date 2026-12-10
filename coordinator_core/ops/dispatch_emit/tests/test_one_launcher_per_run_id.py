@@ -48,6 +48,16 @@ def test_a_second_launchers_carry_prior_mint_is_refused_and_the_holder_still_adm
     assert run_token.admits(tmp_path, RUN, holder, SCRIPT)
 
 
+def test_a_warm_served_mint_names_no_holder_so_a_later_launcher_is_not_refused(tmp_path) -> None:
+    from coordinator_core.session import core
+
+    (tmp_path / ".git").mkdir()
+    with core.warm_served_request(True):
+        run_token.mint(tmp_path, RUN, SCRIPT, session_id="warm")
+    assert "launcher_pid" not in json.loads(run_token._record_path(tmp_path, RUN).read_text(encoding="utf-8"))
+    run_token.mint(tmp_path, RUN, SCRIPT, session_id="second", carry_prior=True, launcher_pid=_other_live_pid())
+
+
 def test_dispatch_emit_returns_run_token_in_flight_and_the_holders_token_stays_admitted(repo, composed) -> None:
     first, script, holder = _emit(repo)
     run_id = first["run_id"]

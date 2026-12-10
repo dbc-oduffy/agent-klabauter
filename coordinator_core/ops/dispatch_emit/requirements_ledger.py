@@ -1351,7 +1351,7 @@ def _validated(text: str, register_body: Optional[Mapping] = None) -> str:
     return text
 
 
-_SHIPPED_STATUS_LINE = re.compile(r"^status:[ \t]*[\"']?shipped[\"']?[ \t]*(?=#|$)", re.MULTILINE)
+_SHIPPED_STATUS_LINE = re.compile(r"^status:[ \t]*[\"']?shipped[\"']?(?=[ \t]*(?:#|$))", re.MULTILINE)
 
 
 def _reopened(text: str, rows: Sequence[Mapping]) -> str:

@@ -72,6 +72,38 @@ def test_rewritten_registry_row_lists_only_the_new_name_with_the_old_address_ali
     assert muse.sid_for_name(NEW_NAME) == SID
 
 
+def _name_in_session_index(tmp_path, codename):
+    import sqlite3
+    db = muse._data_home() / "muse" / "session-index.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE sessions (session_id, session_name, logged_session_name)")
+    conn.execute("INSERT INTO sessions VALUES (?, NULL, ?)", (SID, codename))
+    conn.commit()
+    conn.close()
+
+
+def test_registered_root_lists_under_its_registry_name_with_its_codename_as_a_send_alias(box, tmp_path):
+    home, router = box
+    fleet = "agent-klabauter-muse-03-machine-b"
+    _rewrite_row(home, fleet)
+    _name_in_session_index(tmp_path, "lilac-intruder")
+    row = muse.roster_row(SID)
+    assert row["name"] == fleet
+    assert "lilac-intruder" in row["aliases"] and f"muse-{SID}" in row["aliases"]
+    assert muse.sid_for_name("lilac-intruder") == SID
+    assert muse.sid_for_name(fleet) == SID
+    asyncio.run(router.refresh_discovered())
+    assert list(router.peers) == [fleet]
+
+
+def test_unregistered_root_still_shows_its_codename_with_the_raw_address_aliased(box, tmp_path):
+    _name_in_session_index(tmp_path, "lilac-intruder")
+    row = muse.roster_row(SID)
+    assert row["name"] == "lilac-intruder" and row["aliases"] == [f"muse-{SID}"]
+    assert muse.sid_for_name(f"muse-{SID}") == SID
+
+
 def _far_row(name, sock, vendor="muse", target=SID, aliases=()):
     entry = {"name": name, "sessionId": f"peer-{name}-1", "pid": 1, "messagingSocketPath": sock,
              "vendor": vendor, "target": target}

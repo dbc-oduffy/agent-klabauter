@@ -12,6 +12,7 @@ from coordinator_core.ops import warp_run_deliverable
 from coordinator_core.ops.dispatch_emit import halted_hunk_attribution as hha
 from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
+from coordinator_core.ops.dispatch_emit import own_edit_journal
 from coordinator_core.ops.dispatch_emit import sibling_claims
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -116,16 +117,34 @@ def test_an_unsettleable_ownerless_hunk_is_unsettled_unknown(world, state, monke
     assert "overlay_sha" not in out
 
 
-def test_unreadable_provenance_with_no_owner_is_refused_with_the_typed_reason(world, state):
+def _corrupt_journal(root) -> None:
+    rdir = root / "state" / "warp" / RUN
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / own_edit_journal.JOURNAL_FILE).write_text("{not json\n", encoding="utf-8")
+
+
+def test_unreadable_provenance_with_no_owner_overlays_head_and_names_the_path(world, state):
+    state["baseline_raises"] = True
+    _corrupt_journal(world)
+    (world / PATH).write_bytes(BOTH)
+    out = mr.measured_rev(RUN, [PATH], repo_root=world)
+    assert out["unattributable_hunks"] == {PATH: "unreadable"}
+    assert out["overlay_sha"]
+    assert out["own_blobs"][PATH] == _git(world, "rev-parse", f"HEAD:{PATH}")
+    assert out["peer_hunks"][PATH]["owner"] == hp.UNKNOWN_OWNER
+
+
+def test_no_records_at_all_names_every_hunk_unattributable_with_no_refusal(world, state):
     state["baseline_raises"] = True
     (world / PATH).write_bytes(BOTH)
-    with pytest.raises(mr.MeasuredRevRefused) as caught:
-        mr.measured_rev(RUN, [PATH], repo_root=world)
-    assert str(caught.value).startswith(hp.FOREIGN_OWNER_UNDETERMINED)
+    out = mr.measured_rev(RUN, [PATH], repo_root=world)
+    assert out["unattributable_hunks"] == {PATH: "1,1, 6,1"}
+    assert out["overlay_sha"]
 
 
 def test_peer_split_lists_the_undetermined_path_and_never_raises(world, state):
     state["baseline_raises"] = True
+    _corrupt_journal(world)
     (world / PATH).write_bytes(BOTH)
     undetermined: list = []
     assert hp.peer_split(world, RUN, [PATH], undetermined=undetermined) == ({}, {})

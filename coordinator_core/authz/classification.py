@@ -2717,6 +2717,14 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # 5 YES (persisted on disk).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.close_halted_run_superseded": OpClass.MUTATING,
+    # dispatch.cancel_run — MUTATING: rewrites one halted.json marker to `closed` with a `cancelled` record, retires the
+    # run token, drops the run from the live-run and halt-withheld indexes, and writes the sizing's terminal status
+    # (ops/dispatch_emit/run_cancel_terminal.py).
+    # DR-208 five-question affirmation: 1 YES (marker rewrite, token retire, index removals, sizing status write);
+    # 2 No; 3 YES (marker, token, index and sizing files); 4 YES (the gates that read the live-run index and the
+    # sizing status); 5 YES (persisted on disk).
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.cancel_run": OpClass.MUTATING,
     # dispatch.close_halted_run_rejected — MUTATING: rewrites one halted.json marker to `closed` (rejected,
     # with the EM reason) and drops the run from the halt-withheld index (ops/dispatch_emit/halted_run_rejected.py).
     # DR-208 five-question affirmation: 1 YES (marker rewrite, index entry removal); 2 No; 5 YES (persisted on disk).

@@ -16,6 +16,14 @@ def test_deferred_script_has_receipt_beside_it(tmp_path: Path) -> None:
     assert json.loads(receipt.read_text(encoding="utf-8"))["sha256"]
 
 
+def test_the_relay_prompt_asks_for_the_relay_argv_stamp_the_wrapper_requires(tmp_path: Path) -> None:
+    text = des.write_deferred_script(tmp_path, {"ask_brief": "x"}).read_text(encoding="utf-8")
+    prompt = text[text.index("const EMIT_PROMPT"):]
+    prompt = prompt[: prompt.index(";\n")]
+    assert "received no engine relay_argv MATCH stamp" in text
+    assert "relay_argv from its JSON reply verbatim" in prompt
+
+
 def _run_stage_loop(pending: dict, first: str = "/r/scratch/warp/ask-r1.workflow.mjs") -> list:
     """Run the deferred script's `_startLoop` in node; returns [outcome, scriptPaths workflow() was started with]."""
     import re

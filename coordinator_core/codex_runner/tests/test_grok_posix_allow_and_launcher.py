@@ -56,13 +56,14 @@ def test_invoke_only_child_gets_exactly_the_absolute_launcher_allow(
     argv = workflow._family_argv("grok", tmp_path, agent_type)
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
     assert _mode(argv) != "bypassPermissions"
-    assert _allows(argv) == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
+    assert _allows(argv) == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW,
+                             f"PowerShell({launcher}:*)", "PowerShell(coordinator-invoke:*)"]
 
 
 def test_grok_prompt_launcher_matches_the_invoke_only_allow(posix_home: Path, tmp_path: Path) -> None:
     prompt = worker_preamble.with_worker_preamble("grok", f"{_FLAT} dispatch.emit\n{_NESTED} dispatch.ask_stage")
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
-    allow, bare = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
+    allow, bare, *_powershell = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
     assert allow == f"Bash({launcher}:*)" and bare == workflow._RELAY_ALLOW
     assert prompt.count(launcher) == 2
     assert f"{launcher} dispatch.emit" in prompt and f"{launcher} dispatch.ask_stage" in prompt

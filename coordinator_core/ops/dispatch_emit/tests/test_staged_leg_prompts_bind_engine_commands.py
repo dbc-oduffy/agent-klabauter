@@ -130,3 +130,32 @@ def test_a_staged_portable_command_binds_to_the_script_path_form_with_no_inline_
     ask_staged_prompts.stage("leg", "Run `python -m coordinator_core.ops.test_leg_run --out x` now.", sink, record_dir="/r")
     body = sink["leg"]
     assert "run_engine_module.py" in body and " -c " not in body and "runpy" not in body
+
+
+def _stage_on(monkeypatch, tmp_path, os_name: str, text: str) -> str:
+    import types
+    from pathlib import Path
+
+    from coordinator_core.ops.workflow_fire import worker_preamble
+
+    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", Path("/eng")))
+    monkeypatch.setattr(worker_preamble, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(worker_preamble, "os", types.SimpleNamespace(name=os_name, environ=__import__("os").environ))
+    sink: dict[str, str] = {}
+    ask_staged_prompts.stage("leg", text, sink, record_dir="/r")
+    return sink["leg"]
+
+
+_BASH_LEG = "FIRST run exactly this one command as its own Bash call, no wrapper: python -m coordinator_core.ops.agent_leg_remote --leg executor"
+_PS_LEG = "Run supplied commands with PowerShell: python -m coordinator_core.ops.agent_leg_remote --leg executor"
+
+
+def test_a_staged_leg_naming_bash_binds_posix_on_windows_and_a_powershell_one_binds_the_call_form(monkeypatch, tmp_path) -> None:
+    bash = _stage_on(monkeypatch, tmp_path, "nt", _BASH_LEG)
+    assert "& '" not in bash and "run_engine_module.py" in bash
+    assert "& '/py/python'" in _stage_on(monkeypatch, tmp_path, "nt", _PS_LEG)
+
+
+def test_a_staged_leg_binds_posix_on_a_posix_host_whatever_it_names(monkeypatch, tmp_path) -> None:
+    for text in (_BASH_LEG, _PS_LEG):
+        assert "& '" not in _stage_on(monkeypatch, tmp_path, "posix", text)

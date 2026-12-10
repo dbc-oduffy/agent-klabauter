@@ -62,3 +62,36 @@ def test_snapshot_never_leaves_an_open_row_unreasoned_and_the_refire_stages(repo
     staged = read_stage_reply(repo, {"manifest_handle": reply["manifest_handle"]})
     assert "error" not in staged, staged
     assert {"C2", "C6", "C7"} <= {r["id"] for r in staged["rows"]}
+
+
+_STAGED_5B9323 = ["C0", "C1", "C2", "C4", "C6", "C10", "scope-1"]
+_NOTES_5B9323 = ("J2: C9 is discharged.", "EM ruling on C6 BLOCKED; C4 stays as written.")
+
+
+def _halted_5b9323(repo):  # noqa: F811
+    _put(repo, tshirt="S", route="spec-dispatch")
+    _plan(repo, rows=[(r, "open") for r in _STAGED_5B9323])
+    record = repo / RECORD_DIR_ROOT / RUN
+    halted_run.write_halt_marker(record, halted="commit", sizing_rel=REL, plan_rel=PLAN_REL)
+    (record / "manifest.json").write_text(
+        json.dumps({"rows": [{"id": r} for r in _STAGED_5B9323]}), encoding="utf-8",
+    )
+    (record / "notes.jsonl").write_text(
+        "".join(json.dumps({"note": n, "at": "t"}) + "\n" for n in _NOTES_5B9323), encoding="utf-8",
+    )
+
+
+def test_notes_naming_some_staged_rows_never_drop_the_rest_of_the_resume(repo):  # noqa: F811
+    _halted_5b9323(repo)
+    verdict = ask_gate.gate(repo, REL, run_id=RUN)
+    assert verdict.halt is None, verdict.halt
+    assert verdict.resume_rows == _STAGED_5B9323
+
+
+def test_refire_after_notes_stages_every_staged_row_without_a_drop_refusal(repo):  # noqa: F811
+    _halted_5b9323(repo)
+    reply = ask_gate._handler({"sizing_path": REL, "run_id": RUN}, repo_root=repo / ".git")
+    assert reply["halt"] is None, reply
+    staged = read_stage_reply(repo, {"manifest_handle": reply["manifest_handle"]})
+    assert "ROWS-DROPPED-WITHOUT-REASON" not in json.dumps(staged), staged
+    assert {"C0", "C1", "C2", "C10", "scope-1"} <= {r["id"] for r in staged["rows"]}

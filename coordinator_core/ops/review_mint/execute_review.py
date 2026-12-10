@@ -382,6 +382,18 @@ _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _OP_RELAY_MODEL = "haiku"
 
 
+def _op_relay_schema_literal(schema_literal: str) -> str:
+    """The op relay's reply schema: the slot's schema with `op_error` added and nothing required, so a
+    failed op is returned as its error text rather than filled out as a review verdict."""
+    schema = json.loads(schema_literal)
+    schema.setdefault("properties", {})["op_error"] = {
+        "type": "string",
+        "description": "The command's error text, verbatim, when it failed. Set only on failure.",
+    }
+    schema.pop("required", None)
+    return json.dumps(schema, sort_keys=True)
+
+
 def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call: str) -> str:
     """``() => ...`` running a deterministic engine op through its own relay leg.
 
@@ -398,10 +410,12 @@ def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call
         f"? engineOp({_js_string_literal(op)}, {params}) "
         ": (async () => { const _relay = () => " + relay + "; let _r = null; "
         "try { _r = await _relay(); } catch (e) { _r = { error: String(e && e.message || e) }; } "
+        f"const _opFailed = (r) => r && typeof r.op_error === 'string' && r.op_error ? {_js_string_literal(op + ' failed: ')} + r.op_error : ''; "
+        "if (_opFailed(_r)) throw new Error(_opFailed(_r)); "
         "if (!_r || typeof _r.verdict !== 'string') { "
         f"log({label} + JSON.stringify(_r) + '; re-relaying once'); _r = await _relay(); "
         "if (!_r || typeof _r.verdict !== 'string') { "
-        f"log({label} + JSON.stringify(_r)); }} }} return _r; }})())"
+        f"log({label} + JSON.stringify(_r)); }} if (_opFailed(_r)) throw new Error(_opFailed(_r)); }} return _r; }})())"
     )
 
 
@@ -2480,12 +2494,13 @@ def compose_execute_review(
                 relay_call = _agent_call_literal(
                     _OP_RELAY_AGENT_TYPE,
                     "Run this one engine command exactly and return its bare JSON reply. Run nothing else.\n"
+                    "If the command fails, return only {\"op_error\": \"<its error text, verbatim>\"}; never write a review verdict for it.\n"
                     + _op_command(agent.op, plan_path, run_base_sha),
                     wave_phase,
                     schema=True,
                     as_arrow=True,
                     agent_opts={_OP_RELAY_AGENT_TYPE: {"model": _OP_RELAY_MODEL, "effort": "low"}},
-                    schema_literal=_schema_literal(agent.schema, stage_schemas),
+                    schema_literal=_op_relay_schema_literal(_schema_literal(agent.schema, stage_schemas)),
                 )
                 op_line = _degrading(
                     _direct_or_relayed_op(agent.op, plan_path, run_base_sha, relay_call), degrade_on_error

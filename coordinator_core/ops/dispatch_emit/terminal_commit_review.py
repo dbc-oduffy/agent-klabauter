@@ -629,6 +629,16 @@ def _claimed_standing(verdict: object) -> bool:
     return tokens[:2] == ["REQUIRES", "CHANGES"] or tokens[:1] == [BLOCKED]
 
 
+_RELAY_SLOT_TYPES = frozenset({"op-relay", "git-commit-agent"})
+
+
+def _relay_slot(entry: object) -> bool:
+    """True for a ``wave_reviews`` entry an op relay carried (an engine op's slot, e.g. ``dispatch.test_leg``):
+    it ran no review, so its verdict is the relay's reply shape and never a reviewer's finding."""
+    agent = entry.get("agent_type") if isinstance(entry, dict) else None
+    return isinstance(agent, str) and agent.rsplit(":", 1)[-1] in _RELAY_SLOT_TYPES
+
+
 def _unverifiable_standing(worktree_root: Path, inline_review: object) -> list:
     """Names of ``REQUIRES_CHANGES`` verdicts the ledger walk cannot resolve: a verdict claimed in
     ``wave_reviews`` with no sidecar behind it, a claimed verdict whose sidecar is unreadable, and a
@@ -639,7 +649,7 @@ def _unverifiable_standing(worktree_root: Path, inline_review: object) -> list:
     out: list = []
     reviews = inline_review.get("wave_reviews")
     for i, w in enumerate(reviews if isinstance(reviews, list) else []):
-        if not isinstance(w, dict) or not _claimed_standing(w.get("verdict")):
+        if not isinstance(w, dict) or not _claimed_standing(w.get("verdict")) or _relay_slot(w):
             continue
         path = w.get("sidecar_path")
         if isinstance(path, str) and path:
@@ -1038,7 +1048,10 @@ def _with_recorded_standing_unruled(worktree_root: Path, inline_review: object, 
         reviews = recorded_review.get("wave_reviews") if isinstance(recorded_review, dict) else None
         for w in reviews if isinstance(reviews, list) else []:
             path = w.get("sidecar_path") if isinstance(w, dict) else None
-            if not (isinstance(path, str) and path) or path in paths or not _claimed_standing(w.get("verdict")):
+            if (
+                not (isinstance(path, str) and path) or path in paths or _relay_slot(w)
+                or not _claimed_standing(w.get("verdict"))
+            ):
                 continue
             if superseded is None:
                 superseded = _passing_agent_types(worktree_root, inline_review)

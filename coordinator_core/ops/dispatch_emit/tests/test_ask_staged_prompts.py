@@ -380,3 +380,56 @@ def test_the_scout_prompt_names_the_ask_file_the_emit_wrote_for_its_source(sourc
     other = "ask.md" if source == "relayed" else "relayed-ask.md"
     assert f"(`state/warp/<run>/{wrote}`, `requirements.md`)" in sentence
     assert f"/{other}`" not in sentence and "pm-intent.md" not in sentence
+
+
+def test_a_long_value_inside_an_object_literal_is_never_staged_but_prose_beside_it_is() -> None:
+    sink: dict[str, str] = {}
+    stager, _ = ask_staged_prompts.compact_staging(sink, "/r/state/warp/run")
+    prose, path = "p" * 150, "scratch/warp/" + "y" * 100 + ".workflow.mjs"
+    js = f"agent('{prose}' + JSON.stringify({{...P, script_path: P.s ?? '{path}'}}), {{label: 'l'}})"
+    out = stage_literal_runs(js, "n", stager, floor=100)
+    assert f"'{path}'" in out, "a params value reaches the agent as written, never as a pointer sentence"
+    assert prose not in out and list(sink.values()) == [prose]
+    block = f"if (x) {{ y = agent('{prose}'); }}"
+    assert prose not in stage_literal_runs(block, "n", stager, floor=100), "prose inside a block is still staged"
+
+
+def _resolve_pointers(js: str, sink: dict[str, str]) -> str:
+    return re.sub(r"_readStagedPrompt\('(p-[0-9a-f]+)'\)", lambda m: _js_string_literal(sink[m.group(1)]), js)
+
+
+def _residual(js: str) -> tuple[str, dict[str, str]]:
+    sink: dict[str, str] = {}
+    stager, _ = ask_staged_prompts.compact_staging(sink, "/r/state/warp/run")
+    return ask_compose._stage_residual_runs(js, stager), sink
+
+
+def test_a_residual_prose_run_below_the_ceiling_stages_to_a_pointer_resolving_to_its_exact_text() -> None:
+    prose = "Read the ledger first. Then name every open row in the reply. " * 6
+    js = f"const m = agent('{prose}' + id + ' done.');"
+    out, sink = _residual(js)
+    (staged,) = sink.values()
+    assert staged and prose.startswith(staged) and prose not in out
+    assert _resolve_pointers(out, sink).replace("' + '", "") == js.replace("' + '", "")
+
+
+def test_the_residual_floor_is_150_bytes_of_staged_body() -> None:
+    sentence = "One whole sentence ends here. "
+    short, long = sentence * 4, sentence * 6
+    assert len(short.encode()) < 150 <= len(long.encode())
+    assert _residual(f"x('{short}');")[1] == {}
+    out, sink = _residual(f"x('{long}');")
+    assert list(sink.values()) == [long] and long not in out
+
+
+def test_a_residual_pointer_is_parenthesised_only_where_precedence_needs_it() -> None:
+    prose = "Read the ledger first. Then name every open row in the reply. " * 6
+    bare, _ = _residual(f"call('{prose}');")
+    assert "call(_readStagedPrompt(" in bare, "a lone pointer operand needs no parentheses"
+    trimmed, _ = _residual(f"call('{prose}'.trim());")
+    assert "call((_readStagedPrompt(" in trimmed and trimmed.endswith(").trim());")
+    tight, sink = _residual(f"call(x, '{prose}' + id + 'tail sentence one. tail two.' + y);")
+    assert prose not in tight and sink
+    lead_run = f"'{prose}' + 'tail sentence one. tail two.'"
+    member, sink = _residual(f"call({lead_run}.length);")
+    assert sink == {} and lead_run in member, "member access on a joined run applies to its last literal only"

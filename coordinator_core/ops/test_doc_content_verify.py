@@ -99,6 +99,21 @@ class TestPositiveSurface:
         )
         assert findings == []
 
+    def test_md_links_to_repeated_em_dash_headings(self):
+        text = (
+            "[First](INSTALL.md#step-5--configure)\n"
+            "[Second](INSTALL.md#step-5--configure-1)\n"
+            "[Missing](INSTALL.md#step-5--configure-2)\n"
+        )
+        target_text = "## Step 5 — Configure\n" * 2
+        findings = verify_doc(
+            "README.md",
+            text,
+            repo_exists=lambda token: token == "INSTALL.md",
+            read_target_text=lambda token: target_text,
+        )
+        assert findings == [Finding("README.md", 3, "INSTALL.md", "moved")]
+
 
 class TestNegativeSurface:
     @pytest.mark.real_home

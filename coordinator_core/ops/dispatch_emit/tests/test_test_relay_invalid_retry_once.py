@@ -191,12 +191,14 @@ def test_join_code_lines_joins_statement_runs_and_keeps_literals_comments_and_br
 def test_alias_code_idioms_rewrites_code_and_leaves_a_literal_that_spells_an_idiom():
     script = (
         "const x=1;\n" + ask_compose.ASK_MANIFEST_MARKER + "\n"
-        "const a=Array.isArray(q)?q:[];\nconst b=JSON.stringify(a);\nconst t='JSON.stringify(a)';\nif(typeof y==='string'){}\n"
+        "const a=Array.isArray(q)?q:[];\nconst b=JSON.stringify(a);\nconst t='JSON.stringify(a)';\nif(typeof y.k==='string'){}\n"
+        "if(typeof y==='string'){}\n"
     )
     out = ask_compose._alias_code_idioms(script)
     decl_at, marker_at = out.index("const _ZL="), out.index(ask_compose.ASK_MANIFEST_MARKER)
     assert decl_at < marker_at, "each alias is declared ahead of the manifest marker"
-    assert "const a=_ZL(q);" in out and "const b=_ZJ(a);" in out and "if(_ZV(y,'string')){}" in out
+    assert "const a=_ZL(q);" in out and "const b=_ZJ(a);" in out and "if(_ZV(y.k,'string')){}" in out
+    assert "if(typeof y==='string'){}" in out, "a bare identifier keeps its typeof: it may be undeclared"
     assert "const t='JSON.stringify(a)';" in out, "a string literal is never rewritten"
     assert ask_compose._alias_code_idioms("const a=Array.isArray(q)?q:[];") == "const a=Array.isArray(q)?q:[];", "no marker, no rewrite"
     assert ask_compose._alias_code_idioms(out) == out, "already-aliased script is left alone"

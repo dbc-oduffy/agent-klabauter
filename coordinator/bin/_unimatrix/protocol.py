@@ -11,6 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
+from _unimatrix.addressing import box_slug
 from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias, settings_home
 
 VENDORS = ("codex", "agy", "grok", "mistral", "muse")
@@ -383,8 +384,27 @@ def stamp(frame, peer, vendor, target, router_pid, from_box=None):
     return out
 
 
+BOX_QUALIFIED_MARK = "-on-"  # a name a box minted for itself (grok's `...-on-<box>`) already carries its box
+
+
+def listed_name(name, box) -> str:
+    """The roster NAME of a Claude row: `<stem>-<box slug>`, the stem being `name` minus a `.<box>` mirror suffix.
+
+    `name` comes back unchanged when `box` has no slug, the stem already ends in it, or the result is no safe alias."""
+    slug = box_slug(box)
+    if not isinstance(name, str) or not name or not slug:
+        return name
+    parts = name.split(".")
+    stem = next((".".join(parts[:cut]) for cut in range(1, len(parts)) if box_slug(".".join(parts[cut:])) == slug), name)
+    if stem.casefold().endswith(f"-{slug}"):
+        return stem
+    return f"{stem}-{slug}" if safe_alias(f"{stem}-{slug}") else name
+
+
 def agent_row(entry, local_box_name, memo=None) -> dict:
-    """Roster row {name, box, vendor, this_box} from one session entry; `name` is `minted_name(entry, memo)`.
+    """Roster row {name, box, vendor, this_box} from one session entry; a Claude row's `name` is
+    `listed_name(minted_name(entry, memo), box)`, local or mirrored (the bare minted name and the mirror's
+    `<name>.<Box>` still resolve as send addresses).
 
     title: carried only when the harness name differs from the minted name.
     leg_mode: carried only when the entry stamps `pending` (a spool-only agy face).
@@ -393,7 +413,8 @@ def agent_row(entry, local_box_name, memo=None) -> dict:
     vendor = entry.get(VENDOR_FIELD) or entry.get("vendor") or ("peer" if sid.startswith("peer-") else "claude")
     box = entry.get(BOX_FIELD) or entry.get("box") or local_box_name
     minted = minted_name(entry, memo) if vendor == "claude" else ""
-    row = {"name": minted or entry.get("name"), "box": box, "vendor": vendor, "this_box": box == local_box_name}
+    listed = listed_name(minted, box) if minted and BOX_QUALIFIED_MARK not in minted else minted
+    row = {"name": listed or entry.get("name"), "box": box, "vendor": vendor, "this_box": box == local_box_name}
     if minted and minted != entry.get("name"):
         row["title"] = entry.get("name")
     if entry.get("leg_mode") == "pending":
@@ -450,7 +471,7 @@ def origin_unverified(entry, now=None) -> bool:
 __all__ = [
     "BOX_FIELD", "FAR_LIVE_AT_FIELD", "FAR_LIVE_TTL_S", "ORIGIN_STAMPED_VENDORS", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
     "agent_row", "box_id", "build_frame", "far_liveness_fresh", "holds_receiver", "inbound_box", "intended_receiver",
-    "is_ip_literal", "label", "load_peers", "local_box", "minted_name", "mirror_addresses", "origin_unverified", "owned_codex_address",
+    "is_ip_literal", "label", "listed_name", "load_peers", "local_box", "minted_name", "mirror_addresses", "origin_unverified", "owned_codex_address",
     "parse_inbound", "projected_addresses", "read_codex_address", "read_minted_memo", "record_minted", "role_of", "router_state_dir",
     "safe_alias", "self_row", "split_by_box", "stamp", "wrapper_re",
 ]

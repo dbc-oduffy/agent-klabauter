@@ -117,6 +117,10 @@ BELT_SKIP_RAG_DEGRADED = "rag_degraded"
 #: Skips, not halt causes: a provider wrote no found file (a thin row stands in), and open commissions over a thin corpus became thin rows.
 BELT_SKIP_FOUND_MISSING = "found_missing"
 BELT_SKIP_COMMISSION_UNANSWERED = "commission_unanswered"
+#: Halt text for research commissions still open (a `research_leg` reply or a `knowledge_gap` halt). The
+#: found material behind it is valid, so a refire reuses it rather than re-running the belt.
+BELT_COMMISSIONS_OPEN = "research belt commissions still need answers"
+BELT_COMMISSIONS_UNANSWERED = "the research leg left commissions unanswered"
 BELT_CAUSES = (
     BELT_CAUSE_AGENT_MISSING,
     BELT_CAUSE_AGENT_FAILED,

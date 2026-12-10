@@ -142,7 +142,7 @@ def test_a_retyped_params_file_root_is_refused_not_run_and_names_both_paths(tmp_
     assert result["status"] == "relay-argv-mismatch"
     assert result["halted_by"]["halted"] == result["error"]
     assert params_file in result["error"]
-    assert params_file.replace("agent-klabauter", "makina") in result["error"]
+    assert params_file.replace("agent-klabauter", "makina", 1) in result["error"]
     assert out["ran"] is False
     assert len(out["calls"]) == 1
 
@@ -156,12 +156,12 @@ def test_a_params_file_copied_to_another_existing_path_is_refused_not_run(tmp_pa
     assert len(out["calls"]) == 1
 
 
-@pytest.mark.parametrize("mode", ["no-stamp", "bad-stamp"])
-def test_a_success_reply_without_a_matching_stamp_is_refused_and_never_re_sent(tmp_path: Path, mode: str) -> None:
+@pytest.mark.parametrize("mode,sends", [("no-stamp", 2), ("bad-stamp", 1)])
+def test_a_success_reply_without_a_matching_stamp_is_refused(tmp_path: Path, mode: str, sends: int) -> None:
     out, params_file = _run_deferred(tmp_path, mode)
     assert out["result"]["status"] == "relay-argv-mismatch"
     assert params_file in out["result"]["error"]
-    assert len(out["calls"]) == 1
+    assert len(out["calls"]) == sends
 
 
 def _chain_vector() -> dict:
@@ -219,6 +219,39 @@ def test_an_altered_chain_emit_json_is_refused_not_run(tmp_path: Path) -> None:
     assert out["ran"] is False
     assert out["started"] == []
     assert len(out["prompts"]) == 1
+
+
+def _emit_prompt_text(body: str) -> str:
+    return re.search(r"^const EMIT_PROMPT = .*?;$", body, re.M | re.S)[0]
+
+
+def test_the_deferred_emit_prompt_and_its_recheck_resend_name_relay_argv(tmp_path: Path) -> None:
+    root = tmp_path / "agent-klabauter"
+    root.mkdir()
+    body = des.write_deferred_script(root, {"ask": "build it"}).read_text(encoding="utf-8")
+    prompt = _emit_prompt_text(body)
+    assert "relay_argv" in prompt
+    assert re.search(r"RESEND_FRAMING \+ EMIT_PROMPT", body)
+
+
+def test_the_chain_emit_prompt_names_relay_argv(tmp_path: Path) -> None:
+    out = _run_chain(tmp_path, "same")
+    (prompt,) = out["prompts"]
+    assert "relay_argv" in prompt
+
+
+def test_a_reply_with_receipt_verdict_match_but_no_relay_argv_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "agent-klabauter"
+    root.mkdir()
+    body = des.write_deferred_script(root, {"ask": "build it"}).read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
+    code = (
+        _STUB_PRELUDE
+        + "const agent = async () => ({ path: '/r/scratch/warp/fresh-run.workflow.mjs', run_id: 'fresh-run', fire_args: {}, receipt_verdict: { verdict: 'MATCH', sha256: 'abc' } });\n"
+        "(async () => {\n" + body + "\n})().then((result) => console.log(JSON.stringify({ result, calls })));\n"
+    )
+    out = _run(code, tmp_path, "receipt-only")
+    assert out["result"]["status"] == "relay-argv-mismatch"
+    assert "no engine relay_argv MATCH stamp" in out["result"]["error"]
 
 
 def test_a_headless_engine_op_reads_a_params_file_without_the_relay_expect_block(tmp_path: Path) -> None:

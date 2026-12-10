@@ -177,7 +177,7 @@ const HEADLESS_PARAMS_FILE = __HEADLESS_PARAMS_FILE__;
 const EMIT_PROMPT = __AUTHORITY__
   + ' Run `' + INVOKE + ' ' + EMIT_OP + ' --params-file "' + PARAMS_FILE + '"` once, with the command word exactly as written. '
   + 'Do not delete or modify any file. Then '
-  + 'return path, run_id, fire_args and receipt_verdict from its JSON reply verbatim; when the reply carries status, retry_after or retry_safe, return those verbatim too. When the command is denied or fails, '
+  + 'return path, run_id, fire_args, receipt_verdict and relay_argv from its JSON reply verbatim; when the reply carries status, retry_after or retry_safe, return those verbatim too. When the command is denied or fails, '
   + "return the command's error text verbatim in the error field, with path as an empty string and fire_args as {}; on success omit error. "
   + 'Carry exit_code, committed and reply when reported. '
   + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.';
@@ -261,6 +261,16 @@ if (_isEmitPending(reply) && typeof reply.run_id === 'string' && /^[A-Za-z0-9][A
   return _halted({ status: 'minted_not_started', run_id: _prid, error: 'minted, not started: the emit of ' + _prid + ' was still running after ' + EMIT_PENDING_TOTAL_WAIT_S + 's; dispatch.minted_run start ' + _prid + ' once it lands' });
 }
 // Trap: never re-sent: a relay that ran another argv is no declined or indeterminate reply. A headless engineOp reads the file itself, so there is no retyped argv.
+// Trap: a relay that drops the optional `relay_argv` field from a success reply is no mismatch; the idempotent emit is re-run once and that reply decides. A stamp that is present but wrong is never re-sent.
+if (typeof engineOp !== 'function' && !!reply && !_blankPath(reply.path)
+    && !(typeof reply.error === 'string' && reply.error !== '')
+    && !(reply.relay_argv !== null && typeof reply.relay_argv === 'object')) {
+  const _again = await agent(
+    RESEND_FRAMING + EMIT_PROMPT,
+    { label: 'deferred-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
+  );
+  if (!!_again && !_blankPath(_again.path) && !(typeof _again.error === 'string' && _again.error !== '')) reply = _again;
+}
 if (typeof engineOp !== 'function') {
   const _argvMismatch = _relayArgvVerdict(reply, PARAMS_FILE, null);
   if (_argvMismatch !== null) return _halted({ status: 'relay-argv-mismatch', error: _argvMismatch });
@@ -439,7 +449,7 @@ async function _relayEmit() {
     + ' Run this command once, with the command word exactly as written and the single-quoted JSON argument copied byte for byte:\n'
     + _emitCmd + '\n\n'
     + 'Then '
-    + 'return path, run_id and fire_args from its JSON reply verbatim. When the command is denied or fails, '
+    + 'return path, run_id, fire_args and relay_argv from its JSON reply verbatim. When the command is denied or fails, '
     + "return the command's error text verbatim in the error field, with path as an empty string and fire_args as {}; on success omit error. "
     + 'Carry exit_code, committed and reply when reported. '
     + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.',

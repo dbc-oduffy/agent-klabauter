@@ -1,4 +1,4 @@
-"""closure_evidence reads the real EM revise-note line shapes into em_notes; a note naming rows narrows owed_rows."""
+"""closure_evidence reads the real EM revise-note line shapes into em_notes; a note never narrows owed_rows."""
 
 from __future__ import annotations
 
@@ -42,10 +42,10 @@ def test_real_note_line_is_read_into_em_notes(tmp_path: Path, run_id, line, inco
 
 
 @pytest.mark.parametrize("run_id,line,incomplete,named", _RUNS)
-def test_note_naming_rows_narrows_owed_rows(tmp_path: Path, run_id, line, incomplete, named) -> None:
+def test_note_naming_rows_never_narrows_owed_rows(tmp_path: Path, run_id, line, incomplete, named) -> None:
     _seed(tmp_path, run_id, line)
     evidence = cr.closure_evidence(tmp_path, run_id)
-    assert cr.owed_rows(evidence, incomplete) == named
+    assert cr.owed_rows(evidence, incomplete) == tuple(incomplete)
 
 
 @pytest.mark.parametrize("run_id,line,incomplete,named", _RUNS)
@@ -63,11 +63,11 @@ def test_run_without_notes_leaves_owed_set_whole(tmp_path: Path, run_id, line, i
 
 
 @pytest.mark.parametrize("note", ["Finish C3.", "Finish C3_", "Finish C3-", "Finish C3.."])
-def test_row_id_with_trailing_punctuation_still_narrows(tmp_path: Path, note: str) -> None:
+def test_row_id_with_trailing_punctuation_never_narrows(tmp_path: Path, note: str) -> None:
     run_id = "ask-20261023T145034-3c1297"
     _seed(tmp_path, run_id, {"note": note, "at": "2026-10-23T14:58:38Z"})
     evidence = cr.closure_evidence(tmp_path, run_id)
-    assert cr.owed_rows(evidence, ["C3", "C4"]) == ("C3",)
+    assert cr.owed_rows(evidence, ["C3", "C4"]) == ("C3", "C4")
 
 
 def test_note_naming_no_row_with_trailing_punctuation_leaves_owed_set_whole(tmp_path: Path) -> None:

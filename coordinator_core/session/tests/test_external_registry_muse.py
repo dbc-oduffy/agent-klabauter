@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,7 +71,7 @@ def test_muse_register_lookup_snapshot_and_unregister(tmp_path: Path, monkeypatc
     _isolate(tmp_path, monkeypatch, [_proc("zsh", pid=600), _proc("muse-bin-1.2.3", pid=601)])
     cwd = tmp_path / "agent-klabauter"
     cwd.mkdir()
-    name = "muse-agent-klabauter-5a1c0de2"
+    name = "agent-klabauter-muse-04-testbox"
     rec = registry.register_current({
         "session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse", "name": name,
         "hook_event_name": "SessionStart", "source": "startup",
@@ -95,7 +96,91 @@ def test_muse_allocates_a_muse_address_without_a_preferred_name(tmp_path: Path, 
     cwd = tmp_path / "repo"
     cwd.mkdir()
     rec = registry.register_current({"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse"})
-    assert registry._MUSE_ADDRESS.fullmatch(rec["name"]) is not None
+    assert registry._MUSE_FLEET_ADDRESS.fullmatch(rec["name"]) is not None
+
+
+def _mint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str = "Machine-b.local", payload_name: str | None = None) -> dict:
+    _isolate(tmp_path, monkeypatch, [_proc("muse", pid=602)])
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: host)
+    cwd = tmp_path / "agent-klabauter"
+    cwd.mkdir(exist_ok=True)
+    payload = {"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse"}
+    if payload_name is not None:
+        payload["name"] = payload_name
+    return registry.register_current(payload)
+
+
+def test_muse_mint_is_repo_muse_nn_box_with_the_short_device_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = _mint(tmp_path, monkeypatch)
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]*-muse-[0-9]{2,}-[a-z0-9][a-z0-9-]*", rec["name"])
+    assert rec["name"] == "agent-klabauter-muse-01-machine-b"
+    assert len(rec["name"]) <= 64
+
+
+def test_muse_mint_ignores_a_router_or_legacy_payload_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rec = _mint(tmp_path, monkeypatch, payload_name="lilac-intruder")
+    assert registry._MUSE_FLEET_ADDRESS.fullmatch(rec["name"])
+    other = tmp_path / "other"
+    other.mkdir()
+    rec2 = _mint(other, monkeypatch, payload_name="muse-agent-klabauter-5a1c0de2")
+    assert registry._MUSE_FLEET_ADDRESS.fullmatch(rec2["name"])
+    other2 = tmp_path / "other2"
+    other2.mkdir()
+    rec3 = _mint(other2, monkeypatch, payload_name="agent-klabauter-muse-mac-mini-7")
+    assert registry._MUSE_FLEET_ADDRESS.fullmatch(rec3["name"])
+
+
+def test_a_legacy_muse_row_makes_the_next_mint_use_the_next_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(tmp_path, monkeypatch, [_proc("muse", pid=602)])
+    directory = tmp_path / "host-sessions" / "muse"
+    directory.mkdir(parents=True)
+    (directory / "5a1c0de2-9999-4222-8333-444455556666.json").write_text(
+        json.dumps({"name": "agent-klabauter-muse-mac-mini-7"}), encoding="utf-8")
+    rec = _mint(tmp_path, monkeypatch)
+    assert rec["name"] == "agent-klabauter-muse-08-machine-b"
+
+
+def test_an_existing_legacy_muse_row_keeps_its_name_on_the_next_register(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(tmp_path, monkeypatch, [_proc("muse", pid=602)])
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "Machine-b.local")
+    cwd = tmp_path / "agent-klabauter"
+    cwd.mkdir()
+    directory = tmp_path / "host-sessions" / "muse"
+    directory.mkdir(parents=True)
+    legacy = "agent-klabauter-muse-mac-mini-7"
+    (directory / f"{SID_MUSE}.json").write_text(json.dumps(
+        {"address_version": 1, "schema_version": 1, "provider": "muse", "session_id": SID_MUSE,
+         "name": legacy, "box": "Machine-b.local"}), encoding="utf-8")
+    rec = registry.register_current({"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse"})
+    assert rec["name"] == legacy
+
+
+def test_muse_mint_past_99_is_three_digits_and_a_maximal_repo_and_box_stay_within_64(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate(tmp_path, monkeypatch, [_proc("muse", pid=602)])
+    directory = tmp_path / "host-sessions" / "muse"
+    directory.mkdir(parents=True)
+    (directory / "5a1c0de2-9999-4222-8333-444455556666.json").write_text(
+        json.dumps({"name": "repo-muse-99-box"}), encoding="utf-8")
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "b" * 40 + ".local")
+    cwd = tmp_path / ("r" * 40)
+    cwd.mkdir()
+    rec = registry.register_current({"session_id": SID_MUSE, "cwd": str(cwd), "provider": "muse"})
+    assert rec["name"] == f"{'r' * 20}-muse-100-{'b' * 12}"
+    assert len(rec["name"]) <= 64
+    assert registry._MUSE_FLEET_ADDRESS.fullmatch(rec["name"])
+
+
+def test_a_fleet_name_with_a_digit_ending_box_reads_as_fleet_not_legacy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "repo-muse-03-mac-mini-7"
+    assert registry._muse_sequence(name) == 3
+    assert registry._muse_sequence("agent-klabauter-muse-mac-mini-7") == 7
+    assert registry._valid_address_name(name, "muse")
+    assert not registry._valid_address_name("agent-klabauter-codex-03-box", "muse")
+    _isolate(tmp_path, monkeypatch, [_proc("muse", pid=602)])
+    directory = tmp_path / "host-sessions" / "muse"
+    directory.mkdir(parents=True)
+    (directory / "5a1c0de2-9999-4222-8333-444455556666.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    assert _mint(tmp_path, monkeypatch)["name"] == "agent-klabauter-muse-04-machine-b"
 
 
 def test_muse_without_a_muse_ancestor_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

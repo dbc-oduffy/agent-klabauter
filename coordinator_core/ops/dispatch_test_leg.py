@@ -48,7 +48,8 @@ def _plan_id(plan_file: Path) -> str:
         plan_id = value.strip() if isinstance(value, str) else ""
     else:
         split = split_frontmatter(text)
-        plan_id = (read_fm_field_unquoted(split.fm_text, "plan_id") or "") if split else ""
+        # A mise run's minted spine names itself by `run_id`; that is its plan identity.
+        plan_id = (read_fm_field_unquoted(split.fm_text, "plan_id") or read_fm_field_unquoted(split.fm_text, "run_id") or "") if split else ""
     if not plan_id:
         raise CallerFacingValidationError(f"dispatch.test_leg: plan {str(plan_file)!r} carries no plan_id")
     return plan_id

@@ -525,6 +525,16 @@ def _minted_memo() -> dict:
         return {}
 
 
+def _with_minted_name(exported, memo):
+    """`exported` with a non-derived Claude name replaced by its minted roster name, the name `roster` publishes.
+
+    invariant: `roster` and `_exported_name` share this, so a far send's name digest matches the entry it addresses."""
+    if exported.get("nameSource") in (None, "derived"):
+        return exported
+    minted = _core_module("protocol").minted_name(exported, memo if memo is not None else _minted_memo())
+    return {**exported, "name": minted, "nameSource": "derived"} if minted and minted != exported.get("name") else exported
+
+
 def roster(mirrors=False) -> None:
     """Print one JSON row per exportable local session. `mirrors` (read-only diagnosis) also lists the
     mirror rows, unmodified, that the export skips."""
@@ -544,11 +554,9 @@ def roster(mirrors=False) -> None:
         if codex_export_refused(d, codex_cache):
             continue
         exported = {**d, **helpers.session_identity(d)}
-        if not reply_inbox and exported.get("nameSource") not in (None, "derived"):
-            memo = _minted_memo() if memo is None else memo
-            minted = _core_module("protocol").minted_name(exported, memo)
-            if minted and minted != exported.get("name"):
-                exported.update(name=minted, nameSource="derived")
+        if not reply_inbox:
+            memo = _minted_memo() if memo is None and exported.get("nameSource") not in (None, "derived") else memo
+            exported = _with_minted_name(exported, memo)
         if reply_inbox:
             # Advertise the hosted endpoint, not a remotely supplied mirror. Leaving
             # mirror markers would suppress its downstream mirror on the next poll.
@@ -667,7 +675,7 @@ def load_roster():
 
 def _exported_name(d):
     """The name a sender addresses `d` by; a pushed mirror keeps its registered (unlabelled) name."""
-    return d.get(MIRROR_NAME_FIELD) or {**d, **load_roster().session_identity(d)}.get("name")
+    return d.get(MIRROR_NAME_FIELD) or _with_minted_name({**d, **load_roster().session_identity(d)}, None).get("name")
 
 
 def shown_ref(name):
@@ -758,6 +766,18 @@ def session_sock_dirs():
     return dirs
 
 
+def _live_holder(name_digest_, session_id) -> "tuple[int | None, int]":
+    """`(pid, 0)` for the live non-mirror session now holding `session_id`, else the unique one answering to the name digest.
+
+    `(None, n)` when n > 1 sessions answer to the name (ambiguous), `(None, 0)` when none does (name gone)."""
+    live = [(p, d) for p, d, _ in entries() if not (d.get("macSocketPath") or d.get("unimatrixMirror"))]
+    by_session = {p for p, d in live if d.get("sessionId") == session_id}
+    if len(by_session) == 1:
+        return by_session.pop(), 0
+    by_name = {p for p, d in live if _name_matches(_exported_name(d), name_digest_)}
+    return (by_name.pop(), 0) if len(by_name) == 1 else (None, len(by_name))
+
+
 def _session_path(pid, expected_digest=None, expected_name_digest=None, expected_session_id=None) -> str:
     """The live session's messaging endpoint for `pid`; exits when it is absent or not a session endpoint.
 
@@ -766,12 +786,25 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
     sessionId must equal it (an absent sessionId is a mismatch). With `expected_name_digest`, the exported
     name must hash to it (else `target mismatch`) and no other live non-mirror session may
     export that name (else `ambiguous`).
+
+    With both `expected_session_id` and `expected_name_digest` (`send-session`), a pid that holds no entry of the
+    addressed session is re-resolved to the live session now holding that sessionId (a rename keeps it), else
+    the unique live session answering to the name; neither exits `name gone: <name-digest>`.
     """
     def refuse(message):
         record_delivery({"ok": False, "pid": pid, "session": expected_session_id, "error": message})
         sys.exit(message)
 
     held = [d for p, d, _ in entries() if p == pid]
+    moved = False
+    if expected_session_id is not None and expected_name_digest is not None:
+        if held and not any(d.get("sessionId") == expected_session_id for d in held):
+            holder, found = _live_holder(expected_name_digest, expected_session_id)
+            if holder is None:
+                refuse(f"ambiguous: {found} live sessions answer to the addressed name" if found
+                       else f"name gone: {expected_name_digest}")
+            pid, moved = holder, True
+            held = [d for p, d, _ in entries() if p == pid]
     if len(held) > 1:  # an inbox-mux process owns many names under one pid: the addressed identity picks the entry
         if expected_session_id is not None:  # the session is the identity; a name or socket may be shared or stale
             by_session = [d for d in held if d.get("sessionId") == expected_session_id]
@@ -790,15 +823,17 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
     if not target:
         refuse(f"no live session with pid {pid}")
     path = target["messagingSocketPath"]
-    if expected_digest is not None and socket_digest(path) != expected_digest:
+    if expected_digest is not None and not moved and socket_digest(path) != expected_digest:
         refuse(f"{TARGET_MISMATCH}: pid {pid} holds {target.get('name')}")
-    if expected_session_id is not None and target.get("sessionId") != expected_session_id:
+    if expected_session_id is not None and not moved and target.get("sessionId") != expected_session_id:
         found = target.get("sessionId")
         refuse(f"{TARGET_MISMATCH}: pid {pid} holds session {found} ({target.get('name')}), "
                f"not addressed session {expected_session_id}")
+    renamed = (expected_session_id is not None and target.get("sessionId") == expected_session_id
+               and not _name_matches(_exported_name(target), expected_name_digest or ""))
     if expected_name_digest is not None:
         name = _exported_name(target)
-        if not _name_matches(name, expected_name_digest):
+        if not renamed and not _name_matches(name, expected_name_digest):
             refuse(f"{TARGET_MISMATCH}: pid {pid} holds {name}, not the addressed session")
         same = []
         for p, d, _ in entries():
@@ -806,7 +841,7 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
             if (not (d.get("macSocketPath") or d.get("unimatrixMirror"))
                     and _name_matches(n, expected_name_digest)):
                 same.append(p)
-        if len(same) > 1:
+        if len(same) > 1 and not renamed:
             refuse(f"ambiguous: {len(same)} live sessions named {name} (pids {','.join(map(str, same))})")
     if expected_name_digest is not None:
         answer = _router_resolve(name) if isinstance(name, str) else None

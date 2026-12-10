@@ -124,10 +124,33 @@ def test_threshold_reads_settings_file_when_none(tmp_path):
 def test_apply_default_sets_when_absent_never_overwrites():
     settings = {}
     assert cd.apply_default(settings) is True
-    assert settings == {cd.WINDOW_KEY: 400000}
-    operator = {cd.WINDOW_KEY: 123}
+    assert settings == {cd.WINDOW_KEY: 400000, cd.QUESTION_TIMEOUT_KEY: "10m"}
+    operator = {cd.WINDOW_KEY: 123, cd.QUESTION_TIMEOUT_KEY: "never"}
     assert cd.apply_default(operator) is False
-    assert operator == {cd.WINDOW_KEY: 123}
+    assert operator == {cd.WINDOW_KEY: 123, cd.QUESTION_TIMEOUT_KEY: "never"}
+
+
+def test_question_timeout_default_written_when_missing():
+    settings = {cd.WINDOW_KEY: 123}
+    assert cd.apply_default(settings) is True
+    assert settings == {cd.WINDOW_KEY: 123, cd.QUESTION_TIMEOUT_KEY: "10m"}
+
+
+@pytest.mark.parametrize("value", ["5m", "60s", "never"])
+def test_question_timeout_operator_value_kept(value):
+    settings = {cd.WINDOW_KEY: 123, cd.QUESTION_TIMEOUT_KEY: value}
+    assert cd.apply_default(settings) is False
+    assert settings[cd.QUESTION_TIMEOUT_KEY] == value
+
+
+def test_question_timeout_file_round_trip(tmp_path):
+    target = tmp_path / "settings.json"
+    target.write_text(json.dumps({cd.WINDOW_KEY: 5, cd.QUESTION_TIMEOUT_KEY: "never"}), encoding="utf-8")
+    assert cd.apply_default_to_file(target) is False
+    assert json.loads(target.read_text(encoding="utf-8"))[cd.QUESTION_TIMEOUT_KEY] == "never"
+    target.write_text(json.dumps({cd.WINDOW_KEY: 5}), encoding="utf-8")
+    assert cd.apply_default_to_file(target) is True
+    assert json.loads(target.read_text(encoding="utf-8"))[cd.QUESTION_TIMEOUT_KEY] == "10m"
 
 
 def test_apply_default_to_file_writes_lf_and_is_idempotent(tmp_path):
@@ -136,6 +159,7 @@ def test_apply_default_to_file_writes_lf_and_is_idempotent(tmp_path):
     raw = target.read_bytes()
     assert b"\r" not in raw
     assert json.loads(raw)[cd.WINDOW_KEY] == 400000
+    assert json.loads(raw)[cd.QUESTION_TIMEOUT_KEY] == "10m"
     assert cd.apply_default_to_file(target) is False
 
 
@@ -144,7 +168,7 @@ def test_apply_default_to_file_keeps_other_keys(tmp_path):
     target.write_text(json.dumps({"env": {"X": "1"}}), encoding="utf-8")
     assert cd.apply_default_to_file(target) is True
     data = json.loads(target.read_text(encoding="utf-8"))
-    assert data == {"env": {"X": "1"}, cd.WINDOW_KEY: 400000}
+    assert data == {"env": {"X": "1"}, cd.WINDOW_KEY: 400000, cd.QUESTION_TIMEOUT_KEY: "10m"}
 
 
 CONTEXT_2_1_336 = {
