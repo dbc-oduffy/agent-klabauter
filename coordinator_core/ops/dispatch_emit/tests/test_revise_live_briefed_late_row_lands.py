@@ -32,6 +32,13 @@ from coordinator_core.ops.dispatch_emit.tests.test_plain_resume_refire_stages_cu
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
+
+@pytest.fixture(autouse=True)
+def _no_runner_byte_cap(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    monkeypatch.setattr(ask_compose._emit, "runner_byte_cap", lambda: None)
+
 RUN = "ask-20261116T000000-91f144"
 NOTE = "pin not_admitted_by_reason as reason -> {cohort: int}"
 WRITES = ["pkg/C1.py", "pkg/C2.py"]

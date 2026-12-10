@@ -61,6 +61,8 @@ def _run(
         stubs += "const _briefPrecedenceTail = '';\n"
     if "_refireCmd" in _gate_line(script):
         stubs += "const _refireCmd = () => 'refire';\n"
+    if "_hostGateOwner" in block or "_hostGateOwner" in _gate_line(script):
+        stubs += "const _hostGateOwner = () => false;\n"
     if "_gateHeldRetry" in block:
         stubs += "const _gateHeldRetry = async (call) => call();\n"
     if "_chainParamsQ" in block:
@@ -74,6 +76,8 @@ def _run(
         + "const _adoptStageReply = async (r) => { _adopted.push(r ?? null); };\n"
         + f"const _reply = {json.dumps(agent_reply)};\n"
         + "const agent = async () => { _calls += 1; return _reply; };\n"
+        + "const engineOp = async () => { throw new Error('the recovery runs the gate through _hostGate'); };\n"
+        + "const _hostGate = agent; const _gateReplyOk = (r) => r;\n"
         + f"const _scouted = {json.dumps(scouted)};\n"
         + "let _gate = { arm: _scouted.arm ?? null, halt: _scouted.halt ?? null, tshirt: _scouted.tshirt, route: _scouted.route };\n"
         + "(async () => {\n"

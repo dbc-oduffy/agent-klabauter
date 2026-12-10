@@ -323,6 +323,19 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 #: ============================================================================
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
+    'coordinator_core/backlog_grind_assemble/grind_settle_run.py': ('in-repo-non-state', 'moves a landed grind row file from the queue to its archive destination via os.replace after declaring the unlink and the destination, a row move the landing commits: move_rows'),
+    'coordinator_core/install/door_install_manifest.py': ('outside-repo', 'door-install backup dir, blobs and manifest json (tmp + os.replace) beside the installed settings-home bin, never the repo: snapshot'),
+    'coordinator_core/ops/dispatch_emit/detached_emit.py': ('in-repo-non-state', 'emit-stderr.log and emit-failure record appended in the run record dir, per-run diagnostics not a state ledger: capture_stderr'),
+    'coordinator_core/ops/dispatch_emit/grind_landing_select.py': ('in-repo-non-state', 'row-image record rewritten (tmp + os.replace) in the run record row-images dir, per-run bookkeeping not a state ledger: refresh stale post images'),
+    'coordinator_core/ops/dispatch_emit/halt_refire.py': ('in-repo-non-state', 'inherited requirements.md, line files, returns.json and run.json written into the successor run record dir, per-run bookkeeping not a state ledger: inherit_predecessor_record'),
+    'coordinator_core/ops/dispatch_emit/post_commit_observation.py': ('in-repo-non-state', 'discharged observation record yaml rewritten (staging + os.replace) in place in the run record, per-run observation not a state ledger: discharge'),
+    'coordinator_core/ops/dispatch_emit/run_add_writes.py': ('in-repo-non-state', 'add_writes.jsonl lines appended via atomic_append.append_line in the run record dir, a per-run admission record not a state ledger: record'),
+    'coordinator_core/ops/dispatch_emit/run_lineage.py': ('in-repo-non-state', 'credit and order files copied from a predecessor run record dir into the successor run record dir, per-run bookkeeping: carry_forward'),
+    'coordinator_core/ops/dispatch_emit/stage_preview_op.py': ('ignored-target', 'stage-preview mirror root written only under the gitignored scratch/stage-preview/<run_id>/, never state/: _mirror'),
+    'coordinator_core/ever_tracked_index.py': ('git-internal', 'ever-tracked path-set index (tmp + os.replace) and its build lock under the git common dir, never the working tree: _write_atomic'),
+    'coordinator_core/ops/dag_ever_tracked_index.py': ('git-internal', 'ever-tracked index build lock (exclusive create, tmp + os.replace) under the git common dir, never the working tree: _claim'),
+    'coordinator_core/ops/plan_reapprove_reviewed_body.py': ('in-repo-non-state', 'review-pin rows appended via atomic_append.append_line to .coordinator-local/plan-review-pins.jsonl and rebind witnesses to state/plan-approval-rebinds.jsonl, append-only audit rows not a state ledger: _append'),
+    'coordinator_core/walk_leg/lease.py': ('outside-repo', 'box lease json (exclusive create, tmp + os.replace) under <settings-home>/walk-leg, never the repo: _try_create'),
     'coordinator_core/bug_blitz/evidence.py': ('ignored-target', 'inline failing-test ids file written into the bug-blitz run directory under the gitignored scratch root, never state/: write_inline_targets'),
     'coordinator_core/ask_spool/minted_bound.py': ('in-repo-non-state', 'minted-ask spool rewrite through drain._rewrite plus a stdout newline; spool bookkeeping, not a state ledger: main'),
     'coordinator_core/bash_guards/block_noncanonical_branch_creation.py': ('in-repo-non-state', 'open(os.devnull, "w") sink for a git probe; writes nothing to disk: _git_probe'),

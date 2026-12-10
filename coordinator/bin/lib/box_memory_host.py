@@ -490,6 +490,56 @@ def pid_image(pid: int) -> str | None:
         return None
 
 
+DOOR_IMAGES = frozenset({
+    "coordinator-invoke.exe", "coordinator-invoke", "box-memory-snapshot.exe", "box-memory-snapshot",
+})
+_MAX_DOOR_HOPS = 2
+
+
+def parent_pid(pid: int) -> int | None:
+    """Parent pid of ``pid``, or None when unreadable or gone."""
+    import psutil
+
+    try:
+        return int(psutil.Process(pid).ppid())
+    except Exception:
+        return None
+
+
+def invoking_owner(
+    ppid_fn=None, parent_fn=parent_pid, image_fn=pid_image,
+    create_time_fn=pid_create_time, alive_fn=pid_alive,
+) -> tuple[int, float | None, str | None]:
+    """Resolve the process that owns an ``--admit-peak`` reservation: ``(pid, create_time, reason)``.
+
+    Starts at the caller's parent and climbs at most two hops while the current process is a native
+    door image, accepting a parent only when it is alive and born no later than the door it spawned
+    (a later birth is a reused pid). A validation failure stops the climb at the current door pid
+    with ``reason`` naming why; a first parent that is not a door image is the owner, reason None.
+    """
+    import os
+
+    p = (ppid_fn or os.getppid)()
+    hops = 0
+    while hops < _MAX_DOOR_HOPS and (image_fn(p) or "") in DOOR_IMAGES:
+        born = create_time_fn(p)
+        if born is None:
+            return p, None, f"door pid {p} birth unreadable"
+        g = parent_fn(p)
+        if g is None or g <= 0:
+            return p, born, f"parent of door pid {p} unreadable"
+        if not alive_fn(g):
+            return p, born, f"parent pid {g} of door pid {p} is gone"
+        g_born = create_time_fn(g)
+        if g_born is None:
+            return p, born, f"parent pid {g} of door pid {p} birth unreadable"
+        if g_born > born + _CREATE_TIME_TOLERANCE_S:
+            return p, born, f"parent pid {g} born after door pid {p} (reused pid)"
+        p = g
+        hops += 1
+    return p, create_time_fn(p), None
+
+
 def _image_is_declared_command(image: str | None, line: dict) -> bool:
     """True when ``image`` is a python-family interpreter or contains the run key's command token."""
     if not image:
@@ -915,9 +965,11 @@ def record_peak(admission_path, key: str, peak_gib: float) -> float:
 def register_command(
     admission_path, key: str, pid: int, peak_gib: float, create_time_fn=pid_create_time,
     *, reservation_session_id=None, reservation_run=None, pool_session_id=None, pool_run=None,
-    cores: int = 1,
+    cores: int = 1, create_time: float | None = None,
 ) -> None:
     """Append a START line stamped with ``ts`` and the pid's ``create_time`` (omitted when unreadable).
+
+    A given ``create_time`` is stamped as is instead of reading ``create_time_fn(pid)``.
 
     The headroom is reserved until END, pid death, or the pid's create_time changing. ``cores`` is
     the declared core count the CPU axis sums (``reserved_cores``).
@@ -929,7 +981,7 @@ def register_command(
         "pids": [pid], "declared_peak_mb": peak_gib * 1024, "declared_cores": 0 if is_workflow_process(key) else max(1, int(cores)),
         "ts": time.time(),
     }
-    created = create_time_fn(pid)
+    created = create_time if create_time is not None else create_time_fn(pid)
     if created is not None:
         line["create_time"] = created
     if reservation_session_id is not None and reservation_run is not None:
@@ -1128,9 +1180,12 @@ def admit_and_register(
     cores: int = 1,
     cpu_budget: int | None = None,
     credit_own: bool = False,
+    owner_create_time: float | None = None,
     **reserved_kwargs,
 ) -> tuple[AdmitVerdict, int]:
     """Read reservations, decide and write the START line under one lock; returns (verdict, reserved bytes).
+
+    ``owner_create_time`` is stamped on the START line as the owner's birth instead of reading it from ``pid``.
 
     Two concurrent callers serialize, so the second sees the first's reservation. ``cores`` is the
     leg's declared cores (undeclared = 1) and ``cpu_budget`` the box budget (None = ``default_cpu_budget()``);
@@ -1168,7 +1223,7 @@ def admit_and_register(
                 _append_admission(admission_path, {
                     "phase": "END", "session_id": row["session_id"], "run": row["run"], "pids": [],
                 })
-            register_command(admission_path, key, pid, peak_gib, cores=cores,
+            register_command(admission_path, key, pid, peak_gib, cores=cores, create_time=owner_create_time,
                              **{k: v for k, v in liveness.items() if k == "create_time_fn"})
     return verdict, reserved
 

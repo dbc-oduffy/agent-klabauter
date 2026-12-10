@@ -5,7 +5,8 @@ only in the run reply; `write_owed_legs` keeps it as `state/owed-legs/<run_id>--
 discharged. `open_owed_legs` derives discharge, it never records one.
 
 INVARIANT: a leg is discharged when its plan spine row's `disposition` is not `open` (`resolve`,
-the operator discharge) OR `plan_tasks_mutate.read_em_discharges` holds its id (`em-discharge`).
+the operator discharge) OR `plan_tasks_mutate.read_em_discharges` holds its id (`em-discharge`). A `post_land_proof` leg is the
+exception: only a verified receipt (`status: discharged`, `post_commit_observation.discharge`) closes it.
 
 TRAP: `em-discharge` writes only `em_discharged` in `<plan-stem>.evidence.yaml` and leaves the row
 `open`; checking disposition alone keeps every em-discharged leg owed forever.
@@ -24,17 +25,19 @@ from typing import Any, Optional
 import yaml
 
 OWED_LEGS_DIR = Path("state") / "owed-legs"
+POST_LAND_PROOF_KIND = "post_land_proof"
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
-def _slug(value: str) -> str:
+def slug(value: str) -> str:
+    """Filesystem-safe form of a run or row id used in owed-leg file names."""
     return _UNSAFE.sub("_", value).strip("_") or "x"
 
 
 def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -> list[Path]:
     """Persist each owed row `{id, reason, detail[, kind, recheck]}` as `state/owed-legs/<run_id>--<id>.yaml`.
 
-    `kind` and `recheck` are optional non-empty strings, stored only when present.
+    `kind`, `recheck`, `landed_sha` and `landed_tree` are optional non-empty strings, stored only when present.
 
     Idempotent: a rewrite keeps the file's original `created`. Rows without a string `id` are
     skipped. Returns the written paths.
@@ -45,7 +48,10 @@ def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -
         row_id = row.get("id")
         if not isinstance(row_id, str) or not row_id:
             continue
-        path = directory / f"{_slug(run_id)}--{_slug(row_id)}.yaml"
+        path = directory / f"{slug(run_id)}--{slug(row_id)}.yaml"
+        prior = _load_record(path)
+        if prior and prior.get("kind") == POST_LAND_PROOF_KIND and prior.get("status") == "discharged":
+            continue
         created = _existing_created(path) or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         record = {
             "id": row_id,
@@ -55,10 +61,12 @@ def write_owed_legs(root: Path, run_id: str, plan_path: str, owed: list[dict]) -
             "detail": str(row.get("detail") or ""),
             "created": created,
         }
-        for optional in ("kind", "recheck"):
+        for optional in ("kind", "recheck", "landed_sha", "landed_tree"):
             value = row.get(optional)
             if isinstance(value, str) and value:
                 record[optional] = value
+            elif optional in ("landed_sha", "landed_tree") and prior and isinstance(prior.get(optional), str) and prior[optional]:
+                record[optional] = prior[optional]
         directory.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             yaml.safe_dump(record, handle, sort_keys=False, allow_unicode=True)
@@ -118,6 +126,10 @@ def open_owed_legs(root: Path) -> list[dict]:
     for path in files:
         record = _load_record(path)
         if record is None:
+            continue
+        if record.get("kind") == POST_LAND_PROOF_KIND:
+            if record.get("status") != "discharged":
+                open_rows.append(record)
             continue
         plan = record.get("plan")
         if plan not in states:

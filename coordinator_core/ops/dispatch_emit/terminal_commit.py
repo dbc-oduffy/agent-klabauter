@@ -1616,11 +1616,53 @@ def _routes_to_land_run(params: object) -> bool:
     )
 
 
+def _open_landing_observations(
+    root: Path, run_id: str, plan_rel: Optional[str], verdict: object, sha: object,
+) -> list:
+    """Open the landing's SHA-stamped observations through `land_run.record_post_commit_observations`
+    and return the `observation unrecorded: <row>` blockers for every owed leg that has no record
+    afterwards (the recorder swallows write errors). Never raises."""
+    from coordinator_core.ops.dispatch_emit import land_run, post_commit_observation
+
+    try:
+        owed = [f"{item['id']}-post-land-proof" for item in land_run.installed_build_proof_items(verdict)]
+        if not owed:
+            return []
+        land_run.record_post_commit_observations(root, run_id, plan_rel, verdict, str(sha))
+        recorded = {
+            o.row_id for o in post_commit_observation.all_observations(root, run_id)
+            if o.landed_sha
+        }
+        return [f"observation unrecorded: {row}" for row in owed if row not in recorded]
+    except Exception as exc:  # noqa: BLE001 -- the landing stands; the gate fails closed
+        return [f"observation unrecorded: recorder failed: {exc!r}"]
+
+
+def _land_run_observations(params: dict, root: Path, reply: dict) -> dict:
+    """Attach the observation opening to a `run_landing.land_run` reply that committed."""
+    if not (reply.get("committed") and reply.get("sha")):
+        return reply
+    from coordinator_core.lifecycle import main_worktree_root
+    from coordinator_core.ops.dispatch_emit import run_landing
+
+    worktree = main_worktree_root(root)
+    try:
+        request, ask_run_dir, _text = run_landing._read_request(worktree, params)
+        plan_rel, run_id = request.plan_path, run_landing._run_id(params, ask_run_dir, params["script_path"])
+    except Exception:  # noqa: BLE001 -- the record's plan field is informational
+        plan_rel, run_id = None, str(params.get("run_id") or "")
+    blockers = _open_landing_observations(worktree, run_id, plan_rel, params.get("ledger_verdict"), reply["sha"])
+    if blockers:
+        reply["completion_gate"] = {"blockers": blockers}
+    return reply
+
+
 def _handler_body(params: dict, repo_root: Optional[Path] = None) -> dict:
     if _routes_to_land_run(params):
         from coordinator_core.ops.dispatch_emit import run_landing
 
-        return run_landing.land_run(params, repo_root)
+        reply = run_landing.land_run(params, repo_root)
+        return _land_run_observations(params, repo_root, reply) if repo_root is not None else reply
     stranded: dict = {}
     scope: dict = {}
     withheld: dict = {}
@@ -4846,11 +4888,18 @@ def _terminal_commit_inner(
             and not incomplete_chunks
             and not unsent_memos
         )
+        unrecorded = _open_landing_observations(
+            worktree_root, _run_id_of(params, ask_run_dir, script_path_raw), request.plan_path,
+            params.get("ledger_verdict"), reply["sha"],
+        )
         gate_blockers: list = []
         gate_marker: Optional[dict] = None
         gate_record_dir = ask_run_dir
+        from coordinator_core.ops.dispatch_emit import halted_run as _halted_run
+
+        if unrecorded:
+            flips = False
         if flips and ask_run_dir is not None:
-            from coordinator_core.ops.dispatch_emit import halted_run as _halted_run
             from coordinator_core.ops.dispatch_emit.completion_gate import completion_blockers
 
             try:
@@ -4861,9 +4910,15 @@ def _terminal_commit_inner(
                 gate_marker = _halted_run.read_strict(gate_record_dir)
             except ValueError:
                 gate_marker = {"status": _halted_run.STATUS_HALTED, "halted": "unreadable halt marker"}
-            gate_blockers = completion_blockers(inline_review=inline_review, halt_marker=gate_marker)
+            from coordinator_core.ops.dispatch_emit.post_commit_observation import open_observations
+
+            gate_blockers = completion_blockers(
+                inline_review=inline_review, halt_marker=gate_marker,
+                observations=open_observations(worktree_root, _run_id_of(params, ask_run_dir, script_path_raw)),
+            )
             if gate_blockers:
                 flips = False
+        gate_blockers = [*unrecorded, *gate_blockers]
         archive_targets = ()
         consumed_baton = None
         if shipped_sizing and re.search(
@@ -4929,7 +4984,7 @@ def _terminal_commit_inner(
             reply["plan_status"] = "not-stamped"
             reply["plan_status_reason"] = "completion gate: " + "; ".join(gate_blockers)
             reply["completion_gate"] = {"blockers": list(gate_blockers)}
-            if not (isinstance(gate_marker, dict) and gate_marker.get("status") in (_halted_run.STATUS_HALTED, _halted_run.STATUS_RESUMED)):
+            if gate_record_dir is not None and not (isinstance(gate_marker, dict) and gate_marker.get("status") in (_halted_run.STATUS_HALTED, _halted_run.STATUS_RESUMED)):
                 try:
                     _halted_run.write_halt_marker(
                         gate_record_dir, halted="completion-gate",

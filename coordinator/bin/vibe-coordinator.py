@@ -102,11 +102,13 @@ def _mint_session(session_id: str) -> None:
     """Register `session_id` in the engine's session registry; never raises."""
     try:
         cc_invoke = _engine_cc_invoke()
-        cc_invoke.cc_invoke(
+        result = cc_invoke.cc_invoke(
             "session_baton.mint",
             {"session_id": session_id, "initialize": True, "cwd": os.getcwd()},
             os.getcwd(),
         )
+        if isinstance(result, dict) and (result.get("exit_code") or result.get("error")):
+            print(f"vibe-coordinator: session mint refused: {result.get('error') or result}", file=sys.stderr)
     except Exception as exc:
         print(f"vibe-coordinator: session mint skipped: {exc}", file=sys.stderr)
 
@@ -219,6 +221,16 @@ def _on_terminal() -> bool:
         return False
 
 
+def _spawn_admission() -> ModuleType:
+    """The `_unimatrix.spawn_admission` module, with this script's directory on sys.path."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from _unimatrix import spawn_admission
+
+    return spawn_admission
+
+
 def start_status_follower() -> bool:
     """Start the one detached status follower for this launch; False (and nothing started) without a terminal.
 
@@ -233,11 +245,16 @@ def start_status_follower() -> bool:
     else:
         kwargs["process_group"] = 0
     try:
-        subprocess.Popen(
+        spawn_admission = _spawn_admission()
+        admission = spawn_admission.admit_before_spawn("unimatrix-vibe-status-follower", 0.25)
+        if not admission.admitted:
+            return False
+        follower = subprocess.Popen(
             [sys.executable, companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             close_fds=True, **kwargs,
         )
+        spawn_admission.register_spawn(admission, follower)
     except Exception:
         return False
     return True
@@ -293,6 +310,10 @@ def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
     """Use the shared bar on interactive launches and preserve the direct launch fallback.
 
     Exports the `--thinking` level as `COORDINATOR_VIBE_EFFORT`: Vibe does not save it, and the status companion reads it.
+
+    Admission is reserved under this pid; on POSIX `os.execvp` keeps the pid, so the reservation lasts for the
+    vibe session and is reaped with it. The pty path admits only when `run_under_bar` runs, and then returns
+    before this reservation.
     """
     if (level := thinking_level(argv)) is not None:
         os.environ[VIBE_EFFORT_ENV] = level
@@ -301,14 +322,22 @@ def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
         proxied = run_under_bar(argv)
         if proxied is not None:
             return proxied
+    spawn_admission = _spawn_admission()
+    admission = spawn_admission.admit_before_spawn("vibe-coordinator-session", 1.5)
+    if not admission.admitted:
+        print(f"vibe-coordinator: not admitted: {admission.reason}", file=sys.stderr)
+        return 1
+    if interactive:
         follower_started = start_status_follower()
     if follower_started:
         os.environ[BAR_OWNED_ENV] = "1"
+    spawn_admission.register_spawn(admission, os.getpid())
     try:
         if os.name != "nt":
             os.execvp(argv[0], argv)
         return subprocess.run(argv, **_redirected_streams()).returncode
     finally:
+        spawn_admission.release_spawn(admission, os.getpid())
         if follower_started:
             os.environ.pop(BAR_OWNED_ENV, None)
 

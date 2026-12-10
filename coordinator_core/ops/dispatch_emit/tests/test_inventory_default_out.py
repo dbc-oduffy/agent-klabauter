@@ -47,6 +47,14 @@ def test_cli_inventory_without_out_exits_ok(tmp_path, monkeypatch):
     inv_dir = repo / "state" / "mise-inventory"
     inv_dir.mkdir(parents=True)
     inventory = _write_inventory(inv_dir, _WRITE_OVERLAP_INVENTORY)
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "plans" / "fixture.md").write_text(
+        "---\ntitle: fixture\nsizing_object: state/sizings/fixture.yaml\n---\n\n# fixture\n", encoding="utf-8"
+    )
+    (repo / "state" / "sizings").mkdir(parents=True)
+    (repo / "state" / "sizings" / "fixture.yaml").write_text(
+        "plan: docs/plans/fixture.md\nestimate:\n  tshirt: M\n", encoding="utf-8"
+    )
     monkeypatch.chdir(repo)
 
     code = cli_module.main(["--inventory", str(inventory), "--repo-root", str(repo)])

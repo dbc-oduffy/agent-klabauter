@@ -258,6 +258,24 @@ class TestProcessBudget:
         else:
             assert calls[0]["stdin"] is subprocess.DEVNULL
 
+    def test_refused_admission_raises_before_any_spawn(self, tmp_path: Path, monkeypatch) -> None:
+        from coordinator_core.bash_guards._heavy_command_class import SpawnAdmission
+
+        spawned = []
+        monkeypatch.setattr(
+            mod, "admit_before_spawn", lambda key, peak: SpawnAdmission(False, "HOLD no headroom", key, peak)
+        )
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a))
+        quick = tmp_path / "quick.py"
+        quick.write_text("print('ok')\n", encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="not admitted: HOLD no headroom"):
+            mod.run_checker_with_process_budget(
+                [sys.executable, str(quick)], cwd=tmp_path, env=dict(os.environ), budget_s=30.0
+            )
+
+        assert spawned == []
+
     def test_site_row_records_a_process_bound(self) -> None:
         site = external_tool_budget.EXTERNAL_TOOL_SITES[mod._IDENTITY_SITE]
 

@@ -155,6 +155,18 @@ def test_muse_subagent_spawn_gets_assignment_advisory_and_no_deny(monkeypatch, r
     assert hook["permissionDecision"] == "allow" and NAG in hook["additionalContext"]
 
 
+@pytest.mark.parametrize("host,tool", [("codex", "spawn_agent"), ("grok", "spawn_subagent"), ("agy", "invoke_subagent")])
+def test_non_claude_spawn_tools_get_the_assignment_advisory(monkeypatch, repo, host, tool):
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    payload = {"hook_event_name": "PreToolUse", "session_id": f"spawn-{host}", "cwd": str(repo),
+               "tool_name": tool, "tool_input": {"prompt": "do work"}}
+    if host == "agy":
+        payload = {"conversationId": f"spawn-{host}", "workspacePaths": [str(repo)],
+                   "toolCall": {"name": tool, "args": {"prompt": "do work"}}}
+    out = shim.run(host, json.dumps(payload))
+    assert NAG in str(out) and "deny" not in str(out)
+
+
 def test_muse_subagent_spawn_worker_event_gets_no_advisory(monkeypatch, repo):
     monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
     out = shim.run("muse", json.dumps(_muse_spawn_payload(repo, "spawn-worker", agent_id="child")))

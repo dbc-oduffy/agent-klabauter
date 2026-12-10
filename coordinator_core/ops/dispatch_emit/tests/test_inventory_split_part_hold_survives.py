@@ -51,7 +51,7 @@ def _plan_text(n: int) -> str:
         if c == 2:
             row["depends_on"] = [{"chunk": "C1", "gate_kind": "epistemic-premise"}]
         rows.append(row)
-    return "---\ntitle: p\n---\n\n## Tasks\n\n```yaml plan-tasks\n" + yaml.safe_dump(rows, sort_keys=False) + "```\n"
+    return f"---\ntitle: p\nsizing_object: state/sizings/p{n}.yaml\n---\n\n## Tasks\n\n```yaml plan-tasks\n" + yaml.safe_dump(rows, sort_keys=False) + "```\n"
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -63,6 +63,10 @@ def _repo(tmp_path: Path) -> Path:
     lines = []
     for n in range(1, _PLANS + 1):
         (plans / f"p{n}.md").write_text(_plan_text(n), encoding="utf-8")
+        (tmp_path / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "state" / "sizings" / f"p{n}.yaml").write_text(
+            f"plan: docs/plans/p{n}.md\nestimate:\n  tshirt: M\n", encoding="utf-8"
+        )
         lines.append(
             f"| P{n} | `docs/plans/p{n}.md` | plan {n} | `src/m{n}_1.py`, `src/m{n}_2.py` | — "
             f"| scoped pytest | S | queued |"

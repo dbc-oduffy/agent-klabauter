@@ -50,6 +50,17 @@ def _repo_with_inventory(tmp_path, *, items: int = _ITEMS, deps_on_first: bool =
     )
     inventory = inv_dir / f"{_RUN_ID}.md"
     inventory.write_text(text, encoding="utf-8")
+    plans = tmp_path / "docs" / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    sizings = tmp_path / "state" / "sizings"
+    sizings.mkdir(parents=True, exist_ok=True)
+    for i in range(1, items + 1):
+        (plans / f"p{i}.md").write_text(
+            f"---\ntitle: p{i}\nsizing_object: state/sizings/p{i}.yaml\n---\n\n# p{i}\n", encoding="utf-8"
+        )
+        (sizings / f"p{i}.yaml").write_text(
+            f"plan: docs/plans/p{i}.md\nestimate:\n  tshirt: M\n", encoding="utf-8"
+        )
     return inventory
 
 
@@ -331,7 +342,7 @@ def test_terminal_commit_maps_a_part_spine_back_to_its_inventory(tmp_path):
 
     inventory = _repo_with_inventory(tmp_path)
     plans = tmp_path / "docs" / "plans"
-    plans.mkdir(parents=True)
+    plans.mkdir(parents=True, exist_ok=True)
     (plans / "p8.md").write_text(
         "# p\n\n## Tasks\n\n```yaml plan-tasks\n- id: I8\n  title: t\n  surface: a.py\n```\n",
         encoding="utf-8",

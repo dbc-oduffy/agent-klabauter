@@ -15,6 +15,7 @@ import pytest
 from coordinator_core.ask_spool import notice
 from coordinator_core.ask_spool import record as spool
 from coordinator_core.ops.dispatch_emit import halt_split_tree, pending_oracle, unlanded_ask
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = pytest.mark.complete
 
@@ -35,7 +36,7 @@ def _sizing(root: Path, extra: str = "") -> None:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
     (root / SIZING).parent.mkdir(parents=True)
     _sizing(root)
     (root / PLAN).parent.mkdir(parents=True)

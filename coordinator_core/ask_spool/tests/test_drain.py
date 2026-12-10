@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, record
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -101,8 +102,7 @@ def test_unstarted_flag_set_for_a_fresh_mint_and_not_for_a_terminal_run(tmp_path
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))
     assert _notices(tmp_path)[0].get("unstarted") is True
 
-    other = tmp_path / "other"
-    other.mkdir()
+    other = write_checkout_head(tmp_path / "other")
     _spool(other, tuid="tuB")
 
     class HaltedEngine(Engine):
@@ -909,7 +909,7 @@ def test_the_spool_drain_caches_a_due_remote_run_blockers_far_status(tmp_path, m
     from coordinator_core.remote_engine import background
 
     ref = "ask-20261127T000000-aaaaaa"
-    (tmp_path / ".git").mkdir()
+    write_checkout_head(tmp_path)
     monkeypatch.setattr(box_registry, "read_boxes", lambda: [{"box_id": "far"}])
     monkeypatch.setattr(background, "_query_box", lambda box, r, runner: {"status": "ended", "sha": "b" * 40})
     stage_wait.park(tmp_path, "waiter", [{"kind": "remote_run", "ref": ref, "box": "far"}], [])
@@ -924,7 +924,7 @@ def test_a_remote_run_blocker_is_not_checked_when_the_drain_passes_no_root(tmp_p
     from coordinator_core.remote_engine import background
 
     ref = "ask-20261127T000000-aaaaaa"
-    (tmp_path / ".git").mkdir()
+    write_checkout_head(tmp_path)
     monkeypatch.setattr(box_registry, "read_boxes", lambda: [{"box_id": "far"}])
     monkeypatch.setattr(background, "_query_box", lambda box, r, runner: {"status": "ended"})
     stage_wait.park(tmp_path, "waiter", [{"kind": "remote_run", "ref": ref, "box": "far"}], [])
@@ -1360,8 +1360,7 @@ def _refire_engine(root):
 def _archived_refire(tmp_path, monkeypatch, *, archived):
     from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle
 
-    root = tmp_path.resolve()
-    (root / ".git").mkdir()
+    root = write_checkout_head(tmp_path.resolve())
     sizing = "state/sizings/2026-12/2026-12-03-x.yaml"
     if archived:
         shelved = root / "archive" / "sizings" / "2026-12" / "2026-12-03-x.yaml"

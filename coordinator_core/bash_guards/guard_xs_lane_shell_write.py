@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from coordinator_core.bash_guards._shell_write_projection import ShellWrite
@@ -68,7 +69,7 @@ _BODY_WRITE_RE = re.compile(
     r"open\s*\([^)]*,\s*(?:mode\s*=\s*)?['\"][rwxabt+]*[wax+][rwxabt+]*['\"]|write|append|unlink|rename|copy|shutil|File\.|\.dump|truncate|\bsed\s+-i"
 )
 _PY_BODY_WRITE_RE = re.compile(
-    r"open\s*\([^)]*,\s*(?:mode\s*=\s*)?['\"][rwxabt+]*[wax+][rwxabt+]*['\"]"
+    r"\bopen\s*\((?:[^()]|\([^()]*\))*?,\s*(?:mode\s*=\s*)?['\"][rwxabt+]*[wax+][rwxabt+]*['\"]"
     r"|\.(?:write|writelines|write_text|write_bytes|unlink|truncate|dump|touch|mkdir|rmdir|rename)\s*\("
     r"|\bos\.(?:remove|unlink|rename|replace|rmdir|removedirs|makedirs|mkdir|truncate|system|popen)\s*\("
     r"|\bos\.open\s*\(|\.open\s*\(\s*['\"][rwxabt+]*[wax+][rwxabt+]*['\"]|\bsubprocess\b"
@@ -86,21 +87,81 @@ def _body_write_marker(cmd: str, interpreter: str) -> bool:
     return pattern.search(cmd) is not None
 
 
+_HEREDOC_TAG_RE = re.compile(r"""<<-?[ \t]*(['"]?)(\w+)\1""")
+
+
+def _skip_heredoc_bodies(cmd: str, at: int, tags: List[str], flags: List[bool]) -> int:
+    """Mark each pending heredoc body as data (apostrophes in prose open no quote) and return the
+    offset just past its terminator line; `tags` is consumed."""
+    while tags:
+        tag = tags.pop(0)
+        while at < len(cmd):
+            end = cmd.find("\n", at)
+            end = len(cmd) if end < 0 else end
+            line = cmd[at:end]
+            for k in range(at, min(end + 1, len(cmd))):
+                flags[k] = True
+            at = end + 1
+            if line.strip() == tag:
+                break
+    return at
+
+
+def _quoted_offsets(cmd: str) -> Optional[List[bool]]:
+    """Per-character flag: True where `cmd[i]` sits inside a single- or double-quoted span. None when
+    a quote is left open, so the caller treats the whole text as unquoted rather than guess."""
+    flags = [False] * len(cmd)
+    quote = ""
+    pending: List[str] = []
+    i = 0
+    while i < len(cmd):
+        c = cmd[i]
+        if not quote and c == "\n" and pending:
+            i = _skip_heredoc_bodies(cmd, i + 1, pending, flags)
+            continue
+        if not quote and cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+            hm = _HEREDOC_TAG_RE.match(cmd, i)
+            if hm:
+                pending.append(hm.group(2))
+        if quote:
+            flags[i] = True
+            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+                flags[i + 1] = True
+                i += 1
+            elif c == quote:
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+            flags[i] = True
+        i += 1
+    return None if quote else flags
+
+
 def _interpreter_body_write(cmd: str) -> bool:
     """True when an interpreter is fed its program by stdin or heredoc (`-`, `-s`) or inline
-    (`-c`, `-e`) and the text carries a write marker: such a body can write any path it names."""
+    (`-c`, `-e`) and the text carries a write marker: such a body can write any path it names.
+    An interpreter name inside a quoted argument of another command is data, never a body."""
     if not _BODY_WRITE_RE.search(cmd):
         return False
+    quoted = _quoted_offsets(cmd)
     for m in _INTERPRETER_RE.finditer(cmd):
-        if not _body_write_marker(cmd, m.group(0).lstrip(" \t\n;&|(`")):
+        name_at = m.start() + len(m.group(0)) - len(m.group(0).lstrip(" \t\n;&|(`"))
+        if quoted is not None and quoted[name_at]:
             continue
+        interpreter = m.group(0).lstrip(" \t\n;&|(`")
         for tok in cmd[m.end():].split(None, 6)[:6]:
             if tok == "-":
-                return True
+                if _body_write_marker(cmd, interpreter):
+                    return True
+                break
             if not tok.startswith("-"):
                 break
             if tok == "--eval" or (not tok.startswith("--") and _BODY_FLAG_LETTERS.intersection(tok[1:])):
-                return True
+                if _body_write_marker(cmd[m.end():], interpreter):
+                    return True
+                break
     return False
 
 
@@ -342,10 +403,84 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     return out
 
 
+_OWED_RUN_SCAN = 200
+
+
+def _ceremony_owed_paths(root: str, session_id: str) -> set:
+    """Absolute paths this session's own handoff ceremony scaffolded and still owes a fill: the
+    `commit_withheld.path` of a recent `apply`-phase handoff run record (settings-home
+    `ceremony-runs/<run>/`) whose request names this session and repo, kept while the file still
+    reads as the raw scaffold. Reads two small files per candidate run; an unreadable record owes
+    nothing."""
+    import json
+
+    from coordinator_core.ops.session_ceremonies import _runs
+
+    try:
+        runs = sorted(os.scandir(_runs()), key=lambda e: e.stat().st_mtime, reverse=True)[:_OWED_RUN_SCAN]
+    except OSError:
+        return set()
+    here = os.path.normcase(os.path.realpath(root))
+    owed: set = set()
+    for entry in runs:
+        try:
+            with open(os.path.join(entry.path, "request.json"), encoding="utf-8") as fh:
+                request = json.load(fh)
+            if (
+                request.get("session_id") != session_id
+                or request.get("ceremony") != "handoff"
+                or request.get("phase") != "apply"
+                or os.path.normcase(os.path.realpath(request.get("repo_root") or "")) != here
+            ):
+                continue
+            with open(os.path.join(entry.path, "result.json"), encoding="utf-8") as fh:
+                withheld = (json.load(fh).get("decision_object") or {}).get("commit_withheld") or {}
+            rel = withheld.get("path")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(rel, str) or not rel:
+            continue
+        absp = os.path.normpath(rel if os.path.isabs(rel) else os.path.join(root, rel))
+        from coordinator_core.baton_assemble.apply import _unfilled_scaffold_reasons
+
+        if _unfilled_scaffold_reasons(Path(root), absp):
+            owed.add(absp)
+    return owed
+
+
+def _fills_owed_scaffold(
+    cmd: str, targets: List[Any], real: set, redirected: set, root: str, owed: set, payload: Dict[str, Any], session_id: str
+) -> bool:
+    """True when the command writes an owed scaffold path and every other in-repo target it names is
+    one `hand_write_deny` admits, or a mere mention: a path-like token inside prose that is not a
+    whole quoted literal and is neither a classified write nor a redirect. A mixed command stays
+    denied."""
+    from coordinator_core.bash_guards.write_claim_record import _rel_if_inside
+    from coordinator_core.hooks._em_write_budget import hand_write_deny
+
+    hit = False
+    for target in targets:
+        path = target.abs_path
+        if _rel_if_inside(path, root) is None:
+            continue
+        if path in owed:
+            hit = True
+            continue
+        if hand_write_deny(payload, session_id, path) is None:
+            continue
+        if path in real or path in redirected:
+            return False
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        if re.search(r"""(['"])(?:%s|%s)\1""" % (re.escape(rel), re.escape(path.replace(os.sep, "/"))), cmd):
+            return False
+    return hit
+
+
 def _check(
     cmd: str, session_id: str, cwd: str, payload: Dict[str, Any], hard_sink: Optional[list] = None
 ) -> Optional[Dict[str, Any]]:
     from coordinator_core.bash_guards._shell_write_projection import shell_writes
+    from coordinator_core.bash_guards.write_claim_record import _rel_if_inside
     from coordinator_core.bash_guards.guard_em_post_fire_shell_write import (
         _is_git_stage_commit_only,
         _reverts_only_own_writes,
@@ -380,9 +515,16 @@ def _check(
     }
     body_writes = _interpreter_body_write(cmd)
     plain_own_write = _is_git_stage_commit_only(cmd) or _reverts_only_own_writes(cmd, base, root, session_id)
+    if not plain_own_write:
+        owed = _ceremony_owed_paths(root, session_id)
+        if owed and _fills_owed_scaffold(cmd, targets, real, redirected, root, owed, payload, session_id):
+            _log(session_id, base)
+            return None
 
     first: Optional[Dict[str, Any]] = None
     for target in targets:
+        if _rel_if_inside(target.abs_path, root) is None:
+            continue
         if (
             not plain_own_write
             and not is_coordination_artifact(target.abs_path)

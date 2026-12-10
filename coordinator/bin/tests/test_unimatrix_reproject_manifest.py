@@ -774,3 +774,13 @@ def test_inventory_tree_byte_change_is_stale_seam(tmp_path):
     (root / "b" / "SKILL.md").write_text("# changed\n")
     with pytest.raises(rm.InventoryStale, match="reproject-inventory-stale.*bytes.*b"):
         rm.verify_source_inventory(bound, root, ["a", "b"], _dirs(root, ["a", "b"]))
+
+
+def test_capture_lock_refuses_symlinked_lock_and_accepts_regular(tmp_path):
+    real = tmp_path / "real.lock"
+    real.write_text("x")
+    link = tmp_path / "link.lock"
+    os.symlink(real, link)
+    with pytest.raises(rm.CaptureError):
+        rm._capture_lock(link)
+    assert rm._capture_lock(real)["kind"] == "file"

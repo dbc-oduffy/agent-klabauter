@@ -1009,12 +1009,16 @@ def _retire_delivery_refs(
 def _push_pending_record(sender: Path, record: dict, *, ceiling_secs: float) -> None:
     """Push one push-pending record as `<sha>:refs/heads/<branch>`; never raises.
 
-    The record is removed by a landed push, an upstream tree that already holds
-    the path, or a local branch tip that holds it. In the last case the branch's
-    own cadence push carries the memo. Pushing the delivery sha as well would
-    fork the remote from the local branch on the same path. Trap: while that
-    branch is held, the memo waits with the branch and is not pushed separately.
-    Every other outcome leaves the record, with `attempts` + 1.
+    The receiver root is resolved off a retired settings home first, so no push
+    ever targets a retired root. A row whose root was retired and whose commit
+    is pinned at the current home is retired with a receipt and never pushed.
+    Otherwise the record is removed by a landed push, or by
+    `classify_pending` seeing the path in the remote branch tree. A local branch
+    tip that holds the path only marks the row `local_pinned_remote_unconfirmed`:
+    the branch's own cadence push carries the memo, and pushing the delivery sha
+    as well would fork the remote from the local branch on the same path. Trap:
+    while that branch is held, the memo waits with the branch and is not pushed
+    separately. Every other outcome leaves the record, with `attempts` + 1.
     """
     from coordinator_core.ops.fleet import (
         _memo_push_pending,
@@ -1022,9 +1026,31 @@ def _push_pending_record(sender: Path, record: dict, *, ceiling_secs: float) -> 
         _upstream_delivery,
     )
 
-    root = Path(record["receiver_root"])
     branch = record["branch"]
     remote = record["remote"]
+    try:
+        verdict = _memo_push_pending.classify_pending(record)
+        root = Path(verdict["receiver_root"])
+        if _memo_push_pending.retire_with_receipt(sender, record, verdict) is not None:
+            return
+        if verdict["state"] == _memo_push_pending.STATE_LOCAL_PINNED and verdict.get(
+            "retired_receiver_root"
+        ):
+            return
+    except Exception:  # noqa: BLE001 -- a sweep push must never raise
+        return
+    if verdict["state"] == _memo_push_pending.STATE_DELIVERED_REMOTE:
+        _memo_push_pending.remove_pending(sender, record["commit_sha"])
+        try:
+            _retire_delivery_refs(resolve_git_common_dir(root), [record["commit_sha"]])
+        except Exception:  # noqa: BLE001 -- the row is already removed
+            pass
+        return
+    record = _memo_push_pending.set_state(
+        record, verdict["state"], verdict["reason"], verdict["receiver_root"]
+    )
+    if record is None:
+        return
     allowed, _reason = branch_gate(branch, str(root))
     if not allowed:
         _memo_push_pending.bump_attempt(record, f"branch {branch!r} is not pushable")
@@ -1039,8 +1065,12 @@ def _push_pending_record(sender: Path, record: dict, *, ceiling_secs: float) -> 
         local = _ref_sha(common_dir, f"refs/heads/{branch}")
         if local and not _receiver_landing._is_ancestor(common_dir, sha, local):
             if _upstream_delivery.path_in_tree(root, local, str(record["path"])) is True:
-                _memo_push_pending.remove_pending(sender, sha)
-                _retire_delivery_refs(common_dir, [sha])
+                _memo_push_pending.set_state(
+                    record,
+                    _memo_push_pending.STATE_LOCAL_PINNED,
+                    "path on local branch tip; awaiting its cadence push",
+                    root,
+                )
                 return
             parent = record.get("parent_sha")
             if (
@@ -1137,7 +1167,8 @@ def _sweep_memo_push_pending(
                 continue
             try:
                 ceiling = resolve_push_ceiling(
-                    record["receiver_root"], default_secs=CADENCE_PUSH_RETRY_BUDGET_SECS
+                    _memo_push_pending.resolve_receiver_root(record["receiver_root"]),
+                    default_secs=CADENCE_PUSH_RETRY_BUDGET_SECS,
                 )
                 if clock() + ceiling > deadline:
                     return

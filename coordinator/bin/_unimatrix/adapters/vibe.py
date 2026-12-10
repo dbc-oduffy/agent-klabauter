@@ -255,11 +255,16 @@ WAKE_TIME_LIMIT_SECS = "300"
 def _launch(argv, log_path) -> int:
     """Start `argv` detached from this process; returns the child pid."""
     import subprocess
+    from _unimatrix import spawn_admission
+    admission = spawn_admission.admit_before_spawn("unimatrix-vibe-wake", 1.5)
+    if not admission.admitted:
+        raise OSError(f"not admitted: {admission.reason}")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "ab") as log:
         child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
                                  start_new_session=sys.platform != "win32",
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    spawn_admission.register_spawn(admission, child)
     return child.pid
 
 

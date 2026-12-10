@@ -27,6 +27,30 @@ def pytest_configure(config) -> None:
     )
 
 
+_REAL_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _head_bytes() -> bytes | None:
+    from coordinator_core.git.git_dir import resolve_git_dir
+
+    try:
+        return (resolve_git_dir(_REAL_REPO_ROOT) / "HEAD").read_bytes()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_repo_git_head_is_untouched(tmp_path_factory):
+    """Tripwire: a test that writes a `.git` path relative to the cwd (an empty or relative root) flips the real checkout's HEAD; the session fails when its bytes change. Also registers the pytest basetemp that `write_checkout_head` confines `.git/HEAD` writes to."""
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import register_basetemp
+
+    register_basetemp(tmp_path_factory.getbasetemp())
+    before = _head_bytes()
+    yield
+    after = _head_bytes()
+    assert after == before, f"a test rewrote the real repo's .git/HEAD: {before!r} -> {after!r}"
+
+
 @pytest.fixture(autouse=True)
 def _payload_files_unlinked_per_test():
     from coordinator_core.ops.dispatch_emit.tests._node_support import release_payload_files

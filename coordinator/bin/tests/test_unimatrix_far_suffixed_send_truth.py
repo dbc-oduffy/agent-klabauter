@@ -162,7 +162,7 @@ def test_sender_says_delivered_only_when_the_live_inbox_took_the_nonce(
         assert any(NONCE.encode() in line for line in inbox.lines), "the live inbox received nothing"
         assert reply.get("reached_session") == SID and reply.get("injected") is True, f"no injection evidence: {reply}"
         rc, out, err = _sender_status(send, monkeypatch, tmp_path, reply, capsys)
-        assert rc == 0 and "in-model for" in out and "delivered" not in out, (rc, out, err)
+        assert rc == 0 and "handed to" in out and "delivered" not in out, (rc, out, err)
     finally:
         inbox.close()
 

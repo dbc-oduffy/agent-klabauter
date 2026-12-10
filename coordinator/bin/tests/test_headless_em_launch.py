@@ -755,11 +755,11 @@ def test_agy_grants_settings_home_bin_and_unimatrix_and_nothing_wider(home, caps
 def test_agy_print_and_interactive_default_spawns_forward_cwd_to_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     seen_cwds = []
 
-    def fake_run(cmd, **kw):
-        seen_cwds.append(kw.get("cwd"))
+    def fake_run(admission, cmd, env, *, capture=False, cwd=None):
+        seen_cwds.append(cwd)
         return _Done(stdout=b"", returncode=0, stderr=b"")
 
-    monkeypatch.setattr(hel.subprocess, "run", fake_run)
+    monkeypatch.setattr(hel, "_run_admitted", fake_run)
     rc_print = hel.launch(
         "agy", ["-p", "hi"], cwd=str(tmp_path), which=lambda n: f"/bin/{n}",
         open_runs=lambda root, sid: [], environ={}, platform="linux",
@@ -1313,3 +1313,34 @@ def test_agy_print_unsandboxed_streams_via_spawn_when_unwatched(tmp_path) -> Non
     )
     assert rc == 0
     assert len(streamed) == 1
+
+
+def _hold_admission(monkeypatch):
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(False, "HOLD %s" % key, key, peak))
+    spawned = []
+    monkeypatch.setattr(hel.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    monkeypatch.setattr(hel.subprocess, "run", lambda *a, **k: spawned.append(a))
+    return spawned
+
+
+def test_spawn_held_by_admission_starts_no_child(monkeypatch, capsys):
+    spawned = _hold_admission(monkeypatch)
+    assert hel._spawn(["codex"], {}) == 1
+    assert spawned == []
+    assert "not admitted: HOLD headless-em-launch-run" in capsys.readouterr().err
+
+
+def test_spawn_captured_held_by_admission_starts_no_child(monkeypatch):
+    spawned = _hold_admission(monkeypatch)
+    code, out, err = hel._spawn_captured(["codex"], {})
+    assert code == 1 and out == b"" and b"not admitted: HOLD headless-em-launch-captured" in err
+    assert spawned == []
+
+
+def test_codex_events_held_by_admission_starts_no_child(monkeypatch):
+    spawned = _hold_admission(monkeypatch)
+    assert hel._spawn_codex_events(["codex"], {}) == 1
+    assert spawned == []

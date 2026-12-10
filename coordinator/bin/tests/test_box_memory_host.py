@@ -833,3 +833,62 @@ def test_release_with_nothing_measured_records_no_peak(tmp_path: Path) -> None:
     adm, home = tmp_path / "admission.jsonl", tmp_path / "home"
     host.release_command(adm, "k", 2**22 + 12345, job_type="T", peaks_home=home)
     assert not (home / "state" / "group-em" / "box" / "job-peaks.json").exists()
+
+
+def _owner(chain, births, images, alive=None, ppid=100):
+    return host.invoking_owner(
+        ppid_fn=lambda: ppid, parent_fn=lambda p: chain.get(p),
+        image_fn=lambda p: images.get(p), create_time_fn=lambda p: births.get(p),
+        alive_fn=lambda p: p in births if alive is None else alive(p),
+    )
+
+
+def test_door_images_are_pinned_literals() -> None:
+    assert host.DOOR_IMAGES == frozenset({
+        "coordinator-invoke.exe", "coordinator-invoke", "box-memory-snapshot.exe", "box-memory-snapshot",
+    })
+
+
+def test_invoking_owner_climbs_door_to_launcher_born_earlier() -> None:
+    owner = _owner({100: 50}, {100: 1000.0, 50: 900.0}, {100: "box-memory-snapshot.exe", 50: "pwsh.exe"})
+    assert owner == (50, 900.0, None)
+
+
+def test_invoking_owner_refuses_launcher_born_after_door() -> None:
+    pid, born, why = _owner({100: 50}, {100: 1000.0, 50: 1010.0}, {100: "box-memory-snapshot.exe"})
+    assert (pid, born) == (100, 1000.0)
+    assert "reused" in why
+
+
+def test_invoking_owner_does_not_climb_non_door_parent() -> None:
+    assert _owner({100: 50}, {100: 1000.0, 50: 900.0}, {100: "bash"}) == (100, 1000.0, None)
+
+
+def test_invoking_owner_unreadable_door_birth_is_a_reason_not_a_typeerror() -> None:
+    pid, born, why = _owner({100: 50}, {50: 900.0}, {100: "coordinator-invoke.exe"})
+    assert (pid, born) == (100, None)
+    assert "birth unreadable" in why
+
+
+def test_invoking_owner_dead_or_unreadable_parent_falls_back() -> None:
+    images = {100: "coordinator-invoke.exe"}
+    assert _owner({}, {100: 1000.0}, images)[2] is not None
+    pid, _, why = _owner({100: 50}, {100: 1000.0}, images)
+    assert pid == 100 and "gone" in why
+
+
+def test_invoking_owner_climbs_at_most_two_hops_comparing_against_previous_hop() -> None:
+    images = {100: "coordinator-invoke", 60: "box-memory-snapshot", 50: "coordinator-invoke"}
+    births = {100: 1000.0, 60: 900.0, 50: 800.0, 40: 700.0}
+    assert _owner({100: 60, 60: 50, 50: 40}, births, images) == (50, 800.0, None)
+    births[60] = 1000.0
+    births[50] = 1000.5
+    assert _owner({100: 60, 60: 50}, births, images)[0] == 50
+
+
+def test_register_command_create_time_override_is_stamped(tmp_path) -> None:
+    import json
+
+    adm = tmp_path / "adm.jsonl"
+    host.register_command(adm, "k", 7, 2.0, create_time_fn=lambda p: 1.0, create_time=555.0)
+    assert json.loads(adm.read_text().splitlines()[0])["create_time"] == 555.0

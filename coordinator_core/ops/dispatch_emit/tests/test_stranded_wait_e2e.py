@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.ask_spool import record as spool
 from coordinator_core.ops.dispatch_emit import blocker_check, co_tenant_owner, run_token, stage_wait, stranded_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = pytest.mark.complete
 
@@ -28,7 +29,8 @@ TICK_BUDGET_MS = 50
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({root.resolve()}))
     sizing = root / OWNER_SIZING
     sizing.parent.mkdir(parents=True)
     sizing.write_text("status: routed\ndeliverable_id: dlv-owner\n", encoding="utf-8")

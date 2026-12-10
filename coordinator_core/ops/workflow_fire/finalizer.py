@@ -403,8 +403,14 @@ def _explicit_path(raw):
     return p
 
 
-def authorize_product(repo, paths, deleted, reviewed, host_metadata=None, *, supplied_blobs=None, merging: bool = False) -> None:
+def authorize_product(
+    repo, paths, deleted, reviewed, host_metadata=None, *, supplied_blobs=None, merging: bool = False,
+    untracked=(),
+) -> None:
     """Existing terminal guard hands its reviewed product and named own writes to Git guard.
+
+    ``untracked`` names declared paths the commit removes from the index while the file stays on disk:
+    each counts as product in the protected scope and carries no content expectation.
 
     Only the producer calls this after its normal plan/review gates; model parameters cannot
     supply a scope or exempt a file. Partial-hunk and merge landings are deliberately unsupported.
@@ -423,7 +429,8 @@ def authorize_product(repo, paths, deleted, reviewed, host_metadata=None, *, sup
         raise FinalizerRefused('host metadata needs explicit producer categories')
     sources = {kind: sorted(set(items) - {None, ''}) for kind, items in (host_metadata or {}).items()}
     metadata = {p for items in sources.values() for p in items}
-    actual = {_explicit_path(p) for p in paths} | deleted
+    untracked_set = {_explicit_path(p) for p in untracked}
+    actual = {_explicit_path(p) for p in paths} | deleted | untracked_set
     # A product named by the emitter cannot be relabelled as generated bookkeeping.
     metadata -= {p for p in actual if p in declared or any(p.startswith(prefix) for prefix in prefixes)}
     issued_sizing = contract.get('issued_sizing')
@@ -432,12 +439,18 @@ def authorize_product(repo, paths, deleted, reviewed, host_metadata=None, *, sup
         metadata.add(issued_sizing)
         sources['gate-issued-sizing'] = [issued_sizing]
     product = actual - metadata
-    if not product or not reviewed:
+    if not product or not (reviewed or untracked_set):
         raise FinalizerRefused('private terminal requires nonempty reviewed product bytes')
     expectations = {}
     for p in product:
         if p not in declared and not any(p.startswith(prefix) for prefix in prefixes):
             raise FinalizerRefused('product path outside protected emitter scope: ' + p)
+        if p in untracked_set:
+            if p in deleted or p in metadata or p in {_explicit_path(q) for q in paths}:
+                raise FinalizerRefused('untracked path is also named deleted, written or host metadata: ' + p)
+            if not (Path(repo) / p).is_file():
+                raise FinalizerRefused('untracked path is not a file on disk: ' + p)
+            continue
         if p in deleted:
             # A review's deletion certificate must explicitly record absence.
             if p not in reviewed or reviewed[p] is not None or (Path(repo) / p).exists():
@@ -458,6 +471,7 @@ def authorize_product(repo, paths, deleted, reviewed, host_metadata=None, *, sup
         if p == issued_sizing and expectations[p] != contract['files'][p]:
             raise FinalizerRefused('issued sizing bytes changed before landing')
     context['approved_commit'] = {'paths': sorted(actual), 'hashes': expectations,
+                                'untracked': sorted(untracked_set),
                                 'host_metadata': {kind: sorted(set(items) & actual & metadata)
                                                   for kind, items in sources.items()}}
 
@@ -488,6 +502,8 @@ def guarded_commit(function):
         approved = context.pop('approved_commit', None)
         if not isinstance(approved, dict) or set(declared) != set(approved['paths']):
             raise FinalizerRefused('host commit lacks exact producer-authorized reviewed scope')
+        if {_explicit_path(raw) for raw in values.get('untracked_paths', ())} != set(approved.get('untracked', ())):
+            raise FinalizerRefused('host commit untracked paths differ from producer-authorized untracked scope')
         verify_contract(repo, context['assignment']['terminal_contract'])
         # Preserve the engine's reviewed expectations; commit_paths enforces them before any write.
         reviewed = dict(approved['hashes'])

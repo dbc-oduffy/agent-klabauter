@@ -1,10 +1,13 @@
 """Exact checkout eligibility for unattended workflow recovery."""
 from functools import lru_cache
+import os
 from pathlib import Path
 import re
 from threading import Lock
 from time import monotonic
 
+from coordinator_core import run_scratch
+from coordinator_core.git import call_io_scope
 from coordinator_core.git.git_dir import resolve_git_dir
 
 _REGISTRY_READ_GRACE_SECONDS = 5.0
@@ -68,10 +71,39 @@ def registered_roots() -> frozenset[Path]:
         return frozenset()
 
 
+def _excluded_roots() -> tuple[str, ...]:
+    def compute() -> tuple[str, ...]:
+        found = []
+        for key in ("paths.scratch_root", "paths.build_root"):
+            try:
+                value = run_scratch.configured(key)
+                if value:
+                    found.append(os.path.normcase(str(Path(value).resolve())))
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return tuple(found)
+
+    return call_io_scope.memo("recovery-excluded-roots", "", compute)
+
+
+def served_root_excluded(root: Path) -> bool:
+    """True when ``root`` equals or sits under the configured scratch or build root; an unset key excludes nothing."""
+    excluded = _excluded_roots()
+    if not excluded:
+        return False
+    try:
+        resolved = os.path.normcase(str(Path(root).resolve()))
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return any(resolved == base or resolved.startswith(base.rstrip(os.sep) + os.sep) for base in excluded)
+
+
 def eligible(root: Path, registered: frozenset[Path]) -> bool:
     try:
         root = root.resolve()
         if root not in registered:
+            return False
+        if served_root_excluded(root):
             return False
         git_dir = resolve_git_dir(root)
         with (git_dir / "HEAD").open("rb") as stream:

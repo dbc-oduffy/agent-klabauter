@@ -351,6 +351,11 @@ def start_companion(payload, owner_pid=None, directory=None, popen=None) -> "str
         else:
             return "running"
         owner = owner_pid if owner_pid is not None else os.getppid()
+        from _unimatrix import spawn_admission
+        admission = spawn_admission.admit_before_spawn("unimatrix-vibe-status-follower", 0.25)
+        if not admission.admitted:
+            marker.unlink(missing_ok=True)
+            return f"not admitted: {admission.reason}"
         kwargs: dict = {}
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # popup-intentional-last-resort: the follower shares Vibe's console
@@ -364,6 +369,7 @@ def start_companion(payload, owner_pid=None, directory=None, popen=None) -> "str
         except BaseException:
             marker.unlink(missing_ok=True)
             raise
+        spawn_admission.register_spawn(admission, proc)
         staged = marker.with_name(marker.name + ".tmp")
         staged.write_text(str(proc.pid), encoding="utf-8")
         os.replace(staged, marker)

@@ -122,7 +122,19 @@ def test_a_run_with_no_marker_whose_stage_reads_landed_is_ok(tmp_path: Path) -> 
     assert out["ok"] is True and out["released"] is False
 
 
-@pytest.mark.parametrize("status", ["resumed", "superseded"])
+def test_a_superseded_run_is_ok_released_false_and_its_marker_is_unchanged(tmp_path: Path) -> None:
+    root = _repo(tmp_path, status="superseded")
+    before = _marker(root)
+
+    out = _call(root, run_id=RUN, path=HELD, reason="r")
+
+    assert out == {
+        "ok": True, "run_id": RUN, "path": HELD, "released": False, "reason": release_halted_path.RELEASE_RECORDED_SUPERSEDED,
+    }
+    assert _marker(root) == before
+
+
+@pytest.mark.parametrize("status", ["resumed"])
 def test_a_run_that_is_neither_halted_nor_landed_is_still_refused(tmp_path: Path, status) -> None:
     root = _repo(tmp_path, status=status)
     before = _marker(root)

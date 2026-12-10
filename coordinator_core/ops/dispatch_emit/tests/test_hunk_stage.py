@@ -419,3 +419,52 @@ def test_a_pure_addition_beside_pre_run_dirt_that_rewrites_a_line_stages_the_add
     assert got.overlaps == []
     want = _rows({}).replace("x_100 = 100\n", "x_100 = 100\nown_1 = 1\nown_2 = 2\n")
     assert _staged_text(repo, got.staged_blob) == want
+
+
+def test_untracked_acceptance_on_a_tracked_dirty_path_stages_a_removal_and_keeps_the_file(repo):
+    base = wb.capture(repo, [P])[P]
+    _put(repo, _rows({7: "RUNTIME"}))
+    before = (repo / P).read_bytes()
+
+    got = hunk_stage.split(
+        repo, P, own_run_id=RUN_A, own_baseline_blob=base, foreign=[], acceptance="untracked"
+    )
+
+    assert got.removed is True
+    assert got.staged_blob is None and got.overlaps == [] and got.own_headers == []
+    assert (repo / P).read_bytes() == before
+
+
+def test_a_row_whose_acceptance_is_not_untracked_still_stages_the_modified_blob(repo):
+    base = wb.capture(repo, [P])[P]
+    _put(repo, _rows({7: "EDIT"}))
+
+    got = hunk_stage.split(
+        repo, P, own_run_id=RUN_A, own_baseline_blob=base, foreign=[],
+        acceptance="pytest passes, untracked runtime state elsewhere",
+    )
+
+    assert got.removed is False
+    assert _staged_text(repo, got.staged_blob) == _rows({7: "EDIT"})
+
+
+def test_untracked_acceptance_on_a_path_absent_from_head_refuses_rather_than_staging_a_blob(repo):
+    new = "pkg/new.py"
+    (repo / new).write_text("a = 1\n", encoding="utf-8")
+    base = wb.capture(repo, [new])[new]
+
+    got = hunk_stage.split(
+        repo, new, own_run_id=RUN_A, own_baseline_blob=base, foreign=[], acceptance="Untracked"
+    )
+
+    assert not got.removed and got.staged_blob is None
+    assert got.overlaps == [(None, "untracked-absent-from-head")]
+
+
+@pytest.mark.parametrize(
+    "text,want",
+    [("untracked", True), ("  UNTRACKED.", True), ("untracked: kept on disk", True),
+     ("", False), (None, False), ("the path is untracked", False), ("untrackedness", False)],
+)
+def test_asks_untracked_reads_only_the_leading_token(text, want):
+    assert hunk_stage.asks_untracked(text) is want

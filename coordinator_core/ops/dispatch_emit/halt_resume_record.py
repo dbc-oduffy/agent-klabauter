@@ -463,35 +463,126 @@ def claim_recompose(record_dir: Union[str, Path], now: float, ttl_s: float) -> b
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         with stamp.open("x", encoding="utf-8", newline="\n") as fh:
-            fh.write(repr(now))
+            fh.write(json.dumps({"at": now}))
         return True
     except FileExistsError:
         pass
     except OSError:
         return True
+    parsed = _read_claim(stamp)
+    if parsed is not None and not _builder_gone(parsed) and now - parsed[0] < ttl_s:
+        return False
     try:
-        if now - float(stamp.read_text(encoding="utf-8")) < ttl_s:
-            return False
-    except (OSError, ValueError):
-        pass
-    try:
-        stamp.write_text(repr(now), encoding="utf-8", newline="\n")
+        stamp.write_text(json.dumps({"at": now}), encoding="utf-8", newline="\n")
     except OSError:
         pass
     return True
 
 
-def recompose_in_flight(record_dir: Union[str, Path], now: float) -> bool:
-    """True while a recompose claim younger than `RECOMPOSE_TTL_S` stands in `record_dir` (a claim whose
-    stamp is not yet parseable counts: `claim_recompose` is mid-write). Reads one file; spawns nothing."""
+def _read_claim(stamp: Path) -> Optional[tuple]:
+    """`(claimed_at, builder_pid, builder_birth)` of a `resume.building` claim; the pid and birth are None for a
+    claim no builder has stamped yet or a legacy bare-timestamp claim. None when the file is unreadable or unparseable."""
     try:
-        text = (Path(record_dir) / BUILDING_FILE).read_text(encoding="utf-8")
+        text = stamp.read_text(encoding="utf-8")
     except OSError:
-        return False
+        return None
     try:
-        return now - float(text) < RECOMPOSE_TTL_S
+        return float(text), None, None
     except ValueError:
+        pass
+    try:
+        data = json.loads(text)
+        pid, birth = data.get("pid"), data.get("birth")
+        return float(data["at"]), (int(pid) if pid is not None else None), (float(birth) if birth is not None else None)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+# psutil create_time can differ by sub-second rounding between reads of the same live process.
+_BIRTH_TOLERANCE_S = 2.0
+
+
+def _process_birth(pid: int) -> Optional[float]:
+    """Create time of live process `pid`; None when it is gone (or unreadable as gone)."""
+    try:
+        import psutil
+
+        return float(psutil.Process(pid).create_time())
+    except Exception:  # noqa: BLE001 - NoSuchProcess, AccessDenied or no psutil all read as "not provably the builder"
+        return None
+
+
+def _process_provably_gone(pid: int) -> bool:
+    """True only when psutil reports `pid` does not exist; an unreadable process or no psutil is assumed alive."""
+    try:
+        import psutil
+
+        try:
+            psutil.Process(pid)
+        except psutil.NoSuchProcess:
+            return True
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _builder_gone(parsed: tuple) -> bool:
+    """True when the claim names a builder pid and that process is dead or now has a different birth time."""
+    pid, birth = parsed[1], parsed[2]
+    if pid is None:
+        return False
+    live = _process_birth(pid)
+    if live is None:
+        return _process_provably_gone(pid)
+    return birth is not None and abs(live - birth) > _BIRTH_TOLERANCE_S
+
+
+def stamp_recompose_builder(record_dir: Union[str, Path], pid: int) -> None:
+    """Record the recomposing process's `pid` and birth time in the standing `resume.building` claim; never raises."""
+    stamp = Path(record_dir) / BUILDING_FILE
+    parsed = _read_claim(stamp)
+    birth = _process_birth(pid)
+    if parsed is None or birth is None:
+        return
+    try:
+        stamp.write_text(json.dumps({"at": parsed[0], "pid": pid, "birth": birth}), encoding="utf-8", newline="\n")
+    except OSError:
+        pass
+
+
+def recompose_claim_builder_gone(record_dir: Union[str, Path]) -> bool:
+    """True when the claim in `record_dir` names a builder pid that is dead or reused. False for a claim with no
+    stamped builder (judged by age) or no claim."""
+    parsed = _read_claim(Path(record_dir) / BUILDING_FILE)
+    return parsed is not None and _builder_gone(parsed)
+
+
+def recompose_in_flight(record_dir: Union[str, Path], now: float) -> bool:
+    """True while a recompose claim younger than `RECOMPOSE_TTL_S` stands in `record_dir` and its stamped builder, when
+    it has one, is still the live process that stamped it (a claim whose stamp is not yet parseable counts:
+    `claim_recompose` is mid-write). Reads one file; spawns nothing."""
+    stamp = Path(record_dir) / BUILDING_FILE
+    if not stamp.exists():
+        return False
+    parsed = _read_claim(stamp)
+    if parsed is None:
         return True
+    return not _builder_gone(parsed) and now - parsed[0] < RECOMPOSE_TTL_S
+
+
+def claim_stamp(record_dir: Union[str, Path]) -> Optional[float]:
+    """Claim time of the `resume.building` claim in `record_dir`; None when absent or unparseable."""
+    parsed = _read_claim(Path(record_dir) / BUILDING_FILE)
+    return None if parsed is None else parsed[0]
+
+
+def release_recompose_if(record_dir: Union[str, Path], claimed_at: float) -> bool:
+    """Remove the claim only while it still carries `claimed_at`, so a concurrent refire that already
+    replaced a stale claim keeps its fresh one. True when this call removed it."""
+    if claim_stamp(record_dir) != claimed_at:
+        return False
+    release_recompose(record_dir)
+    return True
 
 
 def release_recompose(record_dir: Union[str, Path]) -> None:

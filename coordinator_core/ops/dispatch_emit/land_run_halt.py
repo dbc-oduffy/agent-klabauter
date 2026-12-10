@@ -1113,7 +1113,7 @@ def _land(
     if owed_proofs and landing:
         from coordinator_core.ops.dispatch_emit import land_run
 
-        land_run.record_post_land_proofs(repo_root, run_id, plan_rel or halted.get(HALT_PLAN_FIELD), owed_proofs)
+        land_run.record_post_land_proofs(repo_root, run_id, plan_rel or halted.get(HALT_PLAN_FIELD), owed_proofs, landed_sha=outcome.sha)
         owed_reply = {"owed_post_land_proofs": [p["id"] for p in owed_proofs]}
     out: dict = {"committed": True, "sha": outcome.sha, "error": None, "refused": None, **peer_held_by, **baton_reply, **kept_reply, **owed_reply, **sync_report(outcome)}
     left_over = run_artifacts.residue(artifacts, changed - set(paths) - set(deleted), paths + deleted, withheld)

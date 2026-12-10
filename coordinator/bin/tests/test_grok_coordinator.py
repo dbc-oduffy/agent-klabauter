@@ -685,3 +685,14 @@ def test_grok_delivery_carries_no_turn_deadline(monkeypatch, tmp_path):
     args = (peer["target"], peer["cwd"], "hello")
     assert asyncio.run(grok.deliver(*args, timeout=0, home=tmp_path)) == receipt
     assert asyncio.run(grok.deliver(*args, 0, None, None, tmp_path)) == receipt
+
+
+def test_interactive_launch_is_held_when_admission_refuses(monkeypatch, capsys):
+    spawn_admission = gc._spawn_admission()
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(False, "HOLD %s" % key, key, peak))
+    spawned = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    assert gc._run_interactive(object(), ["grok"], False) == 1
+    assert spawned == []
+    assert "not admitted: HOLD grok-coordinator-session" in capsys.readouterr().err

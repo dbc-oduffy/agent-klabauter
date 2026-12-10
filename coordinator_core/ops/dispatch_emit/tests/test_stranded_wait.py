@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit import (
     blocker_check, run_token, stage_wait, stranded_wait,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = pytest.mark.complete
 
@@ -28,7 +29,7 @@ WAITER_SIZING = "state/sizings/waiter.yaml"
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
     return root
 
 
@@ -228,7 +229,7 @@ def test_rewriting_the_same_halt_does_not_prove_clearance(repo) -> None:
 
 
 def test_on_idle_tick_reports_whether_it_acted_and_never_raises(repo, monkeypatch) -> None:
-    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    write_checkout_head(repo)
     monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo}))
     _marker(repo, OWNER, status="landed")
     _park(repo)
@@ -610,7 +611,7 @@ def ticks(repo, monkeypatch: pytest.MonkeyPatch) -> list:
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     calls: list = []
-    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    write_checkout_head(repo)
     monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo}))
     monkeypatch.setattr(unlanded_ask, "tick", lambda root, now=None: calls.append(("unlanded", str(root))) or [])
     return calls
@@ -653,8 +654,7 @@ def test_one_failing_repo_never_stops_the_others(repo, tmp_path, ticks, monkeypa
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     other = tmp_path / "other"
-    (other / ".git").mkdir(parents=True)
-    (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    write_checkout_head(other)
     monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo, other}))
     seen: list = []
 
@@ -672,11 +672,10 @@ def test_one_failing_repo_never_stops_the_others(repo, tmp_path, ticks, monkeypa
 
 def test_the_idle_tick_skips_detached_unregistered_and_archive_roots(repo, tmp_path, ticks, monkeypatch) -> None:
     detached = tmp_path / "detached"
-    (detached / ".git").mkdir(parents=True)
+    write_checkout_head(detached)
     (detached / ".git" / "HEAD").write_text("2" * 40, encoding="ascii")
     unrelated = tmp_path / "unregistered"
-    (unrelated / ".git").mkdir(parents=True)
-    (unrelated / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    write_checkout_head(unrelated)
     export = tmp_path / "archive"
     export.mkdir()
     monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo, detached, export}))

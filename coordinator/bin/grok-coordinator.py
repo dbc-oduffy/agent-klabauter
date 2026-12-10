@@ -429,15 +429,34 @@ def _inherit_redirected_stdio() -> dict[str, int]:
     }
 
 
+def _spawn_admission() -> object:
+    """The `_unimatrix.spawn_admission` module beside this script."""
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    from _unimatrix import spawn_admission
+
+    return spawn_admission
+
+
 def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
     os.environ.pop("COORDINATOR_STATUS_BAR_OWNED", None)
     stdio = _inherit_redirected_stdio()
+    spawn_admission = _spawn_admission()
+    admission = spawn_admission.admit_before_spawn("grok-coordinator-session", 1.5)
+    if not admission.admitted:
+        print(f"grok-coordinator: not admitted: {admission.reason}", file=sys.stderr)
+        return 1
     child = subprocess.Popen(argv, **stdio)
+    spawn_admission.register_spawn(admission, child)
     job = bind_kill_on_close(child.pid)  # the handle must outlive this call: closing it kills grok
     if job is None and os.name == "nt" and not stdio:
         print("grok-coordinator: kill-on-exit job not bound; grok may outlive its inbox holder", file=sys.stderr)
     if not enroll:
-        return child.wait()
+        try:
+            return child.wait()
+        finally:
+            spawn_admission.release_spawn(admission, child)
     stop = threading.Event()
     watcher = threading.Thread(target=_hold_inbox, args=(mod, child.pid, stop), daemon=True)
     watcher.start()
@@ -446,6 +465,7 @@ def _run_interactive(mod, argv: list[str], enroll: bool) -> int:
     finally:
         stop.set()
         watcher.join(timeout=2)
+        spawn_admission.release_spawn(admission, child)
 
 
 def run_headless(text: str) -> int:
@@ -463,18 +483,31 @@ def _run_headless(extra: list[str], options: dict[str, str | None]) -> int:
     stdio = _inherit_redirected_stdio()
     output_format = options.get("--output-format", "json")
     record = None
+    spawn_admission = _spawn_admission()
+    admission = spawn_admission.admit_before_spawn("grok-coordinator-headless", 1.5)
+    if not admission.admitted:
+        print(f"grok-coordinator: not admitted: {admission.reason}", file=sys.stderr)
+        return 1
     if output_format in _STREAM_FORMATS:
         stdio["stdout"] = subprocess.PIPE
         with subprocess.Popen(argv, cwd=launch_cwd, creationflags=hidden, **stdio) as child:
-            for line in child.stdout:
-                sys.stdout.buffer.write(line)
-                sys.stdout.buffer.flush()
-                if record is None and mod.session_id_from_launch(line):
-                    record = line
-            code = child.wait()
+            spawn_admission.register_spawn(admission, child)
+            try:
+                for line in child.stdout:
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
+                    if record is None and mod.session_id_from_launch(line):
+                        record = line
+                code = child.wait()
+            finally:
+                spawn_admission.release_spawn(admission, child)
     else:
-        proc = subprocess.run(argv, cwd=launch_cwd, stdin=stdio.get("stdin"), capture_output=True,
-                              creationflags=hidden)
+        spawn_admission.register_spawn(admission, os.getpid())
+        try:
+            proc = subprocess.run(argv, cwd=launch_cwd, stdin=stdio.get("stdin"), capture_output=True,
+                                  creationflags=hidden)
+        finally:
+            spawn_admission.release_spawn(admission, os.getpid())
         if proc.stdout:
             sys.stdout.buffer.write(proc.stdout)
         if proc.stderr:

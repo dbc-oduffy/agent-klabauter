@@ -69,12 +69,32 @@ def test_ceremony_cannot_be_mistaken_for_done(ceremony_request, monkeypatch):
     assert result["pending_actions"]["directives"] == decision["directives"]
 
 
-def test_workflow_tool_is_replaced_by_real_engine_fire(ceremony_request, monkeypatch):
-    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": 'Workflow({scriptPath: "C:/repo/run.mjs"})', "stderr": ""})
+def _native_driver_output(tmp_path, ceremony="workday_start", state="ran", phase="awaiting-finish", name="a"):
+    """Stdout of a real driver launch: digest + lock holder + generated script on disk."""
+    from coordinator_core.ceremony_common.run.contract import build_digest
+    runs = tmp_path / f"{ceremony}-runs-{name}"
+    run_id = f"20261209T0000{sum(map(ord, name)) % 100:02d}Z"
+    run_dir = runs / run_id
+    run_dir.mkdir(parents=True)
+    digest = build_digest(ceremony=ceremony, run_id=run_id, repo_root=str(tmp_path), state=state,
+                          finish_argv=["ceremony-run", "finish"], groups=[])
+    (run_dir / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+    (run_dir / "lock-run-id").write_text("lock-" + name, encoding="utf-8")
+    (runs / "lock.json").write_text(json.dumps({
+        "pid": 1, "start_epoch": 0, "session_id": "s", "run_id": "lock-" + name, "day": "2026-12-09", "phase": phase}),
+        encoding="utf-8")
+    script = run_dir / "workflow.mjs"
+    script.write_text("export default {}", encoding="utf-8")
+    return script.as_posix(), f'digest: {(run_dir / "digest.json").as_posix()}\nWorkflow({{scriptPath: "{script.as_posix()}"}})\n'
+
+
+def test_workflow_tool_is_replaced_by_real_engine_fire(ceremony_request, tmp_path, monkeypatch):
+    script, stdout = _native_driver_output(tmp_path)
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": stdout, "stderr": ""})
     calls = []
     monkeypatch.setattr(worker, "_fire", lambda script, req: calls.append(script) or {"fire_id": "fire-1"})
     result = worker.perform(ceremony_request)
-    assert calls == ["C:/repo/run.mjs"]
+    assert calls == [script]
     assert result["workflow_fires"] == [{"fire_id": "fire-1"}]
     assert result["ceremony_completed"] is False
 
@@ -424,7 +444,7 @@ def test_unchanged_delivered_notice_is_silent_after_result_write_failure(tmp_pat
     worker._notify_claimed(run_dir, "codex-test", marker)
     result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert len(sent) == 1
-    assert result["notify_status"] == "already-delivered" and result["notified_at"]
+    assert result["notify_status"] == "queued" and result["dedup"] == "already_routed" and result["notified_at"]
     assert not marker.exists()
 
 
@@ -483,6 +503,22 @@ def test_result_answers_requested_run_when_newer_run_exists(tmp_path, monkeypatc
     handler = ipc._REGISTRY["ceremony.result"]
     assert handler({"run_id": older})["run_id"] == older
     assert handler({"run_id": newer})["run_id"] == newer
+
+
+def test_result_read_succeeds_when_the_read_marker_cannot_be_written(tmp_path, monkeypatch):
+    from coordinator_core import ipc, session_ceremonies
+    runs = tmp_path / "runs"
+    rid = "a" * 32
+    (runs / rid).mkdir(parents=True)
+    (runs / rid / "result.json").write_text(
+        json.dumps({"run_id": rid, "state": "phase-done"}), encoding="utf-8")
+    monkeypatch.setattr(ops, "_runs", lambda: runs)
+
+    def _deny(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(session_ceremonies, "write_read_marker", _deny)
+    assert ipc._REGISTRY["ceremony.result"]({"run_id": rid})["run_id"] == rid
 
 
 def test_persisted_result_names_its_own_run_not_the_one_perform_reports(ceremony_request, tmp_path, monkeypatch):
@@ -660,16 +696,16 @@ def test_follow_up_round_trip_complete(ceremony_request, tmp_path, monkeypatch):
 
 
 def test_follow_up_round_trip_pending_workflow_script(ceremony_request, tmp_path, monkeypatch):
-    out = 'Workflow({ scriptPath: "scripts/run.mjs" })'
+    script, out = _native_driver_output(tmp_path)
     trip = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, out, title="t")
     _, _, held = _execute_follow_up(trip, tmp_path, fire=False)
     assert held["state"] == "awaiting-workflow"
-    assert held["pending_workflows"] == ["scripts/run.mjs"]
+    assert held["pending_workflows"] == [script]
     assert held["ceremony_completed"] is False
     assert ops.ceremony_verdict(held)[0] == "awaiting-workflow"
     assert trip.fires == []
     _, _, fired = _execute_follow_up(trip, tmp_path, fire=True)
-    assert fired["state"] == "workflow-dispatched" and trip.fires == ["scripts/run.mjs"]
+    assert fired["state"] == "workflow-dispatched" and trip.fires == [script]
     assert ops.ceremony_verdict(fired)[0] == "awaiting-workflow"
     complete = _brief_then_follow_up(ceremony_request, tmp_path, monkeypatch, "{}", title="t")
     _, _, done = _execute_follow_up(complete, tmp_path)
@@ -705,3 +741,240 @@ def test_follow_up_preserves_artifact_title_and_session_identity(ceremony_reques
     argv = trip.calls[-1][1]
     assert "state/handoffs/id.md" in argv and argv[argv.index("--title") + 1] == "my title"
     assert argv[argv.index("--session-id") + 1] == sid
+
+
+def _brief_with_points(ceremony_request, monkeypatch, tmp_path, point_ids, **fields):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    decision = {"judgment_points": [
+        {"id": pid, "dispositions": [{"value": "proceed"}, {"value": "hold"}]} for pid in point_ids], "directives": []}
+    monkeypatch.setattr(worker, "_run_entrypoint",
+                        lambda *a: {"exit_code": 0, "stdout": json.dumps(decision), "stderr": ""})
+    ceremony_request.update(ceremony="handoff", phase="brief", **fields)
+    return worker.perform(ceremony_request)
+
+
+def test_changed_brief_in_same_session_gets_fresh_template_and_old_answers_survive(ceremony_request, tmp_path, monkeypatch):
+    first = _brief_with_points(ceremony_request, monkeypatch, tmp_path, ["jp-old"], artifact_path="old.md")
+    old = Path(first["follow_up"]["decisions_from"])
+    old.write_text(json.dumps({"jp-old": {"disposition": "proceed"}}), encoding="utf-8")
+    second = _brief_with_points(ceremony_request, monkeypatch, tmp_path, ["jp-new"], artifact_path="new.md")
+    fresh = Path(second["follow_up"]["decisions_from"])
+    assert fresh != old
+    assert set(json.loads(fresh.read_text(encoding="utf-8"))) == {"jp-new"}
+    assert json.loads(old.read_text(encoding="utf-8")) == {"jp-old": {"disposition": "proceed"}}
+    assert second["decisions_template"] == str(fresh)
+
+
+def test_identical_rebrief_reuses_the_filled_template(ceremony_request, tmp_path, monkeypatch):
+    first = _brief_with_points(ceremony_request, monkeypatch, tmp_path, ["jp-a"], artifact_path="a.md")
+    path = Path(first["follow_up"]["decisions_from"])
+    path.write_text(json.dumps({"jp-a": {"disposition": "hold"}}), encoding="utf-8")
+    again = _brief_with_points(ceremony_request, monkeypatch, tmp_path, ["jp-a"], artifact_path="a.md")
+    assert again["follow_up"]["decisions_from"] == str(path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"jp-a": {"disposition": "hold"}}
+    assert "decisions_template_stale" not in again
+
+
+def test_corrected_brief_with_same_artifact_and_different_judgments_does_not_reuse(ceremony_request, tmp_path, monkeypatch):
+    first = _brief_with_points(ceremony_request, monkeypatch, tmp_path, ["jp-a"], artifact_path="a.md")
+    old = Path(first["follow_up"]["decisions_from"])
+    old.write_text(json.dumps({"jp-a": {"disposition": "hold"}}), encoding="utf-8")
+    second = _brief_with_points(ceremony_request, monkeypatch, tmp_path, ["jp-a", "jp-b"], artifact_path="a.md")
+    fresh = Path(second["follow_up"]["decisions_from"])
+    assert fresh != old and set(json.loads(fresh.read_text(encoding="utf-8"))) == {"jp-a", "jp-b"}
+    assert json.loads(old.read_text(encoding="utf-8")) == {"jp-a": {"disposition": "hold"}}
+    assert second["decisions_template_stale"]["code"] == "decisions-template-stale"
+    assert second["decisions_template_stale"]["fresh_path"] == str(fresh)
+
+
+def test_nonzero_native_exit_with_plain_workflow_line_stays_phase_failed(ceremony_request, tmp_path, monkeypatch):
+    script, stdout = _native_driver_output(tmp_path)
+    ceremony_request.update(ceremony="handoff", phase="apply", fire=False, decisions={})
+    monkeypatch.setattr(worker, "_fire", lambda *a: pytest.fail("fired"))
+    for out in (stdout, "failed\n"):
+        monkeypatch.setattr(worker, "_run_entrypoint", lambda *a, out=out: {"exit_code": 17, "stdout": out, "stderr": ""})
+        result = worker.perform(ceremony_request)
+        assert result["state"] == "phase-failed" and "pending_workflows" not in result
+        assert result["ceremony_completed"] is False
+
+
+def test_prose_only_workflow_text_is_not_pending(ceremony_request, tmp_path, monkeypatch):
+    ceremony_request.update(ceremony="handoff", phase="apply", fire=False, decisions={})
+    prose = 'Workflow({scriptPath: "nowhere/workflow.mjs"})\n'
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": prose, "stderr": ""})
+    result = worker.perform(ceremony_request)
+    assert "pending_workflows" not in result and result["state"] == "phase-done"
+    script, stdout = _native_driver_output(tmp_path, phase="launching", name="b")
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": stdout, "stderr": ""})
+    assert "pending_workflows" not in worker.perform(ceremony_request)
+
+
+def test_driver_shaped_state_gives_awaiting_workflow(ceremony_request, tmp_path, monkeypatch):
+    script, stdout = _native_driver_output(tmp_path, name="c")
+    ceremony_request.update(ceremony="handoff", phase="apply", fire=False, decisions={})
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": stdout, "stderr": ""})
+    result = worker.perform(ceremony_request)
+    assert result["state"] == "awaiting-workflow" and result["pending_workflows"] == [script]
+
+
+def _dead_worker_run(run_id, birth=1.0):
+    run_dir = ops._runs() / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "request.json").write_text("{}", encoding="utf-8")
+    (run_dir / "child.json").write_text(json.dumps({"pid": 2 ** 22 + 7, "birth": birth}), encoding="utf-8")
+    return run_dir
+
+
+def test_receipt_published_while_worker_exits_wins_over_phase_failed(monkeypatch):
+    import psutil
+    import uuid
+    run_id = uuid.uuid4().hex
+    run_dir = _dead_worker_run(run_id)
+    receipt = {"run_id": run_id, "state": "phase-done", "ceremony_completed": True}
+
+    def vanishing(pid):
+        (run_dir / "result.json").write_text(json.dumps(receipt), encoding="utf-8")
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", vanishing)
+    assert ops.result({"run_id": run_id}) == receipt
+
+
+def test_dead_worker_without_receipt_is_still_phase_failed(monkeypatch):
+    import uuid
+    run_id = uuid.uuid4().hex
+    _dead_worker_run(run_id)
+    assert ops.result({"run_id": run_id})["state"] == "phase-failed"
+
+
+def test_missing_child_birth_is_indeterminate_never_running(monkeypatch):
+    import psutil
+    import uuid
+    run_id = uuid.uuid4().hex
+    _dead_worker_run(run_id, birth=None)
+    monkeypatch.setattr(psutil, "Process", lambda pid: object())
+    assert ops.result({"run_id": run_id})["state"] == "indeterminate"
+
+
+def test_notify_never_overwrites_a_terminal_receipt_with_the_synthetic_failure(monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    import uuid
+    run_id = uuid.uuid4().hex
+    run_dir = _dead_worker_run(run_id)
+    receipt = {"run_id": run_id, "state": "phase-done", "ceremony_completed": True}
+
+    def raced(params, repo_root=None):
+        (run_dir / "result.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return {"run_id": run_id, "state": "phase-failed", "ceremony_completed": False}
+
+    monkeypatch.setattr(ops, "result", raced)
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: bridge.Delivery("queued", None, msg))
+    marker = run_dir / "marker"
+    marker.write_text("{}", encoding="utf-8")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert persisted["state"] == "phase-done" and persisted["ceremony_completed"] is True
+
+
+@pytest.mark.parametrize("transport", ["queued", "delivered", "handed-off"])
+def test_recovery_keeps_original_transport_status_and_marks_dedup(tmp_path, monkeypatch, transport):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery(transport, None, msg))
+    run_dir, marker = _notice_run(tmp_path)
+    real_write = worker._write_json
+    monkeypatch.setattr(worker, "_write_json", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        worker._notify_claimed(run_dir, "codex-test", marker)
+    monkeypatch.setattr(worker, "_write_json", real_write)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert len(sent) == 1
+    assert result["notify_status"] == transport and result["dedup"] == "already_routed"
+    assert not marker.exists()
+
+
+def test_recovery_of_a_legacy_delivery_with_no_transport_record_is_unknown(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery("queued", None, msg))
+    run_dir, marker = _notice_run(tmp_path)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    (run_dir / "notify-transport.json").unlink()
+    result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    result.pop("notified_at"), result.pop("notify_status")
+    (run_dir / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert len(sent) == 1 and result["notify_status"] == "unknown" and result["dedup"] == "already_routed"
+
+
+def _read_marker_run(tmp_path, run_id):
+    run_dir = ops._runs() / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "request.json").write_text("{}", encoding="utf-8")
+    (run_dir / "result.json").write_text(json.dumps({"run_id": run_id, "state": "phase-done"}), encoding="utf-8")
+    marker = tmp_path / "pending"
+    marker.write_text("{}", encoding="utf-8")
+    return run_dir, marker
+
+
+def _routes(monkeypatch):
+    """Stub the bridge route and return the list of routed message ids."""
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery("queued", None, msg))
+    return sent
+
+
+def test_unread_result_routes_exactly_once(tmp_path, monkeypatch):
+    import uuid
+    sent = _routes(monkeypatch)
+    run_dir, marker = _read_marker_run(tmp_path, uuid.uuid4().hex)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 1
+
+
+def test_valid_matching_read_suppresses_the_notice(tmp_path, monkeypatch):
+    import uuid
+    sent = _routes(monkeypatch)
+    run_id = uuid.uuid4().hex
+    run_dir, marker = _read_marker_run(tmp_path, run_id)
+    assert ops.result({"run_id": run_id})["state"] == "phase-done"
+    assert json.loads((run_dir / "read.marker").read_text(encoding="utf-8"))["run_id"] == run_id
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert sent == [] and not marker.exists()
+
+
+def test_zero_byte_read_marker_routes_the_notice(tmp_path, monkeypatch):
+    import uuid
+    sent = _routes(monkeypatch)
+    run_dir, marker = _read_marker_run(tmp_path, uuid.uuid4().hex)
+    (run_dir / "read.marker").write_bytes(b"")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 1
+
+
+def test_mismatched_run_id_payload_writes_no_marker_and_notice_routes(tmp_path, monkeypatch):
+    import uuid
+    sent = _routes(monkeypatch)
+    run_id = uuid.uuid4().hex
+    run_dir, marker = _read_marker_run(tmp_path, run_id)
+    (run_dir / "result.json").write_text(json.dumps({"run_id": "f" * 32, "state": "phase-done"}), encoding="utf-8")
+    with pytest.raises(Exception, match="names run"):
+        ops.result({"run_id": run_id})
+    assert not (run_dir / "read.marker").exists()
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 1
+
+
+def test_read_marker_for_a_changed_generation_does_not_suppress(tmp_path, monkeypatch):
+    import uuid
+    sent = _routes(monkeypatch)
+    run_id = uuid.uuid4().hex
+    run_dir, marker = _read_marker_run(tmp_path, run_id)
+    ops.result({"run_id": run_id})
+    (run_dir / "result.json").write_text(json.dumps({"run_id": run_id, "state": "phase-failed"}), encoding="utf-8")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 1

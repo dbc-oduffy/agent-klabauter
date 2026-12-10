@@ -3317,6 +3317,7 @@ def _row_return_contract(
         )
     )
     parts.append(_OPTIONAL_MEASUREMENT_CLAUSE)
+    parts.append(_AT_HEAD_DONE_CLAUSE)
     parts.append(_row_independent_tail())
     parts.append(_declared_scope_block(row, plan_path=plan_path))
     return "\n\n".join(parts)
@@ -5374,6 +5375,7 @@ def _row_state_decls_js(
     row_plans: Mapping[str, str],
     carried_gate_owed: Sequence[str],
     repo_root: Optional[str | Path] = None,
+    plan_sizings: Optional[Mapping[str, str]] = None,
 ) -> str:
     """The script-wide bindings ``_run_row_helper_js`` and the wake digest
     (``RUNTIME_VARS`` plus ``PLAN_HELD_VAR``, ``CHUNK_REASON_VAR`` and
@@ -5395,6 +5397,9 @@ def _row_state_decls_js(
     )
     # No target root reads as an empty manifest; the engine's own checkout is never consulted.
     repo_root_path = Path(repo_root) if repo_root is not None else Path(os.devnull)
+    sizing_entries = ", ".join(
+        f"{_js_string_literal(plan)}: {_js_string_literal(sizing)}" for plan, sizing in (plan_sizings or {}).items()
+    )
     return "\n".join(
         [
             "  const _incompleteChunks = [];",
@@ -5411,10 +5416,23 @@ def _row_state_decls_js(
             "  let _haltedByHold = false;",
             "  const _verifications = [];",
             f"  const _rowPlan = {{ {row_plan_entries} }};",
+            *([f"  const _sizingByPlan = {{ {sizing_entries} }};"] if plan_sizings else []),
             "  const _haltedPlans = new Set();",
             "  const _haltedPlanReasons = new Map();",
         ]
     )
+
+
+def _halt_sizing_js(row_plan_js: Optional[str], by_plan: bool = False) -> str:
+    """JS expression for the sizing a halt record carries: the script-global ``_sizingRel`` (else null),
+    or, with `by_plan` (an inventory script declaring ``_sizingByPlan``), the halting row's plan sizing.
+    `row_plan_js` is a JS expression for the halting row's plan, or None when no one row halted (the
+    first halted plan then names it)."""
+    if not by_plan:
+        return "typeof _sizingRel === 'undefined' ? null : _sizingRel"
+    if row_plan_js:
+        return f"_sizingByPlan[{row_plan_js}] ?? null"
+    return "_sizingByPlan[[..._haltedPlans][0]] ?? null"
 
 
 def _record_dir_root() -> str:
@@ -5590,8 +5608,9 @@ _HALT_NAMES_WITHHELD_JS = (
 )
 
 
-def _held_halt_record_js() -> str:
-    """JS lifting a bare held-dependents `_halted` into the typed halt whose `next_action` detail names the accept_partial revise form."""
+def _held_halt_record_js(sizing_by_plan: bool = False) -> str:
+    """JS lifting a bare held-dependents `_halted` into the typed halt whose `next_action` detail names the accept_partial revise form;
+    `sizing_by_plan` carries the first halted plan's sizing instead of the script-global one."""
     from coordinator_core.ops.dispatch_emit.ask_contract import (
         ACCEPT_PARTIAL_FORM, HALT_DEPENDENTS_UNSTARTED, HOLDER_FINGERPRINT_FIELD,
     )
@@ -5607,7 +5626,7 @@ def _held_halt_record_js() -> str:
         "    const _owedActs = _holderRec.owedHolders.map((h) => h + ': ' + _holderRec.owed[h] "
         "+ ' then plan.tasks.mutate em-discharge ' + h).join('; ');\n"
         f"    _halted = {{ halted: {json.dumps(HALT_DEPENDENTS_UNSTARTED)}, reason: _heldReason, "
-        "sizing: typeof _sizingRel === 'undefined' ? null : _sizingRel, run_id: _runId, "
+        "sizing: " + _halt_sizing_js(None, sizing_by_plan) + ", run_id: _runId, "
         f"next_action: _downHolders.length ? {json.dumps(NEEDS_DOWNSTREAM_PREFIX)} + ' ' + _heldReason + "
         "'. A refire reproduces the hold: perform what each holder needs, record it (plan.tasks.mutate verb em-discharge "
         "for ' + _downHolders.join(', ') + '), then refire.' "
@@ -5702,6 +5721,7 @@ def _run_row_helper_js(
     satisfied_seed: Optional[Mapping[str, str]] = None,
     holder_seed: Optional[Mapping[str, Mapping[str, str]]] = None,
     owner_rows: Optional[Mapping[str, Mapping[str, object]]] = None,
+    sizing_by_plan: bool = False,
 ) -> str:
     """The ONE shared ``_runRow`` async function every DAG node's own
     ``_rows[id] = _runRow(...)`` registration calls (§ Design D4).
@@ -6182,7 +6202,7 @@ def _run_row_helper_js(
         f"        const _bp = {_BG_PATH_JS_RE}.exec(_text);\n"
         "        _halted = { halted: " + _BG_HALT_KIND_JS + ", "
         "reason: 'row ' + id + ' was refused by the harness background-session isolation guard' + (_bp ? ' on ' + _bp[1] : ''), "
-        "sizing: typeof _sizingRel === 'undefined' ? null : _sizingRel, run_id: typeof _runId === 'string' ? _runId : null, "
+        "sizing: " + _halt_sizing_js("_rowPlan[id]", sizing_by_plan) + ", run_id: typeof _runId === 'string' ? _runId : null, "
         "next_action: " + json.dumps(_bg_isolation.NEXT_ACTION) + ", stopped_rows: [id], toString() { return this.reason; } };\n"
         "      }\n"
         "    }\n"
@@ -7417,6 +7437,7 @@ def row_block_bytes(rows, *, predispatch: bool, **compose_context) -> dict[str, 
     ``agent_type_host``, ``preamble``.
     """
     shared = SharedBlocks()
+    shared.share_row_tails = len(list(rows)) > _SHARE_ROW_TAILS_MIN_ROWS
     repo_root = compose_context.get("repo_root")
     out: dict[str, int] = {}
     excerpts_for = _row_excerpts_for(repo_root, None, {}, list(rows), compose_context.get("plan_path"))
@@ -7688,6 +7709,23 @@ def _belt_run_id(script_path: Optional[str], plan_path: Optional[str]) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", stem).strip(".") or "plan-run"
 
 
+def inventory_belt_run_ids(script_path: Optional[str], plan_path: Optional[str], plans: Sequence[str]) -> dict[str, str]:
+    """Each inventoried plan's own research-belt run id (`<script run id>-<plan stem>`), so two plans'
+    pre-planning outputs never share one run dir. A repeated stem takes a numeric suffix."""
+    base = _belt_run_id(script_path, plan_path)
+    ids: dict[str, str] = {}
+    taken: set[str] = set()
+    for plan in dict.fromkeys(plans):
+        stem = re.sub(r"[^A-Za-z0-9._-]", "-", Path(plan.replace("\\", "/")).stem).strip(".") or "plan"
+        run_id, n = f"{base}-{stem}", 1
+        while run_id in taken:
+            n += 1
+            run_id = f"{base}-{stem}-{n}"
+        taken.add(run_id)
+        ids[plan] = run_id
+    return ids
+
+
 _BELT_REFUSAL_STATUSES = frozenset({"halted", "resumed"})
 _BELT_END_OF_RUN_SLOT = "end-of-run"
 
@@ -7795,6 +7833,7 @@ def resolve_plan_belts(
     writes: Optional[Sequence[str]] = None,
     roots: Optional[Sequence] = None,
     defs: object = None,
+    run_id: Optional[str] = None,
 ) -> Optional[object]:
     """The research-belt providers of a plan-emitted run, or None when no installed declaration matches.
 
@@ -7836,7 +7875,7 @@ def resolve_plan_belts(
     mandatory = bool(owed)
     if not (pre or end):
         return None
-    run_id = _belt_run_id(script_path, plan_path)
+    run_id = run_id or _belt_run_id(script_path, plan_path)
     return ResearchBelts(
         pre=tuple(pre), end=tuple(end), issues=tuple(dict.fromkeys([*pre_issues, *end_issues])),
         repo_root=root.as_posix(), sizing_rel=sizing_rel,
@@ -7895,6 +7934,8 @@ def compose_script(
     belts: Optional[object] = None,
     walk_rows: Sequence[Mapping] = (),
     walk_blocked: Sequence[tuple] = (),
+    plan_sizings: Optional[Mapping[str, str]] = None,
+    plan_belts: Optional[Mapping[str, object]] = None,
 ) -> str:
     """Compose one Workflow ``.mjs`` script text from already-derived ``waves``
     (§ Design D4).
@@ -7902,6 +7943,11 @@ def compose_script(
     ``walk_rows`` (``{"id", "title"}`` per click-through row) append one trailing walk wave after
     every code wave settles; ``walk_blocked`` (``(id, detail)`` per hosted walk row) logs BLOCKED
     and dispatches no agent. With empty ``waves`` and either set, the script is walk-only.
+
+    ``plan_sizings`` (inventory mode: each source plan's own ``sizing_object``, keyed by plan path)
+    declares ``_sizingByPlan`` and routes every halt record's sizing through the halting row's plan;
+    ``plan_belts`` (each plan's own ``resolve_plan_belts`` result) replaces the single ``belts`` with
+    one pre-planning and one end-of-run leg per plan, each bound to that plan's sizing and run dir.
 
     ``belts`` (``resolve_plan_belts``' result; ``None`` or an inactive one leaves every emitted byte
     unchanged) runs the plugin-declared pre-planning leg before the first row, carries its basis
@@ -8107,6 +8153,7 @@ def compose_script(
             {rid: plan for rid, plan in _row_plans.items() if plan is not None},
             sorted(carried_gate_owed or {}),
             repo_root,
+            plan_sizings=plan_sizings,
         )
     )
     if held_rows:
@@ -8225,6 +8272,7 @@ def compose_script(
                 satisfied_seed=_satisfied_seed(widen_run_dir, repo_root, absorb_run_id, plan_text),
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
                 owner_rows=owner_seed_with_footprints(flat_rows, _row_plans),
+                sizing_by_plan=bool(plan_sizings),
             )
         )
 
@@ -8239,9 +8287,63 @@ def compose_script(
             phase_titles.append(REVIEW_PHASE_TITLE)
             body_blocks.extend(_pre_phase_blocks(review_specs, agent_type_host, repo_root, plan_path))
 
-    belts_on = belts is not None and bool(getattr(belts, "active", False)) and not review_only
+    inv_belts = (
+        {p: b for p, b in (plan_belts or {}).items() if bool(getattr(b, "active", False))}
+        if not review_only
+        else {}
+    )
+    belts_on = bool(inv_belts) or (belts is not None and bool(getattr(belts, "active", False)) and not review_only)
     belt_agents = 0
-    if belts_on:
+    inv_run_ids: dict[str, str] = {}
+    if inv_belts:
+        from coordinator_core.ops.dispatch_emit import pipeline_compose as _pc
+        from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
+
+        inv_run_ids = inventory_belt_run_ids(script_path, plan_path, list(inv_belts))
+        belt_lines = [
+            f"  const _runId = {_js_string_literal(_belt_run_id(script_path, plan_path))};",
+            "  let _sizingRel = null;",
+            f"  const REPO_ROOT = {_js_string_literal(next(iter(inv_belts.values())).repo_root)};",
+            "  const _beltBasisByPlan = {};",
+            "  const _beltFoundByPlan = {};",
+            *_belt_legs.prelude_js(
+                [p for b in inv_belts.values() for p in b.pre],
+                [p for b in inv_belts.values() for p in b.end],
+                issues=[i for b in inv_belts.values() for i in b.issues],
+            ),
+        ]
+        any_pre = False
+        for plan, plan_belt in inv_belts.items():
+            plan_lit = _js_string_literal(plan)
+            plan_pre = _belt_legs.pre_planning_leg_js(
+                plan_belt.pre, repo_root=plan_belt.repo_root, ask_text=plan_belt.ask_text, phase=_pc.BELT_PRE_PHASE,
+                spawn=plan_belt.pre_mode == _pc.PRE_RUN,
+                run_dir_js=f"(REPO_ROOT + '/state/warp/' + {_js_string_literal(inv_run_ids[plan])})",
+                sizing_js=f"_sizingByPlan[{plan_lit}]",
+            )
+            if not plan_pre:
+                continue
+            any_pre = True
+            belt_agents += len(plan_belt.pre) if plan_belt.pre_mode == _pc.PRE_RUN else 0
+            belt_lines.extend(
+                [
+                    f"  _sizingRel = _sizingByPlan[{plan_lit}];",
+                    *("  " + line if line else line for line in plan_pre),
+                    f"  _beltBasisByPlan[{plan_lit}] = _beltBasis; _beltFoundByPlan[{plan_lit}] = _beltFound;",
+                    "  _beltBasis = ''; _beltFound = '';",
+                ]
+            )
+        belt_lines.extend(
+            [
+                "  _sizingRel = null;",
+                "  if (_halted && typeof _halted === 'object') Object.defineProperty(_halted, 'toString', "
+                "{ value: () => String(_halted.reason ?? _halted.halted), enumerable: false, configurable: true });",
+            ]
+        )
+        body_blocks.append("\n".join(belt_lines))
+        if any_pre:
+            phase_titles.append(_pc.BELT_PRE_PHASE)
+    elif belts_on:
         from coordinator_core.ops.dispatch_emit import pipeline_compose as _pc
         from coordinator_core.ops.dispatch_emit import research_belt_legs as _belt_legs
 
@@ -8338,7 +8440,16 @@ def compose_script(
                 seam_held=frozenset(seam_leg.holds) if seam_leg is not None else frozenset(),
                 excerpts_for=excerpts_for,
             )
-            if belts_on and belts.pre:
+            if inv_belts:
+                def _inventory_splice(rid: str, expr: str) -> str:
+                    plan = _row_plans.get(rid)
+                    if plan not in inv_belts or not inv_belts[plan].pre:
+                        return expr
+                    basis, found = _belt_legs.plan_splices(_js_string_literal(plan))
+                    return f"{expr} + {basis} + {found}"
+
+                row_exprs = {rid: _inventory_splice(rid, expr) for rid, expr in row_exprs.items()}
+            elif belts_on and belts.pre:
                 row_exprs = {
                     rid: f"{expr} + {_belt_legs.BASIS_SPLICE} + {_belt_legs.FOUND_SPLICE}" for rid, expr in row_exprs.items()
                 }
@@ -8548,7 +8659,34 @@ def compose_script(
         marker_rows, marker_pathspecs, marker_prefixes = _widen_marker_scope(
             flat_rows, row_pathspecs, row_prefixes, commit_scope, repo_root
         )
-    if belts_on and belts.end and terminal_commit:
+    if inv_belts and any(b.end for b in inv_belts.values()) and terminal_commit:
+        belt_changed = list(dict.fromkeys(p for paths in marker_pathspecs.values() for p in paths))
+        changed_by_plan = {
+            plan: list(dict.fromkeys(p for rid, paths in marker_pathspecs.items() if _row_plans.get(rid) == plan for p in paths))
+            for plan in inv_belts
+        }
+        end_lines: list[str] = [
+            f"  const _changedPaths = {json.dumps(belt_changed)};",
+            f"  const _changedByPlan = {json.dumps(changed_by_plan)};",
+        ]
+        any_plan_end = False
+        for plan, plan_belt in inv_belts.items():
+            plan_lit = _js_string_literal(plan)
+            plan_end = _belt_legs.end_of_run_leg_js(
+                plan_belt.end, repo_root=plan_belt.repo_root, ask_text=plan_belt.ask_text, phase=_pc.BELT_END_PHASE,
+                changed_paths_js=f"_changedByPlan[{plan_lit}]",
+                run_dir_js=f"(REPO_ROOT + '/state/warp/' + {_js_string_literal(inv_run_ids[plan])})",
+                sizing_js=f"_sizingByPlan[{plan_lit}]",
+            )
+            if plan_end:
+                any_plan_end = True
+                belt_agents += len(plan_belt.end)
+                end_lines.extend([f"  _sizingRel = _sizingByPlan[{plan_lit}];", *("  " + line if line else line for line in plan_end)])
+        end_lines.append("  _sizingRel = null;")
+        if any_plan_end:
+            phase_titles.append(_pc.BELT_END_PHASE)
+            body_blocks.append("\n".join(end_lines))
+    elif not inv_belts and belts_on and belts.end and terminal_commit:
         belt_changed = list(dict.fromkeys(p for paths in marker_pathspecs.values() for p in paths))
         belt_end = _belt_legs.end_of_run_leg_js(
             belts.end, repo_root=belts.repo_root, ask_text=belts.ask_text, phase=_pc.BELT_END_PHASE,
@@ -8966,11 +9104,12 @@ def compose_script(
                 agent_type_host, plan_path if seam_leg else None, "false", repo_root=repo_root,
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
                 owner_rows=owner_seed_with_footprints(flat_rows, _row_plans),
+                sizing_by_plan=bool(plan_sizings),
             )
         body_blocks.append(
             "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) { _halted = _r; _haltedByHold = true; } }"
         )
-        body_blocks.append(_held_halt_record_js())
+        body_blocks.append(_held_halt_record_js(bool(plan_sizings)))
     if verify_launch_block is not None:
         body_blocks.append(verify_launch_block)
     if review_blocks:
@@ -9145,6 +9284,12 @@ _OPTIONAL_MEASUREMENT_CLAUSE = (
     "An optional measurement you could not take (a full benchmark, a slot-only run) is reported on its own line "
     "`Owed measurement: <what>` with your status DONE; it is never BLOCKED, and dependents proceed. "
     "A measurement the row's acceptance requires stays a BLOCKED."
+)
+
+#: Return-contract clause: the status-line spellings ``_alreadyDeliveredClose`` reads for a row already at HEAD.
+_AT_HEAD_DONE_CLAUSE = (
+    "If the row's work is already at HEAD and you change nothing, make your status line "
+    "`DONE (already delivered at HEAD by commit <sha>)`, or `DONE (already at HEAD)` when no commit can be named."
 )
 
 #: One non-DONE status line, tested and stripped per line by ``_reasonOf``:
@@ -10291,9 +10436,29 @@ def emit_script(
         for row in wave:
             rows_by_plan.setdefault(_row_source_plan(row), []).append(row.id)
 
-    belts = None if review_only else resolve_plan_belts(
-        plan_text, repo_root, plan_path=spec_path.as_posix(), script_path=script_path
-    )
+    raw_plans = [p for p in rows_by_plan if p is not None]
+    plan_sizings: Optional[dict[str, str]] = None
+    plan_belts: Optional[dict[str, object]] = None
+    if raw_plans and repo_root is not None and not review_only:
+        from coordinator_core.ops.dispatch_emit.inventory_sizing import _posix as _plan_key
+        from coordinator_core.ops.dispatch_emit.inventory_sizing import inventory_plan_sizings
+
+        by_posix = inventory_plan_sizings(repo_root, raw_plans)
+        run_ids = inventory_belt_run_ids(script_path, spec_path.as_posix(), list(by_posix))
+        belts_by_posix = {
+            plan: resolve_plan_belts(
+                (Path(repo_root) / plan).read_text(encoding="utf-8"), repo_root, plan_path=plan,
+                script_path=script_path, run_id=run_ids[plan],
+            )
+            for plan in by_posix
+        }
+        plan_sizings = {raw: by_posix[_plan_key(raw)] for raw in raw_plans}
+        plan_belts = {raw: belts_by_posix[_plan_key(raw)] for raw in raw_plans}
+        belts = None
+    else:
+        belts = None if review_only else resolve_plan_belts(
+            plan_text, repo_root, plan_path=spec_path.as_posix(), script_path=script_path
+        )
 
     return compose_script(
         waves,
@@ -10301,6 +10466,8 @@ def emit_script(
         description=resolved_description,
         repo_root=repo_root,
         belts=belts,
+        plan_sizings=plan_sizings,
+        plan_belts=plan_belts,
         run_base_sha=run_base_sha,
         review_roster_fragment=review_roster_fragment,
         review_stage_schemas=review_stage_schemas,

@@ -445,15 +445,70 @@ def _muse_submit_exit(line: bytes) -> int:
         return 0
 
 
-def _spawn_muse_events(cmd, env):
+def _admit_launch(key) -> tuple:
+    """`(admission, None)` when the agent-session launch is admitted, else `(admission, reason)`; a held launch prints the reason."""
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    from _unimatrix import spawn_admission
+
+    admission = spawn_admission.admit_before_spawn(key, 2.0)
+    if admission.admitted:
+        return admission, None
+    print(f"headless-em-launch: not admitted: {admission.reason}", file=sys.stderr)
+    return admission, admission.reason or "held"
+
+
+def _release_launch(admission, child) -> None:
+    """Free the reservation `_register_launch` took for `child`."""
+    from _unimatrix import spawn_admission
+
+    spawn_admission.release_spawn(admission, child)
+
+
+def _register_launch(admission, child) -> None:
+    """Reserve the admitted peak for `child` until it exits (a dead pid holds nothing)."""
+    from _unimatrix import spawn_admission
+
+    spawn_admission.register_spawn(admission, child)
+
+
+def _run_admitted(admission, cmd, env, *, capture=False, cwd=None):
+    """`subprocess.run` that holds the admitted peak for the child's lifetime and frees it on exit."""
+    from _unimatrix import spawn_admission
+
+    run_kw = {"cwd": cwd} if cwd else {}
+    if capture:
+        run_kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(cmd, env=env, **run_kw) as child:
+        _register_launch(admission, child)
+        try:
+            out, err = child.communicate()
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+        finally:
+            spawn_admission.release_spawn(admission, child)
+    return subprocess.CompletedProcess(cmd, child.returncode, out, err)
+
+
+def _spawn_muse_events(cmd, env) -> int:
     """Run muse streaming: forward its JSONL and retain the first failed submit or fire."""
+    admission, held = _admit_launch("headless-em-launch-muse")
+    if held:
+        return 1
     with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE) as child:
+        _register_launch(admission, child)
         failure = 0
-        for line in child.stdout:
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
-            failure = failure or _muse_submit_exit(line)
-        return child.wait() or failure
+        try:
+            for line in child.stdout:
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                failure = failure or _muse_submit_exit(line)
+            return child.wait() or failure
+        finally:
+            _release_launch(admission, child)
 
 
 def _diagnostic_install(environ, *, host_submit=False):
@@ -488,8 +543,11 @@ def _diagnostic_install(environ, *, host_submit=False):
     return generation / "codex", directory
 
 
-def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None):
+def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None) -> int:
     """Forward the native JSON event stream immediately and retain the first failed submit or fire."""
+    admission, held = _admit_launch("headless-em-launch-codex")
+    if held:
+        return 1
     install = _diagnostic_install(env, host_submit=True) if allocation else (
         _diagnostic_install(env) if sys.platform == "darwin" else None)
     if allocation:
@@ -510,29 +568,38 @@ def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None):
     else:
         child_context = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE)
     with child_context as child:
-        failure = 0
-        observation = None
-        for line in child.stdout:
-            if observation is None and b'"thread.started"' in line:
-                from coordinator_core.ops.workflow_fire.headless_em_grant import observe_codex_registration
-                try:
-                    event = json.loads(line)
-                except (ValueError, UnicodeError):
-                    event = None
-                if isinstance(event, dict) and event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
-                    observation = observe_codex_registration(env, event["thread_id"], child.pid, _codex_workdir(cmd, os.getcwd()))
-                    if observation is not None and allocation:
-                        identity["CODEX_THREAD_ID"] = event["thread_id"]
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
-            failure = failure or _submit_exit(line)
-        code = child.wait()
-        if observation is not None:
-            observation.unlink(missing_ok=True)
+        _register_launch(admission, child)
+        try:
+            return _forward_codex_events(child, env, cmd, allocation, identity if allocation else None)
+        finally:
+            _release_launch(admission, child)
+
+
+def _forward_codex_events(child, env, cmd, allocation, identity) -> int:
+    """Forward `child`'s event stream to stdout; its exit code, else the first failed submit."""
+    failure = 0
+    observation = None
+    for line in child.stdout:
+        if observation is None and b'"thread.started"' in line:
+            from coordinator_core.ops.workflow_fire.headless_em_grant import observe_codex_registration
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                event = None
+            if isinstance(event, dict) and event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+                observation = observe_codex_registration(env, event["thread_id"], child.pid, _codex_workdir(cmd, os.getcwd()))
+                if observation is not None and allocation:
+                    identity["CODEX_THREAD_ID"] = event["thread_id"]
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+        failure = failure or _submit_exit(line)
+    code = child.wait()
+    if observation is not None:
+        observation.unlink(missing_ok=True)
     return code or failure
 
 
-def _spawn(cmd, env, *, codex_events=False, cwd=None):
+def _spawn(cmd, env, *, codex_events=False, cwd=None) -> int:
     """Run the CLI with inherited stdio and return its exit code (a signal death as 128+signum).
 
     SIGINT gets a no-op handler, not SIG_IGN: an ignored signal stays ignored across exec, a handler
@@ -543,17 +610,19 @@ def _spawn(cmd, env, *, codex_events=False, cwd=None):
         if codex_events:
             code = _spawn_codex_events(cmd, env)
         else:
-            run_kw = {"cwd": cwd} if cwd else {}
-            code = subprocess.run(cmd, env=env, **run_kw).returncode
+            admission, held = _admit_launch("headless-em-launch-run")
+            code = 1 if held else _run_admitted(admission, cmd, env, cwd=cwd).returncode
     finally:
         signal.signal(signal.SIGINT, prior)
     return 128 - code if code < 0 else code
 
 
-def _spawn_captured(cmd, env, *, cwd=None):
+def _spawn_captured(cmd, env, *, cwd=None) -> tuple:
     """Run the CLI with captured output: (exit code, stdout bytes, stderr bytes)."""
-    run_kw = {"cwd": cwd} if cwd else {}
-    done = subprocess.run(cmd, env=env, capture_output=True, **run_kw)
+    admission, held = _admit_launch("headless-em-launch-captured")
+    if held:
+        return 1, b"", f"not admitted: {held}\n".encode("utf-8")
+    done = _run_admitted(admission, cmd, env, capture=True, cwd=cwd)
     return done.returncode, done.stdout, done.stderr
 
 

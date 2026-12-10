@@ -156,3 +156,40 @@ def test_foreign_repo_tests_run_under_the_repos_distinct_pin(repo: Path, tmp_pat
     res = _verify(repo, "pkg/mod.py")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "-m pytest" in log.read_text(encoding="utf-8")
+
+
+def _load_cli():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("landed_tree_test_verify_inproc", _CLI)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_held_admission_could_not_run_and_spawns_no_pytest(repo: Path, monkeypatch):
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+
+    cli = _load_cli()
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    monkeypatch.setattr(hcc, "admit_before_spawn", lambda key, peak: hcc.SpawnAdmission(False, "HOLD memory", key, peak))
+    monkeypatch.setattr(cli, "_run_admitted", lambda *a, **k: pytest.fail("pytest spawned despite a held admission"))
+    lines: list = []
+    rc = cli.verify(repo, ["pkg/mod.py"], [], timeout=30, workers=1, out=lines.append)
+    assert rc == cli.COULD_NOT_RUN and any("not admitted (HOLD memory)" in line for line in lines)
+
+
+def test_admitted_pytest_registers_then_releases_its_child(repo: Path, monkeypatch):
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+
+    cli = _load_cli()
+    calls: list = []
+    monkeypatch.setattr(hcc, "register_spawn", lambda key, peak, pid: calls.append(("reg", key)))
+    monkeypatch.setattr(hcc, "release_spawn", lambda key, pid: calls.append(("rel", key)))
+    admission = hcc.SpawnAdmission(True, "ADMIT", "k", 1.0)
+    done = cli._run_admitted([sys.executable, "-c", "print('hi')"], repo, dict(__import__("os").environ), 30, admission)
+    assert done.returncode == 0 and "hi" in done.stdout and calls == [("reg", "k"), ("rel", "k")]
+    with pytest.raises(subprocess.TimeoutExpired):
+        cli._run_admitted([sys.executable, "-c", "import time; time.sleep(30)"], repo, dict(__import__("os").environ), 0.5, admission)
+    assert calls[-1] == ("rel", "k")

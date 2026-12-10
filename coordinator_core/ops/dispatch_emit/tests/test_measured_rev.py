@@ -1,7 +1,9 @@
 """measured_rev: candidate tree equals HEAD plus the write set, refs untouched, zero spawns."""
 
 import json
+import os
 import subprocess
+import time
 
 import pytest
 
@@ -550,9 +552,67 @@ def test_changed_lfs_asset_in_the_write_set_is_still_refused(lfs_repo):
     assert "error" in mr._handler({"run_id": "run-lfs-touched", "paths": ["edit.txt"]}, lfs_repo)
 
 
-def test_a_requested_lfs_asset_is_measured_even_when_unchanged(lfs_repo):
+@pytest.fixture
+def filtered_asset(repo):
+    name = "asset.uasset"
+    asset = repo / name
+    (repo / ".gitattributes").write_bytes(b"*.uasset filter=lfs -text\n")
+    _git(repo, "config", "filter.lfs.clean", "")
+    _git(repo, "config", "filter.lfs.process", "")
+    _git(repo, "config", "filter.lfs.required", "false")
+    payload = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 123\n"
+    asset.write_bytes(payload)
+    older = time.time() - 2
+    os.utime(asset, (older, older))
+    _git(repo, "add", ".gitattributes", name)
+    _git(repo, "commit", "-qm", "asset")
+    return name
+
+
+def test_clean_filtered_path_reuses_head_blob_through_drift(repo, filtered_asset, monkeypatch):
+    name = filtered_asset
+    expected = _git(repo, "rev-parse", f"HEAD:{name}")
+    _no_spawn(monkeypatch)
+    result = mr.measured_rev("filtered", [name], repo_root=repo)
+    assert result["paths"] == [name]
+    assert result["blobs"] == {name: expected}
+    assert result["filtered_head"] == [name]
+    assert mr.measured_rev_drift(measured_rev_record_path(repo, "filtered").parent, repo) == []
+    monkeypatch.undo()
+    assert _git(repo, "rev-parse", f'{result["sha"]}:{name}') == expected
+
+
+@pytest.mark.parametrize("change", ["worktree", "staged"])
+def test_dirty_filtered_path_refuses_measurement_and_blocks_drift(repo, filtered_asset, change):
+    name = filtered_asset
+    mr.measured_rev("clean", [name], repo_root=repo)
+    asset = repo / name
+    asset.write_bytes(asset.read_bytes().replace(b"size 123", b"size 456"))
+    if change == "staged":
+        _git(repo, "add", name)
+    with pytest.raises(mr.MeasuredRevRefused, match="verified unchanged HEAD blob"):
+        mr.measured_rev("dirty", [name], repo_root=repo)
+    assert mr.measured_rev_drift(measured_rev_record_path(repo, "clean").parent, repo) == [name]
+
+
+def test_drift_of_a_filtered_path_whose_head_moved_is_reported_without_spawning(repo, filtered_asset, monkeypatch):
+    name = filtered_asset
+    mr.measured_rev("moved", [name], repo_root=repo)
+    (repo / "edit.txt").write_bytes(b"other\n")
+    _git(repo, "commit", "-qam", "unrelated")
+    asset = repo / name
+    asset.write_bytes(asset.read_bytes().replace(b"size 123", b"size 456"))
+    _git(repo, "add", name)
+    _git(repo, "commit", "-qm", "asset moved")
+    _no_spawn(monkeypatch)
+    assert mr.measured_rev_drift(measured_rev_record_path(repo, "moved").parent, repo) == [name]
+
+
+def test_clean_filtered_path_without_a_head_entry_is_refused(repo, filtered_asset):
+    fresh = "new.uasset"
+    (repo / fresh).write_bytes(b"new asset\n")
     with pytest.raises(mr.MeasuredRevRefused, match="filter"):
-        mr.measured_rev("run-lfs-requested", [ASSET], repo_root=lfs_repo)
+        mr.measured_rev("no-head-entry", [fresh], repo_root=repo)
 
 
 def test_a_skipped_unchanged_asset_is_neither_touched_nor_a_landing_set_mismatch(lfs_repo):
@@ -565,3 +625,20 @@ def test_a_skipped_unchanged_asset_is_neither_touched_nor_a_landing_set_mismatch
     assert cov._touched_left(lfs_repo, "run-lfs-verdict", out) == []
     assert cov.check_verdict(lfs_repo, "run-lfs-verdict", out).verdict == "missing"
     assert cov._touched_left(lfs_repo, "run-lfs-verdict", {**out, "touched": ["edit.txt", ASSET]}) == [ASSET]
+
+
+def test_git_path_is_dropped_with_advisory_and_real_paths_measured(repo, capsys):
+    (repo / "edit.txt").write_bytes(b"new\n")
+    out = mr.measured_rev("run-git", [".git/HEAD", "edit.txt"], repo_root=repo)
+    assert out["paths"] == ["edit.txt"]
+    assert out["dropped_git_paths"] == [".git/HEAD"]
+    assert "dropped_git_paths" not in mr.measured_rev("run-git0", ["edit.txt"], repo_root=repo)
+    assert ".git/HEAD" in capsys.readouterr().err
+
+
+def test_git_path_drop_is_case_insensitive_and_other_refusals_stay(repo):
+    (repo / "edit.txt").write_bytes(b"new\n")
+    out = mr.measured_rev("run-git2", ["sub/.GIT/config", "edit.txt"], repo_root=repo)
+    assert out["dropped_git_paths"] == ["sub/.GIT/config"]
+    with pytest.raises(mr.MeasuredRevRefused):
+        mr.measured_rev("run-git3", [".git/HEAD", "../outside.txt"], repo_root=repo)

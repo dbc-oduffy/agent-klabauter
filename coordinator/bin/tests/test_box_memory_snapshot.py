@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -771,3 +772,96 @@ def test_linux_default_admit_registers_owner_reservation(tmp_path):
     assert _run_linux(["--admit-peak", "40", "--admission-file", path], owner_pid_fn=lambda: 500, **kw) == 0
     assert _run_linux(["--admit-peak", "60", "--admission-file", path], owner_pid_fn=lambda: 501, **kw) == 4
 
+
+
+DOOR, LAUNCHER = 44860, 23092
+_BIRTHS = {DOOR: 2000.0, LAUNCHER: 1500.0}
+
+
+def _door_kw(**over):
+    kw = dict(
+        rss_fn=lambda p: 1024.0, alive_fn=lambda p: p == LAUNCHER or p == DOOR,
+        create_time_fn=lambda p: _BIRTHS.get(p, CREATED),
+        image_fn=lambda p: "coordinator-invoke.exe" if p == DOOR else "python.exe",
+        owner_pid_fn=lambda: DOOR, parent_fn=lambda p: LAUNCHER if p == DOOR else None,
+    )
+    kw.update(over)
+    return kw
+
+
+def _reservation_jobs(path, capsys, **kw):
+    capsys.readouterr()
+    reader = {k: v for k, v in kw.items() if k in ("rss_fn", "alive_fn", "create_time_fn", "image_fn")}
+    assert _run(["--reservation", "--admission-file", path, "--json"], **reader) == 0
+    return json.loads(capsys.readouterr().out)["reservation"]["jobs"]
+
+
+def test_native_door_exit_keeps_one_reservation_for_the_launcher(tmp_path, capsys):
+    path = str(tmp_path / "admission.jsonl")
+    kw = _door_kw()
+    assert _run(["--admit-peak", "20", "--admission-file", path], **kw) == 0
+    starts, _ = host._ledger_starts(path)
+    (line,) = starts.values()
+    assert line["pids"] == [LAUNCHER] and line["create_time"] == _BIRTHS[LAUNCHER]
+    jobs = _reservation_jobs(path, capsys, **{**kw, "alive_fn": lambda p: p == LAUNCHER})
+    assert [j["pid"] for j in jobs] == [LAUNCHER]
+
+
+def test_reused_launcher_pid_with_a_different_birth_is_not_counted(tmp_path, capsys):
+    path = str(tmp_path / "admission.jsonl")
+    kw = _door_kw()
+    assert _run(["--admit-peak", "20", "--admission-file", path], **kw) == 0
+    reborn = {**_BIRTHS, LAUNCHER: 9000.0}
+    jobs = _reservation_jobs(path, capsys, **{**kw, "create_time_fn": lambda p: reborn.get(p, CREATED)})
+    assert jobs == []
+
+
+def test_launcher_born_after_the_door_falls_back_to_the_door_loudly(tmp_path, capsys):
+    path = str(tmp_path / "admission.jsonl")
+    late = {DOOR: 1500.0, LAUNCHER: 2000.0}
+    kw = _door_kw(create_time_fn=lambda p: late.get(p, CREATED))
+    assert _run(["--admit-peak", "20", "--admission-file", path], **kw) == 0
+    err = capsys.readouterr().err
+    assert f"admit owner fell back to parent pid {DOOR}" in err and "reused pid" in err
+    (line,) = host._ledger_starts(path)[0].values()
+    assert line["pids"] == [DOOR]
+
+
+def test_explicit_register_pid_ignores_owner_resolution(tmp_path):
+    path = str(tmp_path / "admission.jsonl")
+
+    def boom(*a):
+        raise AssertionError("owner resolution must not run on the explicit form")
+
+    kw = _door_kw(owner_pid_fn=boom, parent_fn=boom)
+    argv = ["--admit-peak", "20", "--admission-file", path, "--command-key", "fixture-owner",
+            "--register-pid", str(LAUNCHER)]
+    assert _run(argv, **kw) == 0
+    (line,) = host._ledger_starts(path)[0].values()
+    assert line["pids"] == [LAUNCHER] and line["create_time"] == _BIRTHS[LAUNCHER]
+    assert line["run"] == f"fixture-owner:{LAUNCHER}"
+
+
+def test_warm_served_default_admit_starts_the_climb_at_the_caller_pid(tmp_path, monkeypatch):
+    from coordinator_core.session.core import warm_served_request
+
+    path = str(tmp_path / "admission.jsonl")
+    kw = _door_kw()
+    del kw["owner_pid_fn"]
+    monkeypatch.setenv("CLAUDE_PID", str(DOOR))
+    monkeypatch.setattr(os, "getppid", lambda: 1)
+    with warm_served_request(True):
+        assert _run(["--admit-peak", "20", "--admission-file", path], **kw) == 0
+    (line,) = host._ledger_starts(path)[0].values()
+    assert line["pids"] == [LAUNCHER]
+
+
+def test_cold_default_admit_ignores_an_inherited_claude_pid(tmp_path, monkeypatch):
+    path = str(tmp_path / "admission.jsonl")
+    kw = _door_kw()
+    del kw["owner_pid_fn"]
+    monkeypatch.setenv("CLAUDE_PID", str(DOOR))
+    monkeypatch.setattr(os, "getppid", lambda: 777)
+    assert _run(["--admit-peak", "20", "--admission-file", path], **kw) == 0
+    (line,) = host._ledger_starts(path)[0].values()
+    assert line["pids"] == [777]

@@ -148,6 +148,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.preuse_agent_dispatch":            "none",
     "hooks.preuse_skill_dispatch":            "none",
     "hooks.preuse_search_dispatch":           "none",
+    "hooks.preuse_monitor_dispatch":          "none",
     "hooks.preuse_sendmessage_dispatch":      "none",
     "hooks.enforce_agent_dispatch_mode":      "none",
     "hooks.block_unenumerated_agent_type":    "none",
@@ -369,6 +370,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "plan.repin_register":                   "common_dir",
     "plan.stamp_prepped":                    "common_dir",
     "plan.reapprove_mechanical_tags":        "common_dir",
+    "plan.reapprove_reviewed_body":          "common_dir",
     "plan.record_residue_rulings":           "common_dir",
     "rulings.index":                         "common_dir",
     "rulings.search":                        "common_dir",
@@ -452,6 +454,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # Reads main-worktree-rooted project records → common_dir (matches deliverable.rollup precedent).
     "records.query":                         "common_dir",
     "records.history":                        "none",
+    "dag.rebuild_ever_tracked_index":         "common_dir",
     "records.by_origin_plan":                 "common_dir",
     "handoff.columns":                       "common_dir",
     "sizings.summary":                       "common_dir",

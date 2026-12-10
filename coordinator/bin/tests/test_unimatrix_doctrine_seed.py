@@ -1390,3 +1390,107 @@ def test_reap_keeps_in_use_generations_and_removes_the_rest(tmp_path: Path) -> N
     assert ds.reap_core_generations(home, in_use=[gens[0]]) == [gens[1].name]
     assert gens[0].is_dir() and not gens[1].exists()
     assert ds.last_verified_generation(home) == gens[0]
+
+
+_BINARY = b"\xff\xfe\x00\x01${CLAUDE_PLUGIN_ROOT}\x80\x81"
+
+
+@pytest.fixture
+def windows_codex(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: True)
+
+
+@pytest.fixture
+def referencing_skills(skills_root: Path) -> Path:
+    (skills_root / "alpha" / "SKILL.md").write_text(
+        "# alpha\nroot ${CLAUDE_PLUGIN_ROOT}/scripts\nsee ../beta/SKILL.md\n", encoding="utf-8")
+    (skills_root / "alpha" / "blob.bin").write_bytes(_BINARY)
+    return skills_root
+
+
+def test_windows_codex_seed_writes_physical_dirs_with_absolute_references(
+        tmp_path: Path, referencing_skills: Path, windows_codex) -> None:
+    dest = tmp_path / "skills"
+    assert ds.seed_codex_skills(dest, referencing_skills) == ["alpha", "beta"]
+    plugin_root = referencing_skills.parent.resolve().as_posix()
+    for name in ("alpha", "beta"):
+        assert dest.joinpath(name).is_dir() and not ds._is_link(dest / name)
+        assert ds._marker(dest / name).read_bytes() in ds._MARKER_BYTES
+    text = (dest / "alpha" / "SKILL.md").read_text(encoding="utf-8")
+    assert f"root {plugin_root}/scripts" in text
+    assert f"see {(referencing_skills / 'beta' / 'SKILL.md').resolve().as_posix()}" in text
+    assert "${CLAUDE_PLUGIN_ROOT}" not in text and "../beta" not in text
+
+
+def test_windows_codex_seed_is_idempotent_on_a_rerun(tmp_path: Path, referencing_skills: Path, windows_codex) -> None:
+    dest = tmp_path / "skills"
+    ds.seed_codex_skills(dest, referencing_skills)
+    before = {p.relative_to(dest).as_posix(): (p.stat().st_mtime_ns, p.read_bytes())
+              for p in dest.rglob("*") if p.is_file()}
+    assert ds.seed_codex_skills(dest, referencing_skills) == ["alpha", "beta"]
+    after = {p.relative_to(dest).as_posix(): (p.stat().st_mtime_ns, p.read_bytes())
+             for p in dest.rglob("*") if p.is_file()}
+    assert after == before
+    assert not list(dest.glob(ds._SKILL_STAGE + "*"))
+
+
+def test_windows_codex_seed_repairs_a_drifted_physical_entry(
+        tmp_path: Path, referencing_skills: Path, windows_codex) -> None:
+    dest = tmp_path / "skills"
+    ds.seed_codex_skills(dest, referencing_skills)
+    (dest / "alpha" / "SKILL.md").write_text("edited", encoding="utf-8")
+    assert ds.seed_codex_skills(dest, referencing_skills) == ["alpha", "beta"]
+    assert "edited" not in (dest / "alpha" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_non_windows_codex_seed_still_links(tmp_path: Path, referencing_skills: Path, monkeypatch) -> None:
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
+    dest = tmp_path / "skills"
+    ds.seed_codex_skills(dest, referencing_skills)
+    if not ds._is_link(dest / "alpha"):
+        pytest.skip("symlink creation unavailable")
+    assert (dest / "alpha").samefile(referencing_skills / "alpha")
+    assert (dest / "alpha" / "SKILL.md").read_text(encoding="utf-8").count("${CLAUDE_PLUGIN_ROOT}") == 1
+    assert ds.seed_codex_skills(dest, referencing_skills) == ["alpha", "beta"]
+    assert (dest / "beta").samefile(referencing_skills / "beta")
+
+
+def test_windows_codex_binary_skill_file_is_copied_unchanged(
+        tmp_path: Path, referencing_skills: Path, windows_codex) -> None:
+    dest = tmp_path / "skills"
+    ds.seed_codex_skills(dest, referencing_skills)
+    assert (dest / "alpha" / "blob.bin").read_bytes() == _BINARY
+
+
+def test_windows_codex_seed_migrates_a_managed_link_to_a_physical_dir(
+        tmp_path: Path, referencing_skills: Path, monkeypatch) -> None:
+    dest = tmp_path / "skills"
+    (dest / "mine").mkdir(parents=True)
+    (dest / "mine" / "SKILL.md").write_text("user skill")
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
+    ds.seed_codex_skills(dest, referencing_skills)
+    if not ds._is_link(dest / "alpha"):
+        pytest.skip("symlink creation unavailable")
+    source_before = (referencing_skills / "alpha" / "SKILL.md").read_bytes()
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: True)
+    assert ds.seed_codex_skills(dest, referencing_skills) == ["alpha", "beta"]
+    for name in ("alpha", "beta"):
+        assert dest.joinpath(name).is_dir() and not ds._is_link(dest / name)
+        assert ds._marker(dest / name).read_bytes() in ds._MARKER_BYTES
+    assert "${CLAUDE_PLUGIN_ROOT}" not in (dest / "alpha" / "SKILL.md").read_text(encoding="utf-8")
+    assert (referencing_skills / "alpha" / "SKILL.md").read_bytes() == source_before
+    assert (referencing_skills / "alpha" / "blob.bin").read_bytes() == _BINARY
+    assert (dest / "mine" / "SKILL.md").read_text() == "user skill"
+    assert not ds._marker(dest / "mine").exists()
+
+
+def test_windows_codex_seed_leaves_a_foreign_directory_untouched_and_reports_drift(
+        tmp_path: Path, referencing_skills: Path, windows_codex) -> None:
+    dest = tmp_path / "skills"
+    (dest / "alpha").mkdir(parents=True)
+    (dest / "alpha" / "SKILL.md").write_text("user owned")
+    with pytest.raises(ValueError, match="foreign destinations.*alpha"):
+        ds.seed_codex_skills(dest, referencing_skills)
+    assert (dest / "alpha" / "SKILL.md").read_text() == "user owned"
+    assert not ds._marker(dest / "alpha").exists()
+    assert not (dest / "beta").exists()

@@ -144,8 +144,8 @@ def test_the_deny_leads_with_the_repo_relative_judged_target(root: Path) -> None
 
 def test_an_absolute_target_outside_the_repo_is_named_as_given(root: Path, tmp_path: Path) -> None:
     outside = tmp_path / "elsewhere" / "mod.py"
-    text = str(hook.hand_write_deny(_payload(root), SID, str(outside)))
-    assert f"Judged write: {outside.as_posix()}." in text
+    assert hook._judged_target(str(root), str(outside)) == outside.as_posix()
+    assert hook.hand_write_deny(_payload(root), SID, str(outside)) is None
 
 
 def test_a_scratch_target_is_not_denied_and_so_names_nothing(root: Path) -> None:

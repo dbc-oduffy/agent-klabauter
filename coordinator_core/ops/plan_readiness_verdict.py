@@ -62,7 +62,11 @@ Reply: see coordinator_core/contract/readiness-verdict.schema.json (the schema w
 
 Negative-spec:
   - Takes no skip, force or override parameter; any key outside the six above is refused.
-  - Does NOT write, stamp or mutate anything, and does NOT sweep the corpus. It reads a review's
+  - Writes only the review-pin ledger, and only on a ``ready`` verdict: one locked append per
+    approving review that names an existing ledger sidecar
+    (``plan_reapprove_reviewed_body.record_review_pins``, from the text already read). A failed
+    append adds a ``notes`` line to the reply and never moves the verdict. It stamps and mutates
+    nothing else and does NOT sweep the corpus. It reads a review's
     ledger sidecar through ``review_findings_ledger.read_ledger`` and never calls ``verify``.
   - Reads the plan file once, through the prep gate; nothing here re-reads it.
   - Spawns nothing of its own; the prep gate's one batched ``git ls-files`` for python census
@@ -90,9 +94,11 @@ from coordinator_core.ops._major_finding_answer import unanswered
 from coordinator_core.ops.dispatch_emit import ask_contract, requirements_ledger
 from coordinator_core.ops._param_alias import aliased_param, spellings
 from coordinator_core.ops.plan_prep_gate import prep_gate_with_text
+from coordinator_core.ops.plan_reapprove_reviewed_body import record_review_pins
 from coordinator_core.ops.review_findings_ledger import read_ledger
 from coordinator_core.roadmap.prep_gate import ZERO_DISPATCHABLE_KIND
 
+MUTATES = [".coordinator-local/plan-review-pins.jsonl"]
 GENERATES: list = []
 
 _KNOWN_PARAMS = frozenset({"plan", "plan_path", "coverage", "reviews", "premise", "base_ref"})
@@ -858,7 +864,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if repo_root is None:
         raise ValueError("plan.readiness_verdict requires a resolved repo_root")
     raw_plan, coverage, reviews, premise_rows = _check_params(params)
+    from coordinator_core.lifecycle import main_worktree_root
+
     declared = None
+    pin_notes: List[str] = []
+    pin_text: Optional[str] = None
     try:
         prep_gate, plan_text = prep_gate_with_text(raw_plan, repo_root)
     except OSError as exc:
@@ -872,7 +882,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         base_ref, ruled = None, []
     else:
         corrects, spine_rows, ref, absent, questions, text, fm = _plan_inputs(plan_text)
-        from coordinator_core.lifecycle import main_worktree_root
+        pin_text = plan_text
 
         anchor_entries, census = fm.get(_anchor_premise.FIELD), fm.get("census")
         anchor_root = Path(main_worktree_root(repo_root))
@@ -904,6 +914,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     )
     if ruled:
         out["reason"] = (out["reason"] + "; " if out["reason"] else "") + "; ".join(ruled)
+    if reviews and pin_text is not None and out["verdict"] == "ready":
+        try:
+            record_review_pins(
+                Path(main_worktree_root(repo_root)), str(prep_gate["plan"]), pin_text, reviews
+            )
+        except OSError as exc:
+            pin_notes.append(f"review pin not recorded ({type(exc).__name__}); plan.reapprove_reviewed_body will refuse")
     # A host may keep only a byte-bounded slice of the reply: the verdict fields lead.
     # `blocking` is uncapped in count, so on a pull verdict it can still outrun that slice.
     lead = {k: out[k] for k in ("verdict", "pull_class", "reason", "blocking")}
@@ -912,4 +929,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         reply["anchor_verdicts"] = verdicts
     if base_ref:
         reply["anchor_base_ref"] = base_ref
+    if pin_notes:
+        reply["notes"] = pin_notes
     return reply

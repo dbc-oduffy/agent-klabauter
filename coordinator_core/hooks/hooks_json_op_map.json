@@ -38,7 +38,7 @@
   {"event": "PreToolUse", "matcher": "Read|Grep|Glob", "script": "door_launch.py", "op": "hooks.preuse_search_dispatch", "status": "door-confirmed", "deny_key": null, "row": "C0"},
   {"event": "PreToolUse", "matcher": "Grep|Glob", "script": "preuse-search-rag-hint.py", "op": "hooks.preuse_search_rag_hint", "status": "port", "deny_key": null, "row": "C5"},
   {"event": "PreToolUse", "matcher": "Agent", "script": "preuse-agent-dispatch.py", "op": "hooks.preuse_agent_dispatch", "status": "exists", "deny_key": null, "row": "C9"},
-  {"event": "PreToolUse", "matcher": "Monitor", "script": "preuse-monitor-dispatch.py", "op": "hooks.preuse_monitor_dispatch", "status": "port", "deny_key": null, "row": "C5"},
+  {"event": "PreToolUse", "matcher": "Monitor", "script": "preuse-monitor-dispatch.py", "op": "hooks.preuse_monitor_dispatch", "status": "ported", "deny_key": null, "row": "C5"},
   {"event": "PreToolUse", "matcher": "SendMessage", "script": "preuse-sendmessage-dispatch.py", "op": "hooks.preuse_sendmessage_dispatch", "status": "exists", "deny_key": null, "row": "C9"},
   {"event": "PreToolUse", "matcher": "SendMessage", "script": "door_launch.py", "op": "hooks.block_group_em_agent_cap_grant", "status": "door-confirmed", "deny_key": null, "row": "C0"},
   {"event": "PreToolUse", "matcher": "SendMessage", "script": "door_launch.py", "op": "hooks.rewrite_sendmessage_peer_name", "status": "door-confirmed", "deny_key": null, "row": "C0"},

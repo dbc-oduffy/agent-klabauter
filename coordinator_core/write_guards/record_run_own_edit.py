@@ -75,6 +75,10 @@ def check(payload: dict) -> None:
         rel = _relative(root, str(tool_input.get("file_path") or ""))
         if rel is None:
             return None
+        from coordinator_core.ops.dispatch_emit.run_write_set import has_git_part
+
+        if has_git_part(rel):
+            return None
         from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 

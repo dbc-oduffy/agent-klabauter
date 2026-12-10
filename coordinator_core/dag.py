@@ -75,6 +75,8 @@ import json
 import math
 import os
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, Union
@@ -1937,6 +1939,86 @@ def check_lineage_reachability(
             check_field(f'additional_predecessors[{idx}]', entry)
 
     return violations
+
+
+def _successor_edge_reversal(
+    repo_root: str, predecessor: str,
+) -> str:
+    """The scoped reversal naming the edge commit of a dangling successor edge."""
+    out = _git_out(
+        repo_root,
+        ['log', '-n1', '--format=%H', '-G', '^continued_into:', '--', predecessor],
+    )
+    edge_sha = (out or '').strip() or '<edge_sha>'
+    basename = os.path.basename(predecessor)
+    pre_path = (
+        f'state/handoffs/{basename}'
+        if predecessor.startswith('archive/handoffs/') else predecessor
+    )
+    q_pre, q_pred = shlex.quote(pre_path), shlex.quote(predecessor)
+    paths = q_pre if pre_path == predecessor else f'{q_pre} {q_pred}'
+    steps = [f'git restore --source={edge_sha}^ --staged --worktree -- {q_pre}']
+    if pre_path != predecessor:
+        steps.append(f'git rm -q -- {q_pred}')
+    steps.append(
+        'coordinator-safe-commit '
+        + shlex.quote(f'revert dangling supersede of {predecessor}')
+        + f' -- {paths}'
+    )
+    return (
+        f'restore {predecessor} to its pre-supersede state in one scoped commit: '
+        + ' && '.join(steps)
+    )
+
+
+def check_successor_edge(
+    frontmatter: Optional[dict],
+    repo_root: str,
+    record_repo_rel_path: str,
+    handoff_dir: Optional[str] = None,
+    git_history_cache: Optional[Set[str]] = None,
+    id_index: Optional[Union['_LazyHandoffIdIndex', Dict[str, str]]] = None,
+) -> List[Dict[str, str]]:
+    """Report a continued or superseded predecessor whose successor is absent or unfilled.
+
+    Returns violation dicts {field, value, predecessor, shape, reversal}; shape is
+    'absent' (resolve_target finds nothing) or 'unfilled' (the live successor under
+    state/handoffs still reads as the raw scaffold). The reversal is only named,
+    never run. Fails open on a resolver error.
+    """
+    if not frontmatter:
+        return []
+    if frontmatter.get('deployment_state') not in ('continued', 'superseded'):
+        return []
+    raw = frontmatter.get('continued_into')
+    value = str(raw).strip() if raw is not None else ''
+    if not value or value in ('none', 'null'):
+        return []
+    directory = handoff_dir or os.path.join(repo_root, 'state', 'handoffs')
+    from coordinator_core.baton_assemble.apply import _unfilled_scaffold_reasons
+    try:
+        if id_index is None:
+            id_index = _LazyHandoffIdIndex(repo_root)
+        resolved = resolve_target(value, directory, repo_root, git_history_cache, id_index)
+        shape = ''
+        if resolved is None:
+            shape = 'absent'
+        elif resolved != 'git-history':
+            live_root = os.path.normpath(os.path.join(repo_root, 'state', 'handoffs'))
+            if os.path.normpath(resolved).startswith(live_root + os.sep):
+                if _unfilled_scaffold_reasons(Path(repo_root), resolved):
+                    shape = 'unfilled'
+        if not shape:
+            return []
+        return [{
+            'field': 'continued_into',
+            'value': value,
+            'predecessor': record_repo_rel_path,
+            'shape': shape,
+            'reversal': _successor_edge_reversal(repo_root, record_repo_rel_path),
+        }]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
 
 
 def _run_cli(argv: List[str]) -> int:

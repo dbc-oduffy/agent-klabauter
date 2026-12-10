@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import importlib.util
 import json
 import os
@@ -444,13 +445,18 @@ async def exec_turn(thread_id, text, timeout=None) -> str:
         argv = [codex_binary(), "exec"] + (["resume"] if resume else []) + [
             "--skip-git-repo-check", "-o", str(out)] + ([thread_id] if resume else []) + ["-"]
 
-        def run_child():
+        def run_child() -> bool:
+            from _unimatrix import spawn_admission
+            admission = spawn_admission.admit_before_spawn("unimatrix-peer-codex-exec", 1.0)
+            if not admission.admitted:
+                raise RuntimeError(f"codex exec not admitted: {admission.reason}")
             # A descendant can inherit stderr. Redirect it to a file so only the Codex child controls when we return.
             with (Path(scratch) / "stderr.txt").open("w+", encoding="utf-8", errors="replace") as stderr, subprocess.Popen(
                 argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr,
                 text=True, encoding="utf-8", env=exec_env(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ) as child:
+                spawn_admission.register_spawn(admission, child)
                 try:
                     if timeout is None:
                         child.communicate(text)
@@ -843,6 +849,10 @@ async def _endpoint_gone(endpoint) -> bool | None:
     return False
 
 
+# Callable the caller sets to learn the app-server `clientUserMessageId` of the native enqueue `queue_turn` makes.
+CLIENT_ID_SINK = contextvars.ContextVar("unimatrix_peer_codex_client_id_sink", default=None)
+
+
 async def queue_turn(thread_id, text, timeout=None, interval=1.0, on_queued=None, on_echoed=None,
                      sock=None) -> str:
     """Queue `text` onto a thread whose TUI holds it (`codex queue`), then read the reply from the rollout.
@@ -859,6 +869,12 @@ async def queue_turn(thread_id, text, timeout=None, interval=1.0, on_queued=None
         tail = None  # Observation failure must never suppress the requested enqueue.
     endpoint = sock or socket_path()
     client_message_id = await enqueue_native(endpoint, thread_id, text)
+    sink = CLIENT_ID_SINK.get()
+    if client_message_id and sink is not None:
+        try:
+            sink(client_message_id)
+        except Exception:  # a witness failure never suppresses the delivery
+            pass
     if client_message_id is None:
         remote = "unix://"
         if sys.platform != "win32" and Path(endpoint).is_absolute() and Path(endpoint) != codex_home() / CONTROL_SOCKET:

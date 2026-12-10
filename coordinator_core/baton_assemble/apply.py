@@ -1041,6 +1041,35 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
     # claimed_or_shipped" -- reproduces the bug exactly, because a successor d1
     # minted seconds ago is `status: open` by construction.
 
+    # invariant: this gate never unlinks the successor; filling it is the operator's.
+    unfilled = _successor_unfilled_reasons(repo_root, continued_into)
+    if unfilled:
+        resume = (
+            f"fill {continued_into}, then re-run baton-assemble apply on the same "
+            "spec; its replay resumes at d6 and composes the supersede"
+        )
+        print(
+            "baton-assemble apply: handoff.supersede_predecessor degraded -- "
+            f"successor {continued_into!r} is not filled ({'; '.join(unfilled)}); "
+            f"{predecessor_path!r} was left exactly as it was. {resume}.",
+            file=sys.stderr,
+        )
+        return {
+            "cli": "handoff.supersede_predecessor",
+            "args": args,
+            "result": None,
+            "degraded": {
+                "reason": "successor-fill-owed",
+                "predecessor": predecessor_path,
+                "continued_into": continued_into,
+                "unfilled": unfilled,
+                "next": resume,
+            },
+        }
+    successor_commit_sha = _commit_filled_successor_before_the_edge(
+        repo_root, continued_into
+    )
+
     # 2026-07-27 review fix (Finding 2): the successor-cleanup below must
     # fire on ANY failure to compose this op -- including an exception
     # raised out of _invoke_op_in_process itself (e.g. an unexpected OSError,
@@ -1138,6 +1167,7 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
                 "continued_into": continued_into,
                 "error": str(exc),
             },
+            **({"successor_commit_sha": successor_commit_sha} if successor_commit_sha else {}),
         }
     except Exception:
         _cleanup_successor()
@@ -1193,6 +1223,7 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
                     "predecessor": predecessor_path,
                     "error": refusal_text,
                 },
+                **({"successor_commit_sha": successor_commit_sha} if successor_commit_sha else {}),
             }
         _cleanup_successor()
         raise RuntimeError(
@@ -1203,7 +1234,61 @@ def _dispatch_handoff_supersede_predecessor(args: list[str], repo_root: Path) ->
             f"error={result.get('error')!r}) -- aborting this mint rather than "
             "leaving a half-applied succession"
         )
-    return {"cli": "handoff.supersede_predecessor", "args": args, "result": result}
+    detail: dict[str, Any] = {
+        "cli": "handoff.supersede_predecessor",
+        "args": args,
+        "result": result,
+    }
+    if successor_commit_sha:
+        detail["successor_commit_sha"] = successor_commit_sha
+    return detail
+
+
+def _successor_unfilled_reasons(repo_root: Path, successor_rel: str) -> list[str]:
+    """Why `successor_rel` is not a filled successor: absent, unreadable, or
+    still the raw scaffold. Empty means filled. Unlike `_unfilled_scaffold_
+    reasons`, an absent or unreadable file is reported, not waved through."""
+    if not successor_rel:
+        return ["no successor path"]
+    path = Path(successor_rel)
+    if not path.is_absolute():
+        path = repo_root / path
+    try:
+        path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ["successor file is absent or unreadable"]
+    return _unfilled_scaffold_reasons(repo_root, successor_rel)
+
+
+def _d6_successor_commit_sha(report: dict[str, Any]) -> Optional[str]:
+    """The sha d6 committed the filled successor under, when d6 committed it
+    ahead of the predecessor edge so `apply()`'s own commit found nothing."""
+    for result in report.get("results", []) or []:
+        detail = result.get("detail") or {}
+        if detail.get("cli") == "handoff.supersede_predecessor" and detail.get(
+            "successor_commit_sha"
+        ):
+            return detail["successor_commit_sha"]
+    return None
+
+
+def _commit_filled_successor_before_the_edge(repo_root: Path, successor_rel: str) -> Optional[str]:
+    """Commits a filled successor that is untracked or dirty at HEAD, so the
+    predecessor-edge commit that follows has it as an ancestor. Returns the new
+    sha, or None when nothing needed committing."""
+    status = _run_git(
+        ["status", "--porcelain", "--untracked-files=all", "--", successor_rel], repo_root
+    )
+    if status.returncode != 0 or not status.stdout.strip():
+        return None
+    return apply_base.scoped_commit(
+        repo_root,
+        successor_rel,
+        _compute_commit_message(
+            "handoff", Path(successor_rel).name, ["filled successor ahead of its predecessor edge"]
+        ),
+        _run_git,
+    )
 
 
 def _dispatch_baton_stamp_carried_ids(args: list[str], repo_root: Path) -> dict[str, Any]:
@@ -3140,6 +3225,8 @@ def apply(
                 if committed_path_is_run_authored:
                     _cleanup_orphan_on_commit_pipeline_error(root, committed_artifact_path)
                 raise
+            if not report["commit_sha"]:
+                report["commit_sha"] = _d6_successor_commit_sha(report)
             if report["commit_sha"]:
                 commits.append(
                     {

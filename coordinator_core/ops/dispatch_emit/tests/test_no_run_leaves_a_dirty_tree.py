@@ -26,6 +26,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RUN_DIR_ROOT,
     StageManifest,
 )
+from coordinator_core.ops.dispatch_emit.halted_record_commit import HALT_PRODUCT_REASON
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 from coordinator_core.win_portability import no_console_creationflags
@@ -225,7 +226,9 @@ def _run_mode(mode: str, root: Path) -> tuple[dict, list[str], run_artifacts.Run
     artifacts = _expected(root, mode, docs, dirs)
     assert artifacts.paths(), "the fixture graph must name candidate paths"
     reply = land(root)
-    return reply, _leftovers(root, artifacts, dirs), artifacts
+    refused = {p for p, why in (reply.get("withheld") or {}).items() if why == HALT_PRODUCT_REASON}
+    left = [item for item in _leftovers(root, artifacts, dirs) if item.split(" [", 1)[0] not in refused]
+    return reply, left, artifacts
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -266,14 +269,15 @@ def test_a_docs_stage_halt_lands_plan_handoff_and_delivery_note_and_leaves_the_t
     body = _git(["log", f"{seed}..HEAD", "--format=%B"], repo)
     assert "Lands-Artifacts:" in body, body
     landed = set(_git(["log", f"{seed}..HEAD", "--name-only", "--format="], repo).split())
-    assert {DS_PLAN, DS_HANDOFF, DS_DELIVERY, DS_EVIDENCE, DOC} <= landed, landed
+    assert {DS_PLAN, DS_HANDOFF, DS_DELIVERY, DS_EVIDENCE} <= landed, landed
+    assert DOC not in landed and reply["withheld"][DOC] == HALT_PRODUCT_REASON, (landed, reply["withheld"])
     assert artifacts.class_of(DS_HANDOFF) == "handoff" and artifacts.class_of(DS_DELIVERY) == "delivery-note"
     assert DS_HANDOFF != BATON
     dirty = [
         line for line in _git(["status", "--porcelain", "--untracked-files=all"], repo).splitlines()
         if line.strip() and not run_artifacts.is_run_state(line[3:])
     ]
-    assert dirty == []
+    assert [line[3:] for line in dirty] == [DOC]
 
 
 REVIEW_FILE = "elsewhere/ask_roadmap.py"

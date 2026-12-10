@@ -13,6 +13,7 @@ from coordinator_core.ops.dispatch_emit import (
     ask_compose, blocker_check, halt_pauses, halted_run, pause_resume, pending_oracle, stage_wait, stranded_wait,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, record_dir
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = pytest.mark.complete
 
@@ -29,7 +30,7 @@ PEER = [{"path": "a.py", "measured": "x", "landing": "y"}]
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
-    (tmp_path / ".git").mkdir()
+    write_checkout_head(tmp_path)
     (tmp_path / "state" / "sizings").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: BLITZ)

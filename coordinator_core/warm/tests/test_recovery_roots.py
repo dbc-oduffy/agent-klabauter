@@ -3,13 +3,32 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import machine_resolver
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import register_basetemp, write_checkout_head
 from coordinator_core.warm import recovery_roots, server
 
 
+@pytest.fixture(autouse=True)
+def _checkout_fixture_knows_the_basetemp(tmp_path_factory):
+    register_basetemp(tmp_path_factory.getbasetemp())
+
+
+@pytest.mark.parametrize("bad", ["", "relative/root", str(Path(__file__).resolve().parents[2])])
+def test_checkout_head_writer_refuses_a_root_outside_the_pytest_temp_tree(bad):
+    real_head = Path(__file__).resolve().parents[2].parent / ".git" / "HEAD"
+    before = real_head.read_bytes() if real_head.exists() else None
+    with pytest.raises(AssertionError):
+        write_checkout_head(Path(bad))
+    assert (real_head.read_bytes() if real_head.exists() else None) == before
+
+
+def test_checkout_head_writer_accepts_a_root_under_the_pytest_temp_tree(tmp_path):
+    root = write_checkout_head(tmp_path / "ok")
+    assert (root / ".git" / "HEAD").is_file()
+
+
 def _checkout(root: Path, head: str) -> Path:
-    git = root / ".git"
-    git.mkdir(parents=True)
-    (git / "HEAD").write_text(head + "\n", encoding="ascii")
+    write_checkout_head(root)
+    (root / ".git" / "HEAD").write_text(head + "\n", encoding="ascii")
     return root
 
 
@@ -28,8 +47,9 @@ def test_automatic_recovery_requires_an_exact_registered_git_checkout(tmp_path):
 
 @pytest.mark.parametrize("markers", recovery_roots._DETACHED_OPERATION_MARKERS)
 def test_registered_linked_checkout_keeps_recovery_during_git_operation(tmp_path, markers):
-    root = tmp_path / "linked"
-    root.mkdir()
+    root = write_checkout_head(tmp_path / "linked")
+    (root / ".git" / "HEAD").unlink()
+    (root / ".git").rmdir()
     git = tmp_path / "private-gitdir"
     git.mkdir()
     (root / ".git").write_text("gitdir: ../private-gitdir\n", encoding="ascii")
@@ -77,6 +97,47 @@ def test_transient_registry_parse_failure_only_keeps_same_registry_snapshot_brie
     assert recovery_roots.registered_roots() == set()
     local.write_text(f'[repos]\nactive = "{remote.as_posix()}"\n', encoding="utf-8")
     assert recovery_roots.registered_roots() == {remote}
+
+
+def test_scratch_and_build_roots_are_excluded_from_recovery(tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
+    build = tmp_path / "build"
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", str(scratch))
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_BUILD_ROOT", str(build))
+    inside = _checkout(scratch / "x", "ref: refs/heads/main")
+    built = _checkout(build / "y", "ref: refs/heads/main")
+    sibling = _checkout(tmp_path / "scratch-sibling", "ref: refs/heads/main")
+    registered = frozenset({inside, built, sibling})
+    assert recovery_roots.served_root_excluded(inside)
+    assert recovery_roots.served_root_excluded(built)
+    assert recovery_roots.served_root_excluded(scratch)
+    assert not recovery_roots.served_root_excluded(sibling)
+    assert not recovery_roots.eligible(inside, registered)
+    assert not recovery_roots.eligible(built, registered)
+    assert recovery_roots.eligible(sibling, registered)
+
+
+def test_missing_and_stub_roots_are_ineligible_and_nothing_is_created(tmp_path):
+    missing = tmp_path / "gone" / "source"
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    registered = frozenset({missing, stub})
+    assert not recovery_roots.eligible(missing, registered)
+    assert not recovery_roots.eligible(stub, registered)
+    assert not missing.exists()
+    assert not missing.parent.exists()
+    assert sorted(p.name for p in stub.iterdir()) == []
+
+
+def test_unset_scratch_and_build_roots_exclude_nothing(tmp_path, monkeypatch):
+    from coordinator_core import run_scratch
+
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_PATHS_BUILD_ROOT", raising=False)
+    monkeypatch.setattr(run_scratch, "configured", lambda key: None)
+    root = _checkout(tmp_path / "project", "ref: refs/heads/main")
+    assert not recovery_roots.served_root_excluded(root)
+    assert recovery_roots.eligible(root, frozenset({root}))
 
 
 def test_warm_request_drains_but_forced_idle_drain_rechecks_at_start(tmp_path, monkeypatch):

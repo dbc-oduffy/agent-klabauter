@@ -85,8 +85,7 @@ def test_measure_drives_the_real_trigger_and_drain_and_restores_the_server(tmp_p
     from coordinator_core.warm import server
 
     originals = (server._spawn_background, server._run_ask_spool_drain, server._DrainTrigger.maybe_drain)
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = B.make_checkout(tmp_path / "repo")
     minted: list = []
     inner = B.scripting_evaluate(repo)
 
@@ -107,8 +106,7 @@ def test_measure_drives_the_real_trigger_and_drain_and_restores_the_server(tmp_p
 
 
 def test_measure_with_a_refusing_evaluate_does_not_start_a_run(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    repo = B.make_checkout(tmp_path / "repo")
 
     def refuse(_payload: dict) -> dict:
         return {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}
@@ -116,6 +114,43 @@ def test_measure_with_a_refusing_evaluate_does_not_start_a_run(tmp_path):
     with fixture_settings_home(tmp_path):
         got = B.measure(repo, evaluate=refuse)
     assert got["started"] is False and got["within_budget"] is False
+
+
+def test_make_checkout_yields_a_root_the_drain_treats_as_a_checkout_and_a_bare_dir_is_not(tmp_path):
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import repo_root_is_checkout
+
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    repo = B.make_checkout(tmp_path / "repo")
+    assert (repo / ".git" / "HEAD").is_file()
+    assert repo_root_is_checkout(repo) is True
+    assert repo_root_is_checkout(bare) is False
+
+
+def test_make_checkout_refuses_an_empty_relative_or_existing_checkout_root(tmp_path):
+    for bad in ("", "relative/repo"):
+        with pytest.raises(ValueError):
+            B.make_checkout(Path(bad))
+    assert not Path("relative").exists()
+    repo = B.make_checkout(tmp_path / "repo")
+    with pytest.raises(ValueError):
+        B.make_checkout(repo)
+
+
+def test_the_inproc_main_scratch_repo_is_a_checkout_so_the_drain_legs_measure_the_drain(tmp_path, monkeypatch, capsys):
+    seen: list = []
+    real = B.measure
+
+    def spy(repo_root, **kw):
+        seen.append((Path(repo_root) / ".git" / "HEAD").is_file())
+        return real(repo_root, **kw)
+
+    monkeypatch.setattr(B, "measure", spy)
+    monkeypatch.setattr(B, "declare_benchmark_origin", lambda: None)
+    monkeypatch.setattr("sys.argv", ["spool_drain_readiness.py", "--inproc", "--idle-probe-s", "0.1"])
+    assert B.main() == 0
+    assert seen == [True]
+    assert "started=True" in capsys.readouterr().out
 
 
 def test_the_stamp_snippet_has_a_seam_in_the_live_server_and_refuses_one_without():

@@ -1035,6 +1035,7 @@ def _reaches(raw_by_id: Mapping[str, Mapping], start: str, targets) -> bool:
 
 
 _UNKNOWN_RECEIVER_MARK = "UNKNOWN RECEIVER"
+_AMBIGUOUS_RECEIVER_MARK = "is ambiguous among live peers"
 
 
 def _unknown_receiver_detail(to: str) -> str:
@@ -1053,14 +1054,23 @@ def _demote_unregistered_memo_rows(
 ) -> tuple[list, list]:
     """Rows that stay dispatchable, and `owed` plus every memo-send row whose receiver the registry
     refuses and every row transitively behind one. One classification per memo row."""
-    from coordinator_core.ops.dispatch_emit.memo_rows import memo_receiver_unregistered
+    from coordinator_core.ops.dispatch_emit.memo_rows import memo_receiver_resolution
 
     root_to: dict[str, str] = {}
+    root_detail: dict[str, str] = {}
     for row in rows:
         fields = getattr(row, "memo_send", None)
         to = fields.get("to") if isinstance(fields, Mapping) else None
-        if to and memo_receiver_unregistered(to, classify_receiver):
+        if not to:
+            continue
+        state, matches = memo_receiver_resolution(to, classify_receiver)
+        if state in ("unknown", "ambiguous"):
             root_to[row.id] = to
+            if state == "ambiguous":
+                root_detail[row.id] = (
+                    f"receiver {to!r} {_AMBIGUOUS_RECEIVER_MARK}: {', '.join(matches)}; "
+                    "name one in memo_to"
+                )
     if not root_to:
         return rows, owed
 
@@ -1085,7 +1095,13 @@ def _demote_unregistered_memo_rows(
         if root is None:
             continue
         if row.id == root:
-            new_owed.append(OwedRow(id=row.id, reason="memo-send", detail=_unknown_receiver_detail(root_to[root])))
+            new_owed.append(
+                OwedRow(
+                    id=row.id,
+                    reason="memo-send",
+                    detail=root_detail.get(root) or _unknown_receiver_detail(root_to[root]),
+                )
+            )
         else:
             new_owed.append(
                 OwedRow(
@@ -1201,7 +1217,7 @@ def _memo_draft_steps(
     out_owed: list[OwedRow] = []
     steps: list[ManifestRow] = []
     for o in owed:
-        if o.reason != "memo-send" or _UNKNOWN_RECEIVER_MARK in o.detail:
+        if o.reason != "memo-send" or _UNKNOWN_RECEIVER_MARK in o.detail or _AMBIGUOUS_RECEIVER_MARK in o.detail:
             out_owed.append(o)
             continue
         raw = raw_by_id.get(o.id) or {}
@@ -3337,6 +3353,8 @@ def _unstaged_row_reasons(
         if not reason and record is not None:
             reason = _done_unlanded_reason(root, record, resume_snap, raw, rid)
         if not reason and record is not None:
+            reason = _done_reply_reason(root, record, resume_snap, run_id, rid)
+        if not reason and record is not None:
             reason = _ruled_pre_existing_reason(root, record, resume_snap, run_id, rid)
         if reason:
             dropped.append({"id": rid, "reason": reason})
@@ -3416,6 +3434,26 @@ def _done_unlanded_reason(
         f"returned DONE in run {done_run}; delta still uncommitted in {', '.join(dirty)}; "
         "carried forward for landing, not re-run"
     )
+
+
+def _done_reply_reason(
+    root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], run_id: str, rid: str
+) -> str:
+    """The carry-forward reason for a row whose persisted return heads DONE in this run or its `resumed_from` lineage, whatever the state of its writes, else "".
+
+    A DONE reply is finished work: the row is not an unfinished row a later stage must be ordered to
+    re-run. A row with no DONE reply, or an unreadable record, stays unreasoned and the drop guard refuses it."""
+    done_run = ""
+    if run_id and safe_id(run_id):
+        try:
+            text = (row_returns.read(record_dir(root, run_id)).get(rid) or {}).get("text") or ""
+        except (ValueError, OSError):
+            text = ""
+        head = row_returns._STATUS_RE.search(text)
+        if head is not None and head.group(1).upper() == "DONE":
+            done_run = run_id
+    done_run = done_run or _lineage_done_run(root, record, snap, rid)
+    return f"returned DONE in run {done_run}; finished, carried forward, not re-run" if done_run else ""
 
 
 def _lineage_done_run(root: Path, record: Path, snap: Optional[resume_snapshot.Snapshot], rid: str) -> str:

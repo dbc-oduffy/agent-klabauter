@@ -17,6 +17,7 @@ from typing import Iterator, Mapping, Optional, Sequence
 FOREIGN_HUNK_UNPRODUCED = "foreign-hunk-unproduced"
 UNATTRIBUTABLE_LINES = "all (provenance unreadable)"
 UNKNOWN_OWNER = "unknown"
+FOREIGN_OWNER_UNDETERMINED = "foreign-owner-undetermined"
 NO_BASELINE_OWNER = "no-write-baseline"
 
 
@@ -598,7 +599,7 @@ def landable_under_hold(
 
 def peer_split(
     root: Path, run_id: str, paths: Sequence[str], *, own_plan: Optional[str] = None,
-    untouched: Optional[list] = None,
+    untouched: Optional[list] = None, undetermined: Optional[list] = None,
 ) -> tuple:
     """`(split, unsettled)` over `paths` the run declares. `split[path] = {"blob", "owner", "lines"}`: the sha
     of HEAD plus only the run's own hunks, for a path whose worktree bytes also carry hunks outside the run's
@@ -606,11 +607,12 @@ def peer_split(
     a path carrying a peer's hunks (or whose provenance is unreadable while a peer co-declares it) that cannot
     be split, naming the probable owner run. A path with no peer evidence appears in neither, nor does a
     declared path the run never rewrote (`untouched_declared`); a list passed as `untouched` receives those
-    paths. Zero spawn; never raises."""
+    paths. A list passed as `undetermined` receives each path whose recorded baseline could not be read
+    against its bytes and that no run owns: the caller must not treat it as own. Zero spawn; never raises."""
     from coordinator_core.ops.dispatch_emit import halted_hold_release
 
     with invariants_scope(root, run_id), halted_hold_release.release_scope():  # one scope: the owner scan and the halted-holder scan share each run's records
-        return _peer_split(Path(root), run_id, paths, own_plan, untouched)
+        return _peer_split(Path(root), run_id, paths, own_plan, untouched, undetermined)
 
 
 def untouched_declared(root: Path, run_id: str, paths: Sequence[str]) -> list:
@@ -666,6 +668,7 @@ def _never_rewritten(root: Path, run_id: str, path: str) -> bool:
 
 def _peer_split(
     root: Path, run_id: str, paths: Sequence[str], own_plan: Optional[str], untouched: Optional[list] = None,
+    undetermined: Optional[list] = None,
 ) -> tuple:
     split: dict = {}
     unsettled: dict = {}
@@ -678,7 +681,7 @@ def _peer_split(
         pass
     token = _OWNER_BATCH.set({"paths": frozenset(batch), "holds": None, "halted": None})
     try:
-        _peer_split_paths(root, run_id, paths, own_plan, untouched, split, unsettled)
+        _peer_split_paths(root, run_id, paths, own_plan, untouched, split, unsettled, undetermined)
     finally:
         _OWNER_BATCH.reset(token)
     return split, unsettled
@@ -686,7 +689,7 @@ def _peer_split(
 
 def _peer_split_paths(
     root: Path, run_id: str, paths: Sequence[str], own_plan: Optional[str], untouched: Optional[list],
-    split: dict, unsettled: dict,
+    split: dict, unsettled: dict, undetermined: Optional[list] = None,
 ) -> None:
     for raw in paths:
         path = str(raw or "").replace("\\", "/")
@@ -698,8 +701,8 @@ def _peer_split_paths(
             continue
         try:
             bad, own, head_bytes = _unproduced(root, run_id, path)
-        except Exception:  # noqa: BLE001 -- unreadable provenance names a peer only when one co-declares the path
-            owner = _peer_owner(root, run_id, own_plan, path)
+        except Exception as exc:  # noqa: BLE001 -- unreadable provenance names a peer only when one co-declares the path
+            owner = _peer_owner(root, run_id, own_plan, path) or _parked_holder(root, run_id, own_plan, path)
             if owner is not None and not _may_name_owner(root, owner, path):
                 owner = None
             if owner is not None and not _own_chain(root, run_id, owner):
@@ -708,6 +711,11 @@ def _peer_split_paths(
                     split[path] = {"blob": attributed[0], "owner": owner, "lines": attributed[1]}
                 else:
                     unsettled[path] = {"owner": owner, "lines": UNATTRIBUTABLE_LINES}
+            elif owner is None and undetermined is not None and path not in undetermined and (
+                not isinstance(exc, NoWriteBaseline) and _baseline_names(root, run_id, path)
+                and not (_predecessor_measured(root, run_id, path) or _is_run_own_artifact(root, run_id, path))
+            ):
+                undetermined.append(path)
             continue
         if not bad:
             continue
@@ -733,6 +741,15 @@ def _peer_split_paths(
             split[path] = {"blob": blob, "owner": owner, "lines": lines}
         else:
             unsettled[path] = {"owner": owner, "lines": lines}
+
+
+def _baseline_names(root: Path, run_id: str, path: str) -> bool:
+    """The run's write baseline records `path`, or cannot be read: either way provenance for it was owed."""
+    try:
+        base = _inv(root, run_id).baseline()
+        return base is not None and path in base
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _own_chain(root: Path, run_id: str, owner: str) -> bool:
@@ -772,6 +789,30 @@ def _peer_owner(root: Path, run_id: str, own_plan: Optional[str], path: str) -> 
     """First co-declaring peer run holding `path` against `run_id`, else the halted run withholding it, else None."""
     owners = _owners(root, run_id, path, own_plan)
     return owners[0] if owners else _halted_holder(root, run_id, own_plan, path)
+
+
+def _parked_holder(root: Path, run_id: str, own_plan: Optional[str], path: str) -> Optional[str]:
+    """An unlanded, not-halted peer run (not `run_id`'s chain) whose kept blobs carry a hunk for `path` that
+    sits in the worktree file, else None. Read-only; None when the scan cannot be read."""
+    try:
+        from coordinator_core.ops import warp_run_deliverable
+        from coordinator_core.ops.dispatch_emit import sibling_claims
+
+        batch = _OWNER_BATCH.get()
+        if batch is not None and batch.get("unlanded") is not None:
+            unlanded = batch["unlanded"]
+        else:
+            unlanded = list(sibling_claims._unlanded_run_ids(root, run_id, own_plan))
+            if batch is not None:
+                batch["unlanded"] = unlanded
+        for rid in unlanded:
+            if warp_run_deliverable._halted(root, rid) or _own_chain(root, run_id, rid):
+                continue
+            if path in _inv(root, run_id).kept(rid) and peer_hunks_present(root, rid, path):
+                return str(rid)
+        return None
+    except Exception:  # noqa: BLE001 -- an unreadable scan names no parked holder
+        return None
 
 
 def _owners(root: Path, run_id: str, path: str, own_plan: Optional[str]) -> list:

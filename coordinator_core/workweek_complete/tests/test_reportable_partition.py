@@ -100,16 +100,26 @@ def test_tier3_no_recommendation_points_stay_asked(operator_env) -> None:
     exit_code, envelope = brief(env=operator_env, conclude=True)
     assert exit_code == 0, envelope
     ids = {p["id"] for p in envelope["judgment_points"]}
+    assert "jp_step1c_pm_recollection_match" not in ids
     for tier3_id in (
         "jp_step7_5_staff_eng_fire_discretion",
         "jp_step8_5_loe_high_water",
         "jp_step9_editorial_bucketing",
         "jp_step10_semver_judgment",
-        "jp_step1c_pm_recollection_match",
         "jp_step9_pm_release_notes_gate",
         "jp_step10_5_gh_release_publish",
     ):
         assert tier3_id in ids
+
+
+def test_catch_up_envelope_lacks_recollection_judgment_keeps_release_points(
+    operator_env,
+) -> None:
+    exit_code, envelope = brief(env=operator_env, catch_up=True)
+    assert exit_code == 0, envelope
+    ids = {p["id"] for p in envelope["judgment_points"]}
+    assert "jp_step1c_pm_recollection_match" not in ids
+    assert "jp_step7_5_staff_eng_fire_discretion" in ids
 
 
 def test_semver_point_with_recommendation_stays_in_judgment_points() -> None:

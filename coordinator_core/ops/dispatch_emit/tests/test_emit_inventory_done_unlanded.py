@@ -37,7 +37,11 @@ def _fixture(tmp_path: Path) -> Path:
         _chunk("F1", "src/f1.py"),
     ]
     plan = tmp_path / "docs" / "plans" / "a.md"
-    plan.write_text(_plan_text(rows), encoding="utf-8")
+    plan.write_text("---\nsizing_object: state/sizings/a.yaml\n---\n" + _plan_text(rows), encoding="utf-8")
+    (tmp_path / "state" / "sizings").mkdir(parents=True)
+    (tmp_path / "state" / "sizings" / "a.yaml").write_text(
+        "plan: docs/plans/a.md\nestimate:\n  tshirt: M\n", encoding="utf-8"
+    )
     (tmp_path / "src" / "n1.py").write_text("x\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "seed")

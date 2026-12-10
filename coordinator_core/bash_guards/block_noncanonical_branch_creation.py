@@ -166,7 +166,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -403,13 +402,9 @@ def _normalize_origin(url: str) -> str:
 
 def _origin_url(path: str) -> str:
     try:
-        out = subprocess.run(
-            ["git", "-C", path, "config", "--get", "remote.origin.url"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        from coordinator_core.git.run import run_git
+
+        out = run_git(["-C", path, "config", "--get", "remote.origin.url"], timeout=5)
         return out.stdout.strip() if out.returncode == 0 else ""
     except Exception:  # noqa: BLE001
         return ""

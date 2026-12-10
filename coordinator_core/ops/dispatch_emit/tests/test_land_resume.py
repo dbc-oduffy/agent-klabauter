@@ -10,8 +10,11 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_resume as lr
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.warm import breadcrumb
 from pathlib import Path
+
+_REAL_CHECKOUT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture
@@ -21,6 +24,14 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 PARAMS = {"root": "R", "mode": "product"}
+
+
+@pytest.fixture(autouse=True)
+def _root_r_is_a_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    checkout = tmp_path / "R"
+    assert not checkout.resolve().is_relative_to(_REAL_CHECKOUT)
+    write_checkout_head(checkout)
+    monkeypatch.setitem(PARAMS, "root", str(checkout))
 
 
 def test_queue_dir_under_runtime_base(root, tmp_path: Path) -> None:
@@ -34,7 +45,7 @@ def test_enqueue_creates_one_entry_with_fields(root) -> None:
     assert entry["params"] == PARAMS
     assert entry["attempts"] == 1
     assert entry["last_leg"] == "land_run.commit"
-    assert entry["repo_root"] == "R"
+    assert entry["repo_root"] == PARAMS["root"]
     assert "enqueued_at" in entry
 
 
@@ -227,3 +238,95 @@ def test_a_bump_without_legs_keeps_the_recorded_ones_and_a_plain_entry_has_none(
     lr.enqueue(root, "run-1", PARAMS, "a", 0.0, {"reach_gate": {"key": "k"}})
     lr.enqueue(root, "run-1", PARAMS, "b")
     assert lr.load(root, "run-1")["completed_legs"] == {"reach_gate": {"key": "k"}}
+
+
+def _malformed(root, run_id: str, repo_root: str) -> None:
+    assert lr.enqueue(root, run_id, {"root": repo_root, "mode": "product"}, "x")
+    path = lr.queue_dir(root) / (run_id + lr.PENDING_SUFFIX)
+    entry = lr.read_entry(path)
+    entry["attempts"] = "x"
+    lr._write(path, entry)
+
+
+def _hold(checkout: Path) -> None:
+    marker = checkout / ".coordinator-local" / "automatic-recovery.hold"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("held\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", ["held", "missing", "relative"])
+def test_a_parked_entry_never_expires_while_parked_and_ages_again_when_the_root_returns(root, tmp_path, state) -> None:
+    checkout = tmp_path / "R"
+    repo_root = {"held": str(checkout), "missing": str(tmp_path / "unmounted"), "relative": "R"}[state]
+    _malformed(root, "run-1", repo_root)
+    if state == "held":
+        _hold(checkout)
+    assert lr.next_due(root, time.time()) is None
+    pending = lr.queue_dir(root) / "run-1.json"
+    assert pending.exists() and not (lr.queue_dir(root) / "run-1.done").exists()
+    if state == "held":
+        (checkout / ".coordinator-local" / "automatic-recovery.hold").unlink()
+    elif state == "missing":
+        assert not (tmp_path / "unmounted").resolve().is_relative_to(_REAL_CHECKOUT)
+        write_checkout_head(tmp_path / "unmounted")
+    else:
+        return
+    assert lr.next_due(root, time.time()) is None
+    done = lr.queue_dir(root) / "run-1.done"
+    assert done.exists() and lr.read_entry(done)["outcome"] == lr.OUTCOME_EXPIRED
+
+
+def test_a_parked_notice_is_one_claimed_rewrite_that_leaves_the_entry_pending_and_logged(root, tmp_path) -> None:
+    missing = str(tmp_path / "unmounted")
+    assert lr.enqueue(root, "run-1", {"root": missing, "mode": "product"}, "x")
+    assert lr.next_due(root, time.time()) is None
+    assert lr.next_due(root, time.time()) is None
+    queue = lr.queue_dir(root)
+    assert (queue / "run-1.json").exists() and not (queue / "run-1.claimed").exists()
+    log = (queue / lr.LOG_FILENAME).read_text(encoding="utf-8")
+    assert log.count("state=held") == 1 and lr.PARKED_NOTE in log
+    assert not Path(missing).exists()
+
+
+def test_a_failed_parked_notice_is_logged_and_the_entry_returns_to_pending(root, tmp_path, monkeypatch) -> None:
+    assert lr.enqueue(root, "run-1", {"root": str(tmp_path / "unmounted"), "mode": "product"}, "x")
+    monkeypatch.setattr(lr, "_write", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    assert lr.next_due(root, time.time()) is None
+    queue = lr.queue_dir(root)
+    assert (queue / "run-1.json").exists() and not (queue / "run-1.claimed").exists()
+    assert "notice-failed=OSError" in (queue / lr.LOG_FILENAME).read_text(encoding="utf-8")
+
+
+def test_a_scan_checks_each_distinct_root_once(root, tmp_path, monkeypatch) -> None:
+    missing = str(tmp_path / "unmounted")
+    for index in range(3):
+        assert lr.enqueue(root, "run-%d" % index, {"root": missing, "mode": "product"}, "x")
+    calls: list = []
+    monkeypatch.setattr(lr, "repo_root_is_checkout", lambda value: calls.append(value) or False)
+    assert lr.next_due(root, time.time()) is None
+    assert calls == [missing]
+
+
+def test_an_empty_root_entry_whose_only_halt_record_sits_in_a_held_repo_is_requeued_not_failed(root, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.dispatch_emit import land_leg_record
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.warm import server
+
+    held = tmp_path / "held-repo"
+    write_checkout_head(held)
+    record = record_dir(held, "run-e") / land_leg_record.FILE_NAME
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{}", encoding="utf-8")
+    _hold(held)
+    params = {"root": "", "mode": "product"}
+    assert lr.enqueue(None, "run-e", params, "x")
+    claimed = lr.next_due(None, time.time())
+    assert claimed is not None
+
+    ctx = SimpleNamespace(served_repos=lambda: [held], _pool_dispatch=lambda request: pytest.fail("held"))
+    ctx._land_resume_repo = lambda entry: server._ServerContext._land_resume_repo(ctx, entry)
+    server._ServerContext._land_resume_attempt(ctx, lr, lr.read_entry(claimed))
+    queue = lr.queue_dir(None)
+    assert (queue / "run-e.json").exists() and not (queue / "run-e.done").exists()

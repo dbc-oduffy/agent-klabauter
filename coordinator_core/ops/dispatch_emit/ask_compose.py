@@ -430,6 +430,12 @@ def _invoke() -> str:
     return settings_bin_cmd("coordinator-invoke")
 
 
+#: trap: the harness approves a compound command part by part, so a headless child halts on the op part.
+_SINGLE_COMMAND = (
+    "Issue it as one single command, never chained with `;`, `&&` or `|` and never after a `cd` or `Set-Location`."
+)
+
+
 def _sizing_assemble_cmd() -> str:
     return settings_bin_cmd("sizing-assemble")
 
@@ -639,6 +645,10 @@ _DEFAULT_STAGE_FLOOR = 100
 _STAGE_FLOOR: contextvars.ContextVar[int] = contextvars.ContextVar("ask_stage_floor", default=_DEFAULT_STAGE_FLOOR)
 #: Descending floors the over-cap tier recomposes at, after the default floor overflowed the runner cap.
 _OVERFLOW_STAGE_FLOORS = (300, 150)
+#: invariant: the degrade pass's literal-run floor stays above a compact-staging pointer (~40 bytes), or staging nets no cut.
+_DEGRADE_STAGE_FLOOR = 64
+_DEGRADE_RESIDUAL_MIN_BODY_BYTES = 120
+_DEGRADED: contextvars.ContextVar[bool] = contextvars.ContextVar("ask_degraded", default=False)
 
 
 class _OverCap(AskComposeRefused):
@@ -689,6 +699,25 @@ def _stage_expr(expr: str, name: str, stager: Optional[Stager] = None) -> str:
     )
 
 
+def _degraded_compose(fn: Callable[..., str], args: tuple, kwargs: dict[str, Any]) -> str:
+    """``fn`` recomposed once with every stageable body a file reference: the degrade floor and a forced residual-run pass.
+
+    Requires ``staged_out`` in ``kwargs``. Re-raises `_OverCap` when the degraded script is still over the runner cap; the sink is left as it was on entry then."""
+    sink = kwargs["staged_out"]
+    before = dict(sink)
+    floor_token = _STAGE_FLOOR.set(_DEGRADE_STAGE_FLOOR)
+    degraded_token = _DEGRADED.set(True)
+    try:
+        return fn(*args, **kwargs)
+    except _OverCap:
+        sink.clear()
+        sink.update(before)
+        raise
+    finally:
+        _DEGRADED.reset(degraded_token)
+        _STAGE_FLOOR.reset(floor_token)
+
+
 def _overflow_tier(fn: Callable[..., str]) -> Callable[..., str]:
     @functools.wraps(fn)
     def inner(*args: Any, **kwargs: Any) -> str:
@@ -715,7 +744,7 @@ def _overflow_tier(fn: Callable[..., str]) -> Callable[..., str]:
                     if next_floor != floors[-1]:
                         continue
                     if best is None:
-                        raise
+                        return _degraded_compose(fn, args, kwargs)
                 else:
                     if best is None or len(deliver_script(script).encode("utf-8")) <= best[0]:
                         return script
@@ -2557,10 +2586,14 @@ RUN_OWNED_COLLECTION_HALT = RUN_OWNED_COLLECTION_CAUSE
 #: Zero-run causes the host leg already re-ran in place once (`test_leg_run._RETRY_ZERO_CAUSES`); one that survives
 #: it goes to the fix leg and a re-run, never to a halt.
 _HOST_RERUN_CAUSES = (ZERO_RUN_COLLECTION, ZERO_RUN_EMPTY, ZERO_RUN_PROCESS_ERROR)
-#: JS predicate: a zero-run verdict whose cause a fix leg can change (own_delta_missing, a run-owned collection
-#: failure, or a `test_infra_failure` the host did not mark `fixable: false`).
+#: Mirrors `co_tenant_owner.CAUSE_OWN_FOOTPRINT_UNWRITTEN`: a missing symbol whose path is in the run's own footprint
+#: and unwritten; keep equal.
+OWN_FOOTPRINT_UNWRITTEN_CAUSE = "own_footprint_unwritten"
+#: JS predicate: a zero-run verdict whose cause a fix leg can change (own_delta_missing, an own-footprint path not yet
+#: written, a run-owned collection failure, or a `test_infra_failure` the host did not mark `fixable: false`).
 _INFRA_FIXABLE_JS = (
     "((_v) => { const _c = _v?.zero_run_cause; return _c === 'own_delta_missing' || _c === "
+    + json.dumps(OWN_FOOTPRINT_UNWRITTEN_CAUSE) + " || _c === "
     + json.dumps(RUN_OWNED_COLLECTION_CAUSE)
     + " || " + json.dumps(list(_HOST_RERUN_CAUSES)) + ".includes(_c)"
     + " || (_c === 'test_infra_failure' && _v?.test_infra_failure?.fixable !== false); })"
@@ -2568,7 +2601,8 @@ _INFRA_FIXABLE_JS = (
 #: JS predicate: a zero-run verdict the in-run recovery acts on: the fixable causes, plus a stale-target
 #: `test_infra_failure` the recovery re-derives once.
 _INFRA_RECOVERABLE_JS = (
-    "((_v) => ['own_delta_missing', " + json.dumps(RUN_OWNED_COLLECTION_CAUSE) + ", 'test_infra_failure', "
+    "((_v) => ['own_delta_missing', " + json.dumps(OWN_FOOTPRINT_UNWRITTEN_CAUSE) + ", "
+    + json.dumps(RUN_OWNED_COLLECTION_CAUSE) + ", 'test_infra_failure', "
     + ", ".join(json.dumps(c) for c in _HOST_RERUN_CAUSES) + "].includes(_v?.zero_run_cause))"
 )
 #: JS predicate on a verdict's detail: the clean mirror pool was busy, a wait the leg re-runs with no fix leg.
@@ -2657,6 +2691,8 @@ def _test_instruction_js(
             "until they end; then re-run). "
             "On a `co_tenant_dependency: {...}` line, return `zero_run_cause` set to its `parked` or `cause` value "
             "and `co_tenant` set to the parsed object. "
+            f"On an `{OWN_FOOTPRINT_UNWRITTEN_CAUSE}: {{...}}` line, return `zero_run_cause` `{OWN_FOOTPRINT_UNWRITTEN_CAUSE}` "
+            "and `co_tenant` set to the parsed object. "
             "On an `own_delta_missing:` line, return `zero_run_cause` `own_delta_missing` and name the run and "
             "path it carries; never call it a peer's work. "
             f"On a `run-owned collection failure: <path>` detail, return `zero_run_cause` `{RUN_OWNED_COLLECTION_CAUSE}` "
@@ -2705,6 +2741,7 @@ _USAGE_LIMIT_RESET_RE = (
 )
 HALT_USAGE_LIMIT = "usage_limit"
 HALT_STAGE_AGENT_REFUSED = "stage_agent_refused"
+HALT_EXECUTOR_NULL_REPLY = "executor_null_reply"
 HALT_FAMILY_CLI_FAILURE = "family_cli_failure"
 HALT_CRITERION_NOT_MET = "criterion_not_met"
 HALT_DELIVERY_FAIL = "delivery_fail"
@@ -3013,7 +3050,7 @@ def _review_blocked_halt_js(
 
 
 _REVIEW_RECOVER_JS = r"""
-  let _selfCorrection = null; let _foreignReds = []; let _foreignCorrection = null;
+  let _selfCorrection = null; let _foreignReds = []; let _foreignCorrection = null; const _infraAdmitted = [];
   __CLASSIFY__
   __PROGRESSED__
   __FLAKES__
@@ -3024,10 +3061,26 @@ _REVIEW_RECOVER_JS = r"""
   const _reverifyLeg = (idsText, fpText, slicesText) => __REVERIFYCALL__;
   const _infraFixable = (v) => !!v && typeof v === 'object' && v.tests_run === 0 && __INFRAFIXABLE__(v);
   const _infraFix = async (v) => {
-    const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
+    const footprint = [...new Set([...(_manifest?.review_declared_paths ?? []), ..._infraAdmitted].map(_hfPosix))];
     const detail = [v.reverify_error, v.detail, v.first_setup_error, v.summary].find((x) => typeof x === 'string' && x.trim()) ?? 'ran zero tests';
     if (__MIRRORBUSY__(v)) return true;
-    const gapsText = JSON.stringify([String(v.zero_run_cause) + ': ' + String(detail).trim().split('\n')[0].slice(0, 300)]);
+    const _ofc = (v.zero_run_cause === __OWNFPCAUSE__ && v.co_tenant && typeof v.co_tenant === 'object') ? v.co_tenant : null;
+    const gapsText = JSON.stringify([_ofc
+      ? __OWNFPCAUSE__ + ': write ' + String(_ofc.symbol ?? 'the needed symbol') + ' into ' + String(_ofc.path ?? _ofc.module ?? 'the footprint path')
+      : String(v.zero_run_cause) + ': ' + String(detail).trim().split('\n')[0].slice(0, 300)]);
+    const _ofcPath = (_ofc && typeof _ofc.path === 'string') ? _hfPosix(_ofc.path) : '';
+    if (_ofcPath && !footprint.includes(_ofcPath) && typeof _planRel === 'string' && _planRel) {
+      const admitSet = [_ofcPath]; const admitPaths = JSON.stringify(admitSet); const admitN = 'fp' + (_infraAdmitted.length + 1);
+      const admitTitle = ('Own footprint: write ' + String(_ofc.symbol ?? 'the needed symbol') + ' into ' + _ofcPath).slice(0, 160);
+      let ar = null;
+      try { ar = await __SCOPEADMITCALL__; }
+      catch (e) {
+        if (_usageHalted(e)) return false;
+        log('own-footprint admit leg threw: ' + String((e && e.message) ?? e));
+      }
+      if (_halted) return false;
+      if (ar && typeof ar === 'object' && ar.applied === true) { _infraAdmitted.push(_ofcPath); footprint.push(_ofcPath); log('own-footprint admit: added a plan row for ' + _ofcPath); }
+    }
     let r = null;
     try { r = await _fixLeg(gapsText, '[]', JSON.stringify(footprint)); }
     catch (e) {
@@ -3048,7 +3101,7 @@ _REVIEW_RECOVER_JS = r"""
       _infraSeen.push(_infraSig);
       if (!stale && !(await _infraFix(v))) return;
       if (_halted) return;
-      const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
+      const footprint = [...new Set([...(_manifest?.review_declared_paths ?? []), ..._infraAdmitted].map(_hfPosix))];
       const idsText = JSON.stringify(stale ? [] : (Array.isArray(_manifest?.test_targets) ? _manifest.test_targets : []));
       const fpText = JSON.stringify(footprint); const slicesText = '[]';
       let rv = null;
@@ -3260,7 +3313,7 @@ _REVIEW_RECOVER_JS = r"""
     };
     if (_reviewReused && !g.owned.length && !(Array.isArray(_reviewWave) ? _reviewWave : []).some((w) => w && __BLOCKED__)) return;
     if (!g.keys.length) { await _foreignRecover(); return; }
-    const footprint = [...new Set((_manifest?.review_declared_paths ?? []).map(_hfPosix))];
+    const footprint = [...new Set([...(_manifest?.review_declared_paths ?? []), ..._infraAdmitted].map(_hfPosix))];
     const inFp = (p) => footprint.some((f) => p === f || p.startsWith(f.replace(/\/+$/, '') + '/'));
     let status = 'exhausted'; let attempts = 0; const needs = []; const widened = [];
     let scopeAdmits = 0; let scopeOwners = null;
@@ -3561,6 +3614,7 @@ def _review_recover_js(
         .replace("__LEGSTALE__", _LEG_STALE_JS)
         .replace("__BLOCKED__", _BLOCKING_UNAPPLIED_JS)
         .replace("__FOREIGN__", FOREIGN_FIELD)
+        .replace("__OWNFPCAUSE__", json.dumps(OWN_FOOTPRINT_UNWRITTEN_CAUSE))
         .replace("__INFRAFIXABLE__", _INFRA_FIXABLE_JS)
         .replace("__MIRRORBUSY__", _INFRA_MIRROR_BUSY_JS)
         .replace("__INFRAFAULTIDS__", _LEG_INFRA_FAULT_IDS_JS)
@@ -3703,6 +3757,10 @@ TEST_LEG_OVER_BUDGET_HALT = "test_leg_over_budget"
 #: Mirrors `clean_overlay_verify.ZERO_RUN_TEST_INFRA` and `halted_record_eviction.TEST_INFRA_HALT`; keep equal.
 #: A 0-test verdict with this cause halts `test_infra_failure` and is never refired: a rerun repeats the cause.
 TEST_INFRA_CAUSE = "test_infra_failure"
+#: invariant: equals `landing_targeted_tests.ZERO_RUN_EXPORT_MISSING_IMPORTS`; the halt kind is its underscore form
+#: and is never in `_HOST_RERUN_CAUSES` (a rerun repeats the missing import).
+EXPORT_MISSING_IMPORTS_CAUSE = "export-missing-imports"
+EXPORT_MISSING_IMPORTS_HALT = "export_missing_imports"
 
 #: Ahead of the empty-verdict halt: a zero-run verdict a fix leg can change gets that leg, then the verify leg
 #: re-runs while the cause changes; the halt below sees the last verdict. Needs the review stage's
@@ -3755,6 +3813,7 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "const _rvWait = _rvCause === " + json.dumps(CO_TENANT_WAIT_CAUSE) + "; "
         "const _rvCycle = _rvCause === " + json.dumps(CO_TENANT_CYCLE_CAUSE) + "; "
         "const _rvUnowned = _rvCause === " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + "; "
+        "const _rvOwnFp = _rvCause === " + json.dumps(OWN_FOOTPRINT_UNWRITTEN_CAUSE) + "; "
         "const _rvCo = (_rvt.co_tenant && typeof _rvt.co_tenant === 'object') ? _rvt.co_tenant : {}; "
         "const _rvOwner = String(_rvCo.owner ?? 'an unattributed run'); "
         "const _rvInd = Array.isArray(_rvCo.indeterminate) ? _rvCo.indeterminate.map(String) : []; "
@@ -3766,7 +3825,9 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "const _rvSym = String(_rvCo.symbol ?? 'the needed symbol'); "
         "const _rvImp = String(_rvCo.importer ?? 'the importer'); "
         "_halted = { halted: " + json.dumps("test_verdict_empty") + ", run_id: _runId, "
-        "...(_testResult?.tests_run === 0 ? { halted: 'test_infra_failure' } : {}), "
+        "...(_testResult?.tests_run === 0 ? { halted: (_testResult?.zero_run_cause === "
+        + json.dumps(EXPORT_MISSING_IMPORTS_CAUSE) + " ? " + json.dumps(EXPORT_MISSING_IMPORTS_HALT)
+        + " : 'test_infra_failure') } : {}), "
         "failing: _rvFail, pre_existing: _rvPre, "
         "detail: (_testRan() "
         "? 'the test leg proved nothing: ' + " + _TEST_UNPROVEN_CAUSE_JS + " + '; the run did not pass its tests' "
@@ -3778,7 +3839,7 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "&& typeof _testResult?.import_error?.source_path === 'string') "
         "? 'Land the uncommitted ' + _testResult.import_error.source_path + ' first, then resume: ' "
         ": 'Resume to re-run the test leg: ') + " + _refire_js(sizing_rel) + " }; "
-        "if (_rvt.over_budget === true && ['error', 'errored'].includes(_rvt.status) && !_rvWait && !_rvCycle && !_rvUnowned "
+        "if (_rvt.over_budget === true && ['error', 'errored'].includes(_rvt.status) && !_rvWait && !_rvCycle && !_rvUnowned && !_rvOwnFp "
         "&& typeof _rvt.sidecar_path === 'string' && _rvt.sidecar_path.trim() "
         "&& !(Array.isArray(_rvt.failing_ids) && _rvt.failing_ids.some((x) => typeof x === 'string' && x.trim()))) "
         "{ _halted = { ..._halted, halted: " + json.dumps(TEST_LEG_OVER_BUDGET_HALT) + " }; } "
@@ -3796,6 +3857,12 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "+ (_rvSess.length ? '; pytest session: ' + _rvSess.join(', ') : '; the verdict carried no pytest session (argv, cwd, interpreter, exit code)'), "
         "next_action: 'Resolve the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
+        "if (_rvCause === " + json.dumps(EXPORT_MISSING_IMPORTS_CAUSE) + " && _rvt.tests_run === 0) { "
+        "const _emMods = (Array.isArray(_rvt.missing_imports) ? _rvt.missing_imports : "
+        "(typeof _rvt.missing_imports === 'string' ? [_rvt.missing_imports] : [])).map(String).filter((m) => m.trim()); "
+        "_halted = { ..._halted, halted: " + json.dumps(EXPORT_MISSING_IMPORTS_HALT) + ", "
+        "detail: 'engine defect: the clean export lacks ' + (_emMods.length ? _emMods.join(', ') : 'module(s) the collected tests import (the verdict named none)') + '; no test ran', "
+        "next_action: 'Fix the engine export so it carries the named modules (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvCause === " + json.dumps(ZERO_RUN_FOREIGN_DEPENDENCY) + " && _rvt.tests_run === 0) { "
         "const _fdSrc = (typeof _rvt.import_error?.source_path === 'string' && _rvt.import_error.source_path) ? _rvt.import_error.source_path : ''; "
         "_halted = { ..._halted, halted: " + json.dumps(FOREIGN_DEPENDENCY_HALT) + ", "
@@ -3816,16 +3883,19 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "_halted = { ..._halted, halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", "
         "detail: 'the test leg is indeterminate, not green: ' + (_smP.length ? _smP.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
         "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
-        "if (_rvWait || _rvCycle || _rvUnowned) { _halted = { ..._halted, halted: _rvCycle ? " + json.dumps(CO_TENANT_CYCLE_CAUSE)
+        "if (_rvWait || _rvCycle || _rvUnowned || _rvOwnFp) { _halted = { ..._halted, halted: _rvCycle ? " + json.dumps(CO_TENANT_CYCLE_CAUSE)
         + " : _rvWait ? " + json.dumps(CO_TENANT_WAIT_HALT)
         + " : " + json.dumps(CO_TENANT_UNOWNED_CAUSE) + ", "
         "detail: _rvCycle ? 'the live tree needs ' + _rvMod + ' from ' + _rvOwner + ', which waits on this run (cycle: ' "
         "+ _rvCyc.join(' -> ') + '); the run did not run its tests' : _rvWait ? 'the test leg parked behind ' + _rvOwner + ', which owns ' + _rvMod "
         "+ ' that the live tree needs; the run did not run its tests' "
+        ": _rvOwnFp ? 'the live tree needs ' + _rvSym + ' from ' + String(_rvCo.path ?? _rvMod) + ', a path in this run\\'s own footprint that the fix leg did not supply (imported by ' + _rvImp "
+        "+ '); the run did not run its tests' + (_rvCo.not_permitted ? '; write not permitted: ' + String(_rvCo.not_permitted) : '') "
         ": 'the live tree needs ' + _rvSym + ' from ' + _rvMod + ' (imported by ' + _rvImp "
-        "+ '), ' + _rvHold + '; the run did not run its tests', "
+        "+ '), ' + _rvHold + '; the run did not run its tests' + (_rvCo.not_permitted ? '; write not permitted: ' + String(_rvCo.not_permitted) : ''), "
         "next_action: _rvCycle ? 'Joint-land the cycle: ' + String(_rvCo.remedy ?? ('coordinator-invoke dispatch.land_run ' "
         "+ JSON.stringify({ joint: _rvCyc }))) : _rvWait ? 'the engine refires ' + _rvOwner + ' first, then this run (stranded-wait sweep)' "
+        ": _rvOwnFp ? 'Write ' + _rvSym + ' into ' + String(_rvCo.path ?? _rvMod) + ' (it is in this run\\'s footprint), then ' + " + _refire_js(sizing_rel) + " "
         ": (_rvCo.remedy ? 'Land the claimant runs with this run (dispatch.land_run closure_of): ' + String(_rvCo.remedy) + '; then ' + " + _refire_js(sizing_rel) + " "
         ": 'Land the needed symbol or drop the import: ' + _rvSym + ' in ' + _rvMod + ', imported by ' + _rvImp "
         "+ ' (' + _rvHoldShort + '); then ' + " + _refire_js(sizing_rel) + ") }; } }"
@@ -3957,6 +4027,22 @@ def _wave_tests_green_js(
     )
 
 
+#: trap: kept module-level; inside a function returning it, test_no_mechanical_halt_reaches_em reads an emitting site.
+_EXEC_NULL_REPLY_JS = (
+    "  function _nullReply(r) { return r == null || (typeof r === 'string' && r.trim() === ''); }\n"
+    "  async function _execRetryNull(id, call) {\n"
+    "    let r = await call();\n"
+    "    if (!_nullReply(r)) return r;\n"
+    "    r = await call();\n"
+    "    if (!_nullReply(r)) return r;\n"
+    "    const msg = 'the executor returned a null or empty reply twice on row ' + id;\n"
+    f"    if (!_halted) _halted = {{ halted: {_lit(HALT_EXECUTOR_NULL_REPLY)}, run_id: _runId, detail: msg, "
+    "next_action: msg + '; no permission was refused. A plain refire re-dispatches the row.' };\n"
+    "    return 'BLOCKED: ' + msg;\n"
+    "  }\n"
+)
+
+
 def _usage_limit_helper_js() -> str:
     """`_haltOnUsageLimit(e)`: a limit-shaped agent failure becomes a resumable `_halted`; any other error rethrows.
 
@@ -3995,6 +4081,7 @@ def _usage_limit_helper_js() -> str:
         "    _haltOnUsageLimit(e);\n"
         "    return true;\n"
         "  }\n"
+        + _EXEC_NULL_REPLY_JS
         + RECOVERED_COMMIT_HELPER_JS
         + STRUCTURED_REPLY_FAILURE_HELPER_JS
     )
@@ -6939,8 +7026,8 @@ def _prep_gate_act(repo_root: str, plan_params: str) -> tuple[str, ...]:
     return (
         f" As your very last act run `{_invoke()} {OP_PREP_GATE} '",
         plan_params,
-        f"'{_repo_flag(repo_root)}` once as its own Bash call and return its JSON reply's `verdict` as prep_verdict "
-        "and `message` as prep_message verbatim. Commit nothing.",
+        f"'{_repo_flag(repo_root)}` once as its own Bash call. {_SINGLE_COMMAND} Return its JSON reply's `verdict` as "
+        "prep_verdict and `message` as prep_message verbatim. Commit nothing.",
     )
 
 
@@ -7766,7 +7853,7 @@ def compose_ask_script(
         return (
             f" {EMIT_RELAY_AUTHORITY} On an M+ or roadmap arm with a null halt, also run `{_invoke()} dispatch.emit '",
             params,
-            "'` once, passing exactly that JSON object with no key added, dropped or renamed, and return path and run_id from its JSON reply verbatim as chain_emit ({error: <its text>} on failure); on any other arm none.",
+            f"'` once, passing exactly that JSON object with no key added, dropped or renamed. {_SINGLE_COMMAND} Return path and run_id from its JSON reply verbatim as chain_emit ({{error: <its text>}} on failure); on any other arm none.",
         )
 
     def _chain_emit_params(sizing_js: str) -> str:
@@ -9643,6 +9730,14 @@ def compose_ask_script(
         "{ _emptyStageResume = true; _allLanded = true; _xsTail = true; }"
     )
     b.append(
+        "  if (!_manifest.error && !(_manifest.rows ?? []).length && !(_manifest.owed ?? []).length "
+        "&& !(_manifest.gated ?? []).length && !_allLanded && !_resumeLedger "
+        "&& (_manifest.dropped_rows ?? []).length "
+        "&& (_manifest.dropped_rows ?? []).every((d) => /^(?:credited by workflow\\.revise|em-discharged)(?![\\w-])/.test(String(d?.reason ?? ''))) "
+        "&& (_manifest.remaining_rows ?? []).every((r) => /^em-discharged(?![\\w-])/.test(String(r?.detail ?? '')))) "
+        "{ _allLanded = true; _xsTail = true; }"
+    )
+    b.append(
         f"  if (_manifest.error && /^(?:stage refused: )?{STAGE_REFUSAL_PREFIX}/.test(String(_manifest.error))) {{ _halted = {{ "
         f"halted: {_lit(HALT_DESIGN_REVIEW)}, kind: {_lit(HALT_DESIGN_REVIEW)}, reason: String(_manifest.error), "
         f"board_url: _gate?.{DESIGN_ROUTE_KEY}?.board?.url ?? null, {DESIGN_ROUTE_KEY}: _gate?.{DESIGN_ROUTE_KEY} ?? null, "
@@ -9872,9 +9967,9 @@ def compose_ask_script(
     routed_arm = f"r.route ? {_routed_row_js(work_label, exec_phase)} : " if routed else ""
     kept_cond = "true" if review_only else "r.kept_from"
     b.append(
-        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
+        f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
         f"{{ label: {work_label} + r.id, phase: {exec_phase}, "
-        f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }})), "
+        f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }}))), "
         "{ title: r.id, paths: r.writes ?? [], declared: r.writes ?? [] });"
     )
     b.append("  };")
@@ -10024,9 +10119,10 @@ def compose_ask_script(
 
     review_text = _single_exit_review(
         [
+            #: invariant: review blocks never stage below the default floor, so the degrade floor does not reach them.
             _emit._unconst(
                 stage_literal_runs(block, "review-reverify" if title == REVERIFY_PHASE else "review-wave", stager,
-                    floor=_STAGE_FLOOR.get())
+                    floor=max(_STAGE_FLOOR.get(), _DEFAULT_STAGE_FLOOR))
                 if stager else block,
                 _REVIEW_RESULT_NAMES,
             )
@@ -11412,7 +11508,7 @@ def _chain_emit_agent_call(
         "js:" + json.dumps(f"Run `{_invoke()} dispatch.emit '"),
         "js:" + params,
         "js:" + json.dumps(
-            "'` once and return path and run_id from its JSON reply verbatim. When the command "
+            f"'` once. {_SINGLE_COMMAND} Return path and run_id from its JSON reply verbatim. When the command "
             "is denied or fails, return its error text in error, with path and run_id as empty strings. Commit nothing."
         ),
     )
@@ -11471,7 +11567,7 @@ def _chain_emit_start_lines(
         f"{head}\n\n{anchor}\n\n{EMIT_RELAY_AUTHORITY} ",
         f"Run `{_invoke()} dispatch.emit '",
         "js:" + abandon_params,
-        "'` once and return its JSON reply's error text in error when the command is denied or fails, "
+        f"'` once. {_SINGLE_COMMAND} Return its JSON reply's error text in error when the command is denied or fails, "
         "else empty strings for path and run_id. Commit nothing.",
     )
     abandon_agent_call = _agent(
@@ -12722,7 +12818,7 @@ def _finish_script(
     cap = _emit._WORKFLOW_SCRIPT_BYTE_CAP if runner_cap is None else runner_cap
     total = len(deliver_script(script).encode("utf-8"))
     stager = _ACTIVE_STAGER.get()
-    if total > _compose_size.ASK_SCRIPT_CEILING_BYTES and stager is not None:
+    if (total > _compose_size.ASK_SCRIPT_CEILING_BYTES or _DEGRADED.get()) and stager is not None:
         script = _hoist_invoke(_stage_residual_runs(unhoisted, stager))
         _SCAN_SLOT[:] = [None, None]
         script = _hoist_stage(script)
@@ -12756,7 +12852,8 @@ def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tu
     cuts = sorted(set(cuts))
     a = cuts[1] if lead_open and len(cuts) > 2 else cuts[0]
     b = cuts[-2] if tail_open and len(cuts) > 2 else cuts[-1]
-    if len(text[a:b].encode("utf-8")) < _RESIDUAL_MIN_BODY_BYTES:
+    floor = _DEGRADE_RESIDUAL_MIN_BODY_BYTES if _DEGRADED.get() else _RESIDUAL_MIN_BODY_BYTES
+    if len(text[a:b].encode("utf-8")) < floor:
         return None
     return a, b
 

@@ -1413,8 +1413,7 @@ def _land(
             own_blobs.pop(p, None)
     paths = paths + product + art_paths
     deleted = deleted + gone + art_deleted
-    artifact_paths = frozenset(artifacts.paths())
-    product_refused = [p for p in (*paths, *deleted) if not is_halt_record_path(p) and p not in artifact_paths]
+    product_refused = [p for p in (*paths, *deleted) if not is_halt_record_path(p)]
     if product_refused:
         for p in product_refused:
             withheld[p] = HALT_PRODUCT_REASON
@@ -1604,6 +1603,16 @@ def _land(
         extra_evicted = {"evicted": eviction.evicted, **({"unimportable": eviction.unimportable} if eviction.unimportable else {})}
     else:
         extra_evicted = {}
+    late_product = [p for p in (*paths, *deleted) if not is_halt_record_path(p)]
+    if late_product:
+        withheld.update({p: HALT_PRODUCT_REASON for p in late_product})
+        paths[:] = [p for p in paths if p not in late_product]
+        deleted = [p for p in deleted if p not in late_product]
+        product = [p for p in product if p not in late_product]
+        art_paths = [p for p in art_paths if p not in late_product]
+        for p in late_product:
+            own_blobs.pop(p, None)
+        message = compose_message(deleted)
     commit_params: dict = {"paths": paths, "message": message, "carry_stopped_runs": False, "drop_ignored": True}
     if deleted:
         commit_params["deleted_paths"] = deleted

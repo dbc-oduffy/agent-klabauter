@@ -6,14 +6,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
-from coordinator_core.git import commit
+from coordinator_core.git import checkin_attrs, commit
 from coordinator_core.git.git_dir import resolve_git_dir
 from coordinator_core.git.git_objects import flush_object_batch, object_batch, write_object
 from coordinator_core.git.git_state import head_sha, read_tree_spine
+from coordinator_core.git.scoped_changed import scoped_changed
 from coordinator_core.git.tree_spine import (
     _ABSENT,
     _rewrite_head_spine,
@@ -45,6 +47,18 @@ def _normalise(raw: str) -> str:
     if ".git" in (p.lower() for p in parts):
         raise MeasuredRevRefused(f"{raw!r} is inside .git")
     return rel
+
+
+def _partition_git_paths(paths: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`(kept, dropped_git)`: `paths` split once, a path with a `.git` part (any case) going to the
+    second list; every other path, malformed ones included, stays for `_normalise` to judge."""
+    from coordinator_core.ops.dispatch_emit.run_write_set import has_git_part
+
+    kept: list[str] = []
+    dropped: list[str] = []
+    for p in paths:
+        (dropped if has_git_part(p) else kept).append(p)
+    return kept, dropped
 
 
 def _blob_sha(data: bytes) -> str:
@@ -218,6 +232,28 @@ def _run_owning_root(root: Path, run_id: str) -> Path:
     return root
 
 
+def _clean_filtered_head_blobs(root: Path, blobs: Mapping[str, str]) -> set[str]:
+    """The `blobs` paths proven unchanged: worktree and index match HEAD, HEAD's entry is the recorded
+    blob, and HEAD did not move while this read. In-process (`scoped_changed`, `read_tree_spine`,
+    `head_sha`): no spawn and no filter run. Empty when any of it cannot be decided."""
+    base = head_sha(root, fresh=True)
+    paths = list(blobs)
+    status = scoped_changed(root, paths, (), ())
+    if status is None or base is None:
+        return set()
+    spine = read_tree_spine(root, paths)
+    if spine is None or head_sha(root, fresh=True) != base:
+        return set()
+    changed, untracked = status
+    clean = set()
+    for path in blobs.keys() - changed - set(untracked):
+        parent, _, leaf = path.rpartition("/")
+        entry = spine.get(parent, {}).get(leaf)
+        if entry is not None and entry[1] == blobs[path]:
+            clean.add(path)
+    return clean
+
+
 def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None = None) -> Dict[str, Any]:
     """Params `run_id`, `paths`; returns a dict keyed by `MEASURED_REV_KEYS`
     (`sha`, `base_sha`, `paths`, `removed`, `blobs`, `tree`) plus `reach_dirt`: tracked
@@ -237,7 +273,9 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     checked in; the test-reach scan still covers it. A withheld path and an untracked gitignored path are
     dropped from that union and never read. Raises `MeasuredRevRefused` for no HEAD, an unmeasurable test
     reach, a path outside the repo, a directory, glob or submodule path in `paths`, or an unsupported
-    checkin filter.
+    checkin filter. A requested path under a `filter.*.clean` driver reuses its HEAD blob and is listed in
+    `filtered_head` only when worktree, index and HEAD are proven unchanged; no HEAD entry, a dirty
+    worktree or a staged change refuses "clean filter requires a verified unchanged HEAD blob".
     `repo_root` defaults to the current directory."""
     root = Path(repo_root) if repo_root is not None else Path.cwd()
     # Trap: called for its ValueError on an unsafe run_id, so `_run_owning_root` never stats a path built from it.
@@ -248,7 +286,10 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     if base is None:
         raise MeasuredRevRefused("no HEAD commit to measure against")
     declared = _run_landing_paths(root, run_id)
-    rels = sorted({_normalise(p) for p in paths} | set(declared))
+    kept_paths, dropped_git = _partition_git_paths(paths)
+    if dropped_git:
+        print(f"measured_rev advisory: dropped .git path(s) from the measured set: {', '.join(dropped_git)}", file=sys.stderr)
+    rels = sorted({_normalise(p) for p in kept_paths} | set(declared))
     from coordinator_core.ops.dispatch_emit import land_deadline
     from coordinator_core.ops.dispatch_emit.landing_integrity import _cached_parse_finding
 
@@ -256,7 +297,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     if spine is None:
         raise MeasuredRevRefused("HEAD's tree spine could not be read")
     rels = _drop_unmeasurable(root, run_id, rels, spine)
-    requested = {_normalise(p) for p in paths}
+    requested = {_normalise(p) for p in kept_paths}
     skipped = _unchanged_from_base(root, [r for r in rels if r not in requested], spine)
     landing = rels
     rels = [r for r in rels if r not in skipped]
@@ -270,6 +311,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     blobs: Dict[str, str] = {}
     broken = []
     refused: list = []
+    filtered: dict[str, str] = {}
 
     def _record_entry(rel: str, head_entry: Any, sha: str) -> None:
         mode = head_entry[0] if head_entry is not None else commit._mode_for(root / rel)
@@ -307,7 +349,11 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
                 data = commit._checkin_bytes(root, rel, raw)
             except commit.FilterUnsupported as exc:
                 if _is_clean_driver(exc):
-                    raise MeasuredRevRefused(str(exc)) from exc
+                    if head_entry is None:
+                        raise MeasuredRevRefused(str(exc)) from exc
+                    filtered[rel] = head_entry[1]
+                    _record_entry(rel, head_entry, head_entry[1])
+                    continue
                 refused.append((rel, head_entry))
                 continue
             except OSError as exc:
@@ -326,6 +372,13 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
             for rel, head_entry in refused:
                 _record_entry(rel, head_entry, git_blobs[rel])
 
+        if filtered:
+            unproven = filtered.keys() - _clean_filtered_head_blobs(root, filtered)
+            if unproven or head_sha(root, fresh=True) != base:
+                raise MeasuredRevRefused(
+                    "clean filter requires a verified unchanged HEAD blob for: "
+                    + ", ".join(sorted(unproven or filtered.keys()))
+                )
         if broken:
             raise MeasuredRevRefused(
                 "measured-rev refused: py-unparseable: " + "; ".join(f"{f.path} {f.detail}" for f in broken)
@@ -341,15 +394,21 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
         who = f"{name} <{email}> {commit._stamp()}"
         body = f"tree {root_tree}\nparent {base}\nauthor {who}\ncommitter {who}\n\nmeasured-rev {run_id}\n"
         cand = write_object(gitdir, b"commit", body.encode("utf-8", "surrogateescape"))
-        from coordinator_core.ops.dispatch_emit.hunk_provenance import peer_split
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import FOREIGN_OWNER_UNDETERMINED, peer_split
 
         untouched: list = []
-        split, unsettled = peer_split(root, run_id, changed, untouched=untouched)
+        undetermined: list = []
+        split, unsettled = peer_split(root, run_id, changed, untouched=untouched, undetermined=undetermined)
         from coordinator_core.ops.dispatch_emit.unclaimed_dirt_stage import touched_own_split
 
         for p, e in touched_own_split(root, run_id, [c for c in changed if c not in split and c not in untouched]).items():
             split[p] = e
             unsettled.pop(p, None)
+        undetermined = sorted(p for p in undetermined if p not in split)
+        if undetermined:
+            raise MeasuredRevRefused(
+                f"{FOREIGN_OWNER_UNDETERMINED}: provenance of {', '.join(undetermined)} is unreadable and no run owns it"
+            )
         overlay_sha = None
         if split:
             tree = _rewrite_head_spine(
@@ -367,6 +426,10 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
         result["reach_dirt"] = foreign_dirt(root, reach_paths(root, seeds_for_landing(root, landing)), landing)
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable reach is a typed refusal, never a record without it
         raise MeasuredRevRefused(f"the landing set's test reach could not be measured: {exc}") from exc
+    if dropped_git:
+        result["dropped_git_paths"] = dropped_git
+    if filtered:
+        result["filtered_head"] = sorted(filtered)
     if split or unsettled:
         result["peer_hunks"] = {
             **{p: {"owner": e["owner"], "lines": e["lines"], "split": False} for p, e in unsettled.items()},
@@ -519,9 +582,10 @@ def _other_run_path(rel: str, own_run: str) -> bool:
 
 def measured_rev_drift(run_dir: Path, repo_root: Path, reread_deadline: float | None = None) -> list[str]:
     """Recorded paths whose worktree blob no longer matches the record, plus each `removed` path
-    that exists again. `[]` when `run_dir` holds no record. Hash-only: spawns nothing and reads
-    no object. A None bounded read of a path that still exists is re-read once under a second
-    bound (a dropped deadline is never an answer); only a path that read also
+    that exists again. `[]` when `run_dir` holds no record. Spawns nothing and never runs a filter: a
+    `filtered_head` path is rechecked in-process against worktree, index and HEAD
+    (`_clean_filtered_head_blobs`), every other path by worktree hash. A None bounded read of a path
+    that still exists is re-read once under a second bound (a dropped deadline is never an answer); only a path that read also
     cannot hash or stalls on raises `MeasureUnavailable` (an OSError, so fail-closed callers stay safe). A
     path gone from the worktree is drift. Raises OSError/ValueError on an unreadable or malformed record; callers fail closed."""
     record = Path(run_dir) / MEASURED_REV_RECORD
@@ -537,7 +601,16 @@ def measured_rev_drift(run_dir: Path, repo_root: Path, reread_deadline: float | 
     causes: dict[str, str] = {}
     per_wait = REREAD_DEADLINE_SECS if reread_deadline is None else reread_deadline
     spent = 0.0
+    filtered = {
+        p: blobs[p] for p in data.get("filtered_head") or []
+        if p in blobs and checkin_attrs.clean_filter_may_apply(root, p)
+    }
+    clean_filtered = _clean_filtered_head_blobs(root, filtered) if filtered else set()
     for p, sha in blobs.items():
+        if p in filtered:
+            if p not in clean_filtered:
+                drifted.append(p)
+            continue
         got = commit.checkin_blob_sha(root, p)
         if got is None and _other_run_path(p, Path(run_dir).name):
             continue

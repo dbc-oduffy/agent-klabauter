@@ -305,6 +305,17 @@ def _scenario(repo: Path, payload: dict, *, send_request: Callable[[], None], st
     return report
 
 
+def make_checkout(repo: Path) -> Path:
+    """Create `repo` as a minimal git checkout (`.git/HEAD`), the shape `drain.run` requires before it drains a root."""
+    if not str(repo).strip() or not Path(repo).is_absolute():
+        raise ValueError(f"make_checkout needs an absolute scratch path, got {str(repo)!r}")
+    if (repo / ".git" / "HEAD").exists():
+        raise ValueError(f"make_checkout refuses to overwrite an existing checkout at {repo}")
+    (repo / ".git").mkdir(parents=True, exist_ok=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    return repo
+
+
 def _bare_payload(repo: Path) -> dict:
     return {"tool_name": "Workflow", "session_id": _SESSION, "tool_use_id": "toolu_spool_drain_bench", "cwd": str(repo),
             "tool_input": {"name": "coordinator:engine-ask",
@@ -504,7 +515,7 @@ def main() -> int:
 
         scratch = make_managed_temp_dir(prefix="spool-drain-inproc-")
         try:
-            (scratch / "repo").mkdir()
+            make_checkout(scratch / "repo")
             with fixture_settings_home(scratch):
                 report = measure(scratch / "repo", idle_probe_s=args.idle_probe_s)
         finally:

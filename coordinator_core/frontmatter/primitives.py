@@ -1033,8 +1033,8 @@ def check_approved_body(file_text: str) -> tuple[str, str]:
     remedy = (
         'run `review-exec-auth-stamp restamp <plan> --by <reviewer> --reason <text>`'
         if status == 'executing'
-        else 'run `plan.reapprove_mechanical_tags` if only tag lines were added, else '
-        're-run plan review to re-approve'
+        else 'run `plan.reapprove_mechanical_tags` if only tag lines were added; after an '
+        'approving re-review run `plan.reapprove_reviewed_body`; else re-run plan review'
     )
     return (
         APPROVED_BODY_CHANGED,

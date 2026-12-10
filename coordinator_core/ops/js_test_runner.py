@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from coordinator_core.bash_guards._heavy_command_class import admit_before_spawn, register_spawn, release_spawn
 from coordinator_core.install import detect_test_cmd
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -26,6 +27,12 @@ ZERO_RUN_UNDECLARED = "test-runner-undeclared"
 MISSING_DECLARATION = (
     "no JS/TS test runner declared: set fast_test_cmd in coordinator.local.md or scripts.test in package.json"
 )
+
+#: `run`'s rc when admission refused the launch (EX_TEMPFAIL): a non-zero rc, so the leg reads red and names the reason.
+_NOT_ADMITTED_RC = 75
+
+#: Peak GiB `run` reserves for one JS test runner process tree.
+_ADMISSION_PEAK_GIB = 1.5
 
 _JS_SOURCE_RE = re.compile(r"\.[jt]sx?$")
 _PACKAGE_MANAGERS = ("npm", "pnpm", "yarn")
@@ -189,6 +196,9 @@ def run(argv: List[str], targets: List[str], cwd: Any, budget_s: float) -> Dict[
     env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
     env.update({"CI": "1", "NO_COLOR": "1"})
     group = {"start_new_session": True} if os.name == "posix" else {}
+    admission = admit_before_spawn("js-test-runner", _ADMISSION_PEAK_GIB)
+    if not admission.admitted:
+        return {"rc": _NOT_ADMITTED_RC, "stdout": "", "stderr": f"js runner not admitted: {admission.reason}", "argv": full}
     try:
         proc = subprocess.Popen(
             full, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -197,15 +207,19 @@ def run(argv: List[str], targets: List[str], cwd: Any, budget_s: float) -> Dict[
     except FileNotFoundError as exc:
         return {"rc": 127, "stdout": "", "stderr": str(exc), "argv": full}
     try:
-        stdout, stderr = proc.communicate(timeout=budget_s)
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
+        register_spawn(admission.key, admission.peak_gib, proc.pid)
         try:
-            out, _ = proc.communicate(timeout=5)
+            stdout, stderr = proc.communicate(timeout=budget_s)
         except subprocess.TimeoutExpired:
-            out = ""
-        return {"rc": 124, "stdout": out or "", "stderr": f"timed out after {budget_s}s", "argv": full}
-    return {"rc": proc.returncode, "stdout": stdout, "stderr": stderr, "argv": full}
+            _kill_tree(proc)
+            try:
+                out, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out = ""
+            return {"rc": 124, "stdout": out or "", "stderr": f"timed out after {budget_s}s", "argv": full}
+        return {"rc": proc.returncode, "stdout": stdout, "stderr": stderr, "argv": full}
+    finally:
+        release_spawn(admission.key, proc.pid)
 
 
 def _kill_tree(proc: "subprocess.Popen[str]") -> None:

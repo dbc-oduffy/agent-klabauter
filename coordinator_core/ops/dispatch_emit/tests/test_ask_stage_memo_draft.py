@@ -55,6 +55,16 @@ def _registered_receivers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_DRAFT, lambda to, dry_run: None)
 
 
+_PEERS = "coordinator_core.ops.dispatch_emit.memo_rows.live_peer_ids"
+MACHINE_A = "agent-klabauter-codex-machine-a-46.Machine-a"
+
+
+@pytest.fixture(autouse=True)
+def _no_live_peers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No live roster read unless a test names peers."""
+    monkeypatch.setattr(_PEERS, lambda: [])
+
+
 def test_unregistered_receiver_stages_no_draft_step_and_names_the_close_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(_DRAFT, lambda to, dry_run: {"rejection_class": "unknown_receiver"})
     reply = _stage(tmp_path, _plan())
@@ -159,6 +169,69 @@ def test_unregistered_dispatchable_memo_row_is_demoted_with_its_dependents(monke
     assert "M1" in reply["owed"][1]["detail"]
 
 
+def _refused_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_DRAFT, lambda to, dry_run: {"rejection_class": "unknown_receiver"})
+
+
+def test_short_handle_naming_one_live_peer_keeps_the_memo_row_dispatchable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _refused_unknown(monkeypatch)
+    monkeypatch.setattr(_PEERS, lambda: [MACHINE_A, "example-retrieval-repo-codex-rag-3.Machine-a"])
+    reply = _stage(tmp_path, _plan(extra="  memo_to: machine-a-46\n"))
+    assert {r["id"] for r in reply["rows"]} == {"C1", "M1"}
+    assert reply["owed"] == []
+
+
+def test_short_handle_with_the_box_suffix_resolves_on_that_box_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.memo_rows import short_peer_matches
+
+    peers = [MACHINE_A, "agent-klabauter-codex-machine-a-46.Other"]
+    assert short_peer_matches("machine-a-46.Machine-a", peers) == [MACHINE_A]
+    assert short_peer_matches("MACHINE-A-46", peers) == sorted(peers)
+    assert short_peer_matches("machine-a-4", peers) == []
+    assert short_peer_matches(MACHINE_A, peers) == [MACHINE_A]
+
+
+def test_ambiguous_short_handle_demotes_the_row_naming_every_candidate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _refused_unknown(monkeypatch)
+    other = "example-retrieval-repo-codex-machine-a-46.Mini"
+    monkeypatch.setattr(_PEERS, lambda: [MACHINE_A, other])
+    reply = _stage(tmp_path, _plan(extra="  memo_to: machine-a-46\n"))
+    assert [r["id"] for r in reply["rows"]] == ["C1"]
+    assert _owed(reply) == [("M1", "memo-send")]
+    detail = reply["owed"][0]["detail"]
+    assert MACHINE_A in detail and other in detail and "ambiguous" in detail
+    assert "no draft step staged" not in detail
+
+
+def test_unresolved_short_handle_stays_demoted_with_the_unknown_receiver_reason(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _refused_unknown(monkeypatch)
+    monkeypatch.setattr(_PEERS, lambda: [MACHINE_A])
+    reply = _stage(tmp_path, _plan(extra="  memo_to: ghost-9\n"))
+    assert [r["id"] for r in reply["rows"]] == ["C1"]
+    assert _owed(reply) == [("M1", "memo-send")]
+    assert "is unknown to the registry" in reply["owed"][0]["detail"]
+
+
+def test_a_registry_receiver_never_consults_the_peer_roster(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def boom():
+        raise AssertionError("roster read for a registered receiver")
+
+    monkeypatch.setattr(_PEERS, boom)
+    reply = _stage(tmp_path, _plan(extra="  memo_to: other-em\n"))
+    assert {r["id"] for r in reply["rows"]} == {"C1", "M1"}
+
+
 def test_draft_step_without_dependencies_stays_at_wave_zero(tmp_path: Path) -> None:
     step = next(r for r in _stage(tmp_path, _plan())["rows"] if r["id"] == "M1-memo-draft")
     assert (step["deps"], step["wave"]) == ([], 0)
+
+
+def test_ambiguous_owed_row_is_left_owed_with_its_detail_and_no_draft_step(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_stage import _AMBIGUOUS_RECEIVER_MARK, OwedRow, _memo_draft_steps
+
+    raw = {"id": "M1", "surface": f"{OUTBOX}/topic.md", "memo_to": "machine-a-46", "title": "T"}
+    owed = [OwedRow(id="M1", reason="memo-send", detail=f"receiver 'machine-a-46' {_AMBIGUOUS_RECEIVER_MARK}: a, b")]
+    out, steps = _memo_draft_steps(
+        tmp_path, tmp_path / "run", owed, {"M1": raw}, "", classify_receiver=lambda to, dry_run: None
+    )
+    assert steps == [] and out == owed

@@ -438,21 +438,21 @@ def test_a_gate_read_refusal_is_the_staging_refusal_with_its_own_text(tmp_path, 
 
 
 def test_an_already_frozen_report_skips_the_compute(tmp_path, roadmap, gate_calls):
-    frozen = tmp_path / "state" / "plan-blitz" / "rm-test" / "wave-1.gate-report.json"
-    frozen.parent.mkdir(parents=True)
-    frozen.write_text(json.dumps({"batons": [], "waves": []}), encoding="utf-8")
-    assert bs.stage_roadmap(tmp_path, str(roadmap))["gate_report_state"] == "already-frozen"
+    first = bs.stage_roadmap(tmp_path, str(roadmap))
+    assert first["gate_report_state"] == "frozen-now"
+    second = bs.stage_roadmap(tmp_path, str(roadmap))
+    assert second["gate_report_state"] == "already-frozen"
+    assert second["gate_report_path"] == first["gate_report_path"]
+    assert second["waves"] == first["waves"]
+    assert len(gate_calls) == 1
+
+
+def test_a_legacy_frozen_report_is_not_reused_by_a_mutating_stage(tmp_path, roadmap, gate_calls):
+    _freeze(tmp_path, {"batons": [], "waves": []})
+    with pytest.raises(bs.BlitzStageRefused, match="stale frozen gate"):
+        bs.stage_roadmap(tmp_path, str(roadmap))
     assert gate_calls == []
-
-
-def test_an_already_frozen_report_is_still_returned(tmp_path, roadmap):
-    frozen = tmp_path / "state" / "plan-blitz" / "rm-test" / "wave-1.gate-report.json"
-    frozen.parent.mkdir(parents=True)
-    frozen.write_text(json.dumps({"batons": [{"id": "b1", "stub_id": "b1"}], "waves": [["b1"]]}), encoding="utf-8")
-    reply = bs.stage_roadmap(tmp_path, str(roadmap))
-    assert reply["gate_report_state"] == "already-frozen"
-    assert reply["gate_report_path"] == "state/plan-blitz/rm-test/wave-1.gate-report.json"
-    assert [[b["id"] for b in w["batons"]] for w in reply["waves"]] == [["b1"]]
+    assert not (tmp_path / "state" / "handoffs").exists()
 
 
 def _freeze(tmp_path, report):
@@ -811,6 +811,13 @@ def test_declined_records_and_stages_nothing(tmp_path, roadmap, commit_calls):
     assert "final-approved" not in (roadmap / "OVERVIEW.md").read_text(encoding="utf-8")
 
 
+def test_declined_ruling_on_an_invalid_roadmap_records_nothing(tmp_path, roadmap):
+    (roadmap / "clusters.md").unlink()
+    with pytest.raises(bs.BlitzStageRefused):
+        bs.stage_roadmap(tmp_path, str(roadmap), approval={**APPROVED, "verdict": "declined"}, trail_dir=TRAIL)
+    assert not (tmp_path / TRAIL / "approval.json").exists()
+
+
 def test_approved_rerun_keeps_the_first_record(tmp_path, roadmap):
     first = bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
     again = bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
@@ -882,3 +889,77 @@ def test_bucket_roadmap_stages_one_distinct_stub_per_keep_cluster(tmp_path):
     ids = [s["stub_id"] for s in reply["stubs"]]
     assert len(ids) == len(set(ids)) and all(i.startswith("b2fit-") for i in ids)
     assert len(list((tmp_path / "state" / "handoffs").glob("*roadmap-b2fit-*.md"))) == len(ids)
+
+
+def test_an_earlier_new_cluster_does_not_renumber_existing_stubs(tmp_path, roadmap, monkeypatch):
+    monkeypatch.setattr(bs, "_freeze_gate_report", lambda *a, **k: {"gate_report_state": "deferred-untracked"})
+    first = bs.stage_roadmap(tmp_path, str(roadmap), commit=False)
+    initial = {stub["label"]: stub["stub_id"] for stub in first["stubs"]}
+    extra = "\n## C0 — Independent discovery\n**loe:** M\n"
+    (roadmap / "clusters.md").write_text(CLUSTERS + extra, encoding="utf-8")
+    (roadmap / "reconciliation.md").write_text(RECON + "| C0 | **KEEP** |\n", encoding="utf-8")
+    later = bs.stage_roadmap(tmp_path, str(roadmap), commit=False)
+    actual = {stub["label"]: stub["stub_id"] for stub in later["stubs"]}
+    assert actual == {**initial, "C0": "rmt-05"}
+    assert [stub["label"] for stub in later["stubs"] if stub["created"]] == ["C0"]
+
+
+def test_changed_graph_refuses_before_stubs_or_approval_change(tmp_path, roadmap, commit_calls):
+    first = bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
+    commit_calls.clear()
+    approval = tmp_path / TRAIL / "approval.json"
+    persisted = approval.read_bytes()
+    existing = set((tmp_path / "state/handoffs").glob("*.md"))
+    (roadmap / "clusters.md").write_text(CLUSTERS + "\n## C0 — New scope\n**loe:** M\n", encoding="utf-8")
+    (roadmap / "reconciliation.md").write_text(RECON + "| C0 | **KEEP** |\n", encoding="utf-8")
+    with pytest.raises(bs.BlitzStageRefused, match="stale frozen gate"):
+        bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
+    assert approval.read_bytes() == persisted
+    assert (tmp_path / first["gate_report_path"]).is_file()
+    assert set((tmp_path / "state/handoffs").glob("*.md")) == existing
+    assert not commit_calls
+
+
+def test_changed_approval_refuses_without_an_existing_gate(tmp_path, roadmap, monkeypatch):
+    monkeypatch.setattr(bs, "_freeze_gate_report", lambda *a, **k: {"gate_report_state": "deferred-untracked"})
+    bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
+    approval = tmp_path / TRAIL / "approval.json"
+    persisted = approval.read_bytes()
+    with pytest.raises(bs.BlitzStageRefused, match="stale approval"):
+        bs.stage_roadmap(tmp_path, str(roadmap), approval={**APPROVED, "utterance": "different"}, trail_dir=TRAIL)
+    assert approval.read_bytes() == persisted
+
+
+def test_an_identical_restage_with_approval_is_idempotent(tmp_path, roadmap, commit_calls):
+    first = bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
+    commit_calls.clear()
+    again = bs.stage_roadmap(tmp_path, str(roadmap), approval=APPROVED, trail_dir=TRAIL)
+    assert again["gate_report_state"] == "already-frozen"
+    assert again["approval_record"] == first["approval_record"]
+    assert [(s["stub_id"], s["path"]) for s in again["stubs"]] == [(s["stub_id"], s["path"]) for s in first["stubs"]]
+    assert not any(s["created"] for s in again["stubs"])
+
+
+def test_new_prerequisite_refuses_before_rewriting_existing_stubs(tmp_path, roadmap, commit_calls):
+    first = bs.stage_roadmap(tmp_path, str(roadmap))
+    old = {row["path"]: (tmp_path / row["path"]).read_bytes() for row in first["stubs"]}
+    commit_calls.clear()
+    modified = CLUSTERS.replace("**blocked_by:** none inside the roadmap.", "**blocked_by:** C0.")
+    (roadmap / "clusters.md").write_text(modified + "\n## C0 — New prerequisite\n**loe:** M\n", encoding="utf-8")
+    (roadmap / "reconciliation.md").write_text(RECON + "| C0 | **KEEP** |\n", encoding="utf-8")
+    with pytest.raises(bs.BlitzStageRefused, match="changed dependency metadata"):
+        bs.stage_roadmap(tmp_path, str(roadmap))
+    assert {p.relative_to(tmp_path).as_posix(): p.read_bytes() for p in (tmp_path / "state/handoffs").glob("*.md")} == old
+    assert not commit_calls
+
+
+def test_changed_cover_is_refused_even_before_gate_freeze(tmp_path, roadmap, monkeypatch, commit_calls):
+    monkeypatch.setattr(bs, "_freeze_gate_report", lambda *a, **k: {"gate_report_state": "deferred-untracked"})
+    first = bs.stage_roadmap(tmp_path, str(roadmap))
+    file = tmp_path / first["stubs"][0]["path"]
+    original = file.read_text(encoding="utf-8")
+    file.write_text(original.replace('covers:\n  - "C1"', 'covers:\n  - "C0"'), encoding="utf-8")
+    commit_calls.clear()
+    with pytest.raises(bs.BlitzStageRefused, match="covers differ"):
+        bs.stage_roadmap(tmp_path, str(roadmap))
+    assert not commit_calls

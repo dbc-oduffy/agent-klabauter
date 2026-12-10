@@ -62,6 +62,7 @@ EXIT_USAGE = 2
 EXIT_TIMEOUT = 3
 ZERO_RUN_NO_REPO = "repo-root-unresolved"
 ZERO_RUN_PIN_DEFECT = "interpreter-pin-defect"
+ZERO_RUN_ARGV_DEFECT = "engine-defect-rejected-argv"
 USAGE = ("usage: test_leg_run [--base-sha <sha>] [--head-sha <sha>] [--base-export-out <path>] "
          "[--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>")
 _PYTEST = ["-rA", "-p", "no:cacheprovider"]
@@ -1922,6 +1923,22 @@ def _declared_run(args) -> Optional[str]:
     return out_dir.name if held else None
 
 
+def argv_defect(out: str, flag: str, message: str) -> int:
+    """Engine defect: the leg's own argv was refused, so no test ran. Writes (and prints) an error verdict at `out`
+    whose `zero_run_cause` is `ZERO_RUN_ARGV_DEFECT` and `rejected_flag` names `flag`; returns `EXIT_USAGE`."""
+    verdict = test_leg_freshness.stamp(
+        {"status": "error", "status_after": "fail", "tests_run": 0, "tests_failed": 0,
+         ltt.ZERO_RUN_CAUSE_KEY: ZERO_RUN_ARGV_DEFECT, "rejected_flag": flag, "summary": message,
+         "failing_detail": [{"node_id": "test_leg_run", "message": message}], "over_budget": False},
+        measured_at=datetime.now(timezone.utc).isoformat(), head_sha=None)
+    dest = Path(out)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(verdict) + "\n", encoding="utf-8")
+    print(json.dumps(verdict))
+    print(f"test_leg_run: engine defect, {message}\n{USAGE}", file=sys.stderr)
+    return EXIT_USAGE
+
+
 def main(argv: list[str]) -> int:
     argv = list(argv)
     if "--" not in argv:
@@ -1930,9 +1947,12 @@ def main(argv: list[str]) -> int:
     cut = argv.index("--")
     targets = argv[cut + 1:]
     try:
-        args = _parser().parse_args(argv[:cut])
+        args, unknown = _parser().parse_known_args(argv[:cut])
     except ValueError:
-        args = None
+        args, unknown = None, []
+    if args is not None and unknown:
+        flag = next((t for t in unknown if t.startswith("-")), unknown[0])
+        return argv_defect(args.out, flag, f"test_leg_run rejected its own argv: unrecognized argument {flag}")
     if args is None or (not targets and not args.base_sha):
         print(f"test_leg_run: bad arguments\n{USAGE}", file=sys.stderr)
         return EXIT_USAGE

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_resume as lr
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.warm import breadcrumb
 
 RUN = "warp-green-1"
@@ -36,7 +37,13 @@ def _run_dir(repo: Path, *, green: bool, status: str = "halted") -> Path:
     return rd
 
 
+def _checkout(repo: Path) -> None:
+    write_checkout_head(repo)
+
+
 def _expire(root: Path, repo_root: str, leg: str = "land_byte_gate.admit") -> None:
+    if repo_root and Path(repo_root).is_absolute():
+        _checkout(Path(repo_root))
     params = {"root": repo_root, "mode": "product", "run_id": RUN}
     assert lr.enqueue(root, RUN, params, leg)
     entry = lr.load(root, RUN)
@@ -133,6 +140,7 @@ def test_expired_green_entry_ahead_of_due_entry_hands_off_and_claims_the_due_one
 ) -> None:
     repo = tmp_path / "repo"
     rd = _run_dir(repo, green=True)
+    _checkout(repo)
     _expire(root, str(repo))
     later = "warp-zz-due"
     assert lr.enqueue(root, later, {"root": str(repo), "mode": "product", "run_id": later}, "land_byte_gate.admit")
@@ -146,6 +154,7 @@ def test_unexpired_entry_is_claimed_unchanged(root: Path, tmp_path: Path) -> Non
     repo = tmp_path / "repo"
     rd = _run_dir(repo, green=True)
     before = (rd / "halted.json").read_bytes()
+    _checkout(repo)
     assert lr.enqueue(root, RUN, {"root": str(repo), "mode": "product", "run_id": RUN}, "land_byte_gate.admit")
     claimed = lr.next_due(root, time.time())
     assert claimed is not None and claimed.name == RUN + lr.CLAIMED_SUFFIX

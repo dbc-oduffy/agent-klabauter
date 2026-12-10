@@ -11,6 +11,7 @@ import yaml
 from coordinator_core.ask_spool import drain, held, record
 from coordinator_core.ops.dispatch_emit import ask_fanout as mod
 from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.sizing_intake_contract import intake_record
 
 pytestmark = pytest.mark.complete
@@ -25,7 +26,7 @@ PLAN_B = "docs/plans/2026-12-02-b.md"
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
     monkeypatch.setattr(drain, "_refresh_commits_in_background", lambda root: None)
     return root
 

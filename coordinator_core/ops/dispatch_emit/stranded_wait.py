@@ -29,7 +29,15 @@ from typing import Iterable, Optional
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
+from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
 from coordinator_core.warm import recovery_roots
+
+# First-tick preload: loaded at import so the first idle tick pays no lazy-import cost.
+from coordinator_core.ask_spool import drain as _ask_spool_drain, record as _ask_spool_record  # noqa: F401
+from coordinator_core.git import git_state as _git_state  # noqa: F401
+from coordinator_core.ops.dispatch_emit import ask_contract, halt_pauses, halted_run, unlanded_ask  # noqa: F401
+from coordinator_core.ops.dispatch_emit import halt_remedy_class as _halt_remedy_class  # noqa: F401
+from coordinator_core.warm import live_runs as _live_runs  # noqa: F401
 
 SOURCE = "stranded-wait"
 
@@ -391,12 +399,17 @@ def _attention_tick(
 
 
 def _owner_refire(
-    root: Path, path: Path, owner: str, sizing_rel: str, halt_kind: Optional[str],
+    root: Path, path: Path, owner: str, sizing_rel: str, halt_kind: Optional[str], memo: Optional[dict] = None,
 ) -> Optional[dict]:
-    """Admit a cleared owner or release the waiter when the owner's work has landed."""
+    """Admit a cleared owner or release the waiter when the owner's work has landed; `memo` shares one sizing
+    lookup per `sizing_rel` across a sweep."""
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
-    landed = unlanded_ask.landed_work(root, owner, (unlanded_ask._sizing_info(root, sizing_rel) or {}).get("plan"))
+    cache = memo if memo is not None else {}
+    key = ("sizing-info", sizing_rel)
+    if key not in cache:
+        cache[key] = unlanded_ask._sizing_info(root, sizing_rel) or {}
+    landed = unlanded_ask.landed_work(root, owner, cache[key].get("plan"))
     if landed is None:
         return None
     witness = None if landed else stage_wait._holder_witness(root, owner, halt_kind)
@@ -459,7 +472,7 @@ def _tick_record(
             proceeded.add((blocker["kind"], blocker["ref"]))
     for blocker, payload in refire:
         owner = blocker["ref"]
-        acted = _owner_refire(root, path, owner, payload["sizing_rel"], payload.get("halted"))
+        acted = _owner_refire(root, path, owner, payload["sizing_rel"], payload.get("halted"), memo)
         if acted is None:
             if surface and float(payload.get("undriven_s") or 0.0) >= UNDRIVEN_HALT_AGE_S:
                 acted = _surface(root, path, blocker, payload, now)
@@ -571,7 +584,10 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
     """Run `sweep` over each served repo, then `unlanded_ask.tick` over the served plus recorded repos; True when
     any wait was acted on or the tick acted. Never raises."""
     registered = recovery_roots.registered_roots()
-    served = [root for root in map(Path, repos) if recovery_roots.eligible(root, registered)]
+    served = [
+        root for root in map(Path, repos)
+        if recovery_roots.eligible(root, registered) and not automatic_recovery_held(root)
+    ]
     any_acted = False
     for repo in served:
         try:
@@ -580,7 +596,8 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
         except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the idle tick
             _log.warning("stranded-wait sweep failed for %s", repo, exc_info=True)
     try:
-        if _unlanded_pass(_roster(served, registered), now):
+        roster = [repo for repo in _roster(served, registered) if not automatic_recovery_held(repo)]
+        if _unlanded_pass(roster, now):
             any_acted = True
     except Exception:  # noqa: BLE001 -- no unlanded-ask failure may escape the idle tick
         _log.warning("unlanded-ask pass failed", exc_info=True)

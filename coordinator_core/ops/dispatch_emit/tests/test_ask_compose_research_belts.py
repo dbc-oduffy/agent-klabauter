@@ -437,3 +437,11 @@ def test_no_change_reply_regex_matches_a_reply_that_records_no_change(reply: str
 def test_no_change_reply_regex_ignores_prose_that_only_mentions_it() -> None:
     reply = "DONE: r1\nImplemented the parser, which now ships a path with no change to callers.\nFiles changed: a.py"
     assert not _no_change_re().search(reply)
+
+
+def test_row_body_reader_fragment_reads_no_sizing_binding() -> None:
+    """The only ask_compose fragment an inventory script embeds must not read `_sizingRel`, so it needs no per-plan sizing."""
+    ref = {"path": "docs/plans/p.md", "sha256": "0" * 64, "parts": []}
+    js = ask_compose.row_body_reader_js(ref)
+    assert "_sizingRel" not in js
+    assert "_sizingByPlan" not in js

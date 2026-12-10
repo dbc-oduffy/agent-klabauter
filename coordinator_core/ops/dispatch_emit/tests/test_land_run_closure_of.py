@@ -72,7 +72,7 @@ def _halt(root: Path, run_id: str) -> None:
     halted_run.write_halt_marker(rd, halted="co_tenant_dependency", sizing_rel=None, run_base_sha=head)
     halted_run.record_withheld(rd, {path: "hunks"})
     blob = _blob(root, text)
-    (rd / "kept.json").write_text(json.dumps({"chunks": {"X1": {"paths": {path: blob}}, "plan_gate": None}}), encoding="utf-8")
+    (rd / "kept.json").write_text(json.dumps({"chunks": {"X1": {"paths": {path: blob}}}, "plan_gate": None}), encoding="utf-8")
     (rd / "manifest.json").write_text(json.dumps({"write_baseline": {path: None}}), encoding="utf-8")
     (rd / WITHHELD_OWN_DELTA_FILE).write_text(json.dumps({"paths": {path: {"blob": blob}}}), encoding="utf-8")
     (rd / "withheld-prints.json").write_text(json.dumps({path: blob}), encoding="utf-8")
@@ -237,6 +237,41 @@ def test_a_run_without_an_own_delta_refuses_unresolved_never_an_empty_landing(re
     assert reply["committed"] is False and reply["refused"] == "closure_unresolved" and legs.calls == []
 
 
+def test_a_closure_whose_bytes_are_already_at_head_closes_already_delivered_and_lands_only_records(repo, seeded, monkeypatch):
+    _halt(repo, C)
+    monkeypatch.setattr(landing_closure, "_owner_state", lambda root, path, seed: ([], []))
+    path, _text = FILES[C]
+    _git(repo, "add", "--", path)
+    _git(repo, "commit", "-q", "-m", "hand delivery of c")
+    delivering = _git(repo, "rev-parse", "HEAD").strip()
+    legs = _legs(monkeypatch, [])
+    reply = _land(repo, C)
+    assert reply.get("refused") is None and reply["committed"] is True, reply
+    assert reply["already_delivered"] is True and reply["sha"] == delivering and reply["runs"] == [C]
+    assert legs.calls == [], "an empty own delta never runs the test leg"
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    assert head != delivering, "the run's records are committed on top"
+    assert _commit_files(repo, head) == set(), "no product path is in the records commit"
+    assert _git(repo, "show", f"{head}:{path}") == _git(repo, "show", f"{delivering}:{path}")
+
+
+def test_a_closure_with_one_path_differing_from_head_still_takes_the_landing_path(repo, seeded, monkeypatch):
+    _halt(repo, C)
+    monkeypatch.setattr(landing_closure, "_owner_state", lambda root, path, seed: ([], []))
+    path, text = FILES[C]
+    _git(repo, "add", "--", path)
+    _git(repo, "commit", "-q", "-m", "hand delivery of c")
+    (repo / path).write_text(text + "# drifted\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", path)
+    _git(repo, "commit", "-q", "-m", "drift")
+    legs = _legs(monkeypatch, [])
+    reply = _land(repo, C)
+    assert not reply.get("already_delivered") and reply.get("refused") != closure_mode.REFUSED_ALREADY_DELIVERED, reply
+    assert (repo / "state/warp" / C / "halted.json").is_file()
+    marker = json.loads((repo / "state/warp" / C / "halted.json").read_text(encoding="utf-8"))
+    assert marker.get("status") != "landed", "a drifted path never closes the run landed"
+
+
 def test_closure_mode_is_routed_by_the_contract_and_joint_land_ids_needs_no_cycle(chain, seeded, monkeypatch):
     assert contract.mode_of({"closure_of": A}) == "closure"
     module = __import__(contract.MODE_MODULES["closure"], fromlist=["land"])
@@ -245,3 +280,146 @@ def test_closure_mode_is_routed_by_the_contract_and_joint_land_ids_needs_no_cycl
     assert joint.confirm_cycle(chain, [A, B]) is False
     reply = joint.land_ids(chain, chain, [A, B, C], leg=("green", "ok"))
     assert reply["committed"] is True and reply["joint"] == [A, B, C]
+
+
+P, Q = "ask-20261121T110000-pppppp", "ask-20261121T111000-qqqqqq"
+
+
+def _claim_pair(repo, monkeypatch, q_text: str):
+    """Two halted runs both claiming pkg/c.py; P's bytes are at HEAD, the closure is {P, Q}."""
+    path, text = FILES[C]
+    for run_id, body in ((P, text), (Q, q_text)):
+        rd = repo / "state/warp" / run_id
+        rd.mkdir(parents=True, exist_ok=True)
+        halted_run.write_halt_marker(rd, halted="co_tenant_dependency", sizing_rel=None, run_base_sha=_git(repo, "rev-parse", "HEAD").strip())
+    (repo / path).write_text(text, encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", path)
+    _git(repo, "commit", "-q", "-m", "hand delivery")
+    blobs = {P: _blob(repo, text), Q: _blob(repo, q_text)}
+    monkeypatch.setattr(landing_closure, "closure", lambda root, seed: {"runs": [P, Q], "unresolved": []})
+    monkeypatch.setattr(landing_closure, "_run_deltas", lambda root, run_id: {path: blobs[run_id]})
+    return path
+
+
+def _marked_landed(repo: Path, run_id: str) -> bool:
+    status = repo / "scratch/warp" / run_id / "sibling-status.json"
+    marker = repo / "state/warp" / run_id / "halted.json"
+    for file in (status, marker):
+        if file.is_file() and json.loads(file.read_text(encoding="utf-8")).get("status") == "landed":
+            return True
+    return False
+
+
+def test_overlapping_equal_claims_close_already_delivered(repo, seeded, monkeypatch):
+    _claim_pair(repo, monkeypatch, FILES[C][1])
+    legs = _legs(monkeypatch, [])
+    reply = _land(repo, P)
+    assert reply.get("refused") is None and reply["committed"] is True and reply["already_delivered"] is True, reply
+    assert set(reply["closed"]) == {P, Q} and legs.calls == []
+
+
+def test_overlapping_unequal_claims_refuse_naming_the_path_and_both_runs(repo, seeded, monkeypatch):
+    path = _claim_pair(repo, monkeypatch, FILES[C][1] + "# other\n")
+    _legs(monkeypatch, [])
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    reply = _land(repo, P)
+    assert reply["committed"] is False and reply["refused"] == closure_mode.REFUSED_ALREADY_DELIVERED, reply
+    assert path in reply["error"] and P in reply["error"] and Q in reply["error"]
+    assert not _marked_landed(repo, P) and not _marked_landed(repo, Q)
+    assert _git(repo, "rev-parse", "HEAD").strip() == head
+
+
+def test_a_member_that_cannot_take_the_close_is_found_before_any_member_is_marked_landed(repo, seeded, monkeypatch):
+    _claim_pair(repo, monkeypatch, FILES[C][1])
+    status = repo / "scratch/warp" / Q / "sibling-status.json"
+    status.parent.mkdir(parents=True, exist_ok=True)
+    status.write_text(json.dumps({"status": "landed", "sha": "deadbeef"}), encoding="utf-8")
+    _legs(monkeypatch, [])
+    reply = _land(repo, P)
+    assert reply["committed"] is False and reply["refused"] == closure_mode.REFUSED_ALREADY_DELIVERED, reply
+    assert Q in reply["error"] and reply["closed"] == [] and reply["partial"] is False
+    assert not _marked_landed(repo, P)
+
+
+def test_a_write_failing_after_preflight_replies_a_partial_receipt_a_retry_completes(repo, seeded, monkeypatch):
+    _claim_pair(repo, monkeypatch, FILES[C][1])
+    _legs(monkeypatch, [])
+    real = halted_run_landed._handler
+
+    def failing(params, repo_root=None):
+        if params["run_id"] == Q:
+            return {"ok": False, "error": "disk full"}
+        return real(params, repo_root)
+
+    monkeypatch.setattr(halted_run_landed, "_handler", failing)
+    first = _land(repo, P)
+    assert first["committed"] is False and first["partial"] is True, first
+    assert first["closed"] == [P] and first["unclosed"] == [Q] and Q in first["error"]
+    assert _marked_landed(repo, P) and not _marked_landed(repo, Q)
+    monkeypatch.setattr(halted_run_landed, "_handler", real)
+    retry = _land(repo, P)
+    assert retry.get("refused") is None and retry["committed"] is True, retry
+    assert set(retry["closed"]) == {P, Q}
+    assert _marked_landed(repo, P) and _marked_landed(repo, Q)
+
+
+def _twenty_path_history(repo: Path) -> list:
+    """18 paths each delivered by its own commit, one path whose bytes a conflicting merge introduced, and one delivered last."""
+    paths = []
+    for i in range(18):
+        rel = f"pkg/m{i}.py"
+        (repo / rel).write_text(f"v = {i}\n", encoding="utf-8", newline="\n")
+        _git(repo, "add", "--", rel)
+        _git(repo, "commit", "-q", "-m", f"deliver {i}")
+        paths.append(rel)
+    base = _git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    (repo / "pkg/x.py").write_text("x = 0\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", "pkg/x.py")
+    _git(repo, "commit", "-q", "-m", "x base")
+    _git(repo, "checkout", "-q", "-b", "side")
+    (repo / "pkg/x.py").write_text("x = 'side'\n", encoding="utf-8", newline="\n")
+    _git(repo, "commit", "-q", "-am", "x side")
+    _git(repo, "checkout", "-q", base)
+    (repo / "pkg/x.py").write_text("x = 'main'\n", encoding="utf-8", newline="\n")
+    _git(repo, "commit", "-q", "-am", "x main")
+    subprocess.run(["git", "merge", "-q", "--no-commit", "side"], cwd=str(repo), capture_output=True, **no_console_creationflags())
+    (repo / "pkg/x.py").write_text("x = 'resolved'\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", "pkg/x.py")
+    _git(repo, "commit", "-q", "-m", "merge side")
+    (repo / "pkg/last.py").write_text("last = 1\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "--", "pkg/last.py")
+    _git(repo, "commit", "-q", "-m", "deliver last")
+    return paths + ["pkg/x.py", "pkg/last.py"]
+
+
+def test_a_twenty_path_closure_spawns_at_most_two_git_processes_and_names_the_oracle_shas(repo, seeded, monkeypatch):
+    paths = _twenty_path_history(repo)
+    assert len(paths) == 20
+    oracle = {p: _git(repo, "log", "-1", "--format=%H", "HEAD", "--", p).strip() for p in paths}
+    blobs = {p: _git(repo, "rev-parse", f"HEAD:{p}").strip() for p in paths}
+    rd = repo / "state/warp" / P
+    rd.mkdir(parents=True, exist_ok=True)
+    halted_run.write_halt_marker(rd, halted="co_tenant_dependency", sizing_rel=None, run_base_sha=_git(repo, "rev-parse", "HEAD").strip())
+    monkeypatch.setattr(landing_closure, "closure", lambda root, seed: {"runs": [P], "unresolved": []})
+    monkeypatch.setattr(landing_closure, "_run_deltas", lambda root, run_id: dict(blobs))
+    seen: list = []
+    real_popen = subprocess.Popen
+
+    def counting(argv, *args, **kwargs):
+        if isinstance(argv, (list, tuple)) and argv and "git" in str(argv[0]).lower():
+            seen.append(list(argv))
+        return real_popen(argv, *args, **kwargs)
+
+    seen_shas: list = []
+
+    def spy(params, repo_root=None):
+        seen_shas.append(list(params["shas"]))
+        return {"ok": True, "sha": params["shas"][0]}
+
+    monkeypatch.setattr(halted_run_landed, "_handler", spy)
+    monkeypatch.setattr(subprocess, "Popen", counting)
+    reply = _land(repo, P)
+    monkeypatch.setattr(subprocess, "Popen", real_popen)
+    assert reply.get("refused") is None and reply["committed"] is True, reply
+    assert len(seen) <= 2, seen
+    assert set(seen_shas[0]) == set(oracle.values()) and len(set(oracle.values())) == 20

@@ -87,6 +87,10 @@ def launch(host, platform, monkeypatch, tmp_path, *, seed=True, extra_bar=False,
            owned=False):
     if owned:
         monkeypatch.setenv(pty_bar.OWNED_ENV, "1")
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(True, "ADMIT %s" % key, key, peak))
     mod = load(f"{host}-coordinator.py")
     platform_os = PlatformOS(platform)
     code_boundaries = mod

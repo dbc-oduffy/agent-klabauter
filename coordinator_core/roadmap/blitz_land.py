@@ -597,6 +597,7 @@ def approve_ready(
     baton_path: str,
     plan_path: str,
     report: Dict[str, Any],
+    review_sidecar: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Stamp one `ready` plan `approved`, repairing the baton link first if needed.
 
@@ -615,7 +616,10 @@ def approve_ready(
     repaired = _link_baton_to_plan(worktree_root, baton_path, plan_path, report)
     residue_of = _residue_parent(worktree_root, baton_path, plan_path)
 
+    already_at_status = False
+
     def _stamp(old: str) -> str:
+        nonlocal already_at_status
         current = (_read_field(old, "status") or "").lower()
         if current in PLAN_APPROVED_STATUSES:
             # Idempotent: a re-landed wave must not walk a plan backwards from
@@ -625,6 +629,7 @@ def approve_ready(
             with_stamp = repair_absent_approved_stamp(old)
             if with_stamp != old:
                 return with_stamp
+            already_at_status = True
             raise MutateAbort(f"already at status: {current}")
         from coordinator_core.frontmatter.primitives import stamp_approved_body_sha
 
@@ -638,19 +643,48 @@ def approve_ready(
         stamped = False
         note = str(exc)
 
+    rebind = None
+    if not stamped and already_at_status:
+        rebind = _rebind_reviewed_body(worktree_root, plan_path, plan_abs, review_sidecar)
+        if rebind is not None and rebind.get("outcome") == "rebound":
+            stamped = True
+            note = rebind.get("message")
+
     superseded = _supersede_named_plans(worktree_root, plan_path, plan_abs)
 
-    return {
+    row = {
         "baton": baton_path,
         "plan": plan_path,
         "link_repaired": repaired,
         "stamped": stamped,
         "note": note,
         # A plan already at an approved status is the landing's end state, not a refusal.
-        "already_in_state": (not stamped) and (note or "").startswith("already at status"),
+        "already_in_state": (not stamped) and already_at_status,
         "superseded": superseded,
         "residue_of": residue_of,
     }
+    if rebind is not None:
+        row["reviewed_body_rebind"] = rebind
+    return row
+
+
+def _rebind_reviewed_body(
+    worktree_root: Path, plan_path: str, plan_abs: Path, review_sidecar: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """`plan.reapprove_reviewed_body`'s reply for an `approved` plan whose body changed since
+    its stamp; `None` when the plan is not in that state. Runs outside the plan lock."""
+    from coordinator_core.frontmatter.primitives import APPROVED_BODY_CHANGED, check_approved_body
+    from coordinator_core.ops.plan_reapprove_reviewed_body import reapprove_reviewed_body
+
+    try:
+        text = plan_abs.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if (_read_field(text, "status") or "").lower() != APPROVED_STATUS:
+        return None
+    if check_approved_body(text)[0] != APPROVED_BODY_CHANGED:
+        return None
+    return reapprove_reviewed_body(worktree_root, plan_path, review_sidecar or None)
 
 
 def _landing_ref_name(worktree_root: Path) -> str:
@@ -1684,7 +1718,14 @@ def land_wave(
                         }
                     )
             else:
-                row = approve_ready(worktree_root, baton_path, plan_path, report)
+                sidecar_hint = entry.get("sidecarPath")
+                row = approve_ready(
+                    worktree_root,
+                    baton_path,
+                    plan_path,
+                    report,
+                    review_sidecar=sidecar_hint if isinstance(sidecar_hint, str) else None,
+                )
                 row["prep_gate"] = gate_verdict
                 if sizing_recon is not None:
                     row["sizing_reconciled"] = sizing_recon

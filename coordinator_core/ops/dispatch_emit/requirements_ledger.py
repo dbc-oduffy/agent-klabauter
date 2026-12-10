@@ -151,6 +151,7 @@ _PARAMS = (
     Field("withhold_paths", "list"),
     Field("accept_partial", "list"),
     Field("add_paths", "list"),
+    Field("add_writes", "list"),
     Field("widened", "list"),
     Field("unwiden", "list"),
     Field("credit_chunks", "list"),
@@ -776,6 +777,45 @@ def _refuse_additions(
         recorded = in_run_widen.record_widens(dir_, row_widens)
         if outcome is not None and recorded:
             outcome["widened"] = outcome.get("widened", 0) + recorded
+
+
+def _admit_add_writes(root: Path, run_id: str, run: Optional[Mapping], add_writes: Sequence) -> tuple[list, str]:
+    """`(entries, witness)` for an `add_writes` call: every `{chunk, path, reason}` valid, a chunk of the
+    run's plan spine, no path owned by another live run, and a resolvable witness session. Writes nothing;
+    raises LedgerRefused on the first failed check."""
+    from coordinator_core.ops.dispatch_emit import run_add_writes
+
+    try:
+        entries = run_add_writes.validate(add_writes)
+    except ValueError as exc:
+        raise LedgerRefused(str(exc)) from exc
+    if run is None:
+        raise LedgerRefused("add_writes needs an emitted run: a held or pipeline run has no footprint rows to widen")
+    witness = run_add_writes.witness(root)
+    if witness is None:
+        raise LedgerRefused("add_writes needs a witness: no resolvable EM session")
+    foreign = run_add_writes.foreign_owned(root, run_id, [e["path"] for e in entries])
+    if foreign:
+        raise LedgerRefused(
+            "add_writes refused: " + "; ".join(f"{p} is owned by live run {r}" for p, r in foreign.items())
+        )
+    sizing_rel = run.get("sizing_rel") if isinstance(run.get("sizing_rel"), str) else None
+    spine = {r.get("id") for r in _plan_rows(root, sizing_rel) if isinstance(r, dict)}
+    unknown = sorted({e["chunk"] for e in entries if e["chunk"] not in spine})
+    if unknown:
+        raise LedgerRefused(f"add_writes chunk {', '.join(unknown)} is not a row of the run's plan spine")
+    wanted: dict[str, list[str]] = {}
+    for e in entries:
+        wanted.setdefault(e["chunk"], []).append(e["path"])
+    stamp = _stamp_for_rows(root, run, wanted)
+    if stamp is None or stamp[2]:
+        bad = sorted(wanted) if stamp is None else stamp[2]
+        raise LedgerRefused(
+            "add_writes refused: the plan cannot stamp the writes of chunk "
+            + ", ".join(bad)
+            + " (" + "; ".join(p for c in bad for p in wanted[c]) + "); add_writes never dispatches new work, use add_paths for that"
+        )
+    return entries, witness
 
 
 def _stamp_widened_rows(
@@ -2591,7 +2631,7 @@ def revise(
     widened: Sequence = (), accept_partial: Sequence = (), ledger_verdict: Optional[dict] = None,
     base_ref: Optional[str] = None, order_rows: Optional[Sequence] = None,
     origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
-    exit_criterion: Optional[str] = None,
+    exit_criterion: Optional[str] = None, add_writes: Sequence = (),
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -2684,9 +2724,9 @@ def revise(
             text or out_of_scope or all_of_pm_ask is not None or withhold_paths or credit_chunks or build_only
             or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
             or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
-            or order_rows is not None or origin is not None or exit_criterion is not None
+            or order_rows is not None or origin is not None or exit_criterion is not None or add_writes
         ):
-            raise LedgerRefused("unwiden combines with note only: add_paths and widened write before it can refuse")
+            raise LedgerRefused("unwiden combines with note only: add_paths, add_writes and widened write before it can refuse")
     named = [str(i) for i in out_of_scope]
     has_note = isinstance(note, str) and bool(note.strip())
     withheld_entries: list[dict] = []
@@ -2775,10 +2815,10 @@ def revise(
         not text and all_of_pm_ask is None and not has_note and not withheld_entries and not credit_entries
         and not accept_entries and not red_entries and not pre_entries and not build_only and stop_after is None and retraction is None and not add_paths
         and not widened and row_retraction is None and not ledger_verdict and base_ref is None and order_entries is None
-        and not unwiden_entries and ec_text is None
+        and not unwiden_entries and ec_text is None and not add_writes
     ):
         raise LedgerRefused(
-            "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, "
+            "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, add_writes, "
             "accept_partial, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
         )
     if named and not text:
@@ -2806,7 +2846,7 @@ def revise(
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
         or add_paths or widened or ledger_verdict or base_ref or order_entries is not None or unwiden_entries
-        or ec_text is not None
+        or ec_text is not None or add_writes
     )
     if (
         (text or has_note) and str(run_id).startswith("ask-")
@@ -2837,14 +2877,24 @@ def revise(
             return revise(root, executing, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
     if unwiden_entries:
         _unwiden_rows(root, run_id, run, unwiden_entries, outcome)
+    admitted, admitted_by = (), None
+    if add_writes:
+        admitted, admitted_by = _admit_add_writes(root, run_id, run, add_writes)
     pipeline_sizing = _live_pipeline_sizing(root, run_id) if add_paths and run is None else None
     _refuse_additions(
-        root, dir_, run_id, run if pipeline_sizing is None else {"sizing_rel": pipeline_sizing}, add_paths, outcome,
+        root, dir_, run_id, run if pipeline_sizing is None else {"sizing_rel": pipeline_sizing},
+        [*add_paths, *({"row": e["chunk"], "path": e["path"]} for e in admitted)], outcome,
         plan_covers_unstaged=pipeline_sizing is not None,
     )
+    if admitted:
+        from coordinator_core.ops.dispatch_emit import run_add_writes
+
+        run_add_writes.record(dir_, list(admitted), admitted_by)
+        if outcome is not None:
+            outcome["add_writes"] = [{**e, "witness": admitted_by} for e in admitted]
     if widened and run is not None:
         _stamp_widened_rows(root, dir_, run_id, run, widened, outcome)
-    if add_paths or (widened and run is not None):
+    if add_paths or admitted or (widened and run is not None):
         _attribute_widened(root, dir_, run_id, outcome)
     if run is None:
         from coordinator_core.ops.dispatch_emit import pipeline_run
@@ -4337,8 +4387,15 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     recorded to the run's `pre_existing_ruled.jsonl` for `review.reverify`; needs an emitted run, adds no
     row; replied as `pre_existing`),
     `add_paths` (list of repo-relative path strings: write paths the run was not sized for, widening
-    the plan by an engine-written row; needs a run bound to a sizing with a readable plan; replied as
+    the plan by an engine-written W<n> row that dispatches a worker to make the edit; for an edit already
+    made use add_writes; needs a run bound to a sizing with a readable plan; replied as
     `footprint_widened`),
+    `add_writes` (list of `{chunk, path, reason}`: admits an edit ALREADY MADE into the run's declared
+    writes with no new work; to dispatch new work use add_paths; the witnessed route for a file outside the run's writes:
+    `chunk` is a row of the plan spine, `reason` non-empty; refused with nothing written when no EM session
+    resolves as witness or another live run owns the path; the path widens the chunk's row like `add_paths`
+    and is recorded in `add_writes.jsonl` for review prep; needs an emitted run; replied as
+    `add_writes: [{chunk, path, reason, witness}]`),
     `unwiden` (list of `{row, reason}`: withdraws engine-written `W<n>` footprint rows, each an open row whose
     body starts `Engine-written by workflow.revise on run ` and that no other row depends on, from the
     plan spine and tombstones them in the widen records of this run and its predecessors; any other row
@@ -4434,6 +4491,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             accept_partial=params.get("accept_partial") or (), ledger_verdict=params.get("ledger_verdict"),
             order_rows=params.get("order_rows"), origin=params.get("origin"), turn=params.get("turn"),
             unwiden=params.get("unwiden") or (), exit_criterion=params.get("exit_criterion"),
+            add_writes=params.get("add_writes") or (),
         )
     except LedgerRefused as exc:
         return {"error": str(exc)}
@@ -4537,6 +4595,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["footprint_ignored_dropped"] = outcome["footprint_ignored_dropped"]
     if "unwidened" in outcome:
         out["unwidened"] = outcome["unwidened"]
+    if "add_writes" in outcome:
+        out["add_writes"] = outcome["add_writes"]
     if outcome.get("widened"):
         out["widened"] = outcome["widened"]
     if params.get("stop_after"):
@@ -4736,7 +4796,7 @@ def _land_on_verdict(
     return full, None
 
 
-_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
+_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
 _ORDERING_WORDS = re.compile(r"order|ahead of|before|first|priorit", re.IGNORECASE)
 _CHUNK_ID_TOKEN = re.compile(r"\b[A-Za-z]{1,3}\d{1,3}(?:-?[A-Za-z]{1,2})?\b")
 

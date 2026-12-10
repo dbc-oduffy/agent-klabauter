@@ -21,6 +21,7 @@ PARKED = "co-tenant-wait"
 CAUSE_TYPED = "co_tenant_dependency"
 CAUSE_CYCLE = co_tenant_cycle.CAUSE_CYCLE
 CAUSE_OWN_DELTA = "own_delta"
+CAUSE_OWN_FOOTPRINT_UNWRITTEN = "own_footprint_unwritten"
 CAUSE_COLLECT_AT_HEAD = "collect_at_head"
 CAUSE_EXCLUDE_IMPORTER = "exclude_importer"
 _INDEX_DEADLINE_MS = 150.0
@@ -512,12 +513,13 @@ CAUSE_FOREIGN_UNTRACKED_PARKED = "foreign_untracked_parked"
 
 
 def _claim_index(root: Path, exclude_run_id: str) -> dict:
-    """`{path: (run id, ...)}` of the paths other runs claim through their own-edits journal or write prints (never a halted run's withheld set alone). The runs read are the live and resumed footprints and the halted-withheld index, chain kin of `exclude_run_id` dropped; no run directory is scanned."""
+    """`{path: (run id, ...)}` of the paths other runs claim through their own-edits journal, write prints or, for a live or resumed run, its staged manifest footprint (never a halted run's withheld or declared set alone). The runs read are the live and resumed footprints and the halted-withheld index, chain kin of `exclude_run_id` dropped; no run directory is scanned."""
     from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
 
     known = _live_footprints(root, exclude_run_id)
+    resumed = _resumed_footprints(root, exclude_run_id, known)
     halted = {rid: entry for rid, entry in halted_withheld_index.entries(root).items() if rid != exclude_run_id}
-    candidates = sorted({*known, *_resumed_footprints(root, exclude_run_id, known), *halted} - {exclude_run_id})
+    candidates = sorted({*known, *resumed, *halted} - {exclude_run_id})
     kin = run_lineage.chain_kin(root, exclude_run_id, candidates) if candidates else set()
     claims: dict = {}
     for rid in candidates:
@@ -529,6 +531,9 @@ def _claim_index(root: Path, exclude_run_id: str) -> dict:
         except (OSError, ValueError):
             pass
         held.update(run_write_prints.read(root, rid) or {})
+        footprint = known.get(rid) or resumed.get(rid)
+        if footprint and (_halted_marker(root, rid) is None or holder_liveness(root, rid) != NOT_LIVE):
+            held.update(footprint)
         for path in held:
             norm = _norm(path)
             if norm and not norm.startswith("scratch/"):
@@ -549,7 +554,7 @@ def _own_claims(root: Path, run_id: str) -> frozenset:
 
 
 def _claimants_of(root: Path, run_id: str, path: str) -> list:
-    """Every run other than `run_id` and its kin whose own-edits journal or write prints claim `path`; [] when the records cannot be read."""
+    """Every run other than `run_id` and its kin whose own-edits journal, write prints or live/resumed manifest footprint claim `path`; [] when the records cannot be read."""
     try:
         return list(_claim_index(root, run_id).get(_norm(path), ()))
     except Exception:  # noqa: BLE001 -- an unreadable record names no claimant
@@ -569,7 +574,7 @@ def claimant_states(root: Path, run_ids) -> list:
 
 
 def foreign_untracked(root: Path, run_id: str, paths, *, own=()) -> dict:
-    """`{path: {"owner": run id, "state": "live" | "parked", "cause": CAUSE_FOREIGN_UNTRACKED | CAUSE_FOREIGN_UNTRACKED_PARKED}}` for each of `paths` (node ids cut at `::`) that no git index tracks, that another run claims (own-edits journal or write prints) and that `run_id` never touched (its own journal, write prints and `own`). A claimant is `parked` when `holder_liveness` reads it `NOT_LIVE` (parked, halted or abandoned), else `live`; one live claimant makes the path `live`. {} when HEAD's index or the run records cannot be read: nothing is then excluded. In-process reads only."""
+    """`{path: {"owner": run id, "state": "live" | "parked", "cause": CAUSE_FOREIGN_UNTRACKED | CAUSE_FOREIGN_UNTRACKED_PARKED}}` for each of `paths` (node ids cut at `::`) that no git index tracks, that another run claims (own-edits journal, write prints or live/resumed manifest footprint) and that `run_id` never touched (its own journal, write prints and `own`). A claimant is `parked` when `holder_liveness` reads it `NOT_LIVE` (parked, halted or abandoned), else `live`; one live claimant makes the path `live`. {} when HEAD's index or the run records cannot be read: nothing is then excluded. In-process reads only."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import test_reach
 
@@ -617,12 +622,42 @@ def closure_remedy(run_id: str) -> str:
     return "coordinator-invoke dispatch.land_run '" + json.dumps({"closure_of": run_id}) + "'"
 
 
+def advised_writes(root: Path, run_id: str) -> frozenset:
+    """Normalised `writes` of every dispatchable row of the run's plan that the run's own write set (`run_write_set_full`) does not already count: the paths the halt advises writing that no verify credit covers. Empty when the plan or manifest is unreadable (fail closed: nothing is admitted)."""
+    from coordinator_core.frontmatter.body_blocks import LocateStatus
+    from coordinator_core.ops.dispatch_emit import run_write_set
+    from coordinator_core.ops.dispatch_emit.spine_read import NON_DISPATCHABLE_DISPOSITIONS, load_rows_memo, with_canonical_disposition
+
+    try:
+        base = record_dir(root, run_id)
+        manifest = run_write_set._json_object(base / "manifest.json")
+        plan_rel = run_write_set._plan_rel(root, manifest, run_write_set._sizing_rel(base)) if manifest is not None else None
+        if not plan_rel:
+            return frozenset()
+        loaded = load_rows_memo((root / plan_rel).read_text(encoding="utf-8"))
+        if loaded.status is not LocateStatus.LOCATED:
+            return frozenset()
+        from coordinator_core.ops.dispatch_emit import in_run_widen
+
+        counted = frozenset(run_write_set.run_write_set_full(root, run_id, "")[0]) | frozenset(_norm(p) for p in in_run_widen.widened_paths(base))
+        paths = set()
+        for raw in loaded.rows:
+            row = with_canonical_disposition(raw)
+            if isinstance(row, dict) and row.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS:
+                paths.update(_norm(w) for w in run_write_set._str_list(row.get("writes")))
+        return frozenset(paths) - counted
+    except Exception:  # noqa: BLE001 -- an unreadable plan advises nothing (fail closed)
+        return frozenset()
+
+
 def resolve(root: Path, run_id: str, exc) -> dict:
     """A `exc.peer` no index tracks that only non-live (parked, halted, abandoned) runs claim (`foreign_untracked`) ->
     `{cause: "foreign_untracked_parked", owner: None, peer_runs}`: never `co_tenant_dependency`, never a park.
     A foreign live run's uncommitted test helper (`_test_helper_collect`) -> `{cause: "collect_at_head" |
     "exclude_importer", ...}` and no park. An `exc.peer` in the own chain's kept or evicted set (`own_chain_paths`) whose live bytes are absent, a
-    recorded blob or HEAD's blob -> `{cause: "own_delta", owner: None, own_run, ...}` and no park. Otherwise
+    recorded blob or HEAD's blob -> `{cause: "own_delta", owner: None, own_run, ...}` and no park. An `exc.peer` in the
+    run's `advised_writes` that no live run holds -> `{cause: "own_footprint_unwritten", owner: None,
+    path, ...}`; held by another run, the typed dict carries `not_permitted` naming the holder. Otherwise
     park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
     symbol, importer}`; no live owner (a halted run's record only, or none) -> `{cause:
     "co_tenant_dependency", owner: None, peer_runs: [halted or other runs naming the path], ...}` and no
@@ -636,6 +671,11 @@ def resolve(root: Path, run_id: str, exc) -> dict:
     own_run = _own_run_of(root, run_id, exc.peer)
     if own_run:
         return {"cause": CAUSE_OWN_DELTA, "owner": None, "own_run": own_run, **named}
+    advised = _norm(exc.peer) in advised_writes(root, run_id)
+    if advised:
+        holder = owner_of(root, exc.peer, exclude_run_id=run_id, include_waiting=True)
+        if holder["state"] not in ("live", INDETERMINATE) and not peer_hunk_runs(root, exc.peer, exclude_run_id=run_id):
+            return {"cause": CAUSE_OWN_FOOTPRINT_UNWRITTEN, "owner": None, "path": _norm(exc.peer), **named}
     parked = foreign_untracked(root, run_id, [exc.peer]).get(_norm(exc.peer))
     if parked and parked["state"] == "parked":
         claimants = claimant_states(root, _claimants_of(root, run_id, exc.peer) or [parked["owner"]])
@@ -667,6 +707,11 @@ def resolve(root: Path, run_id: str, exc) -> dict:
     claimants = claimant_states(root, [*peers, *(r for r in _claimants_of(root, run_id, exc.peer) if r not in peers)])
     if claimants:
         typed["claimants"] = claimants
+    if advised:
+        if found["run_id"]:
+            typed["not_permitted"] = f"{_norm(exc.peer)} is in this run's advised writes but held by {found['run_id']} ({found['state'] or 'halted'})"
+        elif peers:
+            typed["not_permitted"] = f"{_norm(exc.peer)} is in this run's advised writes but {peers[0]} still holds uncommitted hunks on it"
     if any(_halted_marker(root, rid) is not None for rid in peers) or any(c["state"] != "live" for c in claimants):
         typed["remedy"] = closure_remedy(run_id)
     return typed

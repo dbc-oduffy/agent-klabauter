@@ -159,20 +159,28 @@ def _spawn_detached(root: Path, run_dir: Path, run_id: str, py: Sequence[str]) -
     """One detached child running `main`; False when it could not be launched. Never raises."""
     import subprocess
 
+    from coordinator_core.bash_guards._heavy_command_class import admit_before_spawn, register_spawn
     from coordinator_core.ops.ceremony import detached_spawn as ds
 
     try:
         exe = ds._resolve_python_exe()
         if not exe:
             return False
+        admission = admit_before_spawn("ledger-stale-rerun-pytest", 0.9)
+        if not admission.admitted:
+            return False
         kwargs: dict = {"start_new_session": True} if hasattr(os, "fork") else {"creationflags": ds._windows_detached_flags()}
         argv = [exe, "-m", __name__, "--root", str(root), "--run-dir", str(run_dir), "--run-id", run_id, "--writes", *py]
-        subprocess.Popen(
+        child = subprocess.Popen(
             argv, cwd=str(root), env=ds._child_env(str(root), None),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kwargs,
         )
     except Exception:  # noqa: BLE001 -- an unlaunchable rerun is a not-green answer, never a crash
         return False
+    try:
+        register_spawn(admission.key, admission.peak_gib, child.pid)
+    except Exception:  # noqa: BLE001 -- the child is already running; a failed reservation never reports it unlaunched
+        pass
     return True
 
 

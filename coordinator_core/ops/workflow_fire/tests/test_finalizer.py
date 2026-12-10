@@ -418,6 +418,57 @@ def test_approved_deletions_remain_absence_guards_not_content_hash_entries(host,
     assert seen == [(['a.py'], {'receipt.json': digest(host, 'receipt.json')})]
 
 
+def test_an_untracked_only_landing_is_authorized_with_the_file_kept_on_disk(host, monkeypatch):
+    before = (host.repo / 'a.py').read_bytes()
+    F.authorize_product(host.repo, [], [], {}, untracked=['a.py'])
+    monkeypatch.setattr(F, '_git', lambda repo, args: 'a.py' if args[0] == 'diff-tree'
+                        else 'Scoped product\nSession-Id: ' + SID)
+    seen = []
+
+    @F.guarded_commit
+    def writer(repo, paths, message, *, deleted_paths=(), untracked_paths=(), expected_content_sha256=None):
+        seen.append((list(paths), list(untracked_paths), expected_content_sha256))
+        return NS(sha='b'*40)
+
+    writer(host.repo, [], 'Scoped product', untracked_paths=['a.py'])
+    assert seen == [([], ['a.py'], None)]
+    assert (host.repo / 'a.py').read_bytes() == before
+
+
+def test_an_untracked_path_also_named_deleted_is_refused(host):
+    with pytest.raises(F.FinalizerRefused, match='also named deleted'):
+        F.authorize_product(host.repo, [], ['a.py'], {'a.py': None}, untracked=['a.py'])
+
+
+def test_an_untracked_path_also_written_is_refused(host):
+    with pytest.raises(F.FinalizerRefused, match='also named deleted, written'):
+        F.authorize_product(host.repo, ['a.py'], [], {'a.py': digest(host, 'a.py')}, untracked=['a.py'])
+
+
+def test_an_untracked_path_absent_from_disk_is_refused(host):
+    (host.repo / 'a.py').unlink()
+    with pytest.raises(F.FinalizerRefused, match='not a file on disk'):
+        F.authorize_product(host.repo, [], [], {}, untracked=['a.py'])
+
+
+def test_an_untracked_path_outside_the_protected_scope_is_refused(host):
+    (host.repo / 'other.py').write_text('x\n')
+    with pytest.raises(F.FinalizerRefused):
+        F.authorize_product(host.repo, [], [], {}, untracked=['other.py'])
+
+
+def test_an_untracked_path_is_not_authorized_without_the_untracked_argument(host, monkeypatch):
+    F.authorize_product(host.repo, ['a.py'], [], {'a.py': digest(host)})
+    monkeypatch.setattr(F, '_git', lambda repo, args: 'a.py')
+
+    @F.guarded_commit
+    def writer(repo, paths, message, *, deleted_paths=(), untracked_paths=(), expected_content_sha256=None):
+        return NS(sha='b'*40)
+
+    with pytest.raises(F.FinalizerRefused):
+        writer(host.repo, [], 'Scoped product', untracked_paths=['a.py'])
+
+
 def test_observed_landing_uses_only_bound_command_actor_and_assignment(host, monkeypatch):
     from coordinator_core.ops.dispatch_emit import land_run
     from coordinator_core.session import native_actor

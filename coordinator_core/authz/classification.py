@@ -456,6 +456,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.preuse_agent_dispatch": OpClass.MUTATING,
     "hooks.preuse_skill_dispatch": OpClass.MUTATING,
     "hooks.preuse_search_dispatch": OpClass.MUTATING,
+    "hooks.preuse_monitor_dispatch": OpClass.MUTATING,
     "hooks.preuse_sendmessage_dispatch": OpClass.MUTATING,
     "hooks.enforce_agent_dispatch_mode": OpClass.MUTATING,
     "hooks.block_unenumerated_agent_type": OpClass.MUTATING,
@@ -1413,13 +1414,14 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   1. Writes, deletes, or reorders any state? No.  3. Opens any file for write? No.
     #   5. Persistent state changes observable across processes? No.
     "repo.declared_project_type": OpClass.COMPUTE_ONLY,
-    # plan.readiness_verdict — COMPUTE_ONLY: runs the plan.prep_gate read over ONE plan and
-    # combines it with caller-supplied coverage and reviewer values into a verdict.
-    #   1. Writes, deletes, or reorders any state? No.  2. rag store? No.
-    #   3. Opens any file for write? No.  4. Shared mutable state? No.
-    #   5. Persistent state changes observable across processes? No.
+    # plan.readiness_verdict — MUTATING: runs the plan.prep_gate read over ONE plan and
+    # combines it with caller-supplied coverage and reviewer values into a verdict; an
+    # approving review also appends one pin row to .coordinator-local/plan-review-pins.jsonl.
+    #   1. Writes, deletes, or reorders any state? Yes, the pin ledger (locked append).
+    #   3. Opens any file for write? Yes, that ledger.
+    #   5. Persistent state changes observable across processes? Yes.
     # Spec: coordinator_core/contract/readiness-verdict-producer-contract.md
-    "plan.readiness_verdict": OpClass.COMPUTE_ONLY,
+    "plan.readiness_verdict": OpClass.MUTATING,
     # plan.premise_scope — COMPUTE_ONLY: reads one plan and its premise-carry file and RETURNS which
     # citations a refire owes a fresh check. Spec: coordinator_core/contract/premise-carry-contract.md
     "plan.premise_scope": OpClass.COMPUTE_ONLY,
@@ -1536,6 +1538,11 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # caller-named, worktree-contained plan (locked_rmw); never commits, never touches
     # status or body, refuses on any non-tag difference from the approved revision.
     "plan.reapprove_mechanical_tags": OpClass.MUTATING,
+    # plan.reapprove_reviewed_body — MUTATING: rewrites approved_body_sha of one caller-named,
+    # worktree-contained plan to the body an approving re-review pinned (MUTATES
+    # docs/plans/*.md and state/plan-approval-rebinds.jsonl, the witness ledger); refuses when
+    # the live body differs from the pinned bytes; never commits.
+    "plan.reapprove_reviewed_body": OpClass.MUTATING,
     # plan.mise_prep_probe — COMPUTE_ONLY: ONE plan's gate verdict, census revalidation and
     # upgrade derivation (upgrade_plan check=True), returned in one reply. Writes nothing; the
     # census commands run as read-only shell children whose outcome it reports.
@@ -2379,6 +2386,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      Returns a list of {"path", "created_at", "created_by", "events"} dicts only.
     # Spec: docs/plans/2026-08-20-a-time-axis-for-any-record-type.md, chunk C2.
     "records.history": OpClass.COMPUTE_ONLY,
+    "dag.rebuild_ever_tracked_index": OpClass.MUTATING,
     # handoff.columns — the four-column projection over live + (opt-in) archived handoff
     # records, serving a cross-repo fleet-board consumer that reads on a page request rather
     # than on our ceremony close (DR-287 § Open direction — push vs. pull).

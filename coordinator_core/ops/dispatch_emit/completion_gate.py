@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 from coordinator_core.ops.dispatch_emit.halted_run import STATUS_RESUMED
@@ -65,11 +65,25 @@ def _ruling_blockers(review: dict, halt_marker: Optional[dict]) -> list:
     return out
 
 
-def completion_blockers(*, inline_review: Optional[dict], halt_marker: Optional[dict]) -> list:
+def _observation_blockers(observations: Sequence) -> list:
+    """One `observation open: <id>` blocker per undischarged observation (records from
+    `post_commit_observation.open_observations`; a discharged one is skipped)."""
+    out: list = []
+    for obs in observations:
+        if obs.status == "discharged":
+            continue
+        out.append(f"observation open: {obs.observation_id}")
+    return out
+
+
+def completion_blockers(
+    *, inline_review: Optional[dict], halt_marker: Optional[dict], observations: Sequence = ()
+) -> list:
     """Short blocker strings; empty only when the run is complete and judge-backed.
 
     `halt_marker` is the `halted.json` payload (status `halted`/`resumed` stands); `inline_review` is the
-    run-outcome `inline_review` document (`criterion`, `tests`).
+    run-outcome `inline_review` document (`criterion`, `tests`); `observations` are the run's open
+    post-commit observations, each naming a blocker until discharged by a verified receipt.
     """
     blockers: list = []
     if isinstance(halt_marker, dict) and halt_marker.get("status") in _STANDING:
@@ -95,6 +109,7 @@ def completion_blockers(*, inline_review: Optional[dict], halt_marker: Optional[
 
     blockers.extend(_coverage_blockers(criterion))
     blockers.extend(_ruling_blockers(review, halt_marker))
+    blockers.extend(_observation_blockers(observations))
 
     tests = review.get("tests")
     tests = tests if isinstance(tests, dict) else {}

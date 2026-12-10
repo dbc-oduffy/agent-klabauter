@@ -93,6 +93,25 @@ def _union(*seqs) -> list:
     return out
 
 
+def _source_plan(row: EmitterRow) -> str | None:
+    # trap: deferred, emit imports this module lazily, so a top-level import here would cycle.
+    from coordinator_core.ops.dispatch_emit.emit import _row_source_plan
+
+    return _row_source_plan(row)
+
+
+def _merged_body(a: EmitterRow, b: EmitterRow) -> str:
+    """Both bodies under `## <id>: <title>` headings; a shared source plan's `Spec:` line stays first."""
+    a_body, b_body = a.body or "", b.body or ""
+    spec = ""
+    if _source_plan(a) is not None and a_body.startswith("Spec:"):
+        spec, _, a_body = a_body.partition("\n")
+        spec += "\n"
+        if b_body.startswith("Spec:"):
+            _, _, b_body = b_body.partition("\n")
+    return f"{spec}## {a.id}: {a.title}\n{a_body}\n\n## {b.id}: {b.title}\n{b_body}"
+
+
 def _merge_pair(a: EmitterRow, b: EmitterRow) -> EmitterRow:
     merged_id = f"{a.id}+{b.id}"
     inner = {a.id, b.id}
@@ -114,7 +133,7 @@ def _merge_pair(a: EmitterRow, b: EmitterRow) -> EmitterRow:
         effort=a.effort or b.effort,
         verification_runs=any(runs) if runs else None,
         change_kind=kinds.pop() if len(kinds) == 1 else None,
-        body=f"## {a.id}: {a.title}\n{a.body}\n\n## {b.id}: {b.title}\n{b.body}",
+        body=_merged_body(a, b),
     )
 
 
@@ -145,6 +164,8 @@ def _lane(row: EmitterRow) -> str:
 def _candidate(a: EmitterRow, b: EmitterRow) -> bool:
     if not (_mergeable(a) and _mergeable(b)):
         return False
+    if _source_plan(a) != _source_plan(b):
+        return False
     if (a.agent_type, a.agent_model) != (b.agent_type, b.agent_model):
         return False
     if _lane(a) != _lane(b):
@@ -161,6 +182,8 @@ def _disjoint_candidate(a: EmitterRow, b: EmitterRow, wave_of: dict) -> bool:
     if not (_mergeable(a) and _mergeable(b)):
         return False
     if getattr(a, "disjoint_parallel", False) or getattr(b, "disjoint_parallel", False):
+        return False
+    if _source_plan(a) != _source_plan(b):
         return False
     if (a.agent_type, a.agent_model) != (b.agent_type, b.agent_model):
         return False

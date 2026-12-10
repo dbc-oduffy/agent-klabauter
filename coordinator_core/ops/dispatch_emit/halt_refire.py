@@ -181,10 +181,18 @@ def replan_halt_kind(halted: object) -> str | None:
     return None
 
 
-def replan_input(halted: object) -> dict:
+ADD_WRITES_CALL_HEAD = "coordinator-invoke workflow.revise '"
+ADD_WRITES_REASON = "EM revise note asked for it"
+ADD_WRITES_UNKNOWN_CHUNK = "?"
+
+
+def replan_input(halted: object, noted_paths=(), run_id: str = "") -> dict:
     """The `input` of a replan envelope: `added_scope` (the widened-premise reason text) and `needs_paths`.
 
     `needs_paths` is the halt's self-correction `needs_paths`, strings only; the replan mints rows for them.
+    An outside-footprint halt whose `needs_paths` a run note named (`noted_paths`) also carries
+    `revise: {call}`, the `workflow.revise` `add_writes` call that admits them to the halting chunk
+    (`halted["chunk"]`, else `?`); the call is named, never run.
     """
     rec = halted if isinstance(halted, dict) else {}
     sc = rec.get(SELF_CORRECTION_KEY)
@@ -195,11 +203,34 @@ def replan_input(halted: object) -> dict:
         if isinstance(text, str) and PREMISE_WIDENED_MARKER in text:
             scope.append(text.split(PREMISE_WIDENED_MARKER, 1)[1].strip())
             break
-    return {
-        "kind": REPLAN_KIND,
-        "added_scope": scope,
-        "needs_paths": [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else [],
-    }
+    needs = [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
+    out = {"kind": REPLAN_KIND, "added_scope": scope, "needs_paths": needs}
+    noted = set(noted_paths)
+    asked = [p for p in needs if p in noted]
+    if asked and run_id and replan_halt_kind(halted) == HALT_OUTSIDE_FOOTPRINT:
+        from coordinator_core.ops.dispatch_emit import run_add_writes
+
+        chunk = rec.get("chunk") if isinstance(rec.get("chunk"), str) and rec["chunk"] else ADD_WRITES_UNKNOWN_CHUNK
+        out["revise"] = {
+            "call": run_add_writes.add_writes_call(
+                run_id, [{"chunk": chunk, "path": p, "reason": ADD_WRITES_REASON} for p in asked]
+            )
+        }
+    return out
+
+
+def with_add_writes_route(envelope: object, noted_paths=()) -> object:
+    """`envelope` with `input.revise.call` set when it is an outside-footprint replan whose `input.needs_paths` a
+    run note named; any other envelope is returned unchanged."""
+    if not isinstance(envelope, dict) or envelope.get("kind") != REPLAN_KIND:
+        return envelope
+    resume, inp = envelope.get("resume"), envelope.get("input")
+    if not isinstance(resume, dict) or not isinstance(inp, dict) or resume.get("halted") != HALT_OUTSIDE_FOOTPRINT or "revise" in inp:
+        return envelope
+    needs = inp.get("needs_paths")
+    probe = {SELF_CORRECTION_KEY: {"status": SELF_CORRECTION_SCOPE_STATUS, "needs_paths": needs if isinstance(needs, list) else []}}
+    revise = replan_input(probe, noted_paths, str(resume.get("run_id") or "")).get("revise")
+    return {**envelope, "input": {**inp, "revise": revise}} if revise else envelope
 
 
 PREDECESSOR_FIELD = "predecessor"
@@ -524,8 +555,12 @@ _WITH_FOOTPRINT_JS = "\n".join(
 )
 
 
-def _replan_js() -> str:
-    """JS twins of `replan_halt_kind` and `replan_input`: `_replanKind(_h)` and `_replanInput(_h)`."""
+def _replan_js(run_id_js: str = "_runId") -> str:
+    """JS twins of `replan_halt_kind` and `replan_input`: `_replanKind(_h)` and `_replanInput(_h)`.
+
+    `_replanInput` reads the script's `_notedPaths` (an array of run-note paths) when one is declared;
+    no emitted script declares one yet, so the live route is `with_add_writes_route` on the halted-run envelope.
+    """
     j = json.dumps
     return "\n".join(
         [
@@ -544,8 +579,15 @@ def _replan_js() -> str:
             f"  for (const _k of {j(list(HALT_TEXT_KEYS))}) {{",
             f"    if (typeof _h[_k] === 'string' && _h[_k].includes({j(PREMISE_WIDENED_MARKER)})) {{ _scope.push(_h[_k].split({j(PREMISE_WIDENED_MARKER)}).slice(1).join({j(PREMISE_WIDENED_MARKER)}).trim()); break; }}",
             "  }",
-            f"  return {{ kind: {j(REPLAN_KIND)}, added_scope: _scope,",
-            "    needs_paths: (_sc && Array.isArray(_sc.needs_paths) ? _sc.needs_paths : []).filter((_p) => typeof _p === 'string') };",
+            "  const _needs = (_sc && Array.isArray(_sc.needs_paths) ? _sc.needs_paths : []).filter((_p) => typeof _p === 'string');",
+            f"  const _out = {{ kind: {j(REPLAN_KIND)}, added_scope: _scope, needs_paths: _needs }};",
+            "  const _noted = typeof _notedPaths !== 'undefined' && Array.isArray(_notedPaths) ? _notedPaths : [];",
+            "  const _asked = _needs.filter((_p) => _noted.includes(_p));",
+            f"  if (_asked.length && {run_id_js} && _replanKind(_h) === {j(HALT_OUTSIDE_FOOTPRINT)}) {{",
+            f"    const _chunk = typeof _h.chunk === 'string' && _h.chunk ? _h.chunk : {j(ADD_WRITES_UNKNOWN_CHUNK)};",
+            f"    _out.revise = {{ call: {j(ADD_WRITES_CALL_HEAD)} + JSON.stringify({{ run_id: {run_id_js}, add_writes: _asked.map((_p) => ({{ chunk: _chunk, path: _p, reason: {j(ADD_WRITES_REASON)} }})) }}).replace(/'/g, \"'\\\\''\") + \"'\" }};",
+            "  }",
+            "  return _out;",
             "}",
         ]
     )
@@ -601,7 +643,7 @@ def refire_next_action_js(
     return "\n".join(
         [
             _WITH_FOOTPRINT_JS,
-            _replan_js(),
+            _replan_js(run_id_js),
             *([_host_native_js(native_host)] if native else []),
             "function _refireNextAction() {",
             "  if (!_halted || typeof _halted !== 'object') return;",

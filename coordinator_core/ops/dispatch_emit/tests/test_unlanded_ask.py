@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit import (
     stranded_wait,
     unlanded_ask,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.warm import live_runs
 
 pytestmark = pytest.mark.complete
@@ -42,7 +43,7 @@ def _stamp(epoch: float, tail: str = "aaaaaa") -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
     (root / SIZING).parent.mkdir(parents=True)
     (root / SIZING).write_text(f"status: routed  # draft | routed | shipped\nplan: \"{PLAN}\"\n", encoding="utf-8")
     (root / PLAN).parent.mkdir(parents=True)
@@ -1551,7 +1552,7 @@ def _roster(monkeypatch: pytest.MonkeyPatch, rows: list) -> None:
 
 
 def _idle_tick(repo: Path, now: float) -> None:
-    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+    write_checkout_head(repo)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({repo.resolve()}))
         stranded_wait.on_idle_tick([str(repo)], now)

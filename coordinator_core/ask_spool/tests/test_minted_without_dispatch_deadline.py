@@ -337,7 +337,7 @@ def test_a_staged_run_without_plan_started_is_never_halted_died_mid_stage(tmp_pa
 def test_a_run_with_a_live_run_token_is_untouched(tmp_path):
     from coordinator_core.ops.dispatch_emit import run_token
 
-    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git").mkdir(exist_ok=True)
     _died(tmp_path)
     run_token.mint(tmp_path, DIED, f"scratch/warp/{DIED}.workflow.mjs", session_id="sess-died", marker=True)
     assert run_token.is_live(tmp_path, DIED)

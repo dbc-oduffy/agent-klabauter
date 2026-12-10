@@ -123,3 +123,73 @@ def test_stage_agent_refused_is_terminal_not_resumable_and_never_replanned():
     assert HALT_STAGE_AGENT_REFUSED in halt_refire.NO_REPLAN_HALTS
     assert HALT_USAGE_LIMIT in halt_refire.NO_REPLAN_HALTS
     assert halt_refire.HALT_STAGE_AGENT_REFUSED == HALT_STAGE_AGENT_REFUSED
+
+
+_NULL_PROGRAM = """
+const fs = require('node:fs');
+const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+let _halted = null;
+const _runId = 'run-1';
+eval(input.helper + `
+(async () => {
+  const replies = input.replies.slice();
+  let calls = 0;
+  const out = await _execRetryNull('C1', async () => { calls++; return replies.shift(); });
+  console.log(JSON.stringify({out, calls, halted: _halted}));
+})();`);
+"""
+
+
+def _drive_null(tmp_path: Path, replies: list) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    program = tmp_path / "null.cjs"
+    program.write_text(_NULL_PROGRAM, encoding="utf-8")
+    data = tmp_path / "null.json"
+    data.write_text(json.dumps({"helper": ask_compose._EXEC_NULL_REPLY_JS, "replies": replies}), encoding="utf-8")
+    proc = subprocess.run(
+        [node, str(program), str(data)], capture_output=True, text=True, timeout=60, cwd=tmp_path,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("empty", [None, "", "  \n"])
+def test_executor_null_or_empty_reply_twice_halts_executor_null_reply(tmp_path, empty):
+    out = _drive_null(tmp_path, [empty, empty])
+
+    assert out["calls"] == 2
+    assert out["out"].startswith("BLOCKED:")
+    halted = out["halted"]
+    assert halted["halted"] == ask_compose.HALT_EXECUTOR_NULL_REPLY == "executor_null_reply"
+    assert halted["halted"] != HALT_STAGE_AGENT_REFUSED
+    blob = json.dumps(halted).lower()
+    assert "permission denied" not in blob and "refused:" not in blob
+
+
+def test_executor_null_reply_then_real_reply_retries_once_without_halting(tmp_path):
+    out = _drive_null(tmp_path, [None, "DONE: C1"])
+
+    assert out["calls"] == 2 and out["out"] == "DONE: C1" and out["halted"] is None
+
+
+def test_executor_real_reply_is_not_retried(tmp_path):
+    out = _drive_null(tmp_path, ["DONE: C1", "DONE: C1"])
+
+    assert out["calls"] == 1 and out["halted"] is None
+
+
+def test_composed_executor_row_runs_through_the_null_retry(monkeypatch, repo):
+    script = _compose(monkeypatch, repo, False)
+
+    assert "_execRetryNull(r.id, () => _placeLeg('executor'" in script
+
+
+def test_executor_null_reply_is_mechanical_not_irreversible():
+    from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
+
+    assert hrc.HALT_REMEDY["executor_null_reply"][0] == hrc.MECHANICAL
+    assert "executor_null_reply" not in hrc.IRREVERSIBLE_KINDS
+    assert hrc.HALT_REMEDY["stage_agent_refused"][0] == hrc.DECISION

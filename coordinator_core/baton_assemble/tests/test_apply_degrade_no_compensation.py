@@ -407,12 +407,12 @@ class TestTheDeclineIsVisibleAtTheHandlerSeam:
         unchanged and asserted below: a refusal comes back as a DEGRADE, and
         the successor this run minted survives it."""
         from coordinator_core.test_baton_assemble import (
-            _render_real_scaffold,
+            _seed_filled_successor,
             _write_artifact,
         )
 
         successor_rel = "state/handoffs/2026-08-03-successor-declined.md"
-        successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        successor_abs = _seed_filled_successor(tmp_path / successor_rel)
         _write_artifact(tmp_path / _PRED_REL, ["title: never claimed"])
 
         calls: list[tuple] = []
@@ -486,14 +486,19 @@ class TestAKilledArchiveTransitionDegradesToo:
     case is in this same class, one test below, for that reason.
     """
 
-    def _seam_args(self, tmp_path):
+    def _seam_args(self, tmp_path, *, filled: bool = True):
         from coordinator_core.test_baton_assemble import (
             _render_real_scaffold,
+            _seed_filled_successor,
             _write_artifact,
         )
 
         successor_rel = "state/handoffs/2026-08-28-successor-suspended.md"
-        successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        successor_abs = (
+            _seed_filled_successor(tmp_path / successor_rel)
+            if filled
+            else _render_real_scaffold(tmp_path / successor_rel)
+        )
         # CLAIMED, unlike `_declining_harness` above: the DR-242 gate must pass
         # so the handler reaches the op-composition seam under test.
         _write_artifact(tmp_path / _PRED_REL, list(_PREDECESSOR_FM))
@@ -538,7 +543,8 @@ class TestAKilledArchiveTransitionDegradesToo:
         half-stamped -- it must keep raising. A fix that made the suspension
         case degrade by broadening the `except` would turn this green while
         silently restoring the stranding defect."""
-        successor_rel, successor_abs = self._seam_args(tmp_path)
+        successor_rel, successor_abs = self._seam_args(tmp_path, filled=False)
+        monkeypatch.setattr(ba_apply, "_successor_unfilled_reasons", lambda root, rel: [])
 
         monkeypatch.setattr(
             ba_apply,

@@ -865,6 +865,20 @@ def nested_refusal_fields(halt: dict) -> dict:
     return {key: halt[key] for key in fields if key in halt}
 
 
+def _with_noted_add_writes(record_dir: Path, envelope: dict) -> dict:
+    """`envelope` carrying the `add_writes` call for a needed path a run note named; unchanged on any read failure."""
+    root = _root_of(record_dir)
+    if root is None:
+        return envelope
+    try:
+        from coordinator_core.ops.dispatch_emit import requirements_ledger
+        from coordinator_core.ops.dispatch_emit.halt_refire import with_add_writes_route
+
+        return with_add_writes_route(envelope, requirements_ledger.noted_paths(root, record_dir))
+    except Exception:  # noqa: BLE001 -- the route hint never blocks a halt record
+        return envelope
+
+
 def write_halt_marker(
     record_dir: Path,
     *,
@@ -922,6 +936,8 @@ def write_halt_marker(
         if entries:
             payload[HALT_REFUSED_PATHS_FIELD] = entries
     accepted = next_action is not None and (is_refire_next_action(next_action) or is_exit_next_action(next_action))
+    if accepted and isinstance(next_action, dict) and next_action.get("kind") == "replan":
+        next_action = _with_noted_add_writes(Path(record_dir), next_action)
     if halted == HALT_PARKED:
         waits_on = waits_on if waits_on else _parked_waits_on(Path(record_dir))
         payload[HALT_WAITS_ON_FIELD] = waits_on

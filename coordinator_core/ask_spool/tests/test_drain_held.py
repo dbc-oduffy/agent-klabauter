@@ -14,6 +14,7 @@ from coordinator_core.ask_spool import drain, held, record
 from coordinator_core.hooks.postuse_advisory_dispatch import _ask_spool_notice_sync
 from coordinator_core.ops.dispatch_emit import blocker_check
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, write_run_stage_at
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.workflow_fire import authority, headless_em_grant, queue_grant
 from coordinator_core.ops.workflow_fire import fire as fire_registry
 from coordinator_core.ops.workflow_fire import headless
@@ -27,7 +28,6 @@ _default_fire = drain._default_fire
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
-    (tmp_path / ".git").mkdir(exist_ok=True)
     monkeypatch.setattr(drain, "_gem_session", lambda: None)
     monkeypatch.setattr(drain, "_default_fire", lambda root, run_id: {"fire_id": "default-" + run_id, "state": "running"})
     state ={"state": blocker_check.LIVE}
@@ -552,8 +552,7 @@ def recovery_entry(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit import pending_oracle
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    root = tmp_path.resolve()
-    (root / ".git").mkdir(exist_ok=True)
+    root = write_checkout_head(tmp_path.resolve())
     sizing = "sizing.yaml"
     (root / sizing).write_text("deliverable_id: delivery\n", encoding="utf-8")
     monkeypatch.setattr(blocker_check, "evaluate", lambda root, blocker: blocker_check.Verdict(
@@ -705,8 +704,7 @@ def test_delivery_between_enqueue_and_launch_retires_the_recovery_event(recovery
 def test_reopened_stage_wait_prevents_mint_or_launch(tmp_path, monkeypatch, reopens_after_mint):
     from coordinator_core.ops.dispatch_emit import pending_oracle, stage_wait
 
-    root = tmp_path.resolve()
-    (root / ".git").mkdir(exist_ok=True)
+    root = write_checkout_head(tmp_path.resolve())
     sizing = "sizing.yaml"
     (root / sizing).write_text("deliverable_id: delivery\n", encoding="utf-8")
     monkeypatch.setattr(blocker_check, "evaluate", _evaluate_blocker)

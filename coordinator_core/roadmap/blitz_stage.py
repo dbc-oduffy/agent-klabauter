@@ -22,7 +22,7 @@ Roadmap format read (the shape ``roadmap-planning`` Phase 1 emits):
 
 Gate report contract: ``gate_v2.compute_gate_report`` is frozen to
 ``state/plan-blitz/<roadmap_id>/wave-1.gate-report.json`` (``frozen-now``). A report already there
-is returned (``already-frozen``) and wins; a failed audit defers it (``deferred-audit-failed``) and
+is returned (``already-frozen``) only when its staging inputs still match; a failed audit defers it (``deferred-audit-failed``) and
 an untracked staged stub defers it (``deferred-untracked``); ``waves`` is [] when deferred. A
 ``GateReadRefused`` raises ``BlitzStageRefused`` with the gate's own text.
 
@@ -207,40 +207,82 @@ def number_clusters(
     }
 
 
-def _find_staged(repo_root: Path, stub_id: str) -> Optional[Path]:
-    tail = f"roadmap-{stub_id}.md"
-    for base in (Path(record_homes.home_dir(str(repo_root), "handoffs")), repo_root / "archive" / "handoffs"):
-        if base.is_dir():
-            for hit in sorted(base.rglob(f"*{tail}")):
-                if hit.name == tail or hit.name.endswith("_" + tail):
-                    return hit
-    return None
+def _staged_units(repo_root: Path, prefix: str, roadmap_id: str) -> dict:
+    """Staged ``roadmap-<prefix>-NN.md`` batons keyed by sorted covers tuple, each
+    ``(stub_id, number, path, frontmatter)``. Refuses a foreign roadmap_id, ambiguous frontmatter,
+    duplicate covers or duplicate numbers."""
+    from coordinator_core.frontmatter.schema_validate import parse_frontmatter
+
+    staged = {}
+    numbers = set()
+    pattern = re.compile(rf"(?:^|_)roadmap-({re.escape(prefix)}-([0-9]+))\.md$")
+    homes = (Path(record_homes.home_dir(str(repo_root), "handoffs")), repo_root / "archive/handoffs")
+    for home in homes:
+        for path in sorted(home.rglob(f"*roadmap-{prefix}-[0-9]*.md")):
+            match = pattern.search(path.name)
+            if match is None:
+                continue
+            parsed = parse_frontmatter(path.read_text(encoding="utf-8"))
+            fm = parsed.get("frontmatter")
+            if not isinstance(fm, dict) or parsed.get("duplicate_keys"):
+                raise BlitzStageRefused(f"staged stub has ambiguous frontmatter: {path}")
+            stub_id, number = match.groups()
+            if fm.get("roadmap_id") != roadmap_id:
+                raise BlitzStageRefused(f"stub prefix {prefix!r} is already staged by roadmap {fm.get('roadmap_id')!r}: {path}; choose an unused Stub slug prefix")
+            covers = fm.get("covers")
+            if (fm.get("stub_id") != stub_id or not isinstance(covers, list) or not covers
+                    or any(not isinstance(c, str) for c in covers) or len(covers) != len(set(covers))):
+                raise BlitzStageRefused(f"staged stub {path} has no unambiguous covers or stub identity")
+            key = tuple(sorted(covers))
+            if int(number) in numbers or key in staged:
+                raise BlitzStageRefused(f"duplicate staged stub identity or covers: {path}")
+            numbers.add(int(number))
+            staged[key] = (stub_id, int(number), path, fm)
+    return staged
 
 
-def _staged_other_roadmap(repo_root: Path, prefix: str, roadmap_id: str) -> Optional[str]:
-    """The roadmap_id of a staged ``roadmap-<prefix>-NN.md`` baton owned by a different roadmap.
-    Scans the same homes as ``_has_staged``; one pass could answer both."""
-    for base in (Path(record_homes.home_dir(str(repo_root), "handoffs")), repo_root / "archive" / "handoffs"):
-        if base.is_dir():
-            for hit in sorted(base.rglob(f"*roadmap-{prefix}-[0-9]*.md")):
-                head = hit.read_text(encoding="utf-8", errors="replace")[:2000]
-                found = _FM_ROADMAP_ID_RE.search(head)
-                owner = found.group(1) if found else None
-                if owner == roadmap_id or (owner is None and roadmap_id in head):
-                    continue
-                return owner or hit.name
-    return None
+def _bind_stub_ids(numbering: dict, fold: dict, staged: dict, prefix: str) -> dict:
+    """Bind each unit to its staged stub by covers; a new unit numbers above the staged max.
+    Returns ``{label: (path, frontmatter)}`` for the units already staged."""
+    cover_keys = {label: tuple(sorted(fold["units"][label]["sources"])) for label in numbering}
+    if staged.keys() - set(cover_keys.values()):
+        raise BlitzStageRefused("staged stub covers differ from this graph; preserve existing batons and reconcile the roadmap before re-staging")
+    existing = {}
+    next_number = max((record[1] for record in staged.values()), default=0) + 1
+    last_number = next_number + len(numbering) - len(staged) - 1
+    width = max(2, len(str(last_number)))
+    for label, info in numbering.items():
+        found = staged.get(cover_keys[label])
+        if found is None:
+            info.update(number=next_number, stub_id=f"{prefix}-{next_number:0{width}d}")
+            next_number += 1
+        else:
+            stub_id, number, path, fm = found
+            info.update(number=number, stub_id=stub_id)
+            existing[label] = (path, fm)
+        info["covers"] = fold["units"][label]["sources"]
+    return existing
 
 
-def _has_staged(repo_root: Path, prefix: str, roadmap_id: str) -> bool:
-    """True when any baton of this roadmap is already staged: a resume must reproduce the first
-    staging's fold, so first-staging-only rules are off."""
-    for base in (Path(record_homes.home_dir(str(repo_root), "handoffs")), repo_root / "archive" / "handoffs"):
-        if base.is_dir():
-            for hit in base.rglob(f"*roadmap-{prefix}-[0-9]*.md"):
-                if roadmap_id in hit.read_text(encoding="utf-8", errors="replace")[:2000]:
-                    return True
-    return False
+def _stage_digest(clusters: str, reconciliation: str, edges: str) -> str:
+    payload = json.dumps([clusters, reconciliation, edges], ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _gate_report_rel(roadmap_id: str) -> str:
+    return Path(record_homes.record_path("", "plan-blitz", f"{roadmap_id}/{GATE_REPORT_NAME}")).as_posix()
+
+
+def _checked_frozen(repo_root: Path, rel: str, binding: dict) -> Optional[dict]:
+    """The frozen gate report at ``rel`` when its ``stage_binding`` equals ``binding``; None when
+    absent; a stale or unbound report refuses."""
+    target = repo_root / rel
+    if not target.is_file():
+        return None
+    report = _read_json_or_refuse(target, rel)
+    if not isinstance(report, dict) or report.get("stage_binding") != binding:
+        raise BlitzStageRefused(f"stale frozen gate {rel}: graph, approval or staged paths differ or lack a binding; preserve the earlier record and stage a reviewed new generation")
+    return report
 
 
 def _patch_frontmatter(
@@ -521,20 +563,19 @@ def _freeze_gate_report(
     stub_paths: List[str],
     audit_passed: bool,
     unfoldable_small: Optional[List[str]] = None,
+    *, binding: dict,
 ) -> Dict[str, Any]:
     """The report is write-once (0444), so a failed audit defers it: freezing over stubs the
     audit could not find would pin a report no rerun can correct. A ``GateReadRefused`` from
     ``compute_gate_report`` surfaces as ``BlitzStageRefused`` with the gate's own text."""
-    rel = Path(record_homes.record_path("", "plan-blitz", f"{roadmap_id}/{GATE_REPORT_NAME}")).as_posix()
+    rel = _gate_report_rel(roadmap_id)
     target = repo_root / rel
-    if target.is_file():
-        return {
-            "gate_report_path": rel,
-            "gate_report_state": "already-frozen",
-            "_report": json.loads(target.read_text(encoding="utf-8")),
-        }
     if not audit_passed:
         return {"gate_report_path": None, "gate_report_state": "deferred-audit-failed"}
+    binding = {**binding, "stub_paths": sorted(stub_paths)}
+    prior = _checked_frozen(repo_root, rel, binding)
+    if prior is not None:
+        return {"gate_report_path": rel, "gate_report_state": "already-frozen", "_report": prior}
     from coordinator_core.roadmap import gate_v2
 
     try:
@@ -551,6 +592,7 @@ def _freeze_gate_report(
             "gate_report_state": "deferred-untracked",
             "untracked_stubs": untracked,
         }
+    report["stage_binding"] = binding
     target.parent.mkdir(parents=True, exist_ok=True)
     create_exclusive(target, json.dumps(report, indent=2, default=str) + "\n")
     os.chmod(target, 0o444)
@@ -712,7 +754,10 @@ def _record_approval(repo_root: Path, approval: Dict[str, Any], trail_dir: str) 
     rel = f"{trail_dir.rstrip('/')}/approval.json"
     target = repo_root / rel
     if target.is_file():
-        first = json.loads(target.read_text(encoding="utf-8"))
+        first = _read_json_or_refuse(target, rel)
+        if (not isinstance(first, dict) or not first.get("recorded_at")
+                or {k: v for k, v in first.items() if k != "recorded_at"} != approval):
+            raise BlitzStageRefused(f"stale approval {rel}: ruling or cluster graph differs or lacks a binding; preserve the earlier record and record approval for a reviewed new generation")
         return {"path": rel, "recorded_at": first["recorded_at"]}
     recorded_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -772,18 +817,6 @@ def stage_roadmap(
             raise BlitzStageRefused("approval needs a trail_dir")
         if approved and not (run_dir / "OVERVIEW.md").is_file():
             raise BlitzStageRefused(f"no OVERVIEW.md under {run_dir} to stamp")
-        approval_record = _record_approval(repo_root, approval, trail_dir)
-        if not approved:
-            return {
-                "roadmap_id": roadmap_id,
-                "approval_record": approval_record,
-                "overview_stamped": False,
-                "declined": True,
-                "stubs": [],
-                "commits": [],
-                "commit_error": None,
-                "waves": [],
-            }
     clusters_file = run_dir / "clusters.md"
     if not clusters_file.is_file():
         raise BlitzStageRefused(f"no clusters.md under {run_dir}")
@@ -793,7 +826,8 @@ def stage_roadmap(
         raise BlitzStageRefused(f"clusters.md names no `## <id> — <title>` cluster sections: {clusters_file}")
 
     recon = run_dir / "reconciliation.md"
-    keep = parse_keep_cluster_ids(recon.read_text(encoding="utf-8")) if recon.is_file() else []
+    recon_text = recon.read_text(encoding="utf-8") if recon.is_file() else ""
+    keep = parse_keep_cluster_ids(recon_text)
     if keep:
         sections = [s for s in sections if s["id"] in keep]
         if not sections:
@@ -801,13 +835,15 @@ def stage_roadmap(
     by_id = {s["id"]: s for s in sections}
 
     author_sprints: Dict[str, int] = {}
+    edge_text = ""
     if edges_path:
         edges_file = Path(edges_path)
         if not edges_file.is_absolute():
             edges_file = repo_root / edges_file
         if not edges_file.is_file():
             raise BlitzStageRefused(f"edges_path does not exist: {edges_path}")
-        parsed = parse_edges_file(edges_file.read_text(encoding="utf-8"))
+        edge_text = edges_file.read_text(encoding="utf-8")
+        parsed = parse_edges_file(edge_text)
         edges = parsed["edges"]
         author_sprints = parsed.get("sprints", {})
         nodes = list(by_id)
@@ -840,25 +876,16 @@ def stage_roadmap(
                 )
         else:
             prefix = roadmap_id.split("-")[0]
-        other = _staged_other_roadmap(repo_root, prefix, roadmap_id)
-        if other:
-            raise BlitzStageRefused(
-                f"stub prefix {prefix!r} is already staged by roadmap {other!r} "
-                f"(roadmap-{prefix}-NN.md); add a `Stub slug prefix: `<x>`` line to clusters.md"
-            )
-    first_staging = not _has_staged(repo_root, prefix, roadmap_id)
+    staged_units = _staged_units(repo_root, prefix, roadmap_id)
     fold = fold_units(
-        cluster_order, {c: by_id[c]["loe"] for c in cluster_order}, edges, tie_break=first_staging
+        cluster_order, {c: by_id[c]["loe"] for c in cluster_order}, edges, tie_break=not staged_units
     )
     unit_labels = [c for c in cluster_order if c in fold["units"]]
     unit_edges = [
         {"from": a, "to": b} for a in unit_labels for b in sorted(fold["blocked_by"][a], key=cluster_order.index)
     ]
     numbering = number_clusters(unit_labels, unit_edges, {})
-    width = max(2, len(str(max(v["number"] for v in numbering.values()))))
-    for label, info in numbering.items():
-        info["stub_id"] = f"{prefix}-{str(info['number']).zfill(width)}"
-        info["covers"] = fold["units"][label]["sources"]
+    existing = _bind_stub_ids(numbering, fold, staged_units, prefix)
 
     blocked_by_of = {
         label: sorted(numbering[b]["stub_id"] for b in fold["blocked_by"][label]) for label in unit_labels
@@ -867,6 +894,32 @@ def stage_roadmap(
     for label in unit_labels:
         for b in fold["blocked_by"][label]:
             blocks_of[b].append(numbering[label]["stub_id"])
+
+    for label, (path, fm) in existing.items():
+        info = numbering[label]
+        if (fm.get("wave") != info["wave"] or fm.get("sprint") != info["sprint"]
+                or sorted(fm.get("blocked_by") or []) != blocked_by_of[label]
+                or sorted(fm.get("blocks") or []) != sorted(blocks_of[label])):
+            raise BlitzStageRefused(f"staged stub {path} has changed dependency metadata; reconcile it before re-staging")
+
+    digest = _stage_digest(clusters_text, recon_text, edge_text)
+    binding = {"cluster_graph_sha256": digest, "approval": approval, "branch": branch}
+    if approval is not None and not approved:
+        return {
+            "roadmap_id": roadmap_id,
+            "approval_record": _record_approval(repo_root, approval, trail_dir),
+            "overview_stamped": False,
+            "declined": True,
+            "stubs": [],
+            "commits": [],
+            "commit_error": None,
+            "waves": [],
+        }
+    _checked_frozen(repo_root, _gate_report_rel(roadmap_id), {
+        **binding, "stub_paths": sorted(path.relative_to(repo_root).as_posix() for path, _ in existing.values()),
+    })
+    if approved:
+        approval_record = _record_approval(repo_root, {**approval, "cluster_graph_sha256": digest}, trail_dir)
 
     doc_new = _load_doc_new()
     from coordinator_core.ops.mint_deliverable_id import mint
@@ -880,7 +933,6 @@ def stage_roadmap(
         stub_id = info["stub_id"]
         unit = fold["units"][label]
         title = " + ".join(by_id[c]["title"] for c in unit["sources"] if c in by_id) or label
-        existing = _find_staged(repo_root, stub_id)
         row: Dict[str, Any] = {
             "stub_id": stub_id,
             "label": label,
@@ -891,8 +943,8 @@ def stage_roadmap(
             "wave": info["wave"],
             "blocked_by": blocked_by_of[label],
         }
-        if existing is not None:
-            row.update(path=existing.relative_to(repo_root).as_posix(), created=False)
+        if label in existing:
+            row.update(path=existing[label][0].relative_to(repo_root).as_posix(), created=False)
             stubs.append(row)
             continue
         deliverable_id, _ = mint(stub_id=stub_id)
@@ -964,7 +1016,7 @@ def stage_roadmap(
             commits.append({"sha": sha, "paths": new_paths})
 
     frozen = _freeze_gate_report(
-        repo_root, roadmap_id, [s["path"] for s in stubs], audit["passed"], unfoldable_small
+        repo_root, roadmap_id, [s["path"] for s in stubs], audit["passed"], unfoldable_small, binding=binding
     )
     if commit and frozen["gate_report_state"] == "frozen-now":
         sha, err = _commit(

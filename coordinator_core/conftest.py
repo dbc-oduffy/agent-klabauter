@@ -1078,6 +1078,13 @@ def _fail_on_environ_leak(request_item: pytest.Item, before: dict[str, str]) -> 
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _checkout_head_fixture_knows_the_basetemp(tmp_path_factory: pytest.TempPathFactory) -> None:
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import register_basetemp
+
+    register_basetemp(tmp_path_factory.getbasetemp())
+
+
 def pytest_configure(config: pytest.Config) -> None:
     _refuse_over_depth()
     from coordinator_core.ipc import PYTEST_UNSTAMPED_DISPATCH_ENV, allow_unstamped_dispatch

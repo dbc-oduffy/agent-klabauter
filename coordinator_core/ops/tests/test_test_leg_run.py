@@ -262,7 +262,6 @@ def test_base_measure_timeout_is_over_budget(repo, tmp_path, monkeypatch):
     ["--out", "o.json"],
     ["--out", "o.json", "--"],
     ["--", "tests"],
-    ["--out", "o.json", "--bogus", "x", "--", "tests"],
 ])
 def test_malformed_argv_is_a_usage_error(argv, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -1583,3 +1582,15 @@ def test_seal_receipt_moves_a_red_that_passed_at_base_into_run_caused():
                            measured_rev="x", actual_head="x")
     assert got["run_caused"] == ["a"] and got["pre_existing"] == ["b"] and got["passed_at_base"] == []
     assert got["new_red"] == ["a"]
+
+
+def test_a_rejected_flag_is_a_typed_engine_defect_naming_it_never_a_test_infra_result(repo, tmp_path, capsys):
+    out = tmp_path / "o.json"
+    code = tlr.main(["--out", str(out), "--bogus", "x", "--", "tests/test_a.py"])
+    assert code == tlr.EXIT_USAGE
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["zero_run_cause"] == tlr.ZERO_RUN_ARGV_DEFECT != "test_infra_failure"
+    assert data["rejected_flag"] == "--bogus" and data["tests_run"] == 0 and data["status"] == "error"
+    assert "--bogus" in data["summary"]
+    assert json.loads(capsys.readouterr().out)["rejected_flag"] == "--bogus"
+    assert data["failing_detail"][0]["node_id"] == "test_leg_run"

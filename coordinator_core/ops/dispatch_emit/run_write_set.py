@@ -39,6 +39,11 @@ def _norm(path: str) -> str:
     return PurePosixPath(path.strip().replace("\\", "/")).as_posix()
 
 
+def has_git_part(path: str) -> bool:
+    """True when `path` has a `.git` segment (any case, either separator): never a work-tree write."""
+    return ".git" in (seg.lower() for seg in str(path).replace("\\", "/").split("/"))
+
+
 def _sizing_rel(base: Path) -> Optional[str]:
     for name in ("run.json", "halted.json"):
         obj = _json_object(base / name)
@@ -163,7 +168,7 @@ def run_write_set_full(root: Path, run_id: str, own_session: str) -> tuple:
     """`(ordered, held)`: the run's whole write set in first-seen order, peer-held paths included,
     plus `{path: [peer session ids]}` for those a live peer holds. A read-only consumer (review prep)
     keeps every path and names the held ones. `((), {})` when the record is unreadable."""
-    from coordinator_core.ops.dispatch_emit import run_withhold
+    from coordinator_core.ops.dispatch_emit import run_add_writes, run_withhold
     from coordinator_core.ops.dispatch_emit.halted_run import halted_withheld
 
     root = Path(root)
@@ -181,11 +186,12 @@ def run_write_set_full(root: Path, run_id: str, own_session: str) -> tuple:
         *em_performed,
         *halted_withheld(base),
         *run_withhold.read([base]),
+        *run_add_writes.read([base]),
     ]
     seen: dict = {}
     for p in raw:
         n = _norm(p)
-        if n and n != "." and not n.startswith(_SCRATCH_PREFIX):
+        if n and n != "." and not n.startswith(_SCRATCH_PREFIX) and not has_git_part(n):
             seen.setdefault(n, None)
     ordered = list(seen)
     return tuple(ordered), _split_peer_held(root, ordered, own_session, run_id)[1]

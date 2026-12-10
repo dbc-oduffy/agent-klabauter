@@ -6150,7 +6150,31 @@ def _spawn_background(fn: Callable[..., Any], *args: Any) -> None:
     threading.Thread(target=fn, args=args, name="ask-spool-drain", daemon=True).start()
 
 
+def _idle_workable(root: Any, *, exclusion_checked: bool = False) -> bool:
+    """True when ``root`` is a git checkout without a recovery-hold marker; only such a root receives idle-tick work.
+    ``exclusion_checked`` skips the scratch/build test for a caller that already ran it."""
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import (
+        automatic_recovery_held,
+        repo_root_is_checkout,
+    )
+    from coordinator_core.warm.recovery_roots import served_root_excluded
+
+    path = Path(root)
+    if not repo_root_is_checkout(path) or automatic_recovery_held(path):
+        return False
+    return exclusion_checked or not served_root_excluded(path)
+
+
+def _idle_work_repos(roots: Any) -> list:
+    """``roots`` without held, scratch/build or non-checkout roots."""
+    return [root for root in roots if _idle_workable(root)]
+
+
 def _run_ask_spool_drain(repo_root: Any) -> None:
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
+
+    if automatic_recovery_held(repo_root):
+        return
     try:
         from coordinator_core.ask_spool import drain
 
@@ -6220,6 +6244,10 @@ class _DrainTrigger:
         last drain ended, so an entry a drain failed and rewrote never re-arms it; a request's start compares against
         when it began, retrying such entries. `force` (the idle tick: a held entry released, or a fire retry due) skips
         the mtime re-arm test, which sees pending entries and never a `.minted` retry."""
+        from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held
+
+        if automatic_recovery_held(repo_root):
+            return
         if force:
             from coordinator_core.warm.recovery_roots import idle_eligible
 
@@ -6591,6 +6619,10 @@ class _ServerContext:
         self.telemetry.record_invocation(warm=warm)
 
     def record_served_repo(self, repo_root: Any) -> None:
+        from coordinator_core.warm.recovery_roots import served_root_excluded
+
+        if served_root_excluded(Path(repo_root)):
+            return
         key = Path(repo_root)
         with self._served_repos_lock:
             first = key not in self._served_repos
@@ -8187,11 +8219,14 @@ class _ServerContext:
         push_cadence = _push_cadence()
         registered = recovery_roots.registered_roots()
         recoverable_repos = [
-            root for root in self.served_repos() if recovery_roots.eligible(root, registered)
+            root
+            for root in self.served_repos()
+            if recovery_roots.eligible(root, registered) and _idle_workable(root, exclusion_checked=True)
         ]
+        idle_work_repos = _idle_work_repos(self.served_repos())
         with external_registry.tick_scope():
             self._drain_trigger.maintain_fire_owners(recoverable_repos)
-            if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
+            if completion.on_idle_tick(_idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
                 idle.mark_invocation()
@@ -8199,7 +8234,7 @@ class _ServerContext:
                 import importlib
 
                 catchup = importlib.import_module("coordinator_core.cartography.atlas_catchup")
-                if catchup.on_idle_tick(self.served_repos()):
+                if catchup.on_idle_tick(idle_work_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no atlas catch-up failure may escape the tick
                 import logging
@@ -8259,7 +8294,7 @@ class _ServerContext:
                 import importlib
 
                 maintenance_tick = importlib.import_module("coordinator_core.git.maintenance_tick")
-                if maintenance_tick.on_idle_tick(self.served_repos()):
+                if maintenance_tick.on_idle_tick(idle_work_repos):
                     idle.mark_invocation()
             except Exception:  # noqa: BLE001 -- no git-maintenance failure may escape the tick
                 import logging
@@ -8298,7 +8333,7 @@ class _ServerContext:
             ctx_shutdown=self._ctx_shutdown,
         )
         push_cadence.on_idle_tick(
-            served_repos=lambda: push_cadence.registry_sweep_repos(self.served_repos())
+            served_repos=lambda: _idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))
         )
         try:
             _pool_view = {
@@ -8342,20 +8377,31 @@ class _ServerContext:
     def _land_resume_repo(self, entry: dict) -> Optional[Path]:
         """The repo a resumed landing runs in: the entry's recorded root, else the one served repo
         holding the run's `land-legs.json` halt record."""
+        return self._land_resume_repo_parked(entry)[0]
+
+    def _land_resume_repo_parked(self, entry: dict) -> tuple:
+        """`(repo, fallback_parked)`: `fallback_parked` is True when a served repo held the halt
+        record but its recovery root is parked."""
+        from coordinator_core.ops.dispatch_emit import land_resume
+
         recorded = entry.get("repo_root")
         if isinstance(recorded, str) and recorded:
-            return Path(recorded)
+            return (None if land_resume.parked_reason(entry) else Path(recorded)), False
         run_id = entry.get("run_id")
         from coordinator_core.ops.dispatch_emit import land_leg_record
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
+        fallback_parked = False
         for repo in self.served_repos():
             try:
                 if (record_dir(Path(repo), run_id) / land_leg_record.FILE_NAME).is_file():
-                    return Path(repo)
+                    if land_resume.parked_reason({"repo_root": str(repo)}):
+                        fallback_parked = True
+                        continue
+                    return Path(repo), False
             except (OSError, ValueError):
                 continue
-        return None
+        return None, fallback_parked
 
     def _land_resume_attempt(self, land_resume: Any, entry: dict) -> None:
         """Land one claimed entry and close it: committed (a repeat of an already-landed call
@@ -8368,8 +8414,11 @@ class _ServerContext:
         outcome = "failed"
         try:
             idle.mark_invocation()
-            repo = self._land_resume_repo(entry) if isinstance(params, dict) else None
+            repo, fallback_parked = self._land_resume_repo_parked(entry) if isinstance(params, dict) else (None, False)
             response: Any = None
+            parked = repo is None and isinstance(params, dict) and (
+                land_resume.parked_reason(entry) or fallback_parked
+            )
             if repo is not None:
                 response = self._pool_dispatch(
                     {
@@ -8381,7 +8430,10 @@ class _ServerContext:
                     }
                 )
             outcome = _land_resume_outcome(response)
-            if outcome == "retry":
+            if parked:
+                land_resume.enqueue(None, run_id, params, "land-resume.parked", delay_secs=LAND_RESUME_RETRY_DELAY_SECS)
+                outcome = "requeued"
+            elif outcome == "retry":
                 # Not dispatched (pool saturated, gate queue, no reply) is a wait, not a failed landing:
                 # counted as an attempt, five 5s ticks during one busy spell expired the run unlanded.
                 land_resume.enqueue(
@@ -8416,7 +8468,7 @@ class _ServerContext:
         """
         push_cadence = _push_cadence()
         push_cadence.sweep_repos(
-            push_cadence.registry_sweep_repos(self.served_repos()),
+            _idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos())),
             total_ceiling_secs=push_cadence.EXIT_SWEEP_CEILING_SECS,
         )
 

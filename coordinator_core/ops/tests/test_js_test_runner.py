@@ -347,3 +347,28 @@ def test_real_vitest_failing_target_is_red_with_its_id(vitest_project):
     assert ran["rc"] != 0
     assert summary["failed"] == 1 and summary["passed"] == 0
     assert summary["failing"] == ["src/bad.test.ts > breaks"]
+
+
+def test_run_refused_admission_spawns_nothing_and_is_rc_75(monkeypatch, tmp_path):
+    from coordinator_core.bash_guards._heavy_command_class import SpawnAdmission
+
+    monkeypatch.setattr(jtr, "admit_before_spawn", lambda key, peak: SpawnAdmission(False, "HOLD memory", key, peak))
+
+    def boom(*a, **kw):
+        raise AssertionError("spawned despite a held admission")
+
+    monkeypatch.setattr(jtr.subprocess, "Popen", boom)
+    got = jtr.run(["pnpm", "vitest", "run"], [], tmp_path, 1)
+    assert got["rc"] == 75 and "not admitted: HOLD memory" in got["stderr"]
+
+
+def test_run_admitted_registers_then_releases_the_child(monkeypatch, tmp_path):
+    from coordinator_core.bash_guards._heavy_command_class import SpawnAdmission
+
+    calls = []
+    monkeypatch.setattr(jtr, "admit_before_spawn", lambda key, peak: SpawnAdmission(True, "ADMIT", key, peak))
+    monkeypatch.setattr(jtr, "register_spawn", lambda key, peak, pid: calls.append(("reg", key, pid)))
+    monkeypatch.setattr(jtr, "release_spawn", lambda key, pid: calls.append(("rel", key, pid)))
+    _patch_spawn(monkeypatch, lambda full, **kw: subprocess.CompletedProcess(full, 0, "ok", ""))
+    got = jtr.run(["pnpm", "vitest", "run"], [], tmp_path, 1)
+    assert got["rc"] == 0 and calls == [("reg", "js-test-runner", 0), ("rel", "js-test-runner", 0)]

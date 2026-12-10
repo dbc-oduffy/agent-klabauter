@@ -386,6 +386,36 @@ def held_revision_refusal(root: Path, ledger: object, run_dir: Path) -> Optional
     )
 
 
+def _untracked_chunk_paths(root: Path, request: object) -> list:
+    """Paths, tracked at HEAD and present on disk, of each commit-request chunk whose plan spine row's
+    acceptance asks ``untracked`` (``hunk_stage.asks_untracked``): the landing removes them from the
+    index and never stages a blob. Empty when no plan is named; None when the plan's spine cannot be read
+    (the caller refuses rather than stage a blob for a row that may ask ``untracked``)."""
+    from coordinator_core.ops.dispatch_emit import hunk_stage, requirements_ledger as rl
+
+    text = _read_rel(root, getattr(request, "plan_path", None))
+    if not text:
+        return []
+    try:
+        spine = rl._spine_rows(text) or []
+    except Exception:  # noqa: BLE001 -- an unreadable spine is unknown, not "asks nothing"
+        return None
+    asking = {
+        str(r["id"]) for r in spine
+        if isinstance(r, dict) and r.get("id") and hunk_stage.asks_untracked(r.get("acceptance"))
+    }
+    wanted = [
+        p.replace("\\", "/") for c in getattr(request, "chunks", ()) if c.id in asking for p in c.paths
+        if (root / p).is_file()
+    ]
+    if not wanted:
+        return []
+    from coordinator_core.git.commit import partition_declared_deletions
+
+    split = partition_declared_deletions(root, wanted)
+    return sorted(set(split[0])) if split is not None else []
+
+
 def _read_rel(root: Path, rel: Optional[str]) -> Optional[str]:
     """Text of ``root/rel`` when it resolves under ``root``, else None."""
     if not rel:
@@ -2665,14 +2695,18 @@ def record_owed_post_landing(
         items = owed_post_landing(plan_text, sha, extra)
     except Exception:  # noqa: BLE001 -- the landing stands
         return []
+    if not items:
+        return items
     try:
         from coordinator_core.ops.dispatch_emit import owed_leg_queue
 
+        stamp = _landed_stamp(root, sha)
         owed_leg_queue.write_owed_legs(root, run_id, plan_rel or "", [
             {
                 "id": f"{i['row']}-post-land-proof", "reason": "post-land-proof", "kind": "post_land_proof",
                 "recheck": i["command"],
                 "detail": f"{i['row']}: check against the build serving {i['sha']}",
+                **stamp,
             }
             for i in items
         ])
@@ -2681,19 +2715,37 @@ def record_owed_post_landing(
     return items
 
 
-def record_post_land_proofs(root: Path, run_id: str, plan_rel: Optional[str], proofs: object) -> list:
+def _landed_stamp(root: Path, sha: Optional[str]) -> dict:
+    """``{landed_sha, landed_tree}`` for the checkpoint commit ``sha`` (full hex, lowercase), or ``{}``
+    when ``sha`` is unknown or malformed. ``landed_tree`` is omitted when git cannot resolve it (the
+    receipt check then refuses, fail closed)."""
+    if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", sha.strip())):
+        return {}
+    from coordinator_core.ops.dispatch_emit import post_commit_observation
+
+    full = sha.strip().lower()
+    tree = post_commit_observation.tree_of(root, full)
+    return {"landed_sha": full, **({"landed_tree": tree} if tree else {})}
+
+
+def record_post_land_proofs(
+    root: Path, run_id: str, plan_rel: Optional[str], proofs: object, landed_sha: Optional[str] = None,
+) -> list:
     """Open one typed owed item per installed-build proof row (``proofs`` = ``[{id, recheck}]``) through
     ``owed_leg_queue.write_owed_legs`` (id ``<row>-post-land-proof``, reason ``post-land-proof``, kind
-    ``post_land_proof``, ``recheck`` the row's acceptance command). Returns the written paths; never
+    ``post_land_proof``, ``recheck`` the row's acceptance command). ``landed_sha``, once the checkpoint
+    commit exists, stamps ``landed_sha`` and ``landed_tree`` on each leg. Returns the written paths; never
     raises: a failed write leaves the landing to stand."""
     try:
         from coordinator_core.ops.dispatch_emit import owed_leg_queue
 
+        stamp = _landed_stamp(root, landed_sha) if isinstance(proofs, (list, tuple)) and proofs else {}
         owed = [
             {
                 "id": f"{p['id']}-post-land-proof", "reason": "post-land-proof", "kind": "post_land_proof",
                 "recheck": p["recheck"],
-                "detail": f"{p['id']}: needs land + publish + reinstall before its re-check can run",
+                "detail": f"{p['id']}: needs the landed commit measured on a running local checkout (reinstall it first) before its re-check can run",
+                **stamp,
             }
             for p in proofs if isinstance(p, dict) and p.get("id") and p.get("recheck")
         ] if isinstance(proofs, (list, tuple)) else []
@@ -2702,6 +2754,57 @@ def record_post_land_proofs(root: Path, run_id: str, plan_rel: Optional[str], pr
         import sys
 
         print(f"record_post_land_proofs: run {run_id}: owed proof not recorded: {exc}", file=sys.stderr)
+        return []
+
+
+def installed_build_proof_items(verdict: object) -> list:
+    """The verdict's ``post_commit`` items naming ``installed_build_proof``: each owes an observation."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    normalized = requirements_ledger.normalize_verdict(verdict)
+    items = normalized.get("items") if isinstance(normalized, dict) else None
+    return [
+        item for item in (items if isinstance(items, list) else ())
+        if isinstance(item, dict) and item.get("status") == "post_commit" and item.get("id")
+        and requirements_ledger.INSTALLED_BUILD_PROOF_ACT in (
+            item["post_commit_acts"] if isinstance(item.get("post_commit_acts"), list) else ()
+        )
+    ]
+
+
+def record_post_commit_observations(
+    root: Path, run_id: str, plan_rel: Optional[str], verdict: object, landed_sha: Optional[str],
+    skip_ids: Collection[str] = (),
+) -> list:
+    """Open one SHA-stamped ``post_land_proof`` leg per verdict item with status ``post_commit`` whose
+    ``post_commit_acts`` names ``installed_build_proof`` (id ``<item>-post-land-proof``, ``recheck`` the
+    item's evidence or requirement), skipping ``skip_ids`` already opened by the plan-row path. Returns the
+    written paths; never raises: a failed write leaves the landing to stand."""
+    try:
+        from coordinator_core.ops.dispatch_emit import owed_leg_queue
+
+        proof_items = installed_build_proof_items(verdict)
+        if not proof_items:
+            return []
+        stamp = _landed_stamp(root, landed_sha)
+        if not stamp:
+            return []
+        owed = []
+        for item in proof_items:
+            leg_id = f"{item['id']}-post-land-proof"
+            if leg_id in skip_ids:
+                continue
+            detail = str(item.get("evidence") or item.get("requirement") or "")
+            owed.append({
+                "id": leg_id, "reason": "post-land-proof", "kind": "post_land_proof",
+                "recheck": detail or f"measure the landed commit for {item['id']}",
+                "detail": f"{item['id']}: needs the landed commit measured on a running box", **stamp,
+            })
+        return owed_leg_queue.write_owed_legs(root, run_id, plan_rel or "", owed) if owed else []
+    except Exception as exc:  # noqa: BLE001 -- the landing stands
+        import sys
+
+        print(f"record_post_commit_observations: run {run_id}: observation not recorded: {exc}", file=sys.stderr)
         return []
 
 
@@ -4853,6 +4956,22 @@ def _red_is_foreign_runs(
     return bool(files) and all(_foreign_file(f) for f in files)
 
 
+def _red_is_ruled_pre_existing(root: Path, run_key: object, failing: Sequence[str]) -> bool:
+    """True when a red overlay verdict names failing nodes and every one (ERROR ids included) is ruled
+    pre_existing on run `run_key` (`reverify_delivery.ruled_pre_existing_ids`). No named node, an unruled node
+    or a ruling read fault is False, so the VERIFY_OVERLAY_RED refusal stands."""
+    nodes = [n for n in dict.fromkeys(failing or ()) if isinstance(n, str) and n]
+    if not nodes or not isinstance(run_key, str) or not run_key:
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit.reverify_delivery import ruled_pre_existing_ids
+
+        ruled = ruled_pre_existing_ids(root, run_key, nodes)
+    except Exception:  # noqa: BLE001 -- an unreadable ruling clears nothing
+        return False
+    return bool(ruled) and all(n in ruled for n in nodes)
+
+
 def _red_is_foreign_import(detail: object, foreign: dict) -> bool:
     """True when a red overlay verdict is a collection failure alone (no test completed) and every import error
     its detail names is a module whose file another run holds (``foreign`` maps path to holder, ``unattributed``
@@ -6514,17 +6633,40 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             refused=NEEDED_PATH_OMITTED, paths=[r["path"] for r in needed_refusal], needed_by=needed_refusal,
         )
     paths.extend(needed_carried)
-    tests_without_source = {
-        **_tests_importing_dropped_modules(
-            root, [p for p in paths if p not in tests_without_source],
-            {
-                p for p in [*declared_changed, *art_withheld, *art_dropped]
-                if p.endswith(".py") and not _is_test_path(p) and p not in paths and p not in deleted
-                and (root / p).is_file()
-            },
-        ),
-        **tests_without_source,
-    }
+    tests_without_source = _tests_dropped_to_fixpoint(
+        root, paths, deleted, tests_without_source,
+        {
+            p for p in [*declared_changed, *art_withheld, *art_dropped]
+            if p.endswith(".py") and not _is_test_path(p) and p not in paths and p not in deleted
+            and (root / p).is_file()
+        },
+    )
+    from coordinator_core.ops.dispatch_emit.shipped_claims import SELF_APPLIED_WITHHOLDS as _SELF_APPLIED
+
+    evicted_import = _tests_importing_dropped_modules(
+        root, [p for p in paths if p not in tests_without_source],
+        {
+            p for p in [
+                *held_paths, *withhold_reason, *art_withheld, *art_dropped, *tests_without_source,
+                *(p for p, why in recorded_reason.items() if why not in _EVICTION_NOT_A_LOSS),
+                *(p for p, why in em_withheld.items() if why not in _SELF_APPLIED),
+                *declared_changed,
+            ]
+            if p.endswith(".py") and p not in paths and p not in deleted
+            and withhold_reason.get(p) not in _EVICTION_NOT_A_LOSS and (root / p).is_file()
+        },
+    )
+    if evicted_import:
+        _remove(root, receipt_paths)
+        evicted = sorted({v.partition(": ")[2] for v in evicted_import.values()})
+        first_test = sorted(evicted_import)[0]
+        return _error(
+            f"landing refused {TEST_PRODUCT_EVICTED}: {first_test} lands but imports "
+            f"{evicted_import[first_test].partition(': ')[2]}, a path of this run the landing leaves out; "
+            "land the evicted path with it or withhold the test, then re-fire",
+            refused=TEST_PRODUCT_EVICTED, paths=evicted,
+            integrity=[{"path": t, "reason": TEST_PRODUCT_EVICTED, "detail": v} for t, v in sorted(evicted_import.items())],
+        )
     if tests_without_source:
         paths[:] = [p for p in paths if p not in tests_without_source]
         # A live peer's declared module stays the record: the importer's finding names who holds it.
@@ -6716,6 +6858,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     paragraphs = [subject]
     if deleted:
         paragraphs.append("Removes declared write(s): " + ", ".join(deleted))
+    untrack_paths = _untracked_chunk_paths(root, request)
+    if untrack_paths is None:
+        _remove(root, receipt_paths)
+        return _error(
+            f"plan spine unreadable: {request.plan_path}; refusing to land without knowing which rows ask untracked",
+            refused="untracked-plan-unreadable",
+        )
+    if untrack_paths:
+        paragraphs.append("Untracks (removed from the index, file kept on disk): " + ", ".join(untrack_paths))
     trailers = []
     trailers.extend(f"Targeted-Tests-Note: {n}" for n in deleted_notes)
     if request.deliverable_id:
@@ -6782,6 +6933,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         merge_keep = set(commit_set)
     else:
         merge_plan = None
+    if merge_plan is not None and untrack_paths:
+        _remove(root, receipt_paths)
+        return _error(
+            "an open merge cannot land an untrack request: " + ", ".join(untrack_paths),
+            refused="untracked-in-merge-landing",
+        )
+    if untrack_paths:
+        commit_set = [p for p in commit_set if p not in untrack_paths]
+        commit_deleted = [p for p in commit_deleted if p not in untrack_paths]
 
     excluded_unmeasured: list = []
     if (
@@ -6915,6 +7075,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     # mismatch refuse.
     reach_dirt_foreign: dict = {}
     reach_dirt_overlay: dict = {}
+    co_kept: dict = {}
     if measured is not None and merge_plan is None and not (anchor_only or request.review_only):
         non_product = {*art_present, *receipt_paths, bookkeeping_path}
         differing = (
@@ -6971,6 +7132,17 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             )
         if reach_dirt:
             reach_dirt_foreign.update({p: "unattributed" for p in reach_dirt})
+        if reach_dirt_foreign and safe_id(art_run_id):
+            from coordinator_core.ops.dispatch_emit import co_tenant_kept
+
+            co_kept = co_tenant_kept.identical_holders(root, art_run_id, dict(reach_dirt_foreign))
+            if co_kept:
+                for p in co_kept:
+                    reach_dirt_foreign.pop(p, None)
+                body = message.rstrip("\n")
+                last = body.rsplit("\n\n", 1)[-1].splitlines()
+                sep = "\n" if last and all(_TRAILER_LINE.match(ln) for ln in last) else "\n\n"
+                message = f"{body}{sep}Co-kept: {', '.join(sorted(set(co_kept.values())))}\n"
         if reach_dirt_foreign:
             from coordinator_core.ops.dispatch_emit import clean_overlay_verify
 
@@ -7006,6 +7178,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 foreign_red = import_red or _red_is_foreign_runs(
                     overlay.failing, reach_dirt_foreign, failing_reach, landing_set,
                 )
+            ruled_red = (
+                overlay.red and not foreign_red and _red_is_ruled_pre_existing(root, measured_run, overlay.failing)
+            )
             mutual_wait = (
                 [] if overlay.verdict == "green" or overlay.red
                 else _mutual_wait_holders(
@@ -7021,21 +7196,25 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 last = body.rsplit("\n\n", 1)[-1].splitlines()
                 sep = "\n" if last and all(_TRAILER_LINE.match(ln) for ln in last) else "\n\n"
                 message = f"{body}{sep}Overlay: unverified — mutual wait with {', '.join(mutual_wait)}\n"
-            elif overlay.verdict in ("pre_existing", "peer_reach", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
+            elif overlay.verdict in ("pre_existing", "peer_reach", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red or ruled_red:
+                claimants = sorted({str(h) for h in reach_dirt_foreign.values() if h and h != "unattributed"})
                 reach_dirt_overlay["advisory"] = (
                     f"clean-overlay verdict {overlay.verdict}"
+                    f"{' (every failing node is ruled pre_existing on the run)' if ruled_red else ''}"
                     f"{' (timed out; the run reverify passed)' if timed_out_reverified else ''}"
-                    f"{' (every failing node is another run uncommitted work; claimant run ' + ', '.join(sorted({str(h) for h in reach_dirt_foreign.values() if h and h != 'unattributed'})) + ')' if foreign_red else ''}"
+                    f"{' (every failing node is another run uncommitted work; claimant run ' + ', '.join(claimants) + ')' if foreign_red else ''}"
                     f": {overlay.detail}"
                 )
                 # The landing is recoverable so it proceeds, but unverified: the trailer is what a release
                 # gate reads to list the commits the full-tree regate alone covers.
                 why = " ".join(str(overlay.detail).split())[:200]
+                if foreign_red and claimants:
+                    why = f"{why} (claimant run {', '.join(claimants)})"
                 body = message.rstrip("\n")
                 last = body.rsplit("\n\n", 1)[-1].splitlines()
                 # Join an existing trailer block: git parses trailers from the last paragraph only.
                 sep = "\n" if last and all(_TRAILER_LINE.match(ln) for ln in last) else "\n\n"
-                message = f"{body}{sep}Overlay: {overlay.verdict} — {why}\n"
+                message = f"{body}{sep}Overlay: {'pre_existing' if ruled_red else overlay.verdict} — {why}\n"
             elif overlay.verdict != "green":
                 _remove(root, receipt_paths)
                 _reap_measured_export(root, measured_run)
@@ -7157,7 +7336,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         _reap_measured_export(root, measured_run)
         return registry_refusal
 
-    def _attempt():
+    def _attempt() -> object:
         # Trap: checked once before the commit; an adopter arriving after it is not stopped here.
         if token_state.get("claim") and _claim_adopted(token_state.get("identity"), token_state["claim"]):
             raise _ClaimAdopted()
@@ -7166,7 +7345,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                           host_metadata={'owned-landable-artifacts': art_present,
                                          'terminal-receipts': receipt_paths,
                                          'bookkeeping-record': [bookkeeping_path]},
-                          supplied_blobs=settled_blobs, merging=merge_plan is not None)
+                          supplied_blobs=settled_blobs, merging=merge_plan is not None, untracked=untrack_paths)
         from coordinator_core.ops.dispatch_emit import land_intent
 
         land_intent.mark(
@@ -7178,7 +7357,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         )
         try:
             return commit_paths(
-                root, commit_set, message, deleted_paths=commit_deleted,
+                root, commit_set, message, deleted_paths=commit_deleted, untracked_paths=untrack_paths,
                 supplied_blobs=settled_blobs or None,
                 expected_content_sha256=(
                     {k: v for k, v in expected.items() if k in merge_keep and k not in settled_blobs}
@@ -7421,6 +7600,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     reply.update(_peer_held_left(peer_held))
     if new_red_gate:
         reply["new_red_gate"] = {k: v for k, v in new_red_gate.items() if k != "targets_run"}
+    if co_kept:
+        reply["co_kept"] = co_kept
     if reach_dirt_foreign:
         reply["reach_dirt_foreign"] = reach_dirt_foreign
         if reach_dirt_overlay:
@@ -7489,6 +7670,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     owed_landing = record_owed_post_landing(root, art_run_id, request.plan_path, plan_text, sha, owed_gate_proofs)
     if owed_landing:
         reply["owed_post_landing"] = owed_landing
+    record_post_commit_observations(
+        root, art_run_id, request.plan_path, params.get("ledger_verdict"), sha,
+        skip_ids={f"{i['row']}-post-land-proof" for i in owed_landing},
+    )
     post_land_tests = _post_land_scoped_tests(root, art_run_id, request.plan_path, sha, paths)
     if post_land_tests:
         reply["post_land_scoped_tests"] = post_land_tests
@@ -8249,7 +8434,7 @@ def _carry_withheld_symbol_targets(
     )
     stays_out = set(holders)
     dropped = {
-        imp: f"{TEST_WITHOUT_SOURCE if _is_test_path(imp) else li.LOST_DEFINITION}: {tgt}"
+        imp: f"{TEST_WITHOUT_SOURCE if _is_test_importer(imp) else li.LOST_DEFINITION}: {tgt}"
         for imp, tgt in sorted(pairs.items())
         if tgt in stays_out
     }
@@ -8257,6 +8442,22 @@ def _carry_withheld_symbol_targets(
 
 
 TEST_WITHOUT_SOURCE = "test-without-source"
+TEST_PRODUCT_EVICTED = "test-product-evicted"
+_EVICTION_NOT_A_LOSS = frozenset({"reverted", "sibling-repo", "never-commit"})
+
+
+def _tests_dropped_to_fixpoint(
+    root: Path, paths: Sequence[str], deleted: Collection[str], dropped_importers: Mapping, dropped: Collection[str],
+) -> dict:
+    """``dropped_importers`` plus each landing test importing a ``dropped`` module or an already-dropped
+    file, re-scanned until no new test drops."""
+    out = dict(dropped_importers)
+    while True:
+        gone = {*dropped, *(p for p in out if p.endswith(".py") and p not in deleted)}
+        new = _tests_importing_dropped_modules(root, [p for p in paths if p not in out], gone)
+        if not new:
+            return out
+        out = {**new, **out}
 
 
 def _tests_importing_dropped_modules(root: Path, paths: Sequence[str], dropped: Collection[str]) -> dict:
@@ -8273,7 +8474,7 @@ def _tests_importing_dropped_modules(root: Path, paths: Sequence[str], dropped: 
 
     out: dict = {}
     for rel in paths:
-        if not _is_test_path(rel):
+        if not _is_test_importer(rel):
             continue
         text = ic.read_text(root / rel)
         try:
@@ -8302,13 +8503,16 @@ def _tests_importing_dropped_modules(root: Path, paths: Sequence[str], dropped: 
 _OWNER_SUFFIX = re.compile(r"; owned by live run \S+$")
 
 
+def _is_test_importer(rel: str) -> bool:
+    """True for a file that runs as a test: ``_is_test_path`` or a ``test_*.py`` basename anywhere."""
+    return _is_test_path(rel) or (rel.endswith(".py") and rel.rsplit("/", 1)[-1].startswith("test_"))
+
+
 def _is_test_path(rel: str) -> bool:
-    """True for ``test_*.py``, ``*_test.py`` and any ``.py`` under a ``tests`` directory."""
+    """True for ``*_test.py`` and any ``.py`` under a ``tests`` directory; a ``test_*.py`` outside one is a product module."""
     parts = rel.split("/")
     name = parts[-1]
-    return name.endswith(".py") and (
-        name.startswith("test_") or name.endswith("_test.py") or "tests" in parts[:-1]
-    )
+    return name.endswith(".py") and (name.endswith("_test.py") or "tests" in parts[:-1])
 
 
 def _hunk_header(hunk: tuple) -> str:

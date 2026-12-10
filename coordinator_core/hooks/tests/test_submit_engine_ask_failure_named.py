@@ -110,7 +110,7 @@ def test_refusal_is_logged_whole_and_deny_leads_with_cause_and_log_path(tmp_path
 
 def test_log_failure_leaves_the_refusal_unchanged(tmp_path: Path) -> None:
     _submit_root(tmp_path)
-    (tmp_path / "state").write_text("a file where the state dir should be", encoding="utf-8")
+    (tmp_path / ".coordinator-local").write_text("a file where the log dir should be", encoding="utf-8")
     env = mod.evaluate(_params(tmp_path, {"ask": "x"}), emit=lambda _p, _r: {"ok": False, "findings": "bad sizing"})
     reason = _hso(env)["permissionDecisionReason"]
     assert _hso(env)["permissionDecision"] == "deny"

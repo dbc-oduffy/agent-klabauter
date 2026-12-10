@@ -470,16 +470,35 @@ def _installer_copies(dest) -> list:
     return [Path(dest) / INSTALLER_NAME, registry.home(registry.spec("mistral")) / "coordinator" / INSTALLER_NAME]
 
 
+def _engine_run_git() -> "object | None":
+    """`coordinator_core.git.run.run_git` with the engine on sys.path, or None when no engine resolves."""
+    try:
+        from coordinator_core.git.run import run_git
+        return run_git
+    except ImportError:
+        pass
+    try:
+        if str(_BIN_DIR) not in sys.path:
+            sys.path.insert(0, str(_BIN_DIR))
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(str(_BIN_DIR / "unimatrix-install.py"))
+        from coordinator_core.git.run import run_git
+        return run_git
+    except Exception:
+        return None
+
+
 def _engine_holds_blob(src_dir, data: bytes) -> bool:
     """True when the engine checkout holding `src_dir` has `data` (raw or CRLF folded to LF) as a git blob: a
     revision this installer's lineage shipped, agent-klabauter's own history or the published mirror's alike."""
     ids = {hashlib.sha1(b"blob %d\0" % len(v) + v).hexdigest() for v in (data, data.replace(b"\r\n", b"\n"))}
-    try:
-        res = subprocess.run(["git", "-C", str(src_dir), "cat-file", "--batch-check"], input="\n".join(ids) + "\n",
-                             capture_output=True, text=True, timeout=10,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
+    run_git = _engine_run_git()
+    if run_git is None:
         return False
+    res = run_git(["-C", str(src_dir), "cat-file", "--batch-check"], input=("\n".join(ids) + "\n").encode("ascii"),
+                  timeout=10)
     return any(line.split()[1:2] == ["blob"] for line in res.stdout.splitlines())
 
 
@@ -4996,26 +5015,13 @@ Three routes reach Codex skills and doctrine (full page: docs/wiki/unimatrix-ins
 
 
 def _reproject_inventory(seed, skills_root) -> dict:
-    """The pinned source inventory: the core list (None when absent), the selected names and a sha256 of each tree's
-    relative paths and bytes. Raises ValueError for an unreadable or incomplete source."""
+    """The bound source inventory from the manifest module: selected names and a digest of each tree. Raises
+    ValueError (SourceIncomplete) for a pinned tree without SKILL.md or a selection that differs from the core list,
+    OSError for an unreadable source."""
+    from _unimatrix import reproject_manifest as rm
     core = seed._core_skill_names(skills_root)
-    trees = {}
-    for src in seed._skill_dirs(skills_root, core):
-        digest = hashlib.sha256()
-
-        def unreadable(exc):
-            raise exc
-
-        for parent, dirs, files in os.walk(src, onerror=unreadable):
-            dirs.sort()
-            for name in sorted(files):
-                path = Path(parent) / name
-                digest.update(path.relative_to(src).as_posix().encode("utf-8") + b"\0")
-                digest.update(path.read_bytes() + b"\0")
-            for name in dirs:
-                digest.update((Path(parent) / name).relative_to(src).as_posix().encode("utf-8") + b"/\0")
-        trees[src.name] = digest.hexdigest()
-    return {"core": core, "trees": trees}
+    rm.check_pinned_sources(skills_root, core)
+    return rm.bind_source_inventory(skills_root, core, seed._skill_dirs(skills_root, core))
 
 
 def _reproject_preflight(plugin_root, skills_dir, rules_path, link_ops) -> dict:
@@ -5027,18 +5033,8 @@ def _reproject_preflight(plugin_root, skills_dir, rules_path, link_ops) -> dict:
     if skills_root is None or not Path(skills_root).is_dir():
         raise ValueError(f"required skills source is not a directory: {skills_root}")
     core = seed._core_skill_names(skills_root)
-    if core is not None:
-        incomplete = [n for n in core if not (Path(skills_root) / n).is_dir()
-                      or not os.path.lexists(Path(skills_root) / n / "SKILL.md")]
-        if incomplete:
-            raise ValueError("reproject-source-incomplete: the core skills list pins trees that are missing or lack "
-                             f"SKILL.md, nothing pruned: {', '.join(str(Path(skills_root) / n) for n in incomplete)}")
     inventory = _reproject_inventory(seed, skills_root)
-    sources = seed._skill_dirs(skills_root, core)
-    live = {src.name: src for src in sources}
-    if core is not None and sorted(live) != sorted(set(core)):
-        raise ValueError("reproject-source-incomplete: selected skills differ from the core skills list: "
-                         f"{sorted(set(core) ^ set(live))}")
+    live = {src.name: src for src in seed._skill_dirs(skills_root, core)}
     dest_root = Path(skills_dir).resolve()
     markers = sorted(dest_root.glob("*" + rm.MANAGED_SUFFIX)) if dest_root.is_dir() else []
     if core is None:
@@ -5078,13 +5074,13 @@ class _InjectedReprojectFailure(RuntimeError):
 def _reproject_apply(plan, fail_after, out) -> None:
     """Seed the skills (counting each written entry for the fail_after hook), then both Codex doctrine blocks."""
     seed = _seed()
+    from _unimatrix import reproject_manifest as rm
     try:
-        current = _reproject_inventory(seed, plan["skills_root"])
+        core = seed._core_skill_names(plan["skills_root"])
+        rm.verify_source_inventory(plan["inventory"], plan["skills_root"], core, seed._skill_dirs(plan["skills_root"], core))
     except (OSError, ValueError) as exc:
-        raise RuntimeError(f"reproject-inventory-stale: source unreadable at apply: {exc}") from exc
-    if current != plan["inventory"]:
-        raise RuntimeError("reproject-inventory-stale: the source list or tree bytes changed after the manifest was "
-                           "captured; nothing was written")
+        raise RuntimeError(str(exc) if str(exc).startswith("reproject-inventory-stale") else
+                           f"reproject-inventory-stale: source unreadable at apply: {exc}") from exc
     if fail_after == 0:
         raise _InjectedReprojectFailure("simulated failure before any name was written")
     written = []
@@ -5170,8 +5166,9 @@ def reproject_codex(plugin_root, check, out, *, skills_dir=None, rules_path=None
         rm.stamp_lock_identity(plan["manifest"])
         try:
             _rewrite_manifest(manifest_path, plan["manifest"])
-        except OSError:
-            pass
+        except OSError as rewrite_exc:
+            print(f"note: lock identity not recorded in the manifest ({rewrite_exc}); undo uses the original manifest",
+                  file=out)
         try:
             rm.restore(plan["manifest"], link_ops)
         except rm.RestoreFailed as failed:

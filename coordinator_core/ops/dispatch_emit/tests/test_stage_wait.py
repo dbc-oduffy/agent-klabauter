@@ -13,13 +13,14 @@ pytestmark = pytest.mark.complete
 
 from coordinator_core.ask_spool import notice
 from coordinator_core.ops.dispatch_emit import run_token, stage_wait
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
     return root
 
 

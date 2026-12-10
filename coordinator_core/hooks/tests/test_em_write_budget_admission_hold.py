@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 import zlib
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -178,13 +179,19 @@ def test_aged_note_without_a_hold_is_still_dead(env, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "rel", ["state/sizings/x.yaml", "state/sizings/2026-12/2026-12-08-x.yaml"]
+    "rel",
+    [
+        "state/sizings/x.yaml",
+        f"state/sizings/{datetime.now(timezone.utc):%Y-%m}/{datetime.now(timezone.utc):%Y-%m-%d}-x.yaml",
+    ],
 )
 def test_unfired_sizings_names_flat_and_month_layout_touched_sizings(env, rel):
     from coordinator_core.session import touch_record
     from coordinator_core.session_hub_path import session_dir_for
 
     root, _ = env
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / rel).write_text("status: open\n")
     sess = session_dir_for(root / ".git", SID)
     sess.mkdir(parents=True, exist_ok=True)
     touch_record.append_event(

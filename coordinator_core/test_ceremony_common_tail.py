@@ -96,7 +96,7 @@ def test_workday_brief_envelope_contains_tail(monkeypatch):
     # fails against that quarantine. Stub it so brief() proceeds — mirrors
     # test_baton_assemble.py's own resolve_operator_config spy pattern.
     monkeypatch.setattr(workday_brief, "resolve_operator_config", lambda **_: {})
-    exit_code, envelope = workday_brief.brief()
+    exit_code, envelope = workday_brief.brief(conclude=True)
     assert exit_code == int(workday_brief.WorkdayExitCode.SUCCESS)
     directive_ids = [entry["id"] for entry in envelope["directives"]]
     assert "d_step10_5_post_command_hook" in directive_ids
@@ -104,7 +104,7 @@ def test_workday_brief_envelope_contains_tail(monkeypatch):
 
 def test_workweek_brief_envelope_contains_tail(monkeypatch):
     monkeypatch.setattr(workweek_brief, "resolve_operator_config", lambda **_: {})
-    exit_code, envelope = workweek_brief.brief()
+    exit_code, envelope = workweek_brief.brief(conclude=True)
     assert exit_code == int(workweek_brief.WorkweekExitCode.SUCCESS)
     directive_ids = [entry["id"] for entry in envelope["directives"]]
     assert "d_step13_5_post_command_hook" in directive_ids

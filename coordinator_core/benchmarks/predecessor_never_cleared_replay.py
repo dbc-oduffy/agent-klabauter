@@ -101,6 +101,8 @@ def build(root: Path, mp: "pytest.MonkeyPatch", *, fire_fails: bool = False) -> 
     root.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
     (root / ".git").mkdir(exist_ok=True)
+    if not (root / ".git" / "HEAD").exists():
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
     (root / SIZING).write_text("deliverable_id: delivery\n", encoding="utf-8")
     mp.setattr(blocker_check, "evaluate", lambda r, b: blocker_check.Verdict(blocker_check.CLEARED, {"sha": "a" * 40}))
     mp.setattr(drain, "_gem_session", lambda: None)

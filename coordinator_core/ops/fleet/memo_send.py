@@ -369,7 +369,9 @@ def _validate_send_params(params: dict):
             _MODE, dry_run,
             f"memo.send: unrecognized param(s) {sorted(unknown_keys)} — known "
             f"params: {sorted(_KNOWN_PARAM_KEYS)}. memo.send reads every other "
-            f"field off the staged outbox draft, never off the wire.",
+            f"field off the staged outbox draft. Call memo.draft with topic, "
+            f"to, title and kind, edit the staged draft body, then call "
+            f"memo.send with topic.",
         )
 
     topic = params.get("topic")

@@ -17,6 +17,7 @@ import pytest
 from coordinator_core.group_em import gem_home
 from coordinator_core.ops.dispatch_emit import pending_oracle
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 SIZING = "state/warp/ask-x/sizing.md"
 RUN = "ask-20261110T203935-d860f8"
@@ -47,7 +48,7 @@ def homes(tmp_path, monkeypatch):
     monkeypatch.delenv("MACHINE_LOCAL_COORDINATOR_GENERAL_WORK_HOME", raising=False)
     gem = gem_home.resolve_home()
     (gem / ".git").mkdir(parents=True)
-    (tmp_path / "engine-repo" / ".git").mkdir(parents=True)
+    write_checkout_head(tmp_path / "engine-repo")
     return gem, tmp_path / "engine-repo"
 
 

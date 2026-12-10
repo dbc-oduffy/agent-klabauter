@@ -27,6 +27,8 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from coordinator_core.git.run import GitResult, run_git  # noqa: E402
+
 _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 _USE_INSTALLED = False
 _TREE_CLI_BRIDGE = (
@@ -81,8 +83,11 @@ def _git_env() -> dict:
     return env
 
 
-def _git(cwd, *args, check=True) -> subprocess.CompletedProcess:
-    return _run(["git", *args], cwd=cwd, env=_git_env(), check=check)
+def _git(cwd, *args, check=True) -> GitResult:
+    res = run_git(list(args), cwd=str(cwd), env=_git_env(), bulk=True)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"git {args!r} exited {res.returncode}: {res.stderr.strip() or res.stdout.strip()}")
+    return res
 
 
 def _build_fixture(root: Path) -> dict:

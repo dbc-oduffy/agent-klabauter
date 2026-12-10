@@ -2042,6 +2042,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/preuse_agent_dispatch.py",
         ("_handler",),
     ),
+    "hooks.preuse_monitor_dispatch": (
+        "coordinator_core/hooks/preuse_monitor_dispatch.py",
+        ("_handler",),
+    ),
     "hooks.preuse_search_dispatch": (
         "coordinator_core/hooks/preuse_search_dispatch.py",
         ("_handler",),
@@ -2333,6 +2337,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "sizing.assemble_scouted": (
         "coordinator_core/ops/dispatch_emit/sizing_assemble_scouted_op.py",
+        ("_handler",),
+    ),
+    "plan.reapprove_reviewed_body": (
+        "coordinator_core/ops/plan_reapprove_reviewed_body.py",
         ("_handler",),
     ),
     "workflow.session_runs": (
@@ -3231,6 +3239,38 @@ _LEGITIMIZED_SITES: dict[tuple[str, str, str, str, int], _Legitimation] = {
                     "dispatch.ask_gate", "dispatch.ask_stage", "hooks.submit_bug_blitz",
                 )
             ),
+            # `hooks.submit_engine_ask` -> `_direct_start` -> `halt_pauses.resume_paused`: the recompose,
+            # gate, wired re-run, coverage and halted-record push legs are conditional halted-run branches.
+            ("hooks.submit_engine_ask", "coordinator_core/ops/dispatch_emit/pending_oracle.py",
+             "closing_check_passes", _GLOBAL_SUBPROCESS_RUN,
+             "coordinator_core/ops/dispatch_emit/tests/test_halted_run_landed_pending_oracle.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/ops/dispatch_emit/wired_check.py",
+             "rerun_wired_check", _GLOBAL_SUBPROCESS_RUN,
+             "coordinator_core/ops/dispatch_emit/tests/test_requirements_ledger_wired_evidence.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/ops/dispatch_emit/interpreter_pin.py",
+             "_probe_pytest", _GLOBAL_SUBPROCESS_RUN,
+             "coordinator_core/ops/dispatch_emit/tests/test_interpreter_pin.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/verify_coverage/coverage.py", "_run_sites",
+             _GLOBAL_SUBPROCESS_SPAWN,
+             "coordinator_core/verify_coverage/tests/test_coverage.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/hooks/auto_push.py", "_run_git",
+             _GLOBAL_SUBPROCESS_RUN,
+             "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/hooks/auto_push.py", "_invoke_cockpit_publish",
+             _GLOBAL_SUBPROCESS_RUN,
+             "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/ops/ceremony/git_native.py", "_git._invoke",
+             _GLOBAL_SUBPROCESS_RUN,
+             "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/ops/ceremony/git_native.py", "push_streamed",
+             _GLOBAL_SUBPROCESS_SPAWN,
+             "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
+            ("hooks.submit_engine_ask", "coordinator_core/p4/runner.py", "run",
+             _GLOBAL_SUBPROCESS_SPAWN,
+             "coordinator_core/hooks/tests/test_submit_engine_ask.py"),
+            ("workflow.cancel", "coordinator_core/git/run.py", "run_git",
+             _GLOBAL_SUBPROCESS_SPAWN,
+             "coordinator_core/ops/dispatch_emit/tests/test_workflow_cancel.py"),
             ("dispatch.release_run_token", "coordinator_core/git/run.py", "run_git",
              _GLOBAL_SUBPROCESS_SPAWN,
              "coordinator_core/ops/dispatch_emit/tests/test_release_run_token.py"),
@@ -4161,15 +4201,9 @@ _CLUSTER_D5_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
     "distill.curation_status": (
         ("coordinator_core/distill/_common.py", "active_reference_guard_many", "rg", 0),
     ),
-    "goal.append": (
-        ("coordinator_core/ops/emit/resolvers.py", "resolve_coordinator_root", "<dynamic>", 0),
-    ),
-    "goal.close_day": (
-        ("coordinator_core/ops/emit/resolvers.py", "resolve_coordinator_root", "<dynamic>", 0),
-    ),
-    "goal.close_day_apply": (
-        ("coordinator_core/ops/emit/resolvers.py", "resolve_coordinator_root", "<dynamic>", 0),
-    ),
+    "goal.append": (),
+    "goal.close_day": (),
+    "goal.close_day_apply": (),
     "handoff.archive_transition": (),
     "handoff.author_fork": (
         ("coordinator_core/person_resolver.py", "_git_config_uncached", "git", 0),
@@ -4194,18 +4228,14 @@ _CLUSTER_D5_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
     "scratchpad.sweep": (
         ("coordinator_core/ops/discover_working_repos.py", "_sort_unique", "sort", 0),
     ),
-    "sizings.summary": (
-        ("coordinator_core/ops/emit/resolvers.py", "resolve_coordinator_root", "<dynamic>", 0),
-    ),
+    "sizings.summary": (),
     "strategic.generate": (
         ("coordinator_core/ops/strategic/version_highlights.py", "_run_git", "git", 0),
     ),
     "tracker.mint_person": (
         ("coordinator_core/person_resolver.py", "_git_config_uncached", "git", 0),
     ),
-    "workflow_runs.list": (
-        ("coordinator_core/ops/emit/resolvers.py", "resolve_coordinator_root", "<dynamic>", 0),
-    ),
+    "workflow_runs.list": (),
     "workflow.fire": (
         ("coordinator_core/ops/workflow_fire/fire.py", "_shim_plugin_dir", "<dynamic>", 0),
         ("coordinator_core/ops/workflow_fire/fire.py", "fire_workflow", "<dynamic>", 0),
@@ -4269,9 +4299,11 @@ def test_cluster_d5_open_disposition_matches_live_measurement():
     # `fire.py::_pid_alive`.
     # 35 -> 34: `distill.scope` is spawn-free and no longer reaches `active_reference_guard_many`.
     # 34 -> 33: `ceremony.update_docs_scan` retired (replaced by `ceremony.update_docs_worklist`).
-    assert total_pairs == 33, (
+    # 33 -> 28 on 2026-12-09: `goal.append`, `goal.close_day`, `goal.close_day_apply`, `sizings.summary` and
+    # `workflow_runs.list` no longer reach resolvers.py::resolve_coordinator_root.
+    assert total_pairs == 28, (
         f"_CLUSTER_D5_OPEN_DISPOSITION now totals {total_pairs} (op, site) pairs, not the "
-        "33 measured after ceremony.update_docs_scan retired; 34 measured after distill.scope went spawn-free; 35 measured 2026-11-09 after workflow.fire and workflow.fire_status stopped reaching _pid_alive; 37 measured 2026-10-28 after active_reference_guard_many joined the two distill rows; 35 measured 2026-10-24 after sizings.summary and workflow_runs.list registered; 33 measured 2026-10-22 after handoff.archive_transition stopped reaching its D5 site; 34 measured 2026-10-12 after f10d5c0233 put the batched files_citing prefetch on distill.apply_disposal and distill.assemble_disposal_manifest; 32 measured 2026-10-03 (see the comment above); 33 measured 2026-10-02 after handoff.columns' D5 site moved onto run_git; 34 left after changelog.upsert_reviewed and a since-retired completion op stopped reaching "
+        "28 measured 2026-12-09 after the five resolve_coordinator_root rows emptied; 33 measured after ceremony.update_docs_scan retired; 34 measured after distill.scope went spawn-free; 35 measured 2026-11-09 after workflow.fire and workflow.fire_status stopped reaching _pid_alive; 37 measured 2026-10-28 after active_reference_guard_many joined the two distill rows; 35 measured 2026-10-24 after sizings.summary and workflow_runs.list registered; 33 measured 2026-10-22 after handoff.archive_transition stopped reaching its D5 site; 34 measured 2026-10-12 after f10d5c0233 put the batched files_citing prefetch on distill.apply_disposal and distill.assemble_disposal_manifest; 32 measured 2026-10-03 (see the comment above); 33 measured 2026-10-02 after handoff.columns' D5 site moved onto run_git; 34 left after changelog.upsert_reviewed and a since-retired completion op stopped reaching "
         "their D5 sites (was 38 after the 2026-08-30 rot sweep dropped handoff.reconcile_close_terminal's "
         "single pair -- the op is deleted from the tree and absent from ops/_registry_map.py, "
         "so its row could only ever read a missing file. 39 - 1 = 38. Update this constant "
@@ -8046,6 +8078,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # landing.guard_selection: one reachable git site (run_git in the landing invariant node
     # selection); constant per call, never per path.
     "landing.guard_selection": 1,
+    "dag.rebuild_ever_tracked_index": 2,
     # Added 2026-12-02 when the corpus walk began admitting `ops/test_leg_remote.py`: measured by
     # `test_unenrolled_spawn_bearing_ops_are_declared_in_the_frozen_inventory` as 2 reachable
     # sites for agent_leg.remote_run (`_git` git, `_spawn_detached`) and 3 for test_leg.remote_run
@@ -8103,7 +8136,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # detached legs add no blocking time, so the op stays under the 500ms bar.
     # 5 -> 17, measured 2026-12-02: `_engine_ask_submit` calls `workflow_fire.op._workflow_fire`, so it
     # carries the same +12 sites as workflow.fire (4280462870 via failed_fire_halt -> terminal_commit).
-    "engine_ask.submit": 17,
+    # 17 -> 20, 2026-12-09: reach-only `interpreter_pin._probe_pytest`, `pending_oracle.closing_check_passes`,
+    # `verify_coverage.coverage._run_sites` via the halted-run recompose and gate legs.
+    "engine_ask.submit": 20,
     # Enrolled 2026-08-30 (second reconciliation pass): both entered the live
     # registry mid-close from concurrent peer work, measured at their live
     # reachable-site counts.
@@ -8338,9 +8373,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "git_branch.detect_unpushed_commits": 2,
     "git_branch.list_unmerged_work": 2,
     "git_branch.verify_commit_in_review_window": 2,
-    "goal.append": 2,
-    "goal.close_day": 2,
-    "goal.close_day_apply": 2,
+    "goal.append": 1,
+    "goal.close_day": 1,
+    "goal.close_day_apply": 1,
     "handoff.close_origin_stub": 2,
     # 3 -> 4, 2026-11-21: `sync_shared_index`'s v4/split-index fallback reaches `run_git` through `_reset_index_paths`.
     "handoff.propagate": 4,
@@ -8470,10 +8505,10 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "session.resolve_chain_terminal_disposition": 1,
     "session_baton.promote": 1,
     "session_ledger.aggregate_chain_loe": 1,
-    "sizings.summary": 2,
+    "sizings.summary": 1,
     "strategic.generate": 1,
     "tracker.mint_person": 1,
-    "workflow_runs.list": 2,
+    "workflow_runs.list": 1,
     # 0 -> 13, 2026-12-08, measured after the chained-child start left `refresh_record` (the 4 chained-start
     # sites are gone from this reach). The 13 left are `refresh_record` -> `notify_terminal` (codex submission read)
     # and `_halt_unlanded` -> `halt_unlanded_fire` (4280462870: the terminal commit, push, detached resume build);
@@ -8630,7 +8665,8 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # 2 -> 3, 2026-12-08: `halted_run_landed._launch` -> `spawn_detached` and `coverage._run_sites` via the re-judge.
     "dispatch.land_combined_index": 3,
     # dispatch.test_leg: one reachable git site (`_committed_at`, committer time of run_base_sha); constant per call.
-    "dispatch.test_leg": 1,
+    # 1 -> 3, 2026-12-09: `_matches_head` adds two git reads (ordinals 0 and 1) beside `_committed_at`.
+    "dispatch.test_leg": 3,
     # Enrolled 2026-11-16: plan-checkpoint close, pinned at its measured reachable count.
     "dispatch.close_plan_checkpoints": 1,
     # Enrolled 2026-10-26: objective_* ops, pinned at measured reachable counts (7 (op, site) pairs).
@@ -8677,7 +8713,10 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "dispatch.adopt_predecessor_work": 1,
     "dispatch.backfill_run_records": 2,
     "dispatch.fire_next_sibling": 1,
-    "dispatch.resume_paused": 6,
+    # 6 -> 11, 2026-12-09: reach-only recompose/gate/wired/coverage legs and the halted-record push chain.
+    "dispatch.resume_paused": 11,
+    # Enrolled 2026-12-09: the stage preview reaches the compose/gate/coverage legs and `run_git`; reach-only static ceiling.
+    "dispatch.stage_preview": 6,
     "dispatch.ship_hand_landed_batons": 1,
     "external_session.handle": 1,
     "governed_by.ledger": 1,

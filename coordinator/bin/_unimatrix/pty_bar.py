@@ -327,8 +327,8 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
                  on_start: Optional[Callable] = None) -> Optional[int]:
     """Run `command` on a pty one row shorter than the real terminal, relaying I/O and resizes, and paint
     `line_for(child_pid)` on the last row. Returns the child's exit code, or None when nothing was started
-    because this is not an interactive POSIX terminal launch. `line_for` runs on a worker thread;
-    `on_start(proc)` runs once the child exists."""
+    because this is not an interactive POSIX terminal launch, or 1 (reason on stderr) when admission held
+    the launch. `line_for` runs on a worker thread; `on_start(proc)` runs once the child exists."""
     if os.name == "nt":
         return None
     try:
@@ -346,6 +346,21 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
     import termios
     import tty
 
+    try:
+        from _unimatrix import spawn_admission
+    except ImportError:
+        import importlib.util
+        from pathlib import Path
+
+        _spec = importlib.util.spec_from_file_location(
+            "_unimatrix_spawn_admission", Path(__file__).with_name("spawn_admission.py"))
+        spawn_admission = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(spawn_admission)
+
+    admission = spawn_admission.admit_before_spawn("unimatrix-pty-bar-host", 1.5)
+    if not admission.admitted:
+        os.write(2, f"not admitted: {admission.reason}\r\n".encode("utf-8", "replace"))
+        return 1
     try:
         rows, cols = _outer_size(stdout_fd)
         if rows < 2:
@@ -377,6 +392,7 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
         return None
     finally:
         os.close(slave)
+    spawn_admission.register_spawn(admission, proc)
 
     tracker = OutputTracker(rows - 1)
     resized: list = []
@@ -521,6 +537,7 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
         except subprocess.TimeoutExpired:
             proc.kill()
             code = proc.wait()
+        spawn_admission.release_spawn(admission, proc)
         if thread.is_alive():
             thread.join(timeout=WAIT_SECONDS)
         for number, handler in old.items():

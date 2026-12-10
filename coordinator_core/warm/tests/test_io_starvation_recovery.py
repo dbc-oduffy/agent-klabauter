@@ -24,6 +24,7 @@ import pytest
 
 from coordinator_core.ask_spool import drain, record
 from coordinator_core.ops.dispatch_emit import land_deadline, land_resume, land_run
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import (  # noqa: F401
     RUN,
     _author,
@@ -334,6 +335,7 @@ def test_a_run_queued_at_the_commit_leg_lands_on_the_idle_tick_after_io_recovers
 @pytest.fixture
 def spool_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    write_checkout_head(tmp_path)
     return tmp_path
 
 

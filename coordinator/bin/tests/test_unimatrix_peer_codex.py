@@ -131,7 +131,8 @@ def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatc
     assert queued == ([target] if case == "attended" else [])
     if case == "attended":
         message_id = next(params["clientUserMessageId"] for method, params in calls if method == "thread/queue/add")
-        assert response == {"ok": True, "queued": True, "msg_id": message_id}
+        # invariant: deliver_when rides every receipt for a message that waits for a Codex turn, local send and relay alike.
+        assert response == {"ok": True, "queued": True, "msg_id": message_id, "deliver_when": router.DELIVER_WHEN}
         if route == "relay":
             sent = next(params["input"][0]["text"] for method, params in calls if method == "thread/queue/add")
             assert sent.startswith("[claude] C1 challenge") and "--to claude.machine-a" in sent
@@ -634,7 +635,22 @@ def stub_codex_run(monkeypatch, tmp_path, queue_rc=1, exec_rc=0, reply="exec-rep
             self.returncode = -1
 
     monkeypatch.setattr(pcx.subprocess, "Popen", FakePopen)
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(True, "ADMIT %s" % key, key, peak))
     return calls
+
+
+def test_a_held_admission_never_starts_the_headless_exec(tmp_path, monkeypatch):
+    calls = stub_codex_run(monkeypatch, tmp_path)
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(False, "HOLD %s: test" % key, key, peak))
+    with pytest.raises(RuntimeError, match="not admitted: HOLD unimatrix-peer-codex-exec"):
+        asyncio.run(pcx.exec_turn("thr-1", "hello"))
+    assert [a for a, _ in calls if "exec" in a] == []
 
 
 def test_no_live_app_server_falls_back_to_one_headless_exec(tmp_path, monkeypatch):

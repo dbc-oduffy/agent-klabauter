@@ -121,7 +121,7 @@ def prelude_js(
     Declares `_beltBasis`, `_beltFound` (the capped pointer clause and block the pre-planning leg sets),
     `_beltReport` (abstained-provider `skipped`, declaration `issues`; the composed script returns it as
     `research_belt` in the run result) and the functions `_beltBasisClause`, `_beltFoundBlock` and `_beltLeg`.
-    Expects the script's `_halted`, `_runId`, `_sizingRel`, `REPO_ROOT` and `agent`; a `_beltSidecar` string,
+    Expects the script's `_halted`, `_runId`, `_sizingRel` (an inventory script rebinds it per plan), `REPO_ROOT` and `agent`; a `_beltSidecar` string,
     when declared, is appended to prompts.
     """
     if not (list(pre_providers) or list(end_providers)):
@@ -171,7 +171,7 @@ SPRAY_CLAUSE = (
 )
 
 
-def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
+def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, sizing_js: str = "_sizingRel") -> str:
     from coordinator_core.ue_project_detection import declared_ue, is_ue_repo
 
     ask_text = _bounded_ask(ask_text)
@@ -203,7 +203,7 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
         "(p) => {\n"
         f"      const dir = _beltAbs({run_dir_js}) + '/pre-planning/' + p.plugin;\n"
         f"      return {_lit(head + chr(10) + chr(10))} + 'repo_root: ' + {_lit(repo_root)} + '\\n'\n"
-        f"        + 'sizing (repo-relative to repo_root): ' + _sizingRel + '\\n'\n"
+        f"        + 'sizing (repo-relative to repo_root): ' + {sizing_js} + '\\n'\n"
         f"        + 'ask: ' + {_lit(ask_text)} + '\\n'\n"
         "        + (p.output_contract === 'json-only' ? '' : 'output_path: ' + dir + '/corpus-basis.md\\n')\n"
         "        + 'output_dir: ' + dir + '\\n'\n"
@@ -219,7 +219,7 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
     )
 
 
-def _end_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, changed_js: str) -> str:
+def _end_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, changed_js: str, sizing_js: str = "_sizingRel") -> str:
     ask_text = _bounded_ask(ask_text)
     head = (
         "You are the plugin-declared end-of-run research aligner for this run. Check the changed paths against the research the run "
@@ -229,7 +229,7 @@ def _end_prompt_js(repo_root: str, ask_text: str, run_dir_js: str, changed_js: s
         "(p) => {\n"
         f"      const found = {run_dir_js} + '/research-found-material.json';\n"
         f"      return {_lit(head + chr(10) + chr(10))} + 'repo_root: ' + {_lit(repo_root)} + '\\n'\n"
-        f"        + 'sizing (repo-relative to repo_root): ' + _sizingRel + '\\n'\n"
+        f"        + 'sizing (repo-relative to repo_root): ' + {sizing_js} + '\\n'\n"
         f"        + 'ask: ' + {_lit(ask_text)} + '\\n'\n"
         f"        + 'changed paths: ' + ({changed_js}).join(', ') + '\\n'\n"
         "        + 'research-found-material.json: ' + found + ' (when no such file exists say so in the report and record the missing input)\\n'\n"
@@ -254,19 +254,21 @@ def pre_planning_leg_js(
     phase: str = "Plan",
     spawn: bool = True,
     run_dir_js: str = "(REPO_ROOT + '/state/warp/' + _runId)",
+    sizing_js: str = "_sizingRel",
 ) -> list[str]:
     """The pre-planning leg: every provider's agent runs in parallel and a failure sets `_halted`.
 
     On a pass it sets `_beltBasis` and `_beltFound` to pointers at the files `dispatch.ask_stage` publishes
     after judging the outputs. `spawn=False` is the staged twin: no agent runs, and a missing provider still
-    halts. `[]` with no provider.
+    halts. `sizing_js` is the JS expression the agent prompt names as the sizing (an inventory script
+    passes the plan's own). `[]` with no provider.
     """
     provs = [p for p in providers if isinstance(p, dict)]
     if not provs:
         return []
     call = (
         "const _beltPre = await _beltLeg('pre-planning', "
-        f"{_providers_js(provs)}, {_pre_prompt_js(repo_root, ask_text, run_dir_js)}, "
+        f"{_providers_js(provs)}, {_pre_prompt_js(repo_root, ask_text, run_dir_js, sizing_js)}, "
         f"{{ phase: {_lit(phase)}, spawn: {'true' if spawn else 'false'} }});\n"
         "  if (_beltPre && !_halted) {\n"
         f"    _beltBasis = _beltBasisClause({run_dir_js} + '/corpus-basis.md');\n"
@@ -284,6 +286,7 @@ def end_of_run_leg_js(
     changed_paths_js: str = "_changedPaths",
     phase: str = "Review",
     run_dir_js: str = "(REPO_ROOT + '/state/warp/' + _runId)",
+    sizing_js: str = "_sizingRel",
 ) -> list[str]:
     """The end-of-run leg: aligner agents run in parallel and a failure of one sets `_halted`.
 
@@ -295,7 +298,7 @@ def end_of_run_leg_js(
         return []
     call = (
         "await _beltLeg('end-of-run', "
-        f"{_providers_js(provs)}, {_end_prompt_js(repo_root, ask_text, run_dir_js, changed_paths_js)}, "
+        f"{_providers_js(provs)}, {_end_prompt_js(repo_root, ask_text, run_dir_js, changed_paths_js, sizing_js)}, "
         f"{{ phase: {_lit(phase)}, spawn: true }});"
     )
     return _leg(call)
@@ -304,3 +307,13 @@ def end_of_run_leg_js(
 #: JS expressions that append the basis clause / found-material block to a prompt; empty when the leg set none.
 BASIS_SPLICE = "(_beltBasis ? '\\n\\n' + _beltBasis : '')"
 FOUND_SPLICE = "(_beltFound ? '\\n\\n' + _beltFound : '')"
+
+
+def plan_splices(plan_js: str) -> tuple[str, str]:
+    """`(basis, found)` splice expressions reading the clause and block an inventory script's pre-planning leg
+    stored for the plan `plan_js` (a JS expression); each is empty when that plan's leg set none.
+    Needs the script's `_beltBasisByPlan` and `_beltFoundByPlan` objects."""
+    return (
+        f"(_beltBasisByPlan[{plan_js}] ? '\\n\\n' + _beltBasisByPlan[{plan_js}] : '')",
+        f"(_beltFoundByPlan[{plan_js}] ? '\\n\\n' + _beltFoundByPlan[{plan_js}] : '')",
+    )

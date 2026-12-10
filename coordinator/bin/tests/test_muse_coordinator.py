@@ -26,6 +26,29 @@ def _not_under_a_bar_owner(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
 
 
+@pytest.fixture(autouse=True)
+def admitted(monkeypatch):
+    """Admit every launch without reading or reserving the real box memory."""
+    monkeypatch.syspath_prepend(str(BIN.parent))
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(True, "ADMIT %s" % key, key, peak))
+    monkeypatch.setattr(spawn_admission, "register_spawn", lambda admission, child: None)
+    return spawn_admission
+
+
+def test_a_held_admission_spawns_no_row_follower_and_says_so(monkeypatch, admitted, capsys):
+    monkeypatch.setattr(admitted, "admit_before_spawn",
+                        lambda key, peak: admitted.Admission(False, "HOLD %s: test" % key, key, peak))
+    popen = []
+    monkeypatch.setattr(mc.sys, "platform", "linux")
+    monkeypatch.setattr(mc, "_host_pid", lambda: 777)
+    monkeypatch.setattr(mc.subprocess, "Popen", lambda argv, **k: popen.append(argv))
+    mc._spawn_follower(SID)
+    assert popen == [] and "not admitted: HOLD muse-coordinator-row-follower" in capsys.readouterr().err
+
+
 def _touch(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("x")

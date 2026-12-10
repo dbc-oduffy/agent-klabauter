@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import logging
 import os
 import re
 import threading
@@ -2385,6 +2386,9 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
     return busy
 
 
+_PARKED_WARNED: dict[str, int] = {}  # repo root -> parked count last warned, so a parked root logs once per change; unlocked, a race costs one duplicate or missed warning
+
+
 def run(
     repo_root: str,
     *,
@@ -2409,6 +2413,19 @@ def run(
     repo_root = str(repo_root)
     root = Path(repo_root)
     counts = {"minted": 0, "skipped": 0, "failed": 0, "notified": 0, "coalesced": 0, "withdrawn": 0}
+    from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import repo_root_is_checkout
+
+    if not repo_root_is_checkout(root):
+        parked = record.list_pending(repo_root) if root.is_dir() else []
+        if not parked:
+            _PARKED_WARNED.pop(repo_root, None)
+        if parked and _PARKED_WARNED.get(repo_root) != len(parked):
+            _PARKED_WARNED[repo_root] = len(parked)
+            logging.getLogger(__name__).warning(
+                "ask-spool drain parked %d pending entr%s for %s: repo-root-missing", len(parked),
+                "y" if len(parked) == 1 else "ies", repo_root,
+            )
+        return counts
     _reclaim_stale(repo_root, stale_after_s, time.time() if now is None else now)
     taken: set = set()
     by_key: dict = {}

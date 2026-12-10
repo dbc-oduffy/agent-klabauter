@@ -15,6 +15,7 @@ import pytest
 from coordinator_core.ask_spool import drain, record as spool
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, stage_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.win_portability import no_console_creationflags
 
 WAITER = "ask-20261203T000000-aaaaaa"
@@ -51,7 +52,7 @@ def consumer(tmp_path, monkeypatch):
     settings.mkdir()
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
     repo = tmp_path / "consumer"
-    (repo / ".git").mkdir(parents=True)
+    write_checkout_head(repo)
     (repo / SIZING).parent.mkdir(parents=True)
     (repo / SIZING).write_text(f"deliverable_id: {DELIVERY}\n", encoding="utf-8")
     _seed_wait(repo, WAITER, PREDECESSOR, SIZING)

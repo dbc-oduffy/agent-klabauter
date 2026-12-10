@@ -92,6 +92,14 @@ def test_a_path_outside_the_repo_appends_nothing(repo: Path, tmp_path_factory: p
     assert _journal(repo) == {}
 
 
+def test_a_git_dir_path_journals_nothing_while_a_work_tree_path_still_does(repo: Path) -> None:
+    for name in (".git/HEAD", ".GIT/index", "sub/.git/config"):
+        record_run_own_edit.check(_payload(repo, "Write", {"file_path": str(repo / name), "content": "ref\n"}))
+    assert _journal(repo) == {}
+    record_run_own_edit.check(_payload(repo, "Write", {"file_path": str(repo / ".gitignore"), "content": "x\n"}))
+    assert list(_journal(repo)) == [".gitignore"]
+
+
 def test_a_failing_journal_never_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*args, **kwargs):
         raise OSError("disk")

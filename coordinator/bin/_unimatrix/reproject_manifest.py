@@ -95,7 +95,7 @@ def marker_path(name: Path) -> Path:
 
 
 def _capture_file(path: Path) -> dict:
-    if os.path.lexists(path) and path.is_file():
+    if os.path.lexists(path) and not os.path.islink(path) and path.is_file():
         return {"path": str(path), "kind": "file", "bytes": _b64(path.read_bytes())}
     if os.path.lexists(path):
         raise CaptureError(f"{path} exists and is not a regular file")
@@ -571,17 +571,30 @@ def restore(manifest: dict, ops=None, residuals: Optional[list] = None) -> list[
 
 
 def tree_digest(source: Path) -> str:
-    """SHA-256 over the sorted relative paths and bytes of every file under `source`."""
+    """SHA-256 over the sorted relative paths and bytes of every file and directory under `source`; an unreadable entry raises."""
+    def unreadable(exc):
+        raise exc
+
     digest = hashlib.sha256()
-    files = []
-    for parent, subdirs, names in os.walk(source):
+    entries = []
+    for parent, subdirs, names in os.walk(source, onerror=unreadable):
         subdirs.sort()
-        files.extend(Path(parent) / n for n in names)
-    for full in sorted(files, key=lambda f: f.relative_to(source).as_posix()):
-        rel = full.relative_to(source).as_posix().encode("utf-8")
-        data = full.read_bytes()
+        entries.extend((Path(parent) / n, True) for n in names)
+        entries.extend((Path(parent) / n, False) for n in subdirs)
+    for full, is_file in sorted(entries, key=lambda e: e[0].relative_to(source).as_posix()):
+        rel = full.relative_to(source).as_posix().encode("utf-8") + (b"" if is_file else b"/")
+        data = full.read_bytes() if is_file else b""
         digest.update(len(rel).to_bytes(8, "big") + rel + len(data).to_bytes(8, "big") + data)
     return digest.hexdigest()
+
+
+def check_pinned_sources(skills_root, core: Optional[list]) -> None:
+    """Raise SourceIncomplete naming each core-list skill whose tree is missing or lacks SKILL.md."""
+    root = Path(skills_root)
+    missing = [n for n in sorted(set(core or [])) if not (root / n / "SKILL.md").is_file()]
+    if missing:
+        raise SourceIncomplete("reproject-source-incomplete: pinned skill trees without a complete source (no SKILL.md): "
+                               + ", ".join(str(root / n) for n in missing))
 
 
 def bind_source_inventory(skills_root, core: Optional[list], sources: list, destinations: Optional[list] = None) -> dict:
@@ -593,10 +606,7 @@ def bind_source_inventory(skills_root, core: Optional[list], sources: list, dest
     (nothing is pruned on refusal); a name removed from the core list is not pinned, so it is not refused.
     """
     root = Path(skills_root)
-    missing = [n for n in sorted(set(core or [])) if not (root / n / "SKILL.md").is_file()]
-    if missing:
-        raise SourceIncomplete("reproject-source-incomplete: pinned skill trees without a complete source (no SKILL.md): "
-                               + ", ".join(str(root / n) for n in missing))
+    check_pinned_sources(root, core)
     names = sorted(Path(s).name for s in sources)
     if core is not None and names != sorted(set(core)):
         raise SourceIncomplete(f"reproject-source-incomplete: selected sources {names} differ from the listed set {sorted(set(core))}")

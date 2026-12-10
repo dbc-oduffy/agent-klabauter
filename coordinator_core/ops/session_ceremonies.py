@@ -277,10 +277,16 @@ def result(params: dict, repo_root=None) -> dict:
     run_dir = _run_dir(params.get("run_id", ""))
     path = run_dir / "result.json"
     if path.is_file():
-        persisted = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        persisted = json.loads(raw.decode("utf-8"))
         if persisted.get("run_id") != run_dir.name:
             raise CallerFacingValidationError(
                 f"ceremony.result: {path} names run {persisted.get('run_id')!r}, not the requested {run_dir.name!r}")
+        from coordinator_core.session_ceremonies import write_read_marker
+        try:
+            write_read_marker(run_dir, run_dir.name, raw)
+        except OSError:
+            pass  # an unwritable marker only means the notice still routes; the read itself must succeed
         return persisted
     if not (run_dir / "request.json").is_file():
         raise CallerFacingValidationError("ceremony.result: unknown run_id")
@@ -290,12 +296,17 @@ def result(params: dict, repo_root=None) -> dict:
         record = json.loads(child.read_text(encoding="utf-8"))
         try:
             proc = psutil.Process(record["pid"])
-            live = record.get("birth") is None or proc.create_time() == record["birth"]
+            if record.get("birth") is None:
+                return {"run_id": run_dir.name, "state": "indeterminate", "ceremony_completed": False,
+                        "error": "worker identity unrecorded (child.json has no birth)"}
+            live = proc.create_time() == record["birth"]
         except psutil.AccessDenied:
             return {"run_id": run_dir.name, "state": "indeterminate", "ceremony_completed": False, "error": "worker liveness unreadable"}
         except psutil.Error:
             live = False
         if not live:
+            if path.is_file():
+                return result(params, repo_root)
             return {"run_id": run_dir.name, "state": "phase-failed", "ceremony_completed": False,
                     "error": "worker exited before persisting a terminal result"}
     return {"run_id": run_dir.name, "state": "running", "ceremony_completed": False}

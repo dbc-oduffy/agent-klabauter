@@ -88,6 +88,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -310,6 +311,134 @@ def _reconcile(worktree_root: Path, dry_run: bool) -> tuple[list, list, list]:
     return candidates, acted, skipped
 
 
+def _delivery_recorded(worktree: Path, record: dict) -> bool:
+    """True when a sent record already names this row's delivered path or commit."""
+    sha = str(record.get("commit_sha", ""))
+    path = str(record.get("path", ""))
+    for row in memo_sent_records.iter_view(worktree):
+        if row.get("delivery_commit_sha") == sha or (path and row.get("delivered_to") == path):
+            return True
+    return False
+
+
+def _record_delivery(worktree: Path, record: dict) -> Optional[Path]:
+    """Write the sent record for a verified delivery unless one exists; returns the new path."""
+    if _delivery_recorded(worktree, record):
+        return None
+    from coordinator_core.ops.fleet import memo_send
+
+    message = str(record.get("message", ""))
+    topic = re.search(r"memo delivery: (\S+)", message)
+    session = re.search(r"Session-Id: (\S+)", message)
+    path = str(record["path"])
+    row = memo_send._ledger_row(
+        topic=topic.group(1) if topic else Path(path).stem,
+        to=Path(str(record.get("receiver_root", ""))).name or "unknown",
+        kind="fyi", summary=None, delivered_to=path, in_reply_to=None,
+        delivery_commit_sha=str(record["commit_sha"]),
+        delivery_branch=f"refs/heads/{record.get('branch')}",
+        sent_by=session.group(1) if session else "unresolved",
+    )
+    return memo_sent_records.write_record(worktree, row)
+
+
+def _retire_refs(root: Path, record: dict) -> None:
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.fleet import _memo_anchor
+
+    common = resolve_git_common_dir(root)
+    sha = str(record["commit_sha"])
+    _memo_anchor.retire_pin(common, sha)
+    _memo_anchor.retire_anchor(common, str(record["path"]).replace("\\", "/").rsplit("/", 1)[-1], sha)
+
+
+def _norm_path(path: object) -> str:
+    return os.path.normcase(os.path.normpath(str(path or "")))
+
+
+def _reconcile_push_pending(worktree: Path, dry_run: bool) -> tuple[list[dict], list[str]]:
+    """Classify every push-pending row; on a real run settle it.
+
+    A row whose path is in the remote branch tree gets its delivery recorded
+    (an existing sent record is reused), is removed and has its delivery refs
+    retired. Every other row keeps its pin and gets its state and reason
+    written. A retired-root row pinned at the current home is retired with a
+    receipt (`retired`; `would_retire` on a dry run), never pushed. A bad record
+    becomes an `error` entry, never an op abort. Reads local refs only: never
+    fetches or pushes.
+    Returns the per-row entries and the paths written or removed.
+    """
+    from coordinator_core.ops.fleet import _memo_push_pending as pp
+
+    entries: list[dict] = []
+    touched: list[str] = []
+    try:
+        records = pp.list_pending(worktree)
+    except (OSError, ValueError) as exc:
+        return [{"commit_sha": None, "action": "error", "reason": f"list_pending: {exc!r}"}], touched
+    for record in records:
+        try:
+            verdict = pp.classify_pending(record)
+        except (KeyError, OSError, ValueError, TypeError) as exc:
+            entries.append({
+                "commit_sha": record.get("commit_sha"), "action": "error",
+                "reason": f"classify_pending: {exc!r}",
+            })
+            continue
+        retire = verdict["state"] == pp.STATE_LOCAL_PINNED and bool(verdict.get("retired_receiver_root"))
+        delivered = verdict["state"] == pp.STATE_DELIVERED_REMOTE
+        moved = os.path.normcase(os.path.normpath(verdict["receiver_root"])) != os.path.normcase(
+            os.path.normpath(str(record.get("receiver_root", "")))
+        )
+        entry = {
+            "commit_sha": record.get("commit_sha"),
+            "path": record.get("path"),
+            "retired_receiver_root": record.get("receiver_root") if moved else record.get("retired_receiver_root"),
+            "receiver_root": verdict["receiver_root"],
+            "state": verdict["state"],
+            "reason": verdict["reason"],
+            "action": ("would_remove" if delivered else "would_retire" if retire else "report") if dry_run else "kept",
+        }
+        if not dry_run:
+            try:
+                if delivered:
+                    recorded = _record_delivery(worktree, {**record, "receiver_root": verdict["receiver_root"]})
+                    if recorded is not None:
+                        touched.append(str(recorded))
+                    location = record.get(pp.RECORD_PATH_KEY)
+                    pp.remove_pending(worktree, record["commit_sha"])
+                    if location:
+                        touched.append(str(location))
+                    try:
+                        _retire_refs(Path(verdict["receiver_root"]), record)
+                    except Exception:  # noqa: BLE001 -- the row is already settled
+                        _LOG.warning("memo.reconcile_outbox: ref retire failed", exc_info=True)
+                    entry["action"] = "removed"
+                elif retire:
+                    location = record.get(pp.RECORD_PATH_KEY)
+                    receipt = pp.retire_with_receipt(worktree, record, verdict)
+                    if receipt is not None:
+                        touched.append(str(receipt))
+                        if location:
+                            touched.append(str(location))
+                        entry["action"] = "retired"
+                        entry["receipt"] = str(receipt)
+                else:
+                    unchanged = (
+                        record.get("state") == verdict["state"]
+                        and record.get("state_reason") == verdict["reason"]
+                        and _norm_path(record.get("receiver_root")) == _norm_path(verdict["receiver_root"])
+                    )
+                    updated = None if unchanged else pp.set_state(record, verdict["state"], verdict["reason"], verdict["receiver_root"])
+                    if updated is not None:
+                        touched.append(str(updated.get(pp.RECORD_PATH_KEY)))
+            except (KeyError, OSError, ValueError, TypeError) as exc:
+                entry["action"] = "error"
+                entry["reason"] = f"settle: {exc!r}"
+        entries.append(entry)
+    return entries, touched
+
+
 @register_op("memo.reconcile_outbox")
 def _memo_reconcile_outbox(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC 'memo.reconcile_outbox' MUTATING UDS op handler.
@@ -347,10 +476,14 @@ def _memo_reconcile_outbox(params: dict, repo_root: Optional[Path] = None) -> di
     worktree = main_worktree_root(Path(repo_root))
 
     candidates, acted, skipped = _reconcile(worktree, dry_run)
+    push_pending, pending_touched = _reconcile_push_pending(worktree, dry_run)
 
     if dry_run:
-        return build_dry_run_result(_MODE, candidates)
+        result = build_dry_run_result(_MODE, candidates)
+        result["push_pending"] = push_pending
+        return result
     result = build_act_result(_MODE, acted, skipped, [])
+    result["push_pending"] = push_pending
 
     # Claim the REAL write set (ipc.py's `_SCOPE_TOUCH_PATHS_KEY` contract:
     # paths actually written this call, never the `MUTATES` surface -- the two
@@ -370,6 +503,7 @@ def _memo_reconcile_outbox(params: dict, repo_root: Optional[Path] = None) -> di
             _written.append(str(target))
         if source:
             _written.append(str(source))
+    _written.extend(pending_touched)
     if _written:
         result["_scope_touch_paths"] = _written
     return result

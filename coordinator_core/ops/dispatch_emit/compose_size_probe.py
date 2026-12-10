@@ -10,6 +10,7 @@ from typing import Any
 from unittest import mock
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, ask_staged_prompts, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit import compose_size
 from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES, component_sizes
 from coordinator_core.session import record_homes
 from coordinator_core.warm.caller_context import resolve_caller_context
@@ -283,6 +284,8 @@ _REFIRE_DEFAULTED_KWARGS = ("carried_notes", "prior_run_ids", "plan_blitz_args",
 
 
 _REFIRE_PROBE_RUN_ID = "probe-sizing-refire"
+_REPRODUCTION_TOLERANCE = 0.05
+_POOL_LINE_BYTE_CAP = 4096
 
 
 def _utf8(text: str) -> int:
@@ -333,15 +336,122 @@ def _mint_plan_blitz_args(repo_root: str, sizing_rel: str) -> dict | None:
     return _resolve_plan_blitz_args((Path(repo_root) / sizing_rel).as_posix())
 
 
-def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | None = None) -> dict:
+def _body_ranks(body: tuple | None) -> tuple[list[dict], dict[str, int]]:
+    """`(components, by_source)` of one composed body: `ask_compose._body_components` ranks (largest first) and the `other body lines` pool's `pool_source` split in bytes. Empty when no body was composed."""
+    if body is None:
+        return [], {}
+    b, description, phase_titles, chatty = body
+    meta = ask_compose.with_fanout(
+        ask_compose._emit._meta_block("warp-ask", description, phase_titles, chatty=chatty), ask_compose.composed_fanout(b)
+    )
+    prefix = compose_size.POOL_SOURCE_PREFIX
+    ranks = ask_compose._body_components(meta, b)
+    components = [{"name": n, "bytes": v} for n, v in ranks if not n.startswith(prefix)]
+    by_source = {n[len(prefix):]: v for n, v in ranks if n.startswith(prefix)}
+    return components, by_source
+
+
+def _pool_top(body: tuple | None, n: int = 8) -> list[dict]:
+    """The `n` largest lines of the `other body lines` pool, as `{source, bytes, head}`, naming the generator text of each."""
+    if body is None:
+        return []
+    carried = tuple(head for _n, head in ask_compose._CARRIED_CONTEXT_COMPONENTS)
+    lines = [ln for ln in body[0] if not ln.lstrip().startswith(carried) and len(ln) <= _POOL_LINE_BYTE_CAP]
+    top = sorted(lines, key=lambda ln: -len(ln.encode("utf-8")))[:n]
+    return [{"source": compose_size.pool_source(ln), "bytes": _utf8(ln), "head": ln.strip()[:70]} for ln in top]
+
+
+def _bare_pool_bytes(plugin_root: str | None, repo_root: str) -> int | None:
+    """Bytes of the `other body lines` pool of a bare prompt ask with no sizing: the pool a composition carries whatever the plan, None when it cannot compose."""
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+
+    fragment, schemas = _load_review_inputs("plan")
+    finished: list[tuple] = []
+    real_finish = ask_compose._finish_script
+
+    def finishing(b: list[str], manifest_rel: str, description: str, phase_titles: list[str], chatty: bool = False, *rest: Any, **kw: Any) -> str:
+        finished.append((list(b), description, phase_titles, chatty))
+        return real_finish(b, manifest_rel, description, phase_titles, chatty, *rest, **kw)
+
+    with (
+        mock.patch.object(prompt_fragments, "HOIST_ENABLED", True),
+        mock.patch.dict("os.environ", {"CLAUDE_PLUGIN_ROOT": plugin_root or ""}),
+        mock.patch.object(ask_compose, "_finish_script", finishing),
+        mock.patch.object(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9),
+    ):
+        try:
+            ask_compose.compose_ask_script(
+                staged_out={},
+                repo_root=Path(repo_root).as_posix(),
+                prompt=_ASK,
+                sizing_rel=None,
+                run_id=_REFIRE_PROBE_RUN_ID,
+                session_id=None,
+                ask_source="relayed",
+                in_run_commit=True,
+                review_roster_fragment=fragment,
+                review_stage_schemas=schemas,
+                plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(plugin_root),
+                roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(plugin_root),
+            )
+        except ask_compose.AskComposeRefused:
+            return None
+    if not finished:
+        return None
+    _components, by_source = _body_ranks(finished[-1])
+    return sum(by_source.values())
+
+
+def _script_starts(script: str | None) -> bool | None:
+    """True when `node --check` accepts `script` as an async function body; None with no script or no `node`.
+
+    invariant: the runner permits top-level `return`, `await` and the `export const meta` header, so the check wraps the body and drops `export`."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    node = shutil.which("node")
+    if script is None or node is None:
+        return None
+    fd, path = tempfile.mkstemp(suffix=".js")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("(async function () {\n" + script.replace("export const meta", "const meta", 1) + "\n});\n")
+        try:
+            done = subprocess.run(
+                [node, "--check", path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        return done.returncode == 0
+    finally:
+        os.unlink(path)
+
+
+def measure_sizing_refire(
+    repo_root: str, sizing_rel: str, resumed_from: str | None = None, witness_bytes: int | None = None
+) -> dict:
     """Compose `{sizing}` as a full-pass refire at the real `emit._WORKFLOW_SCRIPT_BYTE_CAP` with a staged-prompt sink.
 
     Reports `total_bytes` (the returned script, or the total a cap refusal names), `refused`, the `staged_*`
-    counts and `floor`, the staging floor behind the returned script. Kwargs `dispatch.emit` derives
+    counts and `floor`, the staging floor behind the returned script. `starts` is `node --check` of that delivered script
+    (None when refused or without `node`); `components` and `by_source` rank the lifted-cap body (`_body_ranks`). Kwargs `dispatch.emit` derives
     from ask context that a probe cannot know stay at defaults and are named in `defaulted_kwargs`. Pure compose.
 
     `resumed_from` names the halted predecessor: its live carried notes and run ids reach the compose as `dispatch.emit`
-    passes them, and `byte_parts` (`resume_byte_parts`) breaks the bound total down by script part."""
+    passes them, and `byte_parts` (`resume_byte_parts`) breaks the bound total down by script part.
+
+    `witness_bytes` is a recorded over-cap total to reproduce: `witness` reports it against `last_floor_total_bytes`
+    (the lifted-cap compose at the last overflow floor, the one a refusal reports) as `gap_bytes` and `reproduced`
+    (within 5%). `pool_top` names the largest `other body lines` generators; `pool_bare_bytes` is the pool a bare ask
+    composes with no sizing, so a pool near it is composer code and not what the plan inflated."""
     import time
     from pathlib import Path
 
@@ -369,9 +479,17 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
 
     original = ask_compose.stage_literal_runs
 
+    real_finish = ask_compose._finish_script
+
     def run(force_floor: int | None = None, lift_cap: bool = False, no_state: bool = False) -> dict:
         staged: dict[str, str] = {}
         seen: list[int] = []
+        finished: list[tuple] = []
+        delivered: list[str] = []
+
+        def finishing(b: list[str], manifest_rel: str, description: str, phase_titles: list[str], chatty: bool = False, *rest: Any, **kw: Any) -> str:
+            finished.append((list(b), description, phase_titles, chatty))
+            return real_finish(b, manifest_rel, description, phase_titles, chatty, *rest, **kw)
 
         def watching(js: str, name: str, stager: Any, **kw: Any) -> str:
             if force_floor is not None:
@@ -384,6 +502,7 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
             mock.patch.object(prompt_fragments, "HOIST_ENABLED", True),
             mock.patch.dict("os.environ", {"CLAUDE_PLUGIN_ROOT": plugin_root or ""}),
             mock.patch.object(ask_compose, "stage_literal_runs", watching),
+            mock.patch.object(ask_compose, "_finish_script", finishing),
             mock.patch.object(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9 if lift_cap else emit._WORKFLOW_SCRIPT_BYTE_CAP),
         ):
             try:
@@ -398,7 +517,8 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
                     **state_kwargs if not no_state else {},
                     **assets,
                 )
-                out = {"total_bytes": len(ask_staged_prompts.deliver_script(script).encode("utf-8")), "refused": False}
+                delivered.append(ask_staged_prompts.deliver_script(script))
+                out = {"total_bytes": len(delivered[0].encode("utf-8")), "refused": False}
             except ask_compose.AskComposeRefused as exc:
                 try:
                     out = {"total_bytes": parse_cap_refusal(str(exc))["total"], "refused": True}
@@ -408,10 +528,23 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
         out["staged_count"] = len(staged)
         out["staged_bytes"] = sum(len(t.encode("utf-8")) for t in staged.values())
         out["floor"] = seen[-1] if seen else None
+        out["_delivered"] = delivered[0] if delivered else None
+        out["_body"] = finished[-1] if finished else None
         return out
 
     real = run()
     default_floor = run(force_floor=ask_staged_prompts.MIN_STAGE_BYTES, lift_cap=True)
+    components, by_source = _body_ranks(default_floor["_body"])
+    last_floor = ask_compose._OVERFLOW_STAGE_FLOORS[-1]
+    last_floor_total = run(force_floor=last_floor, lift_cap=True)["total_bytes"]
+    witness = None
+    if witness_bytes is not None:
+        gap = None if last_floor_total is None else witness_bytes - last_floor_total
+        witness = {
+            "bytes": witness_bytes,
+            "gap_bytes": gap,
+            "reproduced": gap is not None and abs(gap) <= witness_bytes * _REPRODUCTION_TOLERANCE,
+        }
     byte_parts = None
     if resumed_from:
         bare = run(lift_cap=True, no_state=True)["total_bytes"]
@@ -427,6 +560,13 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
         "floor": real["floor"],
         "compose_ms": real["compose_ms"],
         "default_floor_total_bytes": default_floor["total_bytes"],
+        "starts": _script_starts(real["_delivered"]),
+        "components": components,
+        "by_source": by_source,
+        "pool_top": _pool_top(default_floor["_body"]),
+        "pool_bare_bytes": _bare_pool_bytes(plugin_root, repo_root),
+        "last_floor_total_bytes": last_floor_total,
+        "witness": witness,
         "defaulted_kwargs": [
             k
             for k in _REFIRE_DEFAULTED_KWARGS
@@ -567,6 +707,109 @@ def measure_chain_hop(repo_root: str | None = None) -> dict:
     }
 
 
+def runner_scope_accepts(bound_bytes: int, headless: bool) -> tuple[bool, int]:
+    """Whether a script of `bound_bytes` is admitted under the headless or Workflow-tool scope, with the tool cap judged against."""
+    cap = emit._WORKFLOW_SCRIPT_BYTE_CAP
+    return (True if headless else bound_bytes <= cap), cap
+
+
+_ADA_ROADMAP_DOC = {
+    "schema": "sizing-object", "name": "ada", "intent": "an XL job",
+    "estimate": {"tshirt": "XL", "provisional": True}, "route": "roadmap",
+    "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+    "premise": {"provenance": "not-applicable", "evidence": "probe"},
+    "deliverable_id": "dlv-probe-abc123", "interaction_mode": "pm",
+    "exit_criterion": {"statement": "done", "accepted": {"pm_quote": "yes", "on": "2026-10-02", "mode": "pm"}},
+}
+
+
+def measure_ada_launcher_child(fixture_dir: str) -> dict:
+    """The Ada `launcher_child` carry composed unbound and sizing-bound, each judged under both runner scopes.
+
+    `unbound` is the carry as deferred (no sizing); `bound` is the roadmap-arm re-emit, bound through
+    `_bind_chain_carry` and restored by `_prepare_chain_carry`, composed under the scope the prepared
+    `headless_runner` sets. Bytes are `len(bind_script_literals(script).encode("utf-8"))`; the cap is lifted
+    during compose and acceptance is judged against the real cap afterwards."""
+    import json
+    import shutil
+    from pathlib import Path
+
+    import yaml
+
+    from coordinator_core.ops.dispatch_emit import op
+    from coordinator_core.ops.dispatch_emit.ask_brief import EmBrief
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+    from coordinator_core.temp_layout import managed_temp_dir
+
+    fixture = Path(fixture_dir)
+    carry = json.loads(next(fixture.glob("*.carry.json")).read_text(encoding="utf-8"))
+    brief_rel = carry["ask_brief_file"]
+    plugin_root = resolve_caller_context().plugin_root
+    plan_blitz = ask_plan_blitz.load_plan_blitz_text(plugin_root)
+    roadmap_blitz = ask_roadmap.load_roadmap_blitz_text(plugin_root)
+    fragment, schemas = _load_review_inputs("plan")
+    sizing_rel = _ROADMAP_SIZING_REL
+    owner, carry_id = "ask-20261203T210713-8b6792", "defer-5e0d6b6dae07"
+    size = lambda text: len(text.encode("utf-8"))
+
+    with managed_temp_dir("compose-size-probe-") as tmp:
+        root = Path(tmp)
+        brief = root / brief_rel
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(next(fixture.glob("*.md")), brief)
+        sizing = root / sizing_rel
+        sizing.parent.mkdir(parents=True, exist_ok=True)
+        sizing.write_text(yaml.safe_dump(_ADA_ROADMAP_DOC), encoding="utf-8", newline="\n")
+        (root / "state" / "warp" / owner).mkdir(parents=True)
+
+        def compose(prepared: dict, sizing_arg: str | None) -> tuple[str, str | None]:
+            em_brief = EmBrief(text=brief.read_text(encoding="utf-8"), source=prepared["ask_brief_file"], context=())
+            token = emit._HEADLESS_RUNNER.set(prepared.get("headless_runner") is True)
+            try:
+                with (
+                    mock.patch.object(prompt_fragments, "HOIST_ENABLED", True),
+                    mock.patch.dict("os.environ", {"CLAUDE_PLUGIN_ROOT": plugin_root or ""}),
+                    mock.patch.object(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9),
+                ):
+                    script = ask_compose.compose_ask_script(
+                        repo_root=root.as_posix(), prompt=None if sizing_arg else _ASK, sizing_rel=sizing_arg,
+                        run_id="probe-ada-1", session_id=None, script_path="scratch/warp/probe.mjs",
+                        plan_blitz_text=plan_blitz, roadmap_blitz_text=roadmap_blitz, em_brief=em_brief,
+                        staged_out={}, launcher_child=True, review_roster_fragment=fragment,
+                        review_stage_schemas=schemas, run_base_sha="a" * 40,
+                    )
+                    arm = ask_compose._known_arm(root.as_posix(), sizing_arg)
+            finally:
+                emit._HEADLESS_RUNNER.reset(token)
+            return bind_script_literals(script), arm
+
+        unbound_script, _ = compose({**carry, "ask_brief_file": brief_rel}, None)
+        unbound_bytes = size(unbound_script)
+        tool_ok, tool_cap = runner_scope_accepts(unbound_bytes, False)
+        unbound = {
+            "bytes": unbound_bytes, "ceiling": ASK_SCRIPT_CEILING_BYTES, "tool_cap": tool_cap,
+            "tool_accepted": tool_ok, "headless_accepted": runner_scope_accepts(unbound_bytes, True)[0],
+        }
+
+        params = {
+            "target_root": root.as_posix(), "launcher_child": True, "ask_brief_file": brief_rel,
+            "em_context_digest": carry.get("em_context_digest"), "headless_runner": True,
+        }
+        op._bind_chain_carry(params, {"run_id": owner, "fire_args": {"repoRoot": root.as_posix()}}, carry_id)
+        prepared = op._prepare_chain_carry({"target_root": root.as_posix()}, {"id": carry_id, "owner": owner})
+        headless = prepared.get("headless_runner") is True
+        bound_script, arm = compose(prepared, sizing_rel)
+        bound_bytes = size(bound_script)
+        cap = None if headless else tool_cap
+        bound = {
+            "arm": arm, "bytes": bound_bytes, "headless_runner": headless, "cap": cap,
+            "accepted": cap is None or bound_bytes <= cap, "tool_cap": tool_cap,
+            "tool_accepted": runner_scope_accepts(bound_bytes, False)[0],
+        }
+    return {"unbound": unbound, "bound": bound}
+
+
 def main() -> int:
     from pathlib import Path
 
@@ -575,10 +818,14 @@ def main() -> int:
     if "--sizing-refire" in argv:
         i = argv.index("--sizing-refire")
         if len(argv) < i + 3:
-            print("usage: --sizing-refire <repo_root> <sizing_rel> [--resumed-from <run_id>]", file=sys.stderr)
+            print("usage: --sizing-refire <repo_root> <sizing_rel> [--resumed-from <run_id>] [--witness-bytes <n>]", file=sys.stderr)
             return 2
         prior = flag_text(argv[i:], "--resumed-from")
-        print(json.dumps(measure_sizing_refire(argv[i + 1], argv[i + 2], prior)))
+        witness = flag_text(argv[i:], "--witness-bytes")
+        if witness and not witness.isdigit():
+            print("--witness-bytes takes a non-negative integer byte count", file=sys.stderr)
+            return 2
+        print(json.dumps(measure_sizing_refire(argv[i + 1], argv[i + 2], prior, int(witness) if witness else None)))
         return 0
     if "--resume-mint" in argv:
         i = argv.index("--resume-mint")
@@ -588,6 +835,13 @@ def main() -> int:
         print(json.dumps(measure_resume_mint(
             argv[i + 1], argv[i + 2], flag_text(argv, "--run-id") or _REFIRE_PROBE_RUN_ID, flag_text(argv, "--plan")
         )))
+        return 0
+    if "--ada-carry" in argv:
+        fixture = flag_text(argv, "--ada-carry")
+        if fixture is None:
+            print("usage: --ada-carry <fixture dir>", file=sys.stderr)
+            return 2
+        print(json.dumps(measure_ada_launcher_child(fixture)))
         return 0
     if "--chain-hop" in argv:
         print(json.dumps(measure_chain_hop(root)))

@@ -67,6 +67,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "test-verdict-names-no-failure": (MECHANICAL, "landing-runs-targeted-retest"),
     "tests_not_run": (MECHANICAL, "landing-runs-targeted-retest"),
     "test_relay_invalid": (MECHANICAL, "refire-resumes-kept-work"),
+    "test_relay_hook_denied": (DECISION, None),
     # Mechanical: the remedy is computed into halted_by.next_action, so the run executes it.
     "REGISTER-ROWS-UNCLAIMED": (MECHANICAL, "replan-claim-omitted-rows"),
     "arm-no-replan-leg": (MECHANICAL, "replan-claim-omitted-rows"),
@@ -133,6 +134,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # run_cancel: workflow.cancel stopped the run on purpose; the halted record carries the refire next_action.
     "cancelled": (MECHANICAL, "refire-resumes-kept-work"),
     "test_infra_failure": (MECHANICAL, RED_FIX_REMEDY),
+    # A test leg ran zero tests because the clean export lacks modules the collected tests import: an engine defect
+    # whose halt names the missing imports; the retest going green clears it.
+    "export_missing_imports": (MECHANICAL, "engine-defect-names-missing-imports"),
     HALT_BG_ISOLATION_REFUSED: (MECHANICAL, "refire-from-foreground-session"),
     # The fire or stage ended without finishing: kept work stands, and a refire resumes it.
     "fire_ended": (MECHANICAL, "refire-resumes-kept-work"),
@@ -155,6 +159,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "test_runner_undeclared": (DECISION, None),
     # The stage agent's harness refusal: a refire reproduces it, so the permission is the user's.
     "stage_agent_refused": (DECISION, None),
+    "executor_null_reply": (MECHANICAL, "halt-record-carries-refire-next-action"),
     # The halt record commit withholds a product path: the run's landing carries the product, and the record commit keeps docs only.
     "halt-record-commit-refuses-product-path": (MECHANICAL, "land-carries-product-paths"),
     # An empty test verdict: the pause kinds above (co_tenant_*, test_infra_failure, collection failure) carry the remedy; the residual retests.
@@ -219,7 +224,7 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
 #: here never auto-resumes: it stays surfaced.
 CAUSE_CLEARED: dict[str, str] = {
     **{k: "retest-green" for k in (
-        "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "review-reverify-failed",
+        "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "export_missing_imports", "review-reverify-failed",
         "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "tests_not_run",
         "review_blocked-foreign_red", "review_blocked-failing_test", "run_owned_collection_failure",
     )},

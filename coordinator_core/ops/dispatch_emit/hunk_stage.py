@@ -16,6 +16,7 @@ lands that snapshot, so an edit made between the split and the commit is not car
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -30,15 +31,24 @@ class Split:
 
     ``staged_blob``: sha of the worktree text with every non-own hunk reverted to its HEAD text
     (checkin form, written through ``git_objects.write_object``); None when ``overlaps`` is
-    non-empty (refuse).
+    non-empty (refuse) and when ``removed``.
     ``own_headers``: ``@@ -a,b +c,d @@`` headers (HEAD against worktree) of this run's hunks.
     ``overlaps``: ``(run_id, header)`` for each foreign hunk sharing worktree lines with an own
     hunk; ``run_id`` is None for pre-run dirt no run owns.
+    ``removed``: the row's acceptance is ``untracked`` and the path is tracked at HEAD: the stage
+    is the path's index removal (a deletion at the commit), never a blob; the worktree file stays.
     """
 
     staged_blob: Optional[str]
     own_headers: List[str] = field(default_factory=list)
     overlaps: List[Tuple[Optional[str], str]] = field(default_factory=list)
+    removed: bool = False
+
+
+def asks_untracked(acceptance: Optional[str]) -> bool:
+    """True when a plan row's ``acceptance`` text leads with the token ``untracked`` (case-insensitive):
+    the row asks the path to leave the index and stay on disk."""
+    return bool(acceptance) and re.match(r"\s*untracked\b", str(acceptance), re.IGNORECASE) is not None
 
 
 def _hit(a: _Range, b: _Range) -> bool:
@@ -133,16 +143,19 @@ def split(
     own_run_id: str,
     own_baseline_blob: str,
     foreign: Sequence[Tuple[str, str]],
+    acceptance: Optional[str] = None,
 ) -> Split:
     """Split ``path``'s worktree diff into this run's hunks and everyone else's.
 
-    ``foreign`` is ``[(run_id, baseline_blob)]`` for each co-claiming run. See ``Split``. Any
+    ``acceptance`` is the plan row's acceptance text; when ``asks_untracked`` it, a path tracked at
+    HEAD answers ``Split(removed=True)`` without reading the worktree, and one absent from HEAD
+    refuses (nothing to remove). ``foreign`` is ``[(run_id, baseline_blob)]`` for each co-claiming run. See ``Split``. Any
     unreadable object, refused filter conversion or unsplittable mixed block refuses (a
     non-empty ``overlaps``); it never raises on content.
     """
     from coordinator_core.git import git_objects
     from coordinator_core.git.git_dir import resolve_git_common_dir
-    from coordinator_core.git.rollback_check import _blob_at_commit
+    from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit
     from coordinator_core.git.since_base_overlap import _head_sha, _lines, _opcodes
     from coordinator_core.ops.dispatch_emit import kept_work
     from coordinator_core.ops.dispatch_emit.run_hunk_claims import MAX_MATCHED_MIDDLE
@@ -158,7 +171,14 @@ def split(
         return None if data is None else data.splitlines(keepends=True)
 
     head = _head_sha(root)
-    head_lines = _lines(common, _blob_at_commit(common, head, path)) if head else None
+    head_blob = _blob_at_commit(common, head, path) if head else None
+    head_lines = _lines(common, head_blob) if head else None
+    if asks_untracked(acceptance):
+        if head_blob is None:
+            return _refuse(None, "unreadable")
+        if head_blob is ABSENT:
+            return _refuse(None, "untracked-absent-from-head")
+        return Split(staged_blob=None, removed=True)
     try:
         raw = (root / path).read_bytes()
     except OSError:

@@ -100,6 +100,33 @@ def test_a_not_met_criterion_with_red_coverage_adds_no_second_blocker():
     assert cg.completion_blockers(inline_review=review, halt_marker=None) == ["criterion not met"]
 
 
+def _obs(status="open", observation_id="run-1--C4-post-land-proof"):
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit.post_commit_observation import Observation
+
+    return Observation(
+        observation_id=observation_id, run_id="run-1", row_id="C4-post-land-proof",
+        landed_sha="a" * 40, landed_tree="b" * 40, recheck="", status=status, path=Path("x.yaml"),
+    )
+
+
+def test_open_observation_blocks_completion():
+    out = cg.completion_blockers(inline_review=_review(), halt_marker=None, observations=[_obs()])
+    assert out == ["observation open: run-1--C4-post-land-proof"]
+
+
+def test_discharged_observation_does_not_block():
+    out = cg.completion_blockers(inline_review=_review(), halt_marker=None, observations=[_obs(status="discharged")])
+    assert out == []
+
+
+def test_observations_omitted_leaves_blockers_unchanged():
+    assert cg.completion_blockers(inline_review=None, halt_marker=None) == cg.completion_blockers(
+        inline_review=None, halt_marker=None, observations=()
+    )
+
+
 def test_missing_review_reports_every_review_blocker():
     out = cg.completion_blockers(inline_review=None, halt_marker=None)
     assert out == [

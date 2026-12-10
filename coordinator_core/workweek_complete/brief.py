@@ -551,9 +551,7 @@ def _build_judgment_points(
 
     Tier-3 (your-call, no recommendation — `recommendation=None`, `reason`
     naming PM-authority or irreversibility, NEVER `insufficient-evidence`
-    per the Staff Engineer F3 against C2's Step 2.5 miscast): `jp_step1c_pm_recollection_match`
-    (PM must confirm the week's recollection matches disk — a PM-authority
-    confirmation, not a missing-evidence gap), `jp_step9_pm_release_notes_gate`
+    per the Staff Engineer F3 against C2's Step 2.5 miscast): `jp_step9_pm_release_notes_gate`
     (PM-authority: the release-notes framing is the PM's editorial call),
     `jp_step10_5_gh_release_publish` (irreversibility: `gh release` publish
     is an external, irreversible action).
@@ -735,19 +733,6 @@ def _build_judgment_points(
             revalidate_at_dispatch=True,
             round_trip="terminal",
             reportable=False,
-        ),
-        build_judgment_point(
-            None,
-            id="jp_step1c_pm_recollection_match",
-            question="Does this week's computed summary match the PM's own recollection of the week?",
-            dispositions=[
-                build_disposition("confirmed_match"),
-                build_disposition("flag_discrepancy"),
-            ],
-            evidence="Step 1c PM-recollection-match confirmation prompt",
-            reason="pm-authority",
-            revalidate_at_dispatch=False,
-            round_trip="terminal",
         ),
         build_judgment_point(
             None,

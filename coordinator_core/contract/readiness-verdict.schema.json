@@ -100,6 +100,11 @@
         "source": { "type": "string", "enum": ["param", "run", "head"] }
       }
     },
+    "notes": {
+      "type": "array",
+      "description": "Present only when a side effect of the call failed without changing the verdict, e.g. the review-pin append.",
+      "items": { "type": "string" }
+    },
     "anchor_verdicts": {
       "type": "array",
       "description": "One entry per declared anchor premise, in declaration order; present whenever the plan declared at least one well-formed anchor. source says who supplied the verdict: a premise row, a live carry row, the in-process engine check, or none (verdict null).",

@@ -3930,6 +3930,39 @@ def _reusable_envelope(
     return _launch_envelope(root, payload, {"parent_id": hit.parent_id}, ready, hit.launcher, note + advisory)
 
 
+#: A recompose claim younger than this is never judged stale: its builder may not yet show in the process table.
+_RECOMPOSE_CLAIM_MIN_AGE_S = 30.0
+
+
+def _recompose_builder_running(run_id: str) -> bool:
+    """True when a `halt_resume_build` process for `run_id` is alive; True too when the process table cannot be read."""
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["cmdline"]):
+            cmd = proc.info.get("cmdline") or []
+            if run_id in cmd and any("halt_resume_build" in part for part in cmd):
+                return True
+        return False
+    except Exception:
+        return True
+
+
+def _recompose_claim_stale(record_dir: Path, run_id: str) -> bool:
+    """True when the `resume.building` claim of `record_dir` is at least `_RECOMPOSE_CLAIM_MIN_AGE_S` old and no
+    builder for `run_id` is alive: a builder killed before it released its claim. Never raises."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    if hrr.recompose_claim_builder_gone(record_dir):
+        return True
+    stamp = hrr.claim_stamp(record_dir)
+    if stamp is None:
+        return False
+    return time.time() - stamp >= _RECOMPOSE_CLAIM_MIN_AGE_S and not _recompose_builder_running(run_id)
+
+
 def _spawn_recompose(root: Path, run_id: str) -> bool:
     """Start `halt_resume_build` for `run_id` detached; False when it could not start (never raises)."""
     from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
@@ -4403,8 +4436,10 @@ def _resume_route(
             if _resubmitted_as(root, halted_id, sizing_rel)
             else f" If its run is dead, release its token: {_release_call(halted_id)}."
         )
+        first = hrr.latest_launcher(rd)
+        by = f" (launcher {first['script_path']})" if first else ""
         return _refuse(
-            f"Run {halted_id} is live; a second launcher is not started. Wait for its completion notification.{release}"
+            f"Run {halted_id} is live{by}; a second launcher is not started. Wait for its completion notification.{release}"
         ), None
     from coordinator_core.ops.dispatch_emit import resume_gate
 
@@ -4519,7 +4554,15 @@ def _resume_route(
 
     spawn = "unused"
     if stored is None or refusal is not None or script_missing:
-        if not hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S):
+        claimed = hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+        if not claimed and _recompose_claim_stale(rd, halted_id):
+            seen_at = hrr.claim_stamp(rd)
+            if seen_at is None:
+                hrr.release_recompose(rd)
+            else:
+                hrr.release_recompose_if(rd, seen_at)
+            claimed = hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+        if not claimed:
             spawn = "inflight"
         elif _spawn_recompose(root, halted_id):
             spawn = "started"

@@ -586,6 +586,8 @@ ZERO_RUN_OWNED_COLLECTION = "run_owned_collection_failure"
 TEST_INFRA_RETRY_LIMIT = 1
 #: Stderr prefix of the one typed line `--export-run` prints for a co-tenant refusal; the verify halt routes on it.
 CO_TENANT_LINE = "co_tenant_dependency"
+#: Stderr prefix of the typed line `--export-run` prints when the missing name lives in a path of the run's own fix footprint nobody has written.
+OWN_FOOTPRINT_UNWRITTEN_LINE = "own_footprint_unwritten"
 #: invariant: acceptance_gate matches this prefix to derive a result's stage; change both together.
 EXPORT_INFRA_LINE = "clean export infra"
 _SUMMARY_COUNTS_RE = re.compile(r"^\W*((?:\d+ [a-z]+(?:, )?)+) in \d+(?:\.\d+)?s", re.MULTILINE)
@@ -682,24 +684,56 @@ def live_sibling_missing_file(
 def mirror_gap(
     output: str, dest: Path, tracked: Collection[str], root: Optional[Path] = None, owned: Collection[str] = (),
 ) -> str:
-    """The repo-relative tracked paths a `FileNotFoundError` in `output` names that `dest` (the mirror worktree)
-    does not hold, as a `mirror gap` text; `""` when no missing path is both tracked and absent from the mirror
-    (a file the code itself failed to create is not a gap). `tracked` is the index view already in hand.
-    With `root` (the live worktree), a `ModuleNotFoundError` naming a module whose file exists in `root` but
-    not in `dest` is a gap too: a collection failure the mirror caused, not a verdict on the run.
+    """`mirror_gap_paths` as a `mirror gap` text; `""` when there is no gap."""
+    gaps = mirror_gap_paths(output, dest, tracked, root, owned)
+    return f"mirror gap: path(s) absent from the mirror: {', '.join(gaps)}" if gaps else ""
+
+
+def mirror_gap_paths(
+    output: str, dest: Path, tracked: Collection[str], root: Optional[Path] = None, owned: Collection[str] = (),
+) -> list:
+    """The repo-relative paths a collection failure in `output` names that `dest` (the mirror worktree) does not
+    hold; `[]` when none is both named and absent (a file the code itself failed to create is not a gap).
+    A `FileNotFoundError` path is a gap when tracked and absent from `dest`; `tracked` is the index view in hand.
+    With `root` (the live worktree), an untracked `FileNotFoundError` path that `root` holds and `dest` lacks is a
+    gap too, as is a `ModuleNotFoundError` naming a module whose file exists in `root` but not in `dest`, and an
+    `AttributeError: module 'm' has no attribute 'n'` whose module file in `root` defines `n` while `dest` lacks the
+    file or the definition (independent of `owned`): collection failures the mirror caused, not verdicts on the run.
     With `owned` (the run's own write set), an `ImportError: cannot import name` naming a module in `owned`
     (the submodule `from pkg import mod` imports, or the module that should define the name) that `root` holds
     and `dest` lacks or holds without the name is a gap: the run's own delta never reached the mirror."""
     gaps: list = []
     text = output.replace("\r\n", "\n")
     for rel in _missing_rels(text, dest):
-        if rel in tracked and not (dest / rel).exists() and rel not in gaps:
+        if rel in gaps or (dest / rel).exists():
+            continue
+        in_root = (
+            root is not None and bool(rel) and not rel.startswith("/") and ".." not in rel.split("/")
+            and (root / rel).is_file()
+        )
+        if rel in tracked or in_root:
             gaps.append(rel)
     if root is not None:
         for match in _MISSING_MODULE_RE.finditer(text):
             stem = match.group(1).replace(".", "/")
             for rel in (f"{stem}.py", f"{stem}/__init__.py"):
                 if (root / rel).is_file() and not (dest / rel).exists() and rel not in gaps:
+                    gaps.append(rel)
+        for module, attr in dict.fromkeys(_MISSING_ATTR_RE.findall(text)):
+            stem = module.replace(".", "/")
+            defn = _definition_re(attr)
+            for rel in (f"{stem}.py", f"{stem}/__init__.py"):
+                if rel in gaps:
+                    continue
+                try:
+                    live = (root / rel).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                try:
+                    mirrored = (dest / rel).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    mirrored = ""
+                if defn.search(live) and not defn.search(mirrored):
                     gaps.append(rel)
     if root is not None and owned:
         for symbol, module in dict.fromkeys(_MISSING_NAME_RE.findall(text)):
@@ -715,10 +749,11 @@ def mirror_gap(
                     mirrored = None
                 if mirrored is None or (not submodule and not defn.search(mirrored)):
                     gaps.append(rel)
-    return f"mirror gap: path(s) absent from the mirror: {', '.join(gaps)}" if gaps else ""
+    return gaps
 
 
 _MISSING_NAME_RE = re.compile(r"ImportError: cannot import name '([^']+)' from '([\w.]+)'")
+_MISSING_ATTR_RE = re.compile(r"AttributeError: module '([\w.]+)' has no attribute '([^']+)'")
 
 
 def _definition_re(symbol: str) -> "re.Pattern[str]":
@@ -1829,11 +1864,28 @@ def _own_write_set(root: Path, run_id: str) -> frozenset:
     forms, which drop a shared path). Empty when `run_id` is unset or the record is unreadable."""
     if not run_id:
         return frozenset()
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.run_write_set import run_write_set_full
 
     try:
-        return frozenset(run_write_set_full(root, run_id, "")[0])
+        declared = frozenset(run_write_set_full(root, run_id, "")[0]) | frozenset(in_run_widen.widened_paths(record_dir(root, run_id)))
     except Exception:  # an unknown write set keeps the peer diagnosis
+        return frozenset()
+    return declared - _ignored_untracked(root, declared)
+
+
+def _ignored_untracked(root: Path, paths: Collection[str]) -> frozenset:
+    """The `paths` git ignores that the index does not track: a per-machine file never reaches the mirror. A
+    path in the index stays whatever .gitignore says; an undecided verdict or unreadable index drops nothing."""
+    from coordinator_core.git.git_state import read_index_paths
+    from coordinator_core.git.ignore_match import IgnoreMatcher
+
+    try:
+        indexed = read_index_paths(root)
+        matcher = IgnoreMatcher(root)
+        return frozenset(p for p in paths if p not in indexed and matcher.ignored(p.replace("\\", "/"), False) is True)
+    except Exception:  # noqa: BLE001 -- keep every path
         return frozenset()
 
 
@@ -3059,6 +3111,28 @@ def _settle_empty_collection(
     return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout + _EMPTY_CAUSE, proc.stderr)
 
 
+def _unclaimed_dirty_test_seeds(root: Path, run_id: str, seeds: Sequence[str], touched: Sequence[str] = ()) -> tuple:
+    """The `seeds` whose file is a test path, is a tracked file differing in the live worktree from HEAD (an
+    untracked new test file is not seen), and is neither in the run's own write set nor in `touched`: a peer's
+    uncommitted test bytes, which only a mirror at the candidate blob may run. `()` when the status is unreadable."""
+
+    def _file(seed: str) -> str:
+        return seed.split("::", 1)[0].replace("\\", "/")
+
+    files = {_file(s) for s in seeds if _is_test_path(_file(s))}
+    if not files:
+        return ()
+    try:
+        found = _run([_git_exe(), "diff", "--name-only", "-z", "HEAD", "--", *sorted(files)], root, export_step_timeout_s())
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if found.returncode != 0:
+        return ()
+    dirty = {n for n in found.stdout.split("\0") if n}
+    own = {*_own_write_set(root, run_id), *_printed_writes(root, run_id), *_chain_own_paths(root, run_id), *touched}
+    return tuple(s for s in seeds if _file(s) in dirty - own)
+
+
 def _real_tree_verdict(
     root: Path, run_id: str, seeds: Sequence[str], marker: Optional[str], source: str, launched: Sequence[str],
 ) -> Optional[OverlayVerdict]:
@@ -3365,8 +3439,15 @@ def _verify_seeds(
             "inconclusive", "no pytest argv was launched: nothing was measured", seeds, cause=CAUSE_EMPTY_ARGV,
         )
     if foreign_src:
-        fallback = _real_tree_verdict(root, run_id, seeds, marker, foreign_src, argv)
+        unclaimed = _unclaimed_dirty_test_seeds(root, run_id, seeds, touched)
+        live_seeds = tuple(s for s in seeds if s not in unclaimed)
+        fallback = _real_tree_verdict(root, run_id, live_seeds, marker, foreign_src, argv) if live_seeds else None
         if fallback is not None:
+            if unclaimed:
+                names = ", ".join(sorted({s.split("::", 1)[0] for s in unclaimed}))
+                fallback = replace(
+                    fallback, detail=f"unclaimed dirty test file(s) kept out of the real-tree run (mirror blob only): {names}; {fallback.detail}",
+                )
             return fallback
     if not bad and seeds_gap:
         return OverlayVerdict(
@@ -4498,7 +4579,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if resolved.get("cause") == _CAUSE_OWN_DELTA:
                 print(str(OwnDeltaMissing(args.run_id, exc.peer, exc.symbol)), file=sys.stderr)
                 return 2
-            print(f"{CO_TENANT_LINE}: {json.dumps(resolved, sort_keys=True)}", file=sys.stderr)
+            line = OWN_FOOTPRINT_UNWRITTEN_LINE if resolved.get("cause") == co_tenant_owner.CAUSE_OWN_FOOTPRINT_UNWRITTEN else CO_TENANT_LINE
+            print(f"{line}: {json.dumps(resolved, sort_keys=True)}", file=sys.stderr)
             return 2
         except OwnDeltaMissing as exc:
             print(str(exc), file=sys.stderr)

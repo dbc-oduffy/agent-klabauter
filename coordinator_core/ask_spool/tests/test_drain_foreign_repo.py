@@ -9,6 +9,7 @@ import time
 import pytest
 
 from coordinator_core.ask_spool import drain, record
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -50,7 +51,7 @@ def _pending(root, sid):
 
 def test_a_foreign_entry_is_left_pending_with_no_mint_attempt(tmp_path):
     root = tmp_path / "home"
-    root.mkdir()
+    write_checkout_head(root)
     sid = _spool(root, recorded_root=str(tmp_path / "other-repo"))
     evaluate = _Counting()
     assert drain.run(str(root), evaluate=evaluate) == _ZERO
@@ -61,7 +62,7 @@ def test_a_foreign_entry_is_left_pending_with_no_mint_attempt(tmp_path):
 
 def test_an_entry_of_this_checkout_is_still_attempted(tmp_path):
     root = tmp_path / "home"
-    root.mkdir()
+    write_checkout_head(root)
     sid = _spool(root)
     evaluate = _Counting()
     assert drain.run(str(root), evaluate=evaluate)["failed"] == 1
@@ -70,7 +71,7 @@ def test_an_entry_of_this_checkout_is_still_attempted(tmp_path):
 
 def test_a_symlinked_spelling_of_this_checkout_is_not_foreign(tmp_path):
     root = tmp_path / "home"
-    root.mkdir()
+    write_checkout_head(root)
     link = tmp_path / "link"
     link.symlink_to(root, target_is_directory=True)
     _spool(root, recorded_root=str(link))
@@ -81,7 +82,7 @@ def test_a_symlinked_spelling_of_this_checkout_is_not_foreign(tmp_path):
 
 def test_a_legacy_entry_without_repo_root_keeps_current_behaviour(tmp_path):
     root = tmp_path / "home"
-    root.mkdir()
+    write_checkout_head(root)
     _spool(root, header_drop=("repo_root",))
     evaluate = _Counting()
     assert drain.run(str(root), evaluate=evaluate)["failed"] == 1

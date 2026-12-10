@@ -377,9 +377,24 @@ def test_the_refusal_survives_an_older_bin_script(
     assert "source='unavailable'" in str(excinfo.value)
 
 
+def _provision_launcher(home: Path, host: str) -> Path:
+    launcher = home / "bin" / (
+        "workstream-complete-assemble.exe" if host == "nt" else "workstream-complete-assemble"
+    )
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_bytes(b"")
+    return launcher
+
+
 def _run_main_brief_unresolved(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str, home: Path
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    host: str,
+    home: Path,
+    provision: bool = True,
 ) -> dict:
+    if provision:
+        _provision_launcher(home, host)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setattr(wsc, "_host_name", lambda: host)
 
@@ -394,10 +409,12 @@ def _run_main_brief_unresolved(
 def test_next_move_names_the_absolute_posix_launcher(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    import shlex
+
     home = tmp_path / "settings home"
     move = _run_main_brief_unresolved(monkeypatch, capsys, "posix", home)["next_move"]
     launcher = home / "bin" / "workstream-complete-assemble"
-    assert str(launcher).replace(" ", "\\ ") in move or f"'{launcher}'" in move
+    assert f"{shlex.quote(str(launcher))} brief" in move
     assert "export COORDINATOR_SESSION_ID=" in move
     assert "CODEX_THREAD_ID" in move
     assert ".cmd" not in move and ".exe" not in move
@@ -414,6 +431,52 @@ def test_next_move_names_the_absolute_windows_launcher(
     assert "CODEX_THREAD_ID" in move
     assert ".cmd" not in move
     assert "coordinator/bin/" not in move
+
+
+def test_next_move_for_a_missing_launcher_is_typed_unavailable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    for host, name in (("posix", "workstream-complete-assemble"), ("nt", "workstream-complete-assemble.exe")):
+        home = tmp_path / host / "settings home"
+        (home / "bin").mkdir(parents=True)
+        move = _run_main_brief_unresolved(monkeypatch, capsys, host, home, provision=False)["next_move"]
+        assert move.startswith("launcher-unavailable:")
+        assert str(home / "bin" / name) in move
+        assert "Provision the settings home" in move
+        assert "Re-run &" not in move and "Re-run /" not in move
+
+
+def test_posix_next_move_round_trips_through_shlex(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    import shlex
+
+    home = tmp_path / "settings home"
+    move = _run_main_brief_unresolved(monkeypatch, capsys, "posix", home)["next_move"]
+    tokens = shlex.split(move)
+    assert str(home / "bin" / "workstream-complete-assemble") in tokens
+    assert "COORDINATOR_SESSION_ID=<this-session-id>)" in tokens
+    assert "this session's" not in move
+
+
+def test_next_move_states_which_mode_consumes_the_override(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    move = _run_main_brief_unresolved(monkeypatch, capsys, "posix", tmp_path / "home")["next_move"]
+    assert "Warm mode" in move and "Cold mode" in move
+    warm_part, cold_part = move.split("Cold mode", 1)
+    assert "ignores COORDINATOR_SESSION_ID" in warm_part
+    assert "COORDINATOR_SESSION_ID" in cold_part
+
+
+def test_advertised_override_resolves_in_cold_mode_and_not_in_warm(
+    disposition_module, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_session_env(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", CALLER)
+    assert disposition_module.resolve_session_id(Path(".")) == CALLER
+    with warm_served_request(True):
+        assert disposition_module.resolve_session_id(Path(".")) == ""
 
 
 def test_next_move_names_a_missing_settings_home(monkeypatch: pytest.MonkeyPatch) -> None:

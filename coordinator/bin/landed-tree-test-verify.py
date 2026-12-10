@@ -299,11 +299,15 @@ def verify(
             argv += ["-n", str(min(cap, len(tests)))]
         argv += tests
         env = {**os.environ, "PYTHONPATH": str(tree), "PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": ""}
+        from coordinator_core.bash_guards._heavy_command_class import admit_before_spawn
+
+        workers_run = int(argv[argv.index("-n") + 1]) if "-n" in argv else 1
+        admission = admit_before_spawn("landed-tree-test-verify-pytest", 0.5 + workers_run * 150 / 1024)
+        if not admission.admitted:
+            out(f"landed-tree-verify: pytest not admitted ({admission.reason}); tests not run (allowed)")
+            return COULD_NOT_RUN
         try:
-            proc = subprocess.run(
-                argv, cwd=tree, env=env, capture_output=True, text=True, timeout=timeout,
-                creationflags=_NO_WINDOW,
-            )
+            proc = _run_admitted(argv, tree, env, timeout, admission)
         except (OSError, subprocess.TimeoutExpired) as exc:
             out(f"landed-tree-verify: pytest could not run ({type(exc).__name__}); allowed")
             return COULD_NOT_RUN
@@ -326,6 +330,28 @@ def verify(
             tree.parent.rmdir()
         except OSError:
             pass
+
+
+def _run_admitted(argv, cwd, env, timeout, admission) -> "subprocess.CompletedProcess":
+    """Run the admitted pytest child with its headroom registered for the child's life.
+
+    invariant: a timeout kills the child and raises subprocess.TimeoutExpired; a failed start raises OSError."""
+    from coordinator_core.bash_guards._heavy_command_class import register_spawn, release_spawn
+
+    proc = subprocess.Popen(
+        argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=_NO_WINDOW,
+    )
+    register_spawn(admission.key, admission.peak_gib, proc.pid)
+    try:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+    finally:
+        release_spawn(admission.key, proc.pid)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

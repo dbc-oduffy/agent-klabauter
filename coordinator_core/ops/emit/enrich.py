@@ -96,7 +96,28 @@ def _walk_last_modified_at(
     *,
     revrange: Optional[str] = None,
 ) -> dict[str, str]:
-    """Resolve last-modified-at for every path in ``wanted`` via ONE streamed git-log walk.
+    """``{path: committer date}`` for every path in ``wanted`` found in history; see ``_walk_commits``."""
+    return {
+        path: stamp
+        for path, (_sha, stamp) in _walk_commits(repo_root, wanted, revrange=revrange).items()
+    }
+
+
+def delivering_shas(repo_root: Path, wanted: set[str]) -> dict[str, str]:
+    """``{path: sha}`` of the newest commit on HEAD's history touching each path, by ONE streamed walk.
+
+    Same walk, ``--cc`` merge handling and early exit as ``_walk_last_modified_at``; a path with no history
+    is absent from the result."""
+    return {path: sha for path, (sha, _stamp) in _walk_commits(repo_root, wanted).items()}
+
+
+def _walk_commits(
+    repo_root: Path,
+    wanted: set[str],
+    *,
+    revrange: Optional[str] = None,
+) -> dict[str, tuple[str, str]]:
+    """Resolve ``(commit sha, last-modified-at)`` for every path in ``wanted`` via ONE streamed git-log walk.
 
     ``revrange`` (default None = full history from HEAD) restricts the walk to a revision
     range such as ``<old-head>..HEAD``. It exists for ``lma_cache``'s fast-forward extension
@@ -122,7 +143,7 @@ def _walk_last_modified_at(
     value (untracked / no history / never committed) get the same ``None`` fallback the old
     per-path ``git log -1`` spawn produced for those cases — the caller applies that fallback.
     """
-    resolved: dict[str, str] = {}
+    resolved: dict[str, tuple[str, str]] = {}
     if not wanted:
         return resolved
     remaining = set(wanted)
@@ -151,20 +172,21 @@ def _walk_last_modified_at(
         return {}
     assert proc.stdout is not None
     current_ts: Optional[str] = None
+    current_sha = ""
     try:
         for line in proc.stdout:
             if not remaining:
                 break
             if line.startswith(_RECORD_SEP):
                 header = line[len(_RECORD_SEP):].rstrip("\n")
-                _commit_hash, _sep, committer_date = header.partition(_FIELD_SEP)
+                current_sha, _sep, committer_date = header.partition(_FIELD_SEP)
                 current_ts = committer_date or None
                 continue
             path = line.rstrip("\n")
             if not path or current_ts is None:
                 continue
             if path in remaining:
-                resolved[path] = current_ts
+                resolved[path] = (current_sha, current_ts)
                 remaining.discard(path)
     finally:
         try:

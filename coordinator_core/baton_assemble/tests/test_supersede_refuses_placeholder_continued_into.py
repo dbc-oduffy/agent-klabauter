@@ -157,16 +157,13 @@ class TestDispatchRefusesAPlaceholderTarget:
         assert len(calls) == 1, "a real successor title must reach the supersede op"
         assert result["result"]["superseded"] is True
 
-    def test_op_is_invoked_normally_for_an_ordinary_single_predecessor_placeholder_mint(
+    def test_an_ordinary_single_predecessor_placeholder_mint_degrades_fill_owed_not_placeholder(
         self, tmp_path, monkeypatch
     ):
-        """Negative control (the regression `test_predecessor_back_edge.py`
-        caught on first pass): an ORDINARY single-predecessor `/handoff`
-        mints its successor with the SAME default PLACEHOLDER title/summary
-        d1 always leaves before the operator has a chance to edit it -- no
-        `additional_predecessors:` key, because this is not a fan-in. The
-        guard must not refuse this shape; only the fan-in-plus-placeholder
-        combination is refused."""
+        """An ORDINARY single-predecessor mint still carrying d1's default
+        PLACEHOLDER title/summary is not the fan-in refusal (no
+        `additional_predecessors:` key); it is the successor-fill gate's
+        `successor-fill-owed` degrade, and the op is never composed."""
         calls: list[tuple[str, dict[str, Any]]] = []
 
         def _fake_invoke(op_name, params, repo_root):
@@ -188,12 +185,10 @@ class TestDispatchRefusesAPlaceholderTarget:
             tmp_path,
         )
 
-        assert len(calls) == 1, (
-            "an ordinary single-predecessor continuation must supersede "
-            "normally even though its successor is still placeholder-titled "
-            f"at supersede time -- got {calls!r}"
-        )
-        assert result["result"]["superseded"] is True
+        assert calls == []
+        assert result["result"] is None
+        assert result["degraded"]["reason"] == "successor-fill-owed"
+        assert result["degraded"]["unfilled"]
 
 
 class TestFanInSelfBriefNamesAPlaceholderSuccessor:

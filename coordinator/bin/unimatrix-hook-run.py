@@ -147,6 +147,8 @@ def main(argv: list) -> int:
             _record(event, source, body, code, tee.tail)
         except Exception as exc:
             print(f"unimatrix-hook-run: receipt not written: {type(exc).__name__}", file=sys.stderr)
+    if code != 0:
+        print(f"hook {Path(body).name} (event {event}) failed with exit code {code}", file=sys.stderr)
     if failure is not None:
         raise failure
     return 0

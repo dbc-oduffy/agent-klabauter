@@ -96,10 +96,12 @@ def diagnose(root: Path, spool_id: str, kicked: list, drained: list) -> str:
 def run_case(case: str, root: Path) -> dict:
     """Replay `case` in `root` (a tmp repo; the caller isolates COORDINATOR_SETTINGS_HOME); `{fired_ticks, stage}`."""
     from coordinator_core.ask_spool import drain
-    from coordinator_core.warm import server
+    from coordinator_core.warm import recovery_roots, server
 
     spec = CASES[case]
     (root / ".git").mkdir(parents=True, exist_ok=True)
+    if not (root / ".git" / "HEAD").exists():
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
     _write_text(root / SIZING, "schema: sizing-object\nname: replay\nintent: replay\n")
     spool_id = _hold(root)
     state_dir = root / "state" / "warp" / RUN_ID
@@ -115,6 +117,8 @@ def run_case(case: str, root: Path) -> dict:
     drained: list = []
     kicked: list = []
     saved = (server._spawn_background, server._run_ask_spool_drain, drain._refresh_commits_in_background)
+    saved_registered = recovery_roots.registered_roots
+    recovery_roots.registered_roots = lambda: frozenset({root.resolve()})
 
     def counting_evaluate(payload: Any) -> dict:
         minted.append(payload)
@@ -155,6 +159,7 @@ def run_case(case: str, root: Path) -> dict:
         stage = "none" if fired == 1 else diagnose(root, spool_id, kicked, drained)
     finally:
         server._spawn_background, server._run_ask_spool_drain, drain._refresh_commits_in_background = saved
+        recovery_roots.registered_roots = saved_registered
     return {"fired_ticks": fired, "stage": stage}
 
 

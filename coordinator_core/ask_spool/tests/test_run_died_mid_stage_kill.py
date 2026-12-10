@@ -164,7 +164,7 @@ def _paused(root):
 def test_a_phase_set_run_with_no_token_and_no_marker_is_halted_and_listed_by_paused_runs(tmp_path):
     from coordinator_core.ops.dispatch_emit import halt_pauses
 
-    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git").mkdir(exist_ok=True)
     _resumed_orphan(tmp_path)
     assert _paused(tmp_path) == {}
 
@@ -194,7 +194,7 @@ def test_a_phase_set_run_inside_the_bound_is_untouched(tmp_path):
 def test_a_phase_set_run_with_a_live_token_is_untouched(tmp_path):
     from coordinator_core.ops.dispatch_emit import run_token
 
-    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git").mkdir(exist_ok=True)
     _resumed_orphan(tmp_path)
     run_token.mint(tmp_path, RESUMED, f"scratch/warp/{RESUMED}.workflow.mjs", session_id="sess-resumed", marker=True)
     assert run_token.is_live(tmp_path, RESUMED)

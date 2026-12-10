@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional
 
 
 def _is_memo_send_row(raw: dict) -> bool:
@@ -188,6 +188,58 @@ def memo_receiver_unregistered(receiver: object, classify: Optional[Callable[[st
     with quiet_setup_errors():
         verdict = classify(receiver.strip(), True)
     return isinstance(verdict, dict) and verdict.get("rejection_class") == REJECTION_CLASS_UNKNOWN_RECEIVER
+
+
+def short_peer_matches(handle: str, peers: Iterable[str]) -> list[str]:
+    """Every peer id in ``peers`` the short ``handle`` names, sorted, case-insensitive.
+
+    A peer id is ``<name>.<box>`` (or a bare ``<name>``). ``<h>`` names a peer whose name equals ``<h>``
+    or ends ``-<h>``; ``<h>.<box>`` names it only on that box. Pure, no registry reads.
+    """
+    text = handle.strip().lower()
+    if not text:
+        return []
+    want_name, _, want_box = text.rpartition(".") if "." in text else (text, "", "")
+    out = set()
+    for peer in peers:
+        if not isinstance(peer, str) or not peer.strip():
+            continue
+        pid = peer.strip()
+        name, _, box = pid.lower().rpartition(".") if "." in pid else (pid.lower(), "", "")
+        if want_box and box != want_box:
+            continue
+        if name == want_name or name.endswith("-" + want_name):
+            out.add(pid)
+    return sorted(out)
+
+
+def live_peer_ids() -> list[str]:
+    """Addresses of the box-wide live peer roster; ``[]`` when the roster cannot be read."""
+    try:
+        from coordinator_core.session import peer_roster
+
+        rows = peer_roster.build_roster(box_wide=True)
+    except Exception:  # noqa: BLE001 -- an unreadable roster resolves nothing; the row stays reported
+        return []
+    return sorted({str(a) for r in rows for a in (getattr(r, "address", None) or getattr(r, "name", None),) if a})
+
+
+def memo_receiver_resolution(
+    receiver: object,
+    classify: Optional[Callable[[str, bool], object]] = None,
+    peers: Optional[Callable[[], Iterable[str]]] = None,
+) -> tuple[str, tuple]:
+    """``(state, peers)`` for a memo ``receiver``: ``ok`` (the registry resolves it), ``peer`` (a short
+    handle naming exactly one live peer, the peer id in ``peers``), ``ambiguous`` (several, all named) or
+    ``unknown``. The registry classifier is asked first; the peer roster only when it refuses as UNKNOWN."""
+    if not isinstance(receiver, str) or not receiver.strip():
+        return "ok", ()
+    if not memo_receiver_unregistered(receiver, classify):
+        return "ok", ()
+    found = short_peer_matches(receiver, (peers or live_peer_ids)())
+    if len(found) == 1:
+        return "peer", tuple(found)
+    return ("ambiguous" if found else "unknown"), tuple(found)
 
 
 def is_http_url_ref(ref: object) -> bool:

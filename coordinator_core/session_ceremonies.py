@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +24,39 @@ _pending_active = {}
 
 def _write_json(path: Path, value: dict) -> None:
     atomic_write_bytes(path, json.dumps(value, indent=2).encode("utf-8"))
+
+
+def _write_json_no_clobber(path: Path, value: dict) -> bool:
+    """Publish `value` at `path` only if no file is there; False when a terminal record already exists."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.new")
+    tmp.write_bytes(json.dumps(value, indent=2).encode("utf-8"))
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
+
+
+def result_generation(raw: bytes) -> str:
+    """Generation of a persisted result: the digest of its exact bytes."""
+    return hashlib.sha256(raw).hexdigest()
+
+
+def write_read_marker(run_dir: Path, run_id: str, raw: bytes) -> None:
+    """Record that this exact result generation of `run_id` was read; atomic, never partial."""
+    _write_json(run_dir / "read.marker", {"run_id": run_id, "generation": result_generation(raw)})
+
+
+def _read_marker_matches(run_dir: Path, raw: bytes) -> bool:
+    """True only for a complete read.marker bound to this run and this result generation."""
+    try:
+        marker = json.loads((run_dir / "read.marker").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(marker, dict) and marker.get("run_id") == run_dir.name
+            and marker.get("generation") == result_generation(raw))
 
 
 def _advance(request: dict) -> dict:
@@ -188,6 +223,59 @@ def _fire(script: str, request: dict):
     }, repo_root=Path(request["repo_root"])))
 
 
+def _bound_decisions_template(session_template: str, points: list, artifact_path: str) -> tuple:
+    """Return (path, stale): a decisions template keyed by the brief artifact and its judgment inventory.
+
+    An identical re-brief resolves to the same file, answers intact; any other brief gets its own file.
+    A session-level template whose judgment ids differ from this brief is reported as
+    `decisions-template-stale` and is never read or rewritten."""
+    from coordinator_core.baton_assemble import _write_decisions_template
+
+    inventory = [[p["id"], [d.get("value") for d in p.get("dispositions") or [] if isinstance(d, dict)]]
+                 for p in points if isinstance(p, dict) and p.get("id")]
+    digest = hashlib.sha256(json.dumps([artifact_path, inventory], sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    legacy = Path(session_template)
+    bound = legacy.with_name(f"{legacy.stem}-{digest}{legacy.suffix}")
+    stale = None
+    try:
+        existing = json.loads(legacy.read_text(encoding="utf-8"))
+        if isinstance(existing, dict) and set(existing) != {row[0] for row in inventory}:
+            stale = {"code": "decisions-template-stale", "stale_path": str(legacy), "fresh_path": str(bound)}
+    except (OSError, ValueError):
+        pass
+    if not _write_decisions_template(bound, points):
+        return None, stale
+    return str(bound), stale
+
+
+def _native_pending_workflows(stdout: str, exit_code: object) -> list:
+    """Workflow scripts the native driver left awaiting finish, proven by its own state on disk.
+
+    A script counts only when the run exited 0 and sits in a native run dir whose digest is a `ran`
+    digest of that run and whose single-flight lock is `awaiting-finish` for the run named in the
+    dir's lock-run-id file. Stdout text alone never establishes a pending workflow."""
+    if exit_code != 0:
+        return []
+    from coordinator_core.ceremony_common.run import single_flight
+    from coordinator_core.ceremony_common.run.driver import DIGEST_FILE, LOCK_RUN_FILE, SCRIPT_FILE
+
+    pending = []
+    for script in re.findall(r'^Workflow\(\{\s*scriptPath:\s*"([^"]+)"\s*\}\)\s*$', stdout, re.MULTILINE):
+        path = Path(script)
+        try:
+            digest = json.loads((path.parent / DIGEST_FILE).read_text(encoding="utf-8"))
+            lock_run = (path.parent / LOCK_RUN_FILE).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            continue
+        holder = single_flight._read_holder(path.parent.parent / single_flight._LOCK_NAME)
+        if (path.name == SCRIPT_FILE and path.is_file() and isinstance(digest, dict)
+                and digest.get("state") == "ran" and digest.get("run_id") == path.parent.name
+                and holder and holder["run_id"] == lock_run
+                and holder["phase"] == single_flight.PHASE_AWAITING_FINISH):
+            pending.append(script)
+    return pending
+
+
 def perform(request: dict) -> dict:
     if request["phase"] == "advance":
         return _advance(request)
@@ -210,7 +298,13 @@ def perform(request: dict) -> dict:
             result["decision_object"] or {}, request.get("artifact_path") or "", request.get("title"),
             root=Path(request["repo_root"]), session_id=request.get("session_id"),
         )
-        template = advice["decisions_template"] if advice else None
+        template = None
+        if advice and advice["decisions_template"]:
+            template, stale = _bound_decisions_template(
+                advice["decisions_template"], (result["decision_object"] or {}).get("judgment_points") or [],
+                request.get("artifact_path") or "")
+            if stale:
+                result["decisions_template_stale"] = stale
         if advice:
             result["decisions_template"] = template
         apply_params = {"phase": "apply", "decisions": {}}
@@ -223,7 +317,7 @@ def perform(request: dict) -> dict:
             "op": "ceremony.handoff", "params": apply_params, "decisions_from": template,
             "then": {"op": "ceremony.result", "params": {"run_id": "<run_id returned by the apply call>"}},
         }
-    scripts = re.findall(r'Workflow\(\{\s*scriptPath:\s*"([^"]+)"\s*\}\)', stdout)
+    scripts = _native_pending_workflows(stdout, output.get("exit_code"))
     result["workflow_fires"] = []
     if scripts and request.get("fire", True):
         for script in scripts:
@@ -324,9 +418,10 @@ def _notify_claimed(run_dir: Path, target: str, marker: Path) -> None:
         result = read_result({"run_id": run_dir.name})
         if result.get("state") in ("running", "indeterminate"):
             return
-        _write_json(path, result)
-    result = json.loads(path.read_text(encoding="utf-8"))
-    if result.get("notified_at"):
+        _write_json_no_clobber(path, result)
+    raw = path.read_bytes()
+    result = json.loads(raw.decode("utf-8"))
+    if result.get("notified_at") or _read_marker_matches(run_dir, raw):
         marker.unlink(missing_ok=True)
         return
     if _recipient_ended(target):
@@ -336,7 +431,24 @@ def _notify_claimed(run_dir: Path, target: str, marker: Path) -> None:
     text = verdict_notice_text(run_dir.name, result)
     try:
         delivery = notice_ledger.deliver(run_dir.name, "ceremony.run", target, text)
-        result["notify_status"] = delivery.status
+        transport = run_dir / "notify-transport.json"
+        fingerprint = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        try:
+            recorded = json.loads(transport.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            recorded = {}
+        if delivery.status == notice_ledger.ALREADY_DELIVERED:
+            result["notify_status"] = recorded.get(fingerprint, "unknown") if isinstance(recorded, dict) else "unknown"
+            result["dedup"] = "already_routed"
+        else:
+            result["notify_status"] = delivery.status
+            result.pop("dedup", None)
+            result.pop("notify_transport_unrecorded", None)
+            if delivery.status in ("queued", "delivered", "handed-off") and isinstance(recorded, dict):
+                try:
+                    atomic_write_bytes(transport, json.dumps({**recorded, fingerprint: delivery.status}).encode("utf-8"))
+                except OSError:
+                    result["notify_transport_unrecorded"] = True
         if delivery.status in ("refused", "unroutable"):
             result["notify_error"] = getattr(delivery, "reason", None) or delivery.status
         if delivery.status not in ("refused", "unroutable"):

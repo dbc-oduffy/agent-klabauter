@@ -7,8 +7,9 @@ and non-blank. Reply on success: ``{ok, run_id, path, released, reason}``; a rep
 ``halted`` and every other withheld path keeps holding. A path is accepted when the run withholds it or
 its ``manifest.json`` declares it in a row's ``writes``. A landed run holds nothing: the reply is
 ``{ok: true, released: false, reason: "recorded-landed"}`` and nothing is written; a run that is neither
-halted nor landed is refused. Reads one run's marker and manifest, writes the
-marker through the halted_run writer; no spawn, no git call.
+halted nor landed is refused, except a superseded run, which owns no hold: its reply is
+``{ok: true, released: false, reason: "recorded-superseded"}`` and the marker is unchanged. Reads one
+run's marker and manifest, writes the marker through the halted_run writer; no spawn, no git call.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Optional
 from coordinator_core.ipc import register_op
 
 OP_NAME = "dispatch.release_halted_path"
+RELEASE_RECORDED_SUPERSEDED = "recorded-superseded"
 
 
 def _norm(path: object) -> str:
@@ -57,6 +59,8 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         marker = halted_run.read_strict(rdir)
         if _landed(rdir, marker):
             return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_LANDED}
+        if marker and marker.get("status") == halted_run.STATUS_SUPERSEDED:
+            return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_SUPERSEDED}
         if not marker or marker.get("status") != halted_run.STATUS_HALTED:
             return {"ok": False, "error": f"run {run_id} is neither halted nor landed; only a halted run's hold can be released"}
         released = marker.get(RELEASED_PATHS_FIELD)

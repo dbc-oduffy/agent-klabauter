@@ -704,6 +704,73 @@ def test_a_recompose_already_in_flight_is_not_reported_as_started(tmp_path, monk
     assert "still running" in text and "a background recompose was started" not in text
 
 
+def _stamped_claim(tmp_path, pid, birth):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = tmp_path / RECORD_DIR_ROOT / _RECOMPOSE_ID
+    rd.mkdir(parents=True)
+    assert hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+    (rd / hrr.BUILDING_FILE).write_text(json.dumps({"at": time.time(), "pid": pid, "birth": birth}), encoding="utf-8")
+    return rd
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_a_claim_carries_the_builders_pid_and_birth_time(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = tmp_path / "rd"
+    assert hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+    hrr.stamp_recompose_builder(rd, os.getpid())
+    data = json.loads((rd / hrr.BUILDING_FILE).read_text(encoding="utf-8"))
+    assert data["pid"] == os.getpid() and data["birth"] == pytest.approx(psutil.Process().create_time(), abs=1.0)
+    assert hrr.recompose_in_flight(rd, time.time())
+    assert not hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+
+
+def test_a_claim_whose_builder_pid_is_dead_is_not_in_flight_and_is_reclaimed(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = _stamped_claim(tmp_path.joinpath("a"), _dead_pid(), time.time())
+    assert not hrr.recompose_in_flight(rd, time.time())
+    assert hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+
+
+def test_a_claim_whose_pid_is_alive_with_another_birth_time_is_a_reused_pid(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = _stamped_claim(tmp_path, os.getpid(), psutil.Process().create_time() - 3600)
+    assert not hrr.recompose_in_flight(rd, time.time())
+
+
+def test_a_legacy_timestamp_claim_is_still_judged_by_its_age(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = tmp_path / "rd"
+    rd.mkdir()
+    (rd / hrr.BUILDING_FILE).write_text(repr(time.time()), encoding="utf-8")
+    assert hrr.recompose_in_flight(rd, time.time())
+    assert not hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_a_dead_or_reused_builder_claim_is_cleared_and_a_fresh_recompose_starts(tmp_path, monkeypatch, reused):
+    pid, birth = (os.getpid(), psutil.Process().create_time() - 3600) if reused else (_dead_pid(), time.time())
+    _stamped_claim(tmp_path, pid, birth)
+    text = _missing_script_refire(tmp_path, monkeypatch, spawn_result=True)
+    assert "a background recompose was started" in text and "still running" not in text
+
+
+def test_a_live_builders_claim_is_still_honoured(tmp_path, monkeypatch):
+    _stamped_claim(tmp_path, os.getpid(), psutil.Process().create_time())
+    text = _missing_script_refire(tmp_path, monkeypatch, spawn_result=True)
+    assert "still running" in text and "a background recompose was started" not in text
+
+
 def test_a_prior_child_failure_and_a_stored_refusal_are_named(tmp_path, monkeypatch):
     line = "[2026-11-07T02:12:00Z] CHILD FAILED script=/x/halt_resume_build.py :: OSError: boom\n"
     text = _missing_script_refire(
@@ -1003,3 +1070,26 @@ def test_an_over_budget_mint_that_retired_nothing_names_no_predecessor(tmp_path)
     assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, envelope, ["a"], [_MINTED_ID, "other"])["hookSpecificOutput"]
     denied = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}
     assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, denied, ["a"], [_MINTED_ID])["hookSpecificOutput"]
+
+
+def test_release_recompose_if_keeps_a_claim_replaced_by_a_concurrent_refire(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    assert hrr.claim_recompose(tmp_path, 100.0, hrr.RECOMPOSE_TTL_S)
+    assert hrr.claim_stamp(tmp_path) == 100.0
+    assert hrr.release_recompose_if(tmp_path, 100.0) is True
+    assert hrr.claim_recompose(tmp_path, 200.0, hrr.RECOMPOSE_TTL_S)
+    assert hrr.release_recompose_if(tmp_path, 100.0) is False
+    assert hrr.claim_stamp(tmp_path) == 200.0
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_an_old_legacy_claim_is_stale_only_when_no_builder_process_runs(tmp_path, monkeypatch, running):
+    from coordinator_core.hooks import submit_engine_ask as sea
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = tmp_path / "rd"
+    rd.mkdir()
+    (rd / hrr.BUILDING_FILE).write_text(repr(time.time() - 3600), encoding="utf-8")
+    monkeypatch.setattr(sea, "_recompose_builder_running", lambda run_id: running)
+    assert sea._recompose_claim_stale(rd, "run-x") is (not running)

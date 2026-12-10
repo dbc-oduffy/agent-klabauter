@@ -6043,16 +6043,26 @@ def _unresolved_identity_next_move(host: str) -> str:
             "from the session being closed."
         )
     launcher = home / "bin" / ("workstream-complete-assemble.exe" if host == "nt" else "workstream-complete-assemble")
+    if not launcher.is_file():
+        return (
+            f"launcher-unavailable: {launcher} does not exist (checked under the settings "
+            f"home {home}). Provision the settings home (re-run the coordinator install "
+            "or publish) so its bin directory carries workstream-complete-assemble, or "
+            "set COORDINATOR_SETTINGS_HOME to a provisioned settings home, then re-run "
+            "`workstream-complete-assemble brief` from the session being closed."
+        )
     line = _render_command_line([str(launcher), "brief"], host)
     override = (
         "$env:COORDINATOR_SESSION_ID = '<this-session-id>'"
         if host == "nt"
-        else "export COORDINATOR_SESSION_ID=<this session's id>"
+        else "export COORDINATOR_SESSION_ID=<this-session-id>"
     )
     return (
-        f"Re-run {line} from the session being closed; its identity resolves from the "
-        "host's own authenticated session variable (CODEX_THREAD_ID for Codex), or "
-        f"set the explicit override ({override}) and retry."
+        f"Re-run {line} from the session being closed. Warm mode (a warm server answers "
+        "the door) identifies the session only from the id the door carried from the "
+        "own authenticated session variable of the host (CODEX_THREAD_ID for Codex) and "
+        "ignores COORDINATOR_SESSION_ID. Cold mode (no warm server answers) reads the "
+        f"explicit override ({override}) before it reads the host variable."
     )
 
 

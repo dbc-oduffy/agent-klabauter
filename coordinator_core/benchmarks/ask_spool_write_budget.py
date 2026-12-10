@@ -123,6 +123,7 @@ def _stub_engine_root(base: Path) -> Path:
 def _fresh_repo(base: Path, name: str) -> Path:
     repo = base / name
     (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
     (repo / "sub").mkdir()
     return repo
 

@@ -251,6 +251,12 @@ class TestValidateSendParams:
         result = _validate_send_params({"dry_run": True, "topic": "x", "body": "nope"})
         assert isinstance(result, dict)
         assert result["exit_code"] == 1
+        assert result["reason"].endswith(
+            "memo.send reads every other field off the staged outbox draft. "
+            "Call memo.draft with topic, to, title and kind, edit the staged "
+            "draft body, then call memo.send with topic."
+        )
+        assert not result.get("acted")
 
     def test_known_param_keys_is_exactly_dry_run_and_topic(self) -> None:
         assert _KNOWN_PARAM_KEYS == frozenset({"dry_run", "topic"})

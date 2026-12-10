@@ -121,6 +121,59 @@ def _sizing_minted_run(root: str, sizing_rel: str) -> bool:
     return _research_run_names_sizing(root, norm)
 
 
+def _sizing_run_names(root: str, sizing_rel: str) -> list[str]:
+    """Names of the run dirs under the warp record dir whose `run.json` names `sizing_rel`."""
+    import json
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    norm = PurePosixPath(sizing_rel.replace("\\", "/")).as_posix()
+    warp = os.path.join(root, RECORD_DIR_ROOT)
+    out: list[str] = []
+    try:
+        names = os.listdir(warp)
+    except OSError:
+        return out
+    for name in names:
+        if not (name.startswith("ask-") or name.startswith(f"warp-{PurePosixPath(norm).stem}-")):
+            continue
+        try:
+            with open(os.path.join(warp, name, "run.json"), "r", encoding="utf-8") as fh:
+                named = (json.load(fh) or {}).get("sizing_rel")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(named, str) and PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
+            out.append(name)
+    return out
+
+
+def sizing_runs_all_terminal(root: str, sizings: list[str]) -> bool:
+    """True when every run minted for `sizings` is halted or landed and at least one run exists, so
+    no fire of theirs is live. A `pipeline-research-*` record, an unreadable marker or any error
+    answers False (the run counts as live)."""
+    try:
+        from pathlib import Path
+
+        from coordinator_core.ops import warp_run_deliverable as wrd
+
+        names = [n for rel in sizings for n in _sizing_run_names(root, rel)]
+        if not names:
+            return False
+        return all(wrd._landed(Path(root), n) or wrd._halted(Path(root), n) for n in names)
+    except Exception:
+        return False
+
+
+def _is_run_record_path(root: str, file_path: str, sizings: list[str]) -> bool:
+    """True when `file_path` sits under the record dir of a run minted for one of `sizings`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    rel = _judged_target(root, file_path)
+    base = RECORD_DIR_ROOT.rstrip("/")
+    return any(rel.startswith(f"{base}/{n}/") for r in sizings for n in _sizing_run_names(root, r))
+
+
 def _research_run_names_sizing(root: str, norm: str) -> bool:
     """True when a `pipeline-research-*` dir whose submission.json `sizing_rel` is `norm` sits under
     the warp record dir or `scratch/warp` (halted or not, the record is written at submission).
@@ -603,7 +656,12 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
             if cause:
                 route = f"{cause} {route}"
         elif touched:
-            route = "Its engine run is live; the hand write is refused."
+            if sizing_runs_all_terminal(root, touched):
+                if _is_run_record_path(root, file_path, touched):
+                    return None
+                route = "Its engine run is halted; refire it through workflow.revise or engine_ask.submit."
+            else:
+                route = "Its engine run is live; the hand write is refused."
         else:
             route = route_unfired_deny(host, session_id)
         text = f"Judged write: {_judged_target(root, file_path)}. {route} A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."

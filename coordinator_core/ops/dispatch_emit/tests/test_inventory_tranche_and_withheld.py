@@ -12,8 +12,8 @@ import yaml
 from coordinator_core.ops.dispatch_emit import inventory_mint as im
 
 
-def _plan_text(rows: list) -> str:
-    return "# plan\n\n## Tasks\n\n```yaml plan-tasks\n" + yaml.safe_dump(rows, sort_keys=False) + "```\n"
+def _plan_text(rows: list, name: str = "plan") -> str:
+    return f"---\nsizing_object: state/sizings/{name}.yaml\n---\n# plan\n\n## Tasks\n\n```yaml plan-tasks\n" + yaml.safe_dump(rows, sort_keys=False) + "```\n"
 
 
 def _chunk(cid: str, path: str, **extra) -> dict:
@@ -27,7 +27,11 @@ def _repo(tmp_path: Path, plans: dict, table: list) -> Path:
     (tmp_path / "docs" / "plans").mkdir(parents=True)
     (tmp_path / "state" / "mise-inventory").mkdir(parents=True)
     for name, rows in plans.items():
-        (tmp_path / "docs" / "plans" / f"{name}.md").write_text(_plan_text(rows), encoding="utf-8")
+        (tmp_path / "docs" / "plans" / f"{name}.md").write_text(_plan_text(rows, name), encoding="utf-8")
+        (tmp_path / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "state" / "sizings" / f"{name}.yaml").write_text(
+            f"plan: docs/plans/{name}.md\nestimate:\n  tshirt: M\n", encoding="utf-8"
+        )
     head = (
         "---\nrun_id: 20261008T000000-tr\n---\n\n## Chunk table\n\n"
         "| id | spec path | summary | footprint | deps | verification | complexity | disposition |\n"

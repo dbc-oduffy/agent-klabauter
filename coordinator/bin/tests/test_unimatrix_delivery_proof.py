@@ -136,7 +136,7 @@ def sender(world, capsys, text="hello"):
 def test_an_acked_far_ingest_gives_sent_and_the_line_is_in_the_far_inbox(world, capsys):
     far = world.run("current")
     rc, out, err = sender(world, capsys)
-    assert rc == 0 and out.startswith(f"in-model for {FAR_NAME}:") and "undelivered" not in err, (rc, out, err)
+    assert rc == 0 and out.startswith(f"handed to {FAR_NAME}:") and "undelivered" not in err, (rc, out, err)
     assert f"[box {world.far_box}, transport ssh]" in out
     assert len(far.delivered()) == 1 and "hello" in far.delivered()[0]
     assert world.bridge.notices == []
@@ -154,7 +154,7 @@ def test_a_missing_receipt_gives_exit_1_and_undelivered_with_the_reason(world, c
 def test_a_lost_reply_is_acked_by_the_far_receipt_but_has_no_injection_evidence(world, capsys):
     far = world.run("lost_reply")
     rc, out, err = sender(world, capsys)
-    assert rc == 1 and "in-model for" not in out and "unconfirmed: " in err and "no injection evidence" in err and len(far.delivered()) == 1
+    assert rc == 1 and "handed to" not in out and "unconfirmed: " in err and "no injection evidence" in err and len(far.delivered()) == 1
     assert far.calls == ["send-session", "receipts"]
 
 
@@ -176,7 +176,7 @@ def test_an_older_far_addresses_without_tcp_connect_names_the_skew_and_still_del
     dialled = []
     monkeypatch.setattr(mux, "channel", lambda box, **kw: dialled.append((box, kw["host"])) or far)
     rc, out, err = sender(world, capsys)
-    assert rc == 0 and out.startswith("in-model for") and len(far.delivered()) == 1, (rc, out, err)
+    assert rc == 0 and out.startswith("handed to") and len(far.delivered()) == 1, (rc, out, err)
     assert "lacks tcp_connect" in err and "version skew" in err and "AttributeError" not in err
     assert dialled == [(world.far_box, f"u@{world.far_box}.test")]
 

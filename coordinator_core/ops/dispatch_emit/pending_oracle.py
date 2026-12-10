@@ -9,6 +9,7 @@ writes one PM-facing flag record per (run, row); the run stays halted and is ref
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import time
@@ -18,6 +19,7 @@ from typing import Any, Iterable, Mapping, Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import repo_root_is_checkout
 from coordinator_core.session import record_homes
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -46,6 +48,8 @@ TICK_INTERVAL_S = 300.0
 _last_tick: dict = {}
 
 _BANNED = "accepted_partial"
+
+_log = logging.getLogger(__name__)
 
 
 def _mentions_banned(value: Any) -> bool:
@@ -210,7 +214,7 @@ def spool_refire(
 
         if recovery_obstruction(root, run_id, sizing_rel):
             return False
-        return _spool_entry(root, run_id, sizing_rel, reason=reason, recovery_event=recovery_event)
+        return bool(_spool_entry(root, run_id, sizing_rel, reason=reason, recovery_event=recovery_event))
     except Exception:  # noqa: BLE001 -- the PM flag and the refusal still carry the refire ask
         return False
 
@@ -311,14 +315,36 @@ def _verified_halt_witness(root: Path, run_id: str, sizing: dict, marker: dict, 
     return actual if actual == witness else None
 
 
+class SpoolRefusal:
+    """A falsy `_spool_entry` result naming why nothing was written, so a caller can tell it from a plain False."""
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return f"SpoolRefusal({self.reason!r})"
+
+
+REPO_ROOT_MISSING = SpoolRefusal("repo-root-missing")
+
+
 def _spool_entry(
     root: Path, run_id: str, sizing_rel: str, *, reason: str, recovery_event: dict,
     accept_existing: bool = False,
-) -> bool:
-    """Write the refire entry; True when it is new."""
+) -> "bool | SpoolRefusal":
+    """Write the refire entry; True when it is new, False when nothing new was written, `REPO_ROOT_MISSING` when
+    the root is not a git checkout (nothing is written and no directory is created)."""
     from coordinator_core.ask_spool import record as spool
     from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
+    if not repo_root_is_checkout(root):
+        _log.debug("pending-oracle spool refused for %s: %s", root, REPO_ROOT_MISSING.reason)
+        return REPO_ROOT_MISSING
     repo = str(root)
     tool_use_id = recovery_identity(root, run_id, sizing_rel, recovery_event)
     if tool_use_id is None:
@@ -427,11 +453,15 @@ def refire_closed(root: Path) -> list:
             # flag open, writes no .closed and spools nothing, so the first tick after a clear hands off once.
             if obstruction and obstruction[0] != "terminal":
                 continue
-            if not obstruction and not _spool_entry(
-                root, run_id, sizing, reason="pending-oracle: checks passed", recovery_event=event,
-                accept_existing=True,
-            ):
-                continue
+            if not obstruction:
+                spooled = _spool_entry(
+                    root, run_id, sizing, reason="pending-oracle: checks passed", recovery_event=event,
+                    accept_existing=True,
+                )
+                if not spooled:
+                    if isinstance(spooled, SpoolRefusal):
+                        _log.info("pending-oracle refire for %s parked: %s", run_id, spooled.reason)
+                    continue
             atomic_write_bytes(flag_path(root, run_id, row).with_suffix(_CLOSED_SUFFIX), b"closed\n")
         except Exception:  # noqa: BLE001 -- an unreadable run keeps its flag open for the next tick
             continue

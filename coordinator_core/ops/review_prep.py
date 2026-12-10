@@ -664,7 +664,7 @@ def _stored_reply(
         return None
     reply = {**{k: fm[k] for k in _STORED_KEYS}, "error": None}
     reply["shared_hunks"] = fm.get("shared_hunks") or []
-    for pinned in ("reviewed_sha256", VERDICT_JUDGED_KEY):
+    for pinned in ("reviewed_sha256", VERDICT_JUDGED_KEY, "touched_no_delta"):
         if pinned in fm:
             reply[pinned] = fm[pinned]
     reply["peer_held"] = fm.get("peer_held") or []
@@ -849,7 +849,7 @@ def stored_reply_for_run(
             "sidecar_path": _rel(sidecar, repo_root),
             "shared_hunks": fm.get("shared_hunks") or [],
         }
-        for optional in ("reviewed_sha256", "recorded_at"):
+        for optional in ("reviewed_sha256", "recorded_at", "touched_no_delta"):
             if optional in fm:
                 entry[optional] = fm[optional]
         kept.append(entry)
@@ -864,6 +864,8 @@ def prep_block(reply: dict) -> dict:
         if isinstance(s, dict):
             for f in s.get("files") or []:
                 seen.setdefault(f, None)
+    for f in reply.get("touched_no_delta") or []:
+        seen.setdefault(f, None)
     return {
         "run_base_sha": reply.get("run_base_sha"),
         "product_files": reply.get("product_files"),
@@ -1305,6 +1307,10 @@ def _compute(
         for p in paths
         if not is_magic_pathspec(p) and not _covers(p, sliced_index)
     )
+    no_delta = [e["path"] for e in out["excluded"] if e["reason"] == "no-delta" and e["path"] in paths]
+    if run_id and not head and no_delta:
+        untouched = set(negative_space_for_run(repo_root, run_id, no_delta, session))
+        out["touched_no_delta"] = [p for p in no_delta if p not in untouched and p not in set(peer_held)]
     with review_prep_legs.leg("foreign_claims"):
         from coordinator_core.ops.review_peer_bases import PeerBases
 
@@ -1753,6 +1759,7 @@ def _write_sidecar(
         "peer_held": result.get("peer_held", []),
         "undeclared_edits": result.get("undeclared_edits", []),
         "shared_hunks": result.get("shared_hunks", []),
+        "touched_no_delta": result.get("touched_no_delta", []),
         "own_views": result.get("own_views", {}),
         "head": head or None,
         "paths": paths,
@@ -2009,32 +2016,124 @@ def negative_space_for_run(repo_root: Path, run_id: str, declared: Sequence[str]
     return stage_dirt_snapshot.negative_space(repo_root, record, declared, touched=touched)
 
 
-def undeclared_edits_for_run(repo_root: Path, run_id: str, declared: Sequence[str], session_id: str = "") -> List[str]:
-    """Paths changed since the run's stage dirt snapshot that none of ``declared`` covers and no live
-    peer holds (``run_write_set._without_peer_held``) and that a self session positively claimed
-    (``_without_foreign_claimed``). Empty without a snapshot, and empty when every declared path is clean
+def _foreign_plan_doc(path: str, plan_path: str) -> bool:
+    """True for a ``docs/plans`` markdown doc that is not ``plan_path``: another run's plan. An empty
+    ``plan_path`` names no own plan, so no plan doc is judged foreign."""
+    if not plan_path:
+        return False
+    norm = str(path).replace("\\", "/").removeprefix("./")
+    own = plan_path.replace("\\", "/").removeprefix("./")
+    return norm.startswith("docs/plans/") and norm.endswith(".md") and norm != own
+
+
+def undeclared_edits_for_run(
+    repo_root: Path, run_id: str, declared: Sequence[str], session_id: str = "", plan_path: str = ""
+) -> List[str]:
+    """The adopted half of ``undeclared_split``; see it."""
+    return undeclared_split(repo_root, run_id, declared, session_id, plan_path)[0]
+
+
+def undeclared_split(
+    repo_root: Path, run_id: str, declared: Sequence[str], session_id: str = "", plan_path: str = ""
+) -> Tuple[List[str], List[str]]:
+    """``(adopted, unclaimed_dirt)``. ``unclaimed_dirt`` is stage-snapshot dirt outside the declared set
+    that the run did not adopt (not in its measured delta, or unclaimed, or peer-held): listed for review
+    to see, never sliced as the run's own. ``adopted`` is the paths changed since the run's stage dirt
+    snapshot that none of ``declared`` covers, no live peer holds (``run_write_set._without_peer_held``)
+    and a self session positively claimed (``_without_foreign_claimed``). Snapshot candidates are empty
+    without a snapshot, and empty when every declared path is clean
     (``_declared_provably_clean``): a run with no edit of its own adopts no foreign dirt. Empty too when
-    more than ``MAX_ADOPTED_UNDECLARED`` survive: the frozen diff stays the declared footprint. Spawns no
+    more than ``MAX_ADOPTED_UNDECLARED`` survive: the frozen diff stays the declared footprint, and only
+    the measured paths among them are kept (foreign-dirt candidates are all dropped). Spawns no
     git unless a candidate survives to the peer-hold check. Candidates come from ``run_touched_paths``
-    and ``declared``, not a tracked-tree stat: an undeclared edit with no touch record is not seen."""
-    from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot
+    and ``declared``, not a tracked-tree stat: an undeclared edit with no touch record is not seen.
+    A path in the run's own ``measured_rev.touched_paths`` is adopted whatever the snapshot, the
+    declared-clean shortcut and the claim lookup say (only a live peer's hold drops it), and more than
+    ``MAX_ADOPTED_UNDECLARED`` of them raises ``MeasuredOverflow`` naming them, never an empty list."""
+    from coordinator_core.ops.dispatch_emit import measured_rev, stage_dirt_snapshot
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.run_write_set import _without_peer_held
 
     try:
         record = record_dir(repo_root, run_id)
     except ValueError:
-        return []
+        return [], []
+    named = {str(d).replace("\\", "/") for d in declared}
+    measured_all = measured_rev.touched_paths(repo_root, run_id)
+    measured = sorted({p for p in measured_all if p not in named})
+    found: List[str] = []
+    raw: List[str] = []
     marker = stage_dirt_snapshot.read_snapshot(record)
-    if marker is None:
-        return []
-    changed = sorted({*run_touched_paths(repo_root, run_id, session_id, marker), *declared})
-    found = stage_dirt_snapshot.undeclared_edits(repo_root, record, declared, touched=changed)
-    if not found or _declared_provably_clean(repo_root, declared):
-        return []
-    found = _without_foreign_claimed(repo_root, found, session_id, run_id)
-    kept = list(_without_peer_held(repo_root, found, session_id, run_id)) if found else []
-    return kept if len(kept) <= MAX_ADOPTED_UNDECLARED else []
+    if marker is not None:
+        changed = sorted({*run_touched_paths(repo_root, run_id, session_id, marker), *declared, *([plan_path] if plan_path else [])})
+        found = stage_dirt_snapshot.undeclared_edits(repo_root, record, declared, touched=changed)
+        found = [] if not found or _declared_provably_clean(repo_root, declared) else found
+        raw = list(found)
+        found = _without_foreign_claimed(repo_root, found, session_id, run_id) if found else []
+        if measured_all:
+            found = []
+    measured = [p for p in measured if not _foreign_plan_doc(p, plan_path)]
+    found = [p for p in found if not _foreign_plan_doc(p, plan_path)]
+    candidates = [*measured, *found]
+    kept = list(_without_peer_held(repo_root, candidates, session_id, run_id)) if candidates else []
+    kept_measured = [p for p in kept if p in measured]
+    if len(kept_measured) > MAX_ADOPTED_UNDECLARED:
+        raise MeasuredOverflow(
+            f"review.prep refused: measured-overflow: {len(kept_measured)} measured paths outside the declared "
+            f"set exceed the {MAX_ADOPTED_UNDECLARED}-path adoption cap: " + "; ".join(kept_measured)
+        )
+    adopted = kept if len(kept) <= MAX_ADOPTED_UNDECLARED else kept_measured
+    unclaimed = sorted({p for p in raw if p not in adopted and p not in named and not _foreign_plan_doc(p, plan_path)})
+    return adopted, unclaimed
+
+
+class MeasuredOverflow(ValueError):
+    """The run measured more undeclared paths than ``MAX_ADOPTED_UNDECLARED``; the message names them."""
+
+
+def stale_pins(
+    repo_root: Path, run_id: str, base: str, pinned: Sequence[str], session_id: str = "", held: Optional[Mapping[str, Sequence[str]]] = None
+) -> Tuple[List[str], str]:
+    """``(stale, status)`` for the declared ``pinned`` paths against the run's own delta. The delta is
+    ``measured_rev.touched_paths`` plus (with a stage snapshot) ``run_touched_paths``. A pinned path
+    outside it whose bytes differ from its blob at ``base`` (EOL-folded) is stale: a foreign run moved
+    it, so each entry reads ``path`` or ``path (held by <sessions>)``. ``status`` is
+    ``no-measured-delta`` (pins unchanged, nothing checked) when the run has no readable measured
+    record, ``measured-delta-only`` when the stage snapshot was unreadable so the delta is the measured
+    record alone, else ``reconciled`` (also when the run has no stage snapshot, in which case the delta is
+    again the measured record alone), and ``base-unreadable`` (nothing checked) when ``base`` has no
+    readable tree to compare against. One batched in-process object read; spawns nothing."""
+    from coordinator_core.ops.dispatch_emit import measured_rev, stage_dirt_snapshot
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    measured = measured_rev.touched_paths(repo_root, run_id)
+    if not measured:
+        return [], "no-measured-delta"
+    delta = set(measured)
+    status = "reconciled"
+    try:
+        marker = stage_dirt_snapshot.read_snapshot(record_dir(repo_root, run_id))
+        if marker is not None:
+            delta |= set(run_touched_paths(repo_root, run_id, session_id, marker))
+    except ValueError:
+        status = "measured-delta-only"
+    outside = [q for q in (str(p).replace("\\", "/") for p in pinned) if q not in delta]
+    if not outside:
+        return [], status
+    tree_bytes = {p: _read_or_none(repo_root / p) for p in outside}
+    base_bytes = _range_blob_bytes(repo_root, base, tree_bytes)
+    if base_bytes is tree_bytes:
+        return [], "base-unreadable"
+
+    def fold(data: Optional[bytes]) -> Optional[str]:
+        return None if data is None else eol_folded_sha256(data)
+
+    stale = []
+    for p in outside:
+        if fold(tree_bytes[p]) != fold(base_bytes.get(p)):
+            owners = list((held or {}).get(p) or [])
+            stale.append(f"{p} (held by {', '.join(owners)})" if owners else p)
+    return stale, status
 
 
 def _without_foreign_claimed(
@@ -2171,13 +2270,20 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             held_by_peer = {p: v for p, v in held_by_peer.items() if p not in foreign_records}
             if not paths:
                 return _fail(f"run {run_id!r} has no reviewable paths (every declared path is a predecessor run record)")
-        with review_prep_legs.leg("handler.undeclared_edits"):
-            undeclared = undeclared_edits_for_run(repo_root, run_id, paths, str(params.get("session_id") or ""))
+        try:
+            with review_prep_legs.leg("handler.undeclared_edits"):
+                undeclared, unclaimed_dirt = undeclared_split(
+                    repo_root, run_id, paths, str(params.get("session_id") or ""), plan_path=str(params.get("plan_path") or "")
+                )
+        except MeasuredOverflow as exc:
+            return _fail(str(exc))
         with review_prep_legs.leg("handler.negative_space"):
             negative = negative_space_for_run(repo_root, run_id, paths, str(params.get("session_id") or ""))
+        declared_pins = list(paths)
         paths = [*paths, *undeclared]
     else:
         undeclared = []
+        unclaimed_dirt = []
         negative = []
         held_by_peer = {}
         if leg is not None:
@@ -2197,7 +2303,14 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
 
         slice_prefix = run_prep_slice_prefix(run_id, base)
+        with review_prep_legs.leg("handler.stale_pins"):
+            stale, pin_reconcile = stale_pins(
+                repo_root, run_id, base, declared_pins, str(params.get("session_id") or ""), held_by_peer
+            )
+        if stale:
+            return _fail("review.prep refused: stale-pin: " + "; ".join(stale))
     else:
+        pin_reconcile = ""
         slice_prefix = str(params.get("slice_prefix") or "")
     live_runs = live_runs_from_params(params.get("live_runs"))
     if params.get("live_runs") and live_runs is None:
@@ -2219,7 +2332,12 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             evidence = _peer_evidence(repo_root, run_id, [str(p) for p in paths if str(p) not in halted_foreign])
             attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
             views = _own_hunk_views(repo_root, run_id, attributed, evidence) if attributed else {}
-        gone = {p for p in halted_foreign if not views[p].has_view} | {p for p in evidence if views[p].drop}
+        from coordinator_core.ops.dispatch_emit import measured_rev
+
+        own_measured = set(measured_rev.touched_paths(repo_root, run_id))
+        gone = {p for p in halted_foreign if not views[p].has_view and p not in own_measured} | {
+            p for p in evidence if views[p].drop
+        }
         own_hunk_bytes = {p: v.view for p, v in views.items() if v.view is not None}
         shared_hunks = [
             {"path": p, "owner": owner, "outcome": outcome} for p, v in sorted(views.items()) for outcome, owner in v.named
@@ -2258,6 +2376,10 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         )
     if not reply.get("error"):
         reply = {**reply, "shared_hunks": shared_hunks, "negative_space": [p for p in negative if p in paths]}
+    if unclaimed_dirt and not reply.get("error"):
+        reply = {**reply, "unclaimed_dirt": unclaimed_dirt}
+    if pin_reconcile in ("no-measured-delta", "measured-delta-only", "base-unreadable") and not reply.get("error"):
+        reply = {**reply, "pin_reconcile": pin_reconcile}
     if halted_foreign and not reply.get("error"):
         reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign})}
     return reply

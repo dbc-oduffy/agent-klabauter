@@ -33,9 +33,16 @@ tiers (path fields) or absent from the on-disk handoff_id index (ID fields).
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
-from coordinator_core.dag import build_git_history_cache, check_lineage_reachability
+from coordinator_core.dag import (
+    GitHistoryCache,
+    _git_history_is_complete,
+    check_lineage_reachability,
+    check_successor_edge,
+    _LazyHandoffIdIndex,
+)
 from coordinator_core.frontmatter.schema_validate import (
     _build_handoff_id_index,
     _check_referential_integrity_id_refs,
@@ -69,18 +76,45 @@ def _iter_handoff_md_files() -> list[str]:
     return sorted(paths)
 
 
-def test_no_dangling_handoff_lineage_references_in_corpus():
+@pytest.fixture(scope='module')
+def parsed_corpus() -> list[tuple[str, str, dict]]:
+    """[(abs_path, repo_rel, frontmatter)] for every handoff record, parsed once per module."""
+    repo_root = str(_REPO_ROOT)
+    records = []
+    for abs_path in _iter_handoff_md_files():
+        repo_rel = os.path.relpath(abs_path, repo_root).replace('\\', '/')
+        content = Path(abs_path).read_text(encoding='utf-8')
+        records.append((abs_path, repo_rel, parse_frontmatter(content)['frontmatter']))
+    return records
+
+
+@pytest.fixture(scope='module')
+def git_history_cache():
+    """One whole-history path set shared by every corpus test in the module.
+
+    Built with an unbounded `git log`, not `build_git_history_cache`: that helper's
+    2s local-plumbing budget is shorter than a walk of this repo's history, so it
+    returns None and every reference falls back to its own per-path history probe.
+    """
+    repo_root = str(_REPO_ROOT)
+    out = subprocess.run(
+        ['git', '--no-optional-locks', 'log', '--all', '--name-only', '--no-renames', '--pretty=format:'],
+        cwd=repo_root, capture_output=True, text=True, encoding='utf-8', errors='replace', check=True,
+        timeout=300,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    ).stdout
+    paths = {line.strip() for line in out.split('\n') if line.strip()}
+    return GitHistoryCache(paths, _git_history_is_complete(repo_root))
+
+
+def test_no_dangling_handoff_lineage_references_in_corpus(parsed_corpus, git_history_cache):
     """Every predecessor / forked_from / origin_handoff / additional_predecessors[]
     reference in agent-klabauter's own handoff corpus must resolve to a real artifact —
     live, archived, or (for path fields) provably once-git-tracked."""
     repo_root = str(_REPO_ROOT)
-    git_history_cache = build_git_history_cache(repo_root)
 
     failures: list[str] = []
-    for abs_path in _iter_handoff_md_files():
-        repo_rel = os.path.relpath(abs_path, repo_root).replace('\\', '/')
-        content = Path(abs_path).read_text(encoding='utf-8')
-        frontmatter = parse_frontmatter(content)['frontmatter']
+    for abs_path, repo_rel, frontmatter in parsed_corpus:
         if not frontmatter:
             continue
         violations = check_lineage_reachability(
@@ -101,6 +135,174 @@ def test_no_dangling_handoff_lineage_references_in_corpus():
         'existing handoff, or clear it if the target was never authored:\n  '
         + '\n  '.join(failures)
     )
+
+
+def test_no_dangling_successor_edges_in_corpus(parsed_corpus, git_history_cache):
+    """No continued/superseded handoff may point at a successor that is absent
+    or still a raw scaffold; a failure names each predecessor and its reversal."""
+    repo_root = str(_REPO_ROOT)
+    id_index = _LazyHandoffIdIndex(repo_root)
+
+    failures: list[str] = []
+    for abs_path, repo_rel, frontmatter in parsed_corpus:
+        if not frontmatter:
+            continue
+        for v in check_successor_edge(
+            frontmatter,
+            repo_root,
+            repo_rel,
+            handoff_dir=os.path.dirname(abs_path),
+            git_history_cache=git_history_cache,
+            id_index=id_index,
+        ):
+            failures.append(
+                f'{v["predecessor"]}: continued_into "{v["value"]}" is {v["shape"]} -- {v["reversal"]}'
+            )
+
+    assert not failures, (
+        f'{len(failures)} dangling successor edge(s) in the handoff corpus:\n  '
+        + '\n  '.join(failures)
+    )
+
+
+_FILLED = (
+    '---\nhandoff_id: hnd-s-000001\ntitle: A real title\nsummary: A real summary\n---\n\n'
+    'Real body text.\n'
+)
+_SCAFFOLD = (
+    '---\nhandoff_id: hnd-s-000002\ntitle: "PLACEHOLDER title"\nsummary: "PLACEHOLDER summary"\n---\n\n'
+    '<!-- Replace with the real content -->\n'
+)
+
+
+def _pred(successor: str, extra: str = '') -> str:
+    return (
+        '---\nhandoff_id: hnd-p-000001\ndeployment_state: superseded\n'
+        f'continued_into: {successor}\n{extra}---\n\nbody\n'
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _repo(tmp_path: Path) -> Path:
+    _git(tmp_path, 'init', '-q')
+    (tmp_path / 'state' / 'handoffs').mkdir(parents=True)
+    return tmp_path
+
+
+def _check(repo: Path, rel: str) -> list:
+    fm = parse_frontmatter((repo / rel).read_text(encoding='utf-8'))['frontmatter']
+    return check_successor_edge(fm, str(repo), rel, handoff_dir=str(repo / 'state' / 'handoffs'))
+
+
+def test_successor_edge_absent_successor_names_predecessor_and_reversal(tmp_path):
+    repo = _repo(tmp_path)
+    rel = 'state/handoffs/2026-12-01-pred.md'
+    (repo / rel).write_text(_pred('2026-12-01-missing.md'), encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'edge')
+    [v] = _check(repo, rel)
+    assert v['shape'] == 'absent' and v['predecessor'] == rel
+    assert rel in v['reversal'] and 'one scoped commit' in v['reversal']
+    assert _git(repo, 'rev-parse', 'HEAD') in v['reversal']
+
+
+def test_successor_edge_unfilled_successor_is_a_violation(tmp_path):
+    repo = _repo(tmp_path)
+    rel = 'state/handoffs/2026-12-01-pred.md'
+    (repo / rel).write_text(_pred('2026-12-01-succ.md'), encoding='utf-8')
+    (repo / 'state/handoffs/2026-12-01-succ.md').write_text(_SCAFFOLD, encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'edge')
+    [v] = _check(repo, rel)
+    assert v['shape'] == 'unfilled'
+    assert rel in v['reversal'] and 'one scoped commit' in v['reversal']
+
+
+def test_successor_edge_filled_successor_is_no_violation(tmp_path):
+    repo = _repo(tmp_path)
+    rel = 'state/handoffs/2026-12-01-pred.md'
+    (repo / rel).write_text(_pred('2026-12-01-succ.md'), encoding='utf-8')
+    (repo / 'state/handoffs/2026-12-01-succ.md').write_text(_FILLED, encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'edge')
+    assert _check(repo, rel) == []
+
+
+def test_successor_edge_fails_open_only_on_a_resolver_oserror(tmp_path, monkeypatch):
+    import coordinator_core.dag as dag
+
+    repo = _repo(tmp_path)
+    rel = 'state/handoffs/2026-12-01-pred.md'
+    (repo / rel).write_text(_pred('2026-12-01-missing.md'), encoding='utf-8')
+
+    def _oserror(*a, **k):
+        raise OSError('resolver down')
+
+    monkeypatch.setattr(dag, 'resolve_target', _oserror)
+    assert _check(repo, rel) == []
+
+    def _bug(*a, **k):
+        raise RuntimeError('real bug')
+
+    monkeypatch.setattr(dag, 'resolve_target', _bug)
+    with pytest.raises(RuntimeError):
+        _check(repo, rel)
+
+
+def test_successor_edge_reversal_quotes_paths_with_spaces(tmp_path):
+    repo = _repo(tmp_path)
+    rel = 'state/handoffs/2026-12-01-my pred.md'
+    (repo / rel).write_text(_pred('2026-12-01-missing.md'), encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'edge')
+    [v] = _check(repo, rel)
+    assert "'state/handoffs/2026-12-01-my pred.md'" in v['reversal']
+
+
+def test_successor_edge_ignores_a_record_that_is_not_continued(tmp_path):
+    fm = {'deployment_state': 'active', 'continued_into': 'x.md'}
+    assert check_successor_edge(fm, str(tmp_path), 'state/handoffs/a.md') == []
+
+
+def test_successor_edge_sha_is_the_edge_commit_after_a_later_edit(tmp_path):
+    repo = _repo(tmp_path)
+    rel = 'state/handoffs/2026-12-01-pred.md'
+    (repo / rel).write_text(_pred('2026-12-01-missing.md'), encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'edge')
+    edge = _git(repo, 'rev-parse', 'HEAD')
+    (repo / rel).write_text(_pred('2026-12-01-missing.md') + 'unrelated edit\n', encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'later')
+    assert _git(repo, 'rev-parse', 'HEAD') != edge
+    [v] = _check(repo, rel)
+    assert f'--source={edge}^' in v['reversal']
+
+
+def test_successor_edge_archived_predecessor_reversal_restores_the_live_path(tmp_path):
+    repo = _repo(tmp_path)
+    live = 'state/handoffs/2026-12-01-pred.md'
+    (repo / live).write_text(_pred('2026-12-01-missing.md').replace(
+        'deployment_state: superseded', 'deployment_state: active').replace(
+        'continued_into: 2026-12-01-missing.md\n', ''), encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'base')
+    arch = 'archive/handoffs/2026-12/2026-12-01-pred.md'
+    (repo / 'archive/handoffs/2026-12').mkdir(parents=True)
+    _git(repo, 'mv', live, arch)
+    (repo / arch).write_text(_pred('2026-12-01-missing.md'), encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-qm', 'edge')
+    [v] = _check(repo, arch)
+    assert f'-- {live} &&' in v['reversal']
+    assert f'git rm -q -- {arch}' in v['reversal']
+    assert f'-- {live} {arch}' in v['reversal']
 
 
 _ID_TO_PATH_COMPANION = {'predecessor_id': 'predecessor', 'origin_handoff_id': 'origin_handoff'}
@@ -138,7 +340,7 @@ def test_id_warning_filter_drops_an_id_whose_path_companion_is_set():
     assert _id_warnings_without_path_companion(fm, warnings) == []
 
 
-def test_no_dangling_handoff_id_references_in_corpus():
+def test_no_dangling_handoff_id_references_in_corpus(parsed_corpus):
     """Every predecessor_id / origin_handoff_id reference must resolve to a
     known handoff_id in the local corpus, and must agree with its path-field
     companion when both are set (never-silently-disagree)."""
@@ -147,10 +349,7 @@ def test_no_dangling_handoff_id_references_in_corpus():
 
     dangling: list[str] = []
     disagreeing: list[str] = []
-    for abs_path in _iter_handoff_md_files():
-        repo_rel = os.path.relpath(abs_path, repo_root).replace('\\', '/')
-        content = Path(abs_path).read_text(encoding='utf-8')
-        frontmatter = parse_frontmatter(content)['frontmatter']
+    for abs_path, repo_rel, frontmatter in parsed_corpus:
         if not frontmatter:
             continue
         errors, warnings = _check_referential_integrity_id_refs(frontmatter, handoff_id_index)

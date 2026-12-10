@@ -62,6 +62,7 @@ def _claims(monkeypatch, table, dead=()) -> None:
 
     monkeypatch.setattr(claim_index, "lookup", lookup)
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: sid not in dead)
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (sid not in dead, "pid"))
     monkeypatch.setattr(liveness, "session_abandoned", lambda sid, cwd=None: False)
     monkeypatch.setattr(warp_run_deliverable, "live_run_write_claims", lambda *a, **kw: {})
 
@@ -123,6 +124,16 @@ def test_withhold_jsonl_path_included_without_halted_artifacts(tmp_path: Path, m
     _claims(monkeypatch, {})
     got = rws.run_write_set(tmp_path, RUN, "me")
     assert "pkg/j.py" in got and "pkg/w.py" not in got
+
+
+def test_add_writes_jsonl_path_is_in_the_full_write_set_review_prep_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = _record(tmp_path)
+    (base / "add_writes.jsonl").write_text(
+        json.dumps({"chunk": "C1", "path": "pkg/admitted.py", "reason": "EM revise", "witness": "em-session", "at": "t"}) + "\n",
+        encoding="utf-8")
+    _claims(monkeypatch, {})
+    assert "pkg/admitted.py" in rws.run_write_set_full(tmp_path, RUN, "me")[0]
+    assert "pkg/admitted.py" in rws.run_write_set(tmp_path, RUN, "me")
 
 
 def test_peer_declaration_keeps_path_own_checkpoint_landed_touch_claim_still_drops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,3 +213,14 @@ def test_norm_is_stable_across_cached_calls() -> None:
     assert rws._norm(" pkg\\b.py ") == "pkg/b.py"
     assert rws._norm(" pkg\\b.py ") == "pkg/b.py"
     assert rws._norm("pkg/./b.py") == "pkg/b.py"
+
+
+def test_git_paths_never_enter_the_write_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = _record(tmp_path, declared=["pkg/d.py", ".git/HEAD"])
+    (base / "leg-footprint.json").write_text(
+        json.dumps({"writes": ["pkg/f.py", ".GIT/index", "sub/.git/config"]}), encoding="utf-8")
+    _claims(monkeypatch, {})
+    ordered, _held = rws.run_write_set_full(tmp_path, RUN, "me")
+    assert "pkg/d.py" in ordered and "pkg/f.py" in ordered
+    assert not [p for p in ordered if ".git" in p.lower().split("/")]
+    assert len(ordered) == len(set(ordered))

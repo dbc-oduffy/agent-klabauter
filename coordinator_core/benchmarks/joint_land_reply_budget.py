@@ -26,7 +26,7 @@ if __package__ in (None, ""):
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.git.run import run_git
 
 #: The reply bar (DR-344): process ms before the joint call replies.
 BAR_MS = 500.0
@@ -37,10 +37,10 @@ BASE = "".join(f"line{i}\n" for i in range(1, 9))
 
 
 def _git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
-    done = subprocess.run(
-        ["git", *args], cwd=str(repo), check=True, capture_output=True, input=stdin, **no_console_creationflags(),
-    )
-    return done.stdout.decode("utf-8")
+    done = run_git(list(args), cwd=str(repo), input=stdin, bulk=True)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *args], done.stdout, done.stderr)
+    return done.stdout
 
 
 def _blob(repo: Path, text: str) -> str:

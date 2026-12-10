@@ -281,6 +281,33 @@ def test_read_only_interpreter_call_is_admitted(env, cmd) -> None:
     assert _run(root, cmd) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 /x/unimatrix-send.py --to em --message \"please run python3 -c and write the file\"",
+        "python3 /x/unimatrix-send.py --message 'then node -e to write and unlink it'",
+        "unimatrix-send --message \"try bash -s and append a line\"",
+    ],
+    ids=["double-quoted-message", "single-quoted-message", "bare-sender"],
+)
+def test_an_interpreter_phrase_inside_a_quoted_argument_is_not_an_inline_body(cmd) -> None:
+    assert not guard._interpreter_body_write(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 -c \"open('pkg/mod.py', 'w').write('x')\"",
+        "python3 /x/unimatrix-send.py --message 'hi'; python3 -c \"open('pkg/mod.py','w').write('x')\"",
+        "echo 'it is' && node -e \"fs.writeFileSync('x','1')\"",
+        "ruby -e 'File.write(\"pkg/mod.rb\", \"x\")'",
+    ],
+    ids=["plain", "after-a-quoted-message", "after-quoted-echo", "bash-c-single-quoted-body"],
+)
+def test_a_real_interpreter_inline_body_is_still_a_body_write(cmd) -> None:
+    assert guard._interpreter_body_write(cmd)
+
+
 def test_advised_session_admits_a_product_shell_write(env, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.hooks import _em_post_fire
     from coordinator_core.hooks._em_write_budget import advised_deny_envelope, arm_advised
@@ -568,6 +595,8 @@ def _stage_touches(root: Path, *rels: str) -> None:
     (root / ".git").mkdir(parents=True, exist_ok=True)
     sink = session_dir_for(git_common_dir(root), SID) / touch_record.RECORD_FILENAME
     for rel in rels:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("route: s\n")
         touch_record.append_event(sink, session_id=SID, agent_id=None, verb=touch_record.VERB_TOUCH, path=rel, name=None)
 
 
@@ -843,3 +872,225 @@ def test_witness_a_and_each_b_segment_get_an_offline_verdict_with_a_stale_sizing
     record = _run(root, _witnesses(pad)[name])
     print(f"VERDICT {name:<30} {'deny' if _denied(record) else 'none' if record is None else 'advisory'}")
     assert not _denied(record) and "scorecard-05" not in str(record)
+
+
+@pytest.fixture
+def outside(tmp_path: Path) -> Path:
+    """A directory beside the repo on no registry scratch root: a session scratchpad stand-in."""
+    d = tmp_path / "session-scratchpad"
+    d.mkdir()
+    return d
+
+
+def _outside_witnesses(out: Path) -> dict:
+    p = str(out).replace("\\", "/")
+    return {
+        "1-python-json-load-open-run-json": (
+            "python3 -c \"import json,glob; d=json.load(open(glob.glob('state/warp/*/run.json')[0])); print(d.get('status'))\""
+        ),
+        "1-python-open-join-single-letter-name": (
+            "python3 -c \"import json,os; print(json.load(open(os.path.join('state/warp/x', 'a'))))\""
+        ),
+        "2-mkdir-and-git-show-redirect": f"mkdir -p {p} && git show HEAD:a.py > {p}/base",
+        "3-scratch-heredoc": f"cat > {p}/f.txt <<'EOF'\nhi\nEOF",
+        "3-scratch-heredoc-py-body": f"cat > {p}/probe.py <<'EOF'\nx = 1\nEOF",
+        "3-scratch-redirect-append": f"echo x >> {p}/log",
+        "3-scratch-python-writes-outside": f"python3 -c \"open('{p}/o.txt', 'w').write('x')\"",
+    }
+
+
+@pytest.mark.parametrize("name", list(_outside_witnesses(Path("/p"))))
+def test_a_witnessed_shape_is_not_denied_with_a_run_live_and_not_fired(undirected, outside, name) -> None:
+    root, _ = undirected
+    assert _run(root, _outside_witnesses(outside)[name]) is None, name
+
+
+@pytest.mark.parametrize("name", list(_outside_witnesses(Path("/p"))))
+def test_a_witnessed_shape_is_not_denied_beside_a_pending_sizing(pending_sizing, outside, name) -> None:
+    assert not _denied(_run(pending_sizing, _outside_witnesses(outside)[name])), name
+
+
+def test_the_outside_witnesses_are_denied_once_aimed_into_the_repo(undirected) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, "mkdir -p pkg && git show HEAD:a.py > pkg/base.py"))
+    assert _denied(_run(root, "cat > pkg/f.py <<'EOF'\nhi\nEOF"))
+
+
+def test_a_target_outside_the_repo_reaches_neither_the_deny_nor_the_budget(undirected, outside, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    seen: list = []
+    stray = projection.ShellWrite(str(outside / "stray.py"), None, False)
+    monkeypatch.setattr(projection, "shell_writes", lambda *a, **k: [stray])
+    monkeypatch.setattr(hook, "hand_write_deny", lambda *a, **k: seen.append("deny"))
+    monkeypatch.setattr(hook, "shell_write_budget", lambda *a, **k: seen.append("budget"))
+    assert _run(root, f"cat > {outside / 'stray.py'} <<'EOF'\nx = 1\nEOF") is None
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "print(open(os.path.join(d, 'a')).read())",
+        "print(json.load(open(p, 'r', encoding='utf-8')))",
+        "print(json.load(open(p, mode='rb')))",
+        "print(sorted(json.load(open(f)) for f in glob.glob('x')))",
+    ],
+)
+def test_a_read_mode_open_is_not_a_python_body_write(body) -> None:
+    assert not guard._PY_BODY_WRITE_RE.search(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "open(os.path.join(d, 'a'), 'w').write(x)",
+        "open(p, mode='a')",
+        "open(p, encoding='utf-8', mode='w')",
+        "json.dump(x, open(p, 'wb'))",
+        "open(p, 'r+')",
+    ],
+)
+def test_a_write_mode_open_is_still_a_python_body_write(body) -> None:
+    assert guard._PY_BODY_WRITE_RE.search(body)
+
+
+_BATON_REL = "state/handoffs/2026-12/2026-12-09-scaffold-fill.md"
+_RAW_BATON = "---\ntitle: PLACEHOLDER title\nsummary: PLACEHOLDER summary\n---\n\n## Context\n\n<!-- Replace with the context -->\n"
+_FILLED_BATON = "---\ntitle: Real title\nsummary: Real summary\n---\n\n## Context\n\nFilled.\n"
+
+
+def _record_handoff_apply(home: Path, root: Path, session: str, *, withheld: str | None, run: str = "a" * 32) -> None:
+    run_dir = home / "ceremony-runs" / run
+    run_dir.mkdir(parents=True)
+    request = {"phase": "apply", "session_id": session, "ceremony": "handoff", "repo_root": str(root)}
+    decision = {"commit_withheld": {"path": withheld, "reasons": ["summary is still the scaffold placeholder"]}} if withheld else {}
+    (run_dir / "request.json").write_text(_json.dumps(request), encoding="utf-8")
+    (run_dir / "result.json").write_text(_json.dumps({"decision_object": decision}), encoding="utf-8")
+
+
+@pytest.fixture
+def scaffolded(undirected, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+    root, sha = undirected
+    home = tmp_path / "settings-home"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    (root / _BATON_REL).parent.mkdir(parents=True)
+    (root / _BATON_REL).write_text(_RAW_BATON, encoding="utf-8")
+    _record_handoff_apply(home, root, SID, withheld=_BATON_REL)
+    return root, str(home)
+
+
+_FILL_PY = (
+    "python3 - <<'PY'\nfrom pathlib import Path\n"
+    "Path('" + _BATON_REL + "').write_text('Context: edit coordinator_core/foo.py and a.py next.')\nPY"
+)
+
+
+def test_a_shell_write_filling_the_ceremony_scaffolded_baton_is_admitted_under_a_live_run(scaffolded) -> None:
+    root, _ = scaffolded
+    assert _run(root, _FILL_PY) is None
+
+
+def test_the_same_fill_is_denied_with_no_ceremony_record(undirected, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "empty-home"))
+    (root / _BATON_REL).parent.mkdir(parents=True)
+    (root / _BATON_REL).write_text(_RAW_BATON, encoding="utf-8")
+    assert _denied(_run(root, _FILL_PY))
+
+
+def test_a_write_to_another_in_repo_path_in_the_same_session_is_still_denied(scaffolded) -> None:
+    root, _ = scaffolded
+    assert _denied(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "printf x > pkg/mod.py",
+        "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF",
+    ],
+)
+def test_a_mixed_command_with_an_owed_and_a_non_owed_target_stays_denied(scaffolded, extra) -> None:
+    root, _ = scaffolded
+    assert _denied(_run(root, f"printf done >> {_BATON_REL}\n{extra}"))
+
+
+def test_an_interpreter_body_writing_a_quoted_product_path_beside_the_baton_stays_denied(scaffolded) -> None:
+    root, _ = scaffolded
+    cmd = f"python3 - <<'PY'\nfrom pathlib import Path\nPath('{_BATON_REL}').write_text('x')\nPath('pkg/mod.py').write_text('y')\nPY"
+    assert _denied(_run(root, cmd))
+
+
+def test_a_filled_baton_is_no_longer_owed(scaffolded) -> None:
+    root, _ = scaffolded
+    assert _run(root, _FILL_PY) is None
+    (root / _BATON_REL).write_text(_FILLED_BATON, encoding="utf-8")
+    assert _denied(_run(root, _FILL_PY))
+
+
+@pytest.mark.parametrize("who", ["other-session", "other-ceremony", "other-repo"])
+def test_a_record_of_another_session_ceremony_or_repo_owes_nothing(scaffolded, tmp_path: Path, who) -> None:
+    root, home = scaffolded
+    run_dir = Path(home) / "ceremony-runs" / ("a" * 32)
+    request = _json.loads((run_dir / "request.json").read_text(encoding="utf-8"))
+    request.update({"other-session": {"session_id": "someone-else"}, "other-ceremony": {"ceremony": "pickup"}, "other-repo": {"repo_root": str(tmp_path / "elsewhere")}}[who])
+    (run_dir / "request.json").write_text(_json.dumps(request), encoding="utf-8")
+    assert _denied(_run(root, _FILL_PY))
+
+
+def test_the_owed_fill_passes_dispatch_and_a_non_owed_write_is_denied_through_dispatch(scaffolded) -> None:
+    root, _ = scaffolded
+    assert _decision(_dispatch_run(root, _FILL_PY)).get("permissionDecision") != "deny"
+    assert _decision(_dispatch_run(root, _heredoc(str(root / "pkg" / "mod.py")))).get("permissionDecision") == "deny"
+
+
+def test_apostrophes_in_an_earlier_heredoc_body_do_not_hide_a_later_interpreter_body_write() -> None:
+    from coordinator_core.bash_guards.guard_xs_lane_shell_write import _interpreter_body_write, _quoted_offsets
+
+    cmd = "cat <<EOF\nit's data, don't mask\nEOF\npython3 -c \"open('pkg/mod.py','w').write('x')\""
+    assert _interpreter_body_write(cmd)
+    flags = _quoted_offsets(cmd)
+    assert flags is not None and not flags[cmd.index("python3")]
+
+
+def test_an_interpreter_name_inside_a_heredoc_body_is_still_data() -> None:
+    from coordinator_core.bash_guards.guard_xs_lane_shell_write import _interpreter_body_write
+
+    assert not _interpreter_body_write("cat <<EOF\npython3 -c \"open('a','w').write('x')\"\nEOF")
+
+
+_WRITE_RUN = "warp-2026-12-09-git-path-write-set-and-xs-guard-read-813592-20261209T221820-1f7d7f"
+_LEG = f"state/warp/{_WRITE_RUN}/test-leg.json"
+_CD = "cd state/warp/run-shutil-fix && "
+_READ_BODIES = {
+    "json-load-open": f"import json; d = json.load(open('{_LEG}')); print(d)",
+    "open-r": f"print(open('{_LEG}', 'r').read())",
+    "pathlib-read-text": f"import pathlib; print(pathlib.Path('{_LEG}').read_text())",
+    "pathlib-open-r": f"import pathlib; print(pathlib.Path('{_LEG}').open('r').read())",
+}
+_PRODUCT = "pkg/mod.py"
+_WRITE_BODIES = {
+    "open-w": f"open('{_PRODUCT}', 'w').write('x')",
+    "open-a": f"open('{_PRODUCT}', 'a')",
+    "write-text": f"import pathlib; pathlib.Path('{_PRODUCT}').write_text('x')",
+}
+
+
+@pytest.mark.parametrize("prefix", ["", "cd . && ", _CD], ids=["bare", "compound", "cd-into-shutil-dir"])
+@pytest.mark.parametrize("name", list(_READ_BODIES))
+def test_a_read_only_python_c_of_a_run_artifact_passes_through_check(undirected, prefix, name) -> None:
+    root, _ = undirected
+    assert _run(root, f'{prefix}python3 -c "{_READ_BODIES[name]}"') is None
+
+
+@pytest.mark.parametrize("prefix", ["", "cd . && ", _CD], ids=["bare", "compound", "cd-into-shutil-dir"])
+@pytest.mark.parametrize("name", list(_WRITE_BODIES))
+def test_a_python_c_write_of_a_run_artifact_is_still_denied_through_check(undirected, prefix, name) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, f'{prefix}python3 -c "{_WRITE_BODIES[name]}"'))
+
+
+def test_a_write_marker_before_the_interpreter_is_not_its_body() -> None:
+    assert not guard._interpreter_body_write(_CD + "python3 -c \"import json; json.load(open('t.json'))\"")
+    assert not guard._interpreter_body_write("echo x.write_text(1) | python3 -c \"import sys; print(sys.stdin.read())\"")
+    assert guard._interpreter_body_write(_CD + "python3 -c \"open('t.json', 'w')\"")

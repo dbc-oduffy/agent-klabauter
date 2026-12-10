@@ -69,10 +69,17 @@ class _Round:
         self.sha = _git(self.source, "rev-parse", "HEAD")
         self.origin = origin
 
-    def run(self, *, no_publish: bool, named: bool = True) -> int:
+    def run(self, *, no_publish: bool, named: bool = True, dest_root: bool = False) -> int:
         tmp_path, monkeypatch = self.tmp_path, self.monkeypatch
         dest = tmp_path / "dest"
-        dest.mkdir()
+        self.real_roots = [str(self.source)]
+        if dest_root:
+            clone = tmp_path / "clone"
+            for repo in (dest, clone):
+                _REAL_RUN(["git", "clone", "-q", "-b", "main", str(self.origin), str(repo)], check=True, **_NC)
+                self.real_roots += [str(repo), os.path.realpath(repo)]
+        else:
+            dest.mkdir()
         ci_dir = dest / ".github" / "scripts"
         ci_dir.mkdir(parents=True)
         (ci_dir / "run-all-checks.py").write_text("", encoding="utf-8")
@@ -106,11 +113,11 @@ class _Round:
         monkeypatch.setattr(preflight, "check_source_published", _preflight)
         monkeypatch.setattr(preflight, "source_withholding", lambda *a, **k: preflight.Withholding())
 
-        source = str(self.source)
-
         def _real(cmd, kw) -> bool:
             argv = [str(c) for c in cmd]
-            at_source = str(kw.get("cwd") or "") == source or ("-C" in argv and argv[argv.index("-C") + 1] == source)
+            at_source = str(kw.get("cwd") or "") in self.real_roots or (
+                "-C" in argv and argv[argv.index("-C") + 1] in self.real_roots
+            )
             return bool(in_preflight) or at_source or str(self.origin) in argv
 
         def _run(cmd, *a, **kw):
@@ -170,6 +177,8 @@ class _Round:
             argv += ["--source-ref", self.sha]
         if no_publish:
             argv.append("--no-publish")
+        if dest_root:
+            argv += ["--dest-root", str(clone)]
         args = _mod._build_parser().parse_args(argv)
         with contextlib.redirect_stdout(io.StringIO()):
             return _mod._cmd_round(args)
@@ -221,3 +230,15 @@ def test_publishing_round_still_takes_the_slot_and_pushes_the_pin_ref(rnd: _Roun
     assert len(rnd.acquires) == 1
     assert rnd.locks_held_at_acquire == [1]
     assert any(c[-1].startswith(f"{rnd.sha}:refs/percolate/source-heads/") for c in rnd.pushes())
+
+
+def test_no_publish_named_source_dest_root_round_spawns_zero_push(rnd: _Round) -> None:
+    rc = rnd.run(no_publish=True, dest_root=True)
+    assert rc == _mod._EXIT_OK
+    assert rnd.pushes() == []
+    assert rnd.acquires == []
+    assert _git(rnd.source, "for-each-ref", "refs/percolate") == ""
+    assert _git(rnd.origin, "for-each-ref", "refs/percolate") == ""
+    child = [c for c in rnd.spawns if str(_mod._PUBLISH) in " ".join(c)]
+    assert child and "--no-publish" in child[0]
+    assert any("dest-root" in a for a in child[0])

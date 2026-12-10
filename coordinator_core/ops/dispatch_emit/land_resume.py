@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ask_spool import record
+from coordinator_core.ops.dispatch_emit.automatic_recovery_hold import automatic_recovery_held, repo_root_is_checkout
 
 QUEUE_DIRNAME = "land-resume"
 LOG_FILENAME = "land-resume.log"
@@ -42,6 +43,9 @@ CLAIM_STALE_SECS = 300.0
 OUTCOME_LANDED = "landed"
 OUTCOME_EXPIRED = "expired"
 OUTCOME_HANDED_OFF = "handed_off"
+PARKED_NOTE = "repo-root-missing"
+PARKED_HELD_NOTE = "automatic-recovery-held"
+PARKED_INVALID_NOTE = "repo-root-invalid"
 #: `next_action.kind` of the land call an expired green entry leaves on its run's halt marker.
 HANDOFF_KIND = "land"
 
@@ -251,8 +255,59 @@ def _reclaim_stale(root: Optional[Path], directory: Path, now: float) -> None:
         _log(root, run_id, "reclaimed", entry)
 
 
+def parked_reason(entry: dict, cache: Optional[dict] = None) -> Optional[str]:
+    """Why `entry` must not resume now, or None. `held` is a hold marker on its root; `PARKED_NOTE` a root that is
+    not a git checkout; `PARKED_INVALID_NOTE` a relative root. An empty root is None: the run id resolves it.
+    `cache` memoizes one answer per distinct root so a scan stats each root once."""
+    recorded = entry.get("repo_root")
+    if not isinstance(recorded, str) or not recorded:
+        return None
+    if cache is not None and recorded in cache:
+        return cache[recorded]
+    if not os.path.isabs(recorded):
+        reason: Optional[str] = PARKED_INVALID_NOTE
+    elif automatic_recovery_held(recorded):
+        reason = PARKED_HELD_NOTE
+    elif not repo_root_is_checkout(recorded):
+        reason = PARKED_NOTE
+    else:
+        reason = None
+    if cache is not None:
+        cache[recorded] = reason
+    return reason
+
+
+def _park_in_place(root: Optional[Path], run_id: str, src: Path, reason: str, now: float) -> None:
+    """Leave a parked entry pending and unresumed, logging `reason` once per `NOTICE_PERIOD_SECS`; it is claimable
+    again once the root returns. The notice rewrite runs under a claim so a concurrent bump is never overwritten,
+    and a failure is logged. Creates no directory under the root."""
+    dst = src.with_name(src.name[: -len(PENDING_SUFFIX)] + CLAIMED_SUFFIX)
+    try:
+        os.rename(src, dst)
+    except OSError:
+        return
+    try:
+        current = read_entry(dst)
+        if current is not None and now - float(current.get("last_notice_at", 0.0)) >= NOTICE_PERIOD_SECS:
+            current["last_notice_at"] = now
+            current.pop("requeued", None)
+            current.pop("claimed_by", None)
+            _write(dst, current)
+            _log(root, run_id, "held", current, reason)
+    except Exception as exc:  # noqa: BLE001 -- the entry is returned to pending below either way
+        _log(root, run_id, "held", None, "%s notice-failed=%s" % (reason, type(exc).__name__))
+    finally:
+        try:
+            os.replace(dst, src)
+        except OSError as exc:
+            _log(root, run_id, "held", None, "%s release-failed=%s" % (reason, type(exc).__name__))
+
+
 def next_due(root: Optional[Path], now: float) -> Optional[Path]:
     """Claim the oldest pending entry and return its claimed path; None when none is due.
+
+    An entry whose `repo_root` is held, relative or not a git checkout is parked: it stays pending, is never
+    expired or resumed while parked, and its aging resumes when the root returns.
 
     An expired entry is finished as `expired` (or `handed_off`, see `_hand_off_green`) and skipped.
     The empty-queue cost is one failed `listdir`. A claim is a rename, so only one drainer wins an entry."""
@@ -262,12 +317,18 @@ def next_due(root: Optional[Path], now: float) -> Optional[Path]:
         names = sorted(n for n in os.listdir(directory) if n.endswith(PENDING_SUFFIX))
     except OSError:
         return None
+    roots: dict = {}
     for name in names:
         run_id = name[: -len(PENDING_SUFFIX)]
         src = directory / name
         dst = directory / (run_id + CLAIMED_SUFFIX)
         entry = read_entry(src)
         if entry is None:
+            continue
+        parked = parked_reason(entry, roots)
+        if parked is not None:
+            if parked != PARKED_HELD_NOTE:
+                _park_in_place(root, run_id, src, parked, now)
             continue
         if expired(entry, now):
             try:

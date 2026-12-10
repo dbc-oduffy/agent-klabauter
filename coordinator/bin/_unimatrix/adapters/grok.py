@@ -744,6 +744,28 @@ def take_shown(home, session_id):
         _unlock_shown(fh)
 
 
+def take_shown_for_process(home, session_id):
+    """`take_shown` for `session_id` and every other session id the registry holds for the same pid, oldest first, joined by newlines; None when none had mail or a spool lock failed.
+
+    A resumed Grok process re-keys its session id while the listener keeps spooling under the first one."""
+    pid = None
+    rows = [r for r in _read_rows(home) if isinstance(r, dict) and isinstance(r.get("session_id"), str)]
+    for row in rows:
+        if row["session_id"] == session_id and type(row.get("pid")) is int:
+            pid = row["pid"]
+    ids = [r["session_id"] for r in rows if pid is not None and r.get("pid") == pid]
+    ids = [i for i in ids if i != session_id] + [session_id]
+    parts = []
+    for sid in ids:
+        try:
+            text = take_shown(home, sid)
+        except OSError:
+            return None
+        if text:
+            parts.append(text)
+    return "\n".join(parts) or None
+
+
 def serve_inbox(session_id, home=None):
     """Print one line per agent message. Blocks until the process is killed."""
     home = home or grok_home()

@@ -436,3 +436,18 @@ def test_write_all_waits_out_eagain_then_gives_up_on_a_stalled_peer(monkeypatch)
     monkeypatch.setattr(pb.time, "monotonic", lambda: next(clock))
     with pytest.raises(TimeoutError):
         pb._write_all(1, b"abc")
+
+
+HELD_DRIVER = DRIVER.replace("started = []", """import types
+fake = types.ModuleType("_unimatrix")
+fake.spawn_admission = types.SimpleNamespace(
+    admit_before_spawn=lambda key, peak: types.SimpleNamespace(admitted=False, reason="HOLD memory", key=key, peak_gib=peak))
+sys.modules["_unimatrix"] = fake
+started = []""")
+
+
+@POSIX
+def test_held_admission_returns_one_with_the_reason_and_starts_no_child():
+    _, seen, _ = _session(_child("pass"), driver=HELD_DRIVER)
+    assert b"not admitted: HOLD memory" in seen and b"CODE 1 STARTED 0" in seen
+    assert b"READY" not in seen

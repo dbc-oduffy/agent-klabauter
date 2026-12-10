@@ -284,6 +284,10 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         'registers "plan.reapprove_mechanical_tags"',
     ),
     (
+        "coordinator_core.ops.plan_reapprove_reviewed_body",
+        'registers "plan.reapprove_reviewed_body"',
+    ),
+    (
         "coordinator_core.ops.plan_record_residue_rulings",
         'registers "plan.record_residue_rulings"',
     ),
@@ -429,6 +433,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ),
     ("coordinator_core.session_ledger.aggregate_chain_loe", 'registers "session_ledger.aggregate_chain_loe"'),
     ("coordinator_core.ops.records_query", 'registers "records.query"'),
+    ("coordinator_core.ops.dag_ever_tracked_index", 'registers "dag.rebuild_ever_tracked_index"'),
     (
         "coordinator_core.ops.record_history",
         # KILLED (max 2062ms against the 2000ms bar); its sole caller was the CLI

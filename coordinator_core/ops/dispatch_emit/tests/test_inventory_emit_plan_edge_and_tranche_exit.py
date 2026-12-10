@@ -69,7 +69,7 @@ def _t1_files(tmp_path: Path) -> "dict[str, bytes]":
 
 def _mark_coded(tmp_path: Path, name: str, prefix: str, n: int) -> None:
     rows = [_chunk(f"{prefix}{k}", f"src/{prefix}{k}.py", disposition="coded") for k in range(n)]
-    (tmp_path / "docs" / "plans" / f"{name}.md").write_text(_plan_text(rows), encoding="utf-8")
+    (tmp_path / "docs" / "plans" / f"{name}.md").write_text(_plan_text(rows, name), encoding="utf-8")
 
 
 def _first_emit(tmp_path: Path) -> "tuple[Path, Path]":

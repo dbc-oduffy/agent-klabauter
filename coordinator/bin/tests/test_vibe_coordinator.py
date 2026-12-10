@@ -25,6 +25,29 @@ def vibe_home(tmp_path, monkeypatch):
     return home
 
 
+@pytest.fixture(autouse=True)
+def admitted(monkeypatch):
+    """Admit every launch without reading or reserving the real box memory."""
+    monkeypatch.syspath_prepend(str(BIN.parent))
+    from _unimatrix import spawn_admission
+
+    monkeypatch.setattr(spawn_admission, "admit_before_spawn",
+                        lambda key, peak: spawn_admission.Admission(True, "ADMIT %s" % key, key, peak))
+    monkeypatch.setattr(spawn_admission, "register_spawn", lambda admission, child: None)
+    monkeypatch.setattr(spawn_admission, "release_spawn", lambda admission, child: None)
+    return spawn_admission
+
+
+def test_a_held_admission_prints_the_reason_and_launches_nothing(monkeypatch, admitted, capsys):
+    monkeypatch.setattr(admitted, "admit_before_spawn",
+                        lambda key, peak: admitted.Admission(False, "HOLD %s: test" % key, key, peak))
+    ran = []
+    monkeypatch.setattr(vc.os, "execvp", lambda f, argv: ran.append(argv))
+    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: ran.append(argv))
+    assert vc.exec_vibe(["vibe"]) == 1
+    assert ran == [] and "not admitted: HOLD vibe-coordinator-session" in capsys.readouterr().err
+
+
 _REAL_MINT_SESSION = vc._mint_session
 
 
@@ -630,3 +653,30 @@ def test_interactive_stamp_reaches_the_execvp_arm_environment(monkeypatch):
 def test_coordinator_vibe_alias_delegates():
     assert ALIAS.is_file()
     assert "vibe-coordinator.py" in ALIAS.read_text(encoding="utf-8")
+
+
+def test_adapter_launch_held_admission_raises_and_spawns_nothing(admitted, monkeypatch, tmp_path):
+    import subprocess
+
+    from _unimatrix.adapters import vibe as adapter
+
+    monkeypatch.setattr(admitted, "admit_before_spawn",
+                        lambda key, peak: admitted.Admission(False, "HOLD memory", key, peak))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("spawned despite a held admission"))
+    with pytest.raises(OSError, match="not admitted: HOLD memory"):
+        adapter._launch(["vibe"], tmp_path / "w.log")
+
+
+def test_adapter_launch_admitted_registers_the_child(admitted, monkeypatch, tmp_path):
+    import subprocess
+
+    from _unimatrix.adapters import vibe as adapter
+
+    registered = []
+
+    class Child:
+        pid = 77
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: Child())
+    monkeypatch.setattr(admitted, "register_spawn", lambda admission, child: registered.append(child.pid))
+    assert adapter._launch(["vibe"], tmp_path / "w.log") == 77 and registered == [77]

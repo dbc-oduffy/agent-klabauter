@@ -856,10 +856,20 @@ def _spawn_follower(session_id: str) -> None:
     if sys.platform == "win32" and not _has_console():
         return
     host = _host_pid()
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    from _unimatrix import spawn_admission
+
+    admission = spawn_admission.admit_before_spawn("muse-coordinator-row-follower", 0.25)
+    if not admission.admitted:
+        print(f"muse-coordinator: row follower not admitted: {admission.reason}", file=sys.stderr)
+        return
+    follower = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), ROW_FOLLOW_FLAG, session_id,
                       *([str(host)] if host is not None else [])],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      close_fds=True, creationflags=flags)  # popup-intentional-last-resort: win32 follower must share the muse console
+    spawn_admission.register_spawn(admission, follower)
 
 
 def _open_terminal() -> int:

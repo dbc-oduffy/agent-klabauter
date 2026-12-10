@@ -25,7 +25,7 @@ fails outright, which is the whole argument upstream's #7280 already made.
 
 Usage:
     check-doctrine-citations.py --corpus <dir> [--corpus <dir> ...]
-        [--tree NAME=PATH ...] [--no-default-trees]
+        [--tree NAME=PATH ...] [--no-default-trees] [--all]
         [--consumer-root PATH] [--plugin-root PATH]
 
 Exit 0: every citation found resolved to exactly one tree (or none were
@@ -53,7 +53,12 @@ in the summary line so the exclusion stays visible.
 
 Negative-spec: does NOT spawn a subprocess per citation or per file (a single
 `os.walk` + in-process regex scan of the corpus, and at most one
-`resolve-repo-path.py` subprocess call per default tree, memoized). Does NOT
+`resolve-repo-path.py` subprocess call per default tree, memoized; with no
+`--corpus` the scan is the changed set (modified against HEAD plus
+untracked, non-ignored `.md`/`.template` files) from one `git status` call;
+`--all` sweeps the whole repo, pruning wholly git-ignored directories via one
+`git ls-files` call, as a background bulk job outside the per-process bar;
+an explicit `--corpus` is scanned in full and never pruned). Does NOT
 infer a winner when a bare citation resolves in more than one tree — it
 reports both and exits non-zero. Does NOT silently skip a citation that
 matches the scan pattern but sits in a fenced code block or comment; scope is
@@ -125,6 +130,7 @@ import importlib.util
 import os
 import re
 import sys
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -144,7 +150,9 @@ _PREFIX_TREE_MAP: dict[str, str] = {
 }
 
 _CITATION_RE = re.compile(
-    r"""(?P<prefix>coordinator/|~/\.claude/|\$\{CLAUDE_PLUGIN_ROOT\}/|\.\./\.\./|(?:^|(?<=\s))/)?
+    r"""(?P<remote_blob>https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[0-9a-fA-F]{40}/[^\s\)\]"'<>]+)
+        |
+        (?P<prefix>coordinator/|~/\.claude/|\$\{CLAUDE_PLUGIN_ROOT\}/|\.\./\.\./|(?:^|(?<=\s))/)?
         (?P<core>(?<![\w-])(?:docs/(?:wiki|decisions|plans|problems|research)|snippets|pipelines|templates)/[^\s\)\]"'<>]+\.md)
         (?!\.?[A-Za-z0-9])
     """,
@@ -157,10 +165,9 @@ _CITATION_RE = re.compile(
 # `<other-placeholder>` form, a `}` boundary of an unrecognized variable
 # expansion, any punctuation) gets silently mis-captured as a deliberate
 # absolute-path anchor. That is the SAME misparse class the
-# CLAUDE_PLUGIN_ROOT-prefix fix corrects, generalized: `<resolved-engine-root>/
-# docs/wiki/install-playbook-rationale/uninstall-agentic-judgment.md` (coordinator/commands/uninstall.md)
-# is not an anchored citation -- `<resolved-engine-root>` is not a recognized
-# anchor prefix -- yet without this gate its trailing "/" resolved cleanly
+# CLAUDE_PLUGIN_ROOT-prefix fix corrects, generalized: an unrecognized
+# `<resolved-engine-root>` placeholder followed by "/" and a docs path is not an
+# anchored citation, yet without this gate its trailing "/" resolved cleanly
 # against the agent-klabauter default tree and the citation was silently never
 # reported as unanchored.
 
@@ -301,13 +308,94 @@ def _is_test_fixture_dir(dir_path: str) -> bool:
     return os.path.basename(parent) == "tests"
 
 
-def _iter_corpus_files(corpus_dirs: list[str]):
+def _load_run_git() -> Callable[..., object]:
+    """invariant: raises ImportError when no engine resolves; callers decide their own degraded outcome."""
+    try:
+        from coordinator_core.git.run import run_git
+    except ImportError:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from coordinator_core.git.run import run_git
+    return run_git
+
+
+def _git_ignored_dirs(corpus_dir: str) -> set[str]:
+    """Wholly git-ignored directories under `corpus_dir`, as paths joined onto
+    `corpus_dir` exactly the way `os.walk` joins them. One `git ls-files`
+    spawn; any failure (no git, not a work tree) yields an empty set, so the
+    walk degrades to scanning everything rather than skipping silently."""
+    try:
+        proc = _load_run_git()(
+            ["--no-optional-locks", "-C", corpus_dir, "ls-files", "-z",
+             "--others", "--ignored", "--exclude-standard", "--directory"],
+            binary=True,
+        )
+    except ImportError:
+        return set()
+    if proc.returncode != 0:
+        return set()
+    ignored: set[str] = set()
+    for entry in proc.stdout_bytes.decode("utf-8", errors="replace").split("\0"):
+        if entry.endswith("/"):
+            ignored.add(os.path.join(corpus_dir, entry.rstrip("/")))
+    return ignored
+
+
+def _changed_corpus_files(repo_root: str) -> list[str]:
+    """invariant: raises OSError when git cannot answer, so the caller refuses
+    rather than reporting a false clean. Porcelain paths are toplevel-relative,
+    so they are joined to the toplevel, not to `repo_root`."""
+    try:
+        run_git = _load_run_git()
+    except ImportError as exc:
+        raise OSError(f"engine git runner unavailable: {exc}") from exc
+    proc = run_git(
+        ["--no-optional-locks", "-C", repo_root, "status", "--porcelain", "-z",
+         "--untracked-files=all", "--no-renames", "--", "*.md", "*.template"],
+        binary=True,
+    )
+    if proc.returncode != 0:
+        raise OSError(f"git status failed (exit {proc.returncode}) under {repo_root!r}")
+    top = run_git(["--no-optional-locks", "-C", repo_root, "rev-parse", "--show-toplevel"])
+    toplevel = top.stdout.strip()
+    if top.returncode != 0 or not toplevel:
+        raise OSError(f"git rev-parse --show-toplevel failed under {repo_root!r}")
+    root_abs = os.path.realpath(repo_root)
+    paths: list[str] = []
+    for entry in proc.stdout_bytes.decode("utf-8", errors="replace").split("\0"):
+        if len(entry) < 4:
+            continue
+        rel = entry[3:]
+        if not (rel.endswith(".md") or rel.endswith(".template")):
+            continue
+        full = os.path.join(toplevel, rel)
+        if os.path.commonpath([root_abs, os.path.realpath(full)]) != root_abs:
+            continue
+        parts = rel.split("/")
+        if any(_is_test_fixture_dir("/".join(parts[:i])) for i in range(1, len(parts))):
+            continue
+        if not os.path.isfile(full):
+            continue
+        paths.append(full)
+    return sorted(paths)
+
+
+def _iter_corpus_files(corpus_dirs: list[str], prune_ignored: bool = False) -> Iterator[str]:
+    """Yields `*.md`/`*.template` files under each corpus dir. With
+    `prune_ignored`, wholly git-ignored directories (scratch, run state) are
+    not descended into."""
     for corpus_dir in corpus_dirs:
+        ignored = _git_ignored_dirs(corpus_dir) if prune_ignored else set()
         for root, dirs, files in os.walk(corpus_dir):
             if _is_test_fixture_dir(root):
                 dirs[:] = []
                 continue
-            dirs[:] = [d for d in dirs if not _is_test_fixture_dir(os.path.join(root, d))]
+            dirs[:] = [
+                d for d in dirs
+                if not _is_test_fixture_dir(os.path.join(root, d))
+                and os.path.join(root, d) not in ignored
+            ]
             for name in files:
                 if name.endswith(".md") or name.endswith(".template"):
                     yield os.path.join(root, name)
@@ -340,7 +428,11 @@ def _extract_citations(path: str) -> tuple[list[Citation], int]:
     except OSError:
         return citations, excluded
     for line_no, line in enumerate(lines, start=1):
+        if ".md" not in line:
+            continue
         for match in _CITATION_RE.finditer(line):
+            if match.group("remote_blob") is not None:
+                continue
             prefix = match.group("prefix") or ""
             core = match.group("core")
             key = (line_no, prefix, core)
@@ -405,7 +497,21 @@ def _resolves_cwd_independently(citation: Citation) -> bool:
     return citation.prefix in _CWD_INDEPENDENT_PREFIXES
 
 
+_ISFILE_CACHE: dict[str, bool] = {}
+
+
+def _isfile(path: str) -> bool:
+    """invariant: memoized per public call; `run()` and each public resolver
+    clear the cache on entry, so a file created between two calls in one
+    process is never read stale."""
+    result = _ISFILE_CACHE.get(path)
+    if result is None:
+        result = _ISFILE_CACHE[path] = os.path.isfile(path)
+    return result
+
+
 def find_unanchored(citations: list[Citation], tree_roots: dict[str, str]) -> list[Finding]:
+    _ISFILE_CACHE.clear()
     findings: list[Finding] = []
     for citation in citations:
         if _is_anchored(citation):
@@ -413,7 +519,7 @@ def find_unanchored(citations: list[Citation], tree_roots: dict[str, str]) -> li
         matches = [
             tree_name
             for tree_name, root in tree_roots.items()
-            if os.path.isfile(os.path.join(root, citation.core_path))
+            if _isfile(os.path.join(root, citation.core_path))
         ]
         findings.append(Finding(citation, "unanchored", sorted(matches)))
     return findings
@@ -425,6 +531,7 @@ def resolve_citations(citations: list[Citation], tree_roots: dict[str, str]) -> 
     no prefix is skipped here entirely -- it is `find_unanchored`'s to
     report, not this function's, so an unanchored citation is never
     double-reported under both reasons."""
+    _ISFILE_CACHE.clear()
     findings: list[Finding] = []
     for citation in citations:
         if not citation.prefix:
@@ -432,7 +539,7 @@ def resolve_citations(citations: list[Citation], tree_roots: dict[str, str]) -> 
         mapped_tree = _tree_for_prefix(citation.prefix)
         if mapped_tree is not None:
             root = tree_roots.get(mapped_tree)
-            exists = bool(root) and os.path.isfile(os.path.join(root, citation.core_path))
+            exists = bool(root) and _isfile(os.path.join(root, citation.core_path))
             if not exists:
                 findings.append(Finding(citation, "unresolvable", [mapped_tree]))
             continue
@@ -440,7 +547,7 @@ def resolve_citations(citations: list[Citation], tree_roots: dict[str, str]) -> 
         matches = [
             tree_name
             for tree_name, root in tree_roots.items()
-            if os.path.isfile(os.path.join(root, citation.core_path))
+            if _isfile(os.path.join(root, citation.core_path))
         ]
         if not matches:
             findings.append(Finding(citation, "unresolvable", list(tree_roots)))
@@ -488,16 +595,17 @@ def find_dead_from_consumer(citations: list[Citation], tree_roots: dict[str, str
     resolves relative to a citing file's own directory, so there is no
     correct join to perform; skipping the literal check is the safe read,
     not a coincidental one."""
+    _ISFILE_CACHE.clear()
     findings: list[Finding] = []
     content_roots = {name: tree_roots[name] for name in _DOE_TREE_NAMES if tree_roots.get(name)}
     for citation in citations:
         if _resolves_cwd_independently(citation):
             continue
         literal_path = citation.prefix + citation.core_path
-        if not _contains_dotdot_segment(literal_path) and os.path.isfile(os.path.join(consumer_root, literal_path)):
+        if not _contains_dotdot_segment(literal_path) and _isfile(os.path.join(consumer_root, literal_path)):
             continue
         doe_matches = [
-            tree_name for tree_name, root in content_roots.items() if os.path.isfile(os.path.join(root, citation.core_path))
+            tree_name for tree_name, root in content_roots.items() if _isfile(os.path.join(root, citation.core_path))
         ]
         if doe_matches:
             findings.append(Finding(citation, "dead-from-consumer", sorted(doe_matches)))
@@ -525,6 +633,8 @@ def run(
     use_default_trees: bool,
     consumer_root: str | None = None,
     plugin_root: str | None = None,
+    prune_ignored: bool = False,
+    changed_only: bool = False,
 ) -> tuple[int, list[str], int, int]:
     """Returns (exit_code, finding_lines, illustrative_excluded_count,
     unresolved_default_tree_count).
@@ -551,6 +661,7 @@ def run(
     `--consumer-root` leg (`find_dead_from_consumer`) is untouched by this
     split -- it already answers a literal-text question, not an existence
     question, so the anchoring rule does not apply there."""
+    _ISFILE_CACHE.clear()
     tree_roots: dict[str, str] = {}
     default_tree_failures: list[tuple[str, str]] = []
     if use_default_trees:
@@ -575,7 +686,14 @@ def run(
 
     citations: list[Citation] = []
     excluded_total = 0
-    for path in _iter_corpus_files(corpus_dirs):
+    if changed_only:
+        try:
+            corpus_files = _changed_corpus_files(corpus_dirs[0])
+        except OSError as exc:
+            return 2, [f"changed-set scan refused: {exc} — nothing was scanned"], 0, len(unresolved_defaults)
+    else:
+        corpus_files = _iter_corpus_files(corpus_dirs, prune_ignored=prune_ignored)
+    for path in corpus_files:
         file_citations, file_excluded = _extract_citations(path)
         citations.extend(file_citations)
         excluded_total += file_excluded
@@ -631,8 +749,20 @@ def main(argv: list[str]) -> int:
             "necessarily the repo root -- see the module docstring's plugin-root gotcha."
         ),
     )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help=(
+            "Sweep the whole repo (git-ignored directories pruned) instead of the "
+            "changed set. A background bulk job, outside the per-process bar; "
+            "never run it by default or on a hot path."
+        ),
+    )
     args = parser.parse_args(argv[1:])
 
+    if args.all and args.corpus:
+        print("check-doctrine-citations.py: --all and --corpus are mutually exclusive", file=sys.stderr)
+        return 2
     corpus_dirs = args.corpus or [_REPO_ROOT]
     try:
         tree_overrides = _parse_tree_overrides(args.tree)
@@ -654,6 +784,8 @@ def main(argv: list[str]) -> int:
         use_default_trees=not args.no_default_trees,
         consumer_root=args.consumer_root,
         plugin_root=args.plugin_root,
+        prune_ignored=args.all,
+        changed_only=not args.corpus and not args.all,
     )
     for line in lines:
         print(line, file=sys.stderr)

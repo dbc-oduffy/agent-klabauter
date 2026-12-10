@@ -87,17 +87,24 @@ def test_witness_sizing_refire_stays_under_the_cap_minus_slack(_witness_root, _p
 
 
 @pytest.mark.skipif(not (_ENGINE_ROOT / _WITNESS_SIZING).is_file(), reason="witness sizing is not in this tree")
-def test_witness_sizing_composed_without_a_sink_is_refused_over_the_cap(_witness_root, _production_inputs):
-    """The control that pins staging as what keeps the mint under the cap: the same compose with no sink refuses."""
+def test_witness_sizing_composed_without_a_sink_is_refused_over_the_cap(_witness_root, _production_inputs, monkeypatch):
+    """The control that pins staging as what keeps the mint under the cap: the same compose with no sink refuses at a cap the staged mint meets."""
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
 
+    staged = compose_size_probe.measure_sizing_refire(str(_witness_root), _WITNESS_SIZING)
+    assert staged["refused"] is False
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", staged["total_bytes"] + _SLACK)
     fragment, schemas = _load_review_inputs("plan")
-    with pytest.raises(ask_compose.AskComposeRefused, match=r"-byte cap"):
-        ask_compose.compose_ask_script(
-            repo_root=str(_witness_root), prompt=None, sizing_rel=_WITNESS_SIZING, run_id="probe-unstaged-control",
-            session_id=None, in_run_commit=True, review_roster_fragment=fragment, review_stage_schemas=schemas,
-            plan_blitz_args=compose_size_probe._mint_plan_blitz_args(str(_witness_root), _WITNESS_SIZING),
-        )
+    token = emit._HEADLESS_RUNNER.set(False)
+    try:
+        with pytest.raises(ask_compose.AskComposeRefused, match=r"-byte cap"):
+            ask_compose.compose_ask_script(
+                repo_root=str(_witness_root), prompt=None, sizing_rel=_WITNESS_SIZING, run_id="probe-unstaged-control",
+                session_id=None, in_run_commit=True, review_roster_fragment=fragment, review_stage_schemas=schemas,
+                plan_blitz_args=compose_size_probe._mint_plan_blitz_args(str(_witness_root), _WITNESS_SIZING),
+            )
+    finally:
+        emit._HEADLESS_RUNNER.reset(token)
 
 
 def test_resume_mint_arm_of_a_nine_row_m_plus_plan_is_under_the_cap_minus_slack(tmp_path, _production_inputs, _spied_compose):
@@ -171,3 +178,56 @@ def test_accumulated_revise_notes_are_staged_not_inlined(tmp_path, _production_i
     assert "marker-30-prose" not in script
     assert len(script.encode("utf-8")) <= emit._WORKFLOW_SCRIPT_BYTE_CAP - _SLACK
     assert len(script.encode("utf-8")) - len(bare.encode("utf-8")) < 40_000
+
+
+def test_refire_probe_ranks_the_body_and_splits_the_other_body_lines_pool_by_source(tmp_path, _production_inputs):
+    """`components` ranks the lifted-cap body largest first; `by_source` splits `other body lines` by `pool_source`."""
+    from coordinator_core.ops.dispatch_emit import compose_size
+
+    _write_sizing(tmp_path)
+    out = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL)
+    sizes = [c["bytes"] for c in out["components"]]
+    names = [c["name"] for c in out["components"]]
+    assert sizes == sorted(sizes, reverse=True) and "meta block" in names
+    assert not any(n.startswith(compose_size.POOL_SOURCE_PREFIX) for n in names)
+    pool = next(c["bytes"] for c in out["components"] if c["name"] == compose_size.POOL_NAME)
+    assert out["by_source"] and sum(out["by_source"].values()) in range(pool - len(out["by_source"]), pool + 1)
+
+
+def test_refire_probe_reports_whether_the_delivered_script_starts(tmp_path, _production_inputs):
+    """`starts` is `node --check` of the delivered script: True for a composed mint, None when refused, and False for a broken script."""
+    import shutil
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not on PATH")
+    _write_sizing(tmp_path)
+    out = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL)
+    assert out["refused"] is False and out["starts"] is True
+    assert compose_size_probe._script_starts("const a = ;") is False
+    assert compose_size_probe._script_starts("export const meta={};\nreturn await 1;\n") is True
+    assert compose_size_probe._script_starts(None) is None
+
+
+def test_refire_probe_shows_the_other_body_lines_pool_is_composer_code_not_plan_inflation(tmp_path, _production_inputs):
+    """The sizing's pool matches a bare ask's pool within 2%, and `pool_top` lists pooled lines (each at most 4096 bytes) largest first."""
+    from coordinator_core.ops.dispatch_emit import compose_size
+
+    _write_sizing(tmp_path)
+    out = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL)
+    pool = next(c["bytes"] for c in out["components"] if c["name"] == compose_size.POOL_NAME)
+    assert out["pool_bare_bytes"] and abs(pool - out["pool_bare_bytes"]) <= 0.02 * pool
+    sizes = [t["bytes"] for t in out["pool_top"]]
+    assert sizes and sizes == sorted(sizes, reverse=True) and sizes[0] <= compose_size_probe._POOL_LINE_BYTE_CAP
+    assert all(t["source"] and t["head"] for t in out["pool_top"])
+
+
+def test_refire_probe_reports_whether_a_recorded_witness_total_is_reproduced(tmp_path, _production_inputs):
+    """A witness total far above the compose is `reproduced: false` with its gap; one equal to the last-floor compose is reproduced; none reports no witness."""
+    _write_sizing(tmp_path)
+    none = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL)
+    last = none["last_floor_total_bytes"]
+    assert none["witness"] is None and last
+    far = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL, witness_bytes=last + 200_000)
+    assert far["witness"] == {"bytes": last + 200_000, "gap_bytes": 200_000, "reproduced": False}
+    same = compose_size_probe.measure_sizing_refire(str(tmp_path), _SIZING_REL, witness_bytes=last)
+    assert same["witness"] == {"bytes": last, "gap_bytes": 0, "reproduced": True}

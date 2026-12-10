@@ -190,3 +190,38 @@ def test_other_zero_runs_still_refuse(tmp_path, monkeypatch, result):
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is False and "foreign_dependency" not in out
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+
+
+def test_spawn_detached_refused_admission_launches_nothing(tmp_path, monkeypatch):
+    import subprocess
+
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+    from coordinator_core.ops.ceremony import detached_spawn as ds
+
+    monkeypatch.setattr(ds, "_resolve_python_exe", lambda: "python")
+    monkeypatch.setattr(hcc, "admit_before_spawn", lambda key, peak: hcc.SpawnAdmission(False, "HOLD", key, peak))
+
+    def boom(*a, **kw):
+        raise AssertionError("spawned despite a held admission")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    assert ledger_stale_rerun._spawn_detached(tmp_path, tmp_path, RUN, ["pkg/mod.py"]) is False
+
+
+def test_spawn_detached_admitted_registers_the_child_pid(tmp_path, monkeypatch):
+    import subprocess
+
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+    from coordinator_core.ops.ceremony import detached_spawn as ds
+
+    registered = []
+    monkeypatch.setattr(ds, "_resolve_python_exe", lambda: "python")
+    monkeypatch.setattr(hcc, "admit_before_spawn", lambda key, peak: hcc.SpawnAdmission(True, "ADMIT", key, peak))
+    monkeypatch.setattr(hcc, "register_spawn", lambda key, peak, pid: registered.append((key, pid)))
+
+    class Child:
+        pid = 4242
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: Child())
+    assert ledger_stale_rerun._spawn_detached(tmp_path, tmp_path, RUN, ["pkg/mod.py"]) is True
+    assert registered == [("ledger-stale-rerun-pytest", 4242)]

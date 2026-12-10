@@ -19,6 +19,7 @@ from coordinator_core.ops.dispatch_emit import (
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_RUNNING, parent_record_rel, status_rel
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.dispatch_emit.tests.test_recovery_admission import (
     FAILURES, _event, _run_fixture_command, _wait_for_observations,
 )
@@ -50,7 +51,7 @@ def _limit_turn() -> str:
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
     (root / "state" / "sizings").mkdir(parents=True)
     managed, legacy = tmp_path / "managed", tmp_path / "legacy"
     managed.mkdir()
@@ -130,7 +131,10 @@ def test_reserved_run_site_still_refuses_while_a_leg_is_not_on_the_limit(repo):
         (wf / name).write_text(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="already working"):
         op._dispatch_emit({"ask": True, "sizing_path": REL, "reserved_run_id": RUN}, repo_root=repo)
-    assert halted_run.read_strict(record_dir(repo, RUN)) is None
+    # `op._record_failed_emit` records a refused announced emit as a `run_failed` halt.
+    marker = halted_run.read_strict(record_dir(repo, RUN))
+    assert marker["halted"] == "run_failed" and marker["status"] == "halted"
+    assert "already working" in marker["reason"]
 
 
 def test_quota_only_warm_recovery_needs_driver_release_and_correlated_clearance(repo, monkeypatch):

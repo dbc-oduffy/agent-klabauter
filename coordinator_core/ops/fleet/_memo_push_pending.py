@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.ops.fleet._memo_anchor import PIN_REF_PREFIX
 from coordinator_core.ops.fleet._outbox_enum import outbox_dir
 
 PENDING_LEAF = "push-pending"
@@ -177,6 +178,206 @@ def bump_attempt(record: dict, error: str) -> Optional[dict]:
     _write_atomic(target, row)
     row[RECORD_PATH_KEY] = str(target)
     return row
+
+
+STATE_DELIVERED_REMOTE = "delivered_remote_verified"
+STATE_LOCAL_PINNED = "local_pinned_remote_unconfirmed"
+STATE_UNDELIVERED = "undelivered"
+
+_LEGACY_HOME_NAME = ".coordinator-claude-settings"
+_PIN_REF_PREFIX = PIN_REF_PREFIX
+
+
+def _norm(path: object) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def resolve_receiver_root(root: object) -> Path:
+    """Map a receiver root under the retired settings home to the same path under the current home.
+
+    Changes `root` only when it lies under `<base>/.coordinator-claude-settings`
+    and the current home (`COORDINATOR_SETTINGS_HOME`, else
+    `<base>/<settings_home_basename()>`) exists; otherwise returns it unchanged.
+    """
+    from coordinator_core._settings_home import settings_home_basename
+
+    original = Path(str(root))
+    base = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")
+    legacy = _norm(os.path.join(base, _LEGACY_HOME_NAME))
+    default_current = os.path.join(base, settings_home_basename())
+    current = os.environ.get("COORDINATOR_SETTINGS_HOME") or default_current
+    if _norm(current) == legacy:
+        current = default_current
+    if not os.path.isdir(current):
+        return original
+    norm_root = _norm(original)
+    if norm_root != legacy and not norm_root.startswith(legacy + os.sep):
+        return original
+    rel = os.path.relpath(norm_root, legacy)
+    return Path(current) if rel == "." else Path(current) / rel
+
+
+def default_remote_tip_reader(receiver_root: object, remote: str, branch: str) -> Optional[str]:
+    """The local `refs/remotes/<remote>/<branch>` tip at `receiver_root`; reads refs only, never fetches."""
+    from coordinator_core.git import git_objects
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    if not branch:
+        return None
+    try:
+        common = resolve_git_common_dir(receiver_root)
+        return git_objects.read_ref_loose_or_packed(common, f"refs/remotes/{remote}/{branch}")
+    except (OSError, ValueError):
+        return None
+
+
+def classify_pending(record: dict, *, remote_tip_reader=default_remote_tip_reader) -> dict:
+    """Classify `record` as `{state, receiver_root, reason, retired_receiver_root, remote_tip}`; reads local refs and objects only.
+
+    Pinned means `refs/coordinator/inbox-pin/<commit_sha>` at the resolved root
+    equals `commit_sha`. Remote-verified means the record's `path` is in the tree
+    of the tip `remote_tip_reader(root, remote, branch)` returns. Pinned and
+    verified is `STATE_DELIVERED_REMOTE`; pinned alone is `STATE_LOCAL_PINNED`;
+    anything else is `STATE_UNDELIVERED` with the reason. Never fetches or pushes.
+    """
+    from coordinator_core.git import git_objects
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.fleet import _upstream_delivery
+
+    root = resolve_receiver_root(record["receiver_root"])
+    commit_sha = str(record["commit_sha"])
+    stored = str(record.get("receiver_root", ""))
+    out = {
+        "state": STATE_UNDELIVERED,
+        "receiver_root": str(root),
+        "reason": "",
+        "retired_receiver_root": stored if _norm(root) != _norm(stored) else None,
+        "remote_tip": None,
+    }
+    pinned = False
+    try:
+        common = resolve_git_common_dir(root)
+        pinned = git_objects.read_ref_loose_or_packed(common, _PIN_REF_PREFIX + commit_sha) == commit_sha
+    except (OSError, ValueError):
+        pass
+    if not pinned:
+        out["reason"] = f"no {_PIN_REF_PREFIX}{commit_sha} pin at {root}"
+        return out
+    out["state"] = STATE_LOCAL_PINNED
+    remote, branch = str(record["remote"]), str(record["branch"])
+    tip = remote_tip_reader(root, remote, branch)
+    out["remote_tip"] = tip or None
+    if not tip:
+        out["reason"] = f"pinned locally; no refs/remotes/{remote}/{branch} tip to verify against"
+        return out
+    present = _upstream_delivery.path_in_tree(root, tip, str(record["path"]))
+    if present is True:
+        out["state"] = STATE_DELIVERED_REMOTE
+        out["reason"] = f"{record['path']} is in {remote}/{branch} at {tip}"
+    elif present is None:
+        out["reason"] = f"pinned locally; tree of {remote}/{branch} at {tip} is unreadable"
+    else:
+        out["reason"] = f"pinned locally; {record['path']} is absent from {remote}/{branch} at {tip}"
+    return out
+
+
+def set_state(record: dict, state: str, reason: str, receiver_root: object) -> Optional[dict]:
+    """Rewrite `record`'s file with `state`, `state_reason` and `receiver_root`; atomic.
+
+    `record` must come from `list_pending`. When `receiver_root` differs from the
+    stored one, the stored one is kept as `retired_receiver_root`. Writes nothing
+    and returns the row as given when all three already match. Returns the
+    updated row, or `None` when the file is gone (never resurrected).
+    """
+    location = record.get(RECORD_PATH_KEY)
+    if not location:
+        raise ValueError("record has no record_path; take it from list_pending")
+    target = Path(location)
+    if not target.exists():
+        return None
+    row = {k: v for k, v in record.items() if k != RECORD_PATH_KEY}
+    new_root = str(receiver_root)
+    if (
+        row.get("state") == state
+        and row.get("state_reason") == str(reason)
+        and _norm(new_root) == _norm(row.get("receiver_root", ""))
+    ):
+        return dict(record)
+    if _norm(new_root) != _norm(row.get("receiver_root", "")):
+        row.setdefault("retired_receiver_root", row.get("receiver_root"))
+    row["receiver_root"] = new_root
+    row["state"] = state
+    row["state_reason"] = str(reason)
+    _write_atomic(target, row)
+    row[RECORD_PATH_KEY] = str(target)
+    return row
+
+
+RETIRED_LEAF = "push-retired"
+
+
+def retired_dir(worktree: object) -> Path:
+    """The `push-retired/` receipt directory of the sender outbox rooted at `worktree`."""
+    return outbox_dir(Path(str(worktree))) / RETIRED_LEAF
+
+
+def _pinned_blob(receiver_root: object, commit_sha: str, rel_path: str) -> Optional[str]:
+    """The blob sha of `rel_path` in `commit_sha`'s tree at `receiver_root`; `None` when unreadable."""
+    from coordinator_core.git import git_state
+
+    try:
+        info = git_state.read_commit(Path(str(receiver_root)), commit_sha)
+        if info is None:
+            return None
+        normalized = rel_path.replace("\\", "/").strip("/")
+        spine = git_state.read_tree_spine(Path(str(receiver_root)), [normalized], root_tree_sha=info.tree)
+        if spine is None:
+            return None
+        parent_dir, _, leaf = normalized.rpartition("/")
+        entry = spine.get(parent_dir, {}).get(leaf)
+        return entry[1] if entry else None
+    except (OSError, ValueError):
+        return None
+
+
+def retire_with_receipt(worktree: object, record: dict, verdict: dict, *, now: Optional[float] = None) -> Optional[Path]:
+    """Retire a row addressed to a retired root whose commit is pinned at the current home.
+
+    Writes `push-retired/<commit_sha>.json` naming the local pin (commit and
+    blob), the open remote item (remote, branch, tip, reason), the retired root
+    and the current `receiver_root`, then removes the row. Returns the receipt path; `None` unless `verdict` is
+    `STATE_LOCAL_PINNED` for a row whose root moved. Never pushes or fetches.
+    """
+    if verdict.get("state") != STATE_LOCAL_PINNED or not verdict.get("retired_receiver_root"):
+        return None
+    sha = str(record["commit_sha"])
+    receipt = {
+        "disposition": "retired_not_retried",
+        "commit_sha": sha,
+        "path": record["path"],
+        "retired_receiver_root": verdict["retired_receiver_root"],
+        "receiver_root": verdict["receiver_root"],
+        "local_pin": {
+            "receiver_root": verdict["receiver_root"],
+            "ref": _PIN_REF_PREFIX + sha,
+            "commit_sha": sha,
+            "blob_sha": record.get("blob_sha") or _pinned_blob(verdict["receiver_root"], sha, str(record["path"])),
+        },
+        "remote_open_item": {
+            "status": "open",
+            "remote": record["remote"],
+            "branch": record["branch"],
+            "tip": verdict.get("remote_tip"),
+            "reason": verdict.get("reason", ""),
+        },
+        "attempts": int(record.get("attempts", 0)),
+        "retired_at": time.time() if now is None else now,
+    }
+    target = retired_dir(worktree) / f"{sha}.json"
+    _record_file(worktree, sha)
+    _write_atomic(target, receipt)
+    remove_pending(worktree, sha)
+    return target
 
 
 def retarget_pending(worktree: object, old_commit_sha: str, new_record: dict) -> Path:

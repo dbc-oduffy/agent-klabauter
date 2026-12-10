@@ -379,24 +379,38 @@ def _pinned_files(skills_root, name) -> "dict[str, bytes]":
     return found
 
 
+def _engine_run_git() -> "object | None":
+    """`coordinator_core.git.run.run_git` with the engine on sys.path, or None when no engine resolves."""
+    try:
+        from coordinator_core.git.run import run_git
+        return run_git
+    except ImportError:
+        pass
+    try:
+        bin_dir = Path(__file__).resolve().parent
+        if str(bin_dir) not in sys.path:
+            sys.path.insert(0, str(bin_dir))
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import ensure_engine_on_path
+
+        ensure_engine_on_path(str(bin_dir / "unimatrix-doctrine-seed.py"))
+        from coordinator_core.git.run import run_git
+        return run_git
+    except Exception:
+        return None
+
+
 def _git_checkout_pins(root) -> "dict[str, str] | None":
     """Blob pins of the tracked files under `root` from one `git ls-files -s`, keyed `<root name>/<rel>`; None when
     git is unavailable or `root` is not inside a work tree. Untracked files get no pin."""
-    import subprocess
-
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-s", "-z", "--", "."],
-            capture_output=True,
-            timeout=30,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.SubprocessError):
+    run_git = _engine_run_git()
+    if run_git is None:
         return None
+    done = run_git(["-C", str(root), "ls-files", "-s", "-z", "--", "."], timeout=30, binary=True)
     if done.returncode != 0:
         return None
     pins = {}
-    for entry in done.stdout.decode("utf-8", "surrogateescape").split("\0"):
+    for entry in done.stdout_bytes.decode("utf-8", "surrogateescape").split("\0"):
         meta, _, rel = entry.partition("\t")
         fields = meta.split()
         if rel and len(fields) == 3:
@@ -730,17 +744,31 @@ def _absolutize(text, base, plugin_root) -> str:
     return _REL_REF_RE.sub(relative, _TOKEN_RE.sub(lambda _m: plugin_root, text))
 
 
+def _copied_skill_bytes(raw, base, plugin_root) -> bytes:
+    """A skill file's bytes with references absolute; non-UTF-8 (binary) content is returned unchanged."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+    return _absolutize(text, base, plugin_root).encode("utf-8")
+
+
+def _physical_skill_files(src, plugin_root) -> "dict[str, bytes]":
+    """`{rel path: bytes}` for every file under the skill dir src, references made absolute."""
+    return {
+        path.relative_to(src).as_posix(): _copied_skill_bytes(path.read_bytes(), path.parent, plugin_root)
+        for path in sorted(Path(src).rglob("*"))
+        if path.is_file()
+    }
+
+
 def _rewrite_copy(src, dest, plugin_root) -> None:
     """Make a copied skill's plugin-root and `../` references absolute; they only resolved from the linked source."""
     for path in sorted(p for p in Path(dest).rglob("*") if p.is_file()):
         raw = path.read_bytes()
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        new = _absolutize(text, Path(src) / path.relative_to(dest).parent, plugin_root)
-        if new != text:
-            path.write_bytes(new.encode("utf-8"))
+        new = _copied_skill_bytes(raw, Path(src) / path.relative_to(dest).parent, plugin_root)
+        if new != raw:
+            path.write_bytes(new)
 
 
 def _is_invocable(data) -> bool:
@@ -911,7 +939,7 @@ def _recover_skill_refreshes(root):
                 _recover_skill_stage(root, stage)
 
 
-def _replace_skill_entry(root, target, src, files, plugin_root, adoptable):
+def _replace_skill_entry(root, target, src, files, plugin_root, adoptable) -> None:
     marker = _marker(target)
     stage = Path(tempfile.mkdtemp(prefix=_SKILL_STAGE, dir=root))
     prepared, previous, staged_marker = stage / "prepared", stage / "previous", stage / "marker"
@@ -920,7 +948,7 @@ def _replace_skill_entry(root, target, src, files, plugin_root, adoptable):
         witness = {"name": target.name, "destination": str(target), "stage": _skill_entry_identity(stage)}
         preparing = json.dumps({**witness, "phase": "preparing"})
         _write_rules(intent, preparing, expected=None)
-        if src is None:
+        if files is not None:
             for rel, data in files.items():
                 path = prepared.joinpath(*rel.split("/"))
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -952,8 +980,9 @@ def _replace_skill_entry(root, target, src, files, plugin_root, adoptable):
 def seed_host_skills(dest, skills_root, host) -> list[str]:
     """Expose `host`'s skill set (see host_skill_names) under dest; return the names seeded.
 
-    A skill dir is linked (junction on Windows, symlink, else a copy whose plugin-root and `../`
-    references are made absolute); a command becomes a generated skill dir. Every entry carries a
+    On Windows the Codex host gets physical skill dirs whose plugin-root and `../` references are
+    absolute; any other skill dir is linked (junction on Windows, symlink, else a copy with the
+    same rewrite); a command becomes a generated skill dir. Every entry carries a
     `<name>.coordinator-managed` marker; an existing marker, or a link already pointing at the
     source, is adopted. Sources and foreign collisions are validated before any mutation, and a
     valid inventory prunes managed entries it no longer lists. A codex core list restricts the set
@@ -965,7 +994,10 @@ def seed_host_skills(dest, skills_root, host) -> list[str]:
     if host == CODEX_HOST:
         core = _core_skill_names(skills_root)
         sources = _skill_dirs(skills_root, core)
-        entries = [(src.name, src, None) for src in sources]
+        entries = [
+            (src.name, src, _physical_skill_files(src, plugin_root) if _prefers_junction() else None)
+            for src in sources
+        ]
         known = {src.name for src in sources} if core is None else None
         label = "Codex"
     else:
@@ -979,7 +1011,7 @@ def seed_host_skills(dest, skills_root, host) -> list[str]:
         return _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label)
 
 
-def _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label):
+def _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label) -> list[str]:
     live = {name for name, _src, _files in entries}
     if known is not None:
         for marker in dest_root.glob("*" + MANAGED_SUFFIX):
@@ -1008,7 +1040,7 @@ def _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, lab
         if os.path.lexists(target) and not adoptable(target, src):
             raise ValueError(f"retryable drift: foreign skill destination appeared: {target}")
         marked = marker.is_file() and marker.read_bytes() in _MARKER_BYTES
-        if marked and ((src is not None and _is_link(target) and target.is_dir() and target.samefile(src))
+        if marked and ((files is None and src is not None and _is_link(target) and target.is_dir() and target.samefile(src))
                        or (files is not None and _files_current(target, files))):
             seeded.append(name)
             continue

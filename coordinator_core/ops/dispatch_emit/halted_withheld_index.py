@@ -399,10 +399,10 @@ def _manifest_declared(record_dir) -> tuple:
 
 
 def rebuild(repo_root: Path) -> None:
-    """Index every `halted` or `superseded` marker under `state/warp` (a superseded run stays the owner of its
-    withheld paths until a successor lands) that carries withheld paths or a staged footprint
+    """Index every `halted` marker under `state/warp` that carries withheld paths or a staged footprint
     (paths, sizing_rel, prints from `withheld-prints.json`, declared from `manifest.json`, `at_ns` the
-    marker's mtime), then write the sentinel. Add-only, so a halt recorded mid-scan is never undone."""
+    marker's mtime), then write the sentinel. A `superseded` run no longer owns its paths: it contributes no
+    holds and its stale entry is dropped. Otherwise add-only, so a halt recorded mid-scan is never undone."""
     root = Path(repo_root)
     warp = os.fspath(root / RECORD_DIR_ROOT)
     try:
@@ -416,7 +416,11 @@ def rebuild(repo_root: Path) -> None:
     for name in names:
         record_dir = os.path.join(warp, name)
         marker = _read(Path(record_dir))
-        if marker is None or marker.get("status") not in (STATUS_HALTED, STATUS_SUPERSEDED) or not safe_id(name):
+        if marker is not None and marker.get("status") == STATUS_SUPERSEDED and safe_id(name):
+            if f"{name}.json" in existing:
+                remove_run(root, name)
+            continue
+        if marker is None or marker.get("status") != STATUS_HALTED or not safe_id(name):
             continue
         withheld = _withheld_of(marker)
         declared = _manifest_declared(record_dir)

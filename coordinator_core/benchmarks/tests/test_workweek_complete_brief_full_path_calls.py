@@ -19,7 +19,7 @@ def counted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, int]:
     monkeypatch.chdir(tmp_path)
     count = {"n": 0}
 
-    def fake():
+    def fake(**kwargs):
         count["n"] += 1
         return _OK
 

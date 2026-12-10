@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -163,15 +164,105 @@ def _bare_tip(world) -> str:
     return _git(world["bare"], "rev-parse", f"refs/heads/{BRANCH}")
 
 
-def test_path_already_on_local_tip_retires_record_without_push(world) -> None:
+def test_path_already_on_local_tip_marks_local_pinned_without_push(world) -> None:
     recv = world["recv"]
     before = _bare_tip(world)
     (recv / "cross-repo/inbox").mkdir(parents=True)
     _commit(recv, PATH, "restored by hand\n")
     _sweep(world["sender"])
     assert _bare_tip(world) == before
+    rows = pp.list_pending(world["sender"])
+    assert [r["state"] for r in rows] == [pp.STATE_LOCAL_PINNED]
+    assert "awaiting its cadence push" in rows[0]["state_reason"]
+    assert ma.read_pin(recv / ".git", world["out"].commit_sha) == world["out"].commit_sha
+
+
+def _spy_push(monkeypatch: pytest.MonkeyPatch) -> list:
+    calls: list = []
+    real = push_cadence.push_refspec
+
+    def _spy(root, *a, **k):
+        calls.append(Path(root))
+        return real(root, *a, **k)
+
+    monkeypatch.setattr(push_cadence, "push_refspec", _spy)
+    return calls
+
+
+def _retire_root(world, monkeypatch: pytest.MonkeyPatch) -> Path:
+    base = world["tmp"] / "home"
+    legacy = base / ".coordinator-claude-settings" / "group-em"
+    current = base / ".agent-coordinator-settings" / "group-em"
+    current.parent.mkdir(parents=True)
+    world["recv"].rename(current)
+    monkeypatch.setenv("CLAUDE_HOME", str(base))
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    row = pp.list_pending(world["sender"])[0]
+    pp.write_pending(world["sender"], {**row, "receiver_root": str(legacy)})
+    return current
+
+
+def test_retired_root_with_local_pin_is_retired_with_receipt_and_never_pushed(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = _retire_root(world, monkeypatch)
+    legacy = pp.list_pending(world["sender"])[0]["receiver_root"]
+    sha = world["out"].commit_sha
+    before = _bare_tip(world)
+    calls = _spy_push(monkeypatch)
+    _sweep(world["sender"])
+    assert calls == []
+    assert _bare_tip(world) == before
     assert pp.list_pending(world["sender"]) == []
-    assert ma.read_pin(recv / ".git", world["out"].commit_sha) is None
+    receipt = json.loads((pp.retired_dir(world["sender"]) / f"{sha}.json").read_text(encoding="utf-8"))
+    assert receipt["retired_receiver_root"] == legacy
+    assert receipt["local_pin"]["commit_sha"] == sha
+    assert receipt["local_pin"]["blob_sha"] == world["out"].blob_sha
+    assert receipt["local_pin"]["receiver_root"] == str(current)
+    assert receipt["remote_open_item"]["status"] == "open"
+    assert receipt["remote_open_item"]["branch"] == BRANCH
+    assert receipt["remote_open_item"]["tip"] == before
+    assert ma.read_pin(current / ".git", sha) == sha
+
+
+def test_retired_root_without_a_pin_stays_pending_with_its_reason(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = _retire_root(world, monkeypatch)
+    sha = world["out"].commit_sha
+    _git(current, "update-ref", "-d", f"{ma.PIN_REF_PREFIX}{sha}")
+    _git(current, "remote", "set-url", "origin", str(world["tmp"] / "gone.git"))
+    _sweep(world["sender"])
+    rows = pp.list_pending(world["sender"])
+    assert [r["state"] for r in rows] == [pp.STATE_UNDELIVERED]
+    assert "pin" in rows[0]["state_reason"]
+    assert not (pp.retired_dir(world["sender"]) / f"{sha}.json").exists()
+
+
+def test_remote_tree_holding_the_path_removes_the_row_without_push(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = world["out"].commit_sha
+    _git(world["recv"], "push", "-q", "origin", f"{sha}:refs/heads/{BRANCH}")
+    _git(world["recv"], "fetch", "-q", "origin")
+    calls = _spy_push(monkeypatch)
+    _sweep(world["sender"])
+    assert calls == []
+    assert pp.list_pending(world["sender"]) == []
+    assert ma.read_pin(world["recv"] / ".git", sha) is None
+
+
+def test_row_with_no_pin_stays_undelivered_with_its_reason(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = world["out"].commit_sha
+    _git(world["recv"], "update-ref", "-d", f"{ma.PIN_REF_PREFIX}{sha}")
+    _git(world["recv"], "remote", "set-url", "origin", str(world["tmp"] / "gone.git"))
+    _sweep(world["sender"])
+    rows = pp.list_pending(world["sender"])
+    assert [r["state"] for r in rows] == [pp.STATE_UNDELIVERED]
+    assert "pin" in rows[0]["state_reason"]
+    assert rows[0]["attempts"] == 1
 
 
 def test_parent_diverged_from_local_is_never_pushed_and_keeps_record(world) -> None:

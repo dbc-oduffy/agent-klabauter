@@ -1272,3 +1272,79 @@ def test_not_prepped_gate_with_only_an_unevaluable_anchor_stays_ready():
     gate = {**_gate(), "classes": {"ANCHOR": _anchor_class("anchor-check-unevaluable")}}
     out = op.readiness_verdict(gate, None, [])
     assert out["verdict"] == "ready"
+
+
+def _pin_rows(root: Path) -> list:
+    path = root / ".coordinator-local" / "plan-review-pins.jsonl"
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def _prepped_gate(monkeypatch) -> None:
+    """Make the prep gate a PREPPED pass so the reply's verdict is ``ready``; pins are written only then."""
+    real = op.prep_gate_with_text
+
+    def _prepped(raw_plan, repo_root):
+        gate, text = real(raw_plan, repo_root)
+        return {**gate, "verdict": "PREPPED", "withheld_rows": [], "classes": {}, "message": ""}, text
+
+    monkeypatch.setattr(op, "prep_gate_with_text", _prepped)
+
+
+def test_handler_writes_only_the_pin_ledger_for_an_approving_review(tmp_path, monkeypatch):
+    from coordinator_core.frontmatter.primitives import approval_body_sha
+
+    _prepped_gate(monkeypatch)
+    common = _plan(tmp_path)
+    ledger = _ledger(tmp_path, [{"id": "F1", "verified": True}])
+    plan_before = (tmp_path / REL).read_bytes()
+    ledger_before = (tmp_path / ledger).read_bytes()
+    op._handler({"plan": REL, "reviews": _review("APPROVED", ledger)}, common)
+    assert (tmp_path / REL).read_bytes() == plan_before
+    assert (tmp_path / ledger).read_bytes() == ledger_before
+    pins = _pin_rows(tmp_path)
+    assert len(pins) == 1
+    assert pins[0]["body_sha"] == approval_body_sha(plan_before.decode("utf-8"))
+    assert pins[0]["review_sidecar"] == ledger and pins[0]["plan"] == REL
+
+
+def test_approving_review_on_a_not_ready_plan_appends_no_pin(tmp_path):
+    common = _plan(tmp_path)
+    ledger = _ledger(tmp_path, [{"id": "F1", "verified": True}])
+    reply = op._handler({"plan": REL, "reviews": _review("APPROVED", ledger)}, common)
+    assert reply["verdict"] != "ready"
+    assert _pin_rows(tmp_path) == []
+
+
+@pytest.mark.parametrize("verdict", ["WARN", "BLOCKED", "REJECT"])
+def test_non_approving_review_appends_no_pin(tmp_path, verdict):
+    common = _plan(tmp_path)
+    ledger = _ledger(tmp_path, [{"id": "F1", "verified": True}])
+    op._handler({"plan": REL, "reviews": _review(verdict, ledger)}, common)
+    assert _pin_rows(tmp_path) == []
+
+
+def test_approving_review_without_an_existing_ledger_appends_no_pin(tmp_path):
+    common = _plan(tmp_path)
+    op._handler({"plan": REL, "reviews": _review("APPROVED")}, common)
+    op._handler({"plan": REL, "reviews": _review("APPROVED", "absent.md")}, common)
+    assert _pin_rows(tmp_path) == []
+
+
+def test_reply_is_identical_with_and_without_the_pin_write(tmp_path, monkeypatch):
+    _prepped_gate(monkeypatch)
+    common = _plan(tmp_path)
+    ledger = _ledger(tmp_path, [{"id": "F1", "verified": True}])
+    params = {"plan": REL, "reviews": _review("APPROVED", ledger)}
+    with_pin = op._handler(params, common)
+    assert len(_pin_rows(tmp_path)) == 1
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(op, "record_review_pins", boom)
+    failed = op._handler(params, common)
+    notes = failed.pop("notes")
+    assert failed == with_pin
+    assert notes and "pin not recorded" in notes[0]
+    _validate({**failed, "notes": notes})
+    assert len(_pin_rows(tmp_path)) == 1

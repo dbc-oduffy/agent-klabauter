@@ -245,6 +245,13 @@ def _descendant_pids(pid: int) -> set:
 def run_door(op: str, timeout_s: float = OP_TIMEOUT_S, python: Optional[str] = None) -> dict:
     """Run `coordinator-invoke.py <op> '{}'` once. Returns rc, cpu_ms, wall_ms, spawn_count, output, timed_out."""
     argv = [python or sys.executable, str(_DOOR), op, "{}"]
+    _bootstrap_paths()
+    from coordinator_core.bash_guards._heavy_command_class import admit_before_spawn, register_spawn, release_spawn
+
+    admission = admit_before_spawn("measure-hot-op-door", 0.5)
+    if not admission.admitted:
+        return {"rc": None, "cpu_ms": None, "wall_ms": 0.0, "spawn_count": None,
+                "output": f"not admitted: {admission.reason}", "timed_out": False}
     posix = os.name != "nt"
     before = _children_cpu_ms_posix() if posix else 0.0
     kwargs: dict = {}
@@ -255,6 +262,7 @@ def run_door(op: str, timeout_s: float = OP_TIMEOUT_S, python: Optional[str] = N
     with tempfile.TemporaryFile() as out:
         started = time.perf_counter()
         proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kwargs)
+        register_spawn(admission.key, admission.peak_gib, proc.pid)
         while proc.poll() is None:
             seen |= _descendant_pids(proc.pid)
             if time.perf_counter() - started > timeout_s:
@@ -263,6 +271,7 @@ def run_door(op: str, timeout_s: float = OP_TIMEOUT_S, python: Optional[str] = N
                 proc.wait()
                 break
             time.sleep(_POLL_S)
+        release_spawn(admission.key, proc.pid)
         wall_ms = (time.perf_counter() - started) * 1000.0
         cpu_ms = _children_cpu_ms_posix() - before if posix else _process_cpu_ms_windows(proc)
         out.seek(0)

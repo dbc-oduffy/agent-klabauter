@@ -9,7 +9,10 @@ verbs `add-task` (append a chunk row, fail-loud on duplicate `id`), `stamp`
 refusing an ungated closed disposition — D4); plus `reopen` (id, disposition_detail),
 `depends-on` (id, action, chunk, gate_kind?, note?), `evidence-append` (id, text),
 `em-discharge` (id, text, commit?, evidence?, ue_report? — records an em-performed row as done in
-`<plan-stem>.evidence.yaml` under `em_discharged`, leaving the spine row as is),
+`<plan-stem>.evidence.yaml` under `em_discharged`, leaving the spine row as is; text or evidence that
+only claims DEFERRED/unmeasured is refused),
+`observation-receipt` (observation_id, measured_sha, measured_tree, command, output, host? — discharges one
+landed-SHA post-land-proof observation only when the receipt matches the landed commit and tree; no plan_path),
 `premise-record` (id, verdict, ref), `note` (id, text) and `clear-gate` (id?, owner_repo?, evidence?,
 condition?, gate_index?; no id targets a row-less plan-level frontmatter gate). Zero-spawn hot-path: validates
 rows in-process against the vendored `_PLAN_TASKS_SCHEMA`
@@ -1625,6 +1628,34 @@ def _ue_report_evidence(ue_report: object, worktree: Path) -> "str | dict":
     return f"UE automation report {report_path.as_posix()}: passed {', '.join(tests)}"
 
 
+def _only_claims_deferred(claim: str) -> bool:
+    """True when ``claim`` names deferral or non-measurement and carries no other word: it measured nothing."""
+    from coordinator_core.ops.dispatch_emit.post_commit_observation import DEFERRAL, no_evidence
+
+    return DEFERRAL.search(claim) is not None and no_evidence(claim)
+
+
+def _observation_receipt(worktree: Path, params: dict) -> dict:
+    """Apply the observation-receipt verb: verify the receipt against the landed SHA and tree of the
+    open post-land-proof observation ``observation_id`` and, only then, write it and discharge the
+    observation. A mismatching SHA or tree, empty or DEFERRED-only output, or a git failure refuses
+    and leaves the observation open."""
+    from coordinator_core.ops.dispatch_emit import post_commit_observation as pco
+
+    fields = {}
+    for key in ("observation_id", "measured_sha", "measured_tree", "command", "output"):
+        value = params.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return _err(f"observation-receipt: {key!r} must be a non-empty string")
+        fields[key] = value
+    host = params.get("host")
+    receipt = pco.Receipt(host=host.strip() if isinstance(host, str) else "", **fields)
+    refusal = pco.discharge(worktree, receipt)
+    if refusal:
+        return _err(f"observation-receipt: {refusal}")
+    return _ok(True, f"observation-receipt: discharged {receipt.observation_id} at {receipt.measured_sha.strip().lower()[:12]}")
+
+
 def _em_discharge(
     plan_path: str,
     row_id: str,
@@ -1655,6 +1686,13 @@ def _em_discharge(
         return _err("em-discharge: 'id' is required")
     if not isinstance(text, str) or not text.strip():
         return _err("em-discharge: 'text' must be a non-empty string")
+    for label, claim in (("text", text), ("evidence", evidence)):
+        if isinstance(claim, str) and _only_claims_deferred(claim):
+            return _err(
+                f"em-discharge: {label} only claims DEFERRED/unmeasured, which discharges nothing; "
+                "measure the landed commit and record it with verb observation-receipt "
+                "(observation_id, measured_sha, measured_tree, command, output)"
+            )
     try:
         plan_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -3364,11 +3402,15 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
     in-place. Does NOT git-commit.
 
     Required params:
-        verb      (str) — one of: add-task | stamp | resolve | reopen | depends-on | clear-gate | evidence-append | em-discharge.
+        verb      (str) — one of: add-task | stamp | resolve | reopen | depends-on | clear-gate | evidence-append | em-discharge | observation-receipt.
         plan_path (str) — absolute or repo-relative path to the plan file
-                           (must resolve under <worktree>/docs/plans/).
+                           (must resolve under <worktree>/docs/plans/); not read by observation-receipt.
 
     Verb-specific required params:
+        observation-receipt : observation_id (str, the owed-leg file stem), measured_sha, measured_tree,
+                   command, output (all non-empty str), host (optional) — discharges the open post-land-proof
+                   observation only when measured_sha is the landed sha, measured_tree is its git tree, and
+                   output is real measurement; refused otherwise and the observation stays open.
         depends-on : id (str), action ('add'|'remove'), chunk (str, predecessor
                    row id), gate_kind (optional; output-consumption-runtime
                    default | epistemic-premise), note (optional) — adds or
@@ -3478,7 +3520,14 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
     plan_path = (params.get("plan_path") or "").strip()
 
     if not verb:
-        return _err("plan.tasks.mutate: 'verb' is required (add-task | stamp | resolve | reopen | depends-on | clear-gate | evidence-append | em-discharge); " + _MARK_CODED_SHAPE)
+        return _err("plan.tasks.mutate: 'verb' is required (add-task | stamp | resolve | reopen | depends-on | clear-gate | evidence-append | em-discharge | observation-receipt); " + _MARK_CODED_SHAPE)
+    if verb == "observation-receipt":
+        if repo_root is None:
+            return _err(
+                "plan.tasks.mutate: repo_root is required "
+                "(no founding root available — handler called without socket-authoritative common_dir)"
+            )
+        return await asyncio.to_thread(_observation_receipt, main_worktree_root(repo_root), params)
     if not plan_path:
         if verb == "resolve":
             resolutions, bad = _resolutions_from_params(params)
@@ -3612,6 +3661,6 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
         )
 
     return _err(
-        f"plan.tasks.mutate: unknown verb {verb!r} — supported: add-task, stamp, resolve, reopen, depends-on, clear-gate, evidence-append, em-discharge, premise-record, note; "
+        f"plan.tasks.mutate: unknown verb {verb!r} — supported: add-task, stamp, resolve, reopen, depends-on, clear-gate, evidence-append, em-discharge, observation-receipt, premise-record, note; "
         + _MARK_CODED_SHAPE
     )

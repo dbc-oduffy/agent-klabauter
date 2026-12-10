@@ -474,6 +474,20 @@ def _wants_typed_admit(argv: list) -> bool:
     return "--json" in argv and any(_admit_flag(a) for a in argv)
 
 
+def _warm_caller_pid() -> int:
+    """Pid of the transport caller (the door) when served inside the warm server, else the parent pid.
+
+    The warm seam marks a served request (`in_warm_served_request`) and binds the caller's pid to
+    `CLAUDE_PID` for it; a cold CLI never reads `CLAUDE_PID`.
+    """
+    core = sys.modules.get("coordinator_core.session.core")
+    if core is not None and core.in_warm_served_request():
+        pid = os.environ.get("CLAUDE_PID", "")
+        if pid.isdigit() and int(pid) > 0:
+            return int(pid)
+    return os.getppid()
+
+
 def main(argv: Optional[list] = None, **kwargs) -> int:
     """Run the snapshot; under `--json` with `--admit-peak`/`--command-key`, an uncaught exception prints one
     `{"admit": {"verdict": "ERROR", "error": ...}}` object and exits `EXIT_ERROR`."""
@@ -515,6 +529,7 @@ def _main(
     gpu_fn: Optional[Callable] = None,
     fleet_fn: Optional[Callable] = None,
     owner_pid_fn: Optional[Callable] = None,
+    parent_fn: Optional[Callable] = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog=PROG, description="One-screen box memory snapshot.", allow_abbrev=False)
     parser.add_argument("--top", type=int, default=10, help="top N consumers (default 10)")
@@ -667,11 +682,18 @@ def _main(
                 cushion_pct=args.cushion_pct, commit_limit=limit, **reserved_kw,
             )
         else:
-            owner = (owner_pid_fn or os.getppid)()
+            owner, born, why = host.invoking_owner(
+                ppid_fn=owner_pid_fn or _warm_caller_pid,
+                parent_fn=parent_fn or host.parent_pid,
+                **{k: v for k, v in reserved_kw.items() if k in ("alive_fn", "create_time_fn", "image_fn")},
+            )
+            if why:
+                print(f"{PROG}: admit owner fell back to parent pid {owner}: {why}", file=sys.stderr)
             if owner and owner > 0:
                 verdict, reserved = host.admit_and_register(
                     adm_path, args.command_key or "admit-peak", owner, args.admit_peak, status,
-                    cushion_pct=args.cushion_pct, commit_limit=limit, credit_own=True, **reserved_kw,
+                    cushion_pct=args.cushion_pct, commit_limit=limit, credit_own=True,
+                    owner_create_time=born, **reserved_kw,
                 )
             else:
                 reserved = host.reserved_bytes(adm_path, **reserved_kw)

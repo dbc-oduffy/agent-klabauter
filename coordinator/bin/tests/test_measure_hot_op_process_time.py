@@ -200,3 +200,13 @@ def test_main_json_output_carries_rows_and_stamp(mod, monkeypatch, capsys):
     assert mod.main(["--ops", "x.y", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["rows"][0]["op"] == "x.y" and payload["stamp"]["match"] is True
+
+
+def test_run_door_held_admission_spawns_nothing(mod, tmp_path, monkeypatch):
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+
+    monkeypatch.setattr(hcc, "admit_before_spawn", lambda key, peak: hcc.SpawnAdmission(False, "HOLD memory", key, peak))
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned despite a held admission"))
+    result = mod.run_door("some.op")
+    assert result["rc"] is None and result["timed_out"] is False
+    assert "not admitted: HOLD memory" in result["output"]

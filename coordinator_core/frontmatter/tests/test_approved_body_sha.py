@@ -63,11 +63,14 @@ def test_frontmatter_only_edit_does_not_trip():
 
 def test_changed_remedy_names_the_tag_reapprove_op_unless_executing():
     changed = _edited(_approved())
-    assert "plan.reapprove_mechanical_tags" in check_approved_body(changed)[1]
+    changed_message = check_approved_body(changed)[1]
+    assert "plan.reapprove_mechanical_tags" in changed_message
+    assert "plan.reapprove_reviewed_body" in changed_message
     executing = changed.replace("status: approved", "status: executing")
     message = check_approved_body(executing)[1]
     assert "review-exec-auth-stamp restamp" in message
     assert "plan.reapprove_mechanical_tags" not in message
+    assert "plan.reapprove_reviewed_body" not in message
 
 
 def test_absent_field_on_approved_plan_is_unverifiable_not_changed():

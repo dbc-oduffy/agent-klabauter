@@ -10,6 +10,7 @@ import threading
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_resume
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.warm import breadcrumb, idle, lifecycle, server
 from pathlib import Path
 
@@ -27,7 +28,7 @@ class _FakeVersionState:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "served"
-    path.mkdir()
+    write_checkout_head(path)
     return path
 
 

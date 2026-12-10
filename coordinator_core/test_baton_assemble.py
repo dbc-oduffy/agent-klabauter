@@ -4043,6 +4043,7 @@ class TestDispatchHandoffSupersedePredecessor:
 
         monkeypatch.setattr(ba_apply, "_invoke_op_in_process", _fake_invoke)
         _seed_claimed_predecessor(tmp_path)
+        _seed_filled_successor(tmp_path / "state/handoffs/successor.md")
 
         result = ba_apply._dispatch_handoff_supersede_predecessor(
             ["state/handoffs/predecessor.md", "state/handoffs/successor.md", "state/handoffs/successor.md"],
@@ -4091,6 +4092,7 @@ class TestDispatchHandoffSupersedePredecessor:
 
         monkeypatch.setattr(ba_apply, "_invoke_op_in_process", _fake_invoke)
         _seed_claimed_predecessor(tmp_path)
+        _seed_filled_successor(tmp_path / "state/handoffs/successor.md")
 
         with pytest.raises(RuntimeError, match="did not supersede"):
             ba_apply._dispatch_handoff_supersede_predecessor(
@@ -4106,6 +4108,7 @@ class TestDispatchHandoffSupersedePredecessor:
         performs no automatic rollback of its own)."""
         successor_rel = "state/handoffs/2026-07-27-successor.md"
         successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        monkeypatch.setattr(ba_apply, "_successor_unfilled_reasons", lambda root, rel: [])
 
         def _fake_invoke(op_name, params, repo_root):
             # Wrap in the
@@ -4129,28 +4132,31 @@ class TestDispatchHandoffSupersedePredecessor:
             )
         assert not successor_abs.exists()
 
-    def test_superseded_false_with_missing_successor_file_does_not_crash(self, tmp_path, monkeypatch):
-        """Defensive: the successor file may not exist yet (e.g. d1 itself
-        failed upstream in a way that still let d6 be attempted in a
-        hand-constructed directive list) -- unlink is best-effort, not a
-        second failure mode."""
+    def test_missing_successor_file_degrades_fill_owed_and_never_composes_the_op(
+        self, tmp_path, monkeypatch
+    ):
+        """Fail closed: an absent successor is not filled, so d6 degrades
+        before composing anything and does not raise."""
+        calls: list[str] = []
 
         def _fake_invoke(op_name, params, repo_root):
-            # Wrap in the
-            # real `transition` envelope so this exercises the superseded:False
-            # scenario the test names, not the missing-key fallthrough.
+            calls.append(op_name)
             return {"exit_code": 0, "transition": {"superseded": False}}
 
         monkeypatch.setattr(ba_apply, "_invoke_op_in_process", _fake_invoke)
-        # See the sibling above: a claimed predecessor is what makes this test
-        # reach the `superseded is False` raise it is named for.
-        _seed_claimed_predecessor(tmp_path)
+        predecessor = _seed_claimed_predecessor(tmp_path)
+        before = predecessor.read_bytes()
 
-        with pytest.raises(RuntimeError):
-            ba_apply._dispatch_handoff_supersede_predecessor(
-                ["state/handoffs/predecessor.md", "state/handoffs/nonexistent.md", "state/handoffs/nonexistent.md"],
-                tmp_path,
-            )
+        result = ba_apply._dispatch_handoff_supersede_predecessor(
+            ["state/handoffs/predecessor.md", "state/handoffs/nonexistent.md", "state/handoffs/nonexistent.md"],
+            tmp_path,
+        )
+
+        assert calls == []
+        assert result["result"] is None
+        assert result["degraded"]["reason"] == "successor-fill-owed"
+        assert result["degraded"]["continued_into"] == "state/handoffs/nonexistent.md"
+        assert predecessor.read_bytes() == before
 
     def test_exception_from_invoke_op_still_deletes_scaffolded_successor_and_reraises(
         self, tmp_path, monkeypatch
@@ -4164,6 +4170,7 @@ class TestDispatchHandoffSupersedePredecessor:
         already-scaffolded successor file on disk."""
         successor_rel = "state/handoffs/2026-07-27-successor-exc.md"
         successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        monkeypatch.setattr(ba_apply, "_successor_unfilled_reasons", lambda root, rel: [])
 
         def _fake_invoke_raises(op_name, params, repo_root):
             raise RuntimeError("boom")
@@ -4189,6 +4196,7 @@ class TestDispatchHandoffSupersedePredecessor:
         # `transition`.
         successor_rel = "state/handoffs/2026-07-27-successor-refused-precompose.md"
         successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        monkeypatch.setattr(ba_apply, "_successor_unfilled_reasons", lambda root, rel: [])
 
         def _fake_invoke(op_name, params, repo_root):
             return {"exit_code": 1, "error": "boom", "transition": None}
@@ -4216,7 +4224,7 @@ class TestDispatchHandoffSupersedePredecessor:
         `test_apply_minted_successor_attestation.py`, and the degrade that
         follows it by `test_apply_degrade_no_compensation.py`."""
         successor_rel = "state/handoffs/2026-07-28-successor-admitted.md"
-        successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        successor_abs = _seed_filled_successor(tmp_path / successor_rel)
 
         _write_artifact(tmp_path / "state/handoffs/predecessor.md", ["title: never claimed"])
 
@@ -4304,8 +4312,9 @@ class TestSupersedeReconcilesClaimFromDurableLedger:
     def _seed_repo(repo: Path, fm: list) -> Path:
         _init_repo(repo)
         predecessor = _write_artifact(repo / _PRED_REL, list(fm))
-        _git(repo, "add", _PRED_REL)
-        _git(repo, "commit", "-m", "add predecessor")
+        _seed_filled_successor(repo / "state/handoffs/successor.md")
+        _git(repo, "add", _PRED_REL, "state/handoffs/successor.md")
+        _git(repo, "commit", "-m", "add predecessor and filled successor")
         return predecessor
 
     def test_ledger_claim_reconciles_frontmatter_and_the_op_is_composed(
@@ -4746,6 +4755,25 @@ def _render_real_scaffold(
 
 def _write_placeholder_scaffold(path: Path) -> None:
     _render_real_scaffold(path)
+
+
+def _seed_filled_successor(path: Path) -> Path:
+    """A successor that passes `_unfilled_scaffold_reasons`: real title,
+    summary and body, so d6's fill gate lets the supersede compose."""
+    _render_real_scaffold(
+        path,
+        title="Filled successor title",
+        body="## What Was Accomplished\n\nReal operator prose.\n",
+    )
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "PLACEHOLDER — replace with one-line session summary (≤140 chars)",
+            "a real one-line session summary",
+        ),
+        encoding="utf-8",
+    )
+    assert ba_apply._unfilled_scaffold_reasons(path.parent, path.name) == []
+    return path
 
 
 class TestCompensateD1Scaffold:
@@ -5404,12 +5432,7 @@ class _ReplayHarness:
                     (a[len(prefix):] or None for a in args if a.startswith(prefix)), None
                 )
 
-            finished = (
-                self.fill_scaffold
-                and self.fail_at is None
-                and self.d1_body is None
-                and len(self.d1_calls) == 1
-            )
+            finished = self.fill_scaffold and self.fail_at is None
             _render_real_scaffold(
                 repo_root / out,
                 doc_type=_flag("type") or "handoff",
@@ -5417,7 +5440,9 @@ class _ReplayHarness:
                 predecessor=_flag("predecessor"),
                 predecessor_id=_flag("predecessor-id"),
                 deliverable_id=_flag("deliverable-id"),
-                body="## What Was Accomplished\n\nReal operator prose.\n" if finished else self.d1_body,
+                body=(self.d1_body or "## What Was Accomplished\n\nReal operator prose.\n")
+                if finished
+                else self.d1_body,
             )
             if finished:
                 target = repo_root / out
@@ -5478,6 +5503,16 @@ class _ReplayHarness:
     def head_shas(self) -> list[str]:
         proc = _git(self.repo, "log", "--format=%H")
         return proc.stdout.split()
+
+    def fill_successor(self, name: str) -> None:
+        """What the operator does between a fill-owed run and its re-run."""
+        target = next((self.repo / "state" / "handoffs").rglob(name))
+        text = target.read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^title:.*$", "title: Filled successor title", text)
+        text = re.sub(r"(?m)^summary:.*$", "summary: a real one-line session summary", text)
+        text = re.sub(r"(?m)^\s*<!--.*?-->\s*$", "Real operator prose.", text)
+        target.write_text(text, encoding="utf-8")
+        assert ba_apply._unfilled_scaffold_reasons(self.repo, str(target.relative_to(self.repo))) == []
 
 
 class TestCleanFirstRunIsUnchanged:
@@ -5580,8 +5615,10 @@ class TestD6AlreadySupersededWedge:
         # The abandoned attempt's successor is still what the predecessor names,
         # and no re-run can ever repoint it -- the wedge.
         assert harness.continued_into() == first_successor
-        # d6's own inline cleanup removed the second scaffold it could not use.
-        assert harness.live_handoffs() == [Path(first_successor).name]
+        # The second mint is filled, so it is not a pristine scaffold and d6's
+        # inline cleanup leaves it alone.
+        assert Path(first_successor).name in harness.live_handoffs()
+        assert len(harness.live_handoffs()) == 2
 
     def test_rerun_after_a_completed_succession_converges(self, tmp_path, monkeypatch):
         harness = _ReplayHarness(tmp_path, monkeypatch)
@@ -5683,6 +5720,7 @@ class TestReplayAfterPartialAbortBeforeD6:
         assert harness.run()[0] == ba_apply.apply_base.APPLY_EXIT_PARTIAL_MUTATION
         stranded = [n for n in harness.live_handoffs() if n != "predecessor.md"]
         assert len(stranded) == 1
+        harness.fill_successor(stranded[0])
 
         harness.fail_at = None
         exit_code, report = harness.run()
@@ -6258,6 +6296,7 @@ class TestD6CleanupNeverDeletesOperatorContent:
     def test_a_pristine_scaffold_is_still_cleaned_up(self, tmp_path, monkeypatch):
         successor_rel = "state/handoffs/2026-07-29-pristine.md"
         successor_abs = _render_real_scaffold(tmp_path / successor_rel)
+        monkeypatch.setattr(ba_apply, "_successor_unfilled_reasons", lambda root, rel: [])
         monkeypatch.setattr(
             ba_apply,
             "_invoke_op_in_process",
@@ -6283,6 +6322,7 @@ class TestD6CleanupNeverDeletesOperatorContent:
             tmp_path / successor_rel,
             body="## What Was Accomplished\n\nReal operator prose.\n",
         )
+        monkeypatch.setattr(ba_apply, "_successor_unfilled_reasons", lambda root, rel: [])
         monkeypatch.setattr(
             ba_apply,
             "_invoke_op_in_process",
@@ -8793,14 +8833,99 @@ class TestApplyWithholdsTheCommitOfAnUnfilledScaffold:
         assert any("summary" in r for r in withheld["reasons"])
         assert any("HTML-comment" in r for r in withheld["reasons"])
         assert "coordinator-safe-commit" in withheld["next"]
-        successor = harness.continued_into()
-        assert successor and withheld["path"] == successor
+        successor = withheld["path"]
         assert all(c["directive_id"] is not None for c in report["commits"])
         # Present on disk, untracked: never committed with placeholder text.
         status = _git(harness.repo, "status", "--porcelain", "--", successor)
         assert status.stdout.startswith("??")
         log = _git(harness.repo, "log", "--format=%H", "--", successor)
         assert log.stdout.strip() == ""
+        # d6 left the predecessor edge unwritten: the fill is owed first.
+        assert harness.continued_into() is None
+        assert harness.archived_predecessor() is None
+
+
+class TestSupersedeWaitsForAFilledSuccessor:
+    """The predecessor edge is written only after a durable filled successor."""
+
+    def test_unfilled_successor_leaves_the_predecessor_untouched_and_reports_the_fill_owed(
+        self, tmp_path, monkeypatch
+    ):
+        harness = _ReplayHarness(tmp_path, monkeypatch)
+        harness.fill_scaffold = False
+        before = (harness.repo / _PRED_REL).read_bytes()
+        log_before = _git(harness.repo, "log", "--format=%H", "--", _PRED_REL).stdout
+
+        exit_code, report = harness.run()
+
+        assert exit_code == ba_apply.APPLY_EXIT_OK, report
+        assert (harness.repo / _PRED_REL).read_bytes() == before
+        assert _git(harness.repo, "log", "--format=%H", "--", _PRED_REL).stdout == log_before
+        owed = [d for d in report["degraded"] if d["reason"] == "successor-fill-owed"]
+        assert len(owed) == 1, report["degraded"]
+        assert owed[0]["directive_id"] == "d6"
+        assert owed[0]["continued_into"] == report["commit_withheld"]["path"]
+        assert owed[0]["unfilled"]
+        assert "re-run baton-assemble apply" in owed[0]["next"]
+        assert (harness.repo / owed[0]["continued_into"]).is_file()
+
+    def test_filled_successor_is_committed_at_or_before_the_predecessor_edge(
+        self, tmp_path, monkeypatch
+    ):
+        harness = _ReplayHarness(tmp_path, monkeypatch)
+        exit_code, report = harness.run()
+
+        assert exit_code == ba_apply.APPLY_EXIT_OK, report
+        assert report["degraded"] == []
+        successor = harness.continued_into()
+        assert successor
+        successor_commit = _git(
+            harness.repo, "log", "--format=%H", "--diff-filter=A", "-1", "--", successor
+        ).stdout.strip()
+        assert successor_commit
+        archived = harness.archived_predecessor()
+        edge_commit = _git(
+            harness.repo, "log", "--format=%H", "-1", "--", str(archived.relative_to(harness.repo))
+        ).stdout.strip()
+        assert edge_commit
+        ancestor = _git(
+            harness.repo, "merge-base", "--is-ancestor", successor_commit, edge_commit
+        )
+        assert ancestor.returncode == 0, "the successor commit must be an ancestor of the edge commit"
+        assert report["commit_sha"] == successor_commit
+        assert _git(harness.repo, "status", "--porcelain", "--", successor).stdout == ""
+
+    def test_fill_then_rerun_resumes_at_d6_and_writes_the_edge_after_the_successor(
+        self, tmp_path, monkeypatch
+    ):
+        harness = _ReplayHarness(tmp_path, monkeypatch)
+        harness.fill_scaffold = False
+        assert harness.run()[0] == ba_apply.APPLY_EXIT_OK
+        (successor,) = [n for n in harness.live_handoffs() if n != "predecessor.md"]
+        harness.fill_successor(successor)
+
+        exit_code, report = harness.run()
+
+        assert exit_code == ba_apply.APPLY_EXIT_OK, report
+        assert report["degraded"] == []
+        successor_rel = harness.continued_into()
+        assert successor_rel and Path(successor_rel).name == successor
+        assert harness.live_handoffs() == [successor]
+        successor_commit = _git(
+            harness.repo, "log", "--format=%H", "-1", "--", successor_rel
+        ).stdout.strip()
+        edge_commit = _git(
+            harness.repo,
+            "log",
+            "--format=%H",
+            "-1",
+            "--",
+            str(harness.archived_predecessor().relative_to(harness.repo)),
+        ).stdout.strip()
+        assert (
+            _git(harness.repo, "merge-base", "--is-ancestor", successor_commit, edge_commit).returncode
+            == 0
+        )
 
     def test_a_filled_handoff_still_commits(self, tmp_path, monkeypatch):
         harness = _ReplayHarness(tmp_path, monkeypatch)

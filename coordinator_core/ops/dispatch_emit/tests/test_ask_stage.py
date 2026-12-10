@@ -610,3 +610,18 @@ def test_stage_foreign_at_baseline_without_a_record_passes_the_fresh_marker_thro
 
     monkeypatch.setattr(write_baseline, "foreign_at_baseline", lambda root, baseline: {"a.py": "sha1"})
     assert ask_stage._stage_foreign_at_baseline(tmp_path, None, {"a.py": "sha1", "b.py": "sha2"}) == {"a.py": "sha1"}
+
+
+def test_done_reply_reason_carries_a_done_row_forward_and_leaves_others_unreasoned(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import row_returns
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_stage import _done_reply_reason
+
+    rdir = record_dir(tmp_path, "r1")
+    row_returns.write(rdir, {"A": "DONE: A\nlanded", "B": "PARTIAL: B\nred", "C": "blocked\nDONE later"})
+    assert _done_reply_reason(tmp_path, rdir / "run.json", None, "r1", "A") == (
+        "returned DONE in run r1; finished, carried forward, not re-run"
+    )
+    assert _done_reply_reason(tmp_path, rdir / "run.json", None, "r1", "B") == ""
+    assert _done_reply_reason(tmp_path, rdir / "run.json", None, "r1", "ABSENT") == ""
+    assert _done_reply_reason(tmp_path, rdir / "run.json", None, "", "A") == ""

@@ -51,7 +51,7 @@ def _plan_text(n: int) -> str:
             f"  body: |\n    Deliver plan {n} row {r}.\n"
         )
     head = (
-        f"---\ntitle: \"Plan {n}\"\nstatus: certified\n"
+        f"---\ntitle: \"Plan {n}\"\nstatus: certified\nsizing_object: state/sizings/p{n}.yaml\n"
         "prime_exit_criterion:\n  statement: the probe passes\n  falsifier:\n"
         "    how: python -m pytest tests/test_probe.py\n    baseline_output: RED at base\n"
         "    expected_when_true: GREEN\n---\n\n"
@@ -70,6 +70,11 @@ def _repo(tmp_path: Path) -> Path:
     lines = []
     for n in range(1, _PLANS + 1):
         (plans / f"p{n}.md").write_text(_plan_text(n), encoding="utf-8", newline="\n")
+        sizings = tmp_path / "state" / "sizings"
+        sizings.mkdir(parents=True, exist_ok=True)
+        (sizings / f"p{n}.yaml").write_text(
+            f"plan: docs/plans/p{n}.md\nestimate:\n  tshirt: M\n", encoding="utf-8", newline="\n"
+        )
         for r in range(1, _ROWS_LISTED + 1):
             fp = "src/hot.py" if (r == 1 and n <= _HOT_PLANS) else f"src/p{n}_{r}.py"
             lines.append(
