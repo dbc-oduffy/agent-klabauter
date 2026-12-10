@@ -1307,17 +1307,23 @@ def stop_stale_supervisors(roster, sdir, say, now) -> list:
     return asked
 
 
-def stop_supervisors(roster, sdir, say) -> list:
+def stop_supervisors(roster, sdir, say, predicate=None, collect=None) -> list:
     """Ask every record's live supervisors to exit; the aliases asked.
 
     A supervisor keeps the code and environment it started with, so an install that replaced the roster or
-    bridge code calls this and the next link pass relinks on the new code. The ask is a stop request, never a kill."""
+    bridge code calls this and the next link pass relinks on the new code. The ask is a stop request, never a kill.
+    `predicate(entry)` limits the ask to the entries it accepts; every accepted live entry is appended to `collect`
+    as `{pid, procStart, role}`, a request already pending included."""
     asked = []
     for alias, path in record_files(sdir):
         rec = read_record(path)
         for role, _ in SUPERVISORS:
             entry = rec.get(role) or {}
-            if not supervisor_live(roster, entry) or roster.stop_request_path(entry["pid"]).exists():
+            if not supervisor_live(roster, entry) or (predicate is not None and not predicate(entry)):
+                continue
+            if collect is not None:
+                collect.append({"pid": entry["pid"], "procStart": entry.get("procStart"), "role": role})
+            if roster.stop_request_path(entry["pid"]).exists():
                 continue
             seen = read_record(Path(sdir) / f"supervisor-{entry['pid']}.json").get("remote")
             roster.request_stop(entry["pid"], entry.get("procStart"), role, seen if isinstance(seen, str) and seen else alias)
@@ -1326,6 +1332,111 @@ def stop_supervisors(roster, sdir, say) -> list:
         if alias in asked:
             say(f"far box {alias}: supervisors asked to stop on replaced code; they relink on the next pass")
     return asked
+
+
+def _scan_supervisor_processes(roster) -> list:
+    """[(pid, role)] of every live roster / mirror-all process whose script sits beside this autolink; [] off POSIX."""
+    if sys.platform == "win32":
+        return []
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    scripts = {Path(HERE / name).resolve(): role for role, name in SUPERVISORS}
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit() or int(parts[0]) == os.getpid():
+            continue
+        toks = parts[1].split()
+        if not toks or "python" not in Path(toks[0]).name.lower():
+            continue
+        for tok in toks[1:4]:
+            try:
+                role = scripts.get(Path(tok).resolve())
+            except (OSError, ValueError):
+                continue
+            if role:
+                found.append((int(parts[0]), role))
+                break
+    return found
+
+
+def _started_epoch(pid) -> float | None:
+    """Process birth in epoch seconds, or None when it cannot be read."""
+    try:
+        return _liveness().process_start_epoch(pid)
+    except (OSError, ValueError, StopIteration, AttributeError):
+        return None
+
+
+def converge_supervisors(roster, sdir, say, code_since, kill=None, wait=STOP_WAIT_SECONDS, pid_alive=None,
+                         sleep=time.sleep, link=None, started=None, scan=None) -> dict:
+    """Bring the bridge supervisors onto the installed code; `{"stopped": [pids], "started": [aliases], "duplicates": [pids]}`.
+
+    A supervisor born before `code_since` (epoch seconds of this install's copy of a supervisor-closure file;
+    None means the install copied none, so nothing is stopped for staleness) runs replaced code: recorded ones
+    and unrecorded roster / mirror-all processes beside this script are asked to stop, waited on up to `wait`,
+    and tree-killed only while pid plus procStart still match. Duplicate pairs are then stopped and one
+    synchronous `link()` pass (default: `run(ignore_backoff=True)`) starts a pair per alias. `started(pid)`
+    reads a process birth epoch and `scan()` lists `(pid, role)` of unrecorded candidates; both are test seams."""
+    kill = kill or roster.tree_kill
+    probe_alive = pid_alive or roster.pid_alive
+    started = started or _started_epoch
+    scan = scan or (lambda: _scan_supervisor_processes(roster))
+    result = {"stopped": [], "started": [], "duplicates": []}
+
+    def alive(t) -> bool:
+        if not isinstance(t["pid"], int) or not probe_alive(t["pid"]):
+            return False
+        try:
+            return roster.proc_start(t["pid"]) == t["procStart"]
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def older(entry) -> bool:
+        if code_since is None:
+            return False
+        born = started(entry["pid"])
+        return born is not None and born < code_since
+
+    targets = []
+    if code_since is not None:
+        stop_supervisors(roster, sdir, say, predicate=older, collect=targets)
+        known = {t["pid"] for t in targets}
+        for _, path in record_files(sdir):
+            known |= _pids(read_record(path))
+        for pid, role in scan():
+            if pid in known or not older({"pid": pid}):
+                continue
+            try:
+                stamp = roster.proc_start(pid)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            known.add(pid)
+            roster.request_stop(pid, stamp, role, "")
+            targets.append({"pid": pid, "procStart": stamp, "role": role})
+            say(f"supervisor {role} pid {pid} outside any record asked to stop on replaced code")
+    for _ in range(max(1, round(wait / roster.STOP_POLL_SECONDS)) + 1):
+        if not any(alive(t) for t in targets):
+            break
+        sleep(roster.STOP_POLL_SECONDS)
+    for t in targets:
+        if alive(t):  # pid plus procStart still match: the same process ignored the request
+            kill(t["pid"])
+            say(f"supervisor {t['role']} pid {t['pid']} ignored the stop request; killed")
+        roster.clear_stop(t["pid"])
+        result["stopped"].append(t["pid"])
+
+    def note_kill(pid) -> None:
+        result["duplicates"].append(pid)
+        kill(pid)
+    stop_duplicate_pairs(roster, sdir, say, note_kill)
+    summary = (link or (lambda: run(roster=roster, ignore_backoff=True, kill=kill)))()
+    for item in summary or []:
+        if item.get("roles_started") and item["alias"] not in result["started"]:
+            result["started"].append(item["alias"])
+    return result
 
 
 def pull_due(liveness, sdir, now):

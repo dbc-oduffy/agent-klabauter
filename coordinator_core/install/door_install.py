@@ -171,6 +171,7 @@ __all__ = [
     "is_door_installed",
     "installed_provenance_path",
     "launcher_engine_stamp_drift",
+    "normalize_engine_stamp",
     "verify_installed_provenance",
     "ProvenanceVerdict",
     "ImageCurrencyAudit",
@@ -751,6 +752,12 @@ def installed_provenance_path(bin_dst: Path) -> Path:
     return Path(bin_dst) / (DOOR_INSTALLED_NAME + ".provenance.json")
 
 
+def normalize_engine_stamp(stamp: object) -> str:
+    """An engine stamp with surrounding whitespace and any `+restart` suffix
+    removed; the comparable identity of the build, never a display value."""
+    return str(stamp).strip().split("+", 1)[0]
+
+
 def launcher_engine_stamp_drift(bin_dst: Path, engine_root: Path) -> Optional[str]:
     """Why the door installed under `bin_dst` was built from other than
     `engine_root`'s stamp; None when the stamps match or either is unreadable.
@@ -764,7 +771,7 @@ def launcher_engine_stamp_drift(bin_dst: Path, engine_root: Path) -> Optional[st
     except (OSError, ValueError):
         return None
     have = record.get("engine_stamp") if isinstance(record, dict) else None
-    if not want or not have or have == want:
+    if not want or not have or normalize_engine_stamp(have) == normalize_engine_stamp(want):
         return None
     return f"launcher built from engine stamp {str(have)[:12]}, source ships {want[:12]}"
 
@@ -1576,7 +1583,7 @@ def install_door(
             door_build.build(engine_root, output=dest_exe)
             _gate_on_launch(dest_exe)
             print(f"[door-install] no prebuilt found -- compiled fresh at {dest_exe}")
-    elif verify_installed_provenance(bin_dst).status == "ok":
+    elif verify_installed_provenance(bin_dst).status == "ok" and not launcher_engine_stamp_drift(bin_dst, engine_root):
         # A CURRENT POSIX DOOR IS NOT REBUILT, BECAUSE THE POSIX BUILD IS NOT
         # BYTE-REPRODUCIBLE. Windows gets `/Brepro` (see the linker paragraph
         # above); the POSIX image bakes an absolute interpreter path and build
@@ -1601,7 +1608,8 @@ def install_door(
         # predating a `door_posix.c` fix still rebuilds. Every other status --
         # `no-door`, `absent`, `unrecorded`, `mismatch`, `stale`,
         # `unverifiable` -- falls through to the build below, so an
-        # unanswerable question buys no skip.
+        # unanswerable question buys no skip. A door whose provenance engine
+        # stamp differs from this tree's also falls through to the build.
         print(f"[door-install] {dest_exe} already current for this tree's door sources -- not rebuilt")
     else:
         # POSIX has no committed prebuilt to fall back to at all (see

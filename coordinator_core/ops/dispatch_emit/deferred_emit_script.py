@@ -293,7 +293,7 @@ if (typeof engineOp !== 'function' && !!reply && !_blankPath(reply.path)
     && !(typeof reply.error === 'string' && reply.error !== '')
     && !(reply.relay_argv !== null && typeof reply.relay_argv === 'object')) {
   const _again = await agent(
-    RESEND_FRAMING + EMIT_PROMPT,
+    RESEND_FRAMING + 'Re-run: the first reply carried no relay_argv stamp. ' + EMIT_PROMPT,
     { label: 'deferred-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
   );
   if (!!_again && !_blankPath(_again.path) && !(typeof _again.error === 'string' && _again.error !== '')) reply = _again;
@@ -315,7 +315,7 @@ let _verified = await _verifiedScriptPath(reply);
 if (_verified.error && typeof engineOp !== 'function' && _receiptCandidates(reply).length > 0
     && !(reply.receipt_verdict !== null && typeof reply.receipt_verdict === 'object')) {
   const _recheck = await agent(
-    RESEND_FRAMING + EMIT_PROMPT,
+    RESEND_FRAMING + 'Re-run: the first reply carried no receipt_verdict. ' + EMIT_PROMPT,
     { label: 'deferred-emit', phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
   );
   const _recheckOk = !!_recheck && !_blankPath(_recheck.path) && !(typeof _recheck.error === 'string' && _recheck.error.trim() !== '')
@@ -469,9 +469,10 @@ const _emitCmd = INVOKE + ' ' + EMIT_OP + ' ' + _chainArg;
 let chain;
 if (typeof _re === 'string' && _re !== '') return _fail('emit failed: ' + _re);
 let _relayMismatch = null;
+// Trap: a relay that drops the optional `relay_argv` field from a success reply is no mismatch; the idempotent emit is re-run once under a distinct prompt (an identical one replays the cached reply, resume included) and that reply decides. A stamp that is present but wrong is never re-sent.
 async function _relayEmit() {
   if (_relayShaErr !== null) return { path: '', run_id: '', fire_args: {}, error: _relayShaErr };
-  const _got = await agent(
+  const _ask = (note) => agent(
     __AUTHORITY__
     + ' Run this command once, with the command word exactly as written and the single-quoted JSON argument copied byte for byte:\n'
     + _emitCmd + '\n\n'
@@ -479,9 +480,15 @@ async function _relayEmit() {
     + 'return path, run_id, fire_args and relay_argv from its JSON reply verbatim. When the command is denied or fails, '
     + "return the command's error text verbatim in the error field, with path as an empty string and fire_args as {}; on success omit error. "
     + 'Carry exit_code, committed and reply when reported. '
-    + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.',
+    + 'If you do not run the command for any reason, put that reason verbatim in the error field the same way.' + note,
     { label: _hopNo === 1 ? 'chain-emit' : 'chain-emit-' + _hopNo, phase: 'emit', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: EMIT_SCHEMA },
   );
+  let _got = await _ask('');
+  if (!!_got && !_blankPath(_got.path) && !(typeof _got.error === 'string' && _got.error !== '')
+      && !(_got.relay_argv !== null && typeof _got.relay_argv === 'object')) {
+    const _again = await _ask(' Re-run: the first reply carried no relay_argv stamp.');
+    if (!!_again && !_blankPath(_again.path) && !(typeof _again.error === 'string' && _again.error !== '')) _got = _again;
+  }
   _relayMismatch = _relayArgvVerdict(_got, null, _relayExpectSha);
   return _got;
 }

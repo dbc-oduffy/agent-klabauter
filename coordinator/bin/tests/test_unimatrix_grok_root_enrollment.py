@@ -91,3 +91,134 @@ def test_tracked_live_worker_pid_without_summary_is_excluded(tmp_path, monkeypat
         assert not (tmp_path / "unimatrix-inbox").exists()
     finally:
         holder.communicate(timeout=5)
+
+
+_INSTALL_CMD = "python scripts/setup.py --i-am-agent"
+
+
+def _load_install():
+    spec = importlib.util.spec_from_file_location("unimatrix_install_grok_enroll", BIN / "unimatrix-install.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _plugin_source(plugin):
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "coordinator"}', encoding="utf-8")
+    (plugin / "skills" / "live-peers").mkdir(parents=True)
+    (plugin / "skills" / "live-peers" / "SKILL.md").write_text("---\nname: live-peers\n---\n", encoding="utf-8")
+    template = plugin / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("peer {SEND} {INVOKE} {SKILLS_ROOT}\n", encoding="utf-8")
+    doctrine = plugin / "templates" / "global-doctrine" / "CLAUDE.md"
+    doctrine.parent.mkdir(parents=True)
+    doctrine.write_text("doctrine\n", encoding="utf-8")
+
+
+@pytest.fixture()
+def enroll_box(tmp_path, monkeypatch):
+    from coordinator_core.install import host_install_grok
+    ui = _load_install()
+    home = tmp_path / "grok"
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("GROK_HOME", str(home))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    plugin = tmp_path / "plugin"
+    _plugin_source(plugin)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    monkeypatch.setattr(host_install_grok, "default_checkouts", lambda *a, **k: [tmp_path / "engine"])
+    monkeypatch.setattr(ui, "host_present", lambda host: True)
+    monkeypatch.setattr(ui, "external_session_capability", lambda root: (True, "ready"))
+    monkeypatch.setattr(ui, "install_scripts", lambda *a: [])
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: [])
+    monkeypatch.setattr(ui, "render_peer_doctrine", lambda *a: f"{ui.DOCTRINE_BEGIN}\npeer\n{ui.DOCTRINE_END}\n")
+    return ui, tmp_path / "engine", home
+
+
+def test_windows_shaped_grok_enrols_with_crlf_config_and_quoted_path(enroll_box, monkeypatch, tmp_path):
+    ui, root, home = enroll_box
+    import io
+    bindir = tmp_path / "Program Files" / "grok"
+    bindir.mkdir(parents=True)
+    (bindir / "grok.exe").write_bytes(b"")
+    monkeypatch.setenv("PATH", f'"{bindir}"{os.pathsep}{tmp_path / "nowhere"}')
+    assert ui.grok_present()
+    home.mkdir()
+    (home / "config.toml").write_bytes(b'model = "operator-choice"\r\n')
+    from coordinator_core.install import host_install_grok
+    registered = host_install_grok.PluginApply(host_install_grok.PLUGIN_REGISTERED, "coordinator", ())
+    monkeypatch.setattr(host_install_grok, "reconcile_plugin", lambda *a, **k: registered)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 0, out.getvalue()
+    assert "Grok runtime ready" in out.getvalue()
+
+
+def test_absent_cli_names_precondition_and_install_command(enroll_box, monkeypatch):
+    import io
+    ui, root, _ = enroll_box
+    monkeypatch.setattr(ui, "host_present", lambda host: False)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "precondition missing: grok CLI absent" in text and f"install: install the Grok CLI" in text and _INSTALL_CMD in text
+
+
+def test_lifecycle_unavailable_names_precondition_and_install_command(enroll_box, monkeypatch):
+    import io
+    ui, root, _ = enroll_box
+    monkeypatch.setattr(ui, "external_session_capability", lambda r: (False, "published engine stamp is empty"))
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "precondition missing: lifecycle unavailable: published engine stamp is empty" in text
+    assert "install: update the published engine (machine-local set repos.agent_klabauter" in text
+
+
+def test_malformed_trust_file_names_precondition_notes_and_install_command(enroll_box):
+    import io
+    ui, root, home = enroll_box
+    home.mkdir()
+    (home / "trusted_folders.toml").write_text("{ not valid", encoding="utf-8")
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "precondition missing: folder trust malformed:" in text and "not valid TOML" in text
+    assert "install: repair or remove" in text and _INSTALL_CMD in text
+
+
+def test_unreadable_operator_file_names_the_error_and_the_repair(enroll_box):
+    import io
+    ui, root, home = enroll_box
+    home.mkdir()
+    (home / "config.toml").write_text("{ not valid", encoding="utf-8")
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "precondition missing: TOMLDecodeError" in text and "install: repair the file named above" in text
+
+
+def test_incomplete_doctrine_names_precondition_and_install_command(enroll_box, monkeypatch):
+    import io
+    ui, root, _ = enroll_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: ["host skills"])
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "precondition missing: incomplete: host skills" in text and f"install: rerun: {_INSTALL_CMD}" in text
+
+
+def test_unresolved_plugin_source_names_precondition_and_install_command(enroll_box, monkeypatch):
+    import io
+    ui, root, _ = enroll_box
+
+    def unresolved(*a, **k):
+        raise ui.EnrollSourceUnresolved("no source")
+
+    monkeypatch.setattr(ui, "_enroll_source", unresolved)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    text = out.getvalue()
+    assert "precondition missing: plugin source unresolved" in text and "install: pass --plugin-root" in text

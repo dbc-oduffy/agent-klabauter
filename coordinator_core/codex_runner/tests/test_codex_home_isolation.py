@@ -18,6 +18,11 @@ def _no_pwsh_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _not_a_doe_box(monkeypatch):
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
+
+
+@pytest.fixture(autouse=True)
 def _installed_plugin(tmp_path, monkeypatch):
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_plugin(tmp_path / "installed")))
 
@@ -783,3 +788,63 @@ def test_ambient_installed_plugin_env_is_not_a_child_env_rung(tmp_path, monkeypa
     assert cse._resolve_plugin_root({}) == ("", "")
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT")
     assert cse._resolve_plugin_root({})[1] == "installed_plugin"
+
+
+def _doe_box(tmp_path: Path, monkeypatch, *, breadcrumb: bool) -> Path:
+    """A DoE box under tmp_path: a clone whose coordinator/ lists all four core skills, a stale 0.1.0 cache."""
+    clone = tmp_path / "doe-clone"
+    shutil.copytree(_plugin(tmp_path / "doe-src"), clone / "coordinator")
+    (clone / "coordinator" / "canonical-structure.yaml").write_text("x: 1\n", encoding="utf-8")
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    inst = cse._installer()
+    monkeypatch.setattr(inst, "_registry_flat", lambda: {})
+    if breadcrumb:
+        (claude / ".coordinator-plugin-root").write_text(str(clone / "coordinator"), encoding="utf-8")
+        monkeypatch.setattr(inst, "doe_evidence_values", lambda: [])
+    else:
+        monkeypatch.setattr(inst, "doe_evidence_values", lambda: [str(clone)])
+    monkeypatch.setattr(cse, "live_plugin_root", _real_live_root)
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
+    return clone / "coordinator"
+
+
+_real_live_root = cse.live_plugin_root
+
+
+@pytest.mark.parametrize("breadcrumb", [True, False])
+def test_doe_box_resolves_the_doe_clone_ahead_of_a_stale_cache(tmp_path, monkeypatch, breadcrumb):
+    _no_root(tmp_path, monkeypatch)
+    live = _doe_box(tmp_path, monkeypatch, breadcrumb=breadcrumb)
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
+    assert cse.live_plugin_root() == str(live)
+    env: dict[str, str] = {}
+    projection = _launch(tmp_path, env)
+    assert (projection.status, projection.rung, projection.root) == ("projected", "live_root", str(live))
+    assert env["COORDINATOR_SKILLS_PROJECTION"] == "projected"
+    assert not any("stale" in c for c in projection.candidates)
+
+
+def test_non_doe_box_has_no_live_root_and_the_cache_stays_first(tmp_path, monkeypatch):
+    _no_root(tmp_path, monkeypatch)
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    inst = cse._installer()
+    monkeypatch.setattr(inst, "_registry_flat", lambda: {})
+    monkeypatch.setattr(inst, "doe_evidence_values", lambda: [])
+    monkeypatch.setattr(cse, "live_plugin_root", _real_live_root)
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
+    assert cse.live_plugin_root() == ""
+    projection = _launch(tmp_path, {})
+    assert (projection.status, projection.rung) == ("stale", "installed_cache")
+
+
+def test_bound_root_never_falls_through_to_the_live_root(tmp_path, monkeypatch):
+    _no_root(tmp_path, monkeypatch)
+    live = _doe_box(tmp_path, monkeypatch, breadcrumb=True)
+    projection = _launch(tmp_path, {}, plugin=_stale_plugin(tmp_path))
+    assert (projection.status, projection.rung) == ("stale", "plugin_root")
+    assert projection.root != str(live)

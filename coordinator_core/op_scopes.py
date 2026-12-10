@@ -942,6 +942,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.stage_preview":                   "common_dir",
     # dispatch.measured_rev — keyed like dispatch.terminal_commit: writes objects and a run record under the caller's own worktree.
     "dispatch.measured_rev":                    "common_dir",
+    # review.reverify.sample / changed_since — read the run record and own paths under the caller's own worktree.
+    "review.reverify.sample":                   "common_dir",
+    "review.reverify.changed_since":            "common_dir",
     # dispatch.objective_write / objective_check / objective_calibrate — write state/warp/<run_id>/objective*.json(l) under the caller's own worktree.
     "dispatch.objective_write":                 "common_dir",
     "dispatch.objective_check":                 "common_dir",

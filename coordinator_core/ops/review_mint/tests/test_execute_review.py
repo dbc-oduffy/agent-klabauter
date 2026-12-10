@@ -2066,7 +2066,18 @@ def test_a_run_key_reaches_the_prep_and_probe_open_calls_so_the_foreign_path_fil
     assert f'"worktree":true,"run_id":"{key}","base"' in wave
     assert f'"run_id":"{key}","plan_path":"docs/plans/example.md","probe":"open"' in reverify
     assert "run_id" not in dict(_in_wave())["Review wave"]
-    assert "run_id" not in dict(_reverify_phases(reverify=True))["Review re-verify"]
+    assert '"run_id"' not in dict(_reverify_phases(reverify=True))["Review re-verify"].replace('\\"', '"')
+
+
+def test_reverify_block_takes_a_sample_then_launches_through_run_reverify():
+    deferred = dict(_reverify_phases(reverify=True, reverify_deferred=True))["Review re-verify"]
+    inline = dict(_reverify_phases(reverify=True))["Review re-verify"]
+    assert "var _runReverify = async () => {" in deferred
+    assert "engineOp('review.reverify.sample', { run_id: _runId })" in deferred
+    assert "const _reviewReverifyP = _verifyOnly ? Promise.resolve(null) : _runReverify();" in deferred
+    assert "const _reviewReverify = _verifyOnly ? null : await _runReverify();" in inline
+    assert "{ ..._r, sample: _sample }" in deferred
+    assert deferred.index("review.reverify.sample") < deferred.index("review.reverify.host_test_leg")
 
 
 def _reverify_phase_block(base_ref, group_prefixes=()):

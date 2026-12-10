@@ -4601,13 +4601,30 @@ def _fire_nudge_em_code_dispatch_spent(kind: str, denies: int = 0) -> Optional[D
         return _to_envelope_or_none(_hook_nudge_em_code_dispatch.op(payload))
 
 
+def _fire_nudge_em_code_dispatch_xs_presubmit() -> Optional[Dict[str, Any]]:
+    from coordinator_core.session import xs_lane_budget as xlb
+
+    payload = {
+        "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "x = 1\n"},
+        "session_id": "sess-nemcd-xs-presubmit-%s" % uuid.uuid4().hex,
+        "cwd": str(_NEMCD_REPO_ROOT),
+    }
+    record = {"kind": "xs", "state": "open", "base_sha": _nemcd_head_sha(), "paths": []}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_hook_nudge_em_code_dispatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
+        mp.setattr(xlb, "read_lane", lambda root, sid: record)
+        mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: False)
+        return _to_envelope_or_none(_hook_nudge_em_code_dispatch.op(payload))
+
+
 def _fire_nudge_em_code_dispatch_route_unfired() -> Optional[Dict[str, Any]]:
     from coordinator_core.session import engine_route_state as ers
     from coordinator_core.session import xs_lane_budget as xlb
 
     payload = {
-        "tool_input": {"file_path": "/repo/src/module.py", "content": "def foo():\n    return 42\n"},
+        "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "def foo():\n    return 42\n"},
         "session_id": "sess-nemcd-route-unfired-%s" % uuid.uuid4().hex,
+        "cwd": str(_NEMCD_REPO_ROOT),
     }
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_hook_nudge_em_code_dispatch, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
@@ -7017,6 +7034,7 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("nudge_em_code_dispatch", "fire-code-write", True, _fire_nudge_em_code_dispatch),
     HookRow("nudge_em_code_dispatch", "fire-xs-budget-spent", True, _fire_nudge_em_code_dispatch_xs_over),
     HookRow("nudge_em_code_dispatch", "fire-xs-hand-edits-closed", True, _fire_nudge_em_code_dispatch_xs_closed),
+    HookRow("nudge_em_code_dispatch", "fire-xs-presubmit", True, _fire_nudge_em_code_dispatch_xs_presubmit),
     HookRow(
         "nudge_em_code_dispatch", "fire-route-unfired", True, _fire_nudge_em_code_dispatch_route_unfired
     ),

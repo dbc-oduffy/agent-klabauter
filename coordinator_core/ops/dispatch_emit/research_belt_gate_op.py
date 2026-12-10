@@ -1240,6 +1240,24 @@ def _answered_by_question(
     return answered, rest
 
 
+def issued_commissions_answered(run_dir: Path, root: Path, sizing: str) -> bool:
+    """True when `run_dir` issued at least one commission and each has a valid answer: its id file, or the
+    by-question file for its issued question in this run or its lineage. False with nothing issued."""
+    issued = _issued(run_dir)
+    if not issued:
+        return False
+    dirs = _answer_dirs(run_dir, root, sizing)
+    for cid, key in issued.items():
+        path = _answer_path(run_dir, cid)
+        if path is not None and _answer_doc(_read(path), (cid, _bare_id(cid))) is not None:
+            continue
+        if not isinstance(key, str) or not any(
+            _answer_doc(_read(d / BY_QUESTION_DIR / f"{key}.json"), None) is not None for d in dirs
+        ):
+            return False
+    return True
+
+
 def _read_answers(
     run_dir: Path, rows: list[dict], root: Optional[Path] = None, sizing: str = "",
 ) -> tuple[list[tuple[dict, dict]], list[dict]]:

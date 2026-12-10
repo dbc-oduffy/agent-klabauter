@@ -577,7 +577,8 @@ def _owning_box(name, box, local_box, entry=None) -> str:
 def _listed_claude_names(reachable, agents, owners) -> dict:
     """`{router name: printed NAME}`: a Claude row prints `<repo>-<id>-<box slug>` (owning box, any `.<Box>` mirror suffix dropped); every other row, and a Claude row whose printed name would collide, keeps the router's name.
 
-    invariant: idempotent over a router that already lists the suffixed name; the router name stays the lookup key."""
+    invariant: idempotent over a router that already lists the suffixed name; the router name stays the lookup key.
+    trap: a mirror suffix that is not the owning box's slug is no alias to drop, so that row keeps the router's name."""
     protocol = _core_module("protocol")
     shown = {}
     for name in reachable:
@@ -585,11 +586,33 @@ def _listed_claude_names(reachable, agents, owners) -> dict:
         listed = name
         if row.get("vendor") == "claude" and isinstance(name, str) and protocol.BOX_QUALIFIED_MARK not in name:
             listed = protocol.listed_name(name, owners.get(name))
+            if "." in name and listed.startswith(name):
+                listed = name
         shown[name] = listed
     taken = {}
     for name, listed in shown.items():
         taken.setdefault(listed, []).append(name)
     return {name: (listed if len(taken[listed]) == 1 else name) for name, listed in shown.items()}
+
+
+def _router_row_for(name, agents, entries, local) -> dict:
+    """The router list row that belongs to the reachable `name`: the row keyed by `name`, else the row keyed by the roster NAME the session registry entry called `name` derives; {} when none.
+
+    `entries` is a zero-argument callable returning one `_session_entries()` snapshot.
+    invariant: the router keys a Claude row by its roster NAME while `reachable` carries registry names, so a registry name that is not the derived one finds its row only through its entry."""
+    row = agents.get(name)
+    if row is not None:
+        return row
+    protocol = _core_module("protocol")
+    memo = _minted_memo()
+    for entry in entries():
+        if entry.get("name") != name:
+            continue
+        for known in (None, memo):
+            hit = agents.get(protocol.agent_row(entry, local, known).get("name"))
+            if hit is not None:
+                return hit
+    return {}
 
 
 MISS_RECENCY_SECONDS = 15 * 60
@@ -1014,22 +1037,23 @@ def main(argv=None) -> int:
             return snapshot[0]
         def mirror_entry(name) -> "dict | None":
             return next((e for e in entries() if e.get("name") == name), None) if "." in str(name) else None
-        owners = {name: _owning_box(name, agents.get(name, {}).get("box", "-"), local, mirror_entry(name))
+        agents = {name: _router_row_for(name, agents, entries, local) for name in reachable}
+        owners = {name: _owning_box(name, agents[name].get("box", "-"), local, mirror_entry(name))
                   for name in reachable}
         shown = _listed_claude_names(reachable, agents, owners)
         _print_rows([(shown[name], owners[name],
-                      _yes_no(agents.get(name, {}).get("this_box")) if owners[name] == agents.get(name, {}).get("box", "-")
+                      _yes_no(agents[name].get("this_box")) if owners[name] == agents[name].get("box", "-")
                       else _yes_no(False),
-                      agents.get(name, {}).get("vendor", "-"),
-                      "stale" if agents.get(name, {}).get("stale") is True
-                      else "live" if agents.get(name, {}).get("leg_mode") == "pending" and _agy_leg_served(name, agents[name])
-                      else "pending" if agents.get(name, {}).get("leg_mode") == "pending"
-                      else "session" if agents.get(name, {}).get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
-                      else "unreachable" if _listed_unreachable(name, agents.get(name, {}), owners[name], local, peers, entries)
-                      else "queued-only" if name in peers and _grok_queued_only(name, agents.get(name, {}), owners[name])
+                      agents[name].get("vendor", "-"),
+                      "stale" if agents[name].get("stale") is True
+                      else "live" if agents[name].get("leg_mode") == "pending" and _agy_leg_served(name, agents[name])
+                      else "pending" if agents[name].get("leg_mode") == "pending"
+                      else "session" if agents[name].get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
+                      else "unreachable" if _listed_unreachable(name, agents[name], owners[name], local, peers, entries)
+                      else "queued-only" if name in peers and _grok_queued_only(name, agents[name], owners[name])
                       else "ready" if name in peers
-                      else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
-                      _alive_cell({"name": name, **agents.get(name, {})}),
+                      else "mirror-only" if agents[name].get("mirror_only") is True else "session",
+                      _alive_cell({**agents[name], "name": name}),
                       _pending_cell(pend.get(name))) for name in reachable])
         _print_down_bridges()
         print(LEGEND)

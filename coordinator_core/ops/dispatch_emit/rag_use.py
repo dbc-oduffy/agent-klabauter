@@ -559,6 +559,62 @@ def agent_rag_halt(
     return None
 
 
+_EVIDENCE_FIELDS = ("tool_names", "final_text", "cited")
+
+
+def _clip(value: Any, limit: int) -> str:
+    return str(value or "")[:limit]
+
+
+def _bare_tool(name: Any) -> str:
+    return re.sub(r"^mcp__[^_].*?__", "", str(name or "").strip())
+
+
+def findings_judgeable(rows: Optional[list[dict]]) -> bool:
+    """True when at least one worker row carries any of tool_names, final_text or cited."""
+    return any(isinstance(r, dict) and any(k in r for k in _EVIDENCE_FIELDS) for r in rows or [])
+
+
+def ue_retrieval_expectation(findings: list[dict], rows: list[dict]) -> dict:
+    """Expected/observed retrieval evidence per research finding (finding_id `<plugin>#<index>`, index the row's `finding_index` when it carries one, else its list position) clipped to the digest schema caps, against worker rows; a finding matches by tool name (mcp prefix stripped) in row tool_names or by cite substring in row final_text/cited."""
+    expected: list[dict] = []
+    observed: list[dict] = []
+    missing: list[str] = []
+    live = [r for r in rows or [] if isinstance(r, dict)]
+    for index, f in enumerate(findings or []):
+        f = f if isinstance(f, dict) else {}
+        plugin = _clip(f.get("plugin"), 100)
+        pos = f["finding_index"] if isinstance(f.get("finding_index"), int) else index
+        fid = _clip(f"{plugin}#{pos}", 200)
+        tool = str(f.get("tool") or "")
+        cite = str(f.get("cite") or "")
+        expected.append({"finding_id": fid, "plugin": plugin, "tool": _clip(tool, 200), "cite": _clip(cite, 500),
+                         "query": _clip(f.get("query"), 500)})
+        hits: list[dict] = []
+        for r in live:
+            agent_id = str(r.get("agent_id") or "")
+            names = r.get("tool_names")
+            if tool and isinstance(names, list):
+                for n in names:
+                    if _bare_tool(n) == _bare_tool(tool):
+                        hits.append({"finding_id": fid, "agent_id": _clip(agent_id, 100), "via": "tool", "value": _clip(n, 500)})
+                        break
+            if cite:
+                texts = [r.get("final_text")] + (list(r["cited"]) if isinstance(r.get("cited"), list) else [])
+                if any(isinstance(t, str) and cite in t for t in texts):
+                    hits.append({"finding_id": fid, "agent_id": _clip(agent_id, 100), "via": "cite", "value": _clip(cite, 500)})
+        observed.extend(hits)
+        if not hits:
+            missing.append(fid)
+    return {"expected": expected[:100], "observed": observed[:200], "missing_finding_ids": missing[:100]}
+
+
+def ue_retrieval_check_command(repo_root: str, run_id: str) -> str:
+    """The read-only R1 check a refire or EM runs to re-judge this run's UE retrieval evidence."""
+    return _clip("coordinator-invoke dispatch.run_rag_use "
+                 + "'" + json.dumps({"repo_root": repo_root, "run_id": run_id}, separators=(",", ":")) + "'", 1000)
+
+
 def ue_retrieval_verdict(
     *,
     ue: bool,
@@ -566,8 +622,10 @@ def ue_retrieval_verdict(
     friction_rows: Optional[list] = None,
     outage_reports: Optional[list] = None,
     metrics_rows: Optional[list] = None,
+    findings: Optional[list] = None,
+    check_command: str = "",
 ) -> Optional[dict]:
-    """Terminal UE-retrieval halted_by (friction > outage > zero ue_calls per judged row), or None to pass; each agent entry carries ue_calls, denies and metrics_rows."""
+    """Terminal UE-retrieval halted_by (friction > outage > zero ue_calls per judged row, or any research finding unmatched by a judgeable row), or None to pass; a ue_retrieval_missing reply carries expected, observed, missing_finding_ids, check_command and, when no row is judgeable, findings_unjudgeable."""
     if not ue:
         return None
     live = [r for r in rows or [] if isinstance(r, dict)]
@@ -592,9 +650,20 @@ def ue_retrieval_verdict(
         agents = entries
     else:
         agents = [e for r, e in zip(live, entries) if r.get("ue_calls") is not None and e["ue_calls"] <= 0]
-        if not agents:
+        fl = [f for f in findings or [] if isinstance(f, dict)]
+        judgeable = findings_judgeable(live)
+        exp = ue_retrieval_expectation(fl, live) if fl and judgeable else None
+        if not agents and not (exp and exp["missing_finding_ids"]):
             return None
         cause = HALT_UE_RETRIEVAL_MISSING
+        verdict = {"halted": cause, "cause": cause, "agents": agents,
+                   "friction_count": len(friction), "reports": reports,
+                   "check_command": check_command,
+                   **(exp or {"expected": ue_retrieval_expectation(fl, [])["expected"], "observed": [],
+                              "missing_finding_ids": []})}
+        if fl and not judgeable:
+            verdict["findings_unjudgeable"] = True
+        return verdict
     return {"halted": cause, "cause": cause, "agents": agents,
             "friction_count": len(friction), "reports": reports}
 

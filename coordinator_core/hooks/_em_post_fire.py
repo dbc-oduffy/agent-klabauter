@@ -147,7 +147,7 @@ def _native_run_ids(session_id: str, root: str) -> list:
 def live_run_ids(session_id: str, root: str) -> list:
     """Engine run ids this session launched that are neither halted nor landed. Empty on an empty
     id, any read failure, or a scan past `SCAN_BUDGET_S`: the record fails open. Each run's
-    markers are read at most once per `VERDICT_WINDOW_S`."""
+    markers are read at most once per `VERDICT_WINDOW_S`. A superseded run owns nothing, like a halted one."""
     if not session_id:
         return []
     try:
@@ -191,8 +191,10 @@ def live_run_ids(session_id: str, root: str) -> list:
                         continue
                     from coordinator_core.ops.dispatch_emit import live_run_index
 
-                    skip = bool(wrd._halted(Path(root), engine_id)) or live_run_index.run_landed_by_hand(
-                        Path(root), engine_id
+                    skip = (
+                        bool(wrd._halted(Path(root), engine_id))
+                        or wrd._superseded(Path(root), engine_id)
+                        or live_run_index.run_landed_by_hand(Path(root), engine_id)
                     )
                     _VERDICTS[key] = (stamp, skip)
                 if skip:

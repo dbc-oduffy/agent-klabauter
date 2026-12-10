@@ -518,6 +518,8 @@ def state_blob_gate(
         return header[1] if header is not None and header[0] == "blob" else None
 
     found = state_blob_violations(landed, read_source, head_size=head_size, grandfathered=grandfathered)
+    if found:
+        found = [*found, "state/ holds small text; put a large or binary artifact under paths.scratch_root (scratch) or paths.build_root (builds)"]
     return GateOutcome(passed=not found, skipped=False, diagnostics=found)
 
 

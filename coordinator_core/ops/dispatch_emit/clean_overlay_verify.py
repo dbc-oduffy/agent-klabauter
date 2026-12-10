@@ -2938,9 +2938,39 @@ def _repo_testpaths(root: Path) -> list:
     return []
 
 
+def _declares_pytest_config(directory: Path) -> bool:
+    """True when `directory` holds a pytest config of its own: `pytest.ini`, or `pyproject.toml` with
+    `[tool.pytest.ini_options]`, `tox.ini` with `[pytest]`, `setup.cfg` with `[tool:pytest]`."""
+    import configparser
+
+    if (directory / "pytest.ini").is_file():
+        return True
+    pyproject = directory / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            import tomllib
+
+            if "ini_options" in tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool", {}).get("pytest", {}):
+                return True
+        except (OSError, ValueError):
+            pass
+    for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        cfg = directory / name
+        if cfg.is_file():
+            parser = configparser.ConfigParser(interpolation=None)
+            try:
+                parser.read(cfg, encoding="utf-8")
+            except (OSError, configparser.Error):
+                continue
+            if parser.has_section(section):
+                return True
+    return False
+
+
 def config_excluded_seeds(root: Path, seeds: Sequence[str]) -> tuple:
     """`(kept, excluded)` split of `seeds` by the target repo's own collection config: a seed outside the root
-    `testpaths`, or matched by a `collect_ignore` / `collect_ignore_glob` of the conftest in any directory from the
+    `testpaths` (unless it lies under a nested directory with a pytest config of its own, whose root the
+    root `testpaths` do not govern), or matched by a `collect_ignore` / `collect_ignore_glob` of the conftest in any directory from the
     repo root down to the seed, is excluded. pytest bypasses both for an explicit path argument, so an excluded
     path never reaches argv. Config is read from the worktree at `root`; a repo with no such config keeps every seed."""
     import fnmatch
@@ -2961,6 +2991,8 @@ def config_excluded_seeds(root: Path, seeds: Sequence[str]) -> tuple:
         parts = PurePosixPath(rel).parts
         drop = bool(testpaths) and not any(rel == t or rel.startswith(t + "/") for t in testpaths if t not in ("", "."))
         if testpaths and "." in testpaths:
+            drop = False
+        if drop and any(_declares_pytest_config(root.joinpath(*parts[:depth])) for depth in range(1, len(parts))):
             drop = False
         for depth in range(len(parts)):
             if drop:

@@ -67,6 +67,7 @@ def test_oversize_state_blob_is_refused(repo) -> None:
     assert result["committed"] is False, result
     assert "state_blob_gate" in result["error"]
     assert "STATE_BLOB_MAX_BYTES" in result["error"]
+    assert "paths.scratch_root" in result["error"] and "paths.build_root" in result["error"]
     assert _head(repo) == before
 
 

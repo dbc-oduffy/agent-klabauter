@@ -31,10 +31,16 @@ def REQUIRED_FORMS(is_windows: bool) -> tuple:  # noqa: N802
 
 
 def required_forms_for(name: str, is_windows: bool) -> tuple:
-    """``REQUIRED_FORMS`` minus the bare form for names that ship no bare file."""
+    """``REQUIRED_FORMS`` minus the bare form for names that ship no bare file, and minus ``.exe`` for exec-shaped names."""
+    from coordinator_core.install import door_install
+
     forms = REQUIRED_FORMS(is_windows)
     if name in _FORMS_WITHOUT_BARE:
-        return tuple(f for f in forms if f != "")
+        forms = tuple(f for f in forms if f != "")
+    # Windows has no exec: an .exe forwarder would put a process between the shell and claude.exe
+    # (state/apm-rulings/2026-12-10-claude-author-exe-forwarder.md).
+    if name in door_install._EXEC_SHAPED_NAMES:
+        forms = tuple(f for f in forms if f != ".exe")
     return forms
 
 

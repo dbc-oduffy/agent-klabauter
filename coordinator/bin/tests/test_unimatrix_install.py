@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import time
 import tomllib
 import types
 from pathlib import Path
@@ -102,6 +103,11 @@ def _no_real_home_authorized_keys(monkeypatch, tmp_path):
         return original(scratch if Path(path).resolve() == real else path, interpreter)
 
     monkeypatch.setattr(ui, "rewrite_forced_interpreters", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _startup_folder_under_tmp(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
 
 
 @pytest.fixture(autouse=True)
@@ -3339,9 +3345,14 @@ class _FakeWinreg:
         self.opened.append((root, sub))
         return _FakeKey(self.values)
 
-    def OpenKey(self, root, sub, reserved, access):
+    def OpenKey(self, root, sub, reserved=0, access=0):
         self.opened.append((root, sub))
         return _FakeKey(self.values)
+
+    def QueryValueEx(self, key, name):
+        if name not in key.values:
+            raise FileNotFoundError(name)
+        return key.values[name], self.REG_SZ
 
     def SetValueEx(self, key, name, reserved, kind, data):
         assert kind == self.REG_SZ
@@ -3402,8 +3413,65 @@ def test_windows_login_agent_uninstall_deletes_value_and_task_and_tolerates_abse
 
 def test_windows_registry_failure_is_a_skip_not_an_error(winreg_fake, tmp_path):
     winreg_fake.fail = True
+    (tmp_path / "appdata").write_text("not a directory", encoding="utf-8")
     state, where = ui.register_login_agent(tmp_path, schtasks=_scheduler(task_exists=False)[0])
     assert state == "skipped" and "HKCU Run" in where and winreg_fake.values == {}
+
+
+def _denied_scheduler():
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "Access is denied")
+
+    return run, calls
+
+
+def _enroll(tmp_path, monkeypatch, schtasks):
+    _stub_src(monkeypatch, tmp_path)
+    _home(monkeypatch, tmp_path)
+    buf = io.StringIO()
+    rc = ui.main(["--enroll-device"], version_text="2.1.316", dest_dir=tmp_path / "d", out=buf,
+                 hooks_path=tmp_path / "g" / "hooks.json", schtasks=schtasks)
+    return rc, buf.getvalue()
+
+
+def test_enroll_device_registers_a_startup_launcher_when_run_key_and_schtasks_are_denied(winreg_fake, monkeypatch, tmp_path):
+    winreg_fake.fail = True
+    run, calls = _denied_scheduler()
+    rc, text = _enroll(tmp_path, monkeypatch, run)
+    startup = tmp_path / "g" / "login-agent"
+    launcher = startup / f"{ui.LOGIN_TASK_NAME}.cmd"
+    assert rc == 0 and "login agent registered: Startup-folder launcher" in text
+    assert launcher.is_file() and ui.AUTOLINK_SCRIPT in launcher.read_text(encoding="utf-8")
+    assert winreg_fake.values == {} and not any(c[0] == "/Create" for c in calls)
+    assert ui.login_agent_state(tmp_path / "d", startup) == "current"
+    assert ui.unregister_login_agent(startup, run) == "removed" and not launcher.exists()
+    assert ui.login_agent_state(tmp_path / "d", startup) == "absent"
+
+
+def test_enroll_device_names_the_hkcu_run_route_when_it_succeeds_despite_denied_schtasks(winreg_fake, monkeypatch, tmp_path):
+    rc, text = _enroll(tmp_path, monkeypatch, _denied_scheduler()[0])
+    assert rc == 0 and f"login agent registered: HKCU Run value {ui.LOGIN_TASK_NAME}" in text
+    assert not (tmp_path / "g" / "login-agent" / f"{ui.LOGIN_TASK_NAME}.cmd").exists()
+
+
+def test_hkcu_run_success_removes_a_stale_startup_launcher(winreg_fake, tmp_path):
+    winreg_fake.fail = True
+    ui.register_login_agent(tmp_path / "u", schtasks=_denied_scheduler()[0])
+    winreg_fake.fail = False
+    assert ui.register_login_agent(tmp_path / "u", schtasks=_denied_scheduler()[0])[0] == "registered"
+    assert not (ui.login_startup_dir() / f"{ui.LOGIN_TASK_NAME}.cmd").exists()
+
+
+def test_enroll_device_refuses_with_a_named_remedy_when_every_route_fails(winreg_fake, monkeypatch, tmp_path):
+    winreg_fake.fail = True
+    (tmp_path / "g").mkdir()
+    (tmp_path / "g" / "login-agent").write_text("not a directory", encoding="utf-8")
+    rc, text = _enroll(tmp_path, monkeypatch, _denied_scheduler()[0])
+    assert rc == 7 and "WARN: login agent not registered:" in text and "remedy:" in text
+    assert "HKCU Run" in text and "Startup-folder" in text
 
 
 def test_main_install_registers_one_login_agent_and_uninstall_removes_it(monkeypatch, tmp_path):
@@ -4463,7 +4531,7 @@ def test_tui_status_invalid_config_is_never_overwritten(tmp_path):
     assert toml.read_text() == "[ui\n"
 
 
-def _handoff_install(monkeypatch, tmp_path, *, live=True, change=False, pid_json=False, boom=None):
+def _handoff_install(monkeypatch, tmp_path, *, live=True, change=False, pid_json=False, boom=None, converge=None):
     """Install twice into one dest; the second install runs with a stub router seam. Returns (rc, out, calls)."""
     _stub_src(monkeypatch, tmp_path)
     _home(monkeypatch, tmp_path)
@@ -4486,7 +4554,7 @@ def _handoff_install(monkeypatch, tmp_path, *, live=True, change=False, pid_json
 
     buf = io.StringIO()
     rc = ui.main(["--install"], version_text="2.1.316", dest_dir=dest, out=buf, hooks_path=tmp_path / "h.json",
-                 router_live=lambda d: live, restart_router=restart)
+                 router_live=lambda d: live, restart_router=restart, converge=converge)
     return rc, buf.getvalue(), calls
 
 
@@ -4521,9 +4589,70 @@ def test_router_pid_record_without_a_code_digest_counts_as_stale(monkeypatch, tm
     assert ui.router_runs_stale_code(dest) is True
 
 
-def test_changed_closure_without_a_live_router_never_restarts(monkeypatch, tmp_path):
-    rc, _, calls = _handoff_install(monkeypatch, tmp_path, live=False, change=True)
-    assert rc == 0 and calls == []
+def test_a_router_found_dead_after_install_is_started(monkeypatch, tmp_path):
+    rc, out, calls = _handoff_install(monkeypatch, tmp_path, live=False, change=True)
+    assert rc == 0 and calls == [tmp_path / "d"]
+    assert "router started: new pid 22" in out and "router restarted" not in out
+
+
+def test_a_router_start_failure_exits_8_for_a_dead_router(monkeypatch, tmp_path):
+    rc, out, calls = _handoff_install(monkeypatch, tmp_path, live=False, boom=RuntimeError("no lease"))
+    assert rc == 8 and len(calls) == 1 and "REFUSE: router start failed: no lease" in out
+
+
+def _converge_install(monkeypatch, tmp_path, *, change_supervisor, boom=None):
+    """Install, optionally change the engine's roster script, reinstall with an injected converge; returns (rc, out, calls)."""
+    src = _stub_src(monkeypatch, tmp_path)
+    (src / "unimatrix-roster.py").write_text("# roster v1\n", encoding="utf-8")
+    _home(monkeypatch, tmp_path)
+    dest = tmp_path / "d"
+    assert _run(["--install"], "2.1.316", dest)[0] == 0
+    if change_supervisor:
+        (src / "unimatrix-roster.py").write_text("# roster v2\n", encoding="utf-8")
+    calls = []
+
+    def converge(d, code_since, say):
+        calls.append((d, code_since))
+        if boom:
+            raise boom
+        return {"stopped": [101, 102], "started": ["machine-a", "machine-c"], "duplicates": []}
+
+    buf = io.StringIO()
+    before = time.time()
+    rc = ui.main(["--install"], version_text="2.1.316", dest_dir=dest, out=buf, hooks_path=tmp_path / "h.json",
+                 router_live=lambda d: True, restart_router=lambda d, say: {}, converge=converge)
+    return rc, buf.getvalue(), calls, before
+
+
+def test_install_converges_supervisors_with_the_copy_time_of_a_changed_supervisor_script(monkeypatch, tmp_path):
+    rc, out, calls, before = _converge_install(monkeypatch, tmp_path, change_supervisor=True)
+    assert rc == 0 and len(calls) == 1 and calls[0][0] == tmp_path / "d"
+    assert calls[0][1] is not None and before <= calls[0][1] <= time.time()
+    assert "supervisors converged: stopped pid 101, 102; started machine-a, machine-c" in out
+
+
+def test_install_converges_with_no_code_since_when_no_supervisor_script_changed(monkeypatch, tmp_path):
+    rc, out, calls, _ = _converge_install(monkeypatch, tmp_path, change_supervisor=False)
+    assert rc == 0 and calls and calls[0][1] is None
+    assert out.count("supervisors converged:") == 1
+
+
+def test_converge_failure_warns_and_keeps_the_copy(monkeypatch, tmp_path):
+    rc, out, calls, _ = _converge_install(monkeypatch, tmp_path, change_supervisor=True, boom=RuntimeError("link pass broke"))
+    assert rc == 0 and len(calls) == 1
+    assert "WARN: supervisors not converged: link pass broke" in out and "unimatrix-autolink.py restart" in out
+    assert (tmp_path / "d" / "unimatrix-roster.py").read_text(encoding="utf-8") == "# roster v2\n"
+
+
+def test_install_without_injected_converge_never_touches_the_machine_under_an_overridden_hooks_path(monkeypatch, tmp_path):
+    _stub_src(monkeypatch, tmp_path)
+    _home(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "converge_installed_supervisors", lambda *a: pytest.fail("converged the real machine"))
+    monkeypatch.setattr(ui, "restart_installed_router", lambda *a: pytest.fail("started the real router"))
+    buf = io.StringIO()
+    rc = ui.main(["--install"], version_text="2.1.316", dest_dir=tmp_path / "d", out=buf,
+                 hooks_path=tmp_path / "h.json", router_live=lambda d: False)
+    assert rc == 0 and "supervisors converged" not in buf.getvalue() and "router started" not in buf.getvalue()
 
 
 def test_restart_refusal_exits_8_and_keeps_the_copy(monkeypatch, tmp_path):

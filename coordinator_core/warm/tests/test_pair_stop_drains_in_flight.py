@@ -44,7 +44,11 @@ from pathlib import Path
 
 repo, root, sleep_secs, stop_token = sys.argv[1], Path(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
 sys.path.insert(0, repo)
+from coordinator_core import _engine_landing
 from coordinator_core.warm import breadcrumb, server
+
+# The fixture root is not the tree this child imported from; an unrecorded identity never reads as a moved tree.
+_engine_landing._import_identity = None
 
 
 class _Version:
@@ -432,16 +436,38 @@ def test_restart_hands_a_rotated_stamp_to_the_successor(tmp_path, monkeypatch, a
 
     def _start(r, *, err=None, old_stamp, new_stamp, old_source_head, new_source_head):
         calls.append((r, old_stamp, new_stamp))
-        assert old_source_head == b"sha:abc\n"
-        assert new_source_head != old_source_head and new_source_head.startswith(b"sha:abc+restart-")
+        if len(calls) == 1:
+            assert old_source_head == b"sha:abc\n"
+            assert new_source_head != old_source_head and new_source_head.startswith(b"sha:abc+restart-")
+        else:
+            assert old_source_head.startswith(b"sha:abc+restart-") and new_source_head == b"sha:abc\n"
         return answered
 
     result = pair_stop.restart_warm_pair(root, start_successor=_start)
 
     assert result.outcome == outcome and result.ok() is ok
-    assert len(calls) == 1
+    assert len(calls) == (2 if answered else 1)
     _root, old, new = calls[0]
     assert old == b"sha:abc\n" and new != old and new.startswith(b"sha:abc+restart-")
+    if answered:
+        _root2, old2, new2 = calls[1]
+        assert old2 == new and new2 == b"sha:abc\n"
+
+
+def test_restart_whose_settling_swap_never_answers_is_not_restarted(tmp_path, monkeypatch) -> None:
+    root = _stamped_root(tmp_path, b"sha:abc\n")
+    monkeypatch.setattr(pair_stop, "find_pair_processes", lambda *_a, **_k: [object()])
+    answers = iter([True, False])
+    calls: list = []
+
+    def _start(r, *, err=None, old_stamp, new_stamp, old_source_head, new_source_head):
+        calls.append(new_stamp)
+        return next(answers)
+
+    result = pair_stop.restart_warm_pair(root, start_successor=_start)
+
+    assert len(calls) == 2 and calls[1] == b"sha:abc\n"
+    assert result.outcome == pair_stop.RESTART_NOT_ANSWERING and not result.ok()
 
 
 class _SlowListener(BaseHTTPRequestHandler):

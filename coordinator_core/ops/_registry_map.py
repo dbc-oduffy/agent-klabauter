@@ -482,6 +482,8 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.ask_stage":                      "coordinator_core.ops.dispatch_emit.ask_stage",
     "dispatch.stage_preview":                  "coordinator_core.ops.dispatch_emit.stage_preview_op",
     "dispatch.measured_rev":                   "coordinator_core.ops.dispatch_emit.measured_rev",
+    "review.reverify.sample":                  "coordinator_core.ops.dispatch_emit.reverify_sample",
+    "review.reverify.changed_since":           "coordinator_core.ops.dispatch_emit.reverify_sample",
     "dispatch.ask_fanout":                     "coordinator_core.ops.dispatch_emit.ask_fanout",
     "dispatch.sibling_status":                 "coordinator_core.ops.dispatch_emit.sibling_status",
     "dispatch.fire_next_sibling":              "coordinator_core.ops.dispatch_emit.fire_next_sibling",

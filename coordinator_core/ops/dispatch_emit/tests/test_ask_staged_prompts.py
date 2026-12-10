@@ -413,10 +413,10 @@ def test_a_residual_prose_run_below_the_ceiling_stages_to_a_pointer_resolving_to
     assert _resolve_pointers(out, sink).replace("' + '", "") == js.replace("' + '", "")
 
 
-def test_the_residual_floor_is_150_bytes_of_staged_body() -> None:
+def test_the_residual_floor_is_70_bytes_of_staged_body() -> None:
     sentence = "One whole sentence ends here. "
-    short, long = sentence * 4, sentence * 6
-    assert len(short.encode()) < 150 <= len(long.encode())
+    short, long = sentence * 2, sentence * 3
+    assert len(short.encode()) < 70 <= len(long.encode())
     assert _residual(f"x('{short}');")[1] == {}
     out, sink = _residual(f"x('{long}');")
     assert list(sink.values()) == [long] and long not in out
@@ -433,3 +433,25 @@ def test_a_residual_pointer_is_parenthesised_only_where_precedence_needs_it() ->
     lead_run = f"'{prose}' + 'tail sentence one. tail two.'"
     member, sink = _residual(f"call({lead_run}.length);")
     assert sink == {} and lead_run in member, "member access on a joined run applies to its last literal only"
+
+
+def test_a_run_carrying_a_staged_prompt_pointer_stays_inline() -> None:
+    pointer = "Read REPO/state/warp/run-1/prompts/verify.md in full and follow it as the rest of this brief.\n"
+    js = f"const m = agent('{pointer.replace(chr(10), chr(92) + 'n')}' + id);"
+    out, sink = _residual(js)
+    assert out == js and sink == {}
+
+
+def test_a_residual_run_before_the_manifest_marker_is_never_staged() -> None:
+    prose = "Read the ledger first. Then name every open row in the reply. " * 6
+    js = f"export const meta = {{ description: '{prose}' }};\n{ask_compose.ASK_MANIFEST_MARKER}x\nconst m = agent('{prose.upper()}' + id);"
+    out, sink = _residual(js)
+    assert f"description: '{prose}'" in out and len(sink) == 1
+
+
+def test_a_lone_pointer_after_an_arrow_or_before_a_closing_brace_needs_no_parentheses() -> None:
+    prose = "Read the ledger first. Then name every open row in the reply. " * 6
+    arrow, _ = _residual(f"const f = (r) => '{prose}' + r.id;")
+    assert "=> _readStagedPrompt(" in arrow
+    brace, _ = _residual(f"const o = {{ a: x + '{prose}' }};")
+    assert "+ _readStagedPrompt(" in brace and "(_readStagedPrompt(" not in brace

@@ -44,6 +44,26 @@ def _drop_settings_home_override(monkeypatch: pytest.MonkeyPatch) -> None:
     one the test just wrote.
     """
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+
+def test_claude_config_dir_selects_the_receipt_directory(tmp_path: Path) -> None:
+    """CLAUDE_CONFIG_DIR is the receipt directory itself, outranking CLAUDE_HOME and HOME."""
+    cfg = tmp_path / "config-home"
+    env = {"HOME": str(tmp_path / "h"), "CLAUDE_HOME": str(tmp_path / "ch"), "CLAUDE_CONFIG_DIR": str(cfg)}
+    assert _state_file(env) == os.path.join(str(cfg), "coordinator-setup-state.yaml")
+    assert _state_file({"HOME": str(tmp_path / "h")}) == os.path.join(str(tmp_path / "h"), ".claude", "coordinator-setup-state.yaml")
+
+
+def test_record_setup_concluded_under_claude_config_dir_never_creates_home_dot_claude(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    cfg = tmp_path / "config-home"
+    cfg.mkdir()
+    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(cfg)}
+    assert record_setup_concluded(SetupReceipt(phases_ran=("a",), phases_skipped=(), coordinator_version="1", engine_ref="x"), env) == 0
+    assert (cfg / "coordinator-setup-state.yaml").is_file()
+    assert not (home / ".claude").exists()
 
 
 def _env(tmp_path, claude_home_exists: bool = True):

@@ -156,3 +156,9 @@ desktop.ini
 
 # Runtime logs: the agy leg writes coordinator/bin/unimatrix-agy-leg.log inside an installed clone (Mini, 2026-11-26).
 *.log
+
+# Per-machine door install output: untracked in a published engine checkout. Exact paths, never a
+# directory glob: door.exe, door-w.exe and their provenance sit beside them and are tracked.
+coordinator_core/warm/door/door
+coordinator_core/warm/door/door.engine-root.txt
+coordinator_core/warm/door/door.provenance.json

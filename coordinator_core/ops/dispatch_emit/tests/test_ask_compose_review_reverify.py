@@ -709,3 +709,57 @@ def test_the_undeclared_branch_precedes_every_infra_halt_in_the_review_block():
     assert ask_compose._TESTS_NOT_RUN_JS.index(ask_compose.HALT_TEST_RUNNER_UNDECLARED) < ask_compose._TESTS_NOT_RUN_JS.index(
         ask_compose.HALT_TESTS_NOT_RUN
     )
+
+
+def test_every_join_and_the_halt_re_measure_the_reverify_sample() -> None:
+    script = _compose()
+    assert "const _joinReverify = async () => _remeasureReverify(await " in script
+    assert script.count("engineOp('review.reverify.changed_since'") == 1
+    assert script.index("const _remeasureReverify") < script.index("const _joinReverify")
+    halt = ask_compose._review_blocked_halt_js(None)
+    assert halt.index("_reviewReverify = await _remeasureReverify(_reviewReverify)") < halt.index("_rvFailing")
+    assert "if (!_halted) await _reviewBlockedHalt();" in halt
+    assert "_r.sample = _smp" in ask_compose._REVIEW_RECOVER_JS
+    assert ask_compose._REVIEW_RECOVER_JS.count("sample: rv.sample ?? null") == 4
+
+
+def _run_remeasure(changed_rounds, reverify_results) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    source = (
+        "const logs = []; const log = (m) => logs.push(m); const _runId = 'r1';\n"
+        "const _errLimitText = () => null; const _USAGE_LIMIT_RE = /^$/; const _haltOnUsageLimit = () => {}; const _testRelayRecord = () => {};\n"
+        f"const rounds = {json.dumps(changed_rounds)}; const results = {json.dumps(reverify_results)};\n"
+        "let calls = 0; let runs = 0;\n"
+        "const engineOp = async (op, p) => { if (op !== 'review.reverify.changed_since') throw new Error(op); return { changed: rounds[Math.min(calls++, rounds.length - 1)] }; };\n"
+        "const _runReverify = async () => results[Math.min(runs++, results.length - 1)];\n"
+        + ask_compose._REMEASURE_REVERIFY_JS
+        + "\n(async () => { const out = await _remeasureReverify({ failing: ['a'], sample: { 'p.py': 'h0' }, foreign_attributed: [{ node_id: 'x' }] });\n"
+        "console.log(JSON.stringify({ out, logs, calls, runs })); })();\n"
+    )
+    proc = subprocess.run(
+        [node, "-"], input=source, capture_output=True, text=True, timeout=30, **no_console_creationflags()
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.spawns_process
+def test_an_unchanged_sample_keeps_the_reverify_and_runs_nothing() -> None:
+    got = _run_remeasure([[]], [{"failing": [], "sample": {"p.py": "h1"}}])
+    assert got["runs"] == 0 and got["out"]["failing"] == ["a"] and "stale_sample" not in got["out"]
+
+
+@pytest.mark.spawns_process
+def test_a_changed_own_path_re_runs_the_reverify_and_carries_foreign_fields() -> None:
+    got = _run_remeasure([["p.py"], []], [{"failing": [], "sample": {"p.py": "h1"}}])
+    assert got["runs"] == 1 and got["out"]["failing"] == [] and got["out"]["sample"] == {"p.py": "h1"}
+    assert got["out"]["foreign_attributed"] == [{"node_id": "x"}]
+    assert got["logs"] == ["review reverify re-measured after own write: p.py"]
+
+
+@pytest.mark.spawns_process
+def test_a_tree_still_changing_after_two_re_runs_is_marked_stale_never_green() -> None:
+    got = _run_remeasure([["p.py"]], [{"failing": [], "sample": {"p.py": "h1"}}])
+    assert got["runs"] == 2 and got["out"]["stale_sample"] == ["p.py"]

@@ -433,6 +433,25 @@ def restart_installed_router(dest, say):
         sys.dont_write_bytecode = keep
 
 
+SUPERVISOR_SCRIPTS = ("unimatrix-roster.py", "unimatrix-mirror-all.py")
+
+
+def converge_installed_supervisors(dest, code_since, say) -> dict:
+    """Bring the bridge supervisors onto the installed code through the installed autolink's `converge_supervisors`:
+    `{"stopped": [pids], "started": [aliases], "duplicates": [pids]}`. `code_since` is the epoch seconds of this
+    install's first copy of a supervisor-closure file, None when it copied none."""
+    mod = _installed_autolink(dest)
+    converge = getattr(mod, "converge_supervisors", None)
+    if converge is None:
+        raise RuntimeError(f"installed {AUTOLINK_SCRIPT} has no converge_supervisors")
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        roster = mod._roster()
+        return converge(roster, mod.state_dir(roster), say, code_since)
+    finally:
+        sys.dont_write_bytecode = keep
+
+
 def refresh_installed_copy(src_dir, dest, say, router_live=None, restart_router=None) -> dict:
     """Copy the changed vendored scripts into `dest`, then restart a live router that runs code other than the
     installed closure: {"copied": [paths], "router": restart result or None}. Unchanged files are untouched.
@@ -2226,7 +2245,7 @@ def grok_skills_path() -> Path:
     return grok_config_path().parent / "skills"
 
 
-def grok_present():
+def grok_present() -> bool:
     """True when grok is on PATH; a leftover $GROK_HOME (default ~/.grok) alone is not presence."""
     # Trap: Path.is_file() swallows only not-found errors; an unreadable PATH entry (EACCES on /usr/local/bin/grok
     # on the Mini) raises and aborted the install, so every probe reads an OSError as absent.
@@ -2236,7 +2255,7 @@ def grok_present():
         except OSError:
             return False
 
-    return any(_is((Path(d) / n).is_file) for d in os.environ.get("PATH", "").split(os.pathsep) if d
+    return any(_is((Path(d.strip('"')) / n).is_file) for d in os.environ.get("PATH", "").split(os.pathsep) if d.strip('"')
                for n in ("grok", "grok.exe", "grok.cmd"))
 
 
@@ -3385,6 +3404,61 @@ def _windows_run_command(dest_dir):
     return subprocess.list2cmdline(argv)
 
 
+def login_startup_dir() -> "Path | None":
+    """The per-user Startup folder, resolved from the user's environment (APPDATA, else the account home); None when neither exists."""
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        base = Path(appdata)
+    elif _REAL_HOME is not None:
+        base = _REAL_HOME / "AppData" / "Roaming"
+    else:
+        return None
+    return base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+
+def _startup_launcher(startup_dir) -> Path:
+    return Path(startup_dir) / f"{LOGIN_TASK_NAME}.cmd"
+
+
+def _startup_launcher_text(dest_dir) -> str:
+    return f'@echo off\r\nstart "" /B {_windows_run_command(dest_dir)}\r\n'
+
+
+def _refuse_real_startup_dir(root) -> None:
+    """Under a test settings home, refuse the real account's Startup folder (a test points APPDATA or agent_dir at a tmp dir)."""
+    guard = _test_home() if os.environ.get("UNIMATRIX_TEST_HOME") else None
+    if guard is None or _REAL_HOME is None:
+        return
+    real = _REAL_HOME / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    if os.path.normcase(os.path.abspath(os.fspath(root))) == os.path.normcase(os.path.abspath(os.fspath(real))):
+        raise guard.TestHomeRefusal("startup_dir", root)
+
+
+def _write_startup_launcher(dest_dir, agent_dir=None) -> Path:
+    """Write the Startup-folder launcher; return its path. Raises OSError when the folder is unavailable or unwritable."""
+    root = Path(agent_dir) if agent_dir else login_startup_dir()
+    if root is None:
+        raise OSError("no per-user Startup folder (APPDATA unset and no account home)")
+    _refuse_real_startup_dir(root)
+    target = _startup_launcher(root)
+    root.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(_startup_launcher_text(dest_dir).encode("utf-8"))
+    return target
+
+
+def _delete_startup_launcher(agent_dir=None) -> bool:
+    """Delete the Startup-folder launcher; True when one was there."""
+    root = Path(agent_dir) if agent_dir else login_startup_dir()
+    if root is None:
+        return False
+    _refuse_real_startup_dir(root)
+    target = _startup_launcher(root)
+    if not target.exists():
+        return False
+    target.unlink()
+    return True
+
+
 def _delete_run_value():
     """Delete the HKCU Run value; True when one was there."""
     wr = _winreg()
@@ -3500,8 +3574,9 @@ def register_login_agent(dest_dir, agent_dir=None, schtasks=None, launchctl=None
     """Register one run-once-at-login agent for the installed autolink; return (state, where).
 
     state is "created", "updated" or "present" (plist / systemd unit), "registered" (Windows HKCU Run value,
-    needs no elevation; overwritten in place and any legacy scheduled task removed), or "skipped"
-    (no login-agent mechanism here, or the registry write failed).
+    needs no elevation; overwritten in place and any legacy scheduled task removed; falls back to a per-user
+    Startup-folder launcher when the Run write fails, `where` naming the route), or "skipped"
+    (no login-agent mechanism here, or every Windows route failed, `where` naming the remedy).
     Plain file writes on macOS and Linux, picked up at next login. On macOS an "updated" plist whose label is
     loaded is booted out and bootstrapped again: launchd keeps running the old ProgramArguments until logout,
     and an interpreter swap there leaves the job on a binary without the Local Network grant ("No route to
@@ -3516,10 +3591,26 @@ def register_login_agent(dest_dir, agent_dir=None, schtasks=None, launchctl=None
         try:
             with wr.CreateKeyEx(wr.HKEY_CURRENT_USER, RUN_KEY, 0, wr.KEY_SET_VALUE) as key:
                 wr.SetValueEx(key, LOGIN_TASK_NAME, 0, wr.REG_SZ, _windows_run_command(dest_dir))
+            run_error = None
         except OSError as exc:
-            return "skipped", f"HKCU Run value write failed: {exc}"
-        _delete_login_task(schtasks)
-        return "registered", f"HKCU Run value {LOGIN_TASK_NAME}"
+            run_error = exc
+        try:
+            _delete_login_task(schtasks)
+        except OSError:
+            pass
+        if run_error is None:
+            try:
+                _delete_startup_launcher(agent_dir)
+            except OSError:
+                pass
+            return "registered", f"HKCU Run value {LOGIN_TASK_NAME}"
+        try:
+            launcher = _write_startup_launcher(dest_dir, agent_dir)
+        except OSError as exc:
+            return "skipped", (f"HKCU Run value write failed: {run_error}; Startup-folder launcher write failed: {exc}; "
+                               "remedy: re-run --enroll-device as a user whose HKCU Run key or Startup folder is writable, "
+                               f"or place a launcher for {AUTOLINK_SCRIPT} in the Startup folder by hand")
+        return "registered", f"Startup-folder launcher {launcher} (HKCU Run value write failed: {run_error})"
     root = Path(agent_dir) if agent_dir else login_agent_dir()
     if root is None:
         return "skipped", f"{_NO_LOGIN_AGENT} {sys.platform!r}"
@@ -3562,7 +3653,17 @@ def login_agent_state(dest_dir, agent_dir=None) -> str:
             with wr.OpenKey(wr.HKEY_CURRENT_USER, RUN_KEY) as key:
                 value = wr.QueryValueEx(key, LOGIN_TASK_NAME)[0]
         except FileNotFoundError:
-            return "absent"
+            root = Path(agent_dir) if agent_dir else login_startup_dir()
+            if root is None:
+                return "absent"
+            _refuse_real_startup_dir(root)
+            launcher = _startup_launcher(root)
+            if not launcher.exists():
+                return "absent"
+            try:
+                return "current" if launcher.read_bytes() == _startup_launcher_text(dest_dir).encode("utf-8") else "drift"
+            except OSError:
+                return "drift"
         return "current" if value == _windows_run_command(dest_dir) else "drift"
     root = Path(agent_dir) if agent_dir else login_agent_dir()
     if root is None:
@@ -3728,8 +3829,9 @@ def unregister_login_agent(agent_dir=None, schtasks=None):
     """Remove the login agent; return "removed" or "absent" (absence is not an error)."""
     if sys.platform == "win32":
         value = _delete_run_value()
+        launcher = _delete_startup_launcher(agent_dir)
         task = _delete_login_task(schtasks, strict=True)
-        return "removed" if value or task else "absent"
+        return "removed" if value or launcher or task else "absent"
     root = Path(agent_dir) if agent_dir else login_agent_dir()
     if root is None:
         return "absent"
@@ -4600,6 +4702,13 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
     return 0
 
 
+def _grok_missing(out, precondition, install) -> int:
+    """Print the failed Grok precondition and the command that supplies it; return 7."""
+    print(f"Grok runtime: precondition missing: {precondition}", file=out)
+    print(f"Grok runtime: install: {install}", file=out)
+    return 7
+
+
 def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=None, out=None, plugin_root=None) -> int:
     """Shared strict Grok runtime enrollment/update: return zero only for a ready runtime.
 
@@ -4616,12 +4725,12 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
     from coordinator_core.install import host_install_grok
     from coordinator_core.install.host_install_agy import HostInstallRefused
     if not host_present("grok"):
-        print("Grok runtime: grok CLI absent; install Grok then rerun coordinator-install", file=out)
-        return 7
+        return _grok_missing(out, "grok CLI absent (not found on PATH)",
+                             "install the Grok CLI so `grok` (grok.exe on Windows) is on PATH, then rerun: python scripts/setup.py --i-am-agent")
     ready, note = external_session_capability(str(root))
     if not ready:
-        print(f"Grok runtime: lifecycle unavailable: {note}", file=out)
-        return 7
+        return _grok_missing(out, f"lifecycle unavailable: {note}",
+                             "update the published engine (machine-local set repos.agent_klabauter <published klabauter root>), then rerun: python scripts/setup.py --i-am-agent")
     try:
         if config.exists():
             tomllib.loads(config.read_text(encoding="utf-8"))
@@ -4631,10 +4740,12 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         trust = host_install_grok.apply(check=True)
         print(f"Grok runtime: hooks={'drift' if drift else 'current'} trust={trust.mcp}", file=out)
         if trust.mcp not in ("current", "would-write"):
-            return 7
+            return _grok_missing(out, f"folder trust {trust.mcp}: {'; '.join(trust.notes) or trust.config_path}",
+                                 f"repair or remove {trust.config_path} (valid TOML), then rerun: python scripts/setup.py --i-am-agent")
         source = _chosen_enroll_source("Grok", "grok", plugin_root, dest, out)
         if source is None:
-            return 7
+            return _grok_missing(out, "plugin source unresolved",
+                                 "pass --plugin-root <coordinator checkout> or run: machine-local set repos.agent_klabauter <published klabauter root>")
         plugin_root, skills_root = str(source.root), source.skills
         peer_block = render_peer_doctrine(dest, source.template, skills_root)
         if check:
@@ -4644,7 +4755,8 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         written = host_install_grok.apply()
         print(f"Grok runtime: folder trust {written.mcp}", file=out)
         if written.mcp not in ("written", "current"):
-            return 7
+            return _grok_missing(out, f"folder trust {written.mcp}: {'; '.join(written.notes) or written.config_path}",
+                                 f"free or repair {written.config_path}(.lock) and any process holding it, then rerun: python scripts/setup.py --i-am-agent")
         copied = []
         try:
             install_scripts(root / "coordinator" / "bin", dest, copied.append)
@@ -4662,19 +4774,20 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
             out, False, False, None, None, None, None,
             plugin_root, skills_root, True, grok_skills_path())
         if missing:
-            print(f"Grok runtime: incomplete: {', '.join(missing)}", file=out)
-            return 7
+            return _grok_missing(out, f"incomplete: {', '.join(missing)}",
+                                 "rerun: python scripts/setup.py --i-am-agent (seeds the missing standing doctrine and skills)")
         plugin = host_install_grok.reconcile_plugin(Path(plugin_root))
         print(f"Grok runtime: plugin {plugin.status}" + "".join(f"; {note}" for note in plugin.notes)
               + "".join(f"; rule not discovered: {rule}" for rule in plugin.rules_undiscovered), file=out)
         if not plugin.ok:
-            return 7
+            return _grok_missing(out, f"plugin {plugin.status}",
+                                 f"install the plugin by hand: grok plugin install {plugin_root} --trust, then rerun: python scripts/setup.py --i-am-agent")
         if grok_plugin_exposes_skills(grok_skills_path().parent, plugin_root):
             print(f"Grok runtime: skills exposed by the plugin; pruned {len(_seed().unseed_codex_skills(grok_skills_path()))} seeded", file=out)
         _record_enrolled_source(dest, "grok", source.root)
     except (OSError, ValueError, RuntimeError, HostInstallRefused) as exc:
-        print(f"Grok runtime: {exc}", file=out)
-        return 7
+        return _grok_missing(out, f"{type(exc).__name__}: {exc}",
+                             "repair the file named above (config.toml, hooks/coordinator.json, trusted_folders.toml), then rerun: python scripts/setup.py --i-am-agent")
     print("Grok runtime ready", file=out)
     return 0
 
@@ -5221,7 +5334,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
          codex_hooks=None, codex_trust=None, codex_rules=None, agy_rules=None, codex_exec_rule=None,
          agy_skills_json=None, codex_skills=None, agent_dir=None, schtasks=None, pair_run=None,
          router_live=None, restart_router=None, launchctl=None, relay_ps=None, relay_kill=None, authorized_keys=None,
-         openssh_run=None, sac_blocked=None, enroll_host=None, host_present_probe=None, daemon_ps=None) -> int:
+         openssh_run=None, sac_blocked=None, enroll_host=None, host_present_probe=None, daemon_ps=None,
+         converge=None) -> int:
     """`enroll_host` ((host, engine_root) -> rc) replaces the per-host runtime enrolment `--enroll-device` runs, which an
     overridden `hooks_path` otherwise skips; `host_present_probe` (host -> bool) replaces the PATH probe `--enroll-device --check` reads.
     `sac_blocked` (() -> bool) replaces the Smart App Control probe that gates the agy allow rule.
@@ -5230,7 +5344,9 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     an overridden `hooks_path` otherwise skips it. `launchctl` (argv tail -> CompletedProcess), `relay_ps` (() -> ps text) and `relay_kill` (pid -> None)
     replace the real launchctl, `ps` and SIGTERM, which an overridden `hooks_path` otherwise skips.
     `router_live(dest) -> bool` and `restart_router(dest, say) -> dict` replace the installed autolink's
-    router check and restart. `hooks_path` overrides agy's file. Codex's file defaults to codex_hooks_path(), or to a sibling
+    router check and restart; `converge(dest, code_since, say) -> dict` replaces `converge_installed_supervisors`.
+    Without an injected restart or converge, an overridden `hooks_path` or `dest_dir`, or a machine-mutation refusal, skips the
+    router start and the supervisor convergence. `hooks_path` overrides agy's file. Codex's file defaults to codex_hooks_path(), or to a sibling
     `codex-hooks.json` when only `hooks_path` is overridden; trust runs against the real Codex only for
     the default path, unless `codex_trust` (a callable taking the hooks path) is injected. The peer
     doctrine files follow the same rule: real home files by default, siblings `codex-AGENTS.md` and
@@ -5672,8 +5788,17 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     if args.check:
         print("receivers: no refusal; nothing written (--check)", file=out)
         return 0
+    supervisor_names = set()
+    for root_name in SUPERVISOR_SCRIPTS:
+        supervisor_names |= script_closure(source_bin, root_name)
+    stamp = {"code_since": None}
+
+    def note_copy(path) -> None:
+        if stamp["code_since"] is None and Path(path).name in supervisor_names:
+            stamp["code_since"] = time.time()
+
     try:
-        copied = install_scripts(source_bin, dest)
+        copied = install_scripts(source_bin, dest, note_copy)
     except FileNotFoundError as exc:
         print(f"REFUSE: {exc}", file=out)
         return 3
@@ -5715,13 +5840,36 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         if repointed:
             print(f"authorized_keys: {repointed} forced-command relay path(s) rewritten to the installed copy in {dest}", file=out)
     router_live = router_live or router_is_live
-    if router_live(dest) and (digest_before != router_closure_digest(dest) or router_runs_stale_code(dest)):
+    say = lambda s: print(s, file=out)
+    live_refusal = None
+    if restart_router is None or converge is None:
+        live_refusal = (
+            "an overridden hooks_path" if hooks_path is not None
+            else "an overridden dest_dir" if dest_dir is not None
+            else _machine_mutation_refusal(dest, "router and supervisor start"))
+    router_was_live = router_live(dest)
+    if router_was_live and (digest_before != router_closure_digest(dest) or router_runs_stale_code(dest)):
         try:
-            res = (restart_router or restart_installed_router)(dest, lambda s: print(s, file=out)) or {}
+            res = (restart_router or restart_installed_router)(dest, say) or {}
             print(f"router restarted: {res.get('stopped')} old pid {res.get('old_pid')} new pid {res.get('new_pid')}", file=out)
         except Exception as exc:
             restart_failed = True
             print(f"REFUSE: router restart failed: {exc}; scripts are installed, run `unimatrix-autolink.py restart`", file=out)
+    elif not router_was_live and (restart_router is not None or not live_refusal):
+        try:
+            res = (restart_router or restart_installed_router)(dest, say) or {}
+            print(f"router started: new pid {res.get('new_pid')}", file=out)
+        except Exception as exc:
+            restart_failed = True
+            print(f"REFUSE: router start failed: {exc}; scripts are installed, run `unimatrix-autolink.py restart`", file=out)
+    if converge is not None or not live_refusal:
+        try:
+            report = (converge or converge_installed_supervisors)(dest, stamp["code_since"], say) or {}
+            stopped = ", ".join(str(p) for p in report.get("stopped") or []) or "none"
+            started = ", ".join(str(a) for a in report.get("started") or []) or "none"
+            print(f"supervisors converged: stopped pid {stopped}; started {started}", file=out)
+        except Exception as exc:
+            print(f"WARN: supervisors not converged: {exc}; scripts are installed, run `unimatrix-autolink.py restart`", file=out)
     print(f"authorized_keys line for the far side (paste verbatim, fill <key-body>): "
           f"{authorized_keys_line(dest)}", file=out)
     print(f"authorized_keys line for the far side's file key (fill <key-body> and <box>, this box's name): "

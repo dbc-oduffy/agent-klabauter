@@ -169,6 +169,83 @@ def _uncited_rows(wf_dirs: list[Path], labels: Optional[set], root: str) -> list
     return sorted(rows, key=lambda r: (r["path"], r["agent_id"], r["reason"]))
 
 
+_FOUND_FILE = "research-found-material.json"
+_FOUND_BYTES = 1024 * 1024
+
+
+def _load_findings(root: str, run_id: str) -> tuple[Optional[list[dict]], Optional[str]]:
+    """`(findings, unreadable_reason)` from the run's research-found-material.json, read-only.
+
+    Each row carries its `plugin` and its `finding_index` in the file (the doc `producer`'s plugin part when the row has none); rows marked
+    `bearing: false` are dropped. An absent file is `(None, None)`; a file that cannot be read or does not
+    conform is `(None, reason)`, never a pass.
+    """
+    from coordinator_core.session import record_homes
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id) or run_id in (".", ".."):
+        return None, f"run_id {run_id!r} is not a plain run name"
+    path = Path(root) / record_homes.home_rel("warp") / run_id / _FOUND_FILE
+    try:
+        if not path.is_file():
+            return None, None
+        if path.stat().st_size > _FOUND_BYTES:
+            return None, f"{_FOUND_FILE} exceeds {_FOUND_BYTES} bytes"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"{_FOUND_FILE} unreadable: {type(exc).__name__}: {exc}"
+    if not isinstance(doc, dict) or doc.get("schema") != "research-found-material":
+        return None, f"{_FOUND_FILE} is not a research-found-material document"
+    rows = doc.get("findings")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return None, f"{_FOUND_FILE} findings is not a list of objects"
+    producer = doc.get("producer")
+    default_plugin = producer.split(":", 1)[0] if isinstance(producer, str) else ""
+    return [{**r, "plugin": str(r.get("plugin") or default_plugin), "finding_index": i}
+            for i, r in enumerate(rows) if r.get("bearing") is not False], None
+
+
+def _cited_lines(transcript: Optional[str]) -> list[str]:
+    """Lines of the agent's own assistant text that carry a `[rag: ...]` citation."""
+    lines: list[str] = []
+    if not transcript:
+        return lines
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                if "[rag:" not in raw:
+                    continue
+                try:
+                    msg = json.loads(raw).get("message") or {}
+                except (ValueError, AttributeError):
+                    continue
+                if msg.get("role") != "assistant" or not isinstance(msg.get("content"), list):
+                    continue
+                for block in msg["content"]:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        lines.extend(ln.strip() for ln in str(block.get("text") or "").splitlines() if "[rag:" in ln)
+    except OSError:
+        return lines
+    return lines
+
+
+def _with_citations(rows: list[dict], wf_dirs: list[Path]) -> list[dict]:
+    """Native rows with `cited` (the run's `[rag: ...]` citation lines per agent); headless rows are left as they are."""
+    from coordinator_core.workflow_watch.stall import _transcript_path
+
+    out: list[dict] = []
+    for r in rows:
+        row = dict(r)
+        aid = row.get("agent_id")
+        if aid and wf_dirs and "cited" not in row:
+            for wf in wf_dirs:
+                transcript = _transcript_path(str(wf), aid)
+                if transcript:
+                    row["cited"] = _cited_lines(str(transcript))
+                    break
+        out.append(row)
+    return out
+
+
 _TERMINAL_BYTES = 128 * 1024
 
 
@@ -301,9 +378,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     ue_halt = None
     if rag_use.is_ue_repo(root):
         metrics = ue_phase_map.read_gate_metrics(root, run_id)
-        ue_rows = _with_metrics(rows, metrics)
+        ue_rows = _with_citations(_with_metrics(rows, metrics), wf_dirs)
         friction = _friction_rows(root, rows, session_id)
+        findings, findings_unreadable = _load_findings(root, run_id)
         ue_halt = rag_use.ue_retrieval_verdict(
+            findings=findings,
+            check_command=rag_use.ue_retrieval_check_command(root, run_id),
             ue=True,
             rows=ue_rows,
             friction_rows=friction,
@@ -314,6 +394,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             metrics_rows=metrics,
         )
         out["ue_retrieval"] = {"by_phase": _by_phase(ue_rows, friction, metrics)}
+        if findings_unreadable:
+            out["ue_retrieval"]["findings_unreadable"] = findings_unreadable
         if rag_use.example_game_repo_installed(root):
             out["ue_uncited_edits"] = _uncited_rows(wf_dirs, labels, root) if wf_dirs else [
                 {"path": "", "reason": ue_edit_citations.TRANSCRIPT_UNREADABLE,

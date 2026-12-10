@@ -445,3 +445,83 @@ def test_row_body_reader_fragment_reads_no_sizing_binding() -> None:
     js = ask_compose.row_body_reader_js(ref)
     assert "_sizingRel" not in js
     assert "_sizingByPlan" not in js
+
+
+def _refire_script(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, found_sizing: str | None, seed=None) -> str:
+    repo = tmp_path / "repo"
+    sizing_rel = "state/sizings/s.yaml"
+    (repo / "state" / "sizings").mkdir(parents=True)
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / sizing_rel).write_text("estimate:\n  tshirt: M\nplan: docs/plans/p.md\n", encoding="utf-8")
+    (repo / "docs" / "plans" / "p.md").write_text("---\ntitle: p\n---\n# p\n", encoding="utf-8")
+    run_dir = repo / "state" / "warp" / "run-0"
+    run_dir.mkdir(parents=True)
+    if found_sizing is not None:
+        doc = {"findings": [], "thin_corpus": [], "sizing": found_sizing}
+        (run_dir / "research-found-material.json").write_text(json.dumps(doc), encoding="utf-8")
+    if seed is not None:
+        seed(run_dir)
+    monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug", end=False)])
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "stale_resume_plan", lambda *_: None)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    return ask_compose.compose_ask_script(
+        repo_root=str(repo), prompt=None, sizing_rel=sizing_rel, run_id="run-1", session_id=None,
+        script_path="x.mjs", writes=["Source/Hook.cpp"], launcher_child=False, staged_out={}, prior_run_ids=["run-0"], **_STUB_KW,
+    )
+
+
+def _pre_cond(script: str) -> str:
+    at = [m.start() for m in re.finditer(r"'pre-planning',\s*\w+\(\[", script)]
+    assert len(at) == 1
+    return re.sub(r"\s+", "", script[at[0] : at[0] + 3000])
+
+
+def test_refire_with_recorded_research_for_the_same_sizing_skips_the_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cond = _pre_cond(_refire_script(monkeypatch, tmp_path, found_sizing="state/sizings/s.yaml"))
+    assert "spawn:!(true||" in cond
+
+
+@pytest.mark.parametrize("found_sizing", [None, "state/sizings/other.yaml"])
+def test_first_fire_or_changed_sizing_still_runs_the_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, found_sizing: str | None) -> None:
+    cond = _pre_cond(_refire_script(monkeypatch, tmp_path, found_sizing=found_sizing))
+    assert "spawn:!(true||" not in cond
+
+_OPEN_KEYS = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
+
+
+def _seed_open_commissions_halt(*, answered: tuple[str, ...]):
+    """A predecessor that halted on open commissions G1 and D2: pre-planning found material, issued.json, answers for `answered` keys."""
+
+    def seed(run_dir: Path) -> None:
+        pre = run_dir / "pre-planning" / "alpha-plug"
+        pre.mkdir(parents=True)
+        (pre / "research-found-material.json").write_text(
+            json.dumps({"findings": [], "thin_corpus": [], "sizing": "state/sizings/s.yaml"}), encoding="utf-8"
+        )
+        (run_dir / "halted.json").write_text(
+            json.dumps({"status": "halted", "halted": "refusal",
+                        "reason": "stage refused: research belt commissions still need answers (alpha-plug/G1 alpha-plug/D2)"}),
+            encoding="utf-8",
+        )
+        leg = run_dir / "pre-planning" / "research-leg"
+        (leg / "by-question").mkdir(parents=True)
+        (leg / "issued.json").write_text(json.dumps(dict(zip(("alpha-plug/G1", "alpha-plug/D2"), _OPEN_KEYS))), encoding="utf-8")
+        for key in answered:
+            (leg / "by-question" / f"{key}.json").write_text(
+                json.dumps({"schema": "research-answer", "commission_id": "x", "answer": "yes", "cites": ["docs/a.md"]}),
+                encoding="utf-8",
+            )
+
+    return seed
+
+
+def test_refusal_halt_with_every_commission_answered_skips_the_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    script = _refire_script(monkeypatch, tmp_path, found_sizing=None, seed=_seed_open_commissions_halt(answered=_OPEN_KEYS))
+    assert "spawn:!(true||" in _pre_cond(script)
+
+
+def test_refusal_halt_with_a_commission_unanswered_still_runs_the_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    script = _refire_script(monkeypatch, tmp_path, found_sizing=None, seed=_seed_open_commissions_halt(answered=_OPEN_KEYS[:1]))
+    assert "spawn:!(true||" not in _pre_cond(script)

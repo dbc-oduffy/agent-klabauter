@@ -2240,8 +2240,9 @@ def _write_agent_forwarder(
 # ``claude-author.{cmd,ps1}`` pair into ``~/.local/bin`` that keeps the launch
 # shallow, but settings-home bin is PATH-prepended ahead of ``~/.local/bin``, so
 # the generic forwarder SHADOWED it and won every bare ``claude-author``
-# invocation. Excluding the name here leaves the purpose-built launcher as the
-# only copy, and the orphan prune below removes the shadow left by earlier runs.
+# invocation. The reservation keeps the GENERIC forwarder off this name;
+# ``_write_claude_author_windows_forms`` owns the bare and ``.cmd`` forms, and the
+# orphan prune below removes the shadow left by earlier runs.
 #
 # The guard is ``os.name`` because that purpose-built launcher is Windows-only —
 # ``gen-claude-author-launcher.py`` exits 0 without writing on macOS/Linux. On
@@ -2298,6 +2299,66 @@ _AGENT_HELPER_RESERVED_NAMES = frozenset(
 BYTE_COPIED_BIN_SOURCES: "dict[str, tuple[str, ...]]" = {
     "claude-author": ("coordinator", "bin", "claude-author.py"),
 }
+
+#: The Windows forms of ``claude-author`` this module writes; the static-family check
+#: requires exactly these (``resolver_family.required_forms_for``).
+CLAUDE_AUTHOR_WINDOWS_FORMS: "tuple[str, ...]" = ("", ".cmd")
+
+_CLAUDE_AUTHOR_CMD_TEMPLATE = "claude-author-launcher.cmd.tmpl"
+
+
+def _write_claude_author_windows_forms(
+    bin_dst: Path,
+    agent_klabauter_root: Path,
+    engine_root: Optional[Path],
+    check_only: bool,
+) -> "list[str]":
+    """Write ``claude-author`` in every ``CLAUDE_AUTHOR_WINDOWS_FORMS`` form under
+    ``bin_dst`` (Windows only); return the paths written, or that would be written
+    when ``check_only``.
+
+    Per-form body contract; each form keeps ``claude.exe`` a DIRECT child of the
+    invoking shell (docs/reference/interactive-launch-chain.md § 1):
+
+    - bare: byte copy of ``_shared.claude_author_wrapper_source(agent_klabauter_root)``
+      (``BYTE_COPIED_BIN_SOURCES["claude-author"]``).
+    - ``.cmd``: ``gen_claude_author_launcher.render_launcher_bytes`` of
+      ``$CLAUDE_PLUGIN_ROOT/templates/bin/claude-author-launcher.cmd.tmpl``; an
+      unresolvable template prints one line and leaves the ``.cmd`` to the
+      static-family check.
+    - ``.exe``: not written (APM ruling 2026-12-10). Windows has no exec, so an
+      image would leave a process between the shell and ``claude.exe``.
+
+    ``engine_root`` is unused: the bodies derive from ``agent_klabauter_root`` and the plugin root.
+    """
+    del engine_root
+    from coordinator_core.install._shared import claude_author_wrapper_source
+    from coordinator_core.ops.gen_claude_author_launcher import render_launcher_bytes
+
+    bodies: "dict[str, bytes]" = {}
+    wrapper_src = claude_author_wrapper_source(agent_klabauter_root)
+    if wrapper_src.is_file():
+        bodies[""] = wrapper_src.read_bytes()
+    else:
+        print(f"[claude-author] wrapper source not found: {wrapper_src}", file=sys.stderr)
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
+    cmd_tmpl = Path(plugin_root) / "templates" / "bin" / _CLAUDE_AUTHOR_CMD_TEMPLATE
+    if plugin_root and cmd_tmpl.is_file():
+        bodies[".cmd"] = render_launcher_bytes(str(cmd_tmpl))
+    else:
+        print(f"[claude-author] .cmd template not found: {cmd_tmpl}")
+
+    written: "list[str]" = []
+    for form in CLAUDE_AUTHOR_WINDOWS_FORMS:
+        if form not in bodies:
+            continue
+        dst = bin_dst / f"claude-author{form}"
+        if check_only:
+            print(f"[install-substrate] would: write {dst}")
+        else:
+            atomic_write_bytes(dst, bodies[form])
+        written.append(str(dst))
+    return written
 
 
 def _is_pytest_infrastructure(filename: str) -> bool:
@@ -4721,6 +4782,20 @@ def _install_bin_resolvers(
     door_only_filenames = _write_static_family_door_only_images(
         bin_dst, engine_root, static_family_names, check_only,
     )
+    claude_author_filenames: "frozenset[str]" = frozenset()
+    if _door_only_platform():
+        claude_author_filenames = frozenset(
+            Path(p).name
+            for p in _write_claude_author_windows_forms(
+                bin_dst, agent_klabauter_root_resolved, engine_root, check_only,
+            )
+        )
+        # An unresolvable template leaves a prior claude-author form unwritten; keep it off the prune.
+        claude_author_filenames |= frozenset(
+            f"claude-author{form}"
+            for form in CLAUDE_AUTHOR_WINDOWS_FORMS
+            if (bin_dst / f"claude-author{form}").exists()
+        )
     if not check_only:
         resolution_journal.record_resolution(
             _WRITER_ID, _CLAUSE_AGENT_HELPER_FORWARDERS, agent_helper_resolved,
@@ -4775,7 +4850,9 @@ def _install_bin_resolvers(
 
     _sweep_orphaned_agent_helpers(
         bin_dst, agent_helper_target_map, agent_cmd_dest_map, check_only,
-        extra_protected_names=written_filenames | door_only_filenames | live_tree_protected,
+        extra_protected_names=(
+            written_filenames | door_only_filenames | live_tree_protected | claude_author_filenames
+        ),
     )
 
     # --- Step 3c: platform-localize hook ---
@@ -4815,6 +4892,7 @@ def _install_bin_resolvers(
         | written_filenames
         | door_only_filenames
         | live_tree_protected
+        | claude_author_filenames
     )
     _prune_orphaned_static_bin_names(bin_dst, all_current_names, check_only)
 

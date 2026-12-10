@@ -4311,6 +4311,49 @@ def apply_settings_manifest_env(repo_root: Path, agent_klabauter_root_resolved: 
     return True
 
 
+def apply_example_retrieval_repo_mcp_timeout(agent_klabauter_root_resolved: Path) -> bool:
+    """Stamp the per-call MCP timeout on the example-retrieval-repo entry of the user `.claude.json`.
+
+    Idempotent. An absent file or entry prints SKIP; an unreadable file prints FAIL. Never
+    fatal to the install (the caller ignores the result); returns False only on FAIL.
+    """
+    print()
+    print("--- example-retrieval-repo MCP timeout ---")
+    if str(agent_klabauter_root_resolved) not in sys.path:
+        sys.path.insert(0, str(agent_klabauter_root_resolved))
+    import json as _json
+
+    from coordinator_core.install.example_retrieval_repo_mcp_timeout import (
+        EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS,
+        ProjectRagMcpTimeoutRefused,
+        apply,
+        user_claude_json_path,
+        verdict,
+    )
+
+    config_path = user_claude_json_path()
+    if not config_path.is_file():
+        print(f"SKIP [project-rag-mcp-timeout] no client config at {config_path}")
+        return True
+    try:
+        data = _json.loads(config_path.read_text(encoding="utf-8"))
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if verdict(servers if isinstance(servers, dict) else {})["status"] == "absent":
+            print(f"SKIP [project-rag-mcp-timeout] no example-retrieval-repo entry in {config_path}")
+            return True
+        applied = apply(config_path)["applied"]
+    except (ProjectRagMcpTimeoutRefused, OSError, ValueError) as exc:
+        print(f"FAIL [project-rag-mcp-timeout] {exc}", file=sys.stderr)
+        return False
+    print(
+        f"PASS [project-rag-mcp-timeout] {config_path} "
+        f"(timeout {EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS}{'' if applied else ', already set'})"
+    )
+    if applied:
+        _note_change(".claude.json", f"{config_path}: example-retrieval-repo timeout {EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS}")
+    return True
+
+
 _RETENTION_DAYS = 2
 
 
@@ -6625,6 +6668,7 @@ def main(argv: list[str]) -> int:
         if not apply_settings_manifest_env(repo_root, agent_klabauter_root_resolved, args):
             _print_change_summary()
             return 1
+        apply_example_retrieval_repo_mcp_timeout(agent_klabauter_root_resolved)
         apply_transcript_retention_default(agent_klabauter_root_resolved, args)
         apply_cross_session_inbound_default(agent_klabauter_root_resolved, args)
         apply_need_to_have_tools(agent_klabauter_root_resolved, args)

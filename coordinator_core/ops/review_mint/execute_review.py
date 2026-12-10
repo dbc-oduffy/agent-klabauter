@@ -749,8 +749,8 @@ def _prep_retryable_js(prep: str) -> str:
 
 #: Follows the prep binding in the prep phase: an incomplete reply is re-asked once, `_reviewPrep` replaced in place.
 _PREP_INCOMPLETE_RETRY_JS = (
-    "  let _prepRetried = false;\n"
-    f"  if ({_prep_retryable_js('_reviewPrep')}) {{ _prepRetried = true; const _prepAgain = await _prepAsk(); "
+    "  let _prepRetried = _prepReasked;\n"
+    f"  if (!_prepReasked && {_prep_retryable_js('_reviewPrep')}) {{ _prepRetried = true; const _prepAgain = await _prepAsk(); "
     "if (_prepAgain) { for (const k of Object.keys(_reviewPrep)) delete _reviewPrep[k]; "
     "Object.assign(_reviewPrep, _prepAgain); } }\n"
 )
@@ -1007,7 +1007,8 @@ _PREP_EMPTY_RETRY_JS = (
     "  let _prepEmptyAttempts = 1;\n"
     "  const _prepIncomplete = (p) => !!(p && typeof p === 'object' && p.error == null && !p.verdict && "
     "!(Array.isArray(p.slices) && p.slices.length) && !_prepEmptyNullError(p));\n"
-    "  if (_prepIncomplete(_reviewPrep)) { const _prepAgain = await _prepAsk(); if (_prepAgain) { "
+    "  let _prepReasked = false;\n"
+    "  if (_prepIncomplete(_reviewPrep)) { _prepReasked = true; const _prepAgain = await _prepAsk(); if (_prepAgain) { "
     "for (const k of Object.keys(_reviewPrep)) delete _reviewPrep[k]; Object.assign(_reviewPrep, _prepAgain); } }\n"
     "  while (_prepEmptyNullError(_reviewPrep)) { "
     f"await new Promise((res) => setTimeout(res, Math.min({_PREP_EMPTY_BACKOFF_BASE_MS} * 2 ** Math.min(_prepEmptyAttempts - 1, 20), "
@@ -1546,7 +1547,9 @@ def _test_leg_clause(
         f"{(TEST_LEG_MINUTES_BUDGET + 1) * 60_000} (create `scratch/` first if absent): "
         f"`{command} <the pytest targets>`. Run it once: never repeat it, split it per id, "
         "detach it or wait on it. Its JSON gives `failing`, `failing_detail` and `passed_alone`; the "
-        "node test files above are the only tests run outside it. If the runner receipt has tests_run 0 and "
+        "node test files above are the only tests run outside it. If the runner receipt has not_applicable true, "
+        "the run has no test surface: return status_before not_run, empty failing lists and stop before probe or revert. "
+        "If the runner receipt has tests_run 0 and "
         "status error with zero_run_cause, return tests_run 0, status_before indeterminate, and that "
         "zero_run_cause. From the same receipt, include its import_error_text verbatim when present. "
         "Return empty failing, failing_detail and reverted lists and stop before probe or revert. "
@@ -1847,16 +1850,30 @@ def _reverify_phase(
         f" return r ? {{ ...r, unapplied: {_REVERIFY_UNAPPLIED_JS} }} : null;"
         " })())"
     )
+    run_reverify = (
+        "  var _runReverify = async () => {\n"
+        "    let _sample = null;\n"
+        "    try {\n"
+        "      const _s = (typeof engineOp === 'function' && typeof _runId !== 'undefined')\n"
+        "        ? await engineOp('review.reverify.sample', { run_id: _runId }) : null;\n"
+        "      _sample = (_s && _s.sample && typeof _s.sample === 'object') ? _s.sample : null;\n"
+        "      if (_s && _s.error) log('review reverify sample refused: ' + String(_s.error));\n"
+        "    } catch (e) { log('review reverify sample failed: ' + String((e && e.message) ?? e)); }\n"
+        f"    const _r = {run_js};\n"
+        "    return _r && typeof _r === 'object' ? { ..._r, sample: _sample } : _r;\n"
+        "  };\n"
+    )
     if deferred:
         block = (
             f"  phase({_js_string_literal(REVERIFY_PHASE)});\n"
-            f"  const _reviewReverifyP = _verifyOnly ? Promise.resolve(null) : "
-            f"(async () => {run_js})();"
+            f"{run_reverify}"
+            f"  const _reviewReverifyP = _verifyOnly ? Promise.resolve(null) : _runReverify();"
         )
     else:
         block = (
             f"  phase({_js_string_literal(REVERIFY_PHASE)});\n"
-            f"  const _reviewReverify = _verifyOnly ? null : {run_js};"
+            f"{run_reverify}"
+            f"  const _reviewReverify = _verifyOnly ? null : await _runReverify();"
         )
     return REVERIFY_PHASE, block
 

@@ -75,6 +75,18 @@ def _land_launcher_halts(record_dir: Path, runs: list, launched_at: float) -> Op
     return marker
 
 
+def _fire_id(record_dir: Path, result: dict, halted_by: dict) -> Optional[str]:
+    """The fire that returned this halt: the result's own `fire_id`, else the run stage's bound fire."""
+    own = _str(result.get("fire_id")) or _str(halted_by.get("fire_id"))
+    if own:
+        return own
+    try:
+        stage = json.loads((record_dir / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _str(stage.get("fire_id")) if isinstance(stage, dict) else None
+
+
 def _land_one(record_dir: Path, result: dict, launched_at: float, *, sizing_rel: Optional[str] = None) -> Optional[Path]:
     try:
         halted_by = result.get("halted_by")
@@ -85,15 +97,22 @@ def _land_one(record_dir: Path, result: dict, launched_at: float, *, sizing_rel:
         evidence = halted_run.nested_refusal_fields(halted_by)
         commit = result.get("halt_commit")
         marker = record_dir / halted_run.HALTED_FILE
-        if marker.exists() and marker.stat().st_mtime >= launched_at:
+        fire_id = _fire_id(record_dir, result, halted_by)
+        try:
+            current = halted_run.read_strict(record_dir) if marker.exists() else None
+        except ValueError:
+            current = None
+        newer = halted_run.is_new_halt(current, halted, fire_id)
+        other_fire = newer and halted_run.is_new_halt(current, current.get("halted") or "", fire_id)
+        if marker.exists() and marker.stat().st_mtime >= launched_at and not other_fire:
             if evidence:
-                prior = halted_run.read_strict(record_dir)
+                prior = current
                 if prior and prior.get("status") == halted_run.STATUS_HALTED and prior.get("halted") == halted:
                     updated = {**prior, **evidence}
                     if updated != prior:
                         halted_run._write(record_dir, updated)
             return None
-        if isinstance(commit, dict) and commit.get("committed") is True and not evidence:
+        if isinstance(commit, dict) and commit.get("committed") is True and not evidence and not newer:
             return None
         blocking = halted_by.get(HALT_BLOCKING_FIELD)
         items = halted_by.get(HALT_BLOCKING_ITEMS_FIELD)
@@ -108,6 +127,7 @@ def _land_one(record_dir: Path, result: dict, launched_at: float, *, sizing_rel:
             reason=_str(halted_by.get("reason")),
             next_action=halted_by.get("next_action") if isinstance(halted_by.get("next_action"), dict) else None,
             nested_refusal=evidence,
+            fire_id=fire_id,
         )
     except Exception:
         return None

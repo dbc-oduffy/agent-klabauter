@@ -1126,3 +1126,34 @@ def test_a_write_marker_before_the_interpreter_is_not_its_body() -> None:
     assert not guard._interpreter_body_write(_CD + "python3 -c \"import json; json.load(open('t.json'))\"")
     assert not guard._interpreter_body_write("echo x.write_text(1) | python3 -c \"import sys; print(sys.stdin.read())\"")
     assert guard._interpreter_body_write(_CD + "python3 -c \"open('t.json', 'w')\"")
+
+
+_READ_SHAPES = {
+    "sed-n-test-file": "sed -n '1,5p' a.py | python3 -c \"import sys; print('write', sys.stdin.read())\"",
+    "node-e-property-access": "node -e \"const c = {name: 'a', value: 'b'}; console.log('write', c.name+'='+c.value)\"",
+    "python-c-comparison": "python3 -c \"print('write', store.query<5)\"",
+    "runner-positional-arg": "node -e \"console.log('write')\" node_modules/@playwright/test/cli.js",
+}
+
+
+@pytest.mark.parametrize("name", list(_READ_SHAPES))
+def test_a_read_that_an_interpreter_body_dresses_as_a_write_is_not_denied(undirected, name) -> None:
+    root, _ = undirected
+    (root / "node_modules" / "@playwright" / "test").mkdir(parents=True)
+    (root / "node_modules" / "@playwright" / "test" / "cli.js").write_text("")
+    assert not _denied(_run(root, _READ_SHAPES[name])), name
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "node -e \"require('fs').writeFileSync('pkg/mod.py', 'x')\"",
+        "python3 -c \"open('pkg/mod.py', 'w').write('x')\"",
+        "sed -i 's/a/b/' a.py",
+        "echo x > pkg/mod.py",
+    ],
+    ids=["node-write-literal", "python-open-w", "sed-i", "redirect"],
+)
+def test_a_real_write_is_still_denied(undirected, cmd) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, cmd))

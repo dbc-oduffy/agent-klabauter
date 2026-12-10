@@ -24,6 +24,18 @@ def test_a_seed_outside_testpaths_or_ignored_by_conftest_never_reaches_argv(tmp_
     assert excluded == ["eval/deferred/test_judge.py", "tests/deferred/test_b.py"]
 
 
+def test_a_seed_under_a_nested_pytest_root_is_kept_despite_root_testpaths(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    nested = root / "tools" / "proto"
+    (nested / "tests").mkdir(parents=True)
+    (nested / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8")
+    (root / "tools" / "plain" / "tests").mkdir(parents=True)
+    seeds = ["tools/proto/tests/test_a.py", "tools/proto/tests/test_a.py::test_x", "tools/plain/tests/test_b.py"]
+    kept, excluded = cov.config_excluded_seeds(root, seeds)
+    assert kept == seeds[:2]
+    assert excluded == ["tools/plain/tests/test_b.py"]
+
+
 def test_a_repo_without_collection_config_keeps_every_seed(tmp_path: Path) -> None:
     seeds = ["eval/test_x.py", "tests/test_y.py"]
     assert cov.config_excluded_seeds(tmp_path, seeds) == (seeds, [])

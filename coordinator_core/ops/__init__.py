@@ -201,6 +201,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.ask_stage", 'registers "dispatch.ask_stage"'),
     ("coordinator_core.ops.dispatch_emit.stage_preview_op", 'registers "dispatch.stage_preview"'),
     ("coordinator_core.ops.dispatch_emit.measured_rev", 'registers "dispatch.measured_rev"'),
+    ("coordinator_core.ops.dispatch_emit.reverify_sample", 'registers "review.reverify.sample" and "review.reverify.changed_since"'),
     ("coordinator_core.ops.dispatch_emit.live_measure_stage", 'registers "dispatch.live_measure"'),
     ("coordinator_core.ops.dispatch_emit.ask_fanout", 'registers "dispatch.ask_fanout"'),
     ("coordinator_core.ops.dispatch_emit.sibling_status", 'registers "dispatch.sibling_status"'),

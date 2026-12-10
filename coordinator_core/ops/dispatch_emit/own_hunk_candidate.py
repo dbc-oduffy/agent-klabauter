@@ -180,8 +180,13 @@ def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, stranded_sibling
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
+    from coordinator_core.git import call_io_scope
+
     base = Path(root) / RECORD_DIR_ROOT
-    dirs = dict(stranded_sibling.recent_run_dirs(base, run_id))
+    recent = call_io_scope.memo(
+        "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
+    )
+    dirs = dict(recent)
     try:
         for name in co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id):
             if name != run_id and (base / name).is_dir():

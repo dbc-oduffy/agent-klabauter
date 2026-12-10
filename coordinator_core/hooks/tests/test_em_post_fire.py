@@ -529,3 +529,15 @@ def test_native_fire_retains_the_open_em_row_exemption(em_repo, monkeypatch):
                         lambda root, sid: engine_route_state.RoutePhase("in_flight", "r1"))
     assert pf.is_product_path(str(em_repo / "src" / "peer.py"), str(em_repo), "s1") is True
     assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
+
+
+@pytest.mark.parametrize("status,live", [("superseded", False), ("resumed", True)])
+def test_a_superseded_run_owns_nothing_but_a_resumed_one_does(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status, live) -> None:
+    import json
+
+    run = "warp-2026-12-10-x-20261210T150900-2454ad"
+    rec = tmp_path / "state" / "warp" / run
+    rec.mkdir(parents=True)
+    (rec / "halted.json").write_text(json.dumps({"status": status, "halted": "criterion_not_met"}), encoding="utf-8")
+    _runs(monkeypatch, [run])
+    assert pf.live_run_ids("s1", str(tmp_path)) == ([run] if live else [])

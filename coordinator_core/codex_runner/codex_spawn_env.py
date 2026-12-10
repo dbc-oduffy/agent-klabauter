@@ -124,12 +124,48 @@ def _norm_root(path: str) -> str:
     return os.path.normcase(os.path.normpath(str(path).strip('"')))
 
 
+_INSTALLER_PATH = Path(__file__).resolve().parents[2] / "coordinator" / "lib" / "install" / "coordinator_install.py"
+_installer_module = None
+
+
+def _installer() -> object:
+    global _installer_module
+    if _installer_module is None:
+        spec = importlib.util.spec_from_file_location("_codex_spawn_env_installer", _INSTALLER_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(spec.name, None)
+            raise
+        _installer_module = mod
+    return _installer_module
+
+
+def live_plugin_root() -> str:
+    """The plugin root the installer treats as live on this box, or "" when the box is not a DoE box.
+
+    A DoE box's live root is the `.coordinator-plugin-root` breadcrumb, else the `coordinator/` dir of the DoE tree the
+    machine evidence names; the marketplace cache is never live there. Reads the installer's own resolvers, so the
+    projection and `coordinator_install --plan` cannot name different roots. Raises when the installer cannot load."""
+    inst = _installer()
+    doctrine = inst.doctrine_root()
+    if doctrine:
+        return str(doctrine)
+    tree = inst.doe_tree_from_evidence()
+    return str(tree / "coordinator") if tree else ""
+
+
 def _ladder_candidates(child_env: Mapping[str, str], trail: list[str] | None = None) -> Iterator[tuple[str, str]]:
     """Lazily yield the ladder's (root, rung) candidates: a rung is looked up only when the consumer asks for the next
     one, so a fault in an unreached rung never touches an earlier verified candidate. A faulting rung is skipped and
     noted in `trail`."""
 
+    seen: set[str] = set()
+
     def lookups() -> Iterator[tuple[str, object]]:
+        yield "live_root", lambda: [live_plugin_root()]
         yield "installed_cache", lambda: [installed_cache_plugin_root(dict(child_env))]
         # invariant: installed_plugin_root() reads the process CLAUDE_PLUGIN_ROOT, so it is not a child-env rung while one is set
         yield "installed_plugin", lambda: [] if os.environ.get("CLAUDE_PLUGIN_ROOT") else [installed_plugin_root()]
@@ -146,13 +182,15 @@ def _ladder_candidates(child_env: Mapping[str, str], trail: list[str] | None = N
                 trail.append(f"{rung}||error:{exc}")
             continue
         for root in roots:
-            yield root, rung
+            if _norm_root(root) not in seen:
+                seen.add(_norm_root(root))
+                yield root, rung
 
 
 def _root_candidates(child_env: Mapping[str, str], plugin_root: Path | None = None, trail: list[str] | None = None) -> Iterator[tuple[str, str]]:
     """Ordered (root, rung) candidates: the explicit `plugin_root`, the child env CLAUDE_PLUGIN_ROOT, else the lazy ladder
-    (newest installed cache, installed plugin, content root; the content root as `<root>/coordinator`
-    then `<root>`, counting only with `<root>/skills/codex-core-skills.txt`), every rung read from `child_env`."""
+    (the installer's live root on a DoE box, newest installed cache, installed plugin, content root; the content root as
+    `<root>/coordinator` then `<root>`, counting only with `<root>/skills/codex-core-skills.txt`), every rung read from `child_env`."""
     explicit = [(str(plugin_root), "plugin_root")] if plugin_root else []
     child_root = next((v for k, v in child_env.items() if k.upper() == "CLAUDE_PLUGIN_ROOT" and v), "")
     if child_root:

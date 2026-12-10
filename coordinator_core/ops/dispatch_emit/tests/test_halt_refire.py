@@ -374,6 +374,35 @@ def test_an_unreadable_chain_record_refuses_the_in_run_close(tmp_path: Path) -> 
     assert out["ok"] is False and "unreadable chain record" in out["error"], out
 
 
+def test_a_markerless_refusal_names_only_routes_that_work_and_the_release_refusal_names_dropped(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import release_halted_path
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+
+    refusal = _in_run_close(root, _CHAIN_RUN)["error"]
+    released = release_halted_path.release_path(root, _CHAIN_RUN, "mod.py", "superseded by a reviewed commit")
+
+    assert released["ok"] is False
+    assert "release_halted_path" not in refusal and "dropped=[" in refusal, refusal
+    assert 'dropped=["mod.py"]' in released["error"] and "record_halted_run_landed" in released["error"], released
+
+
+def test_a_halted_refusal_still_names_the_release_route(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run, halted_run_landed as op
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+    halted_run._write(_rec(root, _CHAIN_RUN), {"run_id": _CHAIN_RUN, "status": halted_run.STATUS_HALTED, "halted": "x"})
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout.strip()
+
+    assert "release_halted_path" in op._handler({"run_id": _CHAIN_RUN, "sha": head}, root)["error"]
+
+
 def test_a_halted_marker_close_refuses_while_a_kept_blob_differs(tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit import halted_run, halted_run_landed as op
 

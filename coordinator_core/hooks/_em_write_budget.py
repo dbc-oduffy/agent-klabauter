@@ -571,8 +571,9 @@ def _in_live_reconcile_manifest(root: str, file_path: str) -> bool:
         return False
 
 
-def _reset_streak_for_engine_evidence(root: str, session_id: str) -> None:
-    """Reset the code-edit streak when this session has a distinct bound engine submission/fire.
+def _reset_streak_for_engine_evidence(root: str, session_id: str) -> bool:
+    """Reset the code-edit streak when this session has a distinct bound engine submission/fire;
+    True when the session has such a binding (an engine-ask submission), False when it has none.
 
     Evidence is the session's own status-store binding (`SessionStatusStore.bound_run`, O(1), no
     spawn); the fire/run id is the one-shot reset marker, so the same evidence never resets twice.
@@ -587,8 +588,10 @@ def _reset_streak_for_engine_evidence(root: str, session_id: str) -> None:
         if binding is not None:
             _owner, run_id, fire_id = binding
             xlb.reset_code_streak(root, session_id, fire_id or run_id)
+            return True
     except Exception:
         pass
+    return False
 
 
 def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str | None, root: str) -> dict | None:
@@ -600,7 +603,7 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
     from coordinator_core._hook_envelope import context_only
     from coordinator_core.session import xs_lane_budget as xlb
 
-    _reset_streak_for_engine_evidence(root, session_id)
+    submitted = _reset_streak_for_engine_evidence(root, session_id)
     rec = xlb.read_lane(root, session_id)
     if rec is not None and not rec.get("corrupt"):
         try:
@@ -610,9 +613,11 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
         if projected is not None:
             usage = xlb.measure(root, rec, file_path, projected)
             if not usage.over:
+                if submitted:
+                    return context_only("PreToolUse",
+                        "Engine-first reminder: this ask is with the engine run; wait for its result.")
                 return context_only("PreToolUse",
-                    "Engine-first reminder: this edit is inside the XS lane, so it is trusted and "
-                    "only nagged. The EM's job is engine submission, not DIY hand work. "
+                    "Engine-first reminder: an XS ask goes to the engine and the EM waits for the run. "
                     + _fire(host=host, session_id=session_id))
     streak = xlb.increment_code_streak(root, session_id)
     if streak >= xlb.CONSECUTIVE_LIMIT:
@@ -622,8 +627,8 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
                 + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
     return context_only("PreToolUse",
-        f"Engine-first reminder ({streak}/{xlb.CONSECUTIVE_LIMIT} consecutive code edits): the EM's "
-        "job is engine submission, not DIY hand work; a quick XS tweak in context is trusted. "
+        f"Engine-first reminder ({streak}/{xlb.CONSECUTIVE_LIMIT} consecutive code edits): the ask goes "
+        "to the engine, not to hand edits. "
         + _fire(host=host, session_id=session_id))
 def _judged_target(root: str, file_path: str) -> str:
     """`file_path` repo-relative with `/` separators when it sits under `root`, else as given."""

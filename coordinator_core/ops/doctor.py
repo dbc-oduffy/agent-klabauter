@@ -1315,6 +1315,39 @@ def _check_settings_home_unmoved() -> Layer:
     return Layer(name, "ok", [Finding("info", "\n".join(format_legacy_home_lines(report)))])
 
 
+def _check_example_retrieval_repo_mcp_timeout() -> Layer:
+    """Read-only: does the user `.claude.json` example-retrieval-repo entry carry the per-call MCP timeout?
+
+    An absent file or entry is `ok` with a note (nothing to fence); an unreadable file is `unknown`.
+    """
+    name = "project-rag-mcp-timeout"
+    from coordinator_core.install.example_retrieval_repo_mcp_timeout import (
+        EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS,
+        user_claude_json_path,
+        verdict,
+    )
+
+    path = user_claude_json_path()
+    if not path.is_file():
+        return Layer(name, "ok", [Finding("info", f"no client config at {path}; nothing to fence.")])
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return Layer(name, "unknown", [Finding("info", f"{path} unreadable ({type(exc).__name__}: {exc}).")])
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    result = verdict(servers if isinstance(servers, dict) else {})
+    if result["status"] == "absent":
+        return Layer(name, "ok", [Finding("info", f"no example-retrieval-repo entry in {path}; nothing to fence.")])
+    if result["status"] == "ok":
+        return Layer(name, "ok", [])
+    return Layer(name, "broken", [Finding(
+        "broken",
+        f"example-retrieval-repo entry in {path} has no in-range timeout (1000..{EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS} ms; found "
+        f"{result['timeout']!r}); a hung call blocks interactive sessions for the client default. "
+        "Re-run scripts/setup.py (step project-rag-mcp-timeout) to stamp it.",
+    )])
+
+
 def _check_agy_runtime() -> Layer:
     """Read-only Agy runtime check: hooks.json, strict-valid agy-plugin (version + skills), and MCP entry.
 
@@ -1395,6 +1428,7 @@ def run_doctor(
     report.layers.append(_check_box_identity())
     report.layers.append(_check_settings_home_unmoved())
     report.layers.append(_check_agy_runtime())
+    report.layers.append(_check_example_retrieval_repo_mcp_timeout())
     from coordinator_core.ops.doctor_release_age import _check_release_age
 
     report.layers.append(_check_release_age())

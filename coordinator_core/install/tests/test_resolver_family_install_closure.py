@@ -82,6 +82,68 @@ def test_non_engine_root_is_loud_and_fails_closure(tmp_path, monkeypatch, capsys
     assert f"{root} is not an engine root" in capsys.readouterr().err
 
 
+def _windows_claude_author(tmp_path, monkeypatch, engine_root):
+    """`_prepare` plus the nt reserved set and a plugin root carrying the claude-author .cmd template."""
+    ml_bin, ch_bin, bin_dst = _prepare(tmp_path, monkeypatch, engine_root, build_exe=True)
+    monkeypatch.setattr(
+        substrate, "_AGENT_HELPER_RESERVED_NAMES", substrate._AGENT_HELPER_RESERVED_NAMES | {"claude-author"}
+    )
+    plugin = tmp_path / "plugin"
+    (plugin / "templates" / "bin").mkdir(parents=True)
+    (plugin / "templates" / "bin" / "claude-author-launcher.cmd.tmpl").write_bytes(
+        b"@echo off\r\nrem claude-author launcher template\r\n"
+    )
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    return ml_bin, ch_bin, bin_dst
+
+
+def test_windows_install_with_forwarder_absent_ends_with_claude_author_forms_and_passing_check(
+    tmp_path, monkeypatch
+):
+    from coordinator_core.install import resolver_family, settings_home_report
+
+    root = tmp_path / "engine"
+    ml_bin, ch_bin, bin_dst = _windows_claude_author(tmp_path, monkeypatch, root)
+    assert substrate.CLAUDE_AUTHOR_WINDOWS_FORMS == resolver_family.required_forms_for("claude-author", True)
+    assert "claude-author" in resolver_family.expected_names(root)
+    for form in ("", ".cmd", ".exe"):
+        assert not (bin_dst / f"claude-author{form}").exists()
+
+    _run(ml_bin, ch_bin, bin_dst)
+
+    assert (bin_dst / "claude-author").is_file()
+    assert (bin_dst / "claude-author.cmd").is_file()
+    assert not (bin_dst / "claude-author.exe").exists()
+    missing = resolver_family.missing_forms(bin_dst, resolver_family.expected_names(root), is_windows=True)
+    assert [m for m in missing if m.name == "claude-author"] == []
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    for f in bin_dst.iterdir():
+        (home / "bin" / f.name).write_bytes(f.read_bytes())
+    members = [
+        m
+        for m in settings_home_report.static_family_members(home, root, is_windows=True)
+        if "bin/claude-author" in m.label
+    ]
+    assert sorted(m.path.name for m in members) == ["claude-author", "claude-author.cmd"]
+    assert all(m.present for m in members)
+
+
+def test_windows_install_without_the_cmd_template_leaves_the_check_reporting_the_cmd(tmp_path, monkeypatch):
+    from coordinator_core.install import resolver_family
+
+    root = tmp_path / "engine"
+    ml_bin, ch_bin, bin_dst = _windows_claude_author(tmp_path, monkeypatch, root)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path / "no-plugin"))
+    _run(ml_bin, ch_bin, bin_dst)
+    missing = [
+        (m.name, m.form)
+        for m in resolver_family.missing_forms(bin_dst, resolver_family.expected_names(root), is_windows=True)
+        if m.name == "claude-author"
+    ]
+    assert missing == [("claude-author", ".cmd")]
+
+
 def test_posix_platform_stays_quiet_and_unchecked(tmp_path, monkeypatch, capsys):
     ml_bin, ch_bin, bin_dst = _prepare(tmp_path, monkeypatch, None, build_exe=False)
     monkeypatch.setattr(substrate, "_door_only_platform", lambda: False)

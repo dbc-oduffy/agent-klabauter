@@ -35,7 +35,9 @@ Commands:
 `setup_receipt` block are written only by `record_setup_concluded(SetupReceipt)`,
 called by the installer at the end of a completed run.
 
-Environment: CLAUDE_HOME (defaults to $HOME) selects the install root. It names
+Environment: CLAUDE_CONFIG_DIR, when set, is the directory holding the receipt
+(it outranks CLAUDE_HOME and $HOME, so a sandbox build never touches
+`$HOME/.claude`). Otherwise CLAUDE_HOME (defaults to $HOME) selects the install root. It names
 the PARENT of `.claude`, never `.claude` itself — every resolver below appends
 that segment. `CLAUDE_HOME=$HOME/.claude` therefore resolves the receipt to
 `$HOME/.claude/.claude/coordinator-setup-state.yaml`; that is rejected outright
@@ -105,7 +107,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 WriteSurfaceEntry(
                     kind="structured-file-key",
                     key=f"{milestone}_at",
-                    path="<CLAUDE_HOME>/.claude/coordinator-setup-state.yaml",
+                    path="<CLAUDE_CONFIG_DIR>/coordinator-setup-state.yaml",
                     reason=(
                         "cmd_record() merges this one `<milestone>_at` key into "
                         "the receipt YAML via _atomic_write(), preserving every "
@@ -120,7 +122,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 WriteSurfaceEntry(
                     kind="structured-file-key",
                     key="setup_receipt",
-                    path="<CLAUDE_HOME>/.claude/coordinator-setup-state.yaml",
+                    path="<CLAUDE_CONFIG_DIR>/coordinator-setup-state.yaml",
                     reason=(
                         "record_setup_concluded() appends this block with "
                         "`setup_concluded_at` in the same _atomic_write()."
@@ -129,7 +131,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 WriteSurfaceEntry(
                     kind="structured-file-key",
                     key="setup_withheld",
-                    path="<CLAUDE_HOME>/.claude/coordinator-setup-state.yaml",
+                    path="<CLAUDE_CONFIG_DIR>/coordinator-setup-state.yaml",
                     reason=(
                         "record_setup_withheld() replaces this block in one "
                         "_atomic_write(); record_setup_concluded() drops it."
@@ -209,7 +211,13 @@ def _claude_home_base(env: Optional[dict] = None) -> str:
 
 
 def _claude_home(env: Optional[dict] = None) -> str:
+    """The harness config directory holding the receipt: CLAUDE_CONFIG_DIR when
+    set (the same first rung as the installer's `claude_dir()`), else
+    `<CLAUDE_HOME or home>/.claude`."""
     env = env if env is not None else os.environ
+    override = env.get("CLAUDE_CONFIG_DIR")
+    if override:
+        return override
     return os.path.join(_claude_home_base(env), ".claude")
 
 

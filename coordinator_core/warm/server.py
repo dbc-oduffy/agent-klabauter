@@ -5407,6 +5407,7 @@ def _serve_line(
     transport_stream: Any = None,
     legacy_token: Optional[str] = None,
     server_token: Optional[str] = None,
+    outstanding: Optional[Callable[[], int]] = None,
 ) -> None:
     """Process one request frame for one connection: write exactly one
     response frame (or delegate that write to `warm.skew.evict_on_skew`'s
@@ -5489,6 +5490,10 @@ def _serve_line(
     worktree (a central/`none`-scoped op) records nothing.
     `rearm_spool_drain` is called with the same repo once the response is written, so an ask the door
     spooled while the request ran drains at once instead of on the repo's next request.
+
+    An `engine.stop_probe` frame carrying `params.report_outstanding` is a read: answered with
+    `outstanding()` (what a drain waits out, this frame's own slot excluded) before the skew check,
+    so it never evicts, and a source-stale server (every token skewed) still reports.
     """
     mark_invocation()
     released = False
@@ -5527,6 +5532,18 @@ def _serve_line(
 
     if client_token is None:
         _write_and_release(_untrusted_caller_response(request_id))
+        return
+
+    probe_params = msg.get("params") if msg.get("method") == _STOP_PROBE_METHOD else None
+    if isinstance(probe_params, Mapping) and probe_params.get("report_outstanding") is True:
+        held = outstanding() if outstanding is not None else None
+        _write_and_release(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {"outstanding": max(held - 1, 0) if held is not None else None},
+            }
+        )
         return
 
     # invariant: answered before the swap-window and eviction branches, so an old-derivation
@@ -5792,6 +5809,7 @@ def _handle_connection(
     engine_root: Optional[Path] = None,
     legacy_token: Optional[str] = None,
     server_token: Optional[str] = None,
+    outstanding: Optional[Callable[[], int]] = None,
 ) -> None:
     """One connection's request/response lifecycle, run on its own thread.
 
@@ -5891,6 +5909,7 @@ def _handle_connection(
             transport_stream=io,
             legacy_token=legacy_token,
             server_token=server_token,
+            outstanding=outstanding,
         )
     finally:
         _exit_once()
@@ -8767,6 +8786,7 @@ class _ServerContext:
                 engine_root=self.engine_root,
                 legacy_token=self.legacy_token,
                 server_token=self.boot_token,
+                outstanding=self.drain_outstanding,
             )
         except Exception as exc:  # noqa: BLE001 -- see docstring: a dead worker is a permanent capacity loss, not a single lost response
             print(

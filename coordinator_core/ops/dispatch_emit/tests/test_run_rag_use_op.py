@@ -543,3 +543,67 @@ def test_a_missing_terminal_record_is_neither_status_nor_error(env, monkeypatch)
     out = env(session_id="no-claude-session")
 
     assert "terminal_status" not in out and "terminal_status_error" not in out
+
+
+def _found(env, findings, **over):
+    d = env.tmp / "repo" / "state" / "warp" / RUN_ID
+    d.mkdir(parents=True, exist_ok=True)
+    doc = {"schema": "research-found-material", "schema_version": 1, "producer": "example-game-repo:ue-provider",
+           "sizing": "sizing.yaml", "findings": findings, "thin_corpus": [], **over}
+    (d / "research-found-material.json").write_text(json.dumps(doc), encoding="utf-8")
+    return d / "research-found-material.json"
+
+
+_FINDINGS = [{"topic": "t", "tool": "project_symbol", "query": "q", "cite": "[rag: project_symbol FooBar]", "summary": "s"}]
+_UE_TOOL = "mcp__project-rag__project_engine_symbol_source"
+
+
+def test_native_run_with_findings_but_no_matching_retrieval_halts_naming_ids_and_check(env, monkeypatch):
+    _ue(env, monkeypatch)
+    env.add("a1", "scout-A", [_UE_TOOL])
+    _found(env, _FINDINGS)
+    hb = env()["halted_by"]
+    assert hb["cause"] == rag_use.HALT_UE_RETRIEVAL_MISSING
+    assert hb["missing_finding_ids"] == ["example-game-repo#0"]
+    assert hb["expected"][0]["tool"] == "project_symbol" and hb["observed"] == []
+    assert f'"run_id":"{RUN_ID}"' in hb["check_command"] and hb["check_command"].startswith("coordinator-invoke dispatch.run_rag_use ")
+
+
+def test_native_run_with_the_matching_tool_call_passes_the_check(env, monkeypatch):
+    _ue(env, monkeypatch)
+    env.add("a1", "scout-A", [_UE_TOOL, "mcp__project-rag__project_symbol"])
+    _found(env, _FINDINGS)
+    assert "halted_by" not in env()
+
+
+def test_native_run_with_the_cite_in_its_report_passes_the_check(env, monkeypatch):
+    _ue(env, monkeypatch)
+    env.add("a1", "scout-A", [_UE_TOOL])
+    _report(env, "a1", "edited Foo.cpp [rag: project_symbol FooBar]")
+    _found(env, _FINDINGS)
+    assert "halted_by" not in env()
+
+
+def test_headless_rows_judge_findings_by_tool_names_and_final_text(env, monkeypatch):
+    _ue(env, monkeypatch)
+    _found(env, _FINDINGS)
+    base = {"agent_id": "h1", "label": "h1", "agent_type": "coordinator:scout", "rag_calls": 1, "ue_calls": 1}
+    _headless(monkeypatch, [{**base, "tool_names": ["project_engine_symbol_source"]}])
+    hb = env(session_id="", headless_fire_id=None)["halted_by"]
+    assert hb["missing_finding_ids"] == ["example-game-repo#0"]
+    _headless(monkeypatch, [{**base, "tool_names": ["project_symbol"]}])
+    assert "halted_by" not in env(session_id="")
+    _headless(monkeypatch, [{**base, "final_text": "done [rag: project_symbol FooBar]"}])
+    assert "halted_by" not in env(session_id="")
+
+
+def test_absent_or_empty_findings_keep_the_ue_calls_rule_and_a_malformed_file_says_so(env, monkeypatch):
+    _ue(env, monkeypatch)
+    env.add("a1", "scout-A", [_UE_TOOL])
+    assert "halted_by" not in env()
+    _found(env, [])
+    assert "halted_by" not in env()
+    path = _found(env, _FINDINGS)
+    path.write_text("{not json", encoding="utf-8")
+    reply = env()
+    assert "halted_by" not in reply and "findings_unreadable" in reply["ue_retrieval"]

@@ -58,6 +58,8 @@ from coordinator_core.win_portability import no_console_creationflags
 TEST_LEG_MINUTES_BUDGET = 9
 #: Seconds held back from the cwd leg's deadline for the importer-tripwire phase.
 TRIPWIRE_BUDGET_S = 120.0
+#: Findings of a test that failed before the leg's deadline; the deadline leaves the verdict inconclusive.
+FAILED_BEFORE_DEADLINE_KEY = "failed_before_deadline"
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_TIMEOUT = 3
@@ -190,6 +192,21 @@ def _declared_test_targets(root: Path, run_id: Optional[str]) -> list[str]:
     except (OSError, ValueError):
         return []
     return [t for t in held if isinstance(t, str)] if isinstance(held, list) else []
+
+
+def _no_test_target(root: Path, run_id: Optional[str]) -> Optional[dict]:
+    """The run manifest's `no_test_target` record (the locator found no runnable target for the run's writes);
+    None with no `run_id`, an unreadable manifest or no such record."""
+    if not run_id:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
+
+        held = _manifest_doc(record_dir(root, run_id)).get("no_test_target")
+    except (OSError, ValueError):
+        return None
+    return held if isinstance(held, dict) and held else None
 
 
 def _stamp_selected_test_missing(result: dict, dropped: Sequence[dict]) -> None:
@@ -1544,7 +1561,12 @@ def _js_leg(result: dict, js_targets: list[str], cwd: str, budget_s: float, touc
             result["status_after"] = "error"
             result["status"] = "error"
         return
-    ran = jtr.run(declared["argv"], js_targets, cwd, max(1.0, budget_s))
+    if budget_s <= 0:
+        record["skipped"] = "leg budget spent before the JS runner started"
+        result["over_budget"] = True
+        result["js_pass"] = False
+        return
+    ran = jtr.run(declared["argv"], js_targets, cwd, budget_s)
     parsed = jtr.parse_summary(declared["kind"], f"{ran['stdout']}\n{ran['stderr']}")
     record.update(kind=declared["kind"], declared_by=declared["declared_by"], argv=ran["argv"],
                   rc=ran["rc"], parsed=parsed["parsed"])
@@ -1552,6 +1574,9 @@ def _js_leg(result: dict, js_targets: list[str], cwd: str, budget_s: float, touc
     if not parsed["parsed"] and ran["rc"] == 0:
         passed = len(js_targets)
         record["tests_run_is_target_count"] = True
+    if ran["rc"] == 124:
+        # invariant: a killed runner's partial output proves nothing per node.
+        passed, failed, failing = 0, 0, []
     red = bool(failed or failing or ran["rc"] != 0)
     result["tests_run"] = result.get("tests_run", 0) + passed + failed
     result["tests_failed"] = result.get("tests_failed", 0) + failed
@@ -1592,7 +1617,7 @@ def _run_with_js(js_targets: list[str], py_targets: list[str], *, budget_s: floa
             result.pop(ltt.ZERO_RUN_CAUSE_KEY, None)
         elif not js_pass:
             result["status_after"] = "fail"
-            result["status"] = "fail"
+            result["status"] = "error" if result.get("over_budget") else "fail"
     if touched:
         result["targets_run"] = [*result.get("targets_run", []), *js_targets]
     result["elapsed_s"] = round(time.monotonic() - started, 3)
@@ -1768,7 +1793,10 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         if credit and credit["done"] and phase_one is None:
             _tally(result, None, ())
             result.update(leg_batch.credit_fields(credit))
-            result["status"] = "fail" if result["failing"] else "error"
+            # invariant: a deadline is inconclusive, never per-node red; ids that failed first stay named, not blocking.
+            result[FAILED_BEFORE_DEADLINE_KEY] = result["failing_detail"]
+            result.update(failing=[], failing_detail=[], tests_failed=0)
+            result["status"] = "error"
             result.pop(ltt.ZERO_RUN_CAUSE_KEY, None)
             result["leg_type"] = "test_infra"
         elif phase_one is None:
@@ -1974,6 +2002,25 @@ def argv_defect(out: str, flag: str, message: str) -> int:
     return EXIT_USAGE
 
 
+def _not_applicable_leg(args) -> Optional[int]:
+    """EXIT_OK after writing a not-applicable verdict when the run records `no_test_target` and the call named no
+    target: the run has no test surface, so the leg is skipped rather than refused. None otherwise."""
+    root, _error = _leg_root(args.repo_root)
+    held = _no_test_target(root, _run_id(args)) if root is not None else None
+    if held is None:
+        return None
+    verdict = test_leg_freshness.stamp(
+        {"status": "pass", "status_after": "pass", "tests_run": 0, "tests_failed": 0, "failing": [],
+         "failing_detail": [], "not_applicable": True, "over_budget": False,
+         "summary": "test leg not applicable: " + str(held.get("reason") or "no_test_target")},
+        measured_at=datetime.now(timezone.utc).isoformat(), head_sha=None)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(verdict) + "\n", encoding="utf-8")
+    print(json.dumps(verdict))
+    return EXIT_OK
+
+
 def main(argv: list[str]) -> int:
     argv = list(argv)
     if "--" not in argv:
@@ -1988,6 +2035,10 @@ def main(argv: list[str]) -> int:
     if args is not None and unknown:
         flag = next((t for t in unknown if t.startswith("-")), unknown[0])
         return argv_defect(args.out, flag, f"test_leg_run rejected its own argv: unrecognized argument {flag}")
+    if args is not None and not targets and not args.base_sha and not args.measured:
+        not_applicable = _not_applicable_leg(args)
+        if not_applicable is not None:
+            return not_applicable
     if args is None or (not targets and not args.base_sha):
         print(f"test_leg_run: bad arguments\n{USAGE}", file=sys.stderr)
         return EXIT_USAGE

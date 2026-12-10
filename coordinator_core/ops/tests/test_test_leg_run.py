@@ -1376,6 +1376,20 @@ def test_deadline_after_a_collected_test_keeps_the_timeout_summary(repo, tmp_pat
     assert not ltt.is_zero_collected(data)
 
 
+def test_a_deadline_with_credited_failures_is_inconclusive_never_per_node_red(repo, tmp_path, monkeypatch):
+    def _raise(*_a, **_k):
+        err = tlr.leg_batch.LegTimeout("pytest", 0)
+        err.credit = {"done": [{"id": PASS_ID, "outcome": "failed", "msg": ""}], "unrun": [], "slow": [], "collected": True}
+        raise err
+
+    monkeypatch.setattr(tlr, "_cwd_phase", _raise)
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data["over_budget"] is True and data["status"] == "error"
+    assert data["failing"] == [] and data["tests_failed"] == 0
+    assert [d["node_id"] for d in data["failing_detail"]] == ["test_leg_run"]
+    assert [d["node_id"] for d in data[tlr.FAILED_BEFORE_DEADLINE_KEY]] == [PASS_ID]
+
+
 def test_zero_collected_deadline_is_not_rerun_in_place(repo, monkeypatch):
     _deadline_before_collection(monkeypatch)
     calls = []
@@ -1489,6 +1503,20 @@ def test_a_js_runner_that_times_out_is_over_budget_and_red(repo, tmp_path, monke
     _, data = _main(["--", SPEC], tmp_path / "o.json")
     assert data["over_budget"] is True and data["status_after"] == "fail"
     assert "exit 124" in data["failing_detail"][-1]["message"]
+
+
+def test_a_killed_js_runner_names_no_failing_node_from_its_partial_output(repo, tmp_path, monkeypatch):
+    _js_repo(repo, monkeypatch, declared="pnpm vitest run", stdout=VITEST_FAIL, rc=124)
+    _, data = _main(["--", SPEC], tmp_path / "o.json")
+    assert data["over_budget"] is True and data["failing"] == [] and data["tests_failed"] == 0
+    assert data["status"] != "fail"
+
+
+def test_a_js_half_with_no_budget_left_is_skipped_not_run_for_a_second(repo, monkeypatch):
+    calls = _js_repo(repo, monkeypatch, declared="pnpm vitest run")
+    result = {"failing": [], "failing_detail": [], "tests_run": 0, "tests_failed": 0}
+    tlr._js_leg(result, [SPEC], str(repo), -3.0, ())
+    assert calls == [] and result["over_budget"] is True and result["js_runner"]["skipped"]
 
 
 def test_a_python_only_leg_never_resolves_the_js_runner(repo, tmp_path, monkeypatch):

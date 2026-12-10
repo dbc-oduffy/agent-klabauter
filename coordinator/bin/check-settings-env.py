@@ -130,11 +130,14 @@ def __getattr__(name: str) -> object:
 
 
 def _default_settings_path() -> Path:
-    """`$CLAUDE_HOME`-or-home joined with `.claude/settings.json`.
+    """`$CLAUDE_CONFIG_DIR/settings.json`, else `$CLAUDE_HOME`-or-home joined with `.claude/settings.json`.
 
     `CLAUDE_HOME` overrides the HOME parent, not the `.claude` directory itself — the convention
     every other resolver in this tree uses, and the one `dist/publish-repo-setup/install.py` writes.
     """
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if config_dir:
+        return Path(config_dir) / "settings.json"
     base = os.environ.get("CLAUDE_HOME") or str(Path.home())
     return Path(base) / ".claude" / "settings.json"
 
@@ -266,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         "--settings",
         type=Path,
         default=None,
-        help="settings.json path (default: $CLAUDE_HOME-or-~ joined .claude/settings.json)",
+        help="settings.json path (default: $CLAUDE_CONFIG_DIR/settings.json, else $CLAUDE_HOME-or-~ joined .claude/settings.json)",
     )
     parser.add_argument(
         "--apply",

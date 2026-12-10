@@ -881,6 +881,12 @@ def restart_warm_pair(
     that never answers leaves the old pair running: `RESTART_NOT_ANSWERING`. A root with no stamp:
     `RESTART_UNSUPPORTED`, nothing touched.
 
+    Two swaps, so the checkout ends byte-identical: the first boots a successor under the rotated
+    records, the second boots one under the records found on entry and puts those bytes back. The
+    identity records are tracked in a published engine checkout, so a restart that stopped after the
+    first swap would leave `git status` dirty. The second swap failing leaves the first successor
+    serving under the rotated records: `RESTART_NOT_ANSWERING`.
+
     Trap: a same-token successor loses the election, so the stamp is rotated rather than the
     server merely respawned; a plain stop-then-start restart is the gap this exists to close."""
     from coordinator_core.warm import skew
@@ -894,12 +900,24 @@ def restart_warm_pair(
         return RestartResult(RESTART_NO_ENGINE)
     if start_successor is None:
         from coordinator_core.warm.handover import start_successor_pair_in_hold as start_successor
+    rotated_stamp = _rotated_stamp(old_stamp)
+    rotated_source_head = _rotated_stamp(old_source_head)
     answered = start_successor(
         root,
         err=err,
         old_stamp=old_stamp,
-        new_stamp=_rotated_stamp(old_stamp),
+        new_stamp=rotated_stamp,
         old_source_head=old_source_head,
-        new_source_head=_rotated_stamp(old_source_head),
+        new_source_head=rotated_source_head,
     )
-    return RestartResult(RESTART_RESTARTED if answered else RESTART_NOT_ANSWERING)
+    if not answered:
+        return RestartResult(RESTART_NOT_ANSWERING)
+    settled = start_successor(
+        root,
+        err=err,
+        old_stamp=rotated_stamp,
+        new_stamp=old_stamp,
+        old_source_head=rotated_source_head,
+        new_source_head=old_source_head,
+    )
+    return RestartResult(RESTART_RESTARTED if settled else RESTART_NOT_ANSWERING)

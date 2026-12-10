@@ -31,7 +31,8 @@ _BUDGET = 460800
 #: 2026-12-10: +129 to 312378 (1 byte varies with test order), bytes the stager had saved by staging object-literal data values (a run's own
 #: script_path reached land_run as a pointer sentence and its token was refused); never a cut to win back.
 #: 2026-12-10: lowered 312378 to 312377 (min of measured base 309974 + 4096 and 312377) after the base-stage cut.
-_BASE_MARGIN = 312377
+#: 2026-12-10: lowered 312377 to 312000 (measured base 311022) after the residual-run floor went 150 to 70 bytes.
+_BASE_MARGIN = 312000
 #: The largest real stage-prompt pair measured 2026-11-16: the refire shape, 424_123 full minus 280_081 base.
 _LARGEST_STAGE_PAIR = 144_042
 _SIZING_REL = "state/sizings/2026-10-26-budget-probe.yaml"

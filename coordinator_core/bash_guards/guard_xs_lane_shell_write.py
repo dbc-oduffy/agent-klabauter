@@ -376,6 +376,24 @@ _PATH_TOKEN_SPLIT_RE = re.compile(r"[\s'\"()|;&=,{}]+")
 _URL_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
+_NOT_A_PATH_CHAR_RE = re.compile(r"[<>+!]")
+_STRING_LITERAL_RE = re.compile(r"""(['"])((?:\\.|(?!\1)[^\\\n])*)\1""")
+
+
+def _body_string_literals(cmd: str) -> List[str]:
+    """The string literals inside every quoted span of `cmd` (the inline `-c`/`-e` bodies); the whole command's
+    tokens when it does not tokenize, so an unreadable command still over-reports rather than under-reports."""
+    view = _shell_view(cmd)
+    if view is None:
+        return [t for t in _PATH_TOKEN_SPLIT_RE.split(cmd) if not _URL_TOKEN_RE.match(t.lstrip("<>&|"))]
+    out: List[str] = []
+    for span in view[1]:
+        body = span[1:-1]
+        out.extend(m.group(2) for m in _STRING_LITERAL_RE.finditer(body))
+        out.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(body) if t and "/" in t and not _URL_TOKEN_RE.match(t))
+    return out
+
+
 def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> List[Any]:
     """In-repo paths the command names but `shell_writes` did not classify as targets: every
     redirect target, and -- when a heredoc or here-string feeds something other than a literal
@@ -386,14 +404,18 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     if any(t.body is not None for t in found):
         return []
     tokens = redirect_targets(cmd)
-    if "<<" in cmd or _interpreter_body_write(cmd):
+    if "<<" in cmd:
         # invariant: a `scheme://` token (gs://, s3://, https://) names a remote object, never an in-repo file.
         tokens.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(cmd) if not _URL_TOKEN_RE.match(t.lstrip("<>&|")))
+    elif _interpreter_body_write(cmd):
+        # An inline body names a file only through a string literal; a property access (`c.name`), a comparison
+        # (`store.query<5`) and a positional argument to the interpreter (a script, a runner) are reads.
+        tokens.extend(_body_string_literals(cmd))
     seen = {t.abs_path for t in found}
     out: List[Any] = []
     for raw in tokens:
         tok = raw.strip("'\"").lstrip("<>&|")
-        if not tok or tok.startswith("-") or ("/" not in tok and "." not in tok):
+        if not tok or tok.startswith("-") or ("/" not in tok and "." not in tok) or _NOT_A_PATH_CHAR_RE.search(tok):
             continue
         if "/" not in tok and f"{tok}(" in cmd:
             continue  # a dotted call such as `sys.stdout.write(`, not a file name

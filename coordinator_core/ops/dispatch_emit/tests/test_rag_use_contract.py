@@ -466,3 +466,82 @@ def test_ue_cadence_clause_never_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(rag_use, "rag_tier", boom)
     assert rag_use.ue_cadence_clause(tmp_path, {}) is None
     assert rag_use.ue_cadence_clause(None) is None
+
+
+FINDINGS = [
+    {"plugin": "example-game-repo", "tool": "mcp__project-rag__project_engine_symbol_graph", "cite": "Engine/Source/X.h:10", "query": "q0"},
+    {"plugin": "example-game-repo", "tool": "project_cvar", "cite": "Engine/Source/Y.h:20", "query": "q1"},
+]
+
+
+def test_expectation_ids_follow_list_order_and_match_by_stripped_tool_or_cite():
+    rows = [{"agent_id": "a1", "tool_names": ["mcp__other__project_engine_symbol_graph"]},
+            {"agent_id": "a2", "final_text": "see Engine/Source/Y.h:20 for it"}]
+    exp = rag_use.ue_retrieval_expectation(FINDINGS, rows)
+    assert [e["finding_id"] for e in exp["expected"]] == ["example-game-repo#0", "example-game-repo#1"]
+    assert exp["missing_finding_ids"] == []
+    assert {(o["finding_id"], o["agent_id"], o["via"]) for o in exp["observed"]} == {
+        ("example-game-repo#0", "a1", "tool"), ("example-game-repo#1", "a2", "cite")}
+    only_cited = rag_use.ue_retrieval_expectation(FINDINGS, [{"agent_id": "a", "cited": ["Engine/Source/X.h:10"]}])
+    assert only_cited["missing_finding_ids"] == ["example-game-repo#1"]
+
+
+def test_check_command_names_the_op_and_the_run():
+    cmd = rag_use.ue_retrieval_check_command("/r", "run-1")
+    assert cmd == "coordinator-invoke dispatch.run_rag_use '{\"repo_root\":\"/r\",\"run_id\":\"run-1\"}'"
+
+
+def test_ue_verdict_findings_unmatched_halts_naming_missing_ids_and_check_command():
+    rows = [{**_urow("a", 2), "tool_names": ["Read"], "final_text": "nothing"}]
+    v = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[],
+                                     findings=FINDINGS, check_command="CMD")
+    assert v["halted"] == "ue_retrieval_missing"
+    assert v["missing_finding_ids"] == ["example-game-repo#0", "example-game-repo#1"]
+    assert len(v["expected"]) == 2 and v["observed"] == [] and v["check_command"] == "CMD"
+
+
+def test_ue_verdict_findings_matched_passes_but_zero_ue_calls_still_halts():
+    rows = [{**_urow("a", 2), "tool_names": ["project_engine_symbol_graph"], "cited": ["Engine/Source/Y.h:20"]}]
+    assert rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[],
+                                        findings=FINDINGS, check_command="CMD") is None
+    silent = [{**rows[0], "ue_calls": 0}]
+    v = rag_use.ue_retrieval_verdict(ue=True, rows=silent, friction_rows=[], outage_reports=[],
+                                     findings=FINDINGS, check_command="CMD")
+    assert v["halted"] == "ue_retrieval_missing" and v["missing_finding_ids"] == [] and len(v["expected"]) == 2
+
+
+def test_ue_verdict_findings_with_unjudgeable_rows_do_not_halt_on_findings():
+    assert rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 2)], friction_rows=[], outage_reports=[],
+                                        findings=FINDINGS, check_command="CMD") is None
+    v = rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 0)], friction_rows=[], outage_reports=[],
+                                     findings=FINDINGS, check_command="CMD")
+    assert v["findings_unjudgeable"] is True and v["missing_finding_ids"] == []
+
+
+def test_ue_verdict_without_findings_is_unchanged_and_carries_empty_evidence():
+    v = rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 0)], friction_rows=[], outage_reports=[])
+    assert v["expected"] == [] and v["observed"] == [] and v["missing_finding_ids"] == [] and v["check_command"] == ""
+    assert "findings_unjudgeable" not in v
+    assert rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 1)], friction_rows=[], outage_reports=[],
+                                        findings=[], check_command="CMD") is None
+
+
+def test_expectation_uses_finding_index_when_present_else_list_position():
+    exp = rag_use.ue_retrieval_expectation(
+        [{"plugin": "p", "tool": "t", "finding_index": 7}, {"plugin": "p", "tool": "u"}], [])
+    assert [e["finding_id"] for e in exp["expected"]] == ["p#7", "p#1"]
+
+
+def test_expectation_clips_to_the_digest_schema_caps():
+    findings = [{"plugin": "p" * 300, "tool": "t" * 900, "cite": "c" * 900, "query": "q" * 900}
+                for _ in range(150)]
+    rows = [{"agent_id": "a" * 300, "tool_names": ["t" * 900], "final_text": "c" * 900} for _ in range(3)]
+    exp = rag_use.ue_retrieval_expectation(findings, rows)
+    assert len(exp["expected"]) == 100 and len(exp["observed"]) == 200
+    e = exp["expected"][0]
+    assert len(e["finding_id"]) <= 200 and len(e["plugin"]) == 100 and len(e["tool"]) == 200
+    assert len(e["cite"]) == 500 and len(e["query"]) == 500
+    assert all(len(o["value"]) <= 500 and len(o["agent_id"]) <= 100 for o in exp["observed"])
+    assert len(rag_use.ue_retrieval_check_command("/r" * 800, "run")) == 1000
+    missing = rag_use.ue_retrieval_expectation(findings, [{"agent_id": "a", "final_text": "x"}])
+    assert len(missing["missing_finding_ids"]) == 100

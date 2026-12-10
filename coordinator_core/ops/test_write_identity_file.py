@@ -91,6 +91,11 @@ def _make_git_repo(root: Path) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_config_dir(monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+
 def _call(params: dict) -> dict:
     return asyncio.run(_handler(params))
 
@@ -300,6 +305,60 @@ def test_escaped_vs_literal_value_counts_zero_fields(tmp_path):
     assert result["exit_code"] == 0
     assert result["written"] is False
     assert identity_path.read_text(encoding="utf-8") == escaped
+
+
+def test_config_dir_env_wins_over_claude_home_and_needs_no_git(tmp_path, monkeypatch):
+    config = tmp_path / "config-home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    result = _call({"claude_home": str(tmp_path), "fields": {"operator_name": "Odo"}})
+    assert result["exit_code"] == 0 and result["written"] is True
+    identity_path = config / "coordinator-identity.yaml"
+    assert result["path"] == str(identity_path)
+    assert yaml.safe_load(identity_path.read_text(encoding="utf-8")) == {"version": 1, "operator_name": "Odo"}
+    assert not (tmp_path / ".claude").exists()
+
+    again = _call({"claude_home": str(tmp_path), "fields": {"operator_name": "Odo"}})
+    assert again["exit_code"] == 0 and again["written"] is False
+    merged = _call({"claude_home": str(tmp_path), "fields": {"engagement_posture": "default"}})
+    assert merged["written"] is True
+    assert yaml.safe_load(identity_path.read_text(encoding="utf-8"))["operator_name"] == "Odo"
+
+
+def test_config_dir_missing_nested_is_created(tmp_path, monkeypatch):
+    config = tmp_path / "a" / "b" / "config-home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    result = _call({"claude_home": str(tmp_path), "fields": {"operator_name": "Odo"}})
+    assert result["exit_code"] == 0 and result["written"] is True
+    assert (config / "coordinator-identity.yaml").is_file()
+
+
+def test_config_dir_lock_timeout_surfaces_as_error_without_git_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config-home"))
+
+    def _raise_timeout(*_args, **_kwargs):
+        raise LockTimeout("simulated timeout")
+
+    monkeypatch.setattr(wif, "held_lock", _raise_timeout)
+    result = _call({"claude_home": str(tmp_path), "fields": {"operator_name": "Odo"}})
+    assert result["exit_code"] == 1
+    assert "lock timeout" in result["error"]
+
+
+def test_config_dir_identity_file_mode_matches_git_anchored_path(tmp_path, monkeypatch):
+    git_home = _make_git_repo(tmp_path / "home")
+    _call({"claude_home": str(git_home), "fields": {"operator_name": "Odo"}})
+    git_mode = (git_home / ".claude" / "coordinator-identity.yaml").stat().st_mode & 0o777
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config-home"))
+    _call({"claude_home": str(tmp_path), "fields": {"operator_name": "Odo"}})
+    cfg_mode = (tmp_path / "config-home" / "coordinator-identity.yaml").stat().st_mode & 0o777
+    assert cfg_mode == git_mode
+
+
+def test_without_config_dir_env_the_home_dot_claude_path_still_applies(tmp_path):
+    claude_home = _make_git_repo(tmp_path / "home")
+    result = _call({"claude_home": str(claude_home), "fields": {"operator_name": "Odo"}})
+    assert result["path"] == str(claude_home / ".claude" / "coordinator-identity.yaml")
+    assert not (tmp_path / "config-home").exists()
 
 
 def test_one_real_change_counts_one_field(tmp_path):

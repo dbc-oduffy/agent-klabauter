@@ -4322,6 +4322,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "sizing.mark_routed": OpClass.MUTATING,
     # review.reachability — COMPUTE_ONLY: one `git diff` read plus in-process file reads; writes nothing.
     "review.reachability": OpClass.COMPUTE_ONLY,
+    # review.reverify.sample / review.reverify.changed_since — COMPUTE_ONLY: in-process file-byte hashes and run-record reads; write nothing.
+    "review.reverify.sample": OpClass.COMPUTE_ONLY,
+    "review.reverify.changed_since": OpClass.COMPUTE_ONLY,
     # sizing.discharge_surfaced — MUTATING: writes `pm_resolution` under locked_rmw
     # (2026-09-11; see coordinator_core/ops/sizing_discharge_surfaced.py docstring —
     # it never writes `surfaced_to_pm`, which stays listed).

@@ -1072,6 +1072,9 @@ _STAMP_DRIFT_CASES = {
     "bad_json": ("sha:5dbe176f0000\n", "{not json"),
     "sidecar_not_object": ("sha:5dbe176f0000\n", "[1]"),
     "sidecar_no_stamp": ("sha:5dbe176f0000\n", json.dumps({"other": 1})),
+    "restart_suffix_equal": ("sha:5dbe176f0000\n", json.dumps({"engine_stamp": "sha:5dbe176f0000+restart"})),
+    "restart_suffix_source": ("sha:5dbe176f0000+restart\n", json.dumps({"engine_stamp": "sha:5dbe176f0000"})),
+    "restart_suffix_drift": ("sha:5dbe176f0000\n", json.dumps({"engine_stamp": "sha:7cb084f00000+restart"})),
     "no_source_stamp": (None, json.dumps({"engine_stamp": "sha:7cb084f00000"})),
     "empty_source_stamp": ("\n", json.dumps({"engine_stamp": "sha:7cb084f00000"})),
 }
@@ -1111,3 +1114,34 @@ def test_stamp_drift_parity_with_unimatrix_install(tmp_path, monkeypatch, case) 
     bin_dst, engine_root = _stamp_drift_fixture(tmp_path, *_STAMP_DRIFT_CASES[case])
     monkeypatch.setattr(ui, "invoke_launcher_path", lambda: str(bin_dst / door_install.DOOR_INSTALLED_NAME))
     assert door_install.launcher_engine_stamp_drift(bin_dst, engine_root) == ui._launcher_stamp_stale(engine_root)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX build branch is not reached on Windows")
+@pytest.mark.parametrize(
+    "installed_stamp,builds",
+    [("sha:5dbe176f0000", 0), ("sha:5dbe176f0000+restart-ab12", 0), ("sha:7cb084f00000", 1)],
+)
+def test_posix_install_door_rebuilds_only_on_real_stamp_drift(tmp_path, monkeypatch, installed_stamp, builds) -> None:
+    import coordinator_core.install.door_install_posix_build as posix_build
+
+    engine_root = tmp_path / "engine"
+    (engine_root / "coordinator_core").mkdir(parents=True)
+    (engine_root / "coordinator_core" / "_engine_stamp").write_text("sha:5dbe176f0000\n", encoding="utf-8")
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"engine_stamp": installed_stamp}), encoding="utf-8")
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(b"x")
+    monkeypatch.setattr(door_install, "is_engine_root", lambda _root: True)
+    monkeypatch.setattr(door_install, "_sweep_displaced_images", lambda _bin: None, raising=False)
+    monkeypatch.setattr(
+        door_install, "verify_installed_provenance", lambda _b: door_install.ProvenanceVerdict("ok", "fine"))
+    calls: list[Path] = []
+
+    def fake_build(_root, output):
+        calls.append(output)
+        return type("R", (), {"built": True, "advisory": ""})()
+
+    monkeypatch.setattr(posix_build, "build_or_advise", fake_build)
+    door_install.install_door(bin_dst, engine_root)
+    assert len(calls) == builds

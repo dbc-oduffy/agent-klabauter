@@ -221,3 +221,50 @@ def test_a_mirror_whose_session_runs_on_the_holding_box_keeps_that_box():
 def test_a_roster_poll_stamps_origin_liveness_only_for_mistral():
     assert "unimatrixFarLiveAt" in roster.far_live_fields({"vendor": "mistral"})
     assert roster.far_live_fields({"vendor": "claude"}) == {}
+
+
+def _list_rows(tmp_path: Path, monkeypatch, capsys) -> dict:
+    """`unimatrix-send.py --list` over the router's own list reply for the tmp sessions registry: {printed NAME: cells}."""
+    r = router.Router([], sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state",
+                      endpoint_dir=tmp_path / "eps")
+    reachable, rows = r.roster_rows()
+
+    class _Router:
+        ROUTER_ENDPOINT_SEED = "seed"
+
+        @staticmethod
+        def endpoint_path(seed, endpoint_dir):
+            return "ctl"
+
+        @staticmethod
+        def request_line(ctl, req):
+            return {"ok": True, "reachable": reachable, "agents": rows, "peers": []}
+
+    monkeypatch.setattr(send, "_router", lambda: _Router)
+    monkeypatch.setattr(send, "_print_down_bridges", lambda: None)
+    assert send.main(["--list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    cells = [line.split("\t") for line in lines[1:] if "\t" in line]
+    return {c[0]: c for c in cells}
+
+
+def test_a_far_claude_mirror_with_a_non_derived_registry_name_lists_its_box_vendor_and_seen_age(
+        tmp_path, monkeypatch, capsys):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    row = {**bridge_relayed("claude", name="far display title"), "nameSource": "user", "cwd": "/work/unreal-example-game-repo",
+           "sessionId": "39ab-0000"}
+    (sessions / "far.json").write_text(json.dumps(row), encoding="utf-8")
+    listed = _list_rows(tmp_path, monkeypatch, capsys)
+    assert len(listed) == 1
+    cells = next(iter(listed.values()))
+    assert cells[1] == FAR_BOX and cells[2] == "no" and cells[3] == "claude"
+    assert SEEN.fullmatch(cells[5])
+
+
+def test_a_far_claude_mirror_with_a_derived_registry_name_keeps_its_metadata(tmp_path, monkeypatch, capsys):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "far.json").write_text(json.dumps(bridge_relayed("claude", name="far-bridge")), encoding="utf-8")
+    cells = next(iter(_list_rows(tmp_path, monkeypatch, capsys).values()))
+    assert cells[1] == FAR_BOX and cells[3] == "claude" and SEEN.fullmatch(cells[5])

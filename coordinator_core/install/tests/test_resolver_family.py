@@ -45,6 +45,18 @@ def test_posix_checks_bare_only(tmp_path):
     assert rf.missing_forms(tmp_path, ["machine-local"], is_windows=False) == []
 
 
+def test_exec_shaped_name_requires_no_exe():
+    assert rf.required_forms_for("claude-author", True) == ("", ".cmd")
+    assert rf.required_forms_for("machine-local", True) == ("", ".cmd", ".exe")
+    assert rf.required_forms_for("claude-author", False) == ("",)
+    assert rf.required_forms_for("machine-local", False) == ("",)
+
+
+def test_exec_shaped_name_missing_forms_omits_exe(tmp_path):
+    got = rf.missing_forms(tmp_path, ["claude-author"], is_windows=True)
+    assert [m.form for m in got] == ["", ".cmd"]
+
+
 def test_platform_localize_has_no_bare_requirement(tmp_path):
     got = rf.missing_forms(tmp_path, ["platform-localize"], is_windows=True)
     assert [m.form for m in got] == [".cmd", ".exe"]
@@ -101,7 +113,7 @@ def test_reserved_names_nt_set_adds_claude_author(monkeypatch):
     )
     assert "claude-author" in rf.reserved_names()
     got = rf.missing_forms(Path("/nonexistent-bin"), ["claude-author"], is_windows=True)
-    assert [m.form for m in got] == ["", ".cmd", ".exe"]
+    assert [m.form for m in got] == ["", ".cmd"]
 
 
 def test_remedy_command_flag_is_accepted_by_substrate_cli():

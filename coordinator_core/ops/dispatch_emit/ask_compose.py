@@ -5817,6 +5817,60 @@ def stale_resume_plan(repo_root: str, sizing_rel: Optional[str]) -> Optional[str
     return None if plan_currency.assess(repo_root, plan_rel)["decent"] else plan_rel
 
 
+def _answered_commissions_halt_reusable(root: Path, rid: str, want_sizing: str) -> bool:
+    """True when run `rid` halted on open research commissions, holds pre-planning found material for `want_sizing`
+    from every provider it recorded, and every commission it issued has a filed answer: the refire re-gates with no
+    belt agent. Any issued commission without an answer, or no recorded halt of that kind, is False."""
+    from coordinator_core.ops.dispatch_emit import research_belt_gate_op as _gate_op
+
+    run_dir = root / _emit.record_homes.home_rel("warp") / rid
+    try:
+        marker = json.loads((run_dir / "halted.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(marker, dict) or str(marker.get("status") or "").strip().lower() not in _emit._BELT_REFUSAL_STATUSES:
+        return False
+    if not _emit._commissions_open(str(marker.get("cause") or "").strip().lower(), str(marker.get("reason") or "").lower()):
+        return False
+    found_files = sorted((run_dir / _gate_op.SLOT_PRE_PLANNING).glob(f"*/{_gate_op.FOUND_FILE}"))
+    if not found_files:
+        return False
+    for path in found_files:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        recorded = str(doc.get("sizing") or "").replace("\\", "/").lstrip("./") if isinstance(doc, dict) else None
+        if recorded is None or (recorded and recorded != want_sizing):
+            return False
+    return _gate_op.issued_commissions_answered(run_dir, root, want_sizing)
+
+
+def recorded_research_reusable(
+    repo_root: str, run_id: str, prior_run_ids: Sequence[str], sizing_rel: Optional[str], stale_plan: Optional[str]
+) -> bool:
+    """True when a refire may skip the pre-planning belt: the sizing names an existing, current plan, and the run or its
+    resumed chain holds a `research-found-material.json` recorded for this sizing with no prior belt refusal halt.
+    A first fire (no record), a changed sizing, or a stale plan runs the belt."""
+    if not sizing_rel or stale_plan is not None or not _static_plan_rel(repo_root, sizing_rel):
+        return False
+    root = Path(repo_root)
+    want = sizing_rel.replace("\\", "/").lstrip("./")
+    for rid in dict.fromkeys((run_id, *reversed(tuple(prior_run_ids)))):
+        if rid and _answered_commissions_halt_reusable(root, rid, want):
+            return True
+        if not rid or not _emit._found_material_present(root, rid):
+            continue
+        try:
+            doc = json.loads((root / _emit.record_homes.home_rel("warp") / rid / "research-found-material.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        recorded = str(doc.get("sizing") or "").replace("\\", "/").lstrip("./")
+        if not recorded or recorded == want:
+            return True
+    return False
+
+
 PREBLITZ_STEP = "emit.preblitz_anchor"
 
 #: Seconds the preblitz anchor scan may run before the emit parks; well under the warm dispatch timeout.
@@ -8825,6 +8879,8 @@ def compose_ask_script(
         else:
             _belt_resume_plan = f"(_gate.resume_plan && _gate.resume_plan !== {json.dumps(_stale_resume)})"
             _belt_staged_cond = f"(_STAGED_RESUME) || {_belt_resume_plan}" if launcher_child else _belt_resume_plan
+            if recorded_research_reusable(repo_root, run_id, prior_run_ids, sizing_rel, _stale_resume):
+                _belt_staged_cond = f"true || {_belt_staged_cond}"
             _belt_spawn_on = "spawn: true"
             if (
                 sum(line.count(_belt_spawn_on) for line in _belt_run) == 1
@@ -12891,7 +12947,9 @@ def _finish_script(
     return script
 
 
-_RESIDUAL_MIN_BODY_BYTES = 150
+_RESIDUAL_MIN_BODY_BYTES = 70
+#: A run carrying a staged-prompt pointer sentence stays inline: the pointer is what the agent reads.
+_RESIDUAL_POINTER_MARK = ".md in full and follow it as the rest of this brief."
 
 
 def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tuple[int, int]]:
@@ -12915,8 +12973,8 @@ def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tu
     return a, b
 
 
-_RESIDUAL_OPEN_BEFORE = ("(", ", ", " + ", ": ", " = ", "[", "return ", "? ")
-_RESIDUAL_OPEN_AFTER = (")", ",", ";", " + ", " :", " ?", "]", "}", "\n")
+_RESIDUAL_OPEN_BEFORE = ("(", ", ", " + ", ": ", " = ", "=> ", "[", "return ", "? ")
+_RESIDUAL_OPEN_AFTER = (")", ",", ";", " + ", " :", " ?", "]", "}", " }", "\n")
 
 
 def _residual_needs_no_parens(script: str, start: int, end: int, parts: int) -> bool:
@@ -12933,13 +12991,16 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
     Only the sentence-aligned window of a run (`_residual_window`) moves; the rest stays inline, so no code span
     or command is split across the file. A run occurring more than once is left to the fragment hoist."""
     edits: list[tuple[int, int, str]] = []
+    meta_end = max(script.find(ASK_MANIFEST_MARKER), 0)
     for run in literal_runs(script):
         start, end = run[0][0], run[-1][1]
+        if start < meta_end:
+            continue
         texts = [_decode_literal(script[s + 1 : e - 1]) for s, e in run]
         if any(t is None for t in texts) or (len(run) > 1 and script[end : end + 1] in (".", "[", "(")):
             continue
         text = "".join(texts)  # type: ignore[arg-type]
-        if _route_pref.SCOUT_BLOCK_HEADING in text:
+        if _route_pref.SCOUT_BLOCK_HEADING in text or _RESIDUAL_POINTER_MARK in text:
             continue
         window = _residual_window(
             text, script[max(0, start - 3) : start] == " + ", script[end : end + 3] == " + "

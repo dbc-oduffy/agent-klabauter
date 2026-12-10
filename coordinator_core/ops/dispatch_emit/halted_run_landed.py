@@ -2169,13 +2169,22 @@ def _chain_off_head_problem(
         off = [p for p in off if _tree_path(p).replace("\\", "/").casefold() not in released]
     if not off:
         return None
-    return (
-        f"{run_id} is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off)}; "
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+    try:
+        halted = (halted_run._read(ask_contract.record_dir(root, run_id)) or {}).get("status") == halted_run.STATUS_HALTED
+    except Exception:  # noqa: BLE001 -- unreadable marker: release is not offered
+        halted = False
+    route = (
         "refire the run so its successor adopts that work, or name the path under foreign=[<path>, ...] "
-        "(a peer's hunks) or dropped=[<path>, ...] (left out of the landing), or, when a reviewed commit "
-        "supersedes the kept snapshot, release it first: dispatch.release_halted_path "
-        "{run_id, path, reason}"
+        "(a peer's hunks) or dropped=[<path>, ...] (left out of the landing)"
     )
+    if halted:
+        route += (
+            ", or, when a reviewed commit supersedes the kept snapshot, release it first: "
+            "dispatch.release_halted_path {run_id, path, reason}"
+        )
+    return f"{run_id} is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off)}; {route}"
 
 
 def _close_checkpointed(

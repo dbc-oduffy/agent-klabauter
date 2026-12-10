@@ -98,6 +98,11 @@ row "write-identity-file-atomic"; distinct-ops-new.tsv same row (fence sites:
 commands/install.md:669, commands/install.md:818 — coordinator-claude-owned,
 out of this repo's write scope).
 
+Config-dir override: when ``CLAUDE_CONFIG_DIR`` is set (any directory, created if absent,
+named ``.claude`` or not) the file is ``$CLAUDE_CONFIG_DIR/coordinator-identity.yaml``
+and ``claude_home`` only has to be well-formed; no git ancestor is required, the
+write is serialised by ``held_lock``'s machine-level rendezvous.
+
 Negative-spec:
   - Does NOT create ``CLAUDE_HOME/.claude`` itself if absent — a fresh install
     always creates that directory before Phase 2 (operator identity capture)
@@ -121,6 +126,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -131,7 +138,7 @@ from coordinator_core._settings_home import (
     reject_doubled_claude_home,
 )
 from coordinator_core.ipc import register_op
-from coordinator_core.locked_write import LockTimeout, locked_rmw
+from coordinator_core.locked_write import LockTimeout, held_lock, locked_rmw
 
 _LOG = logging.getLogger(__name__)
 
@@ -209,12 +216,17 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     except ValueError as exc:
         return _err(str(exc), path="")
 
-    claude_home = normalize_native_path(claude_home_raw)
-    target = claude_home / ".claude" / "coordinator-identity.yaml"
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if config_dir:
+        target = normalize_native_path(config_dir) / "coordinator-identity.yaml"
+        lock_root = None
+    else:
+        claude_home = normalize_native_path(claude_home_raw)
+        target = claude_home / ".claude" / "coordinator-identity.yaml"
+        lock_root = _find_repo_root(target)
     path_str = str(target)
 
-    lock_root = _find_repo_root(target)
-    if lock_root is None:
+    if not config_dir and lock_root is None:
         return _err(
             f"identity file target is not inside a git repository (no .git "
             f"ancestor found): {path_str!r}",
@@ -244,9 +256,12 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return new_text
 
     try:
-        await asyncio.to_thread(
-            locked_rmw, target, _mutate, repo_root=lock_root, missing_ok=True
-        )
+        if lock_root is None:
+            await asyncio.to_thread(_rmw_held, target, _mutate)
+        else:
+            await asyncio.to_thread(
+                locked_rmw, target, _mutate, repo_root=lock_root, missing_ok=True
+            )
     except LockTimeout as exc:
         return _err(f"lock timeout acquiring file lock: {exc}", path=path_str)
     except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -274,6 +289,23 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         "path": path_str,
         "message": f"{path_str} already holds byte-identical content — no-op (idempotent)",
     }
+
+
+def _rmw_held(target: Path, mutate) -> None:
+    """Read-modify-write ``target`` under the machine-level ``held_lock``; for a config dir that need not sit in a git repo."""
+    with held_lock(target):
+        old_text = target.read_text(encoding="utf-8") if target.exists() else ""
+        new_text = mutate(old_text)
+        if new_text == old_text:
+            return
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".identity-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                handle.write(new_text)
+            os.replace(tmp_name, target)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
 
 
 def _err(msg: str, *, path: str) -> dict:

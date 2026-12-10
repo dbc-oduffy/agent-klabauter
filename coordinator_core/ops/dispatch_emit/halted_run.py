@@ -73,6 +73,11 @@ HALT_NEXT_ACTION_FIELD = "next_action"
 HALT_POST_LAND_TRIPWIRE_RED = "post_land_tripwire_red"
 HALT_REFUSED_PATHS_FIELD = "refused_paths"
 HALT_RULING_LOCATIONS_FIELD = "ruling_locations"
+#: `halted.json` key naming the fire whose terminal halt is the current record.
+HALT_FIRE_FIELD = "fire_id"
+#: `halted.json` key listing earlier current halts (oldest first), each a full prior record without its own history.
+HALT_HISTORY_FIELD = "history"
+HALT_HISTORY_MAX = 20
 #: Halt-record field carrying the test-leg's flagged fixture edits (key `HALT_FIXTURE_EDITS_KEY` in `test-leg.json`).
 HALT_FIXTURE_EDITS_FIELD = "fixture_edits"
 HALT_FIXTURE_EDITS_KEY = "flagged_fixture_edits"
@@ -896,8 +901,13 @@ def write_halt_marker(
     waits_on: object = None,
     nested_refusal: Optional[dict] = None,
     ruling_locations: Optional[list] = None,
+    fire_id: Optional[str] = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
+
+    `fire_id` lands as `fire_id` when given. A prior halted marker with a different `halted` cause, or a different
+    known fire id, moves into the `history` list (oldest first, capped); the same fire and cause keeps the prior
+    history unchanged, so a re-landed halt adds no entry.
 
     `ruling_locations` (a rulings-gate refusal's hits) lands as `ruling_locations` only when non-empty.
 
@@ -979,9 +989,14 @@ def write_halt_marker(
     if splits:
         payload[HALT_LIVE_BREAKAGE_FIELD] = splits
     prior = _read(Path(record_dir)) or {}
+    if fire_id:
+        payload[HALT_FIRE_FIELD] = fire_id
+    history = _history_after(prior, halted, fire_id)
+    if history:
+        payload[HALT_HISTORY_FIELD] = history
     if nested_refusal is not None:
         payload.update(nested_refusal_fields(nested_refusal))
-    elif prior.get("status") == STATUS_HALTED and prior.get("halted") == halted:
+    elif prior.get("status") == STATUS_HALTED and prior.get("halted") == halted and not is_new_halt(prior, halted, fire_id):
         payload.update(nested_refusal_fields(prior))
     target = _write(Path(record_dir), payload)
     if splits and splits != prior.get(HALT_LIVE_BREAKAGE_FIELD) and (_alert_sender_set() or own_repo(root)):
@@ -992,6 +1007,25 @@ def write_halt_marker(
     if sizing_rel:
         _schedule_resume_build(Path(record_dir))
     return target
+
+
+def is_new_halt(prior: Optional[dict], halted: str, fire_id: Optional[str]) -> bool:
+    """True when `prior` is a halted record of a different cause, or of a different known fire, than this halt."""
+    if not isinstance(prior, dict) or prior.get("status") != STATUS_HALTED:
+        return False
+    if prior.get("halted") != halted:
+        return True
+    old_fire = prior.get(HALT_FIRE_FIELD)
+    return bool(fire_id) and isinstance(old_fire, str) and bool(old_fire) and old_fire != fire_id
+
+
+def _history_after(prior: dict, halted: str, fire_id: Optional[str]) -> list:
+    """The `history` list the marker replacing `prior` carries."""
+    earlier = prior.get(HALT_HISTORY_FIELD)
+    history = [h for h in earlier if isinstance(h, dict)] if isinstance(earlier, list) else []
+    if is_new_halt(prior, halted, fire_id):
+        history.append({k: v for k, v in prior.items() if k != HALT_HISTORY_FIELD})
+    return history[-HALT_HISTORY_MAX:]
 
 
 def _parked_waits_on(record_dir: Path) -> "list | dict":
