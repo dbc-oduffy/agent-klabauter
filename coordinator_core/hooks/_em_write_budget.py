@@ -26,7 +26,7 @@ from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks.dispatch_escape import _take_escape
 from coordinator_core.hooks.doc_data_extensions import _DOC_DATA_EXTENSIONS
 from coordinator_core.machine_profile import apply_guard_level
-from coordinator_core.session import general_work_scope
+from coordinator_core.session import general_work_scope, record_homes
 from coordinator_core.session.engine_route_state import session_sizing_state as _session_sizing_state
 from coordinator_core.warp_fire import fire_command, staged_pending, staged_step
 
@@ -484,7 +484,8 @@ def _is_cross_repo_state(file_path: str) -> bool:
     root = _enclosing_repo_root(abs_path)
     if not root:
         return False
-    return os.path.relpath(abs_path, root).replace("\\", "/").split("/")[:2] == ["state", "cross-repo"]
+    home = record_homes.home_rel("cross-repo").split("/")
+    return os.path.relpath(abs_path, root).replace("\\", "/").split("/")[:len(home)] == home
 
 
 def is_coordination_artifact(file_path: str) -> bool:

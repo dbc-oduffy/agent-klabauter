@@ -2919,6 +2919,29 @@ _JOIN_REVERIFY_JS = (
 )
 
 
+#: Re-runs the review re-verify when an own path's bytes changed after its sample (bounded); a still-moving tree marks `stale_sample`.
+_REMEASURE_REVERIFY_JS = r"""
+  const _remeasureReverify = async (rv) => {
+    let c = rv;
+    for (let n = 0; c?.sample && typeof engineOp === 'function' && typeof _runReverify === 'function'; n++) {
+      const ch = (await engineOp('review.reverify.changed_since', { sample: c.sample }).catch(() => null))?.changed ?? [];
+      if (!ch.length) break;
+      if (n < 2) {
+        log('review reverify re-measured after own write: ' + ch.join(', '));
+        const x = await _runReverify().catch((e) => { if (_USAGE_LIMIT_RE.test(_errLimitText(e) ?? e?.message ?? e)) _haltOnUsageLimit(e); });
+        if (x) {
+          for (const k of ['foreign_attributed', 'foreign_red', 'foreign_red_runs', 'sibling_owned', 'ruled_foreign', 'out_of_ask']) if (c[k] && !x[k]) x[k] = c[k];
+          c = { ...x, pre_existing: [...new Set([].concat(x.pre_existing ?? [], c.pre_existing ?? []))] };
+          continue;
+        }
+      }
+      return { ...c, stale_sample: ch };
+    }
+    return c;
+  };
+"""
+
+
 HALT_REVIEW_SCOPE_EMPTY = "review_scope_empty"
 
 
@@ -3040,7 +3063,7 @@ def _review_blocked_halt_js(
     a declaring emission.
     """
     guard = "(!_halted || _halted.halted === " + json.dumps(HALT_REVIEW_BLOCKED) + ")" if after_join else "!_halted"
-    call = "  if (" + guard + ") _reviewBlockedHalt();"
+    call = "  if (" + guard + ") await _reviewBlockedHalt();"
     if call_only:
         return call
     reverify_expr = (
@@ -3055,7 +3078,10 @@ def _review_blocked_halt_js(
         else "null"
     )
     return (
-        "  const _reviewBlockedHalt = () => {\n"
+        "  const _reviewBlockedHalt = async () => {\n"
+        "    if (!_halted && typeof _remeasureReverify === 'function' && typeof _reviewReverify !== 'undefined') "
+        "{ _reviewReverify = await _remeasureReverify(_reviewReverify); }\n"
+        "    const _staleSample = (typeof _reviewReverify !== 'undefined' && _reviewReverify?.stale_sample) || [];\n"
         "    const _blockedSlices = (Array.isArray(_reviewWave) ? _reviewWave : []).filter("
         "(w) => w && " + _BLOCKING_UNAPPLIED_JS + ");\n"
         "    const _sc = (typeof _selfCorrection !== 'undefined') ? _selfCorrection : null;\n"
@@ -3092,14 +3118,17 @@ def _review_blocked_halt_js(
         "slices: _slicesJs, " + SELF_CORRECTION_FIELD + ": _sc, "
         "next_action: _scNa('The resume runs an executor fix leg against these failing tests: ' + _rvGaps.join('; ') + '; ') + "
         + _refire_js(sizing_rel) + " };\n"
-        "    } else if (_blockedSlices.length) _halted = { halted: " + json.dumps(HALT_REVIEW_BLOCKED) + ", run_id: _runId, "
-        "unapplied_findings: _blockedSlices.reduce((n, w) => n + (w.findings - (w.applied ?? 0)), 0), "
-        "reason: ('review blocked by unapplied findings in slice(s): ' + _blockedSlices.map((w) => (w.slice_id ?? '?') + ' (' + (w.findings - (w.applied ?? 0)) + ')').join(', ') + _faTxt), foreign_attributed: _fa, "
-        + json.dumps(HALT_BLOCKING_ITEMS_FIELD) + ": _blockedSlices.map((w) => ({ id: 'slice:' + (w.slice_id ?? '?'), "
+        "    } else if (_blockedSlices.length || _staleSample.length) {\n"
+        "      const _st = !_blockedSlices.length;\n"
+        "      _halted = { halted: " + json.dumps(HALT_REVIEW_BLOCKED) + ", run_id: _runId, "
+        "...(_st ? {} : { unapplied_findings: _blockedSlices.reduce((n, w) => n + (w.findings - (w.applied ?? 0)), 0) }), "
+        "reason: _st ? ('review re-verify sample is stale: ' + _staleSample.join(', ')) : ('review blocked by unapplied findings in slice(s): ' + _blockedSlices.map((w) => (w.slice_id ?? '?') + ' (' + (w.findings - (w.applied ?? 0)) + ')').join(', ') + _faTxt), foreign_attributed: _fa, "
+        + json.dumps(HALT_BLOCKING_ITEMS_FIELD) + ": _st ? _staleSample.map((p) => ({ id: 'stale:' + p, remaining: 'changed after sample' })) : _blockedSlices.map((w) => ({ id: 'slice:' + (w.slice_id ?? '?'), "
         "remaining: (w.findings - (w.applied ?? 0)) + ' unapplied finding(s), see ' + (w.sidecar_path ?? 'its review sidecar') })), "
         "slices: _slicesJs, " + SELF_CORRECTION_FIELD + ": _sc, "
-        "next_action: _scNa('The resume re-runs the review wave over the blocked slices: ') + "
+        "next_action: _scNa(_st ? 'The resume re-runs the re-verify: ' : 'The resume re-runs the review wave over the blocked slices: ') + "
         + _refire_js(sizing_rel) + " };\n"
+        "    }\n"
         "  };\n" + call
     )
 
@@ -3113,7 +3142,12 @@ _REVIEW_RECOVER_JS = r"""
   const _hfWidenable = (p) => /(^|\/)(tests?\/[^/]+|test_[^/]*\.py|[^/]*_test\.py)$/.test(p)
     && !/^(state|\.git)\//i.test(p) && !/(^|\/)(CLAUDE\.md|coordinator\.local\.md)$/i.test(p) && !p.startsWith('..') && !/^([A-Za-z]:|\/)/.test(p);
   const _fixLeg = (gapsText, slicesText, fpText) => __FIXCALL__;
-  const _reverifyLeg = (idsText, fpText, slicesText) => __REVERIFYCALL__;
+  const _reverifyLeg = async (idsText, fpText, slicesText) => {
+    const _smp = (typeof engineOp === 'function' ? await engineOp('review.reverify.sample', { run_id: _runId }).catch(() => null) : null)?.sample;
+    const _r = await (__REVERIFYCALL__);
+    if (_r?.test) _r.test.sample = _smp;
+    return _r;
+  };
   const _infraFixable = (v) => !!v && typeof v === 'object' && v.tests_run === 0 && __INFRAFIXABLE__(v);
   const _infraFix = async (v) => {
     const footprint = [...new Set([...(_manifest?.review_declared_paths ?? []), ..._infraAdmitted].map(_hfPosix))];
@@ -10268,7 +10302,8 @@ def compose_ask_script(
     b.append("  const _reviewOuterAgent = agent;")
     b.append(_RESUME_SLICE_IDS_DECL_JS)
     b.append("  let _reverifyJoined = false;")
-    b.append(f"  const _joinReverify = () => {_JOIN_REVERIFY_JS};")
+    b.append(_REMEASURE_REVERIFY_JS)
+    b.append(f"  const _joinReverify = async () => _remeasureReverify(await {_JOIN_REVERIFY_JS});")
     b.append("  let _infraRecovered = false;")
     b.append("  const _reviewInfraHalts = () => {\n" + _review_test_infra_halt_js(sizing_rel) + "\n  };")
     b.append("  let _footprintReviewed = false;")
@@ -12955,7 +12990,7 @@ def _finish_script(
     return script
 
 
-_RESIDUAL_MIN_BODY_BYTES = 70
+_RESIDUAL_MIN_BODY_BYTES = 50
 _STAGED_READER_DECL = "const _readStagedPrompt = "
 #: A run carrying a staged-prompt pointer sentence stays inline: the pointer is what the agent reads.
 _RESIDUAL_POINTER_MARK = ".md in full and follow it as the rest of this brief."
@@ -12977,9 +13012,15 @@ def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tu
     a = cuts[1] if lead_open and len(cuts) > 2 else cuts[0]
     b = cuts[-2] if tail_open and len(cuts) > 2 else cuts[-1]
     floor = _DEGRADE_RESIDUAL_MIN_BODY_BYTES if _DEGRADED.get() else _RESIDUAL_MIN_BODY_BYTES
-    if len(text[a:b].encode("utf-8")) < floor:
+    body = text[a:b]
+    if len(body.encode("utf-8")) < floor or not _prose_like(body):
         return None
     return a, b
+
+
+def _prose_like(body: str) -> bool:
+    """True for sentence prose: at least three words and no regex source or escape, so a path, a pattern or an identifier list stays inline as code."""
+    return len(body.split()) >= 3 and "(?" not in body and "\\" not in body
 
 
 _RESIDUAL_OPEN_BEFORE = ("(", ", ", " + ", ": ", " = ", "=> ", "[", "return ", "? ")

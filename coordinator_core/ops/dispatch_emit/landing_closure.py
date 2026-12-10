@@ -14,6 +14,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.session import record_homes
+
 NO_DELTA = "no-own-delta"
 STATUS_UNREADABLE = "worktree-status-unreadable"
 NO_OWNER = "no-halted-owner"
@@ -56,7 +58,7 @@ def _journal_owners(root: Path, path: str, seed: str) -> tuple:
     """``(halted runs, live runs)`` other than `seed` whose own-edits journal names `path`; halted means the run stage reads halted."""
     from coordinator_core.ops.dispatch_emit import ask_contract, run_token
 
-    base = root / "state" / "warp"
+    base = Path(record_homes.home_dir(str(root), "warp"))
     try:
         names = sorted(e.name for e in base.iterdir() if e.is_dir())
     except OSError:

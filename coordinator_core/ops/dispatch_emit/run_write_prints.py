@@ -199,8 +199,24 @@ def _session_owns(root: Path, record: dict, session_id: str) -> bool:
     return session_id in _owners(read_run_stage(root, record["run_id"]) or {})
 
 
-def resolve_run(root: Path, session_id: str, agent_id: str, rel: str) -> Optional[str]:
+def _linked_live_run(root: Path, run_link: object) -> Optional[str]:
+    """`run_link` when it names a run whose run token is live, else None."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    if not (isinstance(run_link, str) and safe_id(run_link)):
+        return None
+    return run_link if any(r["run_id"] == run_link for r in run_token.live_records(Path(root))) else None
+
+
+def resolve_run(
+    root: Path, session_id: str, agent_id: str, rel: str, run_link: Optional[str] = None
+) -> Optional[str]:
     """The live run of `session_id` (minter or recorded driver) that owns a subagent write of `rel`, else None.
+
+    `run_link` is the run id the leg was dispatched with: a live run it names owns the write even when
+    `session_id` neither minted nor drives it (a review-fix leg in another session), and binds `agent_id`.
+    A dead or unsafe link falls through to the session rules; with no link they apply unchanged.
 
     Order: the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
@@ -211,6 +227,10 @@ def resolve_run(root: Path, session_id: str, agent_id: str, rel: str) -> Optiona
     try:
         from coordinator_core.ops.dispatch_emit import run_token
 
+        linked = _linked_live_run(Path(root), run_link)
+        if linked is not None:
+            _bind(Path(root), linked, agent_id)
+            return linked
         runs = sorted(
             {r["run_id"] for r in run_token.live_records(Path(root)) if _session_owns(Path(root), r, session_id)}
         )
@@ -235,12 +255,13 @@ def resolve_run(root: Path, session_id: str, agent_id: str, rel: str) -> Optiona
 
 
 def record_write(
-    root: Path, session_id: str, agent_id: str, path: str, tool_input: object = None
+    root: Path, session_id: str, agent_id: str, path: str, tool_input: object = None,
+    run_link: Optional[str] = None,
 ) -> Optional[str]:
     """Print `path` for the live run that owns the subagent's write at the moment its executor wrote it.
 
     Only a subagent write counts (`agent_id` set): the EM's own hand edits are not the run's bytes.
-    Records nothing when `resolve_run` finds no unique run, or the path is outside `root`.
+    Records nothing when `resolve_run` finds no unique run (`run_link` as there), or the path is outside `root`.
     An `Edit` (`tool_input`) that started from bytes other than the run's last print drops the print,
     so the checkpoint withholds the path rather than absorbing the peer's edit.
     Returns the run id recorded for, else None. Zero spawn; never raises.
@@ -251,7 +272,7 @@ def record_write(
         rel = _repo_relative(Path(root), path)
         if rel is None:
             return None
-        run_id = resolve_run(Path(root), session_id, agent_id, rel)
+        run_id = resolve_run(Path(root), session_id, agent_id, rel, run_link)
         if run_id is None:
             return None
         if _peer_edit_since_last_print(Path(root), run_id, rel, tool_input):
@@ -452,14 +473,60 @@ def record_codex_writes(
 ) -> list[str]:
     """Print each path a codex row's `file_change` events wrote, for `run_id`, so the checkpoint reads
     them as the run's own bytes; `window_start` is the leg's start when the stream was not tailed.
+    Each path whose last own-edit journal entry is absent or codex's is also journaled as a `write` of its
+    current text (agent `codex`) when that text differs; an absent or non-UTF-8 path is printed only.
     Returns the repo-relative paths printed. Zero spawn; never raises."""
     try:
         rels = [r for r in (_repo_relative(Path(root), p) for p in codex_written_paths(stdout_path)) if r]
         if rels:
             record(Path(root), run_id, rels, window_start=window_start)
+            _journal_codex_writes(Path(root), run_id, rels)
         return rels
     except Exception:  # noqa: BLE001 -- no print: the checkpoint withholds the file
         return []
+
+
+def _peer_run_holds(root: Path, run_id: str, rel: str) -> bool:
+    """True when a live run other than `run_id` holds `rel` in its prints or journal, and `rel` is tracked at HEAD."""
+    from coordinator_core.authoring_leaks import HeadView
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    peers = {r["run_id"] for r in run_token.live_records(root)} - {run_id}
+    if not any(_run_holds(root, peer, rel) for peer in sorted(peers)):
+        return False
+    return HeadView(root, [rel]).entry(rel) is not None
+
+
+def _journal_codex_writes(root: Path, run_id: str, rels: Iterable[str]) -> None:
+    """Journal each of `rels` as a whole-file `write` unless another agent's entry is last or the text is unchanged.
+
+    trap: `own_edit_journal.replay` rejects a `write` that follows another entry of a HEAD-tracked path,
+    so a second codex write there fails replay and the path is withheld. The text is read at call time, so a
+    HEAD-tracked path another live run's prints or journal also hold is left print-only: the whole file may
+    carry that peer's hunks. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import own_edit_journal
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        directory = record_dir(root, run_id)
+        journaled = {k: v[-1] for k, v in own_edit_journal.entries(directory).items() if v}
+        for rel in rels:
+            key = _norm(rel)
+            last = journaled.get(key)
+            if last is not None and last.get("agent_id") != "codex":
+                continue
+            if _peer_run_holds(root, run_id, key):
+                continue
+            try:
+                text = (root / key).read_bytes().decode("utf-8")
+            except (OSError, ValueError):
+                continue
+            if last is not None and last.get("new") == text:
+                continue
+            own_edit_journal.append(directory, key, "write", "", text, False, run_id=run_id, agent_id="codex")
+            journaled[key] = {"agent_id": "codex", "new": text}
+    except Exception:  # noqa: BLE001 -- the print stands without the journal entry
+        pass
 
 
 class CodexWriteTailer:

@@ -215,6 +215,38 @@ def test_member_result_helper_returns_each_members_own_line_or_null():
     assert out.stdout.strip() == '["DONE: ok","PARTIAL: half",null,null]'
 
 
+def _member_results(reply_js: str, ids: list[str]) -> list:
+    probe = (
+        f.GROUP_MEMBER_RESULT_JS
+        + f"const r = {reply_js};"
+        + f"console.log(JSON.stringify({json.dumps(ids)}.map(i=>_memberResult(r,i))));"
+    )
+    out = subprocess.run(
+        [shutil.which("node"), "-"], input=probe, capture_output=True, text=True, timeout=30,
+        **no_console_creationflags(),
+    )
+    return json.loads(out.stdout.strip())
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.parametrize(
+    ("reply", "ids", "expected"),
+    [
+        ("'DONE: docs/r/C1.md\\n\\nDONE: docs/r/C3.md'", ["C1", "C3"], ["DONE: docs/r/C1.md", "DONE: docs/r/C3.md"]),
+        ("'DONE: docs/r/C1.md\\n\\nBLOCKED: docs/r/C3.md'", ["C1", "C3"], ["DONE: docs/r/C1.md", "BLOCKED: docs/r/C3.md"]),
+        ("'DONE: docs\\\\r\\\\C1.md\\r\\nPARTIAL: docs\\\\r\\\\C3.md\\r\\n'", ["C1", "C3"], ["DONE: docs\\r\\C1.md", "PARTIAL: docs\\r\\C3.md"]),
+        ("'work\\n**DONE**: docs/r/C1.md\\nDONE_WITH_CONCERNS: docs/r/C3.md'", ["C1", "C3"], ["DONE: docs/r/C1.md", "DONE: docs/r/C3.md"]),
+        ("'DONE: docs/r/C1.md'", ["C1", "C3"], ["DONE: docs/r/C1.md", "DONE: docs/r/C1.md"]),
+        ("'DONE: docs/r/A.md\\nDONE: docs/r/B.md'", ["C1"], [None]),
+        ("'DONE: docs/r/C10.md\\nBLOCKED: docs/r/C12.md'", ["C1"], [None]),
+        ("'DONE: docs/r/C10.md\\nBLOCKED: docs/r/C1.md'", ["C1", "C10"], ["BLOCKED: docs/r/C1.md", "DONE: docs/r/C10.md"]),
+        ("'no status here'", ["C1"], [None]),
+    ],
+)
+def test_member_result_matches_status_lines_by_report_path_with_single_line_fallback(reply, ids, expected):
+    assert _member_results(reply, ids) == expected
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
 def test_member_result_credits_decorated_and_inline_status_lines_each_to_own_row():
     r = (

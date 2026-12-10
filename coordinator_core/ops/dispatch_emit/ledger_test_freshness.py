@@ -183,7 +183,9 @@ def _changed_since_leg(repo_root: Path, run_id: Optional[str], leg_at: datetime,
         return newer[0]
 
 
-def _reverify_at(repo_root: Path, inline_review: Optional[Mapping]) -> Optional[datetime]:
+def _reverify_at(
+    repo_root: Path, inline_review: Optional[Mapping], run_id: Optional[str] = None
+) -> Optional[datetime]:
     """Finish time (UTC) of the run's green review re-verify; None when absent, red, errored or unstamped.
 
     trap: the stamp is the newest mtime of the record's sidecar, and the re-verify's own coverage of an item's writes is not checked."""
@@ -196,8 +198,48 @@ def _reverify_at(repo_root: Path, inline_review: Optional[Mapping]) -> Optional[
     block = inline_review.get("reverify")
     if isinstance(block, Mapping) and block.get("tests_run") == 0:
         return None
-    epoch = terminal_commit_review._reverify_finished_at(Path(repo_root), dict(inline_review))
+    epoch = terminal_commit_review._reverify_finished_at(Path(repo_root), dict(inline_review), run_id)
     return None if epoch is None else datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+_LEG_RECORD_NAMES = ("test-leg.json", "halt-reverify-tests.json", "reverify-tests.json")
+
+
+def _green_record(record: object) -> bool:
+    """True for a leg record whose tests ran and came back clean: pass status, `tests_run` > 0, no failing, in budget."""
+    if not isinstance(record, Mapping) or record.get("failing") or record.get("over_budget"):
+        return False
+    if record.get("status_after", record.get("status")) != "pass":
+        return False
+    ran = record.get("tests_run")
+    return isinstance(ran, int) and not isinstance(ran, bool) and ran > 0
+
+
+def _recorded_run_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
+    """Newest `tests_ran_at` (else `measured_at`) over the run's green leg records, None when none vouches.
+
+    Reads `test-leg.json`, `halt-reverify-tests.json` and `reverify-tests.json` of the run and of its
+    `leg_source_run` ancestor. A red, errored, zero-run, over-budget or unreadable record counts for nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, safe_id
+
+    stamps: list = []
+    for rid in dict.fromkeys((run_id, leg_source_run(repo_root, run_id))):
+        if not (isinstance(rid, str) and safe_id(rid)):
+            continue
+        try:
+            rdir = record_dir(Path(repo_root), rid)
+        except ValueError:
+            continue
+        for name in _LEG_RECORD_NAMES:
+            try:
+                record = json.loads((rdir / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if _green_record(record):
+                stamp = _parse_aware(record.get(TESTS_RAN_AT_KEY)) or _parse_aware(record.get("measured_at"))
+                if stamp is not None:
+                    stamps.append(stamp)
+    return max(stamps, default=None)
 
 
 def stale_tests_refusal(
@@ -206,8 +248,10 @@ def stale_tests_refusal(
 ) -> Optional[str]:
     """Refusal reason when no test run is stamped at or after the content of the row's writes; None otherwise.
 
-    The stamp is the latest of the item's `tests_ran_at`, the `run_id` run's test-leg `measured_at` and the
-    finish of a green `inline_review` re-verify (red, errored or unstamped ones count for nothing).
+    The stamp is the latest of the item's `tests_ran_at`, the `run_id` run's test-leg `measured_at`, the finish
+    of a green `inline_review` re-verify, and the `tests_ran_at` of any green `test-leg.json`,
+    `halt-reverify-tests.json` or `reverify-tests.json` of the run or its resume-chain leg ancestor
+    (red, errored, zero-run or unstamped ones count for nothing).
     A write whose mtime is past the stamp still passes while its bytes equal the run's measured-rev
     record (a peer's touch is not an edit); content that differs from it is refused. None also when no
     write exists. A naive stamp is refused, never assumed UTC.
@@ -220,8 +264,9 @@ def stale_tests_refusal(
     ran = _parse_aware(raw)
     leg_at = _leg_measured_at(repo_root, run_id)
     leg_run = leg_source_run(repo_root, run_id)
-    reverify_at = _reverify_at(repo_root, inline_review)
-    stamp = max((s for s in (ran, leg_at, reverify_at) if s is not None), default=None)
+    reverify_at = _reverify_at(repo_root, inline_review, run_id)
+    recorded_at = _recorded_run_at(repo_root, run_id)
+    stamp = max((s for s in (ran, leg_at, reverify_at, recorded_at) if s is not None), default=None)
     if stamp is None:
         shown = "absent" if raw in (None, "") else f"unusable ({raw!r})"
         return (

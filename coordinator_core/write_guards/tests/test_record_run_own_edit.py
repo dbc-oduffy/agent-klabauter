@@ -122,6 +122,57 @@ def test_engine_verdict_is_no_advisory_and_the_edit_is_journaled(repo: Path) -> 
     assert len(_journal(repo)["a.py"]) == 1
 
 
+def test_an_unbound_fix_leg_after_the_executor_is_journaled_under_its_own_agent_id(repo: Path) -> None:
+    record_run_own_edit.check(
+        _payload(repo, "Edit", {"file_path": str(repo / "a.py"), "old_string": "x = 1", "new_string": "x = 2"})
+    )
+
+    record_run_own_edit.check(
+        _payload(
+            repo,
+            "Edit",
+            {"file_path": str(repo / "a.py"), "old_string": "x = 2", "new_string": "x = 3"},
+            agent_id="fixleg",
+        )
+    )
+
+    assert [e["agent_id"] for e in _journal(repo)["a.py"]] == ["agent1", "fixleg"]
+
+
+def test_a_fix_leg_of_a_session_naming_no_link_to_the_run_is_not_journaled(repo: Path) -> None:
+    record_run_own_edit.check(
+        _payload(
+            repo,
+            "Edit",
+            {"file_path": str(repo / "a.py"), "old_string": "x = 1", "new_string": "x = 2"},
+            session_id="S2",
+            agent_id="fixleg",
+        )
+    )
+
+    assert _journal(repo) == {}
+
+
+def test_a_fix_leg_of_a_recorded_driver_session_is_journaled(repo: Path) -> None:
+    import json
+
+    stage = record_dir(repo, RUN)
+    stage.mkdir(parents=True, exist_ok=True)
+    (stage / "run-stage.json").write_text(json.dumps({"session_id": "S1", "driver_session_ids": ["S2"]}), encoding="utf-8")
+
+    record_run_own_edit.check(
+        _payload(
+            repo,
+            "Edit",
+            {"file_path": str(repo / "a.py"), "old_string": "x = 1", "new_string": "x = 2"},
+            session_id="S2",
+            agent_id="fixleg",
+        )
+    )
+
+    assert [e["agent_id"] for e in _journal(repo)["a.py"]] == ["fixleg"]
+
+
 def test_a_call_costs_under_five_ms_of_process_time(repo: Path) -> None:
     payload = _payload(repo, "Edit", {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"})
     record_run_own_edit.check(payload)

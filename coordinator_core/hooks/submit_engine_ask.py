@@ -4568,12 +4568,18 @@ def _resume_route(
         if on_disk is True and not stalled:
             if refusal is not None:
                 return _refuse(refusal), None
+            fire = _resume_fire_args(root, halted_id, sizing_rel, session_id, script_rel)
+            if fire.get("detached"):
+                return deny(
+                    "PreToolUse",
+                    f"Run {halted_id} was not started: run_token.mint did not finish within the hook budget, and its "
+                    "resume script refuses to run without a run token. "
+                    f"Instead: `coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{halted_id}\"}}'`, "
+                    "then fire its script_path with Workflow({scriptPath: script_path, args: fire_args}), fire_args passed whole.",
+                ), None
             _record_refire(rd, script, "stored", (stored.get("fingerprint") or {}).get("engine_sha"))
             _mint_resume_parent(root, halted_id)
-            return None, {
-                "path": str(script), "run_id": halted_id, "wall_note": _wall_note(root, halted_id),
-                **_resume_fire_args(root, halted_id, sizing_rel, session_id, script_rel),
-            }
+            return None, {"path": str(script), "run_id": halted_id, "wall_note": _wall_note(root, halted_id), **fire}
         script_missing = refusal is None and on_disk is False
 
     spawn = "unused"

@@ -168,6 +168,68 @@ def test_resolution_and_print_spawn_nothing(tmp_path: Path, monkeypatch: pytest.
     assert spawned == []
 
 
+def test_an_unbound_fix_leg_editing_what_the_executor_wrote_resolves_to_that_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    assert run_write_prints.record_write(tmp_path, "S1", "executor", "a.txt") == A
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "fixleg", "a.txt") == A
+    assert "fixleg" in _agents(tmp_path, A)
+
+
+def test_a_path_two_runs_hold_is_not_credited_to_an_unbound_fix_leg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    run_write_prints.record(tmp_path, A, ["free.txt"])
+    run_write_prints.record(tmp_path, B, ["free.txt"])
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "fixleg", "free.txt") is None
+
+
+def test_a_leg_of_a_session_that_neither_minted_nor_drives_the_run_is_credited_with_the_run_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+
+    assert run_write_prints.resolve_run(tmp_path, "S2", "fixleg", "a.txt") is None
+    assert run_write_prints.record_write(tmp_path, "S2", "fixleg", "a.txt", None, run_link=A) == A
+
+    assert run_write_prints.read(tmp_path, A) == {"a.txt": kept_work.blob_sha(b"a.txt\n")}
+    assert "fixleg" in _agents(tmp_path, A)
+    assert run_write_prints.read(tmp_path, B) is None
+
+
+def test_a_run_link_to_a_run_whose_token_is_not_live_credits_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_runs(tmp_path, monkeypatch)
+
+    assert run_write_prints.resolve_run(tmp_path, "S2", "fixleg", "a.txt", run_link="runGone") is None
+    assert run_write_prints.resolve_run(tmp_path, "S2", "fixleg", "a.txt", run_link="../escape") is None
+    assert run_write_prints.read(tmp_path, A) is None
+
+
+def test_the_run_link_in_a_hook_payload_journals_the_write_to_that_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.write_guards import _repo_root, record_run_own_edit
+
+    _two_runs(tmp_path, monkeypatch)
+    monkeypatch.setattr(_repo_root, "resolve_repo_root", lambda cwd=None: str(tmp_path))
+    edit = {"file_path": str(tmp_path / "a.txt"), "old_string": "a.txt", "new_string": "FIXED"}
+    payload = {"tool_name": "Edit", "tool_input": edit, "session_id": "S2", "agent_id": "fixleg", "cwd": str(tmp_path)}
+
+    record_run_own_edit.check(payload)
+    assert own_edit_journal.entries(record_dir(tmp_path, A)) == {}
+
+    record_run_own_edit.check({**payload, "run_id": A})
+    entries = own_edit_journal.entries(record_dir(tmp_path, A))["a.txt"]
+    assert [(e["run_id"], e["agent_id"], e["new"]) for e in entries] == [(A, "fixleg", "FIXED")]
+
+
 def test_concurrent_binds_keep_every_agent(tmp_path: Path) -> None:
     import threading
 

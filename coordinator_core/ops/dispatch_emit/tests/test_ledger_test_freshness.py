@@ -476,6 +476,71 @@ def test_a_resumed_run_with_no_leg_anywhere_in_its_chain_is_refused(tmp_path):
     assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None
 
 
+def _leg_file(tmp_path, name, body, run=RUN):
+    run_dir = tmp_path / RECORD_DIR_ROOT / run
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / name).write_text(json.dumps(body), encoding="utf-8")
+
+
+_GREEN = {"status_after": "pass", "tests_run": 12}
+
+
+@pytest.mark.parametrize("name", ("halt-reverify-tests.json", "reverify-tests.json", "test-leg.json"))
+def test_a_green_leg_record_stamped_after_the_edit_clears_without_a_sidecar_path(tmp_path, name):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _leg_file(tmp_path, name, {**_GREEN, TESTS_RAN_AT_KEY: LEG.isoformat()})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN, {"reverify": {"status_after": "pass"}}) is None
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+
+
+def test_the_same_record_older_than_an_edit_is_refused(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _leg_file(tmp_path, "halt-reverify-tests.json", {**_GREEN, TESTS_RAN_AT_KEY: (EDIT - timedelta(minutes=5)).isoformat()})
+    reason = stale_tests_refusal(tmp_path, ["a.py"], {}, RUN)
+    assert reason is not None and STALE_TESTS_REASON in reason
+
+
+@pytest.mark.parametrize("extra", (
+    {"status_after": "fail"},
+    {"tests_run": 0},
+    {"failing": ["t.py::test_x"]},
+    {"over_budget": True},
+))
+def test_a_red_empty_or_over_budget_leg_record_never_vouches(tmp_path, extra):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _leg_file(tmp_path, "reverify-tests.json", {**_GREEN, TESTS_RAN_AT_KEY: LEG.isoformat(), **extra})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+
+
+def test_the_newest_stamp_across_the_run_records_wins(tmp_path):
+    _touch(tmp_path / "a.py", LEG + timedelta(minutes=30))
+    _record(tmp_path, leg=None, rev_at=LEG + timedelta(minutes=30))
+    _leg_file(tmp_path, "halt-reverify-tests.json", {**_GREEN, TESTS_RAN_AT_KEY: LEG.isoformat()})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+    _leg_file(tmp_path, "reverify-tests.json", {**_GREEN, TESTS_RAN_AT_KEY: (LEG + timedelta(hours=1)).isoformat()})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+
+
+def test_a_stale_rerun_leg_after_the_last_edit_clears_the_refusal(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+    _leg_file(tmp_path, "test-leg.json", {**_GREEN, "measured_at": LEG.isoformat()})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+
+
+def test_a_resumed_run_reads_the_ancestor_reverify_record(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _leg_file(tmp_path, "test-leg.json", {"status": "fail"})
+    _leg_file(tmp_path, "reverify-tests.json", {**_GREEN, TESTS_RAN_AT_KEY: LEG.isoformat()})
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is None
+
+
 def test_a_run_json_cycle_does_not_loop(tmp_path):
     _touch(tmp_path / "a.py")
     _resumed_child(tmp_path, parent=CHILD)

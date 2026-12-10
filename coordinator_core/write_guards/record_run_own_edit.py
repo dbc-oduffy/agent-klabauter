@@ -4,7 +4,8 @@ Appends each Write/Edit/MultiEdit a subagent makes for a live warp run to that r
 (``ops.dispatch_emit.own_edit_journal``), so a halt can rebuild the run's own delta of a shared path
 from the hunks the run wrote rather than from a worktree snapshot.
 
-The run is resolved by ``run_write_prints.resolve_run`` (session_id + agent_id + path); a payload with
+The run is resolved by ``run_write_prints.resolve_run`` (session_id + agent_id + path, or the payload's
+``run_id`` run link, which credits a leg of a session that neither minted nor drives a live run); a payload with
 no subagent, no unique live run, or a path outside the repo records nothing. Each entry carries the
 resolved ``run_id`` and the editing ``agent_id``. The guard always returns
 None: it never denies and never adds context. NotebookEdit is not matched, so a notebook path has no
@@ -82,7 +83,8 @@ def check(payload: dict) -> None:
         from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-        run_id = run_write_prints.resolve_run(root, session_id, agent_id, rel)
+        link = payload.get("run_id")
+        run_id = run_write_prints.resolve_run(root, session_id, agent_id, rel, link if isinstance(link, str) else None)
         if run_id is None:
             return None
         directory = record_dir(root, run_id)

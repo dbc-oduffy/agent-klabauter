@@ -430,3 +430,50 @@ def test_a_peer_runs_prefix_is_still_halted_when_the_own_run_is_accepted_at_any_
 def test_compose_threads_the_run_id_into_the_prep_guard_helper():
     block = dict(_compose(prep_run_id=_F6BD09, run_key=_F6BD09))["Review wave"]
     assert re.search(r"const _own = ['\"]manifest-" + re.escape(_F6BD09) + r"['\"];", block)
+
+
+_HALTED_2365EE = "warp-2026-12-10-12a020-1-stranded-run-no-exit-20261210T184115-2365ee"
+_HALTED_8D0479 = "warp-2026-12-10-worker-preamble-binds-repo-gate-env-dee5f1-20261210T182928-8d0479"
+
+
+def _composed_wave_guard_result(run_id: str, reply: dict):
+    """Runs the ``_foreignPrepOf`` helper embedded in the wave block ``compose_execute_review(prep_run_id=...)``
+    emits (the shape the ask route composes), at a compose-time base unlike the reply's HEAD sha."""
+    import json
+    import shutil
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    block = dict(_compose(prep_run_id=run_id, run_key=run_id, run_base_sha="1" * 40))["Review wave"]
+    start = block.index("const _foreignPrepOf")
+    end = block.index("return null; };", start) + len("return null; };")
+    script = f"{block[start:end]}\nconsole.log(JSON.stringify(_foreignPrepOf({json.dumps(reply)})));\n"
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, **no_console_creationflags())
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize(
+    "run_id, head_sha, suffix",
+    [
+        (_HALTED_2365EE, "a32952402176", "-prep-1.diff"),
+        (_HALTED_8D0479, "a906b3f01b45", "-prep.whole-slice.md"),
+        (_HALTED_8D0479, "0123456789ab", "-prep-3.diff"),
+    ],
+)
+def test_composed_wave_guard_accepts_the_runs_own_id_at_any_head_sha_and_both_suffixes(run_id, head_sha, suffix):
+    name = f"manifest-{run_id}-{head_sha}{suffix}"
+    reply = {"slices": [{"diff_path": f"state/review-trail/diffs/{name}", "sidecar_path": f"s/{name}"}],
+             "whole_diff_path": f"state/review-trail/diffs/{name}"}
+    assert _composed_wave_guard_result(run_id, reply) is None
+
+
+@pytest.mark.parametrize("suffix", ["-prep-1.diff", "-prep.whole-slice.md"])
+def test_composed_wave_guard_refuses_another_runs_id_at_the_same_head_sha(suffix):
+    peer = "warp-2026-12-10-peer-run-20261210T184115-aaaaaa"
+    name = f"manifest-{peer}-a32952402176{suffix}"
+    reply = {"slices": [{"diff_path": f"state/review-trail/diffs/{name}"}]}
+    assert _composed_wave_guard_result(_HALTED_2365EE, reply) == name

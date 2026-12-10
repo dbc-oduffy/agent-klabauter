@@ -36,7 +36,7 @@ from typing import Any, Optional
 
 from coordinator_core import dispatch_abandon
 from coordinator_core.ops._path_guard import contained_path, safe_id
-from coordinator_core.session import landing_hold
+from coordinator_core.session import landing_hold, record_homes
 from coordinator_core.ops.dispatch_emit import halt_product_gates, process_artifact_policy, review_edits, run_artifacts
 from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
 from coordinator_core.ops.dispatch_emit import halted_run, row_returns, stage_dirt_snapshot
@@ -338,8 +338,8 @@ def _reconcile_landing(
 HALT_RUN_REASON = "halted-run"
 HALT_PRODUCT_REASON = "halt-record-commit-refuses-product-path"
 HALT_RECORD_PREFIXES = (
-    "state/warp/", "state/run-evidence/", "state/sizings/", "state/handoffs/", "docs/plans/", "docs/delivery/",
-    ".coordinator-local/",
+    *(record_homes.home_rel(kind) + "/" for kind in ("warp", "run-evidence", "sizings", "handoffs")),
+    "docs/plans/", "docs/delivery/", ".coordinator-local/",
 )
 
 
@@ -1743,71 +1743,20 @@ def _land(
     return {**reply, "paths": paths + deleted, **extra, **code_writes, **base}  # paths: everything the commit names
 
 
-def _journal_own_delta(root: Path, head, path: str, journaled: list, post_raw: bytes) -> Optional[bytes]:
-    """HEAD's LF bytes of `path` replayed with the run's journaled edits whose new text the worktree holds."""
-    from coordinator_core.ops.dispatch_emit import own_edit_journal
-
-    worktree = post_raw.replace(b"\r\n", b"\n")
-
-    def _held(e: dict) -> bool:
-        new = e.get("new", "").encode("utf-8").replace(b"\r\n", b"\n")
-        if new:
-            return new in worktree
-        old = e.get("old", "").encode("utf-8").replace(b"\r\n", b"\n")
-        return not old or old not in worktree  # a deletion is held once its old text is gone
-
-    head_raw = head.head_bytes(path) if head.entry(path) is not None else None
-    if head.entry(path) is not None and head_raw is None:
-        return None
-    # Trap: an edit a later edit of the same text superseded is not held, yet the later edit's old text is its new
-    # text; dropping it breaks the chain. The whole journal wins when it applies and no unheld edit survives in it.
-    full = own_edit_journal.replay(head_raw, journaled, root=root, path=path)
-    if full is not None and all(
-        _held(e) or (e.get("old", "").encode("utf-8").replace(b"\r\n", b"\n") in full if not e.get("new") else
-                     e.get("new", "").encode("utf-8").replace(b"\r\n", b"\n") not in full)
-        for e in journaled
-    ):
-        return full
-    applied = [e for e in journaled if _held(e)]
-    return own_edit_journal.replay(head_raw, applied, root=root, path=path)
-
-
-def _own_delta_image(
-    root: Path, common_dir: Path, head, path: str, pre_sha: Optional[str], journal: Optional[dict] = None,
-) -> Optional[bytes]:
-    """HEAD's LF bytes of `path` plus only the run's own change; None when no own delta can be named.
-
-    The run's journal entries for `path` win: they replay onto HEAD, dropping an entry whose new text the
-    worktree lacks. With no journal entry the pre->post merge stands when pre differs from HEAD; a pre equal
-    to HEAD names no own hunk (the worktree print holds peers' hunks), so only a new file's whole post image
-    is its own. None too when the pre blob is unreadable, an image has no LF form, the worktree holds no
-    file, or a peer hunk collides."""
-    from coordinator_core.git.git_objects import read_object
-    from coordinator_core.git.own_delta_merge import apply_own_delta
+def _own_delta_image(root: Path, run_id: str, path: str, *, plain_new_file: bool = False) -> Optional[bytes]:
+    """HEAD's LF bytes of `path` plus only the run's own change (a new file's whole LF image); None when no own
+    delta can be named. Derived by ``own_delta_live.derive_own_delta`` from the run's base, journal, write
+    baseline and the live tree. ``plain_new_file`` (absent from HEAD, no baseline, no journal) names a path the
+    run's own records attribute, so its whole LF worktree image stands when the run's base does not resolve."""
+    from coordinator_core.ops.dispatch_emit import own_delta_live
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
-    try:
-        post_raw = (root / path).read_bytes()
-    except OSError:
-        return None
-    journaled = (journal or {}).get(path)
-    if journaled:
-        return _journal_own_delta(root, head, path, journaled, post_raw)
-    pre_raw = b""
-    if pre_sha is not None:
-        got = read_object(common_dir, pre_sha)
-        if got is None or got[0] != "blob":
-            return None
-        pre_raw = got[1]
-    head_raw = head.head_bytes(path) if head.entry(path) is not None else b""
-    if head_raw is None:
-        return None
-    pre, post, tip = (_image_form(root, path, raw, head_raw) for raw in (pre_raw, post_raw, head_raw))
-    if pre is None or post is None or tip is None:
-        return None
-    if pre == tip:
-        return post if head.entry(path) is None else None
-    return apply_own_delta(pre, post, tip)
+    delta = own_delta_live.derive_own_delta(root, run_id, [path]).get(own_delta_live._norm(path))
+    if delta is not None and delta.image is not None:
+        return delta.image
+    if plain_new_file:
+        return _image_form(root, path, (root / path).read_bytes(), b"")
+    return None
 
 
 def _kept_paths(root: Path, record_dir_rel: str) -> list:
@@ -1869,6 +1818,18 @@ def _record_withheld_own_delta(
     attributed = ({halted_hunk_attribution._norm(p) for p in own} | set(baseline)) - claimed | {
         halted_hunk_attribution._norm(p) for p in journal
     }
+    unattributed = [
+        p for p in candidates
+        if halted_hunk_attribution._norm(p) not in attributed and halted_hunk_attribution._norm(p) not in claimed
+    ]
+    if unattributed:
+        # A path absent from the run's base and present in the worktree is the run's own, whichever leg wrote it.
+        from coordinator_core.ops.dispatch_emit import own_delta_live
+
+        attributed |= {
+            p for p, d in own_delta_live.derive_own_delta(root, run_id, unattributed).items()
+            if d.source == own_delta_live.SOURCE_NEW_FILE and d.image is not None
+        }
     wanted = [p for p in candidates if halted_hunk_attribution._norm(p) in attributed]
     excluded = {
         p: (withheld.get(p) if isinstance(withheld.get(p), str) else "unattributed-to-run")
@@ -1882,12 +1843,9 @@ def _record_withheld_own_delta(
     unlandable: list = []
     for p in wanted:
         try:
-            # Trap: a path off the run baseline has no recorded pre image; absent from HEAD it is a new
-            # file whose whole post image is the run's own, present in HEAD its own change is unknowable.
-            if p not in baseline and head.entry(p) is not None and not journal.get(p):
-                unlandable.append(p)
-                continue
-            image = _own_delta_image(root, common, head, p, baseline.get(p), journal)
+            image = _own_delta_image(
+                root, run_id, p, plain_new_file=p not in baseline and head.entry(p) is None and not journal.get(p),
+            )
             if image is None:
                 unlandable.append(p)
             elif head.entry(p) is None or image != head.head_bytes(p):

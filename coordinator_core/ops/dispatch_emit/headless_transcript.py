@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from coordinator_core.session import record_homes
 
 from coordinator_core.usage.agent_usage import _failure_kind, _is_grep_call, _names_engine_band
 
@@ -113,7 +114,7 @@ def _stage_hint(registry: Path, run_id: str) -> tuple[str | None, float | None]:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id) or ".." in run_id:
         return None, None
     repo = registry.parents[2]
-    for base in (repo / "state" / "warp", repo / "scratch" / "warp"):
+    for base in (Path(record_homes.home_dir(str(repo), "warp")), repo / "scratch" / "warp"):
         try:
             data = _object(_ReadBudget(_RECORD_BYTES).read(base / run_id / "run-stage.json", _RECORD_BYTES))
         except (OSError, _Unreadable):

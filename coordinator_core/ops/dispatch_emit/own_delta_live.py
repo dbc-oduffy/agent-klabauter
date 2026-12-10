@@ -1,0 +1,297 @@
+"""A run's own image of a path, derived at use from its journaled writes plus the live tree.
+
+``derive_own_delta`` answers "what bytes are this run's own change to this path now" for the paths a caller
+names from the run's own records. Rules, first match decides: (1) a path absent from the run's base tree
+(its record dir's base sha, resumed chain included) and present in the worktree is a new file whose whole LF
+worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD, the worktree's
+bytes winning for the blocks those edits touched (and for the whole file when the journal opens with a
+whole-file write); (3) the write baseline's pre->post merge onto HEAD; (4) the recorded
+``withheld-own-delta.json`` blob, only while its added lines are still in the worktree.
+
+Invariants: a path the caller does not name is never read; the tree is never scanned for untracked files, so a
+peer's new file stays out; one batched HEAD read per call and no process spawn; never raises, every failure is
+an ``OwnDelta`` with ``image=None`` and a ``reason``.
+"""
+from __future__ import annotations
+
+import difflib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+
+SOURCE_NEW_FILE = "new-file"
+SOURCE_JOURNAL = "journal"
+SOURCE_BASELINE = "baseline"
+SOURCE_RECORDED = "recorded"
+
+
+@dataclass(frozen=True)
+class OwnDelta:
+    """One path's own image: ``image`` is HEAD's LF bytes plus only the run's change (a new file's whole LF
+    image), None when no own delta can be named. ``source`` is the rule that produced the image, or the last
+    rule consulted (``recorded``) when ``image`` is None; ``reason`` says why an image is absent."""
+
+    path: str
+    image: Optional[bytes]
+    source: str
+    reason: str = ""
+
+
+def _norm(path: object) -> str:
+    text = str(path or "").replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _lf(text: str) -> bytes:
+    return text.encode("utf-8").replace(b"\r\n", b"\n")
+
+
+class _Run:
+    """Per-call reads shared by every path: HEAD, baseline, journal, base-absence and the recorded blob map."""
+
+    def __init__(self, root: Path, run_id: str, paths: List[str]) -> None:
+        from coordinator_core.authoring_leaks import HeadView
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, own_edit_journal
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        self.root = root
+        self.run_id = run_id
+        self.common = resolve_git_common_dir(root)
+        self.head = HeadView(root, paths)
+        self.baseline = halted_hunk_attribution._baseline(root, run_id) or {}
+        try:
+            self.rdir: Optional[Path] = record_dir(root, run_id)
+        except ValueError:
+            self.rdir = None
+        self.journal = own_edit_journal.entries(self.rdir) if self.rdir is not None else {}
+        self.base_absent = self._base_absent(paths)
+        self._recorded: Optional[Dict[str, str]] = None
+
+    def _base_absent(self, paths: List[str]) -> set:
+        """The ``paths`` present in none of the chain's base trees; empty when no base resolves or one is unreadable."""
+        from coordinator_core.ops.dispatch_emit import landing_halted_view, land_run
+
+        ids = land_run._chain_run_ids(self.root, self.run_id) or [self.run_id]
+        bases = []
+        for rid in ids:
+            try:
+                from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+                base = land_run._chain_run_base(record_dir(self.root, rid))
+            except ValueError:
+                continue
+            if base is not None and base not in bases:
+                bases.append(base)
+        if not bases:
+            return set()
+        present: set = set()
+        for base in bases:
+            found = landing_halted_view.tree_entries(self.root, base, paths)
+            if found is None:
+                return set()
+            present.update(found)
+        return {p for p in paths if p not in present}
+
+    def recorded_blob(self, path: str) -> Optional[bytes]:
+        from coordinator_core.git.git_objects import read_object
+        from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+
+        if self._recorded is None:
+            self._recorded = {}
+            try:
+                doc = json.loads((self.rdir / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))  # type: ignore[operator]
+            except (OSError, ValueError, TypeError):
+                doc = None
+            specs = doc.get("paths") if isinstance(doc, dict) else None
+            for rel, spec in (specs.items() if isinstance(specs, dict) else ()):
+                blob = spec.get("blob") if isinstance(spec, dict) else None
+                if isinstance(rel, str) and isinstance(blob, str) and blob:
+                    self._recorded[_norm(rel)] = blob
+        sha = self._recorded.get(path)
+        got = read_object(self.common, sha) if sha else None
+        return got[1] if got is not None and got[0] == "blob" else None
+
+
+def _held(entry: dict, worktree: bytes) -> bool:
+    """True when a journaled edit's new text is in the worktree; a deletion is held once its old text is gone."""
+    new = _lf(entry.get("new", ""))
+    if new:
+        return new in worktree
+    old = _lf(entry.get("old", ""))
+    return not old or old not in worktree
+
+
+def _block_spans(image: bytes, entries: List[dict]) -> List[Tuple[int, int]]:
+    """``(first line, end line)`` of every place a journaled edit's new text sits in ``image``."""
+    spans: List[Tuple[int, int]] = []
+    for entry in entries:
+        new = _lf(entry.get("new", ""))
+        if not new:
+            continue
+        at = image.find(new)
+        while at != -1:
+            spans.append((image.count(b"\n", 0, at), image.count(b"\n", 0, at + len(new) - 1) + 1))
+            at = image.find(new, at + len(new))
+    return spans
+
+
+def _worktree_wins_in_blocks(journal_image: bytes, worktree: bytes, entries: List[dict]) -> bytes:
+    """``journal_image`` with the worktree's lines swapped in wherever they differ inside a journaled block."""
+    if journal_image == worktree:
+        return journal_image
+    spans = _block_spans(journal_image, entries)
+    old_lines = journal_image.splitlines(keepends=True)
+    new_lines = worktree.splitlines(keepends=True)
+    out: List[bytes] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag == "equal":
+            out.extend(old_lines[i1:i2])
+        elif any((i1 < end and i2 > start) or (i1 == i2 and start <= i1 <= end) for start, end in spans):
+            out.extend(new_lines[j1:j2])
+        else:
+            out.extend(old_lines[i1:i2])
+    return b"".join(out)
+
+
+def _journal_image(
+    root: Path, path: str, head_raw: Optional[bytes], entries: List[dict], worktree: bytes
+) -> Tuple[Optional[bytes], str]:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    used = list(entries)
+    image = own_edit_journal.replay(head_raw, used, root=root, path=path)
+    if image is None:
+        used = [e for e in entries if _held(e, worktree)]
+        image = own_edit_journal.replay(head_raw, used, root=root, path=path)
+        if image is None:
+            return None, "the journaled edits do not replay onto HEAD"
+    if used and used[0].get("kind") == own_edit_journal.KIND_WRITE:
+        return worktree, ""
+    return _worktree_wins_in_blocks(image, worktree, used), ""
+
+
+def _recorded_blocks_held(head_image: bytes, recorded: bytes, worktree: bytes) -> bool:
+    """True when every line the recorded image adds over HEAD is in the worktree and every line it removes is gone."""
+    old_lines = head_image.splitlines(keepends=True)
+    new_lines = recorded.splitlines(keepends=True)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if j2 > j1 and b"".join(new_lines[j1:j2]) not in worktree:
+            return False
+        if i2 > i1 and tag == "delete" and b"".join(old_lines[i1:i2]) in worktree:
+            return False
+    return True
+
+
+def _baseline_image(
+    run: _Run, path: str, pre_sha: Optional[str], head_raw: Optional[bytes], worktree: bytes
+) -> Tuple[Optional[bytes], str]:
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.own_delta_merge import apply_own_delta
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    pre_raw = b""
+    if pre_sha is not None:
+        got = read_object(run.common, pre_sha)
+        if got is None or got[0] != "blob":
+            return None, "the baseline blob is unreadable"
+        pre_raw = got[1]
+    pre, post, tip = (
+        _image_form(run.root, path, raw, head_raw) for raw in (pre_raw, worktree, head_raw if head_raw is not None else b"")
+    )
+    if pre is None or post is None or tip is None:
+        return None, "an image has no LF form"
+    if pre == tip:
+        if head_raw is None:
+            return post, ""
+        return None, "the baseline equals HEAD, so the worktree's hunks are not provably the run's"
+    merged = apply_own_delta(pre, post, tip)
+    return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
+
+
+def _derive_one(run: _Run, path: str) -> OwnDelta:
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    in_head = run.head.entry(path) is not None
+    head_raw = run.head.head_bytes(path) if in_head else None
+    if in_head and head_raw is None:
+        return OwnDelta(path, None, SOURCE_RECORDED, "HEAD's blob is unreadable")
+    try:
+        worktree = (run.root / path).read_bytes()
+    except OSError:
+        worktree = None
+    reasons: List[str] = []
+    if worktree is None:
+        reasons.append("the worktree holds no file")
+    else:
+        if path in run.base_absent:
+            image = _image_form(run.root, path, worktree, head_raw)
+            if image is not None:
+                return OwnDelta(path, image, SOURCE_NEW_FILE)
+            reasons.append("the new file has no LF form")
+        journaled = run.journal.get(path)
+        if journaled:
+            wt_image = _image_form(run.root, path, worktree, head_raw)
+            if wt_image is None:
+                reasons.append("the worktree has no LF form")
+            else:
+                image, why = _journal_image(run.root, path, head_raw, journaled, wt_image)
+                if image is not None:
+                    return OwnDelta(path, image, SOURCE_JOURNAL)
+                reasons.append(why)
+        elif path in run.baseline:
+            image, why = _baseline_image(run, path, run.baseline[path], head_raw, worktree)
+            if image is not None:
+                return OwnDelta(path, image, SOURCE_BASELINE)
+            reasons.append(why)
+        else:
+            reasons.append("the path is neither new in the run, journaled, nor in its write baseline")
+        recorded = run.recorded_blob(path)
+        wt_image = _image_form(run.root, path, worktree, head_raw)
+        head_image = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
+        if recorded is not None and wt_image is not None and head_image is not None:
+            if _recorded_blocks_held(head_image, recorded, wt_image):
+                return OwnDelta(path, recorded, SOURCE_RECORDED)
+            reasons.append("the recorded blob's lines are no longer in the worktree")
+    return OwnDelta(path, None, SOURCE_RECORDED, "; ".join(dict.fromkeys(r for r in reasons if r)))
+
+
+def derive_own_delta(root: Path, run_id: str, paths: Iterable[str]) -> Dict[str, OwnDelta]:
+    """``{path: OwnDelta}`` for each named path, keyed by its repo-relative posix form.
+
+    Only the named paths are read; a base-absent path is the run's own new file only because the caller named
+    it from the run's own records. Never raises: a failed read is an ``OwnDelta`` with ``image=None``."""
+    wanted = list(dict.fromkeys(_norm(p) for p in paths if isinstance(p, str) and p))
+    if not wanted:
+        return {}
+    root = Path(root)
+    try:
+        run = _Run(root, run_id, wanted)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable HEAD or record names no own delta
+        return {p: OwnDelta(p, None, SOURCE_RECORDED, f"own delta unavailable: {type(exc).__name__}: {exc}") for p in wanted}
+    out: Dict[str, OwnDelta] = {}
+    for path in wanted:
+        try:
+            out[path] = _derive_one(run, path)
+        except Exception as exc:  # noqa: BLE001
+            out[path] = OwnDelta(path, None, SOURCE_RECORDED, f"own delta unavailable: {type(exc).__name__}: {exc}")
+    return out
+
+
+def own_blob(root: Path, run_id: str, path: str) -> Optional[str]:
+    """The blob sha of ``write_object`` over the derived own image of ``path``; None when no image derives."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+
+    delta = derive_own_delta(root, run_id, [path]).get(_norm(path))
+    if delta is None or delta.image is None:
+        return None
+    try:
+        return write_object(resolve_git_common_dir(Path(root)), b"blob", delta.image)
+    except Exception:  # noqa: BLE001
+        return None

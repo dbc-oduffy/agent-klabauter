@@ -29,6 +29,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -93,20 +94,55 @@ def confirm_cycle(root: Path, ids: list) -> bool:
 
 
 def _own_deltas(root: Path, run_id: str) -> dict:
-    """``{path: blob sha}`` of the run's ``withheld-own-delta.json``; empty when absent or unreadable."""
+    """``{path: blob sha}`` of the run's own image of each path, derived at use from its journaled writes plus
+    the live tree (``own_delta_live.own_blob``) over the path set of ``withheld-own-delta.json``, the run's
+    journal, and the base-absent paths its baseline and withheld prints name; the recorded blob only for a path
+    whose own image does not derive. Never scans the tree. Empty when nothing is recorded or derivable."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, own_delta_live, own_edit_journal
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
 
+    recorded: dict = {}
     try:
         doc = json.loads((record_dir(root, run_id) / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        doc = None
     paths = doc.get("paths") if isinstance(doc, dict) else None
-    out: dict = {}
     for path, spec in (paths.items() if isinstance(paths, dict) else ()):
         blob = spec.get("blob") if isinstance(spec, dict) else None
         if isinstance(path, str) and isinstance(blob, str) and blob:
-            out[_norm(path)] = blob
+            recorded[_norm(path)] = blob
+    journaled: set = set()
+    named_new: set = set()
+    try:
+        journaled = {_norm(p) for p in own_edit_journal.entries(record_dir(root, run_id))}
+        named_new = {_norm(p) for p in _run_prints(root, run_id)}
+    except ValueError:
+        pass
+    named_new |= {p for p, sha in (halted_hunk_attribution._baseline(root, run_id) or {}).items() if sha is None}
+    candidates = sorted(set(recorded) | journaled | named_new)
+    if not candidates:
+        return {}
+    derived = own_delta_live.derive_own_delta(root, run_id, candidates)
+    out: dict = {}
+    for path in candidates:
+        delta = derived.get(path)
+        keep = delta is not None and delta.image is not None and (
+            path in recorded or path in journaled or delta.source == own_delta_live.SOURCE_NEW_FILE
+        )
+        blob = None
+        if keep:
+            try:
+                blob = write_object(resolve_git_common_dir(root), b"blob", delta.image)
+            except OSError as exc:
+                print(f"[land-joint] advisory: own image of {path} not stored ({type(exc).__name__}: {exc}); recorded blob used", file=sys.stderr)
+                blob = None
+        if blob is None:
+            blob = recorded.get(path)
+        if blob:
+            out[path] = blob
     return out
 
 

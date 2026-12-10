@@ -413,10 +413,10 @@ def test_a_residual_prose_run_below_the_ceiling_stages_to_a_pointer_resolving_to
     assert _resolve_pointers(out, sink).replace("' + '", "") == js.replace("' + '", "")
 
 
-def test_the_residual_floor_is_70_bytes_of_staged_body() -> None:
+def test_the_residual_floor_is_50_bytes_of_staged_body() -> None:
     sentence = "One whole sentence ends here. "
-    short, long = sentence * 2, sentence * 3
-    assert len(short.encode()) < 70 <= len(long.encode())
+    short, long = sentence, sentence * 2
+    assert len(short.encode()) < 50 <= len(long.encode())
     assert _residual(f"x('{short}');")[1] == {}
     out, sink = _residual(f"x('{long}');")
     assert list(sink.values()) == [long] and long not in out

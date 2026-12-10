@@ -199,6 +199,54 @@ def test_a_withheld_new_file_off_the_run_baseline_records_its_whole_post_image(r
     assert fresh not in doc.get("unlandable", [])
 
 
+def _record_base_at_head(root) -> None:
+    base = _git(["rev-parse", "HEAD"], root).strip()
+    _put(root, f"{RECORD}/halted.json", json.dumps({
+        "status": "halted", "halted": "ledger-check", "run_base_sha": base,
+        "run_artifacts": {"withheld": {SHARED: "halt-record-only"}},
+    }).encode("utf-8"))
+
+
+def test_a_base_absent_file_no_record_names_as_own_is_the_runs_whole_image_not_unlandable(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({8: "OWN"}))
+    _record_base_at_head(repo)
+    fresh = "src/review_fix_created.py"
+    _put(repo, fresh, b"print('fix')\r\n")
+
+    doc = _record_withheld(repo, {SHARED: "halt-record-only", fresh: "run-dirt-uncommitted"})
+
+    assert _blob(repo, doc["paths"][fresh]["blob"]) == b"print('fix')\n"
+    assert fresh not in doc.get("unlandable", [])
+    assert fresh not in doc.get("excluded", {})
+
+
+def test_a_base_absent_file_a_sibling_claimed_stays_excluded(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({8: "OWN"}))
+    _record_base_at_head(repo)
+    theirs = "src/sibling_created.py"
+    _put(repo, theirs, b"x\n")
+
+    doc = _record_withheld(repo, {SHARED: "halt-record-only", theirs: "sibling-claimed"})
+
+    assert theirs not in doc["paths"]
+    assert doc["excluded"] == {theirs: "sibling-claimed"}
+
+
+def test_a_base_present_unattributed_file_stays_excluded_when_the_base_is_known(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({8: "OWN"}))
+    peer = "src/peer_tracked.py"
+    _put(repo, peer, b"a\n")
+    _git(["add", peer], repo)
+    _git(["commit", "-q", "-m", "peer"], repo)
+    _record_base_at_head(repo)
+    _put(repo, peer, b"a\npeer\n")
+
+    doc = _record_withheld(repo, {SHARED: "halt-record-only", peer: "run-dirt-uncommitted"})
+
+    assert peer not in doc["paths"]
+    assert peer in doc["excluded"]
+
+
 def test_an_own_dirty_new_file_neither_withheld_nor_landing_is_still_recorded(repo) -> None:
     _halted_run(repo, pre=_text({}), tree=_text({}))
     fresh = "src/own_only_product.py"

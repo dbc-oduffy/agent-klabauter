@@ -6,6 +6,7 @@ import collections
 import json
 import re
 import sys
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -761,7 +762,7 @@ def measure_ada_launcher_child(fixture_dir: str) -> dict:
         sizing = root / sizing_rel
         sizing.parent.mkdir(parents=True, exist_ok=True)
         sizing.write_text(yaml.safe_dump(_ADA_ROADMAP_DOC), encoding="utf-8", newline="\n")
-        (root / "state" / "warp" / owner).mkdir(parents=True)
+        (Path(record_homes.home_dir(str(root), "warp")) / owner).mkdir(parents=True)
 
         def compose(prepared: dict, sizing_arg: str | None) -> tuple[str, str | None]:
             em_brief = EmBrief(text=brief.read_text(encoding="utf-8"), source=prepared["ask_brief_file"], context=())

@@ -1783,9 +1783,71 @@ def _chain_hunks_at_head(root: Path, common, rdir: Path, rel: str, blob: str, he
     base = halted_hold_release._blob_fetch_local(root, [spec])
     if base is None:
         return False
-    return halted_hold_release._hunks_present(
-        (base[spec] or b"").decode("utf-8", "replace"), kept.decode("utf-8", "replace"), head[1].decode("utf-8", "replace")
-    )
+    base_text = (base[spec] or b"").decode("utf-8", "replace")
+    kept_text = kept.decode("utf-8", "replace")
+    head_text = head[1].decode("utf-8", "replace")
+    if halted_hold_release._hunks_present(base_text, kept_text, head_text):
+        return True
+    own_texts = [kept_text]
+    derived = _chain_derived_image(root, rdir.name, rel)
+    if derived is not None and derived != kept_text:
+        if halted_hold_release._hunks_present(base_text, derived, head_text):
+            return True
+        own_texts.insert(0, derived)
+    return any(_hunks_contained(base_text, own, head_text) for own in own_texts)
+
+
+_CONTAINMENT_MAX_LINES = 5000
+
+
+def _chain_derived_image(root: Path, run_id: str, rel: str) -> Optional[str]:
+    """The run's derived own image of ``rel`` (``own_delta_live.derive_own_delta``) as text; None when none derives."""
+    from coordinator_core.ops.dispatch_emit import own_delta_live
+
+    try:
+        delta = own_delta_live.derive_own_delta(root, run_id, [rel]).get(rel.replace("\\", "/"))
+    except Exception:  # noqa: BLE001 -- an underivable image falls back to the recorded blob
+        return None
+    return delta.image.decode("utf-8", "replace") if delta is not None and delta.image is not None else None
+
+
+def _hunks_contained(base: str, own: str, head: str) -> bool:
+    """Per-hunk containment of ``own``'s change over ``base`` in ``head``, for a head a later merge changed beside the hunks.
+
+    Each block ``own`` adds appears contiguously in ``head`` (whitespace-insensitive); each block it removes is absent
+    from the ``head`` lines between the two ``base`` lines around the hunk that ``head`` kept (a removed line may recur
+    elsewhere in ``head``). A file past ``_CONTAINMENT_MAX_LINES`` lines is False."""
+    import difflib
+
+    from coordinator_core.ops.dispatch_emit import halted_hold_release
+
+    squash = halted_hold_release._squash
+    base_l, own_l, head_l = base.splitlines(), own.splitlines(), head.splitlines()
+    if max(len(base_l), len(own_l), len(head_l)) > _CONTAINMENT_MAX_LINES:
+        import sys
+
+        print(f"[land-run] advisory: containment not checked, file exceeds {_CONTAINMENT_MAX_LINES} lines", file=sys.stderr)
+        return False
+    hunks = [op for op in difflib.SequenceMatcher(None, base_l, own_l, autojunk=False).get_opcodes() if op[0] != "equal"]
+    if not hunks:
+        return True
+    kept_at: dict = {}
+    for tag, i1, i2, j1, _j2 in difflib.SequenceMatcher(None, base_l, head_l, autojunk=False).get_opcodes():
+        if tag == "equal":
+            kept_at.update({i1 + k: j1 + k for k in range(i2 - i1)})
+    squashed_head = squash("\n".join(head_l))
+    for _tag, i1, i2, j1, j2 in hunks:
+        added = squash("\n".join(own_l[j1:j2]))
+        if added and added not in squashed_head:
+            return False
+        removed = squash("\n".join(base_l[i1:i2]))
+        if not removed or removed in added:
+            continue
+        before = next((kept_at[k] + 1 for k in range(i1 - 1, -1, -1) if k in kept_at), 0)
+        after = next((kept_at[k] for k in range(i2, len(base_l)) if k in kept_at), len(head_l))
+        if removed in squash("\n".join(head_l[before:max(before, after)])):
+            return False
+    return True
 
 
 def chain_blobs_off_head(root: Path, run_id: object) -> list:

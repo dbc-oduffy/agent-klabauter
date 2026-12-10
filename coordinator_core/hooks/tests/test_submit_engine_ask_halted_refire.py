@@ -1093,3 +1093,35 @@ def test_an_old_legacy_claim_is_stale_only_when_no_builder_process_runs(tmp_path
     (rd / hrr.BUILDING_FILE).write_text(repr(time.time() - 3600), encoding="utf-8")
     monkeypatch.setattr(sea, "_recompose_builder_running", lambda run_id: running)
     assert sea._recompose_claim_stale(rd, "run-x") is (not running)
+
+
+@pytest.mark.parametrize("mint_detaches", [True, False])
+def test_a_stored_script_resume_never_launches_without_a_token_when_the_mint_detaches(tmp_path, monkeypatch, mint_detaches):
+    """Both sides: a mint past the hook budget launches nothing and names dispatch.resume_paused; a mint
+    inside it launches the stored script with runToken in its fire_args."""
+    import threading
+
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    halted_id = "warp-2026-10-29-miss-20261029T010101-abc123"
+    payload, stored_rel = _stored_record_repo(tmp_path, halted_id, script_on_disk=True)
+    release = threading.Event()
+    monkeypatch.setattr(hook, "_emit_join_s", lambda: 0.05)
+    monkeypatch.setattr(
+        run_token, "bind_resume_token",
+        lambda *a, **k: (release.wait(5) and None) if mint_detaches else "t" * 32,
+    )
+    try:
+        denied, launch = hook._resume_route(tmp_path, "state/sizings/2026-10-29-miss.yaml", payload, {}, "s1", None)
+    finally:
+        release.set()
+    if mint_detaches:
+        assert launch is None
+        reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
+        assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert "dispatch.resume_paused" in reason and halted_id in reason
+    else:
+        assert denied is None
+        assert launch["path"] == str(tmp_path / stored_rel)
+        assert launch["fire_args"]["runToken"] == "t" * 32

@@ -719,8 +719,8 @@ def test_every_join_and_the_halt_re_measure_the_reverify_sample() -> None:
     halt = ask_compose._review_blocked_halt_js(None)
     assert halt.index("_reviewReverify = await _remeasureReverify(_reviewReverify)") < halt.index("_rvFailing")
     assert "if (!_halted) await _reviewBlockedHalt();" in halt
-    assert "_r.sample = _smp" in ask_compose._REVIEW_RECOVER_JS
-    assert ask_compose._REVIEW_RECOVER_JS.count("sample: rv.sample ?? null") == 4
+    assert "_r.test.sample = _smp" in ask_compose._REVIEW_RECOVER_JS
+    assert "sample: rv.sample" not in ask_compose._REVIEW_RECOVER_JS
 
 
 def _run_remeasure(changed_rounds, reverify_results) -> dict:

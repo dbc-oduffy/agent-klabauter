@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,11 +36,17 @@ _BUDGET = 461400
 #: script_path reached land_run as a pointer sentence and its token was refused); never a cut to win back.
 #: 2026-12-10: lowered 312378 to 312377 (min of measured base 309974 + 4096 and 312377) after the base-stage cut.
 #: 2026-12-10: lowered 312377 to 312000 (measured base 311022) after the residual-run floor went 150 to 70 bytes.
+#: 2026-12-10: held at 312000 (measured base 311754, min of 312000 and base + 4096) after the residual-run floor went 70 to 50 for prose-like runs only, winning back the 313713 base; plan docs/plans/2026-12/2026-12-10-ask-script-base-winback-fac1eb.md; APM ruling: state/apm-rulings/2026-12-10-ask-script-base-margin-data-values-repin.md.
 #: 2026-12-10: raised 312000 to 317300 (measured base 317127) for 065550a99e: staging now leaves data values (ids, paths,
 #: object-literal values) inline, because staged data handed ops pointer sentences as run_id and params (example-game-repo-0b). About 153K of
 #: headroom remains under ASK_SCRIPT_CEILING_BYTES (471859), enough for the largest stage pair. APM ruling:
 #: state/apm-rulings/2026-12-10-ask-script-base-margin-data-values-repin.md; win-back by staging more prose: ask-20261210T180709-fac1eb.
-_BASE_MARGIN = 317300
+#: 2026-12-10: merged #7.2 into the win-back line; margin 317300 measured on the merged tree.
+#: 2026-12-10: lowered 317300 to 317270 (measured base 317270, stable across checkout and temp paths) after the review re-measure
+#: helpers were shortened and the measurement fixed on one root and one settings-home path length; ask-20261210T185637-a2ce56.
+#: 2026-12-10: raised 317270 to 317308 (measured base 317308) after the review re-verify `typeof engineOp` guards were restored;
+#: ask-20261210T185637-a2ce56. The cap is 317358 (_BUDGET - _LARGEST_STAGE_PAIR).
+_BASE_MARGIN = 317308
 #: The largest real stage-prompt pair measured 2026-11-16: the refire shape, 424_123 full minus 280_081 base.
 _LARGEST_STAGE_PAIR = 144_042
 _SIZING_REL = "state/sizings/2026-10-26-budget-probe.yaml"
@@ -76,11 +84,34 @@ def _root_spellings(root: Path) -> list[str]:
     return sorted(spellings, key=len, reverse=True)
 
 
-def _measured(text: str, root: Path) -> int:
-    """UTF-8 bytes of `text` with each spelling of `root` replaced by a `_REF_ROOT_LEN`-char placeholder."""
+#: The composed script embeds the settings-home path of a failed example-retrieval-repo health read; the test home lives under
+#: pytest's temp root, so its length follows the temp root, not the script.
+_SETTINGS_HOME_PATH = re.compile(r"(?<=directory: \\')[^']*?(?=[/\\]\.coordinator-claude-settings)")
+
+
+#: The engine checkout the composing code was loaded from: the composed script embeds it (the run-engine launcher
+#: command), and it is the live repo, a baseline export or a long review clone depending on where the suite runs.
+_ENGINE_ROOT = Path(ask_compose.__file__).resolve().parents[3]
+
+
+#: The engine root is counted at the length of the live checkout the base was pinned from.
+_ENGINE_REF_LEN = 30
+
+
+def _replace_root(text: str, root: Path, mark: str, length: int) -> str:
+    """Each spelling of `root` becomes `length` `mark` characters; the hoister can split a fragment just after a posix root's leading slash, so that bare tail becomes one character fewer."""
     for spelling in _root_spellings(root):
-        text = text.replace(spelling, "R" * _REF_ROOT_LEN)
-    return _bytes(text)
+        text = text.replace(spelling, mark * length)
+        if spelling.startswith("/"):
+            text = text.replace(spelling[1:], mark * (length - 1))
+    return text
+
+
+def _measured(text: str, root: Path) -> int:
+    """UTF-8 bytes of `text` with `root`, the engine checkout and the embedded settings-home path each replaced by a fixed-length placeholder, so the figure is the same from any checkout."""
+    text = _replace_root(text, root, "R", _REF_ROOT_LEN)
+    text = _replace_root(text, _ENGINE_ROOT, "E", _ENGINE_REF_LEN)
+    return _bytes(_SETTINGS_HOME_PATH.sub("H" * _REF_ROOT_LEN, text))
 
 
 def _write_sizing(root: Path) -> None:
@@ -155,10 +186,15 @@ def _breakdown(root: Path, shape: str, assets: dict, monkeypatch) -> str:
     )
 
 
+#: The base pins compose under a root of exactly `_REF_ROOT_LEN` characters: the stager's keep-inline decisions read a
+#: literal run's length, so a checkout path of another length would change the script before any normalising could.
+_PIN_ROOT = Path("/" + "r" * (_REF_ROOT_LEN - 1))
+
+
 def _base_bytes(root: Path, shape: str, monkeypatch) -> int:
-    """Bytes of the production staged script (`staged_out` sink, as dispatch.emit always passes) with both embedded stage prompts stubbed."""
+    """Bytes of the production staged script (`staged_out` sink, as dispatch.emit always passes) with both embedded stage prompts stubbed, composed under `_PIN_ROOT` so the figure never depends on where the checkout lives."""
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
-    return _measured(_compose(root, shape, staged_out={}, **_STUB_BLITZ, **_STUB_ROADMAP), root)
+    return _measured(_compose(_PIN_ROOT, shape, staged_out={}, **_STUB_BLITZ, **_STUB_ROADMAP), _PIN_ROOT)
 
 
 @pytest.mark.parametrize("shape", ["bare_relayed", "raw", "refire", "launcher_child"])
@@ -177,6 +213,29 @@ def test_bare_relayed_script_weight_over_stage_prompt_baseline_is_pinned(tmp_pat
     assert base <= _BASE_MARGIN, (
         f"bare relayed script minus both stage prompts is {base} bytes (margin {_BASE_MARGIN}); "
         "the pin is a downward-only ratchet, and the structural cut back toward 284578 is the EM-filed follow-up ask that stages more of the composed script out of the inline body"
+    )
+
+
+def test_base_bytes_are_identical_when_the_engine_checkout_root_differs(monkeypatch, _production_inputs):
+    """Composing as if the engine were checked out at a short and at a long path gives one base, though the raw scripts differ in length."""
+    from coordinator_core.ops.dispatch_emit import engine_command
+
+    here = sys.modules[__name__]
+    raw: dict[str, int] = {}
+    measured: dict[str, int] = {}
+    for label, width in (("short", 24), ("long", 150)):
+        engine = Path("/" + "e" * width)
+        monkeypatch.setattr(engine_command, "__file__", str(engine / "coordinator_core/ops/dispatch_emit/engine_command.py"))
+        monkeypatch.setattr(here, "_ENGINE_ROOT", engine)
+        monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+        script = _compose(_PIN_ROOT, "bare_relayed", staged_out={}, **_STUB_BLITZ, **_STUB_ROADMAP)
+        assert engine.as_posix() in script, "the composed script no longer embeds the engine root; the normalising has nothing to cover"
+        raw[label] = _bytes(script)
+        measured[label] = _measured(script, _PIN_ROOT)
+    assert raw["long"] > raw["short"], "the two engine roots must change the raw script, or this test proves nothing"
+    assert measured["short"] == measured["long"], (
+        f"base is {measured['short']} bytes under a short engine root and {measured['long']} under a long one; "
+        "an absolute checkout path is still counted at its own length"
     )
 
 
@@ -249,3 +308,13 @@ def test_a_term_run_ending_in_a_method_call_is_not_merged(monkeypatch):
 def test_launcher_script_fits_the_byte_ceiling(tmp_path):
     size = _measured(_write_launcher(tmp_path), tmp_path)
     assert size <= _BUDGET, f"launcher script is {size} bytes (budget {_BUDGET})"
+
+
+def test_residual_window_stages_short_prose_but_never_a_pattern_or_a_path():
+    prose = "the executor returned a null or empty reply twice on row "
+    assert ask_compose._RESIDUAL_MIN_BODY_BYTES <= len(prose) < 70
+    assert ask_compose._residual_window(prose, False, False) == (0, len(prose))
+    pattern = "\\s*[=:]\\s*(.+?)(?=\\s*[|;]\\s*(?:rule_id|threshold|observed)\\s*[=:]|$)"
+    path = ".coordinator-local/workflow-sidecars/ask/run-1/halt-fix/"
+    assert ask_compose._residual_window(pattern, False, False) is None
+    assert ask_compose._residual_window(path, False, False) is None

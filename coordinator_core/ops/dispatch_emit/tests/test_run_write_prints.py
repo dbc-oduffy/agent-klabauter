@@ -112,6 +112,123 @@ def test_edit_after_a_peer_edit_between_run_writes_drops_the_print(tmp_path: Pat
     assert "a.txt" not in (run_write_prints.read(tmp_path, RUN) or {})
 
 
+def _codex_stream(root: Path, *paths: str) -> Path:
+    import json
+
+    stream = root / "codex-stdout.jsonl"
+    changes = [{"path": str(root / p), "kind": "update"} for p in paths]
+    stream.write_text(
+        json.dumps({"item": {"type": "file_change", "status": "completed", "changes": changes}}) + "\n",
+        encoding="utf-8",
+    )
+    return stream
+
+
+def test_record_codex_writes_journals_each_printed_path_with_its_full_text(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    (tmp_path / "a.txt").write_bytes(b"one\n")
+    (tmp_path / "b.txt").write_bytes(b"bee\r\n")
+
+    got = run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt", "b.txt"))
+
+    assert got == ["a.txt", "b.txt"]
+    assert set(run_write_prints.read(tmp_path, RUN)) == {"a.txt", "b.txt"}
+    journal = own_edit_journal.entries(record_dir(tmp_path, RUN))
+    assert [(e["kind"], e["new"], e["agent_id"], e["run_id"]) for e in journal["a.txt"]] == [("write", "one\n", "codex", RUN)]
+    assert [e["new"] for e in journal["b.txt"]] == ["bee\r\n"]
+
+
+def test_record_codex_writes_leaves_a_path_with_prior_journal_entries_print_only(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    (tmp_path / "a.txt").write_bytes(b"one\n")
+    own_edit_journal.append(record_dir(tmp_path, RUN), "a.txt", "edit", "x", "one", False, run_id=RUN, agent_id="exec")
+    (tmp_path / "a.txt").write_bytes(b"two\n")
+
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+
+    assert run_write_prints.read(tmp_path, RUN) == {"a.txt": kept_work.blob_sha(b"two\n")}
+    assert [e["kind"] for e in own_edit_journal.entries(record_dir(tmp_path, RUN))["a.txt"]] == ["edit"]
+
+
+def test_record_codex_writes_journals_a_path_once_across_repeated_calls(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    (tmp_path / "a.txt").write_bytes(b"one\n")
+
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+
+    assert len(own_edit_journal.entries(record_dir(tmp_path, RUN))["a.txt"]) == 1
+
+
+def test_record_codex_writes_rejournals_a_path_codex_rewrote_with_changed_text(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"one\n")
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+    target.write_bytes(b"two\n")
+
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+
+    entries = own_edit_journal.entries(record_dir(tmp_path, RUN))["a.txt"]
+    assert [(e["kind"], e["new"]) for e in entries] == [("write", "one\n"), ("write", "two\n")]
+    assert own_edit_journal.replay(None, entries) == b"two\n"
+
+
+def test_record_codex_writes_does_not_rejournal_over_another_agents_entry(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir as _rd
+
+    target = tmp_path / "a.txt"
+    target.write_bytes(b"one\n")
+    own_edit_journal.append(_rd(tmp_path, RUN), "a.txt", "write", "", "one\n", False, run_id=RUN, agent_id="agent1")
+    target.write_bytes(b"two\n")
+
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt"))
+
+    entries = own_edit_journal.entries(record_dir(tmp_path, RUN))["a.txt"]
+    assert [e["agent_id"] for e in entries] == ["agent1"]
+
+
+def test_record_codex_writes_leaves_a_head_tracked_path_a_peer_run_holds_print_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    from coordinator_core import authoring_leaks
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    _live(monkeypatch, {"run_id": RUN, "session_id": "S1"}, {"run_id": "runPeer", "session_id": "S2"})
+    (tmp_path / "a.txt").write_bytes(b"one\npeer\n")
+    (tmp_path / "new.txt").write_bytes(b"fresh\n")
+    run_write_prints.record(tmp_path, "runPeer", ["a.txt", "new.txt"])
+    tracked = {"a.txt"}
+    monkeypatch.setattr(
+        authoring_leaks.HeadView, "entry", lambda self, path: (0o100644, "0" * 40) if path in tracked else None
+    )
+
+    run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "a.txt", "new.txt"))
+
+    journal = own_edit_journal.entries(record_dir(tmp_path, RUN))
+    assert "a.txt" not in journal
+    assert [e["new"] for e in journal["new.txt"]] == ["fresh\n"]
+    assert set(run_write_prints.read(tmp_path, RUN)) == {"a.txt", "new.txt"}
+
+
+def test_record_codex_writes_prints_but_does_not_journal_an_absent_or_non_utf8_path(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00bad")
+
+    got = run_write_prints.record_codex_writes(tmp_path, RUN, _codex_stream(tmp_path, "gone.txt", "bin.dat"))
+
+    assert got == ["gone.txt", "bin.dat"]
+    assert run_write_prints.read(tmp_path, RUN) == {"gone.txt": None, "bin.dat": kept_work.blob_sha(b"\xff\xfe\x00bad")}
+    assert own_edit_journal.entries(record_dir(tmp_path, RUN)) == {}
+
+
 def test_edit_continuing_from_the_last_print_updates_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _live(monkeypatch, {"run_id": RUN, "session_id": "S1"})
     target = tmp_path / "a.txt"

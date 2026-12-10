@@ -91,3 +91,33 @@ def test_an_empty_delta_identical_to_head_keeps_the_worktree_bytes(world, monkey
     monkeypatch.setattr(git_objects, "read_object", lambda cd, sha: ("blob", HEAD) if sha == empty else None)
     record(RUN, empty)
     assert _overrides(root) == {}
+
+
+def _derive_returns(monkeypatch, image):
+    from coordinator_core.ops.dispatch_emit import own_delta_live
+
+    monkeypatch.setattr(
+        own_delta_live, "derive_own_delta",
+        lambda root, run, paths: {PATH: own_delta_live.OwnDelta(PATH, image, own_delta_live.SOURCE_JOURNAL)},
+    )
+
+
+def test_a_derived_own_image_newer_than_the_recorded_blob_is_the_overlay(world, monkeypatch) -> None:
+    root, record = world
+    record(RUN, OWN_BLOB)
+    newer = b"A = 1\nOWN = 22\nB = 4\nC = 5\n"
+    _derive_returns(monkeypatch, newer)
+    assert _overrides(root) == {PATH: newer}
+
+
+def test_no_derived_image_falls_back_to_the_recorded_blob(world, monkeypatch) -> None:
+    root, record = world
+    record(RUN, OWN_BLOB)
+    _derive_returns(monkeypatch, None)
+    assert _overrides(root) == {PATH: OWN_BYTES}
+
+
+def test_a_derived_image_equal_to_head_does_not_override_the_worktree(world, monkeypatch) -> None:
+    root, _record = world
+    _derive_returns(monkeypatch, HEAD)
+    assert _overrides(root) == {}

@@ -162,9 +162,10 @@ from coordinator_core.percolate.prune_dead_registrations import (
     resolve_registry_map,
     strip_payload_prefix,
 )
+from coordinator_core.hooks import oss_operative_strings as _oss
 from coordinator_core.percolate import guard_cache
 from coordinator_core.percolate.protect import mask_protected_literals, mask_spans
-from coordinator_core.percolate.wire_literals import spans_for
+from coordinator_core.percolate.wire_literals import _server_needles, sites_for_path, spans_for
 from coordinator_core.percolate.rewrite_basename import RenameManifest
 from coordinator_core.percolate.surface import STRUCTURAL_NEVER_PUBLISHED_PREFIXES, iter_surface_files
 from coordinator_core.wire_paths import rel_id
@@ -459,6 +460,10 @@ def check_no_residual_pattern(
             continue
         if not path_scoped and clean_memo.known_clean(data):
             continue
+        # Masked-clean verdict: spans_for depends on the path, the server needles, the sibling repo names and the wire sites.
+        wire_salt = repr((rel, _server_needles(), sites_for_path(rel), tuple(_oss.SIBLING_REPO_NAMES))) if rel.endswith('.py') and not path_scoped else ''
+        if wire_salt and not path_scoped and clean_memo.known_clean(data, wire_salt):
+            continue
         content = guard_cache.read_text(path, data)
         if (
             not pattern.search(content)
@@ -477,8 +482,11 @@ def check_no_residual_pattern(
                 '' if line_allow_marker in line else line for line in masked_content.split('\n')
             )
         if not pattern.search(masked_content):
-            if not path_scoped and not wire_spans:
-                clean_memo.record_clean(data)
+            if not path_scoped:
+                if not wire_spans:
+                    clean_memo.record_clean(data)
+                elif wire_salt:
+                    clean_memo.record_clean(data, wire_salt)
         else:
             content_hits.append(rel)
             remaining_budget = _RESIDUAL_PATTERN_MAX_TOTAL_DETAIL_HITS - detail_hits_used

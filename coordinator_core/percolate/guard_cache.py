@@ -208,8 +208,13 @@ class CleanMemo:
         self._rule_key = hashlib.blake2b(f"{name}\0{rule}".encode("utf-8"), digest_size=16).hexdigest()
         self._known_at_start: "dict[str, bool]" = {}
 
-    def _key(self, data: bytes) -> str:
-        return hashlib.blake2b(data, digest_size=16).hexdigest()
+    def _key(self, data: bytes, salt: str = "") -> str:
+        if not salt:
+            return hashlib.blake2b(data, digest_size=16).hexdigest()
+        digest = hashlib.blake2b(digest_size=16)
+        digest.update(b"salted\0" + salt.encode("utf-8") + b"\0")
+        digest.update(data)
+        return digest.hexdigest()
 
     def rule_has_passed(self, scope: str = "") -> bool:
         """This rule passed over this row's whole destination tree before, so every file this round left
@@ -241,11 +246,12 @@ class CleanMemo:
         except OSError:
             pass
 
-    def known_clean(self, data: bytes) -> bool:
-        return self._key(data) in self._known
+    def known_clean(self, data: bytes, salt: str = "") -> bool:
+        """`salt` folds in what the verdict depends on besides the bytes (e.g. the rel path)."""
+        return self._key(data, salt) in self._known
 
-    def record_clean(self, data: bytes) -> None:
-        key = self._key(data)
+    def record_clean(self, data: bytes, salt: str = "") -> None:
+        key = self._key(data, salt)
         if key not in self._known:
             self._known.add(key)
             self._new.append(key)

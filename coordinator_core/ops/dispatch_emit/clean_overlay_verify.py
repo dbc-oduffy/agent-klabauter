@@ -4278,16 +4278,22 @@ def _delta_blocks_in_worktree(root: Path, path: str, head: bytes, delta: bytes, 
 
 
 def _recorded_delta_bytes(root: Path, run_id: str, path: str, head: bytes) -> Optional[bytes]:
-    """The bytes of the blob the run chain's `withheld-own-delta.json` records for `path` (HEAD plus only the run's
-    own change; the run's own record wins over a `resumed_from` predecessor's); None when no record names it, the
+    """The run's own image of `path` (HEAD plus only the run's own change): `derive_own_delta` over the live tree
+    first, else the bytes of the blob the run chain's `withheld-own-delta.json` records for it (the run's own
+    record wins over a `resumed_from` predecessor's); None when neither names it, the
     blob is unreadable, or a block of it is absent from the worktree bytes (stale against `head`). The
     fallback for a peer-shared path whose blocks cannot be split. Never raises."""
     try:
         from coordinator_core.git.git_dir import resolve_git_common_dir
         from coordinator_core.git.git_objects import read_object
+        from coordinator_core.ops.dispatch_emit import own_delta_live
         from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
         from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
 
+        derived = own_delta_live.derive_own_delta(root, run_id, [path]).get(own_delta_live._norm(path))
+        if derived is not None and derived.image is not None and derived.image != head:
+            print(f"[clean-export] advisory: {path} peer hunks cannot be split; verified as HEAD plus the run's own delta derived from the live tree ({derived.source})", file=sys.stderr)
+            return derived.image
         chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
         blob = next((b for b in (recorded_own_delta(root, name).get(path) for name in chain) if b), None)
         if not blob:

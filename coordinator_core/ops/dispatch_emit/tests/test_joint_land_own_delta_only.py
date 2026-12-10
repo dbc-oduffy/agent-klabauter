@@ -1,4 +1,5 @@
-"""A joint land composes a shared path from per-run own deltas only, never from a run's worktree print."""
+"""A joint land composes a shared path from per-run own deltas only, never from a run's worktree print; a delta is
+derived at use from the journal and live tree, the recorded blob a fallback."""
 
 from __future__ import annotations
 
@@ -168,3 +169,56 @@ def test_joint_needs_ignores_a_name_no_own_delta_defines(repo):
     _halt(repo, B, {"b.py": "b1\n"}, {"b.py": "b1\n"}, {"b.py": "b1\n"})
 
     assert co_tenant_cycle.joint_needs(repo, A, [A, B]) == ()
+
+
+def test_a_post_halt_worktree_write_lands_with_the_post_write_blob(repo):
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    _a, _b, both = _shared_pair(repo)
+    own_edit_journal.append(record_dir(repo, A), SHARED, "edit", "line1", "A-ONE")
+    own_edit_journal.append(record_dir(repo, A), SHARED, "edit", "line2", "A-TWO")
+    _put(repo, SHARED, _edit(_edit(both, 4, "FOREIGN"), 2, "A-TWO"))
+
+    reply = joint.land_now(repo, repo, {"joint": [A, B]})
+
+    assert reply["committed"] is True, reply
+    committed = _git(repo, "show", f"HEAD:{SHARED}").replace("\r\n", "\n")
+    assert committed == _edit(both, 2, "A-TWO")
+    assert "FOREIGN" not in committed
+
+
+def test_own_deltas_prefers_derived_bytes_over_the_recorded_blob_and_falls_back_to_it(repo):
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    _a, _b, both = _shared_pair(repo)
+    recorded = joint._own_deltas(repo, A)
+    assert set(recorded) == {"a.py", SHARED}
+    own_edit_journal.append(record_dir(repo, A), "a.py", "write", "", "a2\n")
+    _put(repo, "a.py", "a2\n")
+
+    deltas = joint._own_deltas(repo, A)
+
+    common = resolve_git_common_dir(repo)
+    assert read_object(common, deltas["a.py"])[1] == b"a2\n"
+    assert deltas[SHARED] == recorded[SHARED]
+    assert deltas["a.py"] != recorded["a.py"]
+
+
+def test_a_base_absent_path_the_run_names_is_its_own_whole_image_with_no_recorded_blob(repo):
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+
+    _shared_pair(repo)
+    rd = record_dir(repo, A)
+    manifest = json.loads((rd / "manifest.json").read_text(encoding="utf-8"))
+    manifest["write_baseline"]["fresh.py"] = None
+    (rd / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    _put(repo, "fresh.py", "fresh\n")
+    _put(repo, "peer_new.py", "peer\n")
+
+    deltas = joint._own_deltas(repo, A)
+
+    assert read_object(resolve_git_common_dir(repo), deltas["fresh.py"])[1] == b"fresh\n"
+    assert "peer_new.py" not in deltas

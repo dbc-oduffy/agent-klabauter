@@ -39,8 +39,17 @@ class MeasuredRevRefused(ValueError):
     to a ref or the index."""
 
 
+_LITERAL_PATHSPEC = ":(literal)"
+
+
+def _unwrap_literal(raw: str) -> str:
+    """`raw` without git's `:(literal)` pathspec prefix: the path it names, glob characters taken as literal."""
+    text = str(raw)
+    return text[len(_LITERAL_PATHSPEC):] if text.startswith(_LITERAL_PATHSPEC) else text
+
+
 def _normalise(raw: str) -> str:
-    rel = str(raw).replace("\\", "/")
+    rel = _unwrap_literal(raw).replace("\\", "/")
     parts = rel.split("/")
     if not rel or rel.startswith("/") or (len(rel) > 1 and rel[1] == ":") or ".." in parts or "" in parts or "." in parts:
         raise MeasuredRevRefused(f"{raw!r} is not a repo-relative file path")
@@ -285,7 +294,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     base = head_sha(root, fresh=True)
     if base is None:
         raise MeasuredRevRefused("no HEAD commit to measure against")
-    declared = _run_landing_paths(root, run_id)
+    declared = [_unwrap_literal(d) for d in _run_landing_paths(root, run_id)]
     kept_paths, dropped_git = _partition_git_paths(paths)
     if dropped_git:
         print(f"measured_rev advisory: dropped .git path(s) from the measured set: {', '.join(dropped_git)}", file=sys.stderr)

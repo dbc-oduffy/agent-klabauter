@@ -224,14 +224,22 @@ def read_fanout(script: str) -> dict[str, Any] | None:
 
 GROUP_MEMBER_RESULT_JS = """\
 function _memberResult(text, id) {
-  const lines = String(text == null ? '' : text).split('\\n');
+  const lines = String(text == null ? '' : text).split(/\\r?\\n/);
   const esc = id.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
   const re = new RegExp('(?:^|[^\\\\w.\\\\-/])[*_`]*' + esc + '[*_`]*\\\\s*:[*_`\\\\s]*(DONE|PARTIAL|BLOCKED)(?![\\\\w-])[*_`]*(.*)$', 'i');
   for (let i = lines.length - 1; i >= 0; i--) {
     const m = re.exec(lines[i]);
     if (m) return (m[1].toUpperCase() + ': ' + m[2].trim()).trim();
   }
-  return null;
+  const st = /^[\\s>*_`-]*(DONE|PARTIAL|BLOCKED)(?:_WITH_CONCERNS)?[*_`]*\\s*:[*_`\\s]*(.*)$/i;
+  const named = new RegExp('(?:^|[^\\\\w-])' + esc + '(?![\\\\w-])', 'i');
+  const found = [];
+  for (const line of lines) {
+    const m = st.exec(line);
+    if (m) found.push([m[1].toUpperCase() + ': ' + m[2].trim(), named.test(m[2])]);
+  }
+  for (let i = found.length - 1; i >= 0; i--) if (found[i][1]) return found[i][0].trim();
+  return found.length === 1 ? found[0][0].trim() : null;
 }
 """
 
