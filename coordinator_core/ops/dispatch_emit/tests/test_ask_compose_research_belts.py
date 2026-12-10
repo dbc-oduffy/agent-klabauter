@@ -491,7 +491,7 @@ def test_first_fire_or_changed_sizing_still_runs_the_belt(monkeypatch: pytest.Mo
 _OPEN_KEYS = ("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
 
 
-def _seed_open_commissions_halt(*, answered: tuple[str, ...]):
+def _seed_open_commissions_halt(*, answered: tuple[str, ...], marker: dict | None | str = "open"):
     """A predecessor that halted on open commissions G1 and D2: pre-planning found material, issued.json, answers for `answered` keys."""
 
     def seed(run_dir: Path) -> None:
@@ -500,11 +500,15 @@ def _seed_open_commissions_halt(*, answered: tuple[str, ...]):
         (pre / "research-found-material.json").write_text(
             json.dumps({"findings": [], "thin_corpus": [], "sizing": "state/sizings/s.yaml"}), encoding="utf-8"
         )
-        (run_dir / "halted.json").write_text(
-            json.dumps({"status": "halted", "halted": "refusal",
-                        "reason": "stage refused: research belt commissions still need answers (alpha-plug/G1 alpha-plug/D2)"}),
-            encoding="utf-8",
-        )
+        if marker == "open":
+            doc = {"status": "halted", "halted": "refusal",
+                   "reason": "stage refused: research belt commissions still need answers (alpha-plug/G1 alpha-plug/D2)"}
+        else:
+            doc = marker
+        if doc is not None:
+            (run_dir / "halted.json").write_text(json.dumps(doc), encoding="utf-8")
+        else:
+            (run_dir / "run-stage.json").write_text(json.dumps({"stage": "minted"}), encoding="utf-8")
         leg = run_dir / "pre-planning" / "research-leg"
         (leg / "by-question").mkdir(parents=True)
         (leg / "issued.json").write_text(json.dumps(dict(zip(("alpha-plug/G1", "alpha-plug/D2"), _OPEN_KEYS))), encoding="utf-8")
@@ -524,4 +528,23 @@ def test_refusal_halt_with_every_commission_answered_skips_the_belt(monkeypatch:
 
 def test_refusal_halt_with_a_commission_unanswered_still_runs_the_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     script = _refire_script(monkeypatch, tmp_path, found_sizing=None, seed=_seed_open_commissions_halt(answered=_OPEN_KEYS[:1]))
+    assert "spawn:!(true||" not in _pre_cond(script)
+
+
+def test_a_rearmed_predecessor_with_no_halted_marker_and_every_commission_answered_skips_the_belt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = _refire_script(monkeypatch, tmp_path, found_sizing=None, seed=_seed_open_commissions_halt(answered=_OPEN_KEYS, marker=None))
+    assert "spawn:!(true||" in _pre_cond(script)
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"status": "superseded", "halted": "refusal", "reason": "research belt commissions still need answers"},
+        {"status": "halted", "halted": "refusal", "reason": "stage refused: boom"},
+    ],
+)
+def test_an_incompatible_halted_marker_still_runs_the_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: dict) -> None:
+    script = _refire_script(monkeypatch, tmp_path, found_sizing=None, seed=_seed_open_commissions_halt(answered=_OPEN_KEYS, marker=marker))
     assert "spawn:!(true||" not in _pre_cond(script)

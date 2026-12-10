@@ -142,7 +142,18 @@ def test_a_run_that_is_neither_halted_nor_landed_is_still_refused(tmp_path: Path
     out = _call(root, run_id=RUN, path=HELD, reason="r")
 
     assert out["ok"] is False and "neither halted nor landed" in out["error"]
+    assert f'dropped=["{HELD}"]' in out["error"] and "dispatch.record_halted_run_landed" in out["error"]
     assert _marker(root) == before
+
+
+def test_a_markerless_run_is_refused_without_the_landing_hint(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    (record_dir(root, RUN) / "halted.json").unlink()
+
+    out = _call(root, run_id=RUN, path=HELD, reason="r")
+
+    assert out["ok"] is False and "neither halted nor landed" in out["error"]
+    assert "dropped=" not in out["error"] and "record_halted_run_landed" not in out["error"]
 
 
 def test_a_run_with_no_marker_and_a_staged_stage_is_refused(tmp_path: Path) -> None:

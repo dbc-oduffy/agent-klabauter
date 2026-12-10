@@ -32,7 +32,7 @@ import json
 import os
 import re
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
@@ -1831,6 +1831,36 @@ def read_run_baton(repo_root: Path, run_id: str) -> str | None:
 #: `last_activity_at` and (once staged) `steps_planned`.
 RUN_STAGE_FILE = "run-stage.json"
 RUN_STAGES = ("minted", "staged", "halted", "landed")
+
+_RUN_STAGE_LOCKS: dict[str, "threading.RLock"] = {}
+_RUN_STAGE_LOCKS_GUARD = threading.Lock()
+
+
+def _locks_run_stage(
+    record_of: Callable[..., Path] = lambda record_path, *_a, **_k: record_path,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Hold the record dir's in-process lock across the wrapped run-stage read-modify-write; `record_of`
+    maps the call's arguments to the record dir (default: the first argument).
+    invariant: `touch_run_activity_deferred` writes from a daemon thread; unlocked, its stale read overwrites a
+    concurrent writer's field (a recorded driver, a stage) in the same warm process."""
+
+    def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def locked(*args: Any, **kwargs: Any) -> Any:
+            try:
+                key = os.path.abspath(str(record_of(*args, **kwargs)))
+            except ValueError:
+                return fn(*args, **kwargs)
+            with _RUN_STAGE_LOCKS_GUARD:
+                lock = _RUN_STAGE_LOCKS.setdefault(key, threading.RLock())
+            with lock:
+                return fn(*args, **kwargs)
+
+        return locked
+
+    return wrap
+
+
 #: Moment a same-id resume re-armed the run wall; absent on a run never resumed. The reaper measures
 #: the wall from it, falling back to `started_at`, which stays provenance.
 WALL_START_FIELD = "wall_started_at"
@@ -1885,6 +1915,7 @@ def _wall_timeout_halted(record_path: Path) -> bool:
     return bool(marker) and marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") == "wall_timeout"
 
 
+@_locks_run_stage()
 def write_run_stage_at(
     record_path: Path, stage: str, *, steps_planned: int | None = None, now: str | None = None,
     warp_run: str | None = None, session_id: str | None = None, rag_use: dict[str, Any] | None = None,
@@ -1949,6 +1980,7 @@ PHASE_FIELD = "phase"
 RUN_PHASES = ("executing", "plan-author", "review")
 
 
+@_locks_run_stage()
 def stamp_run_phase_at(record_path: Path, phase: str, *, now: str | None = None) -> bool:
     """Set `phase` (one of `RUN_PHASES`) on `<record_path>/run-stage.json` and advance `last_activity_at`.
     True when it wrote. False for an unknown phase, an absent, malformed, stage-less or terminal
@@ -1986,6 +2018,7 @@ def stamp_agent_dispatch_at(record_path: Path, phase: str = "") -> bool:
         return False
 
 
+@_locks_run_stage()
 def touch_run_activity(record_path: Path, *, now: "datetime | None" = None) -> bool:
     """Advance `<record_path>/run-stage.json`'s `last_activity_at` only, at most once per `HEARTBEAT_MIN_S`.
 
@@ -2063,6 +2096,7 @@ def touch_run_activity_deferred(record_path: Path) -> "threading.Thread | None":
 PLAN_STARTED_FIELD = "plan_started_at"
 
 
+@_locks_run_stage()
 def stamp_plan_phase_at(record_path: Path, *, now: str | None = None) -> bool:
     """Record that the run's Workflow began its plan stage: set `plan_started_at` (first stamp wins)
     and advance `last_activity_at` on a `minted` run-stage record; `stage` stays `minted`. True when
@@ -2092,6 +2126,7 @@ def stamp_plan_phase(repo_root: Path, run_id: str) -> bool:
         return False
 
 
+@_locks_run_stage()
 def adopt_run_stage_at(record_path: Path, session_id: str, *, now: str | None = None) -> Path:
     """Rewrite `<record_path>/run-stage.json`'s `session_id` to `session_id`, appending the prior one to
     `adopted_from`; `started_at`, `stage` and `steps_planned` stay. Raises ValueError when the file is
@@ -2113,6 +2148,7 @@ def adopt_run_stage_at(record_path: Path, session_id: str, *, now: str | None = 
     return path
 
 
+@_locks_run_stage()
 def record_driver_session_at(record_path: Path, session_id: str) -> Path:
     """Append `session_id` to `<record_path>/run-stage.json`'s `driver_session_ids` (once); every other field
     stays. The stall detector reads these sessions for liveness beside `session_id`. Raises ValueError when
@@ -2145,6 +2181,7 @@ def read_run_stage(repo_root: Path, run_id: str) -> dict[str, Any] | None:
         return None
 
 
+@_locks_run_stage(lambda repo_root, run_id, *_a, **_k: record_dir(repo_root, run_id))
 def stamp_run_fire(
     repo_root: Path, run_id: str, fire_id: str, registration_generation: str | None = None,
 ) -> bool:

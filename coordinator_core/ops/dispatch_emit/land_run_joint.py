@@ -404,7 +404,7 @@ def _pytest_in(root: Path, dest: Path, slug: str, seeds: list) -> subprocess.Com
 
     holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, slug)
     try:
-        return cov._run_pytest_retrying(cov._pytest_argv(root, dest, basetemp, seeds), dest, cov._pytest_env(tmp, dest, seeds))
+        return cov._run_pytest_retrying(cov._pytest_argv(root, dest, basetemp, seeds), dest, cov._pytest_env(tmp, dest, seeds, root=root))
     finally:
         shutil.rmtree(holder, ignore_errors=True)
 

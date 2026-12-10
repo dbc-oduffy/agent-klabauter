@@ -342,6 +342,21 @@ def test_a_plugin_with_skills_and_commands_verifies_when_grok_loads_both(tmp_pat
     assert len([s for s in view["skills"] if s["source"]["plugin_name"] == "coord-demo"]) == 3
 
 
+def test_a_command_sharing_a_skills_name_is_counted_once(tmp_path: Path) -> None:
+    src, installed = tmp_path / "src", tmp_path / "installed"
+    for n in ("alpha", "beta"):
+        (src / "skills" / n).mkdir(parents=True)
+        (src / "skills" / n / "SKILL.md").write_text(f"---\nname: {n}\n---\nbody\n")
+    (src / "commands").mkdir()
+    (src / "commands" / "alpha.md").write_text("---\ndescription: alpha\n---\nbody\n")
+    installed.mkdir()
+    view = {
+        "plugins": [{"name": "coord-demo", "enabled": True, "trusted": True, "path": str(installed)}],
+        "skills": [{"name": n, "source": {"plugin_name": "coord-demo"}} for n in ("alpha", "beta")],
+    }
+    assert hig._native_fault(view, "coord-demo", installed, src) is None
+
+
 def test_a_grok_that_loads_fewer_than_skills_plus_commands_is_a_fault(tmp_path: Path) -> None:
     fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
     _reconcile(tmp_path, fake, src)

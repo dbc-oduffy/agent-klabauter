@@ -180,6 +180,29 @@ def _pnpm_exec_form(argv: List[str], cwd: Any) -> Optional[List[str]]:
     return _force_non_interactive(["pnpm", "exec"] + tokens + extras, kind)
 
 
+def _opaque_script_vitest_form(argv: List[str], targets: List[str], cwd: Any) -> Optional[List[str]]:
+    """`<pm> exec vitest run` for a package script whose body names no runner (a wrapper that ignores file
+    arguments) in a repo that depends on vitest, else None. Playwright specs under an `e2e` directory opt out."""
+    name = _script_name(argv)
+    if name is None or not targets:
+        return None
+    root = Path(cwd)
+    body = _package_scripts(root).get(name)
+    if body is None or re.search(r"\b(vitest|jest|playwright)\b", body):
+        return None
+    if any("e2e" in re.split(r"[\\/]", t) for t in targets):
+        return None
+    try:
+        data = json.loads((root / "package.json").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    if not any(isinstance(data.get(k), dict) and "vitest" in data[k] for k in ("dependencies", "devDependencies")):
+        return None
+    manager = _tool_of(argv[0])
+    prefix = {"npm": ["npm", "exec", "--"], "pnpm": ["pnpm", "exec"], "yarn": ["yarn", "exec"]}[manager]
+    return [*prefix, "vitest", "run"]
+
+
 def run(argv: List[str], targets: List[str], cwd: Any, budget_s: float) -> Dict[str, Any]:
     """Run the declared `argv` on `targets` in `cwd` within `budget_s`; returns `{rc, stdout, stderr, argv}`.
 
@@ -187,7 +210,8 @@ def run(argv: List[str], targets: List[str], cwd: Any, budget_s: float) -> Dict[
     targets after `--`. `argv[0]` is resolved with `shutil.which` (Windows `.cmd` shims); a missing binary is
     rc 127 and a timeout is rc 124 (the whole process group is killed on posix).
     """
-    full = _pnpm_exec_form(argv, cwd) or list(argv)
+    scoped = _opaque_script_vitest_form(argv, targets, cwd)
+    full = scoped or _pnpm_exec_form(argv, cwd) or list(argv)
     if targets:
         if _script_name(full) is not None and "--" not in full:
             full.append("--")

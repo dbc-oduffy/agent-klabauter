@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.codex_runner import review
 from coordinator_core.codex_runner import workflow as agents
+from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS
 from coordinator_core.ops.workflow_fire import headless_agents
 from typing import TYPE_CHECKING
 
@@ -227,7 +228,17 @@ def test_claude_alternate_structured_output(tmp_path: Path, monkeypatch: pytest.
     assert agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude") == {"ok": True}
 
 
+_RAG_ENTRY = {"type": "stdio", "command": "/opt/rag/project-rag-mcp", "args": []}
+
+
+def _seed_user_mcp_servers(servers: dict) -> None:
+    from coordinator_core._settings_home import home_dir
+
+    (home_dir() / ".claude.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
 def _claude_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str) -> list[str]:
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY, "gemini-notebook-mcp": {"type": "stdio", "command": "nlm"}})
     script = tmp_path / "fake-agent.py"
     script.write_text("import json,sys\nsys.stdin.read()\nprint(json.dumps({'is_error':False,'result':'ok'}))\n")
     seen: list[list[str]] = []
@@ -250,6 +261,27 @@ def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: P
     assert "mcp__project-rag__project_symbol" in granted
     assert "mcp__project-rag__project_semantic_search" in granted
     assert tuple(t for t in granted if t.startswith("mcp__")) == headless_agents.CLAUDE_WORKER_RAG_TOOLS
+
+
+def test_claude_worker_loads_only_the_servers_its_grant_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = _claude_argv(tmp_path, monkeypatch, "claude")
+    assert "--strict-mcp-config" in argv
+    config = Path(argv[argv.index("--mcp-config") + 1])
+    assert config == (tmp_path / "agent" / "mcp.json").resolve()
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "mcpServers": {"project-rag": {**_RAG_ENTRY, "timeout": EXAMPLE_RETRIEVAL_REPO_MCP_TOOL_TIMEOUT_MS}}}
+    assert argv.index("--mcp-config") > argv.index("--allowedTools") + len(headless_agents.CLAUDE_WORKER_RAG_TOOLS)
+
+
+def test_claude_worker_without_a_server_entry_is_refused_before_any_spawn(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_user_mcp_servers({"gemini-notebook-mcp": {"type": "stdio", "command": "nlm"}})
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+    spawned: list = []
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    with pytest.raises(headless_agents.AgentFailed, match="project-rag"):
+        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
+    assert spawned == [] and not (tmp_path / "agent" / "mcp.json").exists()
 
 
 def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:

@@ -4173,21 +4173,18 @@ def _mark_unmarked_run_halted(root: Path, run_id: str, sizing_rel: str, session_
         pass
 
 
-def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> dict:
+def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str], script_rel: str) -> dict:
     """`{"fire_args": ...}` handing the stored resume script a run token, else `{}`.
 
-    The stored script is composed with `script_path` `<RUN_DIR_ROOT>/<run_id>.workflow.mjs` (not the
-    stored file's path), and its commit leg presents that path to `run_token.admits`, so the token
-    binds to it. A mint that cannot bind returns `{}`: the run hands its commit back, as before."""
+    The stored script is composed with its own repo-relative path (`script_rel`, the record dir's
+    resume script) as `script_path`, and its commit leg presents that path to `run_token.admits` and
+    `land_run`, so the token binds to it. A mint that cannot bind returns `{}`: the run hands its
+    commit back, as before."""
     from coordinator_core.ops.dispatch_emit import run_token
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     state, token = _write_leg(
         "run_token.mint",
-        lambda: run_token.mint(
-            root, run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs", session_id=session_id, sizing_rel=sizing_rel,
-            carry_prior=True,
-        ),
+        lambda: run_token.bind_resume_token(root, run_id, script_rel, session_id=session_id, sizing_rel=sizing_rel),
         gated=True,
     )
     if state == "detached":
@@ -4196,6 +4193,8 @@ def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Opti
         if isinstance(token, (OSError, ValueError)):
             return {}
         raise token
+    if token is None:
+        return {}
     return {"fire_args": {"repoRoot": root.as_posix(), "runToken": token}}
 
 
@@ -4204,22 +4203,19 @@ def _ensure_launcher_run_token(root: Path, run_id: str, sizing_rel: str, session
 
     The child emit escrows one; a launcher whose child emit was deferred, or a `launch` that
     escrowed nothing, would start a run whose commit presents a spent or absent token. An
-    escrowed live token is left alone; otherwise one is minted for the commit leg's script path
-    (`carry_prior` keeps a token a running script holds) and escrowed. A mint that cannot bind
+    escrowed token live for the resume script the launcher's child runs is left alone; otherwise
+    `bind_resume_token` mints one bound to that script (`carry_prior` keeps a token a running script
+    holds) and escrows it. A mint that cannot bind
     leaves the run handing its commit back, as before. The check runs inside the gated write leg: a
     spent read budget still mints, joined for `_SPENT_WINDOW_MINT_JOIN_S`; a stalled box detaches the mint and
     still starts the run."""
-    from coordinator_core.ops.dispatch_emit import run_token
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit import halt_resume_build, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    resume_rel = (record_dir(root, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(root).as_posix()
 
     def ensure() -> None:
-        if run_token.escrowed(root, run_id) is not None:
-            return
-        token = run_token.mint(
-            root, run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",
-            session_id=session_id, sizing_rel=sizing_rel, carry_prior=True,
-        )
-        run_token.escrow(root, run_id, token)
+        run_token.bind_resume_token(root, run_id, resume_rel, session_id=session_id, sizing_rel=sizing_rel)
 
     state, err = _write_leg("run_token.mint", ensure, gated=True, join_s=None if _wait_ms(None) > 0 else _SPENT_WINDOW_MINT_JOIN_S)
     if state == "raised" and not isinstance(err, (OSError, ValueError)):
@@ -4576,7 +4572,7 @@ def _resume_route(
             _mint_resume_parent(root, halted_id)
             return None, {
                 "path": str(script), "run_id": halted_id, "wall_note": _wall_note(root, halted_id),
-                **_resume_fire_args(root, halted_id, sizing_rel, session_id),
+                **_resume_fire_args(root, halted_id, sizing_rel, session_id, script_rel),
             }
         script_missing = refusal is None and on_disk is False
 

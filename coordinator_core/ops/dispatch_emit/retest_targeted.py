@@ -150,6 +150,12 @@ def _run_argv(
             at = argv.index("pytest") + 1
             argv = [*argv[:at], "--basetemp", str(basetemp), *argv[at:]]
             env = scoped_pytest.tmp_env(env, tmp)
+            from coordinator_core.ops.dispatch_emit import repo_gate_env
+
+            try:
+                env = repo_gate_env.gate_env_for(env, Path(cwd), argv[0])
+            except repo_gate_env.RepoGateEnvRefused as exc:
+                raise OSError(f"repo_gate_env_refused: {exc.reason}") from exc
         _LAUNCHED_ARGV.append(shlex.join(argv))
         proc, close = spawn_in_capped_job(
             argv,
@@ -2127,6 +2133,9 @@ def main(
     _LAUNCHED_ARGV.clear()
     _INFRA_SESSIONS.clear()
     _RETRIED.clear()
+    from coordinator_core.ops.dispatch_emit import repo_gate_env
+
+    repo_gate_env.clear_cache()
     ap = argparse.ArgumentParser(prog="retest_targeted")
     source = ap.add_mutually_exclusive_group(required=True)
     source.add_argument("--from-task-output")

@@ -34,6 +34,7 @@ from coordinator_core import run_scratch, temp_layout
 from coordinator_core.git.run import _git_exe, run_git
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import repo_gate_env
 from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 from coordinator_core.ops.dispatch_emit.test_count_citation import (
     CAUSE_EMPTY_ARGV,
@@ -2386,15 +2387,18 @@ def _mirror_env(env: dict, dest: Path) -> dict:
     return out
 
 
-def _pytest_env(tmp: Path, dest: Path, selection: Sequence[str]) -> dict:
+def _pytest_env(tmp: Path, dest: Path, selection: Sequence[str], *, root: Optional[Path] = None) -> dict:
     """The mirror env of a pytest child: depth-stamped and per-run tmp. `OSError` naming the refusal when the
-    nesting depth or a selection that collects the calling test forbids the spawn."""
+    nesting depth or a selection that collects the calling test forbids the spawn. With `root` (the live repo)
+    the repo's declared gate env is applied last; `RepoGateEnvRefused` propagates."""
     refusal = spawn_depth.refusal_for_spawn(os.environ) or spawn_depth.selection_includes_spawner(
         selection, os.environ, str(dest)
     )
     if refusal:
         raise OSError(refusal)
     env = _mirror_env(spawn_depth.child_env(scoped_pytest.tmp_env(os.environ, tmp)), dest)
+    if root is not None:
+        env = repo_gate_env.gate_env_for(env, root, _gate_python(root))
     return {**env, **_child_scratch_pins(tmp)}
 
 
@@ -2583,7 +2587,8 @@ def run_in_export(
     if named and (extra := own_recorded_overrides(root, run_id, set(named))):
         overrides = {**extra, **(overrides or {})}
     with clean_export(root, run_id, paths, argv=argv, overrides=overrides) as dest:
-        return _run(list(argv), dest, None, env=_mirror_env(dict(os.environ), dest), stall_s=export_run_stall_s())
+        env = repo_gate_env.gate_env_for(_mirror_env(dict(os.environ), dest), root, str(argv[0]))
+        return _run(list(argv), dest, None, env=env, stall_s=export_run_stall_s())
 
 
 def _is_test_path(rel: str) -> bool:
@@ -2685,9 +2690,9 @@ def _collection_failing_at_base(
         run_holder, basetemp, tmp = _claim_run_dirs(root, f"{run_id}-base")
         ran = _run(
             _pytest_argv(root, dest, basetemp, paths), dest, None, stall_s=PYTEST_STALL_S,
-            env=_pytest_env(tmp, dest, paths),
+            env=_pytest_env(tmp, dest, paths, root=root),
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, repo_gate_env.RepoGateEnvRefused):
         return frozenset()
     finally:
         if run_holder is not None:
@@ -2847,9 +2852,9 @@ def _base_failing_body(
         run_holder, basetemp, tmp = _claim_run_dirs(root, f"{run_id}-base")
         ran = _run(
             _pytest_argv(root, dest, basetemp, ids), dest, None, stall_s=PYTEST_STALL_S,
-            env=_pytest_env(tmp, dest, ids),
+            env=_pytest_env(tmp, dest, ids, root=root),
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, repo_gate_env.RepoGateEnvRefused):
         return frozenset()
     finally:
         if run_holder is not None:
@@ -3181,7 +3186,7 @@ def _real_tree_verdict(
     run_holder, basetemp, tmp = _claim_run_dirs(root, run_id)
     try:
         argv = _pytest_argv(root, root, basetemp, seeds, marker)
-        ran = _run_pytest_retrying(argv, root, _pytest_env(tmp, root, seeds))
+        ran = _run_pytest_retrying(argv, root, _pytest_env(tmp, root, seeds, root=root))
         text = ran.stdout + ran.stderr
         if not completed_a_test(text):
             return None
@@ -3310,7 +3315,7 @@ def _verify_seeds(
             run_seeds = narrow_touched_tests(root, dest, base_sha, sha, seeds, touched)
             run_holder, basetemp, tmp = _claim_run_dirs(root, run_id)
             run_dirs.append(run_holder)
-            env = _pytest_env(tmp, dest, [*run_seeds, *extras])
+            env = _pytest_env(tmp, dest, [*run_seeds, *extras], root=root)
             shard_note = ""
             shard: Optional[subprocess.CompletedProcess] = None
             with leg("pytest"):

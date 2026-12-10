@@ -176,8 +176,9 @@ def printed_blobs(record_dir: Path) -> dict:
 
 def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
     """`{run id: record dir}` of the most recent other runs (`stranded_sibling.recent_run_dirs` bounds
-    them) plus the halted runs holding hunks of `path`."""
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner, stranded_sibling
+    them) plus the halted runs holding hunks of `path`, less each peer that landed or whose recorded delta
+    for `path` is already in HEAD (`hunk_provenance._co_owner_live`); a peer whose liveness cannot be read stays."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, hunk_provenance, stranded_sibling
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
     from coordinator_core.git import call_io_scope
@@ -193,7 +194,15 @@ def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
                 dirs.setdefault(name, base / name)
     except Exception:  # noqa: BLE001 -- no halted attribution: the recent runs stand
         pass
-    return dirs
+    live: dict = {}
+    for name, rdir in dirs.items():
+        try:
+            if not hunk_provenance._co_owner_live(Path(root), name, path):
+                continue
+        except Exception:  # noqa: BLE001 -- unreadable landing evidence keeps the peer
+            pass
+        live[name] = rdir
+    return live
 
 
 def _peer_owners(root: Path, common: Path, run_id: str, path: str, head_keys: list, dirs: Optional[dict] = None) -> dict:

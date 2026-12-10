@@ -11,13 +11,14 @@ from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import (
     HALTED_ID, PLAN_REL, SIZING_REL, STORED_REL, _hso, _payload, _repo, seams,  # noqa: F401 (seams is a fixture)
 )
-from coordinator_core.ops.dispatch_emit import run_token
+from coordinator_core.ops.dispatch_emit import halt_resume_build, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
 from pathlib import Path
 import pytest
 
 COMMIT_LEG_SCRIPT = f"{RUN_DIR_ROOT}/{HALTED_ID}.workflow.mjs"
+LAUNCHER_COMMIT_SCRIPT = f"{RECORD_DIR_ROOT}/{HALTED_ID}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
 LANDED = {"sha": "d" * 40, "rows": [], "paths": []}
 
 
@@ -59,7 +60,7 @@ def _launcher_resume(root, escrow_in_launch: bool = False):
     unless `escrow_in_launch`, as a deferred child emit writes none."""
     def launch(r, parent_id, children, session_id):
         if escrow_in_launch:
-            token = run_token.mint(r, HALTED_ID, COMMIT_LEG_SCRIPT, carry_prior=True)
+            token = run_token.mint(r, HALTED_ID, LAUNCHER_COMMIT_SCRIPT, carry_prior=True)
             run_token.escrow(r, HALTED_ID, token)
         return r / "scratch" / "launcher.workflow.mjs"
 
@@ -78,7 +79,7 @@ def _halt_again(root) -> None:
 def test_a_launcher_resume_leaves_a_live_escrowed_token_bound_to_the_commit_leg(tmp_path: Path, seams) -> None:
     root = _repo(tmp_path, record=False)
     token = _launcher_resume(root)
-    assert token is not None and run_token.admits(root, HALTED_ID, token, COMMIT_LEG_SCRIPT)
+    assert token is not None and run_token.admits(root, HALTED_ID, token, LAUNCHER_COMMIT_SCRIPT)
     assert not run_token.admits(root, HALTED_ID, token, "scratch/warp/other.workflow.mjs")
 
 
@@ -93,30 +94,30 @@ def test_a_token_the_launch_already_escrowed_is_left_alone(tmp_path: Path, seams
 def test_a_launcher_refire_after_a_landed_halt_commit_lands_its_second_halt_commit(tmp_path: Path, seams) -> None:
     root = _repo(tmp_path, record=False)
     spent = _launcher_resume(root)
-    assert run_token.redeem(root, HALTED_ID, spent, COMMIT_LEG_SCRIPT)
+    assert run_token.redeem(root, HALTED_ID, spent, LAUNCHER_COMMIT_SCRIPT)
     run_token.consume(root, HALTED_ID, landed=LANDED)
     _halt_again(root)
-    assert not run_token.admits(root, HALTED_ID, spent, COMMIT_LEG_SCRIPT)
+    assert not run_token.admits(root, HALTED_ID, spent, LAUNCHER_COMMIT_SCRIPT)
 
     fresh = _launcher_resume(root)
     assert fresh is not None and fresh != spent
-    assert run_token.redeem(root, HALTED_ID, fresh, COMMIT_LEG_SCRIPT)
+    assert run_token.redeem(root, HALTED_ID, fresh, LAUNCHER_COMMIT_SCRIPT)
     run_token.consume(root, HALTED_ID, landed=LANDED)
-    assert not run_token.redeem(root, HALTED_ID, fresh, COMMIT_LEG_SCRIPT)
+    assert not run_token.redeem(root, HALTED_ID, fresh, LAUNCHER_COMMIT_SCRIPT)
 
 
 def test_a_stored_script_refire_after_a_landed_halt_commit_lands_its_second_halt_commit(tmp_path: Path, seams) -> None:
     root = _repo(tmp_path)
     _, first = mod._resume_route(root, SIZING_REL, _payload(root), {}, "s1", None)
     spent = first["fire_args"]["runToken"]
-    assert run_token.redeem(root, HALTED_ID, spent, COMMIT_LEG_SCRIPT)
+    assert run_token.redeem(root, HALTED_ID, spent, LAUNCHER_COMMIT_SCRIPT)
     run_token.consume(root, HALTED_ID, landed=LANDED)
     _halt_again(root)
 
     _, second = mod._resume_route(root, SIZING_REL, _payload(root), {}, "s1", None)
     fresh = second["fire_args"]["runToken"]
     assert fresh != spent
-    assert run_token.redeem(root, HALTED_ID, fresh, COMMIT_LEG_SCRIPT)
+    assert run_token.redeem(root, HALTED_ID, fresh, LAUNCHER_COMMIT_SCRIPT)
 
 
 def test_a_stalled_mint_on_a_launcher_resume_detaches_and_still_answers_the_envelope(tmp_path: Path, seams, monkeypatch: pytest.MonkeyPatch) -> None:

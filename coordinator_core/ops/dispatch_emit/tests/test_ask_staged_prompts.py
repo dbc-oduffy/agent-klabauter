@@ -343,11 +343,11 @@ def test_an_unbalanced_code_fence_line_beside_a_substitution_stays_inline() -> N
 def test_the_default_floor_stages_every_static_body_of_200_bytes_or_more() -> None:
     assert MIN_STAGE_BYTES == 200
     sink: dict[str, str] = {}
-    body = "x" * MIN_STAGE_BYTES
+    body = "x " * (MIN_STAGE_BYTES // 2)
     out = stage_literal_runs(_js_string_literal(body), "p", _stager(sink))
     assert sink == {"p": body} and out == _pointer("p")
     sink = {}
-    short = _js_string_literal("x" * (MIN_STAGE_BYTES - 1))
+    short = _js_string_literal(("x " * MIN_STAGE_BYTES)[: MIN_STAGE_BYTES - 1])
     assert stage_literal_runs(short, "p", _stager(sink)) == short
     assert sink == {}
 
@@ -385,7 +385,7 @@ def test_the_scout_prompt_names_the_ask_file_the_emit_wrote_for_its_source(sourc
 def test_a_long_value_inside_an_object_literal_is_never_staged_but_prose_beside_it_is() -> None:
     sink: dict[str, str] = {}
     stager, _ = ask_staged_prompts.compact_staging(sink, "/r/state/warp/run")
-    prose, path = "p" * 150, "scratch/warp/" + "y" * 100 + ".workflow.mjs"
+    prose, path = "p " * 75, "scratch/warp/" + "y" * 100 + ".workflow.mjs"
     js = f"agent('{prose}' + JSON.stringify({{...P, script_path: P.s ?? '{path}'}}), {{label: 'l'}})"
     out = stage_literal_runs(js, "n", stager, floor=100)
     assert f"'{path}'" in out, "a params value reaches the agent as written, never as a pointer sentence"
@@ -453,5 +453,5 @@ def test_a_lone_pointer_after_an_arrow_or_before_a_closing_brace_needs_no_parent
     prose = "Read the ledger first. Then name every open row in the reply. " * 6
     arrow, _ = _residual(f"const f = (r) => '{prose}' + r.id;")
     assert "=> _readStagedPrompt(" in arrow
-    brace, _ = _residual(f"const o = {{ a: x + '{prose}' }};")
+    brace, _ = _residual(f"if (c) {{ s = x + '{prose}' }}")
     assert "+ _readStagedPrompt(" in brace and "(_readStagedPrompt(" not in brace

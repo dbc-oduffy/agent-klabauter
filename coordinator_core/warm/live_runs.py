@@ -227,6 +227,17 @@ def run_is_live(
     return _live_stage(data, cutoff, repo_root=repo_root, run_id=run_id) is not None
 
 
+def run_workflow_ended(repo_root: Path, run_id: str) -> bool:
+    """True when the run has a readable `run-stage.json` and `run_is_live` rejects it: its workflow
+    is no longer executing (stale activity, dead owner, no token). A missing or unreadable stage
+    record answers False (unknown is not ended)."""
+    repo_root = Path(repo_root)
+    rec = Path(record_homes.home_dir(str(repo_root), "warp")) / run_id / "run-stage.json"
+    if _read_stage(rec) is None:
+        return False
+    return not run_is_live(repo_root, run_id)
+
+
 def run_stage_live(
     repo_root: Path,
     run_id: str,

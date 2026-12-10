@@ -530,7 +530,8 @@ def _native_fault(view: dict, name: str, installed: Path, source: Path) -> Optio
         return f"grok inspect loads {name} from {row.get('path')}, not {installed}"
     loaded = [s for s in view.get("skills") or [] if isinstance(s, dict)
               and isinstance(s.get("source"), dict) and s["source"].get("plugin_name") == name]
-    wanted = len(list(source.glob("skills/*/SKILL.md"))) + len(list(source.glob("commands/*.md")))
+    # invariant: Grok loads one entry per name, so a command and a skill sharing a name count once.
+    wanted = len({p.parent.name for p in source.glob("skills/*/SKILL.md")} | {p.stem for p in source.glob("commands/*.md")})
     if len(loaded) != wanted:
         return f"grok inspect loads {len(loaded)} of {wanted} skills from {name}"
     return None

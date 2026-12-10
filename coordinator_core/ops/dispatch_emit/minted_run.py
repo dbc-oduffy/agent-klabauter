@@ -494,24 +494,12 @@ def emit_pending_reply(run_id: str, action: Optional[str] = ACTION_START) -> dic
 
 
 def _start_token(repo_root: Path, run_id: str, script_rel: str) -> Optional[str]:
-    """The run's escrowed token, else a fresh one bound to ``script_rel`` and escrowed; None when no mint can bind.
-    Trap: the commit leg presents ``script_rel`` to ``run_token.admits``, so the mint binds to the run script path;
-    ``carry_prior`` keeps a token a running script already holds."""
+    """The run's escrowed token while it admits ``script_rel``, else one re-minted bound to it and escrowed
+    (``run_token.bind_resume_token``); None when no mint can bind.
+    Trap: the commit leg presents ``script_rel`` to ``run_token.admits``, so a token bound to another script is rebound."""
     from coordinator_core.ops.dispatch_emit import run_token
 
-    token = run_token.escrowed(repo_root, run_id)
-    if token:
-        return token
-    prior = run_token._read_rec(repo_root, run_id) or {}
-    try:
-        token = run_token.mint(
-            repo_root, run_id, script_rel, session_id=prior.get("session_id"),
-            sizing_rel=prior.get("sizing_rel"), carry_prior=True,
-        )
-    except (OSError, ValueError):
-        return None
-    run_token.escrow(repo_root, run_id, token)
-    return token
+    return run_token.bind_resume_token(repo_root, run_id, script_rel)
 
 
 REFUSAL_STALE_ENGINE = "script-stale-engine"

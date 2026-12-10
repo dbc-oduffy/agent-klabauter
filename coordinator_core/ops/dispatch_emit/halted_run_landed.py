@@ -81,7 +81,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
@@ -432,6 +432,7 @@ def _with_next_action(root: Path, run_id: str, out: dict, reply: Optional[dict] 
     if fires:
         calls = ", then ".join(f"`{call}`" for call in fires)
         out["next_action"] = f"Next step, the only one: call {calls}, once each."
+        out["released"] = fires
     return out
 
 
@@ -2266,7 +2267,107 @@ def _unproved(problem: str, proof: _HandProof) -> dict:
     return {**_refuse(problem), **_proof_echo(None, proof.unwired)}
 
 
-def _record_solo(
+def _dead_successors(root: Path, marker: dict) -> Optional[list]:
+    """The run ids of the refire chain that superseded *marker*'s run, when every one of them is dead; else None.
+
+    A refire close names its ``successor`` in ``superseded_evidence``. A successor is dead when it has no
+    sibling status, no live run token, no halt marker (or a refire-superseded one whose own successor is
+    dead in turn) and no landed or halted run stage: its script never reached a landable state. Any live,
+    halted, resumed, landed or unreadable link, or a close that is not a refire of a halted or resumed run,
+    returns None, so landing the superseded run stays refused.
+    """
+    from coordinator_core.ops.dispatch_emit import ask_contract, ask_fanout_contract as contract, halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
+    from coordinator_core.ops._path_guard import safe_id
+
+    evidence = halted_run._refire_evidence(marker)
+    if evidence is None or evidence.get("prior_status") not in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
+        return None
+    chain: list = []
+    nxt = evidence.get("successor")
+    while nxt is not None:
+        if not isinstance(nxt, str) or not safe_id(nxt) or nxt in chain:
+            return None
+        chain.append(nxt)
+        if (root / contract.status_rel(nxt)).exists() or run_token.is_live(root, nxt):
+            return None
+        try:
+            rd = ask_contract.record_dir(root, nxt)
+        except ValueError:
+            return None
+        held = halted_run._read(rd)
+        try:
+            stage = json.loads((rd / RUN_STAGE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stage = None
+        if isinstance(stage, dict) and stage.get("stage") in ("halted", "landed"):
+            return None
+        if held is None:
+            return chain
+        further = halted_run._refire_evidence(held) if held.get("status") == halted_run.STATUS_SUPERSEDED else None
+        if further is None:
+            return None
+        nxt = further.get("successor")
+    return None
+
+
+def _revive_superseded(record_dir: Path, marker: dict) -> bool:
+    """Restore a refire-superseded *marker* to the status it held before the close (``halted`` or ``resumed``); False when it changed."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    held = halted_run._read(record_dir)
+    evidence = halted_run._refire_evidence(held)
+    if held != marker or evidence is None:
+        return False
+    restored = {k: v for k, v in held.items() if k != halted_run.SUPERSEDED_EVIDENCE_FIELD}
+    restored.update({"status": evidence["prior_status"], halted_run.VOIDED_SUPERSEDE_FIELD: evidence})
+    halted_run._write(record_dir, restored)
+    return True
+
+
+def _retire_successors(root: Path, run_id: str, chain: list, marker: dict) -> list:
+    """Close each dead refire successor of *run_id* as superseded by the landing; the ids it closed.
+
+    A successor already carrying a marker is left as is. Its run token is consumed. Never raises: the landed write stands.
+    """
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, run_token
+
+    at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    sizing = marker.get("sizing_rel") if isinstance(marker.get("sizing_rel"), str) else ""
+    closed: list = []
+    for name in chain:
+        try:
+            rd = ask_contract.record_dir(root, name)
+            if halted_run._read(rd) is not None:
+                continue
+            halted_run._write(rd, {
+                "status": halted_run.STATUS_SUPERSEDED, "halted": name, "sizing_rel": sizing,
+                halted_run.SUPERSEDED_EVIDENCE_FIELD: {
+                    "kind": halted_run.SUPERSEDED_BY_SUCCESSOR, "successor": run_id, "at": at, "kept_credit": False,
+                    "reason": "refire never reached a landable state; its predecessor landed",
+                },
+                halted_run.PATH_DISPOSITIONS_FIELD: {}, "superseded_by": run_id,
+            })
+            halted_run._live_index_drop(rd)
+            try:
+                run_token.consume(root, name)
+            except (OSError, ValueError):
+                pass
+            closed.append(name)
+        except Exception:  # noqa: BLE001 -- the landed write stands
+            continue
+    return closed
+
+
+def _record_solo(root: Path, run_id: str, *args: Any, **kwargs: Any) -> dict:
+    """`_record_solo_run`'s reply, with the `after` successors the landing frees named under `released` and `next_action`."""
+    out = _record_solo_run(root, run_id, *args, **kwargs)
+    return _with_next_action(root, run_id, out) if out.get("ok") else out
+
+
+def _record_solo_run(
     root: Path, run_id: str, shas: list, session_id: Optional[str] = None, in_run: bool = False,
     met_by: Optional[dict] = None, landed_under: Optional[str] = None, foreign: frozenset = frozenset(),
     dropped: frozenset = frozenset(), pending: Optional[dict] = None, proof: _HandProof = _HandProof(),
@@ -2283,6 +2384,7 @@ def _record_solo(
     """
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
 
+    retired: list = []
     try:
         record_dir = ask_contract.record_dir(root, run_id)
     except ValueError as exc:
@@ -2341,7 +2443,7 @@ def _record_solo(
         if not halted_run.record_unrecorded_halt(record_dir, halt):
             return _refuse(f"{run_id}: the halt marker could not be written")
         return _name_halt(
-            _record_solo(root, run_id, shas, session_id, in_run, met_by, landed_under, foreign, dropped, pending, proof), halt,
+            _record_solo_run(root, run_id, shas, session_id, in_run, met_by, landed_under, foreign, dropped, pending, proof), halt,
         )
     status = marker.get("status")
     if status == halted_run.STATUS_LANDED:
@@ -2356,6 +2458,14 @@ def _record_solo(
         successor = _live_successor(root, run_id)
         if successor:
             return _refuse(f"{run_id} is resumed and its successor {successor} is still live; wait for it or stop it")
+    elif status == halted_run.STATUS_SUPERSEDED:
+        dead = _dead_successors(root, marker)
+        if dead is None:
+            return _refuse(f"{run_id} is {status}; only a halted or resumed run is recorded landed")
+        if not _revive_superseded(record_dir, marker):
+            return _refuse(f"{run_id} superseded marker changed under the write; retry")
+        retired = dead
+        marker = halted_run._read(record_dir) or marker
     elif status != halted_run.STATUS_HALTED:
         return _refuse(f"{run_id} is {status}; only a halted or resumed run is recorded landed")
     sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
@@ -2380,6 +2490,7 @@ def _record_solo(
     return {
         "ok": True, "run_id": run_id, "sha": sha, "written": True, **echo, "recorded": recorded,
         "landed_without_verdict": without_verdict,
+        **({"retired_successors": _retire_successors(root, run_id, retired, marker)} if retired else {}),
         **_commit_records(root, run_id, record_dir, sha, True, claims=echo),
         **_queue_close(root, run_id, sha, marker, session_id),
     }

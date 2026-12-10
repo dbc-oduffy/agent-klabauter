@@ -4781,7 +4781,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
               + "".join(f"; rule not discovered: {rule}" for rule in plugin.rules_undiscovered), file=out)
         if not plugin.ok:
             return _grok_missing(out, f"plugin {plugin.status}",
-                                 f"install the plugin by hand: grok plugin install {plugin_root} --trust, then rerun: python scripts/setup.py --i-am-agent")
+                                 f"reinstall the plugin by hand: grok plugin uninstall {plugin.plugin} --confirm, then grok plugin install {plugin_root} --trust, then rerun: python scripts/setup.py --i-am-agent")
         if grok_plugin_exposes_skills(grok_skills_path().parent, plugin_root):
             print(f"Grok runtime: skills exposed by the plugin; pruned {len(_seed().unseed_codex_skills(grok_skills_path()))} seeded", file=out)
         _record_enrolled_source(dest, "grok", source.root)

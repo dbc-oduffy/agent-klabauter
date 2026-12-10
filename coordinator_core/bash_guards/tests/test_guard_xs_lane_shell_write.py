@@ -1157,3 +1157,27 @@ def test_a_read_that_an_interpreter_body_dresses_as_a_write_is_not_denied(undire
 def test_a_real_write_is_still_denied(undirected, cmd) -> None:
     root, _ = undirected
     assert _denied(_run(root, cmd))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "coordinator-invoke.exe ceremony.commit_v2 --params-file scratch/p.json",
+        "python /x/bin/coordinator-invoke.py test_verdict.record --params-file scratch/p.json",
+        "python3 -m coordinator_core.invoke ceremony.commit_v2 --params-file scratch/p.json",
+    ],
+)
+def test_every_spelling_of_the_invoke_door_is_steering(cmd) -> None:
+    assert guard.is_steering_or_read_only(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python /x/bin/other.py --params-file scratch/p.json",
+        "python3 -m coordinator_core.other ceremony.commit_v2",
+        "python /x/bin/coordinator-invoke.py ceremony.commit_v2 > coordinator_core/foo.py",
+    ],
+)
+def test_a_lookalike_of_the_invoke_door_is_not_steering(cmd) -> None:
+    assert not guard.is_steering_or_read_only(cmd)

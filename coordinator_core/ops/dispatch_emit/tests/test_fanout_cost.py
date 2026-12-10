@@ -94,6 +94,15 @@ def test_cost_total_and_basis_validation():
         f.FanoutCost(1, 1, "guess")
 
 
+def test_xs_ask_startup_estimate_falls_below_the_measured_before_value():
+    agents, startup_tokens_per_agent = 58, 54_000  # estimate_at_emit of ask-20261210T113511-2a398d
+    before = agents * startup_tokens_per_agent
+    assert before == 3_132_000
+    assert f.STARTUP_TOKENS_PER_AGENT < startup_tokens_per_agent
+    assert f.SCOPED_LAUNCH_REMOVED_TOKENS == 807
+    assert f.FanoutCost(agents, agents, "exact").startup_tokens_total < before
+
+
 def test_expected_basis_is_accepted_and_rendered():
     assert "expected" in f.BASES
     cost = f.FanoutCost(4, 9, "expected")

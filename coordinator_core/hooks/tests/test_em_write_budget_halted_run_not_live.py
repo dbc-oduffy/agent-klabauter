@@ -78,3 +78,58 @@ def test_a_run_with_no_halt_marker_still_denies_and_names_the_live_run(root: Pat
 def test_a_resumed_run_is_live_again(root: Path) -> None:
     _halt(root, "resumed")
     assert "Its engine run is live" in str(_deny(root, RECORD))
+
+
+def _stage(root: Path) -> None:
+    (root / "state" / "warp" / RUN / "run-stage.json").write_text(
+        json.dumps({"stage": "staged", "last_activity_at": "2026-12-08T00:00:00Z", "session_id": "gone"})
+    )
+
+
+def test_a_resumed_run_whose_workflow_stopped_executing_is_not_live(root: Path) -> None:
+    _halt(root, "resumed")
+    _stage(root)
+    assert _deny(root, RECORD) is None
+    assert "engine run is live" not in str(_deny(root, "src/mod.py"))
+
+
+def _predecessor(root: Path, status: str) -> None:
+    pred = root / "state" / "warp" / "ask-20261208T000000-000001"
+    pred.mkdir(parents=True)
+    (pred / "run.json").write_text(json.dumps({"sizing_rel": OWN}))
+    (pred / HALTED_FILE).write_text(json.dumps({"status": status, "sizing_rel": OWN}))
+
+
+def test_a_superseded_predecessor_and_a_stopped_resumed_run_are_all_terminal(root: Path) -> None:
+    _predecessor(root, "superseded")
+    _halt(root, "resumed")
+    _stage(root)
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is True
+
+
+def test_a_closed_run_is_terminal(root: Path) -> None:
+    _halt(root, "closed")
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is True
+
+
+def test_a_superseded_predecessor_does_not_free_a_live_resumed_run(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import live_runs
+
+    _predecessor(root, "superseded")
+    _halt(root, "resumed")
+    _stage(root)
+    monkeypatch.setattr(live_runs, "run_is_live", lambda repo_root, run_id, **kw: True)
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is False
+
+
+def test_a_run_with_no_marker_is_not_terminal(root: Path) -> None:
+    assert hook.sizing_runs_all_terminal(str(root), [OWN]) is False
+
+
+def test_a_resumed_run_still_executing_is_live(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import live_runs
+
+    _halt(root, "resumed")
+    _stage(root)
+    monkeypatch.setattr(live_runs, "run_is_live", lambda repo_root, run_id, **kw: True)
+    assert "Its engine run is live" in str(_deny(root, RECORD))

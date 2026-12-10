@@ -1,0 +1,9 @@
+{
+  "ask_id": "ask-20261210T113511-2a398d",
+  "ask_text": "experiments XS harness fix: add --model to the ladder launcher",
+  "estimate_at_emit": {
+    "agents": 58,
+    "startup_tokens_per_agent": 54000,
+    "startup_tokens_total": 3132000
+  }
+}

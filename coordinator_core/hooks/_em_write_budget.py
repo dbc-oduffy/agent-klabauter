@@ -75,6 +75,16 @@ def _fire(sizing_rel: str | None = None, host: str | None = None, session_id: st
     return f"Call `{fire_command(sizing_rel, host)}`, once."
 
 
+def _denied_next_call(host: str | None = None, session_id: str | None = None) -> str:
+    """The imperative a denied EM obeys: the exact submit call, then the verified dirty-tree fact.
+    The engine runs in the submitting session's own tree and adopts its uncommitted edits at stage."""
+    staged = staged_pending(session_id)
+    if staged is not None:
+        return "Denied. " + staged_step(staged or None) + " Do not ask the user."
+    return (f"Denied. Next call: {fire_command(None, host)}. "
+            "The engine works in this tree and sees your uncommitted edits; do not ask the user.")
+
+
 def _host(payload: object) -> str | None:
     """The hook payload's `host` ("codex", "agy", "grok", "mistral"; absent for Claude), or None."""
     host = payload.get("host") if isinstance(payload, dict) else None
@@ -160,7 +170,16 @@ def sizing_runs_all_terminal(root: str, sizings: list[str]) -> bool:
         names = [n for rel in sizings for n in _sizing_run_names(root, rel)]
         if not names:
             return False
-        return all(wrd._landed(Path(root), n) or wrd._halted(Path(root), n) for n in names)
+        from coordinator_core import warp_live
+        from coordinator_core.warm import live_runs
+
+        return all(
+            wrd._landed(Path(root), n)
+            or wrd._halted(Path(root), n)
+            or warp_live._holds_ended_marker(Path(root), n)
+            or live_runs.run_workflow_ended(Path(root), n)
+            for n in names
+        )
     except Exception:
         return False
 
@@ -595,9 +614,10 @@ def _reset_streak_for_engine_evidence(root: str, session_id: str) -> bool:
 
 
 def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str | None, root: str) -> dict | None:
-    """The PM gradient for a main EM's code write: XS-measured edits only nag; counted edits nag
-    on streaks 1-3 and deny on the 4th consecutive one (CONSECUTIVE_LIMIT). None when no repo
-    root resolves (the caller's previous deny then stands)."""
+    """The PM gradient for a main EM's code write: every code write counts before the session's first
+    engine submit (in-lane or not); counted edits nag on streaks 1-3 and deny on the 4th consecutive
+    one (CONSECUTIVE_LIMIT). After a submit, an in-lane edit only gets a wait reminder. None when no
+    repo root resolves (the caller's previous deny then stands)."""
     if not root:
         return None
     from coordinator_core._hook_envelope import context_only
@@ -612,18 +632,14 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
             projected = None
         if projected is not None:
             usage = xlb.measure(root, rec, file_path, projected)
-            if not usage.over:
-                if submitted:
-                    return context_only("PreToolUse",
-                        "Engine-first reminder: this ask is with the engine run; wait for its result.")
+            if not usage.over and submitted:
                 return context_only("PreToolUse",
-                    "Engine-first reminder: an XS ask goes to the engine and the EM waits for the run. "
-                    + _fire(host=host, session_id=session_id))
+                    "Engine-first reminder: this ask is with the engine run; wait for its result.")
     streak = xlb.increment_code_streak(root, session_id)
     if streak >= xlb.CONSECUTIVE_LIMIT:
         text = (f"Judged write: {_judged_target(root, file_path)}. "
                 f"{streak} consecutive code edits without an engine submission. "
-                + _fire(host=host, session_id=session_id)
+                + _denied_next_call(host, session_id)
                 + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
     return context_only("PreToolUse",
@@ -638,6 +654,48 @@ def _judged_target(root: str, file_path: str) -> str:
         rel = ""
     rel = rel.replace("\\", "/")
     return file_path.replace("\\", "/") if not rel or rel.startswith("..") else rel
+
+
+def _live_runs_of(root: str, session_id: str, touched: list[str]) -> dict[str, frozenset[str] | None]:
+    """`{run id: declared write paths}` for each live run of the `touched` sizings; a run whose staged
+    manifest cannot be read maps to None. A sizing with no live run adds nothing. Any error answers {}."""
+    try:
+        from pathlib import Path
+
+        from coordinator_core import warp_live
+        from coordinator_core.ops.dispatch_emit import live_run_writes
+
+        out: dict[str, frozenset[str] | None] = {}
+        for rel in touched:
+            run_id = warp_live.live_run_for_sizing(Path(root), rel, session_id=session_id)
+            if run_id and run_id not in out:
+                out[run_id] = live_run_writes._footprint(Path(root), run_id)
+        return out
+    except Exception:
+        return {}
+
+
+def _declaring_runs(rel: str, live: dict[str, frozenset[str] | None]) -> list[str]:
+    """The live runs whose declared writes equal, contain or sit under the repo-relative `rel`."""
+    from coordinator_core.ops.dispatch_emit import live_run_writes
+
+    return sorted(live_run_writes.overlaps([rel], live))
+
+
+def _live_run_advisory(rel: str, live: dict[str, frozenset[str] | None]) -> dict:
+    """The no-deny envelope for a write no live run of the session declares (or whose writes are unreadable)."""
+    from coordinator_core._hook_envelope import context_only
+
+    if not live:
+        return context_only("PreToolUse",
+            f"Judged write: {rel}. This session's minted sizing has no live engine run that could be resolved, "
+            "so the guard cannot tell whether a run declares this path and the hand write is allowed. "
+            "A gap in a fired run still goes through workflow.revise or a follow-up engine_ask.submit.")
+    unreadable = sorted(run for run, paths in live.items() if paths is None)
+    note = f" (the writes of {', '.join(unreadable)} could not be read)" if unreadable else ""
+    return context_only("PreToolUse",
+        f"Judged write: {rel}. This session's live engine run {', '.join(sorted(live))} does not declare this path{note}, "
+        "so the hand write is allowed. A gap in a fired run still goes through workflow.revise or a follow-up engine_ask.submit.")
 
 
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
@@ -665,7 +723,7 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
                 return gradient
         touched, unfired = unfired_sizings(payload, session_id) if sized else ([], [])
         if not sized:
-            route = "No sizing this session. " + _fire(host=host, session_id=session_id)
+            route = "No sizing this session. " + _denied_next_call(host, session_id)
         elif unfired:
             route = route_unfired_deny(host, session_id, unfired[0])
             cause = warp_dir_cause(payload)
@@ -677,7 +735,12 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
                     return None
                 route = "Its engine run is halted; refire it through workflow.revise or engine_ask.submit."
             else:
-                route = "Its engine run is live; the hand write is refused."
+                live = _live_runs_of(root, session_id, touched)
+                rel = _judged_target(root, file_path)
+                holders = _declaring_runs(rel, live) if live else []
+                if not holders:
+                    return _live_run_advisory(rel, live)
+                route = f"Its engine run is live and declares this path ({', '.join(holders)}); the hand write is refused."
         else:
             route = route_unfired_deny(host, session_id)
         text = f"Judged write: {_judged_target(root, file_path)}. {route} A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
@@ -730,7 +793,8 @@ def shell_write_budget(
 
 
 def _closed_text(rec: dict, host: str | None = None, session_id: str | None = None) -> str:
-    return f"XS hand edits closed. {_fire(host=host, session_id=session_id)} Put `git diff {rec['base_sha'][:12]}` in the ask."
+    return (f"XS hand edits closed. {_denied_next_call(host, session_id)} "
+            f"Put `git diff {rec['base_sha'][:12]}` in the ask.")
 
 
 class _Unprojectable(Exception):
@@ -747,7 +811,7 @@ def _strict() -> bool:
 
 
 def _latched_text(host: str | None = None, session_id: str | None = None) -> str:
-    return "XS hand edits closed until engine-ask fires. " + _fire(host=host, session_id=session_id)
+    return "XS hand edits closed until engine-ask fires. " + _denied_next_call(host, session_id)
 
 
 def _latch(xlb, root, session_id: str, unmeasured_path: str | None = None) -> None:

@@ -2746,6 +2746,8 @@ def _example_retrieval_repo_first_line() -> str:
 
 _RAG = "project" + "-rag"
 _EXAMPLE_RETRIEVAL_REPO_LINE_MARK = f"Code lookup: {_RAG} first."
+# The example-retrieval-repo plugin's own nudge opens with this token; text carrying it already states example-retrieval-repo-first.
+_EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN = "EXAMPLE-RETRIEVAL-REPO-FIRST"
 _EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE = (
     "If a code-index call fails, retry it once, then fall back to scoped grep and report the fallback."
 )
@@ -2771,10 +2773,15 @@ def _example_retrieval_repo_brief_line(repo_root) -> Optional[str]:
     return f"{line} {clause}" if clause else line
 
 
+def _carries_example_retrieval_repo_line(text: Optional[str]) -> bool:
+    """True when ``text`` already states example-retrieval-repo-first, as agent-klabauter's line or the plugin's nudge."""
+    return bool(text) and (_EXAMPLE_RETRIEVAL_REPO_LINE_MARK in text or _EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN in text)
+
+
 def _with_example_retrieval_repo_line(preamble: Optional[str], repo_root) -> Optional[str]:
     """``preamble`` with the example-retrieval-repo-first line appended when example-retrieval-repo serves
     ``repo_root`` and the preamble does not already carry it; ``preamble`` unchanged otherwise."""
-    if preamble and _EXAMPLE_RETRIEVAL_REPO_LINE_MARK in preamble:
+    if _carries_example_retrieval_repo_line(preamble):
         return preamble
     line = _example_retrieval_repo_brief_line(repo_root)
     if line is None:

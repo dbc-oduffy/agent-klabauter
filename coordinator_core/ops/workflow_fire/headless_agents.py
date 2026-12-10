@@ -27,6 +27,8 @@ from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 from coordinator_core.codex_runner.review import _unattended_env
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
+from coordinator_core.ops.dispatch_emit import repo_gate_env
+from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
@@ -650,7 +652,8 @@ def run_agent(
     full_prompt = (f"Agent definition ({header}):\n{persona}\n\n" if persona else "") + prompt
     if _host_os_name() == 'nt':
         full_prompt = WINDOWS_PROMPT_PREFIX + full_prompt
-    full_prompt = with_worker_preamble(backend, full_prompt)
+    repo_gate_env.clear_cache()
+    full_prompt = with_worker_preamble(backend, full_prompt, repo_root=repo_root)
     if backend == "grok" and _host_os_name() != "nt":
         from coordinator_core._settings_home import settings_home
         from coordinator_core.ops.dispatch_emit.invoke_form import GROK, render_invoke_for_shell
@@ -705,8 +708,12 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
+        try:
+            mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
+        except WorkerMcpConfigRefused as exc:
+            raise AgentFailed(str(exc)) from exc
         argv = [executable, "-p", "--output-format", "json", "--allowedTools",
-                *CLAUDE_WORKER_RAG_TOOLS]
+                *CLAUDE_WORKER_RAG_TOOLS, "--strict-mcp-config", "--mcp-config", str(mcp_config)]
         mode = em_permission_mode(env)
         if mode:
             argv += ["--permission-mode", mode]

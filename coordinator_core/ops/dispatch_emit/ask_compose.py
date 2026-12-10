@@ -42,8 +42,10 @@ from coordinator_core.ops.dispatch_emit.ask_staged_prompts import (
     MIN_STAGE_BYTES,
     PROMPTS_DIR,
     compact_staging,
+    data_run_starts,
     decode_literal as _decode_literal,
     deliver_script,
+    is_prompt_prose,
     literal_runs,
     stage as _stage_prompt,
     stage_literal_runs,
@@ -3635,6 +3637,7 @@ def _review_recover_js(
     _leg_timeout_ms = (TEST_LEG_MINUTES_BUDGET + 1) * 60_000
     run_abs_out = f"{run_dir or record_dir}/halt-reverify-tests.json"
     base_flag = f" --base-sha {run_base_sha}" if run_base_sha else ""
+    base_flag += f" --run-id {run_id}"
     if repo_root:
         base_flag += f' --repo-root "{Path(repo_root).as_posix()}"'
     reverify_prompt = _cat(
@@ -5818,20 +5821,25 @@ def stale_resume_plan(repo_root: str, sizing_rel: Optional[str]) -> Optional[str
 
 
 def _answered_commissions_halt_reusable(root: Path, rid: str, want_sizing: str) -> bool:
-    """True when run `rid` halted on open research commissions, holds pre-planning found material for `want_sizing`
+    """True when run `rid` issued research commissions (any `halted.json` it holds must be an open-commissions refusal), holds pre-planning found material for `want_sizing`
     from every provider it recorded, and every commission it issued has a filed answer: the refire re-gates with no
     belt agent. Any issued commission without an answer, or no recorded halt of that kind, is False."""
     from coordinator_core.ops.dispatch_emit import research_belt_gate_op as _gate_op
 
     run_dir = root / _emit.record_homes.home_rel("warp") / rid
     try:
-        marker = json.loads((run_dir / "halted.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(marker, dict) or str(marker.get("status") or "").strip().lower() not in _emit._BELT_REFUSAL_STATUSES:
-        return False
-    if not _emit._commissions_open(str(marker.get("cause") or "").strip().lower(), str(marker.get("reason") or "").lower()):
-        return False
+        raw_marker = (run_dir / "halted.json").read_text(encoding="utf-8")
+    except OSError:
+        raw_marker = None
+    if raw_marker is not None:
+        try:
+            marker = json.loads(raw_marker)
+        except ValueError:
+            return False
+        if not isinstance(marker, dict) or str(marker.get("status") or "").strip().lower() not in _emit._BELT_REFUSAL_STATUSES:
+            return False
+        if not _emit._commissions_open(str(marker.get("cause") or "").strip().lower(), str(marker.get("reason") or "").lower()):
+            return False
     found_files = sorted((run_dir / _gate_op.SLOT_PRE_PLANNING).glob(f"*/{_gate_op.FOUND_FILE}"))
     if not found_files:
         return False
@@ -12990,21 +12998,24 @@ def _stage_residual_runs(script: str, stager: Stager) -> str:
     """``script`` with each large single-quoted static run that `stage_literal_runs` left inline cut to record-file pointers.
 
     Only the sentence-aligned window of a run (`_residual_window`) moves; the rest stays inline, so no code span
-    or command is split across the file. A run occurring more than once is left to the fragment hoist."""
+    or command is split across the file. A run occurring more than once is left to the fragment hoist. Only prompt
+    prose is staged: a single-token run (id, path, op name) or a run inside an object literal is data."""
     edits: list[tuple[int, int, str]] = []
     meta_end = max(script.find(ASK_MANIFEST_MARKER), 0)
     # invariant: the staged-prompt reader's own declaration is never staged; a pointer there makes the reader call itself.
     reader = script.find(_STAGED_READER_DECL)
     reader_end = script.find("\n", reader) if reader >= 0 else -1
-    for run in literal_runs(script):
+    runs = literal_runs(script)
+    data = data_run_starts(script, runs)
+    for run in runs:
         start, end = run[0][0], run[-1][1]
-        if start < meta_end or (reader >= 0 and reader <= start and (reader_end < 0 or start < reader_end)):
+        if start < meta_end or start in data or (reader >= 0 and reader <= start and (reader_end < 0 or start < reader_end)):
             continue
         texts = [_decode_literal(script[s + 1 : e - 1]) for s, e in run]
         if any(t is None for t in texts) or (len(run) > 1 and script[end : end + 1] in (".", "[", "(")):
             continue
         text = "".join(texts)  # type: ignore[arg-type]
-        if _route_pref.SCOUT_BLOCK_HEADING in text or _RESIDUAL_POINTER_MARK in text:
+        if _route_pref.SCOUT_BLOCK_HEADING in text or _RESIDUAL_POINTER_MARK in text or not is_prompt_prose(text):
             continue
         window = _residual_window(
             text, script[max(0, start - 3) : start] == " + ", script[end : end + 3] == " + "

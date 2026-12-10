@@ -1831,6 +1831,85 @@ def test_rag_line_is_not_repeated_when_the_spawn_prompt_carries_it(
     assert _RAG_MARK not in result
 
 
+def test_rag_line_is_withheld_when_the_spawn_prompt_carries_the_plugin_token(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+
+    _serve(monkeypatch, True)
+    monkeypatch.setattr(chan, "read_spawn_prompt", lambda _p: "task\nEXAMPLE-RETRIEVAL-REPO-FIRST: example-retrieval-repo is running here")
+    result = compose_catering(_payload("coordinator:executor", "s-rag", str(git_repo)), cwd=str(git_repo))
+    assert _RAG_MARK not in result
+
+
+def test_rag_line_reaches_one_agent_once_across_repeated_starts(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve(monkeypatch, True)
+    payload = {**_payload("coordinator:executor", "s-once", str(git_repo)), "agent_id": "a1"}
+    first = compose_catering(payload, cwd=str(git_repo))
+    second = compose_catering(payload, cwd=str(git_repo))
+    other_agent = compose_catering({**payload, "agent_id": "a2"}, cwd=str(git_repo))
+    other_session = compose_catering({**payload, "session_id": "s-other"}, cwd=str(git_repo))
+    assert first.count(_RAG_MARK) == 1
+    assert _RAG_MARK not in second
+    assert other_agent.count(_RAG_MARK) == 1
+    assert other_session.count(_RAG_MARK) == 1
+
+
+def test_stale_rag_markers_are_reaped_and_fresh_ones_kept(tmp_path: Path) -> None:
+    import os
+    import time
+
+    from coordinator_core.hooks import cater_subagent_start as mod
+
+    stale, fresh = tmp_path / "stale", tmp_path / "fresh"
+    stale.write_text("")
+    fresh.write_text("")
+    old = time.time() - mod._RAG_MARKER_TTL_SECONDS - 60
+    os.utime(stale, (old, old))
+    mod._reap_stale_rag_markers(tmp_path)
+    assert not stale.exists()
+    assert fresh.exists()
+    mod._reap_stale_rag_markers(tmp_path / "missing")
+
+
+def test_claiming_the_line_reaps_a_stale_marker_but_keeps_the_claim(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    from coordinator_core._settings_home import settings_home
+    from coordinator_core.hooks import cater_subagent_start as mod
+
+    store = settings_home() / "state" / "rag-line-once"
+    store.mkdir(parents=True, exist_ok=True)
+    stale = store / "stale-marker"
+    stale.write_text("")
+    old = time.time() - mod._RAG_MARKER_TTL_SECONDS - 60
+    os.utime(stale, (old, old))
+    payload = {"session_id": "s-reap", "agent_id": "a1"}
+    assert mod._claim_rag_line_once(payload) is True
+    assert not stale.exists()
+    assert mod._claim_rag_line_once(payload) is False
+
+
+def test_rag_line_survives_an_unusable_marker_store(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core import _settings_home
+
+    def _boom() -> Path:
+        raise OSError("state dir unavailable")
+
+    _serve(monkeypatch, True)
+    monkeypatch.setattr(_settings_home, "settings_home", _boom)
+    payload = {**_payload("coordinator:executor", "s-fault", str(git_repo)), "agent_id": "a1"}
+    assert compose_catering(payload, cwd=str(git_repo)).count(_RAG_MARK) == 1
+    assert compose_catering(payload, cwd=str(git_repo)).count(_RAG_MARK) == 1
+
+
 # ---------------------------------------------------------------------------
 # Commit-agent params prewrite leg
 # ---------------------------------------------------------------------------
@@ -1974,3 +2053,16 @@ def test_a_terminal_run_is_never_rephased_and_the_hook_never_fails(tmp_path: Pat
     assert "phase" not in ask_contract.read_run_stage(repo, _PHASE_RUN)
     payload["transcript_path"] = str(tmp_path / "missing" / "subagents" / "workflows" / "w" / "agent-agp.jsonl")
     assert isinstance(compose_catering(payload, cwd=str(repo)), str)
+
+
+def test_claim_fails_open_on_a_non_oserror_marker_fault(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import _settings_home
+    from coordinator_core.hooks import cater_subagent_start as mod
+
+    def _boom() -> Path:
+        raise RuntimeError("unexpected store fault")
+
+    monkeypatch.setattr(_settings_home, "settings_home", _boom)
+    payload = {"session_id": "s-fault2", "agent_id": "a1"}
+    assert mod._claim_rag_line_once(payload) is True
+    assert mod._claim_rag_line_once(payload) is True

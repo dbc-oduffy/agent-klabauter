@@ -49,3 +49,19 @@ def test_prose_and_data_edits_are_never_denied_or_counted() -> None:
     for path in ("/repo/notes.md", "/repo/data.json", "/repo/cfg.yaml"):
         assert op(_payload(path)) is None
     assert [_kind(op(_payload())) for _ in range(4)] == ["nag", "nag", "nag", "deny"]
+
+
+_CALL = 'Workflow({name: "coordinator:engine-ask"'
+
+
+def test_the_fourth_edit_deny_is_an_imperative_naming_the_engine_ask_call() -> None:
+    results = [op(_payload()) for _ in range(4)]
+    reason = results[3]["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "Denied. Next call: " + _CALL in reason and "do not ask the user" in reason
+    for nag in results[:3]:
+        assert "Denied." not in nag["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_xs_lane_closed_and_latched_denies_name_the_engine_ask_call() -> None:
+    for text in (leaf._closed_text({"base_sha": "a" * 40}), leaf._latched_text()):
+        assert "Denied. Next call: " + _CALL in text and "do not ask the user" in text

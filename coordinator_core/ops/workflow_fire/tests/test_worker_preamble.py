@@ -389,3 +389,102 @@ def test_a_prompt_bound_posix_on_windows_is_not_rebound_by_the_headless_preamble
 def test_bind_engine_commands_refuses_an_unknown_shell(host):
     with pytest.raises(ValueError, match="unknown shell"):
         host("posix").bind_engine_commands(_BASH_TEXT, "cmd")
+
+
+_GATE_JSON = '{"pythonpath_prepend": ["/pin/a", "/pin b/c"], "env": {"PIN_FLAG": "it\'s"}}'
+
+
+def _repo(tmp_path, script_body=None, declared=True):
+    root = tmp_path / "repo"
+    root.mkdir()
+    if declared:
+        (root / "pyproject.toml").write_text('[tool.coordinator.test_leg]\ngate_env = "gate.py"\n', encoding="utf-8")
+    if script_body is not None:
+        (root / "gate.py").write_text(script_body, encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def gated(monkeypatch, tmp_path):
+    import types
+
+    from coordinator_core.ops.dispatch_emit import repo_gate_env
+    from coordinator_core.ops.workflow_fire import worker_preamble
+
+    repo_gate_env.clear_cache()
+    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", Path("/eng")))
+    monkeypatch.setattr(worker_preamble, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(repo_gate_env, "subprocess", types.SimpleNamespace(
+        run=lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=_GATE_JSON, stderr=""),
+        TimeoutExpired=subprocess.TimeoutExpired,
+    ))
+    yield worker_preamble
+    repo_gate_env.clear_cache()
+
+
+@pytest.mark.parametrize("backend", ("codex", "claude"))
+def test_declared_repo_brief_carries_gated_interpreter_and_prepend_posix(gated, tmp_path, backend):
+    root = _repo(tmp_path, "")
+    out = gated.with_worker_preamble(backend, "Run `pytest tests/` now.", repo_root=root)
+    joined = shlex.quote(os.pathsep.join(["/pin/a", "/pin b/c"]))
+    gated_cmd = (
+        f"with-suite-mutex -- env PYTHONPATH={joined}${{PYTHONPATH:+{os.pathsep}$PYTHONPATH}} "
+        f"PIN_FLAG={shlex.quote(chr(105) + 't' + chr(39) + 's')} /py/python -m pytest"
+    )
+    body, block = out.split("\n\nGATE ENV. ", 1)
+    assert f"Run `{gated_cmd} tests/` now." in body
+    assert block == (
+        "This repo declares a test gate env. Run its tests only as: "
+        f"{gated_cmd} <args>. This governs every other pytest command in this brief."
+    )
+
+
+def test_declared_repo_powershell_form_has_no_call_operator_on_assignments(gated, monkeypatch, tmp_path):
+    import types
+
+    monkeypatch.setattr(gated, "os", types.SimpleNamespace(name="nt", environ=os.environ, pathsep=";"))
+    root = _repo(tmp_path, "")
+    out = gated.with_worker_preamble("claude", "", repo_root=root)
+    expected = (
+        f"$env:PYTHONPATH='{os.pathsep.join(['/pin/a', '/pin b/c'])};' + $env:PYTHONPATH; $env:PIN_FLAG='it''s'; "
+        "with-suite-mutex -- & '/py/python' -m pytest"
+    )
+    assert expected in out
+    assert "='&" not in out and "& $env" not in out
+
+
+@pytest.mark.parametrize("backend", (*WORKER_BACKENDS, "claude"))
+def test_undeclared_repo_brief_is_unchanged(gated, tmp_path, backend):
+    root = _repo(tmp_path, declared=False)
+    prompt = "Run pytest tests/ and python -m coordinator_core.x"
+    assert gated.with_worker_preamble(backend, prompt, repo_root=root) == gated.with_worker_preamble(backend, prompt)
+    (root / "pyproject.toml").write_text("[tool.other]\nx = 1\n", encoding="utf-8")
+    assert gated.with_worker_preamble(backend, prompt, repo_root=root) == gated.with_worker_preamble(backend, prompt)
+
+
+def test_refused_gate_script_yields_one_refused_line_and_ungated_rewrite(gated, monkeypatch, tmp_path):
+    from coordinator_core.ops.dispatch_emit import repo_gate_env
+
+    def refuse(*a, **k):
+        raise repo_gate_env.RepoGateEnvRefused("gate_env script gate.py exited 2: boom")
+
+    monkeypatch.setattr(repo_gate_env, "gate_env_for", refuse)
+    root = _repo(tmp_path, "")
+    out = gated.with_worker_preamble("codex", "Run `pytest tests/` now.", repo_root=root)
+    assert out.count("GATE ENV REFUSED: gate_env script gate.py exited 2: boom") == 1
+    assert "GATE ENV." not in out
+    assert "/py/python -m pytest tests/" in out and "with-suite-mutex -- env" not in out
+
+
+def test_module_entry_point_prints_the_gate_block_for_a_declared_repo(tmp_path):
+    root = _repo(tmp_path, "import json\nprint(json.dumps({'pythonpath_prepend': ['/pin/a'], 'env': {}}))\n")
+    undeclared = tmp_path / "plain"
+    undeclared.mkdir()
+    run = lambda r: subprocess.run(
+        [sys.executable, "-m", "coordinator_core.ops.workflow_fire.worker_preamble", "--backend", "codex", "--repo-root", str(r)],
+        capture_output=True, text=True, cwd=Path(__file__).resolve().parents[4],
+    )
+    declared_out, plain_out = run(root), run(undeclared)
+    assert declared_out.returncode == 0 and plain_out.returncode == 0, declared_out.stderr + plain_out.stderr
+    assert "GATE ENV." in declared_out.stdout and "-m pytest" in declared_out.stdout and "/pin/a" in declared_out.stdout
+    assert "GATE ENV" not in plain_out.stdout

@@ -106,6 +106,7 @@ def _codex_runner(prompt: str, *, repo_root: Path, artifact_dir: Path, parent_se
     from coordinator_core.codex_runner.codex_spawn_env import WRITABLE_TEMP_RELPATH, shape_codex_child, writeback_codex_auth
     from coordinator_core.codex_runner.resolve import codex_scoped_stage_argv, preflight_auth, resolve_codex
     from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
+    from coordinator_core.ops.dispatch_emit import repo_gate_env
     from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
     from coordinator_core.warm import sandboxed_spawn
 
@@ -126,10 +127,11 @@ def _codex_runner(prompt: str, *, repo_root: Path, artifact_dir: Path, parent_se
         *reduction("codex", "code"), "-",
     )
     proc = None
+    repo_gate_env.clear_cache()
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             proc = workflow._run_admitted(
-                argv, with_worker_preamble("codex", prompt), env=env, repo_root=root, artifact_dir=artifact_dir,
+                argv, with_worker_preamble("codex", prompt, repo_root=root), env=env, repo_root=root, artifact_dir=artifact_dir,
                 backend="codex", options={"label": "family-stage"}, parent_session_id=parent_session_id, timeout_s=_TIMEOUT_S,
                 on_spawn=on_spawn, stdout=out, stderr=err,
             )

@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.ops.dispatch_emit import repo_gate_env
 from coordinator_core.ops.review_reverify import _RED_LINE
 from coordinator_core.testing import scoped_pytest
 from coordinator_core.win_portability import no_console_creationflags
@@ -135,10 +136,13 @@ def _run(sha: str, ids: list[str], cwd: str,
             argv = [sys.executable, "-c", _LAUNCH, str(_ENGINE_ROOT), "--sha", sha, "--",
                     runner_py, "-c", _RETRY_RUNNER, str(id_file), str(basetemp)]
             proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace",
-                                  timeout=timeout_s, env=scoped_pytest.tmp_env(os.environ, tmp),
+                                  timeout=timeout_s,
+                                  env=repo_gate_env.gate_env_for(scoped_pytest.tmp_env(os.environ, tmp), Path(cwd), runner_py),
                                   **no_console_creationflags())
     except subprocess.TimeoutExpired:
         return "timeout", None, [], []
+    except repo_gate_env.RepoGateEnvRefused:
+        return "failed", None, [], []
     finally:
         shutil.rmtree(run_holder, ignore_errors=True)
     lines = proc.stdout.splitlines()
@@ -173,6 +177,7 @@ def measure(sha: str, head_sha: Optional[str], ids: list[str], cwd: str,
             timeout_s: Optional[float] = None) -> dict:
     """The red ids and the trailing-line payload for `ids` measured at `sha` (and `head_sha`).
     `timeout_s` is ONE deadline across both runs; expiry leaves `export` "timeout"."""
+    repo_gate_env.clear_cache()
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
 
     def left() -> Optional[float]:

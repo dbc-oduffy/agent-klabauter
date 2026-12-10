@@ -713,18 +713,7 @@ def _carried_token(base: Path, run_id: str, sizing_rel: str) -> Optional[str]:
     from coordinator_core.ops.dispatch_emit import run_token
 
     script_rel = (record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(base).as_posix()
-    held = run_token.escrowed(base, run_id)
-    if held and run_token.halt_admits(base, run_id, held, script_rel):
-        return held
-    prior = run_token._read_rec(base, run_id) or {}
-    try:
-        token = run_token.mint(
-            base, run_id, script_rel,
-            session_id=prior.get("session_id"), sizing_rel=sizing_rel, carry_prior=True,
-        )
-    except (OSError, ValueError):
-        return None
-    return token if run_token.escrow(base, run_id, token) else None
+    return run_token.bind_resume_token(base, run_id, script_rel, sizing_rel=sizing_rel)
 
 
 @register_op(PAUSED_RUNS_OP)

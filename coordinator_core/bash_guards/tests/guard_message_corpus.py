@@ -1889,6 +1889,7 @@ def _xs_lane_shell_write_setup(
     mp.setattr(xlb, "read_lane", lambda root, sid: lane)
     mp.setattr(xlb, "record_deny", lambda root, sid: 1)
     mp.setattr(xlb, "touched_s_or_larger", lambda sid, root: False)
+    mp.setattr(xlb, "increment_code_streak", lambda root, sid: xlb.CONSECUTIVE_LIMIT)
     return {_CWD_OVERRIDE_KEY: str(scratch_dir)}
 
 
@@ -4826,10 +4827,6 @@ def _fire_nudge_em_turn_budget_pre_fire() -> Optional[Dict[str, Any]]:
     return _hook_envelope_from_message({"message": _hook_nudge_em_turn_budget.pre_fire_text(11, 10)})
 
 
-def _fire_nudge_em_turn_budget_post_landing() -> Optional[Dict[str, Any]]:
-    return _hook_envelope_from_message({"message": _hook_nudge_em_turn_budget.post_landing_text(6, 5)})
-
-
 def _fire_em_prefire_survey_pre_fire() -> Optional[Dict[str, Any]]:
     from coordinator_core.hooks import guard_em_prefire_survey as g
 
@@ -7094,7 +7091,6 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("flag_em_poll_in_flight", "fire-second-poll", True, _fire_flag_em_poll_in_flight),
     HookRow("flag_em_poll_in_flight", "control-intervening-tool", False, _fire_flag_em_poll_in_flight_control),
     HookRow("nudge_em_turn_budget", "fire-pre-fire", True, _fire_nudge_em_turn_budget_pre_fire),
-    HookRow("nudge_em_turn_budget", "fire-post-landing", True, _fire_nudge_em_turn_budget_post_landing),
     HookRow("nudge_em_turn_budget", "quiet-subagent", False, _fire_nudge_em_turn_budget_quiet),
     HookRow("session_start_resume_plugin_check", "fire-em-without-agents", True, _fire_resume_plugin_check_em),
     HookRow("session_start_resume_plugin_check", "quiet-non-em", False, _fire_resume_plugin_check_non_em),

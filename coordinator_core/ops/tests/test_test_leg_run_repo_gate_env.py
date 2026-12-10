@@ -62,7 +62,7 @@ def test_a_failing_gate_script_refuses_and_runs_no_pytest(tmp_path, monkeypatch)
 def test_gate_env_is_applied_last_ahead_of_a_mirror_pythonpath(tmp_path, monkeypatch):
     repo = _repo(tmp_path, declare=True)
     monkeypatch.setattr(tlr, "_LEG_ROOT", [repo])
-    tlr._GATE_CACHE.clear()
+    tlr.repo_gate_env.clear_cache()
     mirror_env = {"PYTHONPATH": str(tmp_path / "mirror")}
     out = tlr._gate_env(mirror_env)
     parts = out["PYTHONPATH"].split(os.pathsep)
@@ -72,7 +72,7 @@ def test_gate_env_is_applied_last_ahead_of_a_mirror_pythonpath(tmp_path, monkeyp
 def test_undeclared_repo_env_is_unchanged(tmp_path, monkeypatch):
     repo = _repo(tmp_path, declare=False)
     monkeypatch.setattr(tlr, "_LEG_ROOT", [repo])
-    tlr._GATE_CACHE.clear()
+    tlr.repo_gate_env.clear_cache()
     env = {"PYTHONPATH": "x", "A": "1"}
     assert tlr._gate_env(env) == env
 
@@ -90,7 +90,7 @@ def test_gate_script_timeout_is_capped_by_the_remaining_leg_budget(tmp_path, mon
     repo = _repo(tmp_path, declare=True)
     monkeypatch.setattr(tlr, "_LEG_ROOT", [repo])
     monkeypatch.setattr(tlr, "_LEG_DEADLINE", [time.monotonic() + 5])
-    tlr._GATE_CACHE.clear()
+    tlr.repo_gate_env.clear_cache()
     seen = {}
     monkeypatch.setattr(tlr.repo_gate_env, "resolve", lambda root, py, timeout_s: seen.update(t=timeout_s))
     tlr._gate_env({})

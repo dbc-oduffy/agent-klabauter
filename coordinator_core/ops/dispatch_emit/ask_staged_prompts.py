@@ -60,6 +60,8 @@ def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]
     names: dict[str, str] = {}
 
     def staged(_name: str, text: str) -> str:
+        if text.endswith(f"/{PROMPTS_DIR}/") or text == _PROMPT_TAIL:
+            return _js_string_literal(text)  # the reader's own pieces: staging them makes it call itself
         name = names.get(text)
         if name is None:
             body = bind_engine_commands(text)
@@ -334,6 +336,21 @@ def _in_object_literal(js: str, skips: list[tuple[int, int]], starts: list[int])
     return out
 
 
+_PROSE = re.compile(r"\S\s+\S")
+
+
+def is_prompt_prose(text: str) -> bool:
+    """True when ``text`` reads as prose (two whitespace-separated words). A run id, path, op name or other
+    single token is a data constant the script passes or compares, never prompt text, so it is never staged."""
+    return _PROSE.search(text) is not None
+
+
+def data_run_starts(js: str, runs: list[list[tuple[int, int]]]) -> set[int]:
+    """Start offsets of the ``runs`` that sit inside an object literal (a data value, never prompt text)."""
+    literals, dead = _scan(js)
+    return _in_object_literal(js, [*literals, *dead], [run[0][0] for run in runs])
+
+
 def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_STAGE_BYTES) -> str:
     """``js`` with each large static run of at least ``floor`` bytes replaced by its pointer literal.
 
@@ -352,6 +369,8 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
         if any(t is None for t in texts):
             continue
         text = "".join(texts)  # type: ignore[arg-type]
+        if not is_prompt_prose(text):
+            continue
         lead, tail = _code_span_edges(js, run, text)
         if lead == 0 and js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN:
             lead = len(text[:tail]) - len(text[:tail].lstrip())

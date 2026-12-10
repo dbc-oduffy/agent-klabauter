@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 from typing import Optional
@@ -88,6 +89,30 @@ def _validated(payload: object, script: str) -> dict:
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         raise RepoGateEnvRefused(f"gate_env script {script}: env must be a string-to-string object")
     return {"pythonpath_prepend": list(prepend), "env": dict(env)}
+
+
+_CACHE: dict[tuple[str, str], Optional[dict]] = {}
+
+
+def clear_cache() -> None:
+    """Drop every cached gate. Each op that calls `gate_env_for` clears once at entry, so a warm engine never serves a
+    stale gate."""
+    _CACHE.clear()
+
+
+def gate_env_for(env: dict, root: Path, python: str, *, deadline: Optional[float] = None) -> dict:
+    """`env` with the repo's declared gate env applied; call it as the last env step, after any PYTHONPATH step.
+
+    The script runs once per (root, python) until `clear_cache`; an undeclared repo returns a copy of `env` unchanged.
+    `deadline` (a `time.monotonic()` value) caps the script timeout, floored at 1.0s. RepoGateEnvRefused propagates.
+    """
+    key = (str(root), python)
+    if key not in _CACHE:
+        timeout = GATE_ENV_TIMEOUT_S
+        if deadline is not None:
+            timeout = max(1.0, min(timeout, deadline - time.monotonic()))
+        _CACHE[key] = resolve(Path(root), python, timeout_s=timeout)
+    return apply(env, _CACHE[key])
 
 
 def apply(env: dict, gate: Optional[dict]) -> dict:

@@ -110,6 +110,16 @@ def test_run_holding_a_token_for_its_original_script_resumes_and_commits_from_th
     assert verdict is None, _reason(verdict) if verdict else ""
 
 
+def test_an_escrow_minted_before_the_halt_marker_is_reminted_for_the_resume_script(repo: Path) -> None:
+    original = run_token.mint(repo, RUN, _ORIGINAL, sizing_rel=REL)
+    assert run_token.escrow(repo, RUN, original)
+    _halt(repo)
+    token = _resume(repo)
+    assert token != original
+    assert run_token.escrowed(repo, RUN) == token
+    assert _commit_leg(repo, original, _RESUME) is not None
+
+
 def test_the_resume_token_presented_with_a_script_it_was_not_minted_for_is_refused(repo: Path) -> None:
     _halt(repo)
     token = _resume(repo)

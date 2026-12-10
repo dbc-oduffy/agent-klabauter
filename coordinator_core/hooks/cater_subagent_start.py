@@ -1166,16 +1166,61 @@ def _compose_docs_checker_rag_leg(
     return "\n\n" + DOCS_CHECKER_RAG_CLAUSE
 
 
+_RAG_MARKER_TTL_SECONDS = 7 * 24 * 3600
+
+
+def _reap_stale_rag_markers(store: Path, now: Optional[float] = None) -> None:
+    """Delete markers in ``store`` untouched for ``_RAG_MARKER_TTL_SECONDS``; never raises."""
+    import time
+
+    cutoff = (time.time() if now is None else now) - _RAG_MARKER_TTL_SECONDS
+    try:
+        for entry in store.iterdir():
+            try:
+                if entry.is_file() and entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+            except OSError:
+                continue
+    except OSError:
+        return
+
+
+def _claim_rag_line_once(payload: Dict[str, Any]) -> bool:
+    """True when this (session, agent) has not yet been handed the example-retrieval-repo line; claims it.
+
+    The claim is a marker file under `<settings-home>/state/rag-line-once/`, named by a hash of
+    the session and agent ids and created exclusively, so concurrent starts of one agent race to
+    a single winner. A payload with no session id, or a marker store that cannot be written,
+    claims nothing and returns True: the line is never lost to a state fault.
+    """
+    session_id = payload.get("session_id")
+    if not isinstance(session_id, str) or not session_id:
+        return True
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        key = f"{session_id}\0{payload.get('agent_id') or ''}"
+        marker = settings_home() / "state" / "rag-line-once" / blake2b(key.encode("utf-8"), digest_size=16).hexdigest()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with open(marker, "x"):
+            _reap_stale_rag_markers(marker.parent)
+            return True
+    except FileExistsError:
+        return False
+    except Exception:
+        return True
+
+
 def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[str], already: str) -> str:
     """The example-retrieval-repo-first line for any worker on a example-retrieval-repo-served repo, else "".
 
-    Dedupes on `_EXAMPLE_RETRIEVAL_REPO_LINE_MARK` against `already` (the legs composed so far) and the
-    worker's own spawn prompt, so an emit-composed worker never sees the line twice. No
-    subprocess; a lookup miss or error yields "".
+    Withheld when `already` (the legs composed so far) or the worker's own spawn prompt carries
+    the line or the example-retrieval-repo plugin's `EXAMPLE-RETRIEVAL-REPO-FIRST` token, and when this (session,
+    agent) was already handed it. No subprocess; a lookup miss or error yields "".
     """
     from coordinator_core.ops.dispatch_emit import emit
 
-    if emit._EXAMPLE_RETRIEVAL_REPO_LINE_MARK in already:
+    if emit._carries_example_retrieval_repo_line(already):
         return ""
     root = cwd or payload.get("cwd")
     if not isinstance(root, str) or not root:
@@ -1186,7 +1231,9 @@ def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[s
     from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
     prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
-    if prompt and emit._EXAMPLE_RETRIEVAL_REPO_LINE_MARK in prompt:
+    if emit._carries_example_retrieval_repo_line(prompt):
+        return ""
+    if not _claim_rag_line_once(payload):
         return ""
     return "\n\n" + line
 

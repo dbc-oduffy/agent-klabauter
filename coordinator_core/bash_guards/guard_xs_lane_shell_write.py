@@ -290,9 +290,17 @@ def _program_admitted(raw: List[str]) -> bool:
     if idx >= len(raw):
         return False
     prog = os.path.basename(raw[idx].strip("'\"").replace("\\", "/"))
+    if prog.lower().endswith(".exe"):
+        prog = prog[:-4]
     if prog in _STEERING_PROGRAMS or prog in _READ_PROGRAMS:
         return True
     rest = raw[idx + 1:]
+    if re.fullmatch(r"python[0-9.]*|py", prog) and rest:
+        head = os.path.basename(rest[0].strip("'\"").replace("\\", "/"))
+        if head == "coordinator-invoke.py":
+            return True
+        if rest[0] == "-m" and len(rest) > 1 and rest[1] == "coordinator_core.invoke":
+            return True
     if prog == "git":
         k = 0
         while k < len(rest) and rest[k].startswith("-"):

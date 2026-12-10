@@ -47,6 +47,15 @@ def test_chain_close_agent_prompt_does_not_carry_the_line(tmp_path, monkeypatch)
     assert _MARK not in relay
 
 
+def test_a_preamble_carrying_the_plugin_token_or_the_line_gets_no_second_line(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
+    for carried in ("intro\nEXAMPLE-RETRIEVAL-REPO-FIRST: example-retrieval-repo is running here", f"intro\n{_MARK} select it"):
+        assert emit._with_example_retrieval_repo_line(carried, tmp_path) == carried
+    assert _MARK in emit._with_example_retrieval_repo_line("intro", tmp_path)
+
+
 def test_ue_tier_revisions_state_the_cadence_once_and_other_tiers_do_not(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit import rag_use
 

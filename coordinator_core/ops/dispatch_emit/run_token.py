@@ -792,6 +792,38 @@ def escrowed(repo_root: Path, run_id: str) -> Optional[str]:
         return None
 
 
+def bind_resume_token(
+    repo_root: Path,
+    run_id: str,
+    script_rel: str,
+    *,
+    session_id: Optional[str] = None,
+    sizing_rel: Optional[str] = None,
+) -> Optional[str]:
+    """The token a run's resume script is to be launched with, bound to `script_rel`: the escrowed token
+    while `admits` it for that script (fresh, minted after any halt marker), else a `carry_prior` re-mint
+    bound to `script_rel` and escrowed. None when no record or escrow can be written, which leaves the
+    resumed run to refuse its commit stage.
+
+    Trap: a re-mint bound to a new script retires the token a script already running on the old one holds
+    (`mint` keeps prior digests only for the same script), so call this before the script launches and hand
+    the returned token to it as `args.runToken`; the escrow alone never reaches the script."""
+    held = escrowed(repo_root, run_id)
+    if held and admits(repo_root, run_id, held, script_rel):
+        return held
+    prior = _read_rec(repo_root, run_id) or {}
+    try:
+        token = mint(
+            repo_root, run_id, script_rel,
+            session_id=session_id or prior.get("session_id"),
+            sizing_rel=sizing_rel or prior.get("sizing_rel"),
+            carry_prior=True,
+        )
+    except (OSError, ValueError):
+        return None
+    return token if escrow(repo_root, run_id, token) else None
+
+
 def sweep_expired_escrows(repo_root: Path, now: Optional[float] = None) -> int:
     """Unlink escrow files older than `TTL_SECONDS` (a run that died without consume/discard);
     return the count. Age is the escrow's own `minted_at`, else file mtime. Never raises. Sweeps the

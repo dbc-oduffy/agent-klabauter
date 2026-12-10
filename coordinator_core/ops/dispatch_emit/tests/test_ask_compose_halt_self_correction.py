@@ -64,6 +64,12 @@ def test_halt_reverify_carries_the_test_runner_clause_and_keeps_its_type_on_a_ba
     assert "model: 'haiku'" in bare
 
 
+def test_halt_reverify_leg_carries_the_run_id_so_the_mirror_holds_the_runs_untracked_writes():
+    js = _recover(run_base_sha="b" * 40)
+    prompt = js[js.index("Halt re-verify leg (review).") : js.index(f"label: '{HALT_REVERIFY_LABEL}'")]
+    assert "--run-id r1" in prompt.split(" -- ", 1)[0]
+
+
 def test_halt_reverify_names_the_one_engine_test_command_and_no_rerun_loop():
     js = _recover()
     prompt = js[js.index("Halt re-verify leg (review).") : js.index(f"label: '{HALT_REVERIFY_LABEL}'")]

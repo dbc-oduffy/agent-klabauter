@@ -1697,6 +1697,9 @@ def review_reverify(
     overlay_root}}``, ``verdict_context`` and ``setup_errors`` supplying the invocation and the node's collection or
     setup error), and one whose test file is in no tree and not at HEAD lands ``fixture_leak``; both are also
     ``foreign_red``, so neither blocks. See the module docstring."""
+    from coordinator_core.ops.dispatch_emit import repo_gate_env
+
+    repo_gate_env.clear_cache()
     if probe not in (None, "open", "close"):
         return _fail('probe must be "open" or "close"', failing is not None)
     if probe == "open" and failing is None:

@@ -17,7 +17,11 @@ Constants:
   bytes (preamble 5.6k, row excerpts 4.0k, stop rules 2.5k, write scope 3.2k) and a group prompt
   embeds each member's whole prompt, so a pair must clear 2x that): a pair of mid-size units past this stays split
   so one agent's prompt context stays well under its own startup load.
-- `STARTUP_TOKENS_PER_AGENT` 54000: tokens per agent call of the post-a722ba grind receipt, run
+- `STARTUP_TOKENS_PER_AGENT` 53193 = `STARTUP_TOKENS_BEFORE_SCOPING` 54000 - `SCOPED_LAUNCH_REMOVED_TOKENS` 807.
+  The 807 is the per-agent bytes the scoped MCP launch and the once-per-session rag line remove,
+  over 4 bytes per token, from the plan's C0/C1 evidence rows: baseline agent-1 mcp_instruction_bytes
+  4877 + hook_context_bytes 711 = 5588; after 2264 + 94 = 2358; (5588 - 2358) / 4 = 807.
+  The 54000 base: tokens per agent call of the post-a722ba grind receipt, run
   20261118T182350Z (example-market-data-repo one-row lessons grind, triage + verify with a scripted
   close): 107,967 tokens over 2 agent calls = 53,984 per call (n=1 run, 2 calls; no other
   post-a722ba run record exists in this repo's `state/queue-grind/*/runs`). It supersedes the
@@ -46,7 +50,18 @@ GROUP_CONTEXT_CAP_BYTES = 31_000
 ASK_UNITS_PER_AGENT = 4
 ASK_SMALL_UNIT_BYTES = 6_000
 ASK_BRIEF_BASE_BYTES = 4_000
-STARTUP_TOKENS_PER_AGENT = 54_000
+STARTUP_TOKENS_BEFORE_SCOPING = 54_000
+BASELINE_MCP_INSTRUCTION_BYTES = 4877
+BASELINE_HOOK_CONTEXT_BYTES = 711
+SCOPED_MCP_INSTRUCTION_BYTES = 2264
+SCOPED_HOOK_CONTEXT_BYTES = 94
+BYTES_PER_TOKEN = 4
+SCOPED_LAUNCH_REMOVED_TOKENS = (
+    BASELINE_MCP_INSTRUCTION_BYTES
+    + BASELINE_HOOK_CONTEXT_BYTES
+    - (SCOPED_MCP_INSTRUCTION_BYTES + SCOPED_HOOK_CONTEXT_BYTES)
+) // BYTES_PER_TOKEN
+STARTUP_TOKENS_PER_AGENT = STARTUP_TOKENS_BEFORE_SCOPING - SCOPED_LAUNCH_REMOVED_TOKENS
 
 BASES = ("exact", "lower-bound", "expected")
 

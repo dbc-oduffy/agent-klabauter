@@ -62,7 +62,8 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         if marker and marker.get("status") == halted_run.STATUS_SUPERSEDED:
             return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_SUPERSEDED}
         if not marker or marker.get("status") != halted_run.STATUS_HALTED:
-            return {"ok": False, "error": f"run {run_id} is neither halted nor landed; only a halted run's hold can be released. To land it past a differing kept blob, pass dropped=[\"{rel}\"] to dispatch.record_halted_run_landed"}
+            hint = f". To land it past a differing kept blob, pass dropped=[\"{rel}\"] to dispatch.record_halted_run_landed" if marker else ""
+            return {"ok": False, "error": f"run {run_id} is neither halted nor landed; only a halted run's hold can be released{hint}"}
         released = marker.get(RELEASED_PATHS_FIELD)
         released = dict(released) if isinstance(released, dict) else {}
         first = released.get(rel)

@@ -111,8 +111,6 @@ _LEG_ROOT: list[Path] = []
 _RAN_PY: list[str] = []
 
 
-#: The repo gate env resolved this leg, keyed on (leg root, leg interpreter); cleared by `run`.
-_GATE_CACHE: dict[tuple[str, str], Optional[dict]] = {}
 #: The leg's monotonic deadline, set by `run`; bounds the gate script's timeout.
 _LEG_DEADLINE: list[float] = []
 
@@ -123,14 +121,7 @@ def _gate_env(env: dict, fallback_root: Optional[Path] = None) -> dict:
     root = _LEG_ROOT[0] if _LEG_ROOT else fallback_root
     if root is None:
         return env
-    py = _python(root)
-    key = (str(root), py)
-    if key not in _GATE_CACHE:
-        timeout = repo_gate_env.GATE_ENV_TIMEOUT_S
-        if _LEG_DEADLINE:
-            timeout = max(1.0, min(timeout, _LEG_DEADLINE[0] - time.monotonic()))
-        _GATE_CACHE[key] = repo_gate_env.resolve(root, py, timeout_s=timeout)
-    return repo_gate_env.apply(env, _GATE_CACHE[key])
+    return repo_gate_env.gate_env_for(env, root, _python(root), deadline=_LEG_DEADLINE[0] if _LEG_DEADLINE else None)
 
 
 def _python(root: Path) -> str:
@@ -1476,6 +1467,18 @@ def _recheck_in_place(result: dict, root: Path, run_id: Optional[str], declared_
     result["failing_detail"] = [d for d in result["failing_detail"] if d.get("node_id") not in infra]
 
 
+def _fault_messageless(result: dict) -> None:
+    """A mirror red that carries no failure message names nothing a fix leg can act on (a collection or import
+    failure in the exported tree reports per node, blank): it moves from `failing` to `leg_infra_fault`."""
+    blank = [d["node_id"] for d in result["failing_detail"]
+             if d.get("node_id") in result["failing"] and not (d.get("message") or "").strip()]
+    if not blank:
+        return
+    result[LEG_INFRA_FAULT_KEY] = list(dict.fromkeys([*result.get(LEG_INFRA_FAULT_KEY, ()), *blank]))
+    result["failing"] = [n for n in result["failing"] if n not in blank]
+    result["failing_detail"] = [d for d in result["failing_detail"] if d.get("node_id") not in blank]
+
+
 def _stamp_leg_infra(result: dict) -> None:
     """A leg with `leg_infra_fault` is `test_infra`, never a pass: `status_after` fails, and `status` reads
     `error` once no real red is left."""
@@ -1567,7 +1570,9 @@ def _js_leg(result: dict, js_targets: list[str], cwd: str, budget_s: float, touc
         result["js_pass"] = False
         return
     ran = jtr.run(declared["argv"], js_targets, cwd, budget_s)
-    parsed = jtr.parse_summary(declared["kind"], f"{ran['stdout']}\n{ran['stderr']}")
+    kind = "vitest" if declared["kind"] == "other" and "vitest" in [jtr._tool_of(t) for t in ran["argv"]] else declared["kind"]
+    declared = {**declared, "kind": kind}
+    parsed = jtr.parse_summary(kind, f"{ran['stdout']}\n{ran['stderr']}")
     record.update(kind=declared["kind"], declared_by=declared["declared_by"], argv=ran["argv"],
                   rc=ran["rc"], parsed=parsed["parsed"])
     passed, failed, failing = parsed["passed"], parsed["failed"], list(parsed["failing"])
@@ -1655,7 +1660,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     _LEG_ROOT[:] = [Path(cwd)]
     _RAN_PY.clear()
     _RAW.clear()
-    _GATE_CACHE.clear()
+    repo_gate_env.clear_cache()
     _LEG_DEADLINE[:] = [started + budget_s]
 
     def left() -> float:
@@ -1778,6 +1783,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
                 result["failing_detail"] = [{"node_id": "pytest", "message": message}]
         if "own_tree" in result and not measured and result["failing"]:
             _recheck_in_place(result, Path(cwd), run_id, decl, left())
+            _fault_messageless(result)
         result["over_budget"] = False
         _tally(result, rc, lines, stderr)
         _stamp_leg_infra(result)

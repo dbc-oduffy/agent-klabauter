@@ -372,3 +372,47 @@ def test_run_admitted_registers_then_releases_the_child(monkeypatch, tmp_path):
     _patch_spawn(monkeypatch, lambda full, **kw: subprocess.CompletedProcess(full, 0, "ok", ""))
     got = jtr.run(["pnpm", "vitest", "run"], [], tmp_path, 1)
     assert got["rc"] == 0 and calls == [("reg", "js-test-runner", 0), ("rel", "js-test-runner", 0)]
+
+
+def _spawned(monkeypatch, tmp_path, argv, targets):
+    seen = {}
+
+    def fake_run(full, **kw):
+        seen["full"] = full
+        return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    _patch_spawn(monkeypatch, fake_run)
+    jtr.run(argv, targets, tmp_path, 30)
+    return seen["full"]
+
+
+def _vitest_repo(root: Path, scripts: dict, lock: str, dev: dict | None = None) -> None:
+    dev = {"vitest": "^5"} if dev is None else dev
+    (root / "package.json").write_text(json.dumps({"scripts": scripts, "devDependencies": dev}), encoding="utf-8")
+    (root / lock).write_text("", encoding="utf-8")
+
+
+@pytest.mark.parametrize("argv,lock,expect", [
+    (["pnpm", "test:fast"], "pnpm-lock.yaml", ["pnpm", "exec", "vitest", "run", "src/a.test.ts"]),
+    (["npm", "run", "test:fast"], "package-lock.json", ["npm", "exec", "--", "vitest", "run", "src/a.test.ts"]),
+    (["yarn", "test:fast"], "yarn.lock", ["yarn", "exec", "vitest", "run", "src/a.test.ts"]),
+])
+def test_opaque_wrapper_script_with_file_targets_runs_vitest_on_just_those_files(monkeypatch, tmp_path, argv, lock, expect):
+    _vitest_repo(tmp_path, {"test:fast": "node scripts/test-fast.mjs"}, lock)
+    assert _spawned(monkeypatch, tmp_path, argv, ["src/a.test.ts"]) == expect
+
+
+def test_opaque_wrapper_script_without_targets_keeps_the_whole_script(monkeypatch, tmp_path):
+    _vitest_repo(tmp_path, {"test:fast": "node scripts/test-fast.mjs"}, "pnpm-lock.yaml")
+    assert _spawned(monkeypatch, tmp_path, ["pnpm", "test:fast"], []) == ["pnpm", "test:fast"]
+
+
+def test_opaque_wrapper_without_vitest_dependency_keeps_the_script_form(monkeypatch, tmp_path):
+    _vitest_repo(tmp_path, {"test:fast": "node scripts/test-fast.mjs"}, "pnpm-lock.yaml", dev={})
+    assert _spawned(monkeypatch, tmp_path, ["pnpm", "test:fast"], ["a.test.ts"]) == ["pnpm", "test:fast", "--", "a.test.ts"]
+
+
+def test_playwright_e2e_target_keeps_the_script_form(monkeypatch, tmp_path):
+    _vitest_repo(tmp_path, {"test:fast": "node scripts/test-fast.mjs"}, "pnpm-lock.yaml")
+    assert _spawned(monkeypatch, tmp_path, ["pnpm", "test:fast"], ["e2e/a.spec.ts"]) == ["pnpm", "test:fast", "--", "e2e/a.spec.ts"]

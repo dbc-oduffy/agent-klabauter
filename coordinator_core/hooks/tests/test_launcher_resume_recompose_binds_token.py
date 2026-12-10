@@ -14,9 +14,10 @@ from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import (
 )
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 from coordinator_core.ops.dispatch_emit import run_token
-from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+from coordinator_core.ops.dispatch_emit import halt_resume_build
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
-COMMIT_LEG_SCRIPT = f"{RUN_DIR_ROOT}/{HALTED_ID}.workflow.mjs"
+COMMIT_LEG_SCRIPT = f"{RECORD_DIR_ROOT}/{HALTED_ID}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
 
 
 def _recompose_resume(root: Path, emit) -> dict:

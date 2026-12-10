@@ -111,3 +111,46 @@ def test_apply_without_existing_pythonpath():
 def test_gate_env_may_override_env_keys():
     out = rge.apply({"K": "old"}, {"pythonpath_prepend": [], "env": {"K": "new"}})
     assert out["K"] == "new"
+
+
+_PIN_SCRIPT = "import json\nprint(json.dumps({'pythonpath_prepend': ['/pin'], 'env': {'G': '1'}}))\n"
+
+
+def test_gate_env_for_applies_and_caches(tmp_path, monkeypatch):
+    _repo(tmp_path, _PIN_SCRIPT)
+    rge.clear_cache()
+    calls = []
+    real = rge.resolve
+    monkeypatch.setattr(rge, "resolve", lambda *a, **k: calls.append(1) or real(*a, **k))
+    first = rge.gate_env_for({"A": "1"}, tmp_path, sys.executable)
+    second = rge.gate_env_for({"A": "2"}, tmp_path, sys.executable)
+    assert first["PYTHONPATH"] == "/pin" and first["G"] == "1" and first["A"] == "1"
+    assert second["A"] == "2" and len(calls) == 1
+    rge.clear_cache()
+    rge.gate_env_for({}, tmp_path, sys.executable)
+    assert len(calls) == 2
+
+
+def test_gate_env_for_deadline_caps_the_timeout(tmp_path, monkeypatch):
+    rge.clear_cache()
+    seen = []
+    monkeypatch.setattr(rge, "resolve", lambda root, py, timeout_s: seen.append(timeout_s))
+    rge.gate_env_for({}, tmp_path, "py", deadline=rge.time.monotonic() + 5)
+    rge.clear_cache()
+    rge.gate_env_for({}, tmp_path, "py", deadline=rge.time.monotonic() - 50)
+    rge.clear_cache()
+    rge.gate_env_for({}, tmp_path, "py")
+    assert seen[0] <= 5 and seen[1] == 1.0 and seen[2] == rge.GATE_ENV_TIMEOUT_S
+
+
+def test_gate_env_for_undeclared_repo_returns_env_unchanged(tmp_path):
+    rge.clear_cache()
+    env = {"PYTHONPATH": "x", "A": "1"}
+    assert rge.gate_env_for(env, tmp_path, sys.executable) == env
+
+
+def test_gate_env_for_propagates_refusal(tmp_path):
+    _repo(tmp_path, "import sys\nsys.exit(3)\n")
+    rge.clear_cache()
+    with pytest.raises(rge.RepoGateEnvRefused):
+        rge.gate_env_for({}, tmp_path, sys.executable)

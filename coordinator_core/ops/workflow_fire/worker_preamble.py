@@ -104,10 +104,11 @@ def _quoted(value: str, shell: str = "posix") -> str:
     return "& '" + value.replace("'", "''") + "'" if shell == "powershell" else shlex.quote(value)
 
 
-def bind_engine_commands(prompt: str, shell: str | None = None) -> str:
+def bind_engine_commands(prompt: str, shell: str | None = None, pytest_command: str | None = None) -> str:
     """Bind portable module commands at delivery, keeping committed scripts host-neutral. A bare interpreter
     argv0 absent from this host's PATH is bound to the same stamped interpreter. `shell` (one of SHELLS)
-    picks the call syntax; None takes `shell_for(prompt)`."""
+    picks the call syntax; None takes `shell_for(prompt)`. `pytest_command` replaces the `<python> -m pytest`
+    a bare `pytest` word is bound to."""
     if not needs_binding(prompt):
         return prompt
     if shell is None:
@@ -122,13 +123,59 @@ def bind_engine_commands(prompt: str, shell: str | None = None) -> str:
         prefix = shlex.join(argv)
     prompt = _PORTABLE_MODULE.sub(lambda match: f"{prefix} {match[1]}", prompt)
     prompt = _BARE_ARGV0.sub(lambda m: m[0] if not _absent_argv0(m) else _quoted(python, shell), prompt)
-    return _BARE_PYTEST.sub(lambda _m: f"{_quoted(python, shell)} -m pytest", prompt)
+    bound = pytest_command if pytest_command is not None else f"{_quoted(python, shell)} -m pytest"
+    return _BARE_PYTEST.sub(lambda _m: bound, prompt)
 
 
-def with_worker_preamble(backend: str, prompt: str) -> str:
-    """Bind engine commands; then PREAMBLE, a blank line and prompt for a codex/agy/grok backend, else prompt."""
+def _ps_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _gated_pytest_command(python: str, gate: dict, shell: str) -> str:
+    """The suite-mutex-wrapped `<python> -m pytest` carrying the gate's PYTHONPATH prepend and env keys."""
+    env = dict(gate)
+    joined = env.pop("PYTHONPATH", "")
+    if shell == "powershell":
+        parts = []
+        if joined:
+            parts.append(f"$env:PYTHONPATH={_ps_literal(joined + os.pathsep)} + $env:PYTHONPATH")
+        parts += [f"$env:{key}={_ps_literal(value)}" for key, value in env.items()]
+        parts.append(f"with-suite-mutex -- & {_ps_literal(python)} -m pytest")
+        return "; ".join(parts)
+    assigns = []
+    if joined:
+        assigns.append("PYTHONPATH=" + shlex.quote(joined) + "${PYTHONPATH:+" + os.pathsep + "$PYTHONPATH}")
+    assigns += [f"{key}={shlex.quote(value)}" for key, value in env.items()]
+    return " ".join(["with-suite-mutex -- env", *assigns, shlex.quote(python), "-m pytest"])
+
+
+def _gate_env_block(repo_root: Path, shell: str) -> tuple[str | None, str]:
+    """(gated pytest command or None, block text) for `repo_root`; (None, "") when the repo declares no gate_env."""
+    from coordinator_core.ops.dispatch_emit import repo_gate_env
+
+    python = _engine_command_runtime()[0]
+    try:
+        if repo_gate_env.declared_script(repo_root) is None:
+            return None, ""
+        gate = repo_gate_env.gate_env_for({}, repo_root, python)
+    except repo_gate_env.RepoGateEnvRefused as exc:
+        return None, f"GATE ENV REFUSED: {exc.reason}"
+    command = _gated_pytest_command(python, gate, shell)
+    return command, (
+        "GATE ENV. This repo declares a test gate env. Run its tests only as: "
+        f"{command} <args>. This governs every other pytest command in this brief."
+    )
+
+
+def with_worker_preamble(backend: str, prompt: str, repo_root: Path | None = None) -> str:
+    """Bind engine commands; then PREAMBLE, a blank line and prompt for a codex/agy/grok backend, else prompt.
+    A `repo_root` declaring `[tool.coordinator.test_leg].gate_env` appends a GATE ENV block (any backend) and
+    binds a bare `pytest` to the gated command; an undeclared or absent root leaves the result unchanged."""
     shell = "powershell" if os.name == "nt" else "posix"
-    prompt = bind_engine_commands(prompt, shell)
+    command, block = _gate_env_block(Path(repo_root), shell) if repo_root is not None else (None, "")
+    prompt = bind_engine_commands(prompt, shell, pytest_command=command)
+    if block:
+        prompt = prompt + "\n\n" + block if prompt else block
     if backend not in WORKER_BACKENDS:
         return prompt
     from coordinator_core.ops.dispatch_emit.ask_contract import SIZING_ASSEMBLE_CMD
@@ -145,3 +192,19 @@ def with_worker_preamble(backend: str, prompt: str) -> str:
 
         text = render_invoke_for_shell(text, GROK, bin_dir=settings_home() / "bin")
     return text
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print the worker brief composed for an empty prompt; `--backend` defaults to codex, `--repo-root` to the cwd."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--backend", default="codex")
+    parser.add_argument("--repo-root", type=Path, default=Path.cwd())
+    args = parser.parse_args(argv)
+    print(with_worker_preamble(args.backend, "", repo_root=args.repo_root))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

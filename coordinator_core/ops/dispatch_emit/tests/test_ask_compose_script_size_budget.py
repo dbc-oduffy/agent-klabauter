@@ -18,7 +18,9 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_raw_script_under_
 )
 
 _CAP = emit._WORKFLOW_SCRIPT_BYTE_CAP
-_BUDGET = 460800
+#: 2026-12-10: raised 460800 to 461400 for 065550a99e (measured base plus largest stage pair 461169, under the 471859 ceiling);
+#: APM ruling 2026-12-10-ask-script-base-margin-data-values-repin (amended, option A); ask-20261210T180709-fac1eb restores 460800.
+_BUDGET = 461400
 #: Headroom ratchet, not a consumer limit: _BUDGET binds the full script. Re-pinned 2026-11-16 from 270000
 #: to the measured 303_962 (bare relayed, stage prompts stubbed) plus ~2%, after two cut attempts failed:
 #: 55df77d7cf (prose dedupe, -4K) and 0021f1ae6a (moving logic into an op was falsified: the weight is
@@ -32,7 +34,11 @@ _BUDGET = 460800
 #: script_path reached land_run as a pointer sentence and its token was refused); never a cut to win back.
 #: 2026-12-10: lowered 312378 to 312377 (min of measured base 309974 + 4096 and 312377) after the base-stage cut.
 #: 2026-12-10: lowered 312377 to 312000 (measured base 311022) after the residual-run floor went 150 to 70 bytes.
-_BASE_MARGIN = 312000
+#: 2026-12-10: raised 312000 to 317300 (measured base 317127) for 065550a99e: staging now leaves data values (ids, paths,
+#: object-literal values) inline, because staged data handed ops pointer sentences as run_id and params (example-game-repo-0b). About 153K of
+#: headroom remains under ASK_SCRIPT_CEILING_BYTES (471859), enough for the largest stage pair. APM ruling:
+#: state/apm-rulings/2026-12-10-ask-script-base-margin-data-values-repin.md; win-back by staging more prose: ask-20261210T180709-fac1eb.
+_BASE_MARGIN = 317300
 #: The largest real stage-prompt pair measured 2026-11-16: the refire shape, 424_123 full minus 280_081 base.
 _LARGEST_STAGE_PAIR = 144_042
 _SIZING_REL = "state/sizings/2026-10-26-budget-probe.yaml"
