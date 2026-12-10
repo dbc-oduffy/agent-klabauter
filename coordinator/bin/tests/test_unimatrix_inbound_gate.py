@@ -216,6 +216,15 @@ def test_the_default_target_prefers_a_claude_session_over_an_external_vendor_leg
     assert gate.local_target(rows[:2]) == ("grok-y", "b")
 
 
+def test_a_retitled_claude_sink_is_addressed_by_its_minted_roster_name_never_its_title(monkeypatch):
+    rows = [{"name": "Dlv-recovery codex parity session", "nameSource": "auto", "vendor": "claude",
+             "sessionId": "b86aa73c-f65e-4c9b-b2b6-56e8231430ae", "cwd": "/Users/x/X/coordinator-content-repo"}]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "b86aa73c-f65e-4c9b-b2b6-56e8231430ae")
+    name, sid = gate.local_target(rows)
+    assert sid == "b86aa73c-f65e-4c9b-b2b6-56e8231430ae"
+    assert name != "Dlv-recovery codex parity session" and " " not in name
+
+
 def _clear_own_session_env(monkeypatch):
     for var in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
                 "COORDINATOR_SESSION_ID", "CODEX_SESSION_ID"):

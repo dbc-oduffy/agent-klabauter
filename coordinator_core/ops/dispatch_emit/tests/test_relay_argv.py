@@ -142,3 +142,31 @@ def test_numbers_agree_with_the_js_twin():
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == ra.canonical_sha256(json.loads(payload))
+
+
+def test_hash_needs_no_webcrypto_at_the_workflow_runtime():
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    js = des._EMIT_RELAY_JS
+    start = js.index("function _relayCodePointCmp")
+    end = js.index("function _relayPathNorm")
+    code = (
+        "Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });\n"
+        + js[start:end]
+        + "\n_relayParamsSha(JSON.parse(process.argv[1])).then((h) => console.log(h));\n"
+    )
+    payload = '{"k":"caf\u00e9 \u4e2d \U0001f600","n":[1,2.5,null,true],"_relay_expect":{"x":1}}'
+    out = subprocess.run([node, "-e", code, payload], capture_output=True, text=True, timeout=60,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert out.returncode == 0, out.stderr
+    expected = json.loads(payload)
+    expected.pop("_relay_expect")
+    assert out.stdout.strip() == ra.canonical_sha256(expected)

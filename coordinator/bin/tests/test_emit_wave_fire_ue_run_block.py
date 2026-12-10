@@ -32,7 +32,7 @@ def _ue_repo(tmp_path: Path, name: str) -> tuple[Path, Path]:
     return repo, trail
 
 
-@pytest.mark.parametrize("name", ["player-preview", "fifa-code-git", "claude-unreal-holodeck"])
+@pytest.mark.parametrize("name", ["ue-repo-a", "ue-repo-b", "ue-repo-c"])
 def test_a_ue_repo_exits_refused_with_the_missing_parts_and_writes_no_mjs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, name: str
 ) -> None:
@@ -88,7 +88,7 @@ def test_a_ue_repo_emits_once_readiness_holds(
     assert script
 
 
-@pytest.mark.parametrize("name", ["player-preview", "fifa-code-git", "claude-unreal-holodeck"])
+@pytest.mark.parametrize("name", ["plain-repo-a", "plain-repo-b", "plain-repo-c"])
 def test_a_non_ue_repo_is_unaffected_and_reads_no_readiness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, name: str
 ) -> None:

@@ -17,12 +17,27 @@ BIN_ROW = "agent-klabauter-coordinator-bin"
 LIB_ROW = "agent-klabauter-coordinator-lib"
 
 
-def field7(targets_text: str, row: str) -> Set[str]:
+TARGETS_SOURCE = "setup/publish-targets.portable"
+
+
+class MissingTargetsRowError(KeyError):
+    """A targets file has no row (or a row without field 7); `str()` names both."""
+
+    def __init__(self, row: str, source: str) -> None:
+        super().__init__(row)
+        self.row = row
+        self.source = source
+
+    def __str__(self) -> str:
+        return f"{self.source} has no row {self.row!r} with a field 7"
+
+
+def field7(targets_text: str, row: str, source: str = TARGETS_SOURCE) -> Set[str]:
     for line in targets_text.splitlines():
         fields = line.split("|")
         if fields[0] == row and len(fields) > 6:
             return {e for e in fields[6].split(",") if e and not e.startswith("!")}
-    raise KeyError(row)
+    raise MissingTargetsRowError(row, source)
 
 
 def _lib_modules(lib_dir: Path) -> Dict[str, str]:

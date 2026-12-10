@@ -115,7 +115,7 @@ def local_target(entries: Any, name: str | None = None, session_id: str | None =
             and isinstance(e.get("sessionId"), str) and not any(e.get(k) for k in _MIRROR_MARKERS)
             and not e.get("unimatrixTransport") and e.get("vendor") != "transport"]
     if name:
-        rows = [e for e in rows if e["name"] == name]
+        rows = [e for e in rows if name in (e["name"], _roster_name(e))]
     else:
         # A far box resolves `<name>.<box>` and refuses a name two sessions share, so prefer a unique one.
         counts: dict[str, int] = {}
@@ -136,7 +136,15 @@ def local_target(entries: Any, name: str | None = None, session_id: str | None =
 
         rows.sort(key=lambda e: (not _is_own(e), not e["name"].startswith("group-em"),
                                  e.get("vendor") not in (None, "claude"), bool(e.get("leg_mode"))))
-    return (rows[0]["name"], rows[0]["sessionId"]) if rows else None
+    return (_roster_name(rows[0]), rows[0]["sessionId"]) if rows else None
+
+
+def _roster_name(row: dict) -> str:
+    """The name a far box addresses `row` by: its minted Unimatrix roster name, never a session's display title."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _unimatrix.protocol import minted_name
+
+    return minted_name(row) or row["name"]
 
 
 def _digests(rows: Any) -> set:
