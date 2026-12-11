@@ -125,11 +125,11 @@
           "default": "repo",
           "description": "Where the run's durable outputs land. local-only keeps every output under machine-local research.local_root, outside every git checkout, and research.close commits nothing; emit reads it, so --from-sizing cannot drop it."
         },
-        "output_class": {
+        "permanence": {
           "type": "string",
           "enum": ["working", "permanent"],
           "default": "working",
-          "description": "The class of output the run asks for. working (the default) lands under the repo's working root; permanent is a request only: research.close stamps the trail working with promote_requested true and refuses under permanent_root, and research.promote_out, after review, is the only writer into permanent_root."
+          "description": "Whether the run's output stays under the repo's working root (working, the default) or research.close promotes it into permanent_root.<audience> (permanent; needs research.audience)."
         },
         "questions": {
           "type": "array",

@@ -27,6 +27,7 @@ from coordinator_core.group_em import (
     box_transport,
     gem_home,
     remote_roster,
+    roll_call,
     roll_call_deliver,
 )
 from coordinator_core.ops import group_em_roll_call  # noqa: F401 -- registers the three ops
@@ -168,24 +169,34 @@ def _open_roll_call(fleet: _Boxes) -> dict:
         return _dispatch("groupem.roll_call", {"caller_session_id": CALLER})
 
 
-def _deliver_on_issuer(fleet: _Boxes, record_path: str, receipts=None):
-    """One worker pass; ``receipts`` is the inbox-receipt seam (default: no claude message drained)."""
-    appended: list = []
+def _deliver_on_issuer(fleet: _Boxes, record_path: str, now=None):
+    """One worker pass; returns ``(result, router_calls, routed)``: each claude send through the router seam."""
+    router_calls: list = []
     routed: list = []
 
     def route(message):
         routed.append(message)
         return SimpleNamespace(status="delivered", reason=None, wait=lambda t: None)
 
+    def router(to, text):
+        router_calls.append((to, text))
+        return {"ok": True}
+
     with fleet.as_box(ISSUER):
         result = roll_call_deliver.deliver(
             Path(record_path),
-            append=appended.append,
+            router=router,
+            now=now,
             route=route,
             resolve=lambda name: {"kind": "codex", "name": name},
-            receipts=receipts or (lambda rc_id: {}),
         )
-    return result, appended, routed
+    return result, router_calls, routed
+
+
+def _reply_from(record_path: str, session_key: str, now: float) -> None:
+    path = Path(record_path)
+    stored = roll_call.upsert_reply(path.stem, session_key, None, eta="soon", now=now, home=path.parent.parent)
+    assert stored["ok"] is True
 
 
 @pytest.fixture(autouse=True)
@@ -218,14 +229,13 @@ def _status(fleet: _Boxes, roll_call_id: str) -> dict:
 
 def test_one_deliveries_row_per_addressee_key_and_each_channel_is_used(boxes):
     out = _open_roll_call(boxes)
-    result, appended, routed = _deliver_on_issuer(boxes, out["record_path"])
+    result, router_calls, routed = _deliver_on_issuer(boxes, out["record_path"], now=time.time())
     assert result["ok"] is True
 
     rows = _status(boxes, out["roll_call_id"])["deliveries"]
     assert set(rows) == ADDRESSEE_KEYS
     assert all({"ok", "reason", "state", "at"} <= set(row) for row in rows.values())
-    assert rows[CLAUDE_SID]["ok"] is False and rows[CLAUDE_SID]["reason"] == "not_picked_up"
-    assert rows[CLAUDE_SID]["message_id"] == appended[0].id
+    assert rows[CLAUDE_SID]["ok"] is True and rows[CLAUDE_SID]["state"] == "handed-off"
     assert rows[CODEX_SID]["ok"] is True and rows[CODEX_SID]["state"] == "confirmed"
     assert rows[FAR_KEY]["ok"] is False and rows[FAR_KEY]["state"] == "unconfirmed"
     assert rows[DOWN_KEY]["ok"] is False and rows[DOWN_KEY]["reason"] == "box_unreachable"
@@ -233,35 +243,40 @@ def test_one_deliveries_row_per_addressee_key_and_each_channel_is_used(boxes):
 
     undelivered = {u["key"]: u for u in _status(boxes, out["roll_call_id"])["undelivered"]}
     assert set(undelivered) == {CLAUDE_SID, FAR_KEY, DOWN_KEY}
-    assert undelivered[CLAUDE_SID]["reason"] == "not_picked_up"
+    assert undelivered[CLAUDE_SID]["state"] == "handed-off"
 
-    assert [m.to_session for m in appended] == [CLAUDE_SID]
-    assert appended[0].content == out["text"]
+    assert router_calls == [("claude-em", out["text"])]
     assert [(m.to_identity, m.content) for m in routed] == [("codex-em", out["text"])]
     far_inbox = box_send.read_inbox(FAR_SID, home=boxes.homes[FAR])
     assert [line["text"] for line in far_inbox] == [out["text"]]
     assert box_send.read_inbox(DOWN_SID, home=boxes.homes[FAR]) == []
 
 
-def test_rerun_after_a_late_receipt_confirms_the_claude_row_and_sends_nothing_again(boxes):
+def test_rerun_after_a_reply_confirms_the_claude_row_and_sends_nothing_again(boxes):
     out = _open_roll_call(boxes)
-    _, first, _ = _deliver_on_issuer(boxes, out["record_path"])
-    _, appended, routed = _deliver_on_issuer(
-        boxes, out["record_path"], receipts=lambda rc_id: {first[0].id: 1}
-    )
-    assert appended == [] and routed == []
+    sent_at = time.time()
+    _deliver_on_issuer(boxes, out["record_path"], now=sent_at)
+    _reply_from(out["record_path"], CLAUDE_SID, sent_at + 90)
+    _, router_calls, routed = _deliver_on_issuer(boxes, out["record_path"], now=sent_at + 90)
+    assert router_calls == [] and routed == []
     assert len(box_send.read_inbox(FAR_SID, home=boxes.homes[FAR])) == 1
     row = _status(boxes, out["roll_call_id"])["deliveries"][CLAUDE_SID]
     assert row["ok"] is True and row["state"] == "confirmed"
 
 
-def test_rerun_of_a_never_drained_claude_row_resends_only_that_row(boxes):
+def test_rerun_past_the_pickup_window_with_no_reply_fails_the_claude_row_not_picked_up(boxes):
     out = _open_roll_call(boxes)
-    _deliver_on_issuer(boxes, out["record_path"])
-    _, appended, routed = _deliver_on_issuer(boxes, out["record_path"])
-    assert [m.to_session for m in appended] == [CLAUDE_SID]
-    assert routed == []
+    sent_at = time.time()
+    _deliver_on_issuer(boxes, out["record_path"], now=sent_at)
+    late = sent_at + roll_call_deliver.CLAUDE_PICKUP_WINDOW_S + 1
+    _, router_calls, routed = _deliver_on_issuer(boxes, out["record_path"], now=late)
+    assert router_calls == [] and routed == []
     assert len(box_send.read_inbox(FAR_SID, home=boxes.homes[FAR])) == 1
+    row = _status(boxes, out["roll_call_id"])["deliveries"][CLAUDE_SID]
+    assert (row["ok"], row["state"], row["reason"]) == (False, "failed", "not_picked_up")
+
+    _, resent, _ = _deliver_on_issuer(boxes, out["record_path"], now=late + 1)
+    assert [c[0] for c in resent] == ["claude-em"]
 
 
 def test_far_reply_lands_on_the_issuing_box_record_and_status_shows_it_replied(boxes):

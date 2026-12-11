@@ -187,7 +187,8 @@ class TestSchemaCorpusSourcePinned:
         assert guard._VENDORED_SCHEMAS_DIR == (
             Path(guard.__file__).resolve().parents[1] / "frontmatter" / "schemas"
         )
-        assert "coordinator" not in guard._VENDORED_SCHEMAS_DIR.parts
+        repo_root = Path(guard.__file__).resolve().parents[2]
+        assert "coordinator" not in guard._VENDORED_SCHEMAS_DIR.relative_to(repo_root).parts
 
     def test_resolved_schemas_dir_is_never_derived_from_read_content_root(self):
         assert str(guard._VENDORED_SCHEMAS_DIR) != str(Path(_content_root) / "coordinator" / "schemas")
@@ -331,7 +332,10 @@ class TestSchemaValidationWarn:
         d.mkdir(parents=True, exist_ok=True)
         return d / "existing.md"
 
-    def test_missing_required_fields_warns(self, tmp_path):
+    def test_missing_required_fields_warns(self, tmp_path, monkeypatch):
+        from coordinator_core.bash_guards import _helpers
+
+        monkeypatch.setattr(_helpers, "_override_keys_doc_reachable", lambda: True)
         fp = self._handoff_path(tmp_path)
         fp.write_text("---\ntitle: t\n---\nold body", encoding="utf-8")
         # The override-key pointer is
@@ -741,8 +745,7 @@ class TestPlanTasksSpineWarn:
         assert "[frontmatter-schema warning]" in text
         assert "tasks[C1].change_kind" in text
         assert 'invalid enum value "script-port"' in text
-        assert "Allowed values:" in text
-        assert "script-edit" in text
+        assert "Schema: coordinator_core/frontmatter/schemas/plan.schema.json" in text
 
     def test_bad_disposition_warns(self, tmp_path):
         tasks_block = (
@@ -1431,12 +1434,8 @@ class TestMemoContract:
         elapsed_ms = (time.process_time() - t0) * 1000
         assert result is not None
         text = _advisory_text(result)
-        assert text.count("Full contract:") == 1
-        for needle in (
-            "open|in_progress", "actioned", "closed", "superseded",
-            "receiver-repo", "central-only", "picked_up_by", "in_reply_to",
-        ):
-            assert needle in text, needle
+        assert text.count("Contract:") == 1
+        assert "coordinator_core/contract/cross-repo-memo.schema.json" in text
         print(f"memo_contract check() process time: {elapsed_ms:.1f}ms")
         assert elapsed_ms < 200
 
@@ -1448,4 +1447,4 @@ class TestMemoContract:
             _payload("Write", str(d / "x.md"), str(tmp_path), content="---\ntitle: t\n---\nbody")
         )
         assert result is not None
-        assert "Full contract:" not in _advisory_text(result)
+        assert "Contract:" not in _advisory_text(result)

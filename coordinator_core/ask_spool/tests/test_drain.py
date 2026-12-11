@@ -1415,3 +1415,119 @@ def test_a_refire_is_released_by_a_dead_host_owner_and_held_by_a_live_one(tmp_pa
     monkeypatch.setattr(core, "stable_pid_alive", lambda pid, **k: host_pid_alive)
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: True)
     assert drain.recovery_obstruction(root, predecessor, sizing, successor="ask-20261104T140001-000001") == expected
+
+
+def _refire_of_a_driven_run(tmp_path, monkeypatch, *, spooled_by, stage_session="owner-s"):
+    """A halted run driven by `stage_session`, a resume_run_id refire of it spooled under `spooled_by`, the driver reported live."""
+    from coordinator_core.hooks import submit_engine_ask as mod
+    from coordinator_core.hooks.tests.test_submit_engine_ask_fresh_refire import RUN as FIXTURE_RUN, SIZING_REL, _repo
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+    from coordinator_core.ops.dispatch_emit import resume_gate
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    (tmp_path / "repo").mkdir()
+    root = _repo(tmp_path / "repo", stamp=None)
+    write_checkout_head(root)
+    RUN = "ask-20261211T000000-abcdef"
+    (root / RECORD_DIR_ROOT / FIXTURE_RUN).rename(root / RECORD_DIR_ROOT / RUN)
+    (root / "scratch" / "warp" / RUN).mkdir(parents=True)
+    (root / RECORD_DIR_ROOT / RUN / "run-stage.json").write_text(
+        json.dumps({"stage": "commit", "session_id": stage_session}), encoding="utf-8")
+    monkeypatch.setattr(hrr, "engine_sha", lambda: None)
+    monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: True)
+    monkeypatch.setattr(mod, "_ensure_launcher_run_token", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_is_first_turn", lambda _p: True)
+    monkeypatch.setattr(resume_gate, "driver_verdict", lambda r, sid, run_id=None: {
+        "session": sid, "live": True, "basis": "harness-registry", "dead": False, "evidence": {}})
+    _spool_args(root, {"sizing": SIZING_REL, "resume_run_id": RUN, "repo": str(root)}, sid=spooled_by)
+    return root
+
+
+class _RealEvaluate(_Seen):
+    """The real submit hook evaluate (its resume gate included) with only the engine emit stubbed."""
+
+    def __call__(self, payload):
+        from coordinator_core import warp_fire
+        from coordinator_core.hooks import submit_engine_ask as mod
+
+        self.payloads.append(payload)
+        payload = {**payload, "tool_input": {**payload["tool_input"], "name": warp_fire.SUBMIT_WORKFLOW_NAME}}
+        envelope = mod.evaluate(payload, emit=lambda params, root: {"path": str(root / "e.js"), "run_id": "fresh", "fire_args": {}})
+        self.envelopes.append(envelope)
+        return envelope
+
+
+def _drain_with_real_evaluate(root):
+    seen = _RealEvaluate()
+    return drain.run(str(root), evaluate=seen), seen
+
+
+@pytest.mark.parametrize("spooled_by", ["pending-oracle", "stranded-wait"])
+def test_an_engine_written_refire_of_a_live_owners_run_fires_without_a_driven_by_refusal(tmp_path, monkeypatch, spooled_by):
+    root = _refire_of_a_driven_run(tmp_path, monkeypatch, spooled_by=spooled_by)
+    counts, seen = _drain_with_real_evaluate(root)
+    assert seen.payloads[0]["session_id"] == "owner-s"
+    assert "is driven by session" not in "".join(_reason(e) for e in seen.envelopes)
+    assert counts["minted"] == 1 and counts["withdrawn"] == 0 and counts["failed"] == 0
+
+
+def test_a_refire_spooled_by_the_owning_session_itself_fires(tmp_path, monkeypatch):
+    root = _refire_of_a_driven_run(tmp_path, monkeypatch, spooled_by="owner-s")
+    counts, seen = _drain_with_real_evaluate(root)
+    assert seen.payloads[0]["session_id"] == "owner-s"
+    assert "is driven by session" not in "".join(_reason(e) for e in seen.envelopes)
+    assert counts["minted"] == 1 and counts["withdrawn"] == 0
+
+
+def test_a_refire_spooled_by_a_non_owner_session_is_still_refused_as_foreign_driver(tmp_path, monkeypatch):
+    root = _refire_of_a_driven_run(tmp_path, monkeypatch, spooled_by="intruder-s")
+    counts, seen = _drain_with_real_evaluate(root)
+    assert seen.payloads[0]["session_id"] == "intruder-s"
+    assert "is driven by session owner-s" in "".join(_reason(e) for e in seen.envelopes)
+    assert counts["withdrawn"] == 1
+
+
+def test_a_refire_of_a_run_whose_live_owner_session_has_an_exited_fire_fires(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import resume_gate, staged_stall
+    from coordinator_core.session import liveness
+
+    real_verdict = resume_gate.driver_verdict
+    root = _refire_of_a_driven_run(tmp_path, monkeypatch, spooled_by="pending-oracle")
+    monkeypatch.setattr(resume_gate, "driver_verdict", real_verdict)
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (True, "harness-registry"))
+    monkeypatch.setattr(staged_stall, "fire_records_for_run", lambda r, run_id: [
+        (Path("fire.json"), {"state": "exited", "fire_id": "f1", "pid": 2**22 + 7, "exit_code": 0})])
+    counts, seen = _drain_with_real_evaluate(root)
+    assert seen.payloads[0]["session_id"] == "owner-s"
+    assert "is driven by session" not in "".join(_reason(e) for e in seen.envelopes)
+    assert counts["minted"] == 1 and counts["withdrawn"] == 0 and counts["failed"] == 0
+
+
+def _live_owner_with_fire(tmp_path, monkeypatch, *, spooled_by, fire_state):
+    """`_refire_of_a_driven_run` under the real driver verdict: owner session live, its newest fire record in `fire_state`."""
+    from coordinator_core.ops.dispatch_emit import resume_gate, staged_stall
+    from coordinator_core.session import liveness
+
+    real_verdict = resume_gate.driver_verdict
+    root = _refire_of_a_driven_run(tmp_path, monkeypatch, spooled_by=spooled_by)
+    monkeypatch.setattr(resume_gate, "driver_verdict", real_verdict)
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (True, "harness-registry"))
+    monkeypatch.setattr(staged_stall, "fire_records_for_run", lambda r, run_id: [
+        (Path("fire.json"), {"state": fire_state, "fire_id": "f1", "pid": 2**22 + 7, "exit_code": 0})])
+    return root
+
+
+def test_a_non_engine_session_refire_of_a_live_owners_exited_fire_fires_as_the_owner(tmp_path, monkeypatch):
+    root = _live_owner_with_fire(tmp_path, monkeypatch, spooled_by="intruder-s", fire_state="exited")
+    counts, seen = _drain_with_real_evaluate(root)
+    assert seen.payloads[0]["session_id"] == "owner-s"
+    assert "is driven by session" not in "".join(_reason(e) for e in seen.envelopes)
+    assert counts["minted"] == 1 and counts["withdrawn"] == 0 and counts["failed"] == 0
+
+
+def test_a_non_engine_session_refire_of_a_live_owners_running_fire_is_still_refused(tmp_path, monkeypatch):
+    root = _live_owner_with_fire(tmp_path, monkeypatch, spooled_by="intruder-s", fire_state="running")
+    counts, seen = _drain_with_real_evaluate(root)
+    assert seen.payloads[0]["session_id"] == "intruder-s"
+    assert "is driven by session owner-s" in "".join(_reason(e) for e in seen.envelopes)
+    assert counts["withdrawn"] == 1

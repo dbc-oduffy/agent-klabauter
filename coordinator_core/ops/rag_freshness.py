@@ -164,8 +164,11 @@ def _spawn_admitted(key: str, peak_gib: float, argv: Sequence[str], cwd: str, en
     if not admission.admitted:
         raise RuntimeError(f"spawn held: {admission.reason}")
     try:
-        proc = subprocess.Popen(  # noqa: S603 -- closed argv, shell=False
+        from coordinator_core.ops import engine_children
+
+        proc = engine_children.spawn_recorded(
             list(argv),
+            engine_children.owner_key(),
             cwd=cwd,
             env=env,
             stdin=subprocess.DEVNULL,

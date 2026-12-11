@@ -196,8 +196,7 @@ def _engine_down_pass(
     if event_name != "SessionEnd" and event_name not in _CONTINUATION_EVENTS:
         body["hookSpecificOutput"] = {
             "hookEventName": event_name,
-            "additionalContext": "A coordinator guard for %s could not be evaluated (%s: %s). "
-            "It did not pass -- it did not run." % (event_name, label, detail),
+            "additionalContext": "A coordinator guard for %s did not run (%s).%s" % (event_name, label, tail),
         }
     return body
 

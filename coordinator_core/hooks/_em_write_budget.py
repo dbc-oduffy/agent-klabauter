@@ -707,7 +707,8 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
     repo root resolves (the caller's previous deny then stands)."""
     if not root:
         return None
-    from coordinator_core._hook_envelope import context_only
+    from coordinator_core._hook_envelope import context_only, no_advisory
+    from coordinator_core.hooks._engine_first_once import claim_once
     from coordinator_core.session import xs_lane_budget as xlb
 
     submitted = _reset_streak_for_engine_evidence(root, session_id)
@@ -720,6 +721,8 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
         if projected is not None:
             usage = xlb.measure(root, rec, file_path, projected)
             if not usage.over and submitted:
+                if not claim_once(session_id, "engine-first-edit"):
+                    return no_advisory()
                 return context_only("PreToolUse",
                     "Engine-first reminder: this ask is with the engine run; wait for its result.")
     streak = xlb.increment_code_streak(root, session_id)
@@ -729,9 +732,10 @@ def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str 
                 + _denied_next_call(host, session_id)
                 + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
+    if not claim_once(session_id, "engine-first-edit"):
+        return no_advisory()
     return context_only("PreToolUse",
-        f"Engine-first reminder ({streak}/{xlb.CONSECUTIVE_LIMIT} consecutive code edits): the ask goes "
-        "to the engine, not to hand edits. "
+        "Engine-first reminder: the ask goes to the engine, not to hand edits. "
         + _fire(host=host, session_id=session_id))
 def _judged_target(root: str, file_path: str) -> str:
     """`file_path` repo-relative with `/` separators when it sits under `root`, else as given."""

@@ -52,7 +52,7 @@ def test_resolve_excludes_mirrors_transport_self_and_workers(roster, tmp_path):
         "/x", "caller-1", snapshot_dir=str(tmp_path), local_id="boxA"
     )
     assert out["local"] == [
-        {"session_id": "aaaa-1", "name": "alpha", "kind": "claude"},
+        {"session_id": "aaaa-1", "name": "alpha", "kind": "claude", "unimatrix_address": None},
     ]
     assert out["far"] == [{"key": "boxB:bbbb-2", "box_id": "boxB", "name": "beta"}]
     reasons = {e["key"]: e["reason"] for e in out["excluded"]}
@@ -66,6 +66,109 @@ def test_resolve_excludes_mirrors_transport_self_and_workers(roster, tmp_path):
         "boxB:peer-codex-9": "codex_mirror",
         "boxB:peer-t-8": "unimatrix_transport",
     }
+
+
+def _face(sid, name, box=None, address="UNSET", role="em"):
+    row = _row(sid, name, role=role)
+    return peer_roster.PeerRow(
+        **{**row.__dict__, "box": box, "unimatrix_address": name if address == "UNSET" else address}
+    )
+
+
+@pytest.fixture
+def local_box(monkeypatch):
+    monkeypatch.setattr(peer_roster, "_local_box", lambda: "uni-home")
+
+
+def test_row_on_another_unimatrix_box_is_far_with_its_address(roster, tmp_path, local_box):
+    roster.extend([
+        _face("peer-claude-1", "example-stats-repo", box="uni-home"),
+        _face("peer-claude-2", "mini-em", box="uni-mini", address="mini-em.uni-mini"),
+        _face("peer-claude-3", "gipsy-em", box="uni-gipsy", address="gipsy-em.uni-gipsy"),
+    ])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r["session_id"] for r in out["local"]] == ["peer-claude-1"]
+    assert out["local"][0]["unimatrix_address"] == "example-stats-repo"
+    assert out["far"] == [
+        {
+            "key": "uni-mini:peer-claude-2", "box_id": "uni-mini", "name": "mini-em",
+            "session_id": "peer-claude-2", "unimatrix_address": "mini-em.uni-mini", "via": "unimatrix",
+        },
+        {
+            "key": "uni-gipsy:peer-claude-3", "box_id": "uni-gipsy", "name": "gipsy-em",
+            "session_id": "peer-claude-3", "unimatrix_address": "gipsy-em.uni-gipsy", "via": "unimatrix",
+        },
+    ]
+    assert out["excluded"] == []
+
+
+def test_peer_row_with_an_address_is_addressed_and_one_without_is_transport(roster, tmp_path, local_box):
+    roster.extend([
+        _face("peer-claude-1", "reach", box="uni-home"),
+        _face("peer-ssh-2", "ssh", box="uni-home", address=None),
+        _face("peer-codex-3", "cdx", box="uni-home"),
+    ])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r["session_id"] for r in out["local"]] == ["peer-claude-1"]
+    assert {e["key"]: e["reason"] for e in out["excluded"]} == {
+        "peer-ssh-2": "unimatrix_transport",
+        "peer-codex-3": "codex_mirror",
+    }
+
+
+def test_rows_sharing_one_unimatrix_address_are_addressed_once(roster, tmp_path, local_box):
+    roster.extend([
+        _face("sid-1", "dup", box="uni-home", address="dup"),
+        _face("peer-claude-9", "dup", box="uni-home", address="dup"),
+        _face("sid-2", "far-dup", box="uni-mini", address="far-dup.uni-mini"),
+        _face("peer-claude-8", "far-dup", box="uni-mini", address="far-dup.uni-mini"),
+    ])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r["session_id"] for r in out["local"]] == ["sid-1"]
+    assert [r["key"] for r in out["far"]] == ["uni-mini:sid-2"]
+    assert {e["key"]: e["reason"] for e in out["excluded"]} == {
+        "peer-claude-9": "duplicate_address",
+        "peer-claude-8": "duplicate_address",
+    }
+
+
+def test_snapshot_box_already_reached_by_unimatrix_rows_is_not_double_addressed(roster, tmp_path, local_box):
+    roster.append(_face("sid-2", "mini-em", box="uni-mini", address="mini-em.uni-mini"))
+    _snapshot(tmp_path, "uni-mini", [_sess("sid-2", "mini-em")])
+    _snapshot(tmp_path, "boxC", [_sess("cccc-3", "gamma")])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert sorted(r["key"] for r in out["far"]) == ["boxC:cccc-3", "uni-mini:sid-2"]
+
+
+def test_far_row_replied_by_bare_session_id_or_address_is_not_missing(tmp_path):
+    addressees = {
+        "local": [],
+        "far": [{
+            "key": "uni-mini:sid-2", "box_id": "uni-mini", "name": "mini-em",
+            "session_id": "sid-2", "unimatrix_address": "mini-em.uni-mini", "via": "unimatrix",
+        }],
+        "excluded": [],
+    }
+    roll_call.open_roll_call("rc-1", addressees, "ask", now=1000.0, home=tmp_path)
+    assert [m["key"] for m in roll_call.status("rc-1", tmp_path)["missing"]] == ["uni-mini:sid-2"]
+    _upsert("rc-1", "sid-2", _REPLY, now=1010.0, home=tmp_path)
+    assert roll_call.status("rc-1", tmp_path)["missing"] == []
+
+
+def test_status_reports_stale_handed_off_row_as_not_picked_up(tmp_path):
+    _open(tmp_path)
+    roll_call.record_deliveries(
+        "rc-1",
+        {"aaaa-1": {"ok": True, "state": "handed-off"}, "boxB:bbbb-2": {"ok": True, "state": "confirmed"}},
+        now=1000.0,
+        home=tmp_path,
+    )
+    inside = roll_call.status("rc-1", tmp_path, now=1000.0 + roll_call.CLAUDE_PICKUP_WINDOW_S - 1)
+    assert inside["undelivered"] == [{"key": "aaaa-1", "name": "alpha", "state": "handed-off", "reason": None}]
+    past = roll_call.status("rc-1", tmp_path, now=1000.0 + roll_call.CLAUDE_PICKUP_WINDOW_S + 1)
+    assert past["undelivered"] == [{"key": "aaaa-1", "name": "alpha", "state": "failed", "reason": "not_picked_up"}]
+    _upsert("rc-1", "aaaa-1", _REPLY, now=1000.0 + roll_call.CLAUDE_PICKUP_WINDOW_S + 2, home=tmp_path)
+    assert roll_call.status("rc-1", tmp_path, now=1000.0 + roll_call.CLAUDE_PICKUP_WINDOW_S + 3)["undelivered"] == []
 
 
 def test_only_em_sessions_are_addressed_local_and_far(roster, tmp_path):

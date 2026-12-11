@@ -1,0 +1,75 @@
+"""refusal_brief.brief: the four-key projection and its byte ceiling."""
+
+from __future__ import annotations
+
+from coordinator_core.ops.refusal_brief import CEILING_BYTES, brief, size
+
+_KEYS = {"refused", "fact", "next", "record"}
+_LONG = ("The ledger holds an unmet item and the run cannot land. " * 40).strip()
+
+
+def test_gate_refusal_projects_four_keys_under_the_ceiling():
+    out = brief({"refused": "bad-request", "reason": "ask_source is required"})
+    assert set(out) == _KEYS
+    assert out["refused"] == "bad-request" and out["fact"] == "ask_source is required"
+    assert out["next"] is None and out["record"] is None
+    assert size(out) <= CEILING_BYTES
+
+
+def test_ledger_unmet_terminal_commit_reply_fits_and_names_the_record():
+    reply = {
+        "committed": False, "sha": None, "error": _LONG, "refused": "ledger-unmet",
+        "ledger_failures": [{"id": f"R{i}", "why": "x" * 200} for i in range(20)],
+        "accountable_run": "warp-2026-12-11-abc", "ledger_items": 3,
+        "next_action": {"call": "coordinator-invoke workflow.revise '{}'", "em_rule": _LONG * 3},
+    }
+    out = brief(reply)
+    assert set(out) == _KEYS and size(out) <= CEILING_BYTES
+    assert out["record"] == "state/warp/warp-2026-12-11-abc"
+    assert out["next"] == "coordinator-invoke workflow.revise '{}'"
+    assert out["fact"].endswith(".")
+
+
+def test_test_infra_failure_halted_record_fits():
+    reply = {
+        "halted_by": {"halted": "test_infra_failure", "detail": _LONG + "\nsecond line", "run_id": "r-1"},
+        "halt_commit": {"dump": "y" * 4000},
+        "next_action": "Refire the run with the same sizing. Then check the leg. " + _LONG,
+    }
+    out = brief(reply)
+    assert out["refused"] == "test_infra_failure"
+    assert out["next"] == "Refire the run with the same sizing."
+    assert "second line" not in out["fact"] and out["record"] == "state/warp/r-1"
+    assert size(out) <= CEILING_BYTES
+
+
+def test_halted_string_counts_and_given_record_wins():
+    out = brief({"halted": "review_blocked", "detail": "blocked"}, record="state/warp/given")
+    assert out["refused"] == "review_blocked" and out["record"] == "state/warp/given"
+
+
+def test_non_refusal_replies_are_none():
+    assert brief({"committed": True, "sha": "abc"}) is None
+    assert brief({"refused": ["a", "b"], "applied": []}) is None
+    assert brief({"refused": [], "halted": None}) is None
+    assert brief({"refused": "  "}) is None
+
+
+def test_a_refused_string_beside_a_list_is_not_confused_by_the_list():
+    assert brief({"refused": ["x"], "halted": "usage_limit", "reason": "wait"})["refused"] == "usage_limit"
+
+
+def test_fact_without_a_sentence_end_is_cut_to_fit_with_an_ellipsis():
+    out = brief({"refused": "bad-request", "reason": "word " * 300, "accountable_run": "r"})
+    assert size(out) <= CEILING_BYTES and out["fact"].endswith("…")
+
+
+def test_multibyte_text_is_measured_in_utf8_bytes():
+    out = brief({"refused": "bad-request", "error": "é" * 600})
+    assert size(out) <= CEILING_BYTES
+    assert size(out) == len(__import__("json").dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def test_oversized_next_and_record_are_still_under_the_ceiling():
+    out = brief({"refused": "x", "reason": "r", "next_action": "go " * 400}, record="p/" * 300)
+    assert size(out) <= CEILING_BYTES

@@ -55,6 +55,15 @@ def test_running_fire_still_minted_is_open(tmp_path, registry):
     assert open_ids(tmp_path)["f1"]["stage"] == "minted"
 
 
+def test_headless_fire_with_dead_owner_reads_exited(tmp_path, registry):
+    put(registry, "f1", run_id="run-a", state="running", executor="headless", pid=2 ** 30)
+    put(registry, "f2", state="running", executor="headless", pid=2 ** 30)
+    write_run_stage(tmp_path, "run-a", "staged")
+    ids = open_ids(tmp_path)
+    assert ids.keys() == {"f1"}
+    assert ids["f1"]["fire_state"] == "exited"
+
+
 def test_absent_stage_is_open_with_none_stage(tmp_path, registry):
     put(registry, "f1", run_id="run-never-staged", state="exited")
     assert open_ids(tmp_path)["f1"]["stage"] is None

@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.ops.fleet._memo_resolver import mirror_source_owner
 from coordinator_core.ops.fleet.memo_send import _MODE, _memo_send
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
@@ -126,8 +127,6 @@ def _write_draft(
     "receiver_key, receiver_dir, to_id",
     [
         ("coordinator_claude", "coordinator-claude", "coordinator-claude-em"),
-        ("agent_klabauter", "agent-klabauter", "agent-klabauter-em"),
-        ("agent_klabauter", "klabauter", "agent-klabauter-em"),
     ],
 )
 def test_to_leg_refuses_mirror_regardless_of_registry_state(
@@ -160,7 +159,6 @@ def test_to_leg_refuses_mirror_regardless_of_registry_state(
     "receiver_key, receiver_dir, cc_id",
     [
         ("coordinator_claude", "coordinator-claude", "coordinator-claude-em"),
-        ("agent_klabauter", "agent-klabauter", "agent-klabauter-em"),
     ],
 )
 def test_cc_leg_refuses_mirror_regardless_of_registry_state(
@@ -188,3 +186,52 @@ def test_cc_leg_refuses_mirror_regardless_of_registry_state(
     assert list((mirror_repo / "cross-repo" / "inbox").glob("*.md")) == []
     assert draft_path.exists()
     assert "status: draft" in draft_path.read_text(encoding="utf-8")
+
+
+def _source_registry_key() -> str:
+    source_id = mirror_source_owner("agent-klabauter-em")
+    return source_id[: -len("-em")].replace("-", "_")
+
+
+@pytest.mark.parametrize("mirror_dir", ["agent-klabauter", "klabauter"])
+def test_to_leg_reroutes_klabauter_mirror_to_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mirror_dir,
+) -> None:
+    sender_repo = _make_sender_git_repo(tmp_path)
+    mirror_repo = _make_mirror_git_repo(tmp_path, mirror_dir)
+    source_repo = _make_mirror_git_repo(tmp_path, "source-tree")
+    claude_home = _make_claude_home(
+        tmp_path, {"agent_klabauter": mirror_repo, _source_registry_key(): source_repo},
+    )
+    monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
+    _write_draft(sender_repo, "topic-to-klabauter", to="agent-klabauter-em")
+
+    result = _memo_send({"dry_run": False, "topic": "topic-to-klabauter"}, repo_root=sender_repo)
+
+    assert result["exit_code"] == 0, result
+    assert len(list((source_repo / "cross-repo" / "inbox").glob("*.md"))) == 1
+    assert list((mirror_repo / "cross-repo" / "inbox").glob("*.md")) == []
+
+
+def test_cc_leg_reroutes_klabauter_mirror_to_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sender_repo = _make_sender_git_repo(tmp_path)
+    real_receiver = _make_mirror_git_repo(tmp_path, "real-receiver")
+    mirror_repo = _make_mirror_git_repo(tmp_path, "agent-klabauter")
+    source_repo = _make_mirror_git_repo(tmp_path, "source-tree")
+    claude_home = _make_claude_home(
+        tmp_path,
+        {"gadget_repo": real_receiver, "agent_klabauter": mirror_repo,
+         _source_registry_key(): source_repo},
+    )
+    monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
+    _write_draft(
+        sender_repo, "topic-cc-klabauter", to="gadget-repo-em", cc="agent-klabauter-em",
+    )
+
+    result = _memo_send({"dry_run": False, "topic": "topic-cc-klabauter"}, repo_root=sender_repo)
+
+    assert result["exit_code"] == 0, result
+    assert len(list((source_repo / "cross-repo" / "inbox").glob("*.md"))) == 1
+    assert list((mirror_repo / "cross-repo" / "inbox").glob("*.md")) == []

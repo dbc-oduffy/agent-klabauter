@@ -338,6 +338,10 @@ def derive_sidecar_plan_stem(repo_rel: str, sidecar_type: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+_MESSAGE_MAX_BYTES = 300
+_VIOLATION_FRAME_BYTES = 70
+
+
 def build_violation_payload_advisory(
     schema_name: str,
     errors: list[dict],
@@ -354,14 +358,22 @@ def build_violation_payload_advisory(
     # pointer site, instead of hand-editing the literal.
     if _is_strict():
         return None
-    parts = []
-    for e in errors:
-        field = e.get("field") or "(unknown)"
-        hint = f"; required shape: {e['hint']}" if e.get("hint") else ""
-        parts.append(f"{field}: {e.get('error')}{hint}")
-    message = f"{schema_name}: {'; '.join(parts)}"
-    if contract:
-        message += f"\nFull contract: {contract}"
+    first = errors[0] if errors else {}
+    hint = first.get("hint")
+    others = [str(e.get("field") or "(unknown)") for e in errors[1:4]]
+    tail = ""
+    if others:
+        hidden = len(errors) - 1 - len(others)
+        tail = "; also " + ", ".join(others) + (f" (+{hidden} more)" if hidden > 0 else "")
+    head = f"{schema_name}: {first.get('field') or '(unknown)'}: {first.get('error')}"
+    pointer = (
+        f"\nContract: coordinator_core/contract/{schema_name}.schema.json" if contract else ""
+    )
+    message = head + (f"; required shape: {hint}" if hint else "") + tail + pointer
+    offered_fix = str(first.get("field") or "").startswith("reviewed_range")
+    if hint and not offered_fix and len(message.encode("utf-8")) > _MESSAGE_MAX_BYTES - _VIOLATION_FRAME_BYTES:
+        pointer = pointer or f"\nSchema: coordinator_core/frontmatter/schemas/{schema_name}.schema.json"
+        message = head + tail + pointer
 
     override_note = operator_override_note(
         "COORDINATOR_SCHEMA_STRICT", payload=payload, git_root=git_root
@@ -370,18 +382,14 @@ def build_violation_payload_advisory(
     # -- it cannot promise the call's outcome, only that it itself will not
     # block. A stronger claim here reads as "the write landed" when a
     # sibling guard may still have denied it.
-    trailer_parts = [
-        "This check will not block the write. Fix the frontmatter on the next edit."
-    ]
+    trailer_parts = ["This check will not block the write."]
     if override_note:
         trailer_parts.append(override_note)
-    trailer_parts.append("Periodic drift is swept by /update-docs.")
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "additionalContext": (
-                f"[frontmatter-schema warning] {message}\n\n"
-                + " ".join(trailer_parts)
+                f"[frontmatter-schema warning] {message}\n" + " ".join(trailer_parts)
             ),
         },
     }
@@ -392,14 +400,9 @@ def build_memo_routing_offer_payload_advisory(resolved_recipient_em_id: Optional
         return None
     recipient_hint = resolved_recipient_em_id or "<receiver-em-id>"
     message = (
-        f"This memo's `to:` field ({recipient_hint}) does not match the repo you "
-        "are writing into. Cross-repo memos must land in the RECIPIENT'S repo, "
-        "not the sender's. Use the CLI to route it correctly:\n\n"
-        f"  cross-repo-memo draft <slug> --to {recipient_hint} --title \"...\"\n"
-        "  cross-repo-memo send <slug>\n\n"
-        f"The CLI writes one dirty file into {recipient_hint}'s cross-repo/inbox/ "
-        "directory so it surfaces in their git status. Hand-rolling to the wrong "
-        "repo means the recipient will never find the memo."
+        f"This memo's `to:` ({recipient_hint}) is not this repo. Route it with "
+        f"`cross-repo-memo draft <slug> --to {recipient_hint} --title \"...\"`, "
+        "then `cross-repo-memo send <slug>`."
     )
     return {
         "hookSpecificOutput": {
@@ -413,16 +416,9 @@ def build_memo_offer_payload_advisory() -> Optional[dict]:
     if _is_strict():
         return None
     message = (
-        "This looks like a cross-repo memo being hand-rolled to a "
-        "non-canonical location. Use the CLI instead so it lands in the "
-        "receiver's cross-repo/inbox/ surface:\n\n"
-        "  cross-repo-memo draft <slug> --to <receiver-repo-name> --title \"...\"\n"
-        "  cross-repo-memo send <slug>\n\n"
-        "The CLI writes one dirty file into the receiver's cross-repo/inbox/ "
-        "directory (status: open), leaves it uncommitted so it surfaces in "
-        "their git status, and prints the path for you to hand the PM for "
-        "relay. Hand-rolling bypasses schema validation, delivery "
-        "guarantees, and discoverability."
+        "A hand-rolled cross-repo memo at a non-canonical path. Use "
+        "`cross-repo-memo draft <slug> --to <receiver-repo-name> --title \"...\"`, "
+        "then `cross-repo-memo send <slug>`."
     )
     return {
         "hookSpecificOutput": {
@@ -444,30 +440,10 @@ def build_scaffold_offer_payload_advisory(
         return None
     args = f" {derived_args}" if derived_args else ""
     cmd = f"coordinator-doc-new --type {type_}{args}"
-    adopt_line = ""
-    if flagged_path:
-        adopt_line = (
-            "Body already written? Add the frontmatter in place:\n\n"
-            f"  {cmd} --from-body {flagged_path}\n\n"
-        )
-    schema_label = (
-        f"schema: {schema_name}, resolved by kind: {resolved_kind}"
-        if resolved_kind
-        else f"schema: {schema_name}"
-    )
-    message = (
-        f"This is a new schema-matching document ({schema_label}). "
-        "Use the scaffolder to generate conformant frontmatter:\n\n"
-        f"  {cmd}\n\n"
-        f"{adopt_line}"
-        "Then fill the body via Edit. The scaffolder creates the file via Python "
-        "open() (structurally exempt from this PreToolUse Write-tool hook — see "
-        "new-file-only rationale below), so subsequent body-fill edits stay silent. "
-        "Hand-rolling bypasses schema enforcement and risks frontmatter drift that "
-        "breaks query-records and example-cockpit-repo ingest."
-    )
-    if authoring_hint:
-        message += f"\n\n{authoring_hint}"
+    adopt_line = f" Body already written: `{cmd} --from-body {flagged_path}`." if flagged_path else ""
+    schema_label = f"{schema_name}, kind: {resolved_kind}" if resolved_kind else schema_name
+    hint_line = f" {authoring_hint}" if authoring_hint else ""
+    message = f"New {schema_label} document. Scaffold it with `{cmd}`.{adopt_line}{hint_line}"
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",

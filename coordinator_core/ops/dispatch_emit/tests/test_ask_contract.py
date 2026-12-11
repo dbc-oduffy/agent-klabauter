@@ -280,6 +280,18 @@ def test_scout_return_clause_forbids_suite_tier_names_and_states_the_phrasing() 
     assert "'tests covering touched files pass'" in c.SCOUT_RETURN_CLAUSE
 
 
+def test_context_reference_clause_resolves_back_references_and_halts_needs_context() -> None:
+    assert c.HALT_NEEDS_CONTEXT == "needs_context"
+    assert c.HALT_NEEDS_CONTEXT not in (c.HALT_REFUSAL, c.HALT_ROOM, c.HALT_TOUCHPOINT)
+    clause = c.CONTEXT_REFERENCE_CLAUSE
+    assert "em_context" in clause
+    assert "baton.pm_turns" in clause
+    assert "never refused for that reason" in clause
+    assert "kind: 'needs_context'" in clause
+    assert "one line" in clause
+    assert "never `refused`" in clause
+
+
 def test_research_flags_js_appends_one_quoted_seed_flag_per_seed() -> None:
     js = c.research_assemble_flags_js("s", "q")
     assert "(s.research.seeds || []).map(function (v) { return ' --research-seed ' + q(v); })" in js
@@ -685,6 +697,7 @@ def test_the_composed_helper_carries_the_contracts_satisfied_patterns() -> None:
 
 
 def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_the_scout(tmp_path) -> None:
+    import re
     import shutil
     import subprocess
 
@@ -700,9 +713,10 @@ def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_th
             "let _halted = null, _writes = [], _gated = [], _sizingRel = null;\n"
             "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
             "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; "
-            "const _briefPrecedenceTail = '';\nconst phase = () => {};\n"
+            "const _briefPrecedenceTail = '';\nconst phase = () => {};\nconst _hostGateOwner = () => false; const _ragGate = async () => {};\n"
             f"const args = {args_js};\nconst _refireCmd = () => 'REFIRE';\n"
             + m._prelude(m._compose())
+            + "".join(f"const {n} = {{}};\n" for n in sorted(set(re.findall(r"_SJ\d+", m._span(m._compose())))))
             + "\nlet _ragBlock = '';\n"
             f"const _replies = {json.dumps(replies)};\nconst _calls = [];\n"
             "const agent = async (p, o) => { _calls.push(o.label); return _replies.shift(); };\n"

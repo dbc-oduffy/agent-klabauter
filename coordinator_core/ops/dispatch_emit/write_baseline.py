@@ -71,7 +71,7 @@ def capture(root: Path, paths: Iterable[str]) -> dict[str, Optional[str]]:
 
 
 def stage_preimages(
-    root: Path, paths: Iterable[str], sizing_rel: Optional[str], run_name: str
+    root: Path, paths: Iterable[str], sizing_rel: Optional[str], run_name: str, notes: Optional[list] = None
 ) -> dict[str, Optional[str]]:
     """The pre-mutation view of each declared file-write path, frozen before the stage's first
     colliding mutation of it: `capture` (raw-bytes fingerprint, absent -> None, raw blob persisted)
@@ -79,7 +79,7 @@ def stage_preimages(
     the stage itself goes on to create after the freeze keeps its explicit None here — unknown at
     stage, never a blob equal to the created bytes — so a worker's identical rewrite of it can no
     longer read unchanged-since-stage against the manifest baseline. Spawn-free."""
-    return exclude_halted_withheld(root, capture(root, paths), sizing_rel, run_name)
+    return exclude_halted_withheld(root, capture(root, paths), sizing_rel, run_name, notes)
 
 
 def foreign_at_baseline(root: Path, baseline: Mapping[str, Optional[str]]) -> dict[str, str]:
@@ -391,7 +391,8 @@ def predecessor_wrote(root: Path, run_dir: Path, baseline: Mapping[str, Optional
 
 
 def exclude_halted_withheld(
-    root: Path, captured: Mapping[str, Optional[str]], sizing_rel: Optional[str], run_name: str
+    root: Path, captured: Mapping[str, Optional[str]], sizing_rel: Optional[str], run_name: str,
+    notes: Optional[list] = None,
 ) -> dict[str, Optional[str]]:
     """``captured`` (live-tree fingerprints taken at stage) minus any halted run's withheld hunk.
 
@@ -400,13 +401,21 @@ def exclude_halted_withheld(
     so the hunk reads as this run's own write. Different sizing: the path is omitted, and an
     unbaselined path is neither unwritten nor dirt. A same-sizing print the live blob no longer equals
     still matches while the live blob holds every line the halted run added (``_carries_print``);
-    otherwise the capture is left alone. Spawn-free."""
-    from coordinator_core.ops.dispatch_emit.halted_withheld_index import entries
+    otherwise the capture is left alone. Spawn-free.
+
+    Reads the one compact withheld file (`withheld_entries`): it never rebuilds, never lists `state/warp` and
+    never creates a file, so an unmigrated checkout excludes nothing for unindexed runs (the file is named once
+    on stderr). A cold or stale-horizon result appends its loud note (`index_cold`, naming the `--rebuild`
+    remedy) to `notes` when given."""
+    from coordinator_core.ops.dispatch_emit.halted_withheld_index import withheld_entries
 
     norm = PurePosixPath(sizing_rel.replace("\\", "/")).as_posix() if sizing_rel else None
     same: set[str] = set()
     foreign: set[str] = set()
-    for run_id, entry in entries(Path(root)).items():
+    found = withheld_entries(Path(root), [p for p, fp in captured.items() if fp is not None])
+    if notes is not None:
+        notes.extend(found.notes)
+    for run_id, entry in found.items():
         if run_id == run_name or not entry.paths:
             continue
         bound = entry.sizing_rel

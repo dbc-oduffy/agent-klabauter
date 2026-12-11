@@ -189,6 +189,8 @@ _PAUSE_THE_ENGINE_RESUMES = {
     ("co_tenant_dependency", "ops/dispatch_emit/land_run_joint.py", "_leg"),
     ("co_tenant_wait", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
     ("co_tenant_wait", "ops/dispatch_emit/ask_compose.py", "_review_recover_js"),
+    ("mirror_busy", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
+    ("mirror_busy", "ops/dispatch_emit/ask_compose.py", "_review_test_infra_halt_js"),
     ("test_infra_failure", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
     ("test_infra_failure", "ops/dispatch_emit/clean_overlay_verify.py", "_verify_seeds"),
     ("test_infra_failure", "ops/dispatch_emit/retest_targeted.py", "_zero_run_cause"),

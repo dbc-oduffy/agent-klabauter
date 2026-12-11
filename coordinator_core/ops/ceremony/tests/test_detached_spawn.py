@@ -516,6 +516,81 @@ def test_no_interpreter_resolvable(repo_root: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def children_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from coordinator_core.ops import engine_children
+
+    home = tmp_path / "settings-home"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv(engine_children.OWNER_ENV, raising=False)
+    return home
+
+
+def _kill_pids(pids) -> None:
+    import psutil
+
+    for pid in pids:
+        try:
+            psutil.Process(pid).kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def test_unkeyed_spawn_not_recorded_inside_builder(
+    repo_root: str, existing_script: str, children_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops import engine_children
+
+    monkeypatch.setenv(engine_children.OWNER_ENV, "builder-1:1.000")
+    with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(repo_root, existing_script, ["--x"]) is True
+    assert not (children_home / engine_children.LEDGER_KEY).exists()
+    assert engine_children.OWNER_ENV not in mock_popen.call_args.kwargs["env"]
+
+
+def test_record_owner_records_the_child_and_reap_owner_terminates_it(
+    tmp_path: Path, children_home: Path
+) -> None:
+    from coordinator_core.ops import engine_children
+
+    (tmp_path / "sleeper.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+    assert detached_spawn.spawn_detached(str(tmp_path), "sleeper.py", record_owner="own-1") is True
+    entries = engine_children._read_entries(engine_children.ledger_path("own-1"))
+    pids = [e["pid"] for e in entries]
+    try:
+        assert len(pids) == 1 and engine_children._alive(pids[0])
+        result = engine_children.reap_owner("own-1")
+        assert [r["pid"] for r in result["reaped"]] == pids
+        deadline = time.time() + 10
+        while engine_children._alive(pids[0]) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not engine_children._alive(pids[0])
+    finally:
+        _kill_pids(pids)
+
+
+def test_a_ledger_refusal_still_spawns_and_logs_the_unrecorded_child(
+    repo_root: str, existing_script: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops import engine_children
+
+    def refuse(owner):
+        raise engine_children.EngineChildrenUnavailable("settings-home key 'engine-children' unresolvable")
+
+    monkeypatch.setattr(engine_children, "ledger_path", refuse)
+    with mock.patch.object(detached_spawn.subprocess, "Popen") as mock_popen:
+        assert detached_spawn.spawn_detached(repo_root, existing_script, record_owner="own-2") is True
+    assert mock_popen.call_count == 1
+    log = detached_spawn.housekeeping_failures_log_path(repo_root).read_text(encoding="utf-8")
+    assert "spawned but not recorded" in log and "engine-children" in log
+
+
+def test_a_failing_recorded_spawn_never_raises(repo_root: str, existing_script: str, children_home: Path) -> None:
+    with mock.patch.object(detached_spawn.subprocess, "Popen", side_effect=OSError("boom")):
+        assert detached_spawn.spawn_detached(repo_root, existing_script, record_owner="own-3") is False
+
+
 def test_record_child_failure_exit_code(repo_root: str) -> None:
     detached_spawn.record_child_failure(repo_root, "/some/child.py", exit_code=2)
 

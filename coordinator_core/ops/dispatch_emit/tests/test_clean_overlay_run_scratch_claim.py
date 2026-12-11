@@ -140,3 +140,45 @@ def test_a_relocated_holder_sweeps_a_dead_workers_relocated_holder_and_tolerates
         assert moved == clash and run_scratch.read_mark(moved)["pid"] == os.getpid()
     finally:
         run_scratch.finish(moved)
+
+
+def test_vanished_holder_is_recreated_and_pytest_launched(scratch, repo, tmp_path, monkeypatch) -> None:
+    import shutil
+
+    seen: dict = {"launched": 0}
+    real_claim = cov._claim_run_dirs
+
+    def claim_then_vanish(root, slug):
+        holder, basetemp, tmp = real_claim(root, slug)
+        shutil.rmtree(holder)
+        return holder, basetemp, tmp
+
+    def run(argv, dest, *a, **k):
+        seen["launched"] += 1
+        seen["bt"] = (_kind_dir(scratch) / next(iter(p.name for p in _kind_dir(scratch).iterdir())) / "bt").is_dir()
+        return SimpleNamespace(stdout="", stderr="")
+
+    _stub_body(monkeypatch, run)
+    monkeypatch.setattr(cov, "_claim_run_dirs", claim_then_vanish)
+    _base_failing(repo, tmp_path)
+    assert seen["launched"] == 1 and seen["bt"] is True
+    assert list(_kind_dir(scratch).iterdir()) == []
+
+
+def test_two_claims_shared_root_peer_cleanup_leaves_verify_running(scratch, repo, tmp_path, monkeypatch) -> None:
+    seen: dict = {}
+
+    def run(argv, dest, *a, **k):
+        peer = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "peer")
+        own = next(p for p in _kind_dir(scratch).iterdir() if p != peer)
+        run_scratch.finish(peer)
+        seen["kind_dir"] = _kind_dir(scratch).is_dir()
+        seen["own"] = own.is_dir() and run_scratch.read_mark(own)["pid"] == os.getpid()
+        seen["peer_gone"] = not peer.exists()
+        seen["launched"] = seen.get("launched", 0) + 1
+        return SimpleNamespace(stdout="", stderr="")
+
+    _stub_body(monkeypatch, run)
+    _base_failing(repo, tmp_path)
+    assert seen == {"kind_dir": True, "own": True, "peer_gone": True, "launched": 1}
+    assert list(_kind_dir(scratch).iterdir()) == []

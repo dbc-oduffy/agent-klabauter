@@ -16,9 +16,9 @@ import (already ported W4-C4).
 
 Mints a fresh Phase-0 run id via the engine plane's `backlog-grind-assemble
 mint-run-id mise-en-place` CLI, immediately briefs that same id back through
-`backlog-grind-assemble brief mise-en-place --run-id <minted>`, and returns
-both the minted id (plus the inventory path it implies, and the brief's
-decision object) as `additionalContext`. Both calls are READ-ONLY — this
+`backlog-grind-assemble brief mise-en-place --run-id <minted>` (a liveness
+check only), and returns the minted id, the inventory path it implies and the
+brief command as a thin-pointer `additionalContext`. Both calls are READ-ONLY — this
 hook has NO mutating half and must never grow one.
 
 Co-fires with `pickup_autofire.py` by design and without conflict — see that
@@ -31,9 +31,9 @@ Safety envelope, each clause load-bearing (unchanged from DoE source):
       read-only; that is the whole surface this hook touches.
   (b) Every subprocess call and JSON decode fails open; `_handler` never
       raises. A failed mint means the EM mints by hand.
-  (c) `additionalContext` never exceeds `_CONTEXT_BUDGET_CHARS` (10,000).
-  (d) `async: false` semantics — the minted id and briefed decision must
-      land in the SAME turn the prompt is being expanded into.
+  (c) `additionalContext` is a thin pointer, never the brief's content.
+  (d) `async: false` semantics — the minted id must land in the SAME turn
+      the prompt is being expanded into.
 
 Negative-spec: this module still shells out to `backlog-grind-assemble`
 (a real cross-plane subprocess call, not a zero-spawn read) — the
@@ -61,7 +61,6 @@ from coordinator_core.ipc import register_op
 
 _MISE_COMMAND_NAMES = frozenset({"mise-en-place", "warp-speed-execute"})
 _CADENCE = "mise-en-place"
-_CONTEXT_BUDGET_CHARS = 10_000
 _MINT_TIMEOUT_SECONDS = 12
 _BRIEF_TIMEOUT_SECONDS = 12
 
@@ -130,26 +129,12 @@ def decode_brief_payload(stdout: str) -> Optional[dict]:
 
 
 def render_additional_context(run_id: str, inventory_path: str, brief: dict) -> str:
-    lines = [
-        f"Mise-en-place run id (engine-minted, not EM-guessed): {run_id}",
-        f"Inventory path this id implies (does not exist yet): {inventory_path}",
-    ]
-
-    narration = brief.get("narration")
-    if isinstance(narration, str) and narration:
-        lines.append(narration)
-
-    next_move = brief.get("next_move")
-    if isinstance(next_move, str) and next_move:
-        lines.append(f"Next move: {next_move}")
-
-    try:
-        lines.append("Brief decision object:\n" + json.dumps(brief, indent=2, sort_keys=True))
-    except (TypeError, ValueError):
-        pass
-
-    rendered = "\n\n".join(lines)
-    return rendered[:_CONTEXT_BUDGET_CHARS]
+    """Thin pointer: the minted run id, its inventory path and the command that
+    yields the brief. `brief` is validated by the caller and never pasted."""
+    return (
+        f"mise run id: {run_id}; inventory: {inventory_path}; "
+        f"brief: backlog-grind-assemble brief {_CADENCE} --run-id {run_id}"
+    )
 
 
 def compute_context(payload: dict) -> Optional[str]:

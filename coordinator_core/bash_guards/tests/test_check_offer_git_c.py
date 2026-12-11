@@ -80,12 +80,12 @@ class TestEnvPrefixEvasionNowDenies:
     def test_single_env_assignment_before_cd_denies(self) -> None:
         out = _enveloped(guard.check_offer_git_c)("FOO=1 cd /repo && git log -1")
         reason = _warn_context(out)
-        assert "git -C /repo log -1" in reason
+        assert "'git -C /repo'" in reason
 
     def test_multiple_env_assignments_before_cd_denies(self) -> None:
         out = _enveloped(guard.check_offer_git_c)("FOO=1 BAR=2 cd /repo && git log -1")
         reason = _warn_context(out)
-        assert "git -C /repo log -1" in reason
+        assert "'git -C /repo'" in reason
 
 
 class TestWrapperWordEvasionNowDenies:
@@ -139,7 +139,7 @@ class TestNicePrefixOnCdSegmentStillDenies:
     def test_nice_before_cd_still_denies_not_promoted(self) -> None:
         out = _enveloped(guard.check_offer_git_c)("nice -19 cd /repo && git log -1")
         reason = _warn_context(out)
-        assert "git -C /repo log -1" in reason
+        assert "'git -C /repo'" in reason
 
 
 class TestNonExecWrapperOnGitSideNeverAutoRewrites:
@@ -188,7 +188,7 @@ class TestQuotedSemicolonHoleClosed:
         out = _enveloped(guard.check_offer_git_c)('cd /repo && git commit -m "a; b"; echo done')
         hso = _reason(out)
         _assert_warn(hso)
-        assert 'git -C /repo commit -m "a; b"' in hso["additionalContext"]
+        assert "'git -C /repo'" in hso["additionalContext"]
 
 
 class TestOverrideStillSuppresses:
@@ -256,14 +256,15 @@ class TestNonGitFollowerStaysRungBWithSafeOffer:
     def test_non_git_follower_offer_anchors_the_git_segment(self) -> None:
         out = _enveloped(guard.check_offer_git_c)("cd /tmp/repo && git status && ls subdir/")
         reason = _warn_context(out)
-        assert "git -C /tmp/repo status && ls subdir/" in reason
+        assert "'git -C /tmp/repo'" in reason
+        assert "ls subdir/" not in reason
 
-    def test_non_git_follower_offer_flags_the_unanchored_segment(self) -> None:
+    def test_non_git_follower_advisory_is_one_short_line(self) -> None:
         out = _enveloped(guard.check_offer_git_c)("cd /tmp/repo && git status && ls subdir/")
         reason = _warn_context(out)
-        assert "'ls subdir/'" in reason
-        assert "Not anchored" in reason
-        assert "/tmp/repo" in reason
+        assert "\n" not in reason
+        assert len(reason.encode("utf-8")) < 150
+        assert "Not anchored" not in reason and "Did you mean" not in reason
 
     def test_first_follower_non_git_second_follower_git_only_first_flagged(self) -> None:
         out = _enveloped(guard.check_offer_git_c)(
@@ -272,11 +273,8 @@ class TestNonGitFollowerStaysRungBWithSafeOffer:
         hso = _reason(out)
         _assert_warn(hso)
         reason = hso["additionalContext"]
-        assert (
-            "git -C /tmp/repo status && ls subdir/ && git -C /tmp/repo log -1"
-            in reason
-        )
-        assert "'ls subdir/'" in reason
+        assert "'git -C /tmp/repo'" in reason
+        assert "\n" not in reason
 
 
 class TestAttachedRepoRootWithNonGitFollowerAllows:
@@ -340,7 +338,7 @@ class TestFollowerAnchoringRespectsExistingBailOuts:
         )
         hso = _reason(out)
         _assert_warn(hso)
-        assert "'FOO=1 git log -1'" in hso["additionalContext"]
+        assert "'git -C /tmp/repo'" in hso["additionalContext"]
 
     def test_multiline_all_git_followers_bails_no_auto_rewrite(self) -> None:
         out = _enveloped(guard.check_offer_git_c)(
@@ -456,9 +454,8 @@ class TestFollowerShellSyntaxNotQuoted:
             cwd=str(tmp_path / "elsewhere"),
         )
         reason = _reason(out)["additionalContext"]
-        assert "'>/dev/null'" not in reason
-        assert "'2>&1'" not in reason
-        assert ">/dev/null 2>&1" in reason
+        assert "'git -C <path>'" in reason or "'git -C %s'" % scratch in reason
+        assert "\n" not in reason
 
 
 def test_heredoc_follower_kept_verbatim(tmp_path: Path) -> None:
@@ -479,7 +476,7 @@ def test_read_only_cd_git_pipeline_warns_with_suggestion_never_denies() -> None:
     )
     hso = _reason(out)
     _assert_warn(hso)
-    assert "git -C /r log -1" in hso["additionalContext"]
+    assert "'git -C /r'" in hso["additionalContext"]
 
 
 def test_rewrite_and_deny_are_records_carrying_a_subagent_route() -> None:
@@ -500,3 +497,27 @@ def test_rewrite_and_deny_are_records_carrying_a_subagent_route() -> None:
         text = str(render(record, Audience.SUBAGENT))
         assert "COORDINATOR_ALLOW_CD_PREFIX" not in text
     assert rewrite.updated_input == {"command": "git -C /repo log -1"}
+
+
+_ADVISORY_CAP = 150
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /tmp/repo && git status && ls subdir/",
+        "cd /tmp/repo && git status; which pnpm >/dev/null 2>&1",
+        "cd /" + "d" * 200 + " && git status && ls x",
+    ],
+)
+def test_advisory_is_one_line_under_byte_cap_in_both_texts(cmd: str) -> None:
+    record = guard.check_offer_git_c(cmd)
+    assert record is not None
+    for text in (record.summary, record.em_text):
+        assert "\n" not in text
+        assert len(text.encode("utf-8")) < _ADVISORY_CAP
+        assert "Did you mean" not in text and "Not anchored" not in text
+
+
+def test_no_advisory_without_git_after_cd() -> None:
+    assert guard.check_offer_git_c("cd /tmp/repo && ls") is None

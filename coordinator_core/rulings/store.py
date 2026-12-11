@@ -278,6 +278,60 @@ def _feed_scan(
             rulings.append(ruling)
 
 
+# path -> ((mtime_ns, size), clearance pairs); in-process only.
+_CLEARS_CACHE: dict[str, tuple[tuple[int, int], frozenset[tuple[str, str]]]] = {}
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _memo_clearances(path: Path, safe_load) -> frozenset[tuple[str, str]]:
+    raw = _bounded_read(path, _FM_HEAD_BYTES)
+    head = raw.decode("utf-8", errors="ignore" if len(raw) >= _FM_HEAD_BYTES else "strict")
+    if "clears:" not in head:
+        return frozenset()
+    text = head if len(raw) < _FM_HEAD_BYTES else _bounded_read(path, None).decode("utf-8")
+    parts = _split(text)
+    fm = safe_load(parts[0]) if parts is not None else None
+    entries = fm.get("clears") if isinstance(fm, dict) else None
+    pairs = set()
+    for entry in entries if isinstance(entries, list) else ():
+        sha, rid = (entry.get("text_sha256"), entry.get("ruling")) if isinstance(entry, dict) else (None, None)
+        if isinstance(sha, str) and _SHA256_RE.fullmatch(sha) and isinstance(rid, str) and rid.strip():
+            pairs.add((sha, rid.strip()))
+    return frozenset(pairs)
+
+
+def line_clearances(worktree_root: Path | str) -> set[tuple[str, str]]:
+    """(text sha256, ruling id) pairs the APM recorded as "this exact sentence does not rewrite that ruling".
+
+    Read from `state/apm-rulings/*.md` frontmatter `clears: [{text_sha256, ruling}]`; only files whose
+    head holds `clears:` are parsed. An unreadable memo clears nothing and never raises."""
+    from coordinator_core.frontmatter.yaml_load import safe_load
+
+    d = Path(worktree_root) / APM_DIR
+    if not d.is_dir():
+        return set()
+    out: set[tuple[str, str]] = set()
+    stalls = 0
+    for path, st in _md_entries(d):
+        key, sig = str(path), (st.st_mtime_ns, st.st_size)
+        hit = _CLEARS_CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            out |= hit[1]
+            continue
+        if stalls >= _MAX_STALLS:
+            break
+        try:
+            pairs = _memo_clearances(path, safe_load)
+        except _ReadStalled:
+            stalls += 1
+            continue
+        except Exception:  # one unreadable memo never hides the rest
+            continue
+        _CLEARS_CACHE[key] = (sig, pairs)
+        out |= pairs
+    return out
+
+
 def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:
     """Read the register and its feeds; return (rulings sorted by id, per-file problems).
 

@@ -1077,7 +1077,7 @@ def _notify(repo: _Repo, now: float) -> list:
             continue
         if entry.get("sub") is None:
             session = entry.get("ses")
-            if not session or (entry.get("rem") and notice.halt_notice_unread(str(repo.root), session, entry["run"])):
+            if not session or entry.get("rem"):
                 entry["sub"] = -1.0
                 repo.touch_state()
             elif notice.append_halt_notice(str(repo.root), session, entry["run"], entry["halted"], entry["line"]):

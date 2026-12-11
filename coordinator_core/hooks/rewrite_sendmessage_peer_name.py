@@ -14,8 +14,8 @@ is rewritten to that peer's name; with no such mirror it gets an advisory naming
 platform and passes through.
 
 Sender stamp: when the payload `session_id` is a live roster session, the `message` gains a
-leading `[from <name> on <box> · <session id>]` line (idempotent); an unresolvable sender
-leaves the message unchanged.
+leading `[from <name> on <box> · <session id>]` line (idempotent) with no advisory; a present
+but unresolvable `session_id` leaves the message unchanged and adds one SENDER STAMP FAILED line.
 
 Roster: one `harness_registry.snapshot()` read per call, names via
 `reachability.resolve_candidates` -- not cwd-filtered, since a peer in another repo is a
@@ -211,12 +211,13 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     message = updated.get("message")
     if header and isinstance(message, str) and not message.startswith(header):
         updated["message"] = f"{header}\n{message}"
-        notes.append("SENDER STAMPED.")
-    if not notes:
+    elif not header and isinstance(message, str) and isinstance(payload.get("session_id"), str) and payload["session_id"]:
+        notes.append("SENDER STAMP FAILED: session is not a live roster session or its box is unknown; message sent unstamped.")
+    if updated == tool_input and not notes:
         return None
     if updated == tool_input:
         return allow_advisory("PreToolUse", " ".join(notes))
-    return rewrite_input("PreToolUse", updated, " ".join(notes))
+    return rewrite_input("PreToolUse", updated, " ".join(notes) if notes else "")
 
 
 @register_op("hooks.rewrite_sendmessage_peer_name")

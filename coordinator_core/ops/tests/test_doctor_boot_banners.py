@@ -52,6 +52,17 @@ def test_both_surfaces_delivering_the_same_script_is_broken(env: dict):
     assert layer.findings and layer.findings[0].severity == "broken"
 
 
+def test_two_surfaces_declaring_different_scripts_carry_the_finding_in_the_doctor(env: dict):
+    _plugin_hooks(env)
+    other = env["config"] / "other.py"
+    other.write_text("print('x')\n")
+    (env["config"] / "settings.json").write_text(
+        json.dumps({"hooks": _hooks_block(f"python3 {other}")})
+    )
+    layer = banners.hook_delivery_layer(env["config"])
+    assert any("TWO HOOK-DELIVERY SURFACES" in f.message for f in layer.findings)
+
+
 def test_unresolvable_content_root_with_settings_hooks_is_unknown(
     env: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):

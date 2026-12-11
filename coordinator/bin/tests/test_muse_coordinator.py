@@ -625,6 +625,13 @@ def test_a_refused_submit_leaves_no_correlation_and_never_denies(tmp_path):
     assert len(retry.calls) == 1
 
 
+def test_a_long_refusal_is_clipped_to_the_thin_pointer_cap_and_a_short_one_passes_whole(tmp_path):
+    long_out = _hook("PreToolUse", _hook_payload(), tmp_path, _Submit({"refused": "x" * 5000}))
+    assert len(long_out["hookSpecificOutput"]["additionalContext"].encode("utf-8")) <= 300
+    short = _hook("PreToolUse", _hook_payload(turn_id="t-9"), tmp_path / "b", _Submit({"refused": "bad-request"}))
+    assert short["hookSpecificOutput"]["additionalContext"] == "coordinator engine run not started: bad-request"
+
+
 def test_a_launch_without_an_ask_submits_nothing(tmp_path):
     submit = _Submit()
     payload = _hook_payload(tool_input={"name": WF_NAME, "args": {}})

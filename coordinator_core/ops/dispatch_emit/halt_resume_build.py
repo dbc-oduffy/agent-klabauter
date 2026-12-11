@@ -272,18 +272,31 @@ def main(argv: list[str]) -> int:
         return 2
     from coordinator_core.ops.dispatch_emit import halted_run
 
+    from coordinator_core.ops import engine_children
+
     slot = Path(argv[2]) if len(argv) == 3 and halted_run.is_build_slot(argv[2]) else None
+    rd = record_dir(Path(argv[0]), argv[1])
+    prior_owner = os.environ.get(engine_children.OWNER_ENV)
+    owner = engine_children.adopt_self_as_owner()
     try:
+        hrr.stamp_recompose_builder(rd, os.getpid())
+        claimed_at = hrr.claim_stamp(rd)
         if slot is not None:
             halted_run.stamp_build_slot(slot, os.getpid())
         build(argv[0], argv[1])
-        hrr.release_recompose(record_dir(Path(argv[0]), argv[1]))
+        if claimed_at is not None:
+            hrr.release_recompose_if(rd, claimed_at)
     except Exception as exc:  # noqa: BLE001 -- a detached child reports through the shared failures log
         from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
 
         record_child_failure(argv[0], __file__, exc=exc)
         return 1
     finally:
+        engine_children.reap_owner(owner)
+        if prior_owner is None:
+            os.environ.pop(engine_children.OWNER_ENV, None)
+        else:
+            os.environ[engine_children.OWNER_ENV] = prior_owner
         if slot is not None:
             try:
                 slot.unlink()

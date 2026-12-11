@@ -249,8 +249,8 @@ def _deferred_release_stop_handler(params: dict, repo_root=None) -> dict:
 
 
 def _pm_directive_unmapped_handler(params: dict, repo_root=None) -> dict:
-    """Advisory listing each PM directive of this session with no task, plan row or
-    disposition, one line per directive with its turn. Never denies; silent on a
+    """One-line pointer advisory counting this session's PM directives with no task, plan row or
+    disposition; the list is the `baton.pm_directive_unmapped` op. Never denies; silent on a
     subagent stop and on any failure."""
     payload = payload_of(params)
     if payload.get("agent_id"):
@@ -267,18 +267,14 @@ def _pm_directive_unmapped_handler(params: dict, repo_root=None) -> dict:
         return no_advisory()
     if not entries:
         return no_advisory()
-    cap, maxn = _pdm.DIRECTIVE_LINE_CAP, _pdm.DIRECTIVE_LINES_MAX
-    lines = ["Unmapped PM directives (no task, plan row or disposition) -- map or dispose each:"]
-    lines += [f"- UNMAPPED PM directive (turn {e['turn']}): {str(e['text'])[:cap]}"
-              for e in entries[:maxn]]
-    if len(entries) > maxn:
-        lines.append(f"- +{len(entries) - maxn} more unmapped PM directives (baton.pm_directive_unmapped)")
-    return post_advisory("\n".join(lines))
+    return post_advisory(
+        f"{len(entries)} UNMAPPED PM directive(s) (no task, plan row or disposition): "
+        "map or dispose each; list with `baton.pm_directive_unmapped`."
+    )
 
 
 _DRIVE_GUARD = "guard-drive-root-new-dir"
 _DRIVE_TRIPWIRE = "SCRATCH-AT-A-DRIVE-ROOT-IS-LITTER"
-_TRANSCRIPT_TAIL_BYTES = 400_000
 
 
 def _drive_baseline_path() -> Path:
@@ -324,34 +320,6 @@ def _top_level_dir_names(root: str) -> set:
             return {e.name for e in it if e.is_dir(follow_symlinks=False)}
     except OSError:
         return set()
-
-
-def _creating_command(transcript_path: str, name: str) -> Optional[str]:
-    """Last Bash/PowerShell command in the transcript tail that names `name`."""
-    try:
-        size = os.path.getsize(transcript_path)
-        with open(transcript_path, "rb") as fh:
-            if size > _TRANSCRIPT_TAIL_BYTES:
-                fh.seek(size - _TRANSCRIPT_TAIL_BYTES)
-            tail = fh.read().decode("utf-8", "replace")
-    except (OSError, TypeError):
-        return None
-    found = None
-    for line in tail.splitlines():
-        if name not in line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        msg = entry.get("message") if isinstance(entry, dict) else None
-        for block in (msg.get("content") if isinstance(msg, dict) else None) or []:
-            if (isinstance(block, dict) and block.get("type") == "tool_use"
-                    and block.get("name") in ("Bash", "PowerShell")):
-                command = (block.get("input") or {}).get("command")
-                if isinstance(command, str) and name in command:
-                    found = command
-    return found
 
 
 def _guard_drive_root_new_dir_handler(params: dict, repo_root=None) -> dict:
@@ -401,33 +369,17 @@ def _guard_drive_root_new_dir_handler(params: dict, repo_root=None) -> dict:
 
     session_id = payload.get("session_id") or "unknown-session"
     anchor_repo = git_root or cwd
-    created_here = True
-    lines = [f"[guard] {_DRIVE_GUARD}: new top-level director{'y' if len(new) == 1 else 'ies'} "
-             f"on a drive root since the last check (session {session_id}):"]
-    for root, name in new:
-        command = _creating_command(payload.get("transcript_path") or "", name)
-        created_here = created_here and bool(command)
-        lines.append(f"  {os.path.join(root, name)}" + (
-            f"  <- command: {command[:300]}" if command
-            else "  <- no command in this session's transcript names it "
-                 "(another session, or code such as a test resolving a bare '/path')"))
-    scratch = "Scratch lives in <repo>/scratch/ and tests write only under tmp_path. "
-    if created_here:
-        lines.append(f"{scratch}Find the writer, fix it, then remove the directory. "
-                     f"Tripwire: {_DRIVE_TRIPWIRE}.")
-    else:
-        lines.append(f"{scratch}Not every directory above was created by a command in this "
-                     f"session: identify the writer and tell them; deleting is the writer's "
-                     f"call, never yours. Tripwire: {_DRIVE_TRIPWIRE}.")
-    reason = "\n".join(lines) + "\n"
+    shown = ", ".join(os.path.join(root, name) for root, name in new[:3])
+    more = f" (+{len(new) - 3} more)" if len(new) > 3 else ""
+    reason = (f"[guard] {_DRIVE_GUARD}: new top-level director{'y' if len(new) == 1 else 'ies'} "
+              f"on a drive root: {shown}{more}. Find the writer; deleting is the writer's call. "
+              f"Tripwire: {_DRIVE_TRIPWIRE}.\n")
     try:
         nonce = record_fire(anchor_repo, session_id, _DRIVE_GUARD, reason)
     except Exception:
         nonce = None
     if nonce:
-        reason += (f"Recorded as {nonce}. When you have acted on this, run:\n"
-                   f'  block-discharge record --nonce {nonce} --action "<what you did>" '
-                   f'--repo-root "{anchor_repo}"\n')
+        reason += f"Discharge: block-discharge record --nonce {nonce} --action \"<what you did>\"\n"
     else:
         reason += "Could not record this fire (engine unresolvable or write failed).\n"
     return deny("Stop", reason)
@@ -509,10 +461,8 @@ def _research_drafting_stop_handler(params: dict, repo_root=None) -> dict:
 
 
 def _paused_runs_stop_handler(params: dict, repo_root=None) -> dict:
-    """Advisory naming every unresolved paused run and its resume command; never a deny.
-
-    Repeats on every top-level Stop until the run is resumed (no dedupe window); silent on a subagent stop
-    and when no pause is open.
+    """One-line pointer advisory counting unresolved paused runs; the list and resume commands are
+    the `dispatch.paused_runs` op. Never a deny; silent on a subagent stop and when no pause is open.
     """
     payload = payload_of(params)
     if payload.get("agent_id"):
@@ -524,7 +474,10 @@ def _paused_runs_stop_handler(params: dict, repo_root=None) -> dict:
     if root is None:
         return no_advisory()
     text = paused_runs_block(root)
-    return post_advisory(text) if text else no_advisory()
+    if not text:
+        return no_advisory()
+    open_count = sum(1 for line in text.splitlines() if line.strip() and not line.startswith("PAUSED RUNS"))
+    return post_advisory(f"PAUSED RUNS: {max(open_count, 1)} open; list and resume with `dispatch.paused_runs`.")
 
 
 # Folded guard legs in fan-in order; handlers resolve at call time so a test

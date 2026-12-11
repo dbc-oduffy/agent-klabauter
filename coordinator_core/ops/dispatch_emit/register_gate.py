@@ -97,6 +97,31 @@ def withheld_register_rows(worktree_root: Path, plan_path: Optional[str], criter
     return frozenset(out)
 
 
+def producer_register_rows(worktree_root: Path, plan_path: Optional[str]) -> frozenset:
+    """Register row ids a producer part of the plan serves: a ``plan-tasks`` row or a frontmatter
+    ``wiring`` part that declares a non-empty ``produces`` and lists the id in ``register_rows``."""
+    text = read_rel(worktree_root, plan_path) if plan_path else None
+    if text is None:
+        return frozenset()
+    from coordinator_core.frontmatter.primitives import split_frontmatter
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    parts: list = list(load_rows("\n".join(text.splitlines())).rows)
+    split = split_frontmatter(text)
+    if split:
+        try:
+            wiring = (yaml_load(split.fm_text) or {}).get("wiring")
+        except Exception:  # noqa: BLE001 -- unreadable frontmatter names no producer
+            wiring = None
+        parts += wiring if isinstance(wiring, list) else []
+    return frozenset(
+        str(r)
+        for p in parts
+        if isinstance(p, dict) and p.get("produces")
+        for r in p.get("register_rows") or ()
+    )
+
+
 def register_gate(
     worktree_root: Path, plan_path: Optional[str], inline_review: dict, ledger_judged: Sequence[str] = (),
     *, run_id: Optional[str] = None, verdict_covers_unclaimed: bool = False,
@@ -148,6 +173,9 @@ def register_gate(
     }
     ledger_ids = {str(i) for i in ledger_judged}
     withheld_open = withheld_register_rows(worktree_root, plan_path, criterion)
+    producers = (
+        producer_register_rows(worktree_root, plan_path) if claimed or verdict_covers_unclaimed else frozenset()
+    )
     ruled_out: frozenset = frozenset()
     if register is not None:
         from coordinator_core.ops.dispatch_emit import requirements_ledger
@@ -177,6 +205,11 @@ def register_gate(
             why = "judged wired: false"
         elif not str(got.get(rr.JUDGE_OBSERVED_REF) or "").strip():
             why = "no observed entry point (observed_ref is empty)"
+        elif str(rid) in producers and not str(got.get(rr.JUDGE_CONSUMER_OBSERVED_REF) or "").strip():
+            why = (
+                "producer row has no consumer-side default-route observation "
+                f"({rr.JUDGE_CONSUMER_OBSERVED_REF} is empty)"
+            )
         else:
             if got.get(rr.ROW_SURFACE) != surface:
                 note = (
@@ -204,6 +237,7 @@ def register_gate(
             rid for rid, got in judged.items()
             if verdict_covers_unclaimed and got.get(rr.ROW_STATUS) == rr.STATUS_MET
             and got.get(rr.ROW_WIRED) is True and str(got.get(rr.JUDGE_OBSERVED_REF) or "").strip()
+            and (str(rid) not in producers or str(got.get(rr.JUDGE_CONSUMER_OBSERVED_REF) or "").strip())
         ]
         orphan = rr.blocking_unclaimed(
             register, [r.get(rr.ROW_ID) for r in claimed] + list(ledger_judged) + covered

@@ -3048,6 +3048,10 @@ _JUDGE_PREAMBLE = (
     "`claim` this-plan for a row this plan claims; `status` met only when the work is done, "
     "`wired` true only when a user-reachable entry point on the row's surface invokes it, and "
     "`observed_ref` naming that entry point. "
+    "For a row whose serving plan row declares a `produces` output another stage consumes, also "
+    "return `consumer_observed_ref`: the default-route run or entry point where that output "
+    "arrives at the consumer; leave it empty when you saw only unit tests or an advisory stage, "
+    "and the row then stays open. "
     "When `status` is met, also return `completion_summary` (at most three sentences: what "
     "shipped, why it matters, what the EM must still do), optional `lesson_candidates` (each "
     "{title, body, change_kind, target_wiki}, only for a lesson this run demonstrated), and "
@@ -3200,6 +3204,7 @@ def _widen_judge_schema(schema_literal: str) -> str:
                     "wired": {"type": "boolean"},
                     "surface": {"type": "string", "enum": list(_rr.SURFACES)},
                     _rr.JUDGE_OBSERVED_REF: {"type": "string", "maxLength": 300},
+                    _rr.JUDGE_CONSUMER_OBSERVED_REF: {"type": "string", "maxLength": 300},
                     _rr.JUDGE_RULING_REF: {"type": "string", "maxLength": 300},
                 },
             },

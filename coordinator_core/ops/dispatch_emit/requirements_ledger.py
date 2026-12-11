@@ -1870,6 +1870,7 @@ RULINGS_HEADING = "## Accepted PM rulings (applicable)"
 RULINGS_CLOSER = (
     "Already ruled: do not defer these. An unruled question goes to coordinator:apm by name."
 )
+RULINGS_QUERY = "coordinator-invoke rulings.search '{\"scope\":[\"<topic>\"]}'"
 _RULING_TOKEN = re.compile(r"[a-z0-9][a-z0-9_./*-]{2,}")
 _RULING_TOKEN_CAP = 400
 
@@ -1955,9 +1956,8 @@ def _rulings_section(repo_root: Path, ledger: Ledger) -> list[str]:
     if not matches and not problems:
         return []
     lines = [RULINGS_HEADING, ""]
-    for m in matches:
-        text = " ".join(str(m.text).split())
-        lines.append(f"- {m.id} (pm_turn: {m.pm_turn}): \"{text}\"")
+    if matches:
+        lines.append(f"{len(matches)} accepted rulings overlap this run: {RULINGS_QUERY}")
     for reason in problems[:_RULING_UNREADABLE_CAP]:
         lines.append(f"{RULINGS_UNREADABLE}: {reason}")
     if len(problems) > _RULING_UNREADABLE_CAP:
@@ -5401,14 +5401,15 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
 
     if halted:
         return False
-    if live_runs.run_is_live(root, run_id):
-        return True
     from coordinator_core import warp_live
 
     if warp_live._fire_hosts_run(root, run_id):
         return True
-    if run_token.is_live(root, run_id) and not _token_not_a_runner(root, run_id) and _token_owner_witnessed(root, run_id):
-        return True
+    if not _run_never_started(root, run_id):
+        if live_runs.run_is_live(root, run_id):
+            return True
+        if run_token.is_live(root, run_id) and not _token_not_a_runner(root, run_id) and _token_owner_witnessed(root, run_id):
+            return True
     if not sizing_rel:
         return False
     want = run_token.normalize_sizing_rel(root, sizing_rel)
@@ -5416,11 +5417,33 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
         return any(
             record["run_id"] != run_id
             and run_token.normalize_sizing_rel(root, str(record.get("sizing_rel") or "")) == want
+            and not _run_never_started(root, record["run_id"])
             and not _token_not_a_runner(root, record["run_id"])
             and _token_owner_witnessed(root, record["run_id"])
             for record in run_token.live_records(root)
         )
     except OSError:
+        return False
+
+
+def _run_never_started(root: Path, run_id: str) -> bool:
+    """True when the run's stage record shows no fire ever started it: `run-stage.json` reads stage
+    `minted` with no `plan_started_at` and no `phase`, or the run has an emitted-script receipt
+    whose `fire` is null and no stage record. A missing or unreadable record answers False
+    (unknown is not unstarted)."""
+    try:
+        directory = record_dir(root, run_id)
+        try:
+            stage = json.loads((directory / "run-stage.json").read_bytes())
+        except FileNotFoundError:
+            stage = None
+        if isinstance(stage, dict):
+            return stage.get("stage") == "minted" and not stage.get("plan_started_at") and "phase" not in stage
+        if stage is not None:
+            return False
+        receipt = json.loads((root / "scratch" / "warp" / (run_id + ".workflow.mjs.emitted.json")).read_bytes())
+        return isinstance(receipt, dict) and receipt.get("fire") is None
+    except Exception:  # noqa: BLE001 -- unknown is not unstarted
         return False
 
 

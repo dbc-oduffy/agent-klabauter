@@ -102,7 +102,8 @@ def test_s3_native_spawn_draws_the_assignment_advisory(tmp_path, seam, family):
     repo = matrix.make_repo(tmp_path / "repo")
     sid = "s3-" + family
     matrix.seed_goal_turn(tmp_path / "hub", sid)
-    text = matrix.drive(family, matrix.payload(family, "spawn", sid, str(repo)))
+    pay = json.loads(json.dumps(matrix.payload(family, "spawn", sid, str(repo))).replace("do the thing", "implement the parser fix"))
+    text = matrix.drive(family, pay)
     assert "engine_ask.submit" in text and '"deny"' not in text, text
 
 

@@ -79,6 +79,8 @@ JUDGE_ROWS_KEY = "register_rows"
 JUDGE_CLAIM = "claim"
 JUDGE_OBSERVED_REF = "observed_ref"
 JUDGE_RULING_REF = "ruling_ref"
+#: Optional judge field: the default-route run showing a producer row's value arriving at its consumer.
+JUDGE_CONSUMER_OBSERVED_REF = "consumer_observed_ref"
 CLAIM_THIS_PLAN = "this-plan"
 CLAIMS = (CLAIM_THIS_PLAN, "other-plan", "unclaimed")
 JUDGE_ROW_KEYS = ("id", JUDGE_CLAIM, "status", "wired")

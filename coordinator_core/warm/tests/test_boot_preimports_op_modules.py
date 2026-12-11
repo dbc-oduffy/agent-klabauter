@@ -39,3 +39,11 @@ def test_the_pool_prewarm_runs_the_op_module_prewarm(monkeypatch) -> None:
     monkeypatch.setattr(server, "_prewarm_op_modules", lambda: called.append(True))
     server._prewarm_noop()
     assert called == [True]
+
+
+def test_prewarm_leaves_pickup_assemble_imported(monkeypatch) -> None:
+    """The boot prewarm pins `coordinator_core.pickup_assemble` in `sys.modules`."""
+    for name in [n for n in sys.modules if n.split(".")[:2] in (["coordinator_core", "pickup_assemble"], ["coordinator_core", "baton_assemble"])]:
+        monkeypatch.delitem(sys.modules, name)
+    server._prewarm_op_modules()
+    assert "coordinator_core.pickup_assemble" in sys.modules

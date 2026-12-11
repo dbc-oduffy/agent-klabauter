@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from coordinator_core.git import git_state
-from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
+from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov, halt_pauses, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED, review_blocked_kind
 
@@ -97,7 +97,34 @@ def _human_answer_recorded(root: Path, pause: halt_pauses.Pause, marker: dict, n
     return isinstance(revised, str) and bool(revised) and marker.get(halted_run.REVISED_CONSUMED_FIELD) != revised
 
 
+def _run_repo_root(root: Path, pause: halt_pauses.Pause, marker: dict) -> Optional[Path]:
+    """The repo the halted run executed in: the `repo_root` of the workflow-fire receipt bound to the marker's
+    `fire_id` and this run id, read from the engine root's registry. None when the marker names no fire, the
+    receipt is absent, unreadable or bound to another run."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    fire_id = marker.get(halted_run.HALT_FIRE_FIELD)
+    if not (isinstance(fire_id, str) and halt_pauses._FIRE_ID.fullmatch(fire_id)):
+        return None
+    try:
+        row = json.loads(fire._record_path(fire._registry_dir(str(root)), fire_id).read_text(encoding="utf-8"))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    repo = row.get("repo_root") if isinstance(row, dict) else None
+    if not (isinstance(repo, str) and repo) or row.get("run_id") != pause.run_id or row.get("fire_id") != fire_id:
+        return None
+    return Path(repo)
+
+
+def _mirror_slot_free(root: Path, pause: halt_pauses.Pause, marker: dict, now: float) -> bool:
+    """A `mirror_busy` pause clears once a clean-mirror slot of the halted run's own repo can be taken. The pool
+    is keyed on that repo, not on the engine `root`; a repo that cannot be resolved from the marker is not cleared."""
+    repo = _run_repo_root(root, pause, marker)
+    return repo is not None and cov.mirror_slot_free(repo)
+
+
 _PREDICATES: dict[str, Callable[[Path, halt_pauses.Pause, dict, float], bool]] = {
+    "mirror-slot-free": _mirror_slot_free,
     "head-moved": _head_moved,
     "co-tenant-gone": _co_tenant_gone,
     "retest-green": _retest_green,

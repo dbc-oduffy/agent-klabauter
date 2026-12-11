@@ -1801,13 +1801,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     from coordinator_core.git.git_dir import resolve_git_common_dir
 
+    from coordinator_core.ops import engine_children
+
     root = Path(args.root)
+    prior_owner = os.environ.get(engine_children.OWNER_ENV)
+    owner = engine_children.adopt_self_as_owner()
     try:
         params = {**json.loads(args.params), "run_id": args.run_id}
         run_and_continue(_context(root, resolve_git_common_dir(root), params))
     except (ValueError, FileNotFoundError) as exc:
         print(run_close.scrub_detail(f"close.background: {type(exc).__name__}: {exc}"), file=sys.stderr)
         return 1
+    finally:
+        engine_children.reap_owner(owner)
+        if prior_owner is None:
+            os.environ.pop(engine_children.OWNER_ENV, None)
+        else:
+            os.environ[engine_children.OWNER_ENV] = prior_owner
     return 0
 
 

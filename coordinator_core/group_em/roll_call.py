@@ -11,12 +11,12 @@ Free-form ``activity`` goes only to ``<roll_call_id>.log.jsonl`` beside the reco
 record or the status brief. Every read-modify-write runs under ``atomic_record.holder_lock`` on
 the record path, so concurrent repliers never lose a reply. No spawn anywhere in this module.
 
-Unimatrix-transport rows: the registry entry marks them ``unimatrixTransport: true`` /
-``vendor: "transport"`` (``coordinator/bin/unimatrix-roster.py :: transport_row``) and registers
-them as ``sessionId = "peer-<name>-<pid>"`` (``unimatrix-peer-router.py :: Registration``). The
-engine roster (``PeerRow``) and the far snapshot (``remote_roster._FIELDS``) drop those marker
-fields, so the surviving discriminator on both sides is the ``peer-`` session-id prefix, which
-every router face carries (Codex mirrors are ``peer-codex-``).
+Router faces register as ``sessionId = "peer-<name>-<pid>"`` (``unimatrix-peer-router.py ::
+Registration``); Codex mirrors are ``peer-codex-``. A face carrying a ``unimatrix_address`` is
+reachable by ``unimatrix-send`` and is addressed; only a ``peer-`` row with no address is excluded
+as ``unimatrix_transport``. The engine roster classes each row by ``PeerRow.box`` against the local
+Unimatrix box: another box's row is a far row addressed over Unimatrix (``via: "unimatrix"``), and
+rows sharing one ``unimatrix_address`` are addressed once.
 """
 
 from __future__ import annotations
@@ -46,6 +46,8 @@ ROLE_WORKER_LEG = "worker_leg"
 ROLE_SUBAGENT = "subagent"
 RECORD_DIRNAME = "roll-call"
 DEFAULT_DEADLINE_MINUTES = 60
+CLAUDE_PICKUP_WINDOW_S = 300.0
+VIA_UNIMATRIX = "unimatrix"
 GOAL_FIELDS = (
     "goal_id", "target", "measured_now", "gap", "next_lever", "expected_gain", "owner", "eta",
 )
@@ -95,10 +97,12 @@ def record_path(roll_call_id: str, home: Optional[Path] = None) -> Path:
     return base / RECORD_DIRNAME / (roll_call_id + ".json")
 
 
-def _exclusion(session_id: str, role: Optional[str] = None) -> Optional[str]:
+def _exclusion(
+    session_id: str, role: Optional[str] = None, unimatrix_address: Optional[str] = None
+) -> Optional[str]:
     if session_id.startswith(CODEX_MIRROR_PREFIX):
         return "codex_mirror"
-    if session_id.startswith(ROUTER_FACE_PREFIX):
+    if session_id.startswith(ROUTER_FACE_PREFIX) and not unimatrix_address:
         return "unimatrix_transport"
     if role in (ROLE_WORKER_LEG, ROLE_SUBAGENT):
         return role
@@ -131,29 +135,61 @@ def resolve_addressees(
 ) -> dict:
     """``{local, far, excluded}``: every live EM on this box and each reachable far box.
 
-    ``local`` rows are ``{session_id, name, kind}`` (addressed by name); ``far`` rows are ``{key,
-    box_id, name}`` with ``key = <box_id>:<session_id>``, plus ``unreachable: True`` when the box
-    snapshot is down; ``excluded`` rows are ``{key, reason}`` (reasons: self, codex_mirror,
-    unimatrix_transport, worker_leg, subagent, no_name); a far row with no ``role`` (an
-    un-upgraded box) is addressed. Far boxes come from the box registry (minus this box, by id or
-    by root) united with the snapshot files; a registered box with no usable snapshot falls back
-    to its own published snapshot, and ``silent_boxes`` lists boxes that yielded no session.
+    ``local`` rows are ``{session_id, name, kind, unimatrix_address}`` (addressed by name); ``far``
+    rows are ``{key, box_id, name}`` with ``key = <box_id>:<session_id>``, plus ``unreachable:
+    True`` when the box snapshot is down. A roster row on another Unimatrix box than the local one
+    is a far row ``{key, box_id, name, session_id, unimatrix_address, via: "unimatrix"}``; a row
+    with no box or the local box is local. Rows sharing one ``unimatrix_address`` are addressed
+    once (the repeat is excluded ``duplicate_address``), and a registry or snapshot box already
+    reached by such rows is not addressed again. ``excluded`` rows are ``{key, reason}`` (reasons:
+    self, codex_mirror, unimatrix_transport (a ``peer-`` row with no address), worker_leg,
+    subagent, no_name, duplicate_address); a far row with no ``role`` (an un-upgraded box) is
+    addressed. Far boxes come from the box registry (minus this box, by id or by root) united with
+    the snapshot files; a registered box with no usable snapshot falls back to its own published
+    snapshot, and ``silent_boxes`` lists boxes that yielded no session.
     """
     from coordinator_core.session import peer_roster
 
     local: list = []
     far: list = []
     excluded: list = []
+    own_box = peer_roster._local_box()
+    seen_addresses: set = set()
+    reached_boxes: list = []
     for row in peer_roster.build_roster(repo_root, box_wide=True):
-        reason = _exclusion(row.session_id, row.role)
+        address = getattr(row, "unimatrix_address", None) or None
+        reason = _exclusion(row.session_id, row.role, address)
         if reason is None and (row.is_self or row.session_id == caller_session_id):
             reason = "self"
         if reason is None and not row.name:
             reason = "no_name"
+        if reason is None and address is not None:
+            if address in seen_addresses:
+                reason = "duplicate_address"
+            else:
+                seen_addresses.add(address)
         if reason:
             excluded.append({"key": row.session_id, "reason": reason})
+            continue
+        row_box = getattr(row, "box", None)
+        if row_box and own_box and row_box != own_box:
+            if row_box not in reached_boxes:
+                reached_boxes.append(row_box)
+            far.append({
+                "key": remote_identity.peer_key(row_box, row.session_id),
+                "box_id": row_box,
+                "name": row.name,
+                "session_id": row.session_id,
+                "unimatrix_address": address,
+                "via": VIA_UNIMATRIX,
+            })
         else:
-            local.append({"session_id": row.session_id, "name": row.name, "kind": row.kind or "claude"})
+            local.append({
+                "session_id": row.session_id,
+                "name": row.name,
+                "kind": row.kind or "claude",
+                "unimatrix_address": address,
+            })
 
     base = Path(snapshot_dir) if snapshot_dir else settings_home() / "state" / "group-em"
     own_id = local_id if local_id is not None else box_registry.local_box_id()
@@ -170,7 +206,9 @@ def resolve_addressees(
     }
     silent: list = []
     for box_id in sorted(set(snaps) | set(boxes)):
-        snap = snaps.get(box_id) or {"reachable": False, "sessions": []}
+        if any(box_registry.same_box(box_id, reached) for reached in reached_boxes):
+            continue
+        snap =snaps.get(box_id) or {"reachable": False, "sessions": []}
         unreachable = not snap.get("reachable")
         sessions = snap.get("sessions", [])
         if unreachable:
@@ -591,15 +629,19 @@ def _addressee_ids(addressees: dict) -> list:
     out: list = []
     for row in addressees.get("local", []):
         sid = row.get("session_id")
-        out.append((sid, {sid, row.get("name")} - {None, ""}))
+        out.append((sid, {sid, row.get("name"), row.get("unimatrix_address")} - {None, ""}))
     for row in addressees.get("far", []):
         key = row.get("key")
-        out.append((key, {key, row.get("name")} - {None, ""}))
+        out.append((key, {key, row.get("name"), row.get("session_id"), row.get("unimatrix_address")} - {None, ""}))
     return out
 
 
-def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
+def status(roll_call_id: str, home: Optional[Path] = None, now: Optional[float] = None) -> dict:
     """``{phases, goals, replied, missing, undelivered, deliveries}`` for one roll call; reads one file, never writes.
+
+    An unreplied ``handed-off`` delivery whose ``at`` is older than ``CLAUDE_PICKUP_WINDOW_S`` (at
+    ``now``, default the wall clock) is listed in ``undelivered`` as state ``failed``, reason
+    ``not_picked_up``.
 
     ``phases`` is ``{<phase>: {replied, missing, late, deadline}}`` for each of ``PHASES``
     (``late`` lists the reply keys received after that phase's deadline); every other key is
@@ -641,8 +683,12 @@ def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
             continue
         row = deliveries.get(key) or {}
         state = row.get("state") or ("confirmed" if row.get("ok") else ("failed" if row else "unsent"))
+        reason = row.get("reason")
+        if state == "handed-off" and isinstance(row.get("at"), (int, float)):
+            if (time.time() if now is None else now) - row["at"] > CLAUDE_PICKUP_WINDOW_S:
+                state, reason = "failed", "not_picked_up"
         if state != "confirmed":
-            undelivered.append({"key": key, "name": names.get(key), "state": state, "reason": row.get("reason")})
+            undelivered.append({"key": key, "name": names.get(key), "state": state, "reason": reason})
     brief = [
         {
             "goal_id": g["goal_id"],

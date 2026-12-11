@@ -69,16 +69,34 @@ def test_a_raising_sender_is_recorded_and_the_rest_still_send(tmp_path):
     assert deliveries["b2:s2"]["state"] == "unconfirmed"
 
 
-def _receipted(msgs):
-    return {m.id: {"msg_id": m.id, "receiver": "r", "ts": "t"} for m in msgs}
-
-
 def _local_open(tmp_path, local, far=()):
     record = roll_call.open_roll_call(RC, {"local": local, "far": list(far), "excluded": []}, "the ask", home=tmp_path)
     return roll_call.record_path(RC, tmp_path), record
 
 
-def test_deliver_local_claude_appends_to_mailbox_and_others_route(tmp_path):
+class _Router:
+    """A router seam: records ``(to, text)`` per call and answers ``ok`` unless the name is in ``refuse``."""
+
+    def __init__(self, refuse=(), raises=()):
+        self.calls = []
+        self.refuse = set(refuse)
+        self.raises = set(raises)
+
+    def __call__(self, to, text):
+        self.calls.append((to, text))
+        if to in self.raises:
+            raise OSError("router down")
+        if to in self.refuse:
+            return {"ok": False, "error": "no such peer"}
+        return {"ok": True, "msg_id": "m"}
+
+
+def _reply(tmp_path, key, now):
+    stored = roll_call.upsert_reply(RC, key, None, eta="soon", now=now, home=tmp_path)
+    assert stored["ok"] is True
+
+
+def test_deliver_local_skips_claude_and_routes_others(tmp_path):
     local = [
         {"session_id": "c1", "name": "claude-em", "kind": "claude"},
         {"session_id": "x1", "name": "codex-em", "kind": "codex"},
@@ -87,7 +105,7 @@ def test_deliver_local_claude_appends_to_mailbox_and_others_route(tmp_path):
         {"session_id": "x4", "name": "refused-em", "kind": "codex"},
     ]
     _, record = _local_open(tmp_path, local)
-    appended, routed, waited = [], [], []
+    routed, waited = [], []
 
     def route(msg):
         routed.append((msg.to_identity, msg.content))
@@ -97,12 +115,9 @@ def test_deliver_local_claude_appends_to_mailbox_and_others_route(tmp_path):
         )
 
     resolve = lambda name: None if name == "unbound" else {"kind": "codex"}  # noqa: E731
-    out = roll_call_deliver.deliver_local(
-        record, append=appended.append, route=route, resolve=resolve, receipts=lambda rc: _receipted(appended)
-    )
+    out = roll_call_deliver.deliver_local(record, route=route, resolve=resolve)
 
-    assert [m.to_session for m in appended] == ["c1"] and appended[0].content == "the ask"
-    assert out["c1"] == {"ok": True, "reason": None, "state": "confirmed"}
+    assert "c1" not in out
     assert out["x1"]["ok"] and out["x2"]["ok"]
     assert out["x3"] == {"ok": False, "reason": "no_binding", "state": "failed"}
     assert out["x4"] == {"ok": False, "reason": "refused:loop", "state": "failed"}
@@ -131,14 +146,14 @@ def test_grok_row_name_from_the_registry_resolves_through_the_real_roster(tmp_pa
 
 
 def test_deliver_local_failures_are_outcomes_not_raises():
-    def append(msg):
+    def route(msg):
         raise OSError("disk")
 
-    local = [{"session_id": "c1", "name": "a"}, {"session_id": "c2", "name": "b"}]
+    local = [{"session_id": "x1", "name": "a", "kind": "codex"}, {"session_id": "x2", "name": "b", "kind": "codex"}]
     out = roll_call_deliver.deliver_local(
-        {"text": "t", "addressees": {"local": local}}, append=append, receipts=lambda rc: {}
+        {"text": "t", "addressees": {"local": local}}, route=route, resolve=lambda n: {"kind": "codex"}
     )
-    assert set(out) == {"c1", "c2"}
+    assert set(out) == {"x1", "x2"}
     assert all(not v["ok"] and "disk" in v["reason"] for v in out.values())
 
 
@@ -155,38 +170,105 @@ def test_deliver_records_one_row_per_local_far_and_unreachable_key(tmp_path):
         sent.append(key)
         return {"ok": True, "sent": True, "reason": None}
 
-    appended = []
-    result = roll_call_deliver.deliver(
-        path, send=send, now=9.0, append=appended.append, receipts=lambda rc: _receipted(appended)
-    )
+    router = _Router()
+    result = roll_call_deliver.deliver(path, send=send, now=9.0, router=router)
 
-    assert sent == ["b1:s1"]
+    assert sent == ["b1:s1"] and router.calls == [("a", "the ask")]
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
     assert set(deliveries) == {"c1", "b1:s1", "b2:s2"}
-    assert deliveries["c1"]["ok"] is True
+    assert deliveries["c1"] == {"ok": True, "reason": None, "state": "handed-off", "at": 9.0}
     assert deliveries["b2:s2"] == {"ok": False, "reason": "box_unreachable", "state": "failed", "at": 9.0}
     assert result["sent"] == 3
 
 
-def test_deliver_rerun_skips_delivered_local_and_retries_failed_local(tmp_path):
-    local = [{"session_id": "c1", "name": "a"}, {"session_id": "c2", "name": "b"}]
+def test_deliver_rerun_skips_handed_off_and_retries_failed_router_sends(tmp_path):
+    local = [{"session_id": "c1", "name": "a", "kind": "claude"}, {"session_id": "c2", "name": "b", "kind": "claude"}]
     path, _ = _local_open(tmp_path, local)
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, now=1.0, router=_Router(raises={"b"}))
+    first = roll_call.load_record(RC, tmp_path)["deliveries"]
+    assert first["c1"]["state"] == "handed-off" and first["c2"]["state"] == "failed"
+    assert "router_failed:OSError" in first["c2"]["reason"]
+    again = _Router()
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, now=2.0, router=again)
+    assert [c[0] for c in again.calls] == ["b"]
+    assert roll_call.load_record(RC, tmp_path)["deliveries"]["c2"]["state"] == "handed-off"
 
-    def flaky(msg):
-        if msg.to_session == "c2":
-            raise OSError("first")
 
-    first = []
-    roll_call_deliver.deliver(
-        path, send=lambda *a: {"ok": True}, append=lambda m: (flaky(m), first.append(m)),
-        receipts=lambda rc: _receipted(first),
+def test_claude_row_goes_through_the_router_seam_with_its_unimatrix_address_and_no_watcher(tmp_path):
+    local = [{"session_id": "c1", "name": "a-name", "kind": "claude", "unimatrix_address": "a-addr"}]
+    path, _ = _local_open(tmp_path, local)
+    router = _Router()
+    roll_call_deliver.deliver(path, router=router, now=0.0)
+    assert router.calls == [("a-addr", "the ask")]
+    assert roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]["state"] == "handed-off"
+
+
+def test_a_reply_inside_the_window_flips_handed_off_to_confirmed_and_sends_nothing_again(tmp_path):
+    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    roll_call_deliver.deliver(path, router=_Router(), now=0.0)
+    _reply(tmp_path, "c1", 90.0)
+    again = _Router()
+    roll_call_deliver.deliver(path, router=again, now=90.0)
+    row = roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]
+    assert (row["ok"], row["state"]) == (True, "confirmed") and again.calls == []
+
+
+def test_no_reply_past_the_window_is_not_picked_up_and_inside_it_stays_handed_off(tmp_path):
+    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    roll_call_deliver.deliver(path, router=_Router(), now=0.0)
+    roll_call_deliver.deliver(path, router=_Router(), now=roll_call_deliver.CLAUDE_PICKUP_WINDOW_S - 1)
+    assert roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]["state"] == "handed-off"
+    pending = _Router()
+    roll_call_deliver.deliver(path, router=pending, now=roll_call_deliver.CLAUDE_PICKUP_WINDOW_S + 1)
+    row = roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]
+    assert (row["ok"], row["state"], row["reason"]) == (False, "failed", "not_picked_up")
+    assert pending.calls == []
+
+
+def test_a_router_refusal_is_failed_with_the_router_error(tmp_path):
+    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
+    roll_call_deliver.deliver(path, router=_Router(refuse={"a"}), now=0.0)
+    row = roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]
+    assert (row["ok"], row["state"], row["reason"]) == (False, "failed", "no such peer")
+
+
+def test_a_far_unimatrix_row_uses_the_router_seam_not_send_pass(tmp_path):
+    far = [
+        {"key": "b1:s1", "box_id": "b1", "name": "f", "session_id": "s1", "unimatrix_address": "f-addr", "via": "unimatrix"},
+        {"key": "b2:s2", "box_id": "b2", "name": "g"},
+    ]
+    path = _open(tmp_path, far)
+    router, sent = _Router(), []
+    roll_call_deliver.deliver(path, send=lambda k, t, f: sent.append(k) or {"ok": True, "sent": True}, router=router, now=0.0)
+    assert router.calls == [("f-addr", "the ask")] and sent == ["b2:s2"]
+    d = roll_call.load_record(RC, tmp_path)["deliveries"]
+    assert d["b1:s1"]["state"] == "handed-off" and d["b2:s2"]["state"] == "unconfirmed"
+    _reply(tmp_path, "s1", 5.0)
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True, "sent": True}, router=_Router(), now=5.0)
+    assert roll_call.load_record(RC, tmp_path)["deliveries"]["b1:s1"]["state"] == "confirmed"
+
+
+def test_router_send_posts_one_op_send_through_the_loaded_router(monkeypatch):
+    seen = []
+    fake = types.SimpleNamespace(
+        ROUTER_ENDPOINT_SEED="seed",
+        endpoint_path=lambda seed, d: f"ep:{seed}:{d}",
+        request_line=lambda ep, req: seen.append((ep, req)) or {"ok": True},
     )
-    again = []
-    roll_call_deliver.deliver(
-        path, send=lambda *a: {"ok": True}, append=again.append, receipts=lambda rc: _receipted(again)
-    )
-    assert [m.to_session for m in again] == ["c2"]
-    assert all(v["ok"] for v in roll_call.load_record(RC, tmp_path)["deliveries"].values())
+    monkeypatch.setattr(roll_call_deliver, "_router_module", fake)
+    assert roll_call_deliver.router_send("peer", "hi") == {"ok": True}
+    assert seen == [("ep:seed:None", {"op": "send", "to": "peer", "text": "hi", "as": roll_call_deliver.LOCAL_SENDER})]
+
+
+def test_router_send_loads_the_real_router_script(monkeypatch):
+    monkeypatch.setattr(roll_call_deliver, "_router_module", None)
+    try:
+        roll_call_deliver.router_send("nobody", "x")
+    except OSError:
+        pass
+    finally:
+        loaded = roll_call_deliver._router_module
+    assert hasattr(loaded, "request_line") and loaded.ROUTER_ENDPOINT_SEED
 
 
 def test_unknown_record_is_a_reply_not_a_raise(tmp_path):
@@ -252,17 +334,14 @@ def test_default_deliver_over_local_and_far_records_one_entry_per_addressee(tmp_
     far = [{"key": "b1:s1", "box_id": "b1", "name": "f"}, {"key": "b2:s2", "box_id": "b2", "name": "g"}]
     path, _ = _local_open(tmp_path, local, far)
     monkeypatch.setattr(send_pass, "send_to_peer", lambda key, text, frm: {"ok": True, "sent": True, "reason": None})
-    from coordinator_core.agent_pipe import inbox_receipts, mailbox
-
-    appended = []
-    monkeypatch.setattr(mailbox, "append", appended.append)
-    monkeypatch.setattr(inbox_receipts, "read", lambda rc: _receipted(appended))
+    router = _Router()
+    monkeypatch.setattr(roll_call_deliver, "router_send", router)
 
     result = roll_call_deliver.deliver(path)
 
     assert result["sent"] == 4
     assert set(roll_call.load_record(RC, tmp_path)["deliveries"]) == {"c1", "c2", "b1:s1", "b2:s2"}
-    assert [m.to_session for m in appended] == ["c1", "c2"]
+    assert [c[0] for c in router.calls] == ["a", "b"]
 
 
 def test_detach_kwargs_per_platform():
@@ -320,119 +399,6 @@ def test_launch_spawn_failure_is_a_reply(tmp_path, monkeypatch):
 
 def _fast_wait(monkeypatch):
     monkeypatch.setattr(roll_call_deliver, "CONFIRM_WAIT_S", 0.05)
-    monkeypatch.setattr(roll_call_deliver, "_POLL_S", 0.01)
-
-
-def test_claude_append_with_no_receipt_is_failed_undrained(tmp_path, monkeypatch):
-    _fast_wait(monkeypatch)
-    _, record = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
-    seen = []
-    out = roll_call_deliver.deliver_local(
-        record, append=lambda m: None, receipts=lambda rc: {}, on_outcome=lambda k, o: seen.append((k, o))
-    )
-    mid = out["c1"].pop("message_id")
-    expected = {"ok": False, "reason": "not_picked_up", "state": "failed"}
-    assert mid and out["c1"] == expected and [(k, o["reason"]) for k, o in seen] == [("c1", "not_picked_up")]
-
-
-def test_late_receipt_confirms_on_rerun_without_a_resend(tmp_path, monkeypatch):
-    _fast_wait(monkeypatch)
-    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
-    first = []
-    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=first.append, receipts=lambda rc: {})
-    row = roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]
-    assert row["state"] == "failed" and row["message_id"] == first[0].id
-    again = []
-    roll_call_deliver.deliver(
-        path, send=lambda *a: {"ok": True}, append=again.append, receipts=lambda rc: _receipted(first)
-    )
-    assert again == [] and roll_call.load_record(RC, tmp_path)["deliveries"]["c1"]["state"] == "confirmed"
-
-
-def test_still_undrained_row_is_resent_on_rerun(tmp_path, monkeypatch):
-    _fast_wait(monkeypatch)
-    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
-    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=lambda m: None, receipts=lambda rc: {})
-    again = []
-    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, append=again.append, receipts=lambda rc: {})
-    assert len(again) == 1
-
-
-def test_stalled_handed_off_leg_and_unreceipted_claude_row_resolve_within_one_window(tmp_path, monkeypatch):
-    import threading
-    import time
-
-    monkeypatch.setattr(roll_call_deliver, "CONFIRM_WAIT_S", 0.3)
-    monkeypatch.setattr(roll_call_deliver, "_POLL_S", 0.01)
-    release = threading.Event()
-    thread = threading.Thread(target=release.wait, daemon=True)
-    thread.start()
-    _, record = _local_open(
-        tmp_path,
-        [{"session_id": "x1", "name": "codex-em", "kind": "codex"}, {"session_id": "c1", "name": "a", "kind": "claude"}],
-    )
-    route = lambda msg: types.SimpleNamespace(  # noqa: E731
-        status="handed-off", reason=None, handle=thread, wait=lambda t=None: thread.join(t)
-    )
-    started = time.monotonic()
-    try:
-        out = roll_call_deliver.deliver_local(
-            record, append=lambda m: None, route=route, resolve=lambda n: {"kind": "codex"}, receipts=lambda rc: {}
-        )
-    finally:
-        release.set()
-    elapsed = time.monotonic() - started
-    assert out["x1"]["state"] == "failed" and out["c1"]["reason"] == "not_picked_up"
-    assert elapsed < 0.55
-
-
-def test_receipt_already_present_confirms_even_when_a_handed_off_leg_spent_the_window(tmp_path, monkeypatch):
-    import threading
-
-    _fast_wait(monkeypatch)
-    release = threading.Event()
-    thread = threading.Thread(target=release.wait, daemon=True)
-    thread.start()
-    _, record = _local_open(
-        tmp_path,
-        [{"session_id": "x1", "name": "codex-em", "kind": "codex"}, {"session_id": "c1", "name": "a", "kind": "claude"}],
-    )
-    route = lambda msg: types.SimpleNamespace(  # noqa: E731
-        status="handed-off", reason=None, handle=thread, wait=lambda t=None: thread.join(t)
-    )
-    sent, polls = [], []
-
-    def receipts(rc):
-        polls.append(rc)
-        return _receipted(sent)
-
-    try:
-        out = roll_call_deliver.deliver_local(
-            record, append=sent.append, route=route, resolve=lambda n: {"kind": "codex"}, receipts=receipts
-        )
-    finally:
-        release.set()
-    assert out["x1"]["state"] == "failed" and out["c1"]["state"] == "confirmed"
-
-
-def test_claude_append_with_a_receipt_is_confirmed_and_on_outcome_waits_for_it(tmp_path, monkeypatch):
-    _fast_wait(monkeypatch)
-    _, record = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude"}])
-    appended, events, polls = [], [], []
-
-    def receipts(rc):
-        polls.append(rc)
-        events.append("poll")
-        return {} if len(polls) < 2 else _receipted(appended)
-
-    out = roll_call_deliver.deliver_local(
-        record,
-        append=lambda m: (appended.append(m), events.append("append")),
-        receipts=receipts,
-        on_outcome=lambda k, o: events.append("outcome"),
-    )
-    assert out["c1"] == {"ok": True, "reason": None, "state": "confirmed"}
-    assert polls == [RC, RC] and events == ["append", "poll", "poll", "outcome"]
 
 
 def test_handed_off_leg_still_running_at_the_deadline_is_failed(tmp_path, monkeypatch):

@@ -294,7 +294,10 @@ def _clear_readonly_and_retry(func, path, _exc) -> None:
 
 
 def _remove(path: Path) -> bool:
-    """Best-effort delete; a dir that survives is re-marked dead so the next sweep retries it. Never raises."""
+    """Best-effort delete of one claim leaf; a path whose name is not a claim name (a kind dir, repo dir or root) is
+    refused untouched. A dir that survives is re-marked dead so the next sweep retries it. Never raises."""
+    if not _NAME_RE.match(path.name):
+        return False
     try:
         if sys.version_info >= (3, 12):
             shutil.rmtree(path, ignore_errors=False, onexc=_clear_readonly_and_retry)
@@ -505,6 +508,21 @@ def claim(
             record(identity("claim", path, site="claim"))
         return path
     raise FileExistsError(f"no free claim name under {kind_dir}")
+
+
+def ensure_claim(path, pid: int | None = None) -> Path:
+    """Recreate a vanished claim dir in place (parents too) with a fresh claim mark owned by ``pid`` (default the pid in
+    the name); the same path is kept because basetemp paths were already handed out. An existing dir keeps its mark.
+    Raises ValueError when the name is not a claim name."""
+    target = Path(path)
+    match = _NAME_RE.match(target.name)
+    if not match:
+        raise ValueError(f"not a run_scratch claim: {target}")
+    if not target.is_dir():
+        owner = int(match.group("pid")) if pid is None else int(pid)
+        target.mkdir(parents=True, exist_ok=True)
+        _write_mark(target, _claim_mark(owner, SCRATCH))
+    return target
 
 
 def finish(

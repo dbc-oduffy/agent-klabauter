@@ -344,6 +344,98 @@ def test_deleted_file_is_dropped(repo: Path) -> None:
     assert out["tests"] == []
 
 
+def _bare_repo(root: Path, with_pyproject: bool) -> str:
+    """A repo whose ``tools/ops`` directory tracks nothing before the changed source; returns the base sha."""
+    _git(root, "init", "-q")
+    _write(root, "README.md", "x\n")
+    if with_pyproject:
+        _write(root, "pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["tools"]\n')
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    base = _git(root, "rev-parse", "HEAD")
+    _write(root, "tools/ops/ops.py", "def f():\n    return 1\n")
+    _commit(root)
+    return base
+
+
+def test_untracked_stem_mapped_test_beside_a_committed_source_is_selected(tmp_path: Path) -> None:
+    base = _bare_repo(tmp_path, with_pyproject=True)
+    _write(tmp_path, "tools/ops/test_ops.py", "def test_f():\n    pass\n")
+    out = select_tests(tmp_path, base)
+    assert out["tests"] == ["tools/ops/test_ops.py"]
+    assert out["fully_mapped"] is True
+
+
+def test_untracked_adjacent_test_is_selected_with_no_pyproject_testpaths(tmp_path: Path) -> None:
+    base = _bare_repo(tmp_path, with_pyproject=False)
+    _write(tmp_path, "tools/ops/test_ops.py", "def test_f():\n    pass\n")
+    assert select_tests(tmp_path, base)["tests"] == ["tools/ops/test_ops.py"]
+
+
+def test_untracked_non_stem_mapped_importing_test_is_selected(tmp_path: Path) -> None:
+    base = _bare_repo(tmp_path, with_pyproject=False)
+    _write(tmp_path, "tools/ops/test_x.py", "from tools.ops import ops\n\ndef test_f():\n    assert ops.f()\n")
+    _write(tmp_path, "tools/ops/test_unrelated.py", "def test_u():\n    pass\n")
+    assert select_tests(tmp_path, base)["tests"] == ["tools/ops/test_x.py"]
+
+
+def test_untracked_test_in_tests_subdir_is_selected(tmp_path: Path) -> None:
+    base = _bare_repo(tmp_path, with_pyproject=False)
+    _write(tmp_path, "tools/ops/tests/test_ops.py", "def test_f():\n    pass\n")
+    assert select_tests(tmp_path, base)["tests"] == ["tools/ops/tests/test_ops.py"]
+
+
+def test_no_candidate_test_on_disk_still_selects_nothing(tmp_path: Path) -> None:
+    base = _bare_repo(tmp_path, with_pyproject=False)
+    _write(tmp_path, "tools/ops/helper.py", "X = 1\n")
+    out = select_tests(tmp_path, base)
+    assert out["tests"] == []
+    assert out["fully_mapped"] is False
+
+
+def test_untracked_test_outside_declared_testpaths_is_not_selected(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, "pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["other"]\n')
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "tools/ops/ops.py", "def f():\n    return 1\n")
+    _commit(tmp_path)
+    _write(tmp_path, "tools/ops/test_ops.py", "def test_f():\n    pass\n")
+    assert select_tests(tmp_path, base)["tests"] == []
+
+
+def test_select_for_paths_owns_an_untracked_adjacent_test_when_both_are_untracked(tmp_path: Path) -> None:
+    from coordinator_core.ops.reverify_scope import select_for_paths
+
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, "tools/ops/ops.py", "def f():\n    return 1\n")
+    _write(tmp_path, "tools/ops/test_ops.py", "def test_f():\n    pass\n")
+    out = select_for_paths(tmp_path, ["tools/ops/ops.py"], [])
+    assert out["owned"] == ["tools/ops/test_ops.py"]
+
+
+def test_select_for_paths_selects_an_untracked_importing_test(tmp_path: Path) -> None:
+    from coordinator_core.ops.reverify_scope import select_for_paths
+
+    _write(tmp_path, "tools/ops/ops.py", "def f():\n    return 1\n")
+    _write(tmp_path, "tools/ops/test_x.py", "from tools.ops import ops\n")
+    out = select_for_paths(tmp_path, ["tools/ops/ops.py"], [])
+    assert out["owned"] == ["tools/ops/test_x.py"]
+
+
+def test_untracked_adjacent_scan_adds_no_git_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import reverify_scope
+
+    base = _bare_repo(tmp_path, with_pyproject=False)
+    _write(tmp_path, "tools/ops/test_ops.py", "def test_f():\n    pass\n")
+    spawns: list = []
+    real = reverify_scope.run_git
+    monkeypatch.setattr(reverify_scope, "run_git", lambda args, **kw: (spawns.append(args[0]), real(args, **kw))[1])
+    select_tests(tmp_path, base)
+    assert spawns == ["diff", "ls-files", "grep"]
+
+
 def test_unknown_base_raises(repo: Path) -> None:
     with pytest.raises(ValueError):
         select_tests(repo, None)  # type: ignore[arg-type]

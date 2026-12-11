@@ -1,9 +1,14 @@
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 
+import psutil
 import pytest
 
+from coordinator_core.ops import engine_children as ec
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 from pathlib import Path
 
@@ -483,3 +488,149 @@ def test_fingerprint_stores_provider_hash_and_a_record_without_it_is_stale(tmp_p
     assert not hrr.matches(rec, {**fp, "provider_prompt_sha256": "q" * 64})
     legacy = {k: v for k, v in fp.items() if k != "provider_prompt_sha256"}
     assert not hrr.matches({**_record(legacy), "resume_plan_rel": "plan.md"}, dict(fp))
+
+
+_NOW = 100000.0
+
+
+def _run_dir(tmp_path: Path, status=None) -> Path:
+    rd = tmp_path / "run-abc"
+    rd.mkdir()
+    if status:
+        (rd / "halted.json").write_text(json.dumps({"status": status}))
+    return rd
+
+
+def _claim(rd: Path, **fields) -> None:
+    (rd / hrr.BUILDING_FILE).write_text(json.dumps(fields))
+
+
+def _self_owner() -> dict:
+    return {"pid": os.getpid(), "birth": hrr._process_birth(os.getpid())}
+
+
+def _spent_pid() -> int:
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+def _receipts(rd: Path) -> list:
+    path = rd / hrr.RECLAIM_RECEIPTS_FILE
+    return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_an_expired_claim_is_reclaimed_with_one_receipt_and_its_live_owner_is_not_signalled(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    _claim(rd, at=_NOW - 1000, deadline_at=_NOW - 700, owner=None, **_self_owner())
+    receipt = hrr.reclaim_recompose(rd, _NOW)
+    assert receipt is not None
+    assert receipt["reason"] == "expired" and receipt["owner_alive"] is True
+    assert receipt["outcome"] == "respooled" and receipt["run_id"] == "run-abc"
+    assert not (rd / hrr.BUILDING_FILE).exists()
+    assert _receipts(rd) == [receipt]
+    assert psutil.pid_exists(os.getpid())
+    assert hrr.reclaim_recompose(rd, _NOW) is None
+    assert len(_receipts(rd)) == 1
+
+
+def test_a_dead_owner_is_reclaimed_before_its_deadline(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    _claim(rd, at=_NOW - 10, deadline_at=_NOW + 290, pid=_spent_pid(), birth=1.0, owner=None)
+    receipt = hrr.reclaim_recompose(rd, _NOW)
+    assert receipt is not None and receipt["reason"] == "owner_gone" and receipt["owner_alive"] is False
+    assert [r["reason"] for r in _receipts(rd)] == ["owner_gone"]
+    assert not (rd / hrr.BUILDING_FILE).exists()
+
+
+def test_a_birth_mismatched_owner_is_reclaimed_before_its_deadline(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    me = _self_owner()
+    _claim(rd, at=_NOW - 10, deadline_at=_NOW + 290, pid=me["pid"], birth=me["birth"] - 5000, owner=None)
+    receipt = hrr.reclaim_recompose(rd, _NOW)
+    assert receipt is not None and receipt["reason"] == "owner_mismatch"
+    assert len(_receipts(rd)) == 1
+
+
+@pytest.mark.parametrize("status,reason", [("landed", "run_landed"), ("closed", "run_closed")])
+def test_any_claim_on_a_finished_run_is_reclaimed_and_reported(tmp_path: Path, status, reason) -> None:
+    rd = _run_dir(tmp_path, status)
+    _claim(rd, at=_NOW - 5, deadline_at=_NOW + 295, owner=None, **_self_owner())
+    receipt = hrr.reclaim_recompose(rd, _NOW)
+    assert receipt is not None and receipt["reason"] == reason and receipt["outcome"] == "reported"
+    assert not (rd / hrr.BUILDING_FILE).exists()
+    assert [r["reason"] for r in _receipts(rd)] == [reason]
+
+
+def test_a_live_in_deadline_owner_on_a_halted_run_is_not_reclaimed(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    _claim(rd, at=_NOW - 10, deadline_at=_NOW + 290, owner=None, **_self_owner())
+    assert hrr.reclaim_recompose(rd, _NOW) is None
+    assert (rd / hrr.BUILDING_FILE).exists() and _receipts(rd) == []
+
+
+def test_no_claim_reclaims_nothing(tmp_path: Path) -> None:
+    assert hrr.reclaim_recompose(_run_dir(tmp_path, "halted"), _NOW) is None
+
+
+def test_a_legacy_bare_timestamp_claim_reads_a_default_deadline(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    stamp = rd / hrr.BUILDING_FILE
+    stamp.write_text(str(_NOW - 10))
+    assert hrr._read_claim(stamp)[3] == _NOW - 10 + hrr.RECOMPOSE_TTL_S
+    assert hrr.reclaim_recompose(rd, _NOW) is None
+    stamp.write_text(json.dumps({"at": _NOW - 1000}))
+    receipt = hrr.reclaim_recompose(rd, _NOW)
+    assert receipt is not None and receipt["reason"] == "expired"
+
+
+def test_claim_and_stamp_carry_the_deadline_and_owner_record(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    assert hrr.claim_recompose(rd, _NOW, hrr.RECOMPOSE_TTL_S) is True
+    claim = json.loads((rd / hrr.BUILDING_FILE).read_text())
+    assert claim["at"] == _NOW and claim["deadline_at"] == _NOW + hrr.RECLAIM_DEADLINE_S and claim["owner"] is None
+    hrr.stamp_recompose_builder(rd, os.getpid())
+    stamped = json.loads((rd / hrr.BUILDING_FILE).read_text())
+    assert stamped["pid"] == os.getpid() and stamped["deadline_at"] == claim["deadline_at"]
+    assert stamped["owner"].startswith(f"{os.getpid()}:")
+
+
+def test_recompose_in_flight_honours_the_deadline(tmp_path: Path) -> None:
+    rd = _run_dir(tmp_path, "halted")
+    _claim(rd, at=_NOW - 10, deadline_at=_NOW + 5, **_self_owner())
+    assert hrr.recompose_in_flight(rd, _NOW) is True
+    assert hrr.recompose_in_flight(rd, _NOW + 6) is False
+
+
+def test_stale_claim_is_cleared_handed_back_child_survives_and_only_the_abandoned_one_is_reaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "settings-home"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv(ec.OWNER_ENV, raising=False)
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+    keep = ec.spawn_recorded(sleeper, "n1-owner", **kw)
+    drop = ec.spawn_recorded(sleeper, "n1-owner", **kw)
+    try:
+        birth = ec.process_birth(keep.pid)
+        handed = ec.hand_back("n1-owner", keep.pid, "project-rag", {"pid": keep.pid, "birth": birth})
+        assert handed["ok"] is True
+        rd = _run_dir(tmp_path, "halted")
+        _claim(rd, at=_NOW - 1000, deadline_at=_NOW - 700, pid=_spent_pid(), birth=1.0, owner="n1-owner")
+        receipt = hrr.reclaim_recompose(rd, _NOW)
+        assert receipt is not None and receipt["reason"] == "owner_gone"
+        assert [r["pid"] for r in receipt["reaped"]] == [drop.pid]
+        assert not (rd / hrr.BUILDING_FILE).exists() and _receipts(rd) == [receipt]
+        drop.wait(timeout=10)
+        assert ec._alive(keep.pid) and not ec._alive(drop.pid)
+        hb = (home / ec.LEDGER_KEY / ec.HANDBACKS_FILE).read_text().splitlines()
+        assert json.loads(hb[0])["child_pid"] == keep.pid
+    finally:
+        for p in (keep, drop):
+            try:
+                p.kill()
+                p.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass

@@ -37,6 +37,7 @@ from coordinator_core.conservatism import SafeDirection, declares_safe_direction
 
 _GUARD = "offer-git-c"
 _OVERRIDE_ENV = "COORDINATOR_ALLOW_CD_PREFIX"
+_ADVISORY_MAX_BYTES = 150
 
 
 def _offer_strip_q(t: str) -> str:
@@ -354,35 +355,10 @@ def check_offer_git_c(
     if not has_prefix or prefix1_only:
         if not followers:
             if not ml_bail:
-                if prefix1_only:
-                    note = (
-                        "Auto-rewritten: 'cd %s && %s git' -> '%s git -C %s' "
-                        "(prompt-free; the wrapper/env prefix on the git "
-                        "segment scopes to that command either way, so it "
-                        "carries forward verbatim)."
-                        % (target, carried, carried, target)
-                    )
-                else:
-                    note = "cd+git stalls; auto-rewritten."
-                return _rewrite(suggestion, note)
+                return _rewrite(suggestion, "cd+git stalls; auto-rewritten.")
 
         elif followers and unanchored == [] and not ml_bail:
-            if prefix1_only:
-                note = (
-                    "Auto-rewritten: 'cd %s && %s git ... && git ...' -> "
-                    "'%s git -C %s ... && git -C %s ...' (every follower is "
-                    "itself a git invocation, and the wrapper/env prefix on "
-                    "the first one carries forward verbatim -- prompt-free)."
-                    % (target, carried, carried, target, target)
-                )
-            else:
-                note = (
-                    "Auto-rewritten: 'cd %s && git ... && git ...' -> "
-                    "'git -C %s ... && git -C %s ...' (every follower is itself "
-                    "a git invocation, so anchoring each one is equivalent to "
-                    "the original 'cd' -- prompt-free)." % (target, target, target)
-                )
-            return _rewrite(suggestion, note)
+            return _rewrite(suggestion, "cd+git stalls; auto-rewritten.")
 
     if not has_prefix:
         if cwd and git_body:
@@ -394,10 +370,7 @@ def check_offer_git_c(
                 stripped_cmd = "%s%s" % (git_body, followers)
                 return _rewrite(
                     stripped_cmd,
-                    (
-                        "Auto-rewritten: leading 'cd %s' stripped (cwd "
-                        "already matches target; followers unchanged)." % target
-                    ),
+                    "cd+git stalls; auto-rewritten.",
                 )
 
     # F10 (GH #71): a leading `cd` into a real, attached repo root (this
@@ -429,16 +402,6 @@ def check_offer_git_c(
     ):
         return None
 
-    residual_note = ""
-    if unanchored:
-        residual_note = (
-            "\n\nNot anchored -- runs at your ORIGINAL cwd, not '%s', "
-            "because it is not itself a 'git' invocation (a relative path "
-            "in it would resolve against the wrong directory if you paste "
-            "the suggestion above as-is): %s"
-            % (target, "; ".join("'%s'" % s for s in unanchored))
-        )
-
     from coordinator_core.guard_messages.alternative_record import AdaptableOffer, ReadyCommand
 
     offer = (
@@ -449,45 +412,15 @@ def check_offer_git_c(
             what_to_adapt="the git subcommand, with the 'cd' dropped",
         )
     )
+    advisory = "Use 'git -C %s' instead of the leading 'cd'." % qt
+    if "\n" in advisory or len(advisory.encode("utf-8")) >= _ADVISORY_MAX_BYTES:
+        advisory = "Use 'git -C <path>' instead of the leading 'cd'."
     return _advisory_record(
         _GUARD,
-        (
-            "Use 'git -C <path>' instead of a 'cd <path> && git ...' prefix.\n\n"
-            "A leading 'cd' makes this a compound command, which trips a "
-            "permission prompt that renders as a non-returning 'Waiting...' — "
-            "the stall that gets misread as a flaky channel and drives a "
-            "retry-and-retool loop (docs/wiki/tool-output-flakiness-protocol.md § "
-            "Not this protocol — blocked / no-return). 'git -C' is the exact, "
-            "prompt-free equivalent.%s\n\n"
-            "Note: the follower commands after the first ';' / '&&' / newline "
-            "no longer run with '%s' as cwd. If a follower references a "
-            "relative path that was anchored at the cd target, prefix the path "
-            "with '%s/'." % (residual_note, target, target)
-        ),
+        advisory,
         (offer,),
         _OVERRIDE_ENV,
-        em_text=(
-            "Use 'git -C <path>' instead of a 'cd <path> && git ...' prefix.\n\n"
-            "A leading 'cd' makes this a compound command, which trips a "
-            "permission prompt that renders as a non-returning 'Waiting...' — "
-            "the stall that gets misread as a flaky channel and drives a "
-            "retry-and-retool loop (docs/wiki/tool-output-flakiness-protocol.md § "
-            "Not this protocol — blocked / no-return). 'git -C' is the exact, "
-            "prompt-free equivalent.\n\n"
-            "%s%s\n\n"
-            "Note: the follower commands after the first ';' / '&&' / newline "
-            "no longer run with '%s' as cwd. If a follower references a "
-            "relative path that was anchored at the cd target, prefix the path "
-            "with '%s/'." % (
-                ("Did you mean:\n  %s\n" % suggestion)
-                if suggestion_ok
-                else "Add '-C %s' after 'git' and drop the 'cd'.\n" % qt,
-                residual_note,
-                target,
-                target,
-            )
-        )
-        + _cd_note_suffix,
+        em_text=advisory,
     )
 
 

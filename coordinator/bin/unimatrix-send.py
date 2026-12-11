@@ -57,7 +57,7 @@ def _windows():
     return os.name == "nt"
 
 
-def _session_entries():
+def _session_entries() -> list:
     """Live session entries (dicts) from the sessions dir; no router, so it works on every OS."""
     roster = _sibling("unimatrix-roster.py", "unimatrix_roster_send")
     sess, out = roster.sessions_dir(), []
@@ -68,10 +68,12 @@ def _session_entries():
     for f in files:
         if not f.endswith(".json"):
             continue
+        path = os.path.join(sess, f)
         try:
-            with open(os.path.join(sess, f), encoding="utf-8") as fh:
-                d = json.load(fh)
-        except (OSError, ValueError):
+            d = roster.read_session_json(path)
+        except (OSError, ValueError) as e:
+            if getattr(e, "winerror", None) in (32, 33):
+                print(f"unimatrix-send: sessions file {path} stayed locked, skipped", file=sys.stderr)
             continue
         if (isinstance(d, dict) and isinstance(d.get("name"), str) and isinstance(d.get("pid"), int)
                 and roster.pid_alive(d["pid"])):
@@ -102,9 +104,19 @@ def _mirror_name(name, entries=None) -> str:
     trap: `unimatrixBox` is the box label every local session carries; it marks a mirror only beside `unimatrixFarName`.
     `entries` is a prior `_session_entries()` snapshot; None reads the sessions dir now."""
     contract = _core_module("protocol")
-    return next((e["name"] for e in (_session_entries() if entries is None else entries)
-                 if (any(e.get(f) for f in _MIRROR_FIELDS) or (e.get("unimatrixBox") and e.get("unimatrixFarName")))
-                 and name in contract.mirror_addresses(e)), "")
+    live = list(_session_entries() if entries is None else entries)
+    mirrors = [e for e in live
+               if any(e.get(f) for f in _MIRROR_FIELDS) or (e.get("unimatrixBox") and e.get("unimatrixFarName"))]
+    exact = next((e["name"] for e in mirrors if name in contract.mirror_addresses(e)), "")
+    if exact:
+        return exact
+    # A from= address differs from the live route only by case or the `-lan` label; more than one fold match stays a miss.
+    if any(e.get("name") == name for e in live):
+        return ""
+    folded = name.casefold()
+    names = {e["name"] for e in mirrors
+             if any(isinstance(a, str) and a.casefold() == folded for a in contract.mirror_addresses(e))}
+    return next(iter(names)) if len(names) == 1 else ""
 
 
 def _launcher() -> str:
@@ -486,10 +498,10 @@ def _muse_alive(name) -> str:
     sid = sid or muse.sid_for_name(name)
     if not sid:
         return "unknown"
-    if muse._owner(sid):
-        return "yes"
     leg = muse._read(muse._legs() / f"{sid}.json")
-    return "no" if leg and muse._gone(leg) else "unknown"
+    if leg and muse._gone(leg):
+        return "no"
+    return "yes" if muse._owner(sid) else "unknown"
 
 
 def _claude_entry(name, box=None) -> dict:
@@ -970,6 +982,7 @@ def main(argv=None) -> int:
     p.add_argument("--roles", action="store_true", help="with --list, add a ROLE column (em or agent, from session_role)")
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
     p.add_argument("--status", metavar="MSG_ID", help="furthest observed state of a message id or wire digest (handed to, queued, seen at hook, replied; unknown when nothing on this box proves it)")
+    p.add_argument("--resend", metavar="MSG_ID", help="re-send the kept text of a message the router reported undelivered (once per id; only its original sender)")
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("--broadcast-box", metavar="TEXT", default=None,
                    help="EM-only, for box-wide outages only: send TEXT to every live session on this box, one receipt per recipient; rate-limited per sender, never crosses boxes")
@@ -982,6 +995,13 @@ def main(argv=None) -> int:
                                 ("--status", a.status)) if v]
         if clash:
             p.error("--broadcast-box takes no text, --to, --list, --gem or --status; got " + ", ".join(clash))
+    if a.resend is not None:
+        clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem),
+                                ("--status", a.status), ("--broadcast-box", a.broadcast_box)) if v]
+        if clash:
+            p.error("--resend takes no text, --to, --list, --gem, --status or --broadcast-box; got " + ", ".join(clash))
+        r = _router()
+        return _resend(r, r.endpoint_path(r.ROUTER_ENDPOINT_SEED, a.endpoint_dir), a.resend)
     if a.status is not None:
         clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem)) if v]
         if clash:
@@ -1036,6 +1056,16 @@ def _resolve_roster(resp) -> "dict | None":
             "pend": resp.get("codex_pending") if isinstance(resp.get("codex_pending"), dict) else {}}
 
 
+def _roster_failed_lines(errors) -> list:
+    """One `ROSTER-FAILED <box>: verb=<verb> rc=<rc>: <reason>` line per roster-failure record of a --list reply; [] for a reply without the key (an older router)."""
+    out = []
+    for rec in errors if isinstance(errors, list) else ():
+        if isinstance(rec, dict) and rec.get("box"):
+            reason = f": {rec['reason']}" if rec.get("reason") else ""
+            out.append(f"ROSTER-FAILED {rec['box']}: verb={rec.get('verb') or 'roster'} rc={rec.get('rc')}{reason}")
+    return out
+
+
 def _list_agents(r, ctl) -> int:
     """--list: print the roster rows; falls back to local session records when the router is unreachable."""
     try:
@@ -1076,6 +1106,8 @@ def _list_agents(r, ctl) -> int:
                   else "mirror-only" if agents[name].get("mirror_only") is True else "session",
                   _alive_cell({**agents[name], "name": name}),
                   _pending_cell(pend.get(name))) for name in reachable])
+    for line in _roster_failed_lines(resp.get("roster_errors")):
+        print(line)
     _print_down_bridges()
     print(LEGEND)
     print("Send with unimatrix-send.py --to <listed-name> <message>.")
@@ -1145,8 +1177,72 @@ def _broadcast_box(r, ctl, text) -> int:
     return 0 if all(rc == 0 for rc in rcs) else 1
 
 
+def _resend_route(ids: list) -> str:
+    return "; ".join(f"re-send: unimatrix-send.py --resend {i}" for i in ids)
+
+
+def footer_lines(resp) -> list:
+    """The notices a router send reply carries for the sender: one `undelivered to <peer>` line per aged or failed message with its `--resend <id>` route, then the messages the router handed back for the sender's own inbox under `--- held for you (N) ---`."""
+    lines = []
+    undelivered = resp.get("undelivered")
+    for mid, info in sorted((undelivered if isinstance(undelivered, dict) else {}).items()):
+        info = info if isinstance(info, dict) else {}
+        sent = info.get("sent_at")
+        at = f", sent {time.strftime('%H:%M:%S', time.localtime(sent))}" if isinstance(sent, (int, float)) else ""
+        lines.append(f"undelivered to {info.get('to') or 'peer'}: {mid} ({info.get('outcome') or 'not handed off'}{at}); "
+                     f"not confirmed delivered, it may still land; {_resend_route([mid])}")
+    held = resp.get("held_for_you")
+    if isinstance(held, str) and held:
+        ids = resp.get("held_for_you_ids")
+        lines += [f"--- held for you ({len(ids) if isinstance(ids, list) and ids else 1}) ---", held]
+    return lines
+
+
+def _earlier_route_line(resp) -> str:
+    """The `--resend` route for the ids a held reply counts under `earlier not handed off`; empty when none, or when the reply's `undelivered` entry already names them."""
+    every = resp.get("outcomes") or {}
+    reported = resp.get("undelivered") if isinstance(resp.get("undelivered"), dict) else {}
+    ids = sorted(k for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX) and k not in reported)
+    return f"earlier not handed off: {_resend_route(ids)}" if ids else ""
+
+
 def _send_one(r, ctl, to, text) -> int:
-    """Send `text` to `to` through the router and print the receipt line; returns the exit code."""
+    """Send `text` to `to` through the router, print the receipt line and then the reply's footer notices; returns the exit code."""
+    seen = []
+    rc = _send_one_reply(r, ctl, to, text, seen)
+    for line in footer_lines(seen[0]) if seen else ():
+        print(line)
+    return rc
+
+
+def _resend(r, ctl, msg_id) -> int:
+    """Ask the router to re-send the kept text of an undelivered message id; a refusal prints on stderr and returns 1."""
+    try:
+        target = own_target()
+    except ValueError as exc:
+        print(f"undelivered: {msg_id}: {exc}", file=sys.stderr)
+        return 1
+    me = own_session_name() or _vibe_route(target) or _muse_route(target) or target
+    req = {"op": "resend", "id": msg_id, "from": me, "as_target": target, "as": "cli"}
+    if me != target:
+        req["as_session"] = me
+    try:
+        resp = r.request_line(ctl, req)
+    except OSError as e:
+        return _print_unreachable(e, ctl)
+    if not resp.get("ok"):
+        print(f"resend refused: {msg_id}: {resp.get('error', 'failed')}", file=sys.stderr)
+        return 1
+    to = resp.get("to") or resp.get("resolved_to") or "peer"
+    print(held_line(to, resp) if resp.get("held") is True else f"re-sent {msg_id} to {to}"
+          + (f": {resp['reply']}" if resp.get("reply") else ""))
+    for line in footer_lines(resp):
+        print(line)
+    return 0
+
+
+def _send_one_reply(r, ctl, to, text, seen) -> int:
+    """The send itself: prints the receipt line and appends the router's reply to `seen`."""
     started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
     # Resolved before the send: a misrouted mirror is unmirrored by the roster sync while the bridge
     # records its FAILED row, so a lookup after the router's reply finds no mirror and reads success.
@@ -1171,6 +1267,7 @@ def _send_one(r, ctl, to, text) -> int:
         resp = r.request_line(ctl, req)
     except OSError as e:
         return _print_unreachable(e, ctl)
+    seen.append(resp)
     if not resp.get("ok"):
         error = str(resp.get("error", "failed"))
         if _core_module("delivery_reason").delivery_unconfirmed(
@@ -1222,6 +1319,8 @@ def _send_one(r, ctl, to, text) -> int:
         print(f"queued for {to}: {resp.get('msg_id')}")
     elif resp.get("held") is True:
         print(held_line(to, resp))
+        if route := _earlier_route_line(resp):
+            print(route)
     elif resp.get("user_message_chunk") is True:
         print(f"user_message_chunk {resp.get('session_id')}")
     elif resp.get("reply"):

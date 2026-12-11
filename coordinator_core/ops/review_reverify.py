@@ -144,6 +144,7 @@ import json
 import re
 import os
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -229,6 +230,17 @@ def _own_run_prefix(slice_prefix: str, run_key: str, base: str) -> str:
     return slice_prefix
 
 
+def prefix_belongs_to_run(slice_prefix: str, run_key: str, base: str) -> bool:
+    """False only for a prep prefix (``<stem>-<run>-<base12>-prep``) whose run segment is not ``run_key``;
+    a prefix of any other shape names no run and is not judged."""
+    from coordinator_core.ops.review_slice_id import prep_slice_id_for
+
+    if not (run_key and slice_prefix.endswith("-prep")):
+        return True
+    tail = prep_slice_id_for("", base, run_key)
+    return slice_prefix == tail or slice_prefix.endswith(f"-{tail}")
+
+
 def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, message: str) -> dict:
     """The list-mode reply when no snapshot exists: ``error`` stays None so the test leg runs, ``snapshot_missing`` and
     ``degraded`` name the gap, and the run's declared paths (when ``run_key`` names a readable run) stand in for the edits."""
@@ -267,11 +279,25 @@ def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, mes
 _FLAKY_RERUN_BUDGET_S = 120.0
 
 
+_RERUN_OUTPUT = threading.local()
+_OUTPUT_TAIL_LINES = 40
+
+
+def _pytest_tail_for(node: str) -> str:
+    """The text a failing id with no failure message carries as its ``failing_output``: the tail of this
+    thread's last ``_rerun_alone`` pytest output, else a line naming that no output was captured. Never an empty string."""
+    lines = [ln for ln in (getattr(_RERUN_OUTPUT, "lines", None) or []) if ln.strip()]
+    if lines:
+        return f"no failure message for {node}; pytest output tail:\n" + "\n".join(lines[-_OUTPUT_TAIL_LINES:])
+    return f"no failure message and no pytest output captured for {node}: the runner sidecar was errored or empty"
+
+
 def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
     """The ``ids`` that pass when re-run once, together and alone, on the current tree (a red that does
     not reproduce is transient, never a revert's cause). Only ids whose test file exists in the tree
     are run; any runner fault, timeout or unparsable result vouches for nothing, so a revert proceeds
-    as before."""
+    as before. The run's output lines are kept on this thread for ``_pytest_tail_for``."""
+    _RERUN_OUTPUT.lines = []
     runnable = [n for n in ids if (repo_root / _node_file(n)).is_file()]
     if not runnable:
         return []
@@ -281,6 +307,7 @@ def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
         rc, lines = test_leg_run._pytest(runnable, str(repo_root), _FLAKY_RERUN_BUDGET_S)
     except Exception:  # noqa: BLE001 -- unmeasured is not flaky
         return []
+    _RERUN_OUTPUT.lines = list(lines)
     if rc not in (0, 1):
         return []
     again = set(test_leg_run._reds(lines))
@@ -389,60 +416,12 @@ def _red_at_head(
     return red, record, error
 
 
-_FOREIGN_MERGE_LINE_CAP = 20000
-
-
 def _merge_foreign_delta(own: bytes, post: bytes, head: bytes) -> Optional[bytes]:
-    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks). ``apply_own_delta``
-    refuses an image over its line cap; a larger test file is merged here, still up to a bound, and a hunk
-    colliding with a HEAD change answers None as it does there.
+    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks); a hunk colliding with
+    a HEAD change, or an image past the fold's bounds, answers None."""
+    from coordinator_core.git.own_delta_merge import apply_own_delta
 
-    trap: a co-tenant test file past the cap answered None, so every foreign red in it stayed unattributed."""
-    import difflib
-
-    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta
-
-    merged = apply_own_delta(own, post, head)
-    if merged is not None:
-        return merged
-    sizes = [len(x.splitlines()) for x in (own, post, head)]
-    if max(sizes) <= MAX_MERGE_LINES or max(sizes) > _FOREIGN_MERGE_LINE_CAP:
-        return None
-
-    def edits(base: List[bytes], other: List[bytes]) -> List[Tuple[int, int, Tuple[bytes, ...]]]:
-        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
-        return [
-            (i1, i2, tuple(other[j1:j2])) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"
-        ]
-
-    def collide(a: Tuple[int, int, tuple], b: Tuple[int, int, tuple]) -> bool:
-        if a[0] == a[1] and b[0] == b[1]:
-            return a[0] == b[0]
-        if a[0] == a[1]:
-            return b[0] < a[0] < b[1]
-        if b[0] == b[1]:
-            return a[0] < b[0] < a[1]
-        return a[0] < b[1] and b[0] < a[1]
-
-    base = own.splitlines(keepends=True)
-    ours = edits(base, post.splitlines(keepends=True))
-    theirs = edits(base, head.splitlines(keepends=True))
-    combined = list(theirs)
-    for edit in ours:
-        if edit in theirs:
-            continue
-        if any(collide(edit, t) for t in theirs):
-            return None
-        combined.append(edit)
-    combined.sort(key=lambda e: (e[0], e[1]))
-    out: List[bytes] = []
-    pos = 0
-    for i1, i2, lines in combined:
-        out.extend(base[pos:i1])
-        out.extend(lines)
-        pos = i2
-    out.extend(base[pos:])
-    return b"".join(out)
+    return apply_own_delta(own, post, head)
 
 
 def _written_print(repo_root: Path, run_id: str, rel: str) -> Optional[bytes]:
@@ -1767,6 +1746,9 @@ def review_reverify(
         except TripwireScanUnavailable as exc:
             picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
             scan_error = f"tripwire scan unavailable: {exc}"
+        except FileNotFoundError as exc:
+            picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
+            scan_error = f"list input missing: {exc.filename or exc.strerror or 'unnamed path'}"
         scan_notes: List[str] = []
         scan_degraded: List[str] = []
         land_comments, land_provenance = _land_findings(
@@ -1864,6 +1846,7 @@ def review_reverify(
         base_green = {n for n in ids if (base_measured or n in base_green_here) and n not in skip}
         held_red = set(owned_red) | set(not_base_red)
         still_red = [n for n in ids if n not in skip or n in held_red]
+        _RERUN_OUTPUT.lines = []
         live_green = set(_rerun_alone(repo_root, still_red)) if still_red else set()
         overlay_only = sorted(live_green)
         flaky = sorted(live_green - held_red)
@@ -1884,6 +1867,7 @@ def review_reverify(
         }
         skip |= set(indeterminate)
         base_green -= set(fixture_leak) | set(indeterminate)
+        failing_tails = {n: _pytest_tail_for(n) for n in sorted({*mirror_only, *indeterminate})}
     else:
         pre_existing, owned_red, not_base_red, renamed_node, skip, base_green = [], [], [], [], set(), set()
         to_measure, base_red, base_green_here, base_measure_error = [], set(), set(), None
@@ -1897,6 +1881,7 @@ def review_reverify(
         foreign_leg, foreign_leg_runs = {}, {}
         fixture_leak: List[str] = []
         indeterminate: Dict[str, dict] = {}
+        failing_tails: Dict[str, str] = {}
     foreign_set, foreign_ids = set(foreign), []  # type: Set[str], List[str]
     foreign_node = {n for n in ids if n not in skip and n not in base_green and _node_file(n) in foreign_set}
     implication = _implication(repo_root, [n for n in ids if n not in skip and n not in foreign_node], edited, created)
@@ -2129,6 +2114,7 @@ def review_reverify(
         "mirror_only_red": mirror_only,
         "fixture_leak": fixture_leak,
         "test_verdict_indeterminate": indeterminate,
+        "failing_output": failing_tails,
         "foreign_red_runs": foreign_red_runs,
         "kept": kept,
         "foreign": foreign_ids,
@@ -2166,7 +2152,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if not isinstance(prefixes, list) or not all(isinstance(p, str) for p in prefixes):
             return _fail("review.reverify slice_prefixes must be a list of names", False)
         rest = {k: v for k, v in params.items() if k != "slice_prefixes"}
-        return {"inventories": [_handler({**rest, "slice_prefix": p}, repo_root) for p in prefixes], "error": None}
+        run_key, base = str(params.get("run_key") or ""), str(params.get("base") or "")
+        stamp = lambda p: {"run_key": run_key, "slice_prefix": _own_run_prefix(p, run_key, base)} if run_key else {}  # noqa: E731
+        return {"inventories": [{**_handler({**rest, "slice_prefix": p}, repo_root), **stamp(p)} for p in prefixes],
+                "error": None}
     probe = params.get("probe")
     shape = probe if probe in ("open", "close") else None
     revert = params.get("failing") is not None and shape is None

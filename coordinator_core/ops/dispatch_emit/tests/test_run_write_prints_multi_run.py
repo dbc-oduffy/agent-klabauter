@@ -242,3 +242,45 @@ def test_concurrent_binds_keep_every_agent(tmp_path: Path) -> None:
         t.join()
 
     assert sorted(_agents(tmp_path, A)) == sorted(agents)
+
+
+def _rows(root, run_id, row_id, path, *, returned: bool) -> None:
+    d = record_dir(root, run_id)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "manifest.json").write_text(json.dumps({"rows": [{"id": row_id, "writes": [path]}]}), encoding="utf-8")
+    (d / "returns.json").write_text(json.dumps({row_id: {"text": "DONE"}} if returned else {}), encoding="utf-8")
+
+
+def test_a_footprint_tie_resolves_to_the_one_run_whose_row_is_still_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _live(monkeypatch, A, B)
+    _rows(tmp_path, A, "C1", "live.py", returned=False)
+    _rows(tmp_path, B, "C7", "live.py", returned=True)
+    (tmp_path / "live.py").write_bytes(b"x\n")
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "agentA", "live.py") == A
+    assert "agentA" in _agents(tmp_path, A)
+
+
+def test_a_footprint_tie_between_two_in_flight_rows_stays_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _live(monkeypatch, A, B)
+    _rows(tmp_path, A, "C1", "live.py", returned=False)
+    _rows(tmp_path, B, "C7", "live.py", returned=False)
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "agentA", "live.py") is None
+    assert not (record_dir(tmp_path, A) / "agent_runs.json").exists()
+
+
+def test_bind_leg_resolves_a_first_write_that_is_a_tie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _live(monkeypatch, A, B)
+    _rows(tmp_path, A, "C1", "live.py", returned=False)
+    _rows(tmp_path, B, "C7", "live.py", returned=False)
+
+    assert run_write_prints.bind_leg(tmp_path, B, "agentB") is True
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "agentB", "live.py") == B
+    assert run_write_prints.bind_leg(tmp_path, "../escape", "agentB") is False
+    assert run_write_prints.bind_leg(tmp_path, B, "") is False

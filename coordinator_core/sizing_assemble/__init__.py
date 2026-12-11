@@ -1760,6 +1760,80 @@ def _pm_texts(doc: dict[str, Any]) -> list[tuple[str, str]]:
     return texts
 
 
+MIN_CONTENT_TOKEN_LEN = 4  # shorter words are function words that match any text
+ANCHOR_OVERLAP_MIN = 0.5  # below this share of a clause's tokens in one source, the clause adds something new
+_INTENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|;|,?\s+and\s+", re.IGNORECASE)
+_WORD_RE = re.compile(r"[a-z]+")
+_STOPWORDS = frozenset(
+    "also been does each from have into more most only over same some such than that their them then "
+    "there these they this those very were what when where which while will with would your".split()
+)
+_ANCHORING_ROW_PREFIXES = ("relayed", "ask", "revision@", "pm_verbatims")
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {
+        w for w in _WORD_RE.findall(" ".join(str(text).split()).lower())
+        if len(w) >= MIN_CONTENT_TOKEN_LEN and w not in _STOPWORDS
+    }
+
+
+def unanchored_intent_clauses(doc: dict[str, Any], prior_intent: str = "") -> list[str]:
+    """The `intent` clauses of a sizing that trace to no PM, relayed or EM row, in intent order.
+
+    `intent` is split on sentence ends, `;` and `and`; a clause is anchored when at least
+    `ANCHOR_OVERLAP_MIN` of its content tokens appear in one `pm_verbatims[].text` or one
+    register row `source_text` anchored `relayed`, `ask`, `revision@<UTC>[ from <sender>]` or
+    `pm_verbatims ...`. A `pm-verbatim` intent that sits inside a verbatim or an `ask`/`relayed`
+    row is wholly anchored; a sizing carrying no verbatim and no anchoring row has nothing to trace to and is
+    never flagged. A clause already in `prior_intent` (the intent on disk before this write, unless
+    a `PLACEHOLDER`) is not an addition and is skipped, as is a clause with no content tokens.
+    Pure; stdlib `re` only."""
+    intent = " ".join(str(doc.get("intent") or "").split())
+    if not intent:
+        return []
+    sources = [
+        " ".join(str(v.get("text") or "").split())
+        for v in (doc.get("pm_verbatims") or []) if isinstance(v, dict)
+    ]
+    sources = [s for s in sources if s]
+    verbatim_texts = list(sources)
+    register = doc.get("requirement_register")
+    rows = register.get("rows") if isinstance(register, dict) else None
+    ask_texts: list[str] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        anchor = str(row.get("anchor") or "").strip()
+        text = " ".join(str(row.get("source_text") or "").split())
+        if text and anchor.startswith(_ANCHORING_ROW_PREFIXES):
+            sources.append(text)
+            if anchor in ("ask", "relayed"):
+                ask_texts.append(text)
+    if not sources:
+        return []
+    if doc.get("intent_source") == "pm-verbatim":
+        if any(intent in s for s in verbatim_texts + ask_texts):
+            return []
+    source_tokens = [_content_tokens(s) for s in sources]
+    prior = " ".join(str(prior_intent or "").split())
+    grandfathered = (
+        set() if prior.startswith("PLACEHOLDER")
+        else {(c or "").strip(" \t,.") for c in _INTENT_SPLIT_RE.split(prior)}
+    )
+    out: list[str] = []
+    for clause in _INTENT_SPLIT_RE.split(intent):
+        clause = (clause or "").strip(" \t,.")
+        if clause in grandfathered:
+            continue
+        tokens = _content_tokens(clause)
+        if not tokens:
+            continue
+        if not any(len(tokens & st) / len(tokens) >= ANCHOR_OVERLAP_MIN for st in source_tokens):
+            out.append(clause)
+    return out
+
+
 _ROW_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _UNRELATED_RE = re.compile(r"^\s*unrelated\b\s*[-—–:]*\s*(.*)$", re.IGNORECASE | re.DOTALL)
 
@@ -2707,6 +2781,17 @@ def _write_back(
                         raise MutateAbort(f"post-mint YAML parse error: {exc}") from exc
                     if REGISTER_KEY in new_doc:
                         minted[:] = [r["id"] for r in rows]
+        unanchored = (
+            unanchored_intent_clauses(new_doc, str(doc.get("intent") or ""))
+            if isinstance(new_doc, dict) else []
+        )
+        if unanchored:
+            raise MutateAbort("\n".join(
+                f'sizing-assemble: {sizing}: unanchored addition: intent clause "{clause}" traces to no PM, '
+                "relayed or EM row; accept it explicitly: coordinator-invoke sizing.accept_unanchored_addition "
+                "--params-file <file holding {sizing, clause, em_rationale, session_id}>"
+                for clause in unanchored
+            ))
         errors = validate_frontmatter(new_doc, schema)
         if errors:
             raise MutateAbort(

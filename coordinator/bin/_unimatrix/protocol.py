@@ -202,7 +202,7 @@ def record_minted(state_dir, rows) -> dict:
     return memo
 
 
-def mirror_addresses(row):
+def mirror_addresses(row) -> list:
     """Addresses carried by a mirror, including a short Machine-a hostname."""
     own = row.get("name")
     far = row.get("unimatrixFarName")
@@ -216,8 +216,10 @@ def mirror_addresses(row):
         addresses.append(own[:-len(".local")] if own.lower().endswith(".local") else own + ".local")
         # A pushed mirror named before the `.local` strip carries `<name>.<box>-local`; that still reaches the session.
         stem, dot, label = own.partition(".")
-        if dot and label.lower().endswith("-local") and len(label) > len("-local"):
-            addresses.append(f"{stem}.{label[:-len('-local')]}")
+        # The same holds for a `-lan` label, the form a peer's from= address drops.
+        for suffix in ("-local", "-lan"):
+            if dot and label.lower().endswith(suffix) and len(label) > len(suffix):
+                addresses.append(f"{stem}.{label[:-len(suffix)]}")
     return addresses
 
 

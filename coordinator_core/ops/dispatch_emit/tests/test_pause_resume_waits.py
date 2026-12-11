@@ -300,3 +300,51 @@ def test_quota_recovery_rechecks_a_stage_wait(repo):
     rd.mkdir(parents=True, exist_ok=True)
     (rd / "halted.json").write_text(json.dumps({"status": "landed", "sha": MOVED}), encoding="utf-8")
     assert halt_pauses._quota_recovery_blocker(repo, WAITER) is None
+
+
+FIRE_ID = "c" * 32
+
+
+def _mirror_busy_pause(repo: Path, monkeypatch: pytest.MonkeyPatch, run_repo: Path, *, fire_id: str = FIRE_ID):
+    """A `mirror_busy` pause whose bound fire receipt names `run_repo` as the repo the run executed in."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    registry = repo / "registry"
+    registry.mkdir(exist_ok=True)
+    monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: registry)
+    (registry / f"{FIRE_ID}.json").write_text(
+        json.dumps({"fire_id": FIRE_ID, "run_id": HOLDER, "repo_root": str(run_repo)}), encoding="utf-8"
+    )
+    _halt_holder(repo, "mirror_busy", fire_id=fire_id)
+    (pause,) = halt_pauses.open_pauses(repo)
+    return pause
+
+
+def test_a_mirror_busy_pause_clears_when_a_slot_of_the_run_repo_is_free(repo, monkeypatch, tmp_path) -> None:
+    run_repo = tmp_path / "other-run-repo"
+    pause = _mirror_busy_pause(repo, monkeypatch, run_repo)
+    probed: list[Path] = []
+    free = {"now": False}
+    monkeypatch.setattr(pause_resume.cov, "mirror_slot_free", lambda root: probed.append(Path(root)) or free["now"])
+
+    assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False
+    free["now"] = True
+    assert pause_resume.cause_cleared(repo, pause, now=1000.0) is True
+    assert probed == [run_repo, run_repo]
+    assert repo not in probed
+
+
+def test_a_mirror_busy_pause_whose_run_repo_cannot_be_resolved_is_not_cleared(repo, monkeypatch, tmp_path) -> None:
+    pause = _mirror_busy_pause(repo, monkeypatch, tmp_path / "other-run-repo", fire_id="d" * 32)
+    monkeypatch.setattr(pause_resume.cov, "mirror_slot_free", lambda root: True)
+
+    assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False
+
+
+def test_a_mirror_busy_pause_ignores_a_receipt_bound_to_another_run(repo, monkeypatch, tmp_path) -> None:
+    pause = _mirror_busy_pause(repo, monkeypatch, tmp_path / "other-run-repo")
+    receipt = repo / "registry" / f"{FIRE_ID}.json"
+    receipt.write_text(json.dumps({"fire_id": FIRE_ID, "run_id": "someone-else", "repo_root": str(repo)}), encoding="utf-8")
+    monkeypatch.setattr(pause_resume.cov, "mirror_slot_free", lambda root: True)
+
+    assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False

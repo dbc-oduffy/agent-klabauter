@@ -131,11 +131,33 @@ def _copy_tree(value):
     return copy.deepcopy(value)
 
 
-def load_sizing(repo_root: Path, sizing_rel: str) -> dict:
-    """Read a sizing YAML under `<repo_root>/state/sizings/`, else its archived copy.
+#: The run whose pinned records back a sizing the tree no longer holds; set for one resumed emit so the
+#: gate and compose readers beneath it find the pinned sizing without a `run_id` threaded through each.
+RESUME_PIN_RUN_ID: ContextVar[str | None] = ContextVar("sizing_resume_pin_run_id", default=None)
+
+
+def _pinned_sizing(root: Path, run_id: str | None, sizing_rel: str) -> Path | None:
+    """The run's pinned copy of `sizing_rel`, else None."""
+    run_id = run_id or RESUME_PIN_RUN_ID.get()
+    if not run_id:
+        return None
+    rel = Path(sizing_rel)
+    if rel.is_absolute():
+        try:
+            rel = rel.relative_to(root)
+        except ValueError:
+            return None
+    from coordinator_core.ops.dispatch_emit import run_pins
+
+    return run_pins.resolve(root, run_id, rel.as_posix())
+
+
+def load_sizing(repo_root: Path, sizing_rel: str, run_id: str | None = None) -> dict:
+    """Read a sizing YAML under `<repo_root>/state/sizings/`, else its archived copy, else `run_id`'s pinned copy.
 
     A miss at the hot path resolves through `resolve_sizing_citation` into `archive/sizings/`;
-    an archived sizing is terminal, so this is a read-only path.
+    an archived sizing is terminal, so this is a read-only path. When both miss and `run_id` (default:
+    the open `RESUME_PIN_RUN_ID`) names a run, the copy pinned in that run's record answers instead.
     """
     root = Path(repo_root)
     p = Path(sizing_rel)
@@ -153,6 +175,11 @@ def load_sizing(repo_root: Path, sizing_rel: str) -> dict:
         archived = contained_path(archived, [hot_home, archive_home]) if archived is not None else None
         if archived is not None:
             p = archived
+            st = _regular_stat(p)
+    if st is None:
+        pinned = _pinned_sizing(root, run_id, sizing_rel)
+        if pinned is not None:
+            p = pinned
             st = _regular_stat(p)
     if st is None:
         raise SizingFireRefused([f"sizing-object not found on disk: {sizing_rel}"])

@@ -117,6 +117,12 @@ _LEGS = (
 )
 
 
+ADVISORY_TEXT = (
+    "Reply is over budget; the full text is in your sidecar at {sidecar_path}. "
+    "Reply with a status line and the sidecar path."
+)
+
+
 def _flatten_hook_payload(params: dict) -> dict:
     if not isinstance(params, dict):
         raise CallerFacingValidationError(
@@ -248,7 +254,7 @@ def _shape_agent_reply(flat_params: dict, repo_root) -> tuple[str, dict | None] 
             marked = tr.parse_sidecar_marker(text)
             if marked and not (Path(marked).is_absolute() or ".." in Path(marked).parts):
                 sidecar = marked
-        advisory = tr.ADVISORY_TEXT.format(sidecar_path=sidecar or "(none provisioned)")
+        advisory = ADVISORY_TEXT.format(sidecar_path=sidecar or "(none provisioned)")
         if not (tr.SHAPING_ENABLED and sidecar and persisted):
             return advisory, None
         reply = _compose_shaped_reply(worktree_root, sidecar, text)

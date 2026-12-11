@@ -461,11 +461,33 @@ class TestOverCap:
         assert result.over_cap is True
 
 
+def route_line_under(monkeypatch: pytest.MonkeyPatch, keys, leaf: str) -> str:
+    monkeypatch.setattr(keys, "_settings_home_leaf", lambda: leaf)
+    return keys.route_line("some-guard")
+
+
 class TestRouteLineTail:
 
-    def test_route_line_lands_in_tail_bytes(self) -> None:
+    def test_route_line_lands_in_tail_bytes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from coordinator_core.guard_routes import keys
         from coordinator_core.guard_routes.keys import route_line
 
+        # `_message_size` compiles its route-line pattern once at import, under
+        # whichever settings-home leaf was live then; render the line under the
+        # leaf that frozen pattern accepts, so a test-time home override cannot
+        # make the two diverge.
+        from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME
+
+        frozen = msz._ROUTE_LINE_TAIL_RE
+        leaf = next(
+            (
+                cand
+                for cand in (keys.SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
+                if frozen.search(route_line_under(monkeypatch, keys, cand))
+            ),
+            keys.SETTINGS_DIR_NAME,
+        )
+        monkeypatch.setattr(keys, "_settings_home_leaf", lambda: leaf)
         line = route_line("some-guard")
         text = "Denied: reason.\n\nGuard: `some-guard`. " + line
         result = msz.measure_envelope(_envelope(permission_reason=text))
@@ -474,3 +496,44 @@ class TestRouteLineTail:
     def test_no_route_line_leaves_tail_zero(self) -> None:
         result = msz.measure_envelope(_envelope(permission_reason="Denied.\n\nGuard: `some-guard`."))
         assert result.tail_bytes == 0
+
+
+class TestOfferGitCAdvisoryByteCap:
+    _CAP = 150
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "cd /tmp/repo && git status && ls subdir/",
+            "cd /tmp/repo && git status",
+            "cd /tmp/repo && git status && git log -1",
+            "cd /" + "d" * 200 + " && git status && ls x",
+        ],
+    )
+    def test_cd_then_git_advisory_is_one_line_under_150_bytes(self, cmd: str) -> None:
+        from coordinator_core.bash_guards import guard_offer_git_c
+        from coordinator_core.guard_messages.testing import envelope_of
+
+        record = guard_offer_git_c.check_offer_git_c(cmd)
+        assert record is not None
+        for text in (record.summary, record.em_text):
+            assert "\n" not in text
+            assert len(text.encode("utf-8")) < self._CAP
+        context = envelope_of(record)["hookSpecificOutput"]["additionalContext"]
+        assert "\n" not in context
+        assert len(context.encode("utf-8")) < self._CAP
+
+    def test_advisory_em_text_stays_under_cap_with_a_payload(self) -> None:
+        from coordinator_core.bash_guards import guard_offer_git_c
+
+        record = guard_offer_git_c.check_offer_git_c(
+            "FOO=1 cd /repo && git log -1", "s", "/elsewhere", {"session_id": "s"}
+        )
+        assert record is not None and record.verdict_kind == "advisory"
+        assert "\n" not in record.em_text
+        assert len(record.em_text.encode("utf-8")) < self._CAP
+
+    def test_cd_without_git_injects_nothing(self) -> None:
+        from coordinator_core.bash_guards import guard_offer_git_c
+
+        assert guard_offer_git_c.check_offer_git_c("cd /tmp/repo && ls") is None

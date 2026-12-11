@@ -507,6 +507,33 @@ def _naming_submitting_repo(payload: dict) -> dict:
     return {**payload, "tool_input": {**tool_input, "args": {**args, "repo": str(Path(disagree[0]))}}}
 
 
+def _as_run_owner(root: Path, header: dict, payload: dict) -> dict:
+    """`payload` with `session_id` set to the driver of the run it resumes, when the entry is an engine-written refire.
+
+    An engine-written refire (`_REFIRE_SESSIONS`) carries its source label as the caller, which `resume_gate.check_resume`
+    reads as a foreign driver of the run it resumes. Any other entry, or a run with no recorded driver, is returned
+    unchanged: a real session that is not the run's owner is still refused, unless the run's newest fire is
+    exited with a dead pid and nothing running (`resume_gate._terminal_fire_evidence`): a live owner session
+    with no live fire drives nothing, so the refire is the owner's to fire."""
+    engine_written = header.get("session_id") in _REFIRE_SESSIONS
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, read_run_stage
+
+        args = payload["tool_input"]["args"]
+        run_id = args.get(RESUME_RUN_ID_ARG) if isinstance(args, dict) else None
+        if not (isinstance(run_id, str) and run_id):
+            return payload
+        if not engine_written:
+            from coordinator_core.ops.dispatch_emit.resume_gate import _terminal_fire_evidence
+
+            if _terminal_fire_evidence(root, run_id) is None:
+                return payload
+        owner = (read_run_stage(root, run_id) or {}).get("session_id")
+    except (KeyError, TypeError, AttributeError, ImportError, OSError):
+        return payload
+    return {**payload, "session_id": owner} if isinstance(owner, str) and owner else payload
+
+
 def _naming_spool_home(root: Path, reason: str) -> str:
     """`reason` with the cross-repo refusal's "this session's repo" naming `root`, the repo the drain mints from, not the asker's cwd repo."""
     if _CROSS_REPO_REFUSAL not in reason:
@@ -535,7 +562,7 @@ def _mint(
     prior_run = _recovery_predecessor(payload) if "recovery_event" in header and reply_out is not None else None
     prior_halt = _recovery_halt_digest(root, prior_run) if isinstance(prior_run, str) else None
     with bind_issued_deadline(bound):
-        envelope = evaluate_fn(_naming_submitting_repo(payload))
+        envelope = evaluate_fn(_naming_submitting_repo(_as_run_owner(root, header, payload)))
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
     hso = hso if isinstance(hso, dict) else {}
     reason = str(hso.get("permissionDecisionReason") or "")

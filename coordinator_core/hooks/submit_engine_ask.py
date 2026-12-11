@@ -2594,6 +2594,17 @@ def _read_parent(root: Path, parent_id: str, *, run_id: Optional[str] = None):
     return copy if copy.parent_id == parent_id else None
 
 
+def _parent_record_absent(root: Path, marker: tuple[str, str]) -> bool:
+    """Whether neither the scratch parent record nor the run's tracked copy exists.
+
+    trap: the scratch record is runtime-only, so a sizing carried to another box arrives with a
+    marker nothing can check; refusing it only forces a fresh {ask} that discards the reviewed plan."""
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import parent_record_rel, run_parent_copy_rel
+
+    parent_id, run_id = marker
+    return not (root / parent_record_rel(parent_id)).exists() and not (root / run_parent_copy_rel(run_id)).exists()
+
+
 def _reserved_token_spent(root: Path, run_id: str) -> bool:
     """Whether `run_id`'s token is spent: the gate refused it, or a landing attempt took it and it is not live.
 
@@ -3956,39 +3967,6 @@ def _reusable_envelope(
     return _launch_envelope(root, payload, {"parent_id": hit.parent_id}, ready, hit.launcher, note + advisory)
 
 
-#: A recompose claim younger than this is never judged stale: its builder may not yet show in the process table.
-_RECOMPOSE_CLAIM_MIN_AGE_S = 30.0
-
-
-def _recompose_builder_running(run_id: str) -> bool:
-    """True when a `halt_resume_build` process for `run_id` is alive; True too when the process table cannot be read."""
-    try:
-        import psutil
-
-        for proc in psutil.process_iter(["cmdline"]):
-            cmd = proc.info.get("cmdline") or []
-            if run_id in cmd and any("halt_resume_build" in part for part in cmd):
-                return True
-        return False
-    except Exception:
-        return True
-
-
-def _recompose_claim_stale(record_dir: Path, run_id: str) -> bool:
-    """True when the `resume.building` claim of `record_dir` is at least `_RECOMPOSE_CLAIM_MIN_AGE_S` old and no
-    builder for `run_id` is alive: a builder killed before it released its claim. Never raises."""
-    import time
-
-    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
-
-    if hrr.recompose_claim_builder_gone(record_dir):
-        return True
-    stamp = hrr.claim_stamp(record_dir)
-    if stamp is None:
-        return False
-    return time.time() - stamp >= _RECOMPOSE_CLAIM_MIN_AGE_S and not _recompose_builder_running(run_id)
-
-
 def _spawn_recompose(root: Path, run_id: str) -> bool:
     """Start `halt_resume_build` for `run_id` detached; False when it could not start (never raises)."""
     from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
@@ -4611,14 +4589,8 @@ def _resume_route(
 
     spawn = "unused"
     if stored is None or refusal is not None or script_missing:
+        hrr.reclaim_recompose(rd, time.time())
         claimed = hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
-        if not claimed and _recompose_claim_stale(rd, halted_id):
-            seen_at = hrr.claim_stamp(rd)
-            if seen_at is None:
-                hrr.release_recompose(rd)
-            else:
-                hrr.release_recompose_if(rd, seen_at)
-            claimed = hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
         if not claimed:
             spawn = "inflight"
         elif _spawn_recompose(root, halted_id):
@@ -5130,6 +5102,8 @@ def _evaluate(
         from coordinator_core.ops.dispatch_emit.ask_fanout_contract import parse_ask_parent
 
         marker = parse_ask_parent((sizing_doc.get("em_analysis") or {}).get("ask_parent"))
+        if marker is not None and _parent_record_absent(root, marker):
+            marker = None
         if marker is not None:
             why = _slice_deny(root, marker)
             if why:

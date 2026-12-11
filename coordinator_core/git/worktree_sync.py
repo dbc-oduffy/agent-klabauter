@@ -14,7 +14,7 @@ from typing import List, Mapping, NamedTuple, Optional, Tuple, Union
 from coordinator_core.git import checkin_attrs
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import PackReadDeadline, read_object
-from coordinator_core.git.own_delta_merge import apply_own_delta
+from coordinator_core.git.own_delta_merge import apply_own_delta, conflict_hunks
 
 #: A tree entry as `(mode, blob sha)`; None = absent at that side.
 Entry = Optional[Tuple[int, str]]
@@ -26,11 +26,14 @@ _SPECIAL_MODES = (0o120000, 0o160000)
 class SyncOutcome(NamedTuple):
     """Per-path disposition of one sync. `head_equal`: the worktree now holds the landed blob (written
     or already so). `rebased`: it holds the landed hunks plus the worktree's own dirt. `refused`: the
-    path is byte-intact and could not be reconciled."""
+    path is byte-intact and could not be reconciled. `conflicts`: for a refused path whose landed and
+    worktree edits collide, the `conflict_hunks` entries (base line range plus both sides' text); a
+    path refused for any other reason, or over the fold cap, has no entry."""
 
     head_equal: Tuple[str, ...]
     rebased: Tuple[str, ...]
     refused: Tuple[str, ...]
+    conflicts: Mapping[str, List[dict]] = {}
 
 
 def _blob(common: Path, entry: Entry) -> Optional[bytes]:
@@ -65,9 +68,12 @@ def _read_ours(root: Path, rel: str) -> Optional[Tuple[Optional[bytes], bytes]]:
 
 
 def _sync_one(
-    root: Path, common: Path, rel: str, parent: Entry, landed: Entry
+    root: Path, common: Path, rel: str, parent: Entry, landed: Entry,
+    conflicts: Optional[dict] = None,
 ) -> Optional[str]:
-    """Reconcile one path; returns "head_equal", "rebased", or None for refused (worktree untouched)."""
+    """Reconcile one path; returns "head_equal", "rebased", or None for refused (worktree untouched).
+
+    A collision refusal records its `conflict_hunks` in `conflicts[rel]` when `conflicts` is given."""
     if any(e is not None and e[0] in _SPECIAL_MODES for e in (parent, landed)):
         return None
     if checkin_attrs.clean_filter_may_apply(root, rel) is not None:
@@ -100,7 +106,12 @@ def _sync_one(
         merged, status = theirs, "head_equal"
     else:
         merged = apply_own_delta(pre=base, post=theirs, head=ours)
-        if merged is None or apply_own_delta(pre=base, post=ours, head=theirs) != merged:
+        if merged is None:
+            hunks = conflict_hunks(base, theirs, ours)
+            if hunks and conflicts is not None:
+                conflicts[rel] = hunks
+            return None
+        if apply_own_delta(pre=base, post=ours, head=theirs) != merged:
             return None
         status = "rebased"
 
@@ -155,7 +166,7 @@ def sync_landed_paths(
 
     INVARIANT: a path is written only when the merge is symmetric (landed hunks and worktree-only
     hunks both present) and the worktree bytes are unchanged between the read and the replace.
-    Collision, symlink or submodule, clean filter, over `MAX_MERGE_LINES`, a CR-mixed worktree and
+    Collision, symlink or submodule, clean filter, over `MAX_FOLD_LINES`, a CR-mixed worktree and
     an unreadable blob are `refused` with the worktree byte-identical; a `PackReadDeadline` refuses
     that path and every later one without another read. A residual window remains
     between the final re-read and `os.replace`; no lock covers peer editors of the worktree.
@@ -165,13 +176,14 @@ def sync_landed_paths(
     head_equal: List[str] = []
     rebased: List[str] = []
     refused: List[str] = []
+    conflicts: dict = {}
     stalled = False
     for rel, (parent, landed) in plan.items():
         if stalled:
             refused.append(rel)
             continue
         try:
-            status = _sync_one(root, common, rel, parent, landed)
+            status = _sync_one(root, common, rel, parent, landed, conflicts)
         except PackReadDeadline:
             stalled = True
             status = None
@@ -183,4 +195,4 @@ def sync_landed_paths(
             rebased.append(rel)
         else:
             refused.append(rel)
-    return SyncOutcome(tuple(head_equal), tuple(rebased), tuple(refused))
+    return SyncOutcome(tuple(head_equal), tuple(rebased), tuple(refused), conflicts)

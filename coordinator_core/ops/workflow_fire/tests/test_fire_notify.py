@@ -149,6 +149,32 @@ def test_input_record_not_mutated() -> None:
     assert "notified_at" not in rec
 
 
+def _headless(**kw) -> dict:
+    rec = {"fire_id": "f1", "state": "exited", "exit_code": 0, "outcome": "clean", "executor": "headless",
+           "journal_path": "/tmp/j", "notify_to": "cl"}
+    rec.update(kw)
+    return rec
+
+
+def test_headless_notice_renders_a_halted_landing_as_the_brief() -> None:
+    from coordinator_core.ops.workflow_fire import notify
+
+    landing = {"halted": "test_infra_failure", "reason": "pytest crashed", "run_id": "r1",
+               "halt_commit": {"blob": "x" * 4000}, "next_action": {"call": "coordinator-invoke x"}}
+    text = notify._text(_headless(landing=landing), validation=False)
+    assert "x" * 100 not in text
+    assert 'landing={"refused": "test_infra_failure"' in text
+    assert '"record": "state/warp/r1"' in text
+
+
+def test_headless_notice_leaves_a_clean_landing_unchanged() -> None:
+    from coordinator_core.ops.workflow_fire import notify
+
+    landing = {"landed": True, "sha": "abc", "refused": ["a", "b"]}
+    text = notify._text(_headless(landing=landing), validation=False)
+    assert f"landing={json.dumps(landing)}" in text
+
+
 def test_legacy_driver_done_notice_states_the_duty_and_points_at_fire_status() -> None:
     roster.bind("cl", "claude", "sess-c")
     done = notify_terminal(_record(notify_to="cl"))

@@ -209,11 +209,44 @@ def test_dirty_path_with_overlapping_hunks_refuses_dirty_target_and_changes_noth
     assert out["ok"] is False and out["refused"] == "dirty-target", out
     assert out["detail"]["unfoldable"] == ["clean.txt"]
     assert out["detail"]["staged"] == []
+    assert out["detail"]["hunks"]["clean.txt"][0]["base_lines"] == "1-1"
     assert _head(root) == old
     assert _index(root) == index
     assert (root / "clean.txt").read_bytes() == clash.encode()
     assert not (root / "added.txt").exists()
     assert (root / "gone0.txt").exists()
+
+
+_BIG = "".join(f"row{i}\n" for i in range(1, 12001))
+
+
+def _big_edit(text: str, line: int, new: str) -> str:
+    return text.replace(f"row{line}\n", f"{new}\n", 1)
+
+
+def test_dirty_large_path_with_edits_10k_lines_apart_is_folded(tmp_path):
+    root, _, params = _build(tmp_path, clean_base=_BIG, clean_theirs=_big_edit(_BIG, 10100, "THEIRS10100"))
+    local = _big_edit(_BIG, 100, "LOCAL100")
+    _write(root, "clean.txt", local)
+
+    out = _call(root, params)
+
+    assert out["ok"] is True, out
+    assert out["synced"]["folded"] == ["clean.txt"]
+    assert (root / "clean.txt").read_text() == _big_edit(local, 10100, "THEIRS10100")
+
+
+def test_dirty_large_path_overlap_names_the_base_range_in_detail_hunks(tmp_path):
+    root, _, params = _build(tmp_path, clean_base=_BIG, clean_theirs=_big_edit(_BIG, 10100, "THEIRS10100"))
+    clash = _big_edit(_BIG, 10100, "LOCAL10100")
+    _write(root, "clean.txt", clash)
+
+    out = _call(root, params)
+
+    assert out["ok"] is False and out["refused"] == "dirty-target", out
+    assert out["detail"]["unfoldable"] == ["clean.txt"]
+    assert out["detail"]["hunks"]["clean.txt"][0]["base_lines"] == "10100-10100"
+    assert (root / "clean.txt").read_bytes() == clash.encode()
 
 
 def test_staged_path_theirs_changed_refuses_dirty_target_before_any_mutation(tmp_path):

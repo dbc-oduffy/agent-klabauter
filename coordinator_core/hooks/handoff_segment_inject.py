@@ -15,15 +15,16 @@ YAML frontmatter with exactly four keys: `segment_id`, `case`
 ACTIVE for the current session (`shared` always; `dirty-tree` from a
 read-only `git status --porcelain`; `predecessor`/`carried-items` from the
 read-only `baton-assemble brief handoff` CLI), selects every segment whose
-`case` is active, sorts them ascending by `order`, and injects the
-concatenated bodies as one `additionalContext` envelope.
+`case` is active, sorts them ascending by `order`, and injects a thin
+pointer (the residue directory plus the ordered segment file names) as one
+`additionalContext` envelope. Segment bodies are never pasted.
 
 Segment source: `baton-assemble brief handoff`'s decision object carries a
 `segments[]` key -- already case-filtered and selected by that CLI's own
 engine. `segments_from_engine_brief` prefers it when present and
 well-formed; falls back to this hook's own local `load_all_segments`
 derivation otherwise. Both paths converge on the SAME
-`render_additional_context` budget ladder.
+`render_additional_context` pointer.
 
 Shape changes, all forced by this row's own op contract, none a behaviour
 change:
@@ -65,7 +66,7 @@ Safety envelope (unchanged from DoE source, each clause load-bearing):
   (c) A malformed segment is silently DROPPED from the render, never
       raised -- this is a prompt-surface hook, not an EM-invoked assembler.
   (d) The injected context must land in the SAME turn -- no async fire.
-  (e) BUDGET DEGRADE IS VISIBLE, never silent or mid-body. See
+  (e) The pointer never exceeds `INJECTOR_CAP_BYTES`. See
       `render_additional_context`.
 
 Spec backlink: docs/plans/2026-09-18-doe-holds-no-scripts.md, chunk W4-C12.
@@ -90,6 +91,7 @@ from coordinator_core.git.run import run_git
 from coordinator_core.hooks._envelope import context_only, no_advisory, payload_of
 from coordinator_core.hooks.support.forwarder_resolve import forwarder_argv, resolve_forwarder
 from coordinator_core.hooks.support.skill_invocation import read_invocation
+from coordinator_core.injector_budget import INJECTOR_CAP_BYTES
 from coordinator_core.ipc import register_op
 from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
 
@@ -97,16 +99,7 @@ from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_ro
 
 _HANDOFF_COMMAND_NAMES = frozenset({"handoff"})
 
-# Deliberately NOT the 10_000 chars `mise_autofire.py` carries -- this hook
-# renders peer-authored doctrine lifted verbatim out of the skill body,
-# where truncation costs a RULE. See DoE source's own derivation (measured
-# 19,451 chars for the all-cases-active segment set).
-_CONTEXT_BUDGET_CHARS = 24_000
-
-_OMISSION_MARKER = (
-    "_(omitted for context budget: {segment_id} — "
-    "coordinator/skills/handoff/residue/{source})_"
-)
+_DEFAULT_RESIDUE_DIR = "skills/handoff/residue"
 
 _VALID_CASES = frozenset({"shared", "predecessor", "dirty-tree", "carried-items"})
 _VALID_CLASSES = frozenset({"protected", "droppable"})
@@ -389,7 +382,7 @@ def load_all_segments(residue_dir: Optional[Path]) -> List[dict]:
     return segments
 
 
-# --- Selection + budget-degraded rendering ----------------------------------
+# --- Selection + pointer rendering -------------------------------------------
 
 
 def select_segments(segments: List[dict], active_cases: Set[str]) -> List[dict]:
@@ -398,42 +391,23 @@ def select_segments(segments: List[dict], active_cases: Set[str]) -> List[dict]:
     return selected
 
 
-def render_additional_context(segments: List[dict], active_cases: Set[str]) -> str:
+def render_additional_context(
+    segments: List[dict], active_cases: Set[str], residue_dir: Optional[Path] = None
+) -> str:
+    """Thin pointer to the case-active residue segments, in `order`: the
+    residue directory plus the segment file names; the bare case list when
+    the names would exceed `INJECTOR_CAP_BYTES`. "" when nothing is active."""
     selected = select_segments(segments, active_cases)
     if not selected:
         return ""
 
-    def _render(kept: List[dict], dropped: List[dict]) -> str:
-        parts = [s["body"] for s in kept]
-        parts.extend(
-            _OMISSION_MARKER.format(
-                segment_id=s.get("segment_id", "?"),
-                source=s.get("source", "?"),
-            )
-            for s in sorted(dropped, key=lambda s: s["order"])
-        )
-        return "\n\n".join(parts)
-
-    kept = list(selected)
-    dropped: List[dict] = []
-    rendered = _render(kept, dropped)
-    if len(rendered) <= _CONTEXT_BUDGET_CHARS:
-        return rendered
-
-    for klass in ("droppable", "protected"):
-        while len(rendered) > _CONTEXT_BUDGET_CHARS:
-            victim = next(
-                (i for i in range(len(kept) - 1, -1, -1) if kept[i]["class"] == klass),
-                None,
-            )
-            if victim is None or len(kept) == 1:
-                break
-            dropped.append(kept.pop(victim))
-            rendered = _render(kept, dropped)
-        if len(rendered) <= _CONTEXT_BUDGET_CHARS:
-            break
-
-    return rendered
+    where = str(residue_dir) if residue_dir is not None else _DEFAULT_RESIDUE_DIR
+    names = ", ".join(str(s.get("source", "?")) for s in selected)
+    text = f"/handoff residue segments, read in order: {where}: {names}"
+    if len(text.encode("utf-8")) <= INJECTOR_CAP_BYTES:
+        return text
+    cases = ",".join(sorted(active_cases))
+    return f"/handoff residue: read the segments of cases [{cases}] under {where} in ascending `order`."
 
 
 # --- Entry point --------------------------------------------------------------
@@ -453,8 +427,9 @@ def compute_context(payload: dict) -> Optional[str]:
         settings_home = resolve_settings_home()
         active_cases, brief = _compute_active_cases_and_brief(repo_root, settings_home)
         engine_segments = segments_from_engine_brief(brief)
-        segments = engine_segments if engine_segments is not None else load_all_segments(_residue_dir())
-        additional_context = render_additional_context(segments, active_cases)
+        residue_dir = _residue_dir()
+        segments = engine_segments if engine_segments is not None else load_all_segments(residue_dir)
+        additional_context = render_additional_context(segments, active_cases, residue_dir)
     except Exception:
         return None
 

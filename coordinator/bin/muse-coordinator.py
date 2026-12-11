@@ -531,7 +531,14 @@ def _read_correlation(path: Path) -> Optional[dict]:
     return row if isinstance(row, dict) and isinstance(row.get("run_id"), str) and row["run_id"] else None
 
 
+_CONTEXT_CAP_BYTES = 300
+
+
 def _context(text: str, **extra) -> dict:
+    """The PreToolUse envelope; `text` is clipped to the thin-pointer byte cap."""
+    raw = text.encode("utf-8")
+    if len(raw) > _CONTEXT_CAP_BYTES:
+        text = raw[: _CONTEXT_CAP_BYTES - 3].decode("utf-8", "ignore") + "..."
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text, **extra}}
 
 
@@ -586,7 +593,8 @@ def workflow_hook(event: str, payload: dict, *, submit=None, directory: Optional
     })
     run_id = reply.get("run_id") if isinstance(reply, dict) else None
     if not isinstance(run_id, str) or not run_id:
-        return _context(f"coordinator engine run not started: {reply.get('refused', 'no run id') if isinstance(reply, dict) else 'no run id'}")
+        reason = str(reply.get("refused", "no run id")) if isinstance(reply, dict) else "no run id"
+        return _context(f"coordinator engine run not started: {reason[:200]}")
     _write_correlation(path, {"session_id": session_id, "key": key, "run_id": run_id, "alias": alias,
                               "cwd": cwd, "started_at": time.time()})
     _bind_status(session_id, Path(cwd), run_id, store)

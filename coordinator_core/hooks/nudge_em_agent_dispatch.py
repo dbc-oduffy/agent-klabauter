@@ -3,7 +3,8 @@
 Advisory-only: nudges top-level EM sessions dispatching raw Agent/invoke_subagent
 workers or unreceipted agent-spawning Workflow/run_workflow scripts toward
 ``coordinator-invoke engine_ask.submit``. Never denies, never emits
-``updatedInput``, writes no disk files, and spawns no subprocesses.
+``updatedInput``, speaks once per session (one claim sentinel, no other disk
+files), and spawns no subprocesses.
 
 Forwarder contract: ``evaluate(payload, env=None, repo_root=None) -> dict`` is
 the single body behind ``@register_op("hooks.nudge_em_agent_dispatch")`` and
@@ -18,7 +19,10 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from coordinator_core._hook_envelope import context_only, no_advisory, payload_of
+from coordinator_core.hooks._engine_first_once import claim_once
 from coordinator_core.ipc import register_op
+
+_ONCE_KEY = "agent-dispatch-nag"
 
 _MATCHED_TOOLS = frozenset({
     "Agent", "Workflow", "invoke_subagent", "run_workflow",
@@ -72,10 +76,22 @@ _NEGATED_BEFORE_RE = re.compile(
 )
 
 _ADVISORY_MESSAGE = (
-    "Direct EM agent dispatch skips engine sizing, review, and scoped landing "
-    "(superior in ~95% of tasks). Submit the ask via coordinator-invoke "
-    "engine_ask.submit (Workflow coordinator:engine-ask) unless the PM requested agents."
+    "Hand-dispatching a code-writing agent: prefer coordinator-invoke "
+    "engine_ask.submit unless the PM asked for agents."
 )
+
+_CODE_WRITING_ROLES = frozenset({"executor", "implementer"})
+
+_PROMPT_KEYS = ("prompt", "Prompt", "message", "Message", "description", "task")
+
+_WRITE_INTENT_RE = re.compile(
+    r"\b(?:edit|implement|fix|refactor|modify|patch|rewrite|rename"
+    r"|write\s+(?:the\s+|a\s+|some\s+)?(?:code|tests?|files?|fix)"
+    r"|code\s+changes?)\b",
+    re.IGNORECASE,
+)
+
+_READ_ONLY_RE = re.compile(r"\bread[\s-]?only\b", re.IGNORECASE)
 
 
 def _resolve_eff_env(
@@ -152,7 +168,7 @@ def _workflow_suppressed(tool_input: Mapping, params: Mapping, repo_root) -> boo
     return False
 
 
-def _agent_suppressed(tool_input: Mapping) -> bool:
+def _agent_role(tool_input: Mapping) -> str:
     raw_role = next(
         (tool_input[k] for k in ("subagent_type", "TypeName", "agent_type", "subagentType")
          if isinstance(tool_input.get(k), str)),
@@ -161,7 +177,20 @@ def _agent_suppressed(tool_input: Mapping) -> bool:
     role = raw_role.strip() if isinstance(raw_role, str) else ""
     if role.startswith("coordinator:"):
         role = role[len("coordinator:"):]
-    return role in EXEMPT_ROLES
+    return role
+
+
+def _agent_suppressed(tool_input: Mapping) -> bool:
+    """True unless the dispatch is code-writing: a writing role or a prompt stating write intent."""
+    role = _agent_role(tool_input)
+    if role in EXEMPT_ROLES:
+        return True
+    prompt = " ".join(
+        tool_input[k] for k in _PROMPT_KEYS if isinstance(tool_input.get(k), str)
+    )
+    if _READ_ONLY_RE.search(prompt):
+        return True
+    return role not in _CODE_WRITING_ROLES and not _WRITE_INTENT_RE.search(prompt)
 
 
 def _pm_requested_direct_agents(params: Mapping, repo_root) -> bool:
@@ -203,6 +232,10 @@ def _evaluate(
         return no_advisory()
 
     if _pm_requested_direct_agents(params, repo_root):
+        return no_advisory()
+
+    session_id = params.get("session_id")
+    if not isinstance(session_id, str) or not claim_once(session_id, _ONCE_KEY):
         return no_advisory()
 
     return context_only("PreToolUse", _ADVISORY_MESSAGE)

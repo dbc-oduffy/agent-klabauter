@@ -2612,6 +2612,19 @@ def _terminal_commit_inner(
             token_state["since_halt_close"] = unmet
         # Trap: names only; land_run also withholds their import-closure dependents (`_recovery_dependents`).
         incomplete_chunks = incomplete_chunks | set(recovery_withheld)
+    live_path_held: dict = {}
+    if ask_run_dir is not None and isinstance(params.get("ledger_verdict"), dict):
+        from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as _tcl
+
+        try:
+            live_note_text: Optional[str] = (
+                worktree_root / delivery_note_locate(worktree_root, ask_run_dir.name)
+            ).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            live_note_text = None
+        live_verdict, live_path_held = _tcl.live_path_not_performed_unmet(params["ledger_verdict"], live_note_text)
+        if live_path_held:
+            params["ledger_verdict"] = live_verdict
     ledger_met = (
         _ledger_met_observation(ledger, params.get("ledger_verdict"), open_rows)
         if ask_run_dir is not None else None
@@ -4640,6 +4653,8 @@ def _terminal_commit_inner(
         _remove(worktree_root, receipt_paths)
         receipt_paths = []
         reply = _cap_commit_reply(reply)
+    if live_path_held:
+        reply["ledger_unmet"] = {**live_path_held, **(reply.get("ledger_unmet") or {})}
     if reply.get("committed") and reply.get("sha"):
         # Advance plan status so a re-fire (which selects live `open` rows)
         # cannot redo landed work. incomplete_chunks never reach here.

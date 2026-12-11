@@ -31,6 +31,7 @@ PACK_READ_STALL_HALT_KIND = "pack-read-stall"
 HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # ask_contract: the run needs a human or G-EM answer.
     "room": (DECISION, None),
+    "needs_context": (DECISION, None),
     "touchpoint": (DECISION, None),
     "refusal": (MECHANICAL, "wait-out-transient-refusal"),
     "dependents_unstarted": (MECHANICAL, "halt-record-carries-refire-next-action"),
@@ -82,6 +83,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "review_blocked-foreign_red": (MECHANICAL, "foreign-red-fix-leg-then-attribute"),
     "review_blocked-failing_test": (MECHANICAL, RED_FIX_REMEDY),
     "run_owned_collection_failure": (MECHANICAL, RED_FIX_REMEDY),
+    "mirror_busy": (MECHANICAL, "wait-for-mirror-slot-then-retest"),
     "co_tenant_wait": (MECHANICAL, "wait-for-co-tenant-then-retest"),
     "co_tenant_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
     "uncommitted_foreign_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
@@ -138,6 +140,8 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # A test leg ran zero tests because the clean export lacks modules the collected tests import: an engine defect
     # whose halt names the missing imports; the retest going green clears it.
     "export_missing_imports": (MECHANICAL, "engine-defect-names-missing-imports"),
+    # The test leg wrote no readable receipt: an engine fault the halt names by receipt path; a resume re-runs the leg.
+    "test_leg_receipt_missing": (MECHANICAL, "engine-defect-names-missing-receipt"),
     HALT_BG_ISOLATION_REFUSED: (MECHANICAL, "refire-from-foreground-session"),
     # The fire or stage ended without finishing: kept work stands, and a refire resumes it.
     "fire_ended": (MECHANICAL, "refire-resumes-kept-work"),
@@ -225,11 +229,12 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
 #: here never auto-resumes: it stays surfaced.
 CAUSE_CLEARED: dict[str, str] = {
     **{k: "retest-green" for k in (
-        "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "export_missing_imports", "review-reverify-failed",
+        "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "export_missing_imports", "test_leg_receipt_missing", "review-reverify-failed",
         "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "test-leg-timed-out", "tests_not_run",
         "review_blocked-foreign_red", "review_blocked-failing_test", "run_owned_collection_failure",
     )},
     **{k: "co-tenant-gone" for k in ("co_tenant_wait", "co_tenant_dependency", "uncommitted_foreign_dependency")},
+    "mirror_busy": "mirror-slot-free",
     **{k: "head-moved" for k in ("stale-retest-freshness", "deleted")},
     "peer-contested": "co-tenant-gone",
     "usage_limit": "usage-window-reset",

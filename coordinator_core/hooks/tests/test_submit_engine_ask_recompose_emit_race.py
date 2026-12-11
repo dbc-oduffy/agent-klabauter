@@ -205,3 +205,33 @@ def test_a_stalled_lookup_launches_a_hint_naming_a_halted_run(repo, composed, mo
     }
     hook.evaluate(payload, emit=lambda p, r: pytest.fail("plain emit"), launch=launch)
     assert [c.run_id for c in seen] == [ASK]
+
+
+def test_a_refire_with_a_live_in_deadline_claim_spawns_nothing_and_writes_no_receipt(repo, composed, monkeypatch):
+    import time
+
+    _halt_revised(repo, with_peer=False)
+    rd = record_dir(repo, WARP)
+    assert hrr.claim_recompose(rd, time.time(), hrr.RECOMPOSE_TTL_S)
+    monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: pytest.fail("spawned beside a live claim"))
+    launcher = repo / "launcher.js"
+    launcher.write_text("//", encoding="utf-8")
+    payload = {
+        "tool_name": "Workflow", "cwd": str(repo), "session_id": _REFIRER, "tool_use_id": "toolu_refire",
+        "tool_input": {"name": "coordinator:engine-ask", "args": {"sizing": REL}},
+    }
+    env = hook.evaluate(payload, emit=lambda p, r: pytest.fail("plain emit"), launch=lambda *a: launcher)
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert (rd / hrr.BUILDING_FILE).exists()
+    assert not (rd / hrr.RECLAIM_RECEIPTS_FILE).exists()
+
+
+def test_a_refire_reclaims_an_expired_claim_with_a_receipt_then_spawns_once(repo, composed, monkeypatch):
+    _halt_revised(repo, with_peer=False)
+    rd = record_dir(repo, WARP)
+    (rd / hrr.BUILDING_FILE).write_text(json.dumps({"at": 1.0, "deadline_at": 2.0, "owner": None}), encoding="utf-8")
+    child, recompose_run = _first_refire(repo, monkeypatch)
+    assert recompose_run == child.run_id
+    receipts = [json.loads(ln) for ln in (rd / hrr.RECLAIM_RECEIPTS_FILE).read_text().splitlines()]
+    assert [r["reason"] for r in receipts] == ["expired"]
+    assert hrr.claim_stamp(rd) is not None

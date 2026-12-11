@@ -84,6 +84,20 @@ _K_OTHER_RE = re.compile(
     r"^\s*decision_items\s*:|" + " ".join(_K_ASK_TOKENS) + r"|\bre-?confirm(?!s\b|ed\b|ing\b|ation)", re.IGNORECASE
 )
 _PARAGRAPH_MAX_LINES = 12
+#: ``re-confirm <identifier> in <path>.h``: an engineering check of a symbol in a header, not an ask of the PM.
+_HEADER_RECONFIRM_RE = re.compile(
+    r"\bre-?confirm\s+(?:the\s+)?`?[A-Za-z_]\w*(?:::\w+)*(?:\(\))?`?\s+in\s+`?[\w./\\-]*\.(?:h|hpp|hh|inl)\b`?",
+    re.IGNORECASE,
+)
+#: A double-quoted span opened on one line and closed on a later line of the same paragraph (single-line pairs are already blanked).
+_SPLIT_QUOTED_RE = re.compile(r'"[^"\n]*\n[^"\n]*(?:\n[^"\n]*){0,2}"|“[^”\n]*\n[^”\n]*(?:\n[^”\n]*){0,2}”')
+#: Words too common in plan prose to show that a paragraph is about a particular ruling.
+_GENERIC_TOKENS = frozenset(
+    "records record recorded tests writes written update updated updates asserted asserts assert "
+    "existing exists returns return nothing check checks checked files paths changes change changed "
+    "leaves using uses added adds adding stays still keeps output outputs input inputs value values "
+    "reads runs running called calls makes making failed fails outcome outcomes result results passed".split()
+)
 
 _LESSON_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9._/-])"
@@ -332,7 +346,27 @@ def _assertive_lines(text: str) -> list:
         if line.lstrip().startswith(">"):
             out.append("")
             continue
+        line = _HEADER_RECONFIRM_RE.sub(" ", line)
         out.append(_QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", _ESCAPED_QUOTED_RE.sub(" ", line))))
+    return _split_quotes_blanked(out)
+
+
+def _split_quotes_blanked(lines: list) -> list:
+    """``lines`` with each quote that spans lines of one paragraph blanked to spaces, line count kept."""
+    out = list(lines)
+    i = 0
+    while i < len(out):
+        if not out[i].strip():
+            i += 1
+            continue
+        j = i
+        while j < len(out) and out[j].strip():
+            j += 1
+        block = "\n".join(out[i:j])
+        blanked = _SPLIT_QUOTED_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), block)
+        if blanked != block:
+            out[i:j] = blanked.split("\n")
+        i = j
     return out
 
 
@@ -346,9 +380,9 @@ def _paragraph(lines: list, i: int) -> str:
 
 
 def _best_verbatim(paragraph: str, verbatims: Sequence) -> Optional[str]:
-    tokens = {t for t in _subject_tokens(paragraph) if len(t) >= 5}
+    tokens = {t for t in _subject_tokens(paragraph) if len(t) >= 5 and t not in _GENERIC_TOKENS}
     for vid, vtext in verbatims:
-        shared = tokens & {t for t in _subject_tokens(vtext) if len(t) >= 5}
+        shared = tokens & {t for t in _subject_tokens(vtext) if len(t) >= 5 and t not in _GENERIC_TOKENS}
         if len(shared) >= 3:
             return str(vid)
     return None

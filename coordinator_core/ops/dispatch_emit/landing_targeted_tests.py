@@ -57,7 +57,10 @@ ZERO_RUN_MISSING_PLUGIN = "missing-plugin"
 ZERO_RUN_INTERPRETER_MISMATCH = "interpreter-mismatch"
 #: The leg's deadline expired with no test collected, so nothing ran (not a slow test, not a timeout).
 ZERO_RUN_ZERO_COLLECTED = "zero-collected"
+#: Every clean-mirror slot stayed held through the leg budget: an infra wait to resume, kept out of ZERO_COLLECTED_CAUSES.
+ZERO_RUN_MIRROR_BUSY = "mirror_busy"
 _ZERO_RUN_CAUSES = {
+    ZERO_RUN_MIRROR_BUSY: "every clean-mirror slot stayed held through the leg budget, so no test ran (an infra wait to resume, not a test failure)",
     ZERO_RUN_ZERO_COLLECTED: "the deadline expired before pytest collected any test, so no test ran",
     ZERO_RUN_INTERPRETER_MISMATCH: "the pinned test interpreter cannot import the repo's declared dependencies, so no test ran (test_infra: fix the interpreter pin, not a test failure)",
     ZERO_RUN_MISSING_PLUGIN: "the test interpreter lacks a pytest plugin the repo's addopts requires, so no pytest ran (test_infra: provision the plugin, not a test failure)",

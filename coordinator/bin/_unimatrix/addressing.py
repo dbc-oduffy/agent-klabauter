@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from difflib import SequenceMatcher
 
+from _unimatrix.paths import box_id
+
 BOX_SLUG_CAP = 12
 
 
@@ -91,7 +93,30 @@ def _fold_box_suffix(name, candidates, own_box=None) -> tuple:
         if names:
             matches = sorted(names)
             return (matches[0] if len(owners) == 1 else None), matches
-    return None, []
+    return _fold_box_spelling(parts, candidates)
+
+
+def _stem_box_cuts(parts) -> list:
+    """`(casefolded stem, box id)` for each dot cut of a split name that leaves a non-empty box id."""
+    return [(".".join(parts[:cut]).casefold(), box_id(".".join(parts[cut:]))) for cut in range(1, len(parts))
+            if box_id(".".join(parts[cut:]))]
+
+
+def _fold_box_spelling(parts, candidates) -> tuple:
+    """Fold `<stem>.<box spelling>` onto the candidate names `<stem>.<other spelling of the same box>`.
+
+    Two box spellings are one box when `paths.box_id` agrees (case, `-lan` and `.local` dropped), so
+    `.Mac-mini`, `.mac-mini` and `.mac-mini-lan` reach one mirrored session whichever the row's own fields
+    carry. The stem must match exactly (casefolded); never a stem match across boxes."""
+    wanted = set(_stem_box_cuts(parts))
+    if not wanted:
+        return None, []
+    hits = [c for c in candidates if isinstance(c[2], str) and "." in c[2]
+            and wanted & set(_stem_box_cuts(c[2].split(".")))]
+    if not hits:
+        return None, []
+    names = sorted({c[2] for c in hits})
+    return (names[0] if len({c[1] for c in hits}) == 1 else None), names
 
 
 def _ratio(a, b) -> float:
@@ -129,12 +154,24 @@ def stem(name) -> str:
     return head if sep and head else base
 
 
-def sharing_stem(name, names) -> list:
+def sharing_stem(name, names, own_box=None, boxes=None) -> list:
     """The sorted distinct `names` whose stem equals the stem of `name`; [] when none do.
 
     No similarity scoring: a name that does not share the typed name's stem is never listed.
+    When `name` carries a box suffix, a name on a different box (by `paths.box_id`) is never listed: a
+    name's box is `boxes[name]` when given, else its own dot suffix, else `own_box`; a name whose box is
+    unknown is kept.
     """
     wanted = stem(name)
     if not wanted:
         return []
-    return sorted({n for n in names if isinstance(n, str) and stem(n) == wanted})
+    typed_box = box_id(name.partition(".")[2]) if isinstance(name, str) and "." in name else ""
+    boxes = boxes or {}
+
+    def on_typed_box(n) -> bool:
+        if not typed_box:
+            return True
+        raw = boxes.get(n) or (n.partition(".")[2] if "." in n else own_box)
+        return not raw or box_id(raw) == typed_box
+
+    return sorted({n for n in names if isinstance(n, str) and stem(n) == wanted and on_typed_box(n)})

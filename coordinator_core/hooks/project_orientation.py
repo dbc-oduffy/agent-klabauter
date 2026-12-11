@@ -789,20 +789,6 @@ def _render_age(minutes: float) -> str:
     return f"{int(hours / 24)}d"
 
 
-def _cache_banner_line(cache_text: Optional[str]) -> str:
-    try:
-        now = datetime.now(timezone.utc).strftime(_GENERATED_AT_FORMAT)
-    except Exception:
-        return "── Orientation (RAM cache) ──\n"
-    try:
-        age = _cache_age_minutes(cache_text) if cache_text else None
-    except Exception:
-        age = None
-    if age is None:
-        return f"── Orientation (RAM cache) — age unknown (no parseable generated_at) · now {now} ──\n"
-    return f"Orientation (RAM cache), {_render_age(age)} old, now {now}:\n"
-
-
 def _orientation_staleness_grace_minutes(env: Mapping[str, Any]) -> float:
     raw = _env_get(env, "COORDINATOR_ORIENTATION_STALENESS_GRACE_MINUTES")
     if raw:
@@ -866,7 +852,8 @@ def _orientation_cache_staleness_banner(
         out.append("\n")
         out.append(
             "── Orientation cache freshness UNVERIFIABLE — refresh: "
-            f"{settings_home() / 'bin' / 'regenerate-orientation-cache'} --invoker workday-start ──\n"
+            f"{settings_home() / 'bin' / 'regenerate-orientation-cache'} --invoker workday-start"
+            " · read: orientation.read_cache ──\n"
         )
         return
 
@@ -889,17 +876,14 @@ def _orientation_cache_staleness_banner(
     out.append("\n")
     out.append(
         f"── Orientation cache STALE: {cache_head}→{short_head} "
-        f"({with_age(generated_at)}) — refresh: {cli} --invoker workday-start ──\n"
+        f"({with_age(generated_at)}) — refresh: {cli} --invoker workday-start"
+        " · read: orientation.read_cache ──\n"
     )
 
 
 def _handle_cache_present_boot(out: List[str], cache_text: Optional[str]) -> bool:
-    if cache_text is None:
-        return False
-    out.append("\n")
-    out.append(_cache_banner_line(cache_text))
-    out.append(cache_text)
-    return True
+    """Report whether a cache exists; emits no bytes (the staleness banner is the only cache line, `orientation.read_cache` the on-demand read)."""
+    return cache_text is not None
 
 
 def _lightweight_branch(out: List[str], repo_root: Optional[str]) -> None:
@@ -908,7 +892,6 @@ def _lightweight_branch(out: List[str], repo_root: Optional[str]) -> None:
     branch = _branch_boot(repo_root)
     if branch:
         out.append(f"  Branch: {branch}\n")
-    out.append("  Full orientation available on next fresh session start.\n")
 
 
 def _scratch_size(nbytes: int) -> str:
@@ -992,18 +975,17 @@ def _scratch_size_banner(out: List[str], repo_root: Optional[str]) -> None:
     params = json.dumps({"repo_root": str(repo_root), "cadence": "workday_complete", "apply": True})
     remedy = (
         f"{shlex.quote(str(settings_home() / 'bin' / 'coordinator-invoke'))} fleet.scratch_hygiene '{params}' "
-        f"(rerun until it deletes nothing more; to keep something, move it to "
-        f"{Path(repo_root) / 'scratch-hold'}/)"
+        f"(rerun until nothing deletes; keep: scratch-hold/)"
     )
     size = _scratch_size(read.bytes)
     if read.finished and over_size:
         head = f"Scratch is {size} (over 500 MB)"
     elif read.finished:
-        head = f"Scratch is {size} and its volume has {free:.0%} free (under {SCRATCH_LOW_DISK_FREE_FRACTION:.0%})"
+        head = f"Scratch is {size}, volume {free:.0%} free (under {SCRATCH_LOW_DISK_FREE_FRACTION:.0%})"
     elif read.over_entries:
-        head = f"Scratch holds over {WALK_ENTRY_LIMIT} entries ({size} read in the first {WALK_ENTRY_LIMIT})"
+        head = f"Scratch holds over {WALK_ENTRY_LIMIT} entries"
     else:
-        head = f"Scratch read stopped at its time allowance: {read.entries} entries and {size} read"
+        head = f"Scratch read stopped at its time allowance ({read.entries} entries)"
     lead = "resolve"
     if (over_size or low_disk) and _claim_scratch_trigger(repo_root):
         if _launch_scratch_hygiene(str(repo_root), params):

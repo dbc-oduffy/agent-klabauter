@@ -73,6 +73,8 @@ ASK_VERIFY_DOCS_KEYS = ("doc_paths", "note_path", "stale_docs")
 ASK_VERIFY_RETURN_KEYS = ("test", "judge", *ASK_VERIFY_LEDGER_KEYS, *ASK_VERIFY_DOCS_KEYS)
 OP_ASK_GATE, OP_ASK_STAGE = "dispatch.ask_gate", "dispatch.ask_stage"
 HALT_ROOM, HALT_TOUCHPOINT, HALT_REFUSAL = "room", "touchpoint", "refusal"
+#: The scout could not resolve a back-reference in the ask from the EM brief or `baton.pm_turns`.
+HALT_NEEDS_CONTEXT = "needs_context"
 #: plan-blitz returned no usable reviewer verdict; a refire can clear it.
 HALT_REVIEWER_UNREADY = "reviewer_unready"
 HALT_DEPENDENTS_UNSTARTED = "dependents_unstarted"
@@ -665,6 +667,15 @@ SCOUT_RETURN_CLAUSE = (
     "as `gated` every deliverable the ask declares as owned by another repo or blocked on an "
     "external gate (title, owner_repo, requires): never fold one into `writes` and never omit "
     "one."
+)
+#: Scout-prompt passage: a back-reference in the ask is resolved from context, never refused.
+CONTEXT_REFERENCE_CLAUSE = (
+    "An ask that refers back to earlier turns (\"these issues\", \"the above\") is never refused for "
+    "that reason: resolve the referent from the EM brief (em_context/context) and `baton.pm_turns`, "
+    "size against the resolved referent, and leave the ask text untouched. Only when neither "
+    "resolves it, return `halt: {kind: 'needs_context', reason: <one line naming exactly the missing "
+    "context>}`, never `refused`. For a back-reference this clause supersedes the scout definition's "
+    "\"a brief you cannot size returns {refused: true, reason}\" rule."
 )
 _STR = {"type": "string"}
 SCOUT_SCHEMA = {

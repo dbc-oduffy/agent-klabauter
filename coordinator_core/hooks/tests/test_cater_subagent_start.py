@@ -164,6 +164,17 @@ def _payload(agent_type: str, session_id: str, cwd: str, contract_blocks=None) -
     return payload
 
 
+def _delivered(result: str, repo: Path) -> str:
+    """The injected text plus the companion file its `blocks_path:` line points at (the thin
+    pointer moves every leg but the sidecar marker there), in injection-then-file order."""
+    match = re.search(
+        r"^(?:Read first: )?" + re.escape(BLOCKS_COMPANION_MARKER_PREFIX) + r"(\S+)", result, re.MULTILINE
+    )
+    if match is None:
+        return result
+    return result + "\n\n" + (Path(repo) / match.group(1)).read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # AC1/AC2/AC3-shaped assertions against the synthetic fixture
 # ---------------------------------------------------------------------------
@@ -176,6 +187,10 @@ def test_eligible_type_gets_sidecar_offer_and_blocks_in_order(git_repo: Path) ->
 
     assert SIDECAR_PATH_MARKER_PREFIX in result
     assert "\n" + SIDECAR_PATH_MARKER_PREFIX in result, "marker must be on its own line"
+    assert len(result) <= ADDITIONAL_CONTEXT_CHAR_CAP, "the injected text is the thin pointer"
+    assert SNIPPET_A_BODY not in result
+    assert SNIPPET_B_BODY not in result
+    result = _delivered(result, git_repo)
     assert SNIPPET_A_BODY in result
     assert SNIPPET_B_BODY in result
 
@@ -184,6 +199,7 @@ def test_eligible_type_gets_sidecar_offer_and_blocks_in_order(git_repo: Path) ->
     offer_index = result.index(SIDECAR_PATH_MARKER_PREFIX)
     block_index = result.index(SNIPPET_A_BODY)
     assert offer_index < block_index
+    assert block_index < result.index(SNIPPET_B_BODY)
 
     # The provisioned file actually exists on disk (AC2).
     marker_line = next(
@@ -219,7 +235,7 @@ def test_eligible_type_with_missed_provisioning_emits_miss_marker(
 
     monkeypatch.setattr(mod, "_provision", lambda *a, **k: None)
     payload = _payload(ELIGIBLE_TYPE, "session-miss-1", str(git_repo), contract_blocks=[SNIPPET_A])
-    result = compose_catering(payload, cwd=str(git_repo))
+    result = _delivered(compose_catering(payload, cwd=str(git_repo)), git_repo)
 
     assert SIDECAR_MISS_NOTICE_LEAD in result
     assert SNIPPET_A_BODY in result  # blocks leg is independent of the sidecar leg
@@ -298,7 +314,7 @@ def test_role_framing_lands_last(git_repo: Path, monkeypatch: pytest.MonkeyPatch
     payload = _payload(
         ELIGIBLE_TYPE, "session-order-2", str(git_repo), contract_blocks=[SNIPPET_A]
     )
-    result = compose_catering(payload, cwd=str(git_repo))
+    result = _delivered(compose_catering(payload, cwd=str(git_repo)), git_repo)
 
     assert result.rstrip().endswith(ROLE_APPEND_CANARY)
     assert result.index(SNIPPET_A_BODY) < result.index(ROLE_APPEND_CANARY)
@@ -391,11 +407,10 @@ def test_composed_output_is_wholly_accounted_for_by_the_three_declared_legs(
     (snippet_dir / "agent-role-dispatched.md").write_text(ROLE_APPEND_CANARY, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
 
-    if blocks_spilled:
-        # Force the spill arm deterministically regardless of the two
-        # snippets' actual byte size, rather than authoring a third,
-        # oversized snippet fixture just to clear the real cap.
-        monkeypatch.setattr(cater_subagent_start, "ADDITIONAL_CONTEXT_CHAR_CAP", 10)
+    if not blocks_spilled:
+        # The production cap is the thin-pointer cap, which the sidecar leg alone exceeds;
+        # raise it so the legs stay inline and the inline composition order is still pinned.
+        monkeypatch.setattr(cater_subagent_start, "ADDITIONAL_CONTEXT_CHAR_CAP", 10**6)
 
     if blocks_shape == "list":
         contract_blocks = [SNIPPET_A, SNIPPET_B]
@@ -419,17 +434,9 @@ def test_composed_output_is_wholly_accounted_for_by_the_three_declared_legs(
         # `agent_id`): a sentinel is written and named with the same
         # `sidecar_path:` marker an offer uses, so the leg is rebuilt from
         # the sentinel path exactly as the offer arm above rebuilds its own.
-        assert SIDECAR_MISS_NOTICE_LEAD in result
         sentinel_rel_path = _marker_rel_path(result, SIDECAR_PATH_MARKER_PREFIX)
         expected_sidecar_leg = _compose_sidecar_miss_text(sentinel_rel_path)
         resolved_sidecar_path = sentinel_rel_path
-
-    assert result.startswith(expected_sidecar_leg), "sidecar leg must lead the composition"
-    remainder = result[len(expected_sidecar_leg):]
-
-    expected_role_leg = "\n\n" + ROLE_APPEND_CANARY
-    assert remainder.endswith(expected_role_leg), "role framing must trail the composition"
-    blocks_leg = remainder[: -len(expected_role_leg)]
 
     # Route through the same payload-resolution helper `compose_catering`
     # itself calls before handing off to the assembler (Finding 1) -- for
@@ -447,41 +454,71 @@ def test_composed_output_is_wholly_accounted_for_by_the_three_declared_legs(
     assert injected_blocks, "fixture premise: blocks leg must resolve to non-empty content"
 
     if blocks_spilled:
-        assert BLOCKS_COMPANION_MARKER_PREFIX in blocks_leg
-        companion_rel_path = _marker_rel_path(blocks_leg, BLOCKS_COMPANION_MARKER_PREFIX)
-        # Cap forced to 10 above, so no block fits inline and the spill is
-        # total -- the pointer names both fixture snippets, in policy order.
-        expected_blocks_leg = "\n\n" + _compose_blocks_pointer_text(
-            companion_rel_path, [SNIPPET_A, SNIPPET_B]
+        # Thin pointer: the injected text is the sidecar marker line plus one pointer line; the
+        # sidecar invitation (or miss notice), blocks and role framing are the companion file.
+        marker = SIDECAR_PATH_MARKER_PREFIX + resolved_sidecar_path
+        assert expected_sidecar_leg.endswith(marker)
+        assert len(result) <= ADDITIONAL_CONTEXT_CHAR_CAP
+        companion_rel_path = _marker_rel_path(
+            result.replace("Read first: ", ""), BLOCKS_COMPANION_MARKER_PREFIX
         )
-        assert (git_repo / companion_rel_path).is_file()
-        assert injected_blocks in (git_repo / companion_rel_path).read_text(encoding="utf-8")
-    else:
-        expected_blocks_leg = "\n\n" + injected_blocks
+        assert result == "\n" + marker + "\n" + _compose_blocks_pointer_text(companion_rel_path)
+        companion_text = (git_repo / companion_rel_path).read_text(encoding="utf-8")
+        assert companion_text == "\n\n".join(
+            [
+                expected_sidecar_leg[: -len(marker)].strip("\n"),
+                injected_blocks.strip("\n"),
+                ROLE_APPEND_CANARY,
+            ]
+        ), "residue in the companion file must be exactly the three declared legs"
+        return
 
+    assert result.startswith(expected_sidecar_leg), "sidecar leg must lead the composition"
+    remainder = result[len(expected_sidecar_leg):]
+
+    expected_role_leg = "\n\n" + ROLE_APPEND_CANARY
+    assert remainder.endswith(expected_role_leg), "role framing must trail the composition"
+    blocks_leg = remainder[: -len(expected_role_leg)]
+    expected_blocks_leg = "\n\n" + injected_blocks
     assert blocks_leg == expected_blocks_leg, (
         "residue between the sidecar and role legs must be exactly the "
         "blocks leg -- any extra text here is an unaccounted fourth leg"
     )
+    if sidecar_variant == "miss":
+        assert SIDECAR_MISS_NOTICE_LEAD in result
 
 
 def test_under_cap_type_keeps_blocks_inline_no_companion_file(git_repo: Path) -> None:
-    """AC9 amendment, threshold-not-a-switch: a composed total under the
-    cap keeps its blocks inline, byte-identical to today (AC1) -- no
-    pointer marker, no companion file written."""
+    """Threshold, not a switch: a composed total under the cap keeps its blocks
+    inline -- no pointer marker, no companion file written."""
     payload = _payload(
-        ELIGIBLE_TYPE, "session-under-cap-1", str(git_repo), contract_blocks=[SNIPPET_A, SNIPPET_B]
+        CONTRACT_ONLY_TYPE, "session-under-cap-1", str(git_repo), contract_blocks=[SNIPPET_A]
     )
     result = compose_catering(payload, cwd=str(git_repo))
 
     assert len(result) <= ADDITIONAL_CONTEXT_CHAR_CAP
     assert BLOCKS_COMPANION_MARKER_PREFIX not in result
     assert SNIPPET_A_BODY in result
-    assert SNIPPET_B_BODY in result
 
     session_dir = Path(machinery_paths.share_dir(str(git_repo), "session-under-cap-1"))
     companion_files = list(session_dir.glob("*.blocks.md")) if session_dir.is_dir() else []
     assert companion_files == []
+
+
+def test_over_cap_type_moves_every_leg_but_the_sidecar_marker_to_the_companion_file(
+    git_repo: Path,
+) -> None:
+    """The other side of the threshold: the sidecar offer alone exceeds the cap, so the
+    injected text is the marker line plus one pointer line and the blocks are in the file."""
+    payload = _payload(
+        ELIGIBLE_TYPE, "session-over-cap-1", str(git_repo), contract_blocks=[SNIPPET_A]
+    )
+    result = compose_catering(payload, cwd=str(git_repo))
+
+    assert len(result) <= ADDITIONAL_CONTEXT_CHAR_CAP
+    assert BLOCKS_COMPANION_MARKER_PREFIX in result
+    assert SNIPPET_A_BODY not in result
+    assert SNIPPET_A_BODY in _delivered(result, git_repo)
 
 
 def test_over_cap_write_failure_falls_back_to_inline_blocks(
@@ -1129,7 +1166,7 @@ def test_real_code_reviewer_payload_carries_every_resolved_block(
     # directory comes back out however this test exits.
     session_dir = Path(machinery_paths.share_dir(str(CONTENT_ROOT), session_id))
     try:
-        result = compose_catering(payload, cwd=CONTENT_ROOT)
+        result = _delivered(compose_catering(payload, cwd=CONTENT_ROOT), Path(CONTENT_ROOT))
 
         snippets_dir = Path(CONTENT_ROOT) / "coordinator" / "snippets"
         registry_data = load_registry(snippets_dir / "registry.toml")
@@ -1201,8 +1238,6 @@ def test_real_staff_eng_payload_spills_blocks_to_companion_file(
 
     session_dir = Path(machinery_paths.share_dir(str(CONTENT_ROOT), "ac9-real-staff-eng"))
     os.environ["SUBAGENT_SANDBOX_POLICY"] = str(policy_file)
-    # staff-eng's blocks now compose under the production cap; force the spill.
-    monkeypatch.setattr(cater_subagent_start, "ADDITIONAL_CONTEXT_CHAR_CAP", 1_600)
     try:
         payload = {
             "agent_type": OVER_CAP_TYPE,
@@ -1215,56 +1250,21 @@ def test_real_staff_eng_payload_spills_blocks_to_companion_file(
         assert result.count(BLOCKS_COMPANION_MARKER_PREFIX) == 1
 
         result_lines = result.splitlines()
-        marker_index = next(
-            i
-            for i, line in enumerate(result_lines)
-            if line.startswith(BLOCKS_COMPANION_MARKER_PREFIX)
+        marker_line = next(
+            line for line in result_lines if line.startswith("Read first: " + BLOCKS_COMPANION_MARKER_PREFIX)
         )
-        marker_line = result_lines[marker_index]
-        companion_rel_path = marker_line[len(BLOCKS_COMPANION_MARKER_PREFIX):]
+        companion_rel_path = marker_line[len("Read first: " + BLOCKS_COMPANION_MARKER_PREFIX):]
         companion_file = Path(CONTENT_ROOT) / companion_rel_path
-
-        # The pointer's own prose line, not the whole prompt: several block
-        # bodies mention sibling block names in passing, so a prompt-wide
-        # substring search would read those as pointer entries.
-        pointer_prose = result_lines[marker_index - 1]
-        pointer_names = {
-            token.strip()
-            for token in pointer_prose.partition("(")[2].partition(")")[0].split(",")
-            if token.strip()
-        }
-        assert pointer_names, f"pointer prose named no blocks: {pointer_prose!r}"
         assert companion_file.is_file()
         companion_text = companion_file.read_text(encoding="utf-8")
 
-        # Nothing is lost from both places: every block is delivered either
-        # inline or in the companion file, and the pointer names exactly the
-        # blocks that moved.
+        # Nothing is lost and nothing is pasted: every block reaches the companion file and
+        # none stays in the injected text.
         for name, _size, probe in probes:
-            assert probe in result or probe in companion_text, (
-                f"block probe {probe!r} ({name}) reached neither the prompt "
-                "nor the companion file"
-            )
-            in_file = probe in companion_text
-            named_in_pointer = name in pointer_names
-            assert in_file == named_in_pointer, (
-                f"block {name!r}: companion-file presence {in_file} disagrees "
-                f"with the pointer naming it {named_in_pointer}"
-            )
+            assert probe in companion_text, f"block probe {probe!r} ({name}) missing from the companion file"
+            assert probe not in result, f"block probe {probe!r} ({name}) pasted into the injected text"
 
-        widest = max(probes, key=lambda row: row[1])
-        narrowest = min(probes, key=lambda row: row[1])
-        assert widest[2] in companion_text and widest[2] not in result, (
-            f"widest block {widest[0]!r} ({widest[1]} chars) must be the one "
-            "displaced to the companion file"
-        )
-        assert narrowest[2] in result, (
-            f"narrowest block {narrowest[0]!r} ({narrowest[1]} chars) must "
-            "survive inline -- largest-first spill, not all-or-nothing"
-        )
-
-        # Sidecar offer and role framing (if present) keep their canonical
-        # relative order around the pointer -- same order as today.
+        # The sidecar marker precedes the pointer line.
         if SIDECAR_PATH_MARKER_PREFIX in result:
             assert result.index(SIDECAR_PATH_MARKER_PREFIX) < result.index(
                 BLOCKS_COMPANION_MARKER_PREFIX
@@ -1816,7 +1816,10 @@ def test_rag_line_lands_before_role_framing(
     (snippet_dir / "agent-role-dispatched.md").write_text(ROLE_APPEND_CANARY, encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     _serve(monkeypatch, True)
-    result = compose_catering(_payload("coordinator:executor", "s-rag", str(git_repo)), cwd=str(git_repo))
+    result = _delivered(
+        compose_catering(_payload("coordinator:executor", "s-rag", str(git_repo)), cwd=str(git_repo)),
+        git_repo,
+    )
     assert result.index(_RAG_MARK) < result.index(ROLE_APPEND_CANARY)
 
 

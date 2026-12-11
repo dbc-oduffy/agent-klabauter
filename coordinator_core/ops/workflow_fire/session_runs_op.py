@@ -15,8 +15,9 @@ Negative-spec:
   - No horizon cut-off: a run older than the notice's stall horizon is still listed.
   - No transcript is read, so the tail facts (task finished, paused, gone) are unknown: a
     record with no stopped marker is never dropped for them, and a marked record is dropped.
-  - A headless fire (``open_runs_for_session``) is listed ``in_flight``; its resume call is the
-    halted-refire call when its run's ``halted.json`` carries one, else None.
+  - A headless fire (``open_runs_for_session``) is listed ``in_flight`` while its fire has not
+    exited per the ``fire_status`` source, ``abandoned`` once it has (its run is still open); its
+    resume call is the halted-refire call when its run's ``halted.json`` carries one, else None.
 """
 
 from __future__ import annotations
@@ -109,7 +110,8 @@ def _headless_runs(repo_root: "Path | None", session_id: str, seen: set) -> list
         if not isinstance(run_id, str) or not run_id or run_id in seen or not safe_id(run_id):
             continue
         script_path = str(Path(repo_root) / "scratch" / "warp" / f"{run_id}.workflow.mjs")
-        runs.append(_entry(run_id, "in_flight", stall.halted_refire_call(script_path), script_path,
+        status = "abandoned" if open_run.get("fire_state") == "exited" else "in_flight"
+        runs.append(_entry(run_id, status, stall.halted_refire_call(script_path), script_path,
                            session_id))
     return runs
 

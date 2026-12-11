@@ -69,7 +69,7 @@ def test_lightweight_branch_fires_when_no_cache(tmp_path, monkeypatch):
     assert "Orientation (lightweight" in text
 
 
-def test_cache_present_banner_echoes_cache_text(tmp_path):
+def test_cache_present_emits_no_pointer_line_and_never_pastes_it(tmp_path):
     repo = tmp_path / "repo"
     state = repo / "state"
     state.mkdir(parents=True)
@@ -80,8 +80,10 @@ def test_cache_present_banner_echoes_cache_text(tmp_path):
 
     resp = po._handler({"payload": {"cwd": str(repo), "env": {"CLAUDE_PROJECT_DIR": str(repo)}}})
     text = resp["hookSpecificOutput"]["additionalContext"]
-    assert "Orientation (RAM cache)" in text
-    assert "HELLO" in text
+    assert "Orientation (RAM cache)" not in text
+    assert "read state/orientation_cache.md" not in text
+    assert "Orientation cache freshness UNVERIFIABLE" in text
+    assert "HELLO" not in text
 
 
 def test_env_off_switch_suppresses_repomap_banner(tmp_path):

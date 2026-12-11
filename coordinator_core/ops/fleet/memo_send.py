@@ -776,10 +776,14 @@ def _compose_delivered_content(
 # Sender-side sent-copy stamp (derived from the draft's own frontmatter)
 # ---------------------------------------------------------------------------
 
-def _stamp_sent_copy(draft_text: str, *, sent_at: str, delivered_to: str) -> str:
+def _stamp_sent_copy(
+    draft_text: str, *, sent_at: str, delivered_to: str,
+    rerouted_from: Optional[str] = None,
+) -> str:
     """Derive the `sent/<topic>.md` content from the draft's OWN frontmatter
     text — `status: draft` -> `status: sent`, plus `sent_at:`/`delivered_to:`
-    inserted after `status:`. Every other field (title/to/summary/kind/
+    inserted after `status:` (and `rerouted_from:` after `delivered_to:` when the
+    delivery was rerouted). Every other field (title/to/summary/kind/
     scoped_to/...) survives byte-identical. Never re-authored (the plan's own
     words: "a programmatic derivation of it").
     """
@@ -790,6 +794,8 @@ def _stamp_sent_copy(draft_text: str, *, sent_at: str, delivered_to: str) -> str
     fm = replace_fm_field(fm, "status", "sent")
     fm = insert_fm_field(fm, "sent_at", sent_at, after_key="status")
     fm = insert_fm_field(fm, "delivered_to", delivered_to, after_key="sent_at")
+    if rerouted_from:
+        fm = insert_fm_field(fm, "rerouted_from", rerouted_from, after_key="delivered_to")
     return _rebuild_frontmatter(split, fm)
 
 
@@ -803,8 +809,12 @@ def _ledger_row(
     delivery_commit_sha: Optional[str], sent_by: str,
     delivery_branch: Optional[str] = None,
     anchor_ref: Optional[str] = None,
+    rerouted_from: Optional[str] = None,
 ) -> dict:
-    """`delivery_branch` — the repo-relative ref (e.g. `refs/heads/work/x/2026-11-13`)
+    """`rerouted_from` — the addressed publish-mirror name when the delivery
+    went to its source; the key is absent otherwise.
+
+    `delivery_branch` — the repo-relative ref (e.g. `refs/heads/work/x/2026-11-13`)
     the delivery commit is owed a push to, taken from the delivery's own
     result — never re-resolved, since a later read of the receiver's HEAD would
     name wherever the receiver has since moved. The receiver's local branch ref
@@ -819,7 +829,7 @@ def _ledger_row(
     field existed. `None` here is UNKNOWN/absent, never a mismatch against
     a live anchor — the same discipline `delivery_branch` already carries.
     """
-    return {
+    row = {
         "sent_at": datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
@@ -834,6 +844,9 @@ def _ledger_row(
         "sent_by": sent_by,
         "anchor_ref": anchor_ref,
     }
+    if rerouted_from:
+        row["rerouted_from"] = rerouted_from
+    return row
 
 
 def _delivery_commit_is_object(receiver_repo_path: Path, sha: str) -> bool:
@@ -1139,7 +1152,8 @@ def _record_delivery_in_receiver_index(
 
 
 def _resolve_cc_targets(cc_list: list) -> tuple[Optional[list], Optional[str]]:
-    """Resolve every `cc:` name to (name, inbox_dir, receiver_repo_path) the
+    """Resolve every `cc:` name to (name, inbox_dir, receiver_repo_path,
+    rerouted_from) the
     same way `to:` is resolved. Returns (targets, error) — exactly one
     non-None. `targets` is `[]` (never `None`) when `cc_list` is empty/None.
 
@@ -1156,7 +1170,9 @@ def _resolve_cc_targets(cc_list: list) -> tuple[Optional[list], Optional[str]]:
         receiver = resolve_receiver(name)
         if isinstance(receiver, WireRefusal):
             return None, _cc_refusal_text(name, receiver.message)
-        targets.append((name, receiver.inbox_dir, receiver.receiver_repo_path))
+        targets.append(
+            (name, receiver.inbox_dir, receiver.receiver_repo_path, receiver.rerouted_from)
+        )
     return targets, None
 
 
@@ -1213,6 +1229,7 @@ def _ensure_receiver_file_materialized(
 def _deliver_cc_copy(
     *, name: str, inbox_dir: Path, receiver_repo_path: Path, sender_worktree: Path,
     filename: str, content: str, topic: str, from_id: str, sent_by: str,
+    rerouted_from: Optional[str] = None,
 ) -> dict:
     """Deliver one `cc:` receiver's OWN copy of the already-composed
     (cc-stamped) content onto that receiver's upstream tip — the second half
@@ -1261,13 +1278,16 @@ def _deliver_cc_copy(
                 f"was not materialized in its working tree: {materialize_reason}"
             ),
         }
-    return {
+    leg = {
         "ok": True, "id": str(target_file), "to": name,
         "written": True, "committed": True,
         "delivery_commit_sha": out.commit_sha,
         "anchored": True,
         "push_pending_record": str(out.record_path),
     }
+    if rerouted_from:
+        leg["rerouted_from"] = rerouted_from
+    return leg
 
 
 class _SenderCommit(NamedTuple):
@@ -2316,12 +2336,12 @@ def _memo_send(params: dict, repo_root=None) -> dict:
     # delivery.
     cc_delivered = []
     cc_failed = []
-    for cc_name, cc_inbox_dir, cc_receiver_repo_path in (cc_targets or []):
+    for cc_name, cc_inbox_dir, cc_receiver_repo_path, cc_rerouted_from in (cc_targets or []):
         cc_result = _deliver_cc_copy(
             name=cc_name, inbox_dir=cc_inbox_dir,
             receiver_repo_path=cc_receiver_repo_path, sender_worktree=sender_worktree,
             filename=filename, content=content, topic=topic, from_id=from_id,
-            sent_by=sent_by,
+            sent_by=sent_by, rerouted_from=cc_rerouted_from,
         )
         if cc_result["ok"]:
             cc_delivered.append(cc_result)
@@ -2338,6 +2358,7 @@ def _memo_send(params: dict, repo_root=None) -> dict:
         draft_text = draft_path.read_text(encoding="utf-8")
         sent_content = _stamp_sent_copy(
             draft_text, sent_at=sent_at, delivered_to=delivered_to,
+            rerouted_from=target.rerouted_from,
         )
     except (OSError, ValueError) as exc:
         return build_act_result(
@@ -2377,6 +2398,7 @@ def _memo_send(params: dict, repo_root=None) -> dict:
         delivery_branch=delivery_branch,
         sent_by=sent_by,
         anchor_ref=anchor_ref,
+        rerouted_from=target.rerouted_from,
     )
     try:
         record_path = memo_sent_records.write_record(sender_worktree, row)
@@ -2550,6 +2572,8 @@ def _memo_send(params: dict, repo_root=None) -> dict:
     }
     if reconciled is not None:
         acted_item["reconciled"] = True
+    if target.rerouted_from:
+        acted_item["rerouted_from"] = target.rerouted_from
     if citations_unresolved:
         acted_item["citations_unresolved"] = citations_unresolved
     if citations_ambiguous:

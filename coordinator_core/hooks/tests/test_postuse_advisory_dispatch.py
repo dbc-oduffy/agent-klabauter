@@ -178,7 +178,7 @@ def test_advisory_names_background_bash_until_event_never_monitor(
     assert result != ""
     assert "run_in_background=true" in result
     assert "--until-event --tick-interval-seconds 30" in result
-    assert "relaunch it on every completion" in result
+    assert "relaunch on each exit" in result
     assert "Never wrap it in a Monitor" in result
     for stale in ("Monitor(command", "persistent=true", "never needs re-arming"):
         assert stale not in result
@@ -413,6 +413,8 @@ class _ExplodingOnUnexpectedKey(dict):
         "file_path",
         "content",
         "command",
+        "cwd",
+        "tool_input",
     }
 
     def get(self, key, default=None):
@@ -589,7 +591,7 @@ def test_handler_does_not_print_the_ems_own_write_or_a_non_write_tool(tmp_path, 
     assert run_write_prints.read(tmp_path, "runW") is None
 
 
-def _abandoned_text(tmp_path, monkeypatch, marker):
+def _abandoned_text(tmp_path, monkeypatch, marker, thin=False):
     """The abandoned-run advisory for a gone task whose script is a warp run with `marker` as its halted.json."""
     import json
     import time
@@ -621,7 +623,23 @@ def _abandoned_text(tmp_path, monkeypatch, marker):
     Path(pad._workflow_run_record_path(str(tdir), "sess-9", "t9")).write_text(json.dumps(rec), encoding="utf-8")
     tp = tmp_path / "session.jsonl"
     tp.write_text(json.dumps({"content": "Error: No task found with ID: t9"}) + "\n", encoding="utf-8")
+    if thin:
+        return pad._workflow_stall_text("sess-9", str(tp), time.time(), thin=True)
     return pad.workflow_stall_resume_text("sess-9", str(tp), time.time())
+
+
+def test_posttooluse_stall_text_is_a_thin_pointer_but_the_shared_text_keeps_the_ownership_proof(tmp_path, monkeypatch):
+    from coordinator_core.injector_budget import INJECTOR_CAP_BYTES
+
+    marker = {"status": "halted", "halted": "usage_limit"}
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    thin = _abandoned_text(tmp_path / "a", monkeypatch, marker, thin=True)
+    full = _abandoned_text(tmp_path / "b", monkeypatch, marker)
+    assert "Resume: Workflow resumeFromRunId=wf_9" in thin
+    assert "not evidence of foreign ownership" not in thin
+    assert len(thin.encode("utf-8")) <= INJECTOR_CAP_BYTES
+    assert "not evidence of foreign ownership" in full
 
 
 def test_abandoned_returned_halt_names_the_refire_not_a_resume(tmp_path, monkeypatch):

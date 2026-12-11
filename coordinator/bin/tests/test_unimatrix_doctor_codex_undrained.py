@@ -112,3 +112,33 @@ def test_an_aged_out_unechoed_id_keeps_the_ready_leg_flagged_after_pending_drain
     assert doctor.codex_undrained_problems({"router_list": lambda: _reply({"codex-a": True}, {"codex-a": echoed})}, tmp_path) == ([], [])
     not_ready = {"router_list": lambda: _reply({"codex-a": False}, {"codex-a": aged})}
     assert doctor.codex_undrained_problems(not_ready, tmp_path) == ([], [])
+
+
+def _sending(ids, age=12.4):
+    return {"pending": 0, "oldest_age_s": 0.0, "failed": [], "aged_while_sending": {"ids": ids, "last_send_age_s": age}}
+
+
+def test_a_peer_whose_holds_aged_out_while_it_was_sending_is_named_with_ids_and_remedy(doctor, tmp_path):
+    reply = _reply({"codex-a": True}, {"codex-a": _sending(["id-1", "id-2"])})
+    problems, notes = doctor.codex_undrained_problems({"router_list": lambda: reply}, tmp_path)
+    assert notes == [] and len(problems) == 1
+    line = problems[0]
+    assert line.startswith("codex-a: Codex peer aged out 2 held message(s) (id-1, id-2) while it was sending (last send 12s ago)")
+    assert "unimatrix-send.py --resend <id>" in line and "restart the router if the hand-on-send footer is missing" in line
+    rc, out = _main(doctor, tmp_path, router_list=lambda: reply)
+    assert rc == 1 and "problem: codex-a: Codex peer aged out 2 held message(s)" in out
+
+
+def test_aged_while_sending_is_flagged_even_when_the_leg_is_not_ready_and_is_not_double_reported(doctor, tmp_path):
+    router = _load("unimatrix_peer_router_doctor_sending", "unimatrix-peer-router.py")
+    entry = {**_sending(["id-1"]), "outcomes": {"id-1": router.AGED_OUTCOME}}
+    for ready in ({"codex-a": False}, {}, {"codex-a": True}):
+        problems, _ = doctor.codex_undrained_problems({"router_list": lambda r=ready: _reply(r, {"codex-a": entry})}, tmp_path)
+        assert len(problems) == 1 and "while it was sending" in problems[0]
+
+
+def test_an_empty_or_absent_aged_while_sending_adds_no_sending_line(doctor, tmp_path):
+    for entry in (_entry(0, 0.0), _sending([]), {**_entry(0, 0.0), "aged_while_sending": None}):
+        problems, notes = doctor.codex_undrained_problems(
+            {"router_list": lambda e=entry: _reply({"codex-a": True}, {"codex-a": e})}, tmp_path)
+        assert (problems, notes) == ([], [])

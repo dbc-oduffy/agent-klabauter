@@ -6,7 +6,8 @@ Reply: GateReply from coordinator_core.rulings.contract; `route` is "coordinator
 also carries `citation_defects` and `legal_outcomes` when a citation or standing verbatim is at issue.
 
 Negative-spec:
-  - No override key; a newer PM turn clears one ruling by a `pm_turn:` line (see rulings.detect).
+  - No override key; a newer PM turn clears one ruling by a `pm_turn:` line, and an APM memo's `clears:`
+    text hash drops one defect of one sentence against one ruling (see rulings.detect).
   - No spawn, no git, no write: one register scan and at most one file read.
   - Not a deny guard: a refusal is this op's reply, acted on by the calling stage.
 """

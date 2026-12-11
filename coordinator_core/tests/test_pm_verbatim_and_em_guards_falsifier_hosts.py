@@ -181,7 +181,7 @@ def _spawn(route: str, host: str, tool: str, repo: Path, **extra) -> str:
     from coordinator_core.host_hooks import tool_policy
 
     payload = {"tool_name": tool, "host": host, "cwd": str(repo), "session_id": SID,
-               "tool_input": {"message": "do it", "prompt": "do it"}, **extra}
+               "tool_input": {"message": "implement the fix in foo.py", "prompt": "implement the fix in foo.py"}, **extra}
     if route == "warm":
         answer = asyncio.run(_warm_policy(payload))
     else:
@@ -203,12 +203,20 @@ def test_an_em_native_spawn_is_steered_to_the_engine_and_a_worker_spawn_is_not(e
     assert "engine_ask.submit" not in _spawn(route, host, tool, em_repo, env={"COORDINATOR_AGENT_WORKER": "1"})
 
 
-def test_claude_agent_spawn_hook_steers_an_em_and_spares_a_worker(em_repo):
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("host,tool", [s for s in SPAWNS if s[0] != "claude"])
+def test_an_em_native_spawn_steer_speaks_once_per_session(em_repo, host, tool, route):
+    assert "engine_ask.submit" in _spawn(route, host, tool, em_repo)
+    assert "engine_ask.submit" not in _spawn(route, host, tool, em_repo)
+
+
+def test_claude_agent_spawn_hook_steers_an_em_once_and_spares_a_worker(em_repo):
     from coordinator_core.hooks import nudge_em_agent_dispatch as hook
 
-    payload = {"tool_name": "Agent", "session_id": SID, "cwd": str(em_repo), "tool_input": {"prompt": "do it"}}
-    assert "engine_ask.submit" in json.dumps(hook.evaluate(payload, repo_root=em_repo))
+    payload = {"tool_name": "Agent", "session_id": SID, "cwd": str(em_repo), "tool_input": {"prompt": "implement the fix in foo.py"}}
     assert hook.evaluate({**payload, "agent_id": "worker-1"}, repo_root=em_repo) == {}
+    assert "engine_ask.submit" in json.dumps(hook.evaluate(payload, repo_root=em_repo))
+    assert hook.evaluate(payload, repo_root=em_repo) == {}
 
 
 @pytest.mark.parametrize("host,tool", [s for s in SPAWNS if s[0] != "claude"])

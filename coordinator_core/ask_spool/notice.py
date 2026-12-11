@@ -28,6 +28,10 @@ from coordinator_core.ask_spool import record
 NOTICES_DIRNAME = "notices"
 NOTICE_SUFFIX = ".jsonl"
 READING_SUFFIX = ".reading"
+HALT_MARK_SUFFIX = ".halt-mark"
+HALT_FRESH_S = 900.0
+HALT_LINE_MAX_BYTES = 199
+HALT_NOT_ACTIONABLE_PREFIXES = ("[holding for session", "Reminder ")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]")
 
 
@@ -233,18 +237,79 @@ def _consume_jsonl(path: str) -> list[dict]:
     return out
 
 
+def _halt_mark_path(repo_root: str, session_id: str) -> str:
+    return os.path.join(notices_dir(repo_root), _safe(session_id) + HALT_MARK_SUFFIX)
+
+
+def _read_halt_mark(path: str, now: float) -> float:
+    """The session's last halted-reminder time; absent or unreadable reads as `now - HALT_FRESH_S`, never `now`, so a first genuine halt still lands."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return float(fh.read().strip())
+    except (OSError, ValueError):
+        return now - HALT_FRESH_S
+
+
+def _write_halt_mark(path: str, mark: float) -> None:
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(repr(mark))
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _halt_line(n: dict) -> str:
+    """One halted line, UTF-8 encoded under HALT_LINE_MAX_BYTES; older halts stay listed by `dispatch.paused_runs`."""
+    line = "Run %s halted (%s); see dispatch.paused_runs." % (n["run_id"], n.get("halted"))
+    line = " ".join(line.split())
+    return line.encode("utf-8")[:HALT_LINE_MAX_BYTES].decode("utf-8", "ignore")
+
+
+def _fresh_halt_line(repo_root: str, session_id: str, halted: list[dict]) -> str:
+    """The newest halted notice after the session's watermark that this session can act on, else ''; emitting a line advances the watermark."""
+    now = time.time()
+    path = _halt_mark_path(repo_root, session_id)
+    mark = _read_halt_mark(path, now)
+
+    def _at(n: dict) -> float:
+        at = n.get("at")
+        return float(at) if isinstance(at, (int, float)) else 0.0
+
+    fresh = [
+        n for n in halted
+        if _at(n) > mark and not str(n.get("reason") or "").startswith(HALT_NOT_ACTIONABLE_PREFIXES)
+    ]
+    if not fresh:
+        return ""
+    newest = max(fresh, key=_at)
+    _write_halt_mark(path, max(_at(n) for n in fresh))
+    return _halt_line(newest)
+
+
 def advisory_text(repo_root: Optional[str], session_id: str) -> str:
-    """Render actionable spooled-ask notices for this session."""
+    """Render actionable spooled-ask notices for this session; halted notices collapse to at most one fresh line."""
     notices = consume_notices(repo_root, session_id)
     confirmed = {n["spool_id"] for n in notices if n.get("status") == "confirmed"}
     blocked = {n["spool_id"] for n in notices if n.get("status") == "fire_indeterminate"}
-    return "\n".join(
+    lines = [
         _line(n, repo_root) for n in notices
-        if not (
+        if n.get("status") != "halted"
+        and not (
             (n.get("status") == "queued" and n.get("spool_id") in confirmed | blocked)
             or (n.get("status") == "fire_indeterminate" and n.get("spool_id") in confirmed)
         )
-    )
+    ]
+    halted = [n for n in notices if n.get("status") == "halted"]
+    if halted and repo_root and _UNSAFE.search(session_id) is None:
+        halt_line = _fresh_halt_line(str(repo_root), session_id, halted)
+        if halt_line:
+            lines.append(halt_line)
+    return "\n".join(lines)
 
 
 def run_disposition(repo_root: str, run_id: str, spool_id: Optional[str] = None) -> Optional[str]:

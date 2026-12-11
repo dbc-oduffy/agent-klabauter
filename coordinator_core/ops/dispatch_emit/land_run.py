@@ -6541,6 +6541,23 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
     _downgrade_ledger()
 
+    live_path_held: dict = {}
+    if ask_run_dir is not None and isinstance(params.get("ledger_verdict"), dict):
+        from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as _tcl
+
+        note_abs = root / delivery_note_locate(root, ask_run_dir.name)
+        try:
+            live_note_text: Optional[str] = note_abs.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            live_note_text = None
+        live_verdict, live_path_held = _tcl.live_path_not_performed_unmet(params["ledger_verdict"], live_note_text)
+        if live_path_held:
+            params["ledger_verdict"] = live_verdict
+            if ledger_met:
+                met_ids = _ledger_met_ids(live_verdict)
+                ledger_met = ("ledger-met: " + ", ".join(met_ids))[:_UNDONE_CAP] if met_ids else None
+            _tcl.rewrite_note_verdicts(note_abs, live_verdict, inline_review, root)
+
     # A review that applied fixes anchors its trailer on the plan path even when the product matches HEAD.
     fixes_anchor = bool(inline_review.get("fixes")) and bool(request.plan_path) and bool(_review_trailer(record_abs))
     if not paths and not deleted:
@@ -7878,6 +7895,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         measured_carries, landed_now_set, reply.get("withheld") or {}, request.plan_path, sibling_run_id,
         dirty=dirty_now, partial=partial_now,
     )
+    if live_path_held:
+        reply["ledger_unmet"] = dict(live_path_held)
     if coverage:
         reply.update(coverage)
         if manifest is not None and isinstance(params.get("ledger_verdict"), dict):
@@ -7888,7 +7907,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 {r.id: tuple(r.writes) for r in manifest.rows}, {r.id: tuple(r.register_rows) for r in manifest.rows},
             )
             if unmet:
-                reply["ledger_unmet"] = unmet
+                reply["ledger_unmet"] = {**live_path_held, **unmet}
                 reply["exit_criterion_not_stamped"] = (
                     f"ledger rows not reported met: evidence path withheld ({', '.join(sorted(unmet))})"
                 )[:_UNDONE_CAP]

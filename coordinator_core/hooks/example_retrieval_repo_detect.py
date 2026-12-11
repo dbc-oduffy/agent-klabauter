@@ -26,24 +26,39 @@ Kill-switch: env COORDINATOR_HOOK_PROJECT_RAG_DETECT_DISABLED=1 disables.
 Example-Game-Repo dedupe: `.example-game-repo/` or `Saved/ExampleGameRepoProjectRag` found walking up
 from cwd => silent exit; the example-game-repo-specific hook owns that banner.
 
-Called IN-PROCESS by the thin DoE SessionStart stub
-(coordinator/hooks/scripts/example-retrieval-repo-detect.py), mirroring
-preuse-write-dispatch.py's direct-import shape — no IPC round trip, no
-register_op(); not a mutating op. Its only side effect is the detached refresh
-that `rag_freshness.freshness_precondition` queues for a stale or absent index
-(advisory, fail-open). An index under the settings home counts as indexed.
+`hooks.example_retrieval_repo_detect` serves the SessionStart entry: the banner, the
+freshness-verdict line, the "not connected" line, then the tier-1 nudge. Its only
+side effect is the detached refresh that `rag_freshness.freshness_precondition`
+queues for a stale or absent index (advisory, fail-open). An index under the
+settings home counts as indexed.
 
 Spec backlink: C:/coordinator-content-repo/scratch/subagent-sandbox/bash-to-python-migration/W4a-sessionstart-recipe.md § 2.8
 """
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
+
+from coordinator_core._hook_envelope import payload_of
+from coordinator_core.hooks._envelope import context_only, no_advisory
+from coordinator_core.ipc import register_op
 
 _MAX_LEVELS = 6
+_FALLBACK = "use Grep/Read"
+_CACHE_REL = Path(".coordinator-local") / "index-freshness-verdict.json"
+_CACHE_VERSION = 1
+_TIER1_TOOLS = (
+    "project_symbol_brief",
+    "project_lsp_definition",
+    "project_lsp_hover",
+    "project_code_outline",
+    "project_symbol",
+)
 
 
 def _find_marker_upward(start_dir: str, marker: str, max_levels: int = _MAX_LEVELS) -> str | None:
@@ -130,6 +145,11 @@ def _acted(pre: dict) -> str:
     return "refresh not queued"
 
 
+def _refresh_queued(banner: str) -> bool:
+    """True when the banner reports a refresh queued by this or an earlier session."""
+    return "; refresh queued" in banner or "; refresh already queued" in banner
+
+
 def detect_banner(cwd: str, *, verdict_fn=None, spawn_fn=None, marker_root=None) -> str:
     """Session-start banner. A stale or absent index queues example-retrieval-repo's refresh
     through ``rag_freshness.freshness_precondition`` and the banner states that
@@ -213,3 +233,120 @@ def detect_banner(cwd: str, *, verdict_fn=None, spawn_fn=None, marker_root=None)
         return "\n".join(lines)
 
     return base_msg
+
+
+def _age(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return f"{max(1, seconds // 60)}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+def staleness_line(cwd: str, now: Optional[float] = None) -> Optional[str]:
+    """One line from the freshness-verdict cache (verdict, reason, commits behind, cache age); None when absent or unreadable."""
+    try:
+        for candidate in (Path(cwd), *Path(cwd).parents):
+            if (candidate / ".git").exists():
+                break
+        else:
+            return None
+        data = json.loads((candidate / _CACHE_REL).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("cache_version") != _CACHE_VERSION:
+            return None
+        verdict = data.get("verdict")
+        epoch = data.get("checked_epoch")
+        if not isinstance(verdict, str) or not isinstance(epoch, (int, float)):
+            return None
+        row = data.get("row") if isinstance(data.get("row"), dict) else {}
+        parts = [f"Index freshness (example-retrieval-repo): {verdict}"]
+        if data.get("reason"):
+            parts[0] += f" ({data['reason']}"
+            behind = row.get("index_behind_head")
+            parts[0] += f", {behind} commits behind HEAD)" if isinstance(behind, int) else ")"
+        parts.append(f"checked {_age((time.time() if now is None else now) - epoch)} ago")
+        if verdict != "current":
+            parts.append(_FALLBACK)
+        return "; ".join(parts) + "."
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def example_retrieval_repo_present() -> bool:
+    """True when the example-retrieval-repo CLI is on PATH or `repos.project_rag` resolves; a probe failure reads as present."""
+    try:
+        import shutil
+
+        if shutil.which("project-rag"):
+            return True
+        from coordinator_core import machine_resolver
+
+        return bool(machine_resolver.registry_value("repos.project_rag", machine_resolver.merged_flat_registry()))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _rag_dir_present(cwd: str) -> bool:
+    """A `.project-rag` directory at or above cwd, stopping at the git root or home."""
+    try:
+        here = Path(cwd)
+        home = Path.home()
+        for d in (here, *here.parents):
+            if d == home:
+                return False
+            if (d / ".project-rag").is_dir():
+                return True
+            if (d / ".git").exists():
+                return False
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def nudge_text(cwd: str, plugin_root: Optional[str] = None) -> str:
+    """The tier-1 example-retrieval-repo nudge: one line naming the first tier-1 tool and how to load it."""
+    return f'Use example-retrieval-repo before Grep/Glob for symbols: ToolSearch("select:mcp__project-rag__{_TIER1_TOOLS[0]}").'
+
+
+def compose_session_context(cwd: str, plugin_root: Optional[str] = None) -> str:
+    """The SessionStart lines: banner, freshness line, "not connected", then the nudge when an index dir sits above cwd."""
+    lines: list = []
+    banner = None
+    try:
+        banner = detect_banner(cwd)
+    except Exception:  # noqa: BLE001
+        banner = None
+    line = staleness_line(cwd)
+    if banner:
+        if not _refresh_queued(banner):
+            lines.append(banner)
+    elif line:
+        lines.append(line)
+    if not banner and not line and not example_retrieval_repo_present():
+        lines.append("example-retrieval-repo not connected")
+    try:
+        if _rag_dir_present(cwd) and not (line and _FALLBACK in line):
+            lines.append(nudge_text(cwd, plugin_root))
+    except Exception:  # noqa: BLE001
+        pass
+    return "\n".join(lines)
+
+
+@register_op("hooks.example_retrieval_repo_detect")
+def _handler(params: dict, repo_root=None) -> dict:
+    payload = payload_of(params)
+    cwd = payload.get("cwd")
+    if not (isinstance(cwd, str) and cwd):
+        cwd = os.getcwd()
+    try:
+        from coordinator_core.warm.caller_context import resolve_caller_context
+
+        plugin_root = resolve_caller_context(payload).plugin_root
+    except Exception:  # noqa: BLE001
+        plugin_root = None
+    try:
+        context = compose_session_context(cwd, plugin_root)
+    except Exception:  # noqa: BLE001
+        context = None
+    return context_only("SessionStart", context) if context else no_advisory()

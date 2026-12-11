@@ -1,9 +1,15 @@
 """Each UE-retrieval halt kind classifies in halt_remedy_class and validates in the vendored wake-digest schema."""
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+
 import pytest
 
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
+from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit import wake_digest as wd
 
 UE_KINDS = (
@@ -95,6 +101,7 @@ def test_a_red_kind_is_mechanical_red_fix_and_not_irreversible(kind: str) -> Non
     (
         ("review_blocked-failing_test", "retest-green"),
         ("run_owned_collection_failure", "retest-green"),
+        ("mirror_busy", "mirror-slot-free"),
         ("co_tenant_wait", "co-tenant-gone"),
         ("co_tenant_dependency", "co-tenant-gone"),
         ("uncommitted_foreign_dependency", "co-tenant-gone"),
@@ -106,9 +113,17 @@ def test_a_wait_or_failing_test_kind_is_mechanical_with_a_cause_predicate(kind: 
     assert hrc.CAUSE_CLEARED[kind] == predicate
 
 
+def test_mirror_busy_is_a_mechanical_wait_that_is_not_a_zero_collected_retest() -> None:
+    assert hrc.HALT_REMEDY["mirror_busy"] == (hrc.MECHANICAL, "wait-for-mirror-slot-then-retest")
+    assert hrc.CAUSE_CLEARED["mirror_busy"] == "mirror-slot-free"
+    assert hrc.CAUSE_CLEARED["mirror_busy"] != "retest-green"
+    assert hrc.CAUSE_CLEARED["test_infra_failure"] == "retest-green"
+
+
 def test_cause_cleared_maps_only_registered_kinds_to_known_predicates() -> None:
     assert set(hrc.CAUSE_CLEARED.values()) == {
         "head-moved", "co-tenant-gone", "retest-green", "usage-window-reset", "human-answer-recorded",
+        "mirror-slot-free",
     }
     assert set(hrc.CAUSE_CLEARED) <= set(hrc.HALT_REMEDY)
     assert "review_blocked" not in hrc.CAUSE_CLEARED
@@ -141,3 +156,65 @@ def test_leg_timed_out_is_mechanical_and_cleared_by_a_green_retest() -> None:
 def test_an_unregistered_kind_is_still_refused_by_the_schema() -> None:
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by("ue_invented_kind"))) != []
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by(UE_KINDS[0], invented=1))) != []
+
+
+def _node(program: str) -> object:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    out = subprocess.run(
+        [node, "-"], input=program, capture_output=True, text=True, timeout=30, check=True, **no_console_creationflags()
+    )
+    return json.loads(out.stdout.strip())
+
+
+_MIRROR_BUSY_VERDICT = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "mirror_busy"}
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize(
+    ("cause", "kind"),
+    (("mirror_busy", "mirror_busy"), ("test_infra_failure", "test_infra_failure"), ("zero-collected", "test_infra_failure")),
+)
+def test_review_reverify_zero_run_halts_mirror_busy_only_for_the_mirror_busy_cause(cause: str, kind: str) -> None:
+    reverify = {**_MIRROR_BUSY_VERDICT, "zero_run_cause": cause}
+    halted = _node(
+        f"let _halted = null; const _runId = 'r'; const _sizingRel = null; let _reviewReverify = {json.dumps(reverify)};\n"
+        + ask_compose._review_test_infra_halt_js(None) + "\nconsole.log(JSON.stringify(_halted));\n"
+    )
+    assert halted["halted"] == kind
+    if kind == "mirror_busy":
+        assert "dispatch.paused_runs" in halted["next_action"]
+        assert ask_compose.MIRROR_BUSY_HALT == "mirror_busy"
+
+
+_TEST_RAN_DECL = (
+    f"const {ask_compose._TEST_RAN_FN} = () => {ask_compose._TEST_RAN_JS};\n"
+    f"const _selMissingPaths = {ask_compose._SELECTED_MISSING_PATHS_JS};"
+)
+
+
+def _landing_halt(test_result: dict) -> dict:
+    snippet = ask_compose._test_verdict_empty_halt_js("state/sizings/x.yaml").replace("TEST_GUARD", "_TEST_GUARD")
+    helpers, rest = snippet.split("    if (!_halted", 1)
+    body = rest.split("&& (_TEST_GUARD) && ", 1)[1]
+    program = (
+        f"{_TEST_RAN_DECL}\n{helpers}\nconst _TEST_GUARD = true;\n"
+        f"let _halted = null, _runId = 'r', _testResult = {json.dumps(test_result)};\n"
+        f"if (!_halted && (_TEST_GUARD) && {body}\nconsole.log(JSON.stringify(_halted));\n"
+    )
+    return _node(program)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize(
+    ("cause", "kind"),
+    (("mirror_busy", "mirror_busy"), ("test_infra_failure", "test_infra_failure"), ("zero-collected", "test_infra_failure")),
+)
+def test_landing_test_leg_zero_run_halts_mirror_busy_only_for_the_mirror_busy_cause(cause: str, kind: str) -> None:
+    halted = _landing_halt({"status": "error", "tests_run": 0, "zero_run_cause": cause, "sidecar_path": "a.md"})
+    assert halted["halted"] == kind
+    if kind == "mirror_busy":
+        assert "dispatch.paused_runs" in halted["next_action"]

@@ -100,7 +100,15 @@ def _write_backpointer(git_root: Path, agent_id: str, em_sid: str, resolved_suba
         handle.write(f"{agent_id}\tclaude-sonnet-5\t{resolved_subagent_type}\t1700000000\n")
 
 
-def test_list_shape_still_composes_blocks_inline_unchanged(
+def _companion_text(result: str, git_root: Path) -> str:
+    """The blocks companion file the injected pointer names; the injection itself carries no block text."""
+    prefix = "blocks_path: "
+    line = next(line for line in result.splitlines() if prefix in line)
+    rel = line[line.index(prefix) + len(prefix):].strip()
+    return (git_root / rel).read_text(encoding="utf-8")
+
+
+def test_list_shape_composes_blocks_into_the_companion_file(
     git_repo: Path, capsys: pytest.CaptureFixture
 ) -> None:
     payload = _payload(
@@ -108,7 +116,8 @@ def test_list_shape_still_composes_blocks_inline_unchanged(
     )
     result = compose_catering(payload, cwd=str(git_repo))
 
-    assert SNIPPET_A_BODY in result
+    assert SNIPPET_A_BODY not in result
+    assert SNIPPET_A_BODY in _companion_text(result, git_repo)
     stderr = capsys.readouterr().err
     assert NAMED_DISPATCH_ROW_RESOLVED_MARKER not in stderr
 
@@ -124,7 +133,8 @@ def test_mapping_shape_unnamed_dispatch_selects_row_on_agent_type(
     )
     result = compose_catering(payload, cwd=str(git_repo))
 
-    assert SNIPPET_A_BODY in result
+    assert SNIPPET_A_BODY not in result
+    assert SNIPPET_A_BODY in _companion_text(result, git_repo)
     stderr = capsys.readouterr().err
     assert NAMED_DISPATCH_ROW_RESOLVED_MARKER not in stderr
 
@@ -147,7 +157,8 @@ def test_mapping_shape_named_dispatch_resolves_via_backpointer(
     )
     result = compose_catering(payload, cwd=str(git_repo))
 
-    assert SNIPPET_A_BODY in result
+    assert SNIPPET_A_BODY not in result
+    assert SNIPPET_A_BODY in _companion_text(result, git_repo)
 
     stderr = capsys.readouterr().err
     assert stderr.count(NAMED_DISPATCH_ROW_RESOLVED_MARKER) == 1

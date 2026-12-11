@@ -2281,8 +2281,9 @@ def stage(
     # Frozen before the stage's first colliding mutation of a declared path (restore, mint, briefs):
     # a path the stage itself goes on to create reads absent here, never as its created bytes.
     preimages: dict[str, Optional[str]] = {}
+    baseline_notes: list = []
     if sizing_rel:
-        preimages = _freeze_write_preimages(root, sizing_rel, record, writes)
+        preimages = _freeze_write_preimages(root, sizing_rel, record, writes, baseline_notes)
 
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE, restore_own_delta
 
@@ -3025,7 +3026,11 @@ def stage(
         if test_targets:
             em_owed = None
     with leg("baseline"):
-        write_baseline = _stage_write_baseline(root, manifest_rows, record, run_sizing_rel, preimages=preimages)
+        write_baseline = _stage_write_baseline(
+            root, manifest_rows, record, run_sizing_rel, preimages=preimages, notes=baseline_notes
+        )
+        if baseline_notes and family_report is not None:
+            family_report["warnings"] = [*family_report.get("warnings", ()), *dict.fromkeys(baseline_notes)]
         foreign_at_baseline = _stage_foreign_at_baseline(root, record, write_baseline)
         session_adopted: list[str] = []
         if session_id and foreign_at_baseline and not _stage_inherits_baseline(root, record):
@@ -3722,7 +3727,7 @@ def _baselined_write_paths(root: Path, rows: Sequence[ManifestRow]) -> list[str]
 
 
 def _freeze_write_preimages(
-    root: Path, sizing_rel: Optional[str], record: Optional[Path], paths: Sequence[str]
+    root: Path, sizing_rel: Optional[str], record: Optional[Path], paths: Sequence[str], notes: Optional[list] = None
 ) -> dict[str, Optional[str]]:
     """The declared file-write paths' pre-mutation view (`write_baseline.stage_preimages`), frozen
     before the stage's first colliding mutation of them: a stage-owned creation after the freeze
@@ -3735,13 +3740,13 @@ def _freeze_write_preimages(
     if not file_paths:
         return {}
     return _write_baseline.stage_preimages(
-        root, _dedupe_preserve_order(file_paths), sizing_rel, record.name if record is not None else ""
+        root, _dedupe_preserve_order(file_paths), sizing_rel, record.name if record is not None else "", notes
     )
 
 
 def _stage_write_baseline(
     root: Path, rows: Sequence[ManifestRow], record: Optional[Path] = None, sizing_rel: Optional[str] = None,
-    preimages: Optional[Mapping[str, Optional[str]]] = None,
+    preimages: Optional[Mapping[str, Optional[str]]] = None, notes: Optional[list] = None,
 ) -> dict:
     """Fingerprint every non-adopting row's declared file write (absent -> None); directories and globs are skipped.
     Spawn-free; runs at stage, before any executor.
@@ -3782,7 +3787,7 @@ def _stage_write_baseline(
         rest = [p for p in missing if p not in fresh]
         if rest:
             fresh.update(_write_baseline.exclude_halted_withheld(
-                root, _write_baseline.capture(root, rest), sizing_rel, record.name if record is not None else ""
+                root, _write_baseline.capture(root, rest), sizing_rel, record.name if record is not None else "", notes
             ))
     return {p: prior[p] if p in prior else fresh[p] for p in wanted if p in prior or p in fresh}
 

@@ -973,6 +973,8 @@ INFLIGHT_AGE_BOUND_S = 900  # sized above a Codex turn gap; the doctor's undrain
 HOLD_BOUND_S = 120  # how long a held message waits before the mid-turn steer attempt
 AGED_OUTCOME = "inflight-aged-undelivered"
 LATE_OUTCOME = "queued-late-after-timeout"
+HANDED_ON_SEND = "handed-on-send"
+BOX_HISTORY_BOUND = UNDELIVERED_BOUND = 20  # resend store, reported undelivered ids and aged-while-sending ids each keep this many
 STRANDED_REPLY = "[unimatrix-peer-codex] queued item stranded"  # unimatrix-peer-codex.py STRANDED
 NOT_HANDED_PREFIXES = ("[unimatrix-peer-agy] not handed off", "not handed off:",
                        # external-constraint: a peer on an older build still refuses with these prefixes
@@ -1825,6 +1827,8 @@ class Router:
         self.ready_seconds = ready_seconds
         self.locks = {n: asyncio.Lock() for n in self.peers}
         self.outbox = {}  # Codex peer name -> {"inflight": item|None, "held": [msg], "failed": [msg id], "p": peer row}
+        self._handed = {}  # msg id -> (peer, msg) handed on a send whose reply is not yet written
+        self.undelivered = {}  # msg id -> {"sender","to","text","sent_at","outcome","reported","resent","landed"}; bounded, the resend store
         self.ctl = endpoint_path(ROUTER_ENDPOINT_SEED, self.endpoint_dir)
         self.log_path = os.path.join(self.state_dir, "unimatrix-peer-router.log")
         self.faces = {}  # peer name -> hosted registration
@@ -2980,21 +2984,167 @@ class Router:
         finally:
             self.inflight -= 1
 
-    async def _serve_ctl(self, reader, writer):
+    async def _serve_ctl(self, reader, writer) -> None:
         try:
             line = await reader.readline()
             resp = await self._dispatch(json.loads(line)) if line.strip() else {"ok": True}
         except (ValueError, OSError) as e:
             resp = {"ok": False, "error": f"bad request: {e}"}
+        written = False
         try:
             writer.write((json.dumps(resp) + "\n").encode())
             await writer.drain()
+            written = True
         except OSError:
             pass
         finally:
             writer.close()
+            if not written:
+                self._reply_unwritten(resp)
+            elif isinstance(resp, dict):
+                for i in resp.get("held_for_you_ids") or []:
+                    self._handed.pop(i, None)
+
+    def _reply_unwritten(self, resp) -> None:
+        """A send reply that never reached its client: the messages it handed on send become undelivered (outcome `failed`) and the undelivered ids it reported are reported again on the next reply."""
+        if not isinstance(resp, dict):
+            return
+        handed = [self._handed.pop(i) for i in resp.get("held_for_you_ids") or [] if i in self._handed]
+        for name in {n for n, _m in handed}:
+            self._record_undelivered(name, [m for n, m in handed if n == name], "failed")
+        for mid in resp.get("undelivered") or {}:
+            if mid in self.undelivered:
+                self.undelivered[mid]["reported"] = False
 
     async def _dispatch(self, req) -> dict:
+        """`_dispatch_folded`; a send reply also carries what the sender's own Codex outbox held and any undelivered report."""
+        resp = await self._dispatch_folded(req)
+        if isinstance(req, dict) and req.get("op") == "send" and isinstance(resp, dict):
+            self._annotate_send(req, resp)
+        return resp
+
+    def _sender_names(self, req) -> list:
+        """The roster names a send/resend request's sender answers to: the router peer owning `as_target`, then `as`, then `as_session`."""
+        names = []
+        target = req.get("as_target")
+        if isinstance(target, str) and target:
+            hits = [n for n, row in self.peers.items() if row.get("target") == target]
+            live = [n for n in hits if n not in self.superseded] or hits
+            if live:
+                names.append(live[-1])
+        names += [v for v in (req.get("as"), req.get("as_session")) if isinstance(v, str) and v and v not in names]
+        return names
+
+    def _annotate_send(self, req, resp) -> None:
+        """Hand every message held for the sending Codex peer back in `resp` (held_for_you, held_for_you_ids), and attach the sender's unreported undelivered ids.
+
+        invariant: held messages leave box["held"] and their `flushed` event is set before the reply returns, so a message is never handed twice; an inflight item is never touched."""
+        names = self._sender_names(req)
+        now = time.time()
+        for name in names:
+            box = self.outbox.get(name)
+            if box is None or (self.peers.get(name) or {}).get("vendor") != "codex":
+                continue
+            box["last_send_at"] = now
+            held = sorted(box["held"], key=lambda m: m["received"])
+            if not held:
+                break
+            box["held"] = []
+            for m in held:
+                if "flushed" in m:
+                    m["flushed"].set()
+                self.log("HANDED-ON-SEND", name, m["id"], f"latency_s={now - m['received']:.1f}")
+            ids = [m["id"] for m in held]
+            self._handed.update({m["id"]: (name, m) for m in held})
+            self._journal_codex(name, ids, "injected", {i: {"outcome": HANDED_ON_SEND} for i in ids})
+            box.pop("aged_while_sending", None)
+            box.pop("aged_while_sending_at", None)
+            resp["held_for_you"] = self._coalesce(held)
+            resp["held_for_you_ids"] = ids
+            break
+        reports = {}
+        for mid, ent in self.undelivered.items():
+            if ent["sender"] in names and not ent["reported"] and not ent["landed"]:
+                ent["reported"] = True
+                reports[mid] = {"to": ent["to"], "sent_at": ent["sent_at"], "outcome": ent["outcome"]}
+        if reports:
+            resp["undelivered"] = reports
+
+    def _record_undelivered(self, peer, msgs, outcome) -> None:
+        """Keep each of `msgs`' sender, text and send time in the resend store (bounded) so its sender is told it was undelivered and can re-send it.
+
+        invariant: an entry already re-sent is never overwritten, so one id is re-sent at most once."""
+        for m in msgs:
+            if (self.undelivered.get(m["id"]) or {}).get("resent"):
+                continue
+            self.undelivered.pop(m["id"], None)
+            self.undelivered[m["id"]] = {"sender": m["sender"], "to": peer, "text": m["text"], "sent_at": m["received"],
+                                         "outcome": outcome, "reported": False, "resent": False, "landed": False}
+            self.log("UNDELIVERED-RECORDED", peer, m["id"], f"from={m['sender']}", f"outcome={outcome}")
+        for sender in {m["sender"] for m in msgs}:
+            mine = [i for i, e in self.undelivered.items() if e["sender"] == sender]
+            for i in mine[:max(0, len(mine) - UNDELIVERED_BOUND)]:
+                gone = self.undelivered.pop(i)
+                if not gone["reported"]:
+                    self.log("UNDELIVERED-EVICTED", gone["to"], i, f"from={sender}")
+
+    async def _resend(self, req) -> dict:
+        """Op resend: re-enter `turn()` once with the kept text of an undelivered id; refuses an unknown or already re-sent id, a `from` that is not its original sender, and an id whose echo landed."""
+        mid = req.get("id")
+        ent = self.undelivered.get(mid) if isinstance(mid, str) else None
+        if ent is None:
+            return {"ok": False, "error": f"no undelivered message {mid!r} to re-send (unknown or expired)"}
+        if ent["sender"] not in self._sender_names({**req, "as": req.get("from")}):
+            return {"ok": False, "error": f"{mid} was sent by {ent['sender']}; only its original sender can re-send it"}
+        if ent["landed"]:
+            return {"ok": False, "error": f"{mid} already landed: its echo arrived after it was reported"}
+        if ent["resent"]:
+            return {"ok": False, "error": f"{mid} was already re-sent"}
+        peer = ent["to"]
+        if peer not in self.peers or self.peer_stale(peer):
+            return {"ok": False, "error": f"{peer} is not a live peer to re-send to"}
+        ent["resent"] = True
+        reply = await self.turn(peer, ent["text"], source_name=ent["sender"], msg_id=mid,
+                                **({"on_reply": self._log_final_answer_dropped(peer, ent["sender"])}
+                                   if self.peers[peer]["vendor"] == "codex" else {}))
+        if not_handed(reply):
+            ent["resent"] = False
+            return {"ok": False, "error": str(reply).strip()}
+        out = {"ok": True, "resent": mid, "to": peer}
+        if reply == HELD_REPLY:
+            out.update({"held": True, **self.codex_pending(peer)})
+        elif isinstance(reply, dict):
+            out.update({k: v for k, v in reply.items() if k in ("injected", "queued", "steered", "msg_id")})
+        return out
+
+    def _roster_failures(self) -> list:
+        """The current remote roster-failure records (`read_roster_failures`); [] when none stand or the read fails."""
+        try:
+            return [r for r in _roster().read_roster_failures() if isinstance(r, dict) and isinstance(r.get("box"), str)]
+        except Exception as exc:  # noqa: BLE001 - a roster-state read never turns a miss into a fault
+            self.log("ROSTER-STATE-READ-FAILED", type(exc).__name__, exc)
+            return []
+
+    @staticmethod
+    def _failure_text(rec) -> str:
+        """`roster of <box> failed (verb=<verb> rc=<rc>: <reason>)` for one roster-failure record."""
+        reason = f": {rec['reason']}" if rec.get("reason") else ""
+        return f"roster of {rec['box']} failed (verb={rec.get('verb') or 'roster'} rc={rec.get('rc')}{reason})"
+
+    def _named_roster_failure(self, to, resp, failures) -> "dict | None":
+        """The miss reply for a suffixed `to` whose box has a roster-failure record, naming that failure with no `same_stem`; None otherwise."""
+        label = to.partition(".")[2]
+        if not failures or not label:
+            return None
+        typed_box = _contract().box_id(label)
+        for rec in failures:
+            if rec["box"] == typed_box:
+                out = {k: v for k, v in resp.items() if k != "same_stem"}
+                out["error"] = f"{self._failure_text(rec)}; {to} cannot be resolved until it recovers"
+                return out
+        return None
+
+    async def _dispatch_folded(self, req) -> dict:
         """`_dispatch_once`, then for a send that found no row at all: retry once under the one live name
         that equals the address ignoring case, refuse several, or answer the live names sharing its stem."""
         try:
@@ -3009,12 +3159,25 @@ class Router:
         to = req.get("to")
         if not isinstance(to, str) or not to:
             return resp
+        failures = self._roster_failures()
+        named = self._named_roster_failure(to, resp, failures)
+        if named is not None:
+            return named
         try:
-            candidates, names, route = await asyncio.to_thread(self._fold_inputs, str(req.get("as") or "cli"))
+            candidates, names, route, boxes = await asyncio.to_thread(self._fold_inputs, str(req.get("as") or "cli"), True)
             addressing = _core_module("addressing")
-            canonical, matches = addressing.fold_unique(to, candidates, own_box=_contract().local_box())
+            own_box = _contract().local_box()
+            canonical, matches = addressing.fold_unique(to, candidates, own_box=own_box)
             if canonical is None and not matches:
-                return {**resp, "same_stem": addressing.sharing_stem(to, names)}
+                stems = addressing.sharing_stem(to, names, own_box=own_box, boxes=boxes)
+                if failures:
+                    failed = {rec["box"] for rec in failures}
+                    stems = [n for n in stems if "." not in n or _contract().box_id(n.partition(".")[2]) not in failed]
+                if failures and "." not in to:
+                    resp = {**resp, "error": str(resp.get("error") or f"no session is registered under the name {to!r}")
+                            + "".join(f"; roster failed for {r['box']} (verb={r.get('verb') or 'roster'} rc={r.get('rc')})"
+                                      for r in failures)}
+                return {**resp, "same_stem": stems}
         except Exception as exc:  # noqa: BLE001 - the fold never turns a miss into a fault
             self.log("NAME-FOLD-FAILED", to, type(exc).__name__, exc)
             return resp
@@ -3028,7 +3191,8 @@ class Router:
         folded = await self._dispatch_once({**req, "to": canonical})
         return {**folded, "resolved_to": canonical} if isinstance(folded, dict) else folded
 
-    def _fold_inputs(self, sender) -> tuple:
+    def _fold_inputs(self, sender, with_boxes=False) -> tuple:
+        """(candidates, listed names, route), plus a name -> box map when `with_boxes`; `route` maps a folded address to the name `_dispatch_once` takes."""
         roster, contract = _roster(), _contract()
         candidates = []
         for name, peer in self.peers.items():
@@ -3047,15 +3211,20 @@ class Router:
                     for r in live]
         local, route = contract.local_box(), {}
         for row, (_, owner) in zip(live, _collapse_owners(carriers)):
-            addresses = [*contract.mirror_addresses(row), *contract.projected_addresses(row), *_box_id_aliases(row),
+            box_aliases = _box_id_aliases(row)
+            addresses = [*contract.mirror_addresses(row), *contract.projected_addresses(row), *box_aliases,
                          *_projection_alias(row)]
+            route.update({alias: row["name"] for alias in box_aliases if alias != row["name"]})
             if not any(row.get(k) for k in _MIRROR_MARKERS):
                 route[f"{row['name']}.{local}"] = row["name"]
                 addresses.append(f"{row['name']}.{local}")
             for address in addresses:
                 if isinstance(address, str) and address not in self.peers and address not in self.transport_sources:
                     candidates.append((address, owner, address))
-        return candidates, self.roster_rows(sender, snapshot=self._external_session_snapshot(rows))[0], route
+        listed, listed_rows = self.roster_rows(sender, snapshot=self._external_session_snapshot(rows))
+        if with_boxes:
+            return candidates, listed, route, {r["name"]: r.get("box") for r in listed_rows if r.get("box")}
+        return candidates, listed, route
 
     def _codex_seat_face(self, session_id) -> dict:
         """The one live router-owned Codex face whose registered native target is `session_id`, as the
@@ -3175,6 +3344,7 @@ class Router:
                             for name, peer in listed.items()})
             return {"ok": True, "peers": sorted(listed), "reachable": reachable, "sessions": sessions,
                     "details": details, "ready": ready, "agents": agents,
+                    "roster_errors": self._roster_failures(),
                     "codex_pending": {n: self.codex_pending(n) for n, p in listed.items()
                                       if p.get("vendor") == "codex"}}
         if op == "send":
@@ -3343,6 +3513,8 @@ class Router:
                 self.log("FINAL-ANSWER-NOT-FORWARDED", peer, "->", sender)
                 return {"ok": True, "written": True}
             return {"ok": True, "reply": _contract().label(peer, reply)}
+        if op == "resend":
+            return await self._resend(req)
         if op == "rotate":
             peer = req.get("peer")
             if not isinstance(peer, str) or peer not in self.peers:
@@ -3537,6 +3709,10 @@ class Router:
             out["outcomes"] = dict(box["outcomes"])
         if box.get("late_latency_s"):
             out["late_latency_s"] = dict(box["late_latency_s"])
+        fresh = time.time() - box.get("aged_while_sending_at", 0.0) <= INFLIGHT_AGE_BOUND_S
+        if box.get("aged_while_sending") and fresh and box.get("last_send_at"):
+            out["aged_while_sending"] = {"ids": list(box["aged_while_sending"]),
+                                         "last_send_age_s": round(time.time() - box["last_send_at"], 1)}
         bounds = [m["deliver_by"] for m in box.get("held", []) if "deliver_by" in m]
         if bounds:
             by = max(bounds)
@@ -3613,8 +3789,17 @@ class Router:
         self.log("INFLIGHT-AGED", peer, ",".join(ids), f"age_s={time.time() - item['received']:.1f}",
                  f"bound_s={INFLIGHT_AGE_BOUND_S}", f"outcome={AGED_OUTCOME}")
         box["outcomes"] = {**box.get("outcomes", {}), **{i: AGED_OUTCOME for i in ids}}
-        box["outcomes"] = dict(list(box["outcomes"].items())[-20:])
+        box["outcomes"] = dict(list(box["outcomes"].items())[-BOX_HISTORY_BOUND:])
         self._journal_codex(peer, ids, "held", {i: {"outcome": AGED_OUTCOME} for i in ids})
+        self._record_undelivered(peer, item["msgs"], AGED_OUTCOME)
+        if time.time() - box.get("aged_while_sending_at", 0.0) > INFLIGHT_AGE_BOUND_S:
+            box.pop("aged_while_sending", None)
+        sent = box.get("last_send_at")
+        if sent:
+            after = [m["id"] for m in item["msgs"] if sent > m["received"]]
+            if after:
+                box["aged_while_sending"] = ([*box.get("aged_while_sending", []), *after])[-UNDELIVERED_BOUND:]
+                box["aged_while_sending_at"] = time.time()
         if box["inflight"] is item:
             box["inflight"] = None
 
@@ -3703,6 +3888,9 @@ class Router:
         item["echoed"] = True
         now = time.time()
         ids = [m["id"] for m in item["msgs"]]
+        for i in ids:
+            if i in self.undelivered:
+                self.undelivered[i]["landed"] = True
         aged = self._reconcile_late(peer, box, item, now)
         written = self._journal_codex(peer, ids, "injected", self._client_witness(item, ids, aged or None))
         signal = item.get("signal")
@@ -3731,7 +3919,7 @@ class Router:
         box["outcomes"] = {**box["outcomes"], **{i: LATE_OUTCOME for i in ids}}
         box["failed"] = [i for i in box["failed"] if i not in ids]
         lat = {**box.get("late_latency_s", {}), **{m["id"]: round(now - m["received"], 1) for m in late}}
-        box["late_latency_s"] = dict(list(lat.items())[-20:])
+        box["late_latency_s"] = dict(list(lat.items())[-BOX_HISTORY_BOUND:])
         self.log("LATE-ECHO", peer, ",".join(ids), f"outcome={LATE_OUTCOME}",
                  f"latency_s={max(now - m['received'] for m in late):.1f}")
         return {i: {"outcome": LATE_OUTCOME, "late_latency_s": lat[i]} for i in ids}
@@ -3778,10 +3966,12 @@ class Router:
                 reply = await self.adapters["codex"](p, item["text"])
                 if reply == STRANDED_REPLY and not item["echoed"]:
                     self.log("STRAND-FAILED", peer, ",".join(ids))
-                    box["failed"] = (box["failed"] + ids)[-20:]
+                    box["failed"] = (box["failed"] + ids)[-BOX_HISTORY_BOUND:]
+                    self._record_undelivered(peer, item["msgs"], "failed")
                     await self._journal_codex_wait(peer, ids, "failed")
                     return "not handed off: queued item stranded twice and was not handed to the session"
             if not_handed(reply):
+                self._record_undelivered(peer, item["msgs"], "failed")
                 await self._journal_codex_wait(peer, ids, "failed")
             elif str(reply).strip() not in (*NO_REPLY_MARKERS, STRANDED_REPLY, HELD_REPLY):
                 late = {i: {"outcome": LATE_OUTCOME, "late_latency_s": box["late_latency_s"][i]}
@@ -3791,6 +3981,7 @@ class Router:
                 await self._journal_flush()
             return reply
         except Exception:
+            self._record_undelivered(peer, item["msgs"], "failed")
             await self._journal_codex_wait(peer, ids, "failed")
             raise
         finally:
@@ -3799,7 +3990,7 @@ class Router:
                 self._flush_held(peer)
 
     async def turn(self, peer, text, addressed=None, deliver_only=False, source_name=None, *, daemon_address=False,
-                   on_reply=None) -> str:
+                   on_reply=None, msg_id=None) -> str:
         """One adapter turn for `peer` under its lock; a failure becomes the reply text.
 
         `addressed`, when given, collects the names the peer sent to by its own addressed send
@@ -3846,7 +4037,7 @@ class Router:
                     if deliver_only:
                         p["deliver_only"] = True
                 if p["vendor"] == "codex":
-                    msg_id = uuid.uuid4().hex[:12]
+                    msg_id = msg_id or uuid.uuid4().hex[:12]
                     named = re.match(r"(?:\[Unimatrix sender role: [^\]\n]*\]\n)?\[([^\]\n]+)\] ", text)
                     msg = {"id": msg_id, "sender": named.group(1) if named else "unknown",
                            "received": time.time(), "text": text}

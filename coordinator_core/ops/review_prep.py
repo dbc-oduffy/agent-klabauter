@@ -54,6 +54,11 @@ whose every declared path is an indexed file with no worktree change made no edi
 adopts none: dirt elsewhere is a peer's. The reply also carries ``negative_space``: declared paths the run
 never touched (its recorded touches and the stage marker say so), its own list beside ``undeclared_edits``.
 
+``bind_run_id`` (with explicit ``paths``, never with ``run_id`` or ``leg``) binds frozen slices to a halted run:
+``review_prep_bind.check_bind`` refuses a path outside the run's declared writes and witnessed add_writes, the
+slices freeze under ``run_prep_slice_prefix(bind_run_id, base)`` and ``frozen-bind.json`` is written beside the
+run record. ``bind_run_id`` with ``regenerate: true`` delegates to ``review_prep_bind.regenerate`` and freezes nothing.
+
 Optional ``group_index`` / ``group_count`` (both or neither) narrow the reply's ``slices`` to the
 one contiguous balanced group at ``group_index`` of ``min(slices, group_count)`` groups, the split
 ``execute_review._GROUP_SLICES_JS`` applies; every other field is the whole-run reply. Without
@@ -967,6 +972,7 @@ def review_prep(
             basis="range" if head else "worktree",
             run_base_sha=base,
             excluded=excluded,
+            verdict=NO_REVIEWABLE_PATHS_VERDICT,
             error=None,
         )
         return _for_group(zero, group_index, group_count)
@@ -981,6 +987,7 @@ def review_prep(
             excluded=excluded,
             peer_held=peer_held,
             review_skip={"kind": "records-only", "paths": list(paths)},
+            verdict=NO_REVIEWABLE_PATHS_VERDICT,
             error=None,
         )
         return _for_group(skip, group_index, group_count)
@@ -1020,6 +1027,7 @@ def review_prep(
                 basis="range" if head else "worktree",
                 run_base_sha=base,
                 excluded=excluded,
+                verdict=NO_REVIEWABLE_PATHS_VERDICT,
                 error=None,
                 foreign_unparseable=foreign_unparseable,
             )
@@ -1572,6 +1580,9 @@ def _view_hashes(own: Optional[Mapping[str, bytes]]) -> Dict[str, str]:
 #: Verdict and ``review_skip.kind`` of a clean derive that finds no own delta for any declared path.
 EMPTY_DIFF_VERDICT = "empty-diff"
 
+#: Verdict of a reply with no path left to review (no paths, or only run records): never a null verdict.
+NO_REVIEWABLE_PATHS_VERDICT = "no-reviewable-paths"
+
 #: ``OwnDelta.reason`` prefix of a path with no journal, baseline or new-file evidence: no own writes.
 _NO_OWN_WRITES_REASON = "the path is neither new in the run, journaled, nor in its write baseline"
 
@@ -1861,7 +1872,7 @@ def _write_sidecar(
         "peer_held": result.get("peer_held", []),
         "undeclared_edits": result.get("undeclared_edits", []),
         "shared_hunks": result.get("shared_hunks", []),
-        "touched_no_delta": result.get("touched_no_delta", []),
+        **({"touched_no_delta": result["touched_no_delta"]} if result.get("touched_no_delta") else {}),
         "own_views": result.get("own_views", {}),
         "head": head or None,
         "paths": paths,
@@ -2193,13 +2204,26 @@ class MeasuredOverflow(ValueError):
     """The run measured more undeclared paths than ``MAX_ADOPTED_UNDECLARED``; the message names them."""
 
 
+def _own_coordination_artifacts(repo_root: Path, run_id: str) -> frozenset:
+    """The run's own sizing, handoff, plan and plan evidence sidecar (repo-relative, posix), resolved from its
+    record; empty when the record cannot be read, so an unresolvable lookup exempts nothing."""
+    try:
+        from coordinator_core.ops.dispatch_emit import run_artifact_ownership as rao
+
+        owned = rao.own_artifact_paths(repo_root, run_id)
+        return frozenset(owned.sizings | owned.plan_docs | owned.plan_evidence | rao._handoff_docs(set(owned.sizings)))
+    except Exception:  # noqa: BLE001 -- no verified own record: nothing is exempted
+        return frozenset()
+
+
 def stale_pins(
     repo_root: Path, run_id: str, base: str, pinned: Sequence[str], session_id: str = "", held: Optional[Mapping[str, Sequence[str]]] = None
 ) -> Tuple[List[str], str]:
     """``(stale, status)`` for the declared ``pinned`` paths against the run's own delta. The delta is
     ``measured_rev.touched_paths`` plus (with a stage snapshot) ``run_touched_paths``. A pinned path
     outside it whose bytes differ from its blob at ``base`` (EOL-folded) is stale: a foreign run moved
-    it, so each entry reads ``path`` or ``path (held by <sessions>)``. ``status`` is
+    it, so each entry reads ``path`` or ``path (held by <sessions>)``. A path in ``held`` is compared at its
+    ``HEAD`` blob, not its tree bytes: a live peer's uncommitted hunks are not another run's drift. ``status`` is
     ``no-measured-delta`` (pins unchanged, nothing checked) when the run has no readable measured
     record, ``measured-delta-only`` when the stage snapshot was unreadable so the delta is the measured
     record alone, else ``reconciled`` (also when the run has no stage snapshot, in which case the delta is
@@ -2219,7 +2243,8 @@ def stale_pins(
             delta |= set(run_touched_paths(repo_root, run_id, session_id, marker))
     except ValueError:
         status = "measured-delta-only"
-    outside = [q for q in (str(p).replace("\\", "/") for p in pinned) if q not in delta]
+    own = _own_coordination_artifacts(repo_root, run_id)
+    outside = [q for q in (str(p).replace("\\", "/") for p in pinned) if q not in delta and q not in own]
     if not outside:
         return [], status
     tree_bytes = {p: _read_or_none(repo_root / p) for p in outside}
@@ -2230,9 +2255,14 @@ def stale_pins(
     def fold(data: Optional[bytes]) -> Optional[str]:
         return None if data is None else eol_folded_sha256(data)
 
+    compared = dict(tree_bytes)
+    held_outside = [p for p in outside if (held or {}).get(p)]
+    head = git_state.head_sha(repo_root) if held_outside else None
+    if head:
+        compared.update(_range_blob_bytes(repo_root, head, {p: tree_bytes[p] for p in held_outside}))
     stale = []
     for p in outside:
-        if fold(tree_bytes[p]) != fold(base_bytes.get(p)):
+        if fold(compared[p]) != fold(base_bytes.get(p)):
             owners = list((held or {}).get(p) or [])
             stale.append(f"{p} (held by {', '.join(owners)})" if owners else p)
     return stale, status
@@ -2350,6 +2380,33 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     paths = params.get("paths")
     run_id = params.get("run_id")
     leg = params.get("leg")
+    bind_run_id = params.get("bind_run_id")
+    bind_added: List[str] = []
+    if bind_run_id is not None:
+        if run_id is not None or leg is not None:
+            return _fail("review.prep bind_run_id takes no run_id or leg")
+        if not isinstance(bind_run_id, str) or not bind_run_id:
+            return _fail("review.prep bind_run_id must be a non-empty string")
+        from coordinator_core.ops import review_prep_bind
+
+        if params.get("regenerate"):
+            return review_prep_bind.regenerate(repo_root, bind_run_id)
+        if not isinstance(paths, list) or not paths:
+            return _fail("review.prep bind_run_id requires params.paths as a non-empty list")
+        if not _SHA_RE.match(str(params.get("base") or "")):
+            return _fail("base must be a lowercase commit sha")
+        checked = review_prep_bind.check_bind(repo_root, bind_run_id, paths)
+        if not checked["ok"]:
+            return _fail(str(checked["refusal"]))
+        paths = checked["paths"]
+        from coordinator_core.ops.dispatch_emit import ask_contract, halted_withheld_index
+
+        bind_record_dir = ask_contract.record_dir(repo_root, bind_run_id)
+        declared = set(halted_withheld_index._manifest_declared(bind_record_dir))
+        witnessed = set(review_prep_bind._witnessed_add_writes(bind_record_dir))
+        bind_added = [
+            p for p in paths if p in witnessed and not review_prep_bind._within(p, declared)
+        ]
     if run_id is not None:
         if paths is not None:
             return _fail("review.prep takes exactly one of paths or run_id")
@@ -2411,6 +2468,11 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             )
         if stale:
             return _fail("review.prep refused: stale-pin: " + "; ".join(stale))
+    elif bind_run_id is not None:
+        from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+
+        pin_reconcile = ""
+        slice_prefix = run_prep_slice_prefix(bind_run_id, base)
     else:
         pin_reconcile = ""
         slice_prefix = str(params.get("slice_prefix") or "")
@@ -2475,7 +2537,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             session_id=str(params.get("session_id") or ""),
             group_index=group_index,
             group_count=group_count,
-            run_id=run_id,
+            run_id=run_id or (bind_run_id or ""),
             live_runs=live_runs,
             undeclared_edits=undeclared,
             peer_held=list(held_by_peer),
@@ -2500,4 +2562,22 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         reply = {**reply, "pin_reconcile": pin_reconcile}
     if halted_foreign and not reply.get("error"):
         reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign})}
+    if bind_run_id is not None and not reply.get("error"):
+        reply = _record_bind(repo_root, bind_run_id, base, slice_prefix, paths, bind_added, reply)
     return reply
+
+
+def _record_bind(
+    repo_root: Path, bind_run_id: str, base: str, slice_prefix: str, paths: Sequence, added: Sequence[str], reply: dict
+) -> dict:
+    """Write the run's ``frozen-bind.json`` for a successful bind prep, naming the reply's pre-review manifest."""
+    from coordinator_core.ops import review_prep_bind
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    record_dir = ask_contract.record_dir(repo_root, bind_run_id)
+    target = review_prep_bind.record_bind(record_dir, base, slice_prefix, [str(p) for p in paths], added)
+    manifest = reply.get("pre_review_manifest")
+    if isinstance(manifest, str) and manifest:
+        bind = json.loads(target.read_text(encoding="utf-8"))
+        atomic_write_bytes(target, (json.dumps({**bind, "pre_review_manifest": manifest}, indent=2) + "\n").encode("utf-8"))
+    return {**reply, "bind_record": _rel(target, repo_root)}

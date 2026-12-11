@@ -166,15 +166,34 @@ def test_already_stamped_message_is_not_stamped_twice(monkeypatch, tmp_path):
 def test_unresolvable_sender_leaves_message_unchanged(monkeypatch, tmp_path):
     _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path)
-    assert hook.check(_send("not-in-roster")) is None
+    env = hook.check(_send("not-in-roster"))
+    assert "updatedInput" not in env["hookSpecificOutput"]
     assert hook.check(_send("")) is None
     assert hook.check({**_send("sid-0"), "session_id": None}) is None
+
+
+def test_successful_stamp_emits_no_advisory(monkeypatch, tmp_path):
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
+    _stamp_env(monkeypatch, tmp_path)
+    out = hook.check(_send("sid-0"))["hookSpecificOutput"]
+    assert "SENDER STAMPED" not in json.dumps(out)
+    assert not out.get("additionalContext")
+
+
+def test_failed_stamp_emits_exactly_one_advisory_line(monkeypatch, tmp_path):
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
+    _stamp_env(monkeypatch, tmp_path)
+    ctx = hook.check(_send("not-in-roster"))["hookSpecificOutput"]["additionalContext"]
+    assert ctx.count("SENDER STAMP FAILED") == 1 and "\n" not in ctx.strip()
+    assert "SENDER STAMPED" not in ctx
 
 
 def test_empty_box_leaves_message_unchanged(monkeypatch, tmp_path):
     _roster(monkeypatch, "agent-klabauter-a1")
     _stamp_env(monkeypatch, tmp_path, local="")
-    assert hook.check(_send("sid-0")) is None
+    env = hook.check(_send("sid-0"))
+    assert "updatedInput" not in env["hookSpecificOutput"]
+    assert "SENDER STAMP FAILED" in env["hookSpecificOutput"]["additionalContext"]
 
 
 def test_stamp_composes_with_near_miss_mapping(monkeypatch, tmp_path):

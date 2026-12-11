@@ -40,8 +40,9 @@ tripping the version guard, and rc=1 was read as "key absent"). Codes:
   2  — operational failure (Python < 3.11 version guard, malformed TOML)
   3  — require: key not set; a typed refusal, never a fallback
   4  — timeout: a read or child outlived the deadline; never an absence
-The write commands (set / array-*) have no "absent" concept; they keep the
-simpler 0 = success / non-zero = refused-or-failed convention.
+The write commands (set / array-* / replace) have no "absent" concept; they keep the
+simpler 0 = success / non-zero = refused-or-failed convention. `replace` also exits
+5 when its --expect-sha256 no longer matches the target (stale: re-read and retry).
 
 Negative-spec: env does NOT outrank registry layers (the Director of Engineering F1 inversion).
 Negative-spec: missing .local files are not errors — treated as empty.
@@ -64,6 +65,7 @@ from __future__ import annotations
 import sys
 import os
 import contextlib
+import hashlib
 import json
 import argparse
 import re
@@ -81,6 +83,7 @@ EXIT_NOT_FOUND = 1
 EXIT_OPERATIONAL = 2
 EXIT_KEY_REQUIRED = 3
 EXIT_TIMEOUT = 4
+EXIT_STALE = 5
 
 # Hard requirement: fail loud on Python < 3.11 rather than silently degrade.
 # coordinator requires Python 3.11+ for TOML parsing via stdlib tomllib.
@@ -2252,24 +2255,101 @@ def _restore_line_endings(old_bytes: bytes, new_content: str) -> bytes:
     return "".join(out).encode("utf-8")
 
 
-def _write_registry_file(target_path: str, new_content: str, is_new: bool) -> int:
+def _leaf_keys(data: dict, _prefix: str = "") -> set[str]:
+    """Dotted paths of every non-table value in a parsed TOML document."""
+    out: set[str] = set()
+    for k, v in data.items():
+        full = f"{_prefix}{k}"
+        if isinstance(v, dict):
+            out |= _leaf_keys(v, f"{full}.")
+        else:
+            out.add(full)
+    return out
+
+
+def _lost_keys(old_text: str, new_content: str, removes: tuple[str, ...]) -> list[str]:
+    """Keys the old document held that the new one lacks, minus the declared removals.
+
+    Raises tomllib.TOMLDecodeError when new_content is not TOML. An unparseable old
+    document yields no lost keys: there is nothing structured to preserve.
+    """
+    new_keys = _leaf_keys(tomllib.loads(new_content))
+    try:
+        old_keys = _leaf_keys(tomllib.loads(old_text))
+    except tomllib.TOMLDecodeError:
+        return []
+    return sorted(
+        k for k in old_keys - new_keys
+        if not any(k == r or k.startswith(r + ".") for r in removes)
+    )
+
+
+def _fsync_dir(path: str) -> None:
+    """Flush a directory entry to disk on POSIX; best effort, a no-op on Windows."""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_registry_file(
+    target_path: str, new_content: str, is_new: bool, removes: tuple[str, ...] = (),
+) -> int:
+    """Durably replace target_path with new_content; the original survives any failure.
+
+    Refuses (returns 1, file untouched) content that is not TOML or that lacks a key the
+    on-disk file holds, except keys named in `removes` (a key or a table prefix the calling
+    verb deletes on purpose). The temp file is fsynced before the replace and, on POSIX, the
+    directory after it.
+    """
     tmp_path = target_path + f".tmp.{os.getpid()}"
     try:
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
         payload = new_content.encode("utf-8")
         if not is_new:
             try:
-                payload = _restore_line_endings(_read_bytes_shared(target_path), new_content)
-            except (OSError, UnicodeDecodeError):
-                pass
+                old_bytes = _read_bytes_shared(target_path)
+            except OSError:
+                old_bytes = None
+            if old_bytes is not None:
+                try:
+                    old_text = old_bytes.decode("utf-8")
+                    lost = _lost_keys(old_text, new_content, tuple(removes))
+                except UnicodeDecodeError:
+                    lost = []
+                except tomllib.TOMLDecodeError as exc:
+                    print(f"machine-local: refusing to write {target_path}: new content is not valid TOML: {exc}", file=sys.stderr)
+                    return 1
+                if lost:
+                    print(
+                        f"machine-local: refusing to write {target_path}: it would drop "
+                        f"{len(lost)} existing key(s): {', '.join(lost)}. File left untouched.",
+                        file=sys.stderr,
+                    )
+                    return 1
+                try:
+                    payload = _restore_line_endings(old_bytes, new_content)
+                except UnicodeDecodeError:
+                    pass
         with open(tmp_path, "wb") as f:
             f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
         if not is_new:
             try:
                 os.chmod(tmp_path, os.stat(target_path).st_mode)
             except OSError:
                 pass
         _replace_with_retry(tmp_path, target_path)
+        _fsync_dir(os.path.dirname(target_path))
     except Exception as exc:
         if os.path.exists(tmp_path):
             try:
@@ -3247,7 +3327,8 @@ def _unset_concern_key(name: str, key: str, dry_run: bool, explicit: bool) -> in
     if dry_run:
         print(f"[dry-run] would remove {key!r} (was {old_value!r}) from {path}")
         return EXIT_OK
-    if _write_registry_file(path, new_content, False) != 0:
+    removes = (bare, key, f"provenance.{bare}", f"provenance.{name}.{bare}")
+    if _write_registry_file(path, new_content, False, removes=removes) != 0:
         print(f"machine-local: unset: could not write concern file {path}.", file=sys.stderr)
         return EXIT_OPERATIONAL
     print(f"machine-local: removed {key!r} (was {old_value!r}) from {path}")
@@ -3386,7 +3467,7 @@ def cmd_unset(args: argparse.Namespace) -> int:
         print(f"[dry-run] would remove {key!r} (was {old_value!r}) from {target_path}")
         return EXIT_OK
 
-    rc = _write_registry_file(target_path, new_content, False)
+    rc = _write_registry_file(target_path, new_content, False, removes=(key,))
     if rc != 0:
         return EXIT_OPERATIONAL
 
@@ -3501,7 +3582,7 @@ def cmd_retire_publisher(args: argparse.Namespace) -> int:
         for key in removed:
             print(f"[dry-run] would remove {key!r} from {target_path}")
         return EXIT_OK
-    if _write_registry_file(target_path, content, False) != 0:
+    if _write_registry_file(target_path, content, False, removes=tuple(removed)) != 0:
         return EXIT_OPERATIONAL
     for key in removed:
         print(f"machine-local: removed {key!r} from {target_path}")
@@ -3749,7 +3830,7 @@ def cmd_migrate_publish_mirrors(args: argparse.Namespace) -> int:
         )
         return EXIT_OPERATIONAL
 
-    rc = _write_registry_file(local_path, content, False)
+    rc = _write_registry_file(local_path, content, False, removes=tuple(src[0] for src in _MIRROR_SOURCES))
     if rc != 0:
         return rc
 
@@ -3761,7 +3842,79 @@ def cmd_migrate_publish_mirrors(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-_MUTATING_COMMANDS = frozenset({"set", "unset", "retire-publisher", "array-append", "array-set", "migrate-publish-mirrors", "relocate-store"})
+def cmd_replace(args: argparse.Namespace) -> int:
+    """machine-local replace [--global] --from FILE --expect-sha256 HEX|absent [--remove KEY]...
+
+    Compare-and-swap of a whole registry file under the registry write lock: exits
+    EXIT_STALE (5) unless the target's sha256 equals --expect-sha256 ("absent" = target
+    must not exist), else writes FILE's content through _write_registry_file, which
+    refuses (rc 1, target untouched) a result that drops a key not named in --remove.
+    Registered in _MUTATING_COMMANDS, so main() holds _registry_write_lock across the
+    hash check and the write.
+    """
+    reg_dir = _registry_dir()
+    target_path = os.path.join(reg_dir, "registry.toml" if args.write_global else "registry.local.toml")
+    expect = args.expect_sha256.strip().lower()
+    try:
+        old_bytes = _read_bytes_shared(target_path)
+    except FileNotFoundError:
+        old_bytes = None
+    is_new = old_bytes is None
+    actual = "absent" if is_new else hashlib.sha256(old_bytes).hexdigest()
+    if actual != expect:
+        print(f"machine-local: replace: stale: re-read and retry ({target_path} is {actual}, expected {expect})", file=sys.stderr)
+        return EXIT_STALE
+    try:
+        with open(args.from_file, "rb") as f:
+            new_content = f.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"machine-local: replace: cannot read --from {args.from_file}: {exc}", file=sys.stderr)
+        return EXIT_OPERATIONAL
+    return _write_registry_file(target_path, new_content, is_new, removes=tuple(args.remove or ()))
+
+
+_MUTATING_COMMANDS = frozenset({"set", "unset", "retire-publisher", "array-append", "array-set", "migrate-publish-mirrors", "relocate-store", "replace"})
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when a process with this pid exists (any state; permission errors count as alive)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = ctypes.c_void_p
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return ctypes.get_last_error() == 5  # access denied: exists
+            try:
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+                    return True
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(ctypes.c_void_p(handle))
+        except Exception:
+            return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _lock_is_breakable(lock_path: str) -> bool:
+    """A lock may be broken when its owner pid is dead, or its pid is unreadable and it is 60 s old."""
+    try:
+        with open(lock_path, "rb") as f:
+            pid = int(f.read().strip())
+        if pid > 0:
+            return not _pid_alive(pid)
+    except (ValueError, UnicodeDecodeError):
+        pass
+    return time.time() - os.path.getmtime(lock_path) > 60
 
 
 @contextlib.contextmanager
@@ -3770,9 +3923,12 @@ def _registry_write_lock(timeout_s: float = 10.0) -> Generator[None, None, None]
 
     Trap: every mutating verb reads the whole file, edits, and os.replace()s it. Two sessions
     setting different keys at once each write a copy lacking the other's key, so one entry
-    silently vanishes. An O_EXCL lock file is portable (no fcntl on Windows); a lock older than
-    60 s is a crashed writer's and is broken. Residual race: two waiters breaking the same stale
-    lock can remove each other's fresh lock; accepted because breaks follow a crash, not contention.
+    silently vanishes. An O_EXCL lock file is portable (no fcntl on Windows) and holds the
+    owner's pid. A lock is never broken while its owner's pid is alive, however old it is; a
+    dead owner's lock is broken at once. A lock whose pid cannot be read (empty, garbled) is
+    broken only once 60 s old. Residual: a crashed owner's pid reused by an unrelated live process
+    keeps the lock held; the timeout error names the lock file for manual removal. Residual race: two waiters breaking the same dead owner's lock
+    can remove each other's fresh lock; accepted because breaks follow a crash, not contention.
     """
     lock_path = os.path.join(_registry_dir(), ".registry-write.lock")
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
@@ -3780,12 +3936,15 @@ def _registry_write_lock(timeout_s: float = 10.0) -> Generator[None, None, None]
     while True:
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
+            try:
+                os.write(fd, str(os.getpid()).encode())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
             break
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(lock_path) > 60:
+                if _lock_is_breakable(lock_path):
                     os.remove(lock_path)
                     continue
             except FileNotFoundError:
@@ -3799,7 +3958,10 @@ def _registry_write_lock(timeout_s: float = 10.0) -> Generator[None, None, None]
         yield
     finally:
         try:
-            os.remove(lock_path)
+            with open(lock_path, "rb") as f:
+                mine = f.read().strip() == str(os.getpid()).encode()
+            if mine:
+                os.remove(lock_path)
         except OSError:
             pass
 
@@ -4007,6 +4169,19 @@ def main() -> int:
              "it, a key held in its concern's .local.toml is still found and removed.",
     )
 
+    rep_p = subparsers.add_parser(
+        "replace",
+        help="Compare-and-swap a whole registry file under the write lock: exit 5 when "
+             "its sha256 differs from --expect-sha256 (or 'absent'), exit 1 when the new "
+             "content drops a key not named by --remove.",
+    )
+    rep_p.add_argument("--global", dest="write_global", action="store_true",
+                       help="Replace registry.toml instead of registry.local.toml")
+    rep_p.add_argument("--from", dest="from_file", required=True, help="File holding the new content")
+    rep_p.add_argument("--expect-sha256", required=True, help="sha256 hex of the current target, or 'absent'")
+    rep_p.add_argument("--remove", action="append", default=[], metavar="KEY",
+                       help="Key (or table prefix) the new content may drop; repeatable")
+
     rp_p = subparsers.add_parser(
         "retire-publisher",
         help="Remove every publish.* key from ONE target file in one write — for a box "
@@ -4080,6 +4255,7 @@ def main() -> int:
         "set": cmd_set,
         "unset": cmd_unset,
         "retire-publisher": cmd_retire_publisher,
+        "replace": cmd_replace,
         "array-append": cmd_array_append,
         "array-set": cmd_array_set,
         "migrate-publish-mirrors": cmd_migrate_publish_mirrors,

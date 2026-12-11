@@ -474,6 +474,53 @@ def test_each_far_box_prints_a_bridge_and_an_inbox_line_with_pid_when_alive_and_
     assert any("bridge" in l for l in dead) and any("inbox" in l for l in dead)
 
 
+def _refused_record(box, alias, rec_box, rc=255, reason="Permission denied"):
+    roster = box.al._roster()
+    path = roster.roster_state_path(alias)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"alias": alias, "box": rec_box, "verb": "roster", "rc": rc, "reason": reason,
+                                "since": "2026-12-11T14:05:17Z"}))
+
+
+def _machine_a_alive(box):
+    snap = box.adopt("me", "machine-a")
+    box.ak.write_text(box.relay_line(box.relay[1]) + "\n")
+    box.net.peer_snapshot = {"kim@machine-a.local": peer_blob(box, snap)}
+    box.seed_live("kim@machine-a.local")
+
+
+def test_refused_roster_record_fails_the_probe_even_with_both_supervisors_alive(box):
+    _machine_a_alive(box)
+    assert box.main()[0] == 0
+    _refused_record(box, "machine-a-lan", "machine-a")
+    rc, out = box.main()
+    assert rc == 1
+    assert "problem: machine-a: roster sync refused verb roster (rc=255): Permission denied" in out
+    assert "machine-a: bridge supervisor is not alive" not in out
+
+
+def test_no_roster_failure_record_adds_no_roster_problem(box):
+    _machine_a_alive(box)
+    rc, out = box.main()
+    assert rc == 0 and "roster sync refused" not in out
+
+
+def test_roster_record_of_another_box_is_ignored(box):
+    _machine_a_alive(box)
+    _refused_record(box, "bishop-lan", "bishop")
+    rc, out = box.main()
+    assert rc == 0 and "roster sync refused" not in out
+
+
+def test_own_refused_roster_dial_and_the_record_print_one_fault(box):
+    _machine_a_alive(box)
+    box.net.roster_rc["kim@machine-a.local"] = 255
+    _refused_record(box, "machine-a-lan", "machine-a")
+    rc, out = box.main()
+    problems = [l for l in out.splitlines() if l.startswith("problem: machine-a:") and "roster" in l]
+    assert rc == 1 and len(problems) == 1 and "does not answer `roster`" in problems[0]
+
+
 def test_member_whose_live_pair_is_recorded_under_the_link_key_is_alive_not_dead(box):
     """Autolink names the record by `link_key` (user lowered, `.local` stripped); the doctor must read that name."""
     snap = box.adopt("me", "Machine-a")

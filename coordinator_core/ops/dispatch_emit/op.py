@@ -293,6 +293,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit import emit_failure as _emit_failure
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
+from coordinator_core.ops.dispatch_emit import run_pins as _run_pins
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
 from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
@@ -1272,10 +1273,17 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
     if ask_ctx.get("sizing_rel"):
         prompt = ask_ctx.get("prompt")
         relayed = ask_ctx.get("ask_source") == ASK_SOURCE_RELAYED
-        return ledger.bind(
-            root, ask_ctx["run_id"], ask_ctx["sizing_rel"],
-            ask_text=None if relayed else prompt, relayed_text=prompt if relayed else None,
-        )
+        try:
+            return ledger.bind(
+                root, ask_ctx["run_id"], ask_ctx["sizing_rel"],
+                ask_text=None if relayed else prompt, relayed_text=prompt if relayed else None,
+            )
+        except ledger.LedgerRefused:
+            # Trap: a resume whose sizing lives only in the run's pins is already bound; its register is in the
+            # old checkout and there is no tree file to seed, so the bind is skipped rather than refused.
+            if ask_ctx.get("rebound") and _run_pins.resolve(root, ask_ctx["run_id"], ask_ctx["sizing_rel"]) is not None:
+                return None
+            raise
     return None
 
 
@@ -1634,8 +1642,8 @@ _PARAM_FIELDS = (
 _UNTYPED_PARAM_KEYS = frozenset({
     "ask", "appetite", "name", "description", "force", "research", "subjects", "topic_slug",
     "scout_mode", "scout_questions", "lanes", "lane_count", "hot_files", "resume_missing", "labels",
-    "cloud_spawn", "cross_repo_approved", "reserved_run_id", "chatty", "max_rows", "skip_landed",
-    "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "out_path", "session_id", "repo_root",
+    "cloud_spawn", "cross_repo_approved", "reserved_run_id", "resume_run_id", "chatty", "max_rows", "skip_landed",
+    "landed_rows", "owed_test_rows", "auto_split", "sibling", "local_only", "permanence", "audience", "out_path", "session_id", "repo_root",
     "_caller_cwd", "preminted_run_id", "chain_parent", "whole_set_probe", "takeover", "launcher_id",
 })
 
@@ -1699,6 +1707,23 @@ def _local_only_root(params: dict, research: dict) -> Optional[Path]:
         return _research_local.local_root()
     except _research_local.LocalRootError as exc:
         raise PipelineEmitRefused([str(exc)]) from exc
+
+
+def _with_permanence(research: dict, params: dict) -> dict:
+    """``research`` with the caller's ``permanence`` and ``audience`` written into the block (a caller
+    value outranks the sizing's). Refuses an unknown value and a permanent run with no audience, so
+    research.close never sees a permanent request it cannot place."""
+    block = dict(research)
+    for key, allowed in (("permanence", ("working", "permanent")), ("audience", ("client", "internal"))):
+        if params.get(key) is not None:
+            block[key] = params[key]
+        if block.get(key) is not None and block[key] not in allowed:
+            raise PipelineEmitRefused([f"research.{key} must be one of {', '.join(allowed)}, got {block[key]!r}"])
+    if block.get("permanence") == "permanent" and not block.get("audience"):
+        raise PipelineEmitRefused(
+            ["research.permanence: permanent needs research.audience (client or internal): pass --audience"]
+        )
+    return block
 
 
 def _local_only_scratch(local_root: Path, scratch_dir: Optional[str], run_id: str) -> str:
@@ -2067,6 +2092,7 @@ def _research_route_setup(
         root = Path(given_root)
         research = {"value_class": "scouts", "appetite": "medium"}
         brief_rel = ""
+    research = _with_permanence(research, params)
     allowlist = (
         research_emit.probe_allowlist(_pipeline_content_root())
         if any(research_emit._has_local_target(q) for q in questions)
@@ -2194,7 +2220,16 @@ def _research_route_setup(
             else f"route this ask to {ineligible.eligible_route}"
         )
         raise SizingHandBack(f"research route ineligible: {why}. next_action: {step}") from ineligible
-    given_flags = {str(k): str(v) for k, v in (params.get("flags") or {}).items()}
+    missing_sources = research_emit.missing_source_segments(shape, pairs)
+    if missing_sources:
+        selected = [str(s) for s in research.get("sources") or ()] or list(shape["pipelines"])
+        kept = [s for s in selected if s not in missing_sources]
+        raise PipelineEmitRefused([
+            f"selected research source {src!r} gets no segment: the UE route drops the web pipeline for an Unreal topic, "
+            f"so the run would silently skip it; remedy: sizing-assemble --research-source {','.join(kept)}"
+            for src in missing_sources
+        ])
+    given_flags ={str(k): str(v) for k, v in (params.get("flags") or {}).items()}
     segments = []
     reasons: list[str] = []
     claimed: set[str] = set()
@@ -2275,6 +2310,9 @@ def _research_route_setup(
     }
     if from_sizing:
         close_params["sizing"] = sizing_rel
+    for key in ("permanence", "audience"):
+        if research.get(key) is not None:
+            close_params[key] = research[key]
     if local_root is not None:
         close_params["local_root"] = local_root.as_posix()
     for index, (manifest, _, _) in enumerate(segments):
@@ -3054,6 +3092,10 @@ def _dispatch_emit(
     if params.get("abandon_run"):
         return _abandon_run(params, repo_root)
     params = _anchor_relative_paths(params, repo_root)
+    resume_hint = params.get("resume_run_id")
+    resume_hint = resume_hint if isinstance(resume_hint, str) and resume_hint else None
+    if resume_hint and params.get("sizing_path") and params.get("reserved_run_id") is None:
+        params = {**params, "reserved_run_id": resume_hint}
     writes = _EmitWrites()
     import contextlib
 
@@ -3078,6 +3120,11 @@ def _dispatch_emit(
         runner_token = _runner_emit._HEADLESS_RUNNER.set(params.get("headless_runner") is True)
         FRESH_RUN_ID.set(None)
         PRE_GATE_ASK_RUN_ID.set(None)
+        from coordinator_core.ops.dispatch_emit import sizing_fire as _sizing_fire
+
+        pin_token = _sizing_fire.RESUME_PIN_RUN_ID.set(
+            (resume_hint or _announced_param_id(params)) if params.get("sizing_path") else None
+        )
         announced_before = _announced_failure_read(liveness_root, premint or _announced_param_id(params))
         try:
             reply = _dispatch_emit_body(
@@ -3113,6 +3160,7 @@ def _dispatch_emit(
                 )
             raise
         finally:
+            _sizing_fire.RESUME_PIN_RUN_ID.reset(pin_token)
             _runner_emit._HEADLESS_RUNNER.reset(runner_token)
             _EMIT_LIVENESS.reset(stack_token)
 
@@ -4394,6 +4442,9 @@ def _dispatch_emit_body(
                 pref_file.write_text(_route_pref.to_json(ask_ctx["route_preference"]), encoding="utf-8", newline="\n")
             bound = _start_requirements(ask_ctx, all_of_pm_ask=bool(params.get("all_of_pm_ask")))
             record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).mkdir(parents=True, exist_ok=True)
+            ask_ctx["pinned_records"] = _pin_run_records(
+                Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx["sizing_rel"], ask_ctx.get("baton")
+            )
         except BaseException as exc:
             from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused
 
@@ -4698,6 +4749,8 @@ def _dispatch_emit_body(
             reply.setdefault("fire_args", {})["runToken"] = ask_ctx["run_token"]
         if ask_ctx is not None and ask_ctx.get("revisions_inherited"):
             reply["revisions_inherited"] = list(ask_ctx["revisions_inherited"])
+        if ask_ctx is not None and ask_ctx.get("rebound") and ask_ctx.get("pinned_records"):
+            reply["pinned_records"] = ask_ctx["pinned_records"]
 
     return reply
 
@@ -5246,7 +5299,13 @@ def _read_baton_ids(root: Path, baton: Optional[str], deliverable_id: Optional[s
         raise SizingFireRefused([f"baton must be repo-relative under {prefix}: {rel}"])
     target = Path(root) / rel
     if not target.is_file():
-        raise SizingFireRefused([f"baton not found on disk: {rel}"])
+        from coordinator_core.ops.dispatch_emit.sizing_fire import RESUME_PIN_RUN_ID
+
+        pin_run = RESUME_PIN_RUN_ID.get()
+        pinned = _run_pins.resolve(Path(root), pin_run, rel) if pin_run else None
+        if pinned is None:
+            raise SizingFireRefused([f"baton not found on disk: {rel}"])
+        target = pinned
     split = split_frontmatter(target.read_text(encoding="utf-8"))
     fm = split.fm_text if split else ""
     handoff_id = read_fm_field_unquoted(fm, "handoff_id")
@@ -5433,6 +5492,39 @@ def _gate_sizing_at_emit(
             out["uncommitted"] = [] if had_baton else [baton_path, sizing_rel]
         elif accept_pending and baton:
             out["batons"] = [baton["path"]]
+    return out
+
+
+def _pin_run_records(root: Path, run_id: str, sizing_rel: Optional[str], baton: Optional[dict]) -> dict:
+    """Pin the run's sizing, cited plan and handoff baton into its record; `{kind: {"rel", "path"}}` of what the record holds, `path` repo-relative.
+
+    Never raises: a record that cannot be pinned leaves the run as it was. A source the tree no longer holds
+    keeps its earlier pin."""
+    if not sizing_rel:
+        return {}
+    from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused, load_sizing, resolve_plan_edge
+
+    try:
+        sizing = load_sizing(root, sizing_rel, run_id=run_id)
+    except (SizingFireRefused, OSError):
+        sizing = {}
+    edge = sizing.get("plan")
+    handoff = baton["path"] if baton else sizing.get("baton")
+    try:
+        held = _run_pins.pin(root, run_id, {
+            "sizing": sizing_rel,
+            "plan": resolve_plan_edge(root, edge) if isinstance(edge, str) and edge.strip() else None,
+            "handoff": handoff if isinstance(handoff, str) else None,
+        })
+    except (OSError, ValueError):
+        return {}
+    out: dict = {}
+    for kind, entry in held.items():
+        try:
+            shown = Path(entry["path"]).relative_to(root).as_posix()
+        except ValueError:
+            shown = Path(entry["path"]).as_posix()
+        out[kind] = {"rel": entry["rel"], "path": shown}
     return out
 
 

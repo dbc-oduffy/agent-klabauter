@@ -275,12 +275,8 @@ SIDECAR_MISS_NO_FOREIGN_WRITE = (
 #: `additionalContext` in place of the inlined blocks text.
 BLOCKS_COMPANION_MARKER_PREFIX = "blocks_path: "
 
-#: Composed-TOTAL char cap (AC9 amendment). Sized to the largest composed
-#: catering on disk (`coordinator:code-reviewer`, 3860 B) plus headroom; the
-#: documented ~10,000-char `additionalContext` cliff (spike-verdict
-#: 2026-08-21-subagentstart-additionalcontext-caters-a-workflow-spawn.md)
-#: remains the hard ceiling this stays well under.
-ADDITIONAL_CONTEXT_CHAR_CAP = 4_600
+#: Composed-TOTAL char cap: past it, every leg but the sidecar offer moves to the companion file.
+ADDITIONAL_CONTEXT_CHAR_CAP = 300
 
 #: Prevalence counter (bug-backlog `2026-08-21-named-dispatch-catering-
 #: resolves-contrac-0755d38ec8ea.yaml` deliverable 2) -- same machine-
@@ -404,28 +400,9 @@ def _compose_sidecar_miss_text(
     )
 
 
-def _compose_blocks_pointer_text(
-    blocks_rel_path: str, spilled_names: Sequence[str] = ()
-) -> str:
-    """Short pointer for a spilled-blocks companion file (AC9 amendment) --
-    same machine-readable marker shape as `_compose_sidecar_offer_text`, own
-    line, newline-preceded. Deliberately terse: the whole point of spilling
-    is a deterministically small `additionalContext`.
-
-    `spilled_names` names the blocks that are IN the file, because the spill
-    is per-block (largest-first) and not the whole leg: a pointer that named
-    nothing would read as "your contract is elsewhere" to a child whose
-    remaining blocks are inline directly above it.
-    """
-    named = ", ".join(spilled_names)
-    subject = f"These contract blocks ({named})" if named else "These contract blocks"
-    return (
-        subject
-        + " are part of your dispatch contract and are in the file below "
-        "rather than inline -- reading it is expected, not optional.\n"
-        + BLOCKS_COMPANION_MARKER_PREFIX
-        + blocks_rel_path
-    )
+def _compose_blocks_pointer_text(blocks_rel_path: str) -> str:
+    """The one pointer line that replaces the contract blocks, role framing and lookup lines."""
+    return "Read first: " + BLOCKS_COMPANION_MARKER_PREFIX + blocks_rel_path
 
 
 def _resolve_blocks_companion_path(
@@ -511,50 +488,6 @@ def _spill_blocks_to_companion(
     except OSError:
         return None
     return rel_path
-
-
-def _plan_blocks_spill(
-    block_parts: Sequence[Tuple[str, str]],
-    overhead_chars: int,
-    blocks_rel_path: str,
-) -> List[int]:
-    """Indices of `block_parts` to move to the companion file, so that the
-    composed total (`overhead_chars` + the blocks leg, pointer included)
-    lands at or under `ADDITIONAL_CONTEXT_CHAR_CAP`.
-
-    LARGEST-FIRST, fewest blocks displaced: blocks are considered for spill
-    in descending body size and the first prefix of that order which brings
-    the total under the cap wins. Size order is the whole policy -- there is
-    no criticality field, no per-row annotation and no judgement about which
-    block matters, and the property that makes it the right rule is that the
-    small blocks are the ones whose whole value is verbatim delivery (a
-    subagent never sees CLAUDE.md, so a rule governing a delegate has to
-    appear in its prompt), while the 6KB consumption contracts that blow the
-    cap are the ones a pointer serves adequately. Ties break toward the
-    earlier index, only so the result is deterministic.
-
-    Never permutes: the kept indices are returned to the caller implicitly,
-    in the caller's own order (this function returns only what to DROP).
-    When even spilling everything does not fit, every index is returned --
-    the pre-existing all-or-nothing outcome, which is the floor here rather
-    than the default.
-    """
-    count = len(block_parts)
-    by_size_desc = sorted(range(count), key=lambda i: (-len(block_parts[i][1]), i))
-
-    for cut in range(1, count + 1):
-        spilled = set(by_size_desc[:cut])
-        segments = [body for i, (_name, body) in enumerate(block_parts) if i not in spilled]
-        segments.append(
-            _compose_blocks_pointer_text(
-                blocks_rel_path,
-                [block_parts[i][0] for i in range(count) if i in spilled],
-            )
-        )
-        if overhead_chars + len("\n\n" + "\n\n".join(segments)) <= ADDITIONAL_CONTEXT_CHAR_CAP:
-            return sorted(spilled)
-
-    return list(range(count))
 
 
 def _resolve_role_append_snippet_path() -> Optional[Path]:
@@ -1442,11 +1375,9 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
     _advance_run_phase(payload, cwd)
 
     parts: list[str] = []
-    blocks_idx = -1
     if sidecar_text:
         parts.append(sidecar_text)
     if blocks_leg_text:
-        blocks_idx = len(parts)
         parts.append(blocks_leg_text)
     if docs_checker_text:
         parts.append(docs_checker_text)
@@ -1459,52 +1390,26 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
     if role_append:
         parts.append("\n\n" + role_append)
 
-    # AC9 amendment -- per-block, largest-first: measure the composed TOTAL
-    # (all three legs, the shape the harness actually sees) and displace only
-    # as many blocks, biggest first, as it takes to fit. A type already under
-    # the cap keeps its blocks inline, byte-identical to today (AC1); an
-    # over-cap type keeps every block that still fits inline, in policy order,
-    # and the pointer names the ones that moved. Spilling the whole leg for
-    # one oversized block delivered a ~150-char file path in place of the
-    # small verbatim-delivery blocks riding beside it.
-    if injected_blocks and sum(len(p) for p in parts) > ADDITIONAL_CONTEXT_CHAR_CAP:
+    # Thin pointer: past the cap, every leg but the sidecar offer moves to the companion file
+    # and the injected text names its path. A write or path failure keeps the legs inline.
+    # The sidecar offer keeps only its machine-readable marker line; its invitation text moves too.
+    marker = (SIDECAR_PATH_MARKER_PREFIX + sidecar_path) if sidecar_path else ""
+    offer_split = bool(sidecar_text and marker and sidecar_text.endswith(marker))
+    movable = [i for i in range(len(parts)) if not (sidecar_text and i == 0)]
+    if movable and sum(len(p) for p in parts) > ADDITIONAL_CONTEXT_CHAR_CAP:
+        moved = [parts[i].strip("\n") for i in movable]
+        if offer_split:
+            moved.insert(0, sidecar_text[: -len(marker)].strip("\n"))
         blocks_rel_path = None
-        spilled_indices: List[int] = []
-        spilled: set[int] = set()
         try:
-            resolved_companion = _resolve_blocks_companion_path(
-                payload, cwd, sidecar_path
+            blocks_rel_path = _spill_blocks_to_companion(
+                payload, cwd, sidecar_path, "\n\n".join(moved)
             )
-            if resolved_companion is not None:
-                overhead_chars = sum(
-                    len(p) for i, p in enumerate(parts) if i != blocks_idx
-                )
-                spilled_indices = _plan_blocks_spill(
-                    block_parts, overhead_chars, resolved_companion[1]
-                )
-                spilled = set(spilled_indices)
-                blocks_rel_path = _spill_blocks_to_companion(
-                    payload,
-                    cwd,
-                    sidecar_path,
-                    "\n\n".join(block_parts[i][1] for i in spilled_indices),
-                    resolved=resolved_companion,
-                )
         except Exception:
             blocks_rel_path = None
         if blocks_rel_path:
-            segments = [
-                body for i, (_name, body) in enumerate(block_parts) if i not in spilled
-            ]
-            segments.append(
-                _compose_blocks_pointer_text(
-                    blocks_rel_path, [block_parts[i][0] for i in spilled_indices]
-                )
-            )
-            parts[blocks_idx] = "\n\n" + "\n\n".join(segments)
-        # A resolution/write failure falls back to the inline blocks leg
-        # already sitting in `parts[blocks_idx]` -- today's behaviour, over
-        # cap but never worse, never silent, never raised (AC9 fail-open).
+            lead = ["\n" + marker] if offer_split else parts[:1] if sidecar_text else []
+            parts = lead + ["\n" + _compose_blocks_pointer_text(blocks_rel_path)]
 
     return "".join(parts)
 

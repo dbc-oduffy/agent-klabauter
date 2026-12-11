@@ -58,6 +58,29 @@ def test_peer_dirt_and_landed_hunks_both_present(repo: Path) -> None:
     assert b"L2-landed" in got and b"L9-peer" in got
 
 
+def test_collision_refusal_carries_the_conflict_hunk(repo: Path) -> None:
+    mine = BASE.replace(b"l2\n", b"L2-mine\n")
+    (repo / "a.txt").write_bytes(mine)
+    out = sync_landed_paths(repo, {"a.txt": (_entry(repo, BASE), _entry(repo, THEIRS))})
+    assert out.refused == ("a.txt",)
+    assert out.conflicts["a.txt"][0]["base_lines"] == "2-2"
+    assert (repo / "a.txt").read_bytes() == mine
+
+
+def test_non_collision_refusal_has_no_conflict_entry(repo: Path) -> None:
+    (repo / "a.txt").write_bytes(PEER)
+    link = repo / "b.txt"
+    link.symlink_to("a.txt")
+    out = sync_landed_paths(repo, {"b.txt": (_entry(repo, BASE), _entry(repo, THEIRS))})
+    assert out.refused == ("b.txt",) and dict(out.conflicts) == {}
+
+
+def test_clean_fold_has_no_conflicts(repo: Path) -> None:
+    (repo / "a.txt").write_bytes(PEER)
+    out = sync_landed_paths(repo, {"a.txt": (_entry(repo, BASE), _entry(repo, THEIRS))})
+    assert dict(out.conflicts) == {}
+
+
 def test_worktree_at_base_takes_landed_blob(repo: Path) -> None:
     (repo / "a.txt").write_bytes(BASE)
     out = sync_landed_paths(repo, {"a.txt": (_entry(repo, BASE), _entry(repo, THEIRS))})
@@ -100,13 +123,24 @@ def test_collision_is_refused_and_byte_intact(repo: Path) -> None:
     assert (repo / "a.txt").read_bytes() == mine
 
 
-def test_over_merge_line_cap_is_refused(repo: Path) -> None:
+def test_file_past_the_old_merge_cap_folds_distant_hunks(repo: Path) -> None:
     big = _lines(*[f"x{i}" for i in range(MAX_MERGE_LINES + 5)])
     landed = big.replace(b"x1\n", b"X1\n")
     mine = big.replace(b"x1000\n", b"peer\n")
     (repo / "a.txt").write_bytes(mine)
     out = sync_landed_paths(repo, {"a.txt": (_entry(repo, big), _entry(repo, landed))})
-    assert out.refused == ("a.txt",)
+    assert out.rebased == ("a.txt",) and out.refused == ()
+    assert (repo / "a.txt").read_bytes() == landed.replace(b"x1000\n", b"peer\n")
+
+
+def test_over_fold_cap_is_refused_without_a_conflict_entry(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("coordinator_core.git.own_delta_merge.MAX_FOLD_LINES", 3)
+    mine = BASE.replace(b"l9\n", b"peer\n")
+    (repo / "a.txt").write_bytes(mine)
+    out = sync_landed_paths(repo, {"a.txt": (_entry(repo, BASE), _entry(repo, THEIRS))})
+    assert out.refused == ("a.txt",) and dict(out.conflicts) == {}
     assert (repo / "a.txt").read_bytes() == mine
 
 

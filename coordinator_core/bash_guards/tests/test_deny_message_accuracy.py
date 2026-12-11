@@ -295,7 +295,7 @@ class TestPlumbingAndLoopsMessageAccuracy:
         )
         assert "BASH-SPAWN ADVISORY" in advisory
         assert "auto-rewritten single-process equivalent" not in advisory
-        assert "xargs -n1 stat | head -n 20" in advisory
+        assert "head-tail-plumbing" in advisory
 
     def test_single_process_upstream_never_offers_the_costlier_python_alternative(self) -> None:
         """`docker ps | head` is 2 spawns; every python3 offer is 3 plus an
@@ -574,7 +574,7 @@ class TestCatHeredocWriteAdviseMessageAccuracy:
             _hso(_enveloped(dispatch_checks.check_cat_heredoc_write_advise)(cmd, "sess-bx12"))
         )
         assert "out.txt" in advisory
-        assert "DR-258" in advisory
+        assert "This write is recorded" in advisory
 
     def test_advisory_does_not_name_a_tool_to_prefer(self) -> None:
         cmd = "cat > out.txt <<'EOF'\nhello\nEOF"

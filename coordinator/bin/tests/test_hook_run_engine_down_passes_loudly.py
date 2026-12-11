@@ -97,10 +97,13 @@ def test_engine_down_repeat_in_a_session_is_one_short_line(hook_run, monkeypatch
     assert other["systemMessage"] == first["systemMessage"]
 
 
-def test_engine_down_keeps_the_detail_in_context_on_other_events(hook_run, monkeypatch, settings_home):
+def test_engine_down_context_is_a_pointer_to_the_log_not_the_detail(hook_run, monkeypatch, settings_home):
     _, body = _run(hook_run, monkeypatch, {"hook_event_name": "PostToolUse"})
 
-    assert "no dispatch engine on this path" in body["hookSpecificOutput"]["additionalContext"]
+    context = body["hookSpecificOutput"]["additionalContext"]
+    assert "no dispatch engine on this path" not in context
+    assert str(settings_home) in context
+    assert len(context.encode("utf-8")) <= 300
 
 
 def test_session_end_carries_no_hook_specific_output(hook_run, monkeypatch):

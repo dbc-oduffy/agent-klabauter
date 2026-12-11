@@ -180,6 +180,44 @@ def _footprint_holds(root: Path, run_id: str, rel: str) -> bool:
     return isinstance(manifest, dict) and rel in {_norm(p) for p in manifest_footprint(manifest)}
 
 
+def _in_flight_row_holds(root: Path, run_id: str, rel: str) -> bool:
+    """True when a manifest row of `run_id` that has not returned (its id is absent from `returns.json`) names `rel`
+    in its `writes`: the run still has a leg dispatched to write it."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        directory = record_dir(root, run_id)
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    try:
+        returned = json.loads((directory / "returns.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        returned = {}
+    done = set(returned) if isinstance(returned, dict) else set()
+    rows = manifest.get("rows") if isinstance(manifest, dict) else None
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or row.get("id") in done:
+            continue
+        if any(isinstance(w, str) and _norm(w) == rel for w in row.get("writes") or ()):
+            return True
+    return False
+
+
+def bind_leg(root: Path, run_id: str, agent_id: str) -> bool:
+    """Bind `agent_id` to `run_id` in its `agent_runs.json` when the run's leg is dispatched, so the leg's first write
+    resolves through the bound tier instead of a footprint tie. False for an unsafe run id or blank agent; never raises."""
+    try:
+        from coordinator_core.ops._path_guard import safe_id
+
+        if not (agent_id and isinstance(run_id, str) and safe_id(run_id)):
+            return False
+        _bind(Path(root), run_id, agent_id)
+        return True
+    except Exception:  # noqa: BLE001 -- the first write then resolves by the tiers below
+        return False
+
+
 def _run_holds(root: Path, run_id: str, rel: str) -> bool:
     """True when `run_id`'s own-edits journal or write prints already hold `rel`."""
     from coordinator_core.ops.dispatch_emit import own_edit_journal
@@ -290,7 +328,8 @@ def resolve_run(
     Order: the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
     manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
-    `rel`, the one that `register_resumed` marked. The last four bind `agent_id` to the run found.
+    `rel`, the one that `register_resumed` marked, else the one whose un-returned manifest row names `rel`.
+    A tie neither settles stays None (never a guess). The last five bind `agent_id` to the run found.
     Zero spawn; never raises.
     """
     try:
@@ -319,11 +358,30 @@ def resolve_run(
         if found is None:
             resumed = [r for r in owners if _resumed_marker(Path(root), r)] if len(owners) > 1 else []
             found = resumed[0] if len(resumed) == 1 else None
+        if found is None and len(owners) > 1:
+            dispatched = [r for r in owners if _in_flight_row_holds(Path(root), r, _norm(rel))]
+            found = dispatched[0] if len(dispatched) == 1 else None
         if found is not None:
             _bind(Path(root), found, agent_id)
         return found
     except Exception:  # noqa: BLE001 -- unresolved: the checkpoint withholds
         return None
+
+
+def _ignored_untracked(root: Path, rel: str) -> bool:
+    """True when git ignores `rel` and the index does not track it: a per-machine file no mirror can hold.
+    The matcher runs first so the common write pays no index parse; any failure keeps the print."""
+    try:
+        from coordinator_core.git.ignore_match import IgnoreMatcher
+
+        key = _norm(rel)
+        if IgnoreMatcher(root).ignored(key, False) is not True:
+            return False
+        from coordinator_core.git.git_state import read_index_paths
+
+        return key not in read_index_paths(root)
+    except Exception:  # noqa: BLE001 -- keep the print
+        return False
 
 
 def record_write(
@@ -342,7 +400,7 @@ def record_write(
         return None
     try:
         rel = _repo_relative(Path(root), path)
-        if rel is None:
+        if rel is None or _ignored_untracked(Path(root), rel):
             return None
         run_id = resolve_run(Path(root), session_id, agent_id, rel, run_link)
         if run_id is None:

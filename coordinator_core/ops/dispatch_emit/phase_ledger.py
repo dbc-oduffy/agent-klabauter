@@ -86,6 +86,7 @@ HALT_PHASE = {
     "staged_stall": "execute",
     # Verify leg, test side.
     "test_verdict_empty": "test",
+    "test_leg_receipt_missing": "test",
     "test_indeterminate": "test",
     "test_leg_over_budget": "test",
     "tests_not_run": "test",
@@ -96,6 +97,7 @@ HALT_PHASE = {
     "run_owned_collection_failure": "test",
     "guard_refused": "test",
     "co_tenant_wait": "test",
+    "mirror_busy": "test",
     "co_tenant_cycle": "test",
     "co_tenant_dependency": "test",
     # Verify leg, criterion side, and the ledger checks that follow it.

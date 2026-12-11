@@ -40,6 +40,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # Acts on every registered authoring checkout, never the caller's worktree.
     "fleet.authoring_checkout_freshness":    "none",
     "orientation.regenerate_cache":          "common_dir",
+    "orientation.read_cache":                "common_dir",
     "ceremony.pickup":                      "show_top",
     "ceremony.handoff":                     "show_top",
     "ceremony.workday_start":               "show_top",
@@ -131,6 +132,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.context_pressure_precompact":     "none",
     "hooks.idle_compact_advisory":           "none",
     "hooks.postusefailure_cross_repo_memo_remediate": "none",
+    "hooks.postusefailure_path_fault_advisory": "none",
     "hooks.postuse_subagent_compaction_warning": "none",
     "hooks.nudge_cross_repo_cwd_boundary":   "none",
     "hooks.guard_config_change_hookstack_selfdefence": "none",
@@ -974,6 +976,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.commit_merge":                    "common_dir",
     "dispatch.supersede_slice":                 "common_dir",
     "dispatch.record_halted_run_landed":        "common_dir",
+    "dispatch.record_halted_run_effected":      "common_dir",
     "dispatch.paused_runs":                     "common_dir",
     "dispatch.resume_paused":                   "common_dir",
     "dispatch.close_halted_run_superseded":     "common_dir",

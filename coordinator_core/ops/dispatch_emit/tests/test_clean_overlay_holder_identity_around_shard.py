@@ -61,7 +61,7 @@ def _assert_identity_rows(root, holder):
     return rows
 
 
-def test_kind_parent_present_attempt_holder_missing_is_claim_lost_naming_attempt_path_and_shard_not_run(tmp_path, monkeypatch):
+def test_kind_parent_present_attempt_holder_missing_is_recreated_and_pytest_launched(tmp_path, monkeypatch):
     root, _ = _repo(tmp_path)
     seen = _watch_claim(monkeypatch, shutil.rmtree)
     _spy_launch(monkeypatch, seen)
@@ -69,10 +69,9 @@ def test_kind_parent_present_attempt_holder_missing_is_claim_lost_naming_attempt
     out = cov.verify(root, "run1", _git(root, "rev-parse", "HEAD").strip(), [READER])
 
     holder = seen["holders"][0]
-    assert holder.parent.is_dir() and not holder.exists()
-    assert out.verdict == "inconclusive" and out.cause == cov.CLAIM_LOST_CAUSE, out
-    assert f"claim parent missing: {holder}" in out.detail
-    assert seen["launched"] == []
+    assert holder.parent.is_dir()
+    assert out.cause != cov.CLAIM_LOST_CAUSE, out
+    assert len(seen["launched"]) >= 1
     assert not holder.exists()
     assert not list(holder.parent.iterdir())
     _assert_identity_rows(root, holder)

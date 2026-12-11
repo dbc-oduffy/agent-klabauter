@@ -2,9 +2,11 @@
 coordinator_core.ops.apm_consult -- JSON-RPC "apm.consult": one read-only `coordinator:apm` consultation.
 
 Verbs:
-    submit {question, context_paths?} -> {consult_id}. Writes `<paths.scratch_root>/apm-consult/<id>.request.json`
+    submit {question, context_paths?, clears?} -> {consult_id}. Writes `<paths.scratch_root>/apm-consult/<id>.request.json`
         (carrying the family resolved from the calling EM), spawns this module detached as the worker and returns at spawn.
     result {consult_id} -> {status: "pending"} | {status: "done", verdict, rationale, ruling_ref} | {status: "failed", error}.
+    `clears` is [{text_sha256, ruling}]; a verdict with does_not_rewrite true records it as `clears:` frontmatter
+    of the ruling memo (see rulings.detect).
 
 The worker composes `codex_runner.workflow.run_agent(backend=<family>)` with the pinned agent type, a verdict
 schema and the `read_only` option, so the turn carries no write-capable tool. The family is the calling EM's when
@@ -47,7 +49,11 @@ _TITLE_CAP = 80
 
 VERDICT_SCHEMA = {
     "type": "object",
-    "properties": {"verdict": {"type": "string"}, "rationale": {"type": "string"}},
+    "properties": {
+        "verdict": {"type": "string"},
+        "rationale": {"type": "string"},
+        "does_not_rewrite": {"type": "boolean"},
+    },
     "required": ["verdict", "rationale"],
     "additionalProperties": False,
 }
@@ -71,7 +77,26 @@ def _consult_id(params: dict) -> str:
     return value
 
 
-def _prompt(question: str, context_paths: list) -> str:
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _clears(params: dict) -> list:
+    """The validated optional `clears` list: dicts of a 64-hex `text_sha256` and a non-empty `ruling`."""
+    clears = params.get("clears", [])
+    ok = isinstance(clears, list) and all(
+        isinstance(c, dict) and set(c) == {"text_sha256", "ruling"}
+        and isinstance(c["text_sha256"], str) and _SHA256.fullmatch(c["text_sha256"])
+        and isinstance(c["ruling"], str) and c["ruling"].strip()
+        for c in clears
+    )
+    if not ok:
+        raise CallerFacingValidationError(
+            "apm.consult: clears must be a list of {text_sha256 (64 lowercase hex), ruling (non-empty id)}"
+        )
+    return [{"text_sha256": c["text_sha256"], "ruling": c["ruling"].strip()} for c in clears]
+
+
+def _prompt(question: str, context_paths: list, clears: Optional[list] = None) -> str:
     lines = [
         "You are consulted read-only: answer the question, change nothing.",
         "Reply with a verdict and a rationale. The verdict is one line (it is cited as a single-line ruling); "
@@ -81,6 +106,9 @@ def _prompt(question: str, context_paths: list) -> str:
     ]
     if context_paths:
         lines += ["", "Files to read first:", *(f"- {path}" for path in context_paths)]
+    if clears:
+        lines += ["", "Set does_not_rewrite true only if the quoted sentence does not rewrite, relax or re-ask "
+                  f"these rulings: {', '.join(c['ruling'] for c in clears)}; otherwise false."]
     return "\n".join(lines)
 
 
@@ -126,6 +154,7 @@ def _submit(params: dict, repo_root: Optional[Path]) -> dict:
     context_paths = params.get("context_paths", [])
     if not isinstance(context_paths, list) or not all(isinstance(p, str) and p for p in context_paths):
         raise CallerFacingValidationError("apm.consult: context_paths must be a list of non-empty strings")
+    clears = _clears(params)
     directory = _consult_dir()
     from coordinator_core.session.core import attributable_session_id
 
@@ -138,8 +167,8 @@ def _submit(params: dict, repo_root: Optional[Path]) -> dict:
     directory.mkdir(parents=True, exist_ok=True)
     request = directory / f"{consult_id}.request.json"
     request.write_text(
-        json.dumps({"consult_id": consult_id, "prompt": _prompt(question, context_paths), "question": question,
-                    "family": family, "repo_root": str(root), "parent_session_id": session_id}),
+        json.dumps({"consult_id": consult_id, "prompt": _prompt(question, context_paths, clears), "question": question,
+                    "family": family, "repo_root": str(root), "parent_session_id": session_id, "clears": clears}),
         encoding="utf-8",
     )
     from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
@@ -199,7 +228,11 @@ def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
     """Write `state/apm-rulings/<consult_id>.md` and return its repo-relative POSIX path."""
     rel = Path(*RULINGS_DIR) / f"{request['consult_id']}.md"
     title = " ".join(request["question"].split())[:_TITLE_CAP]
-    body = (
+    clears = request.get("clears")
+    front = (
+        f"---\nclears: {json.dumps(clears)}\n---\n\n" if clears and value.get("does_not_rewrite") is True else ""
+    )
+    body = front + (
         f"# APM ruling — {title}\n\n"
         f"- Consult: `{request['consult_id']}`\n"
         f"- Family: {request['family']}\n"

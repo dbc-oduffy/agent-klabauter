@@ -91,6 +91,7 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     ZERO_RUN_COLLECTION,
     ZERO_RUN_EMPTY,
     ZERO_RUN_FOREIGN_DEPENDENCY,
+    ZERO_RUN_MIRROR_BUSY,
     ZERO_RUN_PROCESS_ERROR,
     ZERO_RUN_SELECTED_TEST_MISSING,
 )
@@ -158,6 +159,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_DESIGN_REVIEW,
     HALT_RAG_CORPUS_DOWN,
     HALT_REFUSAL,
+    HALT_NEEDS_CONTEXT,
+    CONTEXT_REFERENCE_CLAUSE,
     REGISTER_ROWS_UNCLAIMED_REFUSAL,
     HALT_RESEARCH,
     HALT_REVIEWER_UNREADY,
@@ -2747,6 +2750,12 @@ _INFRA_MIRROR_BUSY_JS = (
 )
 #: Tail of a pause next_action: where the EM sees the paused run the engine resumes by itself.
 _PAUSE_LISTING = "dispatch.paused_runs lists it"
+#: Halt kind of a zero-run whose cause is `ZERO_RUN_MIRROR_BUSY`: every clean-mirror slot stayed held through the leg
+#: budget. An infra wait the engine resumes itself once `clean_overlay_verify.mirror_slot_free` holds.
+MIRROR_BUSY_HALT = "mirror_busy"
+_MIRROR_BUSY_NEXT_ACTION = (
+    "the engine resumes this paused run itself once a clean-mirror slot is free (" + _PAUSE_LISTING + ")"
+)
 #: trap: the path rides only the `run-owned collection failure: <path>` lead of the verdict detail; no verdict field carries it.
 _RUN_OWNED_PATH_JS = (
     "((_s) => { const _m = /run-owned collection failure: ([^\\s;]+)/.exec([_s?.reverify_error, _s?.detail, _s?.first_setup_error, "
@@ -3057,6 +3066,12 @@ def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
         "+ ' is a file this run wrote and it failed collection; the in-run fix leg could not make it collect', "
         "next_action: 'Fix ' + _roP + ' so it collects; the engine re-runs the leg and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
+        "else if (_reviewReverify.zero_run_cause === " + json.dumps(ZERO_RUN_MIRROR_BUSY) + ") "
+        "{ _halted = { halted: " + json.dumps(MIRROR_BUSY_HALT) + ", run_id: _runId, "
+        "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + '): every clean-mirror slot stayed held through the leg budget'"
+        " + ((typeof _reviewReverify.import_error_text === 'string' && _reviewReverify.import_error_text.trim()) "
+        "? ': ' + _reviewReverify.import_error_text.trim().split('\\n')[0].trim().slice(0, 300) : ''), "
+        "next_action: 'Nothing to fix: ' + " + json.dumps(_MIRROR_BUSY_NEXT_ACTION) + " }; } "
         "else { _halted = { halted: 'test_infra_failure', run_id: _runId, "
         "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + ')'"
         " + ((typeof _reviewReverify.import_error_text === 'string' && _reviewReverify.import_error_text.trim()) "
@@ -3932,6 +3947,10 @@ TEST_INFRA_CAUSE = "test_infra_failure"
 #: and is never in `_HOST_RERUN_CAUSES` (a rerun repeats the missing import).
 EXPORT_MISSING_IMPORTS_CAUSE = "export-missing-imports"
 EXPORT_MISSING_IMPORTS_HALT = "export_missing_imports"
+#: `zero_run_cause` the verify-tests prompt reports when the test-leg receipt file is absent or not JSON; it halts
+#: `TEST_LEG_RECEIPT_MISSING_HALT`, an engine fault, never a test failure.
+RECEIPT_UNREADABLE_CAUSE = "receipt_unreadable"
+TEST_LEG_RECEIPT_MISSING_HALT = "test_leg_receipt_missing"
 
 #: Ahead of the empty-verdict halt: a zero-run verdict a fix leg can change gets that leg, then the verify leg
 #: re-runs while the cause changes; the halt below sees the last verdict. Needs the review stage's
@@ -4028,12 +4047,21 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "+ (_rvSess.length ? '; pytest session: ' + _rvSess.join(', ') : '; the verdict carried no pytest session (argv, cwd, interpreter, exit code)'), "
         "next_action: 'Resolve the cause named in detail; the engine re-runs the leg and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
+        "if (_rvCause === " + json.dumps(ZERO_RUN_MIRROR_BUSY) + " && _rvt.tests_run === 0) { "
+        "_halted = { ..._halted, halted: " + json.dumps(MIRROR_BUSY_HALT) + ", "
+        "detail: 'the test leg ran zero tests: every clean-mirror slot stayed held through the leg budget (an infra wait, not a test failure)', "
+        "next_action: 'Nothing to fix: ' + " + json.dumps(_MIRROR_BUSY_NEXT_ACTION) + " }; } "
         "if (_rvCause === " + json.dumps(EXPORT_MISSING_IMPORTS_CAUSE) + " && _rvt.tests_run === 0) { "
         "const _emMods = (Array.isArray(_rvt.missing_imports) ? _rvt.missing_imports : "
         "(typeof _rvt.missing_imports === 'string' ? [_rvt.missing_imports] : [])).map(String).filter((m) => m.trim()); "
         "_halted = { ..._halted, halted: " + json.dumps(EXPORT_MISSING_IMPORTS_HALT) + ", "
         "detail: 'engine defect: the clean export lacks ' + (_emMods.length ? _emMods.join(', ') : 'module(s) the collected tests import (the verdict named none)') + '; no test ran', "
-        "next_action: 'Fix the engine export so it carries the named modules (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "next_action: 'The engine export lacks the named modules and a rerun repeats this; repair the export, then resume: ' + " + _refire_js(sizing_rel) + " }; } "
+        "if (_rvCause === " + json.dumps(RECEIPT_UNREADABLE_CAUSE) + " && _rvt.tests_run === 0) { "
+        "const _rcP = (typeof _rvt.sidecar_path === 'string' && _rvt.sidecar_path.trim()) ? _rvt.sidecar_path.trim() : 'the test-leg receipt (the verdict named no path)'; "
+        "_halted = { ..._halted, halted: " + json.dumps(TEST_LEG_RECEIPT_MISSING_HALT) + ", "
+        "detail: 'engine fault, not a test failure: the test leg wrote no readable receipt at ' + _rcP + '; no test result exists to judge', "
+        "next_action: 'Resume to re-run the test leg (an engine fault: the receipt was never written): ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvCause === " + json.dumps(ZERO_RUN_FOREIGN_DEPENDENCY) + " && _rvt.tests_run === 0) { "
         "const _fdSrc = (typeof _rvt.import_error?.source_path === 'string' && _rvt.import_error.source_path) ? _rvt.import_error.source_path : ''; "
         "_halted = { ..._halted, halted: " + json.dumps(FOREIGN_DEPENDENCY_HALT) + ", "
@@ -8407,6 +8435,7 @@ def compose_ask_script(
             "which prior turns are pertinent. The newest PM turn is the live chat, not this run's ask: "
             "the run's recorded ask files ("
             + f"`state/warp/<run>/{RELAYED_ASK_FILE if relayed else ASK_TEXT_FILE}`, `requirements.md`) outrank it."
+            + " " + CONTEXT_REFERENCE_CLAUSE
         )
         # The ask remains a dynamic operand outside the staged instructions.
         # trap: keep the steer double-quoted; the stager moves single-quoted runs only, and the script must carry it.
@@ -8490,7 +8519,8 @@ def compose_ask_script(
         )
         b.append(
             "  const _scoutRefused = (r) => !!r && !!r.halt && typeof r.halt === 'object' && !!r.halt.refused;\n"
-            "  const _scoutAssemblable = (r) => _scoutHasValues(r) && !_scoutRefused(r);"
+            "  const _scoutNeedsContext = (r) => !!r && !!r.halt && typeof r.halt === 'object' && r.halt.kind === 'needs_context';\n"
+            "  const _scoutAssemblable = (r) => _scoutHasValues(r) && !_scoutRefused(r) && !_scoutNeedsContext(r);"
         )
         _xs_default = xs_default
         b.append(
@@ -8540,7 +8570,7 @@ def compose_ask_script(
             host_closing_tail,
         )
         b.append(
-            "  " + ("" if launcher_child else "const ") + "_scouted = _engineAsm ? _engineMerge(_engineAsm) : (_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await "
+            "  " + ("" if launcher_child else "const ") + "_scouted = _engineAsm ? _engineMerge(_engineAsm) : (_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _scoutNeedsContext(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await "
             f"{_agent(scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', host_prompt_expr=host_scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + host_values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', label='size-retry', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=prompt_stager)}) }};"
         )
         # Trap: a retry reply can carry the scout's values for the first time and still decline its own exec; the
@@ -8678,7 +8708,11 @@ def compose_ask_script(
         b.append("  let _decision = null;")
         b.append("  _decision = _parseDecision(_scouted.stdout);")
         b.append(
-            "  if (_scoutRefused(_scouted) && !_execHalt && !_engineAsm) { _halted = { halted: "
+            "  if (_scoutNeedsContext(_scouted) && !_execHalt && !_engineAsm) { _halted = { halted: "
+            f"{_lit(HALT_NEEDS_CONTEXT)}, reason: String(_scouted.halt.reason ?? '').split(/\\r?\\n/).map((s) => s.trim()).find((s) => s)?.slice(0, 200) "
+            "|| 'the scout could not resolve a back-reference in the ask; resubmit with em_context naming the referenced items', "
+            "run_id: _runId, next_action: 'Resubmit with em_context naming the referenced items' }; }\n"
+            "  else if (_scoutRefused(_scouted) && !_execHalt && !_engineAsm) { _halted = { halted: "
             f"{_lit(HALT_REFUSAL)}, reason: 'the scout refused the ask; its provisional sizing values were not assembled; "
             "the gate, plan, stage, execute and review phases were skipped', "
             "detail: [_scouted.halt.reason, _scouted.halt.detail, typeof _scouted.halt.refused === 'string' ? _scouted.halt.refused : '', _scouted.exec_refusal]"
@@ -9894,6 +9928,12 @@ def compose_ask_script(
         )
         b.append("    }")
         b.append("    }")
+        if fold_stage:
+            # A bound plan taken as is (resume_ready, or both plan phases reused) skips plan-blitz, so its readyOp never stages it.
+            b.append(
+                "    if (!_halted && _planRel && _gate.resume_plan && !_gate.halt && !_resumeLedger && !_stagedManifest "
+                "&& !_stageRefusal && !_diskHalt && !_relayGap && !_parked && !_stagePending) { await _blitzStageRead(); }"
+            )
         if launcher_child:
             b.append(PLANNING_REGION_CLOSE)
         b.append("  }")
@@ -9901,8 +9941,9 @@ def compose_ask_script(
     elif chain_final:
         b.append(
             f"  if (!_halted && _gate.arm === {_lit(ARM_M_PLUS)}) {{ _halted = {{ halted: {_lit(HALT_REFUSAL)}, "
-            "reason: 'a chained run holds no plan-blitz for an M+ arm and cannot hand off again: resubmit Workflow({name: \"coordinator:engine-ask\", "
-            "args: {sizing: \"' + _sizingRel + '\"}})', sizing: _sizingRel, run_id: _runId }; }"
+            "reason: 'a chained run holds no plan-blitz for an M+ arm and cannot hand off again: submit the sizing as a fresh ask (the chained run holds no plan-blitz)', "
+            "next_action: 'A resubmit of this chained run reaches the same refusal; fire the sizing from the parent run: ' + (typeof _chainParent === 'string' && _chainParent ? _chainParent : 'its originating ask'), "
+            "sizing: _sizingRel, run_id: _runId }; }"
         )
     elif launcher_child:
         b.append(_launcher_relay_decl_js(head=head, anchor=anchor, run_id=run_id, stop_after=stop_after))
@@ -11542,8 +11583,8 @@ def compose_ask_script(
             script_path=script_path,
         )
         _append_halt_record_commit(b)
-    b.append("  _refireNextAction();")
     b.append(_run_end_validation_js(repo_root=repo_root, sizing_rel=sizing_rel, sized_in_run=sized_in_run))
+    b.append("  _refireNextAction();")
     b.append(
         f"  return {{ arm: _gate.arm, {DESIGN_ROUTE_KEY}: _gate?.{DESIGN_ROUTE_KEY} ?? null, {_ROUTE_VERDICT_KEY}: _gate?.{_ROUTE_VERDICT_KEY} ?? null, sizing: _sizingRel, plan: _planRel, run_id: _runId, "
         "split: _splitExit ? _splitExit.split : null, fire: _splitExit ? _splitExit.fire : "
@@ -12293,8 +12334,9 @@ def _no_manifest_next_action_js(sizing_rel: Optional[str]) -> str:
     re-runs the gate op, which re-stages the plan from the sizing, so it is the resume route."""
     return (
         f"(String(_manifest?.error ?? '').startsWith({_lit(NO_MANIFEST_PREFIX)}) ? {{ next_action: "
-        "'Resume: the stage manifest is rebuilt when the gate re-stages the plan' + (_planRel ? ' ' + _planRel : '') "
-        f"+ '. Resume: ' + {_refire_js(sizing_rel)} }} : {{}})"
+        "'A refire of this sizing reaches the same refusal: no plan is bound to stage' + (_planRel ? ' (plan ' + _planRel + ' was not staged)' : '') "
+        "+ '. Bind a plan to the sizing, or, when the run left own work withheld, land it: coordinator-invoke ceremony.commit_v2 '"
+        " + JSON.stringify({ run_id: _runId, blobs_from: 'withheld-own-delta' }) + ' (terminal recovery)' } : {})"
     )
 
 

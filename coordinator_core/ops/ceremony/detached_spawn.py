@@ -270,6 +270,8 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
     """
     env = dict(os.environ)
     env.pop("COORDINATOR_WARM_BOOT_WAIT_SECS", None)
+    # A child never inherits its builder's ledger key: only an explicit `record_owner` records a spawn.
+    env.pop("COORDINATOR_ENGINE_CHILD_OWNER", None)
     # A detached child outlives the pytest that spawned it; inherited test markers make a
     # box-wide warm server classify every live hook as a test (RealSettingsHomeLeakError).
     from coordinator_core.warm.client import scrub_test_env
@@ -342,10 +344,16 @@ def spawn_detached(
     stderr_path: "str | os.PathLike | None" = None,
     *,
     low_priority: bool = False,
+    record_owner: "str | None" = None,
 ) -> bool:
     """Spawn `script_path` as a detached child process, fully disowned from the parent's
     stdio, on both POSIX and Windows -- the shared shape C17's other chunks (C2/C5/C14)
     reuse instead of hand-copying `auto_push.spawn_detached_push`'s Popen block.
+
+    `record_owner`, when set, spawns through `engine_children.spawn_recorded` so the child (and, on Windows,
+    its job's descendants) is recorded under that owner's ledger and reaped by `reap_owner(record_owner)`.
+    Only an explicit keyword records: the ambient COORDINATOR_ENGINE_CHILD_OWNER is scrubbed from every child
+    env. A ledger that cannot be written still spawns, and the spawn is logged unrecorded.
 
     `low_priority=True` starts a CPU-bound child below the parent's priority so it cannot
     starve a latency-sensitive caller: Windows ORs BELOW_NORMAL_PRIORITY_CLASS into the
@@ -471,8 +479,16 @@ def spawn_detached(
         except OSError:
             stderr_fh = None
     try:
-        subprocess.Popen(
-            argv,
+        if record_owner:
+            from coordinator_core.ops import engine_children
+
+            spawn = engine_children.spawn_recorded
+            popen_args: tuple = (argv, record_owner)
+        else:
+            spawn = subprocess.Popen
+            popen_args = (argv,)
+        proc = spawn(
+            *popen_args,
             cwd=repo_root,
             env=child_env,
             stdin=subprocess.DEVNULL,
@@ -481,6 +497,9 @@ def spawn_detached(
             close_fds=True,
             **popen_kwargs,
         )
+        unrecorded = getattr(proc, "engine_child_unrecorded", None) if record_owner else None
+        if isinstance(unrecorded, str) and unrecorded:
+            _log_spawn_failure(repo_root, script_path, args, RuntimeError(f"spawned but not recorded: {unrecorded}"))
     except Exception as exc:  # noqa: BLE001 -- helper contract is "never raise into caller"
         _log_spawn_failure(repo_root, script_path, args, exc)
         return False

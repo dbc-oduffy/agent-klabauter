@@ -435,6 +435,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # ConfigChange guard) the named settings file, returning a computed advisory
     # envelope; none writes, deletes, or reorders any state file, queue, or git object.
     "hooks.postusefailure_cross_repo_memo_remediate": OpClass.COMPUTE_ONLY,
+    # Appends a row to the settings-home WebSearch spend ledger on a WebSearch failure.
+    "hooks.postusefailure_path_fault_advisory": OpClass.MUTATING,
     # Writes per-agent band marker files under settings-home state/compaction-warned.
     "hooks.postuse_subagent_compaction_warning": OpClass.MUTATING,
     "hooks.nudge_cross_repo_cwd_boundary": OpClass.COMPUTE_ONLY,
@@ -550,6 +552,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # (coordinator_core/authz/tests/test_authz_contract.py) will fail loud if this entry
     # is omitted once the op is registered.
     "orientation.regenerate_cache": OpClass.MUTATING,
+    # orientation.read_cache — COMPUTE_ONLY (the read-only class): returns state/orientation_cache.md text and age; writes nothing.
+    "orientation.read_cache": OpClass.COMPUTE_ONLY,
     # memo.transition — MUTATING: native Python port (strang-09) that writes memo
     # frontmatter in-place (claim/action/release verbs). No subprocess / node reach-back —
     # byte-faithful port of the DoE memo-transition.js oracle, not a delegation to it.
@@ -2700,6 +2704,23 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The status, marker and job record persist on disk; the job runs detached.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.record_halted_run_landed": OpClass.MUTATING,
+    # dispatch.record_halted_run_effected — MUTATING: closes a halted run that wrote nothing with an effect
+    # receipt (ops/dispatch_emit/halted_run_effected.py): converges the land ref through upstream_behind.check,
+    # rewrites the run's halted.json marker to status effected, drops the run from the halt indexes and lands
+    # one scoped records commit.
+    # DR-208 five-question affirmation (citing dispatch.record_halted_run_effected handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      The state/warp/<run_id>/halted.json marker, the halt-withheld and live-run index entries, one
+    #      scoped records commit, and (clean divergence) a self-merge of the land ref via upstream_behind.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The halt marker and the index files it drops the run from.
+    #   4. Mutates shared mutable state outside its own module?                YES.
+    #      The halt indexes other ops read and the land ref's branch.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The marker, index files and commit persist on disk.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.record_halted_run_effected": OpClass.MUTATING,
     # dispatch.paused_runs — COMPUTE_ONLY: lists the repo's halted run markers with their resume commands
     # (ops/dispatch_emit/halt_pauses.py); reads halted.json files and the halt snapshot index, writes nothing.
     "dispatch.paused_runs": OpClass.COMPUTE_ONLY,

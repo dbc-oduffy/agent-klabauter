@@ -95,6 +95,9 @@ from coordinator_core.session.mode_resolution import resolve_mode
 from coordinator_core.session_hub_path import hub_for_common, session_dir_for
 from coordinator_core.temp_layout import legacy_top_level_path, managed_tempdir
 
+ADVISORY_MAX_BYTES = 400
+_SNAPSHOT_MTIME_SLACK_S = 60
+
 # `sentinel_path` is read directly by the mise-en-place CONTINUANCE detection
 # below: `resolve_mode("autonomous", ...)` answers presence only, not the
 # sentinel's `mode` field that separates autonomous from mise-en-place runs.
@@ -674,6 +677,10 @@ def _check_context_pressure_sync(
         # failure can't strand us mid-read.
         pre_size = 0
         try:
+            sentinel_mtime = os.path.getmtime(compaction_sentinel)
+        except Exception:
+            sentinel_mtime = None
+        try:
             with open(compaction_sentinel, encoding="utf-8") as fh:
                 line = fh.readline().strip()
                 if line.isdigit():
@@ -710,45 +717,28 @@ def _check_context_pressure_sync(
                 # inconclusive rather than blocking the advisory.
                 pass
 
-        # Read + consume state snapshot (if present).
-        state_content = ""
-        if os.path.isfile(compaction_state):
-            try:
-                with open(compaction_state, encoding="utf-8") as fh:
-                    state_content = fh.read()
-            except Exception:
-                # state_content stays "" -- the generic COMPACTION OCCURRED
-                # message below still fires without the snapshot appended,
-                # which is strictly better than failing the advisory.
-                pass
-            try:
-                os.unlink(compaction_state)
-            except Exception:
-                pass
-
-        if state_content:
-            preamble = (
-                "COMPACTION OCCURRED: Context was compressed. Tasks survived "
-                "(use TaskList/TaskGet to re-orient). Re-read any active plan files "
-                "to restore continuity. Key decisions should already be on disk — "
-                "verify by checking your task list. Check metadata.tried_and_abandoned "
-                "on tasks for failed approaches before retrying anything. The declared "
-                "tool set is dropped at compaction -- reload any ToolSearch-loaded tool "
-                "before using it."
-                "\n\n--- PRE-COMPACTION STATE SNAPSHOT ---\n"
+        # A snapshot older than this compaction's sentinel is left over from an
+        # earlier compaction (the PreCompact snapshot write failed): never cite it.
+        try:
+            snapshot_fresh = os.path.isfile(compaction_state) and (
+                sentinel_mtime is None
+                or os.path.getmtime(compaction_state) >= sentinel_mtime - _SNAPSHOT_MTIME_SLACK_S
             )
-            postamble = "\n--- END SNAPSHOT ---"
-            return preamble + state_content + postamble
-        else:
-            return (
-                "COMPACTION OCCURRED: Context was compressed. Tasks survived "
-                "(use TaskList/TaskGet to re-orient). Re-read any active plan files "
-                "to restore continuity. Key decisions should already be on disk — "
-                "verify by checking your task list. Check metadata.tried_and_abandoned "
-                "on tasks for failed approaches before retrying anything. The declared "
-                "tool set is dropped at compaction -- reload any ToolSearch-loaded tool "
-                "before using it."
+        except Exception:
+            snapshot_fresh = False
+        snapshot_clause = (
+            f" State snapshot at {compaction_state}." if snapshot_fresh else ""
+        )
+        advisory = (
+            "COMPACTION OCCURRED: re-orient with TaskList."
+            f"{snapshot_clause} Reload ToolSearch tools before use."
+        )
+        if len(advisory.encode("utf-8")) > ADVISORY_MAX_BYTES:
+            advisory = (
+                "COMPACTION OCCURRED: re-orient with TaskList. "
+                "Reload ToolSearch tools before use."
             )
+        return advisory
 
     # -----------------------------------------------------------------------
     # Phase 2: Throttled threshold warnings, sourced from the context-usage
@@ -922,15 +912,9 @@ def _check_context_pressure_sync(
         if mise_continuance:
             return (
                 f"CONTEXT PRESSURE — INFORMATIONAL: ~{display_pct}% of"
-                f" window used{age_note}, measured from the harness's own"
-                f" context_window block. Mise-en-place: compaction from"
-                f" here is involuntary and lossy, so state that is not on"
-                f" disk is state that is lost. Run the full Phase 6 tail"
-                f" now (review loop to zero findings, end-of-run"
-                f" verification, tracker sweep, baton disposition), then"
-                f" bring the task spine current -- TaskUpdate in-flight"
-                f" rows, record metadata.tried_and_abandoned on anything"
-                f" abandoned -- then commit and checkpoint."
+                f" window used{age_note}. Mise-en-place: run the Phase 6 tail"
+                f" (review loop to zero findings, end-of-run verification,"
+                f" tracker sweep, baton disposition), then commit and checkpoint."
                 f"{_baton_affordance_clause(session_id)}"
                 f" Continue the run."
             )
@@ -939,12 +923,8 @@ def _check_context_pressure_sync(
         mode_clause = "Autonomous run: " if autonomous_recognized else ""
         return (
             f"CONTEXT PRESSURE — INFORMATIONAL: ~{display_pct}% of window"
-            f" used{age_note}, measured from the harness's own context_window"
-            f" block. {mode_clause}compaction from here is involuntary and"
-            f" lossy, so state that is not on disk is state that is lost."
-            f" Bring the task spine current first -- TaskUpdate in-flight"
-            f" rows, record metadata.tried_and_abandoned on anything"
-            f" abandoned -- then commit and checkpoint now."
+            f" used{age_note}. {mode_clause}Compaction is lossy: update the"
+            f" task spine, then commit and checkpoint now."
             f"{_baton_affordance_clause(session_id)}"
             f" Continue the run."
         )
@@ -977,11 +957,9 @@ def _check_context_pressure_sync(
         # between.
         return (
             f"CONTEXT PRESSURE — INFORMATIONAL: ~{display_pct}% of window"
-            f" used{age_note}, measured from the harness's own context_window"
-            f" block. Checkpoint state to disk at the next natural boundary so"
-            f" the run is resumable."
+            f" used{age_note}. Checkpoint state to disk at the next boundary."
             f"{_baton_affordance_clause(session_id)}"
-            f" The commit-and-checkpoint call comes at ~{threshold_display_pct}%."
+            f" Commit-and-checkpoint comes at ~{threshold_display_pct}%."
         )
 
     _save_advisory_state(tmpdir, session_id, cp_state)
@@ -1016,10 +994,7 @@ def _baton_affordance_clause(session_id: str) -> str:
         # next one.
         if path is None or not path.is_file():
             return ""
-        return (
-            f" This session's baton is at {path} — append what your"
-            f" post-compaction self needs with `baton.carry_forward`."
-        )
+        return f" Baton: {path} (`baton.carry_forward`)."
     except Exception:  # pragma: no cover - advisory path is fail-open
         return ""
 
@@ -1212,36 +1187,13 @@ def _check_runtime_tripwire_sync(session_id: str, agent_id: str) -> str:
     # CANONICAL TEXT — DO NOT REWORD without updating coordinator-content-repo coordinator/docs/wiki/hook-best-practices/runtime-tripwire.md §3.
     # AC5 grep targets embedded verbatim: "stop starting new work",
     # "persist any partial state to disk", "write a successor-handoff stub", "return".
-    if autonomous:
-        return (
-            f"RUNTIME TRIPWIRE — you've been running ~{elapsed_min} minutes"
-            f" (past the ~{threshold_min} min runtime tripwire for {model})."
-            f" Past this point, dispatches commonly enter compaction-decay —"
-            f" running redundant tests, looking for more things to check,"
-            f" oscillating between approaches. Autonomous run active."
-            f" Trust-but-verify with the EM as authority: form your own judgment,"
-            f" but assume the EM will evaluate it."
-            f" Wrap shape (the default): stop starting new work;"
-            f" persist any partial state to disk now;"
-            f" write a successor-handoff stub naming what's left; return."
-            f" If you judge yourself genuinely close to a clean return (≤2-3 min):"
-            f" say so explicitly in your return so the EM can decide whether to wait."
-        )
-    else:
-        return (
-            f"RUNTIME TRIPWIRE — you've been running ~{elapsed_min} minutes"
-            f" (past the ~{threshold_min} min runtime tripwire for {model})."
-            f" Past this point, dispatches commonly enter compaction-decay —"
-            f" running redundant tests, looking for more things to check,"
-            f" oscillating between approaches."
-            f" Trust-but-verify with the EM as authority: form your own judgment,"
-            f" but assume the EM will evaluate it."
-            f" Wrap shape (the default): stop starting new work;"
-            f" persist any partial state to disk now;"
-            f" write a successor-handoff stub naming what's left; return."
-            f" If you judge yourself genuinely close to a clean return (≤2-3 min):"
-            f" say so explicitly in your return so the EM can decide whether to wait."
-        )
+    autonomous_note = " Autonomous run active." if autonomous else ""
+    return (
+        f"RUNTIME TRIPWIRE — ~{elapsed_min} min running (past ~{threshold_min} min"
+        f" for {model}).{autonomous_note} Wrap shape: stop starting new work;"
+        f" persist partial state to disk; write a successor-handoff stub"
+        f" naming what's left; return."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1315,13 +1267,8 @@ def _check_first_agent_dispatch_sync(session_id: str, tool_name: str) -> str:
     from coordinator_core.session.machinery_paths import SHARE_RELDIR
 
     return (
-        "COORDINATOR SIDECAR ADVISORY: coordinator-themed subagents write their"
-        " full findings to a sidecar file on disk as part of their design, not"
-        " only in their return message to you."
-        f" Sidecar directory for this session: {SHARE_RELDIR}/{session_id}/"
-        " If a dispatched agent's reply is missing, truncated, or it goes idle"
-        " without reporting, read the sidecar there before assuming the work"
-        " was lost or re-dispatching it."
+        "COORDINATOR SIDECAR ADVISORY: subagent findings land on disk in"
+        f" {SHARE_RELDIR}/{session_id}/ -- read it before assuming a reply was lost."
     )
 
 
@@ -1637,8 +1584,10 @@ def _superseded_by_live_run(record: dict, records: list, now: float) -> bool:
     return session_runs._superseded_by_live_run(record, records, now)
 
 
-def _ownership_clause(ownership: dict) -> str:
-    """The ownership-proof sentence a stalled or abandoned notice ends with. Never raises."""
+def _ownership_clause(ownership: dict, thin: bool = False) -> str:
+    """The ownership-proof sentence a stalled or abandoned notice ends with; `thin` names only the sizing path. Never raises."""
+    if thin:
+        return f"Owned by this session; sizing: {ownership.get('sizing_path') or 'unknown'}."
     record_sid = ownership.get("record_session_id")
     emitter = ownership.get("emitting_session_id")
     owner = (f"{record_sid}; script emitted by {emitter}"
@@ -1707,6 +1656,12 @@ def _abandonment_of_record(record: Mapping[str, Any]) -> "dict | None":
 
 
 def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float) -> str:
+    """The full stalled/abandoned notice (ownership proof included); see `_workflow_stall_text`.
+    The three-parameter signature is an external contract."""
+    return _workflow_stall_text(session_id, transcript_path, now, thin=False)
+
+
+def _workflow_stall_text(session_id: str, transcript_path: str, now: float, thin: bool) -> str:
     """One register-shaped line naming this session's first stalled Workflow run
     and the exact resume call, or "" when none is stalled, the record's
     `session_id` is not this session's, or the line was already given within
@@ -1815,6 +1770,8 @@ def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float
                     pass
                 refire = stall.halted_refire_call(record.get("scriptPath"))
                 step = f"Refire: {refire}" if refire else f"Resume: Workflow resumeFromRunId={run_id}"
+                if thin:
+                    return f"Workflow run {run_id} abandoned (task {task_id} gone). {step}. {_ownership_clause(ownership, True)}"
                 return (
                     f"Workflow run {run_id} abandoned: task {task_id} no longer exists "
                     f"(TaskStop: No task found). {step}. {_ownership_clause(ownership)}"
@@ -1836,6 +1793,12 @@ def workflow_stall_resume_text(session_id: str, transcript_path: str, now: float
             with open(told, "a", encoding="utf-8"):
                 pass
             os.utime(told, (now, now))
+            if thin:
+                return (
+                    f"Workflow run {run_id} stalled: agent {stalled.agent_label} idle "
+                    f"{int(stalled.idle_seconds // 60)}m. Next action: {call}. "
+                    f"{_ownership_clause(ownership, True)}"
+                )
             return (
                 f"Workflow run {run_id} stalled: agent {stalled.agent_label} idle "
                 f"{int(stalled.idle_seconds // 60)}m. Next action: {call}. "
@@ -1883,7 +1846,7 @@ def _run_grind_bookkeep_on_completion_sync(session_id: str, transcript_path: str
 
 
 def _check_workflow_stall_sync(session_id: str, transcript_path: str) -> str:
-    return workflow_stall_resume_text(session_id, transcript_path, time.time())
+    return _workflow_stall_text(session_id, transcript_path, time.time(), thin=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2138,13 +2101,9 @@ def _check_group_em_watch_arm_sync(session_id: str, transcript_path: str) -> str
         return ""
 
     return (
-        "GROUP EM WATCH: this session holds the Group EM Group-EM for this repo"
-        " and no watch on the standing peer registry has been armed this"
-        " session -- arm it now rather than depending on a tick you remember"
-        " to re-run."
-        f' Run: Bash(command="{watch_command}", run_in_background=true).'
-        " It exits on each peer event: relaunch it on every completion."
-        " Never wrap it in a Monitor."
+        "GROUP EM WATCH: no peer watch armed this session."
+        f' Run: Bash(command="{watch_command}", run_in_background=true);'
+        " relaunch on each exit. Never wrap it in a Monitor."
     )
 
 

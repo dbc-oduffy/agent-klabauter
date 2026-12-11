@@ -449,12 +449,14 @@ def test_stop_leg_drains_pending_deferred_release(monkeypatch, tmp_path) -> None
     assert calls == []
 
 
-def test_unmapped_turn_20_directives_are_an_advisory_line_each(monkeypatch, tmp_path) -> None:
+def test_unmapped_turn_20_directives_are_one_pointer_line(monkeypatch, tmp_path) -> None:
     _pm_session(monkeypatch, tmp_path)
     result = _pm_aggregate(monkeypatch, tmp_path)
     assert result.get("decision") != "block"
     text = result["systemMessage"]
-    assert text.count("UNMAPPED PM directive (turn 20)") == 2
+    assert text.count("UNMAPPED PM directive") == 1
+    assert "2 UNMAPPED" in text and "baton.pm_directive_unmapped" in text
+    assert len(text.encode("utf-8")) <= 300
 
 
 def test_mapped_directives_add_nothing(monkeypatch, tmp_path) -> None:
@@ -480,16 +482,16 @@ def test_chained_stop_still_only_advises(monkeypatch, tmp_path) -> None:
     assert "UNMAPPED PM directive" in result["systemMessage"]
 
 
-def test_stop_advisory_is_capped_in_lines_and_width(monkeypatch) -> None:
+def test_stop_advisory_pastes_no_directive_text_and_stays_under_the_cap(monkeypatch) -> None:
     mod = importlib.import_module(_MODULE)
     entries = [{"turn": i, "index": 0, "text": "x" * 1000} for i in range(30)]
     pdm = importlib.import_module("coordinator_core.ops.pm_directive_map")
     monkeypatch.setattr(pdm, "unmapped_directives", lambda *_a, **_k: entries, raising=True)
     result = mod._pm_directive_unmapped_handler({"payload": {"session_id": "s"}})
-    text = str(result)
-    assert text.count("UNMAPPED PM directive") == pdm.DIRECTIVE_LINES_MAX
-    assert "x" * (pdm.DIRECTIVE_LINE_CAP + 1) not in text
-    assert f"+{30 - pdm.DIRECTIVE_LINES_MAX} more unmapped PM directives (baton.pm_directive_unmapped)" in text
+    context = result["hookSpecificOutput"]["additionalContext"]
+    assert "xxx" not in context
+    assert "30 UNMAPPED PM directive(s)" in context
+    assert len(context.encode("utf-8")) <= 300
 
 
 def test_stop_leg_import_failure_gives_no_advisory(monkeypatch) -> None:

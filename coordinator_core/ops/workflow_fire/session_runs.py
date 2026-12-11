@@ -692,12 +692,32 @@ def classify_workflow_run(
         return None
 
 
+def _observed_fire_state(record: dict) -> "str | None":
+    """The fire's state as `workflow.fire_status` would report it, without persisting anything.
+
+    A headless record whose owner died before a terminal checkpoint reads `exited` here, as
+    `notify.refresh_record` would stamp it; any other record keeps its stored state. Never raises.
+    """
+    state = record.get("state")
+    if record.get("executor") != "headless":
+        return state
+    try:
+        from coordinator_core.ops.workflow_fire.notify import _refresh_headless
+
+        return _refresh_headless(record).get("state", state)
+    except Exception:  # noqa: BLE001 -- an unprobeable owner keeps the stored state
+        return state
+
+
 def open_runs_for_session(repo_root: Path, session_id: str) -> list[dict]:
     """Fires `session_id` submitted whose run has not reached `landed` or `halted`.
 
     Each dict: `{fire_id, run_id, stage, fire_state}`; `stage` is None when the run has no readable
     run-stage (an absent stage counts as open). A record with no `run_id` is open only while its
     fire has not exited. No git spawn, no sleep.
+
+    `fire_state` is observed (a headless fire whose owner died reads `exited`); the `minted`
+    skip still reads the stored `outcome == "failed"`, so a dead-owner minted fire stays listed.
 
     Known limit: only headless-executor fire records carry `caller_session_id`; the claude-backend
     record does not, so this sees headless fires only -- the path every codex/agy/grok EM fire takes.
@@ -712,7 +732,7 @@ def open_runs_for_session(repo_root: Path, session_id: str) -> list[dict]:
         if record.get("caller_session_id") != session_id:
             continue
         run_id = record.get("run_id") or None
-        fire_state = record.get("state")
+        fire_state = _observed_fire_state(record)
         stage_name = None
         if run_id:
             stage = read_run_stage(Path(repo_root), run_id)

@@ -69,16 +69,15 @@ def _candidate(root):
     return _git(root, "rev-parse", "HEAD").strip()
 
 
-def test_parent_deleted_before_shard_is_claim_lost_and_shard_not_run(tmp_path, monkeypatch):
+def test_parent_deleted_before_launch_is_recreated_and_pytest_launched(tmp_path, monkeypatch):
     root, _ = _repo(tmp_path)
     seen = _watch_claim(monkeypatch, lambda holder: shutil.rmtree(holder))
     _spy_launch(monkeypatch, seen)
 
     out = cov.verify(root, "run1", _candidate(root), [READER])
 
-    assert out.verdict == "inconclusive" and out.cause == cov.CLAIM_LOST_CAUSE, out
-    assert "infrastructure" in out.detail and str(seen["holders"][0]) in out.detail
-    assert seen["launched"] == []
+    assert out.cause != cov.CLAIM_LOST_CAUSE, out
+    assert len(seen["launched"]) >= 1
     assert not seen["holders"][0].exists()
 
 

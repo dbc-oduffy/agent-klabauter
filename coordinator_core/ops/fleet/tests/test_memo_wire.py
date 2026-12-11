@@ -15,6 +15,7 @@ from coordinator_core.ops.fleet import memo_wire
 from coordinator_core.ops.fleet._memo_compose import _memo_filename
 from coordinator_core.ops.fleet._memo_resolver import (
     PR_COMMENT_FALLBACK,
+    mirror_source_owner,
     never_inbox_mirror_refusal,
 )
 from coordinator_core.ops.fleet.memo_wire import (
@@ -54,22 +55,30 @@ def _make_claude_home(tmp_path: Path, repos: dict[str, Path], local_text: str | 
 @pytest.fixture
 def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     receiver = _make_repo(tmp_path, "project-rag")
-    mirror = _make_repo(tmp_path, "agent-klabauter")
+    mirror = _make_repo(tmp_path, "coordinator-claude")
+    klabauter = _make_repo(tmp_path, "agent-klabauter")
     no_checkout = tmp_path / "project-gone"
     home = _make_claude_home(
         tmp_path,
-        {"project_rag": receiver, "agent_klabauter": mirror, "project_gone": no_checkout},
+        {
+            "project_rag": receiver, "coordinator_claude": mirror,
+            "agent_klabauter": klabauter, "project_gone": no_checkout,
+        },
     )
     monkeypatch.setenv("CLAUDE_HOME", str(home))
-    return {"receiver": receiver, "mirror": mirror, "tmp": tmp_path}
+    return {"receiver": receiver, "mirror": mirror, "klabauter": klabauter, "tmp": tmp_path}
 
 
 # AC1 -------------------------------------------------------------------
 
 def test_symbols_and_signatures() -> None:
     assert WireRefusal._fields == ("message",)
-    assert ReceiverTarget._fields == ("name", "inbox_dir", "receiver_repo_path", "all_repos")
-    assert DeliveryTarget._fields == ReceiverTarget._fields + ("filename", "self_send")
+    assert ReceiverTarget._fields == (
+        "name", "inbox_dir", "receiver_repo_path", "all_repos", "rerouted_from",
+    )
+    assert DeliveryTarget._fields == ReceiverTarget._fields[:4] + (
+        "filename", "self_send", "rerouted_from",
+    )
     params = inspect.signature(resolve_delivery_target).parameters
     assert list(params) == ["to", "sender_worktree", "from_id", "topic", "today"]
     assert all(
@@ -110,15 +119,32 @@ def test_unknown_receiver_without_suggestion(registry) -> None:
 
 
 def test_mirror_refused(registry) -> None:
-    refusal = resolve_receiver("agent-klabauter-em")
+    refusal = resolve_receiver("coordinator-claude-em")
     assert isinstance(refusal, WireRefusal)
     assert "resolves to a publish mirror, which has no inbox." in refusal.message
+    assert "engine/klabauter" not in refusal.message
+
+
+def test_klabauter_mirror_reroutes_to_its_source_not_a_refusal(registry) -> None:
+    source = _make_repo(registry["tmp"], "source-tree")
+    seed_id = mirror_source_owner("agent-klabauter-em")
+    local = registry["tmp"] / "claude-home" / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
+    key = seed_id[: -len("-em")].replace("-", "_")
+    local.write_text(
+        local.read_text(encoding="utf-8") + f'"repos.{key}" = {json.dumps(str(source))}\n',
+        encoding="utf-8",
+    )
+    target = resolve_receiver("agent-klabauter-em")
+    assert isinstance(target, ReceiverTarget), target
+    assert target.receiver_repo_path == source
+    assert target.inbox_dir == source / "cross-repo" / "inbox"
 
 
 def test_undeliverable_checkout_refused(registry) -> None:
     refusal = resolve_receiver("project-gone-em")
     assert isinstance(refusal, WireRefusal)
-    assert "resolves to no checkout on this machine — refusing the send." in refusal.message
+    assert "'project-gone-em' resolves to" in refusal.message
+    assert "not a git checkout" in refusal.message
 
 
 def test_unreadable_registry_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -342,6 +368,7 @@ def test_mirror_only_box_registered_owner_is_not_diverted(
         assert isinstance(target, DeliveryTarget), receiver
         assert target.receiver_repo_path == owner, receiver
         assert target.receiver_repo_path != box["gem"], receiver
+        assert target.rerouted_from == (receiver if receiver == _KLABAUTER_EM else None), receiver
 
 
 def test_mirror_only_box_unknown_receiver_still_refused(
@@ -366,11 +393,11 @@ def test_mirror_only_box_refused_home_keeps_the_unknown_receiver_refusal(
     assert PR_COMMENT_FALLBACK in refusal.message
 
 
-def test_mirror_only_box_undeclared_mirror_still_refused(
+def test_mirror_only_box_undeclared_mirror_reroutes_to_the_gem_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     box = _mirror_only_box(tmp_path, monkeypatch, marked=False, declared=False)
-    refusal = resolve_receiver(_KLABAUTER_EM)
-    assert isinstance(refusal, WireRefusal)
-    assert "resolves to a publish mirror, which has no inbox." in refusal.message
-    assert str(box["gem"]) not in refusal.message
+    target = resolve_receiver(_KLABAUTER_EM)
+    assert isinstance(target, ReceiverTarget), target
+    assert target.receiver_repo_path == box["gem"]
+    assert target.inbox_dir != box["mirror"] / "cross-repo" / "inbox"

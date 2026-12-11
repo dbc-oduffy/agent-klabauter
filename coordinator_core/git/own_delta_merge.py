@@ -11,15 +11,84 @@ from typing import List, Optional, Tuple
 _Edit = Tuple[int, int, Tuple[bytes, ...]]
 
 MAX_MERGE_LINES = 2000
+MAX_FOLD_LINES = 50000
+MAX_GAP_LINES = 2000
+MAX_TOTAL_GAP_LINES = MAX_GAP_LINES
+_MAX_ANCHOR_DEPTH = 40
+
+
+class _OverBudget(Exception):
+    """A gap between anchors is longer than MAX_GAP_LINES: the diff is not attempted."""
+
+
+def _anchors(base: List[bytes], other: List[bytes], a1: int, a2: int, b1: int, b2: int) -> List[Tuple[int, int]]:
+    """(base index, other index) pairs of lines unique in both slices, as the longest increasing chain."""
+    ca, cb = Counter(base[a1:a2]), Counter(other[b1:b2])
+    pos_b = {other[j]: j for j in range(b1, b2) if cb[other[j]] == 1}
+    pairs = [(i, pos_b[base[i]]) for i in range(a1, a2) if ca[base[i]] == 1 and base[i] in pos_b]
+    tails: List[int] = []
+    tail_idx: List[int] = []
+    prev = [-1] * len(pairs)
+    for k, (_, j) in enumerate(pairs):
+        at = bisect_left(tails, j)
+        if at == len(tails):
+            tails.append(j)
+            tail_idx.append(k)
+        else:
+            tails[at] = j
+            tail_idx[at] = k
+        prev[k] = tail_idx[at - 1] if at else -1
+    chain: List[Tuple[int, int]] = []
+    k = tail_idx[-1] if tail_idx else -1
+    while k != -1:
+        chain.append(pairs[k])
+        k = prev[k]
+    chain.reverse()
+    return chain
+
+
+def _diff(base: List[bytes], other: List[bytes], a1: int, a2: int, b1: int, b2: int,
+          out: List[_Edit], budget: List[int], depth: int = 0) -> None:
+    while a1 < a2 and b1 < b2 and base[a1] == other[b1]:
+        a1 += 1
+        b1 += 1
+    while a1 < a2 and b1 < b2 and base[a2 - 1] == other[b2 - 1]:
+        a2 -= 1
+        b2 -= 1
+    if a1 == a2 and b1 == b2:
+        return
+    if a1 == a2 or b1 == b2:
+        out.append((a1, a2, tuple(other[b1:b2])))
+        return
+    anchors = _anchors(base, other, a1, a2, b1, b2) if depth < _MAX_ANCHOR_DEPTH else []
+    if anchors:
+        pa, pb = a1, b1
+        for i, j in anchors:
+            _diff(base, other, pa, i, pb, j, out, budget, depth + 1)
+            pa, pb = i + 1, j + 1
+        _diff(base, other, pa, a2, pb, b2, out, budget, depth + 1)
+        return
+    span = max(a2 - a1, b2 - b1)
+    if span > MAX_GAP_LINES:
+        raise _OverBudget
+    budget[0] -= span
+    if budget[0] < 0:
+        raise _OverBudget
+    sm = difflib.SequenceMatcher(None, base[a1:a2], other[b1:b2], autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag != "equal":
+            out.append((a1 + i1, a1 + i2, tuple(other[b1 + j1:b1 + j2])))
 
 
 def _edits(base: List[bytes], other: List[bytes]) -> List[_Edit]:
-    sm = difflib.SequenceMatcher(None, base, other, autojunk=False)
-    return [
-        (i1, i2, tuple(other[j1:j2]))
-        for tag, i1, i2, j1, j2 in sm.get_opcodes()
-        if tag != "equal"
-    ]
+    """Line edits turning `base` into `other` as (i1, i2, replacement lines): common prefix/suffix trimmed, then
+    lines unique to both sides anchor the split and SequenceMatcher runs only on the gaps. Raises _OverBudget when
+    a gap with no anchor exceeds MAX_GAP_LINES, or the gaps handed to SequenceMatcher total over
+    MAX_TOTAL_GAP_LINES in this call."""
+    out: List[_Edit] = []
+    _diff(base, other, 0, len(base), 0, len(other), out, [MAX_TOTAL_GAP_LINES])
+    out.sort(key=lambda e: (e[0], e[1]))
+    return out
 
 
 def _collide(a: _Edit, b: _Edit) -> bool:

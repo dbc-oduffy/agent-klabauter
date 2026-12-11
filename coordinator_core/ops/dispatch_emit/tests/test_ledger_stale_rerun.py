@@ -164,6 +164,147 @@ def test_deferred_dead_child_past_the_ttl_is_replaced_by_a_fresh_one(tmp_path, m
     assert len(spawned) == 2
 
 
+def _pending_path(tmp_path):
+    return ledger_stale_rerun._state_dir(tmp_path, RUN) / ledger_stale_rerun.PENDING_NAME
+
+
+def _result(tmp_path):
+    return json.loads((ledger_stale_rerun._state_dir(tmp_path, RUN) / ledger_stale_rerun.RESULT_NAME).read_text("utf-8"))
+
+
+def _write_marker(tmp_path, **fields):
+    now = datetime.now(timezone.utc)
+    marker = {"writes": ["pkg/mod.py"], "started_at": now.isoformat(),
+              "deadline": (now + timedelta(seconds=60)).isoformat(), **fields}
+    path = _pending_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(marker), encoding="utf-8")
+
+
+def _dead_pid():
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc.wait()
+    return proc.pid
+
+
+def test_the_marker_names_its_owner_start_and_deadline(tmp_path, monkeypatch):
+    import subprocess
+
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+    from coordinator_core.ops.ceremony import detached_spawn as ds
+
+    _stale_row(tmp_path)
+    monkeypatch.setattr(ds, "_resolve_python_exe", lambda: "python")
+    monkeypatch.setattr(hcc, "admit_before_spawn", lambda key, peak: hcc.SpawnAdmission(True, "ADMIT", key, peak))
+    monkeypatch.setattr(hcc, "register_spawn", lambda *a: None)
+
+    class Child:
+        pid = os.getpid()
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: Child())
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert out["pending"] is True
+    marker = json.loads(_pending_path(tmp_path).read_text("utf-8"))
+    assert marker["owner_pid"] == os.getpid() and marker["owner_started_at"]
+    deadline = datetime.fromisoformat(marker["deadline"])
+    assert datetime.now(timezone.utc) < deadline <= datetime.now(timezone.utc) + timedelta(seconds=ledger_stale_rerun.PENDING_TTL_S)
+
+
+def test_a_marker_with_a_dead_owner_is_failed_removed_and_rerun(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    dead = _dead_pid()
+    _write_marker(tmp_path, owner_pid=dead, owner_started_at=datetime.now(timezone.utc).isoformat())
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert out["green"] is False and not out.get("pending")
+    assert f"owner process {dead} is no longer running" in out["detail"]
+    record = _result(tmp_path)
+    assert record["green"] is False and record["abandoned"] is True and str(dead) in record["detail"]
+    assert len(spawned) == 1
+    marker = json.loads(_pending_path(tmp_path).read_text("utf-8"))
+    assert marker["owner_pid"] != dead
+
+
+def test_a_marker_past_its_deadline_is_failed_even_with_a_live_owner(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    past = datetime.now(timezone.utc) - timedelta(seconds=5)
+    _write_marker(tmp_path, owner_pid=os.getpid(), owner_started_at=None, deadline=past.isoformat())
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert out["green"] is False and not out.get("pending") and "deadline" in out["detail"] and "passed" in out["detail"]
+    assert _result(tmp_path)["green"] is False and len(spawned) == 1
+
+
+def test_a_reused_owner_pid_is_an_abandoned_marker(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    long_ago = datetime.now(timezone.utc) - timedelta(days=3650)
+    _write_marker(tmp_path, owner_pid=os.getpid(), owner_started_at=long_ago.isoformat())
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert "different process" in out["detail"] and len(spawned) == 1
+
+
+def test_a_live_owner_inside_its_deadline_keeps_its_marker(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    spawned = []
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: spawned.append(a) or True)
+    stamp = ledger_stale_rerun._owner_stamp(os.getpid())
+    _write_marker(tmp_path, **stamp)
+    before = _pending_path(tmp_path).read_text("utf-8")
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=0)
+    assert out["pending"] is True and spawned == []
+    assert _pending_path(tmp_path).read_text("utf-8") == before
+
+
+def test_an_unreadable_owner_is_bounded_by_the_deadline_alone(tmp_path, monkeypatch):
+    from coordinator_core.ask_spool import record
+
+    _stale_row(tmp_path)
+    monkeypatch.setattr(ledger_stale_rerun, "_spawn_detached", lambda *a: True)
+    monkeypatch.setattr(record, "pid_state", lambda pid: None)
+    _write_marker(tmp_path, owner_pid=999999, owner_started_at=None)
+    assert ledger_stale_rerun._abandonment(json.loads(_pending_path(tmp_path).read_text("utf-8"))) is None
+    past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    assert "passed" in ledger_stale_rerun._abandonment({"owner_pid": 999999, "deadline": past})
+
+
+def test_the_child_writes_counts_and_tests_ran_at_before_removing_the_marker(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    _inline_spawn(monkeypatch, [])
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN))
+    ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+    record = _result(tmp_path)
+    assert record["green"] is True and record["tests_run"] == 4 and record["tests_failed"] == 0 and record["tests_ran_at"]
+    assert not _pending_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize("crash", [RuntimeError("pytest exploded"), KeyboardInterrupt()])
+def test_a_crash_mid_rerun_still_writes_the_outcome_before_the_marker_goes(tmp_path, monkeypatch, crash):
+    _stale_row(tmp_path)
+    _write_marker(tmp_path, **ledger_stale_rerun._owner_stamp(os.getpid()))
+
+    def boom(*a, **kw):
+        assert _pending_path(tmp_path).exists()
+        raise crash
+
+    monkeypatch.setattr(ledger_stale_rerun, "rerun_stale_tests", boom)
+    argv = ["--root", str(tmp_path), "--run-dir", str(tmp_path), "--run-id", RUN, "--writes", "pkg/mod.py"]
+    if isinstance(crash, Exception):
+        assert ledger_stale_rerun.main(argv) == 0
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            ledger_stale_rerun.main(argv)
+    record = _result(tmp_path)
+    assert record["green"] is False and type(crash).__name__ in record["error"] and "tests_ran_at" not in record
+    assert not _pending_path(tmp_path).exists()
+
+
 FOREIGN = {"status_after": "indeterminate", "status": "error", "tests_run": 0, "failing": [],
            "zero_run_cause": "uncommitted-foreign-dependency", "foreign_split": {"peer_path": "pkg/peer.py"}}
 

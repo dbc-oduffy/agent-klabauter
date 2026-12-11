@@ -179,12 +179,15 @@ _SPAWNS = [("grok", "Task"), ("grok", "Subagent"), ("agy", "invoke_subagent"), (
 def _spawn(host: str, tool: str, **extra) -> dict:
     from coordinator_core.host_hooks import tool_policy
 
-    return tool_policy.evaluate({"tool_name": tool, "host": host, "tool_input": {"message": "do it", "prompt": "do it"}, **extra})
+    brief = "implement the fix in foo.py"
+    return tool_policy.evaluate({"tool_name": tool, "host": host, "session_id": SID,
+                                 "tool_input": {"message": brief, "prompt": brief}, **extra})
 
 
 @pytest.mark.parametrize("host,tool", _SPAWNS)
-def test_p4_an_em_native_spawn_is_steered_to_the_engine(host, tool):
+def test_p4_an_em_native_spawn_is_steered_to_the_engine_once_per_session(host, tool):
     assert "engine_ask.submit" in _spawn(host, tool).get("additionalContext", "")
+    assert "engine_ask.submit" not in _spawn(host, tool).get("additionalContext", "")
 
 
 @pytest.mark.parametrize("host,tool", _SPAWNS)

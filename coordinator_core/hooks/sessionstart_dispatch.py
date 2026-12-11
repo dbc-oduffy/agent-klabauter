@@ -106,6 +106,8 @@ def _extract_context(result) -> "Optional[str]":
     return text if isinstance(text, str) and text else None
 
 
+_KS_DETAIL_COMMAND = "python -m coordinator_core.invoke session.guard_hooks_kill_switch_detail --bare"
+
 _STARTUP = frozenset({"startup"})
 _COMPACT = frozenset({"compact"})
 _START_CLEAR_COMPACT = frozenset({"startup", "clear", "compact"})
@@ -214,12 +216,12 @@ def _leg_objective_resume(payload: dict) -> "Optional[str]":
         for a in _last_check_axes(run_dir / LOOP_FILE)
         if isinstance(a, dict)
     }
-    lines = [
-        f"DURABLE OBJECTIVE (run {run_id}); re-read {objective_path} before acting.",
-        f"Verbatim promise: {data.get('verbatim', '')}",
-        "Axes: " + (", ".join(f"{i} [{status.get(i, 'unchecked')}]" for i in ids) or "none"),
-    ]
-    return "\n".join(lines)
+    met = sum(1 for i in ids if status.get(i) == "pass")
+    try:
+        shown = objective_path.relative_to(root).as_posix()
+    except ValueError:
+        shown = objective_path.name
+    return f"DURABLE OBJECTIVE (run {run_id}, {met}/{len(ids)} axes pass): re-read {shown} before acting."
 
 
 def _leg_owed_legs(payload: dict) -> "Optional[str]":
@@ -228,7 +230,7 @@ def _leg_owed_legs(payload: dict) -> "Optional[str]":
     Runs from `_handler` on every matched source, outside `_LEGS` (that tuple is pinned to the
     DoE registry order). Pure file reads; the repo is the payload cwd's, never the process cwd.
     """
-    from coordinator_core.ops.dispatch_emit.owed_leg_queue import open_owed_legs, render_owed_legs
+    from coordinator_core.ops.dispatch_emit.owed_leg_queue import OWED_LEGS_DIR, open_owed_legs
 
     cwd = payload.get("cwd")
     root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else None)
@@ -237,7 +239,7 @@ def _leg_owed_legs(payload: dict) -> "Optional[str]":
     rows = open_owed_legs(root)
     if not rows:
         return None
-    return "OWED LEGS (discharge via plan.tasks.mutate):\n" + render_owed_legs(rows)
+    return f"OWED LEGS: {len(rows)} open; list: {OWED_LEGS_DIR.as_posix()}/ (discharge via plan.tasks.mutate)"
 
 
 def paused_runs_block(root: Path) -> "Optional[str]":
@@ -277,11 +279,22 @@ def _leg_paused_runs(payload: dict) -> "Optional[str]":
     Runs from `_handler` on every matched source (compaction re-enters as `compact`), outside `_LEGS`.
     Pure file reads (no spawns); the repo is the payload cwd's, never the process cwd.
     """
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
     cwd = payload.get("cwd")
     root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else None)
     if root is None:
         return None
-    return paused_runs_block(root)
+    block = paused_runs_block(root)
+    if not block:
+        return None
+    lines = [ln for ln in block.splitlines() if ln.strip() and ln != halt_pauses.HEADER]
+    failed = sum(1 for ln in lines if ln.startswith("PAUSED RUNS: listing failed"))
+    note = "; listing failed for a source" if failed else ""
+    return (
+        f"PAUSED RUNS: {len(lines) - failed} open{note}; "
+        f"list and resume: coordinator-invoke {halt_pauses.PAUSED_RUNS_OP}"
+    )
 
 
 # (module_key, sources, leg callable name) in DoE REGISTRY order. Each leg takes
@@ -302,6 +315,19 @@ _LEGS = (
 )
 
 
+def _leg_pm_rulings(payload: dict) -> "Optional[str]":
+    """One count-plus-op line when accepted PM rulings bear on this repo; None (0 bytes) otherwise.
+
+    Runs from `_handler` outside `_LEGS` (that tuple is pinned) on start, clear and compact only.
+    """
+    if payload.get("source") not in _START_CLEAR_COMPACT:
+        return None
+    from coordinator_core.hooks.session_start_pm_rulings import pm_rulings_line
+
+    cwd = payload.get("cwd")
+    return pm_rulings_line(_repo_root_of(cwd if isinstance(cwd, str) else None))
+
+
 def _leg_peer_identity(payload):
     from coordinator_core.hooks.peer_identity import identity_text
 
@@ -316,8 +342,11 @@ def _leg_guard_settings_integrity(payload):
     return _guard_settings_integrity_handler(payload)
 
 
-def _leg_kill_switch_detail(payload):
-    return _guard_hooks_kill_switch_detail_handler(payload)
+def _leg_kill_switch_detail(payload) -> "Optional[str]":
+    result = _guard_hooks_kill_switch_detail_handler(payload)
+    if not _extract_context(result):
+        return None
+    return f"Hook kill switch is set; detail: {_KS_DETAIL_COMMAND}"
 
 
 def _leg_bin_drift_refresh(payload):
@@ -328,8 +357,13 @@ def _leg_job_mode_announce(payload):
     return _session_start_announce_job_mode_handler({"payload": payload})
 
 
-def _leg_self_probe(payload):
-    return _guard_hook_generation_self_probe_handler({"payload": payload})
+async def _leg_self_probe(payload) -> "Optional[str]":
+    result = _guard_hook_generation_self_probe_handler({"payload": payload})
+    if inspect.isawaitable(result):
+        result = await result
+    if not _extract_context(result):
+        return None
+    return f"Hook self-probe: unresolvable content root, kill switch re-armed; detail: {_KS_DETAIL_COMMAND}"
 
 
 def _leg_compact_summary_constraints(payload):
@@ -379,6 +413,12 @@ async def _handler(params: dict, repo_root=None) -> dict:
         paused_text = None
     if paused_text:
         texts.append(paused_text)
+    try:
+        rulings_text = _leg_pm_rulings(payload)
+    except Exception:
+        rulings_text = None
+    if rulings_text:
+        texts.append(rulings_text)
     if not texts:
         return no_advisory()
     return context_only("SessionStart", "\n".join(texts))

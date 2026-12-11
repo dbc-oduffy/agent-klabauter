@@ -52,7 +52,7 @@ def test_spine_without_a_record_refuses_on_the_missing_measurement_not_the_missi
     root, sha = _repo(tmp_path)
     with pytest.raises(CallerFacingValidationError) as exc:
         _call(root, sha)
-    assert "no recorded test verdict" in str(exc.value) and "carries no plan_id" not in str(exc.value)
+    assert "the plan names no test targets to measure" in str(exc.value) and "carries no plan_id" not in str(exc.value)
 
 
 def test_a_file_with_neither_plan_id_nor_run_id_still_refuses(tmp_path):

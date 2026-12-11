@@ -31,7 +31,7 @@ import re
 import time
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from coordinator_core.bounded_io import READ_DEADLINE_SECS as RUN_ID_SCAN_DEADLINE_SECS, run_bounded
 from coordinator_core.ops import _research_contract as rc
@@ -1112,6 +1112,15 @@ def _has_local_target(question: str | Mapping) -> bool:
         return False
     entries = question["targets"] if "targets" in question else [question]
     return any(_split_entry(e)[0] == "local" for e in entries if isinstance(e, (str, Mapping)))
+
+
+def missing_source_segments(shape: Mapping[str, Any], pairs: Sequence[tuple[str, Any]]) -> list[str]:
+    """Pipelines in `shape["pipelines"]`, in order, that no `(pipeline, inputs)` pair of `pairs` carries.
+
+    A repo pipeline expanded into keyed segments counts as covered: each keyed segment's pipeline is `repo`.
+    """
+    present = {pipeline for pipeline, _ in pairs}
+    return [p for p in shape["pipelines"] if p not in present]
 
 
 def segments_for(

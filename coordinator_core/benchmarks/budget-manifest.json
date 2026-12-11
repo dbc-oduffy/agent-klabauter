@@ -499,6 +499,15 @@
       },
       "_rationale": "Staging a plan reads the spine, sizing and live run footprints and writes the briefs and manifest in process; a first stage starts no git and no process. A refire of a halted run reads the run-base blobs of the paths its prior manifest never baselined with one `git cat-file --batch --filters` (refire_base_blobs: 1, the eol/smudge conversion the raw-bytes fingerprint domain needs), counted by the refire test in the same file. The empty first-stage figure is counted over the size-L fixture and over a 26-row, 253-dirty-file repo by coordinator_core/ops/dispatch_emit/tests/test_ask_stage_spawn_count.py with exact equality; coordinator_core/ops/dispatch_emit/tests/test_ask_stage_26_row_budget.py holds stage() and the handler under 500ms process time on the 26-row dirty repo."
     },
+    "dispatch.record_halted_run_effected": {
+      "target_ms": 300,
+      "tolerance": {
+        "kind": "relative",
+        "value": 0.2
+      },
+      "spawn_count_budget": {},
+      "_rationale": "The op reads the halt marker and declared_writes.json in process, calls upstream_behind.check once, and lands one scoped records commit through commit_close_records; the check's git spawns (a branch-tip compare, and a fetch or self-merge only when the land ref is behind or diverged) vary with the land ref's state and are paid by upstream_behind, whose own tests cover them, so no per-key spawn count is pinned here. target_ms/tolerance copy the MUTATING class default and satisfy budget.py._validated_budget's required override shape only."
+    },
     "halted_stage_kept_paths": {
       "target_ms": 500,
       "tolerance": {

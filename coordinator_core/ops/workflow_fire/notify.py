@@ -62,6 +62,19 @@ def _validation_line(record: dict) -> str:
         return run_end_validation.render_line(None)
 
 
+def _landing_view(record: dict) -> Any:
+    """The record's landing for the notice: the refusal brief when the landing or result carries a halt or refusal, else the landing unchanged."""
+    from coordinator_core.ops import refusal_brief
+
+    landing = record.get("landing")
+    for candidate in (landing, record.get("result")):
+        if isinstance(candidate, dict):
+            brief = refusal_brief.brief(candidate)
+            if brief is not None:
+                return brief
+    return landing
+
+
 def _text(record: dict, *, validation: bool = True) -> str:
     from coordinator_core.ops.workflow_fire.wait import LANDED_VERIFY_INDETERMINATE
 
@@ -79,7 +92,7 @@ def _text(record: dict, *, validation: bool = True) -> str:
                 label = "Workflow failed"
         text = (f"{label}: fire_id={record['fire_id']} exit_code={exit_code} "
                 f"outcome={record.get('outcome', 'unknown')} journal={record.get('journal_path')} "
-                f"landing={json.dumps(record.get('landing'))}")
+                f"landing={json.dumps(_landing_view(record))}")
         return f"{text}\n{_validation_line(record)}" if validation else text
     if record.get("execution_started") is None and record.get("execution_note"):
         return (f"workflow.fire reservation expired (execution-unknown): fire_id={record.get('fire_id')}. "

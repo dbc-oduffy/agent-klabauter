@@ -1223,6 +1223,7 @@ def _schedule_resume_build(record_dir: Path) -> None:
         from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 
         now = time.time()
+        hrr.reclaim_recompose(rd, now)
         if not hrr.claim_recompose(rd, now, hrr.RECOMPOSE_TTL_S):
             return
         slot = _claim_build_slot(root, now, hrr.RECOMPOSE_TTL_S)

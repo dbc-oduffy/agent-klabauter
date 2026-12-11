@@ -15,7 +15,8 @@ differs from HEAD, refuses ``dirty-target`` with no index or worktree change.
 Reply (ok): ``{ok, commit, parents, synced: {checked_out, removed, folded}}``.
 Reply (refused): ``{ok: false, refused, detail}``, ``refused`` one of ``bad-params``, ``head-moved``,
 ``conflict-set-changed`` (detail ``{new, gone}``), ``resolved-missing``, ``conflict-marker``,
-``dirty-target`` (detail ``{unfoldable, staged}``), ``unexpected-staged``, ``sync-failed``; HEAD never
+``dirty-target`` (detail ``{unfoldable, staged, hunks}``; ``hunks[path]`` lists ``{base_lines, run, head}``
+for a path whose worktree edit collides with theirs, empty for other unfoldable paths), ``unexpected-staged``, ``sync-failed``; HEAD never
 moves on a refusal and the folded worktree bytes are restored; a folded path a peer edited since is
 left as is and the refusal ``detail`` becomes ``{cause, restore_skipped}``.
 The git spawn count is a per-call constant (path lists are chunked at 200), not a function of path count.
@@ -235,7 +236,9 @@ def _parse_raw(raw: bytes) -> tuple:
 
 
 def _fold_dirty(repo: _Repo, dirty: list, entries: dict, snapshot: dict) -> tuple:
-    """Fold theirs' hunks into the dirty worktree paths; ``(folded, unfoldable)``. ``snapshot`` receives each path's prior bytes."""
+    """Fold theirs' hunks into the dirty worktree paths; ``(folded, unfoldable, hunks)``.
+
+    ``hunks[path]`` lists the colliding base ranges of an unfoldable path. ``snapshot`` receives each path's prior bytes."""
     from coordinator_core.git.worktree_sync import sync_landed_paths
 
     plan, unfoldable = {}, []
@@ -254,7 +257,7 @@ def _fold_dirty(repo: _Repo, dirty: list, entries: dict, snapshot: dict) -> tupl
             snapshot[rel][1] = _current_bytes(repo.root / rel)
         except OSError:
             snapshot[rel][1] = snapshot[rel][0]
-    return folded, sorted([*outcome.refused, *unfoldable])
+    return folded, sorted([*outcome.refused, *unfoldable]), {p: list(h) for p, h in outcome.conflicts.items()}
 
 
 def _sync_shared(repo: _Repo, old: str, new: str) -> tuple:
@@ -286,11 +289,12 @@ def _sync_shared(repo: _Repo, old: str, new: str) -> tuple:
         return synced, status, staged_before, snapshot, "diff old failed"
     dirty = {p for r in dirty_runs for p in _nul_split(r.stdout_bytes)}
     dirty |= {p for p in changed if status[p] == "A" and os.path.lexists(repo.root / p)}
-    folded, unfoldable = _fold_dirty(repo, sorted(dirty), entries, snapshot)
+    folded, unfoldable, hunks = _fold_dirty(repo, sorted(dirty), entries, snapshot)
     if unfoldable:
         skipped = _restore_bytes(repo, snapshot, folded)
         return synced, status, staged_before, snapshot, _refuse(
-            "dirty-target", {"unfoldable": unfoldable, "staged": [], **({"restore_skipped": skipped} if skipped else {})})
+            "dirty-target", {"unfoldable": unfoldable, "staged": [], "hunks": hunks,
+                             **({"restore_skipped": skipped} if skipped else {})})
     synced["folded"] = folded
     for rel in changed:
         if rel in dirty:

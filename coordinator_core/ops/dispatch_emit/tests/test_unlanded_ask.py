@@ -809,48 +809,61 @@ def _spent_run(root: Path, now: float, *, session: str | None = "sess-1", sizing
     return run
 
 
-def test_a_notice_repeats_after_the_interval_to_a_live_submitter_alone(repo, gem, live) -> None:
+def _wakes(mail: list, session: str) -> list:
+    """The wake texts sent to `session` since the last call; reading drains them."""
+    texts = [text for to, text in mail if to == session]
+    mail.clear()
+    return texts
+
+
+def test_a_notice_repeats_after_the_interval_to_a_live_submitter_alone(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     run = _spent_run(repo, now)
     unlanded_ask.tick(repo, now)
     assert len(_read(repo, "sess-1")) == 1
+    _wakes(mail, "sess-1")
 
     assert unlanded_ask.tick(repo, now + REMIND - 300) == []
     assert _read(repo, "sess-1") == []
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    (line,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (line,) = _wakes(mail, "sess-1")
     assert line.startswith("Reminder 1, unresolved for ") and run in line and "resume_run_id" not in line and "paused" in line
     assert gem == []
 
 
-def test_reminders_keep_coming_every_interval(repo, gem, live) -> None:
+def test_reminders_keep_coming_every_interval(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     _spent_run(repo, now)
     unlanded_ask.tick(repo, now)
     _read(repo, "sess-1")
+    _wakes(mail, "sess-1")
 
     unlanded_ask.tick(repo, now + REMIND + 120)
-    lines = _read(repo, "sess-1")
+    lines = _wakes(mail, "sess-1")
     unlanded_ask.tick(repo, now + 2 * REMIND + 240)
-    lines += _read(repo, "sess-1")
+    lines += _wakes(mail, "sess-1")
 
     assert [l.split(",")[0] for l in lines] == ["Reminder 1", "Reminder 2"]
+    assert _read(repo, "sess-1") == []
 
 
-def test_reminder_state_survives_a_cold_start(repo, gem, live) -> None:
+def test_reminder_state_survives_a_cold_start(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     _spent_run(repo, now)
     unlanded_ask.tick(repo, now)
     _read(repo, "sess-1")
+    _wakes(mail, "sess-1")
     unlanded_ask.reset()
 
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    assert len(_read(repo, "sess-1")) == 1
+    assert len(_wakes(mail, "sess-1")) == 1
+    assert _read(repo, "sess-1") == []
 
 
 def _land(root: Path, run: str, now: float) -> None:
@@ -894,17 +907,19 @@ def test_a_reminder_stops_once_the_run_or_its_sizing_is_settled(repo, gem, live,
     assert state["notified"] == {}
 
 
-def test_a_no_sizing_notice_repeats(repo, gem, live) -> None:
+def test_a_no_sizing_notice_repeats(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "x"})
     unlanded_ask.tick(repo, now)
     _read(repo, "sess-1")
+    _wakes(mail, "sess-1")
 
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    (line,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (line,) = _wakes(mail, "sess-1")
     assert "Reminder 1" in line and "no readable sizing" in line
 
 
@@ -972,22 +987,24 @@ def test_a_queued_refire_is_a_one_time_notice_and_retires_on_withdrawal(repo, li
     assert _state(repo) == {} and mail == []
 
 
-def test_a_gate_notice_repeats_until_the_gate_clears(repo, gem, live) -> None:
+def test_a_gate_notice_repeats_until_the_gate_clears(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "x"})
     _gate_plan(repo, None)
     unlanded_ask.tick(repo, now)
     _read(repo, "sess-1")
+    _wakes(mail, "sess-1")
 
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    (line,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (line,) = _wakes(mail, "sess-1")
     assert "Reminder 1" in line and "coordinator-content-repo: memo actioned" in line
     assert _refires(repo) == []
 
 
-def test_an_unstarted_stage_wait_is_reminded_after_the_interval_never_refired(repo, gem, live) -> None:
+def test_an_unstarted_stage_wait_is_reminded_after_the_interval_never_refired(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     run = f"ask-{_stamp(now - 4 * 3600)}"
@@ -996,8 +1013,10 @@ def test_an_unstarted_stage_wait_is_reminded_after_the_interval_never_refired(re
 
     unlanded_ask.tick(repo, now)
     (first,) = _read(repo, "sess-1")
+    _wakes(mail, "sess-1")
     unlanded_ask.tick(repo, now + REMIND + 120)
-    (again,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (again,) = _wakes(mail, "sess-1")
 
     assert "un-started stage wait" in first and "0bac9d" in first and "the engine resumes it" in first
     assert "Reminder 1" in again
@@ -1019,7 +1038,7 @@ def test_a_stage_wait_younger_than_the_interval_is_not_yet_reminded(repo, gem, l
     assert "run_end" in pause["cause"] and Path(pause["evidence"]).is_file()
 
 
-def test_an_open_flag_is_reminded_naming_the_flag_to_resolve(repo, gem, live) -> None:
+def test_an_open_flag_is_reminded_naming_the_flag_to_resolve(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     run = f"ask-{_stamp(now - 4 * 3600)}"
@@ -1029,8 +1048,10 @@ def test_an_open_flag_is_reminded_naming_the_flag_to_resolve(repo, gem, live) ->
 
     unlanded_ask.tick(repo, now)
     (first,) = _read(repo, "sess-1")
+    _wakes(mail, "sess-1")
     unlanded_ask.tick(repo, now + REMIND + 120)
-    (again,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (again,) = _wakes(mail, "sess-1")
     assert f"{run}.r1" in first and "resolve it" in first and "Reminder 1" in again
     assert _refires(repo) == []
 
@@ -1106,7 +1127,7 @@ def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkey
     assert len(sent) == 2 and first in sent[0] and second in sent[1]
 
 
-def test_a_persisted_notice_without_the_new_fields_still_repeats(repo, gem, live) -> None:
+def test_a_persisted_notice_without_the_new_fields_still_repeats(repo, gem, live, mail) -> None:
     now = _now()
     live.add("sess-1")
     run = _spent_run(repo, now)
@@ -1120,9 +1141,11 @@ def test_a_persisted_notice_without_the_new_fields_still_repeats(repo, gem, live
     state_path.write_text(json.dumps(state), encoding="utf-8")
     unlanded_ask.reset()
 
+    _wakes(mail, "sess-1")
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    (line,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (line,) = _wakes(mail, "sess-1")
     assert "Reminder 1" in line and run in line and "resume_run_id" not in line and "workflow.revise" in line
 
 
@@ -1862,18 +1885,20 @@ def test_unlinked_notice_recovers_existing_routed_sizing(repo, gem, ended, match
     assert _refires(repo) == []
 
 
-def test_unlinked_reminder_replaces_previously_sent_resubmit_guidance(repo, gem, live) -> None:
+def test_unlinked_reminder_replaces_previously_sent_resubmit_guidance(repo, gem, live, mail) -> None:
     now = datetime(2026, 11, 19, 22, tzinfo=timezone.utc).timestamp()
     live.add("sess-1")
     run = f"ask-{_stamp(now - 7200, '8aba43')}"
     _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "refusal"})
     unlanded_ask.tick(repo, now)
     assert "re-submit" in _read(repo, "sess-1")[0]
+    _wakes(mail, "sess-1")
 
     sizing = repo / "state/sizings/2026-11/2026-11-19-existing-8aba43.yaml"
     sizing.write_text("status: routed\n", encoding="utf-8")
     unlanded_ask.tick(repo, now + REMIND + 120)
 
-    (line,) = _read(repo, "sess-1")
+    assert _read(repo, "sess-1") == []
+    (line,) = _wakes(mail, "sess-1")
     assert sizing.name in line and "re-submit" not in line
     assert _refires(repo) == []

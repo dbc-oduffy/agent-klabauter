@@ -17,24 +17,39 @@ Stdlib plus the atomic writer; no subprocess, no git.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import logging
 import os
+import re
+import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Iterator, Mapping, NamedTuple, Optional
 
+from coordinator_core import locked_write
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git import call_io_scope
 from coordinator_core.git.git_objects import PACK_READ_DEADLINE_SECS as READ_DEADLINE_SECS
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
-from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, STATUS_SUPERSEDED, _read, _withheld_of
+from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, _with_sizing, _withheld_of
+
+_LOG = logging.getLogger(__name__)
 
 INDEX_DIR = ".coordinator-local/halt-withheld"
 SENTINEL = ".built-v3"
+CURSOR_FILE = ".rebuild-cursor"
+BATCH = 256  # marker reads between `rebuild` checkpoints: the most progress a kill loses
+STALE_AFTER_DAYS_KEY = "halted_withheld_index.stale_after_days"
+STALE_AFTER_DAYS_DEFAULT = 14
+REBUILD_COMMAND = "python -m coordinator_core.ops.dispatch_emit.halted_withheld_index --rebuild <repo>"
 BY_PATH_DIR = "by-path"
+COMPACT_FILE = ".coordinator-local/halt-withheld-compact.json"
+MIGRATE_COMMAND = "python -m coordinator_core.ops.dispatch_emit.halted_withheld_index migrate-compact --repo <repo>"
 _PRINTS_FILE = "withheld-prints.json"
 _MANIFEST_FILE = "manifest.json"
 PERSIST_DEADLINE_MS = 150.0
@@ -253,6 +268,8 @@ def _store(repo_root: Path, run_id: str, entry: RunEntry, *, bulk: bool = False)
     if not entry.paths and not entry.declared:
         remove_run(repo_root, run_id)
         return
+    if not bulk:  # `rebuild` banks the compact file once through `migrate_compact`, never per run
+        _compact_put(repo_root, run_id, entry if entry.paths else None)
     _post_markers(repo_root, run_id, entry.paths)
     if prior is not None:
         _unpost_markers(repo_root, run_id, set(prior.paths) - set(entry.paths))
@@ -363,7 +380,8 @@ def record_declared(
 
 
 def remove_run(repo_root: Path, run_id: str) -> None:
-    """Drop the run's entry and its by-path markers; absent is a no-op."""
+    """Drop the run's entry, its by-path markers and its compact-file record; absent is a no-op."""
+    _compact_put(repo_root, run_id, None)
     prior = _parse(_run_file(repo_root, run_id))
     if prior is not None:
         _unpost_markers(repo_root, run_id, prior.paths)
@@ -374,6 +392,190 @@ def remove_run(repo_root: Path, run_id: str) -> None:
         _run_file(repo_root, run_id).unlink()
     except OSError:
         pass
+
+
+_COMPACT_MEMO: dict = {}  # compact file path -> ((st_mtime_ns, st_size), parsed dict | None); process-wide
+_COMPACT_SAID: set = set()  # repo roots whose missing/incomplete compact file this process already named on stderr
+
+
+def _compact_path(repo_root) -> str:
+    return os.path.join(os.fspath(repo_root), COMPACT_FILE)
+
+
+def _compact_parse(text: str) -> Optional[dict]:
+    """`{"v", "complete", "runs": {run id: record dict}}` from file text, None when it is not that shape."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if not isinstance(runs, dict):
+        return None
+    return {"v": 1, "complete": data.get("complete") is True, "runs": {k: v for k, v in runs.items() if isinstance(v, dict)}}
+
+
+def _compact_load(path: str) -> Optional[dict]:
+    """The parsed compact file, read once per `(mtime_ns, size)`; None when absent or unreadable. One stat, no write."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        _COMPACT_MEMO.pop(path, None)
+        return None
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _COMPACT_MEMO.get(path)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    for attempt in range(3):  # a scanner may briefly hold a just-replaced file open; an unread file is never memoised
+        try:
+            with open(path, "rb") as fh:
+                parsed = _compact_parse(fh.read().decode("utf-8"))
+        except FileNotFoundError:
+            return None
+        except OSError:
+            time.sleep(0.01 * (attempt + 1))
+            continue
+        except ValueError:
+            parsed = None
+        _COMPACT_MEMO[path] = (sig, parsed)
+        return parsed
+    return None
+
+
+def _compact_record(entry: RunEntry) -> dict:
+    rec: dict = {"paths": list(entry.paths)}
+    if entry.sizing_rel:
+        rec["sizing_rel"] = entry.sizing_rel
+    if entry.prints:
+        rec["prints"] = dict(sorted(entry.prints.items()))
+    return rec
+
+
+def _compact_put(repo_root: Path, run_id: str, entry: Optional[RunEntry]) -> None:
+    """Set `run_id`'s record in the compact file to `entry`'s paths/sizing/prints, or drop it when `entry` is None.
+    A no-op by an unlocked read takes no lock (`record_declared` reaches here on every emit stage). A put that
+    creates the file writes `complete: false`: only `migrate_compact` vouches that every earlier run is in it.
+    A lock timeout or write failure is named on stderr and never fails the caller (the run file and marker are truth)."""
+    if not safe_id(run_id):
+        raise ValueError(f"unsafe run id: {run_id!r}")
+    path = _compact_path(repo_root)
+    if not os.path.exists(os.path.join(os.fspath(repo_root), ".git")):
+        return  # the lock anchors on the git common dir; a root that is no checkout keeps no compact file
+    want = _compact_record(entry) if entry is not None else None
+    seen = _compact_load(path)
+    held = seen["runs"].get(run_id) if seen is not None else None
+    if held == want and (seen is not None or not os.path.exists(path)):
+        return
+
+    def mutate(old: str) -> str:
+        data: Optional[dict] = _compact_parse(old) if old.strip() else None
+        if data is None and old.strip():
+            print(f"halted_withheld_index: {COMPACT_FILE} is unparseable; starting it empty", file=sys.stderr)
+        if data is None:
+            if want is None:
+                return old
+            data = {"v": 1, "complete": False, "runs": {}}
+        if want is None:
+            data["runs"].pop(run_id, None)
+        else:
+            data["runs"][run_id] = want
+        return json.dumps(data, separators=(",", ":"), sort_keys=True) + "\n"
+
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        locked_write.locked_rmw(Path(path), mutate, repo_root=Path(repo_root), missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 -- a halt transition never fails on its compact record
+        print(f"halted_withheld_index: {COMPACT_FILE} not updated for {run_id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+def migrate_compact(repo_root: Path) -> int:
+    """Build the compact file from the `halted.json` markers under `state/warp`, off the emit path, and mark it
+    `complete`. Withheld keys are read first: a run that is not halted, is stale (`stale_horizon`, by the same name
+    and mtime tests `rebuild` applies) or withholds nothing is skipped without reading its prints; `manifest.json` is
+    never opened. Records already in the file win (they were written at halt time). Returns the count of runs with
+    withheld paths found."""
+    root = Path(repo_root)
+    warp = os.fspath(root / RECORD_DIR_ROOT)
+    try:
+        names = sorted(os.listdir(warp))
+    except OSError:
+        names = []
+    cutoff_ns, note = stale_horizon()
+    if note:
+        _LOG.warning("%s", note)
+    found: dict = {}
+    for name in names:
+        if not safe_id(name):
+            continue
+        stamp = _stamp_ns(name)
+        if stamp is not None and stamp < cutoff_ns:
+            continue
+        record_dir = os.path.join(warp, name)
+        marker, at_ns = _read_marker_raw(record_dir)
+        if marker is None or marker.get("status") != STATUS_HALTED or (stamp is None and 0 < at_ns < cutoff_ns):
+            continue
+        withheld = _norm_all(_withheld_of(marker))
+        if not withheld:
+            continue
+        sizing = _with_sizing(Path(record_dir), marker).get("sizing_rel")
+        prints = {k: v for k, v in _read_prints(record_dir).items() if isinstance(k, str) and isinstance(v, str)}
+        found[name] = _compact_record(RunEntry(
+            withheld, _clean_sizing(sizing if isinstance(sizing, str) else None),
+            {_norm(k): v for k, v in prints.items() if _norm(k) in withheld}, (), 0,
+        ))
+    path = _compact_path(root)
+
+    def mutate(old: str) -> str:
+        data = _compact_parse(old) if old.strip() else None
+        runs = {**found, **(data["runs"] if data else {})}
+        return json.dumps({"v": 1, "complete": True, "runs": runs}, separators=(",", ":"), sort_keys=True) + "\n"
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    locked_write.locked_rmw(Path(path), mutate, repo_root=root, missing_ok=True)
+    _COMPACT_SAID.discard(os.fspath(root))
+    return len(found)
+
+
+def withheld_entries(repo_root: Path, paths: Iterable[str]) -> "WithheldRuns":
+    """The fresh runs withholding any of `paths`, from the one compact file when `migrate_compact` completed it:
+    one stat, one parse per `(mtime_ns, size)`, no listing of `state/warp` or the index dir, no file created. When the
+    file is absent, unreadable or incomplete, the answer is `withheld_for_paths`' (never a rebuild), and a checkout
+    whose per-run index was never built (no sentinel) names the file and `MIGRATE_COMMAND` once per process on
+    stderr. `cold` and `notes` are those of the fallback; a complete file is never cold."""
+    root = Path(repo_root)
+    data = _compact_load(_compact_path(root))
+    if data is None or not data["complete"]:
+        out = withheld_for_paths(root, paths)
+        key = os.fspath(root)
+        if not (_dir(root) / SENTINEL).exists() and key not in _COMPACT_SAID:
+            _COMPACT_SAID.add(key)
+            print(
+                f"halted_withheld_index: {COMPACT_FILE} is missing or incomplete; halted runs not yet in the "
+                f"per-run index are not excluded. Run `{MIGRATE_COMMAND}` off the emit path", file=sys.stderr,
+            )
+        return out
+    wanted = {_norm(p) for p in paths if isinstance(p, str) and p}
+    out = WithheldRuns()
+    cutoff_ns: Optional[int] = None
+    note = None
+    for run_id in sorted(data["runs"], reverse=True):
+        rec = data["runs"][run_id]
+        rec_paths = rec.get("paths")
+        if not isinstance(rec_paths, list) or not safe_id(run_id) or not wanted.intersection(rec_paths):
+            continue
+        if cutoff_ns is None:
+            cutoff_ns, note = stale_horizon()
+        if _is_stale(run_id, 0, cutoff_ns):
+            continue
+        sizing = rec.get("sizing_rel")
+        prints = rec.get("prints")
+        out[run_id] = RunEntry(
+            _norm_all(rec_paths), sizing if isinstance(sizing, str) and sizing else None,
+            {_norm(k): v for k, v in prints.items() if isinstance(k, str) and k and isinstance(v, str) and v}
+            if isinstance(prints, dict) else {},
+            (), 0,
+        )
+    out.notes = (note,) if note else ()
+    return out
 
 
 def _read_prints(record_dir) -> dict:
@@ -398,11 +600,53 @@ def _manifest_declared(record_dir) -> tuple:
     return _norm_all(manifest_footprint(manifest)) if isinstance(manifest, dict) else ()
 
 
-def rebuild(repo_root: Path) -> None:
-    """Index every `halted` marker under `state/warp` that carries withheld paths or a staged footprint
-    (paths, sizing_rel, prints from `withheld-prints.json`, declared from `manifest.json`, `at_ns` the
-    marker's mtime), then write the sentinel. A `superseded` run no longer owns its paths: it contributes no
-    holds and its stale entry is dropped. Otherwise add-only, so a halt recorded mid-scan is never undone."""
+def _read_marker(record_dir: str) -> tuple:
+    """`(marker dict | None, halted.json mtime_ns)` by one plain open: no thread, no `call_io_scope`
+    entry. `(None, 0)` when the file is absent or is not a JSON object."""
+    return _read_marker_raw(record_dir, repair=True)
+
+
+def _read_marker_raw(record_dir: str, repair: bool = False) -> tuple:
+    """`_read_marker`; `repair=False` leaves a missing `sizing_rel` unfilled, which spares the run's `run.json`
+    and `manifest.json` reads (`_with_sizing`) for a caller that may discard the marker."""
+    try:
+        with open(os.path.join(record_dir, HALTED_FILE), "rb") as fh:
+            at_ns = os.fstat(fh.fileno()).st_mtime_ns
+            data = json.loads(fh.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None, 0
+    if not isinstance(data, dict):
+        return None, 0
+    return (_with_sizing(Path(record_dir), data) if repair else data), at_ns
+
+
+def _read_cursor(root: Path) -> Optional[str]:
+    try:
+        text = (_dir(root) / CURSOR_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    return text or None
+
+
+def _checkpoint(root: Path, name: str) -> None:
+    """Bank the scan so far: the parse cache, then the cursor (the cursor never runs ahead of a durable batch)."""
+    call_io_scope.invalidate(_PARSED)
+    forget_fresh()
+    _persist(os.fspath(root), os.fspath(_dir(root)))
+    atomic_write_bytes(_dir(root) / CURSOR_FILE, name.encode("utf-8"))
+
+
+def rebuild(repo_root: Path, budget_secs: Optional[float] = None) -> None:
+    """One-time backfill of the index for runs that halted before it was written at halt time: index every
+    fresh `halted` marker under `state/warp` that carries withheld paths or a staged footprint (paths,
+    sizing_rel, prints from `withheld-prints.json`, declared from `manifest.json`, `at_ns` the marker's
+    mtime), then write the sentinel and drop the cursor.
+
+    Resumable: every `BATCH` marker reads it banks the parse cache and `CURSOR_FILE` (the last run-dir name
+    in sorted order), and a re-run skips names at or below the cursor. A name is skipped without a read when it
+    already holds an index file, or is stale (`stale_horizon`). `budget_secs` stops cleanly between files with the
+    cursor banked and no sentinel; None runs to the end. Never called from the stage path (`withheld_for_paths`
+    answers it)."""
     root = Path(repo_root)
     warp = os.fspath(root / RECORD_DIR_ROOT)
     try:
@@ -413,33 +657,41 @@ def rebuild(repo_root: Path) -> None:
         existing = set(os.listdir(_dir(root)))  # names only
     except OSError:
         existing = set()
+    cutoff_ns, note = stale_horizon()
+    if note:
+        _LOG.warning("%s", note)
+    cursor = _read_cursor(root)
+    deadline = None if budget_secs is None else _clock() + budget_secs
+    reads = 0
     for name in names:
+        # trap: a run dir created below the cursor's sorted position after the cursor passed it is never visited;
+        # safe only because every post-index halt writes its own index file through `add_run`.
+        if cursor is not None and name <= cursor:
+            continue
+        if not safe_id(name) or f"{name}.json" in existing:
+            # trap: skipping a name that holds an index file drops the rebuild-time reconciliation (a `superseded`
+            # marker -> `remove_run`, marker paths merged into the prior entry); safe only because
+            # `halted_run_superseded` and `halted_run_rejected` call `remove_run` at the transition.
+            continue
+        stamp = _stamp_ns(name)
+        if stamp is not None and stamp < cutoff_ns:
+            continue  # stale by name: no stat, no read
+        if deadline is not None and _clock() >= deadline:
+            return
         record_dir = os.path.join(warp, name)
-        marker = _read(Path(record_dir))
-        if marker is not None and marker.get("status") == STATUS_SUPERSEDED and safe_id(name):
-            if f"{name}.json" in existing:
-                remove_run(root, name)
-            continue
-        if marker is None or marker.get("status") != STATUS_HALTED or not safe_id(name):
-            continue
-        withheld = _withheld_of(marker)
-        declared = _manifest_declared(record_dir)
-        if not withheld and not declared:
-            continue
-        try:
-            at_ns = os.stat(os.path.join(record_dir, HALTED_FILE)).st_mtime_ns
-        except OSError:
-            at_ns = 0
-        sizing = marker.get("sizing_rel")
-        if f"{name}.json" in existing:
-            prior = _parse(_run_file(root, name))
-            if prior is not None:
-                withheld = tuple(dict.fromkeys((*prior.paths, *withheld)))
-            _drop_cached(root, name)
-        _add_run(
-            root, name, withheld, sizing if isinstance(sizing, str) else "",
-            _read_prints(record_dir), declared, at_ns, bulk=True,
-        )
+        marker, at_ns = _read_marker(record_dir)
+        reads += 1
+        if marker is not None and marker.get("status") == STATUS_HALTED and not (stamp is None and 0 < at_ns < cutoff_ns):
+            withheld = _withheld_of(marker)
+            declared = _manifest_declared(record_dir)
+            if withheld or declared:
+                sizing = marker.get("sizing_rel")
+                _add_run(
+                    root, name, withheld, sizing if isinstance(sizing, str) else "",
+                    _read_prints(record_dir), declared, at_ns, bulk=True,
+                )
+        if reads % BATCH == 0:
+            _checkpoint(root, name)
     call_io_scope.invalidate(_PARSED)
     forget_fresh()
     _drop_snapshot(root)
@@ -453,9 +705,19 @@ def rebuild(repo_root: Path) -> None:
             if held is not None:
                 _post_markers(root, file_name[:-5], held.paths)
     atomic_write_bytes(_dir(root) / SENTINEL, b"")
+    try:
+        (_dir(root) / CURSOR_FILE).unlink()
+    except OSError:
+        pass
     for _ in _scan(_dir(root)):  # parses what the bulk write left unkeyed
         pass
     _persist(os.fspath(root), os.fspath(_dir(root)))
+    held_compact = _compact_load(_compact_path(root))
+    if (held_compact is None or not held_compact["complete"]) and os.path.exists(root / ".git"):
+        try:
+            migrate_compact(root)
+        except Exception as exc:  # noqa: BLE001 -- the per-run index is built; the compact file waits for `migrate-compact`
+            print(f"halted_withheld_index: {COMPACT_FILE} not migrated: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def entries(repo_root: Path, unreadable: Optional[set] = None) -> dict:
@@ -755,6 +1017,147 @@ def owners_for(repo_root: Path, paths: Iterable[str]) -> dict[str, str]:
     return out
 
 
+_STAMP_TOKEN = re.compile(r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})")
+
+
+def _stamp_ns(run_id: str) -> Optional[int]:
+    """The run id's last `YYYYMMDDTHHMMSS` token as epoch ns (read as UTC), None when it has none. No file read."""
+    found = _STAMP_TOKEN.findall(run_id)
+    if not found:
+        return None
+    try:
+        return int(datetime(*(int(p) for p in found[-1]), tzinfo=timezone.utc).timestamp()) * 1_000_000_000
+    except (ValueError, OverflowError):
+        return None
+
+
+def _stale_after_days_raw() -> object:
+    """The registry value of `STALE_AFTER_DAYS_KEY` (flat or nested key, `registry.local.toml` over `registry.toml`);
+    None when unset or the settings home is unreadable."""
+    import tomllib
+
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        mdir = settings_home() / "machine-local"
+    except Exception:  # noqa: BLE001 -- no settings home: the default horizon applies
+        return None
+    found: object = None
+    section, _, leaf = STALE_AFTER_DAYS_KEY.partition(".")
+    for fname in ("registry.toml", "registry.local.toml"):
+        try:
+            data = tomllib.loads((mdir / fname).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        nested = data.get(section)
+        value = data.get(STALE_AFTER_DAYS_KEY, nested.get(leaf) if isinstance(nested, dict) else None)
+        if value is not None:
+            found = value
+    return found
+
+
+def stale_horizon(now_ns: Optional[int] = None) -> tuple:
+    """`(cutoff_ns, note)`: a halted run older than `cutoff_ns` is stale and ignored by the backfill and by
+    `withheld_for_paths`. The age is `halted_withheld_index.stale_after_days` (default `STALE_AFTER_DAYS_DEFAULT`);
+    a malformed value falls back to the default and `note` names the key (never a refusal). `note` is None otherwise."""
+    raw = _stale_after_days_raw()
+    days, note = STALE_AFTER_DAYS_DEFAULT, None
+    if raw is not None:
+        value = None
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            value = raw
+        elif isinstance(raw, str):
+            try:
+                value = int(raw.strip())
+            except ValueError:
+                value = None
+        if value is None or value < 0:
+            note = f"{STALE_AFTER_DAYS_KEY}={raw!r} is not a non-negative whole number of days; default {STALE_AFTER_DAYS_DEFAULT} used"
+        else:
+            days = value
+    return (time.time_ns() if now_ns is None else now_ns) - days * 86_400 * 1_000_000_000, note
+
+
+def _is_stale(run_id: str, at_ns: int, cutoff_ns: int) -> bool:
+    """Stale when the run id's date stamp is older than the cutoff (the stamp decides alone), else when `at_ns`
+    is. `at_ns` 0 is unknown, never the epoch; a run with neither is kept."""
+    stamp = _stamp_ns(run_id)
+    if stamp is not None:
+        return stamp < cutoff_ns
+    return 0 < at_ns < cutoff_ns
+
+
+class WithheldRuns(dict):
+    """`{run id: RunEntry}` from `withheld_for_paths`, plus `cold` (the index is incomplete: the sentinel is absent
+    or an index file did not parse) and `notes` (loud messages the caller reports). Per-call values, never module state."""
+
+    cold: bool = False
+    notes: tuple = ()
+
+
+def withheld_for_paths(repo_root: Path, paths: Iterable[str]) -> WithheldRuns:
+    """The fresh runs whose index file names any of `paths`: one by-path directory listing per path, each owner
+    confirmed by its run file naming that path. Never calls `rebuild`, never lists `state/warp`, never writes the
+    sentinel; a stale run (`stale_horizon`) is not returned. `cold` is set when the sentinel is absent or an owner's
+    index file is present but unparseable (a `rebuild` publishes files briefly partial): the result is then what the
+    index files say, and the caller reports `notes` (which name `REBUILD_COMMAND`) and carries on."""
+    root = Path(repo_root)
+    cutoff_ns, horizon_note = stale_horizon()
+    out = WithheldRuns()
+    cold = not (_dir(root) / SENTINEL).exists()
+    for path in dict.fromkeys(_norm(p) for p in paths if isinstance(p, str) and p):
+        try:
+            owners = os.listdir(_marker_dir(root, path))
+        except OSError:
+            continue
+        for run_id in sorted(owners, reverse=True):
+            if not safe_id(run_id):
+                continue
+            stamp = _stamp_ns(run_id)
+            if stamp is not None and stamp < cutoff_ns:
+                continue
+            file = _run_file(root, run_id)
+            entry = _parse(file)
+            if entry is None:
+                cold = cold or os.path.exists(file)
+                continue
+            if path in entry.paths and not _is_stale(run_id, entry.at_ns, cutoff_ns):
+                out[run_id] = entry
+    notes = []
+    if cold:
+        notes.append(f"index_cold: the halted-withheld index is incomplete; run `{REBUILD_COMMAND}` to backfill it")
+    if horizon_note:
+        notes.append(horizon_note)
+    out.cold = cold
+    out.notes = tuple(notes)
+    return out
+
+
+def main(argv: Optional[list] = None) -> int:
+    """`--rebuild <repo>`: run the resumable backfill off the stage path; a kill resumes from its cursor.
+    `migrate-compact --repo <repo>`: build the one compact withheld file from the halted markers and print
+    `{"runs_with_withheld": n}`."""
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list and args_list[0] == "migrate-compact":
+        sub = argparse.ArgumentParser(prog="halted_withheld_index migrate-compact")
+        sub.add_argument("--repo", required=True)
+        sys.stdout.write(json.dumps({"runs_with_withheld": migrate_compact(Path(sub.parse_args(args_list[1:]).repo))}) + "\n")
+        return 0
+    parser = argparse.ArgumentParser(prog="halted_withheld_index", description=main.__doc__)
+    parser.add_argument("--rebuild", metavar="REPO", required=True)
+    args = parser.parse_args(args_list)
+    root = Path(args.rebuild)
+    rebuild(root)
+    done = (_dir(root) / SENTINEL).exists()
+    sys.stdout.write(json.dumps({"rebuilt": done, "index_files": len(run_ids_all(root))}) + "\n")
+    return 0 if done else 1
+
+
+def run_ids_all(repo_root: Path) -> list:
+    """Sorted run ids holding an index file (withheld paths or declared footprint)."""
+    return [run_id for run_id, entry in _scan(_dir(Path(repo_root))) if entry is not None]
+
+
 def withheld_by_path(repo_root: Path) -> dict[str, str]:
     """`{repo-relative posix path: run id}` over every indexed run's withheld paths; a path held by two
     runs maps to the lexically last run id. Runs `rebuild` once when the sentinel is absent."""
@@ -763,3 +1166,7 @@ def withheld_by_path(repo_root: Path) -> dict[str, str]:
         for path in entry.paths:
             out[path] = run_id
     return out
+
+
+if __name__ == "__main__":
+    sys.exit(main())

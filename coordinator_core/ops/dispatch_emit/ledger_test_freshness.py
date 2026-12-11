@@ -215,6 +215,27 @@ def _green_record(record: object) -> bool:
     return isinstance(ran, int) and not isinstance(ran, bool) and ran > 0
 
 
+def stamp_green_leg(record: Mapping, repo_root: Path, paths: Sequence[str]) -> dict:
+    """`record` as a copy; a green one (`_green_record`) also carries `tests_ran_at` (now, UTC), `covered_writes`
+    (the files that exist among `paths`) and `tested_blobs` (`{path: check-in blob sha}` for each).
+
+    A red, errored, zero-run or over-budget record is returned without a stamp: it vouches for nothing."""
+    out = dict(record)
+    if not _green_record(out):
+        return out
+    from coordinator_core.git import commit
+
+    blobs = {}
+    for rel in dict.fromkeys(p for p in paths if isinstance(p, str) and p):
+        sha = commit.checkin_blob_sha(Path(repo_root), rel)
+        if sha:
+            blobs[rel] = sha
+    out[TESTS_RAN_AT_KEY] = datetime.now(timezone.utc).isoformat()
+    out["covered_writes"] = list(blobs)
+    out["tested_blobs"] = blobs
+    return out
+
+
 def _recorded_run_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
     """Newest `tests_ran_at` (else `measured_at`) over the run's green leg records, None when none vouches.
 

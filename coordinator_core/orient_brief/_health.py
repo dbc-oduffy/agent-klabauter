@@ -189,7 +189,8 @@ def _working_repo_registration(ctx: _Ctx) -> ReaderResult:
 
 
 def _hook_walk_detail(ctx: _Ctx) -> str:
-    """Stale-hook report of one check-only fleet walk; empty when the fleet is current.
+    """Stale-hook report of one check-only walk of the session repo's own fleet entry;
+    empty when it is current. Another registered repo's finding is never surfaced here.
 
     Same contract as `cmd_hook_currency --check-only`: any report on stderr is staleness,
     and a walk that could not run is staleness too, never a clean fleet.
@@ -199,7 +200,7 @@ def _hook_walk_detail(ctx: _Ctx) -> str:
         git_hook_install = _load_bin("lib/git_hook_install.py", "git_hook_install")
         with _bin_on_path(), contextlib.redirect_stderr(buf):
             git_hook_install.ensure_hooks_fleet(
-                str(_BIN), check_only=True, registry=ctx.flat
+                str(_BIN), check_only=True, registry=ctx.flat, only_root=str(ctx.root)
             )
     except Exception as exc:  # noqa: BLE001 - a walk that cannot run is stale, not clean
         return f"hook-currency: COULD NOT RUN the fleet hook heal: {exc}"

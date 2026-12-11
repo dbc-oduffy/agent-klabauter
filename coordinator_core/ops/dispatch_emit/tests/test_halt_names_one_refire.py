@@ -106,9 +106,10 @@ def test_review_blocked_halt_returns_the_engine_ask_refire():
     assert "fix the" not in json.dumps(action).lower()
 
 
-def test_python_envelope_carries_the_one_shared_rule():
+def test_python_envelope_omits_the_em_rule_paragraph():
     env = hr.refire_next_action(call=fire_command(_SIZING), run_id="run-1", sizing=_SIZING, halted="review_blocked")
-    assert env[hr.EM_RULE_KEY] == hr.EM_ACTION_AFTER_HALT_RULE
+    assert hr.EM_RULE_KEY not in env
+    assert hr.EM_ACTION_AFTER_HALT_RULE not in json.dumps(env)
     assert hr.is_refire_next_action(env)
     assert "refire" in hr.EM_ACTION_AFTER_HALT_RULE and "workflow.revise" in hr.EM_ACTION_AFTER_HALT_RULE
 
@@ -125,9 +126,10 @@ def test_the_halt_rule_denies_em_hand_work_outside_terminal_recovery():
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_emitted_finaliser_carries_the_same_rule_string():
+def test_emitted_finaliser_omits_the_em_rule_paragraph():
     halted = _run_finaliser("{ halted: 'ledger-check', next_action: 'x' }")
-    assert halted["next_action"][hr.EM_RULE_KEY] == hr.EM_ACTION_AFTER_HALT_RULE
+    assert hr.EM_RULE_KEY not in halted["next_action"]
+    assert hr.EM_ACTION_AFTER_HALT_RULE not in json.dumps(halted["next_action"])
 
 
 @pytest.mark.spawns_process

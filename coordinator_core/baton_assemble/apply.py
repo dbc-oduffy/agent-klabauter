@@ -1281,14 +1281,21 @@ def _commit_filled_successor_before_the_edge(repo_root: Path, successor_rel: str
     )
     if status.returncode != 0 or not status.stdout.strip():
         return None
-    return apply_base.scoped_commit(
-        repo_root,
-        successor_rel,
-        _compute_commit_message(
-            "handoff", Path(successor_rel).name, ["filled successor ahead of its predecessor edge"]
-        ),
-        _run_git,
-    )
+    try:
+        return apply_base.scoped_commit(
+            repo_root,
+            successor_rel,
+            _compute_commit_message(
+                "handoff", Path(successor_rel).name, ["filled successor ahead of its predecessor edge"]
+            ),
+            _run_git,
+        )
+    except Exception:
+        try:
+            _run_git(["reset", "--", successor_rel], repo_root)
+        except Exception:
+            pass
+        raise
 
 
 def _dispatch_baton_stamp_carried_ids(args: list[str], repo_root: Path) -> dict[str, Any]:

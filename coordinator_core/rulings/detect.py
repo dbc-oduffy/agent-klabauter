@@ -52,7 +52,10 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     be an existing repo-relative file inside the root, and the cited turn's text must state an
     override of the ruling (`citations.verify_pm_turn_citation`). A flagged ruling whose cited turn
     resolves but overrides nothing carries reason `non_override_pm_turn`. Unnamed deferrals are
-    never cleared.
+    never cleared. Second path, APM-route kinds only (`authority_laundering`, `k_decision_rewrite`):
+    an `apm-rulings` memo whose `clears: [{text_sha256, ruling}]` frontmatter names the defect's
+    `clearance_sha256` (the whitespace-collapsed paragraph the line sits in, never its line number)
+    and its ruling drops that one defect; a reworded paragraph or another ruling is not cleared.
   - Citation defects: a `pm_turn:` line whose ref does not resolve, a lesson citation that resolves
     to no file, `engine-size-rule` authority, a "not a blocker" / "non-blocking" relaxation of a
     standing verbatim, and an EM-drafted `K<n>` rewrite of one refuse with `citation_defects`;
@@ -73,6 +76,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Iterable
 
+from coordinator_core.rulings import store
 from coordinator_core.rulings.contract import GATE_ROUTE, STATUS_ACCEPTED, Ruling
 from coordinator_core.session import record_homes
 
@@ -801,24 +805,42 @@ def _citation_defects(text: str, accepted: list[Ruling], cleared: set[str], root
 
     out = list(missing)
     out.extend(citations.verify_lesson_citations(root, text))
-    for d in citations.detect_authority_and_k_rewrites(text, [(r.id, r.text) for r in accepted]):
+    found = citations.detect_authority_and_k_rewrites(text, [(r.id, r.text) for r in accepted])
+    clearances = store.line_clearances(root) if found else set()
+    raw_lines = text.splitlines()
+    for d in found:
         named = _RULING_IN_DETAIL_RE.search(d.detail)
         if named is not None and named.group(1) in cleared:
+            continue
+        if d.record and (clearance_sha256(raw_lines, d.line), d.record) in clearances:
             continue
         out.append(d)
     return sorted(out, key=lambda d: d.line)
 
 
+def clearance_sha256(raw_lines: list[str], line: int) -> str:
+    """sha256 hex of the paragraph (the `citations._paragraph` span of the raw lines, whitespace
+    collapsed) that starts at 1-based `line`: the key an APM clearance of that line is recorded under."""
+    from coordinator_core.rulings import citations
+
+    if not 0 < line <= len(raw_lines):
+        return ""
+    paragraph = " ".join(citations._paragraph(raw_lines, line - 1).split())
+    return hashlib.sha256(paragraph.encode("utf-8")).hexdigest()
+
+
 _APM_ROUTE_KINDS = frozenset({"k_decision_rewrite", "authority_laundering", "non_override_pm_turn"})
+_CLEARABLE_KINDS = frozenset({"k_decision_rewrite", "authority_laundering"})
 
 
 def _excerpt(text: str) -> str:
     return " ".join(text.split())[:_LOC_TEXT_MAX]
 
 
-def _defect_row(d, path: str, by_id: dict[str, str]) -> dict:
+def _defect_row(d, path: str, by_id: dict[str, str], raw_lines: list[str] | None = None) -> dict:
     """The reply row of one citation defect: the raw fields plus span, path, record, mismatch and
-    the `question` (APM-route kinds) or `remedy` (record-less kinds) that resolves it."""
+    the `question` (APM-route kinds) or `remedy` (record-less kinds) that resolves it. With
+    `raw_lines`, a clearable defect also carries `clearance_sha256` and the question names it."""
     span = " ".join(d.citation.split())[:_LOC_PHRASE_MAX]
     where = f"{path}:{d.line}" if path and d.line else (path or (f"L{d.line}" if d.line else "the text"))
     rec_text = by_id.get(d.record) if d.record else None
@@ -837,6 +859,13 @@ def _defect_row(d, path: str, by_id: dict[str, str]) -> dict:
                 f'Line {where} "{span}" rewrites standing ruling {d.record} ("{_excerpt(rec_text)}"): '
                 "fulfil it verbatim, or rule that the line does not rewrite it?"
             )
+            if raw_lines is not None and d.kind in _CLEARABLE_KINDS and d.record and d.line:
+                sha = clearance_sha256(raw_lines, d.line)
+                row["clearance_sha256"] = sha
+                row["question"] += (
+                    f" If it does not, submit apm.consult with clears "
+                    f"[{{text_sha256: {sha}, ruling: {d.record}}}] so the ruling is recorded against this sentence."
+                )
         else:
             row["question"] = (
                 f'Line {where} "{span}" fails ({d.detail}): quote the standing record verbatim '
@@ -1063,7 +1092,8 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
         "text_sha256": text_sha256,
     }
     by_id = {r.id: r.text for r in accepted}
-    defect_rows = [_defect_row(d, path or "", by_id) for d in defects]
+    raw_lines = text.splitlines()
+    defect_rows = [_defect_row(d, path or "", by_id, raw_lines) for d in defects]
     if defect_rows:
         listed = f"Text {'; '.join(parts)}. Defects: " + " | ".join(_defect_message_line(row) for row in defect_rows)
         asks = " Ask coordinator:apm each `ask:` question; it rules or flags it to the PM."

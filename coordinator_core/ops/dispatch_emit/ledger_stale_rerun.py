@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
@@ -91,10 +91,11 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable rerun is a refusal, never a crash
         return _refusal(f"the rerun could not run: {type(exc).__name__}: {exc}"[:300])
     failing = [str(i) for i in result.get("failing") or []]
+    counts = {"tests_run": result.get("tests_run"), "tests_failed": len(failing)}
     foreign = _foreign_dependency(result)
     cause = None if foreign else _unmeasured_cause(result)
     if cause is not None:
-        return _refusal(f"{cause} (run {run_id}, dir {run_dir})", failing)
+        return {**_refusal(f"{cause} (run {run_id}, dir {run_dir})", failing), **counts}
     mirror = result.get("own_tree")
     mirror_at = mirror.get("at") if isinstance(mirror, dict) else None
     record = test_leg_freshness.stamp(dict(result), measured_at=measured_at, head_sha=mirror_at or head_at_start)
@@ -103,11 +104,11 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(record) + "\n", encoding="utf-8")
     except OSError as exc:
-        return _refusal(f"the rerun was green but its leg record could not be written: {exc}"[:300])
+        return {**_refusal(f"the rerun was green but its leg record could not be written: {exc}"[:300]), **counts}
     if foreign:
-        return {"green": True, "failing": [], "foreign_dependency": foreign,
+        return {"green": True, "failing": [], "foreign_dependency": foreign, **counts,
                 "detail": f"no test ran: depends on a peer's uncommitted {foreign['peer_path']} (zero_run_cause {result.get('zero_run_cause')})"}
-    return {"green": True, "failing": [], "detail": f"{record['tests_run']} test(s) green over {', '.join(py)}"}
+    return {"green": True, "failing": [], **counts, "detail": f"{record['tests_run']} test(s) green over {', '.join(py)}"}
 
 
 def _state_dir(root: Path, run_id: str) -> Path:
@@ -136,7 +137,7 @@ def _usable_result(root: Path, run_id: str, py: Sequence[str]) -> Optional[dict]
     from coordinator_core.ops.dispatch_emit.ledger_test_freshness import last_edit_at, _parse_aware
 
     data = _read_json(_state_dir(root, run_id) / RESULT_NAME)
-    if not data or sorted(data.get("writes") or []) != list(py):
+    if not data or data.get("abandoned") or sorted(data.get("writes") or []) != list(py):
         return None
     started = _parse_aware(data.get("started_at"))
     edited = last_edit_at(root, py)
@@ -145,14 +146,70 @@ def _usable_result(root: Path, run_id: str, py: Sequence[str]) -> Optional[dict]
     return {"green": bool(data.get("green")), "failing": list(data.get("failing") or []), "detail": str(data.get("detail") or "")}
 
 
-def _pending_live(root: Path, run_id: str, py: Sequence[str]) -> bool:
+#: Seconds a recorded owner start may differ from the pid's current create time before the pid reads as reused.
+_OWNER_START_TOLERANCE_S = 2.0
+
+
+def _owner_stamp(pid: int) -> dict:
+    """The marker's owner fields for process `pid`: its pid and the instant that process started."""
+    from coordinator_core.ask_spool.record import pid_create_time
+
+    created = pid_create_time(pid)
+    started = datetime.fromtimestamp(created, timezone.utc).isoformat() if created is not None else None
+    return {"owner_pid": pid, "owner_started_at": started}
+
+
+def _stamp_owner(state: Path, pid: int) -> None:
+    """Record `pid` as the owner of the pending marker, when one is present. Never raises."""
+    try:
+        data = _read_json(state / PENDING_NAME)
+        if data is not None:
+            _write_json(state / PENDING_NAME, {**data, **_owner_stamp(pid)})
+    except OSError:
+        pass
+
+
+def _abandonment(marker: Mapping) -> Optional[str]:
+    """Why `marker` names no live rerun (dead owner, reused pid, passed deadline), None while one may be live.
+
+    A pid whose liveness cannot be read is never judged dead on that alone: the deadline still bounds it.
+    A marker written before owner and deadline were recorded is bounded by `started_at` plus `PENDING_TTL_S`.
+    """
+    from coordinator_core.ask_spool.record import pid_create_time, pid_state
     from coordinator_core.ops.dispatch_emit.ledger_test_freshness import _parse_aware
 
-    data = _read_json(_state_dir(root, run_id) / PENDING_NAME)
-    if not data or sorted(data.get("writes") or []) != list(py):
-        return False
-    started = _parse_aware(data.get("started_at"))
-    return started is not None and (datetime.now(timezone.utc) - started).total_seconds() < PENDING_TTL_S
+    now = datetime.now(timezone.utc)
+    pid = marker.get("owner_pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        if pid_state(pid) is False:
+            return f"its owner process {pid} is no longer running"
+        recorded = _parse_aware(marker.get("owner_started_at"))
+        current = pid_create_time(pid) if recorded is not None else None
+        if recorded is not None and current is not None and current - recorded.timestamp() > _OWNER_START_TOLERANCE_S:
+            return f"its owner pid {pid} now belongs to a different process (started after the rerun began)"
+    deadline = _parse_aware(marker.get("deadline"))
+    if deadline is None:
+        started = _parse_aware(marker.get("started_at"))
+        deadline = started + timedelta(seconds=PENDING_TTL_S) if started is not None else None
+    if deadline is None:
+        return "its marker records no deadline"
+    if now > deadline:
+        return f"its deadline {deadline.isoformat()} has passed"
+    return None
+
+
+def _record_abandoned(state: Path, marker: Mapping, py: Sequence[str], cause: str) -> str:
+    """Remove the abandoned `marker` and leave a failed `stale-rerun.json` naming `cause`; the detail returned."""
+    detail = f"the background rerun was abandoned: {cause}; a fresh rerun was started, re-send to re-judge"
+    now = datetime.now(timezone.utc).isoformat()
+    _write_json(
+        state / RESULT_NAME,
+        {**_refusal(detail), "abandoned": True, "writes": list(marker.get("writes") or py),
+         "started_at": marker.get("started_at") or now, "finished_at": now,
+         "owner_pid": marker.get("owner_pid"), "owner_started_at": marker.get("owner_started_at")},
+    )
+    (state / PENDING_NAME).unlink(missing_ok=True)
+    return detail
 
 
 def _spawn_detached(root: Path, run_dir: Path, run_id: str, py: Sequence[str]) -> bool:
@@ -181,6 +238,7 @@ def _spawn_detached(root: Path, run_dir: Path, run_id: str, py: Sequence[str]) -
         register_spawn(admission.key, admission.peak_gib, child.pid)
     except Exception:  # noqa: BLE001 -- the child is already running; a failed reservation never reports it unlaunched
         pass
+    _stamp_owner(_state_dir(root, run_id), child.pid)
     return True
 
 
@@ -192,6 +250,8 @@ def rerun_deferred(
     Reuses a finished result no write post-dates, else starts one child (none when a live one covers the same
     writes) and waits at most `wait_s` for its result. Returns `rerun_stale_tests`'s shape plus
     `pending: True` when the child is still running: a later call reads its result without a new run.
+    A marker whose owner is dead or whose deadline has passed is removed and recorded as a failed rerun naming
+    the cause; a fresh child is started and that failure (never `pending`) is returned.
     """
     root = Path(root)
     py = _python_writes(writes)
@@ -201,13 +261,26 @@ def rerun_deferred(
         found = _usable_result(root, run_id, py)
         if found is not None:
             return found
-        if not _pending_live(root, run_id, py):
-            state = _state_dir(root, run_id)
-            (state / RESULT_NAME).unlink(missing_ok=True)
-            _write_json(state / PENDING_NAME, {"writes": py, "started_at": datetime.now(timezone.utc).isoformat()})
+        state = _state_dir(root, run_id)
+        marker = _read_json(state / PENDING_NAME)
+        cause = _abandonment(marker) if marker else None
+        abandoned = _record_abandoned(state, marker, py, cause) if marker and cause else None
+        live = bool(marker) and cause is None and sorted(marker.get("writes") or []) == py
+        if not live:
+            if abandoned is None:
+                (state / RESULT_NAME).unlink(missing_ok=True)
+            started = datetime.now(timezone.utc)
+            _write_json(state / PENDING_NAME, {
+                "writes": py, "started_at": started.isoformat(),
+                "deadline": (started + timedelta(seconds=PENDING_TTL_S)).isoformat(),
+                "owner_pid": None, "owner_started_at": None,
+            })
             if not _spawn_detached(root, Path(run_dir), run_id, py):
                 (state / PENDING_NAME).unlink(missing_ok=True)
-                return _refusal("the rerun could not be started in the background")
+                return _refusal(f"{abandoned}; the fresh rerun could not be started in the background" if abandoned
+                                else "the rerun could not be started in the background")
+            if abandoned is not None:
+                return _refusal(abandoned)
         deadline = time.monotonic() + max(wait_s, 0.0)
         while True:
             found = _usable_result(root, run_id, py)
@@ -231,15 +304,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--writes", nargs="+", required=True)
     args = ap.parse_args(argv)
     root = Path(args.root)
-    pending = _read_json(_state_dir(root, args.run_id) / PENDING_NAME) or {}
+    state = _state_dir(root, args.run_id)
+    _stamp_owner(state, os.getpid())
+    pending = _read_json(state / PENDING_NAME) or {}
     started_at = pending.get("started_at") or datetime.now(timezone.utc).isoformat()
-    result = rerun_stale_tests(root, Path(args.run_dir), args.run_id, args.writes)
-    _write_json(
-        _state_dir(root, args.run_id) / RESULT_NAME,
-        {**result, "writes": _python_writes(args.writes), "started_at": started_at,
-         "finished_at": datetime.now(timezone.utc).isoformat()},
-    )
-    (_state_dir(root, args.run_id) / PENDING_NAME).unlink(missing_ok=True)
+    error: Optional[BaseException] = None
+    try:
+        result = rerun_stale_tests(root, Path(args.run_dir), args.run_id, args.writes)
+    except BaseException as exc:  # noqa: BLE001 -- every exit leaves an outcome before the marker goes
+        error = exc
+        result = _refusal(f"the rerun crashed: {type(exc).__name__}: {exc}"[:300])
+        result["error"] = result["detail"]
+    try:
+        finished_at = datetime.now(timezone.utc).isoformat()
+        outcome = {**result, "writes": _python_writes(args.writes), "started_at": started_at, "finished_at": finished_at}
+        if error is None and result.get("tests_run") is not None:
+            outcome["tests_ran_at"] = finished_at
+        _write_json(state / RESULT_NAME, outcome)
+    finally:
+        (state / PENDING_NAME).unlink(missing_ok=True)
+    if error is not None and not isinstance(error, Exception):
+        raise error
     return 0
 
 

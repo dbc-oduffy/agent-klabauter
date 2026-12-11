@@ -31,9 +31,13 @@ def test_tracked_copy_naming_other_parent_still_denies(tmp_path):
     assert why is not None and "is not in parent" in why
 
 
-def test_no_record_anywhere_still_denies(tmp_path):
-    why = sea._slice_deny(tmp_path, (PARENT, RUN))
-    assert why is not None and "is not in parent" in why
+def test_no_record_anywhere_is_absent(tmp_path):
+    assert sea._parent_record_absent(tmp_path, (PARENT, RUN))
+
+
+def test_tracked_copy_for_other_parent_is_not_absent(tmp_path):
+    _write_copy(tmp_path, OTHER_PARENT)
+    assert not sea._parent_record_absent(tmp_path, (PARENT, RUN))
 
 
 def test_read_parent_without_run_id_ignores_tracked_copy(tmp_path):

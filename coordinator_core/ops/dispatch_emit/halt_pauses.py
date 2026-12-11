@@ -401,6 +401,69 @@ def _root_of(repo_root) -> Path:
     return base.parent if base.name == ".git" else base
 
 
+def _indeterminate_runs(base: Path) -> set:
+    """Predecessor run ids a spool entry's `recovery_event` names whose header carries `fire_indeterminate`."""
+    from coordinator_core.ask_spool import record as spool
+
+    found: set = set()
+    directory = spool.spool_dir(str(base))
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return found
+    for name in names:
+        if not name.endswith((spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX, spool.MINTED_SUFFIX)):
+            continue
+        try:
+            header, payload = spool.read_entry(os.path.join(directory, name))
+            args = (json.loads(payload).get("tool_input") or {}).get("args") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        predecessor = args.get("resume_run_id") if header.get("recovery_event") else None
+        if header.get("fire_indeterminate") and isinstance(predecessor, str):
+            found.add(predecessor)
+    return found
+
+
+def _stale_refires(base: Path, state) -> dict:
+    """`{run_id: cause}` for each run whose queued auto-refire outlived `SUCCESSOR_DEADLINE_S` while it is still the
+    newest published run of its sizing and holds no active `run.hold`; malformed entries are skipped."""
+    from coordinator_core.ops.dispatch_emit import run_hold
+    from coordinator_core.ops.dispatch_emit.unlanded_ask import SUCCESSOR_DEADLINE_S, _hold_state
+
+    sizings = state.get("sizings") if isinstance(state, dict) else None
+    if not isinstance(sizings, dict):
+        return {}
+    now = time.time()
+    due: dict = {}
+    for sstate in sizings.values():
+        if not isinstance(sstate, dict):
+            continue
+        published = sstate.get("published")
+        run = published[0] if isinstance(published, list) and published else None
+        if not isinstance(run, str) or not safe_id(run):
+            continue
+        try:
+            queued_at = float(sstate.get("last_refire_at") or 0.0)
+            attempt = int(sstate.get("attempts") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not queued_at or now - queued_at < SUCCESSOR_DEADLINE_S:
+            continue
+        if _hold_state(base, run).kind == run_hold.ACTIVE:
+            continue
+        due[run] = (attempt, int(now - queued_at))
+    if not due:
+        return {}
+    indeterminate = _indeterminate_runs(base)
+    return {
+        run: f"failed-refire: queued auto-refire attempt {attempt} "
+        + ("fire indeterminate" if run in indeterminate else "produced no successor fire id")
+        + f" after {age}s"
+        for run, (attempt, age) in due.items()
+    }
+
+
 def paused_runs(root) -> dict:
     """Return active waits with their owner, cause and evidence path."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
@@ -425,6 +488,8 @@ def paused_runs(root) -> dict:
             queued.add(run)
         if isinstance(entry.get("status"), dict):
             waits[run] = entry["status"]
+    stale = _stale_refires(base, state)
+    queued -= stale.keys()
     rows = {}
     for pause in open_pauses(base):
         run = pause.run_id
@@ -446,6 +511,15 @@ def paused_runs(root) -> dict:
                 "run_id": run, "halted_at": "", "resume_command": resume_command_for(run),
                 **rows.get(run, {}), **details,
             }
+    for run, cause in stale.items():
+        if run in inactive:
+            continue
+        marker = record_dir(base, run) / halted_run.HALTED_FILE
+        rows[run] = {
+            "run_id": run, "halted_at": "", "resume_command": resume_command_for(run), "owner": "dispatch",
+            "evidence": (marker if marker.exists() else record_dir(base, run)).as_posix(),
+            **rows.get(run, {}), "cause": cause,
+        }
     pauses = sorted(rows.values(), key=lambda row: (row["halted_at"], row["run_id"]))
     return {"exit_code": 0, "applied": False, "count": len(pauses), "pauses": pauses}
 

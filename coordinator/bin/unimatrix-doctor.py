@@ -593,6 +593,25 @@ def supervisor_lines(name, remote, ctx):
     return probs, infos
 
 
+def roster_failure_problems(ctx, name, remote, own_probs) -> list:
+    """Problem lines for the roster-failure records of the box `name`/`remote` names, read from the record the
+    roster supervisor writes, so a live supervisor never masks a refused `roster` verb. Silent when `own_probs`
+    (this box's check_target lines) already carry the doctor's own refused `roster` dial: one fault prints once."""
+    roster = ctx["roster"]
+    reader = getattr(roster, "read_roster_failures", None)
+    if reader is None or any(p.startswith(f"{name}: relay key does not answer `roster`") for p in own_probs):
+        return []
+    boxes = {roster.box_key(remote), roster.box_key(name)}
+    probs = []
+    for rec in reader():
+        if rec.get("box") not in boxes:
+            continue
+        rc = rec.get("rc")
+        probs.append(f"{name}: roster sync refused verb {rec.get('verb') or 'roster'} "
+                     f"(rc={'n/a' if rc is None else rc}): {rec.get('reason') or 'no reason recorded'}")
+    return probs
+
+
 def python_pin_problems(ctx):
     """A problem line when the machine-local `unimatrix.python` pin is unset or names a missing file."""
     al, roster = ctx["autolink"], ctx["roster"]
@@ -667,7 +686,19 @@ def codex_undrained_problems(ctx, home) -> tuple:
         bound = router.INFLIGHT_AGE_BOUND_S
     probs = []
     for name, pending in sorted(reply["codex_pending"].items()):
-        if name not in ready or not isinstance(pending, dict):
+        if not isinstance(pending, dict):
+            continue
+        sending = pending.get("aged_while_sending")
+        sent_ids = sending.get("ids") if isinstance(sending, dict) else None
+        if sent_ids:
+            sent_ids = [str(i) for i in sent_ids]
+            since = sending.get("last_send_age_s")
+            when = f"{round(since)}s ago" if isinstance(since, (int, float)) else "age unknown"
+            probs.append(f"{name}: Codex peer aged out {len(sent_ids)} held message(s) ({', '.join(sent_ids)}) while it was sending "
+                         f"(last send {when}); remedy: senders re-send with unimatrix-send.py --resend <id>; "
+                         f"restart the router if the hand-on-send footer is missing")
+            continue
+        if name not in ready:
             continue
         count, age = pending.get("pending") or 0, pending.get("oldest_age_s") or 0
         outcomes = pending.get("outcomes") if isinstance(pending.get("outcomes"), dict) else {}
@@ -861,7 +892,9 @@ def diagnose(ctx) -> tuple:
     for remote, box in sorted(targets.items()):
         seen.add(remote)
         host = remote.rpartition("@")[2]
-        probs.extend(check_target(remote, box, host, relay_key(ctx, box, host), ctx, checker, outbound=ctx.get("self_label")))
+        own = check_target(remote, box, host, relay_key(ctx, box, host), ctx, checker, outbound=ctx.get("self_label"))
+        probs.extend(own)
+        probs.extend(roster_failure_problems(ctx, box, remote, own))
         probs.extend(hostkey_problems(box, ctx))
         sp, si = supervisor_lines(box, remote, ctx)
         probs.extend(sp)
@@ -881,7 +914,9 @@ def diagnose(ctx) -> tuple:
         if mem.is_ip_literal(host) and host not in reserved:
             probs.append(f"{alias}: far_boxes alias is pinned to IP {host}; a DHCP change breaks it; "
                          f"remedy: point the alias at a hostname (HostName <name>.local, AddressFamily inet)")
-        probs.extend(check_target(alias, alias, host, relay_key(ctx, alias), ctx, None))
+        own = check_target(alias, alias, host, relay_key(ctx, alias), ctx, None)
+        probs.extend(own)
+        probs.extend(roster_failure_problems(ctx, alias, alias, own))
         probs.extend(hostkey_problems(alias, ctx))
         sp, si = supervisor_lines(alias, alias, ctx)
         probs.extend(sp)

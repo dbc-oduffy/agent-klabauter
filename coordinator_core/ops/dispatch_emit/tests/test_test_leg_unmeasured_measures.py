@@ -55,7 +55,7 @@ def _repo(tmp_path: Path, plan_body: str = _PLAN) -> Path:
 def _record(monkeypatch: pytest.MonkeyPatch, record=None) -> None:
     monkeypatch.setattr(leg, "_committed_at", lambda root, sha: datetime(2020, 1, 1, tzinfo=timezone.utc))
     monkeypatch.setattr(leg, "latest_tests_record", lambda *a, **k: record)
-    monkeypatch.setattr(leg.subprocess, "run", lambda *a, **kw: pytest.fail("the review op started a test process"))
+    monkeypatch.setattr(leg, "_RUN_LEG", lambda root, plan_file, targets: {"tests_run": 0})
 
 
 def test_no_test_surface_refuses_naming_the_action(tmp_path, monkeypatch):
@@ -64,14 +64,14 @@ def test_no_test_surface_refuses_naming_the_action(tmp_path, monkeypatch):
     with pytest.raises(CallerFacingValidationError) as exc:
         leg._test_leg({"plan_path": "plan.md", "run_base_sha": SHA}, repo_root=root)
     message = str(exc.value)
-    assert "no recorded test verdict newer than the run base" in message
+    assert "the plan names no test targets to measure" in message
     assert "tests-reverify" in message
     assert not (root / leg.SIDECAR_DIR).exists()
 
 
 @pytest.mark.parametrize("record, reason", [
-    (None, "no recorded test verdict newer than the run base"),
-    ({"tests": {"status": "not_run"}}, "the recorded test verdict carries no measurement"),
+    (None, "the scoped test leg did not complete (the matched-head leg measured no test)"),
+    ({"tests": {"status": "not_run"}}, "the scoped test leg did not complete (the matched-head leg measured no test)"),
 ])
 def test_unmeasured_record_names_the_scoped_command(tmp_path, monkeypatch, record, reason):
     _record(monkeypatch, record)

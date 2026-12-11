@@ -239,3 +239,47 @@ def test_edit_continuing_from_the_last_print_updates_it(tmp_path: Path, monkeypa
     run_write_prints.record_write(tmp_path, "S1", "agent1", "a.txt", _edit("one", "ONE"))
 
     assert run_write_prints.read(tmp_path, RUN) == {"a.txt": kept_work.blob_sha(b"ONE\n")}
+
+
+def _git_repo(root: Path) -> None:
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=True, **no_console_creationflags())
+
+    git("init", "-q")
+    (root / ".gitignore").write_text(".coordinator-local/\n", encoding="utf-8")
+
+
+def test_record_write_skips_a_gitignored_untracked_path_but_prints_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _git_repo(tmp_path)
+    _live(monkeypatch, {"run_id": RUN, "session_id": "S1"})
+    report = ".coordinator-local/subagent-share/dispatch-reports/p/C0.md"
+    (tmp_path / report).parent.mkdir(parents=True)
+    (tmp_path / report).write_bytes(b"report\n")
+    (tmp_path / "a.txt").write_bytes(b"one\n")
+
+    assert run_write_prints.record_write(tmp_path, "S1", "agent1", report) is None
+    assert run_write_prints.record_write(tmp_path, "S1", "agent1", "a.txt") == RUN
+
+    assert run_write_prints.read(tmp_path, RUN) == {"a.txt": kept_work.blob_sha(b"one\n")}
+
+
+def test_record_write_still_prints_a_tracked_path_that_gitignore_matches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    _git_repo(tmp_path)
+    _live(monkeypatch, {"run_id": RUN, "session_id": "S1"})
+    tracked = ".coordinator-local/kept.md"
+    (tmp_path / tracked).parent.mkdir(parents=True)
+    (tmp_path / tracked).write_bytes(b"kept\n")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "-f", tracked], capture_output=True, check=True, **no_console_creationflags()
+    )
+
+    assert run_write_prints.record_write(tmp_path, "S1", "agent1", tracked) == RUN
+    assert tracked in run_write_prints.read(tmp_path, RUN)

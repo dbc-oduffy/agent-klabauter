@@ -133,9 +133,12 @@ def test_compaction_advisory_fires_exactly_once_per_sentinel_and_rearms(tmp_path
 
     first = pad._check_context_pressure_sync(session_id, str(transcript))
     assert "COMPACTION OCCURRED" in first
-    assert "first snapshot" in first
+    assert state_snapshot in first
+    assert "first snapshot" not in first
+    assert len(first.encode("utf-8")) <= pad.ADVISORY_MAX_BYTES
+    assert len(first.splitlines()) <= 3
     assert not os.path.isfile(sentinel)
-    assert not os.path.isfile(state_snapshot)
+    assert os.path.isfile(state_snapshot)
 
     second = pad._check_context_pressure_sync(session_id, str(transcript))
     assert "COMPACTION OCCURRED" not in second
@@ -147,9 +150,16 @@ def test_compaction_advisory_fires_exactly_once_per_sentinel_and_rearms(tmp_path
 
     third = pad._check_context_pressure_sync(session_id, str(transcript))
     assert "COMPACTION OCCURRED" in third
-    assert "second snapshot" in third
+    assert state_snapshot in third
     assert not os.path.isfile(sentinel)
-    assert not os.path.isfile(state_snapshot)
+    assert os.path.isfile(state_snapshot)
+
+    os.unlink(state_snapshot)
+    with open(sentinel, "w", encoding="utf-8") as fh:
+        fh.write(str(pre_size))
+    fourth = pad._check_context_pressure_sync(session_id, str(transcript))
+    assert "COMPACTION OCCURRED" in fourth
+    assert "compaction-state-" not in fourth
 
 
 def test_first_agent_dispatch_fires_once_on_first_agent_call():

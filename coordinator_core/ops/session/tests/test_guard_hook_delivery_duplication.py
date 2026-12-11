@@ -88,6 +88,11 @@ def _settings_hooks_block(commands) -> dict:
     }
 
 
+def _banner(config_dir: Path) -> str:
+    """The full banner text the doctor renders (SessionStart no longer does)."""
+    return gsi.format_hook_delivery_banner(gsi.detect_hook_delivery_duplication(config_dir))
+
+
 def test_plugin_only_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     content_root = tmp_path / "plugin-root"
     content_root.mkdir()
@@ -105,7 +110,7 @@ def test_plugin_only_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert report.settings_present is False
     assert report.duplicated_scripts == []
     assert report.double_fire is False
-    assert gsi.evaluate_hook_delivery_duplication(config_dir) == ""
+    assert _banner(config_dir) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -149,10 +154,78 @@ def test_settings_only_with_unresolvable_root_is_indeterminate(tmp_path: Path, m
     assert report.double_fire is False
     assert report.indeterminate is True
     assert report.content_root_error is not None
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "INDETERMINATE" in banner
     assert "nothing is firing twice today" not in banner
     assert "no coordinator content root on this (test) machine" in banner
+
+
+def _disjoint_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Both surfaces live, each declaring a different script."""
+    content_root = tmp_path / "plugin-root"
+    content_root.mkdir()
+    _write_hooks_json(content_root, ["hooks/scripts/foo.py"])
+    monkeypatch.setattr(gsi, "resolve_content_root", lambda: str(content_root))
+    other = tmp_path / "scripts" / "other.py"
+    other.parent.mkdir(parents=True)
+    other.write_text("print('x')\n", encoding="utf-8")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    _write_settings(
+        config_dir,
+        {"enabledPlugins": {"foo@bar": True}, "hooks": _settings_hooks_block([f"python3 {other}"])},
+    )
+    return config_dir
+
+
+def test_sessionstart_emits_no_two_surfaces_banner_while_the_doctor_text_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    config_dir = _disjoint_config(tmp_path, monkeypatch)
+    assert "TWO HOOK-DELIVERY SURFACES" in _banner(config_dir)
+    assert gsi.evaluate_hook_delivery_duplication(config_dir) == ""
+    op_text = asyncio.run(gsi._handler({"config_dir": str(config_dir)}))["text"]
+    assert "TWO HOOK-DELIVERY SURFACES" not in op_text
+
+
+def test_sessionstart_emits_no_double_fire_banner_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content_root = tmp_path / "plugin-root"
+    content_root.mkdir()
+    _write_hooks_json(content_root, ["hooks/scripts/foo.py"])
+    monkeypatch.setattr(gsi, "resolve_content_root", lambda: str(content_root))
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    baked = content_root / "hooks" / "scripts" / "foo.py"
+    _write_settings(
+        config_dir,
+        {"enabledPlugins": {"foo@bar": True}, "hooks": _settings_hooks_block([f"python3 {baked}"])},
+    )
+    assert "HOOKS ARE FIRING TWICE" in _banner(config_dir)
+    assert gsi.evaluate_hook_delivery_duplication(config_dir) == ""
+
+
+def test_orientation_cache_sessionstart_output_carries_no_two_surfaces_banner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.hooks import project_orientation as po
+
+    config_dir = _disjoint_config(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    repo = tmp_path / "repo"
+    (repo / "state").mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (repo / "state" / "orientation_cache.md").write_text(
+        "---\ngenerated_at: 2020-01-01T00:00:00Z\n---\nHELLO\n", encoding="utf-8"
+    )
+    resp = po._handler({"payload": {"cwd": str(repo), "env": {"CLAUDE_PROJECT_DIR": str(repo)}}})
+    text = resp["hookSpecificOutput"]["additionalContext"]
+    assert "Orientation (RAM cache)" not in text
+    assert "TWO HOOK-DELIVERY SURFACES" not in text
 
 
 def test_neither_present_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,7 +242,7 @@ def test_neither_present_is_quiet(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert report.settings_entry_count == 0
     assert report.duplicated_scripts == []
     assert report.double_fire is False
-    assert gsi.evaluate_hook_delivery_duplication(config_dir) == ""
+    assert _banner(config_dir) == ""
 
 
 def test_full_overlap_is_double_fire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,7 +276,7 @@ def test_full_overlap_is_double_fire(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(report.duplicated_scripts) == 2
     assert report.double_fire is True
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert banner != ""
     assert "HOOKS ARE FIRING TWICE" in banner
     assert "2 duplicated hook script(s)" in banner
@@ -260,7 +333,7 @@ def test_overlap_detected_across_two_distinct_resolvable_roots(tmp_path: Path, m
     assert len(report.duplicated_scripts) == 2
     assert report.double_fire is True
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "HOOKS ARE FIRING TWICE" in banner
     assert "nothing is firing twice today" not in banner
 
@@ -305,7 +378,7 @@ def test_partial_overlap_reports_honestly(tmp_path: Path, monkeypatch: pytest.Mo
     assert str(foo_baked.resolve()) in report.duplicated_scripts
     assert report.double_fire is True
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "1 duplicated hook script(s)" in banner
     assert str(only_settings_script.resolve()) in report.settings_only_scripts
     assert str(only_settings_script.resolve()) in banner
@@ -336,7 +409,7 @@ def test_detect_and_evaluate_never_write_anything(tmp_path: Path, monkeypatch: p
     hooks_json_before = hooks_json.read_bytes()
     assert not kill_switch.exists()
 
-    gsi.evaluate_hook_delivery_duplication(config_dir)
+    _banner(config_dir)
 
     assert settings_path.read_bytes() == settings_before
     assert hooks_json.read_bytes() == hooks_json_before
@@ -444,7 +517,7 @@ def test_banner_renders_settings_only_danger_when_disjoint(tmp_path: Path, monke
     assert len(report.settings_only_scripts) == 1
     assert report.double_fire is False
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert banner != ""
     assert "declared ONLY in settings.json" in banner
     assert str(only_settings_script.resolve()) in banner
@@ -475,7 +548,7 @@ def test_banner_with_settings_only_omits_remove_instruction(tmp_path: Path, monk
         },
     )
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "declared ONLY in settings.json" in banner
     assert str(only_settings_script.resolve()) in banner
     assert "silently" in banner
@@ -507,7 +580,7 @@ def test_banner_without_settings_only_keeps_original_removal_instruction(tmp_pat
     report = gsi.detect_hook_delivery_duplication(config_dir)
     assert report.settings_only_scripts == []
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "hand-remove the existing" in banner
     assert "declared ONLY in settings.json" not in banner
     assert "DO NOT DELETE" not in banner
@@ -603,7 +676,7 @@ def test_carrier_delivered_settings_entries_are_double_fire_not_settings_only(
         assert str(p.resolve()) in report.settings_only_scripts
     assert report.double_fire is True
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "HOOKS ARE FIRING TWICE" in banner
     assert "4 duplicated hook script(s)" in banner
 
@@ -657,7 +730,7 @@ def test_degraded_banner_applicable_mirrors_indeterminate_shape(tmp_path: Path, 
     report = gsi.detect_hook_delivery_duplication(config_dir)
     assert report.settings_present is False
     assert report.degraded is False
-    assert gsi.evaluate_hook_delivery_duplication(config_dir) == ""
+    assert _banner(config_dir) == ""
 
 
 def test_degraded_banner_renders_when_no_manifest_and_no_other_finding(
@@ -783,7 +856,7 @@ def test_stale_manifest_names_unaccounted_command(tmp_path: Path, monkeypatch: p
     assert report.manifest_state == "stale"
     assert report.manifest_unaccounted == ("scripts/foo.py",)
     assert report.degraded is True
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "AS FAR AS THIS CHECK CAN TELL WITHOUT A DELIVERY MANIFEST" in banner
     assert (
         "Deleting the `hooks` key would stop these running entirely --"
@@ -839,7 +912,7 @@ def test_standalone_stale_banner_reachable_end_to_end(tmp_path: Path, monkeypatc
     assert report.duplicated_scripts == []
     assert report.degraded is True
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "STALE" in banner
     assert "scripts/foo.py" in banner
     assert "not confident in either" in banner
@@ -890,7 +963,7 @@ def test_resurrected_decision_reported_distinct_from_duplicate_and_settings_only
     assert report.duplicated_scripts == []
     assert report.settings_only_scripts == []
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "RETIRED" in banner
     assert "superseded by new_guard" in banner
     assert "NOT the" in banner and "kill-switch" in banner
@@ -1041,7 +1114,7 @@ def test_resurrected_decision_renders_additively_alongside_double_fire(
     assert report.double_fire is True
     assert len(report.resurrected_decisions) == 1
 
-    banner = gsi.evaluate_hook_delivery_duplication(config_dir)
+    banner = _banner(config_dir)
     assert "HOOKS ARE FIRING TWICE" in banner
     assert "RETIRED" in banner
     assert "superseded by new_guard" in banner

@@ -121,3 +121,135 @@ def test_too_large_is_the_size_test_apply_and_conflict_hunks_share(monkeypatch: 
     assert all(odm.too_large(*(big if i == j else small for j in range(3))) is True for i in range(3))
     assert odm.apply_own_delta(big, small, b"a\nb\nc\nZ\n") is None
     assert odm.conflict_hunks(big, small, b"a\nb\nc\nZ\n") == []
+
+
+def _numbered(n: int, marks: dict) -> bytes:
+    return "".join(f"{marks.get(i, f'line {i}')}\n" for i in range(n)).encode()
+
+
+def _merge_file(tmp_path, current: bytes, base: bytes, other: bytes):
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    paths = []
+    for name, data in (("cur", current), ("base", base), ("oth", other)):
+        (tmp_path / name).write_bytes(data)
+        paths.append(str(tmp_path / name))
+    done = subprocess.run(["git", "merge-file", "-p", *paths], capture_output=True, **no_console_creationflags())
+    return done.returncode, done.stdout
+
+
+def test_ten_k_apart_edits_fold_both_directions_like_git_merge_file(tmp_path) -> None:
+    n = 12000
+    base = _numbered(n, {})
+    ours = _numbered(n, {100: "ROW EDIT"})
+    theirs = _numbered(n, {10100: "PEER EDIT"})
+    rc, oracle = _merge_file(tmp_path, theirs, base, ours)
+    assert rc == 0
+    assert apply_own_delta(base, ours, theirs) == oracle
+    rc, oracle = _merge_file(tmp_path, ours, base, theirs)
+    assert rc == 0
+    assert apply_own_delta(base, theirs, ours) == oracle
+
+
+def test_true_overlap_in_a_large_file_refuses_and_names_the_range_git_marks(tmp_path) -> None:
+    from coordinator_core.git.own_delta_merge import conflict_hunks
+
+    n = 12000
+    base = _numbered(n, {})
+    ours = _numbered(n, {5000: "ROW EDIT"})
+    theirs = _numbered(n, {5000: "PEER EDIT"})
+    rc, oracle = _merge_file(tmp_path, theirs, base, ours)
+    assert rc > 0
+    first_conflict = next(i for i, ln in enumerate(oracle.splitlines()) if ln.startswith(b"<<<<<<<")) + 1
+    assert apply_own_delta(base, ours, theirs) is None
+    hunks = conflict_hunks(base, ours, theirs)
+    assert [h["base_lines"] for h in hunks] == [f"{first_conflict}-{first_conflict}"]
+    assert hunks[0]["run"] == ["ROW EDIT"] and hunks[0]["head"] == ["PEER EDIT"]
+
+
+def test_a_far_insertion_and_deletion_fold_with_repeated_lines_around(tmp_path) -> None:
+    base = b"".join(b"x\n" if i % 3 else b"line %d\n" % i for i in range(9000))
+    lines = base.splitlines(keepends=True)
+    ours = b"".join(lines[:40] + [b"inserted\n"] + lines[40:])
+    theirs = b"".join(lines[:8000] + lines[8003:])
+    rc, oracle = _merge_file(tmp_path, theirs, base, ours)
+    assert rc == 0
+    assert apply_own_delta(base, ours, theirs) == oracle
+
+
+def test_a_gap_without_anchors_past_max_gap_lines_is_over_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import own_delta_merge as odm
+
+    monkeypatch.setattr(odm, "MAX_GAP_LINES", 10)
+    base = b"".join(b"x\n" if i % 2 else b"y\n" for i in range(60))
+    ours = b"A\n" + base[2:-2] + b"B\n"
+    theirs = b"C\n" + base[2:-2] + b"D\n"
+    assert odm.apply_own_delta(base, ours, theirs) is None
+    assert odm.conflict_hunks(base, ours, theirs) == []
+
+
+def test_many_small_gaps_past_the_per_call_budget_are_over_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import own_delta_merge as odm
+
+    monkeypatch.setattr(odm, "MAX_TOTAL_GAP_LINES", 20)
+    lines = []
+    for blk in range(6):
+        lines.append(f"anchor {blk}\n".encode())
+        lines.extend(b"x\n" if i % 2 else b"y\n" for i in range(12))
+    base = b"".join(lines)
+    edited = list(lines)
+    for blk in range(6):
+        edited[blk * 13 + 1] = b"E1\n"
+        edited[blk * 13 + 12] = b"E2\n"
+    ours = b"".join(edited)
+    theirs = base + b"tail\n"
+    assert odm.apply_own_delta(base, ours, theirs) is None
+    assert odm.conflict_hunks(base, ours, theirs) == []
+    monkeypatch.setattr(odm, "MAX_TOTAL_GAP_LINES", 10_000)
+    assert odm.apply_own_delta(base, ours, theirs) == ours + b"tail\n"
+
+
+def test_many_anchorless_gaps_up_to_the_fold_cap_stay_under_the_commit_budget() -> None:
+    import time
+
+    from coordinator_core.git.own_delta_merge import MAX_FOLD_LINES, MAX_GAP_LINES
+
+    step = MAX_GAP_LINES - 1
+    lines = []
+    for blk in range(MAX_FOLD_LINES // step - 1):
+        lines.append(f"anchor {blk}\n".encode())
+        lines.extend(b"\n" if i % 2 else b"    return\n" for i in range(step - 1))
+    edited = list(lines)
+    for blk in range(len(lines) // step):
+        edited[blk * step + 1] = b"ROW-A\n"
+        edited[blk * step + step - 1] = b"ROW-B\n"
+    base, ours, theirs = b"".join(lines), b"".join(edited), b"".join(lines) + b"peer\n"
+    t = time.process_time()
+    out = apply_own_delta(base, ours, theirs)
+    assert time.process_time() - t < 0.25
+    assert out is None or out == ours + b"peer\n"
+
+
+def test_the_twelve_k_line_merge_is_fast() -> None:
+    import time
+
+    base = _numbered(12000, {})
+    ours, theirs = _numbered(12000, {100: "ROW"}), _numbered(12000, {10100: "PEER"})
+    t = time.process_time()
+    assert apply_own_delta(base, ours, theirs) is not None
+    assert time.process_time() - t < 0.1
+
+
+def test_the_adversarial_no_anchor_input_at_the_merge_cap_is_under_the_commit_budget() -> None:
+    import time
+
+    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES
+
+    base = b"".join(b"\n" if i % 2 else b"    return\n" for i in range(MAX_MERGE_LINES))
+    ours = b"ROW-FIRST\n" + base[len(b"    return\n"):-1] + b"ROW-LAST\n"
+    theirs = b"PEER-FIRST\n" + base[len(b"    return\n"):-1] + b"PEER-LAST\n"
+    t = time.process_time()
+    apply_own_delta(base, ours, theirs)
+    assert time.process_time() - t < 0.25

@@ -1696,3 +1696,42 @@ def test_a_rejected_flag_is_a_typed_engine_defect_naming_it_never_a_test_infra_r
     assert "--bogus" in data["summary"]
     assert json.loads(capsys.readouterr().out)["rejected_flag"] == "--bogus"
     assert data["failing_detail"][0]["node_id"] == "test_leg_run"
+
+
+def _untracked_dir_repo(tmp_path: Path, with_test: bool) -> tuple[Path, str]:
+    """A repo whose committed source sits in a directory nothing else tracks; its stem-mapped test is untracked beside it."""
+    root = tmp_path / "udir"
+    (root / "tools" / "ops").mkdir(parents=True)
+    (root / "README.md").write_text("r\n", encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "tools" / "ops" / "ops.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    _git(root, "add", "tools/ops/ops.py")
+    _git(root, "commit", "-q", "-m", "src")
+    if with_test:
+        (root / "tools" / "ops" / "test_ops.py").write_text(
+            "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent))\n"
+            "from ops import f\n\ndef test_f():\n    assert f() == 1\n", encoding="utf-8")
+    return root, base
+
+
+@pytest.mark.spawns_process
+def test_untracked_adjacent_test_is_derived_for_a_source_in_an_untracked_dir(tmp_path):
+    root, base = _untracked_dir_repo(tmp_path, with_test=True)
+    targets = tlr._derive_targets(base, "HEAD", str(root))
+    assert any(t.replace("\\", "/").endswith("tools/ops/test_ops.py") for t in targets)
+    out = tmp_path / "o.json"
+    tlr.main(["--repo-root", str(root), "--base-sha", base, "--head-sha", "HEAD", "--out", str(out), "--"])
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["tests_run"] >= 1 and "zero_run_cause" not in data
+
+
+@pytest.mark.spawns_process
+def test_no_candidate_test_on_disk_is_still_empty_selection(tmp_path):
+    root, base = _untracked_dir_repo(tmp_path, with_test=False)
+    out = tmp_path / "o.json"
+    tlr.main(["--repo-root", str(root), "--base-sha", base, "--head-sha", "HEAD", "--out", str(out), "--"])
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["tests_run"] == 0 and data["zero_run_cause"] == ltt.ZERO_RUN_EMPTY == "empty-selection"

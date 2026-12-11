@@ -76,21 +76,21 @@ def test_a_run_manifest_json_resolves_its_plan_id(tmp_path):
 
 def test_absent_record_is_a_typed_measure_refusal(tmp_path):
     root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
-    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict newer than the run base"):
+    with pytest.raises(CallerFacingValidationError, match="names no test targets"):
         _call(root, sha)
 
 
 def test_record_older_than_the_run_base_is_not_fresh(tmp_path):
     root, sha = _repo(tmp_path, date="2099-01-01T00:00:00Z")
     _record(root, "fail", failed=2)
-    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict newer than the run base"):
+    with pytest.raises(CallerFacingValidationError, match="names no test targets"):
         _call(root, sha)
 
 
 def test_errored_record_is_unmeasured_not_a_pass(tmp_path):
     root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
     _record(root, "errored")
-    with pytest.raises(CallerFacingValidationError, match="carries no measurement"):
+    with pytest.raises(CallerFacingValidationError, match="names no test targets"):
         _call(root, sha)
 
 
@@ -170,12 +170,12 @@ def test_worker_scoped_test_failure_requires_changes(tmp_path):
 def test_worker_record_older_than_base_or_zero_run_is_not_a_verdict(tmp_path):
     root, sha = _repo(tmp_path, date="2099-01-01T00:00:00Z")
     manifest = _worker_leg(root, status="pass", tests_run=11, failing=[], measured_at="2026-12-04T02:41:04+00:00")
-    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict"):
+    with pytest.raises(CallerFacingValidationError, match="names no test targets"):
         _call_manifest(root, manifest, sha)
     (tmp_path / "b").mkdir()
     root2, sha2 = _repo(tmp_path / "b", date="2020-01-01T00:00:00Z")
     manifest2 = _worker_leg(root2, status="pass", tests_run=0, failing=[], measured_at="2026-12-04T02:41:04+00:00")
-    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict|carries no measurement"):
+    with pytest.raises(CallerFacingValidationError, match="names no test targets"):
         _call_manifest(root2, manifest2, sha2)
 
 
@@ -184,5 +184,94 @@ def test_a_plan_path_that_is_not_a_run_manifest_ignores_a_sibling_leg_file(tmp_p
     (root / "test-leg.json").write_text(
         '{"status": "pass", "tests_run": 3, "failing": [], "measured_at": "2026-12-04T02:41:04+00:00"}',
         encoding="utf-8")
-    with pytest.raises(CallerFacingValidationError, match="no recorded test verdict"):
+    with pytest.raises(CallerFacingValidationError, match="names no test targets"):
         _call(root, sha)
+
+
+def _matched_head_manifest(root: Path, monkeypatch, result: dict) -> Path:
+    import json as _json
+
+    run = root / "state" / "warp" / "run-mh"
+    run.mkdir(parents=True)
+    manifest = run / "manifest.json"
+    manifest.write_text(_json.dumps({"plan_id": PLAN_ID, "run_id": "run-mh", "review_declared_paths": ["prod.py"]}), encoding="utf-8")
+    (root / "prod.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "test_prod.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    _git(root, "add", "prod.py", "test_prod.py")
+    _git(root, "commit", "-q", "-m", "add")
+    monkeypatch.setattr(leg, "_plan_test_targets", lambda *_a, **_k: ["test_prod.py"])
+    monkeypatch.setattr(leg, "_RUN_LEG", lambda *_a, **_k: dict(result))
+    return manifest
+
+
+def test_a_green_matched_head_leg_stamps_tests_ran_at_in_the_run_record_dir_and_clears_the_ledger(tmp_path, monkeypatch):
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY, stale_tests_refusal
+
+    root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    manifest = _matched_head_manifest(
+        root, monkeypatch, {"status": "pass", "status_after": "pass", "tests_run": 4, "failing": [], "over_budget": False})
+    aged = (datetime.now(timezone.utc) - timedelta(hours=1)).timestamp()
+    os.utime(root / "prod.py", (aged, aged))
+    assert _call_manifest(root, manifest, sha)["verdict"] == "APPROVED"
+    record = _json.loads((root / "state" / "warp" / "run-mh" / "test-leg.json").read_text(encoding="utf-8"))
+    assert datetime.fromisoformat(record[TESTS_RAN_AT_KEY]).tzinfo is not None
+    assert set(record["tested_blobs"]) == {"test_prod.py", "prod.py"}
+    assert stale_tests_refusal(root, ["prod.py"], {}, "run-mh") is None
+
+
+def test_a_red_matched_head_leg_writes_no_tests_ran_at(tmp_path, monkeypatch):
+    import json as _json
+
+    root, sha = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    manifest = _matched_head_manifest(
+        root, monkeypatch, {"status": "fail", "status_after": "fail", "tests_run": 4, "failing": ["t"], "tests_failed": 1})
+    assert _call_manifest(root, manifest, sha)["verdict"] == "REQUIRES_CHANGES"
+    record = _json.loads((root / "state" / "warp" / "run-mh" / "test-leg.json").read_text(encoding="utf-8"))
+    assert "tests_ran_at" not in record and "tested_blobs" not in record
+
+
+_TARGET = "coordinator_core/tests/test_scoped_fixture.py"
+
+
+def _plan_with_target(root: Path) -> str:
+    """A committed plan whose spine writes name one test file; returns the run base sha."""
+    (root / "plan.md").write_text(
+        f"---\nplan_id: {PLAN_ID}\n---\n\n# p\n\n```plan-tasks\n- id: C1\n  writes:\n    - {_TARGET}\n```\n", encoding="utf-8")
+    (root / _TARGET).parent.mkdir(parents=True, exist_ok=True)
+    (root / _TARGET).write_text("def test_x():\n    assert True\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "targets", date="2020-01-01T00:00:00Z")
+    return _git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_no_newer_verdict_runs_the_scoped_leg_whether_or_not_the_tests_match_head(tmp_path, monkeypatch, dirty):
+    root, _ = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    sha = _plan_with_target(root)
+    if dirty:
+        (root / _TARGET).write_text("def test_x():\n    assert False\n", encoding="utf-8")
+    ran: list = []
+
+    def measure(r, plan_file, targets):
+        ran.append(list(targets))
+        return {"status": "pass", "status_after": "pass", "tests_run": 4, "tests_failed": 0, "failing": []}
+
+    monkeypatch.setattr(leg, "_RUN_LEG", measure)
+    out = _call(root, sha)
+    assert ran == [[_TARGET]] and (out["verdict"], out["findings"]) == ("APPROVED", 0)
+    assert not (root / "test-leg.json").exists()
+
+
+def test_a_failing_measured_leg_requires_changes_and_a_zero_test_leg_is_not_a_pass(tmp_path, monkeypatch):
+    root, _ = _repo(tmp_path, date="2020-01-01T00:00:00Z")
+    sha = _plan_with_target(root)
+    monkeypatch.setattr(leg, "_RUN_LEG", lambda r, p, t: {"status": "fail", "tests_run": 5, "tests_failed": 2, "failing": ["a", "b"]})
+    out = _call(root, sha)
+    assert (out["verdict"], out["findings"]) == ("REQUIRES_CHANGES", 2)
+    monkeypatch.setattr(leg, "_RUN_LEG", lambda r, p, t: {"status": "pass", "tests_run": 0})
+    with pytest.raises(CallerFacingValidationError) as err:
+        _call(root, sha)
+    assert "no verdict" not in str(err.value) and "measured no test" in str(err.value)

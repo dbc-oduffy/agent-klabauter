@@ -14,8 +14,6 @@ import re
 from typing import List, Optional
 
 _TAIL_BYTES = 512 * 1024
-_MAX_LISTED = 5
-_ITEM_CAP = 90
 _CONSTRAINT_RE = re.compile(r"(?i)\b(never|always|do not|don't|must not|standing)\b")
 _CITED_RE = re.compile(
     r"(?i)\bturns?\s*#?\s*\d|\bt\d+\b|pm_turns|\b(?:CLAUDE|MEMORY)\.md\b|[\\/](?:memory|rules)[\\/]"
@@ -85,12 +83,9 @@ def warn_line(payload: dict) -> Optional[str]:
             out.append(_REJECTED_STOP_ADVISORY)
         found = uncited_constraints(summary) if summary else []
         if found:
-            shown = "; ".join(f.replace('"', "'")[:_ITEM_CAP] for f in found[:_MAX_LISTED])
-            more = f" (+{len(found) - _MAX_LISTED} more)" if len(found) > _MAX_LISTED else ""
             out.append(
-                f"WARNING: compaction summary has {len(found)} constraint(s) citing no PM turn "
-                f"or rule/memory file; treat as unverified, check pm_turns.jsonl before obeying: "
-                f"{shown}{more}"
+                f"WARNING: compaction summary has {len(found)} never/always constraint(s) citing no PM "
+                f"turn or rule file; unverified until checked against pm_turns.jsonl."
             )
         return "\n".join(out) or None
     except Exception:

@@ -523,6 +523,68 @@ def withheld_evidence_unmet(
     return ({**verdict, "items": out} if reasons else verdict), reasons
 
 
+_LIVE_PATH_UNPERFORMED_RE = re.compile(
+    r"live[- ]path(?: run)?[^.\n]{0,40}\b(not performed|not run|was not (performed|run)|(?<!not )(?<!never )skipped)",
+    re.IGNORECASE)
+_LIVE_PATH_PERFORMED_RE = re.compile(r"live[- ]path(?: run)?[^.\n]{0,40}\b(performed|passed|ran)\b", re.IGNORECASE)
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+def live_path_not_performed_unmet(verdict: object, note_text: Optional[str]) -> tuple:
+    """``(verdict, {item id: statement line})``: every ``met`` or ``post_commit`` item the delivery note
+    says lacks a live-path run read ``not_met``, ``wired`` false, with the statement line in ``remaining``.
+
+    A statement naming item ids holds those items; one naming none holds every ``met``/``post_commit``
+    item. A later line recording a performed live-path run clears the items it names (all, when it names
+    none). Blockquote and fenced-code lines are quoted text, never statements. The same object back when
+    nothing changes; never raises."""
+    try:
+        items = verdict.get("items") if isinstance(verdict, dict) else None
+        if not isinstance(items, list) or not isinstance(note_text, str) or not note_text:
+            return verdict, {}
+        holdable = [
+            str(i.get("id")) for i in items
+            if isinstance(i, dict) and i.get("status") in ("met", "post_commit") and i.get("id") is not None
+        ]
+        if not holdable:
+            return verdict, {}
+        every_id = {str(i.get("id")) for i in items if isinstance(i, dict) and i.get("id") is not None}
+        held: dict = {}
+        fenced = False
+        for raw in note_text.splitlines():
+            if _FENCE_RE.match(raw):
+                fenced = not fenced
+                continue
+            line = raw.strip()
+            if fenced or line.startswith(">"):
+                continue
+            unperformed = _LIVE_PATH_UNPERFORMED_RE.search(line) is not None
+            if not unperformed and _LIVE_PATH_PERFORMED_RE.search(line) is None:
+                continue
+            named = set(re.findall(r"(?<![\w-])R\d+(?![\w-])", line))
+            named |= {i for i in every_id if re.search(r"(?<![\w-])" + re.escape(i) + r"(?![\w-])", line)}
+            targets = [i for i in holdable if i in named] if named else holdable
+            for iid in targets:
+                if unperformed:
+                    held[iid] = line
+                else:
+                    held.pop(iid, None)
+        if not held:
+            return verdict, {}
+        out: list = []
+        for item in items:
+            iid = str(item.get("id")) if isinstance(item, dict) else None
+            if iid not in held or item.get("status") not in ("met", "post_commit"):
+                out.append(item)
+                continue
+            remaining = [str(r) for r in item.get("remaining") or []] if isinstance(item.get("remaining"), list) else []
+            note = f"live-path run not performed: {held[iid]}"
+            out.append({**item, "status": "not_met", "wired": False, "remaining": remaining + ([note] if note not in remaining else [])})
+        return {**verdict, "items": out}, dict(held)
+    except Exception:
+        return verdict, {}
+
+
 def rewrite_note_verdicts(
     note_abs: Path, ledger_verdict: object, inline_review: object, sidecar_root: Path,
 ) -> None:

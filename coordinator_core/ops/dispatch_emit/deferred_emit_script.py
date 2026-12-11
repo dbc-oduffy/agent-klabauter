@@ -183,14 +183,26 @@ async function _verifiedScriptPath(reply) {
   const verdict = rv ? String(rv.verdict || '').trim().toUpperCase() : '';
   const rvPath = rv && typeof rv.path === 'string' && rv.path.trim() !== '' ? _absReceiptPath(rv.path) : '';
   const detail = rv ? String(rv.detail || '').trim() : '';
+  // Trap: a relay can carry the engine's verdict as prose (reply/detail text) instead of the structured field; a MISMATCH or MISSING token anywhere in that prose stays authoritative over a MATCH token.
+  const prose = [reply && reply.reply, reply && reply.detail, rv && rv.detail].filter((t) => typeof t === 'string').join('\n');
+  const proseNorm = prose.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  // Trap: the candidate paths are cut out before the MISMATCH/MISSING scan so a path that spells one is no verdict.
+  let proseBare = proseNorm;
+  for (const c of cands) proseBare = proseBare.split(c).join(' ');
+  const proseMismatch = /\bMISMATCH\b|\bMISSING\b/.test(proseBare);
+  // A prose MATCH counts for a candidate only on one line that names both the bare MATCH token and that path.
+  const proseMatchFor = (cand) => !proseMismatch && verdict === '' && proseNorm.split('\n').some((ln) =>
+    ln.indexOf(cand) !== -1 && /\bMATCH\b/.test(ln) && !/\b(?:NO|NOT)\s+MATCH\b/i.test(ln));
   const errors = [];
   for (const cand of cands) {
     if (verdict === 'MATCH' && rvPath === cand) return { path: cand };
-    const why = rv === null ? 'no receipt_verdict on the emit reply'
-      : verdict !== 'MATCH' ? verdict + (detail !== '' ? ' ' + detail : '')
-      : 'MATCH is for ' + rvPath + ', not this path';
+    if (proseMatchFor(cand)) return { path: cand };
+    const why = rv === null && !proseMismatch ? 'no receipt_verdict on the emit reply'
+      : verdict === 'MATCH' ? 'MATCH is for ' + rvPath + ', not this path'
+      : verdict !== '' ? verdict + (detail !== '' ? ' ' + detail : '')
+      : proseMismatch ? prose.trim() : 'no receipt_verdict on the emit reply';
     errors.push('emit receipt not verified by the engine for ' + cand + ': ' + why
-      + (verdict === 'MISMATCH' ? '; emit receipt sha mismatch, re-emit this run id so the script and its receipt are rewritten together' : ''));
+      + (verdict === 'MISMATCH' || /\bMISMATCH\b/.test(prose) ? '; emit receipt sha mismatch, re-emit this run id so the script and its receipt are rewritten together' : ''));
   }
   return { error: errors.join('; ') };
 }

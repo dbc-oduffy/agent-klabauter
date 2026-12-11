@@ -149,7 +149,6 @@ def refire_next_action(
         "resume": resume,
         "input": input,
         "detail": detail,
-        EM_RULE_KEY: EM_ACTION_AFTER_HALT_RULE,
         APPLIED_KEY: refire_applied(run_id, halted, phase),
         REFUSED_KEY: [],
     }
@@ -693,7 +692,6 @@ def refire_next_action_js(
                 if native and (refusal := identity_refusal(native_host))
                 else ["    detail: _detail === undefined ? null : _detail,"]
             ),
-            f"    {EM_RULE_KEY}: {j(EM_ACTION_AFTER_HALT_RULE)},",
             f"    {APPLIED_KEY}: [(_rk ? 'replan ' : 're-arm ') + _hk + ' halt of run ' + {run_id_js} + (Object.prototype.hasOwnProperty.call(_haltPhase, _phaseKey(_hk)) ? ' at phase ' + _haltPhase[_phaseKey(_hk)] : ' as a full pass')],",
             f"    {REFUSED_KEY}: [],",
             "  };",

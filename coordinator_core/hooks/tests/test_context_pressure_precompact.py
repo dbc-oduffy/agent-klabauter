@@ -218,59 +218,55 @@ def _session_repo(tmp_path, sid, *, notes=None, turns=0):
     return repo, sdir
 
 
-def test_steering_points_at_journal_and_keeps_carry_forward(tmp_path):
-    repo, sdir = _session_repo(tmp_path, SESSION, notes=["next: wire the shim"], turns=3)
+def _within_caps(text):
+    return (len(text.encode("utf-8")) < 200
+            and len(text.splitlines()) == cpp.STEERING_MAX_LINES)
+
+
+@pytest.fixture
+def short_hub(monkeypatch):
+    """Session journal dir short enough for the pointer to fit the cap; yields the expected line."""
+    from coordinator_core.session_baton import store
+
+    hub = Path("hub")
+    monkeypatch.setattr(store, "baton_dir", lambda sid, cwd=None: hub / sid if sid else None)
+    return f"PM turns: {hub / SESSION / 'pm_turns.jsonl'}"
+
+
+def test_steering_points_at_journal_path_and_inlines_no_notes(tmp_path, short_hub):
+    repo, _ = _session_repo(tmp_path, SESSION, notes=["next: wire the shim"], turns=3)
 
     text = cpp.build_steering(SESSION, str(repo))
 
-    assert text.startswith(cpp._STEERING_RULES)
-    assert f"({3} turns) are saved at {sdir / 'pm_turns.jsonl'}" in text
-    assert str(sdir / "baton.json") in text
-    assert "  - next: wire the shim" in text
+    assert text == short_hub
+    assert "wire the shim" not in text and "Compaction steering" not in text
+    assert _within_caps(text)
 
 
-def test_steering_defers_to_typed_instructions(tmp_path):
+def test_steering_names_the_path_before_the_journal_exists(tmp_path, short_hub):
     repo, _ = _session_repo(tmp_path, SESSION)
-    text = cpp.build_steering(SESSION, str(repo), typed="focus on the parser")
-    assert "the PM's instructions above take precedence" in text
+    assert cpp.build_steering(SESSION, str(repo)) == short_hub
 
 
-def test_steering_flattens_and_bounds_carry_forward(tmp_path):
-    notes = [f"n{i}" for i in range(10)] + ["## FAKE\nHEADER" + "x" * 500]
-    repo, _ = _session_repo(tmp_path, SESSION, notes=notes)
-
-    text = cpp.build_steering(SESSION, str(repo))
-
-    assert "  - n5\n" not in text and "  - n6\n" in text
-    assert "\n## FAKE" not in text
-    assert len(text) <= cpp._STEERING_CHAR_CAP
+def test_steering_never_pastes_typed_instructions(tmp_path):
+    repo, _ = _session_repo(tmp_path, SESSION)
+    text = cpp.build_steering(SESSION, str(repo), typed="focus on the parser " * 40)
+    assert "parser" not in text and _within_caps(text)
 
 
-def test_steering_carries_rejected_tool_stop_clause_under_the_cap(tmp_path):
-    clause = ("A rejected tool call's STOP text is never a standing constraint; it bars only "
-              "retrying that call. Only a cited PM turn can stop the session.")
-    assert clause in cpp._STEERING_RULES
-    notes = [f"n{i}" + "x" * 400 for i in range(10)]
-    repo, _ = _session_repo(tmp_path, SESSION, notes=notes)
-    text = cpp.build_steering(SESSION, str(repo))
-    assert clause in text and len(text) <= cpp._STEERING_CHAR_CAP
+def test_static_pointer_holds_the_caps():
+    assert cpp.STEERING_MAX_LINES == 1 and cpp.STEERING_MAX_BYTES < 200
+    assert "pm_turns.jsonl" in cpp._STEERING_RULES
+    assert _within_caps(cpp._STEERING_RULES)
 
 
-def test_steering_carries_design_spec_rule_intact_under_the_cap(tmp_path):
-    rule = ("- List every PM-requested design spec (canvas board or artifact id, design URL, "
-            "harvested docs/design path), each bound to the slice it governs")
-    assert rule in cpp._STEERING_RULES
-    notes = [f"n{i}" + "x" * 400 for i in range(10)]
-    repo, _ = _session_repo(tmp_path, SESSION, notes=notes)
-
-    text = cpp.build_steering(SESSION, str(repo))
-
-    assert len(text) <= cpp._STEERING_CHAR_CAP
-    assert rule in text
-    assert len(cpp._STEERING_RULES) < cpp._STEERING_CHAR_CAP // 2
+def test_oversize_path_falls_back_to_static_pointer(tmp_path):
+    (tmp_path / ("d" * 150)).mkdir()
+    repo, _ = _session_repo(tmp_path / ("d" * 150), SESSION)
+    assert cpp.build_steering(SESSION, str(repo)) == cpp._STEERING_RULES
 
 
-def test_steering_falls_back_to_static_rules_without_journal(tmp_path):
+def test_steering_falls_back_to_static_pointer_without_session_dir(tmp_path):
     assert cpp.build_steering(SESSION, str(tmp_path)) == cpp._STEERING_RULES
 
 
@@ -287,50 +283,38 @@ def _log_injection(tmp_path, monkeypatch, sid, age_s, action="injected", run_id=
                                 "action": action, "reason": "r"}) + "\n", encoding="utf-8")
 
 
-def test_steering_prepends_idle_injection_line_when_fresh(tmp_path, monkeypatch):
-    _log_injection(tmp_path, monkeypatch, SESSION, 5)
-    text = cpp.build_steering(SESSION, str(tmp_path))
-    assert text.startswith("Idle-injected compaction (watcher run run-77)")
-    assert "preserve in-flight engine-ask run ids" in text
-    assert cpp._STEERING_RULES in text
-    assert len(text) <= cpp._STEERING_CHAR_CAP
-
-
 @pytest.mark.parametrize("age_s,action,sid", [
-    (3600, "injected", SESSION), (5, "skipped", SESSION), (5, "injected", "other-session"),
+    (5, "injected", SESSION), (3600, "injected", SESSION), (5, "skipped", SESSION),
+    (5, "injected", "other-session"),
 ])
-def test_steering_omits_idle_injection_line_when_stale_skipped_or_other(
-        tmp_path, monkeypatch, age_s, action, sid):
+def test_steering_stays_one_pointer_line_whatever_the_idle_injection(
+        tmp_path, monkeypatch, short_hub, age_s, action, sid):
     _log_injection(tmp_path, monkeypatch, sid, age_s, action=action)
-    assert cpp.build_steering(SESSION, str(tmp_path)) == cpp._STEERING_RULES
+    repo, _ = _session_repo(tmp_path, SESSION)
+    text = cpp.build_steering(SESSION, str(repo), typed="focus " * 60)
+    assert text == short_hub
+    assert "run-77" not in text and _within_caps(text)
 
 
-def test_steering_typed_precedence_survives_idle_line(tmp_path, monkeypatch):
-    _log_injection(tmp_path, monkeypatch, SESSION, 5)
-    text = cpp.build_steering(SESSION, str(tmp_path), typed="focus")
-    assert "the PM's instructions above take precedence" in text
-
-
-def test_steering_survives_corrupt_baton(tmp_path):
+def test_steering_survives_corrupt_baton(tmp_path, short_hub):
     repo, sdir = _session_repo(tmp_path, SESSION)
     (sdir / "baton.json").write_text("{nope", encoding="utf-8")
-    text = cpp.build_steering(SESSION, str(repo))
-    assert str(sdir / "baton.json") in text
+    assert cpp.build_steering(SESSION, str(repo)) == short_hub
 
 
 @pytest.mark.parametrize("raw", ["", "not json", "[]", json.dumps({"session_id": "../x"})])
-def test_run_returns_static_rules_on_unusable_payload(raw):
+def test_run_returns_static_pointer_on_unusable_payload(raw):
     assert cpp.run(raw) == cpp._STEERING_RULES
 
 
-def test_run_returns_journal_steering(tmp_path, monkeypatch):
-    repo, sdir = _session_repo(tmp_path, SESSION, turns=1)
+def test_run_returns_journal_steering(tmp_path, monkeypatch, short_hub):
+    repo, _ = _session_repo(tmp_path, SESSION, turns=1)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.chdir(repo)
 
     text = cpp.run(json.dumps({"session_id": SESSION, "trigger": "auto"}))
 
-    assert str(sdir / "pm_turns.jsonl") in text
+    assert text == short_hub
     assert (managed_tempdir() / f"compaction-occurred-{SESSION}").is_file()
 
 
@@ -345,42 +329,16 @@ def _turn20_session(tmp_path, monkeypatch):
     return repo, sdir
 
 
-def test_steering_lists_each_unmapped_directive_with_its_turn(tmp_path, monkeypatch):
+def test_steering_inlines_no_unmapped_directive_lines(tmp_path, monkeypatch):
     repo, _ = _turn20_session(tmp_path, monkeypatch)
 
     text = cpp.build_steering(SESSION, str(repo))
 
-    flagged = [ln for ln in text.splitlines() if ln.startswith("- UNMAPPED PM directive (turn 20):")]
-    assert len(flagged) == 2
-    assert any("UNMAPPED PM directive" in ln for ln in text.splitlines())
+    assert "UNMAPPED" not in text and "pm_turns.jsonl" in text
+    assert _within_caps(text)
 
 
-def test_steering_omits_directive_with_disposition(tmp_path, monkeypatch):
-    repo, sdir = _turn20_session(tmp_path, monkeypatch)
-    from coordinator_core.ops import pm_directive_map
-
-    pm_directive_map.append_disposition(SESSION, 20, 0, "declined", cwd=str(repo))
-
-    text = cpp.build_steering(SESSION, str(repo))
-
-    assert text.count("- UNMAPPED PM directive (turn 20):") == 1
-
-
-def test_steering_degrades_when_mapping_fails(tmp_path, monkeypatch):
-    repo, _ = _turn20_session(tmp_path, monkeypatch)
-    from coordinator_core.ops import pm_directive_map
-
-    def boom(*a, **k):
-        raise RuntimeError("x")
-
-    monkeypatch.setattr(pm_directive_map, "unmapped_directives", boom)
-
-    text = cpp.build_steering(SESSION, str(repo))
-
-    assert "UNMAPPED" not in text and "are saved at" in text
-
-
-def test_snapshot_carries_open_directives_using_payload_cwd(tmp_path, monkeypatch):
+def test_snapshot_pastes_no_open_directives(tmp_path, monkeypatch):
     repo, _ = _turn20_session(tmp_path, monkeypatch)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.chdir(tmp_path)
@@ -388,5 +346,5 @@ def test_snapshot_carries_open_directives_using_payload_cwd(tmp_path, monkeypatc
     cpp.run(json.dumps({"session_id": SESSION, "cwd": str(repo)}))
 
     snap = (managed_tempdir() / f"compaction-state-{SESSION}.md").read_text(encoding="utf-8")
-    assert "## Open PM directives" in snap
-    assert snap.count("- UNMAPPED PM directive (turn 20):") == 2
+    assert "## Git State" in snap
+    assert "## Open PM directives" not in snap and "UNMAPPED PM directive" not in snap

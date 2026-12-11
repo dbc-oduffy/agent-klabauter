@@ -62,7 +62,39 @@ def test_sharing_stem_names_nothing_unrelated_and_has_no_similarity_fallback():
 
 
 def test_sharing_stem_uses_the_part_before_the_first_dot():
-    assert addressing.sharing_stem("e7.box", ["e7.mac-mini", "zz.box-long"]) == ["e7.mac-mini"]
+    assert addressing.sharing_stem("e7.mac-mini", ["e7.Mac-mini", "zz.mac-mini-long"]) == ["e7.Mac-mini"]
+    assert addressing.sharing_stem("e7.box", ["e7.mac-mini", "zz.box-long"]) == []
+
+
+def test_sharing_stem_with_a_box_suffix_never_lists_a_name_on_another_box():
+    names = ["proj-be", "proj-7.Mac-mini", "proj-9.Machine-b"]
+    boxes = {"proj-be": "Machine-a", "proj-7.Mac-mini": "Mac-mini", "proj-9.Machine-b": "Machine-b"}
+    assert addressing.sharing_stem("proj-23.mac-mini-lan", names, own_box="machine-a", boxes=boxes) == ["proj-7.Mac-mini"]
+    assert addressing.sharing_stem("PROJ-23.MAC-MINI", names, own_box="machine-a") == ["proj-7.Mac-mini"]
+    assert addressing.sharing_stem("proj-23.machine-a", names, own_box="machine-a") == ["proj-be"]
+    assert addressing.sharing_stem("proj-23.nowhere-lan", names, own_box="machine-a", boxes=boxes) == []
+
+
+def test_sharing_stem_without_a_typed_box_lists_every_box_and_keeps_unknown_boxes():
+    names = ["proj-be", "proj-7.Mac-mini"]
+    assert addressing.sharing_stem("proj-23", names, own_box="machine-a") == ["proj-7.Mac-mini", "proj-be"]
+    assert addressing.sharing_stem("proj-23.mac-mini", names) == ["proj-7.Mac-mini", "proj-be"]
+
+
+def test_every_box_spelling_folds_to_the_one_mirror_candidate():
+    owner = ("peer", "claude", "t")
+    cands = [("beta.Mac-mini", owner, "beta.Mac-mini")]
+    for typed in ("beta.mac-mini", "BETA.MAC-MINI", "beta.mac-mini-lan", "beta.Mac-mini.local", "beta.Mac-mini-LAN"):
+        assert addressing.fold_unique(typed, cands, own_box="machine-a") == ("beta.Mac-mini", ["beta.Mac-mini"]), typed
+    assert addressing.fold_unique("beta.machine-b", cands, own_box="machine-a") == (None, [])
+    assert addressing.fold_unique("other.mac-mini", cands, own_box="machine-a") == (None, [])
+
+
+def test_spelling_fold_over_two_owners_resolves_to_none():
+    cands = [("beta.Mac-mini", ("peer", "claude", "a"), "beta.Mac-mini"),
+             ("beta.mac-mini-lan", ("peer", "claude", "b"), "beta.mac-mini-lan")]
+    canonical, matches = addressing.fold_unique("beta.mac-mini.local", cands, own_box="machine-a")
+    assert canonical is None and matches == ["beta.Mac-mini", "beta.mac-mini-lan"]
 
 
 def test_sharing_stem_empty_or_non_str_name_and_empty_roster_give_nothing():

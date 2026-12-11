@@ -1798,7 +1798,8 @@ def _import_op_module(msg: Any, claim_dir: Optional[str], dispatch_key: Optional
     cold import is visible to its caller (`dispatch_ack.abandon_import_phase`). A warm module costs
     one dict lookup and writes nothing. False only when the caller was told, mid-import, that the
     op never ran: the handler must not start. An import failure is left for dispatch to report.
-    Never raises."""
+    An `invoke.from_argv` frame whose entrypoint script is not yet execed at its current stat
+    also spans that load in an import phase. Never raises."""
     try:
         method = _effective_method(msg)
         if not isinstance(method, str):
@@ -1807,17 +1808,39 @@ def _import_op_module(msg: Any, claim_dir: Optional[str], dispatch_key: Optional
 
         module = OP_MODULE_MAP.get(method)
         loaded = sys.modules.get(module) if module else None
-        if not module or (
-            loaded is not None and not getattr(getattr(loaded, "__spec__", None), "_initializing", False)
+        if module and (
+            loaded is None or getattr(getattr(loaded, "__spec__", None), "_initializing", False)
         ):
+            marker = dispatch_ack.begin_import_phase(dispatch_ack.journal_dir_beside(claim_dir), dispatch_key)
+            try:
+                import importlib
+
+                importlib.import_module(module)
+            except Exception:  # noqa: BLE001 -- dispatch re-imports and reports the failure itself
+                pass
+            if not dispatch_ack.end_import_phase(marker):
+                return False
+        return _preload_from_argv_entrypoint(msg, claim_dir, dispatch_key)
+    except Exception:  # noqa: BLE001 -- the import phase never fails an op
+        return True
+
+
+def _preload_from_argv_entrypoint(msg: Any, claim_dir: Optional[str], dispatch_key: Optional[str]) -> bool:
+    """Exec an `invoke.from_argv` frame's entrypoint script under an import phase, so a stall in
+    its cold imports is retry-safe. A loaded entrypoint costs one stat and writes no marker. False
+    only when the caller was told, mid-load, that the op never ran. Never raises."""
+    try:
+        if not isinstance(msg, Mapping) or msg.get("method") != "invoke.from_argv":
+            return True
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            return True
+        from coordinator_core.ops import invoke_from_argv
+
+        if invoke_from_argv.entrypoint_is_loaded(params):
             return True
         marker = dispatch_ack.begin_import_phase(dispatch_ack.journal_dir_beside(claim_dir), dispatch_key)
-        try:
-            import importlib
-
-            importlib.import_module(module)
-        except Exception:  # noqa: BLE001 -- dispatch re-imports and reports the failure itself
-            pass
+        invoke_from_argv.preload_entrypoint(params)
         return dispatch_ack.end_import_phase(marker)
     except Exception:  # noqa: BLE001 -- the import phase never fails an op
         return True

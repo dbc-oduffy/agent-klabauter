@@ -187,6 +187,83 @@ def test_a_reply_without_a_receipt_verdict_is_refused_by_name() -> None:
     assert calls == 0
 
 
+_PROSE_MATCH = "receipt check: MATCH for " + _REAL + ", receipt sha256 " + _SHA + " == script sha256 " + _SHA
+
+
+def test_a_prose_match_naming_another_path_is_refused() -> None:
+    prose = "receipt check: MATCH for /elsewhere/other.workflow.mjs, receipt sha256 " + _SHA
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": prose})
+    assert "path" not in verdict and "no receipt_verdict" in verdict["error"]
+
+
+def test_a_prose_only_match_reply_starts_the_script_exactly_once_and_a_replay_accepts_again() -> None:
+    reply = {"path": _REAL, "run_id": "ask-r1", "reply": _PROSE_MATCH}
+    first, calls = _verify(reply)
+    replay, replay_calls = _verify(dict(reply))
+    assert first == {"path": _REAL} and replay == first
+    assert calls == 0 and replay_calls == 0
+
+
+def test_a_prose_match_in_the_verdict_detail_with_no_structured_verdict_starts() -> None:
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {"path": _REAL, "verdict": "", "detail": _PROSE_MATCH})
+    assert verdict == {"path": _REAL}
+
+
+def test_a_prose_mismatch_line_refuses_even_beside_a_prose_match() -> None:
+    prose = "MATCH for the params; MISMATCH receipt sha256 " + _SHA + " != script sha256 " + "cd" * 32
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": prose})
+    assert "path" not in verdict and "emit receipt sha mismatch" in verdict["error"] and "cd" * 32 in verdict["error"]
+
+
+def test_a_structured_mismatch_stays_authoritative_over_a_prose_match() -> None:
+    mismatch = {"path": _REAL, "sha256": "cd" * 32, "verdict": "MISMATCH", "detail": "receipt sha256 differs"}
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": _PROSE_MATCH}, mismatch)
+    assert "path" not in verdict and "emit receipt sha mismatch" in verdict["error"]
+
+
+def test_an_unknown_structured_verdict_is_not_overridden_by_a_prose_match() -> None:
+    odd = {"path": _REAL, "verdict": "ERROR", "detail": "engine fault"}
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": _PROSE_MATCH}, odd)
+    assert "path" not in verdict and "ERROR engine fault" in verdict["error"]
+
+
+def test_a_prose_that_names_no_match_does_not_start() -> None:
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": "ok=true, no match found"})
+    assert "path" not in verdict and "no receipt_verdict" in verdict["error"]
+
+
+def test_a_prose_refusal_naming_no_engine_match_stamp_does_not_start() -> None:
+    prose = "relay-argv-mismatch: expected /r/p.json, received no engine relay_argv MATCH stamp on the reply"
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": prose})
+    assert "path" not in verdict and "no receipt_verdict" in verdict["error"]
+
+
+def test_a_prose_match_on_one_line_and_the_path_on_another_is_refused() -> None:
+    prose = "receipt check: MATCH for the params file\nscript written at " + _REAL
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": prose})
+    assert "path" not in verdict and "no receipt_verdict" in verdict["error"]
+
+
+@pytest.mark.parametrize("line", [
+    "MATCH for " + _REAL + ", not stale; receipt sha256 " + _SHA + " == script sha256 " + _SHA,
+    "NO drift: MATCH " + _REAL,
+])
+def test_a_valid_prose_match_line_containing_no_or_not_still_starts(line) -> None:
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": line})
+    assert verdict == {"path": _REAL}
+
+
+def test_a_candidate_path_spelling_missing_is_no_prose_verdict() -> None:
+    path = "/r/scratch/warp/MISSING-r1.workflow.mjs"
+    verdict, _ = _verify({"path": path, "run_id": "ask-r1", "reply": "MATCH for " + path})
+    assert verdict == {"path": path}
+
+
+def test_a_prose_no_match_for_the_path_is_refused() -> None:
+    verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1", "reply": "NO MATCH for " + _REAL})
+    assert "path" not in verdict
+
+
 def test_a_missing_verdict_is_refused_with_the_engine_detail() -> None:
     verdict, _ = _verify({"path": _REAL, "run_id": "ask-r1"}, {"path": _REAL, "verdict": "MISSING", "detail": "no receipt file"})
     assert "MISSING no receipt file" in verdict["error"] and "path" not in verdict
@@ -287,8 +364,7 @@ def _chain_emit_prompt(carry_file: str, handoff: dict) -> str:
     out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
-    (prompt,) = json.loads(out.stdout)
-    return prompt
+    return json.loads(out.stdout)[0]
 
 
 @pytest.mark.parametrize("carry,handoff", [

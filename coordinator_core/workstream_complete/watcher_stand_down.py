@@ -20,6 +20,7 @@ from coordinator_core.bash_guards import _taskstop_launch_store as store
 from coordinator_core.bash_guards._heavy_admission_contract import ProcRow
 from coordinator_core.bash_guards._session_census import _children, _is_claude, _subtree, session_census
 from coordinator_core.bash_guards._taskstop_attribution import _depths, _stages, attribute
+from coordinator_core.bash_guards._taskstop_contract import ReapOutcome
 from coordinator_core.bash_guards._taskstop_kill import kill_tree_verified
 from coordinator_core.group_em import box_notice, nomination, session_registry
 from coordinator_core.workstream_complete import watcher_registry
@@ -52,16 +53,17 @@ def _deepest_first(tree: Sequence[ProcRow]) -> List[ProcRow]:
 
 def _launch_record_trees(session_id: str, rows: Sequence[ProcRow]) -> Tuple[list, list]:
     """([(pattern, task_id, tree)], unattributed) for this session's launch records."""
-    records = store.all_records()
     attributed, unattributed = [], []
-    for rec in records:
-        if rec.session_id != session_id:
-            continue
+    for rec in store.records_for_session(session_id):
         pat = _record_pattern(rec.command)
         if pat is None:
             continue
-        tree, outcome, competing, candidates = attribute(rec, records, rows, _kill.command_line)
+        tree, outcome, competing, candidates = attribute(
+            rec, store.records_competing(rec.mark), rows, _kill.command_line
+        )
         if tree is None:
+            if outcome is ReapOutcome.NO_CANDIDATE:
+                store.delete_record(rec.task_id)  # no orphan tree can ever again fall in its window
             unattributed.append({
                 "watcher_id": pat.watcher_id, "task_id": rec.task_id,
                 "reason": outcome.value, "competing": list(competing), "candidates": candidates,

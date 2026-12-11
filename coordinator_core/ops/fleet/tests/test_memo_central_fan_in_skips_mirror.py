@@ -33,9 +33,10 @@ def test_mirror_registered_as_content_root_is_not_a_central_match(box) -> None:
 
 def test_refusal_suggests_an_id_that_resolves_to_the_working_tree(box) -> None:
     _, mirror, _ = box
-    text = mr.never_inbox_mirror_refusal("agent-klabauter-em", mirror)
+    text = mr.never_inbox_mirror_refusal("coordinator-claude-em", mirror)
     assert text is not None
-    assert "Send coordinator/doctrine topics to content-root-em;" in text
+    assert "Send coordinator/doctrine topics to content-root-em.\n" in text
+    assert "engine/klabauter" not in text
 
 
 def test_refusal_names_no_bouncing_id_when_only_the_mirror_is_registered(box, monkeypatch) -> None:
@@ -43,5 +44,5 @@ def test_refusal_names_no_bouncing_id_when_only_the_mirror_is_registered(box, mo
     repos["repos.content_root"] = str(mirror)
     text = mr.never_inbox_mirror_refusal("content-root-em", mirror)
     assert text is not None
-    assert "content-root-em;" not in text and "Send coordinator/doctrine topics" not in text
+    assert "Send coordinator/doctrine topics" not in text
     assert "register repos.content_root" in text

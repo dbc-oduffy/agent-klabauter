@@ -71,6 +71,17 @@ def _host_dead_basis(root: Path, owner: str) -> Optional[tuple]:
     return None
 
 
+def _never_fired(root: Path, owner: str) -> bool:
+    """True for a live token minted past the heartbeat window with no executing Workflow and no recent run-stage heartbeat; False on any unreadable source."""
+    try:
+        minted = run_token.minted_at(root, owner)
+        if minted is None or time.time() - minted <= co_tenant_owner._HEARTBEAT_WINDOW_S:
+            return False
+        return not co_tenant_owner._workflow_executing(root, owner) and not co_tenant_owner._recent_heartbeat(root, owner)
+    except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
+        return False
+
+
 def _with_undriven(verdict: Verdict) -> Verdict:
     mtime = verdict.payload.get("marker_mtime")
     if verdict.state != LIVE or not isinstance(mtime, (int, float)):
@@ -93,6 +104,13 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
         live = token_live
         gone = _host_dead_basis(root, owner) if live else None
         if gone is not None:
+            live = False
+        elif live and _never_fired(root, owner):
+            # trap: a token minted long ago with no fire record, no owner-session launch and no run-stage
+            # heartbeat is the positive artifact fact "never fired", not a recency verdict on a run that
+            # started (docs/decisions/2026-12-02-a-positive-host-gone-witness-is-a-death-verdict.md,
+            # 2026-08-19-abandonment-is-not-a-death-verdict.md). The minted_at grace keeps the mint->fire gap
+            # live. `never-fired` stays out of _POSITIVE_DEAD_BASES: it does not feed the host-gone path.
             live = False
         if live and not co_tenant_owner._launcherless_halted(root, owner):
             return Verdict(LIVE, {})

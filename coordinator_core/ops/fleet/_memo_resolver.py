@@ -807,18 +807,71 @@ def reroute_owner(receiver_em_id: str) -> Optional[str]:
     owner = read_publish_mirror_owners().get(normalized)
     if owner:
         declared = {m.get("owner") for m in read_publish_mirrors().values()}
-        return owner if owner in declared else None
+        return owner if owner in declared else mirror_source_owner(normalized)
     try:
         repo_key = receiver_em_to_repo_key(receiver_em_id)
         repo_path_str = read_registry_repos().get(repo_key) if repo_key else None
     except RegistryReadError:
-        return None
+        return mirror_source_owner(normalized)
     if not repo_path_str:
+        return mirror_source_owner(normalized)
+    repo_path = Path(repo_path_str)
+    mirror_key = publish_mirror_path_match(repo_path)
+    declared_owner = (
+        read_publish_mirrors().get(mirror_key, {}).get("owner") if mirror_key else None
+    )
+    return declared_owner or mirror_source_owner(normalized, repo_path)
+
+
+_KLABAUTER_MIRROR_BASENAMES = frozenset({"agent-klabauter", "klabauter"})
+_KLABAUTER_MIRROR_EM_IDS = frozenset(f"{b}-em" for b in _KLABAUTER_MIRROR_BASENAMES)
+
+
+def _klabauter_source_key() -> Optional[str]:
+    """The source repo's name, found by inverting the codename seed's table.
+
+    The key whose placeholder is the klabauter mirror name; the seed is excluded from the
+    publish rewrite, so the answer is the source id even in published code. Longest key wins
+    (`project-<codename>` over the bare codename). None when the seed has no such key.
+    """
+    try:
+        from coordinator_core.percolate.codename_provenance_seed import CODENAME_TO_PLACEHOLDER
+    except ImportError:
         return None
-    mirror_key = publish_mirror_path_match(Path(repo_path_str))
-    if not mirror_key:
+    keys = [
+        k for k, v in CODENAME_TO_PLACEHOLDER.items()
+        if v == "agent-klabauter" and k == k.lower() and "_" not in k
+    ]
+    return max(keys, key=len) if keys else None
+
+
+def mirror_source_owner(
+    receiver_em_id: str, receiver_repo_path: Optional[Path] = None,
+) -> Optional[str]:
+    """The source EM id a klabauter mirror reroutes to, else None.
+
+    A klabauter mirror is named by id (`agent-klabauter-em`, `klabauter-em`) or by resolved path
+    (basename `agent-klabauter`/`klabauter`, or a root carrying PUBLISH_MIRROR). A coordinator-claude
+    mirror is never rerouted (None): its refusal stands.
+    """
+    source_key = _klabauter_source_key()
+    if source_key is None:
         return None
-    return read_publish_mirrors().get(mirror_key, {}).get("owner") or None
+    source_id = f"{source_key}-em"
+    if receiver_em_id.strip().lower() in _KLABAUTER_MIRROR_EM_IDS:
+        return source_id
+    if receiver_repo_path is None:
+        return None
+    basename = os.path.basename(str(receiver_repo_path).rstrip("/\\")).lower()
+    if basename == "coordinator-claude":
+        return None
+    if basename in _KLABAUTER_MIRROR_BASENAMES:
+        return source_id
+    try:
+        marked = (Path(receiver_repo_path) / PUBLISH_MIRROR_MARKER).is_file()
+    except OSError:
+        marked = False
+    return source_id if marked else None
 
 
 def explicit_git_repo_path(receiver: str) -> Optional[Path]:
@@ -938,6 +991,10 @@ def resolve_receiver_inbox(
         return None, None, all_repos
     receiver_repo_path = Path(repo_path_str)
     _refuse_external_workspace(receiver_em_id, str(receiver_repo_path))
+    source = mirror_source_owner(receiver_em_id, receiver_repo_path)
+    if source and source != normalized_id:
+        routed = resolve_receiver_inbox(source)
+        return routed if routed[0] is not None else _group_em_target()
     if publish_mirror_path_match(receiver_repo_path):
         return _group_em_target()
     if not _is_never_inbox_mirror_path(receiver_repo_path) and (
@@ -1177,6 +1234,8 @@ def unique_nearest_receiver(
 # coordinator-claude and agent-klabauter are publish mirrors, not EM working
 # trees, and must NEVER receive a cross-repo/inbox/ write — on ANY machine,
 # regardless of how (or whether) that machine's registry declares them.
+# A klabauter mirror reroutes to its source (`mirror_source_owner`) before this
+# refusal is reached; a coordinator-claude mirror stays refused.
 # `reroute_owner()`/`publish_mirror_path_match()` above already rereoute a
 # CORRECTLY-registered mirror to its owner, but that routing is itself
 # registry-state-dependent (a mirror's `.path`/`.owner` must be
@@ -1189,7 +1248,9 @@ def unique_nearest_receiver(
 # Deliberately hardcoded, unlike every other reader in this module: this is
 # not a registry fact to read declaratively, it is a fixed identity these two
 # repos always carry (their receiver-EM names, or the mirror's own path
-# basename) — no registry state should ever be able to change the answer.
+# basename) — no registry state can make a mirror inbox writable. Registry
+# state only decides where a klabauter memo lands: the declared owner, else
+# the fixed source.
 # ---------------------------------------------------------------------------
 
 _NEVER_INBOX_MIRROR_PATH_BASENAMES = frozenset(
@@ -1237,13 +1298,12 @@ def never_inbox_mirror_refusal(
         return None
     if not _is_never_inbox_mirror_path(receiver_repo_path):
         return None
-    engine_clause = f"engine/klabauter topics to {_repo_key_to_self_em_id('repos.agent_klabauter')}"
     doctrine_em_id = _reachable_doctrine_em_id()
     if doctrine_em_id is None:
         # Naming an id that resolves to the mirror again is a bounce; say what is missing instead.
-        lead = f"no doctrine receiver resolves to a working tree on this box (register repos.content_root); send {engine_clause}"
+        lead = "no doctrine receiver resolves to a working tree on this box (register repos.content_root)"
     else:
-        lead = f"Send coordinator/doctrine topics to {doctrine_em_id}; {engine_clause}"
+        lead = f"Send coordinator/doctrine topics to {doctrine_em_id}"
     return (
         f"memo: {receiver_em_id!r} resolves to a publish mirror, which has no inbox.\n"
         f"  {lead}.\n"

@@ -22,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -231,7 +232,8 @@ def _watched(proc, close, argv: list, stall_s: float) -> subprocess.CompletedPro
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
-_PLAIN_GIT = frozenset({"ls-tree", "update-index", "diff-tree", "write-tree", "add", "grep"})
+_PATHSPEC_BATCH_CHARS = 16000  # argv characters of pathspecs per `diff` spawn, under the Windows command-line limit
+_PLAIN_GIT = frozenset({"diff", "ls-tree", "update-index", "diff-tree", "write-tree", "add", "grep"})
 
 
 def _plain_git_args(args: Sequence[str]) -> bool:
@@ -1003,37 +1005,100 @@ def _slot_rank(mroot: Path) -> int:
     return 0 if _state_digest(mroot) is None else 1
 
 
+_HELD_SLOTS: dict = {}  # (resolved repo root, thread ident) -> [slot mirror holder, depth]
+_HOLDER_START = re.compile(r" start=(\S+)$")
+
+
+def _holder_gap(holder: Optional[Mapping]) -> str:
+    """A note when a held slot's recorded holder (`LockTimeout.holder`) is gone or was reused (its pid is dead, or
+    its start time no longer matches the one stamped in the holder label), else `""`. The lock itself is never
+    broken: such a slot is held by a process the record does not name."""
+    if not holder:
+        return ""
+    pid = holder.get("pid")
+    if not run_scratch.pid_alive(pid):
+        return f"recorded holder pid {pid} is dead yet the slot is held (a live process inherited its lock handle)"
+    stamped = _HOLDER_START.search(str(holder.get("holder") or ""))
+    now = run_scratch.proc_start(pid) if stamped else None
+    if stamped and now is not None and now != stamped.group(1):
+        return f"recorded holder pid {pid} was reused (start {now} != recorded {stamped.group(1)}) yet the slot is held"
+    return ""
+
+
+def _stamped(label: str) -> str:
+    """`label` plus this process's start token, so a later reader can tell a reused pid from the holder."""
+    start = run_scratch.proc_start(os.getpid())
+    return f"{label} start={start}" if start else label
+
+
 @contextmanager
 def _mirror_lock(root: Path, label: str = "clean-overlay") -> Iterator[Path]:
     """Hold one free slot's lock of the repo's mirror pool for the scope and yield that slot's mirror holder.
-    Slots are tried warm full, warm scoped, then cold (slot number within each), each without waiting, so a full
-    request widens a scoped slot only when no warm full one is free; with every slot held the
-    pass repeats every `MIRROR_POLL_S` until `MIRROR_WAIT_S` elapses and takes the first slot to free. Every
-    reader of a mirror holds its slot from advance through its last read. A pool still full after the wait is an
-    `ExportError`."""
+    A thread already holding a slot for `root` gets that same slot back and takes no second one; the slot is
+    released when the outermost scope exits. Slots are tried warm full, warm scoped, then cold (slot number
+    within each), each without waiting, so a full request widens a scoped slot only when no warm full one is
+    free; with every slot held the pass repeats every `MIRROR_POLL_S` until `MIRROR_WAIT_S` elapses and takes the
+    first slot to free. A slot whose holder died is free (the OS drops its lock) and is taken like any other. Every
+    reader of a mirror holds its slot from advance through its last read. A pool still full after the wait is a
+    `MirrorBusy`, naming any held slot whose recorded holder is dead or reused."""
     try:
         holders = [mirror_root(root, slot) for slot in range(MIRROR_SLOTS)]
+        key = (str(Path(root).resolve()), threading.get_ident())
     except ValueError as exc:
         raise ExportError(f"clean mirror has no home for this repo: {exc}") from exc
+    held = _HELD_SLOTS.get(key)
+    if held is not None:
+        held[1] += 1
+        try:
+            yield held[0]
+        finally:
+            held[1] -= 1
+        return
     deadline = time.monotonic() + MIRROR_WAIT_S
+    stamped = _stamped(label)
     while True:
         last: Optional[LockTimeout] = None
+        gaps: list = []
         for mroot in sorted(holders, key=_slot_rank):
             entered = False
             try:
-                with held_lock(mroot, timeout=0, holder_label=label):
+                with held_lock(mroot, timeout=0, holder_label=stamped):
                     entered = True
-                    yield mroot
+                    _HELD_SLOTS[key] = [mroot, 1]
+                    try:
+                        yield mroot
+                    finally:
+                        _HELD_SLOTS.pop(key, None)
                 return
             except LockTimeout as exc:
                 if entered:
                     raise
                 last = exc
+                gap = _holder_gap(exc.holder)
+                if gap:
+                    gaps.append(gap)
         if time.monotonic() >= deadline:
+            detail = f"; {'; '.join(gaps)}" if gaps else ""
             raise MirrorBusy(
-                f"clean mirror busy: all {MIRROR_SLOTS} mirror slots are held after {MIRROR_WAIT_S:g}s: {last}"
+                f"clean mirror busy: all {MIRROR_SLOTS} mirror slots are held after {MIRROR_WAIT_S:g}s: {last}{detail}"
             ) from last
         time.sleep(MIRROR_POLL_S)
+
+
+def mirror_slot_free(root: Path) -> bool:
+    """True when at least one slot of the repo's mirror pool can be taken now (probed without waiting and released
+    at once); a repo with no mirror home is never busy."""
+    try:
+        holders = [mirror_root(root, slot) for slot in range(MIRROR_SLOTS)]
+    except ValueError:
+        return True
+    for mroot in holders:
+        try:
+            with held_lock(mroot, timeout=0, holder_label="mirror-slot-probe"):
+                return True
+        except LockTimeout:
+            continue
+    return False
 
 
 def reset_mirror(root: Path) -> None:
@@ -1281,6 +1346,33 @@ def _restore_missing(dest: Path, mroot: Path) -> int:
     return len(gone)
 
 
+def _verify_blobs(dest: Path, sha: str, closure: Optional[Collection[str]]) -> None:
+    """`git diff --name-only -z <sha>`: the mirror's index and worktree bytes equal `sha`'s tree for every
+    `closure` path (a full mirror, `closure` None, carries no pathspec; a scoped one batches its literal
+    pathspecs under the command-line limit, one spawn for any usual closure). `_MirrorStale("stale_mirror_blob:
+    ...")` naming the first differing path when any differs; a git failure is `_MirrorStale` too."""
+    head = [_git_exe(), "--literal-pathspecs", "diff", "--name-only", "-z", sha]
+    if closure is None:
+        batches: list = [[]]
+    else:
+        batches, size = [], 0
+        for path in sorted(closure):
+            if not batches or size + len(path) + 1 > _PATHSPEC_BATCH_CHARS:
+                batches.append([])
+                size = 0
+            batches[-1].append(path)
+            size += len(path) + 1
+    differ: list = []
+    for batch in batches:
+        out = _run([*head, "--", *batch] if batch else head, dest, export_step_timeout_s(max(len(batch), 1)))
+        if out.returncode:
+            raise _MirrorStale(f"diff --name-only {sha[:12]} failed: {out.stderr.strip()[-_OUTPUT_TAIL:]}")
+        differ += [p for p in out.stdout.split("\0") if p]
+    if differ:  # first path in sorted-closure batch order
+        more = f" (+{len(differ) - 1} more)" if len(differ) > 1 else ""
+        raise _MirrorStale(f"stale_mirror_blob: {differ[0]}{more}")
+
+
 def _rederive_closure(dest: Path, mroot: Path) -> frozenset:
     """Re-record a scoped mirror's closure (closure.json and the state digest) from its index. `_MirrorStale`
     when the index does not read or lists nothing (a missing index lists nothing at exit 0)."""
@@ -1378,7 +1470,8 @@ def _must(out: subprocess.CompletedProcess) -> None:
 
 def _advance(dest: Path, mroot: Path, sha: str, closure: Optional[Collection[str]] = None) -> int:
     """Move the mirror from its recorded state to `sha`'s tree: one `diff-tree` names the paths that differ
-    (none: no write at all), after `_restore_missing` has written back any indexed file the worktree lost,
+    (none: no write at all), after `_restore_missing` has written back any indexed file the worktree lost
+    among `restore_scope` (default `closure`; both None: the whole index),
     and `_apply_diff` rewrites only those (a scoped mirror's `closure` members only);
     a non-plain-file change falls back to `read-tree -u -m <old> <sha>` on a full mirror and is `_MirrorStale`
     on a scoped one (a whole-tree read would write outside the closure). Returns the path count. Raises
@@ -1720,6 +1813,7 @@ def _prepare(
                             if closure is None and have is not None:
                                 written += _widen_to_full(dest, mroot, sha, have)
                     at = sha
+                    _verify_blobs(dest, sha, closure)
                     if overlay:
                         wrote, at = _overlay(root, dest, mroot, sha, overlay, closure, overrides)
                         written += wrote
@@ -1896,10 +1990,15 @@ def _ignored_untracked(root: Path, paths: Collection[str]) -> frozenset:
     from coordinator_core.git.git_state import read_index_paths
     from coordinator_core.git.ignore_match import IgnoreMatcher
 
+    if not paths:
+        return frozenset()
     try:
-        indexed = read_index_paths(root)
         matcher = IgnoreMatcher(root)
-        return frozenset(p for p in paths if p not in indexed and matcher.ignored(p.replace("\\", "/"), False) is True)
+        ignored = [p for p in paths if matcher.ignored(p.replace("\\", "/"), False) is True]
+        if not ignored:
+            return frozenset()
+        indexed = read_index_paths(root)
+        return frozenset(p for p in ignored if p not in indexed)
     except Exception:  # noqa: BLE001 -- keep every path
         return frozenset()
 
@@ -1920,7 +2019,9 @@ def _printed_writes(root: Path, run_id: str) -> list:
         journaled = own_edit_journal.entries(record_dir(root, run_id))
     except (OSError, ValueError):
         journaled = {}
-    return [p for p in dict.fromkeys([*printed, *journaled]) if p and not p.startswith("scratch/")]
+    paths = [p for p in dict.fromkeys([*printed, *journaled]) if p and not p.startswith("scratch/")]
+    dropped = _ignored_untracked(root, paths)
+    return [p for p in paths if p not in dropped]
 
 
 def _kept_paths(root: Path, run_id: str) -> list:
@@ -2019,25 +2120,67 @@ def _chain_own_paths(root: Path, run_id: str) -> frozenset:
     )
 
 
+def _own_delta_blob_bytes(root: Path, run_id: str, rel: str) -> Optional[bytes]:
+    """The bytes of the blob the run chain's `withheld-own-delta.json` records for `rel` (HEAD plus only the run's
+    change; the run's own record wins over a `resumed_from` predecessor's); None when none names it or it is
+    unreadable. Never raises."""
+    try:
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_objects import read_object
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+        from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+        chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+        blob = next((b for b in (recorded_own_delta(root, name).get(rel) for name in chain) if b), None)
+        obj = read_object(resolve_git_common_dir(root), blob) if blob else None
+        return obj[1] if obj is not None and obj[0] == "blob" else None
+    except Exception:  # noqa: BLE001 -- an unreadable own-delta record names no bytes
+        return None
+
+
+def _peer_held_own_bytes(root: Path, run_id: str, rel: str, head: Optional[bytes], recorded: Optional[bytes]) -> Optional[bytes]:
+    """HEAD plus only the run's own hunks for the peer-held tracked `rel` whose worktree no longer carries them: the
+    run's own-delta blob, else `recorded` (its evicted blob) trimmed of the peers' blocks against `head`; None
+    when neither yields bytes. Never raises."""
+    data = _own_delta_blob_bytes(root, run_id, rel)
+    if data is not None or recorded is None or head is None:
+        return data
+    try:
+        return _peer_trimmed(root, run_id, rel, head, recorded)
+    except Exception as exc:  # noqa: BLE001 -- an unjudged record keeps the path at HEAD
+        print(f"[clean-export] advisory: peer hunks of {rel} not trimmed from its record ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+
+
 def own_recorded_overrides(
     root: Path, run_id: str, paths: Collection[str], peer_shared: Collection[str] = (),
 ) -> dict[str, bytes]:
     """`{path: bytes}` of the recorded own blob for each of `paths` whose worktree is absent or at HEAD's bytes. A tracked
-    path in `peer_shared` is left out: its recorded blob may carry a peer's hunks, so it reaches the mirror only as
-    HEAD plus the run's own hunks. Never raises."""
+    path in `peer_shared` never takes its recorded blob whole, which may carry a peer's hunks: it takes HEAD plus the
+    run's own hunks (`_peer_held_own_bytes`), also when only the own-delta record names it. Never raises."""
     try:
         recorded = {p: v for p, v in _own_recorded(root, run_id).items() if p in paths}
-        if not recorded:
+        held_only = [p for p in paths if p in peer_shared and p not in recorded]
+        if not recorded and not held_only:
             return {}
-        live, heads = _recorded_state(root, recorded)
+        no_recorded_blob = ("", Path())  # own-delta-only path: no recorded blob or home, so state resolves to HEAD
+        live, heads = _recorded_state(root, {**recorded, **dict.fromkeys(held_only, no_recorded_blob)})
         out: dict[str, bytes] = {}
-        for rel, (blob, home) in recorded.items():
+        for rel in [*recorded, *held_only]:
+            blob, home = recorded.get(rel, ("", None))
             head = (heads.get(rel) or (0, None))[1] if heads is not None else None
-            if live[rel] == blob or (live[rel] is not None and (heads is None or live[rel] != head)):
+            if blob and live[rel] == blob or (live[rel] is not None and (heads is None or live[rel] != head)):
                 continue
             if rel in peer_shared and (heads is None or head is not None):
+                if heads is None:
+                    continue
+                head_bytes = _head_sources(root, [rel]).get(rel)
+                held = _recorded_bytes(root, blob, home) if blob else None
+                own = _peer_held_own_bytes(root, run_id, rel, head_bytes, held)
+                if own is not None and own != head_bytes:
+                    out[rel] = own
                 continue
-            data = _recorded_bytes(root, blob, home)
+            data = _recorded_bytes(root, blob, home) if blob else None
             if data is not None:
                 out[rel] = data
         return out
@@ -2116,15 +2259,12 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
                 differing.append(rel)
         except OSError:
             continue
-    restored = _restored_own_paths(root, run_id, [rel for rel in tracked if rel in carried and rel not in differing], carried)
-    if not differing and not restored:
-        return [], {}
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
 
     try:
         sibling = {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}
     except Exception:  # noqa: BLE001 -- peers unknown: every path is treated as shared and split where it can be
-        sibling = set(differing)
+        sibling = set(tracked)
 
     def peer_named(rel: str) -> bool:
         if rel in sibling:
@@ -2134,15 +2274,22 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
         except Exception:  # noqa: BLE001 -- peers unknown: the path is treated as shared and split where it can be
             return True
 
-    shared = [rel for rel in differing if peer_named(rel)]
+    at_sha = [rel for rel in tracked if rel in carried and rel not in differing]
+    peer_shared = {rel for rel in tracked if peer_named(rel)}
+    restored = _restored_own_paths(root, run_id, at_sha, carried, peer_shared)
+    if not differing and not restored:
+        return [], {}
+    shared = [rel for rel in differing if rel in peer_shared]
     split = own_hunk_overrides(root, run_id, shared)
     paths = [*differing, *restored]
     _name_sibling_hunk_mismatch(root, run_id, [rel for rel in shared if rel not in split])
-    overrides = {**own_recorded_overrides(root, run_id, set(paths)), **split}
+    overrides = {**own_recorded_overrides(root, run_id, set(paths), peer_shared=peer_shared), **split}
     return paths, {rel: data for rel, data in overrides.items() if rel in paths}
 
 
-def _restored_own_paths(root: Path, run_id: str, at_sha: Sequence[str], carried: Mapping[str, str]) -> list:
+def _restored_own_paths(
+    root: Path, run_id: str, at_sha: Sequence[str], carried: Mapping[str, str], peer_shared: Collection[str] = (),
+) -> list:
     """The tracked own paths of `at_sha` (worktree bytes equal `sha`'s) whose recorded own blob (kept or evicted) differs
     from `carried`'s blob: the worktree lost the run's edit (restored to HEAD), so the record is the only source of
     its bytes, delivered through `own_recorded_overrides`. [] when none."""
@@ -2150,7 +2297,7 @@ def _restored_own_paths(root: Path, run_id: str, at_sha: Sequence[str], carried:
         return []
     from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 
-    recorded = own_recorded_overrides(root, run_id, set(at_sha))
+    recorded = own_recorded_overrides(root, run_id, set(at_sha), peer_shared=peer_shared)
     return [rel for rel in at_sha if rel in recorded and blob_sha(recorded[rel]) != carried[rel]]
 
 
@@ -2357,6 +2504,8 @@ def _check_overlay_imports(
     defined: dict[str, set[str]] = {}
     for rel, target, module, names in needs:
         data = heads[target]
+        if data is None and target in own:
+            data = _present_own_untracked(root, target, overrides)
         if data is None:
             if target in own:
                 raise OwnDeltaMissing(owner_of(target), target, module)
@@ -2375,6 +2524,17 @@ def _check_overlay_imports(
                 if target in own:
                     raise OwnDeltaMissing(owner_of(target), target, name)
                 raise CoTenantDependency(rel, target, name, "absent at HEAD", module=module, missing="symbol")
+
+
+def _present_own_untracked(root: Path, rel: str, overrides: Optional[Mapping[str, bytes]]) -> Optional[bytes]:
+    """Bytes of an own path HEAD lacks (an untracked new module) read from the run's override or the worktree;
+    `None` when neither holds it, so the caller still raises `OwnDeltaMissing` for a truly absent file."""
+    if overrides and rel in overrides:
+        return overrides[rel]
+    try:
+        return (root / rel).read_bytes()
+    except OSError:
+        return None
 
 
 def _declared_submodule(package: str, name: str, declared: Collection[str]) -> bool:
@@ -2607,6 +2767,36 @@ def _untracked_imports(
     return list(found)
 
 
+class _AnyPath:
+    """A collection every path belongs to."""
+
+    def __contains__(self, _item: object) -> bool:
+        return True
+
+
+def _overlaid_untracked_imports(root: Path, run_id: str, paths: Sequence[str], owned: Collection[str]) -> list:
+    """Untracked repo `.py` modules the overlaid `.py` `paths` import, transitively: an overlaid file brings the new
+    module it imports or the mirror raises ModuleNotFoundError. A module another run claims
+    (`co_tenant_owner.foreign_untracked`, unless `owned`) stays out. In process; `[]` when the index is unreadable."""
+    from coordinator_core.ops.dispatch_emit import test_reach
+
+    seeds = [p for p in paths if p.endswith(".py") and (root / p).is_file()]
+    if not seeds:
+        return []
+    try:
+        tracked = test_reach._tracked(root)
+    except Exception:  # noqa: BLE001 -- an unreadable index carries nothing extra
+        return []
+    skip = None
+    if run_id:
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+        def skip(rel: str) -> bool:
+            return rel not in owned and bool(co_tenant_owner.foreign_untracked(root, run_id, [rel], own=owned))
+
+    return _untracked_imports(root, seeds, tracked, _AnyPath(), skip)
+
+
 def run_in_export(
     root: Path, run_id: str, paths: Sequence[str], argv: Sequence[str], overrides: Optional[Mapping[str, bytes]] = None,
     targeted_only: bool = False,
@@ -2624,11 +2814,15 @@ def run_in_export(
     if foreign:
         print(f"[clean-export] excluded {', '.join(sorted(foreign))}: untracked, claimed by another run (foreign_untracked)", file=sys.stderr)
     paths = list(dict.fromkeys([*paths, *named]))
+    paths = list(dict.fromkeys([*paths, *_overlaid_untracked_imports(root, run_id, paths, owned)]))
     if named and (extra := own_recorded_overrides(root, run_id, set(named))):
         overrides = {**extra, **(overrides or {})}
-    with clean_export(root, run_id, paths, argv=argv, overrides=overrides) as dest:
+    fill: dict = {}
+    with clean_export(root, run_id, paths, argv=argv, overrides=overrides, targeted_only=targeted_only, fill=fill) as dest:
         env = repo_gate_env.gate_env_for(_mirror_env(dict(os.environ), dest), root, str(argv[0]))
-        return _run(list(argv), dest, None, env=env, stall_s=export_run_stall_s())
+        ran = _run(list(argv), dest, None, env=env, stall_s=export_run_stall_s())
+    ran.full_fill = bool(fill.get("full"))
+    return ran
 
 
 def _is_test_path(rel: str) -> bool:
@@ -2815,7 +3009,7 @@ def _claim_gap(holder: Path, basetemp: Path, tmp: Path) -> str:
         return f"claim parent carries no holder mark: {holder}"
     me = os.getpid()
     recorded, now = mark.get("procStart"), run_scratch.proc_start(me)
-    if mark.get("pid") != me or (recorded and now and recorded != now):
+    if mark.get("pid") != me or (recorded and now and now.isdigit() and recorded != now):
         return f"claim parent {holder} is held by pid {mark.get('pid')} (start {recorded}), not this process {me}"
     for directory in (basetemp, tmp):
         if not directory.is_dir():
@@ -2880,6 +3074,21 @@ def _claim_run_dirs(root: Path, slug: str) -> tuple:
     return holder, basetemp, tmp
 
 
+def _ensure_run_dirs(holder: Path, *, root: Path, run_id: str = "", site: str = "") -> None:
+    """Recreate this run's vanished holder (marked as this process's claim) and its `bt` / `tmp`; an existing
+    holder keeps its mark, so a peer-marked holder still fails `_claim_gap`. Each path actually recreated appends a
+    `basetemp_restored` identity (run id and call site) so the identity log names the vanish."""
+    record = _identity_record(root, run_id, site)
+    for directory in (holder, holder / "bt", holder / "tmp"):
+        existed = directory.is_dir()
+        if directory == holder:
+            run_scratch.ensure_claim(holder)
+        else:
+            directory.mkdir(exist_ok=True)
+        if not existed:
+            record(run_scratch.identity("basetemp_restored", directory, run_id=run_id, site=site))
+
+
 def _base_failing_body(
     dest: Path, mroot: Path, root: Path, run_id: str, base_sha: str, ids: Sequence[str], extra,
 ) -> frozenset:
@@ -2890,6 +3099,7 @@ def _base_failing_body(
         except _MirrorStale:
             return frozenset()
         run_holder, basetemp, tmp = _claim_run_dirs(root, f"{run_id}-base")
+        _ensure_run_dirs(run_holder, root=root, run_id=f"{run_id}-base", site="base_failing_body")
         ran = _run(
             _pytest_argv(root, dest, basetemp, ids), dest, None, stall_s=PYTEST_STALL_S,
             env=_pytest_env(tmp, dest, ids, root=root),
@@ -3229,6 +3439,7 @@ def _real_tree_verdict(
     run_holder, basetemp, tmp = _claim_run_dirs(root, run_id)
     try:
         argv = _pytest_argv(root, root, basetemp, seeds, marker)
+        _ensure_run_dirs(run_holder, root=root, run_id=run_id, site="retest_spawn")
         ran = _run_pytest_retrying(argv, root, _pytest_env(tmp, root, seeds, root=root))
         text = ran.stdout + ran.stderr
         if not completed_a_test(text):
@@ -3363,14 +3574,17 @@ def _verify_seeds(
             shard: Optional[subprocess.CompletedProcess] = None
             with leg("pytest"):
                 in_seeds = True
+                _ensure_run_dirs(run_holder, root=root, run_id=run_id, site="seeds_spawn")
                 _require_claim(run_holder, basetemp, tmp)
                 seeds_mark = _record_holder_mark(root, run_holder, run_id, "seeds_spawn")
                 seeds_argv = _pytest_argv(root, dest, basetemp, run_seeds)
                 launched.append(shlex.join(seeds_argv))
                 ran = _run_pytest_retrying(seeds_argv, dest, env)
                 seeds_gap = _post_exit_gap(run_holder, seeds_mark)
+                _ensure_run_dirs(run_holder, root=root, run_id=run_id, site="seeds_post_exit")
                 ran = _settle_empty_collection(root, dest, basetemp, run_seeds, seeds, env, ran)
                 in_seeds = False
+                _ensure_run_dirs(run_holder, root=root, run_id=run_id, site="seeds_rerun")
                 ran, again = _rerun_tier_deselected(root, dest, basetemp, run_seeds, env, ran, marker)
                 if again:
                     launched.append(shlex.join(again))
@@ -3378,12 +3592,14 @@ def _verify_seeds(
                 if extras and not seeds_gap:
                     shard_note = f"importer shard timed out: {len(extras)} file(s) unverified"
                     try:
+                        _ensure_run_dirs(run_holder, root=root, run_id=run_id, site="shard_spawn")
                         _require_claim(run_holder, basetemp, tmp)
                         shard_mark = _record_holder_mark(root, run_holder, run_id, "shard_spawn")
                         shard_argv = _pytest_argv(root, dest, basetemp, extras)
                         launched.append(shlex.join(shard_argv))
                         shard_ran = _run_pytest_retrying(shard_argv, dest, env)
                         shard_gap = _post_exit_gap(run_holder, shard_mark)
+                        _ensure_run_dirs(run_holder, root=root, run_id=run_id, site="shard_post_exit")
                         shard, again = _rerun_tier_deselected(root, dest, basetemp, extras, env, shard_ran, marker)
                         if again:
                             launched.append(shlex.join(again))
@@ -4225,6 +4441,34 @@ def _own_blocks_of(root: Path, common: Path, path: str, head_keys: list, rids: S
     }
 
 
+def _journal_own_spans(root: Path, chain: Sequence[str], path: str, head: bytes, head_keys: list, tree: bytes) -> list:
+    """`(i1, i2, block)` of each changed span of `path` in the run chain's own-edits journal, replayed onto HEAD
+    (`own_edit_journal`; the worktree's lines stand inside a journaled block). The journal is the run's own record of
+    the file, whatever a peer's later whole-file print also names. [] when no journal claims the path or none replays."""
+    from coordinator_core.ops.dispatch_emit import own_delta_live, own_edit_journal
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.kept_work import checkin_form
+
+    key = own_edit_journal.norm_path(path)
+    spans: list = []
+    for rid in chain:
+        try:
+            entries = own_edit_journal.entries(record_dir(root, rid)).get(key)
+        except (OSError, ValueError):
+            continue
+        if not entries:
+            continue
+        image, _why = own_delta_live._journal_image(root, key, head, entries, tree)
+        if image is None:
+            continue
+        lifted = checkin_form(root, path, image)
+        image_keys = ohc._key(image if lifted is None else lifted)
+        for _tag, i1, i2, j1, j2 in ohc.split_opcodes(head_keys, image_keys):
+            spans.append((i1, i2, (tuple(head_keys[i1:i2]), tuple(image_keys[j1:j2]))))
+    return spans
+
+
 def _peer_trimmed(root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> Optional[bytes]:
     """`path` as HEAD plus every worktree block not proven a peer's, in check-in form; None when no block is dropped
     or the blocks cannot be judged (an advisory names why). A span past the match bound, and a block overlapping an
@@ -4249,6 +4493,10 @@ def _peer_trimmed(root: Path, run_id: str, path: str, head: bytes, tree: bytes) 
     common = resolve_git_common_dir(root)
     chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
     own = _own_blocks_of(root, common, path, head_keys, chain)
+    journaled = _journal_own_spans(root, chain, path, head, head_keys, tree)
+    if journaled:
+        blocks = {span[2] for span in journaled}
+        own = {**own, "lineage": own["lineage"] | blocks, "recorded": own["recorded"] | blocks, "spans": [*own["spans"], *journaled]}
     dirs = {name: rdir for name, rdir in ohc._peer_dirs(root, run_id, path).items() if name not in chain}
     peers = ohc._peer_owners(root, common, run_id, path, head_keys, dirs)
     peer_first: dict = {}
@@ -4632,6 +4880,46 @@ def live_seeds(root: Path, seeds: Sequence[str], base_sha: Optional[str]) -> lis
     return [s for s in seeds if s not in gone]
 
 
+#: invariant: acceptance_gate.EXPORT_RUN_FAILURE_EXIT is the same value; change both together.
+EXPORT_RUN_FAILURE_EXIT = 2
+_INFRA_TAIL_LINES = 20
+_INFRA_TAIL_CHARS = 240
+_COLLECTION_ERROR_RE = re.compile(r"ERROR collecting|errors? during collection")
+
+
+def _junitless_failure(ran: "subprocess.CompletedProcess") -> bool:
+    """True when `ran` failed with no completed test and no collection error (a collection error is a real red)."""
+    text = (ran.stdout or "") + (ran.stderr or "")
+    return ran.returncode != 0 and not completed_a_test(text) and not _COLLECTION_ERROR_RE.search(text)
+
+
+def _is_test_runner(command: Sequence[str]) -> bool:
+    """True when `command` names pytest or the tier test runner: only those owe a completed-test summary, so any
+    other command keeps its own exit code."""
+    return any("pytest" in t or "tier_tests" in t for t in command)
+
+
+def _junitless_full_fill(ran: "subprocess.CompletedProcess", command: Sequence[str]) -> bool:
+    """True when `ran` was a full-fill export of a test runner whose command failed with no completed test."""
+    return _is_test_runner(command) and bool(getattr(ran, "full_fill", False)) and _junitless_failure(ran)
+
+
+def _stderr_tail(ran: "subprocess.CompletedProcess") -> str:
+    lines = [ln.strip() for ln in ((ran.stderr or "") or (ran.stdout or "")).replace("\r\n", "\n").split("\n") if ln.strip()]
+    return " | ".join(lines[-_INFRA_TAIL_LINES:])[-_INFRA_TAIL_CHARS:]
+
+
+def _junitless_infra_line(full: "subprocess.CompletedProcess", retry: Optional["subprocess.CompletedProcess"]) -> str:
+    """The one `[test-infra]` line for a full fill (and its targeted retry) that completed no test. Single line and
+    bounded so the typed prefix survives acceptance_gate's last-TAIL_CHARS tail."""
+    how = "full fill, then targeted retry" if retry is not None else "full fill, no targeted closure to retry"
+    tail = f"full fill: {_stderr_tail(full)}" + (f"; retry: {_stderr_tail(retry)}" if retry is not None else "")
+    return (
+        f"{EXPORT_INFRA_LINE} [test-infra]: child exit {full.returncode} ({how}) with no junit report and no "
+        f"completed test; stderr tail: {tail}"
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Verify-stage entry: read the run's `measured-rev.json`, run the overlay over the landing set's test
     seeds and write the verdict. Exit 0 on green, 1 on red, 2 when inconclusive or unmeasured.
@@ -4714,6 +5002,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"{type(exc).__name__}: {exc}", file=sys.stderr,
             )
             return 2
+        if _junitless_full_fill(ran, command):
+            try:
+                retry = run_in_export(root, args.run_id, delta, command, overrides, targeted_only=True)
+            except NoTargetedClosure:
+                retry = None
+            if retry is None or _junitless_failure(retry):
+                print(_junitless_infra_line(ran, retry), file=sys.stderr)
+                return EXPORT_RUN_FAILURE_EXIT
+            ran = retry
         sys.stdout.write(ran.stdout or "")
         sys.stderr.write(ran.stderr or "")
         return ran.returncode

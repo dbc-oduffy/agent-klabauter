@@ -877,7 +877,8 @@ def test_the_scratch_target_never_reaches_hand_write_deny(pad, monkeypatch: pyte
     assert [os.path.normpath(p) for p in seen] == [str(root / "pkg" / "mod.py")]
 
 
-def test_the_session_scratch_root_is_a_coordination_artifact_and_a_sibling_of_it_is_not(pad, tmp_path: Path) -> None:
+def test_the_session_scratch_root_is_a_coordination_artifact_and_a_repo_path_is_not(pad, undirected) -> None:
+    root, _ = undirected
     assert hook.is_coordination_artifact(str(pad / "x.py"))
     assert hook.is_coordination_artifact(str(pad.parent / "x.py"))
     assert not hook.is_coordination_artifact(str(tmp_path / "scratch-root-sibling" / "x.py"))

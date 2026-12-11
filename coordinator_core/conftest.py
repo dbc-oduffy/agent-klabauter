@@ -1814,6 +1814,17 @@ def _pin_guard_level_strict_suite_wide(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_engine_first_once_sentinel_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Point the once-per-session sentinel root at a per-test dir so constant session ids never
+    see a sentinel left by an earlier test or an earlier pytest run."""
+    from coordinator_core.hooks import _engine_first_once
+
+    root = tmp_path / "engine-first-once"
+    monkeypatch.setattr(_engine_first_once, "_sentinel_root", lambda: str(root))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _pin_out_of_repo_write_block_off_suite_wide(monkeypatch: pytest.MonkeyPatch):
     from coordinator_core import machine_profile
 

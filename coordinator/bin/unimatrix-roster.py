@@ -1202,7 +1202,7 @@ def live_sessions():
     return result
 
 
-def session_entries():
+def session_entries() -> list:
     """Every readable session entry on this box: the scan set `listed_row` collapses duplicates over."""
     sess = sessions_dir()
     try:
@@ -1214,8 +1214,7 @@ def session_entries():
         if not f.endswith(".json"):
             continue
         try:
-            with open(os.path.join(sess, f), encoding="utf-8") as fh:
-                d = json.load(fh)
+            d = read_session_json(os.path.join(sess, f))
         except (OSError, ValueError):
             continue
         if isinstance(d, dict):
@@ -1309,7 +1308,7 @@ def pushed_from(d, remote):
                for lab in {box_label(remote), stable_label(remote)})
 
 
-def superseded_inbound(far_rows, remote):
+def superseded_inbound(far_rows, remote) -> list:
     """(entry path, entry) of each pushed mirror from `remote` whose far session has been replaced under its name.
 
     Superseded means the far roster lists the entry's bare name only under other session ids; an entry
@@ -1331,8 +1330,7 @@ def superseded_inbound(far_rows, remote):
     for f in files:
         path = os.path.join(sess, f)
         try:
-            with open(path, encoding="utf-8") as fh:
-                d = json.load(fh)
+            d = read_session_json(path)
         except (OSError, ValueError):
             continue
         if not (f.endswith(".json") and isinstance(d, dict) and d.get("unimatrixMirror")) or d.get(FAR_SOCKET_FIELD):
@@ -1448,6 +1446,17 @@ def _box_mux():
 
 
 
+class RosterRefused(OSError):
+    """The far relay answered the `roster` verb with a non-zero rc; `.verb` and `.rc` feed the roster-state record."""
+
+    verb = "roster"
+
+    def __init__(self, rc, detail="") -> None:
+        self.rc = rc
+        self.detail = detail
+        super().__init__(f"roster rc={rc}" + (f": {detail}" if detail else ""))
+
+
 def _roster_once(remote, key, tunnel_remote) -> list:
     ensure_key_loaded(key)
     remote = pick_remote(remote, tunnel_remote, key=key)
@@ -1457,7 +1466,7 @@ def _roster_once(remote, key, tunnel_remote) -> list:
                                      "-o", "ServerAliveCountMax=2"]).run("roster", timeout=20)
     if r.returncode:
         err = r.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise OSError(f"roster rc={r.returncode}" + (f": {err[-1][:200]}" if err else ""))
+        raise RosterRefused(r.returncode, err[-1][:200] if err else "")
     return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
 
 
@@ -1530,19 +1539,29 @@ def unmirror(pid):
 
 _SESSION_JSON = {}
 _SESSION_JSON_MAX = 4096
+_SHARING_RETRY_ATTEMPTS = 5
+_SHARING_RETRY_SLEEP = 0.02
 
 
 def read_session_json(path) -> object:
     """Parsed JSON of a registry file, re-read only when its mtime or size changed: an idle poll reads no byte.
 
-    Raises what open/json.load raise. Callers treat the result as read-only."""
+    A Windows sharing violation (winerror 32/33) is retried a bounded number of times; every other error raises
+    unchanged, as does a violation that outlasts the retries. Callers treat the result as read-only."""
     st = os.stat(path)
     stamp = (st.st_mtime_ns, st.st_size)
     hit = _SESSION_JSON.get(path)
     if hit and hit[0] == stamp:
         return hit[1]
-    with open(path, encoding="utf-8") as fh:
-        data = json.load(fh)
+    for attempt in range(_SHARING_RETRY_ATTEMPTS):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            break
+        except OSError as e:
+            if getattr(e, "winerror", None) not in (32, 33) or attempt == _SHARING_RETRY_ATTEMPTS - 1:
+                raise
+            time.sleep(_SHARING_RETRY_SLEEP)
     if len(_SESSION_JSON) >= _SESSION_JSON_MAX:
         _SESSION_JSON.clear()
     _SESSION_JSON[path] = (stamp, data)
@@ -2353,6 +2372,79 @@ def note_link(prev, ok, alias, reason, say, path):
     return state
 
 
+def roster_state_path(alias, home=None) -> Path:
+    """Roster-failure record path for far `alias`: <settings home>/unimatrix/roster-state/<alias, path-safe>.json."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", alias)
+    return (Path(home) if home else delivery_settings_home()) / "unimatrix" / "roster-state" / f"{safe}.json"
+
+
+def _read_json_dict(path) -> dict | None:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def note_roster_failure(alias, ex, say, path) -> None:
+    """Record that `alias`'s last roster fetch failed.
+
+    Record contract (read by the router list/send surfaces and unimatrix-doctor through `read_roster_failures`):
+    one JSON file per far alias at `roster_state_path(alias)` holding {"alias", "box" (`box_key`), "verb",
+    "rc" (int, null for a non-rc error), "reason", "since" (UTC ISO-8601 of the first failure with this rc and
+    reason), "pid" (the writing supervisor)}. Written only when rc, reason or writer changed; a failed write is
+    logged and never raised."""
+    rc = getattr(ex, "rc", None)
+    rc = rc if isinstance(rc, int) and not isinstance(rc, bool) else None
+    reason = getattr(ex, "detail", None) if isinstance(ex, RosterRefused) else (str(ex) or type(ex).__name__)
+    reason = (reason or "")[:200]
+    pid = os.getpid()
+    prev = _read_json_dict(path)
+    if prev and prev.get("rc") == rc and prev.get("reason") == reason and prev.get("pid") == pid:
+        return
+    same = bool(prev) and prev.get("rc") == rc and prev.get("reason") == reason
+    since = prev.get("since") if same and prev.get("since") else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(str(path), {"alias": alias, "box": box_key(alias), "verb": getattr(ex, "verb", "roster"),
+                                      "rc": rc, "reason": reason, "since": since, "pid": pid})
+    except (OSError, ValueError, TypeError) as werr:
+        say(f"roster-state write failed: {werr}")
+
+
+def clear_roster_failure(path) -> None:
+    """Remove the roster-failure record at `path`; absent or undeletable is not an error."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def read_roster_failures(home=None) -> list:
+    """Every current roster-failure record under `home`'s roster-state dir, ordered by alias.
+
+    Skips an unreadable or malformed record and one whose writer `pid` is recorded and not alive (a killed
+    supervisor's record is not a current failure); a record without a pid is kept."""
+    out = []
+    directory = roster_state_path("x", home).parent
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        rec = _read_json_dict(directory / name)
+        if not rec or not isinstance(rec.get("alias"), str) or not isinstance(rec.get("box"), str):
+            continue
+        pid = rec.get("pid")
+        if pid is not None and not pid_alive(pid):
+            continue
+        out.append(rec)
+    return out
+
+
 LINK_FLIP_POLLS = 2
 
 
@@ -2427,6 +2519,7 @@ def _serve(cfg) -> None:
     bridges, shared = {}, {}
     owner = {"unimatrixRosterPid": os.getpid(), "unimatrixRosterProcStart": own_start}
     link_path = link_state_path(cfg.remote)
+    roster_path = roster_state_path(cfg.remote)
     # No record yet: None, so the first poll writes one and the G-EM watch sees a new box's first state.
     link = read_link_state(link_path) if os.path.exists(link_path) else None
     failures, stale, next_fetch, run = 0, False, 0.0, (None, 0)
@@ -2458,6 +2551,7 @@ def _serve(cfg) -> None:
                     if not stale:
                         say(f"ROSTER-STALE {cfg.remote}: {ex}")
                     stale = True
+                    guarded(say, "roster-state note", note_roster_failure, cfg.remote, ex, say, roster_path)
                     next_fetch = _now() + backoff_seconds(failures)
                     retained = {b.pid for b in bridges.values()} if getattr(cfg, "mirror_generation", None) else ()
                     reaped = guarded(say, "reap", reap_orphaned_mirrors, cfg.remote, say, unbacked=True,
@@ -2470,6 +2564,7 @@ def _serve(cfg) -> None:
                         _DIALS.pop(cfg.remote, None)
                 else:
                     failures, stale, next_fetch = 0, False, 0.0
+                    clear_roster_failure(roster_path)
                     reconcile_mirrors(bridges, shared, rows, cfg, owner, say)
                     guarded(say, "reap", reap_orphaned_mirrors, cfg.remote, say, unbacked=True,
                             keep={b.pid for b in bridges.values()})
@@ -2482,6 +2577,7 @@ def _serve(cfg) -> None:
                 clear_stop(os.getpid())
                 break
     finally:
+        clear_roster_failure(roster_path)
         if shared:
             guarded(say, "drop shared routes", _mirror_control, mirror_request({}, cfg, owner, []))
         tree_kill_many([b.pid for b in bridges.values()])

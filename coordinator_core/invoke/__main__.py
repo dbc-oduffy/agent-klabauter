@@ -1978,6 +1978,45 @@ def _dispatch_argv_body(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _project_refusal_stdout(stdout: str, argv: list, cwd: str) -> str:
+    """Plain-CLI render of a refusal or halt reply: the full reply goes to a record file, stdout carries the brief.
+
+    Non-JSON stdout and non-refusal replies are returned unchanged; any failure here also returns `stdout`.
+    """
+    try:
+        obj = json.loads(stdout)
+        from coordinator_core.ops import refusal_brief
+
+        brief = refusal_brief.brief(obj) if isinstance(obj, dict) else None
+        if brief is None:
+            return stdout
+        op = next((a for a in argv if isinstance(a, str) and not a.startswith("-")), "op")
+        op = re.sub(r"[^A-Za-z0-9._-]", "_", op)[:80] or "op"
+        from coordinator_core.lifecycle import find_repo_root
+
+        try:
+            root = Path(find_repo_root(cwd))
+        except Exception:  # noqa: BLE001 -- no repo: the cwd holds the pre-run reply
+            root = Path(cwd)
+        run_dir = brief.get("record")
+        if run_dir and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", run_dir):
+            run_dir = None
+        if run_dir and ".." in run_dir.split("/"):
+            run_dir = None
+        rel =f"{run_dir}/refusal-{op}.json" if run_dir else f".coordinator-local/invoke-replies/refusal-{op}.json"
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(stdout, encoding="utf-8")
+        brief["record"] = rel
+        over = refusal_brief.size(brief) - refusal_brief.CEILING_BYTES
+        if over > 0:
+            room = refusal_brief.size(brief["fact"]) - 2 - over
+            brief["fact"] = refusal_brief.fit(brief["fact"], max(room, 0))
+        return json.dumps(brief, ensure_ascii=False, separators=(",", ":")) + "\n"
+    except Exception:  # noqa: BLE001 -- the unprojected reply is the safe fallback
+        return stdout
+
+
 def main() -> None:
     """Real-process wrapper: supply sys.argv/os.getcwd(), print, os._exit().
 
@@ -2000,7 +2039,7 @@ def main() -> None:
     )
 
     if stdout:
-        sys.stdout.write(stdout)
+        sys.stdout.write(_project_refusal_stdout(stdout, sys.argv[1:], os.getcwd()))
     sys.stdout.flush()
     if stderr:
         # Best-effort, matching _dispatch_argv_body's own handler-stdout-relay

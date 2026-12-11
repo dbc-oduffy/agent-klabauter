@@ -648,7 +648,8 @@ def test_missing_canonical_file_is_scaffolded_and_the_next_call_reads_it(params,
     assert first["refused"] == "bad-request" and "No ask staged" in first["reason"] and "unreadable" not in first["reason"]
     assert "same command again" in first["reason"]
     assert json.loads(canonical.read_text(encoding="utf-8")) == {
-        "ask": "", "ask_source": "pm", "session_id": "sess-1", "cwd": str(tmp_path)}
+        "ask": "", "ask_source": "pm", "em_context": "", "session_id": "sess-1", "cwd": str(tmp_path)}
+    assert "em_context" in first["reason"]
     assert seen == []
     canonical.write_text(json.dumps({**params, "fire": False}), encoding="utf-8")
     assert op._engine_ask_submit({}, repo_root=tmp_path)["run_id"] == "run-abc123"
@@ -675,7 +676,7 @@ def test_scaffold_stages_no_session_when_the_caller_resolves_none(tmp_path: Path
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("", "unknown", {}))
     op._engine_ask_submit({}, repo_root=tmp_path)
     staged = json.loads((tmp_path / ".coordinator-local" / "em-submit.json").read_text(encoding="utf-8"))
-    assert staged == {"ask": "", "ask_source": "pm"}
+    assert staged == {"ask": "", "ask_source": "pm", "em_context": ""}
 
 
 def test_existing_canonical_file_is_never_overwritten_by_the_scaffold(tmp_path: Path, seen) -> None:

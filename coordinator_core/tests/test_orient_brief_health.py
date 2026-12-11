@@ -7,6 +7,8 @@ here reads this box's registry, hooks, or markers.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -151,7 +153,7 @@ def test_req_h3_stale_hook_on_author_box_emits_the_repairing_directive(box, monk
     repo = _worktree_repo(box, "stale")
     flat = _fleet_registry(box, repo)
     monkeypatch.setattr("coordinator_core.machine_profile.machine_profile", lambda: "author")
-    result = _only(_health._hook_currency, "session", box.root, flat)
+    result = _only(_health._hook_currency, "session", repo, flat)
     (d,) = result.directives
     assert (d["id"], d["cli"], d["args"]) == (
         "d-hook-currency", "workday-start-health-probes", ["hook-currency"]
@@ -165,7 +167,7 @@ def test_req_h3_stale_hook_on_consumer_box_asks_instead_of_repairing(box, monkey
     repo = _worktree_repo(box, "stale")
     flat = _fleet_registry(box, repo)
     monkeypatch.setattr("coordinator_core.machine_profile.machine_profile", lambda: "consumer")
-    result = _only(_health._hook_currency, "session", box.root, flat)
+    result = _only(_health._hook_currency, "session", repo, flat)
     assert result.directives == []
     (p,) = result.judgment_points
     assert p["id"] == "j-hook-currency-repair"
@@ -194,7 +196,58 @@ def test_req_h3_current_fleet_is_silent(box, monkeypatch):
         ghi.ensure_hooks_fleet(str(_health._BIN), check_only=False)
     assert (repo / ".git" / "hooks" / "prepare-commit-msg").is_file()
     monkeypatch.setattr("coordinator_core.machine_profile.machine_profile", lambda: "author")
-    assert _only(_health._hook_currency, "session", box.root, flat).directives == []
+    assert _only(_health._hook_currency, "session", repo, flat).directives == []
+
+
+def _plant_retired_pre_push(repo: Path) -> None:
+    (repo / ".git" / "hooks" / "pre-push").write_text(
+        "#!/bin/sh\n# coordinator-lfs-gate\nexit 0\n", encoding="utf-8"
+    )
+
+
+def _session_output(box, session: Path, flat, monkeypatch) -> str:
+    monkeypatch.setattr("coordinator_core.machine_profile.machine_profile", lambda: "author")
+    result = _only(_health._hook_currency, "session", session, flat)
+    return repr(result.directives) + repr(result.judgment_points)
+
+
+def test_session_start_surfaces_nothing_about_another_repos_pre_push_finding(box, monkeypatch):
+    repo_a = _worktree_repo(box, "repo-a")
+    repo_b = _worktree_repo(box, "repo-b")
+    ghi = _health._load_bin("lib/git_hook_install.py", "git_hook_install")
+    flat = _fleet_registry(box, repo_a, repo_b)
+    monkeypatch.setattr(ghi, "_ml_get", lambda ml, key: flat.get(key))
+    with _health._bin_on_path():
+        ghi.ensure_hooks_fleet(str(_health._BIN), check_only=False)
+    _plant_retired_pre_push(repo_b)
+    # Control: the fleet walk does see B's finding, so the 0 bytes below is the scope.
+    buf = io.StringIO()
+    with _health._bin_on_path(), contextlib.redirect_stderr(buf):
+        ghi.ensure_hooks_fleet(str(_health._BIN), check_only=True, registry=flat)
+    assert "retired-lfs-pre-push-gate" in buf.getvalue()
+    out = _session_output(box, repo_a, flat, monkeypatch)
+    assert out == "[][]"
+    assert "repo-b" not in out and "pre-push" not in out
+
+
+def test_session_start_still_surfaces_its_own_pre_push_finding(box, monkeypatch):
+    repo_a = _worktree_repo(box, "repo-a")
+    repo_b = _worktree_repo(box, "repo-b")
+    ghi = _health._load_bin("lib/git_hook_install.py", "git_hook_install")
+    flat = _fleet_registry(box, repo_a, repo_b)
+    monkeypatch.setattr(ghi, "_ml_get", lambda ml, key: flat.get(key))
+    with _health._bin_on_path():
+        ghi.ensure_hooks_fleet(str(_health._BIN), check_only=False)
+    _plant_retired_pre_push(repo_a)
+    out = _session_output(box, repo_a, flat, monkeypatch)
+    assert "repo-a" in out and "retired-lfs-pre-push-gate" in out
+    assert "repo-b" not in out
+
+
+def test_only_root_scope_is_refused_on_the_heal_path(box):
+    ghi = _health._load_bin("lib/git_hook_install.py", "git_hook_install")
+    with pytest.raises(ValueError, match="check_only"):
+        ghi.ensure_hooks_fleet(str(_health._BIN), check_only=False, only_root=str(box.root))
 
 
 def test_hook_check_only_registry_seam_spawns_nothing_and_never_reaches_ml_get(box, monkeypatch):

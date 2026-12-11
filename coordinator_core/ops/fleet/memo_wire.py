@@ -22,7 +22,10 @@ from coordinator_core.ops.fleet._memo_resolver import (
     AmbiguousReceiverError,
     RegistryReadError,
     PR_COMMENT_FALLBACK,
+    mirror_source_owner,
     never_inbox_mirror_refusal,
+    read_registry_repos,
+    receiver_em_to_repo_key,
     resolve_receiver_inbox,
     same_repo_path,
     suggest_nearest_receiver,
@@ -50,11 +53,13 @@ class ReceiverTarget(NamedTuple):
     inbox_dir: Path
     receiver_repo_path: Path
     all_repos: dict
+    rerouted_from: Optional[str] = None
 
 
 class DeliveryTarget(NamedTuple):
     """A `ReceiverTarget` plus the delivered `filename` and whether the
-    receiver is the sender's own worktree (`self_send`)."""
+    receiver is the sender's own worktree (`self_send`). `rerouted_from` is
+    the addressed publish-mirror name when the delivery went to its source."""
 
     name: str
     inbox_dir: Path
@@ -62,6 +67,32 @@ class DeliveryTarget(NamedTuple):
     all_repos: dict
     filename: str
     self_send: bool
+    rerouted_from: Optional[str] = None
+
+
+def _rerouted_from(name: str, resolved_repo_path: Optional[Path]) -> Optional[str]:
+    """`name` when it addresses a klabauter mirror (by id, or by the registered
+    checkout it maps to) and the delivery landed in the mirror's source checkout,
+    else None (a declared owner that won over the source stamps nothing)."""
+    source = mirror_source_owner(name)
+    if source is None:
+        try:
+            repo_key = receiver_em_to_repo_key(name)
+            repo_path = read_registry_repos().get(repo_key) if repo_key else None
+        except RegistryReadError:
+            return None
+        if not repo_path:
+            return None
+        source = mirror_source_owner(name, Path(repo_path))
+    if source is None or resolved_repo_path is None:
+        return None
+    try:
+        source_path = resolve_receiver_inbox(source)[1]
+    except (RegistryReadError, AmbiguousReceiverError):
+        return None
+    if source_path is None or not same_repo_path(source_path, resolved_repo_path):
+        return None
+    return name
 
 
 def resolve_receiver(name: str) -> "ReceiverTarget | WireRefusal":
@@ -101,7 +132,10 @@ def resolve_receiver(name: str) -> "ReceiverTarget | WireRefusal":
             f"{PR_COMMENT_FALLBACK}"
         )
 
-    return ReceiverTarget(name, inbox_dir, receiver_repo_path, all_repos)
+    return ReceiverTarget(
+        name, inbox_dir, receiver_repo_path, all_repos,
+        _rerouted_from(name, receiver_repo_path),
+    )
 
 
 def resolve_delivery_target(
@@ -126,6 +160,7 @@ def resolve_delivery_target(
         receiver.all_repos,
         filename,
         same_repo_path(receiver.receiver_repo_path, sender_worktree),
+        receiver.rerouted_from,
     )
 
 

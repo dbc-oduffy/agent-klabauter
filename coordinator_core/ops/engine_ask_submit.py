@@ -14,6 +14,7 @@ from that grant and `cwd` to the op's repo root; a native Codex thread may suppl
 grok); a caller naming no family with no backend is refused as `bad-request`, as is an unregistered caller whose env carries both Claude and Codex host markers with no `caller` or `backend` (reason opens `mixed-host-markers`), and a backend or the claude executor
 off that family is refused as `bad-request`: the engine sets the family, never the caller).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
+A PM verbatim that refers to earlier turns is submitted unchanged in `ask`, with `em_context` naming the referent.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
 is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise.
 The default Vibe request uses the verified EM's launch worktree for staging, mint and fire.
@@ -49,7 +50,7 @@ from coordinator_core.ops.workflow_fire.native_route import NativeRoute
 from coordinator_core.session import record_homes
 
 CANONICAL_PARAMS_PATH = ".coordinator-local/em-submit.json"
-_SCAFFOLD = {"ask": "", "ask_source": "pm"}
+_SCAFFOLD = {"ask": "", "ask_source": "pm", "em_context": ""}
 
 _EXTRA_KEYS = (
     "em_context", "context", "brief", "brief_file", "route_preference", "em_rationale", "em_size",
@@ -264,7 +265,7 @@ def _canonical_params(repo_root: Path) -> dict:
         except OSError:
             pass
         return {"refused": "bad-request",
-                "reason": f"No ask staged: set `ask` to the PM's words verbatim in {CANONICAL_PARAMS_PATH} with a file-edit tool, then run this same command again."}
+                "reason": f"No ask staged: set `ask` to the PM's words verbatim in {CANONICAL_PARAMS_PATH} with a file-edit tool (when they refer to earlier turns, also set `em_context` to name the referent), then run this same command again."}
     except (OSError, ValueError) as exc:
         return {"refused": "bad-request",
                 "reason": f"No params given and {CANONICAL_PARAMS_PATH} is unreadable ({type(exc).__name__}); write the params object there."}
@@ -498,7 +499,7 @@ def _guidance(reply: dict) -> None:
         cause = (reply.get("reason") or reply.get("fire_error") or fired.get("reason")
                  or reply.get("refused") or fired.get("refused"))
         action = f"Resolve the refusal: {cause}."
-        advice = "This request was refused."
+        advice = "This request was refused. A PM ask that refers to earlier turns is resubmitted unchanged with `em_context` naming the referent."
     elif state == "blocked":
         blockers = json.dumps(reply.get("blockers") or [])
         action = f"Wait for the engine to clear the blockers for spool {reply.get('spool_id')}: {blockers}."

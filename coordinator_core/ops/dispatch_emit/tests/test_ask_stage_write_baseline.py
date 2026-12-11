@@ -521,3 +521,28 @@ def test_stage_without_preimages_keeps_the_live_tree_capture(tmp_path: Path) -> 
     (tmp_path / "a.py").write_text("x\n", encoding="utf-8", newline="\n")
     rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py",), 0)]
     assert ask_stage._stage_write_baseline(tmp_path, rows, preimages=None) == {"a.py": fingerprint(tmp_path, "a.py")}
+
+
+def test_cold_index_stage_reply_carries_an_index_cold_note_naming_the_rebuild_remedy(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
+
+    _sizing(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("dirty\n", encoding="utf-8", newline="\n")
+    report: dict = {}
+    stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=["pkg/a.py"], family_report=report)
+    cold = [w for w in report.get("warnings", ()) if str(w).startswith("index_cold")]
+    assert len(cold) == 1 and idx.REBUILD_COMMAND in cold[0]
+    assert not (tmp_path / idx.INDEX_DIR / idx.SENTINEL).exists()
+
+
+def test_warm_index_stage_reply_carries_no_index_cold_note(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
+
+    _sizing(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("dirty\n", encoding="utf-8", newline="\n")
+    idx.atomic_write_bytes(idx._dir(tmp_path) / idx.SENTINEL, b"")
+    report: dict = {}
+    stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=["pkg/a.py"], family_report=report)
+    assert not [w for w in report.get("warnings", ()) if str(w).startswith("index_cold")]

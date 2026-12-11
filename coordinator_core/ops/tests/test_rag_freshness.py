@@ -393,6 +393,38 @@ def test_remedy_spawn_is_admitted_and_held_admission_never_spawns(monkeypatch, t
     assert out["refresh_queued"] is False and "spawn failed" in out["message"] and popens == []
 
 
+def test_spawn_with_owner_set_records_one_ledger_entry_and_registers_child_pid(monkeypatch, tmp_path):
+    from coordinator_core.ops import engine_children
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(engine_children.OWNER_ENV, "777:1.0")
+    monkeypatch.setattr(engine_children.sys, "platform", "linux")
+    events, seen = [], {}
+    registered = []
+    _fake_capacity(monkeypatch, events)
+    from coordinator_core.bash_guards import _heavy_command_class as cap
+
+    monkeypatch.setattr(cap, "register_spawn", lambda key, peak, pid, host=None, cores_=1: registered.append(pid))
+    _popen(monkeypatch, events, seen)
+    rf.default_spawn_fn(["a", "b"], str(tmp_path))
+    entries = engine_children._read_entries(engine_children.ledger_path("777:1.0"))
+    assert [e["pid"] for e in entries] == [4242]
+    assert registered == [4242]
+    assert engine_children.OWNER_ENV not in seen["env"]
+
+
+def test_spawn_without_owner_writes_no_ledger(monkeypatch, tmp_path):
+    from coordinator_core.ops import engine_children
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(engine_children.OWNER_ENV, raising=False)
+    events, seen = [], {}
+    _fake_capacity(monkeypatch, events)
+    _popen(monkeypatch, events, seen)
+    rf.default_spawn_fn(["a", "b"], str(tmp_path))
+    assert not (tmp_path / "home" / engine_children.LEDGER_KEY).exists()
+
+
 def test_detach_kwargs_branches():
     assert rf.detach_kwargs("posix") == {"start_new_session": True}
     flags = rf.detach_kwargs("nt")["creationflags"]

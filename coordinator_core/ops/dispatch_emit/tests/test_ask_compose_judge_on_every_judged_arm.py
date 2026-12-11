@@ -42,7 +42,7 @@ def _assert_judge_in_verify(script: str) -> None:
 @pytest.mark.parametrize("arm", VERIFY_ARMS)
 def test_a_judge_rostered_run_judges_inside_the_verify_agent_on_every_arm(monkeypatch, arm):
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
-    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", **_JUDGE_KW)
+    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", xs_minimal=False, **_JUDGE_KW)
     _assert_judge_in_verify(script)
     assert "agentType: 'coordinator:criterion-judge'" not in script
 
@@ -64,7 +64,7 @@ def test_the_shipped_roster_judge_rides_the_verify_agent_on_every_arm(monkeypatc
     judge_stages = [s for s in kw["review_roster_fragment"]["execute_review"]["stages"] if s.get("kind") == "judge"]
     assert len(judge_stages) == 1 and judge_stages[0]["agents"], "shipped roster declares no judge"
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
-    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", **kw)
+    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", xs_minimal=False, **kw)
     _assert_judge_in_verify(script)
 
 
@@ -86,7 +86,7 @@ def _register_with_pm_verbatim(monkeypatch):
 def test_every_judge_dispatch_carries_the_recorded_pm_verbatim_not_the_lever_text(monkeypatch, arm, prior_run_ids):
     _register_with_pm_verbatim(monkeypatch)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: arm)
-    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", prior_run_ids=prior_run_ids, **_JUDGE_KW)
+    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", prior_run_ids=prior_run_ids, xs_minimal=False, **_JUDGE_KW)
     verify = _verify_leg(script)
     assert f"PM verbatim (R1):\\n{_PM_WORDS}" in script
     assert "a lever the plan wrote" not in verify

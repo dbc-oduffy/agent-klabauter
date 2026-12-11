@@ -8,6 +8,7 @@ named in ``tripwires_not_selected``; ``split_pre_existing`` keeps a red that alr
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
@@ -185,6 +186,54 @@ def _importers(repo_root: Path, sources: Set[str]) -> Dict[str, Set[str]]:
     return out
 
 
+def _untracked_adjacent_tests(
+    repo_root: Path, sources: Set[str], known: Set[str], in_scope,
+) -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
+    """On-disk ``test_*.py`` files beside a changed ``.py`` source that the tracked index lacks (no git spawn).
+
+    Scans only each source's own directory and its ``tests/`` child. Returns ``(stem_mapped, importers)``:
+    source -> tests named ``test_<stem>.py`` / ``test_<stem>_*.py``, and test -> sources it imports.
+    A file in ``known`` or failing ``in_scope`` is skipped.
+    """
+    stem_mapped: Dict[str, Set[str]] = {}
+    importers: Dict[str, Set[str]] = {}
+    py_sources = {s for s in sources if s.endswith(".py")}
+    candidates: Dict[str, List[Tuple[str, str]]] = {}
+
+    def candidates_in(d: str) -> List[Tuple[str, str]]:
+        if d not in candidates:
+            found: List[Tuple[str, str]] = []
+            try:
+                with os.scandir(repo_root / d if d else repo_root) as entries:
+                    named = [(e.name, _TEST_STEM_RE.match(e.name)) for e in entries if e.is_file()]
+            except OSError:
+                named = []
+            for name, m in named:
+                if m is None:
+                    continue
+                rel = f"{d}/{name}" if d else name
+                if rel not in known and rel not in py_sources and in_scope(rel):
+                    found.append((rel, m.group(1)))
+            candidates[d] = found
+        return candidates[d]
+
+    seen: Set[str] = set()
+    for src in sorted(py_sources):
+        parent = PurePosixPath(src).parent.as_posix()
+        parent = "" if parent == "." else parent
+        stem = PurePosixPath(src).stem.replace("-", "_")
+        for d in (parent, f"{parent}/tests" if parent else "tests"):
+            for rel, tstem in candidates_in(d):
+                if tstem == stem or tstem.startswith(stem + "_"):
+                    stem_mapped.setdefault(src, set()).add(rel)
+                if rel not in seen:
+                    seen.add(rel)
+                    hit = _imported(repo_root, rel, py_sources)
+                    if hit:
+                        importers[rel] = hit
+    return stem_mapped, importers
+
+
 def select_tests(repo_root: Path, base: str, head: str = "HEAD") -> dict:
     """The touched test files plus the direct test owners of each touched source file, plus capped tripwires.
 
@@ -192,7 +241,9 @@ def select_tests(repo_root: Path, base: str, head: str = "HEAD") -> dict:
     ``TRIPWIRE_BOUND`` tripwires. A direct owner is the stem-mapped test of a changed module, or a
     test file importing it (stem-mapped first; touched tests always kept); a non-test importer's own
     tests are never pulled in. A tripwire is an importing test that is not in ``tests`` (importers
-    first, same package as an edited source first, then sorted).
+    first, same package as an edited source first, then sorted). Untracked test files beside a changed
+    source (its directory and ``tests/``) count as candidates, so a directory git tracks nothing else in
+    still selects its adjacent tests.
 
     Returns ``{"tests": sorted posix paths, "changed": posix paths, "fully_mapped": bool,
     "notice": str, "tripwires": ranked posix paths, "tripwires_not_selected": ranked posix paths}``.
@@ -217,11 +268,20 @@ def select_tests(repo_root: Path, base: str, head: str = "HEAD") -> dict:
         else:
             changed_src.add(path)
     touched = set(tests)
-    importers = _importers(repo_root, {p for p in changed_src if p.endswith(".py")})
-    importing_tests = {imp for imp in importers if _is_test_file(imp, testpaths)}
+    py_src = {p for p in changed_src if p.endswith(".py")}
+    importers = _importers(repo_root, py_src)
+    known = {rel for rels in index.values() for rel in rels} | set(changed)
+    adj_mapped, adj_importers = _untracked_adjacent_tests(
+        repo_root, py_src, known, lambda rel: not testpaths or _under_testpaths(rel, testpaths)
+    )
+    adjacent = set(adj_importers) | {t for ts in adj_mapped.values() for t in ts}
+    importers.update(adj_importers)
+    importing_tests = {imp for imp in importers if _is_test_file(imp, testpaths) or imp in adjacent}
     picked = _pick(
-        touched, changed_src, lambda p: _mapped(index, p), importers, importing_tests,
-        lambda imp: _is_test_file(imp, testpaths),
+        touched, changed_src,
+        lambda p: _mapped(index, p) + sorted(adj_mapped.get(p, ())),
+        importers, importing_tests,
+        lambda imp: _is_test_file(imp, testpaths) or imp in adjacent,
     )
     return {
         "tests": picked["owned"],
@@ -351,8 +411,14 @@ def select_for_paths(
         if hit and rel not in changed_src and is_test(rel):
             importers[rel] = hit
     index = _stem_index(scanned, in_scope)
+    adj_mapped, adj_importers = _untracked_adjacent_tests(
+        root, py_src, set(scanned) | set(named), in_scope
+    )
+    importers.update(adj_importers)
     picked = _pick(
-        touched, changed_src, lambda p: _mapped(index, p), importers, set(importers), is_test, found
+        touched, changed_src,
+        lambda p: _mapped(index, p) + sorted(adj_mapped.get(p, ())),
+        importers, set(importers), is_test, found,
     )
     return {
         "owned": picked["owned"],

@@ -28,7 +28,7 @@ the op over the http door (item 2); the DoE stub (item 1) is no longer wired:
 the harness (2.1.295) takes a PreCompact hook's trimmed plain stdout as
 `newCustomInstructions`, appended after any args the PM typed to `/compact` —
 additive, never a replacement. The same text is echoed to the PM as the hook's
-completion line, so it is held to `_STEERING_CHAR_CAP`. `_handler` keeps
+completion line, so it is one pointer line held under `STEERING_MAX_BYTES`. `_handler` keeps
 returning `no_advisory()`: the op door has no stdout. State is bridged to
 context via
 `coordinator_core.hooks.postuse_advisory_dispatch` (PostToolUse), which
@@ -236,9 +236,6 @@ def _build_handoffs_section(state_root: str) -> List[str]:
     return lines
 
 
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-
 def _render_resume_call(run: dict) -> str:
     """Render the exact `Workflow({...})` call an EM pastes to resume a run
     that a `/compact` killed mid-flight. `scriptPath`/`args` may be `None`
@@ -292,106 +289,33 @@ def _build_workflow_runs_section(tmpdir: str, session_id: str) -> List[str]:
     return lines
 
 
-_STEERING_CHAR_CAP = 1500
-_CARRY_FORWARD_CAP = 5
-_CARRY_FORWARD_ENTRY_CAP = 200
+STEERING_MAX_LINES = 1
+STEERING_MAX_BYTES = 199
 
-_STEERING_RULES = (
-    "Compaction steering (coordinator):\n"
-    "- Lead with forward state: open work, next actions, pending PM decisions, "
-    "in-flight agents and workflow runs (with ids), uncommitted or unpushed changes.\n"
-    "- Finished, verified work: one line each. Drop tool-output narration.\n"
-    "- Every standing constraint (never/always/do-not rule) cites its source: a "
-    "pm_turns.jsonl turn number or a durable rule/memory file path. Omit any uncited one.\n"
-    "- List every PM-requested design spec (canvas board or artifact id, design URL, "
-    "harvested docs/design path), each bound to the slice it governs, verbatim as its own line.\n"
-    "- A rejected tool call's STOP text is never a standing constraint; it bars only "
-    "retrying that call. Only a cited PM turn can stop the session."
-)
+_STEERING_RULES = "PM turns journal: pm_turns.jsonl in this session's baton dir (read it, do not copy)."
 
 
-def _journal_paths(session_id: str, cwd: str) -> Tuple[Optional[Path], Optional[Path]]:
-    """`(baton.json, pm_turns.jsonl)` for the session, each `None` when absent."""
+def _journal_paths(session_id: str, cwd: str) -> Optional[Path]:
+    """The session's `pm_turns.jsonl` path (it need not exist yet), or `None` when unresolvable."""
     from coordinator_core.session_baton import store
 
     sdir = store.baton_dir(session_id, cwd)
-    if sdir is None or not sdir.is_dir():
-        return None, None
-    baton = sdir / store.BATON_FILENAME
-    turns = sdir / "pm_turns.jsonl"
-    return (baton if baton.is_file() else None,
-            turns if turns.is_file() else None)
-
-
-def _one_line(text: str, cap: int) -> str:
-    flat = " ".join(_CONTROL_CHAR_RE.sub(" ", text).split())
-    return flat if len(flat) <= cap else flat[: cap - 1] + "…"
-
-
-def _unmapped_directive_lines(session_id: str, cwd: str) -> List[str]:
-    """One `- UNMAPPED PM directive (turn N): text` line per directive with no task,
-    plan row or disposition. `[]` on any failure: flagging never blocks compaction."""
-    try:
-        from coordinator_core.ops import pm_directive_map
-
-        entries = pm_directive_map.unmapped_directives(session_id, cwd)
-        return [f"- UNMAPPED PM directive (turn {e['turn']}): "
-                f"{_one_line(str(e['text']), pm_directive_map.DIRECTIVE_LINE_CAP)}"
-                for e in entries[:pm_directive_map.DIRECTIVE_LINES_MAX]]
-    except Exception:
-        return []
+    return None if sdir is None else sdir / "pm_turns.jsonl"
 
 
 def build_steering(session_id: str, cwd: str, typed: str = "") -> str:
-    """The summarizer instructions for this compaction. Never raises: any
-    journal read failure degrades to the static rules alone."""
-    lines = [_STEERING_RULES]
-    if typed.strip():
-        lines[0] = lines[0].replace(
-            "(coordinator):", "(coordinator; the PM's instructions above take precedence):"
-        )
+    """One pointer line, `< 200` UTF-8 bytes, naming the session's pm_turns.jsonl.
+    Never raises; the static line stands in when the path is unresolvable or too long.
+    `typed` is accepted for call-shape stability and never pasted."""
     try:
-        from coordinator_core.hooks.idle_compact_advisory import fresh_injection_run_id
-
-        injected_run = fresh_injection_run_id(session_id)
+        turns = _journal_paths(session_id, cwd)
+        if turns is not None:
+            line = f"PM turns: {turns}"
+            if "\n" not in line and len(line.encode("utf-8")) <= STEERING_MAX_BYTES:
+                return line
     except Exception:
-        injected_run = None
-    if injected_run:
-        lines.insert(0, f"Idle-injected compaction (watcher run {_one_line(injected_run, 80)}): "
-                        "preserve in-flight engine-ask run ids.")
-    try:
-        baton, turns = _journal_paths(session_id, cwd)
-    except Exception:
-        baton, turns = None, None
-    if turns is not None:
-        try:
-            count = turns.read_bytes().count(b"\n")
-        except OSError:
-            count = 0
-        lines.append(
-            f"- PM verbatims ({count} turns) are saved at {turns} — cite that path "
-            "and the turn numbers; do not restate or paraphrase settled turns."
-        )
-        unmapped = _unmapped_directive_lines(session_id, cwd)
-        if unmapped:
-            lines.extend(unmapped)
-            lines.append("- Keep each UNMAPPED PM directive above verbatim, with its turn "
-                         "number, as its own line in forward state until it has a task.")
-    if baton is not None:
-        lines.append(f"- Session work journal: {baton} — point to it, do not copy it.")
-        try:
-            record = json.loads(baton.read_text(encoding="utf-8"))
-            notes = record.get("carry_forward") if isinstance(record, dict) else None
-        except (OSError, ValueError):
-            notes = None
-        if isinstance(notes, list):
-            kept = [_one_line(n, _CARRY_FORWARD_ENTRY_CAP)
-                    for n in notes[-_CARRY_FORWARD_CAP:] if isinstance(n, str) and n.strip()]
-            if kept:
-                lines.append("- Keep these carry-forward notes verbatim:")
-                lines.extend(f"  - {n}" for n in kept)
-    text = "\n".join(lines)
-    return text if len(text) <= _STEERING_CHAR_CAP else text[: _STEERING_CHAR_CAP - 1] + "…"
+        pass
+    return _STEERING_RULES
 
 
 def _write_state_snapshot(tmpdir: str, session_id: str, cwd: Optional[str] = None) -> None:
@@ -401,10 +325,6 @@ def _write_state_snapshot(tmpdir: str, session_id: str, cwd: Optional[str] = Non
         cwd = cwd or os.getcwd()
         lines: List[str] = []
         lines.extend(_build_tasks_section(session_id))
-        open_directives = _unmapped_directive_lines(session_id, cwd)
-        if open_directives:
-            lines.append("## Open PM directives")
-            lines.extend(open_directives)
         lines.extend(_build_git_section(cwd))
 
         git_root = _repo_root_seam.show_toplevel(cwd) or ""

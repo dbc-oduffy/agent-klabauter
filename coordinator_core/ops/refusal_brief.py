@@ -1,0 +1,125 @@
+"""Project an engine refusal or halt reply to `{refused, fact, next, record}` under `CEILING_BYTES`.
+
+Pure and read-only: the full reply stays with the engine-internal consumers; this is the reader-facing cut.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Optional
+
+from coordinator_core.session import record_homes
+
+CEILING_BYTES = 400
+_FACT_KEYS = ("reason", "detail", "error")
+_NEXT_BUDGET = 150
+_RECORD_BUDGET = 90
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s")
+
+
+def size(obj: Any) -> int:
+    """UTF-8 byte length of `obj` serialised compactly: the measure `CEILING_BYTES` bounds."""
+    return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _str(value: Any) -> Optional[str]:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _first_line(text: str) -> str:
+    return text.strip().splitlines()[0].strip()
+
+
+def _fit(text: str, budget: int) -> str:
+    """`text` cut to at most `budget` JSON-serialised bytes: at a whole sentence when one fits, else at a word with an ellipsis."""
+    def cost(s: str) -> int:
+        return size(s) - 2
+
+    if cost(text) <= budget:
+        return text
+    best = ""
+    for match in _SENTENCE_END.finditer(text):
+        head = text[: match.start()]
+        if cost(head) > budget:
+            break
+        best = head
+    if best:
+        return best
+    ellipsis = "…"
+    room = budget - cost(ellipsis)
+    cut = text[: max(room, 0)]
+    while cost(cut) > room and cut:
+        cut = cut[:-1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip() + ellipsis if cut else ""
+
+
+fit = _fit
+
+
+def _first_sentence(text: str) -> str:
+    line = _first_line(text)
+    match = _SENTENCE_END.search(line)
+    return line[: match.start()] if match else line
+
+
+def _refused(reply: dict) -> Optional[str]:
+    halted_by = reply.get("halted_by")
+    for value in (reply.get("refused"), reply.get("halted"), halted_by.get("halted") if isinstance(halted_by, dict) else None):
+        if (text := _str(value)) is not None:
+            return text
+    return None
+
+
+def _fact(reply: dict) -> str:
+    halted_by = reply.get("halted_by")
+    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
+        for key in _FACT_KEYS:
+            if (text := _str(source.get(key))) is not None:
+                return _first_line(text)
+    return ""
+
+
+def _next(reply: dict) -> Optional[str]:
+    halted_by = reply.get("halted_by")
+    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
+        action = source.get("next_action")
+        if isinstance(action, dict):
+            if (call := _str(action.get("call"))) is not None:
+                return _first_line(call)
+        elif (text := _str(action)) is not None:
+            return _first_sentence(text)
+    return None
+
+
+def _record(reply: dict, record: Optional[str]) -> Optional[str]:
+    if _str(record) is not None:
+        return record
+    halted_by = reply.get("halted_by")
+    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
+        for key in ("accountable_run", "run_id"):
+            if (run_id := _str(source.get(key))) is not None:
+                return f"{record_homes.home_rel('warp')}/{run_id}"
+    return None
+
+
+def brief(reply: dict, record: str | None = None) -> dict | None:
+    """`{refused, fact, next, record}` for a refusal or halt `reply`, else None.
+
+    A reply is a refusal when `refused`, `halted` or `halted_by.halted` is a non-empty string; a list-valued
+    `refused` (batch ops) is a result and yields None. The result serialises to at most `CEILING_BYTES`.
+    """
+    if not isinstance(reply, dict) or (refused := _refused(reply)) is None:
+        return None
+    nxt = _next(reply)
+    path = _record(reply, record)
+    out = {
+        "refused": _fit(refused, 60),
+        "fact": "",
+        "next": _fit(nxt, _NEXT_BUDGET) if nxt is not None else None,
+        "record": _fit(path, _RECORD_BUDGET) if path is not None else None,
+    }
+    out["fact"] = _fit(_fact(reply), CEILING_BYTES - size(out))
+    return out

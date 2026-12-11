@@ -2,14 +2,16 @@
 
 Reads the run's recorded test-runner verdict (`tests-reverify`, or the worker's scoped-test `test-leg.json`
 beside the run manifest) and returns a whole-diff review result.
-If the record carries no measurement, the caller gets the scoped test action. The op starts no tests.
-At most one git spawn, to date the run base for the freshness floor.
+With no verdict newer than the run base, the op measures the plan's scoped test targets itself (`test_leg_run`);
+only a plan naming no test targets is refused. A recorded verdict costs at most one git spawn, to date the run base.
 """
 from __future__ import annotations
 
 import json
 import re
 import subprocess
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -116,6 +118,15 @@ def _worker_leg_record(plan_file: Path, root: Path, newer_than: datetime) -> Opt
     at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
     if at <= newer_than:
         return None
+    try:
+        rel = path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    return {"tests": _leg_tests(leg), "record_path": rel, "recorded_at": at.isoformat()}
+
+
+def _leg_tests(leg: dict) -> dict:
+    """The `tests` record (`status`, `run`, `failed`) of a `test_leg_run` result object."""
     status = leg.get("status_after", leg.get("status"))
     ran, failing = leg.get("tests_run"), leg.get("failing")
     is_int = isinstance(ran, int) and not isinstance(ran, bool)
@@ -128,11 +139,7 @@ def _worker_leg_record(plan_file: Path, root: Path, newer_than: datetime) -> Opt
     failed = leg.get("tests_failed")
     if not isinstance(failed, int) or isinstance(failed, bool):
         failed = len(failing) if isinstance(failing, list) else None
-    try:
-        rel = path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        rel = path.as_posix()
-    return {"tests": {"status": verdict, "run": ran, "failed": failed}, "record_path": rel, "recorded_at": at.isoformat()}
+    return {"status": verdict, "run": ran, "failed": failed}
 
 
 def _newer(a: Optional[dict], b: Optional[dict]) -> Optional[dict]:
@@ -189,43 +196,26 @@ def _plan_test_targets(plan_file: Path, root: Optional[Path] = None) -> "list[st
 _LEG_TIMEOUT_S = 1800
 
 
-def _matches_head(root: Path, targets: "list[str]") -> bool:
-    """True when every named test file exists and equals HEAD (no dirty or untracked difference)."""
-    if not targets or not all((root / t).is_file() for t in targets):
-        return False
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--", *targets], capture_output=True, text=True,
-            timeout=60, **no_console_creationflags(),
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    if done.returncode != 0 or done.stdout.strip():
-        return False
-    try:
-        tracked = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", *targets], capture_output=True, text=True,
-            timeout=60, **no_console_creationflags(),
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    return tracked.returncode == 0
-
-
 def _subprocess_leg(root: Path, plan_file: Path, targets: "list[str]") -> dict:
     """Measure `targets` with `test_leg_run` and return its result object; a failed or unreadable run raises."""
-    import sys
-
-    out = plan_file.parent / "test-leg.measure.json"
+    scratch = None
+    if plan_file.name == "manifest.json":
+        out = plan_file.parent / "test-leg.measure.json"
+    else:
+        scratch = tempfile.TemporaryDirectory(prefix="test-leg-")
+        out = Path(scratch.name) / "test-leg.measure.json"
     out.unlink(missing_ok=True)
     try:
         done = subprocess.run(
             [sys.executable, "-m", "coordinator_core.ops.test_leg_run", "--repo-root", str(root), "--out", str(out), "--", *targets],
             capture_output=True, text=True, timeout=_LEG_TIMEOUT_S, cwd=str(root), **no_console_creationflags(),
         )
+        result = json.loads(out.read_text(encoding="utf-8"))
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"test_leg_run timed out after {exc.timeout}s") from exc
-    result = json.loads(out.read_text(encoding="utf-8"))
+    finally:
+        if scratch is not None:
+            scratch.cleanup()
     if not isinstance(result, dict):
         raise ValueError(f"test_leg_run wrote no result object (exit {done.returncode})")
     return result
@@ -235,11 +225,60 @@ def _subprocess_leg(root: Path, plan_file: Path, targets: "list[str]") -> dict:
 _RUN_LEG = _subprocess_leg
 
 
-def _record_matched_head_leg(plan_file: Path, result: dict) -> dict:
-    """Write the run's `test-leg.json` (the record `_worker_leg_record` reads) from the matched-head `result`."""
+def _manifest_run_id(plan_file: Path, doc: object = None) -> Optional[str]:
+    """The run id of a run `manifest.json`: its `run_id` field, else its directory name; None for another plan file.
+
+    `doc` is the already-parsed manifest when the caller holds it."""
+    if plan_file.name != "manifest.json":
+        return None
+    if doc is None:
+        try:
+            doc = json.loads(plan_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = None
+    held = doc.get("run_id") if isinstance(doc, dict) else None
+    return held if isinstance(held, str) and held else plan_file.parent.name
+
+
+def _record_matched_head_leg(
+    plan_file: Path, result: dict, root: Path, targets: "list[str]",
+) -> dict:
+    """Write the run's `test-leg.json` (the record `_worker_leg_record` reads) from the matched-head `result`.
+
+    A green `result` is stamped with `tests_ran_at`, `covered_writes` and `tested_blobs` (the targets and the
+    manifest's `review_declared_paths`), and the record is also written into the run's record dir when that
+    is not the manifest's directory, where the ledger freshness check reads it.
+
+    Only a run `manifest.json` has a run directory to hold it; any other plan file records nothing."""
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
     stamped = {**result, "measured_at": datetime.now(timezone.utc).isoformat()}
-    atomic_write_bytes(plan_file.parent / _WORKER_LEG_FILE, json.dumps(stamped, indent=2).encode("utf-8"))
-    return {"test_verdict": stamped.get("status_after", stamped.get("status"))}
+    covered = list(targets)
+    manifest = None
+    if plan_file.name == "manifest.json":
+        try:
+            manifest = json.loads(plan_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = None
+    declared = manifest.get("review_declared_paths") if isinstance(manifest, dict) else None
+    # The matched-head leg vouches the landed rows' declared paths too: `recorded_blobs` lands a withheld
+    # path only when its bytes equal the blob stamped here.
+    covered += [p for p in declared or [] if isinstance(p, str)]
+    stamped = stamp_green_leg(stamped, root, covered)
+    body = json.dumps(stamped, indent=2).encode("utf-8")
+    dests = [plan_file.parent / _WORKER_LEG_FILE] if plan_file.name == "manifest.json" else []
+    run_id = _manifest_run_id(plan_file, manifest)
+    if run_id is not None:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        try:
+            dests.append(record_dir(root, run_id) / _WORKER_LEG_FILE)
+        except ValueError:
+            # A run id that is no record-dir name has no record dir: the manifest-side copy alone is written.
+            pass
+    for dest in dict.fromkeys(dests):
+        atomic_write_bytes(dest, body)
+    return {"test_verdict": stamped.get("status_after", stamped.get("status")), "result": stamped}
 
 
 def _measure_command(targets: "list[str]") -> str:
@@ -264,8 +303,8 @@ def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Params: plan_path, run_base_sha, repo_root (optional). A fresh recorded verdict returns the
     six-key `whole-diff-review-result`: failing recorded tests `REQUIRES_CHANGES` (findings =
-    failures), passing and fresh `APPROVED`. A missing or unmeasured record produces a typed
-    validation error naming how to measure the plan's tests."""
+    failures), passing and fresh `APPROVED`. A missing or unmeasured record runs the scoped leg (`_RUN_LEG`) and judges
+    its result; a plan with no test targets produces a typed validation error naming how to measure them."""
     plan_path, sha = params.get("plan_path"), params.get("run_base_sha")
     if not isinstance(plan_path, str) or not plan_path:
         raise CallerFacingValidationError("dispatch.test_leg: plan_path must be a non-empty string")
@@ -278,23 +317,35 @@ def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
     record = _newer(latest_tests_record(root, plan_id, base_at), _worker_leg_record(plan_file, root, base_at))
     judged = _judge(record)
     leg_reason = None
-    if judged is None and plan_file.name == "manifest.json":
+    targets: "list[str]" = []
+    if judged is None:
         targets = _plan_test_targets(plan_file, root)
         from coordinator_core.ops.dispatch_emit.refire_noop import matched_head_leg
 
+        measured: list = []
+
+        def _record(result: dict) -> dict:
+            recorded = _record_matched_head_leg(plan_file, result, root, targets)
+            measured.append(recorded["result"])
+            return recorded
+
         leg = matched_head_leg(
-            {"id": plan_id}, outcome="DONE", edited_paths=[], matches_head=_matches_head(root, targets), targets=targets,
-            run_leg=lambda t: _RUN_LEG(root, plan_file, t), record_verdict=lambda r: _record_matched_head_leg(plan_file, r),
+            {"id": plan_id}, outcome="DONE", edited_paths=[], matches_head=True, targets=targets,
+            run_leg=lambda t: _RUN_LEG(root, plan_file, t), record_verdict=_record,
         )
-        if leg["ran"]:
-            record = _newer(latest_tests_record(root, plan_id, base_at), _worker_leg_record(plan_file, root, base_at))
+        if leg["ran"] and measured:
+            record = {"tests": _leg_tests(measured[0]), "record_path": "dispatch.test_leg measured run", "recorded_at": measured[0]["measured_at"]}
             judged = _judge(record)
         else:
             leg_reason = leg["reason"]
     if judged is None:
-        why = ("no recorded test verdict newer than the run base" if record is None
-               else "the recorded test verdict carries no measurement")
-        raise _measure_refusal(plan_id, _plan_test_targets(plan_file, root), why + (f" (matched-head leg: {leg_reason})" if leg_reason else ""))
+        if not targets:
+            why = "the plan names no test targets to measure"
+        elif leg_reason:
+            why = f"the scoped test leg did not complete ({leg_reason})"
+        else:
+            why = "the scoped test leg measured no pass or fail"
+        raise _measure_refusal(plan_id, targets, why)
     verdict, findings, note = judged
     return {
         "sidecar_path": _write_sidecar(root, plan_id, sha, verdict, findings, note),

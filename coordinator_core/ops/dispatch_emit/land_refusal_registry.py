@@ -283,7 +283,7 @@ _CLASSES: dict = {
                                        False, "advisory: a note's test count no cited verdict backs; recorded, never denies a land"),
     "no-folded-stage-manifest": _bug("refusal", _e("ask_compose", "compose_ask_script"),
                                      _q("no-folded-stage-manifest"),
-                                     "refuses when the closing agent finds no folded stage manifest (44a104)"),
+                                     "refuses when the closing agent finds no folded stage manifest and no plan is bound to stage; its next_action names the plan bind or ceremony.commit_v2 withheld-own-delta recovery, never the refire (44a104)"),
 }
 
 _PROVENANCE_EMITTERS = {

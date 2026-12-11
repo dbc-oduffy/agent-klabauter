@@ -228,6 +228,69 @@ def _on_baseline(root: Path, record_dir: Path, paths: list) -> list:
     return [p for p in paths if p not in baseline or baseline[p] == heads.get(p)]
 
 
+def landable_blobs(tested: dict, withheld: dict) -> dict:
+    """``{path: blob}`` the run may land: every tested path at its tested blob. A withheld blob that differs
+    from the tested one is replaced by it; a tested path the withheld set lacks is added; a withheld path
+    the leg never tested stays at its withheld blob."""
+    return {**withheld, **tested}
+
+
+def recorded_blobs(root: Path, record_dir_rel: str) -> dict:
+    """``{path: blob sha}`` this run recorded as its own: its ``withheld-own-delta.json`` paths and
+    ``evicted.json`` entries, overridden per path by the ``tested_blobs`` of its green ``test-leg.json``
+    (``landable_blobs``). A missing or unreadable record contributes nothing."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY, _green_record
+
+    rdir = root / record_dir_rel
+
+    def _doc(name: str) -> dict:
+        try:
+            doc = json.loads((rdir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    withheld: dict = {}
+    delta = _doc(WITHHELD_OWN_DELTA_FILE).get("paths")
+    for p, e in (delta.items() if isinstance(delta, dict) else ()):
+        if isinstance(e, dict) and isinstance(e.get("blob"), str):
+            withheld[p] = e["blob"]
+    for p, e in halt_tree_evict._load(rdir).items():
+        withheld[p] = e["blob"]
+    leg = _doc("test-leg.json")
+    held = leg.get("tested_blobs") if _green_record(leg) and leg.get(TESTS_RAN_AT_KEY) else None
+    tested = {p: b for p, b in held.items() if isinstance(p, str) and isinstance(b, str)} if isinstance(held, dict) else {}
+    return landable_blobs(tested, withheld)
+
+
+def _live_sibling_paths(root: Path, record_dir_rel: str) -> frozenset:
+    """Paths another live run declared (the clean mirror's peer predicate); empty when peers cannot be read."""
+    from coordinator_core.ops.dispatch_emit import review_edits
+
+    try:
+        return frozenset(review_edits.norm(p) for p in review_edits.live_sibling_declared(root, Path(record_dir_rel).name))
+    except Exception:  # noqa: BLE001 -- peers unknown: paths keep their eviction
+        return frozenset()
+
+
+def _peer_held(root: Path, record_dir_rel: str, path: str, siblings: frozenset = frozenset()) -> bool:
+    """True when another live run declared `path` or another run's record names it: its tree bytes carry that
+    peer's hunks, so the run's own delta (``withheld-own-delta.json``) stands for it and it is never parked.
+    False when peers cannot be read."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    if path in siblings:
+        return True
+    try:
+        return bool(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=Path(record_dir_rel).name))
+    except Exception:  # noqa: BLE001 -- peers unknown: the path keeps its eviction
+        return False
+
+
 def plan_tree_eviction(
     root: Path, record_dir_rel: str, run_written: list, changed: set, write_set: list,
     withheld: dict, paths: list, credited: Optional[set] = None, *, halt_kind: Optional[str] = None,
@@ -235,10 +298,13 @@ def plan_tree_eviction(
     """Park every run-owned, changed, unlanded path (any extension) in the halted record; the tree keeps
     its bytes. A ``.py`` that ``halt_tree_check.broken_paths`` judges unimportable (with its write-set
     importers) is listed in ``TreeEviction.unimportable``; every parked path is named in ``withheld`` as
-    ``EVICTED_PARKED``. Paths under the record dir and peer-owned paths (``_NOT_RUN_OWNED``) are never
-    parked. The record's ``evicted.json`` plus its blobs are appended to ``paths`` (in place). Call after
-    ``_withhold_run_dirt`` and before the nothing-to-commit return. None when nothing is parked, and always None
-    for a ``test_infra_failure`` halt: the tests never judged the bytes (zero ran).
+    ``EVICTED_PARKED``. Paths under the record dir, peer-owned paths (``_NOT_RUN_OWNED``) and paths another
+    run's record names (``_peer_held``) are never parked. The record's ``evicted.json`` plus its blobs are
+    appended to ``paths`` (in place). Call after ``_withhold_run_dirt`` and before the nothing-to-commit
+    return. None when nothing is parked, and always None for a ``test_infra_failure`` halt: the tests never
+    judged the bytes (zero ran). A path whose bytes equal
+    the blob the run itself recorded (``recorded_blobs``) and that is not unimportable is landed instead:
+    appended to ``paths``, dropped from ``withheld``, never parked.
     ``credited`` (when given) bounds eviction to the run's declared or touch-recorded paths: a path
     found only by the tree mtime sweep is a peer's live dirt until declared, and is never recorded."""
     from coordinator_core.ops.dispatch_emit import halt_tree_check, halt_tree_evict, kept_work
@@ -251,7 +317,8 @@ def plan_tree_eviction(
         if p in changed and p not in landed and withheld.get(p) not in _NOT_RUN_OWNED
         and not p.startswith(record_dir_rel + "/") and (credited is None or p in credited)
     ]
-    own = _on_baseline(root, root / record_dir_rel, own)
+    siblings = _live_sibling_paths(root, record_dir_rel) if own else frozenset()
+    own = _on_baseline(root, root / record_dir_rel, [p for p in own if not _peer_held(root, record_dir_rel, p, siblings)])
     prints: dict = {}
     for p in own:
         try:
@@ -262,6 +329,13 @@ def plan_tree_eviction(
         return None
     checked_py = [p for p in prints if p.endswith(".py")]
     broken = halt_tree_check.broken_paths(root, checked_py, write_set) if checked_py else {}
+    recorded = recorded_blobs(root, record_dir_rel)
+    for p in [p for p, sha in prints.items() if recorded.get(p) == sha and p not in broken]:
+        del prints[p]
+        withheld.pop(p, None)
+        paths.append(p)
+    if not prints:
+        return None
     origin = {p: withheld[p] for p in prints if p in withheld}
     for p in prints:
         withheld[p] = EVICTED_PARKED

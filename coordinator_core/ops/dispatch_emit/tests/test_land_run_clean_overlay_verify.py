@@ -17,6 +17,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
+from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _thread_slot
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write, repo  # noqa: F401
@@ -1356,7 +1357,7 @@ def test_a_busy_mirror_fails_the_verify_naming_the_lock_and_never_runs_unlocked(
     real = cov._run
     monkeypatch.setattr(cov, "_run", lambda *a, **k: ran.append(a) or real(*a, **k))
 
-    with cov._mirror_lock(root, "peer"):
+    with _thread_slot(root, "peer"):
         started = time.monotonic()
         out = cov.verify(root, "run1", head, [READER])
 
@@ -1417,8 +1418,8 @@ def test_a_full_pool_is_waited_on_and_a_slot_freed_mid_wait_is_taken_by_the_defa
     monkeypatch.setattr(cov, "MIRROR_WAIT_S", 30.0)
     monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.01)
     holds = contextlib.ExitStack()
-    first = holds.enter_context(cov._mirror_lock(root, "peer-0"))
-    second = holds.enter_context(cov._mirror_lock(root, "peer-1"))
+    first = holds.enter_context(_thread_slot(root, "peer-0"))
+    second = holds.enter_context(_thread_slot(root, "peer-1"))
     assert first != second
     sleeps = []
     real_sleep = time.sleep
@@ -1445,9 +1446,9 @@ def test_taking_a_free_slot_never_waits_and_a_pool_still_full_after_the_wait_is_
     monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.3)
     monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.05)
 
-    with cov._mirror_lock(root, "peer-0") as slot_zero:
+    with _thread_slot(root, "peer-0") as slot_zero:
         started = time.monotonic()
-        with cov._mirror_lock(root, "peer-1") as slot_one:
+        with _thread_slot(root, "peer-1") as slot_one:
             assert slot_one != slot_zero
             assert time.monotonic() - started < 5
             monkeypatch.setattr(cov, "MIRROR_SLOTS", 2)
@@ -1514,10 +1515,10 @@ def test_export_run_runs_the_command_in_the_mirror_under_its_lock_and_passes_its
     def spy(argv, cwd, timeout, **kw):
         if "pytest" in argv:
             slots = cov.MIRROR_SLOTS
+            monkeypatch.setattr(cov, "MIRROR_SLOTS", 1)
+            monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.0)
             with pytest.raises(cov.ExportError, match="busy"):
-                monkeypatch.setattr(cov, "MIRROR_SLOTS", 1)
-                monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.0)
-                with cov._mirror_lock(root):
+                with _thread_slot(root):
                     pass
             monkeypatch.setattr(cov, "MIRROR_SLOTS", slots)
             held.append(Path(cwd))
@@ -1528,8 +1529,10 @@ def test_export_run_runs_the_command_in_the_mirror_under_its_lock_and_passes_its
 
     code = cov.main(["--export-run", "--run-id", "run1", "--repo-root", str(root), "--", *cmd])
 
-    assert code != 0 and held == [cov.mirror_root(root) / root.name]
-    assert "peer_mod" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert held == [cov.mirror_root(root) / root.name]
+    assert code == 0, out
+    assert (cov.mirror_root(root) / root.name / "t" / "peer_mod.py").is_file()
 
 
 def test_export_run_is_green_when_the_declared_paths_carry_what_the_command_needs(tmp_path, capsys):

@@ -241,3 +241,85 @@ def test_records_near_includes_record_when_stat_fails(_home, monkeypatch: pytest
 
 def test_records_near_missing_store_is_empty() -> None:
     assert store.records_near(_mark(0)) == []
+
+
+def _seed(home: Path, n: int, *, sessions: int = 50, stale: int = 0, indexed: bool = True) -> None:
+    """Write n records straight to disk (write_record's per-call prune is O(n) and would be O(n^2) here)."""
+    import os
+    from dataclasses import asdict
+
+    d = home / "taskstop-reaper" / "launches"
+    d.mkdir(parents=True, exist_ok=True)
+    base = _mark(0)
+    for i in range(n):
+        rec = LaunchRecord(f"t{i}", f"s{i % sessions}", "tu", "sleep 3001", base + i * 100_000_000)
+        p = d / f"{rec.task_id}.json"
+        p.write_text(json.dumps(asdict(rec)), encoding="utf-8")
+        if i < stale:
+            t = time.time() - RECORD_TTL_S - 60
+            os.utime(p, (t, t))
+        if indexed:
+            store._index_markers(rec)
+    if indexed:
+        (d / store._INDEX_SENTINEL).touch()
+
+
+def test_records_for_session_over_5000_records_within_budget(_home) -> None:
+    _seed(_home, 5000, stale=40)
+    t0 = time.perf_counter()
+    got = store.records_for_session("s7")
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5
+    assert {r.session_id for r in got} == {"s7"} and len(got) == 100 - sum(1 for i in range(7, 40, 50))
+
+
+def test_records_for_session_opens_only_the_sessions_records(_home, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed(_home, 300)
+    opened = []
+    real = store._load
+    monkeypatch.setattr(store, "_load", lambda p: opened.append(p) or real(p))
+    got = store.records_for_session("s3")
+    assert len(got) == len(opened) == 6
+
+
+def test_records_for_session_prunes_past_ttl_without_a_write(_home) -> None:
+    _seed(_home, 100, stale=30)
+    store.records_for_session("s1")
+    left = list((_home / "taskstop-reaper" / "launches").glob("*.json"))
+    assert len(left) == 70
+
+
+def test_read_prune_is_bounded_per_call(_home, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "_READ_PRUNE_LIMIT", 10)
+    _seed(_home, 100, stale=30)
+    store.records_for_session("s1")
+    assert len(list((_home / "taskstop-reaper" / "launches").glob("*.json"))) == 90
+
+
+def test_records_for_session_indexes_records_that_predate_the_markers(_home) -> None:
+    _seed(_home, 20, indexed=False)
+    assert sorted(r.task_id for r in store.records_for_session("s3")) == ["t3"]
+    assert (_home / "taskstop-reaper" / "launches" / store._INDEX_SENTINEL).exists()
+
+
+def test_records_competing_returns_neighbours_not_distant_records(_home) -> None:
+    store.write_record(LaunchRecord("near", "x", "tu", "c", _mark(99)))
+    store.write_record(LaunchRecord("far", "x", "tu", "c", _mark(100 + 3600)))
+    mark = _mark(100)
+    assert [r.task_id for r in store.records_competing(mark)] == ["near"]
+
+
+def test_delete_record_unlinks_index_markers(_home) -> None:
+    store.write_record(_rec("gone"))
+    assert [r.task_id for r in store.records_for_session("sess")] == ["gone"]
+    store.delete_record("gone")
+    assert store.records_for_session("sess") == []
+    assert store.records_competing(_rec("gone").mark) == []
+    assert not any((_home / "taskstop-reaper" / "launches" / "by-session").rglob("gone"))
+
+
+def test_session_marker_whose_record_is_gone_is_unlinked(_home) -> None:
+    store.write_record(_rec("x1"))
+    (_home / "taskstop-reaper" / "launches" / "x1.json").unlink()
+    assert store.records_for_session("sess") == []
+    assert not any((_home / "taskstop-reaper" / "launches" / "by-session").rglob("x1"))

@@ -352,6 +352,79 @@ def test_send_the_router_held_prints_held_not_sent_and_exits_zero(monkeypatch: p
     assert "sent to" not in cap.out and cap.err == ""
 
 
+def test_a_send_reply_carrying_held_for_you_prints_it_under_the_header_after_the_send_line(monkeypatch, capsys):
+    resp = {"ok": True, "held": True, "pending": 1, "oldest_age_s": 3.0, "held_for_you": "[from a] one\n[from b] two",
+            "held_for_you_ids": ["m1", "m2"]}
+    rc, _ = _run(monkeypatch, resp, ["--to", "cx", "hi"])
+    lines = capsys.readouterr().out.splitlines()
+    assert rc == 0 and lines[0] == "held for cx: 1 pending, oldest 3s"
+    assert lines[1:] == ["--- held for you (2) ---", "[from a] one", "[from b] two"]
+
+
+def test_held_for_you_prints_after_an_ok_reply_of_any_shape_and_after_an_error_reply(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m1", "held_for_you": "x", "held_for_you_ids": ["h"]},
+                 ["--to", "agy-local", "ping"])
+    cap = capsys.readouterr()
+    assert rc == 0 and cap.out.splitlines() == ["queued for agy-local: m1", "--- held for you (1) ---", "x"]
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no such peer", "held_for_you": "y", "held_for_you_ids": ["h"]},
+                 ["--to", "nobody", "ping"])
+    cap = capsys.readouterr()
+    assert rc == 1 and "undelivered: nobody: no such peer" in cap.err and cap.out.splitlines() == ["--- held for you (1) ---", "y"]
+
+
+def test_a_reply_without_notices_prints_no_footer(monkeypatch, capsys):
+    _run(monkeypatch, {"ok": True, "held": True, "pending": 4, "oldest_age_s": 42.0, "failed": [], "held_for_you": "",
+                       "undelivered": {}}, ["--to", "cx", "hi"])
+    assert capsys.readouterr().out.strip() == "held for cx: 4 pending, oldest 42s"
+
+
+def test_an_undelivered_entry_prints_the_peer_the_id_and_the_resend_command(monkeypatch, capsys):
+    resp = {"ok": True, "held": True, "pending": 1, "oldest_age_s": 1.0,
+            "undelivered": {"id-9": {"to": "cx", "sent_at": 0, "outcome": "inflight-aged-undelivered"},
+                            "id-3": {"to": "cy", "sent_at": 0, "outcome": "failed"}}}
+    rc, _ = _run(monkeypatch, resp, ["--to", "cx", "hi"])
+    lines = capsys.readouterr().out.splitlines()
+    assert rc == 0 and len(lines) == 3
+    assert lines[1].startswith("undelivered to cy: id-3 (failed, sent ") and lines[1].endswith("re-send: unimatrix-send.py --resend id-3")
+    assert lines[2].startswith("undelivered to cx: id-9 (inflight-aged-undelivered") and "may still land" in lines[2]
+    assert lines[2].endswith("re-send: unimatrix-send.py --resend id-9")
+
+
+def test_the_held_reply_names_the_earlier_ids_with_the_resend_route_once(monkeypatch, capsys):
+    outcomes = {"id-1": "inflight-aged-undelivered", "late": "queued-late"}
+    rc, _ = _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes}, ["--to", "cx", "hi"])
+    lines = capsys.readouterr().out.splitlines()
+    assert rc == 0 and lines[0].endswith("; 1 earlier not handed off (inflight-aged-undelivered); late queued late, not seen")
+    assert lines[1:] == ["earlier not handed off: re-send: unimatrix-send.py --resend id-1"]
+    reported = {"id-1": {"to": "cx", "sent_at": 0, "outcome": "inflight-aged-undelivered"}}
+    _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes, "undelivered": reported},
+         ["--to", "cx", "hi"])
+    out = capsys.readouterr().out
+    assert out.count("--resend id-1") == 1 and "earlier not handed off: re-send" not in out
+
+
+def test_resend_sends_the_resend_op_and_prints_the_reply(monkeypatch, capsys):
+    rc, fake = _run(monkeypatch, {"ok": True, "to": "cx", "held": True, "pending": 1, "oldest_age_s": 0}, ["--resend", "id-1"])
+    [req] = fake.reqs
+    assert rc == 0 and req["op"] == "resend" and req["id"] == "id-1" and req["from"] and req["as_target"]
+    assert capsys.readouterr().out.strip() == "held for cx: 1 pending, oldest 0s"
+    rc, _ = _run(monkeypatch, {"ok": True, "to": "cx", "queued": True}, ["--resend", "id-1"])
+    assert rc == 0 and capsys.readouterr().out.strip() == "re-sent id-1 to cx"
+
+
+@pytest.mark.parametrize("error", ["already re-sent", "unknown id id-1", "not the original sender"])
+def test_a_refused_resend_prints_on_stderr_and_exits_one(monkeypatch, capsys, error):
+    rc, _ = _run(monkeypatch, {"ok": False, "error": error}, ["--resend", "id-1"])
+    cap = capsys.readouterr()
+    assert rc == 1 and cap.out == "" and f"resend refused: id-1: {error}" in cap.err
+
+
+def test_resend_takes_no_text_or_to(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc:
+        _run(monkeypatch, {"ok": True}, ["--resend", "id-1", "--to", "cx"])
+    assert exc.value.code == 2 and "--resend takes no" in capsys.readouterr().err
+
+
 def test_as_flag_is_rejected_as_unknown_argument(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         _run(monkeypatch, {"ok": True}, ["--as", "me", "--to", "x", "hi"])
@@ -964,8 +1037,9 @@ def test_gem_prints_holder_box_evidence_and_the_exact_send_command_without_a_rou
     _gem(monkeypatch, holder, [{"name": "group-em-9d", "pid": 5, "sessionId": "s9"}])
     assert us.main(["--gem"]) == 0
     out = capsys.readouterr().out.splitlines()
+    launcher = "unimatrix-send.exe" if us._windows() else "unimatrix-send.py"
     assert out == ["G-EM: group-em-9d (box macmini, record)",
-                   "reach: unimatrix-send.py --to group-em-9d '<message>'"]
+                   f"reach: {launcher} --to group-em-9d '<message>'"]
 
 
 def test_gem_reach_names_a_far_holder_by_its_full_address(monkeypatch, capsys) -> None:
@@ -973,7 +1047,8 @@ def test_gem_reach_names_a_far_holder_by_its_full_address(monkeypatch, capsys) -
     _gem(monkeypatch, holder, [{"name": "group-em-9d.machine-a", "unimatrixFarName": "group-em-9d", "unimatrixRemote": "machine-a",
                                 "pid": 5, "sessionId": "s9"}])
     assert us.main(["--gem"]) == 0
-    assert "reach: unimatrix-send.py --to group-em-9d.machine-a '<message>'" in capsys.readouterr().out
+    launcher = "unimatrix-send.exe" if us._windows() else "unimatrix-send.py"
+    assert f"reach: {launcher} --to group-em-9d.machine-a '<message>'" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("holder,entries,word", [

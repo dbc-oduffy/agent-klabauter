@@ -24,6 +24,8 @@ RESUME_FILE = "resume.json"
 REFIRE_LOG_FILE = "refire-launches.jsonl"
 BUILDING_FILE = "resume.building"
 RECOMPOSE_TTL_S = 300.0
+RECLAIM_DEADLINE_S = RECOMPOSE_TTL_S
+RECLAIM_RECEIPTS_FILE = "resume.reclaim-receipts.jsonl"
 SCHEMA = "halt-resume-record/1"
 RECORD_FIELDS = ("composed_script_rel", "hoisted_fragments", "gate_verdict", "landed_state_sha")
 
@@ -460,40 +462,51 @@ def claim_recompose(record_dir: Union[str, Path], now: float, ttl_s: float) -> b
     younger than `ttl_s` leaves standing so a refire does not stack a second one. The builder
     removes it when it ends."""
     stamp = Path(record_dir) / BUILDING_FILE
+    fresh = json.dumps({"at": now, "deadline_at": now + RECLAIM_DEADLINE_S, "owner": None})
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         with stamp.open("x", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps({"at": now}))
+            fh.write(fresh)
         return True
     except FileExistsError:
         pass
     except OSError:
         return True
     parsed = _read_claim(stamp)
-    if parsed is not None and not _builder_gone(parsed) and now - parsed[0] < ttl_s:
+    if parsed is not None and not _builder_gone(parsed) and now - parsed[0] < ttl_s and now < parsed[3]:
         return False
     try:
-        stamp.write_text(json.dumps({"at": now}), encoding="utf-8", newline="\n")
+        stamp.write_text(fresh, encoding="utf-8", newline="\n")
     except OSError:
         pass
     return True
 
 
 def _read_claim(stamp: Path) -> Optional[tuple]:
-    """`(claimed_at, builder_pid, builder_birth)` of a `resume.building` claim; the pid and birth are None for a
-    claim no builder has stamped yet or a legacy bare-timestamp claim. None when the file is unreadable or unparseable."""
+    """`(claimed_at, builder_pid, builder_birth, deadline_at, owner)` of a `resume.building` claim. The pid and birth
+    are None for a claim no builder has stamped yet or a legacy bare-timestamp claim; a claim with no `deadline_at`
+    reads `claimed_at + RECOMPOSE_TTL_S`; `owner` is the builder's engine-children key or None. None when the file is
+    unreadable or unparseable."""
     try:
         text = stamp.read_text(encoding="utf-8")
     except OSError:
         return None
     try:
-        return float(text), None, None
+        at = float(text)
+        return at, None, None, at + RECOMPOSE_TTL_S, None
     except ValueError:
         pass
     try:
         data = json.loads(text)
-        pid, birth = data.get("pid"), data.get("birth")
-        return float(data["at"]), (int(pid) if pid is not None else None), (float(birth) if birth is not None else None)
+        pid, birth, deadline, owner = data.get("pid"), data.get("birth"), data.get("deadline_at"), data.get("owner")
+        at = float(data["at"])
+        return (
+            at,
+            (int(pid) if pid is not None else None),
+            (float(birth) if birth is not None else None),
+            (float(deadline) if deadline is not None else at + RECOMPOSE_TTL_S),
+            (owner if isinstance(owner, str) and owner else None),
+        )
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
 
@@ -544,8 +557,10 @@ def stamp_recompose_builder(record_dir: Union[str, Path], pid: int) -> None:
     birth = _process_birth(pid)
     if parsed is None or birth is None:
         return
+    owner = f"{pid}:{birth:.3f}"
+    record = {"at": parsed[0], "pid": pid, "birth": birth, "deadline_at": parsed[3], "owner": owner}
     try:
-        stamp.write_text(json.dumps({"at": parsed[0], "pid": pid, "birth": birth}), encoding="utf-8", newline="\n")
+        stamp.write_text(json.dumps(record), encoding="utf-8", newline="\n")
     except OSError:
         pass
 
@@ -567,7 +582,99 @@ def recompose_in_flight(record_dir: Union[str, Path], now: float) -> bool:
     parsed = _read_claim(stamp)
     if parsed is None:
         return True
-    return not _builder_gone(parsed) and now - parsed[0] < RECOMPOSE_TTL_S
+    return not _builder_gone(parsed) and now - parsed[0] < RECOMPOSE_TTL_S and now < parsed[3]
+
+
+def _owner_state(parsed: tuple) -> str:
+    """`gone` (stamped pid dead), `mismatch` (pid live with another birth), `alive` (stamped pid and birth match) or
+    `unstamped` (no builder pid recorded). Unreadable processes read as alive."""
+    pid, birth = parsed[1], parsed[2]
+    if pid is None:
+        return "unstamped"
+    live = _process_birth(pid)
+    if live is None:
+        return "gone" if _process_provably_gone(pid) else "alive"
+    if birth is not None and abs(live - birth) > _BIRTH_TOLERANCE_S:
+        return "mismatch"
+    return "alive"
+
+
+def reclaim_recompose(record_dir: Union[str, Path], now: float) -> Optional[dict]:
+    """Clear a stale `resume.building` claim in `record_dir`, reap its owner's recorded children, and append one receipt
+    line to `resume.reclaim-receipts.jsonl`; return the receipt, or None when the claim is absent, still live, or a
+    successor replaced it mid-reclaim.
+
+    Stale means: the run is landed or closed (any owner); the stamped owner pid is gone (`owner_gone`) or live with another
+    birth (`owner_mismatch`); or the claim is past its `deadline_at` (`expired`, the owner still alive when its pid and
+    birth match: it is never signalled, only its recorded children are reaped). `outcome` is `respooled` while the run is
+    still halted (the caller re-claims and spawns), else `reported`. Never raises."""
+    try:
+        return _reclaim_recompose(Path(record_dir), now)
+    except Exception:  # noqa: BLE001 - a reclaim failure leaves the claim standing for the next caller
+        return None
+
+
+def _reclaim_recompose(record_dir: Path, now: float) -> Optional[dict]:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    stamp = record_dir / BUILDING_FILE
+    try:
+        mtime = stamp.stat().st_mtime
+    except OSError:
+        return None
+    parsed = _read_claim(stamp)
+    if parsed is None:
+        parsed = (mtime, None, None, mtime + RECLAIM_DEADLINE_S, None)
+    marker = halted_run._read(record_dir) or {}
+    status = marker.get("status")
+    state = _owner_state(parsed)
+    if status in (halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED):
+        reason = "run_landed" if status == halted_run.STATUS_LANDED else "run_closed"
+    elif state == "gone":
+        reason = "owner_gone"
+    elif state == "mismatch":
+        reason = "owner_mismatch"
+    elif now >= parsed[3]:
+        reason = "expired"
+    else:
+        return None
+    reaped: list = []
+    skipped: list = []
+    owner = parsed[4]
+    if owner:
+        from coordinator_core.ops import engine_children
+
+        outcome = engine_children.reap_owner(owner)
+        reaped, skipped = outcome.get("reaped", []), outcome.get("skipped", [])
+    again = _read_claim(stamp)
+    if again is None and stamp.exists():
+        again = (mtime, None, None, 0.0, None)
+    if again is None or again[0] != parsed[0]:
+        return None
+    try:
+        stamp.unlink()
+    except OSError:
+        return None
+    receipt = {
+        "at": now,
+        "run_id": record_dir.name,
+        "reason": reason,
+        "owner": owner,
+        "owner_pid": parsed[1],
+        "owner_birth": parsed[2],
+        "owner_alive": state in ("alive", "unstamped") and parsed[1] is not None,
+        "claimed_at": parsed[0],
+        "deadline_at": parsed[3],
+        "reaped": reaped,
+        "skipped": skipped,
+        "outcome": "respooled" if status == halted_run.STATUS_HALTED else "reported",
+    }
+    try:
+        with open(record_dir / RECLAIM_RECEIPTS_FILE, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(receipt) + "\n")
+    except OSError:
+        pass
+    return receipt
 
 
 def claim_stamp(record_dir: Union[str, Path]) -> Optional[float]:

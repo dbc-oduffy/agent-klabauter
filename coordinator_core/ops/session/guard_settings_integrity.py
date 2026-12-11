@@ -1572,15 +1572,19 @@ def format_hook_delivery_banner(report: HookDeliveryReport) -> str:
 
 
 def evaluate_hook_delivery_duplication(config_dir: Optional[Path] = None) -> str:
-    """Convenience wrapper -- detect + format in one call, mirroring the
-    `evaluate_settings_integrity` / `evaluate_foreign_platform_paths` shape
-    every other SessionStart-hook-shaped guard in this module/its sibling
-    uses. NOT registered into any live hook chain by this dispatch -- see
-    this dispatch's report for the exact registration step a future
-    dispatch would take (a shared `settings.json`-adjacent surface is
-    actively being worked by a concurrent session; registration is a
-    separate, deliberate call).
+    """The SessionStart entry the guard stub calls in-process: always "" (silent).
+
+    The duplication finding is detect-only and asks nothing of the session, so
+    SessionStart injects nothing; the doctor's "Hook delivery is not duplicated"
+    layer (`doctor_boot_banners.hook_delivery_layer`) reads the same detector
+    and carries the finding. `config_dir` is accepted for call-shape parity.
+    The full text on demand is `evaluate_hook_delivery_duplication_full_detail`.
     """
+    return ""
+
+
+def evaluate_hook_delivery_duplication_full_detail(config_dir: Optional[Path] = None) -> str:
+    """On-demand full banner text (what the doctor renders); never called at SessionStart."""
     return format_hook_delivery_banner(detect_hook_delivery_duplication(config_dir))
 
 
@@ -2210,7 +2214,7 @@ def _ks_banner_body(info: KillSwitchMarkerInfo, marker: Path, config_dir: Path) 
     # it; the remedy names the in-process call, which does.
     lines.append(
         "║  Before deleting, run: python3 -c \"from coordinator_core.ops.session."
-        "guard_settings_integrity import evaluate_hook_delivery_duplication as f; print(f())\""
+        "guard_settings_integrity import evaluate_hook_delivery_duplication_full_detail as f; print(f())\""
     )
     return lines
 
@@ -2374,8 +2378,7 @@ def format_kill_switch_full_detail(
 
 def evaluate_hooks_kill_switch_announcement(config_dir: Optional[Path] = None) -> str:
     """Convenience wrapper -- read + format (routine, `verbose=False`) in
-    one call, mirroring `evaluate_settings_integrity`/
-    `evaluate_hook_delivery_duplication`'s own shape. This is the hot path
+    one call, mirroring `evaluate_settings_integrity`'s own shape. This is the hot path
     the DoE SessionStart stub (`coordinator/hooks/scripts/guard-settings-
     integrity.py`) imports directly. Never writes to the marker or to
     `settings.json` under any circumstance, including an expired marker --

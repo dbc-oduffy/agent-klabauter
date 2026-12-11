@@ -180,7 +180,6 @@ from coordinator_core.bash_guards._command_tokenizer import (
 )
 from coordinator_core.bash_guards._platform_verdict import (
     shape_advisory_record,
-    shape_context,
     spawn_shape_summary,
 )
 from coordinator_core.bash_guards._rewrite_support import _em_stamped
@@ -194,7 +193,6 @@ from coordinator_core.bash_guards.guard_head_tail_rewrite import (
     check_head_tail_plumbing_rewrite,
 )
 from coordinator_core.guard_messages.alternative_record import AlternativeRecord
-from coordinator_core.bash_guards._helpers import COMMAND_LINE_LABEL, operator_override_note
 from coordinator_core.bash_guards import _dialect
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
 from coordinator_core.bash_guards._verdict import record_silent
@@ -277,13 +275,12 @@ _RECORD_GUARD_NAME = "plumbing-and-loops"
 #: `check_find_exec_rewrite`'s own enumerated rm/cat/wc -l translation
 #: already takes for its narrower shape). No such capability exists in this
 #: package as of this decision, so no attempt is made to fake one here.
-_FOR_LOOP_GENERIC_SUMMARY = "a single in-process python3 loop, zero per-item forks"
+_FOR_LOOP_GENERIC_SUMMARY = "one in-process python3 loop"
 
 
 def _for_loop_generic_example() -> str:
     return (
-        "%s -c 'import glob\\nfor f in glob.glob(\"*.txt\"):\\n    ...'  "
-        "# do the per-item work in-process, zero per-iteration forks" % _pl_python3_invocation()
+        "%s -c 'import glob\\nfor f in glob.glob(\"*.txt\"):\\n    ...'" % _pl_python3_invocation()
     )
 
 
@@ -292,14 +289,13 @@ def _for_loop_generic_example() -> str:
 #: list in-process instead of spawning a shell `while read` loop, the same
 #: honest outlet `_for_loop_generic_example` offers for its own shape --
 #: no auto-rewrite outlet is synthesized here either (plan Out of scope).
-_WHILE_READ_GENERIC_SUMMARY = "a single in-process python3 loop, zero per-item forks"
+_WHILE_READ_GENERIC_SUMMARY = "one in-process python3 loop"
 
 
 def _while_read_generic_example() -> str:
     return (
         "<generator> | %s -c 'import sys\\nfor line in sys.stdin:\\n"
-        "    f = line.strip()\\n    ...'  "
-        "# do the per-item work in-process, zero per-iteration forks" % _pl_python3_invocation()
+        "    f = line.strip()\\n    ...'" % _pl_python3_invocation()
     )
 
 
@@ -390,16 +386,20 @@ def _seam_confirmed_rewrite(result: Any) -> bool:
     return bool(_seam_rewrite_command(result))
 
 
-def _outlet_from_seam_result(
-    result: Any, payload: Optional[Dict[str, Any]]
-) -> Tuple[str, str, str]:
-    """``(summary, command, bypass_note)`` for a seam result
-    `_seam_confirmed_rewrite` accepted."""
+def _outlet_from_seam_result(result: Any) -> Tuple[str, str]:
+    """``(summary, command)`` for a seam result `_seam_confirmed_rewrite`
+    accepted."""
     return (
         "the seam-confirmed single-process rewrite",
         _seam_rewrite_command(result),
-        operator_override_note(_OVERRIDE_ENV, payload=payload),
     )
+
+
+def _inline_example(example: str) -> str:
+    """`` Example: <example>`` for a one-line example, else ``""`` -- the
+    advisory stays one line, so a multi-line script is left to the record's
+    offer."""
+    return " Example: %s" % example if example and "\n" not in example else ""
 
 
 def _generic_advisory(
@@ -408,30 +408,17 @@ def _generic_advisory(
     summary: str,
     example: str,
     payload: Optional[Dict[str, Any]],
-    finding: str = "spawns a subprocess per iteration/pipe stage",
+    finding: str = "forks per iteration/pipe stage",
 ) -> AlternativeRecord:
-    cmd_safe = cmd if len(cmd) <= 200 else cmd[:200] + "..."
-    legacy = (
-        "BASH-SPAWN ADVISORY (non-blocking): `%s`-shaped command %s.\n\n"
-        "  %s  %s\n\n"
-        "Use instead: %s\n"
-        "  Example:  %s\n"
-        "  %s\n"
-        % (
-            shape_label,
-            finding,
-            COMMAND_LINE_LABEL,
-            cmd_safe,
-            summary,
-            example,
-            operator_override_note(_OVERRIDE_ENV, payload=payload),
-        )
+    legacy = "BASH-SPAWN ADVISORY (non-blocking): `%s` %s. Use instead: %s.%s" % (
+        shape_label,
+        finding,
+        summary,
+        _inline_example(example),
     )
     return shape_advisory_record(
-        "BASH-SPAWN ADVISORY (non-blocking): `%s`-shaped command %s.\n\n"
-        "  %s  %s\n\n"
-        "Use instead: %s."
-        % (shape_label, finding, COMMAND_LINE_LABEL, cmd_safe, summary),
+        "BASH-SPAWN ADVISORY (non-blocking): `%s` %s. Use instead: %s."
+        % (shape_label, finding, summary),
         example,
         guard_name=_RECORD_GUARD_NAME,
         override_env=_OVERRIDE_ENV,
@@ -440,17 +427,18 @@ def _generic_advisory(
 
 
 def _confirmed_rewrite_advisory(
-    shape_label: str, summary: str, example: str, bypass_note: str
+    shape_label: str, summary: str, example: str
 ) -> AlternativeRecord:
     """Advisory for a seam-confirmed single-process rewrite: the example is a
-    command the reader can run as written."""
+    command the reader can run as written, so it is carried whole even when the
+    rewrite itself spans lines."""
     return shape_advisory_record(
         spawn_shape_summary(shape_label, summary),
         example,
         guard_name=_RECORD_GUARD_NAME,
         override_env=_OVERRIDE_ENV,
         ready=True,
-        em_text=shape_context(shape_label, summary, "%s\n  %s" % (example, bypass_note)),
+        em_text=_em_stamped("%s Example: %s" % (spawn_shape_summary(shape_label, summary), example)),
     )
 
 
@@ -609,8 +597,8 @@ def _verdict_head_tail(
             "[:N] / [-N:] in-process",
             payload,
         )
-    summary, example, note = _outlet_from_seam_result(seam_result, payload)
-    return _confirmed_rewrite_advisory("head-tail-plumbing", summary, example, note)
+    summary, example = _outlet_from_seam_result(seam_result)
+    return _confirmed_rewrite_advisory("head-tail-plumbing", summary, example)
 
 
 def _verdict_for_loop(
@@ -632,14 +620,12 @@ def _verdict_for_loop(
         return _generic_advisory(
             "for-loop", cmd, _FOR_LOOP_GENERIC_SUMMARY, _for_loop_generic_example(), payload
         )
-    summary, example, note = _outlet_from_seam_result(seam_result, payload)
+    summary, example = _outlet_from_seam_result(seam_result)
     # Advisory on every host. In practice this branch is
     # unreachable per this module's own "FOR_LOOP's leg of AC-5" note above --
     # no FOR_LOOP-classified command can produce a seam-confirmed rewrite --
     # but it stays as defense-in-depth against that structural fact changing.
-    return _confirmed_rewrite_advisory(
-        "for-loop-wrapping-find-exec", summary, example, note
-    )
+    return _confirmed_rewrite_advisory("for-loop-wrapping-find-exec", summary, example)
 
 
 def _verdict_while_read(
@@ -770,8 +756,8 @@ def _verdict_powershell(
                 "... | Select-Object -First 5  # slice in-process",
                 payload,
             )
-        summary, example, note = _outlet_from_seam_result(seam_result, payload)
-        return _confirmed_rewrite_advisory("head-tail-plumbing", summary, example, note)
+        summary, example = _outlet_from_seam_result(seam_result)
+        return _confirmed_rewrite_advisory("head-tail-plumbing", summary, example)
 
     classification = classify_command(cmd, dialect=_dialect.Dialect.POWERSHELL)
     primary = classification.primary
@@ -807,7 +793,7 @@ def _verdict_powershell(
     return None
 
 
-_SMALL_LITERAL_LOOP_MAX = 3
+_SMALL_LITERAL_LOOP_MAX = 8
 _NON_LITERAL_ITEM_CHARS = frozenset("$*?[]{}`~\\")
 _PLAIN_SEPARATOR_RE = re.compile(r"[-=_*#~.]+")
 

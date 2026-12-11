@@ -574,3 +574,21 @@ def test_no_net_write_beside_a_real_edit_still_gates_on_the_edit(tmp_path):
     _touch(tmp_path / "b.py", EDIT)
     reason = stale_tests_refusal(tmp_path, ["a.py", "b.py"], _item(None))
     assert reason is not None and "newest write b.py" in reason
+
+
+def test_stamp_green_leg_stamps_a_green_record_with_the_tested_blobs(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out = stamp_green_leg({**_GREEN}, tmp_path, ["a.py", "a.py"])
+    assert datetime.fromisoformat(out[TESTS_RAN_AT_KEY]).tzinfo is not None
+    assert out["covered_writes"] == ["a.py"] and out["tested_blobs"] == {"a.py": _raw_blob(tmp_path, "a.py")}
+
+
+@pytest.mark.parametrize("extra", ({"status_after": "fail"}, {"tests_run": 0}, {"failing": ["t"]}, {"over_budget": True}))
+def test_stamp_green_leg_leaves_a_non_green_record_unstamped(tmp_path, extra):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out = stamp_green_leg({**_GREEN, **extra}, tmp_path, ["a.py"])
+    assert TESTS_RAN_AT_KEY not in out and "tested_blobs" not in out

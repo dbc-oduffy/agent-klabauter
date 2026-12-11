@@ -239,3 +239,45 @@ def test_no_subprocess_or_psutil_in_op_sources():
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert done.returncode == 0
+
+
+def test_repeated_stand_down_is_a_no_op(monkeypatch):
+    rows, cmds = _watch_tree(MARK, 100)
+    bystander = ProcRow(5, 1, MARK + 900 * S, "x.exe")
+    world = World(rows + [bystander], cmds)
+    _rec("own1", "s1", WATCH)
+    _install(monkeypatch, world)
+    calls = _holder(monkeypatch, 0)
+    first = sd.stand_down_watchers("s1", "/repo")
+    assert len(first["stopped"]) == 1 and world.rows == [bystander]
+    kills = []
+    real_term = world.terminate_verified
+    world.terminate_verified = lambda pid, ctime: kills.append(pid) or real_term(pid, ctime)
+    monkeypatch.setattr(nomination, "read_record", lambda repo_root, directory=None: None)
+    second = sd.stand_down_watchers("s1", "/repo")
+    assert second["stopped"] == [] and second["survivors"] == [] and second["unattributed"] == []
+    assert second["stand_down"] is None and second["warnings"] == []
+    assert kills == [] and len(calls) == 1
+    assert store.records_for_session("s1") == []
+
+
+def test_retry_after_unfinished_first_call_converges(monkeypatch):
+    """The first call died after the processes went but before the record was deleted."""
+    _install(monkeypatch, World([ProcRow(5, 1, MARK + 500 * S, "x.exe")], {5: "x"}))
+    _rec("own1", "s1", WATCH)
+    first = sd.stand_down_watchers("s1", "/repo")
+    assert first["stopped"] == [] and [u["task_id"] for u in first["unattributed"]] == ["own1"]
+    second = sd.stand_down_watchers("s1", "/repo")
+    assert second["stopped"] == [] and second["unattributed"] == []
+
+
+def test_stand_down_over_a_large_store_reads_only_the_session(monkeypatch):
+    for i in range(60):
+        _rec(f"peer{i}", "peer", WATCH, mark=MARK + (i + 10) * 100 * S)
+    _rec("own1", "s1", WATCH)
+    _install(monkeypatch, World([ProcRow(5, 1, MARK + 50 * S, "x.exe")], {5: "x"}))
+    opened = []
+    real = store._load
+    monkeypatch.setattr(store, "_load", lambda p: opened.append(p) or real(p))
+    sd.stand_down_watchers("s1", "/repo")
+    assert 0 < len(opened) <= 4  # own1 via the session index, the competing buckets and its delete

@@ -450,8 +450,11 @@ def test_every_catered_type_composes_under_the_char_cap(
     _pin_real_corpus(monkeypatch)
     try:
         over_cap: list[tuple[str, int]] = []
-        for agent_type, block_names in catered_types.items():
-            session_id = f"budget-cap-invariant-{_sanitize(agent_type)}"
+        for index, (agent_type, block_names) in enumerate(catered_types.items()):
+            # A UUID-length session id, as production mints: the pointer names two
+            # session-keyed paths, so an id padded with the agent type would
+            # measure the fixture, not the hook.
+            session_id = f"{index:08x}-cap0-4000-8000-{_sanitize(agent_type)[:12]}"
             session_dirs.append(Path(machinery_paths.share_dir(CONTENT_ROOT, session_id)))
             payload = {
                 "agent_type": agent_type,
@@ -586,29 +589,28 @@ def test_over_cap_composition_still_delivers_small_blocks_verbatim(
     assert len(result) <= ADDITIONAL_CONTEXT_CHAR_CAP, (
         f"composed total {len(result)} still over the cap"
     )
-    assert _SMALL_BLOCK_BODY in result, (
-        "a small block's TEXT must reach an over-cap child's prompt verbatim, "
-        "not as a companion-file pointer"
-    )
-    assert _SECOND_SMALL_BLOCK_BODY in result
-    assert _HUGE_BLOCK_BODY not in result, "the oversized block is the one displaced"
+    # Thin pointer: past the cap no block text is injected, only the companion path.
+    for body in (_SMALL_BLOCK_BODY, _SECOND_SMALL_BLOCK_BODY, _HUGE_BLOCK_BODY):
+        assert body not in result, "an over-cap composition injects a pointer, never block text"
 
-    # Order is policy order, never permuted by the spill selection.
-    assert result.index(_SMALL_BLOCK_BODY) < result.index(_SECOND_SMALL_BLOCK_BODY)
-
-    # The displaced block is named, and delivered, rather than dropped.
     assert BLOCKS_COMPANION_MARKER_PREFIX in result
-    assert _HUGE_BLOCK in result
     marker_line = next(
-        line for line in result.splitlines() if line.startswith(BLOCKS_COMPANION_MARKER_PREFIX)
+        line
+        for line in result.splitlines()
+        if BLOCKS_COMPANION_MARKER_PREFIX in line
     )
-    companion = delivery_repo / marker_line[len(BLOCKS_COMPANION_MARKER_PREFIX):]
+    rel = marker_line[marker_line.index(BLOCKS_COMPANION_MARKER_PREFIX) + len(BLOCKS_COMPANION_MARKER_PREFIX):]
+    companion = delivery_repo / rel.strip()
     assert companion.is_file()
     companion_text = companion.read_text(encoding="utf-8")
-    assert _HUGE_BLOCK_BODY in companion_text
-    assert _SMALL_BLOCK_BODY not in companion_text, (
-        "a block delivered inline must not also be spilled -- the companion "
-        "file carries exactly what the pointer names"
+
+    # Every block is delivered through the companion file, in policy order.
+    for body in (_SMALL_BLOCK_BODY, _HUGE_BLOCK_BODY, _SECOND_SMALL_BLOCK_BODY):
+        assert body in companion_text
+    assert (
+        companion_text.index(_SMALL_BLOCK_BODY)
+        < companion_text.index(_HUGE_BLOCK_BODY)
+        < companion_text.index(_SECOND_SMALL_BLOCK_BODY)
     )
 
 
@@ -643,7 +645,7 @@ def test_spill_planning_does_no_per_block_io(
     result = compose_catering(payload, cwd=str(delivery_repo))
     monkeypatch.undo()
 
-    assert _SMALL_BLOCK_BODY in result
+    assert BLOCKS_COMPANION_MARKER_PREFIX in result
     blocks_writes = [path for path in opened if path.endswith(".blocks.md")]
     assert len(blocks_writes) == 1, (
         f"expected exactly one companion-file write, got {blocks_writes!r}"

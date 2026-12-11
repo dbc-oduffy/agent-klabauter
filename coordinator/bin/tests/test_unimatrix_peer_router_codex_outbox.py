@@ -151,7 +151,10 @@ def test_an_adapter_that_never_observes_the_echo_clears_inflight_and_flushes_hel
         assert (await _send(r, "two"))["held"]
         gate.set()
         assert (await first)["ok"]
-        await asyncio.gather(*r.tasks)
+        for _ in range(500):
+            if len(calls) == 2 and r.codex_pending(NAME)["pending"] == 0:
+                break
+            await asyncio.sleep(0.01)
         assert len(calls) == 2 and "two" in calls[1]
         assert (await r._dispatch({"op": "list"}))["codex_pending"][NAME]["pending"] == 0
 

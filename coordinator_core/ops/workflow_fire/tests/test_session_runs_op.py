@@ -125,6 +125,29 @@ def test_headless_open_run_is_listed_in_flight(tmpdir_, tmp_path, registry):
     assert entry["sizing_path"] == "unknown" and entry["emitting_session_id"] == SESSION
 
 
+def test_headless_fire_that_fire_status_reports_exited_is_not_in_flight(tmpdir_, tmp_path, registry):
+    (registry / "f1.json").write_text(json.dumps(
+        {"fire_id": "f1", "state": "running", "executor": "headless", "pid": 2 ** 30,
+         "caller_session_id": SESSION, "run_id": "run-x"}), encoding="utf-8")
+    write_run_stage(tmp_path, "run-x", "staged")
+    from coordinator_core.ops.workflow_fire import notify
+    assert notify._refresh_headless(fire._read_record(registry / "f1.json"))["state"] == "exited"
+    [entry] = run_op(tmp_path, repo_root=tmp_path)
+    assert entry["run_id"] == "run-x"
+    assert entry["status"] == "abandoned"
+
+
+def test_headless_fire_with_live_owner_stays_in_flight(tmpdir_, tmp_path, registry, monkeypatch):
+    from coordinator_core.ops.workflow_fire import notify
+    monkeypatch.setattr(notify, "_headless_owner_live", lambda record: True)
+    (registry / "f1.json").write_text(json.dumps(
+        {"fire_id": "f1", "state": "running", "executor": "headless", "pid": 1,
+         "caller_session_id": SESSION, "run_id": "run-y"}), encoding="utf-8")
+    write_run_stage(tmp_path, "run-y", "staged")
+    [entry] = run_op(tmp_path, repo_root=tmp_path)
+    assert entry["status"] == "in_flight"
+
+
 def test_headless_landed_run_is_not_listed(tmpdir_, tmp_path, registry):
     (registry / "f1.json").write_text(json.dumps(
         {"fire_id": "f1", "state": "exited", "caller_session_id": SESSION, "run_id": "run-h"}),

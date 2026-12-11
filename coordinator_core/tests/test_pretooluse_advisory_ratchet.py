@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import advisory_census
+from coordinator_core import advisory_census, injector_budget
 
 pytestmark = pytest.mark.complete
 
@@ -57,9 +57,16 @@ C0_SITE_BYTES = {
 # Sites whose advisory now surfaces because an upstream guard's retired leg no
 # longer pre-empts it; capped explicitly, the totals ceiling still binds.
 FALLTHROUGH_CAPS = {
-    "hooks.block_ungranted_opus_subagent:check": 350,
+    "hooks.block_ungranted_opus_subagent:check": 516,
     "hooks.enforce_agent_dispatch_mode:_handler": 154,
+    "agent:enforce-agent-model-pin": 186,
+    "bash:block-worktree-sentinel-creation": 179,
+    "bash:inprocess-search": 846,
+    "bash:rewrite-repo-root-search": 345,
+    "hooks.preuse_search_dispatch:_chain": 535,
+    "hooks.preuse_sendmessage_dispatch:_chain": 76,
 }
+PER_FIRE_CAP_BYTES = injector_budget.INJECTOR_CAP_BYTES
 
 
 @pytest.fixture(scope="module")
@@ -122,3 +129,40 @@ def test_a_grown_or_new_site_is_refused(pin, measured):
     assert "new:write:brand-new-site" in found
     assert "advisory_sites" in found
     assert "total_bytes" in found
+
+
+def test_pinned_sites_are_thin_pointers_per_fire(pin):
+    over = {
+        site: -(-entry["bytes"] // entry["fires"])
+        for site, entry in pin["sites"].items()
+        if -(-entry["bytes"] // entry["fires"]) > PER_FIRE_CAP_BYTES
+    }
+    assert over == {}
+
+
+def test_measured_sites_are_thin_pointers_per_fire(measured):
+    over = {
+        site: -(-entry["bytes"] // entry["fires"])
+        for site, entry in measured["sites"].items()
+        if -(-entry["bytes"] // entry["fires"]) > PER_FIRE_CAP_BYTES
+    }
+    assert over == {}
+
+
+def test_refusal_scan_flags_an_over_cap_next_action_and_passes_a_pointer():
+    from coordinator_core import injector_census
+
+    long_text = "x" * 301
+    found = injector_census.refusal_literals(
+        f'r = {{"next_action": "run `coordinator-invoke x`", "other": "{long_text}"}}\n'
+        f'def f():\n    return refuse(next_action="{long_text}")\n'
+    )
+    assert [(name, len(text)) for _, name, text in found] == [("next_action", 26), ("next_action", 301)]
+    assert injector_census.classify(found[0][2])[1] == "ok"
+    assert injector_census.classify(found[1][2])[1] == "over-cap"
+
+
+def test_every_refusal_literal_in_the_package_is_a_thin_pointer():
+    from coordinator_core import injector_census
+
+    assert [r for r in injector_census.census_refusals() if r["verdict"] != "ok"] == []

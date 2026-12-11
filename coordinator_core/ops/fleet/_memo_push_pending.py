@@ -6,8 +6,9 @@ One JSON file per delivery commit that still owes a push, under
 Negative-spec:
     - A record is removed only by `remove_pending` (a landed push, or an
       upstream tree already holding the path); a failed or rejected push goes
-      through `bump_attempt`, which never deletes; no attempt count retires a
-      record, `is_due` only holds it for its backoff.
+      through `bump_attempt`, which never deletes; the sweep never retires by
+      attempt count (`is_due` only holds a record for its backoff); only the
+      explicit drain op retires an exhausted record, always with a receipt.
     - `bump_attempt` never recreates a record that was removed meanwhile.
     - Unreadable or malformed files are skipped by `list_pending`, never raised.
 """
@@ -375,6 +376,80 @@ def retire_with_receipt(worktree: object, record: dict, verdict: dict, *, now: O
     }
     target = retired_dir(worktree) / f"{sha}.json"
     _record_file(worktree, sha)
+    _write_atomic(target, receipt)
+    remove_pending(worktree, sha)
+    return target
+
+
+#: A record at or past this many failed pushes is classified by `exhausted_disposition`.
+EXHAUSTED_ATTEMPTS = 20
+
+#: Lowercased `last_error` fragments: a reject a rebuild onto the remote tip can heal.
+REBASE_ERROR_MARKERS = (
+    "non-fast-forward",
+    "fetch first",
+    "[rejected]",
+    "parent diverged",
+)
+
+#: Lowercased `last_error` fragments no retry can heal: unreadable blob, bad object, auth failure.
+RETIRE_ERROR_MARKERS = (
+    "anchored blob",
+    "bad object",
+    "authentication failed",
+    "could not read username",
+    "returned error: 401",
+    "returned error: 403",
+)
+
+DISPOSITION_REBASE = "rebase"
+DISPOSITION_RETIRE = "retire"
+DISPOSITION_KEEP = "keep"
+
+
+def exhausted_disposition(record: dict) -> Optional[str]:
+    """`None` below `EXHAUSTED_ATTEMPTS`; else `rebase`, `retire` or `keep` from `last_error`.
+
+    `retire` markers win over `rebase` ones. Matching is case-insensitive;
+    an unmatched error (for example "is not pushable") is `keep`.
+    """
+    try:
+        attempts = int(record.get("attempts", 0))
+    except (TypeError, ValueError):
+        return None
+    if attempts < EXHAUSTED_ATTEMPTS:
+        return None
+    error = str(record.get("last_error", "")).lower()
+    if any(marker in error for marker in RETIRE_ERROR_MARKERS):
+        return DISPOSITION_RETIRE
+    if any(marker in error for marker in REBASE_ERROR_MARKERS):
+        return DISPOSITION_REBASE
+    return DISPOSITION_KEEP
+
+
+def retire_exhausted_with_receipt(
+    worktree: object, record: dict, *, reason_class: str, now: Optional[float] = None
+) -> Path:
+    """Write `push-retired/<commit_sha>.json` (`disposition: retired_exhausted`), then remove the record.
+
+    The receipt lands before the removal, so a crash leaves a record, never
+    none. Returns the receipt path. Never pushes or fetches.
+    """
+    sha = str(record["commit_sha"])
+    _record_file(worktree, sha)
+    receipt = {
+        "disposition": "retired_exhausted",
+        "commit_sha": sha,
+        "path": record["path"],
+        "receiver_root": record["receiver_root"],
+        "remote": record["remote"],
+        "branch": record["branch"],
+        "attempts": int(record.get("attempts", 0)),
+        "last_error": str(record.get("last_error", "")),
+        "reason_class": reason_class,
+        "retired_at": time.time() if now is None else now,
+    }
+    target = retired_dir(worktree) / f"{sha}.json"
     _write_atomic(target, receipt)
     remove_pending(worktree, sha)
     return target

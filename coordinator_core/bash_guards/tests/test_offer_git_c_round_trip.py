@@ -4,6 +4,7 @@ from __future__ import annotations
 import shlex
 
 from coordinator_core.bash_guards import guard_offer_git_c as g
+from coordinator_core.guard_messages.alternative_record import ReadyCommand
 from coordinator_core.guard_messages.testing import envelope_of
 from pathlib import Path
 import pytest
@@ -33,8 +34,13 @@ def test_multiline_commit_message_suggestion_round_trips(tmp_path: Path) -> None
     out = _enveloped(g.check_offer_git_c)(cmd, "s", str(tmp_path))
     # offer-git-c is advisory-only (DR-475, 307ea22403): the text rides additionalContext.
     reason = out["hookSpecificOutput"]["additionalContext"]
-    suggestion = reason.split("Did you mean:\n  ", 1)[1].split("\n\n\nNote:", 1)[0]
-    assert shlex.split(suggestion) == ["git", "-C", "%s/r" % tmp_path, "commit", "-m", MSG]
+    assert "\n" not in reason
+    assert len(reason.encode("utf-8")) < 150
+    assert "Did you mean" not in reason
+    record = g.check_offer_git_c(cmd, "s", str(tmp_path))
+    ready = [m for m in record.members if isinstance(m, ReadyCommand)]
+    assert len(ready) == 1
+    assert shlex.split(ready[0].text) == ["git", "-C", "%s/r" % tmp_path, "commit", "-m", MSG]
 
 
 def test_unfaithful_suggestion_is_omitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1539,8 +1539,13 @@ def ensure_hooks_fleet(
     check_only: bool = False,
     strict: bool = False,
     registry: Optional[Mapping[str, object]] = None,
+    only_root: Optional[str] = None,
 ) -> int:
     """Walk the registered fleet and install/repair (or, `check_only`, report) hooks.
+
+    `only_root`: check-only scope. When set, only the fleet entry whose path is the same
+    resolved, case-normalised path as `only_root` is walked; a root that is not in the
+    fleet walks nothing and prints nothing. Refused with `check_only=False`.
 
     `registry`: check-only seam. A caller that already holds the flat machine-local
     registry (`machine_resolver.merged_flat_registry()`) passes it here and the whole
@@ -1551,9 +1556,16 @@ def ensure_hooks_fleet(
     """
     if registry is not None and not check_only:
         raise ValueError("ensure_hooks_fleet: registry is a check_only seam")
+    if only_root is not None and not check_only:
+        raise ValueError("ensure_hooks_fleet: only_root is a check_only scope")
     seam = _seam(registry)
     roots = _registry_repo_roots(bin_dir, **seam)
     roots = roots + _unregistered_hooked_repos({r for _, r in roots}, **seam)
+    if only_root is not None:
+        wanted = os.path.normcase(os.path.realpath(only_root))
+        roots = [(k, r) for k, r in roots if os.path.normcase(os.path.realpath(r)) == wanted]
+        if not roots:
+            return 0
     if not roots:
         print(
             "[git_hook_install] WARNING: fleet heal found no registered repos "

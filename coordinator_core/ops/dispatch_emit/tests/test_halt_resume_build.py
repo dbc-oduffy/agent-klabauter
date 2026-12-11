@@ -479,3 +479,100 @@ def test_recompose_script_reports_a_persistent_stall_as_retryable_not_a_refusal(
     text, why = hrb.recompose_script(repo, RUN)
     assert text is None and why.startswith(hrb.STALL_REASON_PREFIX)
     assert hrr.read(record_dir(repo, RUN), 1000) is hrr.MISSING
+
+
+def _children_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import engine_children as ec
+
+    home = tmp_path.parent / (tmp_path.name + "-settings")
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv(ec.OWNER_ENV, raising=False)
+
+
+def _sleeper(owner: str):
+    import subprocess
+    import sys
+
+    from coordinator_core.ops import engine_children as ec
+
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    return ec.spawn_recorded([sys.executable, "-c", "import time; time.sleep(120)"], owner, **quiet)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["success", "exception"])
+def test_main_reaps_its_recorded_children_in_finally(repo, tmp_path, monkeypatch: pytest.MonkeyPatch, fails) -> None:
+    from coordinator_core.ops import engine_children as ec
+
+    _children_home(tmp_path, monkeypatch)
+    _halt(repo, monkeypatch)
+    children: list = []
+
+    def fake_build(root, run_id):
+        children.append(_sleeper(ec.owner_key()))
+        if fails:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(hrb, "build", fake_build)
+    monkeypatch.setattr("coordinator_core.ops.ceremony.detached_spawn.record_child_failure", lambda *a, **k: None)
+    try:
+        assert hrb.main([str(repo), RUN]) == (1 if fails else 0)
+        children[0].wait(timeout=10)
+        assert not ec._alive(children[0].pid)
+        assert ec.owner_key() is None
+    finally:
+        for proc in children:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_a_builder_whose_claim_was_reclaimed_never_removes_its_successors_claim(repo, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    _children_home(tmp_path, monkeypatch)
+    _halt(repo, monkeypatch)
+    rd = record_dir(repo, RUN)
+    assert hrr.claim_recompose(rd, 1000.0, hrr.RECOMPOSE_TTL_S)
+    successor_at = time.time()
+
+    def fake_build(root, run_id):
+        assert hrr.reclaim_recompose(rd, 1000.0 + hrr.RECLAIM_DEADLINE_S + 1) is not None
+        assert hrr.claim_recompose(rd, successor_at, hrr.RECOMPOSE_TTL_S)
+
+    monkeypatch.setattr(hrb, "build", fake_build)
+    assert hrb.main([str(repo), RUN]) == 0
+    assert hrr.claim_stamp(rd) == successor_at
+
+
+def test_main_stamps_its_owner_record_and_releases_its_own_claim(repo, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    _children_home(tmp_path, monkeypatch)
+    _halt(repo, monkeypatch)
+    rd = record_dir(repo, RUN)
+    assert hrr.claim_recompose(rd, 1000.0, hrr.RECOMPOSE_TTL_S)
+    seen: list = []
+    monkeypatch.setattr(hrb, "build", lambda root, run_id: seen.append(json.loads((rd / hrr.BUILDING_FILE).read_text())))
+    assert hrb.main([str(repo), RUN]) == 0
+    assert seen[0]["pid"] == os.getpid() and seen[0]["owner"].startswith(f"{os.getpid()}:")
+    assert not (rd / hrr.BUILDING_FILE).exists()
+
+
+def test_the_scheduler_reclaims_a_stale_claim_then_spawns_once(repo, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    _children_home(tmp_path, monkeypatch)
+    _halt(repo, monkeypatch)
+    rd = record_dir(repo, RUN)
+    (rd / hrr.BUILDING_FILE).write_text(json.dumps({"at": 1.0, "deadline_at": 2.0, "owner": None}))
+    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", None)
+    monkeypatch.setattr(halted_run, "own_repo", lambda root: True)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    spawned: list = []
+    monkeypatch.setattr(detached_spawn, "spawn_detached", lambda *a, **k: spawned.append(a) or True)
+    halted_run._schedule_resume_build(rd)
+    assert len(spawned) == 1
+    receipts = (rd / hrr.RECLAIM_RECEIPTS_FILE).read_text().splitlines()
+    assert [json.loads(r)["reason"] for r in receipts] == ["expired"]
+    halted_run._schedule_resume_build(rd)
+    assert len(spawned) == 1

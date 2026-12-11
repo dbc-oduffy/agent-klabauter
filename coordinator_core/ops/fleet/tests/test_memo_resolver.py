@@ -16,6 +16,7 @@ from coordinator_core.ops.fleet._memo_resolver import (
     RegistryReadError,
     canonical_receiver_id,
     convention_repo_key,
+    mirror_source_owner,
     never_inbox_mirror_refusal,
     read_doe_identity,
     read_publish_mirrors,
@@ -766,11 +767,78 @@ class TestPublishMirrorReroute:
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
-        assert reroute_owner("agent-klabauter-em") is None
+        assert reroute_owner("agent-klabauter-em") == mirror_source_owner("agent-klabauter-em")
         inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
         assert inbox == gem / "state" / "cross-repo" / "inbox"
         assert same_repo_path(repo, gem)
         assert not same_repo_path(repo, mirror)
+
+    def test_ownerless_klabauter_mirror_reroutes_to_the_registered_source(self, tmp_path, monkeypatch):
+        mirror = tmp_path / "agent-klabauter"
+        source = tmp_path / "source-tree"
+        source_id = mirror_source_owner("agent-klabauter-em")
+        source_key = source_id[: -len("-em")].replace("-", "_")
+        claude_home = _make_claude_home(
+            tmp_path, {"agent_klabauter": mirror, source_key: source},
+        )
+        monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
+
+        _inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
+
+        assert same_repo_path(repo, source)
+
+    def test_declared_owner_wins_over_the_fixed_source(self, tmp_path, monkeypatch):
+        mirror = tmp_path / "agent-klabauter"
+        engine_tree = tmp_path / "gadget-owner"
+        source = tmp_path / "source-tree"
+        source_id = mirror_source_owner("agent-klabauter-em")
+        source_key = source_id[: -len("-em")].replace("-", "_")
+        claude_home = _make_claude_home(
+            tmp_path,
+            {"agent_klabauter": mirror, "gadget_owner": engine_tree, source_key: source},
+        )
+        _add_mirrors(claude_home, {
+            "agent_klabauter": {"owner": "gadget-owner-em", "path": str(mirror)},
+        })
+        monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
+
+        assert reroute_owner("agent-klabauter-em") == "gadget-owner-em"
+        _inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
+        assert same_repo_path(repo, engine_tree)
+
+    @pytest.mark.parametrize("name", ["agent-klabauter", "klabauter"])
+    def test_mirror_source_owner_keys_on_id_or_path(self, tmp_path, name):
+        source_id = mirror_source_owner("agent-klabauter-em")
+        assert source_id and source_id != "agent-klabauter-em"
+        assert mirror_source_owner("klabauter-em") == source_id
+        assert mirror_source_owner("anything-em", tmp_path / name) == source_id
+        marked = tmp_path / "renamed-clone"
+        marked.mkdir()
+        (marked / "PUBLISH_MIRROR").write_text("m\n", encoding="utf-8")
+        assert mirror_source_owner("anything-em", marked) == source_id
+
+    def test_mirror_source_owner_leaves_coordinator_claude_and_ordinary_trees(self, tmp_path):
+        assert mirror_source_owner("coordinator-claude-em", tmp_path / "coordinator-claude") is None
+        assert mirror_source_owner("gadget-em", tmp_path / "gadget") is None
+        assert mirror_source_owner("gadget-em") is None
+
+    def test_depersonalized_module_still_derives_the_source_not_the_mirror(self):
+        # external-constraint: the codename seed is source-only and never published; the mirror skips.
+        CODENAME_TO_PLACEHOLDER = pytest.importorskip(
+            "coordinator_core.percolate.codename_provenance_seed"
+        ).CODENAME_TO_PLACEHOLDER
+        import coordinator_core.ops.fleet._memo_resolver as module
+
+        src = Path(module.__file__).read_text(encoding="utf-8")
+        for key in sorted(CODENAME_TO_PLACEHOLDER, key=len, reverse=True):
+            src = src.replace(key, CODENAME_TO_PLACEHOLDER[key])
+        namespace = {"__name__": "coordinator_core.ops.fleet._memo_resolver_depersonalized"}
+        exec(compile(src, "_memo_resolver_depersonalized.py", "exec"), namespace)
+
+        assert namespace["mirror_source_owner"]("agent-klabauter-em") == mirror_source_owner(
+            "agent-klabauter-em"
+        )
+        assert namespace["mirror_source_owner"]("agent-klabauter-em") != "agent-klabauter-em"
 
     def test_owned_klabauter_mirror_and_its_owner_both_resolve_to_agent_klabauter(self, tmp_path, monkeypatch):
         mirror = tmp_path / "agent-klabauter"
@@ -1081,4 +1149,5 @@ class TestNonGitRegisteredReceiverRefused:
 
         _inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
 
-        assert never_inbox_mirror_refusal("agent-klabauter-em", repo) is not None
+        assert repo is None or not same_repo_path(repo, mirror)
+        assert never_inbox_mirror_refusal("agent-klabauter-em", mirror) is not None

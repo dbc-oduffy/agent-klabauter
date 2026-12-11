@@ -201,6 +201,19 @@ def render_sends_block(notice: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def render_sends_pointer(notice: dict[str, Any]) -> str:
+    """The injected form of `render_sends_block`: the count owed and the command that prints the sends."""
+    if notice.get("agents_unknown"):
+        return f"BOX NOTICE UNKNOWN ({notice['kind']}): roster unreadable; re-run group-em-box-notice."
+    recipients = notice["recipients"]
+    if not recipients:
+        return "BOX NOTICE: no live named session to tell."
+    return (
+        f"BOX NOTICE OWED ({notice['kind']}): SendMessage {len(recipients)} live session(s) this turn; "
+        f"text and recipients: group-em-box-notice --kind {notice['kind']} --no-record"
+    )
+
+
 def stand_down_holder(repo_root: str, session_id: str) -> dict[str, Any]:
     # Exit codes are the stable stand-down contract (5: not the holder).
     result = nomination.stand_down(repo_root, session_id)

@@ -128,6 +128,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.goal_kr_status", 'registers "goal.set_kr_status"'),
     ("coordinator_core.ops.goal_close_day", 'registers "goal.close_day", "goal.close_day_apply"'),
     ("coordinator_core.orientation.regenerate_cache", 'registers "orientation.regenerate_cache"'),
+    ("coordinator_core.orientation.read_cache", 'registers "orientation.read_cache"'),
     ("coordinator_core.ops.fleet.plan_handoffs", 'registers "fleet.handoffs_for_plan"'),
     ("coordinator_core.ops.fleet.work_state", 'registers "fleet.work_state"'),
     ("coordinator_core.ops.fleet.record_history", 'registers "fleet.record_history"'),
@@ -218,6 +219,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.merge_commit", 'registers "dispatch.commit_merge"'),
     ("coordinator_core.ops.dispatch_emit.slice_supersede", 'registers "dispatch.supersede_slice"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_landed", 'registers "dispatch.record_halted_run_landed"'),
+    ("coordinator_core.ops.dispatch_emit.halted_run_effected", 'registers "dispatch.record_halted_run_effected"'),
     ("coordinator_core.ops.dispatch_emit.halt_pauses", 'registers "dispatch.paused_runs", "dispatch.resume_paused"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_superseded", 'registers "dispatch.close_halted_run_superseded"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_rejected", 'registers "dispatch.close_halted_run_rejected"'),
@@ -369,6 +371,11 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         'registers "sizing.accept_exit_criterion" (2026-09-27, single-target applier for '
         'the sizing-object `exit_criterion.accepted` field — the PM\'s verbatim acceptance '
         'of the primary success / exit criterion at the sizing touchpoint)',
+    ),
+    (
+        "coordinator_core.ops.sizing_accept_unanchored_addition",
+        'registers "sizing.accept_unanchored_addition" (2026-12-11, records an EM accept '
+        'of an intent clause that traces to no PM, relayed or EM row)',
     ),
     (
         "coordinator_core.ops.sizing_record_xl_exit",

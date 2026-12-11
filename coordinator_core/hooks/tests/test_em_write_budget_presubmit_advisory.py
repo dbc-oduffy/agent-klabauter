@@ -39,8 +39,8 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _write(root: Path) -> dict:
-    return {"tool_name": "Edit", "session_id": SID, "cwd": str(root),
+def _write(root: Path, sid: str = SID) -> dict:
+    return {"tool_name": "Edit", "session_id": sid, "cwd": str(root),
             "tool_input": {"file_path": "/repo/pkg/module.py", "old_string": "def f(): pass",
                            "new_string": "def f(): return compute(a, b, c)"}}
 
@@ -66,16 +66,45 @@ def test_a_write_after_the_submission_is_told_to_wait_and_names_no_second_submit
     assert "wait" in text and "engine-ask" not in text, text
 
 
+def test_repeated_presubmit_edits_speak_once_per_session_with_no_counter(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: 1)
+    first = _text(mod.op(_write(_isolated)))
+    assert "Engine-first reminder" in first and "consecutive" not in first and "/" + str(xlb.CONSECUTIVE_LIMIT) not in first, first
+    assert mod.op(_write(_isolated)) == {}
+    assert mod.op(_write(_isolated)) == {}
+    other = _text(mod.op(_write(_isolated, "sess-other")))
+    assert "Engine-first reminder" in other
+
+
+def test_a_wait_reminder_after_the_submission_speaks_once_per_session(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda self, sid, root: (object(), "run-1", "fire-1"))
+    monkeypatch.setattr(xlb, "reset_code_streak", lambda root, sid, marker: None)
+    assert "wait" in _text(mod.op(_write(_isolated)))
+    assert mod.op(_write(_isolated)) == {}
+
+
+def test_the_fourth_consecutive_edit_still_denies_after_the_advisory_went_silent(
+    _isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    streak = iter(range(1, xlb.CONSECUTIVE_LIMIT + 1))
+    monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: next(streak))
+    answers = [mod.op(_write(_isolated)) for _ in range(xlb.CONSECUTIVE_LIMIT)]
+    assert answers[0]["hookSpecificOutput"].get("permissionDecision") != "deny"
+    assert answers[1] == {} and answers[2] == {}
+    assert answers[-1]["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "Engine-first" not in answers[-1]["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def test_a_post_landing_fix_up_is_tolerated(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_em_post_fire, "hand_work_admitted", lambda root, sid, cwd=None: {"admitted": True})
     assert mod.op(_write(_isolated)) is None
 
 
 def test_no_engine_first_text_licenses_hand_work(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    texts = [_text(mod.op(_write(_isolated)))]
+    texts = [_text(mod.op(_write(_isolated, "sess-a")))]
     monkeypatch.setattr(xlb, "measure", lambda root, rec, file_path, projected: xlb.Usage(9, 99, True))
     monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: 1)
-    texts.append(_text(mod.op(_write(_isolated))))
+    texts.append(_text(mod.op(_write(_isolated, "sess-b"))))
     texts.append(_text(corpus._fire_nudge_em_code_dispatch_xs_presubmit()))
     for text in texts:
         assert "Engine-first reminder" in text
