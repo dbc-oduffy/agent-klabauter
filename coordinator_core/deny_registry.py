@@ -87,6 +87,12 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: never a PM sentinel.
     "nudge-em-code-dispatch": DISRUPTIVE,
     "block-em-post-fire-product-write": DISRUPTIVE,
+    #: PM ruling (experiments session ab41d9c0, turn 4, 2026-12-10): "the EM should just put the ask
+    #: into the engine, then wait ... There shouldn't be massive amounts of token spend for the EM
+    #: in any of our sizes, because the EM should take the ask and put it into the machine." An EM main thread that never fired an engine-ask is
+    #: refused product writes (Edit/Write, shell) and Agent spawns until its first fire; named for the
+    #: advisory hook it enforces, `hooks.em_submit_injection`.
+    "em-submit-injection": DISRUPTIVE,
     "xs-lane-shell-write": DISRUPTIVE,
 }
 

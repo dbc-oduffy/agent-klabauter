@@ -99,12 +99,14 @@ def _covered_week_two(repo: Path) -> None:
 
 @pytest.fixture
 def gap_repo(monkeypatch, tmp_path: Path) -> Path:
-    """A real git repo with commits on 2026-10-01 (week 09-28) and 2026-10-08 (week 10-05), no HEADER.md."""
+    """A repo with local and fetched work spanning older, recent and active weeks."""
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "compute_owner", lambda: "test-owner")
     monkeypatch.setenv("TZ", "UTC")
     if hasattr(time, "tzset"):
         time.tzset()
     monkeypatch.setattr(wwc_brief.backfill_scan, "scan", _REAL_GAP_SCAN)
-    monkeypatch.setattr(wwc_brief.backfill_scan, "_coordinator_local_day", lambda: "2026-10-15")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "symbolic-ref", "HEAD", "refs/heads/main")
     for key, val in (("user.email", "t@t.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
@@ -113,6 +115,12 @@ def gap_repo(monkeypatch, tmp_path: Path) -> Path:
         (tmp_path / f"f-{day}.txt").write_text(day, encoding="utf-8")
         _git(tmp_path, "add", "--", f"f-{day}.txt")
         _git(tmp_path, "commit", "-q", "-m", day, when=f"{day}T12:00:00Z")
+    _git(tmp_path, "switch", "-q", "-c", "other-box")
+    for day in ("2026-09-24", "2026-10-13"):
+        _git(tmp_path, "commit", "-q", "--allow-empty", "-m", day, when=f"{day}T12:00:00Z")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/test-owner/other-box/session", "HEAD")
+    _git(tmp_path, "switch", "-q", "main")
+    _git(tmp_path, "branch", "-D", "other-box")
     _covered_week_two(tmp_path)
     yield tmp_path
     if hasattr(time, "tzset"):
@@ -123,7 +131,9 @@ def gap_repo(monkeypatch, tmp_path: Path) -> Path:
 def _gap_scan_weeks(repo: Path) -> list[str]:
     result = _REAL_GAP_SCAN(str(repo), today="2026-10-15")
     days = [date.fromisoformat(d) for d in [*(r.date for r in result.rows), *result.older_gaps]]
-    return sorted({week_window(d, date(2026, 9, 28))[0].isoformat() for d in days})
+    chain = date(2026, 9, 28)
+    active = week_window(date(2026, 10, 15), chain)[0]
+    return sorted({week_window(d, chain)[0].isoformat() for d in days if d < active})
 
 
 @pytest.mark.spawns_process
@@ -132,9 +142,10 @@ def test_missed_equals_the_daily_gap_scan_weeks_with_or_without_header(
     monkeypatch, gap_repo: Path, header_anchor
 ) -> None:
     expected = _gap_scan_weeks(gap_repo)
-    assert expected == ["2026-09-28"]
+    assert expected == ["2026-09-21", "2026-09-28"]
     _, env = _brief_at(monkeypatch, gap_repo, header_anchor, datetime(2026, 10, 15, 10, 0))
     assert env["period_mode"]["missed"] == expected
+    assert env["period_mode"]["in_progress"] == "2026-10-12"
     assert "2026-10-05" not in env["period_mode"]["missed"]
     assert any(
         d["id"] == "d_step13_catch_up_archive_2026-09-28" for d in env["directives"]
@@ -146,6 +157,6 @@ def test_week_with_a_week_summary_is_never_missed(monkeypatch, gap_repo: Path) -
     week = gap_repo / "archive" / "week-changelogs" / "2026-09-28"
     week.mkdir(parents=True)
     (week / "WEEK-SUMMARY.md").write_text("summary\n", encoding="utf-8")
-    assert _gap_scan_weeks(gap_repo) == ["2026-09-28"]
+    assert _gap_scan_weeks(gap_repo) == ["2026-09-21", "2026-09-28"]
     _, env = _brief_at(monkeypatch, gap_repo, None, datetime(2026, 10, 15, 10, 0))
-    assert env["period_mode"]["missed"] == []
+    assert env["period_mode"]["missed"] == ["2026-09-21"]

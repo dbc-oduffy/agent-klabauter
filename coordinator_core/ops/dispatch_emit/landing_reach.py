@@ -259,8 +259,10 @@ def reach_paths(root: Path | str, seeds: Iterable[str], depth: int = DEFAULT_DEP
 
 def seeds_for_landing(root: Path | str, landing: Iterable[str]) -> List[str]:
     """Test files a landing set verifies: a landed test file is its own seed; a landed module adds the
-    tracked `test_<stem>.py` files beside it and in its sibling tests directory."""
+    tracked `test_<stem>.py` files beside it and in its sibling tests directory, and the tracked
+    `test_<stem>.py` / `test_<stem>_*.py` files anywhere under the repo-root `tests/` tree."""
     tracked = tracked_paths(Path(root))
+    root_tests = [t for t in tracked if t.startswith("tests/") and t.endswith(".py")]
     seeds: Set[str] = set()
     for raw in landing:
         rel = raw.replace("\\", "/")
@@ -275,6 +277,11 @@ def seeds_for_landing(root: Path | str, landing: Iterable[str]) -> List[str]:
             sibling = (directory / test_name).as_posix()
             if sibling in tracked:
                 seeds.add(sibling)
+        exact, prefix = f"test_{p.stem}.py", f"test_{p.stem}_"
+        for found in root_tests:
+            leaf = found.rpartition("/")[2]
+            if leaf == exact or leaf.startswith(prefix):
+                seeds.add(found)
     return sorted(seeds)
 
 

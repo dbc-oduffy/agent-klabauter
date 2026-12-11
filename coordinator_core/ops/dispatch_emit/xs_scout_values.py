@@ -40,6 +40,8 @@ _BROAD_ASK = re.compile(
     r"audit|overhaul|new (subsystem|service|engine))\b",
     re.I,
 )
+#: A slash-joined path token ending in a file extension: its directory and file names are not the ask's wording (`mcp/audit.py` is not an audit).
+_PATH_TOKEN = re.compile(r"[\w.\-]*(?:/[\w.\-]+)*/[\w\-]+\.\w+")
 _SYMBOL = re.compile(r"`([A-Za-z_][A-Za-z0-9_]{3,})(?:\(\))?`")
 
 
@@ -108,8 +110,12 @@ def xs_scout_values(repo_root: str, ask: Optional[str]) -> Optional[dict]:
     Never raises and never spawns an agent: any unreadable input, missing test, sensitive surface, broad
     wording, oversized file or widely referenced symbol returns None, so the size agent decides.
     """
-    if not isinstance(ask, str) or not ask.strip() or len(ask) > MAX_ASK_CHARS or _BROAD_ASK.search(ask):
+    if not isinstance(ask, str) or not ask.strip() or len(ask) > MAX_ASK_CHARS:
         return None
+    prose = _PATH_TOKEN.sub(" ", ask)
+    if _BROAD_ASK.search(prose):
+        return None
+    path_word_only = bool(_BROAD_ASK.search(ask))
     root = Path(repo_root)
     if not root.is_dir():
         return None
@@ -120,7 +126,7 @@ def xs_scout_values(repo_root: str, ask: Optional[str]) -> Optional[dict]:
             return None
         sources = [p for p in paths if not _TEST_PATH.search(p)]
         tests = [p for p in paths if _TEST_PATH.search(p)]
-        if not (sources or tests) or len(sources) > MAX_SOURCE_FILES:
+        if not (sources or tests) or len(sources) > (1 if path_word_only else MAX_SOURCE_FILES):
             return None
         if any(SENSITIVE_PATH.search(p) for p in paths):
             return None

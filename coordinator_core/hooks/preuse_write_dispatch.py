@@ -94,6 +94,14 @@ def _handler(params: dict, repo_root=None) -> dict:
 def _run_chain(params: dict) -> dict:
     with leg("payload_of"):
         params = payload_of(params)
+    try:
+        from coordinator_core.hooks import _em_post_fire
+
+        prefire = _em_post_fire.prefire_write_deny(params)
+    except Exception:
+        prefire = None
+    if prefire is not None:
+        return prefire
     skipped: list[str] = []
     try:
         out = evaluate(params, skipped_out=skipped)

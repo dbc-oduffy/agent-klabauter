@@ -3,7 +3,9 @@ product paths a LIVE run owns (`is_product_path`) belong to it. A halted or land
 nothing. The Edit/Write hook and the Bash write guard decide through this one module;
 `GUARD_NAME` is in `deny_registry`, so `apply_guard_level` returns the deny envelope. Also holds
 the two admissions every EM hand-write guard shares (`hand_work_admitted`): authorized terminal
-engine-failure recovery, and a recorded PM turn that directed hand work."""
+engine-failure recovery, and a recorded PM turn that directed hand work. `prefire_active` is the
+pre-fire twin: an EM main-thread session that never fired an engine-ask is refused product writes and
+Agent spawns by the same three callers, whatever its mode or entrypoint."""
 
 from __future__ import annotations
 
@@ -26,6 +28,15 @@ _POST_FIRE_DENY = (
 )
 
 _NON_PRODUCT_TOP_DIRS = ("state", ".coordinator-local")
+
+#: Registry name of the pre-fire deny: the enforcing twin of `hooks.em_submit_injection`.
+PREFIRE_GUARD_NAME = "em-submit-injection"
+_PREFIRE_DENY = (
+    "No engine-ask fired yet: submit first with "
+    'Workflow({name: "coordinator:engine-ask", args: {ask: "<the PM ask verbatim>"}}), then wait.'
+)
+_PREFIRE_FREE_TOP_DIRS = ("scratch",) + _NON_PRODUCT_TOP_DIRS
+_PREFIRE_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
 _HAND_WORK_PHRASES = re.compile(
     r"\b(?:do it yourself|by hand|without the engine|edit directly)\b", re.IGNORECASE
@@ -239,10 +250,79 @@ def fired(session_id: str, root: str = "") -> bool:
     return bool(live_run_ids(session_id, root))
 
 
+_CARRY_ID = re.compile(r"defer-[0-9a-f]{12}")
+
+
+def _minted_without_emit(root: str, run_id: str) -> bool:
+    """True when `run_id` has a record dir but no `manifest.json`: minted, its emit not yet run."""
+    run_dir = record_homes.record_path(root, "warp", run_id)
+    return os.path.isdir(run_dir) and not os.path.exists(os.path.join(run_dir, "manifest.json"))
+
+
+def _carry_launched_at(session_id: str, carries: list) -> float:
+    """Latest mtime of this session's launch records whose script is one of `carries`; 0.0 when none
+    is readable."""
+    latest = 0.0
+    try:
+        from coordinator_core import launch_records
+        from coordinator_core.hooks import flag_em_poll_in_flight
+
+        for name in launch_records.session_record_paths(flag_em_poll_in_flight._tmpdir(), session_id):
+            record = flag_em_poll_in_flight.launch_record(name) or {}
+            if _engine_id_of_script(str(record.get("scriptPath") or "")) in carries:
+                latest = max(latest, os.path.getmtime(name))
+    except Exception:
+        pass
+    return latest
+
+
+def _carry_settled(root: str, session_id: str, launched_at: float = 0.0) -> bool:
+    """True when the run this session last judged (`last_engine_run_id`) was touched at or after
+    `launched_at` and has landed, halted or been superseded: a run that ended before the carry
+    launched is a prior run's, not the carry's. False on no such run or any read failure."""
+    try:
+        from pathlib import Path
+
+        from coordinator_core.ops import warp_run_deliverable as wrd
+        from coordinator_core.session import em_turn_count as etc
+
+        last = (etc.read_state(root, session_id, None) or {}).get("last_engine_run_id")
+        if not isinstance(last, str) or not last:
+            return False
+        if os.path.getmtime(record_homes.record_path(root, "warp", last)) < launched_at:
+            return False
+        return bool(wrd._landed(Path(root), last) or wrd._halted(Path(root), last) or wrd._superseded(Path(root), last))
+    except Exception:
+        return False
+
+
+def _carry_awaiting_emit(live: list, root: str, session_id: str) -> bool:
+    """True when the only launch evidence is a deferred-emit carry script (`defer-<hex12>`, no record
+    dir of its own): the run's emit has minted no run yet. A real live run, or a run of this carry
+    that has since ended, ends the window; a halted or landed carry is not in `live`."""
+    carries = [r for r in live if _CARRY_ID.fullmatch(r)]
+    if not carries or len(carries) != len(live):
+        return False
+    if any(os.path.isdir(record_homes.record_path(root, "warp", r)) for r in carries):
+        return False
+    return not _carry_settled(root, session_id, _carry_launched_at(session_id, carries))
+
+
+def _window_refuses(path: str, root: str, session_id: str) -> bool:
+    """True when `path` (normcase, absolute, inside `root`) is a repo product path the pre-emit window
+    withholds: not under `scratch/`, and no terminal-recovery or PM hand-work admission applies."""
+    rel = path[len(root) + 1 :] if path != root else ""
+    if rel.split(os.sep, 1)[0] == "scratch":
+        return False
+    return not hand_work_admitted(root, session_id, root)
+
+
 def _owned_by_live_run(path: str, base: str, session_id: str) -> bool:
     """True when `path` (normcase, absolute) is, or is a directory holding, a path a live run of
     this session declares: a manifest or commit-request path, a declared prefix, or a `writes:`
-    entry of an engine row of the run's plan. Halted and landed runs own nothing."""
+    entry of an engine row of the run's plan. A live run whose emit has not run (a deferred-emit
+    carry with no minted run, or a minted run with no manifest) owns every product path outside
+    `scratch/` unless a hand-work admission applies. Halted and landed runs own nothing."""
     from pathlib import Path
 
     from coordinator_core.ops import warp_run_deliverable as wrd
@@ -254,7 +334,9 @@ def _owned_by_live_run(path: str, base: str, session_id: str) -> bool:
         owned = os.path.normcase(os.path.abspath(os.path.join(root, rel)))
         return owned == path or owned.startswith(held)
 
-    for run_id in live_run_ids(session_id, root):
+    live = live_run_ids(session_id, root)
+    unemitted = False
+    for run_id in live:
         try:
             paths, prefixes, _unreadable = wrd._manifest_declared(run_id, Path(root))
         except Exception:
@@ -265,15 +347,44 @@ def _owned_by_live_run(path: str, base: str, session_id: str) -> bool:
             pre_abs = os.path.normcase(os.path.abspath(os.path.join(root, pre)))
             if path == pre_abs or path.startswith(pre_abs + os.sep):
                 return True
+        plan_known = False
         try:
             plan = _run_plan_file(root, run_id, session_id)
+            plan_known = bool(plan)
             if plan:
                 with open(plan, encoding="utf-8") as fh:
                     if any(hit(w) for w in _engine_row_writes(fh.read())):
                         return True
         except Exception:
-            continue
-    return False
+            plan_known = True
+        if not (paths or prefixes or plan_known) and _minted_without_emit(root, run_id):
+            unemitted = True
+    return (unemitted or _carry_awaiting_emit(live, root, session_id)) and _window_refuses(path, root, session_id)
+
+
+def landed_run_paths(session_id: str, root: str) -> frozenset:
+    """Posix repo-relative paths in the recorded own delta of each run of this session that is recorded
+    landed (`dispatch.record_halted_run_landed`). Empty on an empty id or root or any read failure."""
+    if not session_id or not root:
+        return frozenset()
+    try:
+        from pathlib import Path
+
+        from coordinator_core.hooks import flag_em_poll_in_flight
+        from coordinator_core.ops import warp_run_deliverable as wrd
+        from coordinator_core.ops.dispatch_emit import live_run_index
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+
+        base = Path(root)
+        candidates = [_engine_run_id_map(session_id).get(r, r) for r in flag_em_poll_in_flight.session_workflow_run_ids(session_id)]
+        candidates += [n for n in _native_run_ids(session_id, root) if n not in candidates]
+        out: set = set()
+        for run_id in candidates:
+            if wrd._landed(base, run_id) or live_run_index.run_landed_by_hand(base, run_id):
+                out.update(recorded_own_delta(base, run_id))
+        return frozenset(out)
+    except Exception:
+        return frozenset()
 
 
 def is_product_path(abs_path: str, root: str, session_id: str) -> bool:
@@ -301,6 +412,10 @@ def is_product_path(abs_path: str, root: str, session_id: str) -> bool:
         return False
     if path == base:
         return True
+    if os.path.relpath(path, base).replace(os.sep, "/") in {
+        os.path.normcase(p) for p in landed_run_paths(session_id, root)
+    }:
+        return False
     return _owned_by_live_run(path, base, session_id) and not _is_em_row_surface(path, base, session_id)
 
 
@@ -579,3 +694,76 @@ def deny_envelope(session_id: str = "", cwd: str | None = None, paths: tuple[str
     under `session_id`/`cwd` when given, because the guard is unregistered."""
     return apply_guard_level(
         GUARD_NAME, deny("PreToolUse", _deny_text(paths)), session_id=session_id, cwd=cwd)
+
+
+def prefire_active(payload: dict, session_id: str = "", root: str = "") -> bool:
+    """True for an EM main-thread session with no engine-ask fire recorded
+    (`session_route_phase` unfired) and no hand-work admission. Any read failure answers False."""
+    try:
+        from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
+        from coordinator_core.session.engine_route_state import (
+            PHASE_UNFIRED,
+            is_non_em_worker_payload,
+            session_route_phase,
+        )
+
+        if is_non_em_worker_payload(payload):
+            return False
+        session_id = session_id or payload.get("session_id") or ""
+        root = root or _repo_root(payload) or ""
+        if not session_id or not root or session_route_phase(root, session_id) != PHASE_UNFIRED:
+            return False
+        return not hand_work_admitted(root, session_id, payload.get("cwd") or root)
+    except Exception:
+        return False
+
+
+def prefire_envelope(session_id: str = "", cwd: str | None = None) -> dict | None:
+    """The one-line engine-ask deny, passed through `apply_guard_level` under `PREFIRE_GUARD_NAME`."""
+    return apply_guard_level(
+        PREFIRE_GUARD_NAME, deny("PreToolUse", _PREFIRE_DENY), session_id=session_id, cwd=cwd)
+
+
+def prefire_product_path(abs_path: str, root: str) -> bool:
+    """True for a path inside `root` outside `scratch/`, `state/` and `.coordinator-local/` and not a
+    bootstrap or out-of-repo dir."""
+    from coordinator_core.hooks._em_write_budget import _is_bootstrap_or_out_of_repo
+
+    path = os.path.normcase(os.path.abspath(abs_path))
+    base = os.path.normcase(os.path.abspath(root))
+    if path != base and not path.startswith(base + os.sep):
+        return False
+    if path != base and path[len(base) + 1 :].split(os.sep, 1)[0] in _PREFIRE_FREE_TOP_DIRS:
+        return False
+    return not _is_bootstrap_or_out_of_repo(abs_path)
+
+
+def _write_paths(tool_input: dict, base: str) -> list:
+    """Absolute paths an Edit/Write/MultiEdit/NotebookEdit call names, relative ones against `base`."""
+    raw = [tool_input.get("file_path"), tool_input.get("notebook_path")]
+    edits = tool_input.get("edits")
+    if isinstance(edits, list):
+        raw.extend(e.get("file_path") for e in edits if isinstance(e, dict))
+    return [p if os.path.isabs(p) else os.path.join(base, p) for p in raw if isinstance(p, str) and p]
+
+
+def prefire_write_deny(payload: dict) -> dict | None:
+    """The pre-fire deny for an Edit/Write/MultiEdit/NotebookEdit payload that names a repo product
+    path in an EM main-thread session that has not fired an engine-ask; None otherwise. Fail-open."""
+    try:
+        if payload.get("tool_name") not in _PREFIRE_WRITE_TOOLS:
+            return None
+        from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
+
+        tool_input = payload.get("tool_input")
+        root = _repo_root(payload)
+        if not root or not isinstance(tool_input, dict):
+            return None
+        paths = _write_paths(tool_input, payload.get("cwd") or root)
+        if not any(prefire_product_path(p, root) for p in paths):
+            return None
+        if not prefire_active(payload, "", root):
+            return None
+        return prefire_envelope(payload.get("session_id") or "", payload.get("cwd"))
+    except Exception:
+        return None

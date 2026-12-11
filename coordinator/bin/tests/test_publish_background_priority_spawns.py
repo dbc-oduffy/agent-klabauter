@@ -72,6 +72,6 @@ def test_windows_real_process_priority_is_lowered_in_live_child() -> None:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     io_before, page_before, io_after, page_after, ws_flags = (int(x) for x in out.stdout.split()[-5:])
-    assert io_after < io_before, out
-    assert page_after < page_before, out
+    assert io_after == io_before, f"I/O priority must stay normal (very-low starves the round): {out}"
+    assert page_after == page_before, f"memory priority must stay normal: {out}"
     assert not ws_flags & 0x4, f"hard working-set max (QUOTA_LIMITS_HARDWS_MAX_ENABLE) set: {out}"

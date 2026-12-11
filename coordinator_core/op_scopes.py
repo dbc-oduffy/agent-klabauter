@@ -778,6 +778,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # ask_spool.withdraw — "show_top", MUTATING: the spool lives under the calling worktree's
     # .coordinator-local/ask-spool, the same root the submit hook spooled into.
     "ask_spool.withdraw":                     "show_top",
+    # reconcile.bind_conflict_paths — "none": acts on the caller-named scratch checkout, never the caller's worktree.
+    "reconcile.bind_conflict_paths":          "none",
     # landing.guard_selection — "show_top", COMPUTE_ONLY: reads the calling worktree's
     # coordinator.local.md; a caller-named repo_root param overrides.
     "landing.guard_selection":                "show_top",

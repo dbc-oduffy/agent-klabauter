@@ -20,13 +20,17 @@ unsanctioned bash dependency).
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from coordinator_core import ipc
 from coordinator_core.ops import updatedocs_gates as _gates_mod
 
 # Declared, not excused: `test_cli_subcommand_smoke` and
@@ -131,6 +135,7 @@ def test_repomap_gate_absent_generates_no_fallback_note(tmp_path, capsys):
     rc = _mod._cmd_repomap_gate(args)
     assert rc == 0
     out = capsys.readouterr().out
+    assert "repomap regeneration started in background (rag_state=absent)" in out
     assert "RAG-fallback" not in out
 
 
@@ -146,7 +151,7 @@ def test_repomap_gate_stale_generates_with_fallback_note(tmp_path, capsys):
     rc = _mod._cmd_repomap_gate(args)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "repomap generated (rag_state=stale, fallback)" in out
+    assert "repomap regeneration started in background (rag_state=stale)" in out
 
 
 def test_repomap_gate_missing_generator_exits_2(tmp_path, capsys):
@@ -166,7 +171,7 @@ def test_repomap_gate_missing_generator_exits_2(tmp_path, capsys):
 def test_repomap_gate_unspawnable_generator_exits_2(tmp_path, capsys, monkeypatch):
     generator = tmp_path / "fake-generate-repomap.py"
     generator.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
-    monkeypatch.setattr(_mod._gates(), "_run_reporting", lambda *a, **k: (None, "spawn error: exec format error"))
+    monkeypatch.setattr(_mod._gates(), "_spawn_detached_once", lambda *a, **k: (None, "spawn error: exec format error"))
     args = _ns(
         repo_root=str(tmp_path),
         rag_state="absent",
@@ -178,7 +183,7 @@ def test_repomap_gate_unspawnable_generator_exits_2(tmp_path, capsys, monkeypatc
     assert "spawn error: exec format error" in capsys.readouterr().err
 
 
-def test_repomap_gate_generator_failure_is_a_finding_exit_1(tmp_path, capsys):
+def test_repomap_gate_generator_exit_is_not_observed_exit_0(tmp_path, capsys):
     generator = tmp_path / "fake-generate-repomap.py"
     generator.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
     args = _ns(
@@ -187,8 +192,91 @@ def test_repomap_gate_generator_failure_is_a_finding_exit_1(tmp_path, capsys):
         check_rag_state_cli=None,
         generate_repomap_cli=str(generator),
     )
-    assert _mod._cmd_repomap_gate(args) == 1
-    assert "repomap regeneration failed (exit 1)" in capsys.readouterr().out
+    assert _mod._cmd_repomap_gate(args) == 0
+    assert "repomap regeneration started in background" in capsys.readouterr().out
+
+
+def test_repomap_gate_requested_repository(tmp_path, monkeypatch):
+    plugin_root = _BIN_DIR.resolve().parent
+    caller = tmp_path / "caller"
+    target = tmp_path / "target directory"
+    console_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for root, files in (
+        (caller, {"caller_marker.py": "def caller(): pass\n"}),
+        (target, {
+            "target_marker.py": "def target(): pass\n",
+            "README.md": "# Target repository\n",
+            "pyproject.toml": "[project]\nname = 'target'\n",
+        }),
+    ):
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=console_flags)
+        for name, content in files.items():
+            (root / name).write_text(content, encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(root), "add", "--force", "--", *files],
+            check=True,
+            creationflags=console_flags,
+        )
+
+    monkeypatch.chdir(caller)
+    monkeypatch.setenv("PROJECT_ROOT", str(caller))
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(plugin_root.parent))
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
+    monkeypatch.setattr(ipc, "_unstamped_dispatch_allowed", True)
+    caller_map = caller / ".claude" / "repomap.md"
+    target_map = target / ".claude" / "repomap.md"
+
+    def run_gate(rag_state):
+        reply = asyncio.run(ipc.dispatch_message({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "updatedocs.gates",
+            "_origin_worktree": str(caller),
+            "params": {
+                "repo_root": str(target),
+                "settings_home": str(plugin_root),
+                "gates": ["repomap-gate"],
+                "overrides": {"repomap-gate": {"rag_state": rag_state}},
+            },
+        }))
+        assert "error" not in reply, reply
+        gate, = reply["result"]["gates"]
+        assert gate["verdict"] == ("clean" if rag_state == "fresh" else "finding"), gate
+        assert Path.cwd() == caller
+        assert os.environ["PROJECT_ROOT"] == str(caller)
+        return gate["summary"]
+
+    assert run_gate("fresh") == "repomap skipped (RAG present + fresh)"
+    assert not caller_map.exists()
+    assert not target_map.exists()
+    assert run_gate("absent") == "repomap regeneration started in background (rag_state=absent)"
+    _gates_mod = _mod._gates()
+    _gates_mod._REPOMAP_HANDLES[str(target.resolve())].wait(timeout=120)
+    _gates_mod._REPOMAP_HANDLES.clear()
+    assert not caller_map.exists()
+    generated = target_map.read_text(encoding="utf-8")
+    assert "## target_marker.py" in generated
+    assert "caller_marker.py" not in generated
+    assert "Budget: 4000 tokens" in generated
+
+    balanced_map = tmp_path / "balanced.md"
+    subprocess.run(
+        [
+            sys.executable, str(plugin_root / "bin" / "repomap" / "generate-repomap.py"),
+            "--project-root", str(target), "--profile", "balanced", "--output", str(balanced_map),
+        ],
+        check=True,
+        capture_output=True,
+        creationflags=console_flags,
+    )
+
+    def normalize_timestamps(repomap):
+        return re.sub(r"(?m)^generated: [^\n]*|^Generated: [^|]*", "", repomap)
+
+    assert normalize_timestamps(generated) == normalize_timestamps(
+        balanced_map.read_text(encoding="utf-8")
+    )
 
 
 # ---------------------------------------------------------------------------

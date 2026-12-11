@@ -424,6 +424,52 @@ def _run(
     return _run_reporting(cli_path, args, timeout=timeout)[0]
 
 
+def _cli_argv(cli_path: Path, args: list[str]) -> Optional[list[str]]:
+    """The argv that launches `cli_path` on this host, or None when no launcher resolves."""
+    if cli_path.suffix == ".py":
+        return [sys.executable, str(cli_path), *args]
+    if sys.platform == "win32":
+        return _windows_exec_argv(cli_path, args)
+    return [str(cli_path), *args]
+
+
+# invariant: at most one live generator per resolved repo root within this process.
+_REPOMAP_HANDLES: dict[str, subprocess.Popen] = {}
+
+
+def _spawn_detached_once(
+    key: str, cli_path: Path, args: list[str]
+) -> tuple[Optional[str], Optional[str]]:
+    """Start `cli_path` detached without waiting, single-flight per `key`.
+
+    Returns `("started" | "running", None)` or `(None, failure)` where failure is
+    `"spawn error: <OSError>" | "no launcher resolved"`. `poll()` on the prior
+    handle reaps it, so no zombie accumulates. The child's exit code is never
+    observed. Never raises."""
+    prior = _REPOMAP_HANDLES.get(key)
+    if prior is not None:
+        if prior.poll() is None:
+            return "running", None
+        del _REPOMAP_HANDLES[key]
+    argv = _cli_argv(cli_path, args)
+    if argv is None:
+        return None, "no launcher resolved"
+    extra: dict[str, Any] = dict(no_console_creationflags())
+    if sys.platform != "win32":
+        extra["start_new_session"] = True
+    try:
+        _REPOMAP_HANDLES[key] = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **extra,
+        )
+    except OSError as exc:
+        return None, f"spawn error: {exc}"
+    return "started", None
+
+
 def _run_reporting(
     cli_path: Path,
     args: list[str],
@@ -433,15 +479,9 @@ def _run_reporting(
     """`_run` plus the reason it produced no process: `(proc, None)` on completion,
     else `(None, "timed out after <N>s" | "spawn error: <OSError>" | "no launcher resolved")`.
     Never raises."""
-    if cli_path.suffix == ".py":
-        argv = [sys.executable, str(cli_path), *args]
-    elif sys.platform == "win32":
-        resolved = _windows_exec_argv(cli_path, args)
-        if resolved is None:
-            return None, "no launcher resolved"
-        argv = resolved
-    else:
-        argv = [str(cli_path), *args]
+    argv = _cli_argv(cli_path, args)
+    if argv is None:
+        return None, "no launcher resolved"
     # Resolved at call time (not a bound default) so a test/override can
     # tighten _DEFAULT_CLI_TIMEOUT_SECONDS without needing every caller to
     # thread an explicit timeout= through. The min() is what makes the caller's
@@ -578,35 +618,23 @@ def _gate_repomap(repo_root: Path, settings_home: Path, overrides: dict) -> Gate
             f"generate-repomap.py unresolvable at {generate_repomap_cli}",
         )
 
-    proc, failure = _run_reporting(generate_repomap_cli, [])
-    if proc is None and failure and failure.startswith("timed out"):
-        return GateResult(
-            "repomap-gate",
-            GateVerdict.FINDING,
-            f"repomap regeneration slow: {failure}; run generate-repomap.py directly",
-            severity=Severity.INFORMATIONAL,
-            detail={"slow_regeneration": True},
-        )
-    if proc is None:
+    state, failure = _spawn_detached_once(
+        str(repo_root.resolve()), generate_repomap_cli, ["--project-root", str(repo_root)]
+    )
+    if state is None:
         summary = (
             f"generate-repomap.py produced no result: {failure}"
             if failure
             else "generate-repomap.py could not be spawned"
         )
         return GateResult("repomap-gate", GateVerdict.UNAVAILABLE, summary)
-    if proc.returncode != 0:
-        return GateResult(
-            "repomap-gate",
-            GateVerdict.FINDING,
-            f"repomap regeneration failed (exit {proc.returncode})",
-            severity=Severity.INFORMATIONAL,
-            detail={"stderr": proc.stderr[-_DETAIL_TAIL_CHARS:]},
-        )
-    fallback = rag_state != "absent"
+    phrase = "already running in background" if state == "running" else "started in background"
     return GateResult(
         "repomap-gate",
-        GateVerdict.CLEAN,
-        f"repomap generated (rag_state={rag_state}{', fallback' if fallback else ''})",
+        GateVerdict.FINDING,
+        f"repomap regeneration {phrase} (rag_state={rag_state})",
+        severity=Severity.INFORMATIONAL,
+        detail={"background_regeneration": True},
     )
 
 
@@ -1164,6 +1192,8 @@ def _updatedocs_gates(params: dict, repo_root: Optional[Path] = None) -> dict:
     explicit = params.get("repo_root")
     if explicit:
         root = Path(explicit)
+        if not root.is_dir():
+            raise UpdatedocsTargetMissing(root)
     elif repo_root is not None:
         root = main_worktree_root(Path(repo_root))
     else:

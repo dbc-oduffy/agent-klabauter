@@ -101,6 +101,7 @@ from coordinator_core.ops.ceremony.commit_gates import (
     import_closure_gate,
     landed_names_gate,
     machine_path_leak_gate,
+    merge_parent_identical_paths,
     op_scope_coverage_gate,
     registration_quad_gate,
     reparse_advisory_gate,
@@ -495,6 +496,7 @@ def state_blob_gate(
     """Refuse a commit landing a binary or oversize `state/` blob; `deleted_paths` are excluded. In-process, no spawn.
 
     An oversize blob no larger than the blob tracked at HEAD is admitted and its path appended to `grandfathered`.
+    On a merge commit a path whose blob oid equals its blob at HEAD or MERGE_HEAD is not judged, at any size.
     """
     from coordinator_core.git.git_objects import read_object_header
     from coordinator_core.git.git_state import head_blobs
@@ -505,6 +507,9 @@ def state_blob_gate(
         p for p in gate_paths
         if p.replace("\\", "/") not in gone and p.replace("\\", "/").lstrip("/").startswith(STATE_PREFIX)
     ]
+    if landed:
+        unchanged = merge_parent_identical_paths(worktree_root, landed, read_source)
+        landed = [p for p in landed if p not in unchanged]
     if not landed:
         return GateOutcome(passed=True, skipped=True, diagnostics=[])
     def head_size(rel: str) -> Optional[int]:
@@ -993,7 +998,7 @@ _KNOWN_PARAMS = frozenset(
         "prefer_staged", "prefer_deliberate_stage", "allow_empty", "finish_merge", "session_id",
         "one_commit", "declared_reverts", "expected_blobs", "expected_content_sha256", "supplied_blobs",
         "skip_missing", "gone_tracked_as_deleted", "on_main_reason", "force_ignored",
-        "drop_ignored", "ignored_untracked", "full_reply", *_RETIRED_CARRY_PARAMS,
+        "drop_ignored", "ignored_untracked", "full_reply", "run_id", "blobs_from", *_RETIRED_CARRY_PARAMS,
     }
 )
 
@@ -1434,6 +1439,11 @@ def _parse_params(params: dict, repo_root: Optional[Path]):
     its worktree bytes; the worktree is left byte-identical. Each sha must already be a stored blob,
     else the call refuses {"refused": "supplied-blob-missing"} before any write.
 
+    run_id (string) + blobs_from ("withheld-own-delta") -- lands exactly the blobs the run's
+    `withheld-own-delta.json` records, with no worktree read. `paths` absent commits every recorded
+    path; `paths` present must each be recorded, else {"refused": "blobs-from-path-unrecorded"}. A run
+    with no readable record refuses "blobs-from-record-missing". An explicit `supplied_blobs` entry wins.
+
     Keying scope: common_dir -- repo_root arg is the .git common dir; the
     caller's worktree is main_worktree_root(repo_root).
     """
@@ -1534,6 +1544,34 @@ def _parse_params(params: dict, repo_root: Optional[Path]):
         ):
             return _error(f"params.{name} must be an object of string path to string sha")
         expectations[name] = {k.replace("\\", "/"): v for k, v in raw.items()}
+    blobs_from = params.get("blobs_from")
+    if blobs_from is not None:
+        run_id = params.get("run_id")
+        if blobs_from != "withheld-own-delta" or not isinstance(run_id, str) or not run_id:
+            return _error(
+                "params.blobs_from must be \"withheld-own-delta\" and needs params.run_id (a run id string)"
+            )
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+
+        try:
+            recorded = recorded_own_delta(main_worktree_root(repo_root), run_id)
+        except Exception:  # noqa: BLE001 -- an unreadable record is none
+            recorded = {}
+        if not recorded:
+            return _error(
+                f"params.blobs_from: run {run_id} has no readable withheld-own-delta.json record",
+                refused="blobs-from-record-missing",
+            )
+        wanted = [p.rstrip("\r").replace("\\", "/") for p in raw_paths] or sorted(recorded)
+        absent = sorted(p for p in wanted if p not in recorded)
+        if absent:
+            return _error(
+                f"params.blobs_from: run {run_id} records no own-delta blob for {', '.join(absent)}",
+                refused="blobs-from-path-unrecorded",
+            )
+        raw_paths = list(wanted)
+        for p in wanted:
+            expectations["supplied_blobs"].setdefault(p, recorded[p])
     # A supplied blob is landed as-is and never re-hashed from the worktree, so it must already
     # be a stored blob; an absent object refuses rather than falling back to the worktree bytes.
     for path, sha in expectations["supplied_blobs"].items():

@@ -337,11 +337,7 @@ def settings_home():
     if mod is not None:
         return mod.settings_home()
     env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
-    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
-    if env:
-        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
-        return new if stale else Path(env)
-    return legacy if legacy.exists() and not new.exists() else new
+    return Path(env) if env else base / ".agent-coordinator-settings"
 
 
 def script_closure(src_dir, root=AUTOLINK_SCRIPT):
@@ -1065,11 +1061,7 @@ _PROBE_PROGRAM = (
     "import os, sys\n"
     "h = os.environ.get('COORDINATOR_SETTINGS_HOME')\n"
     "b = os.path.expanduser('~')\n"
-    "n, l = os.path.join(b, '.agent-coordinator-settings'), os.path.join(b, '.coordinator-claude-settings')\n"
-    "if h:\n"
-    "    h = n if os.path.exists(n) and os.path.normcase(os.path.normpath(h)) == os.path.normcase(os.path.normpath(l)) else h\n"
-    "else:\n"
-    "    h = l if os.path.exists(l) and not os.path.exists(n) else n\n"
+    "h = h or os.path.join(b, '.agent-coordinator-settings')\n"
     "print(sys.platform, sys.executable, h, sep='\\t')\n")
 
 _APPEND_PROGRAM = '''import os, sys
@@ -3933,7 +3925,6 @@ def _pid_alive(pid):
 
 
 DAEMON_SCRIPTS = ("unimatrix-roster.py", "unimatrix-peer-router.py", "warm/supervisor.py")
-LEGACY_SETTINGS_DIRNAME = ".coordinator-claude-settings"
 
 
 def _daemon_script(command):
@@ -3951,7 +3942,7 @@ def _daemon_script(command):
 
 
 def select_orphan_daemons(rows, keep_pids=(), exists=os.path.exists, is_serve=None):
-    """Pids of our daemons (roster, peer router, warm supervisor) whose script file is gone or sits under the legacy settings home.
+    """Pids of our daemons (roster, peer router, warm supervisor) whose script file is gone.
 
     invariant: selection is by the script path in argv[1] only; never by port, parent or process tree, and a
     serve-lineage command is never a target."""
@@ -3961,7 +3952,7 @@ def select_orphan_daemons(rows, keep_pids=(), exists=os.path.exists, is_serve=No
         if found is None or pid in keep_pids or (is_serve and is_serve(cmd)):
             continue
         path = found[0]
-        if not exists(path) or LEGACY_SETTINGS_DIRNAME in path.replace("\\", "/").split("/"):
+        if not exists(path):
             out.append(pid)
     return out
 
@@ -4145,7 +4136,7 @@ def _plugin_gen():
 def _resolve_agy_plugin_root(explicit_plugin_root=None):
     """Resolve the Claude plugin source root for agy-plugin generation:
     explicit --plugin-root -> PLUGIN_ROOT (if it already carries .claude-plugin/plugin.json or is absent) ->
-    CLAUDE_PLUGIN_ROOT -> content-root pointer (coordinator-content-repo/coordinator or flat published coordinator-claude) ->
+    CLAUDE_PLUGIN_ROOT -> content-root pointer (coordinator-content-repo/coordinator or flat published agent-coordinator) ->
     PLUGIN_ROOT fallback."""
     if explicit_plugin_root:
         return Path(explicit_plugin_root)

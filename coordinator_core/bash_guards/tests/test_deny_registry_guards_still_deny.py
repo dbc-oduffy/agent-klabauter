@@ -80,6 +80,7 @@ _HOOK_GUARDS = frozenset(
         "block-workflow-foreign-emission",
         "guard-doctrine-surface-edits",
         "nudge-em-code-dispatch",
+        "em-submit-injection",
         "block-drive-root-new-dir-write",
         "branch-creation",
     }
@@ -241,6 +242,18 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
                 },
                 "cwd": str(tmp_path),
                 "session_id": "sess-deny-nudge-em",
+            }
+        )
+    if name == "em-submit-injection":
+        from coordinator_core.hooks import guard_agent_route_admission as mod
+
+        return mod._handler(
+            {
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "Explore", "prompt": "find where calc.py is wired"},
+                "cwd": str(tmp_path),
+                "session_id": "sess-deny-job-prefire",
+                "env": {"COORDINATOR_JOB_MODE": "1"},
             }
         )
     from coordinator_core.hooks import block_workflow_foreign_emission as mod

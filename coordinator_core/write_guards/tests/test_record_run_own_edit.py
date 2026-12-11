@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -84,6 +85,54 @@ def test_a_session_with_no_run_appends_nothing(repo: Path, monkeypatch: pytest.M
     assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, agent_id="")) is None
     assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, session_id="")) is None
     assert _journal(repo) == {}
+    assert _misses(repo) == []
+
+
+def _misses(repo: Path, run_id: str = RUN) -> list:
+    path = record_dir(repo, run_id) / record_run_own_edit.MISS_FILE
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def test_an_unattributable_edit_of_a_known_run_emits_the_named_miss_line(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([]))
+
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, run_id=RUN)) is None
+
+    assert _journal(repo) == {}
+    [miss] = _misses(repo)
+    assert (miss["miss"], miss["run_id"], miss["path"], miss["agent_id"]) == ("own-edit-miss", RUN, "a.py", "agent1")
+    assert miss["reason"] == "unattributed: run not live"
+
+
+def test_an_ambiguous_edit_names_each_candidate_run(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(
+        run_token, "live_records",
+        lambda root: iter([{"run_id": RUN, "session_id": "S1"}, {"run_id": "runB", "session_id": "S1"}]),
+    )
+    for run in (RUN, "runB"):
+        (record_dir(repo, run)).mkdir(parents=True, exist_ok=True)
+        (record_dir(repo, run) / "manifest.json").write_text(json.dumps({"rows": [{"writes": ["a.py"]}]}), encoding="utf-8")
+
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input)) is None
+
+    assert [m["run_id"] for m in _misses(repo, RUN) + _misses(repo, "runB")] == [RUN, "runB"]
+    assert _journal(repo) == {}
+
+
+def test_a_failing_miss_log_never_raises(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool_input = {"file_path": str(repo / "a.py"), "old_string": "x", "new_string": "y"}
+    monkeypatch.setattr(run_token, "live_records", lambda root: iter([]))
+
+    def boom(*args, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(record_run_own_edit, "open", boom, raising=False)
+    assert record_run_own_edit.check(_payload(repo, "Edit", tool_input, run_id=RUN)) is None
+    assert _misses(repo) == []
 
 
 def test_a_path_outside_the_repo_appends_nothing(repo: Path, tmp_path_factory: pytest.TempPathFactory) -> None:

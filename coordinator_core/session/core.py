@@ -681,7 +681,37 @@ def _win_create_time_epoch(pid_int: int) -> Optional[int]:
         raise _WinLivenessAmbiguous(str(exc)) from exc
 
 
-def stable_pid_alive(pid, stored_lstart: str = "", stored_start_epoch: str = "") -> bool:
+def pid_create_time_snapshot() -> Dict[int, Optional[int]]:
+    """One ``psutil.process_iter`` pass as ``{pid: int create_time | None}``.
+
+    ``None`` marks a process whose create_time was unreadable (AccessDenied):
+    ``stable_pid_alive(snapshot=...)`` fails toward alive on it. A pid absent
+    from the map is dead. Build it per call and discard it; a map kept across
+    calls would hide PID reuse. Raises :class:`MissingPsutilError` when psutil
+    is absent.
+    """
+    _ps = _psutil()
+    if _ps is None:
+        raise MissingPsutilError(
+            "psutil is a required dependency and is not installed in this "
+            "interpreter, but session-liveness (stable_pid_alive) has no "
+            "fallback without it."
+        )
+    snapshot: Dict[int, Optional[int]] = {}
+    for proc in _ps.process_iter(["pid", "create_time"]):
+        info = proc.info
+        created = info.get("create_time")
+        snapshot[int(info["pid"])] = None if created is None else int(created)
+    return snapshot
+
+
+def stable_pid_alive(
+    pid,
+    stored_lstart: str = "",
+    stored_start_epoch: str = "",
+    *,
+    snapshot: Optional[Dict[int, Optional[int]]] = None,
+) -> bool:
     """Port of ``_cs_stable_pid_alive <pid> <stored_lstart> <stored_start_epoch>``.
 
     Returns True (alive, same process) iff:
@@ -702,6 +732,11 @@ def stable_pid_alive(pid, stored_lstart: str = "", stored_start_epoch: str = "")
           reuse the SAME tolerant compare — see the PLATFORM SPLIT note
           below for how that derivation differs by platform. Self-heals on
           the session's next ``init()`` write of ``stable_pid_start_epoch``.
+
+    ``snapshot`` (from :func:`pid_create_time_snapshot`) replaces the per-PID
+    ``psutil.Process`` read: absent pid -> dead, unreadable create_time ->
+    alive, otherwise the same tolerant compare. Ignored on the decimal-epoch
+    (``precise_pid_alive``) branch, which reads the process itself.
 
     This helper is called ONLY from liveness's session-live check. It is
     NOT ``pid_alive`` on the ``pid`` (``$$``) field — that path is
@@ -750,7 +785,14 @@ def stable_pid_alive(pid, stored_lstart: str = "", stored_start_epoch: str = "")
         return precise_pid_alive(pid_int, stored_start_epoch)
 
     try:
-        now_epoch_val = _win_create_time_epoch(pid_int)
+        if snapshot is None:
+            now_epoch_val = _win_create_time_epoch(pid_int)
+        elif pid_int not in snapshot:
+            return False  # absent from the per-call process snapshot -> dead
+        elif snapshot[pid_int] is None:
+            raise _WinLivenessAmbiguous("create_time unreadable in snapshot")
+        else:
+            now_epoch_val = snapshot[pid_int]
     except _WinLivenessAmbiguous:
         # An ambiguous psutil query failure
         # (AccessDenied, ZombieProcess, ...) is NOT the same as

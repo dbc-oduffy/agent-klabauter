@@ -192,3 +192,37 @@ def test_more_named_symbols_than_the_bound_are_truncated(repo: Path) -> None:
     values = xs_scout_values(str(repo), "In pkg/foo.py rename " + ", ".join(syms) + ".")
     assert values is not None
     assert f"{mod.MAX_SYMBOLS} named symbol(s)" in values["premise_evidence"]
+
+
+R66_ASK = (
+    "Retrieval-log rows look wrong when a search comes back with an empty keyed result. "
+    "`_served_row_count` in `pkg/audit.py` has a docstring that says one thing, and the test in "
+    "`pkg/tests/test_audit.py` asserts another. I do not know which is right.\n\n"
+    "Work out what the logged count should be and make the code, its docstring and the test say the same thing."
+)
+
+
+@pytest.fixture()
+def audit_repo(repo: Path) -> Path:
+    (repo / "pkg" / "audit.py").write_text("def _served_row_count(d):\n    return 0\n", encoding="utf-8")
+    (repo / "pkg" / "tests" / "test_audit.py").write_text("def test_it():\n    pass\n", encoding="utf-8")
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=t", "add", ".")
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=t", "commit", "-qm", "audit")
+    return repo
+
+
+def test_a_judgement_ask_for_one_module_plus_its_test_sizes_xs_though_a_path_says_audit(audit_repo: Path) -> None:
+    values = xs_scout_values(str(audit_repo), R66_ASK)
+    assert values is not None and values["tshirt"] == "XS"
+    assert values["writes"] == ["pkg/audit.py", "pkg/tests/test_audit.py"]
+
+
+def test_audit_as_a_prose_word_and_a_two_source_module_ask_with_an_audit_path_stay_none(audit_repo: Path) -> None:
+    assert xs_scout_values(str(audit_repo), R66_ASK + " Also audit the callers.") is None
+    two = R66_ASK + " Also change `pkg/lonely.py`."
+    assert xs_scout_values(str(audit_repo), two) is None
+    assert xs_scout_values(str(audit_repo), "In pkg/foo.py refactor `compute_total`.") is None
+
+
+def test_a_slash_word_without_a_file_extension_is_prose_for_the_broad_wording_check(audit_repo: Path) -> None:
+    assert xs_scout_values(str(audit_repo), R66_ASK + " Do the overhaul/rewrite later.") is None

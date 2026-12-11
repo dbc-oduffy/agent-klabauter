@@ -637,7 +637,13 @@ def _current_agents(
     if group_em_session_id is not None and group_em_session_id != caller_session_id:
         exclude.append(group_em_session_id)
     extra = {} if sessions is None else {"sessions": sessions}
-    return read_pass.live_peers(repo_root, exclude, box_wide, snapshot=snapshot, **extra)
+    peers = read_pass.live_peers(repo_root, exclude, box_wide, snapshot=snapshot, **extra)
+    return [peer for peer in peers if _is_em_row(peer)]
+
+
+def _is_em_row(row: Mapping[str, Any]) -> bool:
+    """True only for a roster row whose ``role`` is ``em``; a missing or other role is never an EM, so it never raises PARKED or GONE."""
+    return row.get("role") == "em"
 
 
 def _watch_key(peer: Mapping[str, Any], local_id: str) -> Optional[str]:
@@ -1443,6 +1449,10 @@ def poll_once(
     }
     if prev_names is not None:
         prev_names = {k: v for k, v in prev_names.items() if not _is_transport_key(k, local_id, v)}
+    if prev_names is not None:
+        non_em = {k for k, v in prev_names.items() if isinstance(v, Mapping) and not v.get("gone_reported") and v.get("role") not in (None, "em")}
+        prev_parked = {k: v for k, v in prev_parked.items() if k not in non_em}
+        prev_names = {k: v for k, v in prev_names.items() if k not in non_em}
     held = _held_boxes(prev_parked, snapshot, local_id)
     ended = read_pass.ended_keys(snapshot)
     ended_workers = read_pass.ended_worker_keys(snapshot)

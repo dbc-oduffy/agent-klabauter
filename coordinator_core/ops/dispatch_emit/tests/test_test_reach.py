@@ -182,3 +182,37 @@ def test_untracked_file_is_not_dirt(repo: Path) -> None:
     reach = tr.reach_paths(repo, [SEED])
     assert "pkg/tests/fixtures/new.json" not in reach
     assert tr.foreign_dirt(repo, ["pkg/tests/fixtures/new.json"], []) == {}
+
+
+@pytest.fixture()
+def consumer_repo(tmp_path: Path) -> Path:
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    _write(tmp_path, "src/pkg/__init__.py", "")
+    _write(tmp_path, "src/pkg/producer_runner.py", "FSYNC = True\n")
+    _write(tmp_path, "src/pkg/other.py", "")
+    _write(tmp_path, "tests/test_producer_runner.py", "")
+    _write(tmp_path, "tests/test_producer_runner_fixture.py", "")
+    _write(tmp_path, "tests/sub/test_producer_runner_deep.py", "")
+    _write(tmp_path, "tests/test_producer_runners.py", "")
+    _write(tmp_path, "tests/test_other_thing.py", "")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    return tmp_path
+
+
+def test_consumer_layout_root_tests_tree_seeds_prefix_named_tests(consumer_repo: Path) -> None:
+    assert tr.seeds_for_landing(consumer_repo, ["src/pkg/producer_runner.py"]) == [
+        "tests/sub/test_producer_runner_deep.py",
+        "tests/test_producer_runner.py",
+        "tests/test_producer_runner_fixture.py",
+    ]
+
+
+def test_consumer_layout_seeding_never_matches_a_longer_stem_or_an_untracked_test(consumer_repo: Path) -> None:
+    _write(consumer_repo, "tests/test_producer_runner_untracked.py", "")
+    seeds = tr.seeds_for_landing(consumer_repo, ["src/pkg/producer_runner.py"])
+    assert "tests/test_producer_runners.py" not in seeds
+    assert "tests/test_producer_runner_untracked.py" not in seeds
+    assert tr.seeds_for_landing(consumer_repo, ["src/pkg/other.py"]) == ["tests/test_other_thing.py"]
+    assert tr.seeds_for_landing(consumer_repo, ["src/pkg/unrelated.py"]) == []

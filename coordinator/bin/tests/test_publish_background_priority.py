@@ -57,6 +57,37 @@ def test_windows_never_enters_background_mode() -> None:
     assert publish._WIN_BELOW_NORMAL_PRIORITY_CLASS == 0x4000
 
 
+def test_windows_lowers_cpu_only_never_io_or_memory_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Very-low I/O priority starved a round to ~2 files/s; the Windows branch sets CPU class alone."""
+    calls = []
+
+    class _Fn:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def __call__(self, *args):
+            calls.append(self.name)
+            return 1
+
+    class _Dll:
+        def __getattr__(self, name: str) -> _Fn:
+            fn = _Fn(name)
+            object.__setattr__(fn, "argtypes", None)
+            object.__setattr__(fn, "restype", None)
+            return fn
+
+    ctypes_stub = types.SimpleNamespace(
+        WinDLL=lambda _n: _Dll(), c_void_p=object, c_uint32=object, c_int=object, c_ulong=lambda v: v,
+        byref=lambda v: v, sizeof=lambda v: 4,
+    )
+    monkeypatch.setitem(sys.modules, "ctypes", ctypes_stub)
+    monkeypatch.setattr(sys, "platform", "win32")
+    publish.lower_process_priority_self()
+    assert "SetPriorityClass" in calls
+    assert "NtSetInformationProcess" not in calls
+    assert "SetProcessInformation" not in calls
+
+
 def test_linux_niceness_and_ioprio_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     nice_calls = []
     libc = _FakeLibc()

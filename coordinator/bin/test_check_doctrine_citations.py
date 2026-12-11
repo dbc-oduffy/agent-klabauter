@@ -7,7 +7,9 @@ pytestmark = pytest.mark.complete
 import contextlib
 import importlib.util
 import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -451,57 +453,119 @@ class ConsumerRootModeTests(unittest.TestCase):
         self.assertNotIn("${CLAUDE_PLUGIN_ROOT}", findings[0])
 
 
-class DefaultTreeResolutionFailureTests(unittest.TestCase):
+@pytest.fixture
+def isolated_registry(tmp_path, monkeypatch):
+    for key in os.environ.copy():
+        if key.startswith("MACHINE_LOCAL_") or key == "CLAUDE_PLUGIN_ROOT":
+            monkeypatch.delenv(key)
+    settings = tmp_path / "settings"
+    registry = settings / "machine-local"
+    registry.mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry))
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    return registry / "registry.toml"
 
-    def setUp(self):
-        self._tmpdir = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmpdir.cleanup)
-        self.fixture = FixtureCorpus(self._tmpdir.name)
-        self._orig_resolver = _module._resolve_repo_path_shortname
-        self.addCleanup(setattr, _module, "_resolve_repo_path_shortname", self._orig_resolver)
 
-    def _fail_every_shortname(self, shortname):
-        return "", f"resolve-repo-path.py exited 1: unregistered shortname '{shortname}'"
+@pytest.mark.parametrize("layout", ["authoring", "flat"])
+def test_cli_resolves_canonical_only_default_trees(tmp_path, isolated_registry, layout):
+    content = tmp_path / "content"
+    payload = content / "coordinator" if layout == "authoring" else content
+    (payload / "agents").mkdir(parents=True)
+    isolated_registry.write_text(
+        f"[repos]\ncontent_root = {json.dumps(content.as_posix())}\n", encoding="utf-8"
+    )
+    targets = {
+        "~/.claude/docs/wiki/outer.md": content / "docs" / "wiki" / "outer.md",
+        "coordinator/docs/wiki/nested.md": payload / "docs" / "wiki" / "nested.md",
+        "${CLAUDE_PLUGIN_ROOT}/docs/wiki/plugin.md": payload / "docs" / "wiki" / "plugin.md",
+    }
+    for target in targets.values():
+        _write(target)
+    corpus = tmp_path / "corpus"
+    _write(corpus / "citations.md", "\n".join(targets) + "\n")
 
-    def test_failed_default_tree_forces_nonzero_even_with_zero_citations(self):
-        _module._resolve_repo_path_shortname = self._fail_every_shortname
-        self.fixture.write_corpus_file("doc.md", "No citations here.\n")
-        code, findings, excluded, unresolved = _module.run(
-            [self.fixture.corpus], {}, use_default_trees=True
+    def check():
+        return subprocess.run(
+            [sys.executable, "-I", "-B", _MODULE_PATH, "--corpus", str(corpus)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=5,
         )
-        self.assertEqual(code, 1)
-        self.assertGreaterEqual(unresolved, 1)
-        self.assertTrue(any("unresolved" in line for line in findings), msg=findings)
 
-    def test_failed_default_tree_names_the_tree_and_surfaces_the_reason(self):
-        _module._resolve_repo_path_shortname = self._fail_every_shortname
-        code, findings, excluded, unresolved = _module.run(
-            [self.fixture.corpus], {}, use_default_trees=True
-        )
-        self.assertTrue(any("content_root" in line for line in findings), msg=findings)
-        self.assertTrue(any("unregistered shortname" in line for line in findings), msg=findings)
+    result = check()
+    assert result.returncode == 0, result.stderr
+    assert "0 default tree(s) unresolved" in result.stderr
+    for citation, target in targets.items():
+        target.unlink()
+        result = check()
+        assert result.returncode == 1, result.stderr
+        assert f"unresolvable citation {citation!r}" in result.stderr
+        assert "1 citation(s) failed" in result.stderr
+        assert "0 default tree(s) unresolved" in result.stderr
+        _write(target)
 
-    def test_tree_override_fills_the_gap_and_suppresses_the_failure(self):
-        _module._resolve_repo_path_shortname = self._fail_every_shortname
-        code, findings, excluded, unresolved = _module.run(
-            [self.fixture.corpus],
-            {
-                "content_root": self.fixture.content_root,
-                "doe_coordinator": self.fixture.doe_coordinator,
-                "plugin_root": self.fixture.doe_coordinator,
-            },
-            use_default_trees=True,
-        )
-        self.assertEqual(unresolved, 0, msg=findings)
 
-    def test_healthy_default_resolution_reports_zero_unresolved(self):
-        _module._resolve_repo_path_shortname = lambda shortname: (self.fixture.content_root, "")
-        self.fixture.write_corpus_file("doc.md", "No citations here.\n")
-        code, findings, excluded, unresolved = _module.run(
-            [self.fixture.corpus], {}, use_default_trees=True
-        )
-        self.assertEqual(code, 0, msg=findings)
-        self.assertEqual(unresolved, 0)
+def test_missing_registry_root_reports_each_unresolved_tree(tmp_path, isolated_registry, capsys):
+    code = _module.main([_MODULE_PATH, "--corpus", str(tmp_path)])
+    assert code == 1
+    stderr = capsys.readouterr().err
+    for name in ("content_root", "doe_coordinator", "plugin_root"):
+        assert f"default tree '{name}' unresolved" in stderr
+    assert "configure repos.content_root" in stderr
+    assert "0 citation(s) failed" in stderr
+    assert "3 default tree(s) unresolved" in stderr
+
+
+def test_missing_payload_keeps_content_root_resolved(tmp_path, isolated_registry, capsys):
+    content = tmp_path / "content"
+    _write(content / "docs" / "wiki" / "outer.md")
+    isolated_registry.write_text(
+        f"[repos]\ncontent_root = {json.dumps(content.as_posix())}\n", encoding="utf-8"
+    )
+    corpus = tmp_path / "corpus"
+    _write(corpus / "citations.md", "~/.claude/docs/wiki/outer.md\n")
+
+    assert _module.main([_MODULE_PATH, "--corpus", str(corpus)]) == 1
+    stderr = capsys.readouterr().err
+    assert "0 citation(s) failed" in stderr
+    assert "2 default tree(s) unresolved" in stderr
+    for name in ("doe_coordinator", "plugin_root"):
+        assert f"default tree '{name}' unresolved" in stderr
+    assert "no coordinator payload directory" in stderr
+
+
+def test_tree_overrides_fill_missing_roots_and_plugin_flag_takes_precedence(
+    tmp_path, isolated_registry, capsys
+):
+    fixture = FixtureCorpus(str(tmp_path))
+    fixture.write_corpus_file(
+        "doc.md", "${CLAUDE_PLUGIN_ROOT}/docs/wiki/only-in-coordinator.md\n"
+    )
+    args = [
+        _MODULE_PATH,
+        "--corpus", fixture.corpus,
+        f"--tree=content_root={fixture.content_root}",
+        f"--tree=doe_coordinator={fixture.doe_coordinator}",
+        f"--tree=plugin_root={fixture.content_root}",
+    ]
+    assert _module.main(args) == 1
+    assert "1 citation(s) failed" in capsys.readouterr().err
+    assert _module.main([*args, f"--plugin-root={fixture.doe_coordinator}"]) == 0
+    assert "0 default tree(s) unresolved" in capsys.readouterr().err
+
+
+def test_installed_flat_plugin_resolves_without_registry(tmp_path, isolated_registry, monkeypatch):
+    plugin = tmp_path / "installed"
+    (plugin / "snippets").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    _write(plugin / "docs" / "wiki" / "plugin.md")
+    corpus = tmp_path / "corpus"
+    _write(corpus / "citations.md", "${CLAUDE_PLUGIN_ROOT}/docs/wiki/plugin.md\n")
+    assert _module.main([_MODULE_PATH, "--corpus", str(corpus)]) == 0
 
 
 class ConfigErrorTests(unittest.TestCase):
@@ -859,42 +923,29 @@ class RepoRelativeNonDocsCitationTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
 
-class InProcessResolveRepoPathTests(unittest.TestCase):
+def test_canonical_root_lookup_spawns_no_processes(tmp_path, isolated_registry):
+    (tmp_path / "coordinator").mkdir()
+    isolated_registry.write_text(
+        f"[repos]\ncontent_root = {json.dumps(tmp_path.as_posix())}\n", encoding="utf-8"
+    )
+    audit_checker = """
+import runpy
+import sys
 
-    def setUp(self):
-        self._tmpdir = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmpdir.cleanup)
-        self.fixture = FixtureCorpus(self._tmpdir.name)
-        self._orig_module = _module._RESOLVE_REPO_PATH_MODULE
-        self.addCleanup(setattr, _module, "_RESOLVE_REPO_PATH_MODULE", self._orig_module)
+def reject_spawn(event, args):
+    if event in {"subprocess.Popen", "os.system", "os.spawn", "os.posix_spawn", "os.exec"}:
+        raise SystemExit(f"checker attempted process creation through {event}")
 
-    def test_no_subprocess_module_imported_by_this_file(self):
-        with open(_MODULE_PATH, "r", encoding="utf-8") as fh:
-            source = fh.read()
-        self.assertNotIn("import subprocess", source)
-
-    def test_loads_resolve_repo_path_module_in_process_not_via_subprocess(self):
-        _module._RESOLVE_REPO_PATH_MODULE = None
-        rrp = _module._load_resolve_repo_path_module()
-        self.assertTrue(hasattr(rrp, "_resolve_registry_value"))
-        self.assertIs(_module._load_resolve_repo_path_module(), rrp)
-
-    def test_unregistered_shortname_still_fails_loud_via_in_process_call(self):
-        _module._RESOLVE_REPO_PATH_MODULE = None
-        rrp = _module._load_resolve_repo_path_module()
-        rrp._resolve_registry_value = lambda key: ""
-        resolved, err = _module._resolve_repo_path_shortname("definitely-unregistered-shortname")
-        self.assertEqual(resolved, "")
-        self.assertTrue(err, msg="a failed resolution must still name a reason")
-
-    def test_healthy_resolution_returns_path_with_no_error(self):
-        _module._RESOLVE_REPO_PATH_MODULE = None
-        rrp = _module._load_resolve_repo_path_module()
-        rrp._resolve_registry_value = lambda key: self.fixture.content_root
-        resolved, err = _module._resolve_repo_path_shortname("coordinator-content-repo")
-        self.assertEqual(resolved, self.fixture.content_root)
-        self.assertEqual(err, "")
-
-
-if __name__ == "__main__":
-    unittest.main()
+sys.addaudithook(reject_spawn)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", audit_checker, _MODULE_PATH, "--corpus", str(tmp_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr

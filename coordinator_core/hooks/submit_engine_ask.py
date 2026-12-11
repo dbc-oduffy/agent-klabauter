@@ -4012,6 +4012,7 @@ def _hand_off_emit(root: Path, params: dict, run_id: str) -> bool:
     from coordinator_core.ops.dispatch_emit import minted_run
 
     script = Path(__file__).resolve().parent.parent / "ops" / "dispatch_emit" / "detached_emit.py"
+    root = Path(os.path.abspath(root))
     try:
         spill = root / "scratch" / "warp" / f"defer-params-{uuid.uuid4().hex[:12]}.json"
         spill.parent.mkdir(parents=True, exist_ok=True)

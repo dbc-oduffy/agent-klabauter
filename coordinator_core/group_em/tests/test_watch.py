@@ -220,7 +220,7 @@ def test_obligation_summary_falls_back_to_next_action() -> None:
 
 
 def _agent(session_id: str = "peer-1", status: str = "idle", cwd=REPO_ROOT, name=None):
-    return {"sessionId": session_id, "status": status, "cwd": cwd, "name": name}
+    return {"sessionId": session_id, "status": status, "cwd": cwd, "name": name, "role": "em"}
 
 
 def test_poll_once_emits_parked_line_on_transition() -> None:
@@ -504,9 +504,9 @@ def test_roster_excludes_both_the_watcher_and_the_group_em() -> None:
     peer, and the Group-EM is the recipient of every line -- neither belongs in
     the watched set."""
     agents = [
-        {"sessionId": "watcher-1", "status": "idle", "cwd": REPO_ROOT},
-        {"sessionId": "group-em-1", "status": "idle", "cwd": REPO_ROOT},
-        {"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT},
+        {"sessionId": "watcher-1", "status": "idle", "cwd": REPO_ROOT, "role": "em"},
+        {"sessionId": "group-em-1", "status": "idle", "cwd": REPO_ROOT, "role": "em"},
+        {"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "role": "em"},
     ]
     with mock.patch.object(watch.read_pass, "fetch_live_agents", return_value=agents):
         peers = watch._current_agents(REPO_ROOT, "watcher-1", "group-em-1")
@@ -522,7 +522,7 @@ def test_cooldown_is_read_off_the_group_ems_send_log_not_the_watchers() -> None:
         seen["caller"] = caller_session_id
         return []
 
-    agents = [{"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT}]
+    agents = [{"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "role": "em"}]
     verdict = {"session_id": "peer-1", "candidate": True, "reason": "turn-ended"}
     with mock.patch.object(
         watch.read_pass, "fetch_live_agents", return_value=agents
@@ -553,7 +553,7 @@ def test_group_em_session_id_defaults_to_the_calling_session() -> None:
         seen["caller"] = caller_session_id
         return []
 
-    agents = [{"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT}]
+    agents = [{"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "role": "em"}]
     verdict = {"session_id": "peer-1", "candidate": True, "reason": "turn-ended"}
     with mock.patch.object(
         watch.read_pass, "fetch_live_agents", return_value=agents
@@ -577,8 +577,8 @@ def test_group_em_session_id_defaults_to_the_calling_session() -> None:
 
 def test_declinations_record_the_gate_that_stopped_each_peer() -> None:
     agents = [
-        {"sessionId": "parked-1", "status": "idle", "cwd": REPO_ROOT},
-        {"sessionId": "busy-1", "status": "busy", "cwd": REPO_ROOT},
+        {"sessionId": "parked-1", "status": "idle", "cwd": REPO_ROOT, "role": "em"},
+        {"sessionId": "busy-1", "status": "busy", "cwd": REPO_ROOT, "role": "em"},
     ]
     verdicts = {
         "parked-1": {"session_id": "parked-1", "candidate": True, "reason": "turn-ended"},
@@ -3086,7 +3086,7 @@ def test_poll_once_box_wide_classifies_each_peer_against_its_own_repo(tmp_path: 
         (d / ".git").mkdir(parents=True)
     (other / "sub").mkdir()
     agents = [
-        {"sessionId": "p1", "cwd": str(other / "sub"), "name": "peer", "status": "idle"},
+        {"sessionId": "p1", "cwd": str(other / "sub"), "name": "peer", "status": "idle", "role": "em"},
     ]
     seen = []
 
@@ -3487,7 +3487,7 @@ def _xbox_snapshot(**boxes):
         box: {
             "reachable": reachable,
             "sessions": [
-                {"session_id": sid, "name": f"n-{sid}", "cwd": "/far", "status": "busy", "address": f"pid-{pid}"}
+                {"session_id": sid, "name": f"n-{sid}", "cwd": "/far", "status": "busy", "address": f"pid-{pid}", "role": "em"}
                 for sid, pid in sessions
             ],
         }
@@ -4105,7 +4105,7 @@ def test_a_partial_departure_beside_a_live_peer_still_reports_gone() -> None:
 
 
 def test_a_prior_bare_key_read_back_as_local_box_colon_session_emits_no_gone() -> None:
-    reread = {"sessionId": "s1", "status": "idle", "cwd": REPO_ROOT, "name": "n", "box_id": "alias", "peerKey": f"{_LOCAL}:s1"}
+    reread = {"sessionId": "s1", "status": "idle", "cwd": REPO_ROOT, "name": "n", "role": "em", "box_id": "alias", "peerKey": f"{_LOCAL}:s1"}
     (parked, _d, _n, _io), emitted = _local_poll(
         {"s1": False}, [reread], prev_names={"s1": {"name": "n", "last_seen": 1.0, "absent_ticks": 1}}
     )
@@ -4368,3 +4368,46 @@ def test_gone_line_omits_a_name_a_live_session_still_bears(_transcript_roots) ->
     )
     assert len(emitted) == 1
     assert emitted[0].startswith("GONE session=gone-1 ") and "shared-name" not in emitted[0]
+
+
+def _watch_one(agents, prev_parked, prev_names=None):
+    emitted: list[str] = []
+    with mock.patch.object(watch.read_pass, "fetch_live_agents", return_value=agents), mock.patch.object(
+        watch.read_pass, "classify_peer", return_value={"candidate": True, "reason": "turn-ended"}
+    ), mock.patch.object(watch, "_cooldown_active", return_value=False), mock.patch.object(
+        watch, "_stamped_age_seconds", return_value=42.0
+    ), mock.patch.object(watch, "_transcript_idle_seconds", return_value=None), mock.patch.object(
+        watch.obligations, "for_peer", return_value=None
+    ):
+        watch.poll_once(
+            REPO_ROOT, "caller-1", prev_parked=prev_parked, prev_names=prev_names,
+            now=datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc), emit=emitted.append,
+        )
+    return emitted
+
+
+@pytest.mark.parametrize("role", [None, "worker", "worker_leg", "subagent", "reviewer", "unknown"])
+def test_a_non_em_peer_raises_no_parked_event(role) -> None:
+    row = {"sessionId": "judge-1", "status": "idle", "cwd": REPO_ROOT, "name": "judge-cwd-21"}
+    if role:
+        row["role"] = role
+    assert _watch_one([row], {"judge-1": False}) == []
+
+
+def test_an_em_peer_still_raises_parked() -> None:
+    assert any(line.startswith("PARKED") for line in _watch_one([_agent("em-1")], {"em-1": False}))
+
+
+@pytest.mark.parametrize("role", ["worker", "unknown", "subagent"])
+def test_a_non_em_peer_departing_raises_no_gone(role) -> None:
+    note = {"name": "judge", "last_seen": 1.0, "absent_ticks": 1}
+    if role:
+        note["role"] = role
+    lines = _watch_one([_agent("peer-1")], {"peer-1": False, "judge-1": False}, {"judge-1": note})
+    assert not any("judge-1" in line for line in lines)
+
+
+def test_an_em_peer_departing_still_raises_gone() -> None:
+    note = {"name": "em", "last_seen": 1.0, "absent_ticks": 1, "role": "em"}
+    lines = _watch_one([_agent("peer-1")], {"peer-1": False, "em-9": False}, {"em-9": note})
+    assert any(line.startswith("GONE") and "em-9" in line for line in lines)

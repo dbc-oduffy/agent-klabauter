@@ -108,7 +108,7 @@ def test_a_judge_handed_no_report_is_told_not_to_return_requirement_scope_undecl
     assert "never return REQUIREMENT_SCOPE_UNDECLARED" in script
 
 
-@pytest.mark.parametrize("red", ["SCOPE_SMALLER_THAN_REQUIREMENT", "REQUIREMENT_SCOPE_UNDECLARED", "UNCHECKABLE"])
+@pytest.mark.parametrize("red", ["SCOPE_SMALLER_THAN_REQUIREMENT", "REQUIREMENT_SCOPE_UNDECLARED"])
 def test_a_met_over_a_red_judge_coverage_is_recorded_not_met_by_both_record_paths(tmp_path, red):
     root = _repo(tmp_path, ["tools"])
     criterion = {"status": "met", "observation": "ok", "coverage": {"verdict": red}}
@@ -123,6 +123,20 @@ def test_a_met_over_a_red_judge_coverage_is_recorded_not_met_by_both_record_path
         recorded = _frontmatter(rel, root)["criterion"]
         assert recorded["status"] == "not_met"
         assert red in recorded["observation"]
+
+
+def test_a_met_over_an_uncheckable_judge_coverage_is_recorded_met_by_both_record_paths(tmp_path):
+    root = _repo(tmp_path, ["tools"])
+    criterion = {"status": "met", "observation": "ok", "coverage": {"verdict": "UNCHECKABLE"}}
+    rejudge = rd.record_criterion_rejudge(
+        repo_root=root, plan_id="pln-x", head_sha="b" * 40, criterion=criterion, plan_path=_PLAN_REL,
+    )
+    delivery = rd.record_delivery_verdict(
+        repo_root=root, supersedes="docs/runs/x.md", plan_id="pln-x", head_sha="b" * 40, verdict="PASS",
+        unbacked=[], criterion=criterion, plan_path=_PLAN_REL,
+    )
+    for rel in (rejudge, delivery):
+        assert _frontmatter(rel, root)["criterion"]["status"] == "met"
 
 
 def test_a_met_with_no_coverage_field_is_still_not_met_when_the_recomputed_report_is_red(tmp_path):

@@ -112,6 +112,27 @@ def test_a_receiver_that_the_destination_does_not_hold_is_refused_and_logged(fac
     assert any(a[0] == "TRANSPORT-RECEIVER-REFUSED" for a in logged)
 
 
+def test_a_forwarded_reply_is_logged_so_the_sender_can_confirm_it(face) -> None:
+    r, sent, socks = face
+    logged = []
+    r.log = lambda *a: logged.append(a)
+    run(r.handle_transport_inbound("t", _inbound(socks, "group-em-c1", "granted")))
+    assert [a for a in logged if a[0] == "TRANSPORT-RETURNED"] == [
+        ("TRANSPORT-RETURNED", "t", "group-em-c1", "->", "example-stats-repo-0d", "endpoint", socks["example-stats-repo-0d"])]
+
+
+def test_a_failed_return_is_not_logged_as_returned(face, monkeypatch: pytest.MonkeyPatch) -> None:
+    r, sent, socks = face
+    logged = []
+    r.log = lambda *a: logged.append(a)
+
+    async def refuse(peer, endpoint, frame) -> None:
+        raise FileNotFoundError(endpoint)
+    monkeypatch.setattr(r, "_deliver_as_peer", refuse)
+    run(r.handle_transport_inbound("t", _inbound(socks, "group-em-c1", "granted")))
+    assert [a[0] for a in logged if a[0].startswith("TRANSPORT-RETURN")] == ["TRANSPORT-RETURN-FAILED"]
+
+
 def test_contract_round_trips_to_name_and_role_matching() -> None:
     f = pc.build_frame("/s", "me", "hi", to_name="group-em-c1")
     assert pc.intended_receiver(f) == "group-em-c1"

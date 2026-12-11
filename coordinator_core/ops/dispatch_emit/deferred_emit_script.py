@@ -5,6 +5,7 @@ Shared by the submit hook (a premint deferral, an emit that outran its budget, a
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from pathlib import Path
@@ -680,6 +681,9 @@ def write_deferred_script(root: Path, params: dict, *, branch: Optional[str] = N
     branch = _deferral_branch(params, branch)
     if branch not in BRANCH_DESCRIPTIONS:
         raise ValueError(f"unknown deferral branch {branch!r}")
+
+    # Trap: the relay runs from another cwd, so a cwd-relative root bakes a relative params path into its argv.
+    root = Path(os.path.abspath(root))
 
     from coordinator_core.ops.dispatch_emit import minted_run
     from coordinator_core.ops.dispatch_emit.fan_launcher import (

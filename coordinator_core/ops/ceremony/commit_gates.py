@@ -1434,6 +1434,59 @@ def _mask_declared_source_roots(text: str, roots: Sequence[str]) -> str:
     return text
 
 
+def merge_parent_identical_paths(
+    worktree_root: Union[str, Path],
+    paths: Sequence[str],
+    read_source: Callable[[str], Optional[bytes]],
+) -> Set[str]:
+    """The members of `paths` whose landed blob oid equals the blob at HEAD or at any parent named in MERGE_HEAD.
+
+    MERGE_HEAD holds one sha per line (an octopus merge holds several). Empty when no MERGE_HEAD is live or any parent read fails (the gates then judge every path). Oid
+    identity only, at any size; the landed bytes are hashed solely for a path a parent also holds."""
+    import hashlib
+
+    from coordinator_core.git.git_dir import resolve_git_dir
+    from coordinator_core.git.git_state import read_commit
+
+    try:
+        merge_file = resolve_git_dir(worktree_root) / "MERGE_HEAD"
+        if not merge_file.is_file():
+            return set()
+        merge_shas = merge_file.read_text(encoding="utf-8").split()
+        if not merge_shas:
+            return set()
+        merge_commits = []
+        for sha in merge_shas:
+            commit = read_commit(worktree_root, sha)
+            if commit is None:
+                return set()
+            merge_commits.append(commit)
+        by_norm = {_norm(p): p for p in paths if p}
+        rels = sorted(by_norm)
+        parent_oids: Dict[str, Set[str]] = {}
+        for rel, entry in head_blobs(worktree_root, rels).items():
+            parent_oids.setdefault(rel, set()).add(entry[1])
+        for merge_commit in merge_commits:
+            spine = read_tree_spine(worktree_root, rels, root_tree_sha=merge_commit.tree)
+            if spine is None:
+                continue
+            for rel in rels:
+                head_dir, _, name = rel.rpartition("/")
+                entry = spine.get(head_dir, {}).get(name)
+                if entry is not None and entry[0] != 0o40000:
+                    parent_oids.setdefault(rel, set()).add(entry[1])
+        identical: Set[str] = set()
+        for rel, oids in parent_oids.items():
+            data = read_source(by_norm[rel])
+            if data is None:
+                continue
+            if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() in oids:
+                identical.add(by_norm[rel])
+        return identical
+    except Exception:  # noqa: BLE001 -- an unreadable parent exempts nothing
+        return set()
+
+
 def abs_path_citation_gate(
     worktree_root: Union[str, Path],
     gate_paths: Sequence[str],
@@ -1442,8 +1495,12 @@ def abs_path_citation_gate(
     """Refuse a commit whose landed plan, brief or sizing blob ADDS an absolute machine path over its HEAD blob.
 
     Filter-first on path, then on a cheap substring pre-scan of the landed text; HEAD is read only for a
-    path that passes both. In-process: `new_violations` over `read_source` and the HEAD tree, no spawn."""
+    path that passes both. On a merge commit a path whose blob is identical to a parent's is not judged.
+    In-process: `new_violations` over `read_source` and the HEAD tree, no spawn."""
     candidates = [p for p in gate_paths if _is_abs_path_gated(p)]
+    if candidates:
+        unchanged = merge_parent_identical_paths(worktree_root, candidates, read_source)
+        candidates = [p for p in candidates if p not in unchanged]
     if not candidates:
         return GateOutcome(passed=True, skipped=True, diagnostics=[])
     hot: List[Tuple[str, str]] = []

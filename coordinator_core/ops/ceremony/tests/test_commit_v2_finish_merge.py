@@ -61,6 +61,111 @@ def merging(tmp_path):
     return r
 
 
+_BIG = b"withheld orphan-run line\n" * 150_000
+_WITHHELD = "state/warp/w1/withheld-blobs/9a5db7dbcc.txt"
+_EVICTED = "state/warp/w1/evicted.json"
+
+
+def _merge_of(tmp_path: Path, theirs: dict, mine: dict | None = None) -> Path:
+    """A repo mid-merge: `shared.txt` conflicts; `theirs` files arrive from MERGE_HEAD, `mine` ones sit at HEAD."""
+    r = tmp_path / "wm"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "base")
+    _git(r, "config", "user.email", "t@local")
+    _git(r, "config", "user.name", "t")
+    _git(r, "config", "core.autocrlf", "false")
+    _w(r, "shared.txt", "base\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "seed")
+
+    def put(files: dict) -> None:
+        for rel, data in files.items():
+            (r / rel).parent.mkdir(parents=True, exist_ok=True)
+            (r / rel).write_bytes(data)
+
+    _git(r, "checkout", "-q", "-b", "other")
+    _w(r, "shared.txt", "other\n")
+    put(theirs)
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "other side")
+    _git(r, "checkout", "-q", "base")
+    _w(r, "shared.txt", "mine\n")
+    put(mine or {})
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "my side")
+    _git(r, "merge", "other", check=False)
+    assert (r / ".git" / "MERGE_HEAD").exists()
+    _w(r, "shared.txt", "resolved\n")
+    return r
+
+
+@pytest.mark.parametrize("side", ["theirs", "mine"])
+def test_parent_identical_oversize_withheld_blob_lands_with_the_parent_oid(tmp_path, side):
+    evicted = {_EVICTED: b'{"evicted": ["' + _WITHHELD.encode() + b'"]}\n'}
+    if side == "theirs":
+        r = _merge_of(tmp_path, {_WITHHELD: _BIG, **evicted})
+    else:
+        r = _merge_of(tmp_path, {_WITHHELD: _BIG + b"their edit\n", **evicted}, {_WITHHELD: _BIG})
+        (r / _WITHHELD).write_bytes(_BIG)
+    parent_oid = _git(r, "rev-parse", ("MERGE_HEAD:" if side == "theirs" else "HEAD:") + _WITHHELD)
+
+    reply = _call(r, {"paths": ["shared.txt", _WITHHELD, _EVICTED], "message": "merge other\n",
+                      "session_id": _SID, "finish_merge": True})
+
+    assert reply["committed"] is True, reply
+    assert len(_parents(r)) == 2
+    assert _git(r, "rev-parse", "HEAD:" + _WITHHELD) == parent_oid
+    assert (r / _WITHHELD).read_bytes() == _BIG
+    assert _git(r, "show", "HEAD:" + _EVICTED) == (r / _EVICTED).read_text(encoding="utf-8").strip()
+
+
+def test_authored_oversize_state_blob_on_a_merge_is_still_refused(tmp_path):
+    r = _merge_of(tmp_path, {_WITHHELD: _BIG})
+    (r / _WITHHELD).write_bytes(_BIG + b"authored resolution\n")
+    (r / "state/warp/w1/authored.txt").write_bytes(_BIG)
+    before = _git(r, "rev-parse", "HEAD")
+
+    for rel in (_WITHHELD, "state/warp/w1/authored.txt"):
+        reply = _call(r, {"paths": ["shared.txt", rel], "message": "merge other\n",
+                          "session_id": _SID, "finish_merge": True})
+        assert reply["committed"] is False
+        assert "state_blob_gate" in reply["error"] and rel in reply["error"]
+    assert _git(r, "rev-parse", "HEAD") == before
+    assert (r / ".git" / "MERGE_HEAD").exists()
+
+
+def test_a_merge_of_several_hundred_resolved_paths_finishes(tmp_path):
+    theirs = {f"state/warp/w2/items/i{n:03}.json": b'{"n": %d}\n' % n for n in range(320)}
+    theirs[_WITHHELD] = _BIG
+    r = _merge_of(tmp_path, theirs)
+    oid = _git(r, "rev-parse", "MERGE_HEAD:" + _WITHHELD)
+
+    reply = _call(r, {"paths": ["shared.txt", *theirs], "message": "merge other\n",
+                      "session_id": _SID, "finish_merge": True})
+
+    assert reply["committed"] is True, reply
+    assert len(_parents(r)) == 2
+    assert _git(r, "rev-parse", "HEAD:" + _WITHHELD) == oid
+
+
+def test_oversize_state_blob_on_a_non_merge_commit_is_still_refused(tmp_path):
+    r = tmp_path / "plain"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "base")
+    _git(r, "config", "user.email", "t@local")
+    _git(r, "config", "user.name", "t")
+    _w(r, "a.txt", "a\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "seed")
+    (r / _WITHHELD).parent.mkdir(parents=True)
+    (r / _WITHHELD).write_bytes(_BIG)
+
+    reply = _call(r, {"paths": [_WITHHELD], "message": "add\n", "session_id": _SID})
+
+    assert reply["committed"] is False
+    assert "state_blob_gate" in reply["error"]
+
+
 def _parents(repo: Path) -> list:
     raw = _git(repo, "cat-file", "-p", "HEAD")
     return [ln.split()[1] for ln in raw.splitlines() if ln.startswith("parent ")]
@@ -299,3 +404,46 @@ def test_finish_merge_lands_a_gate_relevant_undeclared_side_path_as_git_resolved
     assert reply["committed"] is True, reply
     assert len(_parents(r)) == 2
     assert _git(r, "show", "HEAD:theirs.py") + "\n" == leak
+
+
+def _octopus(tmp_path: Path) -> Path:
+    """HEAD plus two side commits; MERGE_HEAD is written with both side shas, one per line."""
+    r = tmp_path / "oct"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "base")
+    _git(r, "config", "user.email", "t@local")
+    _git(r, "config", "user.name", "t")
+    _git(r, "config", "core.autocrlf", "false")
+    _w(r, "seed.txt", "base\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "seed")
+    shas = []
+    for n in ("one", "two"):
+        _git(r, "checkout", "-q", "-b", n, "base")
+        _w(r, n + ".txt", n + " content\n")
+        _git(r, "add", ".")
+        _git(r, "commit", "-q", "-m", n)
+        shas.append(_git(r, "rev-parse", "HEAD"))
+    _git(r, "checkout", "-q", "base")
+    (r / ".git" / "MERGE_HEAD").write_text("\n".join(shas) + "\n", encoding="utf-8")
+    return r
+
+
+def _identical(r: Path, paths: list) -> set:
+    from coordinator_core.ops.ceremony.commit_gates import merge_parent_identical_paths
+
+    return merge_parent_identical_paths(r, paths, lambda p: (r / p).read_bytes() if (r / p).is_file() else None)
+
+
+def test_octopus_later_parent_blob_is_exempt(tmp_path):
+    r = _octopus(tmp_path)
+    _w(r, "one.txt", "one content\n")
+    _w(r, "two.txt", "two content\n")
+    assert _identical(r, ["one.txt", "two.txt"]) == {"one.txt", "two.txt"}
+
+
+def test_octopus_authored_blob_is_not_exempt(tmp_path):
+    r = _octopus(tmp_path)
+    _w(r, "one.txt", "one content\n")
+    _w(r, "two.txt", "authored resolution\n")
+    assert _identical(r, ["one.txt", "two.txt"]) == {"one.txt"}

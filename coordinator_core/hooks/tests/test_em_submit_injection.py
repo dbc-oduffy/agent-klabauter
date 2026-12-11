@@ -136,9 +136,31 @@ def test_first_probe_advises_once_then_silent(env):
 
 def test_workflow_submit_marks_submitted_then_probe_silent(env):
     run(env.prompt())
-    assert run(env.tool("Workflow", {"name": "coordinator:engine-ask"})) == {}
+    out = run(env.tool("Workflow", {"name": "coordinator:engine-ask"}))
+    assert "wait for the completion notice" in ctx(out) and "git show --stat" in ctx(out)
+    assert len(ctx(out).splitlines()) == 1
+    _assert_no_deny(out)
     assert json.loads((env.state.parent / inj.MARKER_NAME).read_text())["submitted"] is True
     assert run(env.tool("Read", {"file_path": "calc.py"})) == {}
+
+
+def test_workflow_submit_advises_after_a_probe_advisory(env):
+    run(env.prompt())
+    run(env.tool("Read", {}))
+    out = run(env.tool("Workflow", {"name": "coordinator:engine-ask"}))
+    assert "git show --stat" in ctx(out)
+
+
+def test_attended_workflow_submit_gets_no_advisory(env):
+    p = env.tool("Workflow", {"name": "coordinator:engine-ask"})
+    p["env"] = {"COORDINATOR_JOB_MODE": "interactive"}
+    assert run(p) == {}
+
+
+def test_non_em_role_workflow_submit_gets_no_advisory(env):
+    p = env.tool("Workflow", {"name": "coordinator:engine-ask"})
+    p["env"] = {"COORDINATOR_JOB_MODE": "unattended", "COORDINATOR_AGENT_ROLE": "executor"}
+    assert run(p) == {}
 
 
 def test_non_submit_workflow_does_not_mark(env):

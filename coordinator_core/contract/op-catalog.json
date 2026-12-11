@@ -6868,6 +6868,28 @@
       "timeout_s": 30.0
     },
     {
+      "description": "JSON-RPC \"reconcile.bind_conflict_paths\": param `repo_root` (required).\n\nReturns {\"outcome\": \"RECONCILE-CONFLICT-OPEN\", \"merge_head\", \"paths\", \"manifest_path\", \"bound\": True}\nafter writing the manifest, or {\"outcome\": <RECONCILE-BIND-* refusal>, \"bound\": False, \"reason\"}\nwith nothing written when the checkout is outside the scratch root, holds no live MERGE_HEAD, or\nhas no unmerged path.",
+      "module": "coordinator_core.ops.reconcile_bind_conflict_paths",
+      "name": "reconcile.bind_conflict_paths",
+      "op_class": "mutating",
+      "params_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "repo_root": {
+            "description": "The isolated checkout holding the open merge; must lie under paths.scratch_root.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo_root"
+        ],
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"reconcile.bind_conflict_paths\": param `repo_root` (required).",
+      "timeout_s": 30.0
+    },
+    {
       "description": "COMPUTE_ONLY: enumerate work-state artifacts by ``origin_plan_id``.\n\nParams:\n    origin_plan_id: str (required) — equality-matched against each\n                    record's ``origin_plan_id`` frontmatter field.\n\nReturns:\n    ``{\"origin_plan_id\": <str>, \"artifacts\": [{\"path\", \"kind\", \"status\"}, ...]}``\n\nWorktree resolution mirrors ``records.query``/``records.history``:\n    repo_root provided -> main_worktree_root(repo_root) -> worktree_root\n    repo_root absent   -> well-formed empty artifacts list, no raise\n                          (an unknown worktree is not a 500 — same\n                          contract records.query documents for itself).\n\nRaises ``ValueError`` when ``origin_plan_id`` is missing/empty — an\nunfiltered \"every artifact in the repo\" union is never a useful silent\ndefault for a by-ID lookup, unlike records.query's own type-required\nguard this mirrors in spirit.",
       "module": "coordinator_core.ops.campaign_enumerate",
       "name": "records.by_origin_plan",

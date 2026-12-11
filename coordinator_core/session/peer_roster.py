@@ -26,13 +26,16 @@ Negative-spec (Anti-scope, same handoff):
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
 import json
 import os
 import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Set
 
 from coordinator_core._settings_home import settings_home
 from coordinator_core.session import harness_registry
@@ -439,11 +442,59 @@ def _worker_rows(
     return rows
 
 
+class _LivenessSnapshot:
+    """A lazily taken `core.pid_create_time_snapshot()`, shared by one roster call."""
+
+    def __init__(self) -> None:
+        self._taken = False
+        self._map: Optional[Dict[int, Optional[int]]] = None
+
+    def get(self) -> Optional[Dict[int, Optional[int]]]:
+        if not self._taken:
+            from coordinator_core.session import core
+
+            self._taken = True
+            try:
+                self._map = core.pid_create_time_snapshot()
+            except core.MissingPsutilError:
+                raise
+            except Exception:
+                self._map = None
+        return self._map
+
+
+_ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[_LivenessSnapshot]] = contextvars.ContextVar(
+    "peer_roster_liveness_snapshot", default=None
+)
+
+
+@contextlib.contextmanager
+def _liveness_snapshot() -> Iterator[None]:
+    """One process enumeration shared by every `_process_alive` inside the block.
+
+    Re-entrant: an inner block reuses the outer snapshot. Discarded on exit, never kept across calls.
+    """
+    if _ACTIVE_SNAPSHOT.get() is not None:
+        yield
+        return
+    token = _ACTIVE_SNAPSHOT.set(_LivenessSnapshot())
+    try:
+        yield
+    finally:
+        _ACTIVE_SNAPSHOT.reset(token)
+
+
 def _process_alive(pid: int, start_epoch: float) -> bool:
-    """True iff `pid` is a live process born at `start_epoch`; in-process, no spawn."""
+    """True iff `pid` is a live process born at `start_epoch`; in-process, no spawn.
+
+    Inside `_liveness_snapshot()` the check reads the shared pid->create_time map; outside it,
+    or when the enumeration itself failed, it reads the one pid directly.
+    """
     from coordinator_core.session import core
 
-    return core.stable_pid_alive(pid, "", str(int(round(start_epoch))))
+    active = _ACTIVE_SNAPSHOT.get()
+    snapshot = active.get() if active is not None else None
+    return core.stable_pid_alive(pid, "", str(int(round(start_epoch))), snapshot=snapshot)
 
 
 def _normalize_path(path: str) -> str:
@@ -458,6 +509,18 @@ def _cwd_within_repo(cwd: Optional[str], repo_root: str) -> bool:
     return norm_cwd == norm_root or norm_cwd.startswith(norm_root + os.sep)
 
 
+def _with_liveness_snapshot(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run `fn` inside one `_liveness_snapshot()` block."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with _liveness_snapshot():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_with_liveness_snapshot
 def build_roster(
     repo_root: Optional[str] = None,
     *,

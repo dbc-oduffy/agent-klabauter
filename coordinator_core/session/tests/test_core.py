@@ -569,6 +569,49 @@ def test_win_create_time_epoch_missing_psutil_raises_loud(monkeypatch):
         core._win_create_time_epoch(os.getpid())
 
 
+class _SnapProc:
+    def __init__(self, pid, create_time):
+        self.info = {"pid": pid, "create_time": create_time}
+
+
+class _SnapPsutil:
+    def __init__(self, table):
+        self.table = table
+        self.iter_calls = 0
+
+    def process_iter(self, attrs=None):
+        self.iter_calls += 1
+        return [_SnapProc(pid, born) for pid, born in self.table.items()]
+
+    def Process(self, pid):  # noqa: N802
+        raise AssertionError("per-PID psutil.Process constructed")
+
+
+def test_pid_create_time_snapshot_maps_pid_to_int_epoch_and_marks_unreadable(monkeypatch):
+    fake = _SnapPsutil({10: 1000.9, 20: None})
+    monkeypatch.setattr(core, "psutil", fake)
+    assert core.pid_create_time_snapshot() == {10: 1000, 20: None}
+    assert fake.iter_calls == 1
+
+
+def test_pid_create_time_snapshot_missing_psutil_raises_loud(monkeypatch):
+    monkeypatch.setattr(core, "psutil", None)
+    with pytest.raises(core.MissingPsutilError):
+        core.pid_create_time_snapshot()
+
+
+def test_stable_pid_alive_with_snapshot_matches_within_tolerance_and_never_builds_process(monkeypatch):
+    monkeypatch.setattr(core, "psutil", _SnapPsutil({}))
+    snap = {10: 1000, 20: 5000, 30: None}
+    assert core.stable_pid_alive(10, "", "1001", snapshot=snap) is True  # within tolerance
+    assert core.stable_pid_alive(10, "", "1002", snapshot=snap) is True
+    assert core.stable_pid_alive(10, "", "1003", snapshot=snap) is False  # outside tolerance
+    assert core.stable_pid_alive(20, "", "1000", snapshot=snap) is False  # recycled PID
+    assert core.stable_pid_alive(99, "", "1000", snapshot=snap) is False  # absent -> dead
+    assert core.stable_pid_alive(30, "", "1000", snapshot=snap) is True  # unreadable -> fail toward alive
+    assert core.stable_pid_alive(10, "", "garbage", snapshot=snap) is False  # corrupt stored epoch
+
+
 def test_stable_pid_alive_windows_missing_psutil_raises_loud(monkeypatch):
     """End-to-end: stable_pid_alive on simulated Windows with psutil absent
     must propagate MissingPsutilError rather than silently reporting the

@@ -810,22 +810,14 @@ def _archived_weeks(repo_root: Optional[str]) -> list[str]:
         return []
 
 
-#: One `backfill_scan.scan` per `brief()` call, shared by the missed-week derivation and the
-#: catch-up lead; keyed by repo root, cleared when `brief()` returns.
-_GAP_SCAN_MEMO: dict[str, Any] = {}
-
-
-def _gap_scan(repo_root: Optional[str]) -> Any:
-    """The daily gap scan for `repo_root` (memoised per brief call), or `None` when it cannot run."""
+def _gap_scan(repo_root: Optional[str], today: date) -> Optional[backfill_scan.GapScan]:
+    """The daily gap scan for the brief's date, or `None` when it cannot run."""
     if not repo_root:
         return None
-    key = str(repo_root)
-    if key not in _GAP_SCAN_MEMO:
-        try:
-            _GAP_SCAN_MEMO[key] = backfill_scan.scan(key)
-        except Exception:  # noqa: BLE001 - a missed-week source must not fail the brief
-            _GAP_SCAN_MEMO[key] = None
-    return _GAP_SCAN_MEMO[key]
+    try:
+        return backfill_scan.scan(str(repo_root), today=today.isoformat())
+    except Exception:  # noqa: BLE001 - a missed-week source must not fail the brief
+        return None
 
 
 def _has_week_summary(repo_root: Optional[str], week_start: str) -> bool:
@@ -836,9 +828,8 @@ def _has_week_summary(repo_root: Optional[str], week_start: str) -> bool:
     ).is_file()
 
 
-def _gap_days(repo_root: Optional[str]) -> list[date]:
+def _gap_days(result: Optional[backfill_scan.GapScan]) -> list[date]:
     """Days the daily gap scan reports (rows plus `older_gaps`), oldest first."""
-    result = _gap_scan(repo_root)
     if result is None:
         return []
     days: set[date] = set()
@@ -864,6 +855,7 @@ def _gap_weeks(repo_root: Optional[str], days: list[date], chain: date, today: d
 def _resolve_week_period(
     repo_root: Optional[str],
     now_local: datetime,
+    gap_scan: Optional[backfill_scan.GapScan],
     *,
     catch_up: bool,
     conclude: bool,
@@ -875,7 +867,7 @@ def _resolve_week_period(
     keeps the full concluding ceremony."""
     anchor = _read_week_anchor(repo_root)
     explicit = "catch_up" if catch_up else "conclude" if conclude else None
-    days = _gap_days(repo_root)
+    days = _gap_days(gap_scan)
     if anchor is None and explicit is None and not days:
         return (
             PeriodMode(
@@ -917,12 +909,15 @@ def _resolve_week_period(
     return replace(period, missed=tuple(sorted(missed))), anchor
 
 
-def _daily_gap_summary(repo_root: Optional[str]) -> str:
+def _daily_gap_summary(result: Optional[backfill_scan.GapScan]) -> str:
     """The daily backfill-scan's uncovered-day count for a catch-up lead; empty when the scan cannot run."""
-    result = _gap_scan(repo_root)
     if result is None:
         return ""
-    older = f" plus {len(result.older_gaps)} older" if result.older_gaps else ""
+    older = ""
+    if result.older_gaps:
+        first, last = result.older_gaps[0], result.older_gaps[-1]
+        dates = first if first == last else f"{first}..{last}"
+        older = f" plus {len(result.older_gaps)} older ({dates})"
     return f" Daily backfill-scan gaps: {len(result.rows)} day(s){older}."
 
 
@@ -937,16 +932,7 @@ def _catch_up_narration_lead(period: PeriodMode) -> str:
     return lead
 
 
-def brief(**kwargs: Any) -> tuple[int, dict[str, Any]]:
-    """Build the workweek-complete brief envelope; the gap-scan memo never outlives the call."""
-    _GAP_SCAN_MEMO.clear()
-    try:
-        return _brief(**kwargs)
-    finally:
-        _GAP_SCAN_MEMO.clear()
-
-
-def _brief(
+def brief(
     *,
     decisions: Optional[dict[str, Any]] = None,
     env: Optional[dict[str, str]] = None,
@@ -955,6 +941,7 @@ def _brief(
     now_local: Optional[datetime] = None,
     no_push: bool = False,
 ) -> tuple[int, dict[str, Any]]:
+    """Build the workweek-complete brief envelope."""
     conflict = period_flag_error(catch_up=catch_up, conclude=conclude)
     if conflict is not None:
         return int(WorkweekExitCode.USAGE), {"error": conflict}
@@ -964,9 +951,12 @@ def _brief(
         return int(WorkweekExitCode.TRANSPORT_FAIL), {"error": str(exc)}
 
     inputs = compute_brief_inputs()
+    now = now_local if now_local is not None else local_now()
+    gap_scan = _gap_scan(inputs.repo_root, now.date())
     period, week_anchor = _resolve_week_period(
         inputs.repo_root,
-        now_local if now_local is not None else local_now(),
+        now,
+        gap_scan,
         catch_up=catch_up,
         conclude=conclude,
     )
@@ -1003,7 +993,7 @@ def _brief(
         narration = f"{narration} {reported_narration}"
     if in_catch_up:
         narration = (
-            f"{_catch_up_narration_lead(period)}{_daily_gap_summary(inputs.repo_root)} {narration}"
+            f"{_catch_up_narration_lead(period)}{_daily_gap_summary(gap_scan)} {narration}"
         )
 
     envelope = build_envelope(

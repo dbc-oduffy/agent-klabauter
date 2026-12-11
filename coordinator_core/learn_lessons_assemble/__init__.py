@@ -144,13 +144,11 @@ def _excerpt(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _phrase_overlap_candidates(
+def _window_hits_scalar(
     lines: list[str], incoming_ngrams: set[tuple[str, ...]]
-) -> list[dict[str, Any]]:
-    if not incoming_ngrams:
-        return []
-
-    hits: dict[int, int] = {}  # 1-indexed window-start line -> shared count
+) -> dict[int, int]:
+    """Reference oracle: re-tokenizes every overlapping window."""
+    hits: dict[int, int] = {}
     for start in range(len(lines)):
         window = lines[start : start + _WINDOW_LINES]
         window_tokens = _tokenize(" ".join(window))
@@ -158,6 +156,47 @@ def _phrase_overlap_candidates(
         shared = incoming_ngrams & window_ngrams
         if len(shared) >= _MIN_SHARED_NGRAMS:
             hits[start + 1] = len(shared)
+    return hits
+
+
+def _window_hits(
+    lines: list[str], incoming_ngrams: set[tuple[str, ...]]
+) -> dict[int, int]:
+    """invariant: equals `_window_hits_scalar`; a token never spans lines, so an
+    n-gram spanning lines lo..hi lies in exactly the windows starting at
+    max(0, hi - _WINDOW_LINES + 1)..lo."""
+    flat: list[str] = []
+    token_line: list[int] = []
+    for idx, line in enumerate(lines):
+        for token in _tokenize(line):
+            flat.append(token)
+            token_line.append(idx)
+
+    n = _PHRASE_NGRAM_SIZE
+    per_start: dict[int, set[tuple[str, ...]]] = {}
+    for pos in range(len(flat) - n + 1):
+        gram = tuple(flat[pos : pos + n])
+        if gram not in incoming_ngrams:
+            continue
+        lo = token_line[pos]
+        hi = token_line[pos + n - 1]
+        for start in range(max(0, hi - _WINDOW_LINES + 1), lo + 1):
+            per_start.setdefault(start, set()).add(gram)
+
+    return {
+        start + 1: len(grams)
+        for start, grams in per_start.items()
+        if len(grams) >= _MIN_SHARED_NGRAMS
+    }
+
+
+def _phrase_overlap_candidates(
+    lines: list[str], incoming_ngrams: set[tuple[str, ...]]
+) -> list[dict[str, Any]]:
+    if not incoming_ngrams:
+        return []
+
+    hits = _window_hits(lines, incoming_ngrams)
 
     # Merge contiguous/overlapping window-starts into one candidate per
     # run, anchored at the run's first line -- a `_WINDOW_LINES`-wide
@@ -256,7 +295,27 @@ _GENERIC_HEADING_WORDS = {
 }
 
 
-def _heading_duplicate_candidates(lines: list[str]) -> list[dict[str, Any]]:
+def _flag_heading_pair(
+    flagged: dict[int, dict[str, Any]],
+    a: tuple[int, str],
+    b: tuple[int, str],
+    score: float,
+) -> None:
+    for line_no, text, other_line, other_text in ((*a, *b), (*b, *a)):
+        existing = flagged.get(line_no)
+        if existing is None or score > existing["heading_jaccard"]:
+            flagged[line_no] = {
+                "line": line_no,
+                "excerpt": _excerpt(text),
+                "signal": "heading-duplicate",
+                "matched_line": other_line,
+                "matched_excerpt": _excerpt(other_text),
+                "heading_jaccard": round(score, 3),
+            }
+
+
+def _heading_duplicate_candidates_scalar(lines: list[str]) -> list[dict[str, Any]]:
+    """Reference oracle: scores every heading pair."""
     headings = _extract_headings(lines)
     normalized = [(line_no, text, set(_tokenize(text))) for line_no, text in headings]
 
@@ -271,20 +330,38 @@ def _heading_duplicate_candidates(lines: list[str]) -> list[dict[str, Any]]:
                 continue
             score = _jaccard(tokens_i, tokens_j)
             if score >= _HEADING_JACCARD_THRESHOLD:
-                for line_no, text, other_line, other_text in (
-                    (line_i, text_i, line_j, text_j),
-                    (line_j, text_j, line_i, text_i),
-                ):
-                    existing = flagged.get(line_no)
-                    if existing is None or score > existing["heading_jaccard"]:
-                        flagged[line_no] = {
-                            "line": line_no,
-                            "excerpt": _excerpt(text),
-                            "signal": "heading-duplicate",
-                            "matched_line": other_line,
-                            "matched_excerpt": _excerpt(other_text),
-                            "heading_jaccard": round(score, 3),
-                        }
+                _flag_heading_pair(flagged, (line_i, text_i), (line_j, text_j), score)
+    return sorted(flagged.values(), key=lambda c: c["line"])
+
+
+def _heading_duplicate_candidates(lines: list[str]) -> list[dict[str, Any]]:
+    """invariant: equals `_heading_duplicate_candidates_scalar`. A pair scoring
+    above zero shares a token, so only pairs found through a token index are
+    scored; partners are visited in ascending index order so the first-wins
+    tie rule sees pairs in the scalar loop's (i, j) order."""
+    headings = _extract_headings(lines)
+    normalized = [(line_no, text, set(_tokenize(text))) for line_no, text in headings]
+    eligible = [bool(tokens - _GENERIC_HEADING_WORDS) for _, _, tokens in normalized]
+
+    by_token: dict[str, list[int]] = {}
+    for idx, (_, _, tokens) in enumerate(normalized):
+        if not eligible[idx]:
+            continue
+        for token in tokens:
+            by_token.setdefault(token, []).append(idx)
+
+    flagged: dict[int, dict[str, Any]] = {}
+    for i, (line_i, text_i, tokens_i) in enumerate(normalized):
+        if not eligible[i]:
+            continue
+        partners: set[int] = set()
+        for token in tokens_i:
+            partners.update(j for j in by_token[token] if j > i)
+        for j in sorted(partners):
+            line_j, text_j, tokens_j = normalized[j]
+            score = _jaccard(tokens_i, tokens_j)
+            if score >= _HEADING_JACCARD_THRESHOLD:
+                _flag_heading_pair(flagged, (line_i, text_i), (line_j, text_j), score)
     return sorted(flagged.values(), key=lambda c: c["line"])
 
 
@@ -323,7 +400,16 @@ def generate_candidates(
         }
 
     text = fs_path.read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
+    return candidates_for_text(text, incoming_text)
+
+
+def candidates_for_text(
+    target_text: str, incoming_text: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """invariant: the one candidate selection both `generate_candidates` and the
+    batch door call; `(target file text, incoming_text) -> (candidates, meta)`
+    for an existing target the caller already read."""
+    lines = target_text.splitlines()
 
     incoming_ngrams = _ngrams(_tokenize(incoming_text), _PHRASE_NGRAM_SIZE)
     phrase_candidates = _phrase_overlap_candidates(lines, incoming_ngrams)

@@ -240,6 +240,7 @@ def fetch_live_agents(
             "status": row.status,
             "cwd": row.cwd,
             "name": row.name,
+            "role": row.role,
         }
         for row in rows
     ]
@@ -385,6 +386,8 @@ def remote_peer_rows(snapshot: Mapping[str, Mapping[str, Any]]) -> list[dict[str
                 "peerKey": key,
                 "remote": True,
             }
+            if session.get("role"):
+                row["role"] = session["role"]
             if session.get("headless") is True:
                 row["headless"] = True
             rows.append(row)

@@ -3,6 +3,8 @@ scope clause carries the tier markers."""
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
@@ -303,3 +305,74 @@ def test_forced_rc_floor_finding_records_its_cause_as_a_field():
 ])
 def test_is_forced_rc_floor_is_false_off_the_synthetic_shape(patch):
     assert not ltt.is_forced_rc_floor({"status": "fail", "tests_failed": 1, "tests_run": 23, **patch})
+
+
+def test_a_declared_targeted_set_is_unioned_with_the_touched_module_seeds(tmp_path):
+    from coordinator_core.ops.dispatch_emit.tests.test_test_reach import _git, _write
+
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, "src/pkg/producer_runner.py", "")
+    _write(tmp_path, "tests/test_producer_runner_fixture.py", "")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    params = {
+        "targeted_test_paths": ["tests/test_declared.py"],
+        "paths": ["src/pkg/producer_runner.py"], "repo_root": str(tmp_path),
+    }
+
+    nodes, searched = ltt.derived_nodes(params)
+
+    assert nodes == ["tests/test_declared.py", "tests/test_producer_runner_fixture.py"]
+    assert searched == ["src/pkg/producer_runner.py"]
+    assert ltt.derived_nodes({"targeted_test_paths": ["tests/test_declared.py"]}) == (["tests/test_declared.py"], [])
+
+
+_RUNNER_OK = "FSYNC = True\n\n\ndef write(path, text):\n    return FSYNC\n"
+_RUNNER_BROKEN = "def write(path, text):\n    return None\n"
+_CONSUMER_TEST = (
+    "import sys\nfrom pathlib import Path\n\n"
+    "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n\n"
+    "from pkg import producer_runner\n\n\n"
+    "def test_write_fsyncs():\n    assert producer_runner.write('p', 't') is True\n"
+)
+
+
+@pytest.mark.spawns_process
+def test_a_change_breaking_a_pre_existing_consumer_layout_test_halts_the_landing_red(tmp_path, monkeypatch):
+    import tempfile
+
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+    from coordinator_core.ops.dispatch_emit import landing_reach
+    from coordinator_core.ops.dispatch_emit.tests.test_test_reach import _git, _write
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "systemp"))
+    (tmp_path / "systemp").mkdir()
+    root = tmp_path / "consumer"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "core.autocrlf", "false")
+    _write(root, "src/pkg/__init__.py", "")
+    _write(root, "src/pkg/producer_runner.py", _RUNNER_OK)
+    _write(root, "tests/test_producer_runner_fixture.py", _CONSUMER_TEST)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    base = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    (root / "coordinator_core").mkdir()
+    landing = ["src/pkg/producer_runner.py"]
+    seeds = landing_reach.seeds_for_landing(root, landing)
+    assert seeds == ["tests/test_producer_runner_fixture.py"]
+
+    assert cov.verify(root, "run1", base, seeds, base_sha=base, touched=landing).verdict == "green"
+
+    _write(root, landing[0], _RUNNER_BROKEN)
+    _git(root, "commit", "-q", "-am", "break the runner")
+    candidate = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    out = cov.verify(root, "run1", candidate, seeds, base_sha=base, touched=landing)
+
+    assert out.verdict == "red", out
+    assert any("tests/test_producer_runner_fixture.py" in n for n in out.failing), out

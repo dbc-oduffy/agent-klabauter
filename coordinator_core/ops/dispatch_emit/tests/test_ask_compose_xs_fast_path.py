@@ -649,3 +649,32 @@ def test_xs_relay_prompt_shell_escapes_an_apostrophe_in_the_params(monkeypatch):
     assert "xs verdict op failed" not in out["verify"]["items"][0].get("evidence", "")
     assert out["verify"]["items"][0]["observed"] == "it's a gap"
     assert "it'\\''s a gap" in out["relayCalls"][0]["prompt"]
+
+
+_VERDICT = (
+    "{ all_of_pm_ask: true, conflicts: [], late_rows: [], "
+    "items: [{ id: 'R1', status: 'met', observed: 'ok' }] }"
+)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "reply_js, expect_met",
+    [
+        (f"({{ fast: true, verify: {_VERDICT} }})", True),
+        (f"({{ fast: 'true', verify: JSON.stringify({_VERDICT}) }})", True),
+        (f"({{ fast: true, verify: JSON.stringify({_VERDICT}) }})", True),
+        ("({ fast: 'true', verify: '{not json' })", False),
+        ("({ fast: 'false', verify: " + _VERDICT + " })", False),
+        ("({ error: 'no verdict here' })", False),
+        ("null", False),
+    ],
+)
+def test_xs_verdict_reply_shapes_typed_string_and_missing(monkeypatch, reply_js, expect_met):
+    monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: None)
+    script = _compose(monkeypatch, in_run_commit=True)
+    engine_js = f"const engineOp = undefined;\nconst agent = async () => {reply_js};\n"
+    out = _drive_verify(script, judged=False, engine_js=engine_js)
+    assert out["vAskCalls"] == 0
+    status = [i["status"] for i in out["verify"]["items"]]
+    assert status == (["met"] if expect_met else ["not_met"])

@@ -591,6 +591,92 @@ def _in_live_reconcile_manifest(root: str, file_path: str) -> bool:
         return False
 
 
+def _writes_entry_safe(entry: object) -> bool:
+    """A plan `writes:` entry that names a repo-relative file: not absolute under either path flavour,
+    no leading `/`, `\\` or drive letter, no `..` segment."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    if not isinstance(entry, str) or not entry.strip():
+        return False
+    if PurePosixPath(entry).is_absolute() or PureWindowsPath(entry).is_absolute():
+        return False
+    if entry[0] in "/\\" or re.match(r"[A-Za-z]:", entry):
+        return False
+    return ".." not in re.split(r"[\\/]", entry)
+
+
+def _configured_scratch_root() -> str | None:
+    """The machine-configured `paths.scratch_root` (pin env, else registry); None when unset. Never the managed-Temp fallback."""
+    try:
+        from coordinator_core import run_scratch
+
+        return os.environ.get(run_scratch.SCRATCH_PIN_ENV) or run_scratch.configured("paths.scratch_root") or None
+    except Exception:
+        return None
+
+
+def _session_home_root(payload: dict) -> str:
+    env = payload.get("env")
+    home = (env.get("CLAUDE_PROJECT_DIR") if isinstance(env, dict) else None) or os.environ.get("CLAUDE_PROJECT_DIR")
+    return str(home) if home else _post_fire_root(payload)
+
+
+def _run_assigns(rel: str, payload: dict, session_id: str) -> bool:
+    """`rel` is in the footprint of the run this session is bound to in its home repo: the staged
+    manifest's row `writes` (the plan's validated `writes:` entries, as staged), `review_declared_paths`
+    and `doc_writes`. The manifest carries no per-EM assignment, so its footprint is the assignment.
+    An ended run, an unbound session or an unreadable manifest assigns nothing."""
+    from pathlib import Path
+
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import live_run_writes
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    home = _session_home_root(payload)
+    if not home or not session_id:
+        return False
+    binding = SessionStatusStore().bound_run(session_id, Path(home))
+    if binding is None:
+        return False
+    run_id = binding[1]
+    if warp_live.run_is_over(Path(home), run_id):
+        return False
+    footprint = live_run_writes._footprint(Path(home), run_id)
+    key = rel.casefold()
+    return any(_writes_entry_safe(e) and e.replace("\\", "/").casefold() == key for e in footprint or ())
+
+
+def recovery_checkout_assigned(file_path: str, payload: dict, session_id: str | None = None) -> bool:
+    """The target lies in a git checkout under the configured `paths.scratch_root` and its repo-relative
+    path is assigned: by the live merge's conflict receipt (`reconcile_manifest.read`, MERGE_HEAD-bound)
+    or by the footprint of the run the session is bound to (see `_run_assigns`). Fail-closed: an unset
+    scratch root, an unresolvable checkout, plan or manifest, or an unassigned path answers False."""
+    try:
+        if not file_path:
+            return False
+        scratch = _configured_scratch_root()
+        if not scratch:
+            return False
+        anchored = file_path if os.path.isabs(file_path) else os.path.join(str(payload.get("cwd") or os.getcwd()), file_path)
+        abs_path = os.path.abspath(anchored)
+        checkout = _enclosing_repo_root(abs_path)
+        if not checkout:
+            return False
+        real_scratch = os.path.normcase(os.path.realpath(scratch)).rstrip(os.sep) + os.sep
+        real_checkout = os.path.normcase(os.path.realpath(checkout)) + os.sep
+        if real_checkout == real_scratch or not real_checkout.startswith(real_scratch):
+            return False
+        rel = os.path.relpath(abs_path, checkout).replace("\\", "/")
+        if rel.split("/")[0] == ".." or rel == ".":
+            return False
+        if _in_live_reconcile_manifest(checkout, abs_path):
+            return True
+        sid = session_id or payload.get("session_id") or payload.get("sessionId") or ""
+        return _run_assigns(rel, payload, str(sid))
+    except Exception:
+        return False
+
+
 def _reset_streak_for_engine_evidence(root: str, session_id: str) -> bool:
     """Reset the code-edit streak when this session has a distinct bound engine submission/fire;
     True when the session has such a binding (an engine-ask submission), False when it has none.
@@ -715,6 +801,8 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
         root = _post_fire_root(payload)
         if root and _in_live_reconcile_manifest(root, file_path):
             return None
+        if recovery_checkout_assigned(file_path, payload, session_id):
+            return None
         if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
             return None
         sized = _session_sizing_state(payload, session_id)[0]
@@ -780,6 +868,8 @@ def shell_write_budget(
     if os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS:
         return None
     if _is_scratch_or_tmp(file_path) and _take_escape(payload, session_id, file_path, "nudge-em-code-dispatch"):
+        return None
+    if recovery_checkout_assigned(file_path, payload, session_id):
         return None
     if _em_post_fire.fired(session_id, _post_fire_root(payload)):
         return None
@@ -853,6 +943,8 @@ def advised_deny_envelope(root, session_id, paths: tuple = (), host: str | None 
         if rec is None or rec.get("corrupt") or not xlb.is_advised(rec):
             return None
         if _em_post_fire.fired(session_id, root):
+            return None
+        if paths and all(recovery_checkout_assigned(p, {"cwd": root}, session_id) for p in paths):
             return None
         if paths and not any(_em_post_fire.is_product_path(p, root, session_id) for p in paths):
             return None

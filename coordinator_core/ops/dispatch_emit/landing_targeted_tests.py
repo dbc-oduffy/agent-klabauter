@@ -455,7 +455,7 @@ def finding_reason(finding: Finding) -> str:
 
 def derived_nodes(params: Optional[Mapping]) -> tuple[list[str], list[str]]:
     """``(nodes, searched_writes)`` for a red that names no node: the run's declared targeted set
-    (``targeted_set``), else the test files reaching its writes (``params.paths``, under
+    (``targeted_set``) unioned with the test files reaching its writes (``params.paths``, under
     ``params.repo_root``; ``landing_reach.seeds_for_landing``, an index read, no spawn). Only the run's
     own writes are searched, never the corpus."""
     if not isinstance(params, Mapping):
@@ -463,14 +463,13 @@ def derived_nodes(params: Optional[Mapping]) -> tuple[list[str], list[str]]:
     declared = targeted_set(params, targeted_test_verdict(params))
     raw = params.get("paths")
     writes = [str(p).replace("\\", "/") for p in raw if isinstance(p, str) and p] if isinstance(raw, (list, tuple)) else []
-    if declared:
-        return declared, writes
     root = params.get("repo_root")
+    seeds: list[str] = []
     if writes and isinstance(root, str) and root:
         from coordinator_core.ops.dispatch_emit.landing_reach import seeds_for_landing
 
-        return seeds_for_landing(root, writes), writes
-    return [], writes
+        seeds = seeds_for_landing(root, writes)
+    return list(dict.fromkeys([*declared, *seeds])), writes
 
 
 def no_targeted_tests_halt(params: Optional[Mapping], searched: Sequence[str], done: int) -> dict:

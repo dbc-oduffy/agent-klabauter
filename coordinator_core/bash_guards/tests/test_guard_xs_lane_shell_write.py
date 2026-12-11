@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json as _json
+import os
 import tempfile
 import zlib
 from pathlib import Path
@@ -848,7 +849,7 @@ def test_the_scratch_target_never_reaches_hand_write_deny(pad, monkeypatch: pyte
         assert _run(root, cmd) is None
     assert seen == []
     assert _denied(_run(root, "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF"))
-    assert seen == [str(root / "pkg" / "mod.py")]
+    assert [os.path.normpath(p) for p in seen] == [str(root / "pkg" / "mod.py")]
 
 
 def test_the_session_scratch_root_is_a_coordination_artifact_and_a_sibling_of_it_is_not(pad, tmp_path: Path) -> None:
@@ -1184,3 +1185,49 @@ def test_every_spelling_of_the_invoke_door_is_steering(cmd) -> None:
 )
 def test_a_lookalike_of_the_invoke_door_is_not_steering(cmd) -> None:
     assert not guard.is_steering_or_read_only(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "systemctl show x.service",
+        "systemctl --user status x.service",
+        "systemctl --system is-active x.service",
+        "systemctl --user show -p ActiveState x.service",
+        "systemctl --user --property ExecStart show x.service",
+        "systemctl is-enabled x.service",
+        "systemctl is-failed x.service",
+        "systemctl --user list-units --type service",
+        "systemctl list-unit-files",
+        "systemctl cat x.service",
+        "systemctl --user status x.service 2>&1 | grep -c Active",
+    ],
+)
+def test_a_systemctl_query_verb_is_read_only_and_names_no_write_target(undirected, cmd) -> None:
+    root, _ = undirected
+    assert guard.is_steering_or_read_only(cmd)
+    assert _run(root, cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "systemctl --user restart x.service",
+        "systemctl start x.service",
+        "systemctl stop x.service",
+        "systemctl enable x.service",
+        "systemctl edit x.service",
+        "systemctl --user -p Foo restart x.service",
+        "systemctl",
+        "systemctl --user",
+        "systemctl show x.service > pkg/mod.py",
+        "systemctl show x.service && cat > pkg/mod.py <<'EOF'\nx\nEOF",
+    ],
+)
+def test_a_systemctl_mutating_or_verbless_command_is_not_read_only(cmd) -> None:
+    assert not guard.is_steering_or_read_only(cmd)
+
+
+def test_a_systemctl_query_redirected_into_a_product_path_is_still_denied(undirected) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, "systemctl show x.service > pkg/mod.py"))

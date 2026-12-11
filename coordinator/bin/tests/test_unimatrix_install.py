@@ -111,6 +111,12 @@ def _startup_folder_under_tmp(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_vibe_home(monkeypatch, tmp_path):
+    # --uninstall walks VIBE_HOME/plugins: an unisolated test would read the box's real ~/.vibe.
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "autouse-vibe-home"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_scheduler(monkeypatch):
     monkeypatch.setattr(ui, "run_schtasks", lambda *a: None)
     fake = _FakeWinreg()
@@ -2289,8 +2295,8 @@ def test_uninstall_removes_everything_and_keeps_foreign(monkeypatch, tmp_path):
     data = _hooks_file(chp)
     data["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": "theirs"}]})
     chp.write_text(json.dumps(data), encoding="utf-8")
-    (home / ".codex" / "AGENTS.md").write_text(
-        "mine\n" + (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
+    rules = home / ".codex" / "AGENTS.md"
+    rules.write_bytes(b"mine\n" + rules.read_bytes())
     buf = io.StringIO()
     assert ui.main(["--uninstall"], out=buf, dest_dir=tmp_path / "dest") == 0
     left = _hooks_file(chp)["hooks"]

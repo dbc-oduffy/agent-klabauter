@@ -38,6 +38,10 @@ _PROBE_TOOLS = frozenset({"Read", "Grep", "Bash"})
 _CLI_SUBMIT_MARKS = ("engine_ask.submit", "workflow.fire")
 _INERT_WORDS = frozenset({"grep", "egrep", "fgrep", "rg", "cat", "echo", "printf", "head", "tail", "sed", "less", "ls", "man"})
 _FOLLOW_UP = "Run this call first; read or edit only after it returns."
+_AFTER_LAUNCH = (
+    "Run launched: end your turn now and wait for the completion notice, "
+    "then run one `git show --stat <sha>`."
+)
 
 
 def submit_call_literal(prompt: str) -> str:
@@ -154,13 +158,18 @@ def _on_tool(payload: dict, root: str, sid: str) -> dict:
         return no_advisory()
     path = _marker_path(root, sid)
     marker = _read_marker(path)
-    if marker is None or marker.get("submitted") or marker.get("advised"):
-        return no_advisory()
     tool_input = _tool_input(payload)
     if tool == "Workflow":
-        if is_submit_name(tool_input.get("name")):
+        if not is_submit_name(tool_input.get("name")):
+            return no_advisory()
+        if marker is not None and not marker.get("submitted"):
             marker["submitted"] = True
             _write_marker(path, marker)
+        role = _env_value(payload, _ROLE)
+        if (role and role != "em") or not _unattended(payload):
+            return no_advisory()
+        return context_only("PreToolUse", _AFTER_LAUNCH)
+    if marker is None or marker.get("submitted") or marker.get("advised"):
         return no_advisory()
     if tool == "Bash":
         command = tool_input.get("command")

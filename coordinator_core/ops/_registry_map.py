@@ -653,6 +653,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "scratchpad.sweep":                       "coordinator_core.ops.scratchpad_sweep",
     "scratch.delete":                         "coordinator_core.ops.scratch_delete",
     "ask_spool.withdraw":                     "coordinator_core.ops.ask_spool_withdraw",
+    "reconcile.bind_conflict_paths":          "coordinator_core.ops.reconcile_bind_conflict_paths",
     "run.hold":                               "coordinator_core.ops.run_hold_op",
     "run.false_finished_sweep":               "coordinator_core.ops.false_finished_sweep",
     "external_workspace.rehydrate":           "coordinator_core.ops.external_workspace_rehydrate",

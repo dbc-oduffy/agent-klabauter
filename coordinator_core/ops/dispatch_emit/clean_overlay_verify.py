@@ -803,6 +803,10 @@ def _note(extra, **fields) -> None:
         extra.update(fields)
 
 
+class NoTargetedClosure(Exception):
+    """A targeted-only export has no test seed, so only a full fill remains; never a refusal of the run."""
+
+
 class ExportError(Exception):
     """The clean mirror could not be prepared; `str(exc)` is the reason, a timeout naming its budget."""
 
@@ -1791,16 +1795,19 @@ def _names_a_path(root: Path, token: str) -> bool:
     )
 
 
-def _closure_for(root: Path, declared: Sequence[str], argv: Sequence[str]) -> Optional[frozenset]:
+def _closure_for(
+    root: Path, declared: Sequence[str], argv: Sequence[str], targeted_only: bool = False
+) -> Optional[frozenset]:
     """The tracked paths the test command `argv` needs (`export_closure.test_closure`), or `None` for a full
     fill: no `argv`, no test seed in it or the declared paths, or a closure that cannot be computed. A full fill
-    says why on stderr; a closure failure never refuses the export."""
+    says why on stderr; a closure failure never refuses the export. `targeted_only` keeps an unproven closure
+    or a directory argv targeted (see `test_closure`)."""
     if not argv:
         return None
     from coordinator_core.ops.dispatch_emit.export_closure import test_closure
 
     try:
-        found = test_closure(root, declared, [t for t in argv if _names_a_path(root, t)])
+        found = test_closure(root, declared, [t for t in argv if _names_a_path(root, t)], targeted_only=targeted_only)
     except Exception as exc:  # the closure only narrows the fill; any failure to compute it is a full fill
         print(f"[clean-export] closure not computed ({type(exc).__name__}: {exc}); full fill", file=sys.stderr)
         return None
@@ -1827,7 +1834,8 @@ def _seed_data(root: Path, seeds: Sequence[str]) -> frozenset:
 @contextmanager
 def clean_export(
     root: Path, run_id: str, paths: Sequence[str], leg: LegHook = _no_leg, argv: Sequence[str] = (),
-    overrides: Optional[Mapping[str, bytes]] = None, members: Sequence[str] = (),
+    overrides: Optional[Mapping[str, bytes]] = None, members: Sequence[str] = (), targeted_only: bool = False,
+    fill: Optional[dict] = None,
 ) -> Iterator[Path]:
     """Yield the mirror worktree at HEAD plus the worktree bytes of the declared `paths` only (`overrides` bytes
     for a path shared with a peer), never any other
@@ -1835,9 +1843,14 @@ def clean_export(
     `argv` the worktree holds only that command's test closure (see `_closure_for`); without it, every tracked
     path. The mirror lock is held until the `with` exits; the mirror persists. `members` (a joint export) are the
     run ids whose own paths are credited, each read from its own record and unioned; `run_id` is then only the lock
-    label and never a record key. Raises `ExportError` (a timeout names its budget)."""
+    label and never a record key. `targeted_only` raises `NoTargetedClosure` instead of a full fill; a `fill`
+    dict receives `full` (True for a full fill). Raises `ExportError` (a timeout names its budget)."""
     rels = _expand_dirs(root, _declared(paths))
-    closure = _closure_for(root, rels, argv)
+    closure = _closure_for(root, rels, argv, targeted_only)
+    if targeted_only and closure is None:
+        raise NoTargetedClosure("no test seed for a targeted-only closure")
+    if fill is not None:
+        fill["full"] = closure is None
     with _mirror_lock(root, f"clean-export {run_id}") as mroot:
         yield _prepare_guarded(
             root, mroot, _commit_sha(root, "HEAD"), leg, rels, closure, overrides, run_id=run_id, members=members,
@@ -2103,7 +2116,8 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
                 differing.append(rel)
         except OSError:
             continue
-    if not differing:
+    restored = _restored_own_paths(root, run_id, [rel for rel in tracked if rel in carried and rel not in differing], carried)
+    if not differing and not restored:
         return [], {}
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
 
@@ -2122,10 +2136,22 @@ def own_dirty_tracked_writes(root: Path, run_id: str, sha: str) -> tuple:
 
     shared = [rel for rel in differing if peer_named(rel)]
     split = own_hunk_overrides(root, run_id, shared)
-    paths = list(differing)
+    paths = [*differing, *restored]
     _name_sibling_hunk_mismatch(root, run_id, [rel for rel in shared if rel not in split])
     overrides = {**own_recorded_overrides(root, run_id, set(paths)), **split}
     return paths, {rel: data for rel, data in overrides.items() if rel in paths}
+
+
+def _restored_own_paths(root: Path, run_id: str, at_sha: Sequence[str], carried: Mapping[str, str]) -> list:
+    """The tracked own paths of `at_sha` (worktree bytes equal `sha`'s) whose recorded own blob (kept or evicted) differs
+    from `carried`'s blob: the worktree lost the run's edit (restored to HEAD), so the record is the only source of
+    its bytes, delivered through `own_recorded_overrides`. [] when none."""
+    if not at_sha:
+        return []
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    recorded = own_recorded_overrides(root, run_id, set(at_sha))
+    return [rel for rel in at_sha if rel in recorded and blob_sha(recorded[rel]) != carried[rel]]
 
 
 def _name_sibling_hunk_mismatch(root: Path, run_id: str, unsplit: Sequence[str]) -> None:
@@ -2179,6 +2205,15 @@ def own_untracked_writes(root: Path, run_id: str, sha: str) -> list:
     return [rel for rel in wanted if rel not in carried]
 
 
+def _worktree_blob(root: Path, rel: str) -> Optional[str]:
+    """The git blob sha of the worktree file `rel`; None when it is not a readable file."""
+    try:
+        data = (root / rel).read_bytes()
+    except OSError:
+        return None
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def own_paths_missing(root: Path, dest: Path, run_id: str) -> list:
     """The run-written paths absent from HEAD that are not files under `dest` (the prepared mirror): a run-owned
     new file the worktree lost or the mirror never received. A path HEAD holds, a deletion print, a scratch,
@@ -2202,6 +2237,8 @@ def own_paths_missing(root: Path, dest: Path, run_id: str) -> list:
     printed = run_write_prints.read(root, run_id) or {}
     for rel in owned:
         entry, run_blob = at_head.get(rel), printed.get(rel)
+        if entry is not None and not run_blob:
+            run_blob = _worktree_blob(root, rel)
         if entry is None or not run_blob or run_blob == entry[1] or rel in missing:
             continue
         try:
@@ -2572,10 +2609,12 @@ def _untracked_imports(
 
 def run_in_export(
     root: Path, run_id: str, paths: Sequence[str], argv: Sequence[str], overrides: Optional[Mapping[str, bytes]] = None,
+    targeted_only: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run `argv` in the clean export of `paths` plus the untracked test files `argv` names (cwd and PYTHONPATH
     the mirror) under the mirror lock; the lock is held across the command. `ExportError` when the export fails;
-    `PytestStalled` (a `TimeoutExpired`) after `export_run_stall_s()` of silence.
+    `PytestStalled` (a `TimeoutExpired`) after `export_run_stall_s()` of silence. The result carries `full_fill`
+    (True when the export was a full fill); `targeted_only` raises `NoTargetedClosure` rather than fill fully.
 
     Trap: no total wall. A flat cap halted every run whose test leg is legitimately longer (example-game-repo 2da5dc needs
     ~660s); the stall watchdog fails only a command that stops making progress."""
@@ -4086,7 +4125,25 @@ def own_hunk_overrides(root: Path, run_id: str, paths: Sequence[str]) -> dict:
         from coordinator_core.git.git_dir import resolve_git_common_dir
         from coordinator_core.git.git_objects import read_object
 
-        blobs, _withheld = checkpoint_own_blobs(root, run_id, list(paths))
+        from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
+
+        def peer_holds(rel: str) -> bool:
+            try:
+                if rel in {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}:
+                    return True
+                return bool(co_tenant_owner.owner_of(root, rel, exclude_run_id=run_id).get("run_id"))
+            except Exception:  # noqa: BLE001 -- peers unknown: the path keeps the conservative split
+                return True
+
+        # No live run holds the path (a halted peer writes nothing after the run's last print): its edits after
+        # that print are the run's own.
+        free = [p for p in paths if not peer_holds(review_edits.norm(p))]
+        held = [p for p in paths if p not in free]
+        blobs: dict = {}
+        for group, later in ((free, True), (held, False)):
+            if group:
+                got, _withheld = checkpoint_own_blobs(root, run_id, list(group), later_own_edits=later)
+                blobs.update(got)
         common = resolve_git_common_dir(root)
         out: dict = {}
         for rel, sha in blobs.items():

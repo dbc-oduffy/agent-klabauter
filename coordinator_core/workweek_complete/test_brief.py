@@ -271,11 +271,16 @@ def test_catch_up_lead_reports_the_daily_gap_count(monkeypatch, tmp_path: Path) 
     from coordinator_core.ops.workday_complete_backfill_scan import GapRow, GapScan
 
     rows = [GapRow("2026-10-01", 2, "a", "b"), GapRow("2026-10-02", 1, "c", "d")]
-    monkeypatch.setattr(
-        wwc_brief.backfill_scan, "scan", lambda root, *a, **k: GapScan(rows, ["2026-08-01"])
-    )
+    calls = []
+
+    def scan(root, *args, **kwargs):
+        calls.append((root, args, kwargs))
+        return GapScan(rows, ["2026-08-01", "2026-08-05"])
+
+    monkeypatch.setattr(wwc_brief.backfill_scan, "scan", scan)
     _, env = _brief_at(monkeypatch, tmp_path, "2026-09-28", datetime(2026, 10, 14, 10, 0), catch_up=True)
-    assert "Daily backfill-scan gaps: 2 day(s) plus 1 older." in env["narration"]
+    assert calls == [(tmp_path.as_posix(), (), {"today": "2026-10-14"})]
+    assert "Daily backfill-scan gaps: 2 day(s) plus 2 older (2026-08-01..2026-08-05)." in env["narration"]
     _, concluding = _brief_at(
         monkeypatch, tmp_path, "2026-10-12", datetime(2026, 10, 16, 10, 0)
     )

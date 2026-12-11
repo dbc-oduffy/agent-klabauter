@@ -68,7 +68,7 @@ from coordinator_core.ops.dispatch_emit.verdict_supersession import (  # noqa: F
     repo_rel,
 )
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
-from coordinator_core.verify_coverage.contract import RED_VERDICTS
+from coordinator_core.verify_coverage.contract import RED_VERDICTS, UNCHECKABLE
 from coordinator_core.ops.dispatch_emit.wake_digest import stage_schema_literal
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
@@ -131,6 +131,9 @@ def _plan_pm_verbatims(plan_path: Optional[str], repo_root: Optional[Path]) -> L
     return _sizing_pm_verbatims(str(repo_root), rel) if rel else []
 
 
+_UNCOVERED_VERDICTS = tuple(v for v in RED_VERDICTS if v != UNCHECKABLE)  # UNCHECKABLE: no verdict, never an observed uncovered path
+
+
 def _met_over_red_coverage(
     criterion: dict, plan_path: Optional[str], repo_root: Optional[Path]
 ) -> dict:
@@ -140,9 +143,9 @@ def _met_over_red_coverage(
         return criterion
     claimed = criterion.get("coverage")
     verdict = claimed.get("verdict") if isinstance(claimed, dict) else None
-    if verdict not in RED_VERDICTS:
+    if verdict not in _UNCOVERED_VERDICTS:
         verdict = (_coverage_report(plan_path, repo_root) or {}).get("verdict")
-    if verdict not in RED_VERDICTS:
+    if verdict not in _UNCOVERED_VERDICTS:
         return criterion
     prior = criterion.get("observation")
     return {**criterion, "status": "not_met", "observation": f"met over uncovered paths: {verdict}" + (f"; {prior}" if prior else "")}

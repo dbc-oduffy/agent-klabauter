@@ -60,6 +60,12 @@ def evaluate(
 def _evaluate(params: dict, repo_root) -> dict:
     if params.get("tool_name") != "Agent":
         return no_advisory()
+    from coordinator_core.hooks import _em_post_fire
+
+    if _em_post_fire.prefire_active(params):
+        refusal = _em_post_fire.prefire_envelope(params.get("session_id") or "", params.get("cwd"))
+        if refusal:
+            return refusal
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, Mapping):
         return no_advisory()

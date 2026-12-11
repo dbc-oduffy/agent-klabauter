@@ -775,6 +775,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.scratchpad_sweep", 'registers "scratchpad.sweep"'),
     ("coordinator_core.ops.scratch_delete", 'registers "scratch.delete"'),
     ("coordinator_core.ops.ask_spool_withdraw", 'registers "ask_spool.withdraw"'),
+    ("coordinator_core.ops.reconcile_bind_conflict_paths", 'registers "reconcile.bind_conflict_paths"'),
     ("coordinator_core.ops.run_hold_op", 'registers "run.hold"'),
     ("coordinator_core.ops.false_finished_sweep", 'registers "run.false_finished_sweep"'),
     ("coordinator_core.ops.external_workspace_rehydrate", 'registers "external_workspace.rehydrate"'),

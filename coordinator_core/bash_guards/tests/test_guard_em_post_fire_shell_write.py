@@ -217,9 +217,10 @@ def test_subagent_payload_is_never_recorded(repo, monkeypatch: pytest.MonkeyPatc
     assert fires == []
 
 
-def test_unfired_session_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+def test_unfired_session_is_refused_pre_fire_and_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, [])
-    assert _check(repo, "echo x > a.py") is None
+    rec = _check(repo, "echo x > a.py")
+    assert rec is not None and "No engine-ask fired yet" in rec.summary
     assert fires == []
 
 
@@ -420,3 +421,47 @@ def test_a_landed_run_is_not_reread_and_a_halted_one_can_resume(repo, monkeypatc
     _em_post_fire._VERDICTS.clear()
     assert _em_post_fire.live_run_ids(SID, str(repo)) == ["ask-halted-1"]
     assert landed_reads.count("ask-landed-1") == 1
+
+
+def _seed_head(repo, rel, head_bytes, work_bytes) -> None:
+    from coordinator_core.git import git_objects
+
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(repo.parent))
+    run = lambda *a, **k: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env, **k)
+    run("init", "-q")
+    run("config", "user.email", "t@t.example")
+    run("config", "user.name", "t")
+    (repo / rel).write_bytes(head_bytes)
+    run("add", "--", rel)
+    run("commit", "-q", "-m", "seed")
+    (repo / rel).write_bytes(work_bytes)
+
+
+def test_revert_of_a_crlf_only_drift_to_head_is_not_a_product_write(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+    import shutil
+
+    shutil.rmtree(repo / ".git")
+    _fire(monkeypatch, ["run-1"])
+    _seed_head(repo, "a.py", b"x\ny\n", b"x\r\ny\r\n")
+    assert _check(repo, "git checkout -- a.py") is None
+    assert _check(repo, "git restore --source=HEAD a.py") is None
+
+
+def test_revert_that_discards_a_real_edit_is_still_a_product_write(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+    import shutil
+
+    shutil.rmtree(repo / ".git")
+    _fire(monkeypatch, ["run-1"])
+    _seed_head(repo, "a.py", b"x\ny\n", b"x\r\nz\r\n")
+    assert _denied(_check(repo, "git checkout -- a.py"))
+
+
+def test_a_path_in_a_landed_runs_own_delta_is_not_a_product_path(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+    _fire(monkeypatch, ["run-1"])
+    target = str(repo / "a.py")
+    assert _em_post_fire.is_product_path(target, str(repo), SID)
+    monkeypatch.setattr(_em_post_fire, "landed_run_paths", lambda sid, root: frozenset({"a.py"}))
+    assert not _em_post_fire.is_product_path(target, str(repo), SID)
+    assert _em_post_fire.is_product_path(str(repo / "c.py"), str(repo), SID)
+    assert _check(repo, "echo x > a.py") is None
+    assert _denied(_check(repo, "echo x > c.py"))

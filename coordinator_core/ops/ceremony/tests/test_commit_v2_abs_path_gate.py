@@ -161,6 +161,70 @@ def test_quote_field_exemption_does_not_apply_to_a_plan(repo) -> None:
     assert _commit(repo, "docs/plans/p.md")["committed"] is False
 
 
+_SID = "11111111-2222-4333-8444-555555555555"
+_DOC = "docs/plans/q.md"
+
+
+def _merging(tmp_path: Path, theirs_doc: str) -> Path:
+    """A repo mid-merge whose MERGE_HEAD side adds `_DOC`; `shared.txt` conflicts."""
+    r = tmp_path / "merging"
+    r.mkdir()
+    _git(["init", "-q", "-b", "base"], r)
+    _git(["config", "user.email", "t@t.example"], r)
+    _git(["config", "user.name", "t"], r)
+    _git(["config", "core.autocrlf", "false"], r)
+    (r / "shared.txt").write_text("base\n", encoding="utf-8", newline="\n")
+    _git(["add", "-A"], r)
+    _git(["commit", "-q", "-m", "seed"], r)
+    _git(["checkout", "-q", "-b", "other"], r)
+    (r / "shared.txt").write_text("other\n", encoding="utf-8", newline="\n")
+    _write(r, _DOC, theirs_doc)
+    _git(["add", "-A"], r)
+    _git(["commit", "-q", "-m", "other side"], r)
+    _git(["checkout", "-q", "base"], r)
+    (r / "shared.txt").write_text("mine\n", encoding="utf-8", newline="\n")
+    _git(["commit", "-qam", "my side"], r)
+    subprocess.run(["git", "merge", "other"], cwd=str(r), capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert (r / ".git" / "MERGE_HEAD").exists()
+    (r / "shared.txt").write_text("resolved\n", encoding="utf-8", newline="\n")
+    return r
+
+
+def _finish(r: Path) -> dict:
+    return commit_v2._handler(
+        {"paths": ["shared.txt", _DOC], "message": "merge other\n", "session_id": _SID, "finish_merge": True},
+        repo_root=r / ".git",
+    )
+
+
+def test_parent_identical_doc_with_an_absolute_path_passes_on_a_merge(tmp_path) -> None:
+    r = _merging(tmp_path, f"imported {_POSIX}\n")
+    oid = _git(["rev-parse", "MERGE_HEAD:" + _DOC], r).strip()
+
+    result = _finish(r)
+
+    assert result["committed"] is True, result
+    assert _git(["rev-parse", "HEAD:" + _DOC], r).strip() == oid
+
+
+def test_authored_doc_adding_an_absolute_path_is_still_refused_on_a_merge(tmp_path) -> None:
+    r = _merging(tmp_path, "clean\n")
+    _write(r, _DOC, f"clean\nresolution cites {_POSIX}\n")
+    before = _head(r)
+
+    result = _finish(r)
+
+    assert result["committed"] is False, result
+    assert "abs_path_citation_gate" in result["error"]
+    assert _head(r) == before
+
+
+def test_new_doc_with_an_absolute_path_is_refused_off_a_merge(repo) -> None:
+    _write(repo, "docs/plans/q.md", f"imported {_POSIX}\n")
+    assert _commit(repo, "docs/plans/q.md")["committed"] is False
+
+
 def test_url_text_is_not_hot_but_forward_slash_drive_path_is() -> None:
     marked = commit_gates._ABS_PATH_DRIVE_FWD_RE
     assert not marked.search("see https://example.com/x and ftp://h/y")

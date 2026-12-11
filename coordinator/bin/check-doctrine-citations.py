@@ -51,23 +51,22 @@ inflated it by ~40%, and at that false-positive rate the lint gets
 suppressed rather than trusted. Excluded citations are counted and reported
 in the summary line so the exclusion stays visible.
 
-Negative-spec: does NOT spawn a subprocess per citation or per file (a single
-`os.walk` + in-process regex scan of the corpus, and at most one
-`resolve-repo-path.py` subprocess call per default tree, memoized; with no
-`--corpus` the scan is the changed set (modified against HEAD plus
-untracked, non-ignored `.md`/`.template` files) from one `git status` call;
-`--all` sweeps the whole repo, pruning wholly git-ignored directories via one
-`git ls-files` call, as a background bulk job outside the per-process bar;
-an explicit `--corpus` is scanned in full and never pruned). Does NOT
+Negative-spec: does NOT spawn a subprocess per citation or per file (default
+roots are read in-process, and the corpus is scanned with a single `os.walk` and
+in-process regex matching; with no `--corpus` the scan is the changed set
+(modified against HEAD plus untracked, non-ignored `.md`/`.template` files)
+from one `git status` call; `--all` sweeps the whole repo, pruning wholly
+git-ignored directories via one `git ls-files` call, as a background bulk job
+outside the per-process bar; an explicit `--corpus` is scanned in full and
+never pruned). Does NOT
 infer a winner when a bare citation resolves in more than one tree — it
 reports both and exits non-zero. Does NOT silently skip a citation that
 matches the scan pattern but sits in a fenced code block or comment; scope is
 plain-text substring matching, matching the spike's own probe methodology.
 Does NOT count an illustrative/placeholder form as dangling or ambiguous —
 it is excluded and separately tallied, never silently dropped. Does NOT
-silently narrow the candidate tree set when a default tree fails to resolve
-(P1 fix) — a failed `coordinator-content-repo` resolution (unregistered shortname, stale
-`repos.*` key, a transient subprocess failure) is named and forces a
+silently narrow the candidate tree set when a default tree fails to resolve.
+A missing content root or payload is named and forces a
 non-zero exit, even with zero citation findings, rather than degrading to a
 false-clean scan of whatever trees happened to resolve. Does NOT perform a
 real filesystem `..` traversal when checking a `../../`-prefixed citation
@@ -116,17 +115,13 @@ refuses a `.md` immediately followed by a further extension segment (a
 backtracks to a truncated `.md` match; ordinary trailing punctuation
 (`docs/wiki/x.md.`, `..., x.md,`) still terminates a citation correctly.
 
-Negative-spec gotcha: `${CLAUDE_PLUGIN_ROOT}` resolves to the plugin INSTALL
-directory, not the repo root — for a marketplace source of `./plugin` that
-is `<repo>/plugin`, not `<repo>/`; coordinator-content-repo's own shipped citations resolve
-it against the `coordinator/` subtree, which is why the default `plugin_root`
-tree entry mirrors `doe_coordinator` rather than the bare repo root. Do NOT
-assume plugin root == repo root elsewhere.
+`${CLAUDE_PLUGIN_ROOT}` resolves against the plugin payload. By default it
+shares the directory used for the `coordinator/` anchor: the nested payload
+of an authoring checkout or the content directory of a flat plugin.
 """
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import re
 import sys
@@ -185,14 +180,6 @@ def _is_illustrative(full_text: str) -> bool:
 
 _DOE_TREE_NAMES = ("content_root", "doe_coordinator")
 
-_DEFAULT_TREE_SHORTNAMES: dict[str, tuple[str, str]] = {
-    "content_root": ("coordinator-content-repo", ""),
-    "doe_coordinator": ("coordinator-content-repo", "coordinator"),
-    "plugin_root": ("coordinator-content-repo", "coordinator"),
-    "agent-klabauter": ("agent-klabauter", ""),
-}
-
-
 @dataclass
 class Citation:
     core_path: str
@@ -208,73 +195,30 @@ class Finding:
     candidate_trees: list[str] = field(default_factory=list)
 
 
-_RESOLVE_REPO_PATH_MODULE = None
-
-
-def _load_resolve_repo_path_module():
-    global _RESOLVE_REPO_PATH_MODULE
-    if _RESOLVE_REPO_PATH_MODULE is not None:
-        return _RESOLVE_REPO_PATH_MODULE
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resolve-repo-path.py")
-    spec = importlib.util.spec_from_file_location("_check_doctrine_citations_rrp", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    _RESOLVE_REPO_PATH_MODULE = module
-    return module
-
-
-def _resolve_repo_path_shortname(shortname: str) -> tuple[str, str]:
-    """In-process call into resolve-repo-path.py's own registry resolver.
-    Returns (resolved_path, error_message) — error_message is "" on success.
-
-    Negative-spec: does NOT spawn a `python <script>` subprocess to reach
-    resolve-repo-path.py's resolution logic — that shape (an unnamed
-    shell-out, absent from docs/reference/shell-out-carve-outs.md's closed
-    list) doubled this tool's process-creation cost for zero behavioural
-    gain, since resolve-repo-path.py's own registry read
-    (`_resolve_registry_value`) is a plain in-process function once its
-    module is loaded. The ONE subprocess resolve-repo-path.py itself still
-    spawns (the machine-local CLI, to read the actual [repos] registry
-    value) is untouched — that spawn reads real data this tool cannot get
-    any other way, which is the shell-out-carve-outs distinction between
-    "unnamed convenience shell-out" and "the one process that does the
-    actual work". Do NOT reintroduce a `subprocess.run([sys.executable,
-    ...])` wrapper here for convenience; import the module instead.
-
-    resolve-repo-path.py's own contract is FAIL-LOUD-SKIP: an unregistered
-    shortname is a legitimate empty-result skip, distinct from a genuine
-    module-load failure. From THIS tool's perspective that distinction does
-    not matter — either way a default tree this run was supposed to scan
-    did not resolve, and P1's fix (see `_default_tree_roots`) is to make
-    that visible rather than silently narrowing the candidate set."""
-    try:
-        rrp = _load_resolve_repo_path_module()
-    except Exception as exc:
-        return "", f"resolve-repo-path.py failed to load in-process: {exc}"
-    normalized = shortname.replace("-", "_")
-    key = f"repos.{normalized}"
-    resolved = rrp._resolve_registry_value(key)
-    if not resolved:
-        return "", "resolve-repo-path.py resolved empty (unregistered shortname or empty repos.* key)"
-    return resolved, ""
-
-
 def _default_tree_roots() -> tuple[dict[str, str], list[tuple[str, str]]]:
-    roots: dict[str, str] = {}
-    failures: list[tuple[str, str]] = []
-    resolved_shortnames: dict[str, tuple[str, str]] = {}
-    for tree_name, (shortname, subpath) in _DEFAULT_TREE_SHORTNAMES.items():
-        if shortname == "agent-klabauter":
-            base, err = _REPO_ROOT, ""
+    if _REPO_ROOT not in sys.path:
+        sys.path.insert(0, _REPO_ROOT)
+    from coordinator_core.content_root import CONTENT_ROOT_KEY, read_content_root
+
+    roots = {"agent-klabauter": _REPO_ROOT}
+    payload_trees = ("doe_coordinator", "plugin_root")
+    content = read_content_root()
+    if not content or not os.path.isdir(content):
+        reason = f"content root from {CONTENT_ROOT_KEY} is not a directory: {content!r}"
+        if not content:
+            reason = f"no content root resolved (configure {CONTENT_ROOT_KEY})"
+        return roots, [(name, reason) for name in ("content_root", *payload_trees)]
+
+    roots["content_root"] = content
+    payload = os.path.join(content, "coordinator")
+    if not os.path.isdir(payload):
+        if any(os.path.isdir(os.path.join(content, name)) for name in ("agents", "snippets")):
+            payload = content
         else:
-            if shortname not in resolved_shortnames:
-                resolved_shortnames[shortname] = _resolve_repo_path_shortname(shortname)
-            base, err = resolved_shortnames[shortname]
-        if err or not base:
-            failures.append((tree_name, err or "resolved empty"))
-            continue
-        roots[tree_name] = os.path.join(base, subpath) if subpath else base
-    return roots, failures
+            reason = f"no coordinator payload directory under content root {content!r}"
+            return roots, [(name, reason) for name in payload_trees]
+    roots.update(dict.fromkeys(payload_trees, payload))
+    return roots, []
 
 
 def _parse_tree_overrides(pairs: list[str]) -> dict[str, str]:
@@ -639,8 +583,7 @@ def run(
     """Returns (exit_code, finding_lines, illustrative_excluded_count,
     unresolved_default_tree_count).
 
-    P1 fix: a default tree that failed to resolve (unregistered shortname,
-    stale repos.* key, a transient resolve-repo-path.py subprocess failure)
+    A default tree that failed to resolve
     is NEVER silently dropped from the candidate set — that degraded mode
     is exactly the failure this lint exists to catch, reproduced inside the
     lint itself (fewer trees to check against -> fewer possible misses/
@@ -651,8 +594,8 @@ def run(
 
     `plugin_root`, when given, overrides the `plugin_root` tree entry
     outright (same override semantics as `--tree`) -- it answers where
-    `${CLAUDE_PLUGIN_ROOT}/`-anchored citations resolve, which is NOT
-    necessarily the repo root (see module docstring's plugin-root gotcha).
+    `${CLAUDE_PLUGIN_ROOT}/`-anchored citations resolve. The default follows
+    the coordinator payload layout described in the module docstring.
 
     Anchoring supersedes existence when `consumer_root` is None: citations
     are split into unanchored (no prefix -- reported via `find_unanchored`,
@@ -727,7 +670,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--no-default-trees",
         action="store_true",
-        help="Skip resolve-repo-path.py default tree resolution; use only --tree overrides.",
+        help="Skip default tree resolution and use explicit overrides.",
     )
     parser.add_argument(
         "--consumer-root",

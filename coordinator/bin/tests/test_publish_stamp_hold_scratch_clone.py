@@ -192,3 +192,13 @@ def test_expected_tree_comes_from_the_survivor_manifest_else_head(env):
     _git(env.root, "commit", "-q", "-m", "manifest")
 
     assert env.pm._expected_tree_for_land(env.root, {}) == {"a.txt": "abc"}
+
+
+def test_a_registered_publish_mirror_path_is_a_scratch_clone_root(env, monkeypatch):
+    monkeypatch.undo()
+    pm = env.pm
+    monkeypatch.setattr(pm, "_round_mirror_key", lambda root: None)
+    monkeypatch.setattr(pm, "_publish_mirror_key_for_repo_root", lambda root: "agent_klabauter")
+    assert pm._is_scratch_clone_root(env.root) is True
+    monkeypatch.setattr(pm, "_publish_mirror_key_for_repo_root", lambda root: None)
+    assert pm._is_scratch_clone_root(env.root) is False

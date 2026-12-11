@@ -996,30 +996,100 @@ def _repomap_gate(tmp_path, script):
     return udg._gate_repomap(tmp_path, tmp_path, {"rag_state": "absent", "generate_repomap_cli": str(cli)})
 
 
-def test_repomap_gate_slow_regeneration_is_informational_not_no_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(udg, "_DEFAULT_CLI_TIMEOUT_SECONDS", 0.25)
+@pytest.fixture(autouse=True)
+def _reap_repomap_handles():
+    udg._REPOMAP_HANDLES.clear()
+    yield
+    for proc in udg._REPOMAP_HANDLES.values():
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    udg._REPOMAP_HANDLES.clear()
+
+
+def test_repomap_gate_slow_regeneration_returns_without_waiting(tmp_path: Path) -> None:
+    import time
+
+    start = time.perf_counter()
     result = _repomap_gate(tmp_path, "import time\ntime.sleep(5)\n")
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.5
     assert result.verdict == udg.GateVerdict.FINDING
     assert result.severity == udg.Severity.INFORMATIONAL
-    assert "timed out after 0.25s" in result.summary
-    assert "produced no result" not in result.summary
+    assert "timed out" not in result.summary
+    assert "background" in result.summary
+    assert result.detail == {"background_regeneration": True}
+
+
+def test_repomap_gate_second_call_while_running_spawns_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spawned: list[list[str]] = []
+    real_popen = udg.subprocess.Popen
+
+    def _counting(argv, *args, **kwargs):
+        spawned.append(argv)
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(udg.subprocess, "Popen", _counting)
+    first = _repomap_gate(tmp_path, "import time\ntime.sleep(5)\n")
+    cli = tmp_path / "generate-repomap.py"
+    second = udg._gate_repomap(tmp_path, tmp_path, {"rag_state": "absent", "generate_repomap_cli": str(cli)})
+    assert len(spawned) == 1
+    assert "started in background" in first.summary
+    assert "already running" in second.summary
+    assert second.verdict == udg.GateVerdict.FINDING
+
+
+def test_repomap_gate_respawns_after_the_prior_run_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spawned: list[list[str]] = []
+    real_popen = udg.subprocess.Popen
+
+    def _counting(argv, *args, **kwargs):
+        spawned.append(argv)
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(udg.subprocess, "Popen", _counting)
+    _repomap_gate(tmp_path, "pass\n")
+    udg._REPOMAP_HANDLES[str(tmp_path.resolve())].wait(timeout=30)
+    cli = tmp_path / "generate-repomap.py"
+    second = udg._gate_repomap(tmp_path, tmp_path, {"rag_state": "absent", "generate_repomap_cli": str(cli)})
+    assert len(spawned) == 2
+    assert "started in background" in second.summary
 
 
 def test_repomap_gate_spawn_oserror_names_spawn_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*args, **kwargs):
         raise OSError("exec format error")
 
-    monkeypatch.setattr(udg.subprocess, "run", _boom)
+    monkeypatch.setattr(udg.subprocess, "Popen", _boom)
     result = _repomap_gate(tmp_path, "print('x')\n")
     assert result.verdict == udg.GateVerdict.UNAVAILABLE
     assert "spawn error: exec format error" in result.summary
     assert "timed out" not in result.summary
 
 
-def test_repomap_gate_nonzero_exit_stays_a_finding(tmp_path: Path) -> None:
+def test_repomap_gate_nonzero_exit_is_not_observed_by_the_gate(tmp_path: Path) -> None:
     result = _repomap_gate(tmp_path, "import sys\nsys.exit(3)\n")
     assert result.verdict == udg.GateVerdict.FINDING
-    assert "repomap regeneration failed (exit 3)" in result.summary
+    assert result.detail == {"background_regeneration": True}
+    assert "failed" not in result.summary
+
+
+def test_updatedocs_gates_absent_explicit_root_raises_target_missing(tmp_path: Path) -> None:
+    absent = tmp_path / "absent-target"
+    with pytest.raises(udg.UpdatedocsTargetMissing) as info:
+        udg._updatedocs_gates({"repo_root": str(absent), "gates": ["fresh-scaffold-probe"]})
+    assert info.value.missing_path == absent
+
+
+def test_updatedocs_gates_existing_explicit_root_still_runs_gates(tmp_path: Path) -> None:
+    reply = udg._updatedocs_gates({"repo_root": str(tmp_path), "gates": ["fresh-scaffold-probe"]})
+    assert [g["gate_id"] for g in reply["gates"]] == ["fresh-scaffold-probe"]
+
+
+def test_updatedocs_gates_injected_root_with_no_docs_stays_a_gates_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(udg, "main_worktree_root", lambda p: p)
+    reply = udg._updatedocs_gates({"gates": ["fresh-scaffold-probe"]}, repo_root=tmp_path)
+    assert len(reply["gates"]) == 1
 
 
 def test_run_reporting_distinguishes_timeout_from_spawn_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

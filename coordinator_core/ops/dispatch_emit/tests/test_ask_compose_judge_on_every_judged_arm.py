@@ -140,11 +140,18 @@ _NODE_ID = "coordinator_core/tests/test_x.py::test_probe"
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-@pytest.mark.parametrize("red", ["SCOPE_SMALLER_THAN_REQUIREMENT", "REQUIREMENT_SCOPE_UNDECLARED", "UNCHECKABLE"])
+@pytest.mark.parametrize("red", ["SCOPE_SMALLER_THAN_REQUIREMENT", "REQUIREMENT_SCOPE_UNDECLARED"])
 def test_a_met_over_a_red_coverage_leaves_the_criterion_open_for_refire_or_halt(red):
     out = _fold({**_MET, "coverage": {"verdict": red, "missed_sites": ["a/b.py"]}}, _GREEN)
     assert out["falsifier"]["status"] == "not_met" and out["criterionOpen"] is True
     assert red in out["falsifier"]["reason"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_met_over_an_uncheckable_coverage_stands():
+    out = _fold({**_MET, "coverage": {"verdict": "UNCHECKABLE"}}, _GREEN)
+    assert out["falsifier"]["status"] == "met" and out["criterionOpen"] is False
 
 
 @pytest.mark.spawns_process

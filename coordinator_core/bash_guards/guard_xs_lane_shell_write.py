@@ -173,6 +173,10 @@ _SPAN_RE = re.compile(f"{_SPAN_OPEN}(\\d+){_SPAN_CLOSE}")
 
 _STEERING_PROGRAMS = frozenset({"coordinator-invoke", "unimatrix-send"})
 _READ_PROGRAMS = frozenset({"ls", "cat", "grep", "rg", "head", "tail", "wc", "cd", "pwd", "echo", "sleep"})
+_SYSTEMCTL_QUERY_VERBS = frozenset(
+    {"show", "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "cat"}
+)
+_SYSTEMCTL_VALUE_FLAGS = frozenset({"-p", "--property", "-t", "--type", "-n", "--lines", "-o", "--output", "-H", "--host", "-M", "--machine", "--state", "-s", "--signal", "--job-mode"})
 _GIT_READ_SUBCOMMANDS = frozenset({"show", "log", "diff", "status", "grep", "ls-files", "rev-parse", "blame", "cat-file", "ls-tree"})
 _HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -229,7 +233,9 @@ def _shell_view(cmd: str, heredoc_bodies_are_data: bool = True) -> Optional[Tupl
             continue
         out.append(c)
         i += 1
-    tokens = tokenize_full_command("".join(out))
+    from coordinator_core.bash_guards._write_bump_sink_shapes import _host_is_windows
+
+    tokens = tokenize_full_command("".join(out), preserve_windows_backslashes=_host_is_windows())
     return None if tokens is None else (tokens, spans)
 
 
@@ -310,6 +316,11 @@ def _program_admitted(raw: List[str]) -> bool:
         if rest[k].strip("'\"") == "grep" and any(_GIT_GREP_PAGER_RE.match(w.strip("'\"")) for w in rest[k + 1:]):
             return False
         return True
+    if prog == "systemctl":
+        k = 0
+        while k < len(rest) and rest[k].startswith("-"):
+            k += 2 if rest[k] in _SYSTEMCTL_VALUE_FLAGS else 1
+        return k < len(rest) and rest[k].strip("'\"") in _SYSTEMCTL_QUERY_VERBS
     if re.fullmatch(r"python[0-9.]*|py", prog):
         for k, w in enumerate(rest):
             if w == "-c" and k + 1 < len(rest):

@@ -4963,6 +4963,8 @@ class Router:
             await self._deliver_as_peer(transport, endpoint, outgoing)
         except Exception as exc:
             self.log("TRANSPORT-RETURN-FAILED", transport, type(exc).__name__)
+            return
+        self.log("TRANSPORT-RETURNED", transport, sender, "->", receiver, "endpoint", endpoint)
 
     def _note_direct_reply(self, text, *addresses) -> None:
         """Remember a `[reply]` text delivered straight to these addresses, so its transport copy is dropped once."""

@@ -39,7 +39,7 @@ the RAG-bait purpose text (the polyglot shebang line above makes THIS
 triple-quoted string a silently-discarded expression statement, not the
 module __doc__ — same convention as baton-assemble/pickup-assemble)."""
 
-import os
+from pathlib import Path
 import sys
 
 _TRANSPORT_FAIL = 3
@@ -67,11 +67,11 @@ def _apply_repo(argv: list[str]) -> list[str]:
     rest = argv[:i] + argv[i + 2 :]
     out = list(rest)
     if out and not out[0].startswith("-"):
-        out[0] = os.path.join(repo, out[0])
+        out[0] = str(Path(repo) / out[0])
     if "--text-file" in out:
         j = out.index("--text-file")
         if j + 1 < len(out):
-            out[j + 1] = os.path.join(repo, out[j + 1])
+            out[j + 1] = str(Path(repo) / out[j + 1])
     return out
 
 

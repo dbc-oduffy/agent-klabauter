@@ -3826,7 +3826,7 @@ def _criterion_latest_test_reconcile_js() -> str:
         "&& (_ledger.items ?? []).some((i) => i && _pmVerbatimIds.includes(i.id) && i.status !== 'met'))) "
         f"{{ {fv} = {{ ...{fv}, status: 'met', reconciled_from: 'not_met', "
         f"reason: 'later test result ' + {tv}.status + ' supersedes the falsifier failures' }}; }}\n"
-        f"  if ({fv} && {fv}.status === 'met' && {json.dumps(list(_COVERAGE_RED_VERDICTS))}.includes({fv}.coverage?.verdict)) "
+        f"  if ({fv} && {fv}.status === 'met' && {json.dumps([v for v in _COVERAGE_RED_VERDICTS if v != 'UNCHECKABLE'])}.includes({fv}.coverage?.verdict)) "
         f"{{ {fv} = {{ ...{fv}, status: 'not_met', reconciled_from: 'met', "
         f"reason: 'met over uncovered paths: ' + String({fv}.coverage?.verdict ?? {fv}.reason ?? '') }}; }}"
     )
@@ -10897,8 +10897,8 @@ def compose_ask_script(
             keys="fast and verify", schema=_XS_VERDICT_RELAY_SCHEMA, phase="verify", arm="xs",
         )
         + "; "
-        "if (!(_xv && _xv.fast === true && _xv.verify)) throw new Error(String(_xv?.error ?? 'no verdict')); _verify = _xv.verify; } "
-        "catch (e) { const _xe = 'xs verdict op failed: ' + String(e?.message ?? e); "
+        "let _x=_xv?.verify;try{_x=JSON.parse(_x)}catch{}if(_xv?.fast+''!='true'||Object(_x)!==_x)throw Error(_xv?.error??'no verdict');_verify=_x} "
+        "catch(e){const _xe='xs verdict op failed: '+(e?.message??e);"
         "_verify = { all_of_pm_ask: true, conflicts: [], late_rows: [], "
         "items: _vOwedIds().map((id) => ({ id, status: 'not_met', wired: false, command: 'verify.host_test_leg', observed: _xe, evidence: _xe }))"
         + (", judge: { status: 'not_met', differs_from_baseline: null, observation: _xe, reason: _xe, sidecar_path: null }" if judged else "")
@@ -11221,7 +11221,7 @@ def compose_ask_script(
         f"+ ' If the halt commit landed every row, close it after the revise: ' + {_lit(_HALTED_ROUTE_OP)} + ' {{run_id: ' + _runId + ', sha: <the halt commit>}}.' : '') "
         ": ((_blkIds.length ? 'Ledger rows ' + _blkIds.join(', ') + (_emptyVerdict ? ' were owed a verdict and the verify leg returned none after one re-ask (verify-leg-empty: a schema violation, an engine failure; the code was not judged red and judge.status never credits a row)' : (_missingIds.length ? ' lack a verify item (' + " + _lit(VERIFY_ITEM_MISSING) + " + ': schema violation after one re-ask; judge.status never credits a row)' : '')) + ' block the commit.' "
         ": !_ledger ? 'The verify leg returned no items list, so the ledger holds no verdict: the resume re-runs the verify leg.' "
-        ": 'The verify leg returned an empty items list and no ledger row ids are on record to hold it against: an engine failure, not a judged verdict.') "
+        ": 'Verify returned no items and no ledger row ids to hold it against: an engine failure, not a judged verdict.') "
         "+ _pmRemedy "
         "+ (_blkRulableOk.length ? ' Run coordinator-invoke workflow.revise with run_id ' + _runId "
         "+ ' with out_of_scope: [' + _blkRulableOk.join(', ') + '] for the rows ruled out; `verbatim` carries the PM words ruling them out, recorded as the ruling and adding no row. The resume continues at the ledger check.' "

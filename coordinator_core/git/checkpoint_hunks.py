@@ -599,7 +599,7 @@ def _carried_prior_draft(root: Path, run_id: str, message: str, unprinted: Seque
 
 def checkpoint_own_blobs(
     root: Path, run_id: Optional[str], paths: Sequence[str], message: str = "",
-    reasons: Optional[dict[str, str]] = None,
+    reasons: Optional[dict[str, str]] = None, *, later_own_edits: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     """`(supplied_blobs, withheld)`: `{path: blob sha}` for each tracked path whose worktree carries
     foreign hunks beside the run's own (the blob is HEAD plus the own hunks only), and the paths
@@ -611,7 +611,10 @@ def checkpoint_own_blobs(
     print for (`run_write_prints`) is withheld whole and named: its hunks cannot be told from a peer's, unless a chunk credited for the
     run declares the path (an earlier pass wrote it; claims alone attribute it). `message` supplies the
     `Checkpoint-Plan:` value that scopes the peer-hold read. A `reasons` dict, when given, receives
-    `{path: why}` for each withheld path, naming the foreign hunk where one is known. Never raises;
+    `{path: why}` for each withheld path, naming the foreign hunk where one is known. `later_own_edits`
+    (a verification overlay, never a commit) keeps a hunk only the run's baseline delta explains, which
+    the worktree changed after the run's last write-print and no peer's delta or hold names, as the
+    run's own: a path no peer holds takes the worktree bytes whole. Never raises;
     unknown (no run, unreadable diff, unattributed or overlapping hunk) withholds."""
     root = Path(root)
     why = reasons if reasons is not None else {}
@@ -698,13 +701,16 @@ def checkpoint_own_blobs(
             split = run_hunk_claims.own_hunks(
                 root, run_id, path, hunks, {**lineage, **holders.get(path, {})},
             )
-            if split.overlapping or split.unattributed or not split.own:
+            own = list(split.own)
+            if later_own_edits and split.nonrun and not split.overlapping and not split.unattributed:
+                own = sorted([*own, *split.nonrun], key=lambda h: (h.old_start, h.new_start))
+            if split.overlapping or split.unattributed or not own:
                 withheld.append(path)
                 why[path] = _withheld_reason(split, hunks)
-            elif len(split.own) != len(hunks):
-                if split.nonrun:
+            elif len(own) != len(hunks):
+                if split.nonrun and not later_own_edits:
                     why[path] = _nonrun_reason(split.nonrun)
-                blobs[path] = own_hunk_stage.own_blob(root, path, diff.head_bytes, split.own)
+                blobs[path] = own_hunk_stage.own_blob(root, path, diff.head_bytes, own)
             else:
                 whole.append(path)
         _apply_peer_recorded(root, run_id, whole, blobs, withheld, why)

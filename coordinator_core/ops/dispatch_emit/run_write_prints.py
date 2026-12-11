@@ -23,6 +23,8 @@ from coordinator_core.ops.dispatch_emit import kept_work
 PRINTS_FILE = "write_prints.json"
 PRINT_LOG_FILE = "print_log.jsonl"
 AGENT_RUNS_FILE = "agent_runs.json"
+RESUMED_FILE = "resumed_live.json"
+BOUND_SCAN_LIMIT = 200
 #: invariant: a write is logged within WINDOW_SLACK_S of happening, so a peer print older than `window_start` came first.
 WINDOW_SLACK_S = 1.0
 TAIL_POLL_S = 0.2
@@ -188,15 +190,82 @@ def _run_holds(root: Path, run_id: str, rel: str) -> bool:
     return bool(own_edit_journal.entries(record_dir(root, run_id)).get(rel))
 
 
+def _resumed_marker(root: Path, run_id: str) -> dict:
+    """The run's `resumed_live.json` marker, `{}` when absent or unreadable."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        data = json.loads((record_dir(root, run_id) / RESUMED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def register_resumed(root: Path, run_id: str, session_id: str = "") -> bool:
+    """Mark `run_id` as resumed-live for the recorder: stamp `resumed_live.json` (resume time and the resuming
+    session) in its record dir, which supersedes the halt marker for run lookup, and report whether the run's token
+    record is live. The agents a resume dispatches are unknown here; `resolve_run` binds each at its first write.
+    The marker never makes `resolve_run` accept a run whose token is not live. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import run_token
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        target = record_dir(Path(root), run_id) / RESUMED_FILE
+        prior = _resumed_marker(Path(root), run_id)
+        sessions = sorted({*(s for s in prior.get("sessions", []) if isinstance(s, str)), *([session_id] if session_id else [])})
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{RESUMED_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps({"resumed_at": time.time(), "sessions": sessions}, sort_keys=True), encoding="utf-8", newline="\n")
+        os.replace(tmp, target)
+        return run_token.live_record(Path(root), run_id) is not None
+    except Exception:  # noqa: BLE001 -- the recorder then logs misses rather than journal
+        return False
+
+
 def _session_owns(root: Path, record: dict, session_id: str) -> bool:
-    """True when `session_id` minted the live `record` or is an owner its run-stage names."""
+    """True when `session_id` minted the live `record`, is an owner its run-stage names, or resumed the run."""
     # trap: a refire re-mints under the prior session; the session driving it is named only in run-stage.
     if record.get("session_id") == session_id:
         return True
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.ops.dispatch_emit.resume_gate import _owners
 
-    return session_id in _owners(read_run_stage(root, record["run_id"]) or {})
+    if session_id in _owners(read_run_stage(root, record["run_id"]) or {}):
+        return True
+    return session_id in _resumed_marker(root, record["run_id"]).get("sessions", [])
+
+
+def candidate_runs(root: Path, session_id: str, agent_id: str, run_link: Optional[str] = None) -> list:
+    """`[(run_id, why)]` for the runs a write by `agent_id` may belong to: the linked run, every live run the
+    session owns, and the newest runs whose `agent_runs.json` binds the agent. `why` is `not live` for a run
+    with no live token record and `ambiguous` for a live one. Empty when the agent is of no known run. Never raises."""
+    found: dict = {}
+    try:
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit import run_token
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        records = list(run_token.live_records(Path(root)))
+        live = {r["run_id"] for r in records}
+        for record in sorted(records, key=lambda r: r["run_id"]):
+            if _session_owns(Path(root), record, session_id):
+                found[record["run_id"]] = "ambiguous"
+        if isinstance(run_link, str) and safe_id(run_link):
+            found.setdefault(run_link, "ambiguous" if run_link in live else "not live")
+        parent = record_dir(Path(root), "x").parent
+        stamped = []
+        for p in parent.iterdir():
+            try:
+                stamped.append(((p / AGENT_RUNS_FILE).stat().st_mtime, p))
+            except OSError:
+                continue
+        stamped.sort(key=lambda pair: pair[0], reverse=True)
+        for _, p in stamped[:BOUND_SCAN_LIMIT]:
+            if agent_id in _bound_agents(Path(root), p.name):
+                found.setdefault(p.name, "ambiguous" if p.name in live else "not live")
+    except Exception:  # noqa: BLE001 -- partial candidates still name a miss
+        pass
+    return sorted(found.items())
 
 
 def _linked_live_run(root: Path, run_link: object) -> Optional[str]:
@@ -220,8 +289,8 @@ def resolve_run(
 
     Order: the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
-    manifest footprint holds `rel`; else the session's single live run. The last three bind `agent_id` to
-    the run found.
+    manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
+    `rel`, the one that `register_resumed` marked. The last four bind `agent_id` to the run found.
     Zero spawn; never raises.
     """
     try:
@@ -247,6 +316,9 @@ def resolve_run(
             return holders[0]
         owners = [r for r in runs if _footprint_holds(Path(root), r, _norm(rel))]
         found = owners[0] if len(owners) == 1 else (runs[0] if not owners and len(runs) == 1 else None)
+        if found is None:
+            resumed = [r for r in owners if _resumed_marker(Path(root), r)] if len(owners) > 1 else []
+            found = resumed[0] if len(resumed) == 1 else None
         if found is not None:
             _bind(Path(root), found, agent_id)
         return found

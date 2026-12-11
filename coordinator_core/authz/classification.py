@@ -4768,6 +4768,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "scratch.delete": OpClass.MUTATING,
     # ask_spool.withdraw — MUTATING: renames one pending spool entry to .withdrawn and rewrites its header.
     "ask_spool.withdraw": OpClass.MUTATING,
+    # reconcile.bind_conflict_paths — MUTATING: writes the MERGE_HEAD-bound conflict manifest in a scratch checkout's gitdir.
+    "reconcile.bind_conflict_paths": OpClass.MUTATING,
     # run.hold — MUTATING: writes or removes a run's held.json in its record dir.
     "run.hold": OpClass.MUTATING,
     # run.false_finished_sweep — COMPUTE_ONLY: reads state/warp runs and sizings, lists committed runs with open register rows.
