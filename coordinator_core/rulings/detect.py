@@ -69,10 +69,12 @@ import fnmatch
 import hashlib
 import math
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Iterable
 
 from coordinator_core.rulings.contract import GATE_ROUTE, STATUS_ACCEPTED, Ruling
+from coordinator_core.session import record_homes
 
 _ACTOR = r"(?:(?:the|a|an|our|their)\s+)?(?:PM|human|(?:product\s+)?owner)(?:'s)?\b"
 _GAP = r"[^.?!\n]{0,40}?"
@@ -288,6 +290,15 @@ def _citation_spans(line: str, rid: str) -> list[tuple[int, int]]:
         m.span()
         for m in re.finditer(rf"(?<![A-Za-z0-9._-]){re.escape(rid)}(?![A-Za-z0-9_-])", line)
     ]
+
+
+def _blank_citations(line: str, rid: str) -> str:
+    """`line` with each citation of ruling id `rid` blanked (offsets kept): a number inside the id is
+    its name, not a value the text states."""
+    out = line
+    for start, end in _citation_spans(line, rid):
+        out = out[:start] + " " * (end - start) + out[end:]
+    return out
 
 
 _QUOTE_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(?:PM[ \t]+(?:brief|intent|verbatims?)|verbatim\b)", re.IGNORECASE)
@@ -514,24 +525,33 @@ def _named_quantity(sentence: str, number_span: tuple[int, int]) -> str | None:
     return " ".join(tokens[start:end]) or None
 
 
+def _about_subject(sentence: str, ruling: Ruling, phrase: str) -> bool:
+    """Whether `sentence` is about the ruling's subject: it cites the id or hits a scope token. A
+    scope token that is only the measured `phrase` ("target") names the measure, not the subject."""
+    measure = " ".join(phrase.lower().split())
+    scope = tuple(t for t in ruling.scope if " ".join(t.lower().split()) != measure)
+    return _scope_hit(sentence, replace(ruling, scope=scope))
+
+
 def _silent_value(para_sentences: list[str], ruling: Ruling) -> int | None:
-    """Index of the first body sentence that names the quantity a ruling fact measures and states
-    a different value of the same dimension. The quantity is the fact's named phrase (`_named_quantity`),
-    or each `ruling.targets` quantity when the ruling carries targets."""
+    """Index of the first body sentence that is about the ruling's subject (`_about_subject`), names
+    the quantity a ruling fact measures and states a different value of the same dimension. The
+    quantity is the fact's named phrase (`_named_quantity`), or each `ruling.targets` quantity when
+    the ruling carries targets. A sentence passed as "" is never judged."""
     target_dims = {_unit_info(t.unit)[0] for t in ruling.targets if t.unit}
     target_phrases = [t.quantity for t in ruling.targets]
     for fact_sentence in _sentences(ruling.text):
         fact_nums = [(v, d, span) for v, d, span in _numbers_at(fact_sentence) if d and d not in target_dims]
         for _, dim, span in fact_nums:
             phrases = target_phrases or [p for p in [_named_quantity(fact_sentence, span)] if p]
-            patterns = [_quantity_re(p) for p in phrases]
+            patterns = [(p, _quantity_re(p)) for p in phrases]
             if not patterns:
                 continue
             fact_values = [fv for fv, fd, _ in fact_nums if fd == dim]
             for i, s in enumerate(para_sentences):
-                if not any(p.search(s) for p in patterns):
+                if not any(p.search(s) and _about_subject(s, ruling, ph) for ph, p in patterns):
                     continue
-                same = [v for v, d in _numbers(s) if d == dim]
+                same = [v for v, d in _numbers(_blank_citations(s, ruling.id)) if d == dim]
                 if same and not any(math.isclose(v, fv, rel_tol=1e-9) for v in same for fv in fact_values):
                     return i
     return None
@@ -549,6 +569,31 @@ def _silent_negation(para_sentences: list[str], ruling: Ruling) -> int | None:
             if len(rwords & _content_words(s)) / len(rwords) >= 0.7:
                 return i
     return None
+
+
+_APM_CITE_RE = re.compile(rf"{re.escape(record_homes.home_rel('apm-rulings'))}/[\w][\w.-]*\.md")
+_TURN_CITE_RE = re.compile(r"pm_turn:\s*(\S+)\s+\d{4}-\d{2}-\d{2}\s+(\S+)")
+
+
+def _cited_basis_lines(lines: list[str], rulings: list[Ruling], root: Path) -> dict[str | None, set[int]]:
+    """1-based numbers of `lines` in a paragraph that cites an existing APM ruling file (key None) or a
+    `pm_turn: <existing ref> <date> <id>` for a ruling (key its id): the plan states the ruling that
+    scopes the value, so the same paragraph's value sentences are not a silent override."""
+    out: dict[str | None, set[int]] = {}
+    known = {r.id for r in rulings}
+    start = 0
+    for end in [*(n for n, ln in enumerate(lines) if not ln.strip()), len(lines)]:
+        block = lines[start:end]
+        span = {start + k + 1 for k in range(len(block))}
+        for ln in block:
+            if any((root / m.group(0)).is_file() for m in _APM_CITE_RE.finditer(ln)):
+                out.setdefault(None, set()).update(span)
+            for m in _TURN_CITE_RE.finditer(ln):
+                ref, rid = m.group(1), m.group(2).rstrip(".,;)")
+                if rid in known and not Path(ref).is_absolute() and ".." not in Path(ref).parts and (root / ref).is_file():
+                    out.setdefault(rid, set()).update(span)
+        start = end + 1
+    return out
 
 
 def _task_cited_ids(text: str, rulings: list[Ruling]) -> set[str]:
@@ -949,13 +994,23 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
         i = _target_mismatch(body_sentences, r) if r.targets else None
         if i is not None:
             _flag(r.id, "target_mismatch", _sentence_loc(*body_spans[i]))
+    basis = _cited_basis_lines([ln.rstrip("\r") for ln in text.split("\n")], accepted, root)
+
+    def _line_of_sentence(offset: int) -> int:
+        return kept[body_where.line_no(offset) - 1]
+
     for pbase, para in _paragraph_spans(body):
         para_spans = _sentence_spans(para)
         para_sentences = [s for _, s in para_spans]
+        lines_of = [_line_of_sentence(pbase + o) for o, _ in para_spans]
         for r in accepted:
             if r.id in cleared or not _scope_hit(para, r):
                 continue
-            i = _silent_value(para_sentences, r)
+            judged = [
+                "" if n in quoted_lines or n in basis.get(None, ()) or n in basis.get(r.id, ()) else s
+                for n, s in zip(lines_of, para_sentences)
+            ]
+            i = _silent_value(judged, r)
             if i is not None:
                 _flag(r.id, "silent_override_value", _sentence_loc(pbase + para_spans[i][0], para_spans[i][1]))
             i = _silent_negation(para_sentences, r)

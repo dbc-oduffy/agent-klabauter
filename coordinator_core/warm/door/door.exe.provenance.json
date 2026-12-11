@@ -1,6 +1,6 @@
 {
   "builder": "7f441137-d197-47b2-9b8f-5740218c6b21",
-  "built_at": "2026-12-11T16:45:35+00:00",
+  "built_at": "2026-12-11T17:11:29+00:00",
   "command": [
     "python.exe",
     "-m",
@@ -21,7 +21,7 @@
   "compiler": "clang",
   "compiler_version": "clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)",
   "door_c_sha256": "c81ba82de87fc322d5bc5f5e66a0e2c27ba8eae42987dd5536843580489237b5",
-  "engine_stamp": "sha:e85ed3530e87690afcf6428d5ca06f7cd7e97cf5",
+  "engine_stamp": "sha:4ebc8cbe5cecf6cd0c25626c6c9c62f2d2c3a51d",
   "image_sha256": "c5ef907c4a7242e4aed3e15d1b7f3d48532b9fa831bfc27e71ca3d1721745c29",
   "python_bin": "~/AppData/Local/Programs/Python/Python312/python.exe",
   "rendered_source_sha256": "c81ba82de87fc322d5bc5f5e66a0e2c27ba8eae42987dd5536843580489237b5",
