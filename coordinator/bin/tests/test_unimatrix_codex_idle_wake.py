@@ -127,6 +127,21 @@ def test_an_unreachable_private_session_keeps_the_queue_route(seam):
     assert seam["queued"] == ["reply-body"]
 
 
+def test_the_idle_wake_input_is_only_the_held_message_never_a_borrowed_user_turn(seam):
+    _run()
+    starts = [c for c in seam["ws"].calls if c[0] == "turn/start"]
+    assert [i["text"] for i in starts[0][1]["input"]] == ["reply-body"]
+    assert not [c for c in seam["ws"].calls if c[0] in ("turn/steer", "thread/resume")]
+
+
+def test_on_windows_there_is_no_private_session_so_the_wake_is_not_attempted_and_the_queue_route_holds(seam, monkeypatch):
+    # The wake gap on win32: no private session socket is read, so an idle held thread is queued until its next
+    # turn; the sender sees deliver_when. A live Machine-a check is owed.
+    monkeypatch.setattr(pc.sys, "platform", "win32")
+    assert _run() == "queued-reply"
+    assert seam["queued"] == ["reply-body"] and "connected" not in seam
+
+
 def test_a_thread_not_held_by_a_tui_never_starts_through_the_private_session(seam, monkeypatch):
     async def native(sock, thread_id, text):
         return "native-reply"

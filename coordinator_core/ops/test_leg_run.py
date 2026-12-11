@@ -693,6 +693,41 @@ def _stamp_all_missing(result: dict, absent: Sequence[str]) -> None:
     _tally(result, 5, (), missing_only=True)
 
 
+#: Windows exit codes of a forcibly terminated child (STATUS_CONTROL_C_EXIT, unsigned and signed).
+_WINDOWS_FORCED_RCS = frozenset({0xC000013A, -1073741510})
+#: POSIX returncodes of a child ended by a kill-class signal (SIGHUP, SIGINT, SIGKILL, SIGTERM); a crash signal
+#: (SIGSEGV, SIGABRT) is a deterministic failure, not an unfinished leg, and is never stamped as a timeout.
+_POSIX_KILL_RCS = frozenset({-1, -2, -9, -15})
+
+
+def _exc_output(exc: BaseException) -> str:
+    """The stdout a deadline expiry captured (`exc.output`, or its cause's for a `LegTimeout`), as text."""
+    raw = getattr(exc, "output", None)
+    if raw is None:
+        raw = getattr(getattr(exc, "__cause__", None), "output", None)
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace")
+    return raw if isinstance(raw, str) else ""
+
+
+def _progress_node(text: str) -> str:
+    """Where pytest output stopped: the last node id it printed, else its last non-blank line, else `unrecorded`."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        node = next((tok for tok in ln.split() if "::" in tok), None)
+        if node:
+            return node[-300:]
+    return lines[-1][-200:] if lines else "unrecorded"
+
+
+def _stamp_timeout(result: dict, cause: str, node: str, budget_s: Optional[float]) -> None:
+    """Record a deadline or kill as a `timeout` block on an inconclusive (`error`, `test_infra`) verdict; `tests_failed` stays the real count."""
+    result[ltt.TIMEOUT_KEY] = {"cause": cause, "tests_completed": int(result.get("tests_run") or 0),
+                               "node_in_progress": node, "budget_s": budget_s}
+    result["status"] = "error"
+    result["leg_type"] = "test_infra"
+
+
 def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Optional[str] = None,
            *, missing_only: bool = False) -> None:
     """Stamp `tests_run`, `tests_failed`, `status` and, when no test completed, `zero_run_cause` onto `result`.
@@ -724,6 +759,8 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
     result.pop(ltt.ZERO_RUN_CAUSE_KEY, None)
     result.pop(IMPORT_ERROR_KEY, None)
     if run_n:
+        if rc is not None and (rc in _POSIX_KILL_RCS or rc in _WINDOWS_FORCED_RCS):
+            _stamp_timeout(result, ltt.TIMEOUT_CAUSE_KILLED, _progress_node("\n".join(lines)), None)
         return
     if skipped and rc in (0, 5) and not missing_only and not errored and not result.get("failing"):
         # Selection skipped wholesale (e.g. a POSIX-only module on Windows): not-applicable, not an empty selection.
@@ -1824,7 +1861,12 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
                                  + (f": {', '.join(unrun)}" if unrun else ""))
         else:
             result["summary"] = f"timeout: {budget_s:g}s"
-        result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
+            _stamp_timeout(result, ltt.TIMEOUT_CAUSE_DEADLINE, _progress_node(_exc_output(exc)), budget_s)
+            result["failing_detail"] = [
+                d for d in result.get("failing_detail") or [] if d.get("node_id") != "test_leg_run"
+            ]
+        if ltt.TIMEOUT_KEY not in result:
+            result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
     except InterpreterPinDefect as exc:
         _stamp_pin_defect(result, exc, touched)
     except repo_gate_env.RepoGateEnvRefused as exc:

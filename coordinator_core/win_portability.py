@@ -106,11 +106,14 @@ Spec backlink: docs/research/2026-07-28-windows-simulation-test-harness-design.m
 from __future__ import annotations
 
 import os
+import shutil
 import stat as stat_module
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, List, Sequence, Union
 
 __all__ = [
+    "LaunchableRefusal",
+    "resolve_launchable",
     "is_executable",
     "split_path_list",
     "join_path_list",
@@ -136,6 +139,71 @@ def _is_windows() -> bool:
 def _pathext_list() -> List[str]:
     raw = os.environ.get("PATHEXT", _DEFAULT_PATHEXT)
     return [ext.upper() for ext in raw.split(";") if ext]
+
+
+class LaunchableRefusal(OSError):
+    """Raised by ``resolve_launchable`` when a name resolves only to a ``.ps1`` shim.
+
+    ``CreateProcess`` cannot exec a PowerShell script; ``.ps1`` is the one
+    PATH match that must never reach a spawn. ``str(exc)`` names the shim and
+    the remedy.
+    """
+
+
+_WINDOWS_LAUNCH_EXTS = (".exe", ".com", ".cmd", ".bat")
+
+
+def resolve_launchable(
+    name: str,
+    *,
+    path: "str | None" = None,
+    windows: "bool | None" = None,
+) -> "str | None":
+    """Resolve ``name`` to a path ``CreateProcess`` can exec directly, or ``None``.
+
+    Off Windows this is ``shutil.which(name, path=path)``. On Windows it walks
+    ``path`` (default ``$PATH``) trying ``.exe``, ``.com``, ``.cmd``, ``.bat`` in
+    that order per directory, and never returns a ``.ps1``. When no launchable
+    form exists but a ``.ps1`` does, raises ``LaunchableRefusal`` (an ``OSError``)
+    naming the shim and the remedy. ``windows`` and ``path`` are injectable.
+    """
+    is_win = _is_windows() if windows is None else windows
+    if not is_win:
+        return shutil.which(name, path=path)
+
+    search = os.environ.get("PATH", "") if path is None else path
+    dirs = [d for d in search.split(";") if d]
+    lowered = name.lower()
+    if lowered.endswith(_WINDOWS_LAUNCH_EXTS):
+        candidates = [name]
+        stem = name[: name.rfind(".")]
+    elif lowered.endswith(".ps1"):
+        candidates = []
+        stem = name[:-4]
+    else:
+        stem = name
+        candidates = [name + ext for ext in _WINDOWS_LAUNCH_EXTS]
+    if os.path.dirname(name):
+        dirs = [""]
+        probe = lambda d, c: c  # noqa: E731
+    else:
+        probe = lambda d, c: os.path.join(d, c)  # noqa: E731
+
+    for d in dirs:
+        for cand in candidates:
+            full = probe(d, cand)
+            if os.path.isfile(full):
+                return full
+
+    for d in dirs:
+        shim = probe(d, stem + ".ps1")
+        if os.path.isfile(shim):
+            raise LaunchableRefusal(
+                f"{stem!r} resolves only to the PowerShell shim {shim}, which "
+                f"CreateProcess cannot exec; expose {os.path.basename(stem)}.cmd "
+                f"(run `corepack enable` or `npm i -g {os.path.basename(stem)}`)"
+            )
+    return None
 
 
 def is_executable(path: StrPath) -> bool:

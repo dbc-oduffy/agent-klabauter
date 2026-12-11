@@ -2023,9 +2023,11 @@ def test_reply_to_a_far_sender_carries_the_peer_name_as_the_reply_address_and_ta
 
 
 @portable
-def test_peer_send_to_a_local_session_keeps_the_endpoint_as_the_reply_address(dirs, monkeypatch):
+def test_peer_send_to_a_local_session_from_a_codex_peer_carries_the_registered_name_as_the_reply_address(dirs, monkeypatch):
     r, sent = _frames_sent_to(dirs, monkeypatch, {}, "codex-a")
-    assert sent[0]["message"]["content"].startswith(f'<cross-session-message from="uds:{r.endpoint_of("codex-a")}"')
+    listed = pr._roster().labelled("codex-a", socket.gethostname())
+    assert sent[0]["message"]["content"].startswith(f'<cross-session-message from="{listed}" from-name="codex-a"')
+    assert sent[0]["from"] == f"uds:{r.endpoint_of('codex-a')}"  # the frame from stays the authenticated face
 
 
 @portable

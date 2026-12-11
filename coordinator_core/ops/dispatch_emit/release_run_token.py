@@ -34,9 +34,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     indexed = _indexed(root, run_id)
     markers = live_run_index.release(root, run_id)
     record = run_token.discard(root, run_id)
+    marked = False
+    if record is not None or indexed or markers > 0:
+        from coordinator_core.ops.dispatch_emit import abandoned_runs
+
+        sizing = record.get("sizing_rel") if record else None
+        marked = abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None)
     return {
         "ok": True,
         "run_id": run_id,
+        "abandoned_marked": marked,
         "released": record is not None or indexed or markers > 0,
         "token_removed": record is not None,
         "index_entry_removed": indexed and not _indexed(root, run_id),

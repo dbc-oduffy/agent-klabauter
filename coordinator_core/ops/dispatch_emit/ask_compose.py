@@ -19,7 +19,7 @@ import shlex
 import sys
 from collections import Counter
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core._settings_home import settings_home_basename, settings_home_selection
@@ -429,6 +429,15 @@ _RESUME_REVIEW_SLICE_FILTER_JS = (
 _RESUME_SLICE_IDS_FN = "_resumeSliceIds"
 _RESUME_SLICE_IDS_CALL_JS = _RESUME_SLICE_IDS_FN + "()"
 _RESUME_SLICE_IDS_DECL_JS = f"  const {_RESUME_SLICE_IDS_FN} = () => {_RESUME_REVIEW_SLICE_FILTER_JS};"
+# Paths a verdict-pin-stale refire re-reviews (the gate's `resume_phases.review_paths`); null on a fresh run,
+# a reused review, or a gate that names none. Slice ids are minted by prep, so the wave filters by file.
+_RESUME_REVIEW_PATHS_JS = (
+    "(() => { if (_reviewReused) return null; const _rp = _gate?.resume_phases?.review_paths; "
+    "return Array.isArray(_rp) && _rp.length ? _rp : null; })()"
+)
+_RESUME_REVIEW_PATHS_FN = "_resumeReviewPaths"
+_RESUME_REVIEW_PATHS_CALL_JS = _RESUME_REVIEW_PATHS_FN + "()"
+_RESUME_REVIEW_PATHS_DECL_JS = f"  const {_RESUME_REVIEW_PATHS_FN} = () => {_RESUME_REVIEW_PATHS_JS};"
 _SCOUT_SCHEMA = SCOUT_SCHEMA  # tests/test_ask_compose.py reads this name
 _BLITZ_TRAIL = "blitz"
 def _invoke() -> str:
@@ -646,7 +655,7 @@ _RUN_VALUES: contextvars.ContextVar[tuple] = contextvars.ContextVar("ask_run_val
 _STAGE_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 #: The smallest prompt literal run a stager moves out of the script; the over-cap tier lowers it for one recompose.
 #: invariant: at or below `MIN_STAGE_BYTES` the compose stages through `compact_staging` (a ~40-byte pointer per body), so a run this small still nets a cut.
-_DEFAULT_STAGE_FLOOR = 100
+_DEFAULT_STAGE_FLOOR = 64
 _STAGE_FLOOR: contextvars.ContextVar[int] = contextvars.ContextVar("ask_stage_floor", default=_DEFAULT_STAGE_FLOOR)
 #: Descending floors the over-cap tier recomposes at, after the default floor overflowed the runner cap.
 _OVERFLOW_STAGE_FLOORS = (300, 150)
@@ -654,6 +663,31 @@ _OVERFLOW_STAGE_FLOORS = (300, 150)
 _DEGRADE_STAGE_FLOOR = 64
 _DEGRADE_RESIDUAL_MIN_BODY_BYTES = 120
 _DEGRADED: contextvars.ContextVar[bool] = contextvars.ContextVar("ask_degraded", default=False)
+#: True while composing the XS lane's minimal script: `_agent` then emits no call site for any leg but the one executor.
+_XS_MINIMAL: contextvars.ContextVar[bool] = contextvars.ContextVar("ask_xs_minimal", default=False)
+#: The one JS function every leg the XS lane does not dispatch calls instead of `agent(`; it refuses by name.
+XS_NO_LEG_FN = "_xsNoLeg"
+#: The stand-in for every `agent(` call site of the XS script but its executor's (`_xs_prune_agent_sites`).
+XS_NO_AGENT_FN = "_xsNoAgent"
+XS_NO_LEG_DECL_JS = (
+    f"  const {XS_NO_LEG_FN} = async (label) => {{ throw new Error('the XS minimal route dispatches only its executor; "
+    "the ' + label + ' leg needs the full route: refire the sizing off the XS lane'); };\n"
+    f"  const {XS_NO_AGENT_FN} = (_p, opts) => {XS_NO_LEG_FN}(String((opts && opts.label) ?? 'agent'));"
+)
+_XS_EXECUTOR_SITE = "_placeLeg('executor', '', (_p) => agent("
+_AGENT_SITE_RE = re.compile(r"(?<![\w.])agent\(")
+_HEAVY_AGENT_TYPE_OPT_RE = re.compile(r"agentType: '(?:coordinator:executor|coordinator:code-reviewer|coordinator:test-runner)'")
+
+
+def _xs_prune_agent_sites(lines: Sequence[str]) -> list[str]:
+    """`lines` with every `agent(` call site refused by name except the one executor site `_launchRow` dispatches; a heavy agent type opt in a refused leg reads null."""
+    keep = "\x00"
+    out = []
+    for ln in lines:
+        masked = ln.replace(_XS_EXECUTOR_SITE, _XS_EXECUTOR_SITE.replace("agent(", keep))
+        refused = _AGENT_SITE_RE.sub(f"{XS_NO_AGENT_FN}(", masked)
+        out.append(_HEAVY_AGENT_TYPE_OPT_RE.sub("agentType: null", refused).replace(keep, "agent("))
+    return out
 
 
 class _OverCap(AskComposeRefused):
@@ -685,9 +719,11 @@ def _staging_scope(fn: Callable[..., str]) -> Callable[..., str]:
         token = _ACTIVE_STAGER.set(None)
         values = _RUN_VALUES.set(tuple(kwargs.get(k) for k in _RUN_VALUE_KEYS))
         session = _halt_refire.RESUME_SESSION_ID.set(kwargs.get("session_id"))
+        xs_min = _XS_MINIMAL.set(False)
         try:
             return fn(*args, **kwargs)
         finally:
+            _XS_MINIMAL.reset(xs_min)
             _halt_refire.RESUME_SESSION_ID.reset(session)
             _RUN_VALUES.reset(values)
             _ACTIVE_STAGER.reset(token)
@@ -822,6 +858,8 @@ def _agent(
     Every call carries ``_emit._model_opt(agent_type, agent_model)``: the type's pinned model, or the
     routed ``agent_model`` for an unpinned type.
     """
+    if _XS_MINIMAL.get():
+        return f"{XS_NO_LEG_FN}({_lit(label)})"
     effort = effort or (None if label.startswith("objective-") else _declared_effort(label, agent_type, agent_model))
     effort_opt = f"effort: {_lit(effort)}, " if effort else ""
     model_opt = f"{_emit._model_opt(agent_type, agent_model)}, "
@@ -894,14 +932,19 @@ def gate_agent_for_session(session_id: Optional[str]) -> tuple[str, str]:
 def compose_time_gate_reply(repo_root: str, params: dict, *, sizing_rel: Optional[str] = None) -> dict:
     """The `OP_ASK_GATE` reply for `params`, computed in-process at compose time (no gate agent relays it).
 
+    The land-ref check is not part of it (`upstream_behind.deferred_to_fire`): the fire evaluates it live, so a
+    refusal is never baked into a script a refire replays.
+
     Never raises: a handler failure or a `held` reply becomes a `refusal` halt naming the refire, so the emitted
     script's gate literal always carries `arm` or `halt`.
     """
     from coordinator_core.ops.dispatch_emit import ask_gate as _ask_gate
+    from coordinator_core.ops.dispatch_emit import upstream_behind as _upstream_behind
 
     refire = fire_command(sizing_rel) if sizing_rel else None
     try:
-        reply = _ask_gate._handler(dict(params), Path(repo_root))
+        with _upstream_behind.deferred_to_fire():
+            reply = _ask_gate._handler(dict(params), Path(repo_root))
     except Exception as exc:  # noqa: BLE001 -- the failure is the verdict: a durable refusal halt
         reply = {"arm": None, "halt": {"kind": HALT_REFUSAL, "reason": f"the gate failed at compose time: {type(exc).__name__}: {exc}"}}
     if not isinstance(reply, dict):
@@ -1872,6 +1915,13 @@ XS_MISROUTED_CODE = "XS-MINT-MISROUTED"
 #: review fix was applied (XS skips review, so `_reviewApplied` is always 0 there).
 XS_TEST_TARGET_JS = (
     r"(_manifest.test_targets ?? []).some((t) => /(^|\/)(tests?\/|test_[^\/]*$|[^\/]*_test\.py$|[^\/]*\.(test|spec)\.[jt]sx?$)/.test(String(t)))"
+)
+#: JS expression: on an XS run the single executor carries the manifest's test targets and runs them itself;
+#: empty on every other arm.
+XS_EXECUTOR_TEST_JS = (
+    "((_gate.arm === 'xs' && (_manifest.test_targets ?? []).length) ? '\\n\\nScoped tests: after the change, run "
+    "these test targets and report their status (pass or fail, tests run) in your reply: ' + "
+    "_manifest.test_targets.join(', ') + '.\\n\\n' : '')"
 )
 #: A research halt that carries a `fire` entry is a deliberate route handoff, not a failure: its
 #: next_action names the entry (the EM reads it to fire the research run) and is never `revise_and_refire`.
@@ -2954,7 +3004,7 @@ def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
         "next_action: 'Resume so a reviewer sees the declared slice: ' + " + _refire_js(sizing_rel) + " }; }\n"
         "  if (!_halted && _reviewReverify && typeof _reviewReverify === 'object' && _reviewReverify.zero_run_cause === "
         + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") "
-        "{ const _smR = " + _SELECTED_MISSING_PATHS_JS + "(_reviewReverify); "
+        "{ const _smR = _selMissingPaths(_reviewReverify); "
         "_halted = { halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", run_id: _runId, "
         "detail: 'review reverify is indeterminate, not green: ' + (_smR.length ? _smR.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
         "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; }\n"
@@ -3135,6 +3185,7 @@ def _review_blocked_halt_js(
 
 _REVIEW_RECOVER_JS = r"""
   let _selfCorrection = null; let _foreignReds = []; let _foreignCorrection = null; const _infraAdmitted = [];
+  const _scopeAdmitLeg = (admitPaths, admitN, admitTitle, admitSet) => __SCOPEADMITCALL__;
   __CLASSIFY__
   __PROGRESSED__
   __FLAKES__
@@ -3162,7 +3213,7 @@ _REVIEW_RECOVER_JS = r"""
       const admitSet = [_ofcPath]; const admitPaths = JSON.stringify(admitSet); const admitN = 'fp' + (_infraAdmitted.length + 1);
       const admitTitle = ('Own footprint: write ' + String(_ofc.symbol ?? 'the needed symbol') + ' into ' + _ofcPath).slice(0, 160);
       let ar = null;
-      try { ar = await __SCOPEADMITCALL__; }
+      try { ar = await _scopeAdmitLeg(admitPaths, admitN, admitTitle, admitSet); }
       catch (e) {
         if (_usageHalted(e)) return false;
         log('own-footprint admit leg threw: ' + String((e && e.message) ?? e));
@@ -3433,7 +3484,7 @@ _REVIEW_RECOVER_JS = r"""
           const admitN = scopeAdmits; const admitPaths = JSON.stringify(admitSet);
           const admitTitle = ('Self-correction scope: ' + g.ownedTxt.concat(g.slices.map((s) => 'slice ' + s.slice_id)).join('; ')).slice(0, 160);
           let ar = null;
-          try { ar = await __SCOPEADMITCALL__; }
+          try { ar = await _scopeAdmitLeg(admitPaths, admitN, admitTitle, admitSet); }
           catch (e) {
             if (_usageHalted(e)) return;
             log('scope-admit leg threw: ' + String((e && e.message) ?? e));
@@ -3804,7 +3855,7 @@ _TEST_UNPROVEN_CAUSE_FN = (
     "+ '; slowest targets: ' + (_slow.length ? _slow.join(', ') : 'none named') "
     "+ '; unrun targets: ' + (_unrun.length ? _unrun.join(', ') : 'none') "
     "+ '; tests_run ' + (_r.tests_run ?? '?') + ' / tests_failed ' + (_r.tests_failed ?? '?'); } "
-    "if (_r.zero_run_cause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { const _sm = " + _SELECTED_MISSING_PATHS_JS + "(_r); "
+    "if (_r.zero_run_cause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { const _sm = _selMissingPaths(_r); "
     "return 'test leg indeterminate (" + ZERO_RUN_SELECTED_TEST_MISSING + "' + (_sm.length ? ': ' + _sm.join(', ') : '') + ')'; } "
     "if (typeof _r.tests_run === 'number' && _r.tests_run === 0) "
     "return (_r.zero_run_cause === '" + MEASURED_REV_32004_CAUSE + "') ? '" + MEASURED_REV_32004_CAUSE + "; 0 tests ran' : 'ran zero tests' + ((typeof _r.zero_run_cause === 'string' && _r.zero_run_cause) ? ' (' + _r.zero_run_cause + ')' : '') "
@@ -3969,7 +4020,7 @@ def _test_verdict_empty_halt_js(sizing_rel: Optional[str]) -> str:
         "detail: 'the test leg ran zero tests: a guard refused its command' + (_rvRef ? ': ' + _rvRef : ' (the verdict named no guard refusal)'), "
         "next_action: 'Resolve the guard refusal named in detail first (a rerun repeats it), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
         "if (_rvCause === " + json.dumps(ZERO_RUN_SELECTED_TEST_MISSING) + ") { "
-        "const _smP = " + _SELECTED_MISSING_PATHS_JS + "(_rvt); "
+        "const _smP = _selMissingPaths(_rvt); "
         "_halted = { ..._halted, halted: " + json.dumps(TEST_INDETERMINATE_HALT) + ", "
         "detail: 'the test leg is indeterminate, not green: ' + (_smP.length ? _smP.map((p) => 'selected-test-missing: ' + p).join('; ') : 'selected-test-missing'), "
         "next_action: 'Restore the named test or drop it from the plan\\'s test surface (a rerun repeats this), then resume: ' + " + _refire_js(sizing_rel) + " }; } "
@@ -4042,6 +4093,26 @@ def _test_verdict_limit_route_js() -> str:
 
 
 _WAVE_TESTS_GATE_FN = "_waveTestsGreen"
+_TEST_REUSE_OP = "dispatch.test_result_reuse"
+XS_VERIFY_VERDICT_OP = "dispatch.xs_verify_verdict"
+
+
+def _test_reuse_lookup_js(targets_js: str) -> str:
+    """JS expression: a promise of the run's recorded test verdict for `targets_js` at this head, else null.
+
+    Read-only and fail closed: no `engineOp`, an op error or a miss all give null, so the caller's own
+    leg runs. A hit carries `reused: true` and spawns nothing."""
+    return f"{_TEST_REUSE_FN}({targets_js})"
+
+
+_TEST_REUSE_FN = "_testReuse"
+#: The one top-level declaration every `_testReuse(targets)` call site reads; emitted once, after `_runId`, `REPO_ROOT` and the run base.
+_TEST_REUSE_DECL_JS = (
+    f"  const {_TEST_REUSE_FN} = async (t) => {{ try {{ if (typeof engineOp !== 'function') return null; "
+    f"const _rr = await engineOp({json.dumps(_TEST_REUSE_OP)}, {{ run_id: _runId, repo_root: REPO_ROOT, targets: t, base_sha: ({_emit._RUN_BASE_VAR} || 'HEAD') }}); "
+    "return (_rr && _rr.hit === true && _rr.result && typeof _rr.result === 'object') ? _rr.result : null; } "
+    "catch (e) { return null; } };"
+)
 _WAVE_TEST_FILE_RE_JS = r"/(?:^|\/)test_[^\/]*\.py$|_test\.py$/"
 WAVE_REDS_VAR = "_waveReds"
 _WAVE_FAILING_IDS_CLAUSE = (
@@ -4087,8 +4158,9 @@ def _wave_tests_green_js(
         "    const _addedTests = [...new Set([..._carried, ...ids].filter((i) => _landed[i]).flatMap((i) => _landed[i].paths))]"
         ".filter((p) => _testRe.test(p));\n"
         "    if (_terminalTestsWanted && !_addedTests.length) return true;\n"
-        "    let r = null;\n"
-        "    try {\n"
+        f"    let r = await {_test_reuse_lookup_js('scope')};\n"
+        "    if (r) { r = { ...r }; if (!Array.isArray(r.failing_ids) && Array.isArray(r.failing)) r.failing_ids = r.failing; }\n"
+        "    if (!r) try {\n"
         "      r = await agent(\n"
         f"        {_js_string_literal(_emit._BRIEF_PRECEDENCE_CLAUSE + chr(10) * 2)} + {brief}'Run and report on the scoped test target(s) for the wave ' + n + ' checkpoint: ' + "
         "scope.join(', ') + '. ' + "
@@ -4103,7 +4175,7 @@ def _wave_tests_green_js(
         "    }\n"
         "    const status = (r && r.status) || null;\n"
         "    if ((status === 'pass' || status === 'pass-with-skips') "
-        "&& typeof r.sidecar_path === 'string' && r.sidecar_path.trim()) return true;\n"
+        "&& (r.reused === true || (typeof r.sidecar_path === 'string' && r.sidecar_path.trim()))) return true;\n"
         "    const _failing = (r && Array.isArray(r.failing_ids) ? r.failing_ids : []).filter((x) => typeof x === 'string' && x);\n"
         f"    {WAVE_REDS_VAR}[n] = {{ ids: _failing.length ? _failing : ['<unnamed wave ' + n + '>'], status }};\n"
         "    _checkpointWithheld.push({ wave: n, ids, status });\n"
@@ -4753,14 +4825,27 @@ def _acceptance_decls_js(rows: list[dict], call: str) -> str:
     from coordinator_core.ops.dispatch_emit.acceptance_gate import DEMOTE_RED_JS
 
     embedded = json.dumps(rows, separators=(",", ":"))
+    reuse_fn = (
+        f"  const _acceptReuse = async () => {{ const _out = []; for (const row of {_ACCEPT_ROWS_VAR}) {{ "
+        "const argv = Array.isArray(row.argv) ? row.argv.map(String) : []; "
+        "const at = argv.indexOf('pytest'); if (at < 0) return null; "
+        "const targets = argv.slice(at + 1).filter((a) => a !== '-q'); "
+        "if (!targets.length || targets.some((t) => t.startsWith('-'))) return null; "
+        f"const hit = await {_test_reuse_lookup_js('targets')}; "
+        "if (!hit || (hit.status !== 'pass' && hit.status !== 'fail')) return null; "
+        "_out.push({ row_id: row.row_id, exit: hit.status === 'pass' ? 0 : 1, "
+        "tail: 'reused the run\\'s recorded ' + hit.status + ' verdict for the same head and targets' }); } "
+        "return _out.length ? { results: _out } : null; };\n"
+    )
     return (
         f"  const {_ACCEPT_ROWS_VAR} = {embedded};\n"
-        f"  let {_ACCEPT_RESULTS_VAR} = null;\n"
+        + reuse_fn
+        + f"  let {_ACCEPT_RESULTS_VAR} = null;\n"
         f"  const _acceptOf = (rep) => {_ACCEPT_ROWS_VAR}.map((row) => {{ const hit = ((rep && Array.isArray(rep.results)) ? rep.results : [])"
         ".find((x) => x && x.row_id === row.row_id); "
         "return { row_id: row.row_id, register_rows: row.register_rows, command: row.command, exit: hit ? hit.exit : undefined, tail: hit ? hit.tail : undefined }; });\n"
         f"  const _runAcceptance = async () => {{ if ({_ACCEPT_RESULTS_VAR} !== null) return; "
-        f"try {{ {_ACCEPT_RESULTS_VAR} = _acceptOf(await {call}); }} catch (e) {{ "
+        f"try {{ {_ACCEPT_RESULTS_VAR} = _acceptOf((await _acceptReuse()) ?? (await {call})); }} catch (e) {{ "
         "if (typeof _errLimitText === 'function' && _errLimitText(e) !== null) throw e; "
         f"log('verify-acceptance leg threw: ' + String((e && e.message) ?? e)); {_ACCEPT_RESULTS_VAR} = _acceptOf(null); }} }};\n"
         + "  " + DEMOTE_RED_JS.replace("\n", "\n  ").rstrip(" ")
@@ -4903,18 +4988,22 @@ _OVERLAY_FOLD_JS = (
     "      try { _ov = await __OVERLAY__; } catch (e) { const _m = _errLimitText(e) ?? String((e && e.message) ?? e); "
     "if (_USAGE_LIMIT_RE.test(_m)) { _haltOnUsageLimit(e); } else { _ovThrew = _m; log('overlay-verify leg threw: ' + _m); } }\n"
     "      let _ovHead = null;\n"
-    "      if (_ov && _ov.exit_code === 1) { _ovHead = 'clean-overlay verdict red: ' + (_ov.detail ?? ''); }\n"
-    "      else if (!_halted && (!_ov || _ov.exit_code !== 0)) {\n"
+    "      if (_ov?.exit_code === 1) { _ovHead = 'clean-overlay verdict red: ' + (_ov.detail ?? ''); }\n"
+    "      else if (!_halted && _ov?.exit_code !== 0) {\n"
     "        const _why = _ov ? String(_ov.detail ?? '') : (_ovThrew || 'overlay-verify leg returned no result');\n"
-    "        log('overlay verdict inconclusive (exit ' + (_ov ? _ov.exit_code : 'none') + '): ' + _why);\n"
     "        _ovHead = 'clean-overlay verdict inconclusive (exit ' + (_ov ? _ov.exit_code : 'none') + '): ' + _why;\n"
+    "        log(_ovHead.slice(6));\n"
     "      }\n"
     "      if (_ovHead !== null) {\n"
     f"        const _t = _verify.test ?? {_VERIFY_TEST_RESULT_VAR} ?? {{}};\n"
-    "        _verify.test = { ..._t, status: 'fail', tests_failed: Math.max(1, Number(_t.tests_failed) || 0), "
+    "        const _tmo = _ov?.exit_code === 1 ? null : typeof _t.timeout === 'object' && _t.timeout || "
+    "(_ov?.timed_out === true ? { cause: 'deadline', tests_completed: _t.tests_run ?? 0, "
+    "node_in_progress: 'unrecorded', budget_s: null } : null), _nf = Number(_t.tests_failed) || 0;\n"
+    "        _verify.test = { ..._t, status: _tmo ? 'error' : 'fail', "
+    "tests_failed: _tmo ? _nf : _nf || 1, ...(_tmo && { timeout: _tmo }), "
     "test_leg: { status: _t.status, run: _t.tests_run ?? null, failed: _t.tests_failed ?? null }, "
     "overlay: { exit_code: _ov?.exit_code ?? null, detail: _ovHead }, "
-    "summary: String(_ovHead + ' | ' + (_t.summary ?? '')).slice(0, 300) };\n"
+    "summary: (_ovHead + ' | ' + (_t.summary ?? '')).slice(0, 300) };\n"
     "      }\n"
     "    }"
 )
@@ -5797,6 +5886,17 @@ def _run_end_validation_js(*, repo_root: str, sizing_rel: Optional[str], sized_i
     )
 
 
+def _xs_executor_opts_js(
+    repo_root: str, sizing_rel: Optional[str], writes: Sequence[str], xs_default: Optional[dict]
+) -> str:
+    """The XS executor's agent() opts, from `lane_agent_opts('xs')`: opus only when a declared path is a guard, contract or doctrine surface."""
+    from coordinator_core.ops.dispatch_emit.lane_agent_opts import lane_agent_opts_js
+    from coordinator_core.ops.dispatch_emit.xs_scout_values import SENSITIVE_PATH
+
+    paths = [*writes, *((xs_default or {}).get("writes") or []), *_sizing_cited_paths(repo_root, sizing_rel)]
+    return lane_agent_opts_js("xs", "executor", guarded_surface=any(SENSITIVE_PATH.search(str(p)) for p in paths))
+
+
 def _known_arm(repo_root: str, sizing_rel: Optional[str]) -> Optional[str]:
     """The arm of an existing sizing, or None when unreadable (the gate verb owns that refusal)."""
     if not sizing_rel:
@@ -5888,19 +5988,46 @@ def _answered_commissions_halt_reusable(root: Path, rid: str, want_sizing: str) 
     return _gate_op.issued_commissions_answered(run_dir, root, want_sizing)
 
 
+def _same_sizing_predecessors(root: Path, want_sizing: str, run_id: str) -> list[str]:
+    """Earlier `warp-<stem>-<stamp>` runs bound to `want_sizing`, newest first, excluding `run_id`: a refire by
+    sizing names no resume id, so its predecessors are found by the sizing they share."""
+    from coordinator_core.ops.dispatch_emit.halted_run import bound_sizing_rel
+
+    prefix = f"warp-{PurePosixPath(want_sizing).stem}-"
+    try:
+        names = [p.name for p in (root / _emit.record_homes.home_rel("warp")).iterdir() if p.is_dir() and p.name.startswith(prefix)]
+    except OSError:
+        return []
+    out = []
+    for name in sorted(names, reverse=True):
+        if name == run_id:
+            continue
+        try:
+            bound = bound_sizing_rel(root, name)
+        except (OSError, ValueError):
+            continue
+        if isinstance(bound, str) and bound.replace("\\", "/").lstrip("./") == want_sizing:
+            out.append(name)
+    return out
+
+
 def recorded_research_reusable(
     repo_root: str, run_id: str, prior_run_ids: Sequence[str], sizing_rel: Optional[str], stale_plan: Optional[str]
 ) -> bool:
     """True when a refire may skip the pre-planning belt: the sizing names an existing, current plan, and the run or its
     resumed chain holds a `research-found-material.json` recorded for this sizing with no prior belt refusal halt.
     A first fire (no record), a changed sizing, or a stale plan runs the belt."""
-    if not sizing_rel or stale_plan is not None or not _static_plan_rel(repo_root, sizing_rel):
+    if not sizing_rel:
         return False
     root = Path(repo_root)
     want = sizing_rel.replace("\\", "/").lstrip("./")
-    for rid in dict.fromkeys((run_id, *reversed(tuple(prior_run_ids)))):
+    chain = tuple(dict.fromkeys((run_id, *reversed(tuple(prior_run_ids)), *_same_sizing_predecessors(root, want, run_id))))
+    for rid in chain:
         if rid and _answered_commissions_halt_reusable(root, rid, want):
             return True
+    if stale_plan is not None or not _static_plan_rel(repo_root, sizing_rel):
+        return False
+    for rid in chain:
         if not rid or not _emit._found_material_present(root, rid):
             continue
         try:
@@ -7455,8 +7582,13 @@ def compose_ask_script(
     gate_reply: Optional[dict] = None,
     resume_script: bool = False,
     review_only: bool = False,
+    xs_minimal: bool = True,
 ) -> str:
     """The .mjs text for one ask: a raw `prompt`, or an existing `sizing_rel` (size phase omitted).
+
+    `xs_minimal` (default on) composes the XS lane's minimal script when the ask is XS (a known XS sizing, or a raw
+    ask whose cheap local facts say XS): one executor `agent()` site from `lane_agent_opts('xs')`, every other leg
+    refused by name; off keeps the full script's legs for a caller that reads their prompts.
 
     `review_only` withholds every build leg: no manifest row is dispatched to an executor (each resolves as kept
     over the tree as it stands), so only the review and re-verify legs run.
@@ -7564,6 +7696,20 @@ def compose_ask_script(
     # An intake sizing's estimate and route are placeholders: the in-run size stage judges them.
     sized_in_run = not sizing_rel or intake is not None
     known_arm = None if intake is not None else _known_arm(repo_root, sizing_rel)
+    from coordinator_core.ops.dispatch_emit.xs_scout_values import xs_scout_values as _xs_scout_values
+
+    # Trap: a raw ask (a relayed one included: the engine assemble op carries its relayed-ask file) whose cheap local facts
+    # say XS carries its scout values here, so no size agent runs; args.scout_values still wins.
+    xs_default = None if sizing_rel else _xs_scout_values(repo_root, prompt)
+    # The XS lane composes its own minimal script: every leg but the one executor is refused by name (`_agent`), and no
+    # M+, roadmap, plan or review machinery is embedded. A resume, a plan-only stop, a launcher child, a chain hop
+    # and an objective loop keep the full script.
+    xs_min = xs_minimal and (
+        (known_arm == ARM_XS or (sized_in_run and known_arm is None and xs_default is not None))
+        and not (resume_script or stop_after or launcher_child or chain_hop or objective)
+    )
+    if xs_min:
+        _XS_MINIMAL.set(True)
     if preamble and known_arm in (None, ARM_M_PLUS, ARM_ROADMAP):
         raise AskComposeRefused(
             f"--preamble reaches only XS/S row executors; this script's arm is {known_arm or 'unsized'}, "
@@ -7591,7 +7737,7 @@ def compose_ask_script(
             raise AskComposeRefused(f"wrapped plan-blitz stage does not define async function {_PLAN_BLITZ_FN}")
 
     # A raw ask is sized in-run, so any size can reach the XL exit; a known arm is already sized, so only an open XL exit can.
-    xl_possible = sized_in_run or xl_open
+    xl_possible = (sized_in_run or xl_open) and not xs_min
     rb_fn: str = ""
     rb_phases: list[str] = []
     # A roadmap sizing with a brief, an em_size or a family composes in this body, whose gate legs carry all three; the standalone roadmap script has none of those slots.
@@ -7746,6 +7892,7 @@ def compose_ask_script(
         snapshot_session_id=session_id or "",
         delivery_notes_js="_deliveryNotes",
         slice_filter_js=_RESUME_SLICE_IDS_CALL_JS,
+        path_filter_js=_RESUME_REVIEW_PATHS_CALL_JS,
     )
     review_titles = [title for title, _ in review_blocks]
     ledger_charter = _folded_ledger_charter(
@@ -7839,6 +7986,9 @@ def compose_ask_script(
             head=head, anchor=anchor, script_path=script_path, repo_root=repo_root, run_id=run_id,
         ))
     b.append("  let _ledger = null;")
+    if xs_min:
+        b.append(XS_NO_LEG_DECL_JS)
+    b.append("  let _emFollowups = [];")
     # The ledger reference already supplies the diagnostic fallback for compact scripts and staged twins.
     req_text = {} if launcher_child or compact_prompt_decl else _req_text_by_row(repo_root, sizing_rel, run_id)
     b.append(f"  const _reqText = {json.dumps(req_text)};")
@@ -7887,6 +8037,7 @@ def compose_ask_script(
     b.append(runner_js)
     b.append(f"  const {_emit._REPO_ROOT_VAR} = REPO_ROOT;")
     b.append(f"  let {_emit._RUN_BASE_VAR} = {_lit(run_base_sha)};")
+    b.append(_TEST_REUSE_DECL_JS)
     # Top level, not in the execute block: the top-level _alreadyDeliveredClose reads it.
     b.append("  let _deliveryNotes = '';")
     # Top level, declared before `_waveTestsGreen`: that function reads it, and a block-scoped `const` is out of its reach.
@@ -7979,7 +8130,7 @@ def compose_ask_script(
             "On any other arm, or S with no resume_plan, run no stage command and return no stage_reply.",
         )
 
-    def _gate_verdict_call(stage_act: bool = False, composed: Optional[dict] = None) -> str:
+    def _stage_gate_extra_js(stage_act: bool) -> str:
         extra_js = ""
         if stage_act and fold_stage:
             extra_js += ", stage_act: true, gated: _gated"
@@ -7987,6 +8138,10 @@ def compose_ask_script(
             extra_js += ", chain_emit: true, target_root: REPO_ROOT" + (f", stop_after: {_lit(stop_after)}" if stop_after else "")
         if extra_js:
             extra_js += ", cross_repo_approved: _crossRepoApproved, session_id: _SESSION_ID"
+        return extra_js
+
+    def _gate_verdict_call(stage_act: bool = False, composed: Optional[dict] = None) -> str:
+        extra_js = _stage_gate_extra_js(stage_act)
         verdict = composed if composed is not None else {"arm": None, "halt": {
             "kind": "gate-reply-invalid",
             "reason": "no gate verdict: this script has no engine op bound and its verdict is not computable at compose time",
@@ -7995,10 +8150,9 @@ def compose_ask_script(
         host_gate = f"(typeof engineOp === 'function' && _runId ? _hostGate({_gate_params(extra_js=extra_js)}) : {in_process})"
         if not stage_act:
             return f"_gateHeldRetry(async () => {host_gate})"
-        params = _gate_payload(extra_js=extra_js, host=True)
         return (
             f"_gateHeldRetry(async () => ({_HOST_GATE_OWNER_JS} "
-            f"? (_hostGateUsed = true, engineOp('gate.host_run', {params})) : {host_gate}))"
+            f"? (_hostGateUsed = true, _gateHostRun()) : {host_gate}))"
         )
 
     def _chain_emit_act(params: str) -> tuple[str, ...]:
@@ -8023,6 +8177,8 @@ def compose_ask_script(
     # A launcher child whose twin carries a resume block runs from the inline manifest: every pre-stage leg sits
     # behind `_NO_RESUME`, and `_gate` is seeded from the block instead of a leg's reply.
     b.append("  let _hostGateUsed = false;")
+    b.append(f"  const _gateHostRun = () => engineOp('gate.host_run', {_gate_payload(extra_js=_stage_gate_extra_js(True), host=True)});")
+    b.append("  const _selMissingPaths = " + _SELECTED_MISSING_PATHS_JS + ";")
     b.append("  let _gateEvidence = null;")
     _NO_RESUME = "!_STAGED_RESUME" if launcher_child else "true"
     _gate_seed_js = (
@@ -8299,8 +8455,9 @@ def compose_ask_script(
             "  const _scoutRefused = (r) => !!r && !!r.halt && typeof r.halt === 'object' && !!r.halt.refused;\n"
             "  const _scoutAssemblable = (r) => _scoutHasValues(r) && !_scoutRefused(r);"
         )
+        _xs_default = xs_default
         b.append(
-            f"  const _keptScout = typeof args !== 'undefined' && args && _scoutHasValues(args.{SCOUT_VALUES_ARG}) ? Object.fromEntries(Object.entries(args.{SCOUT_VALUES_ARG}).filter(([k]) => !{json.dumps(list(SCOUT_EXEC_RESULT_KEYS))}.includes(k))) : null;\n"
+            f"  const _keptScout = typeof args !== 'undefined' && args && _scoutHasValues(args.{SCOUT_VALUES_ARG}) ? Object.fromEntries(Object.entries(args.{SCOUT_VALUES_ARG}).filter(([k]) => !{json.dumps(list(SCOUT_EXEC_RESULT_KEYS))}.includes(k))) : {json.dumps(_xs_default)};\n"
             "  const _namedSettled = (r) => !!r && _execRan(r) && r.sizing_present === true && !!_boundRelOf(r.sizing_path) "
             "&& typeof r.route === 'string' && r.route !== '' && (r.exit_code === undefined || r.exit_code === null || r.exit_code === 0);\n"
             f"  const _scoutedRaw = _keptScout ?? await {_agent(scout_prompt, host_prompt_expr=host_scout_prompt, label='size', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=prompt_stager)};\n"
@@ -8903,8 +9060,7 @@ def compose_ask_script(
         "next_action: 'The gate timed out (-32004) and its one resume did not clear it; the gate is retry-safe, resume: ' + "
         f"{_refire_js(sizing_rel)} }}; }}"
     )
-    b.append(_research_split_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
-    b.append(_pure_research_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
+    b.append(_research_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final))
     _stale_resume: Optional[str] = None
     _stale_resume_computed = False
     if belt_pre:
@@ -9893,7 +10049,7 @@ def compose_ask_script(
         "&& !(_manifest.gated ?? []).length && !_allLanded && !_resumeLedger "
         "&& (_manifest.dropped_rows ?? []).length "
         "&& (_manifest.dropped_rows ?? []).every((d) => /^(?:credited by workflow\\.revise|em-discharged)(?![\\w-])/.test(String(d?.reason ?? ''))) "
-        "&& (_manifest.remaining_rows ?? []).every((r) => /^em-discharged(?![\\w-])/.test(String(r?.detail ?? '')))) "
+        "&& (_manifest.remaining_rows ?? []).every((r) => /^(?:credited by workflow\\.revise|em-discharged)(?![\\w-])/.test(String(r?.detail ?? '')))) "
         "{ _allLanded = true; _xsTail = true; }"
     )
     b.append(
@@ -10072,6 +10228,7 @@ def compose_ask_script(
         "js:r.brief_path",
         f" -- read it completely, then execute it as written.\n\n{SKILL_WEIGHT_HEADROOM_CLAUSE}{ledger_clause_base}{notes_block}{session_tail}",
         "js:(_widenOf[r.id] ? _widenText(_widenOf[r.id]) : '')",
+        "js:" + XS_EXECUTOR_TEST_JS,
         "js:" + _row_sidecar_js(run_id, _lit(build_work_label(''))),
     )
     work_label = _lit(build_work_label(''))
@@ -10089,13 +10246,21 @@ def compose_ask_script(
         "(m) => '=== Assignment ' + m.id + ' ===\\n' + _rowPrompt(m) + '\\n\\n').join('');\n"
         "  }"
     )
-    b.append(
-        "  async function _groupRun(r) {\n"
-        f"    _groups[r.group] ??= agent(_groupPrompt(r.group), {{ label: {work_label} + r.group, phase: {exec_phase}, "
-        f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }});\n"
-        "    return _memberResult(await _groups[r.group], r.id);\n"
-        "  }"
-    )
+    if xs_min:
+        b.append(
+            "  async function _groupRun(r) {\n"
+            f"    _groups[r.group] ??= {XS_NO_LEG_FN}({work_label} + r.group);\n"
+            "    return _memberResult(await _groups[r.group], r.id);\n"
+            "  }"
+        )
+    else:
+        b.append(
+            "  async function _groupRun(r) {\n"
+            f"    _groups[r.group] ??= agent(_groupPrompt(r.group), {{ label: {work_label} + r.group, phase: {exec_phase}, "
+            f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }});\n"
+            "    return _memberResult(await _groups[r.group], r.id);\n"
+            "  }"
+        )
     b.append(
         "  function _keptRun(r) {\n"
         "    const _from = r.kept_from ?? 'the review-only scope';\n"
@@ -10103,8 +10268,8 @@ def compose_ask_script(
         "    return 'DONE: ' + r.id + ' kept from ' + _from + ' (report on disk)';\n"
         "  }"
     )
-    routed = _routing_enabled(repo_root)
-    family_on = _family_enabled(repo_root, sizing_rel)
+    routed = _routing_enabled(repo_root) and not xs_min
+    family_on = _family_enabled(repo_root, sizing_rel) and not xs_min
     family_arm = "r.family ? _familyRun(r) : " if family_on else ""
     if family_on:
         start_cmd = engine_module_command(
@@ -10122,13 +10287,18 @@ def compose_ask_script(
     b.append("  const _launchRow = (r) => {")
     b.append(f"    if (r.agent_type !== {_lit(REVIEWER_AGENT_TYPE)} && !r.kept_from{' && false' if review_only else ''}) _execLaunched++;")
     b.append(_placed_leg_js(run_id, repo_root_abs, run_abs))
-    b.extend(_reviewer_row_js(anchor, work_label, run_id))
+    if xs_min:
+        b.append("    if (false) {}")
+    else:
+        b.extend(_reviewer_row_js(anchor, work_label, run_id))
     routed_arm = f"r.route ? {_routed_row_js(work_label, exec_phase)} : " if routed else ""
     kept_cond = "true" if review_only else "r.kept_from"
     b.append(
         f"      else _rows[r.id] = _runRow(r.id, (r.deps ?? []).map((d) => _rows[d]), null, async () => {kept_cond} ? _keptRun(r) : {routed_arm}{family_arm}r.group ? _groupRun(r) : _execRetryNull(r.id, () => _placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r), "
         f"{{ label: {work_label} + r.id, phase: {exec_phase}, "
-        f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}, stallMs: {_emit._EXECUTOR_STALL_MS} }}))), "
+        + (_xs_executor_opts_js(repo_root, sizing_rel, writes, xs_default)
+           if xs_min else f"agentType: r.agent_type, model: r.model, effort: {_XS_ROW_EFFORT_JS}")
+        + f", stallMs: {_emit._EXECUTOR_STALL_MS} }}))), "
         "{ title: r.id, paths: r.writes ?? [], declared: r.writes ?? [] });"
     )
     b.append("  };")
@@ -10288,12 +10458,25 @@ def compose_ask_script(
             for title, block in review_blocks
         ]
     )
+    xs_waiver_leg_params = json.dumps(
+        {"base": run_base_sha or "", "out_path": f"{record_dir}/test-leg.json", "judged": judged_identity}
+    )
     b.append(
         "  const _reviewPaths = [...(_manifest?.review_declared_paths ?? []), "
         f"...(_gate.{RESUME_LEDGER_KEY}?.remaining_leg?.writes ?? [])];\n"
         f"  const _prepLeg = (_gate.{RESUME_LEDGER_KEY}?.remaining_leg?.writes ?? []).length ? ' leg: true' : '';\n"
         "  const _noReviewPaths = !_reviewPaths.length;\n"
-        f"  const _codeReviewOwed = (_manifest?.{_REVIEW_CODE_KEY} ?? []).length > 0;"
+        "  let _xsWaived = false;\n"
+        f"  if (!_halted && _gate.arm === {_lit(ARM_XS)} && !_xsTail && (_manifest?.{_REVIEW_CODE_KEY} ?? []).length "
+        "&& (_manifest.test_targets ?? []).length && typeof engineOp === 'function' && engineOp.directRun) {\n"
+        "    try {\n"
+        f"      const _xw = await engineOp('verify.host_test_leg', {{ ...{xs_waiver_leg_params}, targets: _manifest.test_targets }});\n"
+        f"      _xsWaived = (await engineOp({_lit(XS_VERIFY_VERDICT_OP)}, {{ mode: 'waiver', arm: _gate.arm, xs_tail: _xsTail, leg: _xw, "
+        "declares_falsifier: typeof _falsifierSpec !== 'undefined' && !!_falsifierSpec, test_targets: _manifest.test_targets, "
+        f"review_code_paths: _manifest.{_REVIEW_CODE_KEY} }}))?.waived === true;\n"
+        "    } catch (_xe) { log('xs review waiver inputs unmeasured: ' + String(_xe?.message ?? _xe).slice(0, 200)); }\n"
+        "  }\n"
+        f"  const _codeReviewOwed = (_manifest?.{_REVIEW_CODE_KEY} ?? []).length > 0 && !_xsWaived;"
     )
     # The review wave shadows `agent` inside its own block (design brief prefix only) rather than
     # renaming its call sites: the leg register, phase-title and brief checks find legs by the
@@ -10301,6 +10484,7 @@ def compose_ask_script(
     b.append("  if (!_gateEvidence && !_halted && _hostGateUsed) _gateEvidence = await engineOp('gate.host_receipt', {});")
     b.append("  const _reviewOuterAgent = agent;")
     b.append(_RESUME_SLICE_IDS_DECL_JS)
+    b.append(_RESUME_REVIEW_PATHS_DECL_JS)
     b.append("  let _reverifyJoined = false;")
     b.append(_REMEASURE_REVERIFY_JS)
     b.append(f"  const _joinReverify = async () => _remeasureReverify(await {_JOIN_REVERIFY_JS});")
@@ -10363,6 +10547,7 @@ def compose_ask_script(
         "evidence for this fire. Read process_exit_code "
         f"as the coordinator child exit.\\n\\n' : '') + {_DESIGN_PREFIX_JS} + p, o);"
     )
+    # The XS lane's review legs are refused by name (`_xs_prune_agent_sites`): a review the waiver does not excuse is owed to the EM's quick-wrap, never a reviewer agent.
     b.append(
         f"  if (!_halted && !_reviewReused && !_noReviewPaths && ((_gate.arm !== {_lit(ARM_XS)} && !_xsTail) || _codeReviewOwed)) {{\n"
         + review_text + "\n  _footprintReviewed = true;\n  }"
@@ -10594,6 +10779,11 @@ def compose_ask_script(
         " ? engineOp('verify.host_test_leg', "
         f"{{ ...{verify_host_params}, targets: _manifest.test_targets ?? [] }}) : {_emit.guard_retry_call_js(verify_tests_call)})"
     )
+    verify_tests_call = (
+        "(async () => { if (!_lateIds.length && !_verifyLateIds.length) { const _hit = await "
+        + _test_reuse_lookup_js("_manifest.test_targets ?? []")
+        + "; if (_hit) return _hit; } return await " + verify_tests_call + "; })()"
+    )
     unjudged = (
         "{ status: 'indeterminate', differs_from_baseline: null, observation: 'unjudged: verify leg returned "
         "no verdict', reason: 'verify leg returned no judge verdict', sidecar_path: null }"
@@ -10657,10 +10847,19 @@ def compose_ask_script(
         "const _rvObj = typeof _reviewReverify !== 'undefined' ? _reviewReverify : null; "
         "const _rvPreSet = new Set((Array.isArray(_rvObj?.pre_existing) ? _rvObj.pre_existing : []).map(String)); "
         "const _reverifyClean = (typeof _reviewReused !== 'undefined' && _reviewReused) || !((Array.isArray(_rvObj?.unapplied) && _rvObj.unapplied.length) || (Array.isArray(_rvObj?.failing) && _rvObj.failing.some((_f) => !_rvPreSet.has(String(_f))))); "
-        "if (_isXsZeroDoc && (typeof _vMissing === 'undefined' || !_vMissing) && !(typeof _fhDeferred !== 'undefined' && _fhDeferred) && _testWanted && _verifyTests && _verifyTests.status === 'pass' && Number(_verifyTests.tests_run) > 0 && Number(_verifyTests.tests_failed || 0) === 0 && _reverifyClean) { "
-        "_verify = { all_of_pm_ask: true, conflicts: [], late_rows: [], test: _verifyTests, items: _vOwedIds().map((id) => ({ id, status: 'met', wired: true, command: String(_verifyTests.command || 'verify.host_test_leg'), observed: String(_verifyTests.summary || 'pass'), evidence: String(_verifyTests.summary || 'verify.host_test_leg passed') }))"
-        + (", judge: { status: 'met', differs_from_baseline: true, observation: String(_verifyTests.summary || 'verify.host_test_leg passed'), reason: 'XS host test leg and review passed', sidecar_path: null, observed: [{ kind: 'command', ref: String(_verifyTests.command || 'verify.host_test_leg'), result: String(_verifyTests.summary || 'pass') }], falsifier: { present: true, ran: true, verdict: 'pass', output: String(_verifyTests.summary || 'verify.host_test_leg passed'), output_anchor: String(_verifyTests.summary || 'verify.host_test_leg passed') } }" if judged else "")
-        + " }; "
+        "const _xsFast = _isXsZeroDoc && !(typeof _fhDeferred !== 'undefined' && _fhDeferred); "
+        # Trap: an XS zero-doc run never spawns the verify agent. An op failure is a deterministic not_met verdict carrying
+        # the error; a deferred first-halt read keeps the agent because only it reports changed/landed paths.
+        "if (_xsFast) { try { if (typeof engineOp !== 'function') throw new Error('engineOp unavailable'); "
+        f"const _xv = await engineOp({_lit(XS_VERIFY_VERDICT_OP)}, {{ mode: 'verify', is_xs_zero_doc: true, "
+        "missing: typeof _vMissing !== 'undefined' ? _vMissing : null, fh_deferred: false, test_wanted: !!_testWanted, tests: _verifyTests, "
+        f"reverify_clean: _reverifyClean, owed_ids: _vOwedIds(), judged: {'true' if judged else 'false'} }}); "
+        "if (!(_xv && _xv.fast === true && _xv.verify)) throw new Error(String(_xv?.error ?? 'no verdict')); _verify = _xv.verify; } "
+        "catch (e) { const _xe = 'xs verdict op failed: ' + String(e?.message ?? e); "
+        "_verify = { all_of_pm_ask: true, conflicts: [], late_rows: [], "
+        "items: _vOwedIds().map((id) => ({ id, status: 'not_met', wired: false, command: 'verify.host_test_leg', observed: _xe, evidence: _xe }))"
+        + (", judge: { status: 'not_met', differs_from_baseline: null, observation: _xe, reason: _xe, sidecar_path: null }" if judged else "")
+        + " }; } "
         "} else { try { _verify = await _vAsk(); } catch (e) { _verify = await _recoverStructuredReply(e, () => { _vRe = true; _vNudge = "
         + _lit(_VERIFY_REASK.replace("__DIR__", _sidecar.sidecar_dir("ask", run_id, ASK_VERIFY_LABEL))) + "; return _vAsk(); }); } } "
         "if (_verify) { _lateFoldTake(_verify); if (_fhDeferred && Array.isArray(_verify.changed)) "
@@ -11828,11 +12027,57 @@ def _pure_research_chain_js(
         "&& Array.isArray(_halted.fire) && _halted.fire.length > 0"
     )
     close_guard = f"typeof {sibling} === 'string' && {sibling} !== '' && {CLOSE_REFIRE_ADVANCES_JS}"
+    if not chain_final:
+        what = f"' + (_halted.halted === {_lit(HALT_RESEARCH)} ? 'the research run' : 'the next stage of the research run') + '"
+        return _research_leg_js(
+            f"({guard}) || ({close_guard})", what=what, sibling=sibling, head=head, anchor=anchor, run_id=run_id,
+            launcher_child=launcher_child, stop_after=stop_after, chain_final=False,
+        )
     return "\n".join(
         _research_leg_js(g, what=what, sibling=sibling, head=head, anchor=anchor, run_id=run_id,
                          launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final)
         for g, what in ((guard, "the research run"), (close_guard, "the next stage of the research run"))
     )
+
+
+def _research_chain_js(
+    *, head: str, anchor: str, run_id: str, launcher_child: bool = False, stop_after: Optional[str] = None,
+    chain_final: bool = False,
+) -> str:
+    """Every research chain leg of the script. An in-run script carries one block for the split sibling, the pure
+    research sizing and the research.close advance, so the emit and start agents are composed once; a launcher
+    child or a final hop keeps the per-leg shapes of `_research_split_chain_js` and `_pure_research_chain_js`."""
+    if launcher_child or chain_final:
+        return "\n".join((
+            _research_split_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final),
+            _pure_research_chain_js(head=head, anchor=anchor, run_id=run_id, launcher_child=launcher_child, stop_after=stop_after, chain_final=chain_final),
+        ))
+    split = "_halted.split.research.sizing"
+    split_guard = (
+        f"_halted && _halted.halted === {_lit(HALT_RESEARCH)} && _halted.split && _halted.split.research "
+        f"&& _halted.split.research.status === 'ready' && typeof {split} === 'string' && {split} !== '' "
+        "&& Array.isArray(_halted.fire) && _halted.fire.length > 0"
+    )
+    pure_guard = (
+        f"_halted && _halted.halted === {_lit(HALT_RESEARCH)} && !_halted.split "
+        "&& typeof _sizingRel === 'string' && _sizingRel !== '' && Array.isArray(_halted.fire) && _halted.fire.length > 0"
+    )
+    close_guard = f"typeof _sizingRel === 'string' && _sizingRel !== '' && {CLOSE_REFIRE_ADVANCES_JS}"
+    split_extra = ", ...(_chSplit ? { split: _halted.split } : {})"
+    lines = [
+        f"  {{ const _chSplit = !!({split_guard});",
+        f"  if (_chSplit || ({pure_guard}) || ({close_guard})) {{",
+        f"    const _chSz = _chSplit ? {split} : _sizingRel;",
+        *_chain_emit_start_lines(
+            sizing_js="_chSz", head=head, anchor=anchor, run_id=run_id, research=True, stop_after=stop_after,
+            return_extra_js=split_extra, fallback_extra_js=", sizing: _chSz" + split_extra,
+        ),
+        "    _halted = { ..._halted, chain_error: (_chSplit ? 'the research sibling' : (_halted.halted === "
+        f"{_lit(HALT_RESEARCH)} ? 'the research run' : 'the next stage of the research run')) "
+        "+ ' did not chain in-run (' + _why + '): fire it from halted_by.fire' };",
+        "  } }",
+    ]
+    return "\n".join(lines)
 
 
 #: JS predicate: `_halted` is a research.close `criterion_not_met` halt whose refire `next_action.fire` advances the chain.
@@ -12018,6 +12263,9 @@ def composed_fanout(body_lines: Sequence[str]) -> FanoutCost:
     legs = sum(
         len(AGENT_CALL_RE.findall(ln)) for ln in body_lines if "_rows[r.id] = _runRow(" not in ln and "_groups[" not in ln
     )
+    if _XS_MINIMAL.get():
+        # The XS script dispatches its one executor from `_launchRow`, whose line the row-count exclusion above skips.
+        legs += sum(len(AGENT_CALL_RE.findall(ln)) for ln in body_lines if _XS_EXECUTOR_SITE in ln)
     return FanoutCost(units=legs, agents=legs, basis="lower-bound")
 
 
@@ -12937,6 +13185,8 @@ def _finish_script(
     repo_roots: Sequence[str] = (),
 ) -> str:
     """The script text from its composed body lines, refused over the Workflow runner's byte cap."""
+    if _XS_MINIMAL.get():
+        b = _xs_prune_agent_sites(b)
     meta = with_fanout(_emit._meta_block("warp-ask", description, phase_titles, chatty=chatty), composed_fanout(b))
     script = (
         f"{_emit._NODE_CHECK_DOES_NOT_APPLY_COMMENT}\n{meta}\n"

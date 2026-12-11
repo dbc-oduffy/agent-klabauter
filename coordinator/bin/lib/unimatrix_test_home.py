@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -196,7 +197,7 @@ def _read_bytes_shared(path: Path) -> bytes:
     return read_bytes_shared(path)
 
 
-def isolated_settings_home(tmp_path_factory):
+def isolated_settings_home(tmp_path_factory) -> Iterator[Path]:
     """Generator for an autouse pytest fixture: a private settings home that reaches nothing real.
 
     The one body behind every conftest that isolates (repo root, and coordinator/bin/tests, which ships
@@ -230,3 +231,4 @@ def isolated_settings_home(tmp_path_factory):
         yield iso
     finally:
         mp.undo()
+        shutil.rmtree(iso, ignore_errors=True)

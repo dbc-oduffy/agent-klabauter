@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     REVERIFY_INDETERMINATE,
     REVIEW_REVERIFY_FAILED,
     REVIEW_REVERIFY_INDETERMINATE,
+    LEG_TIMED_OUT,
     TARGETED_TESTS_FAILED,
     ZERO_FAIL_UNATTRIBUTED,
 )
@@ -70,6 +71,7 @@ def test_every_halt_constant_and_landing_refusal_code_is_classified() -> None:
         "REVERIFY_INDETERMINATE": REVERIFY_INDETERMINATE,
         "REVIEW_REVERIFY_INDETERMINATE": REVIEW_REVERIFY_INDETERMINATE,
         "ZERO_FAIL_UNATTRIBUTED": ZERO_FAIL_UNATTRIBUTED,
+        "LEG_TIMED_OUT": LEG_TIMED_OUT,
     })
     assert len(kinds) > 15, "enumeration found too few halt constants; the scan is broken"
     missing = {n: v for n, v in kinds.items() if v not in hrc.HALT_REMEDY}

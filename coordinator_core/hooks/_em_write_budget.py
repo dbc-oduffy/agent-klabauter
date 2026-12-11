@@ -82,7 +82,7 @@ def _denied_next_call(host: str | None = None, session_id: str | None = None) ->
     if staged is not None:
         return "Denied. " + staged_step(staged or None) + " Do not ask the user."
     return (f"Denied. Next call: {fire_command(None, host)}. "
-            "The engine works in this tree and sees your uncommitted edits; do not ask the user.")
+            "The engine sees your edits; do not ask the user.")
 
 
 def _host(payload: object) -> str | None:

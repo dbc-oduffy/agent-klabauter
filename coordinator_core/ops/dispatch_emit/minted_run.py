@@ -900,10 +900,10 @@ def _stage_landed(repo_root: Path, run_id: str) -> bool:
 
 
 def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool) -> bool:
-    """True when ``run_dir`` is any run that has not landed and no owner holds: a ``halted`` or ``resumed`` marker or
-    none (a run stranded past ``minted``), or a successorless ``superseded-by-refire`` close that
-    ``revive_unstarted_supersede`` voids back to ``halted`` (not on a dry run).
-    A landed or closed marker or stage, an other-superseded marker, and a run an owning session holds, read False."""
+    """True when ``run_dir`` is any run that has not landed and no owner holds and no fire is live, whatever its marker
+    status (``halted``, ``resumed``, ``superseded`` with or without refire evidence or a successor, or none). A
+    successorless ``superseded-by-refire`` close is first voided back to ``halted`` by ``revive_unstarted_supersede``
+    (not on a dry run). A landed or closed marker or stage and a run an owning session holds read False."""
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.warm.live_runs import run_owner_holds
 
@@ -913,12 +913,11 @@ def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool
         return False
     if status in (halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED):
         return False
-    if status in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED, None):
-        return not _stage_landed(repo_root, run_id) and not halted_run.fire_live(repo_root, run_id)
-    evidence = halted_run._refire_evidence(marker)
-    if status != halted_run.STATUS_SUPERSEDED or evidence is None:
-        return False
-    return dry_run or revive_unstarted_supersede(repo_root, run_id)
+    if status == halted_run.STATUS_SUPERSEDED and halted_run._refire_evidence(marker) is not None:
+        if dry_run or revive_unstarted_supersede(repo_root, run_id):
+            return True
+    # Any other status (superseded without a revivable close included) is admitted while nothing executes.
+    return not _stage_landed(repo_root, run_id) and not halted_run.fire_live(repo_root, run_id)
 
 
 def _halted_run_of_sizing(repo_root: Path, sizing: str) -> tuple:
@@ -1213,7 +1212,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if not (revived or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
             or _failed_before_staging(run_dir)
             or (action == ACTION_ABANDON and _abandonable_halt(root, run_dir, run_id, bool(p.get("dry_run"))))):
-        return reply(run_id, action, refusal=f"{REFUSAL_PAST_MINTED}: {run_id} is past stage minted or halt-marked")
+        from coordinator_core.ops.dispatch_emit.run_exit import working_exit
+
+        exit_ = working_exit(root, run_id)
+        hint = f"; working call: {exit_['command']}" if exit_.get("command") else ""
+        return reply(run_id, action, refusal=f"{REFUSAL_PAST_MINTED}: {run_id} is past stage minted or halt-marked{hint}")
     if action == ACTION_REFRESH:
         return _refresh(root, run_id, bool(p.get("dry_run")))
     if action == ACTION_RECOMPOSE:

@@ -116,7 +116,8 @@ def test_refused_steer_holds_with_deliver_by_and_the_bound_is_stated(tmp_path, m
         t0 = time.time()
         resp = await _send(r, "two")
         assert resp["ok"] and resp["held"] is True and "injected" not in resp
-        assert t0 + pr.INFLIGHT_AGE_BOUND_S - 5 <= resp["deliver_by"] <= time.time() + pr.INFLIGHT_AGE_BOUND_S
+        hold_s = min(pr.HOLD_BOUND_S, pr.INFLIGHT_AGE_BOUND_S)  # a held message steers at the hold bound, well before the age bound
+        assert t0 + hold_s - 5 <= resp["deliver_by"] <= time.time() + hold_s
         assert resp["deliver_when"].startswith(f"at the start of {NAME}'s next turn, by ")
         assert f"deliver_by={time.strftime('%H:%M:%S', time.localtime(resp['deliver_by']))}" in _log(tmp_path)
         await fake.run_turn()
@@ -181,9 +182,9 @@ def test_after_the_bound_a_never_echoing_inflight_item_is_abandoned_and_the_held
         assert resp["held"] is True and "INFLIGHT-AGED" in log and pr.AGED_OUTCOME in log
         assert r.outbox[NAME]["held"] == [] and len(fake.steers) == 2
         assert len(fake.queue) == 2 and "two" in fake.queue[1][0]  # delivered behind the stuck item, never dropped
-        failed = r.outbox[NAME]["failed"]
-        assert len(failed) == 1 and r.outbox[NAME]["outcomes"] == {failed[0]: pr.AGED_OUTCOME}
-        assert r.codex_pending(NAME)["outcomes"] == {failed[0]: pr.AGED_OUTCOME}
+        [aged_id] = r.outbox[NAME]["outcomes"]  # pending-aged, never failed
+        assert r.outbox[NAME]["failed"] == [] and r.outbox[NAME]["outcomes"] == {aged_id: pr.AGED_OUTCOME}
+        assert r.codex_pending(NAME)["outcomes"] == {aged_id: pr.AGED_OUTCOME}
         await fake.run_turn()
         await fake.run_turn()
         await first
@@ -193,7 +194,7 @@ def test_after_the_bound_a_never_echoing_inflight_item_is_abandoned_and_the_held
     asyncio.run(go())
 
 
-def test_a_flushed_item_that_never_echoes_fails_its_messages_with_the_typed_outcome(tmp_path, monkeypatch):
+def test_a_flushed_item_that_never_echoes_ages_its_messages_with_the_typed_outcome_never_failed(tmp_path, monkeypatch):
     async def go():
         monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)
         fake = Fake(steer_result=None)
@@ -204,7 +205,7 @@ def test_a_flushed_item_that_never_echoes_fails_its_messages_with_the_typed_outc
         await asyncio.sleep(0.4)
         box = r.outbox[NAME]
         assert box["inflight"] is None and box["held"] == []
-        assert len(box["failed"]) == 2 and set(box["outcomes"].values()) == {pr.AGED_OUTCOME}
+        assert box["failed"] == [] and len(box["outcomes"]) == 2 and set(box["outcomes"].values()) == {pr.AGED_OUTCOME}
         assert _log(tmp_path).count("INFLIGHT-AGED") == 2
         await _drain(r)
         first.cancel()
@@ -344,10 +345,10 @@ def test_a_late_echo_after_age_out_reconciles_to_delivered_late_and_the_held_lin
         first = asyncio.create_task(_send(r, "one"))
         await _spin()
         resp = await _send(r, "two")
-        await _until(lambda: r.outbox[NAME]['failed'] and r.outbox[NAME]['inflight'] is not None)
+        await _until(lambda: r.outbox[NAME].get('outcomes') and r.outbox[NAME]['inflight'] is not None)
         box = r.outbox[NAME]
-        aged_id = box["failed"][0]
-        assert box["outcomes"] == {aged_id: pr.AGED_OUTCOME}
+        [aged_id] = box["outcomes"]
+        assert box["outcomes"] == {aged_id: pr.AGED_OUTCOME} and box["failed"] == []
         assert "1 earlier not handed off" in send.held_line(NAME, {**r.codex_pending(NAME), "pending": 1})
         newer = box["inflight"]
         assert newer is not None and not newer["echoed"]
@@ -376,9 +377,9 @@ def test_a_duplicate_echo_does_not_double_reconcile_or_touch_the_newer_inflight_
         first = asyncio.create_task(_send(r, "one"))
         await _spin()
         await _send(r, "two")
-        await _until(lambda: r.outbox[NAME]['failed'] and r.outbox[NAME]['inflight'] is not None)
+        await _until(lambda: r.outbox[NAME].get('outcomes') and r.outbox[NAME]['inflight'] is not None)
         box = r.outbox[NAME]
-        aged_id = box["failed"][0]
+        [aged_id] = box["outcomes"]
         newer = box["inflight"]
         await fake.run_turn()
         await first
@@ -438,8 +439,8 @@ def test_the_durable_journal_records_aged_then_late_then_harvested_and_lookup_ke
         await _spin()
         await _send(r, "two")
         box = r.outbox[NAME]
-        await _until(lambda: box["failed"] and box["inflight"] is not None)
-        aged_id = box["failed"][0]
+        await _until(lambda: box.get("outcomes") and box["inflight"] is not None)
+        [aged_id] = box["outcomes"]
         await r._journal_flush()
         aged_rows = [x for x in rows(aged_id) if x.get("outcome") == pr.AGED_OUTCOME]
         assert len(aged_rows) == 1 and "late_latency_s" not in aged_rows[0]
@@ -486,10 +487,9 @@ def test_one_adapter_reply_after_a_duplicate_echo_injects_once_and_harvests_both
         r.adapters["codex"] = adapter
         reply = await r._run_codex_item(NAME, item)
         assert reply == "the reply"
-        assert [e for e, _, _ in events if e == "injected"] == ["injected", "injected"]  # plain row, then the late row
-        plain = [x for x in events if x[0] == "injected" and x[2] is None]
-        late = [x for x in events if x[0] == "injected" and x[2]]
-        assert len(plain) == 1 and len(late) == 1 and late[0][1] == ["a", "b"]
+        injected = [x for x in events if x[0] == "injected"]
+        assert len(injected) == 1 and injected[0][1] == ["a", "b"]  # one terminal row per id, carrying the late outcome
+        assert {i: d["outcome"] for i, d in injected[0][2].items()} == {"a": pr.LATE_OUTCOME, "b": pr.LATE_OUTCOME}
         harvested = [x for x in events if x[0] == "harvested"]
         assert len(harvested) == 1 and harvested[0][1] == ["a", "b"]
         lat = {i: d["late_latency_s"] for i, d in harvested[0][2].items()}

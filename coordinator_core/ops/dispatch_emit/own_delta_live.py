@@ -6,7 +6,9 @@ names from the run's own records. Rules, first match decides: (1) a path absent 
 worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD, the worktree's
 bytes winning for the blocks those edits touched (and for the whole file when the journal opens with a
 whole-file write); (3) the write baseline's pre->post merge onto HEAD; (4) the recorded
-``withheld-own-delta.json`` blob, only while its added lines are still in the worktree.
+``withheld-own-delta.json`` blob, only while its added lines are still in the worktree. Rules (3) and (4) first
+subtract the hunks other live or paused runs claim (``own_delta_peer_claims``) and refuse when a peer's claim
+is unreadable or overlaps the run's own hunk.
 
 Invariants: a path the caller does not name is never read; the tree is never scanned for untracked files, so a
 peer's new file stays out; one batched HEAD read per call and no process spawn; never raises, every failure is
@@ -70,6 +72,7 @@ class _Run:
         self.journal = own_edit_journal.entries(self.rdir) if self.rdir is not None else {}
         self.base_absent = self._base_absent(paths)
         self._recorded: Optional[Dict[str, str]] = None
+        self.claim_cache: dict = {}
 
     def _base_absent(self, paths: List[str]) -> set:
         """The ``paths`` present in none of the chain's base trees; empty when no base resolves or one is unreadable."""
@@ -190,6 +193,38 @@ def _recorded_blocks_held(head_image: bytes, recorded: bytes, worktree: bytes) -
     return True
 
 
+def _unreadable_reason(claims) -> str:
+    if claims.unreadable:
+        return f"peer {', '.join(claims.unreadable)} claim unreadable"
+    if claims.deleted:
+        return f"peer {', '.join(claims.deleted)} deleted text from the path, which is not claimable"
+    return ""
+
+
+def _subtract_peer_spans(pre: bytes, post: bytes, spans) -> Tuple[Optional[bytes], str]:
+    """``post`` with each changed block wholly inside one peer span reverted to ``pre``'s lines; ``(None, reason)``
+    when a changed block is only partly inside a peer span, or a peer span cuts a deletion."""
+    old_lines = pre.splitlines(keepends=True)
+    new_lines = post.splitlines(keepends=True)
+    out: List[bytes] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag == "equal":
+            out.extend(new_lines[j1:j2])
+            continue
+        if j2 > j1:
+            hit = [s for s in spans if s[0] < j2 and s[1] > j1]
+        else:
+            hit = [s for s in spans if s[0] < j1 < s[1]]
+        if not hit:
+            out.extend(new_lines[j1:j2])
+        elif j2 > j1 and any(s[0] <= j1 and j2 <= s[1] for s in hit):
+            out.extend(old_lines[i1:i2])
+        else:
+            ids = ", ".join(sorted({s[2] for s in hit}))
+            return None, f"peer hunk of {ids} overlaps the run's own"
+    return b"".join(out), ""
+
+
 def _baseline_image(
     run: _Run, path: str, pre_sha: Optional[str], head_raw: Optional[bytes], worktree: bytes
 ) -> Tuple[Optional[bytes], str]:
@@ -212,8 +247,39 @@ def _baseline_image(
         if head_raw is None:
             return post, ""
         return None, "the baseline equals HEAD, so the worktree's hunks are not provably the run's"
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
+
+    claims = peer_claims(run.root, run.run_id, path, tip, post, cache=run.claim_cache)
+    if claims.unreadable or claims.deleted:
+        return None, _unreadable_reason(claims)
+    if claims.spans:
+        post, why = _subtract_peer_spans(pre, post, claims.spans)
+        if post is None:
+            return None, why
     merged = apply_own_delta(pre, post, tip)
     return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
+
+
+def _recorded_peer_refusal(run: _Run, path: str, head_image: bytes, recorded: bytes, worktree: bytes) -> str:
+    """The reason a recorded blob is refused over a peer's claim (unreadable claims, or an added block touching a peer span); '' when clear."""
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import occurrence_spans, peer_claims
+
+    claims = peer_claims(run.root, run.run_id, path, head_image, worktree, cache=run.claim_cache)
+    if claims.unreadable or claims.deleted:
+        return _unreadable_reason(claims)
+    if not claims.spans:
+        return ""
+    old_lines = head_image.splitlines(keepends=True)
+    new_lines = recorded.splitlines(keepends=True)
+    for tag, _i1, _i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag not in ("insert", "replace") or j2 <= j1:
+            continue
+        block = b"".join(new_lines[j1:j2])
+        for start, end in occurrence_spans(worktree, block):
+            hit = sorted({s[2] for s in claims.spans if s[0] < end and s[1] > start})
+            if hit:
+                return f"peer hunk of {', '.join(hit)} overlaps the recorded blob"
+    return ""
 
 
 def _derive_one(run: _Run, path: str) -> OwnDelta:
@@ -258,8 +324,12 @@ def _derive_one(run: _Run, path: str) -> OwnDelta:
         head_image = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
         if recorded is not None and wt_image is not None and head_image is not None:
             if _recorded_blocks_held(head_image, recorded, wt_image):
-                return OwnDelta(path, recorded, SOURCE_RECORDED)
-            reasons.append("the recorded blob's lines are no longer in the worktree")
+                refusal = _recorded_peer_refusal(run, path, head_image, recorded, wt_image)
+                if not refusal:
+                    return OwnDelta(path, recorded, SOURCE_RECORDED)
+                reasons.append(refusal)
+            else:
+                reasons.append("the recorded blob's lines are no longer in the worktree")
     return OwnDelta(path, None, SOURCE_RECORDED, "; ".join(dict.fromkeys(r for r in reasons if r)))
 
 

@@ -450,6 +450,33 @@ def paused_runs(root) -> dict:
     return {"exit_code": 0, "applied": False, "count": len(pauses), "pauses": pauses}
 
 
+def _working_call_tail(base: Path, run_id: str) -> str:
+    """`; the working call is: <abandon command>` from `run_exit.working_exit`; empty when the oracle names no exit or
+    names this op's own resume (a `resumed` run it declines to restore, which only a live fire or owner contradicts)."""
+    from coordinator_core.ops.dispatch_emit.run_exit import CALL_ABANDON, working_exit
+
+    exit_ = working_exit(base, run_id)
+    if exit_["call"] != CALL_ABANDON:
+        return ""
+    return f"; the working call is: {exit_['command']}"
+
+
+def _restored_to_halted(base: Path, run_id: str, marker: dict) -> dict:
+    """`marker` rewritten to `halted` when it carries a halt kind, is not `resumed` (`repair_marker` owns that shape),
+    is not executing, and a resume script composes from it (`run_exit.working_exit` reads resume); its superseded
+    evidence is dropped. Any other marker returns as read."""
+    from coordinator_core.ops.dispatch_emit.run_exit import CALL_RESUME, working_exit
+
+    if not marker.get("halted") or marker.get("status") == halted_run.STATUS_RESUMED:
+        return marker
+    if working_exit(base, run_id)["call"] != CALL_RESUME:
+        return marker
+    restored = {key: value for key, value in marker.items() if key != halted_run.SUPERSEDED_EVIDENCE_FIELD}
+    restored["status"] = STATUS_HALTED
+    halted_run._write(record_dir(base, run_id), restored)
+    return restored
+
+
 def resume_paused(params: dict, root) -> dict:
     """Resolve the halted run `params["run_id"]` and return `{run_id, script_path, fire_args}` naming its composed
     `resume-script.workflow.mjs` and the launch args (`repoRoot`, and `runToken` once the run holds a live
@@ -464,13 +491,18 @@ def resume_paused(params: dict, root) -> dict:
         marker = halted_run.read_strict(record_dir(base, run_id))
     except ValueError as exc:
         return _err(f"{RESUME_PAUSED_OP}: {UNREADABLE_KIND}: {exc}")
+    if marker is not None and marker.get("status") != STATUS_HALTED:
+        marker = _restored_to_halted(base, run_id, marker)
     sizing = marker.get("sizing_rel") if marker else None
     if marker is None or marker.get("status") != STATUS_HALTED:
-        return _err(f"{RESUME_PAUSED_OP}: run {run_id} has no halted marker (already resumed, landed or superseded)")
+        return _err(
+            f"{RESUME_PAUSED_OP}: run {run_id} has no halted marker (already resumed, landed or superseded)"
+            f"{_working_call_tail(base, run_id)}"
+        )
     if not isinstance(sizing, str) or not sizing:
         return _err(
             f"{RESUME_PAUSED_OP}: run {run_id}'s halted marker names no sizing "
-            f"({halted_run.unrepaired_sizing_detail(record_dir(base, run_id))})"
+            f"({halted_run.unrepaired_sizing_detail(record_dir(base, run_id))}){_working_call_tail(base, run_id)}"
         )
     refused = _identity_refusal(base, run_id, params)
     if refused:

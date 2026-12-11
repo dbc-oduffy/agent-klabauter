@@ -52,7 +52,10 @@ def test_composed_script_halts_on_an_empty_test_verdict(monkeypatch):
 
 
 # The composed script declares `_testRan` once, ahead of the halt, beside the owed-condition.
-_TEST_RAN_DECL = f"const {ask_compose._TEST_RAN_FN} = () => {ask_compose._TEST_RAN_JS};"
+_TEST_RAN_DECL = (
+    f"const {ask_compose._TEST_RAN_FN} = () => {ask_compose._TEST_RAN_JS};\n"
+    f"const _selMissingPaths = {ask_compose._SELECTED_MISSING_PATHS_JS};"
+)
 
 _HARNESS = """
 %s
@@ -763,7 +766,7 @@ def test_review_reverify_with_selected_test_missing_halts_indeterminate_not_test
 
     body = ask_compose._review_test_infra_halt_js(_SIZING)
     reverify = _SMT_LEG % 0
-    program = f"let _halted = null, _runId = 'r', _infraRecovered = false;\nlet _reviewReverify = {reverify};\n{body}\nconsole.log(JSON.stringify(_halted));\n"
+    program = f"const _selMissingPaths = {ask_compose._SELECTED_MISSING_PATHS_JS};\nlet _halted = null, _runId = 'r', _infraRecovered = false;\nlet _reviewReverify = {reverify};\n{body}\nconsole.log(JSON.stringify(_halted));\n"
     out = subprocess.run(
         [shutil.which("node"), "-"], input=program, capture_output=True, text=True, check=True, **no_console_creationflags()
     ).stdout.strip()

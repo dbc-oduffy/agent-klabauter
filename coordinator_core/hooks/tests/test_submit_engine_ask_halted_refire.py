@@ -1095,6 +1095,57 @@ def test_an_old_legacy_claim_is_stale_only_when_no_builder_process_runs(tmp_path
     assert sea._recompose_claim_stale(rd, "run-x") is (not running)
 
 
+def _stranded_root(tmp_path, monkeypatch, shape):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.tests import _stranded_run_fixture as fixture
+
+    root = tmp_path / shape
+    root.mkdir()
+    fixture.seed(root, shape)
+    monkeypatch.setattr(halted_run, "fire_live", lambda r, run_id: False)
+    return root, fixture.RUN
+
+
+def test_a_stranded_halt_that_resumes_is_routed_to_the_resume_script_not_to_start(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as sea
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    root, run_id = _stranded_root(tmp_path, monkeypatch, "superseded-no-evidence")
+    script = root / "resume.workflow.mjs"
+    monkeypatch.setattr(
+        halt_pauses, "resume_paused",
+        lambda params, r: {"exit_code": 0, "script_path": str(script), "fire_args": {"repoRoot": str(root)}},
+    )
+    assert sea._stranded_abandon_deny(root, run_id) is None
+    envelope = sea._direct_start(root, run_id, time.monotonic() + 5)
+    assert envelope is not None
+    assert str(script) in json.dumps(envelope) and "resumed from its resume script" in json.dumps(envelope)
+
+
+def test_a_stranded_halt_that_cannot_resume_is_denied_naming_the_abandon_call_never_start(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as sea
+    from coordinator_core.ops.dispatch_emit import halted_run, run_exit
+
+    root, run_id = _stranded_root(tmp_path, monkeypatch, "superseded-no-evidence")
+    marker = halted_run._read(root / "state" / "warp" / run_id)
+    halted_run._write(root / "state" / "warp" / run_id, {**marker, "sizing_rel": None})
+    monkeypatch.setattr(halted_run, "repair_marker", lambda record_dir, root=None: None)
+    denied = sea._stranded_abandon_deny(root, run_id)
+    reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert run_exit.abandon_command_for(run_id) in reason
+
+
+def test_a_stranded_id_is_not_denied_while_a_fire_is_live(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as sea
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    root, run_id = _stranded_root(tmp_path, monkeypatch, "status-absent-run-failed")
+    monkeypatch.setattr(halted_run, "fire_live", lambda r, rid: True)
+    assert sea._stranded_abandon_deny(root, run_id) is None
+    assert sea._stranded_resumable(root, run_id, halted_run._read(root / "state" / "warp" / run_id)) is False
+
+
 @pytest.mark.parametrize("mint_detaches", [True, False])
 def test_a_stored_script_resume_never_launches_without_a_token_when_the_mint_detaches(tmp_path, monkeypatch, mint_detaches):
     """Both sides: a mint past the hook budget launches nothing and names dispatch.resume_paused; a mint

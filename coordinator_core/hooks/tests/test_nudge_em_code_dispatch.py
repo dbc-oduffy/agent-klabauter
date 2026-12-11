@@ -38,6 +38,16 @@ def _isolated_tempdir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
 
 
+@pytest.fixture
+def _git_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A work tree above the process cwd, so the gradient resolves a repo root off any checkout."""
+    git = tmp_path / "repo" / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "refs" / "heads" / "main").write_text("a" * 40 + "\n")
+    monkeypatch.chdir(tmp_path / "repo")
+
+
 _REAL_SIZING_STATE = _mod._session_sizing_state
 _REAL_ASK = _mod._ask_behind_session
 _REAL_PM_DIRECTED = _em_post_fire.pm_directed_hand_work
@@ -365,6 +375,7 @@ def _is_hard_deny(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny" and result["guardLevel"] == "floor"
 
 
+@pytest.mark.usefixtures("_git_root")
 @pytest.mark.parametrize("sizing", [(False, False), (True, False), (True, True)], ids=["unsized", "sized", "plan-pending"])
 def test_gradient_nags_then_denies_an_undirected_em_product_write_in_every_sizing_state(monkeypatch: pytest.MonkeyPatch, sizing) -> None:
     _undirected(monkeypatch)
@@ -378,6 +389,7 @@ def test_gradient_nags_then_denies_an_undirected_em_product_write_in_every_sizin
     assert all(_is_advisory(r) for r in results[:3]) and _is_hard_deny(results[3])
 
 
+@pytest.mark.usefixtures("_git_root")
 def test_gradient_nags_with_no_recorded_turn_log(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, (False, False))
@@ -385,6 +397,7 @@ def test_gradient_nags_with_no_recorded_turn_log(monkeypatch: pytest.MonkeyPatch
     assert _is_advisory(op(_payload()))
 
 
+@pytest.mark.usefixtures("_git_root")
 def test_gradient_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, (False, False))
@@ -396,6 +409,7 @@ def test_gradient_is_not_lifted_by_autonomous_mode_or_the_escape_sentinel(monkey
     assert _is_hard_deny([op(_payload()) for _ in range(3)][-1])
 
 
+@pytest.mark.usefixtures("_git_root")
 def test_terminal_recovery_admits_the_em_write(monkeypatch: pytest.MonkeyPatch) -> None:
     _undirected(monkeypatch)
     _set_sizing(monkeypatch, (False, False))

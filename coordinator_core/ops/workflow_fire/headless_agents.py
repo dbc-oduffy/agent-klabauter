@@ -30,6 +30,7 @@ from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.ops.dispatch_emit import repo_gate_env
 from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
+from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
 
@@ -685,6 +686,7 @@ def run_agent(
     # A reused directory must not let stale successful output mask a failure.
     last.unlink(missing_ok=True)
     launch_projection: list = []
+    scope_advisory = ""
     if backend == "codex":
         preflight_auth(env=env, requested=False)
         argv = codex_family_stage_argv(
@@ -708,12 +710,29 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
-        try:
-            mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
-        except WorkerMcpConfigRefused as exc:
-            raise AgentFailed(str(exc)) from exc
-        argv = [executable, "-p", "--output-format", "json", "--allowedTools",
-                *CLAUDE_WORKER_RAG_TOOLS, "--strict-mcp-config", "--mcp-config", str(mcp_config)]
+        for key in ("USER", "LOGNAME"):
+            if key not in env and os.environ.get(key):
+                env[key] = os.environ[key]
+        if options.get("mcpServers") == []:
+            # An explicit empty set: no example-retrieval-repo grant, and strict mode with no config loads no server.
+            argv = [executable, "-p", "--output-format", "json", "--strict-mcp-config"]
+        else:
+            try:
+                mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
+            except WorkerMcpConfigRefused as exc:
+                raise AgentFailed(str(exc)) from exc
+            argv = [executable, "-p", "--output-format", "json", "--allowedTools",
+                    *CLAUDE_WORKER_RAG_TOOLS, "--strict-mcp-config", "--mcp-config", str(mcp_config)]
+        lane_tools = options.get("tools")
+        if lane_tools:
+            if not isinstance(lane_tools, (list, tuple)) or not all(isinstance(t, str) and t for t in lane_tools):
+                raise AgentFailed("agent tools must be a list of non-empty tool names")
+            argv += ["--tools", ",".join(lane_tools)]
+        if options.get("workerScope"):
+            scope = resolve_worker_scope()
+            argv += scope.argv
+            env.update(scope.env)
+            scope_advisory = scope.advisory
         mode = em_permission_mode(env)
         if mode:
             argv += ["--permission-mode", mode]
@@ -773,6 +792,8 @@ def run_agent(
         if backend == "codex":
             writeback_codex_auth(env)
     receipt = {"pid": proc.pid, "exit_code": proc.returncode, "backend": backend, "label": options.get("label")}
+    if scope_advisory:
+        receipt["worker_scope_advisory"] = scope_advisory
     if launch_projection:
         receipt["skills_projection"] = projection_receipt(launch_projection[0])
     receipt["attempts"] = [

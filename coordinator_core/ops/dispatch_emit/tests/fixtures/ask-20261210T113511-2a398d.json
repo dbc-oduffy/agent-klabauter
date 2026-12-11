@@ -5,5 +5,14 @@
     "agents": 58,
     "startup_tokens_per_agent": 54000,
     "startup_tokens_total": 3132000
+  },
+  "scout_values": {
+    "tshirt": "XS",
+    "intent": "experiments XS harness fix: add --model to the ladder launcher",
+    "name": "ladder-launcher",
+    "premise_provenance": "read",
+    "premise_evidence": "the ask names no path, so the submit-time scan returns None for this text; this is the value the size agent's scout returns for the one-file launcher fix",
+    "exit_criterion": "The ladder launcher accepts --model and the launcher's scoped test passes.",
+    "writes": ["scripts/ladder_launcher.py", "scripts/tests/test_ladder_launcher.py"]
   }
 }

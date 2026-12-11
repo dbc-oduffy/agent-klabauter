@@ -18,7 +18,7 @@ def test_enqueue_uses_experimental_persistent_queue(monkeypatch: pytest.MonkeyPa
 
     @contextmanager
     def connect(argv, *, experimental: bool = False, timeout=None):
-        assert argv == ["proxy"] and experimental is True and timeout == 0.2
+        assert argv == ["proxy"] and experimental is True and timeout == codex_app_server._HANDSHAKE_TIMEOUT_S
         yield Conn()
 
     monkeypatch.setattr(codex_app_server, "_connect", connect)

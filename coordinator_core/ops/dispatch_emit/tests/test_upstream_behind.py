@@ -91,13 +91,15 @@ def test_ahead_only_proceeds_and_does_not_fetch(world, monkeypatch) -> None:
 
     assert verdict.state == upstream_behind.AHEAD and verdict.ahead == 1 and verdict.behind == 0
     assert verdict.refusal is None
-    assert calls == ["rev-list"]
+    assert calls[0] == "rev-list" and "merge" not in calls and "rebase" not in calls
 
 
 def test_behind_with_unique_local_commits_refuses_naming_both_counts_and_never_moves_head(world, monkeypatch) -> None:
     root, base = world
     origin = give_upstream(root, base)
-    commit(root, "local-1")
+    (root / "o1").write_text("local clash\n", encoding="utf-8", newline="\n")
+    git(root, "add", "o1")
+    git(root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "local-1")
     for n in ("o1", "o2", "o3"):
         origin_advances(root, origin, base, n)
     head = git(root, "rev-parse", "HEAD")
@@ -110,7 +112,7 @@ def test_behind_with_unique_local_commits_refuses_naming_both_counts_and_never_m
     assert verdict.state == upstream_behind.DIVERGED and (verdict.ahead, verdict.behind) == (1, 3)
     assert "1 ahead of and 3 behind" in verdict.refusal and verdict.upstream in verdict.refusal
     assert git(root, "rev-parse", "HEAD") == head
-    assert calls == ["rev-list"]
+    assert calls[0] == "rev-list" and "merge" not in calls and "rebase" not in calls
 
 
 def test_behind_with_no_unique_commits_fetches_and_fast_forwards(world) -> None:

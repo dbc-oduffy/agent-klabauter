@@ -14,7 +14,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_cli_research_route import rep
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _SIBLING = "_halted.split.research.sizing"
-_EMIT = f"await _chain_emit({_SIBLING})"
+_EMIT = "from_sizing: _chSz"
 _START = "await _chain_start(_chainPath, _chainRunId, _runId)"
 
 
@@ -31,10 +31,10 @@ def _script(sizing_rel, **over) -> str:
 
 def _leg(script: str) -> str:
     """The research-split leg: from its guard line to the closing brace that follows the chain_error assignment."""
-    start = script.index(f"_halted.halted === '{HALT_RESEARCH}' && _halted.split")
+    start = script.index("{ const _chSplit = ")
     start = script.rindex("\n", 0, start) + 1
     end = script.index("chain_error", start)
-    end = script.index("\n  }", end) + 4
+    end = script.index("\n  } }", end) + 6
     return script[start:end]
 
 
@@ -54,10 +54,8 @@ def test_leg_chains_the_split_research_sizing_and_carries_the_split(script):
     assert _EMIT in leg
     assert "sizing_path" not in leg and "ask: true" not in leg
     assert _START in leg
-    # The shared emit helper takes the sibling sizing as `from_sizing` (research route), never the ask door.
-    emit_def = script[script.index("_chain_emit = (_sz)") :].splitlines()[0]
-    assert "from_sizing: _sz" in emit_def and "sizing_path" not in emit_def and "ask: true" not in emit_def
-    assert "chained_from: _runId, split: _halted.split" in leg
+    assert "chained_from: _runId, ...(_chSplit ? { split: _halted.split } : {})" in leg
+    assert f"_chSplit ? {_SIBLING} : _sizingRel" in leg
 
 
 def test_guard_requires_a_ready_split_a_sizing_and_a_nonempty_fire(script):

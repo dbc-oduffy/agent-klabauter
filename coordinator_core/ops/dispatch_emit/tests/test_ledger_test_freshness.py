@@ -545,3 +545,32 @@ def test_a_run_json_cycle_does_not_loop(tmp_path):
     _touch(tmp_path / "a.py")
     _resumed_child(tmp_path, parent=CHILD)
     assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None
+
+
+def _committed_repo(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("y = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "a.py", "b.py"], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
+        check=True,
+    )
+
+
+def test_no_net_restore_to_head_bytes_does_not_gate(tmp_path):
+    _committed_repo(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _touch(tmp_path / "a.py", EDIT + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], _item(None)) is None
+
+
+def test_no_net_write_beside_a_real_edit_still_gates_on_the_edit(tmp_path):
+    _committed_repo(tmp_path)
+    _touch(tmp_path / "a.py", EDIT + timedelta(hours=2))
+    (tmp_path / "b.py").write_text("y = 2\n", encoding="utf-8")
+    _touch(tmp_path / "b.py", EDIT)
+    reason = stale_tests_refusal(tmp_path, ["a.py", "b.py"], _item(None))
+    assert reason is not None and "newest write b.py" in reason

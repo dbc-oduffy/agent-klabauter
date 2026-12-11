@@ -277,7 +277,7 @@ FULL_EXEMPT_BOUNDS = {
         ("_connect", "proc.wait", "min(5, timeout)"),
         ("_initialize", "conn.upgraded.wait", "min(0.05, max(0, deadline - time.monotonic()))"),
         ("connect_loopback", "socket.create_connection", "timeout"),
-        ("enqueue", "_connect", "0.2"),
+        ("enqueue", "_connect", "_HANDSHAKE_TIMEOUT_S"),
         ("submission_state", "_connect", "0.2"),
     },
     "agent_pipe/live.py": {("find_live", "run", "_TIMEOUT_S")},

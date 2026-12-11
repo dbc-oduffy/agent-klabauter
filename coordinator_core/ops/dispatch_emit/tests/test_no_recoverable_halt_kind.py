@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (
     REVERIFY_INDETERMINATE,
     REVIEW_REVERIFY_FAILED,
     REVIEW_REVERIFY_INDETERMINATE,
+    LEG_TIMED_OUT,
     TARGETED_TESTS_FAILED,
     ZERO_FAIL_UNATTRIBUTED,
 )
@@ -29,6 +30,7 @@ def _emitted_kinds() -> set[str]:
     kinds.update({
         REGISTER_ROWS_UNCLAIMED_REFUSAL, TARGETED_TESTS_FAILED, REVIEW_REVERIFY_FAILED,
         REVERIFY_INDETERMINATE, REVIEW_REVERIFY_INDETERMINATE, ZERO_FAIL_UNATTRIBUTED,
+        LEG_TIMED_OUT,
     })
     return kinds
 

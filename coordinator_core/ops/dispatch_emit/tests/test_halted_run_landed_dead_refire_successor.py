@@ -129,3 +129,35 @@ def test_a_supersede_that_is_not_a_refire_close_still_refuses(repo):
     path.write_text(json.dumps(doc), encoding="utf-8")
     out = _land(repo)
     assert out.get("ok") is not True and "superseded" in out["error"]
+
+
+def _live_token(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    monkeypatch.setattr(run_token, "is_live", lambda root, run_id: run_id == NEW)
+
+
+def _stamp(rd: Path, age_s: float) -> None:
+    import time
+    from datetime import datetime, timezone
+
+    seen = datetime.fromtimestamp(time.time() - age_s, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (rd / "run-stage.json").write_text(
+        json.dumps({"stage": "minted", "plan_started_at": seen, "last_activity_at": seen}), encoding="utf-8",
+    )
+
+
+def test_an_idle_minted_successor_with_an_unclaimed_token_is_dead(repo, monkeypatch):
+    _superseded(repo, NEW)
+    _stamp(_shell(repo, NEW), 3 * 3600)
+    _live_token(monkeypatch)
+    out = _land(repo)
+    assert out["ok"] is True and out["retired_successors"] == [NEW]
+
+
+def test_a_recently_active_minted_successor_with_a_token_still_refuses(repo, monkeypatch):
+    _superseded(repo, NEW)
+    _stamp(_shell(repo, NEW), 60)
+    _live_token(monkeypatch)
+    out = _land(repo)
+    assert out.get("ok") is not True and "superseded" in out["error"]

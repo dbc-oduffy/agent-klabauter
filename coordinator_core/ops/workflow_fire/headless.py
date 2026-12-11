@@ -1198,6 +1198,10 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
         result["summary"] = infra["summary"]
     if exit_code:
         result["status"] = "error"
+    from coordinator_core.ops.dispatch_emit.xs_review_waiver import xs_diff_changed_lines
+
+    code_paths = [p for p in (manifest.get("review_code_paths") or []) if isinstance(p, str)]
+    result["xs_diff_lines"] = xs_diff_changed_lines(root, code_paths) if code_paths else None
     return result
 
 

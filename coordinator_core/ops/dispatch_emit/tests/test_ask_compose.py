@@ -389,7 +389,7 @@ def test_row_executor_prompt_carries_the_skill_weight_headroom_marker(monkeypatc
     script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml")
 
     execute = script.split("phase('Execute');", 1)[1]
-    assert ask_compose.SKILL_WEIGHT_MARKER in execute
+    assert _carries_marker(script, execute)
     assert ask_compose.SKILL_WEIGHT_MARKER in ask_compose.SKILL_WEIGHT_HEADROOM_CLAUSE
     assert not [i for i in run_checks(script) if i.severity == Severity.ERROR]
 
@@ -398,7 +398,7 @@ def _carries_marker(script, span):
     """True when `span` holds the marker inline or references an interned `_PFn` constant that does."""
     if ask_compose.SKILL_WEIGHT_MARKER in span:
         return True
-    consts = re.findall(r"const (_PF\d+) = '[^\n]*" + ask_compose.SKILL_WEIGHT_MARKER, script)
+    consts = re.findall(r"const (_(?:PF|BB)\d+) = ['`][^\n]*" + ask_compose.SKILL_WEIGHT_MARKER, script)
     return any(re.search(r"\b" + c + r"\b", span) for c in consts)
 
 
@@ -417,6 +417,9 @@ def test_skill_weight_marker_reaches_execute_review_and_fix_prompts(monkeypatch,
         "codereview": _span(script, "phase('Review wave');", "phase('Review integration');"),
         "fix": _span(script, "Ledger-resume remaining-work leg", "label: 'ledger-remaining'"),
     }
+    if arm == "xs":
+        # The XS lane dispatches no fix leg: its legs are refused by name, so no fix prompt is composed.
+        del spans["fix"]
     for name, span in spans.items():
         assert span.strip(), name
         assert _carries_marker(script, span), name
@@ -558,9 +561,11 @@ def test_the_scout_runs_ask_stage_as_its_last_act_for_xs_only():
 
 
 def test_the_presized_gate_agent_stages_inside_the_one_gate_op(monkeypatch):
-    gate = _gate_prompt(_presized(monkeypatch))
-    assert "engineOp('gate.host_run'" in gate and OP_ASK_STAGE not in gate
-    assert "stage_act: true, gated: _gated" in gate
+    script = _presized(monkeypatch)
+    gate = _gate_prompt(script)
+    assert "_gateHostRun()" in gate and OP_ASK_STAGE not in gate
+    host_run = next(ln for ln in script.splitlines() if "const _gateHostRun = " in ln)
+    assert "engineOp('gate.host_run'" in host_run and "stage_act: true, gated: _gated" in host_run
 
 
 def test_the_gate_reply_schemas_carry_the_stage_reply(monkeypatch):
@@ -848,6 +853,7 @@ def _eval_emitted_review_wave(fragment, *, rows, phase_verdicts):
         f"const _reviewReused = false; const n = 2; const _manifest = {{ rows: {json.dumps(rows)} }}; "
         f"const _phaseVerdict = (k) => ({json.dumps(phase_verdicts)})[k] ?? null; "
         f"{ask_compose._RESUME_SLICE_IDS_DECL_JS.strip()} "
+        f"const _gate = null; {ask_compose._RESUME_REVIEW_PATHS_DECL_JS.strip()} "
         f"console.log(JSON.stringify({fragment}));"
     )
     out = subprocess.run(

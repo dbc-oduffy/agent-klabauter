@@ -6,6 +6,8 @@ import json
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +22,20 @@ from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_rel
 from coordinator_core.ops.dispatch_emit.emit import _JUDGE_VERDICT_RULES_JS
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_halt_commits_record import _compose
 from coordinator_core.win_portability import no_console_creationflags
+
+_REPO = Path(ask_compose.__file__).resolve().parents[3]
+_OP_CALL = (
+    "from coordinator_core.ops.dispatch_emit.xs_verify_verdict import _handler; import json, sys; "
+    "print(json.dumps(_handler(json.load(sys.stdin))))"
+)
+#: A node `engineOp` that answers `dispatch.xs_verify_verdict` by running the real handler in a Python child.
+_REAL_OP_JS = (
+    "const _cp = process.getBuiltinModule('child_process');\n"
+    "const engineOp = async (op, params) => { if (op !== 'dispatch.xs_verify_verdict') throw new Error('unexpected op ' + op); "
+    f"return JSON.parse(_cp.execFileSync({json.dumps(sys.executable)}, ['-c', {json.dumps(_OP_CALL)}], "
+    f"{{ input: JSON.stringify(params), cwd: {json.dumps(str(_REPO))}, windowsHide: true, "
+    f"env: {{ ...process.env, PYTHONPATH: {json.dumps(str(_REPO))} }} }}).toString()); }};\n"
+)
 
 
 def _run_node(prog: str) -> dict:
@@ -85,6 +101,9 @@ def test_group_run_and_launch_row_effort_by_tshirt(monkeypatch, gate_tshirt, man
         "function _groupPrompt(g) { return 'group ' + g; }\n"
         "const _memberResult = (res, id) => res;\n"
         "const _runRow = (_id, _deps, _b, fn) => fn();\n"
+        "let _halted = null; const _runId = 'r1';\n"
+        "const _placeLeg = async (_leg, _extra, local) => local('');\n"
+        + ask_compose._EXEC_NULL_REPLY_JS
         + region
         + "\n(async () => {\n"
         "  _launchRow({ id: 'R1', agent_type: 'coordinator:executor', model: 'sonnet', writes: ['a.py'] });\n"
@@ -113,6 +132,7 @@ def _drive_verify(
     fh_deferred: bool = False,
     owed_ids: list[str] | None = None,
     judged: bool = True,
+    engine_js: str | None = None,
 ) -> dict:
     if test_result is None:
         test_result = {
@@ -133,7 +153,8 @@ def _drive_verify(
     # Extract _runVerify through the reverify-rerun line and drive it under Node.
     prog = (
         "const _logs = []; const log = (m) => _logs.push(m);\n"
-        "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/x.yaml'; const _planRel = 'docs/plans/x.md';\n"
+        + (_REAL_OP_JS if engine_js is None else engine_js)
+        + "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/x.yaml'; const _planRel = 'docs/plans/x.md';\n"
         f"const _gate = {{ tshirt: {json.dumps(tshirt)} }};\n"
         f"const _manifest = {json.dumps(manifest_obj)};\n"
         "const _lateViaOp = false;\n"
@@ -264,21 +285,38 @@ def test_xs_zero_doc_verify_fast_path_skips_vask(monkeypatch, judged):
         {"tshirt": "S"},
         {"docs_wanted": True, "doc_writes": [delivery_note_rel("run-1"), "docs/wiki/x.md"]},
         {"docs_wanted": True, "verdict_reports": [{"row": "R1"}]},
-        {"v_missing": "missing artifact"},
-        {"test_wanted": False},
-        {"test_result": {"status": "fail", "tests_run": 3, "tests_failed": 1}},
-        {"test_result": {"status": "pass", "tests_run": 0, "tests_failed": 0}},
-        {"test_result": {"status": "pass", "tests_run": 3, "tests_failed": 1}},
-        {"review_reverify": {"unapplied": ["x"], "failing": []}},
-        {"review_reverify": {"unapplied": [], "failing": ["t"]}},
         {"fh_deferred": True},
     ],
 )
-def test_xs_verify_falls_back_to_vask_when_any_condition_unmet(monkeypatch, overrides):
+def test_verify_agent_still_runs_off_the_xs_zero_doc_route(monkeypatch, overrides):
     script = _compose(monkeypatch, in_run_commit=True)
     out = _drive_verify(script, **overrides)
     assert out["vAskCalls"] == 1
     assert "vAsk" in out["events"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "overrides,why",
+    [
+        ({"v_missing": "missing artifact"}, "verify artifact missing: missing artifact"),
+        ({"test_wanted": False}, "names no scoped test target"),
+        ({"test_result": {"status": "fail", "tests_run": 3, "tests_failed": 1}}, "scoped tests fail"),
+        ({"test_result": {"status": "pass", "tests_run": 0, "tests_failed": 0}}, "ran zero tests"),
+        ({"test_result": {"status": "pass", "tests_run": 3, "tests_failed": 1}}, "scoped tests failed: 1"),
+        ({"review_reverify": {"unapplied": ["x"], "failing": []}}, "unapplied or failing"),
+        ({"review_reverify": {"unapplied": [], "failing": ["t"]}}, "unapplied or failing"),
+    ],
+)
+def test_xs_unmet_verify_is_a_deterministic_not_met_with_no_verify_agent(monkeypatch, overrides, why):
+    script = _compose(monkeypatch, in_run_commit=True)
+    out = _drive_verify(script, **overrides)
+    assert out["vAskCalls"] == 0
+    assert "vAsk" not in out["events"]
+    assert out["halted"] is None
+    assert out["lateFoldIds"] == []
+    assert [i["status"] for i in out["verify"]["items"]] == ["not_met"]
+    assert why in out["verify"]["items"][0]["evidence"]
 
 
 @pytest.mark.spawns_process
@@ -411,8 +449,9 @@ def test_blitz_stage_read_gates_on_direct_run_unrestricted(monkeypatch, mode):
         + "const _runId = 'r1'; const _planRel = 'docs/plans/p.md'; const _sizingRel = 'state/sizings/s.yaml';\n"
         "const _crossRepoApproved = true; const _SESSION_ID = 's1'; const _gate = { resume_rows: ['C1'] };\n"
         "let _diskHalt = null; let _stageRecovered = false; const _adopted = [];\n"
-        "const _agentHead = () => 'HEAD'; const _BB0 = ''; const _BB3 = ''; const _BB5 = ''; const _SJ3 = {};\n"
-        "const _adoptStageReply = async (sr) => { _adopted.push(sr); };\n"
+        "const _agentHead = () => 'HEAD'; const _BB0 = ''; const _BB3 = ''; const _BB5 = '';\n"
+        + "".join(f"const {n} = {{}};\n" for n in sorted(set(re.findall(r"_SJ\d+", m.group(0)))))
+        + "const _adoptStageReply = async (sr) => { _adopted.push(sr); };\n"
         + m.group(0)
         + "\n(async () => {\n"
         "  await _blitzStageRead();\n"
@@ -502,3 +541,23 @@ def test_commit_stage_call_gates_on_direct_run_unrestricted(monkeypatch, tmp_pat
         assert out["engineCalls"] == []
         assert len(out["agentCalls"]) == 1
         assert out["agentCalls"][0]["opts"]["label"] == "commit"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "engine_js,why",
+    [
+        ("const engineOp = undefined;\n", "engineOp unavailable"),
+        ("const engineOp = async () => { throw new Error('op down'); };\n", "op down"),
+        ("const engineOp = async () => ({ error: 'bad params' });\n", "bad params"),
+    ],
+)
+def test_xs_verdict_op_failure_is_a_deterministic_not_met_never_the_verify_agent(monkeypatch, engine_js, why):
+    monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: ("judge prompt", {"type": "object"}))
+    script = _compose(monkeypatch, in_run_commit=True)
+    out = _drive_verify(script, engine_js=engine_js)
+    assert out["vAskCalls"] == 0
+    assert "vAsk" not in out["events"]
+    assert [i["status"] for i in out["verify"]["items"]] == ["not_met"]
+    assert why in out["verify"]["items"][0]["evidence"]
+    assert out["verify"]["judge"]["status"] == "not_met"

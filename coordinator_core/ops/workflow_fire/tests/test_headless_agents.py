@@ -254,6 +254,140 @@ def _claude_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str) 
     return seen[0]
 
 
+def _claude_argv_with_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: dict) -> list[str]:
+    script = tmp_path / "fake-agent.py"
+    script.write_text("import json,sys\nsys.stdin.read()\nprint(json.dumps({'is_error':False,'result':'ok'}))\n")
+    seen: list[list[str]] = []
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+
+    def launch(argv, **kwargs):
+        seen.append(list(argv))
+        return original([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", launch)
+    headless_agents.run_agent("x", options, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
+    return seen[0]
+
+
+def test_empty_mcp_servers_grants_no_example_retrieval_repo_and_loads_no_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+    argv = _claude_argv_with_options(tmp_path, monkeypatch, {"mcpServers": []})
+    assert "--strict-mcp-config" in argv
+    assert "--mcp-config" not in argv and "--allowedTools" not in argv
+    assert not any("project-rag" in a for a in argv)
+    assert not (tmp_path / "agent" / "mcp.json").exists()
+
+
+def test_absent_mcp_servers_still_grants_example_retrieval_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+    argv = _claude_argv_with_options(tmp_path, monkeypatch, {})
+    assert "--mcp-config" in argv and "mcp__project-rag__project_symbol" in argv
+
+
+def test_unresolved_scope_advisory_lands_in_the_process_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _scoped_launch(tmp_path, monkeypatch, None)
+    receipt = json.loads((tmp_path / "agent" / "process.json").read_text(encoding="utf-8"))
+    assert "worker scope not applied" in receipt["worker_scope_advisory"]
+
+
+def test_resolved_scope_leaves_no_advisory_in_the_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "plugin"
+    root.mkdir()
+    _scoped_launch(tmp_path, monkeypatch, root)
+    receipt = json.loads((tmp_path / "agent" / "process.json").read_text(encoding="utf-8"))
+    assert "worker_scope_advisory" not in receipt
+
+
+def test_claude_worker_env_carries_user_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USER", "someone")
+    monkeypatch.setenv("LOGNAME", "someone-else")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _, env = _scoped_launch(tmp_path, monkeypatch, None)
+    assert env.get("USER") == "someone"
+    assert env.get("LOGNAME") == "someone-else"
+    assert env.get("HOME") == str(tmp_path)
+
+
+def test_claude_worker_passes_lane_tools_list_and_keeps_strict_mcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.lane_agent_opts import lane_agent_opts
+
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+    opts = lane_agent_opts("xs", role="executor")
+    argv = _claude_argv_with_options(tmp_path, monkeypatch, {k: v for k, v in opts.items() if k != "agentType"})
+    assert argv[argv.index("--tools") + 1] == ",".join(opts["tools"])
+    assert {"Read", "Edit", "Bash"} <= set(opts["tools"])
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+
+
+def test_claude_worker_without_tools_option_passes_no_tools_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+    argv = _claude_argv_with_options(tmp_path, monkeypatch, {})
+    assert "--tools" not in argv
+    assert "--setting-sources" not in argv and "--bare" not in argv
+
+
+def test_claude_worker_malformed_tools_option_is_refused_before_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+    with pytest.raises(headless_agents.AgentFailed, match="tools"):
+        headless_agents.run_agent("x", {"tools": "Read"}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
+
+
+def _scoped_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin_root: Path | None) -> tuple[list[str], dict]:
+    """Launch run_agent with default xs lane opts and a plugin root; returns the child argv and env."""
+    import functools
+
+    from coordinator_core.ops.dispatch_emit.lane_agent_opts import lane_agent_opts
+    from coordinator_core.ops.workflow_fire import worker_scope
+
+    _seed_user_mcp_servers({"project-rag": _RAG_ENTRY})
+    script = tmp_path / "fake-agent.py"
+    script.write_text("import json,sys\nsys.stdin.read()\nprint(json.dumps({'is_error':False,'result':'ok'}))\n")
+    seen: list[tuple[list[str], dict]] = []
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+    monkeypatch.setattr(
+        headless_agents, "resolve_worker_scope",
+        functools.partial(
+            worker_scope.resolve_worker_scope,
+            plugin_root_resolver=lambda: str(plugin_root) if plugin_root else None,
+        ),
+    )
+
+    def launch(argv, **kwargs):
+        seen.append((list(argv), dict(kwargs.get("env") or {})))
+        return original([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", launch)
+    opts = {k: v for k, v in lane_agent_opts("xs", role="executor").items() if k != "agentType"}
+    headless_agents.run_agent("x", opts, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
+    return seen[0]
+
+
+def test_default_xs_lane_opts_launch_claude_with_worker_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "plugin"
+    root.mkdir()
+    argv, env = _scoped_launch(tmp_path, monkeypatch, root)
+    assert argv[argv.index("--setting-sources") + 1] == "project"
+    assert argv[argv.index("--plugin-dir") + 1] == str(root)
+    assert env.get("COORDINATOR_WORKER_SCOPE") == "1"
+    assert "--settings" not in argv and "--bare" not in argv
+    assert "--tools" in argv
+    assert "--strict-mcp-config" in argv
+
+
+def test_unresolved_plugin_root_launches_as_before_with_an_advisory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("WARNING"):
+        argv, env = _scoped_launch(tmp_path, monkeypatch, None)
+    assert "--setting-sources" not in argv and "--plugin-dir" not in argv and "--settings" not in argv
+    assert "COORDINATOR_WORKER_SCOPE" not in env
+    assert "--tools" in argv
+    assert "worker scope not applied" in caplog.text
+
+
 def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     argv = _claude_argv(tmp_path, monkeypatch, "claude")
     granted = argv[argv.index("--allowedTools") + 1:]

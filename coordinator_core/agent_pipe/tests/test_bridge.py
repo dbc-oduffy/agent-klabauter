@@ -359,6 +359,21 @@ def test_grok_binding_with_missing_binary_logs_failure_not_raise(monkeypatch: py
     assert res.status == "handed-off" and _last_log()["event"] == "leg-failed"
 
 
+def test_ceremony_notice_is_queued_when_the_proxy_upgrade_is_slower_than_200ms() -> None:
+    slow_proxy = [sys.executable, "-c",
+                  f"import runpy, sys, time; time.sleep(0.6); sys.argv = [{SCRIPT!r}, 'queue']; "
+                  f"runpy.run_path({SCRIPT!r}, run_name='__main__')"]
+    roster.bind("cx", "codex", THREAD, argv=slow_proxy)
+    res = bridge.route(bridge.make_message("ceremony.run", "cx", "pickup brief"))
+    assert (res.status, res.reason) == ("queued", None)
+
+
+def test_ceremony_notice_to_a_dead_proxy_stays_unroutable() -> None:
+    roster.bind("cx", "codex", THREAD, argv=[sys.executable, SCRIPT, "dead"])
+    res = bridge.route(bridge.make_message("ceremony.run", "cx", "pickup brief"))
+    assert res.status == "unroutable" and "codex queue" in res.reason
+
+
 def test_grok_kind_has_a_leg() -> None:
     assert "grok" in bridge._LEGS
 

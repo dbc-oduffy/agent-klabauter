@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -182,13 +183,48 @@ def test_run_appends_targets_after_separator_for_script_and_resolves_cmd_shim(mo
         seen["full"], seen["kw"] = full, kw
         return subprocess.CompletedProcess(full, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: "shims/pnpm.cmd" if name == "pnpm" else None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: "shims/pnpm.cmd" if name == "pnpm" else None)
     _patch_spawn(monkeypatch, fake_run)
     got = jtr.run(["pnpm", "run", "test"], ["a.test.ts"], tmp_path, 30)
     assert got == {"rc": 0, "stdout": "ok", "stderr": "", "argv": ["shims/pnpm.cmd", "run", "test", "--", "a.test.ts"]}
     assert seen["full"] == ["shims/pnpm.cmd", "run", "test", "--", "a.test.ts"]
     assert seen["kw"]["env"]["CI"] == "1" and seen["kw"]["env"]["NO_COLOR"] == "1"
     assert seen["kw"]["cwd"] == str(tmp_path)
+
+
+def test_run_refuses_a_ps1_only_pnpm_without_spawning(monkeypatch, tmp_path):
+    from coordinator_core import win_portability
+
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "pnpm.ps1").write_text("")
+    monkeypatch.setattr(win_portability, "_is_windows", lambda: True)
+    monkeypatch.setenv("PATH", str(shims))
+    spawned = []
+    _patch_spawn(monkeypatch, lambda full, **kw: spawned.append(full))
+    got = jtr.run(["pnpm", "run", "test"], ["a.test.ts"], tmp_path, 30)
+    assert got["rc"] == 127 and "pnpm.ps1" in got["stderr"] and "corepack enable" in got["stderr"]
+    assert spawned == []
+
+
+def test_run_prefers_pnpm_cmd_over_the_ps1_shim(monkeypatch, tmp_path):
+    from coordinator_core import win_portability
+
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "pnpm.ps1").write_text("")
+    (shims / "pnpm.cmd").write_text("")
+    monkeypatch.setattr(win_portability, "_is_windows", lambda: True)
+    monkeypatch.setenv("PATH", str(shims))
+    seen = {}
+
+    def fake_run(full, **kw):
+        seen["full"] = full
+        return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
+
+    _patch_spawn(monkeypatch, fake_run)
+    jtr.run(["pnpm", "run", "test"], [], tmp_path, 30)
+    assert seen["full"][0] == str(shims / "pnpm.cmd")
 
 
 def test_run_direct_tool_appends_targets_without_separator(monkeypatch, tmp_path):
@@ -198,7 +234,7 @@ def test_run_direct_tool_appends_targets_without_separator(monkeypatch, tmp_path
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(["pnpm", "vitest", "run"], ["a.test.ts"], tmp_path, 30)
     assert seen["full"] == ["pnpm", "vitest", "run", "a.test.ts"]
@@ -212,7 +248,7 @@ def test_run_pnpm_vitest_script_execs_the_runner_directly_with_targets(monkeypat
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(["pnpm", "run", "test"], ["src/ok.test.ts"], tmp_path, 30)
     assert seen["full"] == ["pnpm", "exec", "vitest", "run", "src/ok.test.ts"]
@@ -226,7 +262,7 @@ def test_run_pnpm_compound_script_keeps_the_separator_form(monkeypatch, tmp_path
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(["pnpm", "run", "test"], ["a.test.ts"], tmp_path, 30)
     assert seen["full"] == ["pnpm", "run", "test", "--", "a.test.ts"]
@@ -251,7 +287,7 @@ def test_declared_script_runner_spawns_with_the_targets(monkeypatch, tmp_path, m
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     got = jtr.run(declared["argv"], ["src/ok.test.ts"], tmp_path, 30)
     assert seen["full"] == expect and got["argv"] == expect
@@ -272,7 +308,7 @@ def test_declared_direct_runner_spawns_with_the_targets(monkeypatch, tmp_path, c
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(declared["argv"], ["src/ok.test.ts"], tmp_path, 30)
     assert seen["full"] == expect
@@ -381,7 +417,7 @@ def _spawned(monkeypatch, tmp_path, argv, targets):
         seen["full"] = full
         return subprocess.CompletedProcess(full, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(jtr.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name, **kw: None)
     _patch_spawn(monkeypatch, fake_run)
     jtr.run(argv, targets, tmp_path, 30)
     return seen["full"]

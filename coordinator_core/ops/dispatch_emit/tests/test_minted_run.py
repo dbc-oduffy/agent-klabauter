@@ -754,3 +754,69 @@ def test_direct_start_does_not_start_a_stale_script(tmp_path, running_engine):
     _repo(tmp_path)
     _stamp_receipt(tmp_path, engine_sha="a" * 40)
     assert hook._direct_start(tmp_path, RUN, time.monotonic() + 5) is None
+
+
+def _superseded_run(tmp_path, evidence):
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    rdir = _repo(tmp_path, stage=None)
+    halted_run.write_halt_marker(rdir, halted="run_failed", sizing_rel=REFIRE_SIZING)
+    extra = {halted_run.SUPERSEDED_EVIDENCE_FIELD: evidence} if evidence else {}
+    halted_run._write(rdir, {**halted_run._read(rdir), "status": halted_run.STATUS_SUPERSEDED, **extra})
+    write_run_stage_at(rdir, "halted")
+    return rdir
+
+
+def _quiet_abandon(monkeypatch):
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+
+
+def test_abandon_admits_a_superseded_run_that_carries_no_refire_evidence(tmp_path, monkeypatch):
+    rdir = _superseded_run(tmp_path, None)
+    _quiet_abandon(monkeypatch)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
+
+
+def test_abandon_admits_a_superseded_run_whose_successor_is_itself(tmp_path, monkeypatch):
+    evidence = {"kind": halted_run.SUPERSEDED_BY_REFIRE, "at": "t", "kept_credit": False, "prior_status": "halted", "successor": RUN}
+    rdir = _superseded_run(tmp_path, evidence)
+    _quiet_abandon(monkeypatch)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
+
+
+def test_abandoning_a_superseded_predecessor_leaves_its_successor_untouched(tmp_path, monkeypatch):
+    successor = "ask-20261102T130000-fedcba"
+    evidence = {"kind": halted_run.SUPERSEDED_BY_REFIRE, "at": "t", "kept_credit": False, "prior_status": "halted", "successor": successor}
+    _superseded_run(tmp_path, evidence)
+    sdir = tmp_path / "state" / "warp" / successor
+    sdir.mkdir(parents=True)
+    halted_run.write_halt_marker(sdir, halted="run_failed", sizing_rel=REFIRE_SIZING)
+    token = run_token.mint(tmp_path, successor, f"scratch/warp/{successor}.workflow.mjs")
+    before = {p.name: p.read_bytes() for p in sdir.iterdir()}
+    _quiet_abandon(monkeypatch)
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert {p.name: p.read_bytes() for p in sdir.iterdir()} == before
+    assert token and run_token.is_live(tmp_path, successor)
+
+
+def test_abandon_still_refuses_a_superseded_run_while_a_fire_is_live(tmp_path, monkeypatch):
+    rdir = _superseded_run(tmp_path, None)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
+    assert _call(tmp_path, "abandon")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert halted_run._read(rdir)["status"] == halted_run.STATUS_SUPERSEDED
+
+
+def test_a_past_minted_refusal_names_the_working_call(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_exit
+
+    _superseded_run(tmp_path, None)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    out = _call(tmp_path, "start")
+    command = run_exit.working_exit(tmp_path, RUN)["command"]
+    assert command and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED) and command in out["refusal"]

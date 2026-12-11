@@ -107,24 +107,41 @@ def _mirror_name(name, entries=None) -> str:
                  and name in contract.mirror_addresses(e)), "")
 
 
+def _launcher() -> str:
+    """The sender command name a reach hint prints, from the invoked launcher's basename (`sys.argv[0]`): the `.exe` form on Windows, the native basename elsewhere; the script name when argv[0] is not a unimatrix-send launcher."""
+    base = Path(sys.argv[0] if sys.argv else "").name
+    if not Path(base).stem.startswith("unimatrix-send"):
+        base = "unimatrix-send.py"
+    return Path(base).stem + ".exe" if _windows() else base
+
+
+def _live_target(cands) -> str:
+    """The `--to` target of the single live candidate; '' when it carries neither an address nor a name."""
+    c = cands[0] if len(cands) == 1 else {}
+    return str(c.get("address") or c.get("name") or "").strip()
+
+
 def _print_gem() -> int:
-    """`--gem`: print the live Group EM holder and the send command that reaches it; 1 unless exactly one holder is live."""
+    """`--gem`: print the live Group EM holder and the send command that reaches it; 1 unless exactly one holder is live.
+
+    A live record with no usable address or name is a vacant seat: no blank `--to` command is printed."""
     found = _core_module("gem_holder").resolve(_session_entries())
     state, cands = found["state"], found["candidates"]
-    if state == "live" and len(cands) == 1:
+    target = _live_target(cands) if state == "live" else ""
+    if target:
         c = cands[0]
-        print(f"G-EM: {c['name']} (box {c['box'] or 'unknown'}, {c['evidence']})")
-        print(f"reach: unimatrix-send.py --to {c['address'] or c['name']} '<message>'")
+        print(f"G-EM: {c['name'] or target} (box {c['box'] or 'unknown'}, {c['evidence']})")
+        print(f"reach: {_launcher()} --to {target} '<message>'")
         return 0
     if state == "ambiguous":
         print("G-EM ambiguous: several live sessions hold the seat: "
               + ", ".join(f"{c['address'] or c['name']} (box {c['box'] or 'unknown'}, {c['evidence']})" for c in cands)
-              + "; address one with unimatrix-send.py --to <name> '<message>'", file=sys.stderr)
+              + f"; address one with {_launcher()} --to <name> '<message>'", file=sys.stderr)
     elif state == "unknown":
         print("G-EM unknown: the holder record could not be read and no live session is named group-em-*; "
-              "check unimatrix-send.py --list", file=sys.stderr)
-    else:
-        print("G-EM vacant: no live session holds the seat", file=sys.stderr)
+              f"check {_launcher()} --list", file=sys.stderr)
+    else:  # "vacant", or a live record with no usable address
+        print("G-EM vacant: no live G-EM; no live session holds the seat", file=sys.stderr)
     return 1
 
 
@@ -666,10 +683,10 @@ def _relay_route() -> str:
     """The command that reaches the Group EM: `--to <address>` for one live holder, else `--gem`."""
     found = _core_module("gem_holder").resolve(_session_entries())
     cands = found.get("candidates") or []
-    if found.get("state") == "live" and len(cands) == 1:
-        c = cands[0]
-        return f"unimatrix-send.py --to {c['address'] or c['name']} '<message>'"
-    return "unimatrix-send.py --gem"
+    target = _live_target(cands) if found.get("state") == "live" else ""
+    if target:
+        return f"{_launcher()} --to {target} '<message>'"
+    return f"{_launcher()} --gem"
 
 
 def _typed_off_box_miss(r, ctl, to, error) -> str:

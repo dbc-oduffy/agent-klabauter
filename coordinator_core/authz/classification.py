@@ -2555,6 +2555,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # processes); writes only through those doors (ops/dispatch_emit/fire_next_sibling.py).
     "dispatch.fire_next_sibling": OpClass.MUTATING,
     "dispatch.stage_wait_status": OpClass.COMPUTE_ONLY,
+    # dispatch.xs_verify_verdict — COMPUTE_ONLY: derives the XS review-waiver and verify fast-path verdicts from its
+    # params; writes no file and spawns no process (ops/dispatch_emit/xs_verify_verdict.py).
+    "dispatch.xs_verify_verdict": OpClass.COMPUTE_ONLY,
     # dispatch.reap_abandoned_runs — MUTATING: commits the state/warp/<run_id>/ record files of runs with no
     # live token and their orphaned sizings in one ceremony.commit_v2 call (ops/dispatch_emit/abandoned_runs.py).
     # DR-208 five-question affirmation (citing dispatch.reap_abandoned_runs handler):

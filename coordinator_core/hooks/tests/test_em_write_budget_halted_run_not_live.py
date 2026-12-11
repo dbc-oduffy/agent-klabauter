@@ -70,12 +70,25 @@ def test_a_halted_run_product_write_is_still_denied_without_calling_it_live(root
     assert "halted" in text and "engine run is live" not in text
 
 
-def test_a_run_with_no_halt_marker_still_denies_and_names_the_live_run(root: Path) -> None:
+def _declare(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import warp_live
+
+    monkeypatch.setattr(warp_live, "live_run_for_sizing", lambda repo, rel, **kw: RUN if rel == OWN else None)
+    run = root / "scratch" / "warp" / RUN
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "manifest.json").write_text(json.dumps({"rows": [{"writes": [RECORD, "src/mod.py"]}]}))
+
+
+def test_a_run_with_no_halt_marker_still_denies_and_names_the_live_run(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _declare(root, monkeypatch)
     assert "Its engine run is live" in str(_deny(root, RECORD))
     assert "Its engine run is live" in str(_deny(root, "src/mod.py"))
 
 
-def test_a_resumed_run_is_live_again(root: Path) -> None:
+def test_a_resumed_run_is_live_again(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _declare(root, monkeypatch)
     _halt(root, "resumed")
     assert "Its engine run is live" in str(_deny(root, RECORD))
 
@@ -129,6 +142,7 @@ def test_a_run_with_no_marker_is_not_terminal(root: Path) -> None:
 def test_a_resumed_run_still_executing_is_live(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.warm import live_runs
 
+    _declare(root, monkeypatch)
     _halt(root, "resumed")
     _stage(root)
     monkeypatch.setattr(live_runs, "run_is_live", lambda repo_root, run_id, **kw: True)

@@ -17,6 +17,11 @@ from coordinator_core.hooks.nudge_em_code_dispatch import op
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    git = tmp_path / "repo" / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "refs" / "heads" / "main").write_text("a" * 40 + "\n")
+    monkeypatch.chdir(tmp_path / "repo")
     monkeypatch.setattr(_mod, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(leaf, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(leaf, "_outside_session_repo", lambda payload, file_path: False)

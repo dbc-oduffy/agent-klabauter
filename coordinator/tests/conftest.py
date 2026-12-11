@@ -21,6 +21,7 @@ motivated them and for why ``MACHINE_LOCAL_REGISTRY_DIR`` (rather than
 """
 
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -109,17 +110,23 @@ def _reclaim_publish_shadow_trees(monkeypatch: pytest.MonkeyPatch, tmp_path_fact
     adopted tree out of the real Temp store."""
     from coordinator_core.percolate import shadow_store
 
-    monkeypatch.setattr(shadow_store, "ROOT_OVERRIDE", tmp_path_factory.mktemp("publish-shadow-store"))
-    yield
-    for module in list(sys.modules.values()):
-        cache = getattr(module, "_MATERIALIZED_REF_CACHE", None)
-        cleanup = getattr(module, "_cleanup_shadow_roots", None)
-        if cache is None or cleanup is None:
-            continue
-        if cache:
-            cleanup(tuple(cache.values()))
-            cache.clear()
-        getattr(module, "_STORE_SHADOWS", {}).clear()
+    store = tmp_path_factory.mktemp("publish-shadow-store")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(shadow_store, "ROOT_OVERRIDE", store)
+    try:
+        yield
+        for module in list(sys.modules.values()):
+            cache = getattr(module, "_MATERIALIZED_REF_CACHE", None)
+            cleanup = getattr(module, "_cleanup_shadow_roots", None)
+            if cache is None or cleanup is None:
+                continue
+            if cache:
+                cleanup(tuple(cache.values()))
+                cache.clear()
+            getattr(module, "_STORE_SHADOWS", {}).clear()
+    finally:
+        mp.undo()
+        shutil.rmtree(store, ignore_errors=True)
 
 
 def _make_stale_uuid_dir(parent: Path, uuid: str, age_days: int = 15) -> Path:

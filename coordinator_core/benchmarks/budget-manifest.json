@@ -526,6 +526,15 @@
       "spawn_count_budget": {},
       "_rationale": "Reads one stage wait record and the marker or flag files of its blockers, bounded by the blocker count, in process; no git, no file written, no process started."
     },
+    "dispatch.xs_verify_verdict": {
+      "target_ms": 50,
+      "tolerance": {
+        "kind": "relative",
+        "value": 0.2
+      },
+      "spawn_count_budget": {},
+      "_rationale": "Derives the XS review-waiver or verify fast-path verdict from its params in process; no file read or written, no process started."
+    },
     "workflow.fire": {
       "target_ms": 20,
       "tolerance": {

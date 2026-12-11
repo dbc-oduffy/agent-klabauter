@@ -52,7 +52,8 @@ from coordinator_core.ops.dispatch_emit.interpreter_pin import (
 )
 from coordinator_core.session.record_homes import home_rel
 from coordinator_core.testing import scoped_pytest, spawn_depth
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core import win_portability
+from coordinator_core.win_portability import LaunchableRefusal, no_console_creationflags, resolve_launchable
 
 VERDICT_FILE = "overlay-verdict.json"
 
@@ -2974,7 +2975,7 @@ def _declares_pytest_config(directory: Path) -> bool:
 
 def config_excluded_seeds(root: Path, seeds: Sequence[str]) -> tuple:
     """`(kept, excluded)` split of `seeds` by the target repo's own collection config: a seed outside the root
-    `testpaths` (unless it lies under a nested directory with a pytest config of its own, whose root the
+    `testpaths` (unless it lies under a nested directory with a pytest config or a `conftest.py` of its own, whose root the
     root `testpaths` do not govern), or matched by a `collect_ignore` / `collect_ignore_glob` of the conftest in any directory from the
     repo root down to the seed, is excluded. pytest bypasses both for an explicit path argument, so an excluded
     path never reaches argv. Config is read from the worktree at `root`; a repo with no such config keeps every seed."""
@@ -2997,7 +2998,10 @@ def config_excluded_seeds(root: Path, seeds: Sequence[str]) -> tuple:
         drop = bool(testpaths) and not any(rel == t or rel.startswith(t + "/") for t in testpaths if t not in ("", "."))
         if testpaths and "." in testpaths:
             drop = False
-        if drop and any(_declares_pytest_config(root.joinpath(*parts[:depth])) for depth in range(1, len(parts))):
+        if drop and any(
+            _declares_pytest_config(d) or (d / "conftest.py").is_file()
+            for d in (root.joinpath(*parts[:depth]) for depth in range(1, len(parts)))
+        ):
             drop = False
         for depth in range(len(parts)):
             if drop:
@@ -4600,6 +4604,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if command and not args.export_run:
         parser.error("a command after `--` needs --export-run")
     root = Path(args.repo_root).resolve()
+    if args.export_run:
+        try:
+            launchable = resolve_launchable(command[0])
+        except LaunchableRefusal as exc:
+            print(f"{EXPORT_INFRA_LINE} [launch]: clean export test command did not start: {exc}", file=sys.stderr)
+            return 2
+        if launchable and win_portability._is_windows():
+            command[0] = launchable
     record = measured_rev_record_path(root, args.run_id)
     try:
         measured = json.loads(record.read_text(encoding="utf-8"))

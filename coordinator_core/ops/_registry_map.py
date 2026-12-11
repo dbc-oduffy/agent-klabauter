@@ -488,6 +488,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.sibling_status":                 "coordinator_core.ops.dispatch_emit.sibling_status",
     "dispatch.fire_next_sibling":              "coordinator_core.ops.dispatch_emit.fire_next_sibling",
     "dispatch.stage_wait_status":              "coordinator_core.ops.dispatch_emit.stage_wait_status",
+    "dispatch.xs_verify_verdict":              "coordinator_core.ops.dispatch_emit.xs_verify_verdict",
     "dispatch.reap_abandoned_runs":            "coordinator_core.ops.dispatch_emit.abandoned_runs",
     "dispatch.minted_run":                     "coordinator_core.ops.dispatch_emit.minted_run",
     "dispatch.emit_status":                    "coordinator_core.ops.dispatch_emit.emit_status",

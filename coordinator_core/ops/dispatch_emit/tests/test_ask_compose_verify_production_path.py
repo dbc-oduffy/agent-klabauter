@@ -96,8 +96,8 @@ def test_overlay_producer_offers_native_powershell_command() -> None:
 
 def test_overlay_exit_one_folds_into_a_red_test_and_other_exits_do_not() -> None:
     fold = ask_compose._OVERLAY_FOLD_JS
-    assert "_ov.exit_code === 1" in fold and "status: 'fail'" in fold
-    assert "(!_ov || _ov.exit_code !== 0)" in fold and "log(" in fold
+    assert "_ov?.exit_code === 1" in fold and "'fail'" in fold
+    assert "_ov?.exit_code !== 0" in fold and "log(" in fold
     text = _compose()
     assert text.index("overlay-verify") < text.index("_testResult = _verify.test")
 
@@ -106,24 +106,25 @@ def test_overlay_runs_when_the_tests_leg_ran_even_if_the_verify_result_lacks_tes
     fold = ask_compose._OVERLAY_FOLD_JS
     head = fold.split("\n", 1)[0]
     assert "_testWanted && _verify && (_verifyTest || _verify.test)" in head
-    assert "_verify.test = { ..._t, status: 'fail'" in fold
+    assert "_verify.test = { ..._t, status: _tmo ? 'error' : 'fail'" in fold
     assert "const _t = _verify.test ?? _verifyTest ?? {};" in fold
     assert "No module named" not in fold
-    assert "_ov.exit_code !== 0" in fold
-    assert fold.index("_verify.test = { ..._t") > fold.index("_ov.exit_code === 1")
+    assert "_ov?.exit_code !== 0" in fold
+    assert fold.index("_verify.test = { ..._t") > fold.index("_ov?.exit_code === 1")
     text = _compose()
     assert text.index("(_verifyTest || _verify.test)") < text.index("_testResult = _verify.test")
 
 
-def _fold_with(overlay_js: str, halted: bool = False) -> dict:
+def _fold_with(overlay_js: str, halted: bool = False, test: dict | None = None) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
     fold = ask_compose._OVERLAY_FOLD_JS.replace("__OVERLAY__", overlay_js)
+    initial = json.dumps(test if test is not None else {"status": "pass", "tests_failed": 0, "summary": "s"})
     program = (
         "const _errLimitText = () => null; const _USAGE_LIMIT_RE = /zzz/; const _haltOnUsageLimit = () => {}; const log = () => {};\n"
         f"(async () => {{ const _halted = {str(halted).lower()}, _testWanted = true;\n"
-        "let _verifyTest = null; let _verify = { test: { status: 'pass', tests_failed: 0, summary: 's' } };\n"
+        f"let _verifyTest = null; let _verify = {{ test: {initial} }};\n"
         f"{fold}\nprocess.stdout.write(JSON.stringify(_verify.test)); }})();\n"
     )
     done = subprocess.run([node, "-"], input=program, capture_output=True, text=True, timeout=60)
@@ -143,6 +144,36 @@ def test_overlay_non_zero_exit_fails_the_test_naming_the_timeout(exit_code) -> N
     assert "timed out after 120s" in test["summary"]
     assert test["test_leg"] == {"status": "pass", "run": None, "failed": 0}
     assert test["overlay"]["exit_code"] == exit_code
+
+
+_LEG_TIMEOUT = {"cause": "deadline", "tests_completed": 129, "node_in_progress": "x::y", "budget_s": 540}
+
+
+def test_a_leg_timeout_block_keeps_the_count_and_reads_error_through_an_inconclusive_overlay() -> None:
+    leg = {"status": "error", "tests_run": 129, "tests_failed": 0, "summary": "timeout: 540s", "timeout": _LEG_TIMEOUT}
+    test = _fold_with(_resolved(3, "overlay verify timed out"), test=leg)
+    assert test["status"] == "error" and test["tests_failed"] == 0
+    assert test["timeout"] == _LEG_TIMEOUT
+    assert test["summary"].startswith("clean-overlay verdict inconclusive (exit 3): ")
+
+
+def test_a_leg_timeout_block_keeps_a_real_failed_count_unfloored() -> None:
+    leg = {"status": "error", "tests_run": 9, "tests_failed": 2, "summary": "t", "timeout": _LEG_TIMEOUT}
+    test = _fold_with(_resolved(2, "x"), test=leg)
+    assert test["status"] == "error" and test["tests_failed"] == 2
+
+
+def test_an_overlay_that_timed_out_alone_synthesizes_the_deadline_block() -> None:
+    overlay = "Promise.resolve({exit_code: 3, detail: 'seeds stalled', timed_out: true})"
+    test = _fold_with(overlay, test={"status": "pass", "tests_run": 7, "tests_failed": 0, "summary": "s"})
+    assert test["status"] == "error" and test["tests_failed"] == 0
+    assert test["timeout"] == {"cause": "deadline", "tests_completed": 7, "node_in_progress": "unrecorded", "budget_s": None}
+
+
+def test_a_red_overlay_still_fails_and_floors_even_beside_a_timeout_block() -> None:
+    leg = {"status": "error", "tests_run": 5, "tests_failed": 0, "summary": "t", "timeout": _LEG_TIMEOUT}
+    test = _fold_with(_resolved(1, "seed red"), test=leg)
+    assert test["status"] == "fail" and test["tests_failed"] == 1
 
 
 def test_overlay_thrown_leg_and_null_result_fail_the_test() -> None:

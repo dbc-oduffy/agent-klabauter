@@ -90,6 +90,7 @@ import json
 import os
 import posixpath
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -1568,6 +1569,90 @@ def _view_hashes(own: Optional[Mapping[str, bytes]]) -> Dict[str, str]:
     return {p: hashlib.sha256(b).hexdigest() for p, b in (own or {}).items()}
 
 
+#: Verdict and ``review_skip.kind`` of a clean derive that finds no own delta for any declared path.
+EMPTY_DIFF_VERDICT = "empty-diff"
+
+#: ``OwnDelta.reason`` prefix of a path with no journal, baseline or new-file evidence: no own writes.
+_NO_OWN_WRITES_REASON = "the path is neither new in the run, journaled, nor in its write baseline"
+
+
+class _OwnDeltas(NamedTuple):
+    images: Dict[str, bytes]
+    none: List[str]
+    failed: List[str]
+
+
+def _derived_own_deltas(repo_root: Path, run_id: str, base: str, paths: Sequence[str]) -> _OwnDeltas:
+    """The run's own image of each of ``paths`` whose tree bytes equal their ``base`` blob (a halt's eviction
+    left the tree at base), derived by ``own_delta_live.derive_own_delta`` and, for a path parked in the
+    run chain's ``evicted.json``, else from the chain's recorded own-delta blob. ``images`` holds the paths
+    with an own image that differs from base; ``none`` those proven to have no own delta; ``failed`` those
+    whose own delta could not be named. Never raises: a read failure puts every candidate in ``failed``."""
+    candidates: List[str] = []
+    try:
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_objects import read_object
+        from coordinator_core.git.rollback_check import _blob_at_commit
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit import halt_tree_evict, own_delta_live
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+        from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+        common = resolve_git_common_dir(repo_root)
+        base_raw: Dict[str, Optional[bytes]] = {}
+        for p in paths:
+            if is_magic_pathspec(p) or p.endswith("/") or is_record_path(p) or (repo_root / p).is_dir():
+                continue
+            sha = _blob_at_commit(common, base, p)
+            stored = read_object(common, sha) if isinstance(sha, str) else None
+            if isinstance(sha, str) and stored is None:
+                continue
+            try:
+                tree = (repo_root / p).read_bytes()
+            except OSError:
+                tree = None
+            raw = stored[1] if stored is not None else None
+            if tree == raw:
+                candidates.append(p)
+                base_raw[p] = raw
+        if not candidates:
+            return _OwnDeltas({}, [], [])
+        derived = own_delta_live.derive_own_delta(repo_root, run_id, candidates)
+        chain = [run_id, *(r for r in _resumed_chain(repo_root, run_id) if safe_id(r))]
+        evicted: set = set()
+        recorded: Dict[str, str] = {}
+        for name in reversed(chain):
+            evicted.update(halt_tree_evict._load(record_dir(repo_root, name)))
+            recorded.update(recorded_own_delta(repo_root, name))
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record names no own delta, and never empty-diff
+        print(f"review_prep: own-delta derive failed, paths held as failed: {exc!r}", file=sys.stderr)
+        return _OwnDeltas({}, [], list(candidates) or [str(p) for p in paths])
+    images: Dict[str, bytes] = {}
+    none: List[str] = []
+    failed: List[str] = []
+    for p in candidates:
+        raw = base_raw[p] or b""
+        same = {raw, raw.replace(b"\r\n", b"\n")}
+        d = derived.get(own_delta_live._norm(p))
+        if d is not None and d.image is not None and d.image not in same:
+            images[p] = d.image
+        elif p in evicted:
+            blob = recorded.get(p)
+            got = read_object(common, blob) if blob else None
+            if got is None or got[0] != "blob":
+                failed.append(p)
+            elif got[1] in same:
+                none.append(p)
+            else:
+                images[p] = got[1]
+        elif d is not None and (d.image is not None or d.reason.startswith(_NO_OWN_WRITES_REASON)):
+            none.append(p)
+        else:
+            failed.append(p)
+    return _OwnDeltas(images, none, failed)
+
+
 def _own_section(path: str, old: bytes, new: bytes) -> str:
     """One ``diff --git`` stanza of ``old`` -> ``new`` for ``path``; empty when they are equal."""
     import difflib
@@ -1586,8 +1671,9 @@ def _narrow_frozen_diff(
 ) -> None:
     """Rewrite the frozen worktree diff at ``diff_path`` so each path of ``own`` carries its base -> its
     own-hunk view, never a peer's hunks beside it. A path's base is its ``path_bases`` entry (the peer
-    commit the freeze diffed from) else ``base``. Raises ValueError when a base blob is unreadable: a diff
-    that still holds the foreign hunks is never served."""
+    commit the freeze diffed from) else ``base``. A path of ``own`` with no section in the diff (its tree
+    bytes equal base) gets one appended, base -> its own bytes. Raises ValueError when a base blob is
+    unreadable: a diff that still holds the foreign hunks is never served."""
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.git.rollback_check import _blob_at_commit
@@ -1595,17 +1681,33 @@ def _narrow_frozen_diff(
     common = resolve_git_common_dir(repo_root)
     text = diff_path.read_bytes().decode("utf-8")
     out = []
+    seen = set()
     for part in re.split(r"(?m)^(?=diff --git )", text):
         hit = next((p for p in own if part.startswith(f"diff --git a/{p} b/{p}\n")), None)
         if hit is None:
             out.append(part)
             continue
+        seen.add(hit)
         from_base = (path_bases or {}).get(hit) or base
         sha = _blob_at_commit(common, from_base, hit)
         stored = read_object(common, sha) if isinstance(sha, str) else None
         if stored is None:
             raise ValueError(f"own-hunk view of {hit}: base blob at {from_base[:12]} unreadable")
         out.append(_own_section(hit, stored[1], own[hit]))
+    for path in own:
+        if path in seen:
+            continue
+        sha = _blob_at_commit(common, (path_bases or {}).get(path) or base, path)
+        stored = read_object(common, sha) if isinstance(sha, str) else None
+        if isinstance(sha, str) and stored is None:
+            raise ValueError(f"own-hunk view of {path}: base blob unreadable")
+        section = _own_section(path, stored[1] if stored is not None else b"", own[path])
+        if section and stored is None:
+            section = section.replace(f"--- a/{path}\n", "new file mode 100644\n--- /dev/null\n", 1)
+        if section:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += "\n"
+            out.append(section)
     narrowed = "".join(out)
     if narrowed != text:
         diff_path.write_text(narrowed, encoding="utf-8", newline="\n")
@@ -2320,6 +2422,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     own_hunk_bytes: Dict[str, Optional[bytes]] = {}
     shared_hunks: List[dict] = []
     held: Dict[str, str] = {}
+    own_deltas = _OwnDeltas({}, [], [])
     if live_runs is None and run_id:
         from coordinator_core.ops.dispatch_emit.land_run import foreign_halted_withheld
 
@@ -2351,6 +2454,12 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             pre_views = _pre_stage_views(repo_root, run_id, [str(p) for p in paths], skip=[*views, *halted_foreign])
         own_hunk_bytes.update(pre_views)
         shared_hunks.extend({"path": p, "owner": "pre-stage", "outcome": "pre-stage"} for p in sorted(pre_views))
+        with review_prep_legs.leg("handler.pre_stage"):
+            own_deltas = _derived_own_deltas(
+                repo_root, run_id, base,
+                [str(p) for p in paths if str(p) not in {*views, *pre_views, *halted_foreign, *held_by_peer}],
+            )
+        own_hunk_bytes.update(own_deltas.images)
     if live_runs is None and run_id:
         live_runs = holders_from_held(held) or None
     from coordinator_core.ops.review_freeze_diff import diff_targets_batch
@@ -2374,6 +2483,15 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             committed_only=bool(params.get("committed_only")),
             shared_hunks=shared_hunks,
         )
+    if (
+        own_deltas.none and not own_deltas.failed and not reply.get("error") and not reply.get("slices")
+        and not reply.get("product_files") and not reply.get("review_skip")
+        and all(str(p) in own_deltas.none or is_record_path(str(p)) for p in paths)
+    ):
+        reply = {
+            **reply, "verdict": EMPTY_DIFF_VERDICT, "error": None,
+            "review_skip": {"kind": EMPTY_DIFF_VERDICT, "paths": [str(p) for p in paths]},
+        }
     if not reply.get("error"):
         reply = {**reply, "shared_hunks": shared_hunks, "negative_space": [p for p in negative if p in paths]}
     if unclaimed_dirt and not reply.get("error"):

@@ -2267,6 +2267,27 @@ def _unproved(problem: str, proof: _HandProof) -> dict:
     return {**_refuse(problem), **_proof_echo(None, proof.unwired)}
 
 
+def _idle_minted(root: Path, run_id: str) -> bool:
+    """True when *run_id* is stuck at stage ``minted`` with its own stamped activity older than ``MINTED_STALE_SECONDS``.
+
+    An unclaimed run token stays live for its 24h TTL and says nothing of a crashed refire, so it alone never makes a successor live.
+    A run with no stamp reads False (unknown).
+    """
+    import time
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.warp_run_deliverable import MINTED_STALE_SECONDS, _own_activity_epoch
+
+    try:
+        if (read_run_stage(root, run_id) or {}).get("stage") not in (None, "minted"):
+            return False
+        now = time.time()
+        seen = _own_activity_epoch(root, run_id, now, MINTED_STALE_SECONDS)
+    except (OSError, ValueError):
+        return False
+    return seen is not None and now - seen > MINTED_STALE_SECONDS
+
+
 def _dead_successors(root: Path, marker: dict) -> Optional[list]:
     """The run ids of the refire chain that superseded *marker*'s run, when every one of them is dead; else None.
 
@@ -2289,7 +2310,7 @@ def _dead_successors(root: Path, marker: dict) -> Optional[list]:
         if not isinstance(nxt, str) or not safe_id(nxt) or nxt in chain:
             return None
         chain.append(nxt)
-        if (root / contract.status_rel(nxt)).exists() or run_token.is_live(root, nxt):
+        if (root / contract.status_rel(nxt)).exists() or (run_token.is_live(root, nxt) and not _idle_minted(root, nxt)):
             return None
         try:
             rd = ask_contract.record_dir(root, nxt)

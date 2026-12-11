@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_compose import (
+    _RESUME_REVIEW_PATHS_JS,
     _RESUME_REVIEW_SLICE_FILTER_JS,
     _RESUME_SLICE_IDS_FN,
     compose_ask_script,
@@ -66,6 +67,13 @@ def test_the_composed_wave_hands_the_filter_to_every_slice_reviewer_and_caps_the
     assert "_resumeSliceIds().length : Infinity" in script
 
 
+def test_the_composed_wave_carries_the_gate_review_paths_to_the_reviewer() -> None:
+    script = _compose()
+    assert _RESUME_REVIEW_PATHS_JS in script
+    assert "review_paths: " in script
+    assert "Review only the slices of your group whose files include a listed path" in script
+
+
 def test_resumed_run_with_one_blocked_slice_filters_to_that_slice() -> None:
     assert _filter({"review": {"wave": _THREE}}) == ["s2"]
 
@@ -102,6 +110,8 @@ let _footprintReviewed = false, _alreadyDelivered = false, _metBySkipped = false
 const _prepLeg = '', _codeReviewOwed = false, _briefPrecedenceTail = '';
 const _planRel = 'p.md', _sizingRel = 's.yaml', _SESSION_ID = 'sid', _deliveryNotes = null, _reviewPaths = ['a.py'];
 const _manifest = { rows: Array.from({ length: 9 }, (_, i) => ({ id: 'R' + i })) };
+const _ragGate = async () => {};
+const _gateEvidence = null;
 const _gate = %(gate)s;
 const _reusePhase = (n) => !_halted && Array.isArray(_gate.resume_phases?.reuse) && _gate.resume_phases.reuse.includes(n);
 const _phaseVerdict = (n) => _gate.resume_phases?.verdicts?.[n] ?? null;
@@ -134,7 +144,8 @@ def _run_wave(gate: dict) -> dict:
     if node is None:
         pytest.skip("node not on PATH")
     script = _compose()
-    consts = "\n".join(re.findall(r"^\s*const _PF\d+ = .*;$", script, flags=re.M))
+    consts = "\n".join(re.findall(r"^\s*const _[A-Z]{2}\d+ =.*;$", script, flags=re.M))
+    consts += "\n" + "\n".join(re.findall(r"^const _SCH = `.*`;$", script, flags=re.M))
     start = script.index(_WAVE_START)
     end_at = script.index(_WAVE_END)
     region = script[start: script.index("\n", end_at)]

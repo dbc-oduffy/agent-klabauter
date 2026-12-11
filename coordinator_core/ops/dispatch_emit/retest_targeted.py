@@ -1456,7 +1456,20 @@ def _run_write_set(root: Path, params: dict, dirty: Callable[[Path], list[str]])
         writes = [w.replace("\\", "/") for r in rows if isinstance(r, dict)
                   for w in r.get("writes") or () if isinstance(w, str) and w]
         return sorted(set(writes)), "manifest"
-    return dirty(root), "covering_dirty_paths"
+    return _dirty_with_own_untracked(root, params, dirty), "covering_dirty_paths"
+
+
+def _dirty_with_own_untracked(root: Path, params: dict, dirty: Callable[[Path], list[str]]) -> list[str]:
+    """``dirty(root)`` plus the run's own untracked write-set files of any type (``own_untracked_writes``,
+    the same ownership test the clean overlay applies), so a new ``*.test.ts`` the filter drops still
+    reaches collection. No run id adds none. A failure of ``dirty`` propagates unchanged."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    paths = dirty(root)
+    run_id = _run_id_of(params)
+    if not run_id or not safe_id(run_id):
+        return paths
+    return sorted(set(paths) | set(cov.own_untracked_writes(root, run_id, "HEAD")))
 
 
 def _covered_set(

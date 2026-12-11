@@ -1323,6 +1323,32 @@ def _minted_remedy(run_ids: Sequence[str]) -> str:
     return f"Start or abandon {which} with {_MINTED_OP} {{run_id, action: start|abandon}}."
 
 
+def _stranded_resumable(root: Path, run_id: str, marker: dict) -> bool:
+    """True when `marker` is a halt of any status (halted included) from which `run_exit.working_exit` names resume."""
+    from coordinator_core.ops.dispatch_emit import run_exit
+
+    return bool(marker.get("halted")) and run_exit.working_exit(root, run_id)["call"] == run_exit.CALL_RESUME
+
+
+def _stranded_abandon_deny(root: Path, run_id: str) -> Optional[dict]:
+    """The deny naming `run_exit.working_exit`'s abandon call for a run past minted that carries a halt marker and
+    cannot resume; None for a minted-only run, an unmarked run, a resumable or an executing run."""
+    from coordinator_core.ops.dispatch_emit import halted_run, minted_run, run_exit
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    run_dir = root / RECORD_DIR_ROOT / run_id
+    if minted_run.is_minted_only(run_dir) or not isinstance(halted_run._read(run_dir), dict):
+        return None
+    exit_ = run_exit.working_exit(root, run_id)
+    if exit_["call"] != run_exit.CALL_ABANDON:
+        return None
+    return deny(
+        "PreToolUse",
+        f"Run {run_id} is stranded past minted and has no resume script to compose, so {_MINTED_OP} start refuses it. "
+        f"Retire it with: {exit_['command']}, then submit again.",
+    )
+
+
 def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     """The rewrite onto a script that starts a minted run's own script with the op's fire_args through the
     stage loop, or onto the run script itself (with its fire_args) when it holds its own `workflow()` reader,
@@ -1335,7 +1361,7 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
 
         run_dir = root / RECORD_DIR_ROOT / run_id
         marker = halted_run._read(run_dir)
-        if isinstance(marker, dict) and marker.get("status") == halted_run.STATUS_HALTED:
+        if isinstance(marker, dict) and (marker.get("status") == halted_run.STATUS_HALTED or _stranded_resumable(root, run_id, marker)):
             resumed = halt_pauses.resume_paused({"run_id": run_id}, root)
             if not (isinstance(resumed, dict) and resumed.get("exit_code") == 0 and resumed.get("script_path")):
                 return None
@@ -5175,6 +5201,9 @@ def _evaluate(
             if stranded:
                 import time
 
+                refused = _quick(lambda: _stranded_abandon_deny(root, stranded), time.monotonic() + _ENVELOPE_GRACE_S / 2)
+                if refused:
+                    return refused
                 return _minted_start_envelope(root, [stranded], time.monotonic() + _ENVELOPE_GRACE_S)
             if live:
                 return deny(

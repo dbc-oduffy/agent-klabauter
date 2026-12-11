@@ -38,6 +38,7 @@ def test_xs_sizing_without_a_plan_edge_has_no_resume_plan(repo) -> None:  # noqa
 def test_composed_xs_workflow_stages_a_resumed_plan_inside_the_one_gate_op(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _xs_script(monkeypatch)
     assert _STAGE_LEG not in script
+    assert "_gateHostRun()" in script
     gate_leg = next(ln for ln in script.splitlines() if "gate.host_run" in ln)
     assert ask_compose.OP_ASK_STAGE not in gate_leg
     assert "stage_act: true, gated: _gated" in gate_leg

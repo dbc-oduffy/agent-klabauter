@@ -232,7 +232,8 @@ def test_over_budget_reports_timeout_and_exits_three(repo, tmp_path):
     code, data = _main(["--budget-s", "1", "--", "tests/test_slow.py"], tmp_path / "o.json")
     assert code == tlr.EXIT_TIMEOUT
     assert data["over_budget"] is True and data["status_after"] == "fail"
-    assert data["summary"].startswith("timeout:") and data["failing_detail"][0]["message"].startswith("timeout:")
+    assert data["summary"].startswith("timeout:") and data["failing_detail"] == []
+    assert data["timeout"]["cause"] == "deadline" and data["timeout"]["budget_s"] == 1.0
     assert data["elapsed_s"] < 20
 
 
@@ -1386,8 +1387,79 @@ def test_a_deadline_with_credited_failures_is_inconclusive_never_per_node_red(re
     _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
     assert data["over_budget"] is True and data["status"] == "error"
     assert data["failing"] == [] and data["tests_failed"] == 0
-    assert [d["node_id"] for d in data["failing_detail"]] == ["test_leg_run"]
+    assert data["failing_detail"] == []
+    assert data["timeout"] == {"cause": "deadline", "tests_completed": 1, "node_in_progress": "unrecorded",
+                               "budget_s": data["budget_s"]}
+    assert data["leg_type"] == "test_infra"
     assert [d["node_id"] for d in data[tlr.FAILED_BEFORE_DEADLINE_KEY]] == [PASS_ID]
+
+
+def test_a_deadline_after_n_completed_names_the_count_and_the_node_in_progress(repo, tmp_path, monkeypatch):
+    def _raise(*_a, **_k):
+        err = tlr.leg_batch.LegTimeout("pytest", 0)
+        err.credit = {"done": [{"id": PASS_ID, "outcome": "passed", "msg": ""}] * 3, "unrun": [], "slow": [],
+                      "collected": True}
+        raise err from subprocess.TimeoutExpired("pytest", 0, output=b"..\ntests/test_x.py::test_y PASSED\n")
+
+    monkeypatch.setattr(tlr, "_cwd_phase", _raise)
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data["timeout"]["cause"] == "deadline" and data["timeout"]["tests_completed"] == 3
+    assert data["timeout"]["node_in_progress"] == "tests/test_x.py::test_y"
+    assert data["tests_failed"] == 0 and data["status"] == "error" and data["failing_detail"] == []
+
+
+def test_a_plain_deadline_after_collection_stamps_the_block_and_drops_the_synthetic_node(repo, tmp_path, monkeypatch):
+    def _raise(*_a, **_k):
+        err = tlr.leg_batch.LegTimeout("pytest", 0)
+        err.credit = {"done": [], "unrun": [PASS_ID], "slow": [], "collected": True}
+        raise err
+
+    monkeypatch.setattr(tlr, "_cwd_phase", _raise)
+    _code, data = _main(["--", PASS_ID], tmp_path / "o.json")
+    assert data["timeout"]["cause"] == "deadline" and data["timeout"]["tests_completed"] == 0
+    assert data["status"] == "error" and data["leg_type"] == "test_infra"
+    assert "test_leg_run" not in [d["node_id"] for d in data["failing_detail"]]
+
+
+def test_a_deadline_after_phase_one_stamps_the_block_with_the_real_failed_count(repo, monkeypatch):
+    _tripwires(monkeypatch, [TRIPWIRE])
+    _write_tripwire(repo, "def test_t():\n    assert True\n")
+    red = f"FAILED {FAIL_ID} - assert 1 == 2"
+    _fake_pytest_then(monkeypatch, [(1, [red, "1 passed, 1 failed in 1s"]), (1, [red, "1 failed in 1s"])])
+    monkeypatch.setattr(tlr.reverify_base_measure, "measure",
+                        lambda *a, **k: {"red": [], "export": "timeout", "runner_exit": None, "passed_at_base": []})
+    data = tlr.run([PASS_ID, FAIL_ID, TRIPWIRE], base_sha=BASE, head_sha=None, base_export_out=None,
+                   budget_s=100.0, cwd=str(repo))
+    assert data["timeout"]["cause"] == "deadline" and data["timeout"]["tests_completed"] == 2
+    assert data["tests_failed"] == 1 and data["status"] == "error" and data["leg_type"] == "test_infra"
+
+
+def test_a_zero_collected_deadline_carries_no_timeout_block(repo, tmp_path, monkeypatch):
+    _deadline_before_collection(monkeypatch)
+    _code, data = _main(["--", PASS_ID, "tests/test_unwritten.py"], tmp_path / "o.json")
+    assert "timeout" not in data and data["zero_run_cause"] == "zero-collected"
+
+
+@pytest.mark.parametrize("rc", [-9, -15, 0xC000013A])
+def test_a_killed_pytest_with_completed_tests_records_cause_killed(rc):
+    result: dict = {}
+    tlr._tally(result, rc, ["tests/test_x.py::test_a PASSED", "3 passed in 1s"], "")
+    assert result["timeout"] == {"cause": "killed", "tests_completed": 3, "node_in_progress": "tests/test_x.py::test_a",
+                                 "budget_s": None}
+    assert result["status"] == "error" and result["leg_type"] == "test_infra" and result["tests_failed"] == 0
+
+
+@pytest.mark.parametrize("rc", [-11, -6])
+def test_a_crashed_pytest_with_completed_tests_records_no_timeout_block(rc):
+    result: dict = {}
+    tlr._tally(result, rc, ["tests/test_x.py::test_a PASSED", "3 passed in 1s"], "")
+    assert "timeout" not in result
+
+
+def test_an_ordinary_nonzero_exit_records_no_timeout_block():
+    result: dict = {}
+    tlr._tally(result, 1, ["1 passed, 1 failed in 1s"], "")
+    assert "timeout" not in result
 
 
 def test_zero_collected_deadline_is_not_rerun_in_place(repo, monkeypatch):

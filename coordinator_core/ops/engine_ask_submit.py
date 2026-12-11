@@ -509,6 +509,33 @@ def _guidance(reply: dict) -> None:
     reply.update(fire_id=fire_id, fire_state=state, next_action=action, advice=advice)
 
 
+#: Submit params that name an existing run or plan; the XS shortcut never applies to them.
+_NO_SCOUT_PARAMS = ("sizing", "resume_run_id", "resume_in_place", "takeover", "supersedes", "after_run")
+
+
+def _supply_xs_scout_values(reply: dict, params: dict, repo_root: Optional[Path]) -> None:
+    """Add `args.scout_values` to the run's `fire_args` when cheap local facts say the raw PM ask is XS.
+
+    Deterministic and agent-free (`xs_scout_values`: named paths, line counts, one `git grep`, adjacent tests);
+    an ambiguous ask, a relayed ask, a planned sizing or a resume adds nothing, so the size agent runs.
+    """
+    ask = params.get("ask")
+    fire_args = reply.get("fire_args")
+    if not _present(ask) or not isinstance(fire_args, dict) or not fire_args:
+        return
+    if params.get("ask_source") == "relayed" or any(params.get(k) for k in _NO_SCOUT_PARAMS):
+        return
+    from coordinator_core.ops.dispatch_emit.ask_contract import SCOUT_VALUES_ARG
+    from coordinator_core.ops.dispatch_emit.xs_scout_values import xs_scout_values
+
+    if SCOUT_VALUES_ARG in fire_args:
+        return
+    root = params.get("cwd") or repo_root
+    values = xs_scout_values(str(root), ask) if root else None
+    if values:
+        reply["fire_args"] = {**fire_args, SCOUT_VALUES_ARG: values}
+
+
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit once through the existing gates and derive guidance from the resulting receipt."""
@@ -670,6 +697,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         reply["note"] = (f"Fire {active} is already active for run {reply.get('run_id')}; no fire_params returned. "
                          "Reconcile that fire instead of firing again.")
         return reply
+    _supply_xs_scout_values(reply, params, repo_root)
     fire_params = {"script_path": reply["script_path"], "expected": reply["sha256"], "notify_to": target,
                    "executor": executor, "backend": backend, "caller_session_id": params.get("session_id")}
     if private_spec is not None:

@@ -65,6 +65,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "review-reverify-indeterminate": (MECHANICAL, "landing-runs-targeted-retest"),
     "indeterminate": (MECHANICAL, "landing-runs-targeted-retest"),
     "test-verdict-names-no-failure": (MECHANICAL, "landing-runs-targeted-retest"),
+    "test-leg-timed-out": (MECHANICAL, "landing-runs-targeted-retest"),
     "tests_not_run": (MECHANICAL, "landing-runs-targeted-retest"),
     "test_relay_invalid": (MECHANICAL, "refire-resumes-kept-work"),
     "test_relay_hook_denied": (DECISION, None),
@@ -225,7 +226,7 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
 CAUSE_CLEARED: dict[str, str] = {
     **{k: "retest-green" for k in (
         "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "export_missing_imports", "review-reverify-failed",
-        "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "tests_not_run",
+        "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "test-leg-timed-out", "tests_not_run",
         "review_blocked-foreign_red", "review_blocked-failing_test", "run_owned_collection_failure",
     )},
     **{k: "co-tenant-gone" for k in ("co_tenant_wait", "co_tenant_dependency", "uncommitted_foreign_dependency")},

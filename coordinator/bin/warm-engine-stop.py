@@ -18,8 +18,9 @@ inside the klabauter clone stops THAT clone's pair:
     python3 <klabauter-clone-root>/coordinator/bin/warm-engine-stop.py
 
 DEFAULT IS A HANDOVER: `pair_stop.restart_warm_pair` boots a successor, waits until it answers,
-then stops the old pair ("restarted"); `--stop-only` keeps the plain stop below.
-A successor that never answers leaves the old pair up and exits `_EXIT_SUCCESSOR_NOT_ANSWERING` (6).
+then stops the old pair ("restarted engine_stamp=<stamp>"); `--stop-only` keeps the plain stop below.
+A successor that never answers ends with the old pair stopped ("cold-fallthrough: ... engine_stamp=<stamp>",
+exit 0); a stop that leaves survivors exits `_EXIT_SUCCESSOR_NOT_ANSWERING` (6) and names them.
 
 IDENTIFICATION AND MECHANISM of the plain stop live in `coordinator_core.warm.pair_stop.
 stop_warm_pair`: the supervisor is stopped first, then the front door, then the server (graceful
@@ -225,17 +226,24 @@ def main(argv=None) -> int:
         return _EXIT_PSUTIL_MISSING
 
     if not args.stop_only:
-        outcome = pair_stop.restart_warm_pair(_REPO_ROOT).outcome
+        restart = pair_stop.restart_warm_pair(_REPO_ROOT)
+        outcome = restart.outcome
+        stamp = restart.engine_stamp or "unknown"
         if outcome == pair_stop.RESTART_RESTARTED:
-            print("restarted", file=sys.stderr)
+            print(f"restarted engine_stamp={stamp}", file=sys.stderr)
             return _stop_other_roots_if_asked(args)
         if outcome == pair_stop.RESTART_NO_ENGINE:
             print(f"no warm engine running for {_REPO_ROOT}", file=sys.stderr)
             return _stop_other_roots_if_asked(args, list_only=True)
+        if outcome == pair_stop.RESTART_COLD_FALLTHROUGH:
+            print(
+                f"cold-fallthrough: old pair stopped; next request cold-starts engine_stamp={stamp}",
+                file=sys.stderr,
+            )
+            return _stop_other_roots_if_asked(args)
         if outcome == pair_stop.RESTART_NOT_ANSWERING:
             print(
-                f"warm-engine-stop: the successor under {_REPO_ROOT} did not answer; "
-                "the old pair is still running and was not stopped",
+                f"warm-engine-stop: the stop under {_REPO_ROOT} left survivors (named above)",
                 file=sys.stderr,
             )
             return _EXIT_SUCCESSOR_NOT_ANSWERING

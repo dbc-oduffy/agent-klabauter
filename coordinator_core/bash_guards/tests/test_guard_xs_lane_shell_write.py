@@ -1017,6 +1017,9 @@ _FILL_PY = (
 )
 
 
+_FILL_MIXED_PY = _FILL_PY.replace("\nPY", "\nPath('coordinator_core/foo.py').write_text('x')\nPY")
+
+
 def test_a_shell_write_filling_the_ceremony_scaffolded_baton_is_admitted_under_a_live_run(scaffolded) -> None:
     root, _ = scaffolded
     assert _run(root, _FILL_PY) is None
@@ -1027,7 +1030,7 @@ def test_the_same_fill_is_denied_with_no_ceremony_record(undirected, tmp_path: P
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "empty-home"))
     (root / _BATON_REL).parent.mkdir(parents=True)
     (root / _BATON_REL).write_text(_RAW_BATON, encoding="utf-8")
-    assert _denied(_run(root, _FILL_PY))
+    assert _denied(_run(root, _FILL_MIXED_PY))
 
 
 def test_a_write_to_another_in_repo_path_in_the_same_session_is_still_denied(scaffolded) -> None:
@@ -1057,7 +1060,7 @@ def test_a_filled_baton_is_no_longer_owed(scaffolded) -> None:
     root, _ = scaffolded
     assert _run(root, _FILL_PY) is None
     (root / _BATON_REL).write_text(_FILLED_BATON, encoding="utf-8")
-    assert _denied(_run(root, _FILL_PY))
+    assert _denied(_run(root, _FILL_MIXED_PY))
 
 
 @pytest.mark.parametrize("who", ["other-session", "other-ceremony", "other-repo"])
@@ -1067,7 +1070,7 @@ def test_a_record_of_another_session_ceremony_or_repo_owes_nothing(scaffolded, t
     request = _json.loads((run_dir / "request.json").read_text(encoding="utf-8"))
     request.update({"other-session": {"session_id": "someone-else"}, "other-ceremony": {"ceremony": "pickup"}, "other-repo": {"repo_root": str(tmp_path / "elsewhere")}}[who])
     (run_dir / "request.json").write_text(_json.dumps(request), encoding="utf-8")
-    assert _denied(_run(root, _FILL_PY))
+    assert _denied(_run(root, _FILL_MIXED_PY))
 
 
 def test_the_owed_fill_passes_dispatch_and_a_non_owed_write_is_denied_through_dispatch(scaffolded) -> None:

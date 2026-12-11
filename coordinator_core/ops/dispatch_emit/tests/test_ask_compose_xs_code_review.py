@@ -13,7 +13,7 @@ _GATE = (
     "((_gate.arm !== 'xs' && !_xsTail) || _codeReviewOwed)) {"
 )
 _HALT = (
-    "if (!_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0 && !_metBySkipped) "
+    "if (!_fhDeferred && !_halted && !_alreadyDelivered && _codeReviewOwed && _reviewVerdicts === 0 && !_metBySkipped) "
     "{ _halted = { halted: 'review_floor'"
 )
 _SIDECAR_CLAUSE = "typeof w.sidecar_path === 'string' && w.sidecar_path.trim()"
@@ -36,7 +36,7 @@ def _script(monkeypatch) -> str:
 
 def test_review_block_runs_when_code_review_owed(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    assert "const _codeReviewOwed = (_manifest?.review_code_paths ?? []).length > 0;" in script
+    assert "const _codeReviewOwed = (_manifest?.review_code_paths ?? []).length > 0 && !_xsWaived;" in script
     assert script.index("const _codeReviewOwed") < script.index(_GATE)
     assert "_gate.arm !== 'xs' && !_xsTail && !_noReviewPaths) {\n  phase('Review wave');" not in script
 
@@ -50,7 +50,8 @@ def test_docs_only_xs_keeps_empty_wave(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_zero_verdict_code_run_halts_before_ledger_check(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
     assert _HALT in script
-    assert script.index("w.verdict === 'BLOCKED'") < script.index(_HALT) < script.index("halted: 'ledger-check'")
+    assert script.index("w.verdict === 'BLOCKED'") < script.index(_HALT)
+    assert "halted: 'ledger-check'" in script[script.index(_HALT) :]
     assert "review: 0 verdicts on a code-editing run (" in script
 
 

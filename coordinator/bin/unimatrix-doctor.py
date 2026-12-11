@@ -633,6 +633,54 @@ def router_generation_problems(autolink, installed):
             "remedy: run unimatrix-autolink.py restart in a maintenance window"]
 
 
+def _router_list_reply(ctx, home) -> tuple:
+    """`(reply, note)` for the router's `list` op: `ctx["router_list"]()` when injected, else a live read only while a router holds this box's lease; reply is None with the reason in `note` when it cannot be read."""
+    fetch = ctx.get("router_list")
+    if fetch is None:
+        if not ctx["autolink"].router_lock_held(home / "unimatrix"):
+            return None, "no router holds this box's lease; Codex pending queues were not checked"
+        router = _load("unimatrix_doctor_router", "unimatrix-peer-router.py")
+
+        def fetch() -> dict:
+            return router.request_line(router.endpoint_path(router.ROUTER_ENDPOINT_SEED), {"op": "list", "as": "cli"})
+    try:
+        reply = fetch()
+    except (OSError, ValueError, RuntimeError) as ex:
+        return None, f"router list unreadable ({type(ex).__name__}: {ex}); Codex pending queues were not checked"
+    if not isinstance(reply, dict) or not reply.get("ok") or not isinstance(reply.get("codex_pending"), dict):
+        return None, "router list reply carries no codex_pending map; Codex pending queues were not checked; remedy: restart the router"
+    return reply, None
+
+
+def codex_undrained_problems(ctx, home) -> tuple:
+    """`(problems, notes)` naming each Codex leg the router's own `list` reply marks ready whose pending queue is non-empty and older than the router's INFLIGHT_AGE_BOUND_S, or that holds ids the router aged out without an echo.
+
+    invariant: `ready` is the same reply's `ready` field, never inferred; a leg that is not ready is not flagged, and an unreadable router is a note, never a silent pass."""
+    reply, why = _router_list_reply(ctx, home)
+    if reply is None:
+        return [], [why]
+    ready = reply.get("ready")
+    ready = {n for n, ok in ready.items() if ok} if isinstance(ready, dict) else set(ready or ())
+    router = _load("unimatrix_doctor_router", "unimatrix-peer-router.py")
+    bound = ctx.get("inflight_age_bound_s")
+    if bound is None:
+        bound = router.INFLIGHT_AGE_BOUND_S
+    probs = []
+    for name, pending in sorted(reply["codex_pending"].items()):
+        if name not in ready or not isinstance(pending, dict):
+            continue
+        count, age = pending.get("pending") or 0, pending.get("oldest_age_s") or 0
+        outcomes = pending.get("outcomes") if isinstance(pending.get("outcomes"), dict) else {}
+        aged = sorted(i for i, o in outcomes.items() if o == router.AGED_OUTCOME)
+        if count > 0 and age > bound:
+            probs.append(f"{name}: ready Codex leg holds {count} pending message(s) undrained, oldest {age}s past the {bound}s bound; "
+                         f"remedy: check that the leg is attached and taking turns, then unimatrix-send.py --status <id>")
+        elif aged:
+            probs.append(f"{name}: ready Codex leg never echoed {len(aged)} aged message(s) ({', '.join(aged)}) released past the {bound}s bound; "
+                         f"remedy: check that the leg is attached and taking turns, then unimatrix-send.py --status <id>")
+    return probs, []
+
+
 def agy_sidecar_problems(ctx) -> list:
     """A problem line when the agy sidecar is declared and enabled yet `agy-sidecars.log` was never written; reads files only."""
     cfg = Path(ctx.get("agy_config_dir") or Path.home() / ".gemini" / "config")
@@ -755,7 +803,7 @@ def peer_lists_us(ctx, mine, self_names):
     return check
 
 
-def diagnose(ctx):
+def diagnose(ctx) -> tuple:
     al, roster, mem = ctx["autolink"], ctx["roster"], ctx["membership"]
     home = roster.settings_home()
     probs, notes, signed = [], [], set()
@@ -799,6 +847,9 @@ def diagnose(ctx):
     probs.extend(interpreter_split_problems(ctx))
     probs.extend(python_pin_problems(ctx))
     probs.extend(agy_sidecar_problems(ctx))
+    codex_probs, codex_notes = codex_undrained_problems(ctx, home)
+    probs.extend(codex_probs)
+    notes.extend(codex_notes)
     probs.extend(pwsh_alias_first_problems(ctx.get("environ", os.environ), ctx["platform"]))
 
     mine = {"epoch": epoch}
@@ -928,7 +979,7 @@ def main(argv=None, run=subprocess.run, resolve=socket.getaddrinfo, connect=sock
          authorized_keys=None, self_names=None, platform=None, out=None, roster=None,
          autolink=None, far_sshd_log=None, launchctl_list=None, relay_ps=None, environ=None, read_key=None,
          known_hosts=None, sessions_dir=None, deliveries=None, channel=None, sshd_config=None, programdata=None,
-         is_admin=None, agy_config_dir=None) -> int:
+         is_admin=None, agy_config_dir=None, router_list=None, inflight_age_bound_s=None) -> int:
     out = out or sys.stdout
     al = autolink or _load("unimatrix_autolink", "unimatrix-autolink.py")
     roster = roster or al._roster()
@@ -955,7 +1006,7 @@ def main(argv=None, run=subprocess.run, resolve=socket.getaddrinfo, connect=sock
            "self_names": self_names, "far_sshd_log": far_sshd_log, "platform": plat,
            "launchctl_list": launchctl_list or run_launchctl_list, "relay_ps": relay_ps,
            "environ": os.environ if environ is None else environ, "read_key": read_key, "known_hosts": known_hosts,
-           "agy_config_dir": agy_config_dir}
+           "agy_config_dir": agy_config_dir, "router_list": router_list, "inflight_age_bound_s": inflight_age_bound_s}
     probs, notes = diagnose(ctx)
     for p in probs:
         print(f"problem: {p}", file=out)

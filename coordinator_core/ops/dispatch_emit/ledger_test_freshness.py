@@ -242,6 +242,27 @@ def _recorded_run_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetim
     return max(stamps, default=None)
 
 
+def _net_writes(repo_root: Path, writes: Sequence[str]) -> list:
+    """`writes` less each file whose check-in bytes equal its HEAD blob: a no-net restore has nothing to test.
+
+    A directory, a path HEAD does not track, or an unreadable hash stays in."""
+    from coordinator_core.git import commit
+    from coordinator_core.git.git_state import head_blobs
+
+    files = [rel for rel in writes if rel and not (Path(repo_root) / rel).is_dir()]
+    try:
+        heads = head_blobs(Path(repo_root), files) if files else {}
+    except Exception:
+        heads = {}
+    out = []
+    for rel in writes:
+        head = heads.get(rel)
+        if head is not None and head[1] == commit.checkin_blob_sha(Path(repo_root), rel):
+            continue
+        out.append(rel)
+    return out
+
+
 def stale_tests_refusal(
     repo_root: Path, writes: Sequence[str], item: Mapping, run_id: Optional[str] = None,
     inline_review: Optional[Mapping] = None,
@@ -254,9 +275,9 @@ def stale_tests_refusal(
     (red, errored, zero-run or unstamped ones count for nothing).
     A write whose mtime is past the stamp still passes while its bytes equal the run's measured-rev
     record (a peer's touch is not an edit); content that differs from it is refused. None also when no
-    write exists. A naive stamp is refused, never assumed UTC.
+    write exists or every write's bytes equal HEAD (a no-net restore). A naive stamp is refused, never assumed UTC.
     """
-    newest = _newest_write(repo_root, writes)
+    newest = _newest_write(repo_root, _net_writes(repo_root, writes))
     if newest is None:
         return None
     edited = datetime.fromtimestamp(newest[0], tz=timezone.utc)

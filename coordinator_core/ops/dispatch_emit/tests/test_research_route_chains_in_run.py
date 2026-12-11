@@ -25,10 +25,10 @@ def _script(sizing_rel, **over) -> str:
 
 
 def _leg(script: str) -> str:
-    start = script.index(_GUARD_HEAD)
+    start = script.index("{ const _chSplit = ")
     start = script.rindex("\n", 0, start) + 1
     end = script.index("chain_error", start)
-    return script[start : script.index("\n  }", end) + 4]
+    return script[start : script.index("\n  } }", end) + 6]
 
 
 @pytest.fixture(params=[None, "state/sizings/x.yaml"], ids=["sized-in-run", "pre-sized"])
@@ -38,8 +38,8 @@ def script(request) -> str:
 
 def test_pure_research_halt_chains_its_own_sizing_through_the_research_route(script):
     leg = _leg(script)
-    assert "_chain_emit(_sizingRel)" in leg
-    assert "from_sizing: _sz," in script
+    assert "from_sizing: _chSz" in leg and "_chSplit ? _halted.split.research.sizing : _sizingRel" in leg
+    assert "from_sizing: _chSz," in script
     assert "sizing_path" not in leg and "ask: true" not in leg
     assert leg.count("await _chain_start(_chainPath, _chainRunId, _runId)") == 1
     assert _START in script
@@ -47,10 +47,11 @@ def test_pure_research_halt_chains_its_own_sizing_through_the_research_route(scr
 
 
 def test_guard_requires_a_nonempty_fire_and_excludes_a_split(script):
-    guard = _leg(script).split("\n", 1)[0]
-    assert "!_halted.split" in guard
-    assert "Array.isArray(_halted.fire) && _halted.fire.length > 0" in guard
-    assert " || " not in guard
+    guard = _leg(script).split("\n")[1]
+    pure = guard.split(" || ")[1]
+    assert "!_halted.split" in pure
+    assert "Array.isArray(_halted.fire) && _halted.fire.length > 0" in pure
+    assert " || " not in pure
 
 
 def test_chain_failure_keeps_the_fire_and_adds_chain_error(script):

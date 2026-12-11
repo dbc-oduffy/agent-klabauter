@@ -24,6 +24,16 @@ CODEX_EVENT_STATE = {
     "harvested": "replied", "failed": "not_handed",
 }
 
+AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
+LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
+CODEX_STAGE_WORDS = {
+    "enqueued": "handed to the Codex app-server queue, waiting for the leg's next turn, no echo yet",
+    "held": "held at the router behind an earlier Codex item, waiting for the leg's next turn, no echo yet",
+    "aged": "pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
+    "echoed": "echoed into the Codex session at the leg's turn",
+    "late": "echoed into the Codex session at a later turn, after the router's age bound",
+}
+
 CUSTODY_QUEUED = "queued"
 CUSTODY_IN_MODEL = "in-model"
 CUSTODY_STRANDED = "stranded"
@@ -194,13 +204,29 @@ def _muse_candidates(key, home) -> list:
     return [(state, "muse", f"{found['path']} ({found['state']})", found)]
 
 
+def codex_stage(row) -> "str | None":
+    """The `CODEX_STAGE_WORDS` key a router-written `codex-outcomes.jsonl` row denotes (`enqueued`, `held`, `aged`, `echoed`, `late`), else None for a row with no Codex event (a seen.jsonl row, a relay row).
+
+    invariant: a stage is evidence over an unchanged `observed_state` state; no Codex event is above `queued` except `harvested` (replied)."""
+    if not isinstance(row, dict):
+        return None
+    event, outcome = row.get("event"), str(row.get("outcome") or "")
+    if event == "held":
+        return "aged" if outcome.startswith(AGED_PREFIX) else "held"
+    if event == "injected":
+        return "late" if outcome.startswith(LATE_PREFIX) else "echoed"
+    return "enqueued" if event == "enqueued" else None
+
+
 def describe(result) -> str:
-    """The sender-facing words for a `lookup` result: a far-box `handed` reads `handed to <box>, seen not observable from this box`, a local `handed` reads `handed to a session on this box, seen not observable`, any other state its `observed_state.render` words."""
+    """The sender-facing words for a `lookup` result: a far-box `handed` reads `handed to <box>, seen not observable from this box`, a local `handed` reads `handed to a session on this box, seen not observable`, any other state its `observed_state.render` words.
+
+    A Codex-route `queued` result appends its `CODEX_STAGE_WORDS` stage after a colon, so queued, handed, aged and echoed rows read differently."""
     state = result.get("state", "unknown")
+    detail = result.get("detail") or {}
     if state == "handed" and result.get("far_box"):
         return f"handed to {result['far_box']}, seen not observable from this box"
     if result.get("route") == "after-ack":
-        detail = result.get("detail") or {}
         who = f"{detail.get('vendor')} {detail.get('target')}"
         if state == "not_handed":
             return f"not handed: the turn to {who} failed after the router acked: {detail.get('error')}"
@@ -208,7 +234,13 @@ def describe(result) -> str:
             return f"delivered to {who}, seen not observable"
     if state == "handed":
         return "handed to a session on this box, seen not observable"
-    return observed_state.render(state, result.get("route"))
+    base = observed_state.render(state, result.get("route"))
+    stage = codex_stage(result.get("detail")) if state == "queued" and result.get("route") == "codex" else None
+    client_id = detail.get("client_message_id") if result.get("route") == "codex" else None
+    witness = f" (app-server client message id {client_id})" if client_id else ""
+    if not stage:
+        return f"{base}{witness}"
+    return f"{base}: {CODEX_STAGE_WORDS[stage]}{witness}"
 
 
 def lookup(key, settings_home=None) -> dict:

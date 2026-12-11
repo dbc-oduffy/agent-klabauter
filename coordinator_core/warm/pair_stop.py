@@ -841,6 +841,10 @@ RESTART_RESTARTED = "restarted"
 RESTART_NO_ENGINE = "no-engine-running"
 RESTART_NOT_ANSWERING = "successor-not-answering"
 RESTART_UNSUPPORTED = "unsupported"
+RESTART_COLD_FALLTHROUGH = "cold-fallthrough"
+
+#: Ready budget of the one retry of a silent successor; the cold import is the cost it bounds.
+SUCCESSOR_RETRY_BUDGET_SECS = 60.0
 
 _RESTART_STAMP_SUFFIX_RE = re.compile(r"\+restart-[0-9a-f]+$")
 
@@ -848,12 +852,16 @@ _RESTART_STAMP_SUFFIX_RE = re.compile(r"\+restart-[0-9a-f]+$")
 @dataclass(frozen=True)
 class RestartResult:
     """`outcome` is one of the `RESTART_*` constants. `RESTART_UNSUPPORTED` means the root carries
-    no engine stamp, so no successor generation can exist and the caller decides on a plain stop."""
+    no engine stamp, so no successor generation can exist and the caller decides on a plain stop.
+    `RESTART_COLD_FALLTHROUGH` means no successor answered, the old pair is stopped and the entry
+    records are on disk, so the next request cold-starts the installed code. `engine_stamp` is the
+    stamp the answering or next cold server binds, None when the root carries none."""
 
     outcome: str
+    engine_stamp: Optional[str] = None
 
     def ok(self) -> bool:
-        return self.outcome in (RESTART_RESTARTED, RESTART_NO_ENGINE)
+        return self.outcome in (RESTART_RESTARTED, RESTART_NO_ENGINE, RESTART_COLD_FALLTHROUGH)
 
 
 def _rotated_stamp(old_stamp: bytes) -> bytes:
@@ -877,15 +885,19 @@ def restart_warm_pair(
     successor answers a warm op (`percolate.round.start_successor_pair_in_hold`, the one handover).
     No hook falls to the door's cold leg during the swap.
 
-    Nothing running: `RESTART_NO_ENGINE`, nothing spawned (the next hook starts one). A successor
-    that never answers leaves the old pair running: `RESTART_NOT_ANSWERING`. A root with no stamp:
-    `RESTART_UNSUPPORTED`, nothing touched.
+    Nothing running: `RESTART_NO_ENGINE`, nothing spawned (the next hook starts one). A root with no
+    stamp: `RESTART_UNSUPPORTED`, nothing touched.
 
     Two swaps, so the checkout ends byte-identical: the first boots a successor under the rotated
     records, the second boots one under the records found on entry and puts those bytes back. The
     identity records are tracked in a published engine checkout, so a restart that stopped after the
-    first swap would leave `git status` dirty. The second swap failing leaves the first successor
-    serving under the rotated records: `RESTART_NOT_ANSWERING`.
+    first swap would leave `git status` dirty.
+
+    A swap whose successor does not answer is retried once with `SUCCESSOR_RETRY_BUDGET_SECS`. A
+    retry that also fails falls through cold (DR-367): the entry records are written back, the old
+    pair is stopped, and `RESTART_COLD_FALLTHROUGH` reports the stamp the next request cold-starts
+    under; never an old pair left serving. A fallback stop that leaves survivors is
+    `RESTART_NOT_ANSWERING`.
 
     Trap: a same-token successor loses the election, so the stamp is rotated rather than the
     server merely respawned; a plain stop-then-start restart is the gap this exists to close."""
@@ -902,22 +914,52 @@ def restart_warm_pair(
         from coordinator_core.warm.handover import start_successor_pair_in_hold as start_successor
     rotated_stamp = _rotated_stamp(old_stamp)
     rotated_source_head = _rotated_stamp(old_source_head)
-    answered = start_successor(
-        root,
-        err=err,
+
+    def _swap(**records: bytes) -> bool:
+        if start_successor(root, err=err, **records):
+            return True
+        return bool(start_successor(root, err=err, ready_budget_secs=SUCCESSOR_RETRY_BUDGET_SECS, **records))
+
+    def _stamp_now() -> Optional[str]:
+        current = skew.read_engine_stamp_bytes(root)
+        return current.decode("utf-8", errors="replace").strip() if current is not None else None
+
+    answered = _swap(
         old_stamp=old_stamp,
         new_stamp=rotated_stamp,
         old_source_head=old_source_head,
         new_source_head=rotated_source_head,
     )
-    if not answered:
-        return RestartResult(RESTART_NOT_ANSWERING)
-    settled = start_successor(
-        root,
-        err=err,
+    settled = answered and _swap(
         old_stamp=rotated_stamp,
         new_stamp=old_stamp,
         old_source_head=rotated_source_head,
         new_source_head=old_source_head,
     )
-    return RestartResult(RESTART_RESTARTED if settled else RESTART_NOT_ANSWERING)
+    if settled:
+        return RestartResult(RESTART_RESTARTED, _stamp_now())
+
+    from coordinator_core.warm import handover
+
+    err_stream = err if err is not None else sys.stderr
+    try:
+        if skew.read_engine_stamp_bytes(root) != old_stamp:
+            handover._replace_stamp_with_retry(root, old_stamp)
+        if skew.read_engine_source_head_bytes(root) != old_source_head:
+            handover._replace_source_head_with_retry(root, old_source_head)
+    except OSError as exc:
+        print(f"[restart] the entry identity records under {root} were not restored: {exc!r}", file=err_stream)
+    stop = stop_warm_pair(root)
+    if not stop.ok():
+        print(
+            f"[restart] no successor answered and the old pair under {root} survived its stop:\n"
+            f"{stop.render_survivors()}",
+            file=err_stream,
+        )
+        return RestartResult(RESTART_NOT_ANSWERING, _stamp_now())
+    print(
+        f"[restart] no successor answered under {root} within {SUCCESSOR_RETRY_BUDGET_SECS:g}s; the old "
+        f"pair is stopped and the next request cold-starts the installed code",
+        file=err_stream,
+    )
+    return RestartResult(RESTART_COLD_FALLTHROUGH, _stamp_now())

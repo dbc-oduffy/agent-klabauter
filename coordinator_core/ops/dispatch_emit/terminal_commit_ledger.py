@@ -683,6 +683,41 @@ def _judgeable_refusal(failures: Sequence[object], **extra) -> Optional[dict]:
     )
 
 
+def _credit_evidence_discharges(worktree_root: Path, plan_rel: Optional[str], result: dict) -> dict:
+    """``result`` less every failure on a register row whose serving plan rows all carry a closing
+    em-discharge in the plan's evidence sidecar (``em_discharge_closes``). A row also served by an
+    undischarged plan row stays failed. An absent plan or sidecar, an unreadable spine or a failure
+    without an id credits nothing; never raises."""
+    failures = result.get("failures")
+    if not plan_rel or not isinstance(failures, list) or not failures:
+        return result
+    from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import PlanRowsUnreadable, serving_rows
+    from coordinator_core.ops.plan_tasks_mutate import em_discharge_closes, read_em_discharges
+
+    plan_path = worktree_root / plan_rel
+    discharged = read_em_discharges(plan_path)
+    if not discharged:
+        return result
+    kept = []
+    for failure in failures:
+        rid = failure.get("id") if isinstance(failure, dict) else None
+        credited = False
+        if rid is not None:
+            try:
+                rows = serving_rows(plan_path, [str(rid)])
+            except PlanRowsUnreadable:
+                return result
+            credited = bool(rows) and all(
+                str(r.get("id")) in discharged and em_discharge_closes(r, discharged[str(r.get("id"))])
+                for r in rows
+            )
+        if not credited:
+            kept.append(failure)
+    if len(kept) == len(failures):
+        return result
+    return {**result, "pass": not kept, "failures": kept}
+
+
 def _ledger_gate(
     worktree_root: Path, run_dir: Path, verdict: object, manifest_path: Optional[Path] = None,
     gated: Optional[Sequence[str]] = None, operator: Optional[dict] = None,
@@ -754,6 +789,7 @@ def _ledger_gate(
         stale = [*stale, *blocking_rows_downgraded(resume_ledger, result)]
         if stale:
             result = {**result, "pass": False, "failures": [*result["failures"], *stale]}
+    result = _credit_evidence_discharges(worktree_root, plan_rel, result)
     if result["pass"] and since_halt.get(PATH_CREDIT_DETAIL_KEY) and since_halt.get("landed_sha"):
         return {
             "committed": True, "sha": since_halt["landed_sha"], "already_landed": True,

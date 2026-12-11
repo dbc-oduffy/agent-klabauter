@@ -388,15 +388,160 @@ _NOT_A_PATH_CHAR_RE = re.compile(r"[<>+!]")
 _STRING_LITERAL_RE = re.compile(r"""(['"])((?:\\.|(?!\1)[^\\\n])*)\1""")
 
 
+_PY_WRITE_MODE_RE = re.compile(r"[wax+]")
+_PY_OPEN_FUNCS = frozenset({"open", "io.open", "codecs.open"})
+_PY_PATH_CTORS = frozenset({"Path", "PurePath", "pathlib.Path", "pathlib.PurePath"})
+_PY_PATH_WRITE_METHODS = frozenset(
+    {"write_text", "write_bytes", "touch", "unlink", "mkdir", "rmdir", "rename", "replace"}
+)
+_PY_DEST_FUNCS = frozenset(
+    {"shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "shutil.copymode", "shutil.move"}
+)
+_PY_TWO_PATH_FUNCS = frozenset({"os.rename", "os.replace"})
+_PY_REMOVE_FUNCS = frozenset({"os.remove", "os.unlink", "os.rmdir", "shutil.rmtree"})
+
+
+def _dotted(node: Any) -> str:
+    import ast
+
+    parts: List[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _py_write_literals(src: str) -> Optional[List[str]]:
+    """The string literals of Python source `src` that reach a file-mutating call (write-mode open, a
+    Path write/touch/unlink/mkdir/rename/replace, shutil copy/move destination, os.rename/replace/remove,
+    rmtree), following simple name bindings and `/` joins. A literal that is only data is omitted. None
+    when `src` is not parseable Python, so the caller keeps the every-literal reading."""
+    import ast
+
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    bound: Dict[str, Tuple[str, bool]] = {}
+
+    def path_of(node: Any) -> Optional[Tuple[str, bool]]:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value, False
+        if isinstance(node, ast.Name):
+            return bound.get(node.id)
+        if isinstance(node, ast.Call):
+            fn = _dotted(node.func)
+            parts = [path_of(a) for a in node.args]
+            if fn in _PY_PATH_CTORS and parts and all(parts):
+                return "/".join(p[0] for p in parts if p), True
+            if fn == "os.path.join" and parts and all(parts):
+                return "/".join(p[0] for p in parts if p), False
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            left, right = path_of(node.left), path_of(node.right)
+            if left and right and (left[1] or right[1]):
+                return f"{left[0]}/{right[0]}", True
+        return None
+
+    for _ in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                value = path_of(node.value)
+                if value:
+                    bound[node.targets[0].id] = value
+
+    out: List[str] = []
+
+    def take(node: Any) -> None:
+        value = path_of(node)
+        if value:
+            out.append(value[0])
+        else:
+            out.extend(c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str))
+
+    def write_mode(call: Any, pos: int) -> bool:
+        mode = call.args[pos] if len(call.args) > pos else next((k.value for k in call.keywords if k.arg == "mode"), None)
+        if mode is None:
+            return False
+        if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+            return bool(_PY_WRITE_MODE_RE.search(mode.value))
+        return True
+
+    def arg(call: Any, pos: int, kw: str) -> Any:
+        return call.args[pos] if len(call.args) > pos else next((k.value for k in call.keywords if k.arg == kw), None)
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = _dotted(node.func)
+        if fn in _PY_OPEN_FUNCS:
+            if node.args and write_mode(node, 1):
+                take(node.args[0])
+        elif fn in _PY_DEST_FUNCS or fn in _PY_TWO_PATH_FUNCS:
+            for pos, kw in ((1, "dst"),) if fn in _PY_DEST_FUNCS else ((0, "src"), (1, "dst")):
+                target = arg(node, pos, kw)
+                if target is not None:
+                    take(target)
+        elif fn in _PY_REMOVE_FUNCS:
+            if node.args:
+                take(node.args[0])
+        elif isinstance(node.func, ast.Attribute):
+            recv = path_of(node.func.value)
+            if not (recv and recv[1]):
+                continue
+            method = node.func.attr
+            if method in _PY_PATH_WRITE_METHODS or (method == "open" and write_mode(node, 0)):
+                out.append(recv[0])
+                if method in ("rename", "replace") and node.args:
+                    take(node.args[0])
+    return out
+
+
+def _python_only(cmd: str) -> bool:
+    """True when every interpreter named in `cmd` is python."""
+    names = [m.group(0).lstrip(" \t\n;&|(`") for m in _INTERPRETER_RE.finditer(cmd)]
+    return bool(names) and all(_PYTHON_RE.fullmatch(n) for n in names)
+
+
+def _heredoc_bodies(cmd: str) -> Tuple[List[str], str]:
+    """`(bodies, rest)`: every heredoc body of `cmd` and `cmd` with those bodies removed."""
+    bodies: List[str] = []
+    rest: List[str] = []
+    lines = cmd.split("\n")
+    i = 0
+    pending: List[str] = []
+    while i < len(lines):
+        line = lines[i]
+        if pending:
+            tag, body = pending.pop(0), []
+            while i < len(lines) and lines[i].strip() != tag:
+                body.append(lines[i])
+                i += 1
+            bodies.append("\n".join(body))
+            continue
+        rest.append(line)
+        pending.extend(m.group(2) for m in _HEREDOC_TAG_RE.finditer(line))
+        i += 1
+    return bodies, "\n".join(rest)
+
+
 def _body_string_literals(cmd: str) -> List[str]:
     """The string literals inside every quoted span of `cmd` (the inline `-c`/`-e` bodies); the whole command's
-    tokens when it does not tokenize, so an unreadable command still over-reports rather than under-reports."""
+    tokens when it does not tokenize, so an unreadable command still over-reports rather than under-reports.
+    A span that parses as Python (every interpreter is python) yields only the literals that reach a write call."""
     view = _shell_view(cmd)
     if view is None:
         return [t for t in _PATH_TOKEN_SPLIT_RE.split(cmd) if not _URL_TOKEN_RE.match(t.lstrip("<>&|"))]
     out: List[str] = []
+    py = _python_only(cmd)
     for span in view[1]:
         body = span[1:-1]
+        parsed = _py_write_literals(body) if py else None
+        if parsed is not None:
+            out.extend(parsed)
+            continue
         out.extend(m.group(2) for m in _STRING_LITERAL_RE.finditer(body))
         out.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(body) if t and "/" in t and not _URL_TOKEN_RE.match(t))
     return out
@@ -414,7 +559,15 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     tokens = redirect_targets(cmd)
     if "<<" in cmd:
         # invariant: a `scheme://` token (gs://, s3://, https://) names a remote object, never an in-repo file.
-        tokens.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(cmd) if not _URL_TOKEN_RE.match(t.lstrip("<>&|")))
+        text = cmd
+        if _python_only(cmd):
+            bodies, rest = _heredoc_bodies(cmd)
+            parsed = [_py_write_literals(b) for b in bodies]
+            if bodies and all(p is not None for p in parsed):
+                text = rest
+                for p in parsed:
+                    tokens.extend(p or [])
+        tokens.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(text) if not _URL_TOKEN_RE.match(t.lstrip("<>&|")))
     elif _interpreter_body_write(cmd):
         # An inline body names a file only through a string literal; a property access (`c.name`), a comparison
         # (`store.query<5`) and a positional argument to the interpreter (a script, a runner) are reads.

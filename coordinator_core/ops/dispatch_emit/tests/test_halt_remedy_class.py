@@ -132,6 +132,12 @@ def test_live_leg_slot_wait_is_mechanical_and_routes_through_remedy_or_halt() ->
     assert hrc.remedy_or_halt("live-leg-slot-wait", lambda n: ("remedy", n), lambda f: ("halt", f)) == ("remedy", 1)
 
 
+def test_leg_timed_out_is_mechanical_and_cleared_by_a_green_retest() -> None:
+    assert hrc.HALT_REMEDY["test-leg-timed-out"] == (hrc.MECHANICAL, "landing-runs-targeted-retest")
+    assert hrc.CAUSE_CLEARED["test-leg-timed-out"] == "retest-green"
+    assert not hrc.is_irreversible("test-leg-timed-out")
+
+
 def test_an_unregistered_kind_is_still_refused_by_the_schema() -> None:
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by("ue_invented_kind"))) != []
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by(UE_KINDS[0], invented=1))) != []

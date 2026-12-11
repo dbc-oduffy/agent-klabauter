@@ -439,3 +439,24 @@ def test_loopback_initializes_the_existing_server_without_proxy(monkeypatch):
         with cas.connect_loopback(listener.getsockname()[1], timeout=1) as connection:
             assert connection.request("thread/loaded/list", {}, time.monotonic() + 1) == {"data": ["loaded"]}
         assert served.result(timeout=2) == ["initialize", "initialized", "thread/loaded/list"]
+
+
+def _slow_proxy_argv(delay_s: float) -> list[str]:
+    """A fake proxy whose 101 upgrade reply only arrives after `delay_s`."""
+    code = (
+        "import runpy, sys, time; time.sleep(%r); sys.argv = [%r, 'queue']; "
+        "runpy.run_path(%r, run_name='__main__')" % (delay_s, SCRIPT, SCRIPT)
+    )
+    return [sys.executable, "-c", code]
+
+
+def test_enqueue_waits_for_an_upgrade_reply_slower_than_the_request_budget():
+    """The 200ms budget covers the queue request only; a proxy slower than that to upgrade still enqueues."""
+    assert cas._ENQUEUE_REQUEST_S == 0.2
+    assert cas.enqueue(_slow_proxy_argv(0.6), "thread-1", "notice", "m-slow") == "queued-real-wire"
+
+
+def test_enqueue_still_raises_unreachable_when_the_upgrade_never_comes(monkeypatch):
+    monkeypatch.setattr(cas, "_HANDSHAKE_TIMEOUT_S", 0.3)
+    with pytest.raises(cas.AppServerUnreachable, match="no upgrade reply"):
+        cas.enqueue(_slow_proxy_argv(5), "thread-1", "notice", "m-never")

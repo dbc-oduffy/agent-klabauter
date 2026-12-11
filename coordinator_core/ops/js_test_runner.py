@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -18,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from coordinator_core.bash_guards._heavy_command_class import admit_before_spawn, register_spawn, release_spawn
 from coordinator_core.install import detect_test_cmd
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.win_portability import LaunchableRefusal, no_console_creationflags, resolve_launchable
 
 #: `zero_run_cause` value a leg stamps when a JS/TS target met no declared runner.
 ZERO_RUN_UNDECLARED = "test-runner-undeclared"
@@ -207,8 +206,8 @@ def run(argv: List[str], targets: List[str], cwd: Any, budget_s: float) -> Dict[
     """Run the declared `argv` on `targets` in `cwd` within `budget_s`; returns `{rc, stdout, stderr, argv}`.
 
     `argv` in the result is the full spawned command, targets included. A package-script invocation gets the
-    targets after `--`. `argv[0]` is resolved with `shutil.which` (Windows `.cmd` shims); a missing binary is
-    rc 127 and a timeout is rc 124 (the whole process group is killed on posix).
+    targets after `--`. `argv[0]` is resolved with `resolve_launchable` (Windows `.cmd`/`.exe`, never `.ps1`); a missing binary or a
+    `.ps1`-only refusal (its text in `stderr`, nothing spawned) is rc 127 and a timeout is rc 124 (the whole process group is killed on posix).
     """
     scoped = _opaque_script_vitest_form(argv, targets, cwd)
     full = scoped or _pnpm_exec_form(argv, cwd) or list(argv)
@@ -216,7 +215,10 @@ def run(argv: List[str], targets: List[str], cwd: Any, budget_s: float) -> Dict[
         if _script_name(full) is not None and "--" not in full:
             full.append("--")
         full += list(targets)
-    full[0] = shutil.which(full[0]) or full[0]
+    try:
+        full[0] = resolve_launchable(full[0]) or full[0]
+    except LaunchableRefusal as exc:
+        return {"rc": 127, "stdout": "", "stderr": str(exc), "argv": full}
     env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
     env.update({"CI": "1", "NO_COLOR": "1"})
     group = {"start_new_session": True} if os.name == "posix" else {}

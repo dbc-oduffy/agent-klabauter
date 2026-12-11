@@ -1,6 +1,7 @@
 """The default autouse isolation yields a Unimatrix test home that reaches nothing real."""
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -88,3 +89,22 @@ def test_agy_and_peer_paths_resolve_under_the_test_home():
     router = _load(BIN / "unimatrix-peer-router.py", "unimatrix_peer_router_t")
     for p in (router.default_presence_dir(), router.default_legs_dir(), router.default_peers_file()):
         assert home in Path(p).resolve().parents, p
+
+
+def test_isolated_settings_home_removes_its_dir_at_teardown(guard, tmp_path_factory):
+    gen = guard.isolated_settings_home(tmp_path_factory)
+    iso = next(gen)
+    assert iso.is_dir() and iso.name.startswith("settings-home")
+    assert Path(os.environ["COORDINATOR_SETTINGS_HOME"]) == iso
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert not iso.exists()
+    assert Path(os.environ["COORDINATOR_SETTINGS_HOME"]) != iso
+
+
+def test_isolated_settings_home_teardown_survives_a_vanished_dir(guard, tmp_path_factory):
+    gen = guard.isolated_settings_home(tmp_path_factory)
+    iso = next(gen)
+    shutil.rmtree(iso)
+    with pytest.raises(StopIteration):
+        next(gen)

@@ -208,6 +208,13 @@ def test_literal_scan_catches_a_typed_literal(tmp_path: Path, monkeypatch: pytes
     assert len(_composer_literal_models()) == 2
 
 
+def test_lean_editor_is_pinned_sonnet_and_a_different_override_is_refused() -> None:
+    assert emit._AGENT_MODELS["coordinator:lean-editor"] == "sonnet"
+    assert emit.resolve_agent_model("coordinator:lean-editor", "sonnet") == "sonnet"
+    with pytest.raises(emit.MalformedAgentOverrideError):
+        emit.resolve_agent_model("coordinator:lean-editor", "opus")
+
+
 def test_unpinned_type_takes_its_override_and_refuses_without_one() -> None:
     assert emit.resolve_agent_model("coordinator:workflow-maker", "opus") == "opus"
     with pytest.raises(emit.MalformedAgentOverrideError):

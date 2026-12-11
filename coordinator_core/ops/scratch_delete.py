@@ -148,6 +148,114 @@ def delete_declared(repo_root, run_id: str, chunk_id: str, paths: Sequence[str])
     return {"deleted": deleted, "absent": absent, "refused": refused}
 
 
+def _norm(p: str) -> str:
+    return os.path.normcase(os.path.normpath(p))
+
+
+def _strictly_under(path: str, root: str) -> bool:
+    return _norm(path) != _norm(root) and _norm(path).startswith(_norm(root).rstrip(os.sep) + os.sep)
+
+
+def _live_repo_paths(extra_roots: Sequence) -> set[str]:
+    """Realpaths of every registered `repos.*` root, the caller's roots, and each linked
+    worktree those repos list under `.git/worktrees/*/gitdir`. Reads only; no spawn."""
+    from coordinator_core import machine_resolver
+
+    roots: list[str] = [str(r) for r in extra_roots if r]
+    try:
+        flat = machine_resolver.merged_flat_registry()
+        roots += [str(v).strip() for k, v in flat.items() if k.startswith("repos.") and v and str(v).strip()]
+    except Exception:  # noqa: BLE001 -- an unreadable registry leaves only the caller's roots
+        pass
+    live: set[str] = set()
+    for r in roots:
+        try:
+            live.add(os.path.realpath(r))
+            wt_dir = os.path.join(r, ".git", "worktrees")
+            for name in os.listdir(wt_dir) if os.path.isdir(wt_dir) else ():
+                with open(os.path.join(wt_dir, name, "gitdir"), encoding="utf-8") as fh:
+                    gitdir = fh.read().strip()
+                if gitdir:
+                    live.add(os.path.realpath(os.path.dirname(gitdir)))
+        except OSError:
+            continue
+    return live
+
+
+def _scratch_root_refusal(path: str, root_real: str, live: set[str]) -> tuple[str, str]:
+    """(resolved target, refusal reason or '') for one absolute path against `root_real`."""
+    if not path or not os.path.isabs(path):
+        return path, "path is not an absolute path"
+    try:
+        target = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(os.path.abspath(path)))
+    except (OSError, ValueError):
+        return path, "path is unresolvable"
+    if _norm(target) == _norm(root_real):
+        return target, "path is paths.scratch_root itself"
+    if not _strictly_under(target, root_real):
+        return target, "path is not strictly inside paths.scratch_root"
+    if os.path.lexists(target):
+        from coordinator_core.ops import prune_claude_temp as _p
+
+        if _p._is_link(target):
+            return target, "path is a link or junction"
+    for lp in live:
+        if _norm(lp) == _norm(target) or _strictly_under(target, lp) or _strictly_under(lp, target):
+            return target, "path is, holds or lies inside a live registered repo"
+    return target, ""
+
+
+def _rmtree_onexc(func, p, exc) -> None:
+    """Clear the read-only bit (git pack files on Windows) and retry the failed call once."""
+    import stat
+
+    os.chmod(p, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+    func(p)
+
+
+def delete_under_scratch_root(paths: Sequence[str], live_roots: Sequence = ()) -> dict:
+    """Delete each absolute path strictly inside the configured `paths.scratch_root`, a clone
+    root included. The tree is renamed to a sibling tombstone (one atomic call) and then removed
+    in-process; no process is spawned. Returns the `delete_declared` result shape."""
+    import shutil
+
+    from coordinator_core import machine_resolver
+
+    deleted: list[str] = []
+    absent: list[str] = []
+    refused: list[dict] = []
+    raw = machine_resolver.registry_get("paths.scratch_root")
+    root_real = os.path.realpath(raw) if raw else ""
+    if not root_real or os.path.dirname(root_real) == root_real:
+        reason = "paths.scratch_root is unset" if not root_real else "paths.scratch_root is a drive root"
+        return {"deleted": [], "absent": [], "refused": [{"path": p, "reason": reason} for p in paths]}
+    live = _live_repo_paths(live_roots)
+    for p in paths:
+        target, reason = _scratch_root_refusal(p, root_real, live)
+        if reason:
+            refused.append({"path": p, "reason": reason})
+            continue
+        if not os.path.lexists(target):
+            absent.append(p)
+            continue
+        doomed = os.path.join(os.path.dirname(target), f".deleting-{os.path.basename(target)}-{time.time_ns()}")
+        try:
+            os.rename(target, doomed)
+        except OSError as exc:
+            refused.append({"path": p, "reason": f"rename failed: {exc}"})
+            continue
+        try:
+            if os.path.isdir(doomed):
+                shutil.rmtree(doomed, onexc=_rmtree_onexc)
+            else:
+                os.unlink(doomed)
+        except OSError as exc:
+            refused.append({"path": p, "reason": f"removal incomplete, remnant at {doomed}: {exc}"})
+            continue
+        deleted.append(p)
+    return {"deleted": deleted, "absent": absent, "refused": refused}
+
+
 def brief_clause(run_id: str, chunk_id: str, writes: Sequence[str]) -> str:
     """The brief line naming the op call for a row's scratch/ writes; '' when it has none."""
     if not isinstance(writes, (list, tuple)):
@@ -168,6 +276,12 @@ def brief_clause(run_id: str, chunk_id: str, writes: Sequence[str]) -> str:
 @register_op(OP_KEY)
 def _handler(params: dict, repo_root=None) -> dict:
     """JSON-RPC "scratch.delete": params `run_id`, `chunk_id`, `paths` (list of str)."""
+    if "scratch_root_paths" in params:
+        sr_paths = params.get("scratch_root_paths")
+        if not isinstance(sr_paths, list) or not all(isinstance(p, str) for p in sr_paths):
+            return {"error": "scratch.delete: scratch_root_paths must be a list of strings"}
+        live = [r for r in (params.get("repo_root"), repo_root) if r]
+        return delete_under_scratch_root(sr_paths, live_roots=live)
     run_id = params.get("run_id")
     chunk_id = params.get("chunk_id")
     paths = params.get("paths")

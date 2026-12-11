@@ -12,7 +12,7 @@ from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
 REMEDY = "landing-runs-targeted-retest"
 KINDS = (
     ltt.REVIEW_REVERIFY_FAILED, ltt.REVIEW_REVERIFY_INDETERMINATE, ltt.REVERIFY_INDETERMINATE,
-    ltt.ZERO_FAIL_UNATTRIBUTED,
+    ltt.ZERO_FAIL_UNATTRIBUTED, ltt.LEG_TIMED_OUT,
 )
 
 
@@ -43,6 +43,40 @@ def test_zero_fail_verdict_is_a_finding_the_retest_remedies():
     findings, check = ltt.failed_targeted_tests({"status": "fail", "tests_failed": 0, "baseline": None})
     assert check == ltt.ZERO_FAIL_CHECK and [f.reason for f in findings] == [ltt.ZERO_FAIL_UNATTRIBUTED]
     assert ltt.retest_step(findings, {})["kind"] == ltt.ZERO_FAIL_UNATTRIBUTED
+
+
+def _timeout_verdict(cause: str = "deadline", **extra) -> dict:
+    return {
+        "status": "error", "tests_run": 129, "tests_failed": 0,
+        "timeout": {"cause": cause, "tests_completed": 129, "node_in_progress": "x::y", "budget_s": 540},
+        **extra,
+    }
+
+
+@pytest.mark.parametrize("cause", ["deadline", "killed"])
+def test_timeout_verdict_is_a_named_finding_the_retest_remedies(cause):
+    findings, check = ltt.failed_targeted_tests(_timeout_verdict(cause))
+    assert check == "failed" and [f.reason for f in findings] == [ltt.LEG_TIMED_OUT]
+    detail = findings[0].detail
+    assert "129" in detail and cause in detail and "x::y" in detail and "540" in detail
+    assert ltt.retest_step(findings, {})["kind"] == ltt.LEG_TIMED_OUT
+    refusing, advisory = ltt.split_test_advisory(findings)
+    assert not refusing and advisory == findings
+
+
+@pytest.mark.parametrize("status", ["fail", "error", "pass", None])
+def test_timeout_block_wins_over_status_and_baseline(status):
+    verdict = _timeout_verdict(status=status, baseline={"caused": ["a.py::t"]})
+    findings, check = ltt.failed_targeted_tests(verdict)
+    assert check == "failed" and [f.reason for f in findings] == [ltt.LEG_TIMED_OUT]
+
+
+def test_verdict_without_a_timeout_block_keeps_its_old_reading():
+    plain = {"status": "error", "tests_run": 129, "tests_failed": 0}
+    findings, _ = ltt.failed_targeted_tests(plain)
+    assert ltt.LEG_TIMED_OUT not in [f.reason for f in findings]
+    findings, _ = ltt.failed_targeted_tests({**plain, "timeout": "deadline"})
+    assert ltt.LEG_TIMED_OUT not in [f.reason for f in findings]
 
 
 def test_indeterminate_status_before_is_a_finding_the_retest_remedies():

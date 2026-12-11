@@ -846,6 +846,8 @@ def _handover_world(monkeypatch, tmp_path, *, answers, seen, stop_raises=False):
     root = tmp_path / "engine"
     (root / client.SERVER_ENTRY_SCRIPT).parent.mkdir(parents=True)
     (root / client.SERVER_ENTRY_SCRIPT).write_text("", encoding="utf-8")
+    (root / "coordinator_core" / "_engine_stamp").write_bytes(b"sha:abc\n")
+    (root / "coordinator_core" / "_engine_source_head").write_bytes(b"sha:abc\n")
     svc = tmp_path / "svc"
     marker = svc / handover.RESTART_MARKER_NAME
     monkeypatch.setattr(breadcrumb, "svc_dir", lambda *_a, **_k: svc)

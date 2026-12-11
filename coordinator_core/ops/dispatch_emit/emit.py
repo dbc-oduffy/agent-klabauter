@@ -553,6 +553,7 @@ _AGENT_MODELS = {
     _COMMIT_AGENT_TYPE: "haiku",
     "coordinator:queue-grind-op-runner": "haiku",
     "coordinator:lean-shell": "haiku",
+    "coordinator:lean-editor": "sonnet",
     "coordinator:sizing-scout": "sonnet",
     "coordinator:exit-criterion-falsifier": "sonnet",
     "coordinator:falsifier-integrity-reviewer": "sonnet",
@@ -2134,12 +2135,18 @@ _SELF_ADMIT_TIER_CLAUSE = (
     "larger cap is declared on the row for a Group EM GO; never launch it."
 )
 
+#: Only a worker's last turn is returned, so a hook-forced continuation must repeat the status block.
+_HOOK_CONTINUE_STATUS_CLAUSE = (
+    "If a hook makes you continue after you have reported, end your final reply by repeating your "
+    "DONE/PARTIAL/BLOCKED status block verbatim."
+)
+
 #: The per-row head ``_row_prompt`` opens with and ``_row_agent_call_expr``
 #: hoists into one ``_shared`` const, so neither clause is repeated per row.
 _ROW_PROMPT_HEAD = (
     f"{_BRIEF_PRECEDENCE_CLAUSE}\n\n{_LIVE_PM_DIRECTION_CLAUSE}\n\n"
     f"{_WRITE_TOOL_ONLY_CLAUSE}\n\n{_HEAVY_LAUNCH_FLOOR_CLAUSE}\n\n{_HEAVY_PROBE_DECLARED_CLAUSE}"
-    f"\n\n{_SELF_ADMIT_TIER_CLAUSE}"
+    f"\n\n{_SELF_ADMIT_TIER_CLAUSE}\n\n{_HOOK_CONTINUE_STATUS_CLAUSE}"
 )
 
 
@@ -2153,7 +2160,7 @@ _VERIFICATION_ROW_CLAUSE = (
 _VERIFICATION_ROW_PROMPT_HEAD = (
     f"{_BRIEF_PRECEDENCE_CLAUSE}\n\n{_LIVE_PM_DIRECTION_CLAUSE}\n\n"
     f"{_VERIFICATION_ROW_CLAUSE}\n\n{_HEAVY_LAUNCH_FLOOR_CLAUSE}\n\n{_HEAVY_PROBE_DECLARED_CLAUSE}"
-    f"\n\n{_SELF_ADMIT_TIER_CLAUSE}"
+    f"\n\n{_SELF_ADMIT_TIER_CLAUSE}\n\n{_HOOK_CONTINUE_STATUS_CLAUSE}"
 )
 _VERIFICATION_CHANGE_KINDS = frozenset({"verify", "verification"})
 
@@ -5482,6 +5489,9 @@ def _accepted_seed(
         halted = _halted_run_of_plan(repo_root, plan_text)
         if halted:
             seed = run_accept_partial.read_chain(Path(repo_root), halted)
+    elif repo_root is not None and run_id:
+        # A refired successor inherits the accept_partial rulings of its `resumed_from` chain.
+        seed = run_accept_partial.read_chain(Path(repo_root), run_id)
     run_dir = record_dir
     if run_dir is None and run_id and repo_root is not None:
         run_dir = Path(repo_root) / _record_dir_root() / run_id
@@ -6113,6 +6123,18 @@ def _run_row_helper_js(
         # naming the row and the error, ahead of review prep's anonymous empty-slices halt.
         "    let _rowFailed = false;\n"
         "    let _rowFailReason = '';\n"
+        # A hook-forced continuation can leave the worker's final turn empty: one status-only re-ask
+        # before the row is declared to have returned nothing.
+        "    if (result == null && !_rowError) {\n"
+        "      try {\n"
+        "        const _lost = await agent('Row ' + id + ' reported its work, but its final reply reached the engine empty. "
+        "Inspect what the row wrote (its report sidecar and the changed files) and reply with ONLY one line: "
+        "DONE: <one-line reason>, PARTIAL: <one-line reason> or BLOCKED: <one-line reason>. Do no new work.', "
+        f"{{ label: 'lost-reply-reask:' + id, agentType: {_js_string_literal(_EXECUTOR_AGENT_TYPE)}, {_model_opt(_EXECUTOR_AGENT_TYPE)}, effort: 'low' }});\n"
+        "        const _lt = typeof _lost === 'string' ? _lost : JSON.stringify(_lost ?? null);\n"
+        f"        if ({_ANY_STATUS_JS_RE}.test(_lt) && !{_BLOCKED_STATUS_JS_RE}.test(_lt)) {{ result = _lost; _text = JSON.stringify(result); }}\n"
+        "      } catch (e) {}\n"
+        "    }\n"
         "    if (result == null) {\n"
         "      _rowFailed = true;\n"
         "      _rowFailReason = 'executor ' + (_rowError ? 'error' : 'returned no result') + ' on row ' + id + "

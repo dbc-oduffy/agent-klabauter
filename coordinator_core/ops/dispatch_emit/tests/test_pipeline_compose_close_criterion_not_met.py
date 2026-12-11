@@ -99,8 +99,8 @@ def test_the_pure_research_leg_carries_a_second_guarded_chain_for_the_close_halt
     script = _ask()
     start = script.index(CLOSE_REFIRE_ADVANCES_JS)
     leg = script[script.rindex("\n", 0, start) + 1 : script.index("chain_error", start)]
-    assert "_chain_emit(_sizingRel)" in leg
-    assert "_halted?.halted === 'research'" not in leg
+    assert "from_sizing: _chSz" in leg
+    assert f"|| (typeof _sizingRel === 'string' && _sizingRel !== '' && {CLOSE_REFIRE_ADVANCES_JS})" in leg
     assert script.count(CLOSE_REFIRE_ADVANCES_JS) == 1
 
 

@@ -69,6 +69,7 @@ from coordinator_core.bash_guards.destructive_rm_support import (
     _is_same_dir,
     _is_within,
     _ps_recurse_flag,
+    _resolves_under_machine_scratch_root,
     _resolves_under_repo_scratch,
     _rm_flush_touch,
     _rm_is_rm_segment,
@@ -586,6 +587,16 @@ def check_destructive_rm(
                     if clone_failed == []:
                         continue
                     store_desc = tgt_top if tgt_top else tgt_abs
+                    if _resolves_under_machine_scratch_root(tgt_abs):
+                        _delete_route = (
+                            "This path is under paths.scratch_root: delete it with "
+                            "`coordinator-invoke scratch.delete '{\"scratch_root_paths\": [\"%s\"]}'`."
+                            % tgt_abs.replace("\\", "/")
+                        )
+                    else:
+                        _delete_route = (
+                            "To delete it anyway: move it under <repo>/scratch, then delete it there."
+                        )
                     # A LINKED worktree's store lives in the MAIN repo, so deleting
                     # it loses only local uncommitted changes: branch the claim.
                     is_linked_worktree = False
@@ -627,9 +638,8 @@ def check_destructive_rm(
                         "clean worktree does NOT make deleting the store "
                         "safe. Beware case-insensitive filesystems: a path that "
                         "LOOKS like a case-variant probe directory can be the "
-                        "real one. To delete it anyway: move it under "
-                        "<repo>/scratch, then delete it there."
-                        % (tgt, store_desc, loss_desc, failed_note),
+                        "real one. %s"
+                        % (tgt, store_desc, loss_desc, failed_note, _delete_route),
                         (
                             _offer(
                                 'git -C "%s" log --branches --not --remotes --oneline (empty == nothing unpushed); '
@@ -664,9 +674,8 @@ def check_destructive_rm(
                             "LOOKS like a case-variant probe directory can be the "
                             "real one. Verify with:\n"
                             '  python3 -c "import os;print(os.stat(%r).st_ino)"\n\n'
-                            "To delete it anyway: move it under <repo>/scratch, "
-                            "then delete it there."
-                            % (tgt, store_desc, loss_desc, failed_note, tgt_abs, tgt_abs, tgt_abs, tgt_abs)
+                            "%s"
+                            % (tgt, store_desc, loss_desc, failed_note, tgt_abs, tgt_abs, tgt_abs, tgt_abs, _delete_route)
                         ),
                     )
 

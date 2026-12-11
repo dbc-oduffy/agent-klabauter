@@ -197,10 +197,10 @@ def test_the_minted_token_is_bound_to_the_script_path_the_resume_compose_embeds(
     _halt(repo)
     _stub_compose(monkeypatch)
     token = halt_pauses.resume_paused({"run_id": RUN}, repo)["fire_args"]["runToken"]
-    embedded = f"{RUN_DIR_ROOT}/{RUN}.workflow.mjs"
-    composed = f"{RUN_DIR_ROOT}/{RUN}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
-    assert run_token.admits(repo, RUN, token, embedded)
-    assert not run_token.admits(repo, RUN, token, composed)
+    original = f"{RUN_DIR_ROOT}/{RUN}.workflow.mjs"
+    composed = f"state/warp/{RUN}/{halt_resume_build.COMPOSED_SCRIPT_FILE}"
+    assert run_token.admits(repo, RUN, token, composed)
+    assert not run_token.admits(repo, RUN, token, original)
 
 
 def test_resume_paused_keeps_the_token_a_run_already_holds(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,7 +208,7 @@ def test_resume_paused_keeps_the_token_a_run_already_holds(repo: Path, monkeypat
 
     _halt(repo)
     _stub_compose(monkeypatch)
-    held = run_token.mint(repo, RUN, f"state/warp/{RUN}.workflow.mjs", sizing_rel=REL)
+    held = run_token.mint(repo, RUN, f"state/warp/{RUN}/{halt_resume_build.COMPOSED_SCRIPT_FILE}", sizing_rel=REL)
     assert run_token.escrow(repo, RUN, held)
     reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert reply["fire_args"]["runToken"] == held
@@ -232,6 +232,70 @@ def test_resume_paused_refuses_a_run_that_is_not_halted(repo: Path) -> None:
     (rd / "run-stage.json").write_text(json.dumps({"stage": "executing"}), encoding="utf-8")
     reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert reply["exit_code"] == 1 and "no halted marker" in reply["error"]
+
+
+def _non_executing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+
+
+def _rewrite_marker(rd: Path, **fields) -> None:
+    marker = json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    marker = {key: value for key, value in marker.items() if fields.get(key, 0) is not None}
+    marker.update({key: value for key, value in fields.items() if value is not None})
+    (rd / halted_run.HALTED_FILE).write_text(json.dumps(marker), encoding="utf-8")
+
+
+@pytest.mark.parametrize("shape", ["superseded-no-evidence", "superseded-self-successor", "status-absent"])
+def test_resume_paused_admits_a_non_executing_halt_whose_status_is_not_halted(repo: Path, monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+    rd = _halt(repo, kind="run_failed")
+    _non_executing(monkeypatch)
+    _stub_compose(monkeypatch)
+    if shape == "status-absent":
+        _rewrite_marker(rd, status=None)
+    else:
+        extra = {}
+        if shape == "superseded-self-successor":
+            extra[halted_run.SUPERSEDED_EVIDENCE_FIELD] = {"kind": halted_run.SUPERSEDED_BY_REFIRE, "at": "t", "kept_credit": False, "prior_status": "halted", "successor": RUN}
+        _rewrite_marker(rd, status=halted_run.STATUS_SUPERSEDED, **extra)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 0, reply
+    marker = halted_run._read(rd)
+    assert marker["status"] == halted_run.STATUS_HALTED and halted_run.SUPERSEDED_EVIDENCE_FIELD not in marker
+
+
+def test_resume_paused_still_refuses_a_non_halted_marker_while_a_fire_is_live(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rd = _halt(repo, kind="run_failed")
+    _rewrite_marker(rd, status=halted_run.STATUS_SUPERSEDED)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
+    _stub_compose(monkeypatch)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 1 and "no halted marker" in reply["error"]
+    assert halted_run._read(rd)["status"] == halted_run.STATUS_SUPERSEDED
+
+
+def test_resume_paused_refuses_a_run_superseded_behind_another_successor_naming_the_abandon_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_exit
+
+    rd = _halt(repo, kind="run_failed")
+    evidence = {"kind": halted_run.SUPERSEDED_BY_REFIRE, "at": "t", "kept_credit": False, "prior_status": "halted", "successor": RUN_B}
+    _rewrite_marker(rd, status=halted_run.STATUS_SUPERSEDED, **{halted_run.SUPERSEDED_EVIDENCE_FIELD: evidence})
+    _non_executing(monkeypatch)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 1 and "no halted marker" in reply["error"]
+    assert run_exit.abandon_command_for(RUN) in reply["error"]
+    assert halted_run._read(rd)["status"] == halted_run.STATUS_SUPERSEDED
+
+
+def test_an_unsized_halt_stays_off_resume_paused_and_the_refusal_names_the_abandon_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_exit
+
+    rd = _halt(repo, kind="run_failed")
+    _non_executing(monkeypatch)
+    _rewrite_marker(rd, sizing_rel=None)
+    monkeypatch.setattr(halted_run, "repair_marker", lambda record_dir, root=None: None)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 1 and "names no sizing" in reply["error"]
+    assert run_exit.abandon_command_for(RUN) in reply["error"]
 
 
 @pytest.mark.parametrize("bad", [None, "", "../x", "a/b", 7])

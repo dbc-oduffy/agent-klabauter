@@ -47,7 +47,7 @@ from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_engine_facts_c
 from coordinator_core.ops.dispatch_emit.wake_digest import INTEGRATION_NOT_RUN_VAR
 from coordinator_core.ops.review_slice_limits import MAX_SLICES
 from coordinator_core.ops.review_test_blocker import FAILING_DETAIL_FIELD
-from coordinator_core.ops.review_prep import REVIEW_PREP_BUSY_PREFIX
+from coordinator_core.ops.review_prep import EMPTY_DIFF_VERDICT, REVIEW_PREP_BUSY_PREFIX
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
 import json
@@ -913,7 +913,8 @@ _PREP_GUARDS_JS = (
     # An incomplete reply (no slices, verdict or error) over a run whose own diff is empty or already
     # reviewed has nothing new to review: it proceeds verify-only under NOTHING_NEW_VERDICT.
     f"  const _nothingNew = !!({_prep_incomplete_js('_reviewPrep')} && {_OWN_DIFF_CLEAR_JS});\n"
-    "  const _verifyOnly = !!(_reviewPrep?.review_skip?.kind === 'records-only' || _nothingNew || (_prepNothing && "
+    f"  const _verifyOnly = !!(_reviewPrep?.review_skip?.kind === 'records-only' || "
+    f"_reviewPrep?.review_skip?.kind === {_js_string_literal(EMPTY_DIFF_VERDICT)} || _nothingNew || (_prepNothing && "
     "(_reviewPrep.product_files ?? 0) === 0 && !(_reviewPrep.foreign_claims ?? []).length && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).some(s => (s?.files ?? []).length)) || "
     # A wave whose landed rows wrote no product path and whose declared paths hold none has nothing
@@ -925,6 +926,8 @@ _PREP_GUARDS_JS = (
     "!(_reviewPrep.foreign_claims ?? []).length && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).some(s => (s?.files ?? []).length)))));\n"
     f"  if (_nothingNew) _reviewPrep.verdict = {_js_string_literal(NOTHING_NEW_VERDICT)};\n"
+    f"  else if (_reviewPrep?.review_skip?.kind === {_js_string_literal(EMPTY_DIFF_VERDICT)}) "
+    f"_reviewPrep.verdict = {_js_string_literal(EMPTY_DIFF_VERDICT)};\n"
     # A failed or refused prep yields no slices -- a refusal reports
     # product_files 0, so the guard keys on the slices alone. The wave's
     # `?? []` would otherwise expand to no sliced reviewer and land the

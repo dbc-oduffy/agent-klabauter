@@ -393,6 +393,29 @@ def _halt_marked(root: Path, run_id: str) -> bool:
     return isinstance(data, dict) and data.get("status") in (STATUS_HALTED, STATUS_RESUMED)
 
 
+def mark_abandoned_if_stopped(root: Path, run_id: str, sizing_rel: Optional[str] = None) -> bool:
+    """Write the ``abandoned`` halted marker and tracked outcome for a run with no ``halted.json`` and no
+    terminal state that nothing executes (no live owner session, live stage or live headless fire).
+    Returns True when written; False leaves the run untouched. In-process reads and two small writes; no spawn."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rec = root / RECORD_DIR_ROOT / run_id
+    try:
+        if not rec.is_dir() or (rec / HALTED_FILE).exists() or _terminal_state(root, run_id):
+            return False
+        if run_owner_holds(root, run_id) or run_stage_live(root, run_id) or halted_run.fire_live(root, run_id):
+            return False
+        sizing = sizing_rel or _run_sizing(rec)
+        if not halted_run.record_unrecorded_halt(
+            rec, {"halted": HALTED_KIND, "sizing_rel": sizing, "reason": "run stopped and its token released with no halt record"}
+        ):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
+    return True
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.reap_abandoned_runs": one status read, at most one commit.

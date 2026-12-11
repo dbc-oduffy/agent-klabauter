@@ -40,6 +40,7 @@ from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CLIENT_INFO = {"name": "coordinator-agent-pipe", "version": "1"}
 _HANDSHAKE_TIMEOUT_S = 15.0
+_ENQUEUE_REQUEST_S = 0.2
 
 
 class AppServerError(Exception):
@@ -286,8 +287,9 @@ def enqueue(argv: list[str], thread_id: str, text: str, message_id: str) -> str:
 
     The returned submission id confirms queue acceptance, not consumption by the TUI.
     """
-    deadline = time.monotonic() + 0.2
-    with _connect(argv, experimental=True, timeout=0.2) as conn:
+    with _connect(argv, experimental=True, timeout=_HANDSHAKE_TIMEOUT_S) as conn:
+        # The 200ms budget starts once the upgrade and initialize are done: the proxy's own start-up is not charged to it.
+        deadline = time.monotonic() + _ENQUEUE_REQUEST_S
         result = conn.request(
             "thread/queue/add",
             {"threadId": thread_id, "clientUserMessageId": message_id,

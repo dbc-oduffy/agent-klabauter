@@ -5,14 +5,20 @@ Invariants:
     ref files (`push._resolve_upstream_local`, `push._ref_sha_local`); no remote or branch name is
     assumed. No upstream, an unfetched upstream, a detached HEAD or an unreadable repo is `none`.
   - HEAD at the upstream's sha spends zero spawns; otherwise one `rev-list --left-right --count`.
-  - Only a branch behind with no unique commits fetches (one network spawn) and fast-forwards
-    (`merge --ff-only`). `check` never rebases or merges a branch with unique commits: it refuses;
-    `reconcile_in_checkout` does that, only in a run's isolated checkout.
+  - A branch behind with no unique commits fetches (one network spawn) and fast-forwards
+    (`merge --ff-only`). A diverged branch whose merge has no conflict and touches no dirty shared-tree
+    path is merged through `dispatch.commit_merge` (`merged`). `check` never rebases, and refuses every
+    other divergence; `reconcile_in_checkout` rebases or merges there, only in a run's isolated checkout.
   - Nothing raises; a git leg that cannot answer is `unknown` and the caller proceeds.
+  - The verdict is live on every call. A script composed ahead of its fire (`ask_compose.compose_time_gate_reply`)
+    runs under `deferred_to_fire`, where `check` answers `unknown` and touches nothing, so no refusal is baked
+    into a script a later fire replays.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
@@ -26,6 +32,7 @@ AHEAD = "ahead"
 BEHIND = "behind"
 DIVERGED = "diverged"
 FAST_FORWARDED = "fast-forwarded"
+MERGED = "merged"
 UNKNOWN = "unknown"
 
 
@@ -38,6 +45,19 @@ class Verdict(NamedTuple):
     upstream: Optional[str] = None
     refusal: Optional[str] = None
     remedy: Optional[dict] = None
+
+
+_DEFERRED = contextvars.ContextVar("upstream_behind_deferred", default=False)
+
+
+@contextlib.contextmanager
+def deferred_to_fire():
+    """Inside the block `check` answers `unknown` without reading or moving the repo: the verdict belongs to the fire."""
+    token = _DEFERRED.set(True)
+    try:
+        yield
+    finally:
+        _DEFERRED.reset(token)
 
 
 def _git(root: Path, args: list, *, remote: bool = False) -> "GitResult":
@@ -145,7 +165,7 @@ def reconcile_in_checkout(checkout: Path, shared_root: Path) -> dict:
         return {"reconciled": False, "refused": "shared-worktree", "error": "the reconcile runs in the run's isolated checkout, never in the shared worktree"}
     if not (path / ".git").exists():
         return {"reconciled": False, "refused": "not-a-checkout", "error": f"{path} is not a git checkout"}
-    verdict = check(path)
+    verdict = check(path, self_merge=False)
     if verdict.state != DIVERGED:
         head = _git(path, ["rev-parse", "HEAD"]).stdout.strip()
         return {"reconciled": True, "method": None, "ahead": verdict.ahead, "behind": verdict.behind, "head": head}
@@ -212,10 +232,43 @@ def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[s
     return {"routes": routes, "collisions": owners, "next_action": action}
 
 
-def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True) -> Verdict:
+def _self_merge(root: Path, branch: str, info, head: str) -> "tuple[Optional[Verdict], Optional[str]]":
+    """Merge the upstream into a diverged land ref through `dispatch.commit_merge`; (None, error) when it must refuse,
+    `error` naming the exception when the merge could not run (None for a plain refusal).
+
+    Fetches once (a failed fetch still merges the local tracking ref), then merges only when
+    `diverged_remedy` finds no dirty shared-tree path either side touched and the merge-tree has no
+    conflict (`conflicted=[]`, so `commit_merge` refuses `conflict-set-changed` on any conflict)."""
+    try:
+        from coordinator_core.git import call_io_scope
+        from coordinator_core.ops.dispatch_emit import merge_commit
+
+        _git(root, ["fetch", "--no-tags", info.remote_name], remote=True)
+        if diverged_remedy(root, info.ref_path, info.abbrev, None)["collisions"]:
+            return None, None
+        reply = merge_commit.commit_merge(root, {
+            "theirs_ref": info.ref_path,
+            "resolved_dir": ".",
+            "conflicted": [],
+            "message": f"merge {info.abbrev} into {branch} (engine land-ref self-merge)",
+            "expected_head": head,
+        })
+        call_io_scope.invalidate(call_io_scope.HEAD_NAMESPACE)
+        if reply.get("ok") is True:
+            return Verdict(MERGED, 0, 0, info.abbrev), None
+    except Exception as exc:  # noqa: BLE001 -- a merge that cannot run leaves the divergence refusal
+        return None, f"{type(exc).__name__}: {exc}"
+    return None, None
+
+
+def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self_merge: bool = True) -> Verdict:
     """Compare HEAD's branch with its upstream: refuse when behind with unique commits, fast-forward
-    when behind without (`mutate=False` reports `behind` instead: no fetch, no merge). A diverged refusal carries `remedy` (`diverged_remedy`; `run_id` names the run
+    when behind without (`mutate=False` reports `behind` instead: no fetch, no merge). A diverged ref that merges
+    cleanly with no dirty path touched is merged (`merged`; `self_merge=False` keeps it `diverged`); any other
+    divergence refuses and carries `remedy` (`diverged_remedy`; `run_id` names the run
     whose isolated checkout reconciles). See the module."""
+    if _DEFERRED.get():
+        return Verdict(UNKNOWN)
     try:
         from coordinator_core.git.git_state import head_branch, head_sha
         from coordinator_core.ops.ceremony import push
@@ -229,7 +282,8 @@ def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True) -> V
         upstream_sha = push._ref_sha_local(root, info.ref_path)
         if not upstream_sha:
             return Verdict(NONE, upstream=info.abbrev)
-        if head_sha(root, fresh=True) == upstream_sha:
+        head = head_sha(root, fresh=True)
+        if head == upstream_sha:
             return Verdict(CURRENT, upstream=info.abbrev)
         counts = _counts(root, info.ref_path)
     except Exception:  # noqa: BLE001 -- a check that cannot run lets the caller proceed
@@ -240,6 +294,11 @@ def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True) -> V
     if behind == 0:
         return Verdict(AHEAD if ahead else CURRENT, ahead, 0, info.abbrev)
     if ahead:
+        merge_error = None
+        if mutate and self_merge:
+            merged, merge_error = _self_merge(root, branch, info, head)
+            if merged is not None:
+                return merged
         remedy = {"routes": [], "collisions": {}, "next_action": f"reconcile with `git rebase {info.abbrev}` or `git merge {info.abbrev}`, then re-fire"}
         if run_id:
             try:
@@ -249,7 +308,7 @@ def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True) -> V
         return Verdict(
             DIVERGED, ahead, behind, info.abbrev,
             f"land ref {branch} is {ahead} ahead of and {behind} behind {info.abbrev} and has unique local "
-            f"commits; {remedy['next_action']}",
+            f"commits; {remedy['next_action']}" + (f" (self-merge could not run: {merge_error})" if merge_error else ""),
             remedy,
         )
     if not mutate:

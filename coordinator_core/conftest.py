@@ -1991,6 +1991,7 @@ def _worker_home_plugin_root_unresolvable(request: pytest.FixtureRequest, monkey
 _LITERAL_TEXT_MODULES = frozenset({
     "test_ask_compose.py", "test_ask_compose_end_to_end.py", "test_ask_compose_prompt_fragments.py", "test_ask_compose_anchor_premises.py",
     "test_ask_compose_bound_sizing_path.py", "test_ledger_clause_narrowing_keeps_tree.py",
+    "test_ask_compose_xs_fast_path.py",
 })
 
 

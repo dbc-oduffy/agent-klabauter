@@ -1911,9 +1911,26 @@ def _engine_root() -> tuple[bool, str]:
     return (rc == 0 and bool(root) and Path(root).is_dir()), root
 
 
+_INTERACTIVE_WALK = False  # True only while main() runs the --express/--custom prompt walk on a terminal
+
+
+def _file_manager_refusal(ctx: Ctx) -> str:
+    """Why this run must not launch a file manager; "" only for an interactive terminal walk outside sandbox and test homes."""
+    if ctx.sandbox or _SANDBOX_ENGINE_ROOT:
+        return "sandbox run: no file manager"
+    if os.environ.get("UNIMATRIX_TEST_HOME"):
+        return "test home: no file manager"
+    if not _INTERACTIVE_WALK or not _stdin_can_answer():
+        return "not an interactive terminal run: no file manager"
+    return ""
+
+
 def step_open_claude_home(ctx: Ctx) -> StepResult:
-    if ctx.answers["open_claude_home"] == "skip":
+    if ctx.answers["open_claude_home"] != "open":
         return StepResult(SKIPPED, "declined by answer")
+    refusal = _file_manager_refusal(ctx)
+    if refusal:
+        return StepResult(SKIPPED, refusal, f"browse to {claude_dir()}")
     target = str(claude_dir())
     system = platform.system()
     if system == "Windows":
@@ -3346,12 +3363,13 @@ def skipped_runtime_hosts(answers: dict) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry; a sandbox run's engine pin and CLAUDE_HOME override end with the call."""
-    global _SANDBOX_ENGINE_ROOT
+    global _SANDBOX_ENGINE_ROOT, _INTERACTIVE_WALK
     prior_root, prior_home = _SANDBOX_ENGINE_ROOT, os.environ.get("CLAUDE_HOME")
     try:
         return _main(argv)
     finally:
         _SANDBOX_ENGINE_ROOT = prior_root
+        _INTERACTIVE_WALK = False
         if prior_home is None:
             os.environ.pop("CLAUDE_HOME", None)
         else:
@@ -3359,6 +3377,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    global _INTERACTIVE_WALK
     ap = argparse.ArgumentParser(prog="coordinator-install", description=__doc__.splitlines()[0])
     ap.add_argument("--plan", action="store_true", help="print every decision as JSON; mutate nothing")
     ap.add_argument("--answers", help="answers JSON file path or inline object")
@@ -3474,6 +3493,7 @@ def _main(argv: list[str] | None = None) -> int:
         return 2
     try:
         if args.express or args.custom:
+            _INTERACTIVE_WALK = True
             raw = walk_decisions(args.permission_mode, sys.stdin, sys.stdout, custom=args.custom)
             args.format = "text"
         elif raw is None:

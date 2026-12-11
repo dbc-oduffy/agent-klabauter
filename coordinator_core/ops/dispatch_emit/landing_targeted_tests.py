@@ -21,6 +21,12 @@ REVERIFY_KEY = "reverify"
 TARGETED_TESTS_PARAM = "targeted_tests"
 NOT_RUN_CHECK = "not-run"
 ZERO_FAIL_UNATTRIBUTED = "test-verdict-names-no-failure"
+#: Test-verdict key holding the structured end-of-leg cause: ``{cause, tests_completed, node_in_progress, budget_s}``.
+TIMEOUT_KEY = "timeout"
+TIMEOUT_CAUSE_DEADLINE = "deadline"
+TIMEOUT_CAUSE_KILLED = "killed"
+#: Reason of the finding for a verdict whose leg ended at its deadline or by a kill: unfinished, not failed.
+LEG_TIMED_OUT = "test-leg-timed-out"
 INVARIANT_UNMEASURED = "invariant-unmeasured"
 ZERO_FAIL_CHECK = "zero-fail-unattributed"
 #: ``failed_targeted_tests`` check: owed ids no base check measured; the caller runs them, never refuses on them.
@@ -267,6 +273,26 @@ def zero_fail_finding(detail: str, forced_cause: str = "") -> Finding:
     )
 
 
+def timed_out_finding(detail: str) -> Finding:
+    """The ``test-leg-timed-out`` finding; the remedy is ``retest_step``, so this is the halt of ``remedy_or_halt``."""
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
+
+    return remedy_or_halt(
+        LEG_TIMED_OUT, _in_leg_attempt,
+        lambda _f: Finding("", LEG_TIMED_OUT, detail),
+    )
+
+
+def _timeout_detail(block: Mapping, remedy: str) -> str:
+    cause = str(block.get("cause") or "unrecorded")
+    done = block.get("tests_completed")
+    done_text = str(done) if isinstance(done, int) and not isinstance(done, bool) else "an unrecorded number of"
+    budget = block.get("budget_s")
+    budget_text = f" before {budget:g}s" if isinstance(budget, (int, float)) and not isinstance(budget, bool) else ""
+    node = str(block.get("node_in_progress") or "").strip() or "unrecorded"
+    return f"{cause}: {done_text} tests completed{budget_text}; in progress: {node}; re-run: {remedy}"
+
+
 def targeted_test_verdict(params: Mapping) -> Optional[Mapping]:
     """The test verdict a commit's params carry: ``params["targeted_tests"]``, else
     ``params["inline_review"]["tests"]`` or ``params["run_outcome"]["inline_review"]["tests"]``
@@ -500,7 +526,7 @@ RETEST_ABANDONED = "retest-abandoned"
 
 TEST_EVIDENCE_REASONS = (
     TARGETED_TESTS_FAILED, REVIEW_REVERIFY_FAILED, REVIEW_REVERIFY_INDETERMINATE, ZERO_FAIL_UNATTRIBUTED,
-    INVARIANT_UNMEASURED, RETEST_ABANDONED,
+    LEG_TIMED_OUT, INVARIANT_UNMEASURED, RETEST_ABANDONED,
 )
 
 
@@ -629,6 +655,9 @@ def failed_targeted_tests(
     measurement it returns ``([], UNRUN_OWED)`` (the caller runs it), and an id in ``head_red`` is base red."""
     if not isinstance(verdict, Mapping):
         return [], "no-verdict"
+    timeout = verdict.get(TIMEOUT_KEY)
+    if isinstance(timeout, Mapping):
+        return [timed_out_finding(_timeout_detail(timeout, remedy or retest_remedy(None)))], "failed"
     carried = verdict.get("failed_tests")
     note = _node_note([*nodes, *(carried if isinstance(carried, list) else [])])
     status = verdict.get("status")

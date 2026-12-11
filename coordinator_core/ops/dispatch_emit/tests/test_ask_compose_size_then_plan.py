@@ -171,7 +171,7 @@ def test_existing_sizing_path_keeps_its_standalone_gate_agent(tmp_path):
         yaml.safe_dump({"estimate": {"tshirt": "S"}, "route": "plan", "intent": "x"}), encoding="utf-8"
     )
     script = _compose(repo_root=str(tmp_path), prompt=None, sizing_rel=rel)
-    assert "engineOp('gate.host_run'" in script and "label: 'gate'" not in script
+    assert "_gateHostRun()" in script and "engineOp('gate.host_run'" in script and "label: 'gate'" not in script
     assert "const _scouted" not in script and "label: 'assemble'" not in script
 
 
