@@ -6034,15 +6034,17 @@ class TestAdoptPriorAttemptScaffoldPathUnit:
             self._child(tmp_path, name, [f"predecessor: {_PRED_REL}"])
         assert ba._adopt_prior_attempt_scaffold_path(_PRED_REL, "hnd-pred-1a2b4c", tmp_path) is None
 
-    def test_a_never_claimed_predecessor_adopts_nothing(self, tmp_path):
-        """`claimed_or_shipped_at_path` is COMPOSED here, not re-derived -- d6
-        refuses a never-claimed predecessor outright, so the carve-out has no
-        business reaching one."""
+    def test_a_never_claimed_predecessor_still_adopts_this_runs_scaffold(self, tmp_path):
+        """d6 admits an apply-minted successor for a never-claimed predecessor
+        (DR-242 Amendment A2 section 7.3), so the claim state is not an
+        adoption condition; the authorship check is."""
         _write_artifact(
             tmp_path / _PRED_REL, ["handoff_id: hnd-pred-1a2b4c", "deployment_state: in_flight"]
         )
         self._child(tmp_path, "2026-07-29-succ.md", [f"predecessor: {_PRED_REL}"])
-        assert ba._adopt_prior_attempt_scaffold_path(_PRED_REL, "hnd-pred-1a2b4c", tmp_path) is None
+        assert ba._adopt_prior_attempt_scaffold_path(
+            _PRED_REL, "hnd-pred-1a2b4c", tmp_path
+        ) == "state/handoffs/2026-07-29-succ.md"
 
     def test_predecessor_side_evidence_takes_precedence_and_adopts_nothing(self, tmp_path):
         """A predecessor that already carries a succession edge is
@@ -6248,13 +6250,12 @@ class TestAdoptionIsNotASuccessionConclusion:
         assert d6["already_satisfied"] is False
         assert "already_satisfied_reason" not in d6
 
-    def test_a_never_claimed_predecessor_is_not_adopted_and_the_fresh_mint_is_attested(
+    def test_a_never_claimed_predecessor_adopts_the_scaffold_and_d6_attests_it(
         self, tmp_path, monkeypatch
     ):
-        """The carve-out cannot launder a DR-242 gate: an adoption for a
-        never-claimed predecessor is not even offered, so the re-run mints a
-        fresh successor and d6 attests THAT one (DR-242 Amendment A2 section
-        7.3), never the stranded file."""
+        """Adoption picks a path only; d6's own gate re-derives the succession
+        (DR-242 Amendment A2 section 7.3) and attests the adopted file, so the
+        re-run leaves no orphan beside it."""
         never_claimed = [
             line
             for line in _PREDECESSOR_FM
@@ -6266,25 +6267,19 @@ class TestAdoptionIsNotASuccessionConclusion:
         assert harness.run()[0] == ba_apply.apply_base.APPLY_EXIT_PARTIAL_MUTATION
         stranded = [n for n in harness.live_handoffs() if n != "predecessor.md"]
         assert len(stranded) == 1
+        harness.fill_successor(stranded[0])
 
         harness.fail_at = None
         exit_code, report = harness.run()
 
         assert exit_code == ba_apply.APPLY_EXIT_OK, report
         assert report["degraded"] == []
-        # The succession edge names the fresh mint, not the stranded survivor.
+        # The succession edge names the adopted survivor; no second file.
         successor = harness.continued_into()
         assert successor is not None
-        assert Path(successor).name != stranded[0]
+        assert Path(successor).name == stranded[0]
         assert harness.archived_predecessor() is not None
-        # d6's own cleanup destroyed neither the operator's prose (it is
-        # pristine-gated, and this file is not pristine) nor this run's mint.
-        # KNOWN RESIDUE, asserted rather than hidden: adoption is not offered
-        # for a never-claimed predecessor -- this class's whole subject -- so
-        # the re-run mints a FRESH successor beside the stranded one and both
-        # survive.
-        assert stranded[0] in harness.live_handoffs()
-        assert sorted(harness.live_handoffs()) == sorted([stranded[0], Path(successor).name])
+        assert harness.live_handoffs() == [stranded[0]]
 
 
 class TestD6CleanupNeverDeletesOperatorContent:

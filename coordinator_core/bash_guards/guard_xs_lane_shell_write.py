@@ -672,6 +672,15 @@ def _fills_owed_scaffold(
     return hit
 
 
+def _is_state_record(abs_path: str, root: str) -> bool:
+    """True when `abs_path` lies under the repo-root `state/` directory (a recoverable record write):
+    never denied and never judged against the lane's HEAD range."""
+    from coordinator_core.bash_guards.write_claim_record import _rel_if_inside
+
+    rel = _rel_if_inside(os.path.normpath(abs_path), root)
+    return rel is not None and rel.split("/", 1)[0] == "state" and "/" in rel
+
+
 def _check(
     cmd: str, session_id: str, cwd: str, payload: Dict[str, Any], hard_sink: Optional[list] = None
 ) -> Optional[Dict[str, Any]]:
@@ -723,6 +732,8 @@ def _check(
     first: Optional[Dict[str, Any]] = None
     for target in targets:
         if _rel_if_inside(target.abs_path, root) is None:
+            continue
+        if not body_writes and _is_state_record(target.abs_path, root):
             continue
         if (
             not plain_own_write

@@ -1440,11 +1440,12 @@ def _adopt_prior_attempt_scaffold_path(
         `_resume_recorded_successor_path`'s case, not this one.
       - The predecessor must carry NO `continued_into` and must not be at
         `deployment_state: continued`.
-      - `claimed_or_shipped_at_path` must pass -- COMPOSED, the same predicate
-        the five production gates share, never re-derived. Not defence in depth
-        for its own sake: d6 refuses a never-claimed predecessor outright, so
-        adopting a path for a run that cannot complete grants the carve-out
-        reach it has no use for.
+      - The predecessor's claim state is NOT a condition. d6 admits a
+        never-claimed predecessor whose successor this run minted (DR-242
+        Amendment A2 section 7.3), so such a run completes, and requiring a
+        claim here made a rerun after d6's `successor-fill-owed` degrade mint a
+        second successor beside the first. The authorship check below is what
+        keeps a peer's file from being adopted.
       - A candidate is a live `state/handoffs/*.md` file, other than the
         predecessor itself, whose own `predecessor:` field resolves to the SAME
         file as `predecessor`, AND whose `predecessor_id` matches the
@@ -1525,11 +1526,6 @@ def _adopt_prior_attempt_scaffold_path(
     if _fm_field(pred_fm, "deployment_state") == "continued":
         return None
     if (_fm_field(pred_fm, "continued_into") or "").strip() not in ("", "none", "null", "~"):
-        return None
-
-    from coordinator_core.archival import claimed_or_shipped_at_path
-
-    if not claimed_or_shipped_at_path(str(pred_path)):
         return None
 
     current_session = session_id or _resolve_current_session_id()

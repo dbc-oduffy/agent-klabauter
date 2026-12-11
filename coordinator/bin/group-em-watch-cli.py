@@ -13,9 +13,11 @@ in a tree many live sessions share is not an option. `read_liveness` itself
 takes the root as an argument rather than calling `os.getcwd()`, for the
 same reason.
 
-Holds no logic of its own: parses `--repo-root`, calls `read_liveness` then
-`human_verdict`, and prints `GROUP EM WATCH: <verdict>` as the first line —
-the same line shape every other emitter of this verdict uses.
+Holds no logic of its own: parses `--repo-root`, calls `read_liveness`. An
+`armed` watch prints nothing (status with nothing to act on stays out of the
+SessionStart context); any other verdict prints exactly one
+`GROUP EM WATCH: <seat verdict>` line — the same line shape every other
+emitter of this verdict uses. Exit code is 0 either way.
 
 Cold path — one process, one call. Direct in-process import
 (`lib` bootstrap, `require_dispatch_engine_on_path`), same trampoline shape
@@ -82,10 +84,9 @@ def main(argv: Optional[list] = None) -> int:
     repo_root = args.repo_root if args.repo_root else os.getcwd()
     watch_heartbeat = _resolve_module()
     liveness = watch_heartbeat.read_liveness(repo_root)
+    if liveness.get("verdict") == watch_heartbeat.VERDICT_ARMED:
+        return 0
     print(f"GROUP EM WATCH: {_seat_verdict()}")
-    trace = watch_heartbeat.destroyed_tick_trace(liveness)
-    if trace:
-        print(trace)
     return 0
 
 

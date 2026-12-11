@@ -451,6 +451,31 @@ def test_shell_write_to_state_cross_repo_is_admitted(undirected) -> None:
     assert _run(root, "printf x >> state/cross-repo/outbox/x.md") is None
 
 
+@pytest.mark.parametrize("dest", ["state/bug-backlog/x.yaml", "state/warp/r1/halted.json"])
+def test_a_state_record_heredoc_is_admitted_and_never_judged_through_dispatch(undirected, monkeypatch: pytest.MonkeyPatch, dest) -> None:
+    root, _ = undirected
+    seen: list = []
+    for name in ("hand_write_deny", "advised_deny_envelope", "shell_write_budget"):
+        real = getattr(hook, name)
+        monkeypatch.setattr(hook, name, lambda *a, _real=real, **k: seen.append(a) or _real(*a, **k))
+    state_cmd = f"cat > {dest} <<'EOF'\nk: v\nEOF"
+    out = _decision(_dispatch_run(root, state_cmd))
+    assert out.get("permissionDecision") != "deny"
+    assert seen == []
+    assert _run(root, state_cmd) is None
+    assert _run(root, _heredoc(str(root / dest))) is None
+    assert seen == []
+    product = _decision(_dispatch_run(root, "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF"))
+    assert product.get("permissionDecision") == "deny"
+    assert _denied(_run(root, f"cat > {dest} <<'EOF'\nk: v\nEOF\nprintf x >> pkg/mod.py"))
+
+
+def test_a_nested_state_dir_and_the_bare_state_name_are_not_state_records(undirected) -> None:
+    root, _ = undirected
+    assert _denied(_run(root, "printf x >> pkg/state/bug-backlog/x.py"))
+    assert _denied(_run(root, "printf x >> state/../pkg/mod.py"))
+
+
 @pytest.mark.parametrize("dest", [".coordinator-local/memo-outbox/m.md", "state/cross-repo/outbox/m.md"])
 def test_memo_drafting_body_naming_product_paths_is_admitted(undirected, dest) -> None:
     root, _ = undirected
